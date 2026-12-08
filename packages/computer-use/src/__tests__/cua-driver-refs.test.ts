@@ -37,6 +37,8 @@ function window(
 		/** Answers a click that carries no delivery mode (the background one) instead of performing it. */
 		refuseBackgroundClick?: () => unknown
 		onTool?: (call: ToolCall) => void
+		/** Answers a call itself (an error, say) instead of the default success; undefined leaves it to the default. */
+		answer?: (call: ToolCall) => unknown
 		foreground?: CuaDriverAdapterOptions['foreground']
 		a11y?: CuaDriverAdapterOptions['a11y']
 		selectedText?: string
@@ -179,9 +181,12 @@ function window(
 						route: 'accessibility',
 					})
 				}
-				default:
+				default: {
 					options.onTool?.(call)
+					const answered = options.answer?.(call)
+					if (answered !== undefined) return answered as never
 					return toolResult({ effect: 'unverifiable', route: 'accessibility' })
+				}
 			}
 		},
 	}
@@ -1271,6 +1276,250 @@ describe('reading a large window for what is wanted', () => {
 		expect(find(snapshot, 'Edit', 'Name').states).toContain('focused')
 		expect(find(snapshot, 'Button', 'Search').states ?? []).not.toContain('focused')
 		expect(snapshot.selectedText).toBe('Ada')
+		await w.adapter.dispose()
+	})
+})
+
+describe('filling a text box the value call did not change', () => {
+	const ran = {
+		kind: 'ran',
+		interfered: false,
+		stopped: false,
+		restoredForeground: true,
+		restoredCursor: true,
+		heldMs: 1_500,
+	}
+	const ladder = (
+		front?: () => Promise<string | undefined>,
+	): CuaDriverAdapterOptions['foreground'] =>
+		({
+			quietFor: async () => ({ kind: 'go' }),
+			// No classic edit control is under the box: the message route finds nothing.
+			editText: async () => ({ found: false, reason: 'no edit control' }),
+			run: async (_request: unknown, burst: (context: unknown) => Promise<unknown>) => ({
+				...ran,
+				value: await burst({ checkpoint: async () => undefined, ...(front ? { front } : {}) }),
+			}),
+		}) as unknown as CuaDriverAdapterOptions['foreground']
+	const composer = (label = 'Message', value = 'Type a message\n'): Node => ({
+		role: 'Edit',
+		label,
+		actions: ['set_value'],
+		value,
+	})
+	const names = (calls: ToolCall[]): string[] =>
+		calls
+			.map((call) => call.name)
+			.filter(
+				(name) =>
+					![
+						'set_agent_cursor_enabled',
+						'list_windows',
+						'get_window_state',
+						'start_session',
+						'get_screen_size',
+					].includes(name),
+			)
+	const keys = (calls: ToolCall[]): unknown[] =>
+		calls.filter((call) => call.name === 'hotkey').map((call) => call.arguments.keys)
+	const unavailable = {
+		result: { isError: true, content: [{ type: 'text', text: 'clipboard_unavailable' }] },
+	}
+	const act = async (w: ReturnType<typeof window>, text: string, label = 'Message') => {
+		const snapshot = await w.adapter.uiSnapshot('0x64')
+		return w.adapter.uiAct(find(snapshot, 'Edit', label).ref, 'set_value', text)
+	}
+
+	it('uses the value call alone when the box takes it', async () => {
+		const box = composer('Message', 'old')
+		const w = window(page(box), {
+			foreground: ladder(),
+			onTool: (call) => {
+				if (call.name === 'set_value') box.value = String(call.arguments.value)
+			},
+		})
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		expect(names(w.calls)).toEqual(['set_value'])
+		await w.adapter.dispose()
+	})
+
+	it('types into the box when set_value was ignored, and says so', async () => {
+		const box = composer()
+		const w = window(page(box), {
+			foreground: ladder(async () => '0x64'),
+			onTool: (call) => {
+				if (call.name === 'type_text') box.value = String(call.arguments.text)
+			},
+		})
+		const outcome = await act(w, 'merhaba dünya, İyi günler ığş')
+		expect(outcome).toMatchObject({
+			ok: true,
+			delivery: 'delivered_verified',
+			readBack: { observed: 'merhaba dünya, İyi günler ığş' },
+		})
+		expect(outcome.detail).toMatch(/ignored set_value/)
+		expect(outcome.detail).toMatch(/Typed into the box/)
+		expect(names(w.calls)).toEqual(['set_value', 'click', 'hotkey', 'type_text'])
+		expect(keys(w.calls)).toEqual([['ctrl', 'a']])
+		expect(w.calls.find((call) => call.name === 'type_text')?.arguments).toMatchObject({
+			text: 'merhaba dünya, İyi günler ığş',
+			delivery_mode: 'foreground',
+		})
+		await w.adapter.dispose()
+	})
+
+	it('sends no key when the focus is not in the box window after the click', async () => {
+		const w = window(page(composer()), { foreground: ladder(async () => '0x999') })
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(outcome.detail).toMatch(/focus is not in the box/)
+		expect(names(w.calls)).toEqual(['set_value', 'click'])
+		await w.adapter.dispose()
+	})
+
+	it('shows a hint as an empty box, not as its content', async () => {
+		const w = window(page(composer()), { foreground: ladder() })
+		const snapshot = await w.adapter.uiSnapshot('0x64')
+		const box = find(snapshot, 'Edit', 'Message')
+		expect(box.value).toBeUndefined()
+		expect(box.states).toContain('empty')
+		await w.adapter.dispose()
+	})
+
+	it('does not count a hint that is still there as the typed text', async () => {
+		const w = window(page(composer()), { foreground: ladder() })
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({
+			ok: true,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+		expect(outcome.detail).toMatch(/only its hint/)
+		await w.adapter.dispose()
+	})
+
+	it('pastes a long text and puts the clipboard back', async () => {
+		const box = composer()
+		const long = 'long text. '.repeat(60)
+		const written: string[] = []
+		const w = window(page(box), {
+			foreground: ladder(),
+			answer: (call) => {
+				if (call.name === 'clipboard_read')
+					return toolResult({ content_kind: 'text', text: 'what the person copied' })
+				return undefined
+			},
+			onTool: (call) => {
+				if (call.name === 'clipboard_write') written.push(String(call.arguments.text))
+				if (call.name === 'hotkey' && (call.arguments.keys as string[]).includes('v'))
+					box.value = long
+			},
+		})
+		const outcome = await act(w, long)
+		expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		expect(outcome.detail).toMatch(/Pasted/)
+		expect(written).toEqual([long, 'what the person copied'])
+		expect(keys(w.calls)).toEqual([
+			['ctrl', 'a'],
+			['ctrl', 'v'],
+		])
+		expect(names(w.calls)).not.toContain('type_text')
+		await w.adapter.dispose()
+	})
+
+	it('types a long text when the clipboard cannot be read, so it is never left behind', async () => {
+		const box = composer()
+		const long = 'long text. '.repeat(60)
+		const w = window(page(box), {
+			foreground: ladder(),
+			answer: (call) => (call.name.startsWith('clipboard') ? unavailable : undefined),
+			onTool: (call) => {
+				if (call.name === 'type_text') box.value = String(call.arguments.text)
+			},
+		})
+		const outcome = await act(w, long)
+		expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		expect(names(w.calls)).not.toContain('clipboard_write')
+		await w.adapter.dispose()
+	})
+
+	it('enters a line break as Shift+Enter and never presses Enter', async () => {
+		const box = composer()
+		const parts: string[] = []
+		const w = window(page(box), {
+			foreground: ladder(),
+			answer: (call) => (call.name.startsWith('clipboard') ? unavailable : undefined),
+			onTool: (call) => {
+				if (call.name === 'type_text') {
+					parts.push(String(call.arguments.text))
+					box.value = parts.join('\n')
+				}
+			},
+		})
+		const outcome = await act(w, 'first line\nsecond line')
+		expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		expect(outcome.detail).toMatch(/Shift\+Enter/)
+		expect(keys(w.calls)).toEqual([
+			['ctrl', 'a'],
+			['shift', 'return'],
+		])
+		expect(names(w.calls)).not.toContain('press_key')
+		expect(parts).toEqual(['first line', 'second line'])
+		await w.adapter.dispose()
+	})
+
+	it('types into a box that has no value pattern', async () => {
+		const box = composer('Message', '')
+		const w = window(page(box), {
+			foreground: ladder(),
+			answer: (call) =>
+				call.name === 'set_value'
+					? {
+							result: {
+								isError: true,
+								content: [{ type: 'text', text: 'element does not implement ValuePattern' }],
+							},
+						}
+					: undefined,
+			onTool: (call) => {
+				if (call.name === 'type_text') box.value = String(call.arguments.text)
+			},
+		})
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		expect(outcome.detail).toMatch(/no value to set/)
+		await w.adapter.dispose()
+	})
+
+	it('types nothing into a field named like a password', async () => {
+		const w = window(page(composer('Password', 'x')), { foreground: ladder() })
+		const outcome = await act(w, 'hello', 'Password')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'not_delivered' })
+		expect(names(w.calls)).toEqual(['set_value'])
+		await w.adapter.dispose()
+	})
+
+	it('says to click and type when the screen cannot be used', async () => {
+		const w = window(page(composer('Message', 'old')))
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'not_delivered' })
+		expect(outcome.detail).toMatch(/type_text/)
+		expect(names(w.calls)).toEqual(['set_value'])
+		await w.adapter.dispose()
+	})
+
+	it('clears a box with select-all and delete', async () => {
+		const box = composer('Message', 'old text')
+		const w = window(page(box), {
+			foreground: ladder(),
+			onTool: (call) => {
+				if (call.name === 'press_key') box.value = ''
+			},
+		})
+		const outcome = await act(w, '')
+		expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		expect(names(w.calls)).toEqual(['set_value', 'click', 'hotkey', 'press_key'])
 		await w.adapter.dispose()
 	})
 })

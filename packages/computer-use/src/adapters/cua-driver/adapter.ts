@@ -29,7 +29,12 @@ import {
 	blockDetailWithRefAdvice,
 	uiActBlockDetail,
 } from '../../foreground/ladder.js'
-import { BurstInterrupted, type ForegroundSubject } from '../../foreground/types.js'
+import {
+	type BurstContext,
+	BurstInterrupted,
+	type ForegroundOutcome,
+	type ForegroundSubject,
+} from '../../foreground/types.js'
 import { nativeActorOf } from '../../native/a11y.js'
 import { helperRouteFor, judgeHelperAct } from '../../native/act-route.js'
 import { joinHelperNode } from '../../native/join.js'
@@ -66,6 +71,15 @@ import {
 	sameObservation,
 } from './observe.js'
 import { type DriverSignal, driverSignalOf, escalationAdvice } from './signal.js'
+import {
+	PASTE_FROM,
+	isSecretField,
+	isTextRole,
+	judgeTyped,
+	linesOf,
+	looksLikeHint,
+	sameWindow,
+} from './text-field.js'
 import {
 	type ParsedUiTree,
 	type UiEvidence,
@@ -1996,6 +2010,8 @@ export class CuaDriverAdapter implements Adapter {
 							// A classic edit control takes its text by window message, never by focus or keys.
 							const edited = await this.setByMessages(facts, text)
 							if (edited) return edited
+							// A rich or web text box has no value pattern: it is filled by typing into it.
+							if (this.canFillByKeyboard(facts)) return await this.fillByKeyboard(ref, facts, text)
 							// Typing instead would equal setting only while the field is
 							// empty, and the driver's own report of it is not trustworthy.
 							return {
@@ -2013,6 +2029,9 @@ export class CuaDriverAdapter implements Adapter {
 					// A choice in a list that ignored the driver is made with the keyboard, in the foreground.
 					if (judged.delivery === 'not_delivered' && CHOICE_ROLES.test(facts.role))
 						return await this.chooseByKeyboard(ref, facts, text, judged)
+					// A text box that took the call without changing keeps its own state: it is typed into.
+					if (judged.delivery === 'not_delivered' && this.canFillByKeyboard(facts))
+						return await this.fillByKeyboard(ref, facts, text, judged)
 					return judged
 				}
 				case 'focus':
@@ -2053,10 +2072,65 @@ export class CuaDriverAdapter implements Adapter {
 		option: string,
 		unchanged: UiActResult,
 	): Promise<UiActResult> {
-		const ladder = this.foreground
 		const instead =
 			'The driver and the keyboard could not change this list. If this is a web page, use the browser tool for it; otherwise choose the option in a window screenshot with the pointer.'
-		if (!ladder) return unchanged
+		if (!this.foreground) return unchanged
+		const ran = await this.inForeground(ref, stale, instead, async (burst, at) => {
+			await burst.checkpoint()
+			await this.callTool(
+				'click',
+				{ pid: at.pid, element_token: at.facts.token, delivery_mode: 'foreground' },
+				undefined,
+				at.uiRef,
+			)
+			await burst.checkpoint()
+			await this.callTool('type_text', { ...at.scope, text: option })
+			await burst.checkpoint()
+			await this.callTool('press_key', { ...at.scope, key: 'return' })
+			return undefined
+		})
+		if ('failed' in ran) return ran.failed
+		const { facts, outcome, note } = ran
+		const judged = judgeSetValue(facts, option, await this.readBack(facts))
+		if (note)
+			return {
+				...judged,
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail: note,
+			}
+		if (judged.delivery === 'delivered_verified')
+			return { ...judged, detail: foregroundNote(outcome) }
+		return { ...judged, detail: `${judged.detail ?? ''} ${instead}`.trim() }
+	}
+
+	/** One foreground burst on a control's window, with every refusal and interruption already worded. */
+	private async inForeground(
+		ref: string,
+		stale: UiRefEntry,
+		instead: string,
+		steps: (
+			burst: BurstContext,
+			at: {
+				readonly pid: number
+				readonly facts: UiRefEntry
+				readonly uiRef: { readonly ref: string; readonly facts: UiRefEntry }
+				readonly scope: Record<string, unknown>
+			},
+		) => Promise<UiActResult | undefined>,
+	): Promise<
+		| { readonly failed: UiActResult }
+		| {
+				readonly facts: UiRefEntry
+				readonly outcome: Extract<ForegroundOutcome<unknown>, { kind: 'ran' }>
+				readonly note: string | undefined
+		  }
+	> {
+		const ladder = this.foreground
+		const notDelivered = (detail: string): { failed: UiActResult } => ({
+			failed: { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail },
+		})
+		if (!ladder) return notDelivered(instead)
 		// The read-back that judged the value replaced the driver's handle: click through the new one.
 		const facts = this.uiRefs.get(ref) ?? stale
 		const uiRef = { ref, facts }
@@ -2075,19 +2149,8 @@ export class CuaDriverAdapter implements Adapter {
 		}
 		const outcome = await ladder
 			.run(this.burstRequest(subject, true), async (burst) => {
-				await burst.checkpoint()
 				try {
-					await this.callTool(
-						'click',
-						{ pid, element_token: facts.token, delivery_mode: 'foreground' },
-						undefined,
-						uiRef,
-					)
-					await burst.checkpoint()
-					await this.callTool('type_text', { ...scope, text: option })
-					await burst.checkpoint()
-					await this.callTool('press_key', { ...scope, key: 'return' })
-					return undefined
+					return await steps(burst, { pid, facts, uiRef, scope })
 				} catch (error) {
 					if (error instanceof McpToolError) return failureResult(error)
 					throw error
@@ -2098,43 +2161,144 @@ export class CuaDriverAdapter implements Adapter {
 				throw error
 			})
 		if (outcome instanceof BurstInterrupted)
-			return {
-				ok: false,
-				delivery: 'not_delivered',
-				retrySafety: 'safe',
-				detail:
-					outcome.reason === 'person'
-						? 'a person used the keyboard or mouse just before the choice was made, so it may not have been. Try again in a moment.'
-						: 'an administrator window came to the front just before the choice was made; Namzu cannot type into it. Try again once it is gone.',
-			}
+			return notDelivered(
+				outcome.reason === 'person'
+					? 'a person used the keyboard or mouse just before the input was sent, so it may not have been. Try again in a moment.'
+					: 'an administrator window came to the front just before the input was sent; Namzu cannot type into it. Try again once it is gone.',
+			)
 		if (outcome.kind === 'blocked')
-			return {
-				ok: false,
-				delivery: 'not_delivered',
-				retrySafety: 'safe',
-				detail: `${uiActBlockDetail(outcome.block)} ${instead}`,
-			}
+			return notDelivered(`${uiActBlockDetail(outcome.block)} ${instead}`)
 		const dropped = droppedInputNote(outcome)
-		if (dropped)
-			return {
-				ok: false,
-				delivery: 'not_delivered',
-				retrySafety: 'safe',
-				detail: `${dropped} ${instead}`,
+		if (dropped) return notDelivered(`${dropped} ${instead}`)
+		if (outcome.value && !outcome.value.ok) return { failed: outcome.value }
+		return { facts, outcome, note: interferenceNote(outcome) }
+	}
+
+	/** A text box that can be filled by typing: a text role, not a secret, and the screen is there to use. */
+	private canFillByKeyboard(facts: UiRefEntry): boolean {
+		return this.foreground !== undefined && isTextRole(facts.role) && !isSecretField(facts)
+	}
+
+	/**
+	 * Fill a text box by typing into it, for one that took set_value without
+	 * changing (rich and web composers own their state) or has no value
+	 * pattern. One foreground burst: click the box, confirm the screen's focus
+	 * is still the box's window, select what is there, then type the text (a
+	 * long text is pasted, the clipboard put back). Line breaks are Shift+Enter,
+	 * never Enter, so a chat box does not send; sending is a separate step. The
+	 * box is read back, and a hint it shows while empty is not counted as text.
+	 */
+	private async fillByKeyboard(
+		ref: string,
+		stale: UiRefEntry,
+		text: string,
+		unchanged?: UiActResult,
+	): Promise<UiActResult> {
+		const instead =
+			'The box could not be filled by typing either. Click it in a window screenshot and use type_text, or use the browser tool for a web page.'
+		let how = 'Typed into the box.'
+		let restored = true
+		const ran = await this.inForeground(ref, stale, instead, async (burst, at) => {
+			await burst.checkpoint()
+			await this.callTool(
+				'click',
+				{ pid: at.pid, element_token: at.facts.token, delivery_mode: 'foreground' },
+				undefined,
+				at.uiRef,
+			)
+			await burst.checkpoint()
+			// Keys go only to the window the box is in: if focus is elsewhere, nothing is typed.
+			const front = await burst.front?.()
+			if (front !== undefined && !sameWindow(front, windowIdOf(at.facts.hwnd)))
+				return {
+					ok: false,
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail:
+						"the focus is not in the box's window after clicking it, so nothing was typed. Bring the window to the front and try again.",
+				}
+			// What is there is replaced, as set_value would.
+			await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'a'] })
+			await burst.checkpoint()
+			if (text.length === 0) {
+				await this.callTool('press_key', { ...at.scope, key: 'delete' })
+				how = 'Cleared the box.'
+				return undefined
 			}
-		const note = interferenceNote(outcome)
-		if (outcome.value && !outcome.value.ok) return outcome.value
-		const judged = judgeSetValue(facts, option, await this.readBack(facts))
+			let pasted = false
+			const kept =
+				text.length >= PASTE_FROM || /[\r\n]/.test(text) ? await this.stashClipboard() : undefined
+			if (kept) {
+				try {
+					await this.callTool('clipboard_write', { text })
+					pasted = true
+					await burst.checkpoint()
+					await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'v'] })
+					how = 'Pasted into the box.'
+				} catch (error) {
+					// A clipboard the driver may not write is not a reason to give up: the text is typed.
+					if (!(error instanceof McpToolError) || pasted) throw error
+				} finally {
+					if (pasted) restored = await this.putClipboardBack(kept.text)
+				}
+				if (pasted) return undefined
+			}
+			const lines = linesOf(text)
+			for (const [index, line] of lines.entries()) {
+				if (index > 0) {
+					await burst.checkpoint()
+					await this.callTool('hotkey', { ...at.scope, keys: ['shift', 'return'] })
+				}
+				if (line.length === 0) continue
+				await burst.checkpoint()
+				await this.callTool('type_text', { ...at.scope, text: line })
+			}
+			if (lines.length > 1) how = 'Typed into the box; line breaks were entered with Shift+Enter.'
+			return undefined
+		})
+		if ('failed' in ran)
+			return unchanged ? { ...ran.failed, readBack: unchanged.readBack } : ran.failed
+		const { facts, outcome, note } = ran
+		const cause = unchanged
+			? 'The box ignored set_value, so it was filled by typing instead.'
+			: 'The box has no value to set, so it was filled by typing instead.'
+		const said = `${cause} ${how}${restored ? '' : ' The clipboard could not be put back.'}`
+		const judged = judgeTyped(facts, text, await this.readBack(facts), said)
 		if (note)
 			return {
 				...judged,
 				delivery: 'delivered_unverified',
 				retrySafety: 'unsafe',
-				detail: note,
+				detail: `${note} ${said}`,
 			}
-		if (judged.delivery === 'delivered_verified')
-			return { ...judged, detail: foregroundNote(outcome) }
-		return { ...judged, detail: `${judged.detail ?? ''} ${instead}`.trim() }
+		return judged.delivery === 'delivered_verified'
+			? { ...judged, detail: `${judged.detail ?? ''} ${foregroundNote(outcome)}`.trim() }
+			: judged
+	}
+
+	/** The clipboard's text, so a paste can put it back; undefined where it is not text or the driver cannot read it. */
+	private async stashClipboard(): Promise<{ readonly text: string } | undefined> {
+		try {
+			const read = await this.callTool('clipboard_read', {})
+			const content = read.structuredContent
+			const kind = content?.content_kind ?? content?.kind
+			if (typeof kind === 'string' && kind !== 'text') return undefined
+			if (typeof content?.text === 'string') return { text: content.text }
+			return undefined
+		} catch (error) {
+			if (error instanceof McpToolError) return undefined
+			throw error
+		}
+	}
+
+	private async putClipboardBack(text: string): Promise<boolean> {
+		try {
+			await this.callTool('clipboard_write', { text })
+			return true
+		} catch (error) {
+			if (error instanceof McpToolError) return false
+			throw error
+		}
 	}
 
 	/**
@@ -3113,6 +3277,21 @@ export function judgeSetValue(
 			detail:
 				'the value was sent; this control does not report its value, so it could not be checked. Look at the window.',
 		}
+	// A box that shows this very text as its hint proves nothing by reading it back.
+	if (
+		same(after.value, expected) &&
+		before.value !== undefined &&
+		same(before.value, after.value) &&
+		looksLikeHint(before)
+	)
+		return {
+			ok: true,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+			readBack: { expected: trimText(expected), observed: trimText(after.value) },
+			detail:
+				'the box shows this text as its hint, so reading it back cannot show whether it was taken. Look at the window.',
+		}
 	if (same(after.value, expected))
 		return {
 			ok: true,
@@ -3132,7 +3311,9 @@ export function judgeSetValue(
 				expected: trimText(expected),
 				observed: trimText(after.value),
 			},
-			detail: `the driver reported success, but the control still holds ${JSON.stringify(trimText(after.value))}, not the value sent. Nothing changed. This control may need real focus: choose the option with the keyboard or the pointer in the foreground, or use the browser tool for a web page.`,
+			detail: isTextRole(before.role)
+				? `the driver reported success, but the box still reads ${JSON.stringify(trimText(after.value))}, not the text sent. Nothing changed. Click the box in a window screenshot and use type_text.`
+				: `the driver reported success, but the control still holds ${JSON.stringify(trimText(after.value))}, not the value sent. Nothing changed. This control may need real focus: choose the option with the keyboard or the pointer in the foreground, or use the browser tool for a web page.`,
 		}
 	return {
 		ok: true,

@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-08
+- **Update** [Computer actions](sdk/computer-actions.md), [The foreground ladder](sdk/foreground-ladder.md): a text box that ignores `set_value` (a chat composer, a rich editor, a web field) or has no value pattern is filled by typing in one foreground burst: click, confirm the focus is in the box's window, select, then type (Unicode-safe) or paste a long text with the clipboard put back; line breaks are Shift+Enter and never send; the result names the path, a box showing only its hint is listed `(empty)` and a hint still there after typing is not verified; password-like fields are never typed into this way. The tool description now says to use `set_value` for message boxes and editors. Proof: `cua-driver-refs.test.ts`, `text-field.test.ts`. `.changeset/computer-use-fill-text.md`.
 - **Update** [Where files go](cli/where-files-go.md): in a shell line, `$NAMZU_SCRATCH` stands for the scratch folder only when nothing climbs out of it (`..`, another variable, a glob or brace) and the line makes no link; a path rule for a file now applies to `cat "$NAMZU_SCRATCH/../app/.env"` like any other path
 - **Update** [Desktop](cli/desktop.md): a command shows the temporary folder `$NAMZU_SCRATCH` as `temp`; the conversation's own folder stays `scratch`.
 - **Update** [The auto-review classifier](sdk/auto-review.md): names the tooling trigger files (build files, CI folders, `.env`, `*rc`, `*.config.*`) whose writes still go to review in `classify` mode.

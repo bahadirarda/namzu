@@ -343,6 +343,11 @@ export type ForegroundApprover = (
 export interface BurstContext {
 	/** Throws {@link BurstInterrupted} when a person has touched input since the burst began. */
 	checkpoint(): Promise<void>
+	/**
+	 * The window that has the screen's focus now, as a handle (`0x2a`), or undefined when none can be
+	 * read. A burst that is about to send keys uses it to confirm they will reach the window it meant.
+	 */
+	front?(): Promise<string | undefined>
 }
 
 /** Thrown by {@link BurstContext.checkpoint}: the next step was not sent. */

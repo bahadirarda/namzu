@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Rect, UiElement, UiElementAction } from '@namzu/sdk'
+import { looksLikeHint } from './text-field.js'
 
 /**
  * cua-driver's `get_window_state` → the host's `UiElement` tree.
@@ -312,7 +313,12 @@ function freezeWithNodes(
 ): { root: UiElement; nodes: UiNode[] } {
 	const nodes: UiNode[] = []
 	const build = (element: MutableElement, above: readonly string[], isRoot: boolean): UiElement => {
-		const { children, ...rest } = element
+		const { children, ...whole } = element
+		// A box that shows only its hint is empty: the hint is not a value the model should read as content.
+		const { value: _hint, ...bare } = whole
+		const rest = looksLikeHint(element)
+			? { ...bare, states: [...(whole.states ?? []), 'empty'] }
+			: whole
 		// Reserve this node's place so the list stays in tree order.
 		const index = nodes.length
 		nodes.push(undefined as unknown as UiNode)

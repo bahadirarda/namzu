@@ -117,6 +117,15 @@ The helper is also the watchdog. If the program that started it dies, its input
 closes; the helper then puts back what a burst in progress moved and deletes the
 lease file, whatever the lease says.
 
+## Filling a text box by typing
+
+A burst can also fill a text box that ignored `set_value` (see
+[computer actions](computer-actions.md)). The burst context offers `front()`, the
+window that has the screen's focus; after the click the burst sends keys only if
+it is the box's own window, and otherwise returns `not_delivered` with nothing
+typed. The same burst selects the old text, types (or pastes, with the clipboard
+put back) and ends; a person's input at any checkpoint stops it as for a choice.
+
 ## Text sent to a classic edit control
 
 The same helper also reads and writes classic Win32 edit and rich-edit controls

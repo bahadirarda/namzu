@@ -754,9 +754,25 @@ foreground; `set_value` through `set_value`. A field that reports no settable
 value (a plain-text editor control) takes its text by window message instead
 (see [the foreground ladder](foreground-ladder.md#text-sent-to-a-classic-edit-control)):
 read back with the control's own text, and `not_delivered` with a reason when
-the program has higher rights. The adapter never types into it through the
-driver as a fallback, since the driver's report of that typing is not
-trustworthy. `focus` and `scroll_into_view` are not offered.
+the program has higher rights. `focus` and `scroll_into_view` are not offered.
+
+A text box that is not a classic edit control (a chat composer, a rich editor, a
+web page's field) often takes `set_value` without changing, or has no value
+pattern. For a text role (`Edit`, `Document`) the adapter then types into it
+instead, in one foreground burst through the ladder: click the box, confirm the
+screen's focus is in the box's window (otherwise nothing is typed), select what is
+there, then type the text with the layout-independent Unicode path (Turkish
+letters are safe). A text of 400 characters or more, or with line breaks, is
+pasted when the driver can read and write the clipboard, and the clipboard is put
+back; when it cannot, the text is typed. A line break is entered as Shift+Enter,
+never Enter, so a chat box does not send; sending is a separate `key` or a click
+on the send button. The result names the path that worked ("ignored set_value, so
+it was filled by typing", "Pasted into the box") and is read back: a box that
+shows only its hint while empty (a value like `Type a message` with a trailing
+line break) is listed in `ui_snapshot` as `(empty)` with no value, and a hint
+that is still there after typing is `delivered_unverified`, not verified. A field
+named like a password or a code is never typed into this way, and the
+person-only rules for typing apply as before.
 
 The driver reports its effect as unverifiable for nearly every background
 action, including ones that did nothing, so the adapter reads the control
