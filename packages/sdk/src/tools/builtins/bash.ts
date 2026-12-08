@@ -1071,7 +1071,9 @@ const BashToolBase = defineTool({
 						: !answered
 							? result.attribution?.kind === 'denial'
 								? `Command exited with code ${result.exitCode}; looks like a sandbox denial`
-								: `Command exited with code ${result.exitCode}`
+								: result.attribution?.kind === 'network-cut'
+									? `Command exited with code ${result.exitCode}; the sandbox has no network`
+									: `Command exited with code ${result.exitCode}`
 							: undefined,
 				facts: commandFacts({
 					command: input.command,

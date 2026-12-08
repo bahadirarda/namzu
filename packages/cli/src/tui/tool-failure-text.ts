@@ -19,10 +19,7 @@ export function toolFailureText(output: string | undefined, expanded: boolean): 
 	if (output === undefined) return 'Tool execution failed'
 	const inner = WHOLE_TOOL_ERROR.exec(output)?.[1]
 	const unwrapped = inner !== undefined && !NESTED_TOOL_ERROR.test(inner) ? inner : output
-	const text = unwrapped
-		.replace(/<sandbox_violations>[\s\S]*?<\/sandbox_violations>/g, '')
-		.replace(/<\/?error>/g, '')
-		.trim()
+	const text = unwrapped.replace(/<\/?error>/g, '').trim()
 	if (!expanded && BAD_ARGUMENTS.test(text)) return 'Invalid tool parameters'
 	return text.startsWith('Error: ') || text.startsWith('Cancelled: ') ? text : `Error: ${text}`
 }

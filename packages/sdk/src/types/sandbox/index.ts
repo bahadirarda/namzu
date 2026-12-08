@@ -94,10 +94,11 @@ export function assertSandboxEnvironment(env: SandboxEnvironment): void {
  * failed". Inference from the error text, never proof.
  *
  * - `denial`: the sandbox appears to have refused a file access.
+ * - `network-cut`: the command could not reach the network, which the sandbox cuts.
  * - `runner-failure`: the launcher failed before the command ran.
  */
 export interface SandboxExecAttribution {
-	readonly kind: 'denial' | 'runner-failure'
+	readonly kind: 'denial' | 'network-cut' | 'runner-failure'
 	readonly message: string
 }
 

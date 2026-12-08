@@ -23,6 +23,25 @@ const RUNNER_PREFIX: Partial<Record<SandboxEnvironment, RegExp>> = {
 
 const EROFS = /Read-only file system|\bEROFS\b/i
 const PERMISSION = /Permission denied|Operation not permitted|\bEACCES\b|\bEPERM\b/i
+/**
+ * Lines a program prints when it could not reach the network. Standard libc,
+ * curl, npm, pip and git wording; each names the lookup or the route, not a
+ * server that answered with an error.
+ */
+const NETWORK_FAILURE = new RegExp(
+	[
+		'Could not resolve host',
+		'Could not resolve hostname',
+		'Temporary failure in name resolution',
+		'Name or service not known',
+		'Network is unreachable',
+		'\\bENETUNREACH\\b',
+		'\\bEAI_AGAIN\\b',
+		'\\bENOTFOUND\\b',
+		'getaddrinfo failed',
+	].join('|'),
+	'i',
+)
 const ABSOLUTE_PATH = /(?:^|[\s'"`:(])(\/[^\s'"`:)]+)/g
 
 /** Only tiers that confine file writes can produce a sandbox denial. */
@@ -61,13 +80,23 @@ export function attributeSandboxFailure(
 
 	if (!CONFINES_FILES.has(input.environment)) return undefined
 
-	for (const line of input.stderr.split('\n')) {
+	const lines = input.stderr.split('\n')
+	for (const line of lines) {
 		if (EROFS.test(line)) return denial()
 		if (!PERMISSION.test(line)) continue
 		const paths = pathsIn(line)
 		if (paths.some((p) => !input.allowedRoots.some((root) => within(p, root)))) return denial()
 	}
+	if (lines.some((line) => NETWORK_FAILURE.test(line))) return networkCut()
 	return undefined
+}
+
+function networkCut(): SandboxExecAttribution {
+	return {
+		kind: 'network-cut',
+		message:
+			'This looks like the sandbox having no network: the command could not reach a host. This is inferred from the error text, not proven. Retrying the same command will fail the same way, and the code is not at fault; if the command needs the network, set dangerously_disable_sandbox: true on that one call (the user approves it each time), or tell the user it needs the network.',
+	}
 }
 
 function denial(): SandboxExecAttribution {
