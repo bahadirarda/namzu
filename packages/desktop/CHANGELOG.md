@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.87
+
+### Patch Changes
+
+- 5ed42c0: Adding an extension or a brand pack from a file is easier in Desktop. Settings, Plugins and the Plugins page's Add menu offer "Add from file…", and the dialog now says whether the file is an extension or a brand pack, who signed it and whether the signature was verified, and for a brand pack offers "Restart now". A .nzx file opens with Namzu (double-click or "Open with") and shows the same dialog. A damaged file, an older version and an administrator lock now have their own plain messages.
+- e21c556: A conversation with no project now lists its own files in the Files pane and opens them there (a spreadsheet as a grid), where it used to say "Files are shown for a project folder." Steps and commands call the conversation's own folder `scratch`, and the temporary folder that commands reach through the `NAMZU_SCRATCH` variable `temp`, instead of printing the long path, and a long suggestion in the message box stays on one line inside it with the side pane open or closed.
+- Updated dependencies [bb6f9c2]
+- Updated dependencies [b9450ca]
+- Updated dependencies [4ea3d82]
+  - @namzu/sdk@85.4.0
+
 ## 0.8.86
 
 ### Patch Changes
