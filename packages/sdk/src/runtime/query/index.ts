@@ -394,6 +394,14 @@ export interface QueryParams {
 
 	/** Max concurrently-executing concurrency-safe tools in one batch. */
 	maxToolConcurrency?: number
+	/**
+	 * Start read-only tool calls that need no question while the model's reply is
+	 * still streaming, so a reply of several reads does not wait for its last
+	 * word before the first read begins. Results reach the model in the order
+	 * the calls were written, exactly as when nothing starts early. Default
+	 * `true`; `false` runs every call after the reply ends.
+	 */
+	streamingToolStart?: boolean
 	/** Per-turn cumulative tool attempt limit, including nested calls and retries. Unset is unlimited. Re-supply on resume; durable reservations are never refunded. */
 	maxToolCalls?: number
 	/**
@@ -1798,6 +1806,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					: {}),
 				...(params.maxToolConcurrency !== undefined
 					? { maxToolConcurrency: params.maxToolConcurrency }
+					: {}),
+				...(params.streamingToolStart !== undefined
+					? { streamingToolStart: params.streamingToolStart }
 					: {}),
 				...(params.maxToolOutputChars !== undefined
 					? { maxToolOutputChars: params.maxToolOutputChars }

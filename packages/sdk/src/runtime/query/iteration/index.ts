@@ -92,6 +92,7 @@ import {
 } from '../request-rich-content.js'
 import { withoutVoidAssistantTurns } from '../request-void-turns.js'
 import { formatSteeringNote, isOperatorUserMessage } from '../steering.js'
+import type { StreamingAdmit, StreamingStarts } from '../streaming-starts.js'
 import { CompletionAudit } from '../turn/completion-audit.js'
 import { type OutcomeCall, OutcomeLedger, type PendingOutcomeCall } from '../turn/outcome-ledger.js'
 import {
@@ -151,6 +152,7 @@ import {
 	workContext,
 } from './step-shaping.js'
 import { streamProviderTurn } from './stream-turn.js'
+import { streamingAdmit } from './streaming-admit.js'
 
 /** Notes a host may add before a turn ends (`TurnConfig.outcome.beforeEnd`) in one turn. */
 const MAX_BEFORE_END_NOTES = 16
@@ -304,6 +306,25 @@ export class IterationOrchestrator {
 	}
 
 	/** What a request for `model` does when its model turns out to read text only. */
+	/**
+	 * What lets this step's calls start while the reply streams. Nothing when
+	 * the step cannot end in a call, or the executor, the turn's rules or its
+	 * mode cannot say a call needs no question.
+	 */
+	private streamingStartsFor(noCalls: boolean): StreamingStarts | undefined {
+		const executor = this.ctx.toolExecutor as {
+			beginStreamingStarts?: (admit: StreamingAdmit) => StreamingStarts | undefined
+			discardStreamingStarts?: () => void
+		}
+		if (typeof executor.beginStreamingStarts !== 'function') return undefined
+		const admit = noCalls ? undefined : streamingAdmit(this.ctx)
+		if (admit === undefined) {
+			executor.discardStreamingStarts?.()
+			return undefined
+		}
+		return executor.beginStreamingStarts.call(this.ctx.toolExecutor, admit)
+	}
+
 	private textOnlyRecovery(model: string): TextOnlyModelRecovery {
 		return {
 			servedBy: () => this.servingModel(model),
@@ -1405,6 +1426,8 @@ export class IterationOrchestrator {
 						this.cappedStreak >= MAX_CAPPED_STREAK || forceFinalize || llmTools.length === 0
 							? undefined
 							: reasoningCapChars(turnConfig.reasoning, stepEffort),
+						// Not on a step that forces the final answer: no call survives it.
+						this.streamingStartsFor(forceFinalize || llmTools.length === 0),
 					)
 					stepResponse = response
 					this.cappedStreak = reasoningCapped ? this.cappedStreak + 1 : 0
@@ -2734,6 +2757,10 @@ export class IterationOrchestrator {
 					iterSpan.recordException(err instanceof Error ? err : new Error(String(err)))
 					throw err
 				} finally {
+					// A call the reply started that no batch claimed stops with the step.
+					;(
+						this.ctx.toolExecutor as { abandonStreamingStarts?: () => void }
+					).abandonStreamingStarts?.()
 					this.advisoryTurn = undefined
 					// The only place the iteration span ends. It used to be ended at each of
 					// seventeen exits, which is a rule every future edit has to
