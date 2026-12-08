@@ -131,7 +131,7 @@ describe.skipIf(shell === undefined)('the powershell tool against a real PowerSh
 			const id = session()
 			const first = await run('Set-Location carried-folder', id)
 			expect(first.success).toBe(true)
-			expect(first.output).toContain('Shell cwd is now')
+			expect(first.output).not.toContain('Shell cwd is now')
 			const second = await run('(Get-Location).ProviderPath', id)
 			expect(second.success).toBe(true)
 			const printed = second.output.trim().split(/\r?\n/u).at(-1) ?? ''

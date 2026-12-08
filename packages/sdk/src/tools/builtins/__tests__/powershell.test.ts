@@ -141,7 +141,7 @@ describe('a PowerShell call', () => {
 		expect(call.script).toContain('\nGet-Date\n$__ok = $?\n')
 		expect(call.script.endsWith('exit $__ec')).toBe(true)
 		expect(result).toMatchObject({ success: true })
-		expect(result.output).toBe('STDOUT:\nMonday\n')
+		expect(result.output).toBe('Monday\n')
 		expect(result.facts).toMatchObject({
 			kind: 'command',
 			command: 'Get-Date',
@@ -159,7 +159,8 @@ describe('a PowerShell call', () => {
 		const result = await pending
 		expect(result.success).toBe(false)
 		expect(result.error).toBe('Command exited with code 3')
-		expect(result.output).toContain('STDERR:\ngit: nope is not a command')
+		expect(result.output).toContain('git: nope is not a command')
+		expect(result.output).not.toContain('STDERR')
 		expect(result.data).toMatchObject({ exitCode: 3, timedOut: false })
 		expect(result.facts).toMatchObject({ kind: 'command', exitCode: 3, shell: 'powershell' })
 	})
@@ -465,7 +466,7 @@ describe('the folder a call ends in', () => {
 		writeFileSync(lastCall().cwdFile as string, sub)
 		first.finish(0)
 		const result = await one
-		expect(result.output).toContain(`Shell cwd is now ${sub}`)
+		expect(result.output).not.toContain('Shell cwd is now')
 
 		const second = child()
 		const two = PowerShellTool.execute({ command: 'Get-Location', timeout: 5000 }, turn())
