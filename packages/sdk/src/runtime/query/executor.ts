@@ -111,6 +111,7 @@ import {
 } from './auto-review/script-evidence.js'
 import { DECLINED_TOOL_CALL_FEEDBACK } from './declined.js'
 import { type BatchDetach, stillRunningResult } from './detached-calls.js'
+import { expandCallPathVariable } from './executor/path-variables.js'
 import {
 	type ToolAdmissionHost,
 	formatFailedToolOutput,
@@ -1527,11 +1528,7 @@ export class ToolExecutor {
 		const scratchpadWrites = new Set<string>()
 		const earlierPaths: string[] = []
 		for (const toolCall of response.message.toolCalls ?? []) {
-			const prepared = await prepareDirectCall(
-				this.admissionHost(),
-				toolCall,
-				!hostModifiedCallIds?.has(toolCall.id),
-			)
+			const prepared = await this.prepareCall(toolCall, !hostModifiedCallIds?.has(toolCall.id))
 			const beforeReview = await this.refusedBeforeReview(prepared, earlierPaths)
 			const path = inputPathOf(prepared)
 			if (path !== undefined) earlierPaths.push(path)
@@ -1572,6 +1569,41 @@ export class ToolExecutor {
 	 * review's: the scratch folder is a root, and so is this session's retained
 	 * output for `read`.
 	 */
+	/**
+	 * {@link prepareDirectCall}, after a path that starts with a variable has been
+	 * settled: `$NAMZU_SCRATCH/x` becomes the scratch folder's real path before any
+	 * check sees it, and any other `$NAME` path is refused with the path to use.
+	 */
+	private async prepareCall(toolCall: ToolCall, providerInput = true): Promise<PreparedDirectCall> {
+		const pathArgument = this.config.tools.get(toolCall.function.name)?.pathArgument
+		const outcome =
+			pathArgument === undefined
+				? ({ kind: 'unchanged' } as const)
+				: expandCallPathVariable(
+						toolCall,
+						pathArgument,
+						this.config.scratchpadDirectory !== undefined && !this.sandboxed
+							? this.config.scratchpadDirectory
+							: undefined,
+						this.config.workingDirectory,
+					)
+		if (outcome.kind === 'rewritten') {
+			return prepareDirectCall(this.admissionHost(), outcome.toolCall, providerInput)
+		}
+		const prepared = await prepareDirectCall(this.admissionHost(), toolCall, providerInput)
+		if (outcome.kind === 'refused' && prepared.kind !== 'synthetic') {
+			return {
+				kind: 'synthetic',
+				toolCall: prepared.toolCall,
+				toolName: prepared.toolName,
+				input: prepared.input,
+				message: formatFailedToolOutput(undefined, outcome.message),
+				isError: true,
+			}
+		}
+		return prepared
+	}
+
 	private async refusedOutsideRoot(call: PreparedDirectCall): Promise<PreparedDirectCall> {
 		const note = this.config.outsideRootRefusal
 		if (call.kind !== 'ready' || note === undefined) return call
@@ -1862,7 +1894,7 @@ export class ToolExecutor {
 		for (const toolCall of response.message.toolCalls ?? []) {
 			if (changedCallIds.has(toolCall.id)) {
 				const beforeReview = await this.refusedBeforeReview(
-					await prepareDirectCall(this.admissionHost(), toolCall, false),
+					await this.prepareCall(toolCall, false),
 					earlierPaths,
 				)
 				this.admitScratchpad(beforeReview)
@@ -3077,7 +3109,7 @@ export class ToolExecutor {
 			// transforms twice and reject asynchronous schemas.
 			let admitted: PreparedDirectCall
 			try {
-				admitted = await prepareDirectCall(this.admissionHost(), toolCall)
+				admitted = await this.prepareCall(toolCall)
 				this.config.abortSignal.throwIfAborted()
 			} catch (error) {
 				if (!this.config.abortSignal.aborted) throw error

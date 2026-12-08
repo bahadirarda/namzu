@@ -213,7 +213,7 @@ describe('the session scratch folder', () => {
 
 	it('has its path among the facts that ride with the date and the branch', () => {
 		expect(environmentFactLines(facts)).toContain(
-			`The session's scratch folder is \`${path}\`. In shell commands, \`$NAMZU_SCRATCH\` is a short path to the same folder; use it rather than typing the long one.`,
+			`The session's scratch folder is \`${path}\`. In shell commands, \`$NAMZU_SCRATCH\` is a short path to the same folder; use it rather than typing the long one. File tools take the absolute path above, not the variable.`,
 		)
 		expect(composeEnvironmentPrompt(facts)).toContain(`\`${path}\``)
 		expect(

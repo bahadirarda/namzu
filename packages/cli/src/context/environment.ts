@@ -454,7 +454,7 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 				shell
 					? ' In shell commands, `$NAMZU_SCRATCH` is a short path to the same folder; use it rather than typing the long one.'
 					: ''
-			}`,
+			}${hasFileWriter(facts.tools) && shell ? ' File tools take the absolute path above, not the variable.' : ''}`,
 		)
 	}
 	return lines
