@@ -146,14 +146,28 @@ import {
 } from '../teams/runner.js'
 import type { TeamMemberView, TeamTaskView, TeamViewSource } from '../teams/view.js'
 import { ThreadBook } from '../threads/book.js'
+import {
+	THREAD_ONLY_PREFIX,
+	type ThreadOnlyRow,
+	type ThreadRowFields,
+	type ThreadView,
+	type ThreadsController,
+	registerThreadsController,
+	threadOnlyRow,
+	threadRowFields,
+	viewOf,
+} from '../threads/controller.js'
 import type { OverviewSource, ProjectRef } from '../threads/overview.js'
+import { normalizeThreadPaths } from '../threads/paths.js'
 import { threadBrief } from '../threads/prompt.js'
 import {
-	type ThreadRow,
-	type ThreadState,
-	type ThreadsHost,
-	buildThreadTools,
-} from '../threads/tools.js'
+	NEEDS_OVERVIEW,
+	type ThreadEntry,
+	ThreadScheduler,
+	isActive,
+} from '../threads/scheduler.js'
+import { fileThreadStore, threadsFileFor } from '../threads/store.js'
+import { type ThreadRow, type ThreadsHost, buildThreadTools } from '../threads/tools.js'
 import { NamzuCliAgent, type NamzuCliAgentConfig, type RunScope } from './NamzuCliAgent.js'
 import { startActivityLabeler } from './activity-label.js'
 import {
@@ -385,6 +399,13 @@ export interface SubagentRuntimeOptions {
 	 * stops them at the next one. Absent, the runtime offers no thread tools.
 	 */
 	readonly overview?: OverviewSource
+	/** What the host knows about the provider's limits, for threads that wait for one. */
+	readonly threads?: {
+		/** The provider's own reading of when its usage limit lifts, from the host's usage feed. */
+		readonly limitResetAt?: () => number | undefined
+		/** The project's switch for continuing by themselves after a limit lifts; on when absent. */
+		readonly autoContinue?: () => boolean
+	}
 	/**
 	 * Nobody is at this run (exec, print mode, a scheduled job) and its teammates are on. A team then
 	 * runs under the lead's own turn, so the run's token budget, its time limit and its save grace
@@ -461,6 +482,14 @@ export interface SubagentRuntimeOptions {
 	readonly defaultModel?: DelegatedModel
 	/** Process-local defaults; explicit child selections and agent-file effort win. */
 	readonly defaultEffort?: ReasoningEffort
+	/**
+	 * The project's helper choice read again at each launch: the person may change it in the app while
+	 * the conversation is open. It wins over `defaultModel` and `defaultEffort`, which are what it was
+	 * when the conversation opened.
+	 */
+	readonly helperNow?: () =>
+		| { readonly model?: DelegatedModel; readonly effort?: ReasoningEffort }
+		| undefined
 	readonly compactionConfig?: NamzuCliAgentConfig['compactionConfig']
 	/** Aggregate parent-and-descendant limit; absent or zero means unlimited. */
 	readonly tokenBudget?: number
@@ -795,6 +824,18 @@ export interface SubagentRuntime {
 	readonly team?: TeamViewSource
 	/** The thread tools of a project Overview; absent unless the host gave an `overview`. */
 	readonly threadTools?: readonly ToolDefinition[]
+	/**
+	 * What a project thread adds to the row the app draws for its conversation: absent for a child that
+	 * is not a thread. Field names are the app's own (`thread`, `needsYou`, `paused`, `waitingForLimit`,
+	 * `resumesAt`, `worktree`, `paths`, `effort`, `costUsd`).
+	 */
+	threadFields?(viewId: string): ThreadRowFields | undefined
+	/** Threads of the project that have no conversation in this process: waiting ones, and every one after a restart. */
+	threadsWithoutConversation?(): readonly ThreadOnlyRow[]
+	/** Stop a thread by the name its app row carries; false when it has ended or is unknown. */
+	stopThreadNamed?(name: string): boolean
+	/** Pause or resume the thread behind one child; false when the child is not a thread or cannot change. */
+	setThreadPaused?(viewId: string, paused: boolean): Promise<boolean>
 	/**
 	 * Start one agent a workflow script asked for, through the same path, review
 	 * channel, tool roster, sandbox, budget ledger and cancellation as the `Agent`
@@ -1949,7 +1990,9 @@ export async function createSubagentRuntime(
 			: // A file agent that pins its own model keeps it; any other child
 				// of a turn on another model than the session's runs on that one.
 				fileAgent?.model === undefined
-				? ((!forks && requestedModel === undefined ? opts.defaultModel : undefined) ?? inherited)
+				? ((!forks && requestedModel === undefined
+						? (opts.helperNow?.()?.model ?? opts.defaultModel)
+						: undefined) ?? inherited)
 				: undefined
 		let agentId = fileAgent?.name ?? readOnlyType ?? GENERAL_PURPOSE_SUBAGENT
 		const persona = typeof role === 'string' ? role.trim() : ''
@@ -3945,6 +3988,13 @@ export async function createSubagentRuntime(
 		if (shown?.stoppedBy !== undefined) teamRunner?.noteStopped(target.team, target.name)
 		const outcome = teammateOutcome(handle)
 		threadBook.settle(target.name, outcome)
+		void threadScheduler?.settled(target.name, {
+			...outcome,
+			tokens: handle.result?.usage?.totalTokens ?? 0,
+			costUsd: handle.result?.cost?.totalCost ?? 0,
+			// Stopped from the agents list or by the lead, outside the scheduler: the thread ends as stopped.
+			...(shown?.stoppedBy !== undefined ? { stopped: true } : {}),
+		})
 		teamRunner?.turnEnded(target.team, target.name, outcome)
 		void (async () => {
 			const pending = parents.get(target.turnId)
@@ -3960,6 +4010,7 @@ export async function createSubagentRuntime(
 			text: error instanceof Error ? error.message : String(error),
 		}
 		threadBook.settle(target.name, outcome)
+		void threadScheduler?.settled(target.name, outcome)
 		teamRunner?.turnEnded(target.team, target.name, outcome)
 	}
 
@@ -4378,28 +4429,302 @@ export async function createSubagentRuntime(
 	}
 
 	// ─── threads (the Overview of a project) ─────────────────────────────
+	//
+	// The scheduler (see `../threads/scheduler.ts`) owns which thread runs, waits or is held and saves
+	// every change under the project's folder; this block gives it hands: start, wake, interrupt and stop
+	// a teammate, and read a team's state back.
 
-	const threadState = (name: string): ThreadState => {
-		const member = teamView?.members().find((entry) => entry.name === name)
-		if (!member) return 'stopped'
-		if (member.awaitingPlan || member.state === 'waiting') return 'needs-you'
-		if (member.state === 'working') return 'working'
-		if (member.state === 'idle') return 'done'
-		return 'stopped'
+	/** The conversation a deferred start runs under: the Overview's team turn, kept from the last thread tool call. */
+	let leadContext: ToolContext | undefined
+	let leadSession: string | undefined
+	let leadProject: ProjectRef | undefined
+	let threadScheduler: ThreadScheduler | undefined
+	let threadsPaused = false
+	let settingWatch: ReturnType<typeof setInterval> | undefined
+
+	const helperKeyNow = (): string => {
+		const now = opts.helperNow?.()
+		return `${now?.model ? `${now.model.provider}/${now.model.model}` : ''}|${now?.effort ?? ''}`
 	}
-	const threadRows = (): readonly ThreadRow[] =>
-		threadBook.all().map((record) => ({
-			name: record.name,
-			title: record.title,
-			state: threadState(record.name),
-			projectId: record.projectId,
-			startedAt: record.startedAt,
-			...(record.result !== undefined ? { result: record.result } : {}),
-		}))
+
+	const memberState = (name: string) => teamView?.members().find((entry) => entry.name === name)
+	const threadViewOf = (entry: ThreadEntry): ThreadView => {
+		let state: ThreadView['state']
+		if (entry.status === 'running') {
+			const member = memberState(entry.name)
+			state =
+				member && (member.awaitingPlan || member.state === 'waiting') ? 'needs-you' : 'working'
+		} else if (entry.status === 'queued') state = 'queued'
+		else if (entry.status === 'waiting-limit') state = 'waiting-limit'
+		else state = entry.status
+		return viewOf(entry, state, threadScheduler?.describe(entry))
+	}
+	const threadRows = (): readonly ThreadRow[] => {
+		const project = opts.overview?.of()?.id ?? leadProject?.id
+		return (threadScheduler?.all() ?? [])
+			.filter((entry) => project === undefined || entry.projectId === project)
+			.map((entry) => {
+				const view = threadViewOf(entry)
+				return {
+					name: view.name,
+					title: view.title,
+					state: view.state,
+					projectId: view.projectId,
+					startedAt: view.startedAt,
+					...(view.result !== undefined ? { result: view.result } : {}),
+					...(view.note !== undefined ? { note: view.note } : {}),
+				}
+			})
+	}
+
+	const gitFolder = async (): Promise<boolean> => {
+		try {
+			const { execFile } = await import('node:child_process')
+			return await new Promise<boolean>((resolve) => {
+				execFile(
+					'git',
+					['-C', opts.cwd, 'rev-parse', '--is-inside-work-tree'],
+					{ timeout: 10_000, windowsHide: true },
+					(error, stdout) => resolve(!error && stdout.trim() === 'true'),
+				)
+			})
+		} catch {
+			return false
+		}
+	}
+
+	const tellThreads = (text: string): void => {
+		const team = activeTeam()
+		if (team === undefined) return
+		const from = [...(threadScheduler?.all() ?? [])]
+			.reverse()
+			.find((entry) => findTeammate(team, entry.name) !== undefined)?.name
+		if (from === undefined) return
+		showLead(findTeammate(team, from), from, team, 'a note about the threads', text)
+	}
+
+	const launchThread = async (
+		entry: ThreadEntry,
+		how: { readonly worktree: boolean; readonly resume: boolean; readonly text?: string },
+	): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
+		const context = leadContext
+		if (!context || !teamRunner) return { ok: false, error: NEEDS_OVERVIEW }
+		const project: ProjectRef = leadProject ?? { id: entry.projectId, name: entry.projectId }
+		const own =
+			entry.paths.length > 0
+				? `\n\nThe files and folders that are yours to change: ${entry.paths.map((path) => (path === '' ? 'the whole project folder' : path)).join(', ')}. Leave everything else as it is.`
+				: ''
+		const brief = threadBrief(project, entry.title, entry.prompt)
+		const prompt = how.resume ? `${brief}${own}\n\n${how.text ?? ''}`.trim() : `${brief}${own}`
+		const model = entry.model ?? undefined
+		const effort = entry.effort
+		const { name } = entry
+		// A thread that goes on in a checkout of its own keeps the one-piece shape of a teammate in a worktree.
+		const result = await startTeammate(
+			{
+				description: entry.title,
+				name,
+				prompt,
+				...(model !== undefined ? { model } : {}),
+				...(effort !== undefined ? { effort } : {}),
+				...(how.worktree ? { workspace: 'worktree' as const } : {}),
+			},
+			context,
+			{ project: entry.projectId },
+		)
+		if (!result.success)
+			return { ok: false, error: result.error ?? 'The thread could not be started.' }
+		if (entry.followsHelper) threadScheduler?.setHelperKey(name, helperKeyNow())
+		return { ok: true }
+	}
+
+	const ensureThreads = (): ThreadScheduler | undefined => {
+		if (threadScheduler || !opts.overview || closed) return threadScheduler
+		const store = fileThreadStore(threadsFileFor(opts.cwd))
+		threadScheduler = new ThreadScheduler({
+			launch: launchThread,
+			isLive: (name) => {
+				const member = memberState(name)
+				return member !== undefined && member.state !== 'stopped'
+			},
+			async wake(name, text) {
+				if (!teamRunner || leadSession === undefined || !leadContext)
+					return { ok: false, error: 'Threads are unavailable in this session.' }
+				try {
+					await teamTurnFor(leadContext)
+					await teamRunner.send({ leadSessionId: leadSession, from: 'lead', to: name, text })
+				} catch (error) {
+					return { ok: false, error: error instanceof Error ? error.message : String(error) }
+				}
+				return { ok: true }
+			},
+			interrupt: (name) =>
+				leadSession !== undefined ? (teamRunner?.interrupt(leadSession, name) ?? false) : false,
+			stopLive: (name, reason) =>
+				leadSession !== undefined && teamRunner
+					? teamRunner.stop(leadSession, name, reason)
+					: false,
+			isGit: gitFolder,
+			now: () => Date.now(),
+			setTimer: (run, ms) => {
+				const handle = setTimeout(run, Math.min(ms, 2_147_000_000))
+				handle.unref?.()
+				return handle
+			},
+			clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+			...(opts.threads?.limitResetAt ? { limitResetAt: opts.threads.limitResetAt } : {}),
+			...(opts.threads?.autoContinue ? { autoContinue: opts.threads.autoContinue } : {}),
+			tell: tellThreads,
+			store,
+			changed: notifyTeam,
+		})
+		threadScheduler.reload()
+		const known = opts.overview.of()
+		if (known && !unregisterThreads)
+			unregisterThreads = registerThreadsController(controller(known.id))
+		// A turned-off setting stops the threads the next moment, whether or not a tool is called.
+		settingWatch = setInterval(() => {
+			void settingOff()
+		}, 2_000)
+		settingWatch.unref?.()
+		return threadScheduler
+	}
+
+	/** The setting was turned off: every thread that has not ended stops, and the person is told. */
+	const settingOff = async (): Promise<void> => {
+		const scheduler = threadScheduler
+		if (!scheduler || !opts.overview || opts.overview.enabled()) return
+		const stopped = await scheduler.stopAll(
+			'The project overview was turned off, so this thread was stopped.',
+			'The project overview was turned off. Every running thread was stopped and nothing new starts. Turn it on again in Settings, under Experimental; stopped threads stay stopped.',
+		)
+		void stopped
+	}
+
+	const controller = (projectId: string): ThreadsController => ({
+		projectId,
+		list: () =>
+			(threadScheduler?.all() ?? [])
+				.filter((entry) => entry.projectId === projectId)
+				.map(threadViewOf),
+		pause: async (name) =>
+			(await threadScheduler?.pause(name)) ?? { ok: false, error: 'Threads are unavailable.' },
+		resume: async (name) =>
+			threadsPaused
+				? { ok: false, error: 'The project is paused. Resume the project first.' }
+				: ((await threadScheduler?.resume(name)) ?? {
+						ok: false,
+						error: 'Threads are unavailable.',
+					}),
+		restart: async (name) =>
+			threadsPaused
+				? { ok: false, error: 'The project is paused. Resume the project first.' }
+				: ((await threadScheduler?.restart(name)) ?? {
+						ok: false,
+						error: 'Threads are unavailable.',
+					}),
+		stop: async (name) =>
+			(await threadScheduler?.stop(name, undefined)) ?? {
+				ok: false,
+				error: 'Threads are unavailable.',
+			},
+		stopAll: async (reason) =>
+			(await threadScheduler?.stopAll(
+				reason,
+				`${reason} Every thread of this project was stopped.`,
+			)) ?? [],
+		setPaused: async (paused) => {
+			threadsPaused = paused
+			return paused ? ((await threadScheduler?.pauseAll()) ?? []) : []
+		},
+		paused: () => threadsPaused,
+		staleModelThreads: () => {
+			const key = helperKeyNow()
+			return (threadScheduler?.all() ?? [])
+				.filter(
+					(entry) =>
+						entry.projectId === projectId &&
+						entry.followsHelper &&
+						entry.helperKey !== undefined &&
+						entry.helperKey !== key &&
+						entry.status !== 'stopped' &&
+						entry.status !== 'failed',
+				)
+				.map((entry) => entry.name)
+		},
+		applyHelperModel: () => {
+			const names = (threadScheduler?.all() ?? [])
+				.filter(
+					(entry) =>
+						entry.projectId === projectId &&
+						entry.followsHelper &&
+						entry.helperKey !== helperKeyNow() &&
+						entry.status !== 'stopped' &&
+						entry.status !== 'failed',
+				)
+				.map((entry) => entry.name)
+			// Each picks the new choice up at its next start: a running turn is not moved to another model mid-way.
+			for (const name of names) threadScheduler?.setHelperKey(name, helperKeyNow())
+			return names
+		},
+		usage: () => {
+			let tokens = 0
+			let costUsd = 0
+			let turns = 0
+			let threads = 0
+			for (const entry of threadScheduler?.all() ?? []) {
+				if (entry.projectId !== projectId) continue
+				tokens += entry.usage.tokens
+				costUsd += entry.usage.costUsd
+				turns += entry.usage.turns
+				threads += 1
+			}
+			return { tokens, costUsd, turns, threads }
+		},
+	})
+	let unregisterThreads: (() => void) | undefined
+
+	/** Keep what the lead's conversation is, for starts that happen with nobody at a tool call. */
+	const captureLead = (context: ToolContext, project: ProjectRef): void => {
+		leadProject = project
+		const fresh = leadContext === undefined
+		void (async () => {
+			try {
+				const parent = await resolveParent(context.turnId)
+				leadSession = String(parent.sessionId)
+				const turn = await teamTurnFor(context)
+				leadContext = { ...context, turnId: turn, abortSignal: lifetime.signal }
+				if (!unregisterThreads) {
+					unregisterThreads = registerThreadsController(controller(project.id))
+				}
+				if (fresh) await threadScheduler?.overviewOpened()
+			} catch {
+				// No team turn yet: the next thread tool call tries again.
+			}
+		})()
+	}
+
 	const threadsHost: ThreadsHost | undefined = opts.overview
 		? {
-				overview: opts.overview,
-				list: threadRows,
+				// Every gate check also notices a setting that was turned off, and stops what runs.
+				overview: {
+					enabled: () => {
+						const on = opts.overview?.enabled() === true
+						if (!on) void settingOff()
+						return on
+					},
+					of: () => opts.overview?.of(),
+				},
+				list: () => {
+					ensureThreads()
+					void settingOff()
+					return threadRows()
+				},
+				touch(context) {
+					ensureThreads()
+					const project = opts.overview?.of()
+					if (project) captureLead(context, project)
+				},
 				async start(input, project: ProjectRef, context) {
 					const decision = opts.teams?.enabled()
 					if (!decision || !decision.enabled)
@@ -4407,32 +4732,48 @@ export async function createSubagentRuntime(
 							ok: false,
 							error: decision?.text ?? 'Threads are unavailable in this session.',
 						}
+					if (threadsPaused)
+						return {
+							ok: false,
+							error:
+								'This project is paused, so nothing new starts. Ask the person to resume the project.',
+						}
+					const scheduler = ensureThreads()
+					if (!scheduler) return { ok: false, error: 'Threads are unavailable in this session.' }
 					const team = teamRunner?.plannedTeam(
 						String((await resolveParent(context.turnId)).sessionId),
 					)
 					const name = threadBook.nameFor(
 						input.title,
-						(taken) => team !== undefined && findTeammate(team, taken) !== undefined,
+						(taken) =>
+							scheduler.has(taken) ||
+							(team !== undefined && findTeammate(team, taken) !== undefined),
 					)
-					threadBook.add({
+					threadBook.add({ name, title: input.title, projectId: project.id, startedAt: Date.now() })
+					// The first start runs under this very call: keep its context before the scheduler asks for it.
+					const parent = await resolveParent(context.turnId)
+					leadSession = String(parent.sessionId)
+					leadProject = project
+					leadContext = {
+						...context,
+						turnId: await teamTurnFor(context),
+						abortSignal: lifetime.signal,
+					}
+					if (!unregisterThreads)
+						unregisterThreads = registerThreadsController(controller(project.id))
+					const submitted = await scheduler.submit({
 						name,
 						title: input.title,
 						projectId: project.id,
-						startedAt: Date.now(),
+						prompt: input.prompt,
+						...(input.model !== undefined ? { model: input.model } : {}),
+						followsHelper: input.model === undefined,
+						after: input.after ?? [],
+						paths: normalizeThreadPaths(input.paths, opts.cwd),
 					})
-					const result = await startTeammate(
-						{
-							description: input.title,
-							name,
-							prompt: threadBrief(project, input.title, input.prompt),
-							...(input.model !== undefined ? { model: input.model } : {}),
-						},
-						context,
-						{ project: project.id },
-					)
-					if (!result.success) {
+					if (!submitted.ok) {
 						threadBook.remove(name)
-						return { ok: false, error: result.error ?? 'The thread could not be started.' }
+						return { ok: false, error: submitted.error }
 					}
 					const row = threadRows().find((entry) => entry.name === name)
 					return {
@@ -4446,34 +4787,22 @@ export async function createSubagentRuntime(
 						},
 					}
 				},
-				async message(name, text, context) {
-					const runner = teamRunner
-					if (!runner) return { ok: false, error: 'Threads are unavailable in this session.' }
-					const parent = await resolveParent(context.turnId)
-					await teamTurnFor(context)
-					try {
-						await runner.send({
-							leadSessionId: String(parent.sessionId),
-							from: 'lead',
-							to: name,
-							text,
-						})
-					} catch (error) {
-						return { ok: false, error: error instanceof Error ? error.message : String(error) }
-					}
-					return { ok: true }
+				async message(name, text) {
+					const scheduler = ensureThreads()
+					if (!scheduler) return { ok: false, error: 'Threads are unavailable in this session.' }
+					if (threadsPaused)
+						return { ok: false, error: 'This project is paused. Ask the person to resume it.' }
+					return scheduler.message(name, text)
 				},
-				stop(name, reason) {
-					const team = activeTeam()
-					const target = team === undefined ? undefined : findTeammate(team, name)?.owned.teammate
-					if (!target || !teamRunner)
-						return { ok: false, error: `Thread "${name}" has already ended.` }
-					return teamRunner.stop(target.lead, target.name, reason)
-						? { ok: true }
-						: { ok: false, error: `Thread "${name}" has already ended.` }
+				async stop(name, reason) {
+					const scheduler = ensureThreads()
+					if (!scheduler) return { ok: false, error: 'Threads are unavailable in this session.' }
+					return scheduler.stop(name, reason)
 				},
 			}
 		: undefined
+	// A reopened Overview shows the threads it had: those that were running come back as interrupted.
+	if (opts.overview?.enabled() && opts.overview.of()) ensureThreads()
 
 	/**
 	 * A teammate's plan, for the lead's person to read and approve. The tool declares that every call
@@ -4684,6 +5013,9 @@ export async function createSubagentRuntime(
 			// save what they have first, as it does for any other child.
 			await saveTeammatesBeforeStop()
 			teamRunner?.close()
+			if (settingWatch !== undefined) clearInterval(settingWatch)
+			threadScheduler?.close()
+			unregisterThreads?.()
 			for (const off of hookedLists.values()) off()
 			hookedLists.clear()
 			lifetime.abort()
@@ -4819,6 +5151,41 @@ export async function createSubagentRuntime(
 		teammateAsking: (request) => teammateAsking(request),
 		...(teamView ? { team: teamView } : {}),
 		...(threadsHost ? { threadTools: buildThreadTools(threadsHost) } : {}),
+		threadFields: (viewId) => {
+			const teammate = conversations.get(viewId)?.teammate
+			if (!teammate) return undefined
+			const entry = threadScheduler?.all().find((item) => item.name === teammate.name)
+			return entry ? threadRowFields(entry, threadViewOf(entry)) : undefined
+		},
+		threadsWithoutConversation: () => {
+			const named = new Set<string>()
+			for (const owned of conversations.values())
+				if (owned.teammate) named.add(normalizeAgentName(owned.teammate.name))
+			const project = opts.overview?.of()?.id ?? leadProject?.id
+			return (threadScheduler?.all() ?? [])
+				.filter(
+					(entry) =>
+						!named.has(normalizeAgentName(entry.name)) &&
+						(project === undefined || entry.projectId === project),
+				)
+				.map((entry) => threadOnlyRow(entry, threadViewOf(entry)))
+		},
+		stopThreadNamed: (name) => {
+			const entry = threadScheduler?.get(name)
+			if (!entry || !threadScheduler || !isActive(entry.status)) return false
+			void threadScheduler.stop(name, undefined)
+			return true
+		},
+		setThreadPaused: async (viewId, paused) => {
+			const teammate = viewId.startsWith(THREAD_ONLY_PREFIX)
+				? { name: viewId.slice(THREAD_ONLY_PREFIX.length) }
+				: conversations.get(viewId)?.teammate
+			const entry = teammate && threadScheduler?.all().find((item) => item.name === teammate.name)
+			if (!entry || !threadScheduler) return false
+			if (paused) return (await threadScheduler.pause(entry.name)).ok
+			if (threadsPaused) return false
+			return (await threadScheduler.resume(entry.name)).ok
+		},
 		launchWorkflowAgent,
 		close,
 	}
@@ -5203,8 +5570,14 @@ function buildDefinition(
 				...(webSearch ? { webSearch } : {}),
 				...(selection?.effort ||
 				file?.effort ||
-				(inheritedPrompt === undefined && opts.defaultEffort)
-					? { effort: selection?.effort ?? file?.effort ?? opts.defaultEffort }
+				(inheritedPrompt === undefined && (opts.helperNow?.()?.effort ?? opts.defaultEffort))
+					? {
+							effort:
+								selection?.effort ??
+								file?.effort ??
+								opts.helperNow?.()?.effort ??
+								opts.defaultEffort,
+						}
 					: {}),
 				toolsets: resolvedToolsets,
 				systemPrompt: [

@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
+import { runningLabel } from '../shared/project-threads.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
 import {
@@ -48,6 +49,7 @@ import {
 	projectCardModel,
 } from './project-row-model.js'
 import { openProjectSettings } from './project-settings-open.js'
+import { useRunningThreads } from './project-thread-counts.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
@@ -1134,6 +1136,7 @@ function OverviewRow({
 	checkbox: RowCheckbox
 }) {
 	const { view, exists } = overviewRowFor(project.id, rows)
+	const running = useRunningThreads(project.id)
 	return (
 		<ul
 			aria-label={`${project.name} overview`}
@@ -1148,6 +1151,7 @@ function OverviewRow({
 				onClick={() => onOpen?.(project.id)}
 				checkbox={exists ? checkbox(view) : undefined}
 				hideAge
+				stateText={runningLabel(running)}
 			/>
 		</ul>
 	)

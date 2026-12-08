@@ -961,6 +961,8 @@ export class Operator {
 			projectContext?: (projectId: string) => {
 				brief?: string
 				helper?: { model: string; effort?: string }
+				/** False when the project asked threads not to continue by themselves after a limit lifts. */
+				autoContinue?: boolean
 			}
 			/** The conversations some open window is showing right now. */
 			viewedConversations?: () => ReadonlySet<string>
@@ -4107,7 +4109,7 @@ export class Operator {
 	): Promise<void> {
 		const read = this.options.projectContext
 		if (!read || !client.supportsProjectContext()) return
-		const { brief, helper } = read(projectId)
+		const { brief, helper, autoContinue } = read(projectId)
 		const overviewId =
 			overviewSessionId ??
 			[...this.conversations.values()].find(
@@ -4118,14 +4120,16 @@ export class Operator {
 			overviewId && project
 				? { sessionId: overviewId, projectId, projectName: project.view.name }
 				: undefined
-		if (!brief && !helper && !overview && !this.contextSent.has(projectId)) return
+		const held = autoContinue === false
+		if (!brief && !helper && !overview && !held && !this.contextSent.has(projectId)) return
 		try {
 			await client.request('namzu/project/context', {
 				...(brief ? { brief } : {}),
 				...(helper ? { helper } : {}),
 				...(overview ? { overview } : {}),
+				...(held ? { autoContinue: false } : {}),
 			})
-			if (brief || helper || overview) this.contextSent.add(projectId)
+			if (brief || helper || overview || held) this.contextSent.add(projectId)
 			else this.contextSent.delete(projectId)
 		} catch (error) {
 			this.diagnostics?.record('ipc_failed', { operation: 'namzu/project/context', error })
@@ -11070,6 +11074,24 @@ export class Operator {
 			sessionId: session.runtimeSessionId,
 			childSessionId,
 		})
+	}
+	/** Pauses or resumes one thread of a project's Overview; the answer says where the thread stands now. */
+	async setThreadPaused(sessionId: string, childSessionId: string, paused: boolean) {
+		if (!this.agentSupport(sessionId) || !this.session(sessionId).client.agentPause)
+			throw new Error('Pausing a thread is unavailable.')
+		const session = this.session(sessionId)
+		const answer = (await session.client.request('namzu/agents/pause', {
+			sessionId: session.runtimeSessionId,
+			childSessionId,
+			paused,
+		})) as { changed?: boolean; paused?: boolean }
+		if (answer.changed !== true)
+			throw new Error(
+				paused
+					? 'That thread could not be paused.'
+					: 'That thread could not be resumed. The project may be paused.',
+			)
+		return { paused: answer.paused === true }
 	}
 	agentMessageSupport(sessionId: string): boolean {
 		return this.agentSupport(sessionId) && this.session(sessionId).client.agentMessage

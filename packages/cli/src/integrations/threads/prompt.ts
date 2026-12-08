@@ -16,11 +16,11 @@ export interface OverviewRule {
 export const OVERVIEW_RULES: readonly OverviewRule[] = [
 	{
 		id: 'one-thread-per-piece',
-		text: 'Start one thread for each independent piece of work with start_thread, and run independent ones side by side. Answer questions, summaries and small lookups yourself; do the work yourself only when it is small.',
+		text: 'Start one thread for each independent piece of work with start_thread, and run independent ones side by side: a thread that needs another’s result names it in `after`, every other one starts at once and nothing limits how many. If the provider’s limit is reached the threads wait and continue by themselves; do not start them again. Answer questions, summaries and small lookups yourself; do the work yourself only when it is small.',
 	},
 	{
 		id: 'no-shared-files',
-		text: 'Never run two threads on the same files at once. Tell each thread which files or folders are its own, and start a second one on the same files only after the first has finished.',
+		text: 'Never run two threads on the same files at once. Name the files or folders each thread will change in `paths`: the host gives a second thread on the same files a worktree of its own, or holds it until the first has finished, so say what is yours honestly.',
 	},
 	{
 		id: 'report-unasked',
@@ -51,7 +51,7 @@ export function overviewPrompt(project: Pick<ProjectRef, 'name'>): string {
 		'',
 		...OVERVIEW_RULES.map((rule) => `- ${rule.text}`),
 		'',
-		'Tools: start_thread, message_thread, list_threads, read_thread, stop_thread. A thread works in the background and its result reaches you when it finishes; read_thread shows it again.',
+		'Tools: start_thread, message_thread, list_threads, read_thread, stop_thread. A thread works in the background and its result reaches you when it finishes; read_thread shows it again. A thread the person paused, or that was interrupted by a restart, is theirs to resume: do not message it or start it again.',
 	].join('\n')
 }
 
