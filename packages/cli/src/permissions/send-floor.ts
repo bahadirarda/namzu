@@ -1892,9 +1892,43 @@ function setsPositionalArguments(command: ShellCommand): boolean {
 }
 
 /**
- * The line without the here-document bodies a command writes to a file (`cat > make.py <<'PY' … PY`).
- * Such a body is the file's content, not a command the line runs: what a script mentions is for the person
- * who is asked about the script to read, not a reason to refuse the line as if it ran the CLI itself.
+ * Whether a command hands its standard input to git or gh as the text of a message: `git commit -F -`,
+ * `git tag -F -`, `gh pr create --body-file -`, `gh pr edit` and `gh issue create` the same. The program
+ * is `git` or `gh` spelled plainly; every other word of the command is still read as it always is.
+ */
+function readsMessageFromStdin(command: ShellCommand): boolean {
+	const own = command.words.slice(command.assignments)
+	const head = own[0]
+	if (!head || head.expands || (head.value !== 'git' && head.value !== 'gh')) return false
+	const rest = own.slice(1)
+	if (rest.some((word) => word.expands)) return false
+	const values = rest.map((word) => word.value)
+	const stdinFlag = (flags: readonly string[]) =>
+		values.some(
+			(value, index) =>
+				(flags.includes(value) && values[index + 1] === '-') ||
+				flags.some((flag) => value === `${flag}=-` || (flag.length === 2 && value === `${flag}-`)),
+		)
+	if (head.value === 'git') {
+		// `git -C dir -c key=value commit`: the options git takes before its verb.
+		let at = 0
+		while (values[at] === '-C' || values[at] === '-c') at += 2
+		if (values[at] !== 'commit' && values[at] !== 'tag') return false
+		return stdinFlag(['-F', '--file'])
+	}
+	const verb = `${values[0] ?? ''} ${values[1] ?? ''}`
+	if (verb !== 'pr create' && verb !== 'pr edit' && verb !== 'issue create') return false
+	return stdinFlag(['-F', '--body-file'])
+}
+
+/**
+ * The line without the here-document bodies that are only text: a body a command writes to a file
+ * (`cat > make.py <<'PY' … PY`), and a body in a quoted here-document that `git commit -F -` and its kin
+ * read as a message. Such a body is the file's or the message's content, not a command the line runs:
+ * what it mentions is for the person who is asked about the line to read, not a reason to refuse the
+ * line as if it ran the CLI itself. A quoted delimiter means nothing in the body is expanded; an
+ * unquoted one keeps its body in the reading. A message body that occurs twice in the line is left in, since
+ * the second copy might be a command and the text cannot say which was the here-document.
  */
 function withoutWrittenHeredocs(line: string, commands: readonly ShellCommand[]): string {
 	let text = line
@@ -1902,11 +1936,14 @@ function withoutWrittenHeredocs(line: string, commands: readonly ShellCommand[])
 		const writes =
 			command.redirections.some((r) => /^(?:&?>>?|>\|)$/.test(r.operator)) ||
 			commandName(command.words[command.assignments]?.value ?? '') === 'tee'
-		if (!writes) continue
+		const message = readsMessageFromStdin(command)
+		if (!writes && !message) continue
 		for (const redirection of command.redirections) {
-			if (/^<<-?$/.test(redirection.operator) && redirection.body) {
-				text = text.replace(redirection.body, '')
-			}
+			if (!/^<<-?$/.test(redirection.operator) || !redirection.body) continue
+			// A message body is text only when nothing in it is expanded.
+			if (!writes && !redirection.target.quoted) continue
+			if (!writes && text.indexOf(redirection.body) !== text.lastIndexOf(redirection.body)) continue
+			text = text.replace(redirection.body, '')
 		}
 	}
 	return text
