@@ -18,10 +18,10 @@
 	font-size: var(--text-small);
 	color: #c0392b;
 }
-.extension-dialog {
+.dialog-popup.extension-dialog {
 	width: min(640px, 100%);
 }
-.extension-dialog[data-wide] {
+.dialog-popup.extension-dialog[data-wide] {
 	width: min(820px, 100%);
 }
 .extension-dialog-scroll {
