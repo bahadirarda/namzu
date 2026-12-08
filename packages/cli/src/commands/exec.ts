@@ -918,6 +918,7 @@ async function execPrint(
 	})
 	/** Auto mode got no verdict three times in a row and the kernel ended the turn. */
 	let autoModeStopped = false
+	const reviewFailuresSaid = new Set<string>()
 	const turnOptions = {
 		signal: turnAbort.signal,
 		...(extraSystem ? { extraSystem } : {}),
@@ -933,8 +934,18 @@ async function execPrint(
 		},
 		// With nobody to ask, a run of blocks already ends the turn with its
 		// reason; a run of answers with no verdict is said here.
-		onAutoModeLimit: (event: { readonly limit: string }) => {
+		onAutoModeLimit: (event: { readonly limit: string; readonly reason?: string }) => {
 			if (event.limit === 'unavailable') autoModeStopped = true
+			// Each check that could not run is said once, in one plain line, so a
+			// reply that never comes is not a silent one. The call itself is refused
+			// with the same reason (nobody is here to ask).
+			if (event.limit === 'failed' && event.reason !== undefined) {
+				const line = `auto mode could not run its safety review: ${event.reason}`
+				if (!reviewFailuresSaid.has(line)) {
+					reviewFailuresSaid.add(line)
+					ctx.formatter.info(line)
+				}
+			}
 		},
 	}
 	// Only the first turn carries words the person typed; the report turns after a

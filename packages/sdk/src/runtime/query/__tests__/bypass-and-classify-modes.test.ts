@@ -704,6 +704,29 @@ describe('a classifier that gives no verdict', () => {
 		})
 	})
 
+	it('tells the host on every check that could not run, whether a person can be asked or not', async () => {
+		const reason = 'the safety check could not be completed, so the action was not run'
+		const nobody = vi.fn()
+		const { classifier } = scripted(() => noVerdict())
+		await createReviewHandler({
+			mode: 'classify',
+			classifier,
+			registry,
+			onClassifierCheckFailed: nobody,
+		})(review(bash('npm run build')))
+		expect(nobody).toHaveBeenCalledWith({ reason, asking: false })
+
+		const someone = vi.fn()
+		await createReviewHandler({
+			mode: 'classify',
+			classifier,
+			prompt: approve(),
+			registry,
+			onClassifierCheckFailed: someone,
+		})(review(bash('npm run build')))
+		expect(someone).toHaveBeenCalledWith({ reason, asking: true })
+	})
+
 	it('asks the person instead when the check cannot be completed, and says why', async () => {
 		const onClassifierFellBack = vi.fn()
 		const onClassifierUnavailable = vi.fn()

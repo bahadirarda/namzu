@@ -1,5 +1,12 @@
 # Changelog
 
+## 85.2.0
+
+### Minor Changes
+
+- 0287125: Auto mode no longer refuses every write and command when the review model rejects a request parameter. With an OpenAI main model the review model (gpt-5-nano) answered HTTP 400 "Unsupported parameter: 'stop'", so every check failed and the turn ended with no reply. The review request is now resent without the parameter the provider names (`stop`, `temperature`, `top_p`, `top_k`) and remembered for that model; other models still receive them as before. When a review cannot run for any provider error, `namzu exec` also prints one line, "auto mode could not run its safety review: <reason>", instead of ending silently. The review policy gains an optional `onClassifierCheckFailed` hook; nothing existing changes, so no action is needed.
+- 410bb7c: A shell command's result now says more. A command whose non-zero exit is an answer (`grep` finding nothing, `diff` finding a difference) ends its text with `[Exit code 1: No matches found]` instead of a bare `(no output)`; exit 0 is unchanged. A command ended by a signal reads `Command was killed by SIGTERM` (for `SIGKILL`, `possibly out of memory`) and no longer carries the doubled `Command failed: Command failed:` prefix. A background job that prints past its output file cap is now stopped, process tree included, and its exit notice says `was stopped: it printed more than 256 MiB`. New optional `NAMZU_BASH_BACKGROUND_TIMEOUT_MS` (off by default) stops a background command after that many milliseconds and names the limit in the exit notice; `StartJobParams.timeoutMs` does the same for one job. The background start messages tell the model not to start a second copy while one runs. If you parse the text of a bash result, expect the extra exit-code line; the structured `data` and `facts` are as before. A job that used to keep running past the output cap now stops: write large output to a file you own instead.
+
 ## 85.1.0
 
 ### Minor Changes

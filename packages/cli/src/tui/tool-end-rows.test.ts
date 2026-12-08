@@ -112,6 +112,14 @@ describe('a shell command folds into the line only when it ended well', () => {
 		).toBeDefined()
 	})
 
+	it("keeps the answer in the transcript when the model's text adds an exit line", () => {
+		const answered = row({
+			output: '(no output)\n[Exit code 1: No matches found]',
+			shell: { stdout: [], stderr: [], failed: false, note: 'No matches found' },
+		})
+		expect(answered?.detail).toEqual(['Bash(npm test)', 'No matches found'])
+	})
+
 	it('a failed command is its own red row and does not fold', () => {
 		const failed = row({ shell: { ...shell, failed: true, status: 'Exit code 3' } })
 		expect(failed?.group).toBeUndefined()

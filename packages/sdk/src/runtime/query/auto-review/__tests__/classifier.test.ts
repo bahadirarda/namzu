@@ -7,6 +7,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ProviderRequestError } from '../../../../provider/errors.js'
 import { SIDE_REQUEST_REASONING_HEADROOM } from '../../../../provider/side-request-reasoning.js'
 import { testToolset } from '../../../../test-support/toolset.js'
 import { BashTool } from '../../../../tools/builtins/bash.js'
@@ -308,6 +309,43 @@ describe('what is sent', () => {
 })
 
 describe('failing closed', () => {
+	it('still reviews on a model that refuses stop sequences: the first pass is resent without them', async () => {
+		const requests: ChatCompletionParams[] = []
+		const provider: LLMProvider = {
+			id: 'strict',
+			name: 'Strict',
+			chatStream(params: ChatCompletionParams): AsyncIterable<StreamChunk> {
+				requests.push(params)
+				return (async function* () {
+					if (params.stop !== undefined) {
+						throw new ProviderRequestError({
+							kind: 'bad_request',
+							providerId: 'strict',
+							status: 400,
+							detail: "Unsupported parameter: 'stop' is not supported with this model.",
+							providerCode: 'unsupported_parameter',
+						})
+					}
+					yield {
+						id: 'r',
+						delta: { content: '<verdict>allow</verdict>' },
+						finishReason: 'stop',
+						usage: {
+							promptTokens: 1,
+							completionTokens: 1,
+							totalTokens: 2,
+							cachedTokens: 0,
+							cacheWriteTokens: 0,
+						},
+					}
+				})()
+			},
+		}
+		const classifier = createAutoReviewClassifier({ provider, model: 'strict-model' })
+		expect(await review(classifier)).toMatchObject({ verdict: 'allow', stage: 1 })
+		expect(requests.map((r) => r.stop !== undefined)).toEqual([true, false])
+	})
+
 	it('blocks when the provider fails for good', async () => {
 		const { classifier, requests } = make([new ProviderError({ code: 'auth', message: 'bad key' })])
 		const decision = await review(classifier)

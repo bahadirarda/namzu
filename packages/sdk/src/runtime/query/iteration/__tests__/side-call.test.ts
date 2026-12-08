@@ -140,3 +140,67 @@ describe('top_k in the repair', () => {
 		expect(classifyRequestRejection(error('top_k is not supported'), params)).toBeNull()
 	})
 })
+
+describe('stop sequences in the repair', () => {
+	const OPENAI_WORDING =
+		'{"error":{"message":"Unsupported parameter: \'stop\' is not supported with this model.","type":"invalid_request_error","code":"unsupported_parameter","param":"stop"}}'
+	const withStop: ChatCompletionParams = { ...params, stop: ['</verdict>'] }
+
+	function stopRefusingProvider(detail: string) {
+		const requests: ChatCompletionParams[] = []
+		const fake = {
+			id: 'fake',
+			name: 'Fake',
+			async *chatStream(p: ChatCompletionParams): AsyncIterable<StreamChunk> {
+				requests.push(p)
+				if (p.stop !== undefined) {
+					throw new ProviderRequestError({
+						kind: 'bad_request',
+						providerId: 'fake',
+						status: 400,
+						detail,
+						providerCode: 'unsupported_parameter',
+					})
+				}
+				yield { id: 'm', delta: { content: 'ok' }, finishReason: 'stop', usage: USAGE }
+			},
+		} as unknown as LLMProvider
+		return { fake, requests }
+	}
+
+	it('resends without stop on a model family that refuses it, and keeps the temperature', async () => {
+		const { fake, requests } = stopRefusingProvider(OPENAI_WORDING)
+		const response = await collectChatCompletion(chatStreamWithSamplingRepair(fake, withStop))
+		expect(response.message.content).toBe('ok')
+		expect(requests.map((r) => r.stop)).toEqual([['</verdict>'], undefined])
+		expect(requests.map((r) => r.temperature)).toEqual([0, 0])
+	})
+
+	it('remembers it for later calls to that model only', async () => {
+		const { fake, requests } = stopRefusingProvider(OPENAI_WORDING)
+		await collectChatCompletion(chatStreamWithSamplingRepair(fake, withStop))
+		await collectChatCompletion(chatStreamWithSamplingRepair(fake, withStop))
+		await collectChatCompletion(chatStreamWithSamplingRepair(fake, { ...withStop, model: 'm-2' }))
+		expect(requests.map((r) => r.stop !== undefined)).toEqual([true, false, false, true, false])
+	})
+
+	it('sends stop untouched to a family that accepts it', async () => {
+		const { fake, requests } = strictProvider([], '')
+		await collectChatCompletion(chatStreamWithSamplingRepair(fake, withStop))
+		expect(requests).toHaveLength(1)
+		expect(requests[0]?.stop).toEqual(['</verdict>'])
+	})
+
+	it('is not read from a request that never sent it', () => {
+		const rejection = classifyRequestRejection(
+			new ProviderRequestError({
+				kind: 'bad_request',
+				providerId: 'fake',
+				status: 400,
+				detail: OPENAI_WORDING,
+			}),
+			params,
+		)
+		expect(rejection).toBeNull()
+	})
+})

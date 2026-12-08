@@ -45,6 +45,7 @@ export type RejectedParameter =
 	| 'temperature'
 	| 'topP'
 	| 'topK'
+	| 'stop'
 	| 'responseFormat'
 
 export interface MediaRemoval {
@@ -117,6 +118,7 @@ const PARAMETER_NAMES: Record<RejectedParameter, string> = {
 	temperature: 'temperature',
 	topP: 'top[_ ]?p',
 	topK: 'top[_ ]?k',
+	stop: '(?:stop|stop[_ ]sequences?)',
 	responseFormat:
 		'(?:response_format|output_config(?:\\.format)?|json_schema|json_object|structured\\s+output)',
 }
@@ -168,6 +170,7 @@ function rejectedParameters(
 		temperature: params.temperature !== undefined,
 		topP: params.topP !== undefined,
 		topK: params.topK !== undefined,
+		stop: params.stop !== undefined,
 		responseFormat: params.responseFormat !== undefined,
 	} satisfies Record<RejectedParameter, boolean>
 	const found: RejectedParameter[] = []
@@ -745,6 +748,7 @@ function withoutParameters(
 	if (names.has('temperature')) next.temperature = undefined
 	if (names.has('topP')) next.topP = undefined
 	if (names.has('topK')) next.topK = undefined
+	if (names.has('stop')) next.stop = undefined
 	if (names.has('responseFormat')) next.responseFormat = undefined
 	return next
 }
@@ -762,7 +766,7 @@ function isHandledElsewhere(error: unknown, params: ChatCompletionParams): boole
 }
 
 /**
- * Which of `temperature`, `top_p` and `top_k` a provider refused on this
+ * Which of `temperature`, `top_p`, `top_k` and `stop` a provider refused on this
  * request, from the same reading of its rejection the main turn uses. Empty
  * for any other failure, so a caller can strip exactly these and nothing else.
  */
@@ -772,7 +776,9 @@ export function rejectedSamplingParameters(
 ): RejectedParameter[] {
 	const rejection = classifyRequestRejection(error, params)
 	if (rejection?.kind !== 'parameter') return []
-	return rejection.parameters.filter((name) => (SAMPLING as readonly string[]).includes(name))
+	return rejection.parameters.filter(
+		(name) => name === 'stop' || (SAMPLING as readonly string[]).includes(name),
+	)
 }
 
 /** The request without the named sampling parameters. */

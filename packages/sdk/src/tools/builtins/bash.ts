@@ -134,14 +134,27 @@ export const COMMAND_HAS_NO_INPUT =
  */
 export function backgroundStartedMessage(jobId: string, outputFile: string | undefined): string {
 	if (outputFile === undefined) {
-		return `Command running in background with ID: ${jobId}. You will be notified when it completes; do not poll while waiting.`
+		return `Command running in background with ID: ${jobId}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting.`
 	}
-	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`
+	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`
+}
+
+/**
+ * The one line a judged non-zero exit adds to what the model reads, so a
+ * `grep` that matched nothing is not an unexplained "(no output)".
+ */
+export function exitCodeLine(exitCode: number, note: string | undefined): string {
+	return note ? `[Exit code ${exitCode}: ${note}]` : `[Exit code ${exitCode}]`
+}
+
+/** What the model reads when a signal ended the command. */
+export function killedBySignalMessage(signal: string): string {
+	return `Command was killed by ${signal}${signal === 'SIGKILL' ? ' (possibly out of memory)' : ''}`
 }
 
 export function movedToBackgroundMessage(jobId: string, timeoutMs: number): string {
 	const seconds = Math.max(1, Math.round(timeoutMs / 1000))
-	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
 }
 
 /**
@@ -163,7 +176,7 @@ export function handedOffMessage(jobId: string, reason: 'user' | 'message' | 'in
 			: reason === 'message'
 				? 'so a message from the person could reach you'
 				: 'because the person interrupted the turn'
-	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
 }
 
 const inputSchema = z.object({
@@ -209,7 +222,7 @@ const inputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			'Start the command as a background job and return its id at once. You are told when it exits; do not poll. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. Use this parameter, not `cmd &`, which is not a registered job. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
+			'Start the command as a background job and return its id at once. You are told when it exits; do not poll. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. Use this parameter, not `cmd &`, which is not a registered job. Port in use: stop its listener first. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
 		),
 	dangerously_disable_sandbox: z
 		.boolean()
@@ -714,7 +727,7 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
  */
 export const HELD_OUTPUT_GRACE_MS = 1500
 
-const BASH_DESCRIPTION = `Runs a command line in the execution shell named in the system context and returns stdout/stderr. The working directory persists between calls, but shell state does not. Keep your working directory by using absolute paths, \`workdir\` or a folder flag (\`git -C\`, \`--filter\`), not \`cd\`; use \`cd\` only when the user asks. A call starts where the last \`cd\` left the shell, so never \`cd\` to the folder you are in, and never put \`cd <folder> &&\` before git: the compound asks for approval. Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+const BASH_DESCRIPTION = `Runs a command line in the execution shell named in the system context and returns stdout/stderr. The working directory persists between calls, but shell state does not. Keep your working directory by using absolute paths, \`workdir\` or a folder flag (\`git -C\`, \`--filter\`), not \`cd\`; use \`cd\` only when the user asks. A call starts where the last \`cd\` left the shell, so never \`cd\` to the folder you are in, and never put \`cd <folder> &&\` before git: the compound asks for approval. Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BashToolBase = defineTool({
 	name: 'bash',
@@ -1037,9 +1050,11 @@ const BashToolBase = defineTool({
 			const judged = result.timedOut ? undefined : judgeExit(input.command, result.exitCode)
 			const answered =
 				judged !== undefined && !judged.isError && result.attribution?.kind !== 'runner-failure'
+			const exitLine =
+				answered && result.exitCode !== 0 ? exitCodeLine(result.exitCode, judged?.note) : ''
 			return {
 				success: answered,
-				output: output || '(no output)',
+				output: [output || '(no output)', exitLine].filter(Boolean).join('\n'),
 				data: {
 					exitCode: result.exitCode,
 					...(judged?.note ? { exitNote: judged.note } : {}),
@@ -1300,7 +1315,17 @@ const BashToolBase = defineTool({
 
 			return {
 				success: answered,
-				output: withResetNotice(output || '(no output)', reset),
+				output: withResetNotice(
+					[
+						output || '(no output)',
+						answered && exitCode !== undefined && exitCode !== 0
+							? exitCodeLine(exitCode, judged?.note)
+							: '',
+					]
+						.filter(Boolean)
+						.join('\n'),
+					reset,
+				),
 				data: {
 					...(exitCode !== undefined ? { exitCode } : {}),
 					...(judged?.note ? { exitNote: judged.note } : {}),
@@ -1321,7 +1346,11 @@ const BashToolBase = defineTool({
 						? `Command timed out after ${input.timeout}ms. Any output it produced before the deadline is above.`
 						: exitCode !== undefined
 							? `Command exited with code ${exitCode}`
-							: `Command failed: ${failure.message}`,
+							: failure.message.startsWith('Command failed')
+								? failure.signal
+									? killedBySignalMessage(failure.signal)
+									: failure.message
+								: `Command failed: ${failure.message}`,
 				facts: commandFacts({
 					command: input.command,
 					...(exitCode !== undefined ? { exitCode } : {}),
