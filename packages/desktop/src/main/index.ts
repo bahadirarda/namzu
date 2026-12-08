@@ -243,6 +243,7 @@ import {
 import { RecordingHost } from './recording/host.js'
 import { RecordingQuitGuard } from './recording/quit-guard.js'
 import { readRecordingStart } from './recording/start-options.js'
+import { announceRecordingTheme } from './recording/windows.js'
 import { recoveryCardPage, recoveryCardUrl } from './recovery-card.js'
 import { selectRendererPage } from './renderer-page.js'
 import {
@@ -688,7 +689,13 @@ function applyHeardAppearance(): void {
 	if (process.platform !== 'win32' && process.platform !== 'linux') return
 	for (const window of BrowserWindow.getAllWindows()) {
 		if (window.isDestroyed()) continue
-		window.setTitleBarOverlay(windowCaptionColors(heardAppearance, windowScrims.get(window) ?? 0))
+		// A small window with no caption buttons of its own (the recording chooser and pill) has no overlay
+		// to repaint, and Electron throws for it; the main windows are the ones this is for.
+		try {
+			window.setTitleBarOverlay(windowCaptionColors(heardAppearance, windowScrims.get(window) ?? 0))
+		} catch {
+			// Nothing to repaint on this window.
+		}
 	}
 }
 const windowScrims = new WeakMap<BrowserWindow, number>()
@@ -3278,6 +3285,7 @@ function register(): void {
 		// as the source would pin `prefers-color-scheme` and `System` could not see the device change.
 		heardAppearanceSetting = setting
 		nativeTheme.themeSource = setting
+		announceRecordingTheme()
 		applyHeardAppearance()
 	})
 	// The device changed between light and dark while `System` is chosen: repaint the window buttons.
