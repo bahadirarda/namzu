@@ -74,3 +74,16 @@ test("posix: comparison stays exact", () => {
 		comparablePath("/tmp/a", "linux"),
 	);
 });
+
+test("windows: a sibling folder sharing the temporary folder's prefix is refused", () => {
+	assert.ok(!isOwnedTestRoot(`${tmp}X\\nz-onExT1`, tmp, "win32"));
+	assert.ok(!isOwnedTestRoot(`${tmp}\\..\\TempX\\nz-onExT1`, tmp, "win32"));
+});
+
+test("windows: a UNC temporary folder matches only itself", () => {
+	const unc = "\\\\server\\share\\Temp";
+	assert.ok(isOwnedTestRoot(`${unc}\\nz-onExT1`, unc, "win32"));
+	assert.ok(isOwnedTestRoot("//SERVER/share/temp/nz-onExT1", unc, "win32"));
+	assert.ok(!isOwnedTestRoot("\\\\server\\share\\TempX\\nz-onExT1", unc, "win32"));
+	assert.ok(!isOwnedTestRoot(`${tmp}\\nz-onExT1`, unc, "win32"));
+});
