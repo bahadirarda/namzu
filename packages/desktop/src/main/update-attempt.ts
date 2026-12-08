@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { basename, join } from 'node:path'
 import { renameResilientSync } from '@namzu/sdk'
+import { type Holder, parseHolders } from './update-quiesce.js'
 
 /** What the app writes just before it hands over to the installer, and reads on its next start. */
 export interface UpdateAttempt {
@@ -18,6 +19,8 @@ export interface UpdateAttempt {
 	at: number
 	/** Conversations under the Namzu home when the app handed over. */
 	sessions?: number
+	/** Who kept the switch from happening, when the app itself found out (a number and a role each). */
+	holders?: Holder[]
 }
 
 export const updateAttemptFile = 'update-attempt.json'
@@ -61,6 +64,7 @@ export function readUpdateAttempt(dir: string): UpdateAttempt | undefined {
 			to: parsed.to,
 			at: parsed.at,
 			...(typeof parsed.sessions === 'number' ? { sessions: parsed.sessions } : {}),
+			...(parseHolders(parsed.holders).length > 0 ? { holders: parseHolders(parsed.holders) } : {}),
 		}
 	} catch {
 		return undefined
@@ -71,16 +75,22 @@ export function clearUpdateAttempt(dir: string): void {
 	rmSync(join(dir, updateAttemptFile), { force: true })
 }
 
+/** A record of a failed attempt older than this is told no more: the next check starts afresh. */
+export const staleAttemptMs = 24 * 60 * 60 * 1000
+
 /**
  * What the last hand-over came to. `failed`: the installer ran (or never ran) and the app is still
- * older than the version it was handed. `done`: the new version is running. `none`: no record.
+ * older than the version it was handed. `done`: the new version is running. `stale`: a failure
+ * from more than a day ago, which is cleared instead of shown at every start. `none`: no record.
  */
 export function judgeUpdateAttempt(
 	attempt: UpdateAttempt | undefined,
 	currentVersion: string,
-): 'none' | 'failed' | 'done' {
+	now: number = Date.now(),
+): 'none' | 'failed' | 'done' | 'stale' {
 	if (!attempt) return 'none'
-	return compareVersions(currentVersion, attempt.to) < 0 ? 'failed' : 'done'
+	if (compareVersions(currentVersion, attempt.to) >= 0) return 'done'
+	return now - attempt.at > staleAttemptMs ? 'stale' : 'failed'
 }
 
 /** Conversations kept under `<home>/projects/<folder>/<session>`; a count, never a read of their content. */
