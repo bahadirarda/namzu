@@ -1378,6 +1378,31 @@ describe('filling a text box the value call did not change', () => {
 		await w.adapter.dispose()
 	})
 
+	it('sends no key when the front window cannot be read', async () => {
+		const w = window(page(composer()), { foreground: ladder(async () => undefined) })
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(names(w.calls)).toEqual(['set_value', 'click'])
+		await w.adapter.dispose()
+	})
+
+	it('stops typing when another window takes the focus part-way', async () => {
+		const reads: string[] = ['0x64', '0x64', '0x999']
+		const w = window(page(composer()), {
+			foreground: ladder(async () => reads.shift() ?? '0x999'),
+		})
+		const outcome = await act(w, 'first\nsecond')
+		expect(outcome).toMatchObject({
+			ok: false,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+		expect(outcome.detail).toMatch(/focus left/)
+		expect(w.calls.filter((call) => call.name === 'type_text')).toHaveLength(1)
+		expect(keys(w.calls)).toEqual([['ctrl', 'a']])
+		await w.adapter.dispose()
+	})
+
 	it('shows a hint as an empty box, not as its content', async () => {
 		const w = window(page(composer()), { foreground: ladder() })
 		const snapshot = await w.adapter.uiSnapshot('0x64')

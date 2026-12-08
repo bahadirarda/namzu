@@ -7,7 +7,7 @@
 import type { UiActResult } from '@namzu/sdk'
 
 /** Roles of a control that takes typed text (UIA control types the driver reports). */
-const TEXT_ROLES = /^(Edit|Document|TextBox|RichEdit|Text)$/i
+const TEXT_ROLES = /^(Edit|Document|TextBox|RichEdit)$/i
 
 /** A field that holds a secret: nothing is typed into it as a fallback. */
 const SECRET_FIELD =
@@ -45,7 +45,8 @@ export function looksLikeHint(facts: {
 	const shown = value.trim()
 	if (shown.length === 0) return false
 	if (shown === facts.name.trim()) return true
-	return /\n\s*$/.test(value) && !/\n/.test(shown)
+	// A document may legitimately hold one line and a final break: only a single-line box is read so.
+	return /^edit$/i.test(facts.role) && /\n\s*$/.test(value) && !/\n/.test(shown)
 }
 
 /** The lines of a text, split on any line break. A trailing break makes a trailing empty line. */

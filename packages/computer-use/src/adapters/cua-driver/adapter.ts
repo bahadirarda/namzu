@@ -2207,20 +2207,32 @@ export class CuaDriverAdapter implements Adapter {
 				at.uiRef,
 			)
 			await burst.checkpoint()
-			// Keys go only to the window the box is in: if focus is elsewhere, nothing is typed.
-			const front = await burst.front?.()
-			if (front !== undefined && !sameWindow(front, windowIdOf(at.facts.hwnd)))
+			// Keys go only to the window the box is in: checked before every send, and an
+			// unreadable front window counts as not confirmed. If focus is elsewhere, nothing more is typed.
+			const mine = windowIdOf(at.facts.hwnd)
+			let sent = false
+			const away = async (): Promise<UiActResult | undefined> => {
+				if (!burst.front) return undefined
+				const front = await burst.front()
+				if (front !== undefined && sameWindow(front, mine)) return undefined
 				return {
 					ok: false,
-					delivery: 'not_delivered',
-					retrySafety: 'safe',
-					detail:
-						"the focus is not in the box's window after clicking it, so nothing was typed. Bring the window to the front and try again.",
+					delivery: sent ? 'delivered_unverified' : 'not_delivered',
+					retrySafety: sent ? 'unsafe' : 'safe',
+					detail: sent
+						? "the focus left the box's window part-way, so typing stopped and only part of the text may have been entered. Look at the window before trying again."
+						: "the focus is not in the box's window after clicking it, so nothing was typed. Bring the window to the front and try again.",
 				}
+			}
+			const stray = await away()
+			if (stray) return stray
 			// What is there is replaced, as set_value would.
 			await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'a'] })
+			sent = true
 			await burst.checkpoint()
 			if (text.length === 0) {
+				const gone = await away()
+				if (gone) return gone
 				await this.callTool('press_key', { ...at.scope, key: 'delete' })
 				how = 'Cleared the box.'
 				return undefined
@@ -2233,6 +2245,8 @@ export class CuaDriverAdapter implements Adapter {
 					await this.callTool('clipboard_write', { text })
 					pasted = true
 					await burst.checkpoint()
+					const gone = await away()
+					if (gone) return gone
 					await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'v'] })
 					how = 'Pasted into the box.'
 				} catch (error) {
@@ -2247,10 +2261,14 @@ export class CuaDriverAdapter implements Adapter {
 			for (const [index, line] of lines.entries()) {
 				if (index > 0) {
 					await burst.checkpoint()
+					const gone = await away()
+					if (gone) return gone
 					await this.callTool('hotkey', { ...at.scope, keys: ['shift', 'return'] })
 				}
 				if (line.length === 0) continue
 				await burst.checkpoint()
+				const gone = await away()
+				if (gone) return gone
 				await this.callTool('type_text', { ...at.scope, text: line })
 			}
 			if (lines.length > 1) how = 'Typed into the box; line breaks were entered with Shift+Enter.'

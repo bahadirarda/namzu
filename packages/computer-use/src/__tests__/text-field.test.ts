@@ -13,6 +13,10 @@ describe('looksLikeHint', () => {
 	it('reads a one-line value with a trailing break as the hint of an empty rich box', () => {
 		expect(looksLikeHint({ role: 'Edit', name: 'Message', value: 'Type a message\n' })).toBe(true)
 	})
+	it('does not read a document with one line and a final break as a hint', () => {
+		expect(looksLikeHint({ role: 'Document', name: 'Editor', value: 'x = 1\n' })).toBe(false)
+	})
+
 	it('reads a value equal to the name as a hint', () => {
 		expect(looksLikeHint({ role: 'Edit', name: 'Search', value: 'Search' })).toBe(true)
 	})
