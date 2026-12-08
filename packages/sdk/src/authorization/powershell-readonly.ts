@@ -17,7 +17,10 @@
  * - A command name that is not in the alias table. A profile can define any
  *   alias; profiles are not loaded (`-NoProfile`), but the table stays fixed.
  * - `Get-Module`, `Get-Command`, `Get-Help`, `Get-Member`: they can load a module
- *   from the module path, which runs its code.
+ *   from the module path, which runs its code. So can the cmdlets that live in a
+ *   module outside the core ones (`Get-NetAdapter`, `Get-NetIPAddress`,
+ *   `Get-NetRoute`, `Get-DnsClient`): the first call imports it by name from
+ *   `PSModulePath`, which a folder the session can write to may supply.
  * - UNC and device paths, provider paths (`HKLM:`, `Env:`), alternate data
  *   streams, drive-relative paths, `~user`, reserved device names, 8.3 short
  *   names, a trailing dot or space, and wildcards where the reader does not
@@ -330,20 +333,6 @@ const CMDLETS: Readonly<Record<string, Cmdlet>> = {
 		valued: ['name', 'displayname', 'include', 'exclude'],
 		positional: ['value'],
 	},
-	'get-netadapter': {
-		switches: ['physical', 'includehidden'],
-		valued: ['name'],
-		positional: ['value'],
-	},
-	'get-netipaddress': {
-		switches: [],
-		valued: ['interfacealias', 'ipaddress', 'addressfamily', 'interfaceindex', 'type'],
-	},
-	'get-netroute': {
-		switches: [],
-		valued: ['interfacealias', 'destinationprefix', 'addressfamily', 'interfaceindex'],
-	},
-	'get-dnsclient': { switches: [], valued: ['interfacealias', 'interfaceindex'] },
 	'get-history': { switches: [], valued: ['id', 'count'], positional: ['value'] },
 	'write-output': { switches: ['noenumerate'], valued: ['inputobject'], rest: 'value' },
 	'write-host': {

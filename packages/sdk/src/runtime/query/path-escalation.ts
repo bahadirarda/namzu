@@ -20,7 +20,7 @@
 
 import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, parse, posix, relative, resolve, sep, win32 } from 'node:path'
 
 import {
 	powershellPathOperands,
@@ -626,23 +626,55 @@ export async function shellEscalations(
  */
 export async function powershellEscalations(
 	line: string,
-	context: PathEscalationContext & { readonly edition?: '5.1' | '7' },
+	context: PathEscalationContext & {
+		readonly edition?: '5.1' | '7'
+		/** The operating system the line runs on; this host's unless a test says otherwise. */
+		readonly platform?: NodeJS.Platform
+	},
 ): Promise<PathEscalations> {
 	const outside = new Set<string>()
 	if (!context.reviewOutside) return { outsidePaths: [], protectedPaths: [] }
 	const cwd = context.cwd ?? context.roots[0]
 	if (cwd === undefined) return { outsidePaths: [], protectedPaths: [] }
+	const platform = context.platform ?? process.platform
+	const windows = platform === 'win32'
+	const here = platform === process.platform
+	// `..` segments are folded away before the comparison, by the rules of the system the line runs on:
+	// `C:\a\..\..\x` is a path above `C:\a`, and a Windows path is compared without regard to case.
+	const rules = windows ? win32 : posix
+	const inside = (root: string, path: string): boolean => {
+		const rel = rules.relative(rules.resolve(root), path)
+		return rel === '' || (!rel.startsWith('..') && !rules.isAbsolute(rel))
+	}
 	for (const operand of powershellPathOperands(line, {
 		edition: context.edition ?? (hostPowerShell()?.powershellEdition === '7' ? '7' : '5.1'),
+		windows,
 	})) {
 		if (powershellPathProblem(operand, true) !== undefined) {
 			outside.add(operand)
 			continue
 		}
-		const spelled = expandHomePath(operand)
-		const absolute = isAbsolute(spelled) ? resolve(spelled) : resolve(cwd, spelled)
-		const reached = await pathOutsideRoots(context.roots, beforeGlob(absolute))
-		if (reached !== undefined) outside.add(reached)
+		const spelled = here ? expandHomePath(operand) : operand
+		// PowerShell on a POSIX system reads a backslash as a separator in a path as well.
+		const written = windows ? spelled : spelled.replace(/\\/gu, '/')
+		const driveOnPosix = !windows && /^[A-Za-z]:[\\/]/u.test(spelled)
+		if (driveOnPosix) {
+			outside.add(operand)
+			continue
+		}
+		const absolute = rules.isAbsolute(written)
+			? rules.resolve(beforeGlob(written))
+			: rules.resolve(cwd, beforeGlob(written))
+		if (context.roots.length > 0 && !context.roots.some((root) => inside(root, absolute))) {
+			outside.add(absolute)
+			continue
+		}
+		// The roots hold the path as written; where the file system is this host's, the same check the
+		// file tools run decides again, symlinks included.
+		if (here) {
+			const reached = await pathOutsideRoots(context.roots, absolute)
+			if (reached !== undefined) outside.add(reached)
+		}
 	}
 	return { outsidePaths: [...outside], protectedPaths: [] }
 }

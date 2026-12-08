@@ -10,6 +10,7 @@
 import { homedir } from 'node:os'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 
+import { lexPowerShellLine } from '@namzu/sdk'
 import stringWidth from 'string-width'
 
 import type { ShellOutput } from './shell-cell.js'
@@ -551,6 +552,54 @@ export function classifyShell(command: string): ShellClass | undefined {
 	return undefined
 }
 
+const POWERSHELL_SEARCH = new Set(['select-string', 'sls', 'findstr', 'rg', 'grep'])
+const POWERSHELL_LIST = new Set(['get-childitem', 'gci', 'ls', 'dir', 'tree'])
+const POWERSHELL_READ = new Set([
+	'get-content',
+	'gc',
+	'cat',
+	'type',
+	'measure-object',
+	'measure',
+	'select-object',
+	'select',
+	'sort-object',
+	'sort',
+	'get-unique',
+	'format-list',
+	'fl',
+	'format-table',
+	'ft',
+	'out-string',
+])
+const POWERSHELL_NEUTRAL = new Set(['write-output', 'write-host', 'echo'])
+
+/**
+ * Whether a PowerShell line only looks: it is written out literally (the SDK's PowerShell lexer read every
+ * word), writes nowhere, and each command is a known search, read or list cmdlet. The class is the first
+ * that applies of list, search, read; a line of nothing but `Write-Output` is not one.
+ */
+export function classifyPowerShell(command: string): ShellClass | undefined {
+	const lexed = lexPowerShellLine(command, { edition: '7' })
+	if (!lexed.complete || lexed.opaque || lexed.redirections.length > 0 || lexed.chained)
+		return undefined
+	let search = false
+	let list = false
+	let read = false
+	for (const each of lexed.commands) {
+		const word = (each.words[0]?.value ?? '').toLowerCase()
+		if (POWERSHELL_NEUTRAL.has(word)) continue
+		if (POWERSHELL_SEARCH.has(word)) search = true
+		else if (POWERSHELL_LIST.has(word)) list = true
+		else if (POWERSHELL_READ.has(word)) read = true
+		else return undefined
+	}
+	if (list) return 'list'
+	if (search) return 'search'
+	if (read) return 'read'
+	return undefined
+}
+
 /** A path as a person would say it: from the working folder, else from home, else whole. */
 export function displayPath(path: string, cwd: string | undefined): string {
 	const abs = cwd && !isAbsolute(path) ? resolve(cwd, path) : path
@@ -625,6 +674,17 @@ export function classifyCall(call: FoldCall): FoldOp | undefined {
 				.map((line) => line.trim())
 				.filter((line) => line.length > 0)
 			return { kind, hint: `$ ${lines.join('\n')}` }
+		}
+		case 'powershell': {
+			const command = text(input.command)
+			if (!command || input.run_in_background === true) return undefined
+			const kind = classifyPowerShell(command)
+			if (!kind) return undefined
+			const lines = command
+				.split('\n')
+				.map((line) => line.trim())
+				.filter((line) => line.length > 0)
+			return { kind, hint: `PS> ${lines.join('\n')}` }
 		}
 		default:
 			// A view that says it explores, from a tool this module does not know.

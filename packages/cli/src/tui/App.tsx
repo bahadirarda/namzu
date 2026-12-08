@@ -12276,7 +12276,7 @@ function AppBody({
 					)
 					const done = i >= 0 ? running[i] : undefined
 					// A shell call that opened or changed a pull request links the conversation to it.
-					if (event.toolName === 'bash') {
+					if (event.toolName === 'bash' || event.toolName === 'powershell') {
 						const linked = pullRequestOfShellCall({
 							command: done?.command,
 							output: event.output,

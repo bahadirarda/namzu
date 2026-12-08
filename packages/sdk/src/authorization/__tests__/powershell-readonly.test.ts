@@ -87,10 +87,6 @@ const READ_ONLY = [
 	'Get-Process -Name node',
 	'Get-Service',
 	'Get-Service -Name Spooler',
-	'Get-NetAdapter',
-	'Get-NetIPAddress',
-	'Get-NetRoute',
-	'Get-DnsClient',
 	'Get-History',
 	'Write-Output hello',
 	'Write-Host hello',
@@ -122,6 +118,11 @@ const READ_ONLY = [
 ]
 
 const NOT_READ_ONLY = [
+	// Cmdlets of a module outside the core ones: the first call imports it by name from PSModulePath.
+	'Get-NetAdapter',
+	'Get-NetIPAddress',
+	'Get-NetRoute',
+	'Get-DnsClient',
 	'',
 	'   ',
 	'Remove-Item a.txt',
