@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	type ProcInfo,
 	blockedMessage,
+	canCloseCopies,
 	classify,
 	clearHandoverNote,
 	handoverNoteMs,
@@ -46,7 +47,7 @@ describe('who owns what', () => {
 		const table = [
 			proc(APP, 1, app),
 			proc(200, APP, 'C:\\Windows\\cmd.exe'),
-			proc(201, 200, app, 'engine'),
+			proc(201, 200, app, `"${app}" "${root}\\app-0.8.74\\resources\\cli\\bin.js" acp --desktop`),
 			proc(300, 4, launcher, '--schedule-daemon'),
 			proc(301, 300, app, 'schedule service daemon'),
 			proc(400, 4, app, 'a second copy'),
@@ -54,10 +55,10 @@ describe('who owns what', () => {
 		]
 		const { owned, foreign } = classify(table, root, APP)
 		expect(owned).toEqual([
-			{ pid: 201, role: 'app' },
-			{ pid: 301, role: 'service' },
+			{ pid: 201, role: 'app', kind: 'helper' },
+			{ pid: 301, role: 'service', kind: 'service' },
 		])
-		expect(foreign).toEqual([{ pid: 400, role: 'app' }])
+		expect(foreign).toEqual([{ pid: 400, role: 'copy', kind: 'copy' }])
 	})
 
 	it('leaves the live app’s own browser helpers alone: they end with it, ending them would crash its windows', () => {
@@ -113,6 +114,8 @@ describe('ending what the app owns, bounded', () => {
 			waitedMs: 0,
 			serviceSeen: false,
 			serviceEnded: false,
+			kinds: { helper: 0, run: 0, service: 0, copy: 0 },
+			runsEnded: 0,
 		})
 		expect(m.kill).not.toHaveBeenCalled()
 	})
@@ -165,15 +168,6 @@ describe('ending what the app owns, bounded', () => {
 		expect(m.kill).toHaveBeenCalledTimes(1)
 	})
 
-	it('reports a foreign holder at once and waits for nothing', async () => {
-		const m = machine(() => [proc(400, 4, app)])
-		await expect(m.run()).resolves.toMatchObject({
-			holders: [{ pid: 400, role: 'app' }],
-			waitedMs: 0,
-		})
-		expect(m.kill).not.toHaveBeenCalled()
-	})
-
 	it('treats a process list that cannot be read as nothing to end', async () => {
 		const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 		const result = await quiesceInstall({
@@ -194,9 +188,9 @@ describe('the words for a holder', () => {
 		const service = blockedMessage([{ pid: 301, role: 'service' }])
 		expect(service).toContain('background service')
 		expect(service).toContain('Try again')
-		const copy = blockedMessage([{ pid: 4812, role: 'app' }])
-		expect(copy).toContain('Another copy of Namzu is still open (process number 4812)')
-		expect(copy).toContain('Close it')
+		const copy = blockedMessage([{ pid: 4812, role: 'copy' }])
+		expect(copy).toContain('Another copy of Namzu is open (process number 4812)')
+		expect(copy).toContain('Close it and update, or close it yourself and press Try again')
 		expect(blockedMessage([])).toBe('')
 		for (const text of [service, copy]) {
 			expect(text).not.toMatch(/taskkill|powershell|cmd|\.exe|Task Manager/i)
@@ -205,7 +199,7 @@ describe('the words for a holder', () => {
 	})
 
 	it('shortens a long list of copies', () => {
-		const many = [1, 2, 3, 4, 5].map((pid) => ({ pid, role: 'app' as const }))
+		const many = [1, 2, 3, 4, 5].map((pid) => ({ pid, role: 'copy' as const }))
 		expect(blockedMessage(many)).toContain('1, 2, 3 and more')
 	})
 })
@@ -228,6 +222,10 @@ describe('the launcher’s note', () => {
 
 	it('ignores a note from before the attempt, a damaged note and a missing one', () => {
 		write({ at: 10, holders: [{ pid: 1, role: 'app' }] })
+		// What the launcher names that is not the service is a second copy.
+		write({ at: 60, holders: [{ pid: 9, role: 'app' }] })
+		expect(readBlockedNote(dir, 50)).toEqual([{ pid: 9, role: 'copy' }])
+		write({ at: 10, holders: [{ pid: 1, role: 'app' }] })
 		expect(readBlockedNote(dir, 50)).toEqual([])
 		writeFileSync(join(dir, 'logs', 'update-blocked.json'), '{nope')
 		expect(readBlockedNote(dir, 0)).toEqual([])
@@ -246,48 +244,30 @@ describe('the process list script', () => {
 describe('a real outside holder', () => {
 	beforeEach(() => vi.useFakeTimers())
 	afterEach(() => vi.useRealTimers())
+	const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 
-	it("names it and leaves the app's own service running: nothing is ended, nothing is waited for", async () => {
-		const kill = vi.fn(async () => undefined)
-		const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
-		const result = await quiesceInstall({
-			root,
-			ownPid: APP,
-			table: async () => [
-				proc(300, 4, launcher),
-				proc(301, 300, app, 'schedule service daemon'),
-				proc(400, 4, app),
-			],
-			kill,
-			sleep,
+	it('names a second copy and never ends it unasked, while what the app owns is still ended', async () => {
+		const live = new Set([301, 400])
+		const kill = vi.fn(async (pid: number) => {
+			if (pid !== 400) live.delete(pid)
 		})
-		expect(kill).not.toHaveBeenCalled()
-		expect(result.holders).toEqual([{ pid: 400, role: 'app' }])
-		expect(result.waitedMs).toBe(0)
-		expect(result.serviceSeen).toBe(true)
-	})
-
-	it('does not end the service when the outside holder shows up during the grace period', async () => {
-		const kill = vi.fn(async () => undefined)
-		let late = false
-		const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 		const done = quiesceInstall({
 			root,
 			ownPid: APP,
 			table: async () => [
 				proc(300, 4, launcher),
-				proc(301, 300, app, 'schedule service daemon'),
-				...(late ? [proc(400, 4, app)] : []),
+				...(live.has(301) ? [proc(301, 300, app, 'schedule service daemon')] : []),
+				proc(400, 4, app, `"${app}"`),
 			],
 			kill,
 			sleep,
 		})
-		await vi.advanceTimersByTimeAsync(1_000)
-		late = true
 		await vi.advanceTimersByTimeAsync(10_000)
 		const result = await done
-		expect(kill).not.toHaveBeenCalled()
-		expect(result.holders).toEqual([{ pid: 400, role: 'app' }])
+		expect(kill).toHaveBeenCalledTimes(1)
+		expect(kill).toHaveBeenCalledWith(301)
+		expect(result.holders).toEqual([{ pid: 400, role: 'copy' }])
+		expect(result.serviceEnded).toBe(true)
 	})
 
 	it('says whether the service was seen running when it ends by itself', async () => {
@@ -347,7 +327,7 @@ describe('what a crash or an outside holder must not leave behind', () => {
 		})
 		await vi.advanceTimersByTimeAsync(10_000)
 		await expect(ended).resolves.toMatchObject({ serviceSeen: true, serviceEnded: true })
-		const outside = await quiesceInstall({
+		const stuck = quiesceInstall({
 			root,
 			ownPid: APP,
 			table: async () => [
@@ -358,6 +338,8 @@ describe('what a crash or an outside holder must not leave behind', () => {
 			kill: async () => undefined,
 			sleep,
 		})
+		await vi.advanceTimersByTimeAsync(10_000)
+		const outside = await stuck
 		expect(outside).toMatchObject({ serviceSeen: true, serviceEnded: false })
 	})
 
@@ -401,5 +383,152 @@ describe('the hand-over note that keeps the service from starting', () => {
 			['--schedule-daemon', '--home', 'C:\\Users\\a\\.namzu'],
 			root,
 		)
+	})
+})
+
+describe('closing Namzu’s own processes by what they are', () => {
+	beforeEach(() => vi.useFakeTimers())
+	afterEach(() => vi.useRealTimers())
+	const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+	const cli = `"${app}" "${root}\\app-0.8.74\\resources\\cli\\bin.js"`
+
+	/** A machine whose processes leave when they are killed, or on their own at `exitsAt`. */
+	function machine(rows: ProcInfo[], opts: { stubborn?: number[]; refuse?: number[] } = {}) {
+		const live = new Map(rows.map((r) => [r.pid, r]))
+		const kill = vi.fn(async (pid: number) => {
+			if (opts.refuse?.includes(pid)) throw new Error('access denied')
+			if (opts.stubborn?.includes(pid)) return
+			// A tree kill: the process and everything below it.
+			live.delete(pid)
+			for (const row of [...live.values()]) if (row.parentPid === pid) live.delete(row.pid)
+		})
+		const record = vi.fn()
+		return {
+			live,
+			kill,
+			record,
+			run: (extra: { closeCopies?: boolean } = {}) =>
+				quiesceInstall({
+					root,
+					ownPid: APP,
+					table: async () => [...live.values()],
+					kill,
+					sleep,
+					record,
+					...extra,
+				}),
+		}
+	}
+
+	it('ends an orphaned engine, a scheduled run and the service after the grace period, and counts them by kind', async () => {
+		const m = machine([
+			proc(201, 9999, app, `${cli} acp --desktop`),
+			proc(202, 9999, app, `${cli} schedule __fire job-1`),
+			proc(300, 4, launcher),
+			proc(301, 300, app, 'schedule service daemon'),
+		])
+		const done = m.run()
+		await vi.advanceTimersByTimeAsync(4_999)
+		expect(m.kill).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1_000)
+		const result = await done
+		expect(m.kill.mock.calls.map(([pid]) => pid).sort()).toEqual([201, 202, 301])
+		expect(result.holders).toEqual([])
+		expect(result.kinds).toEqual({ helper: 1, run: 1, service: 1, copy: 0 })
+		expect(result.runsEnded).toBe(1)
+		expect(result.serviceEnded).toBe(true)
+	})
+
+	it('ends a helper of this install whatever happened to its parent, with no wait when it ends itself', async () => {
+		const m = machine([proc(210, 4242, app, `${cli} daemon run`)])
+		const done = m.run()
+		await vi.advanceTimersByTimeAsync(250)
+		m.live.clear()
+		await vi.advanceTimersByTimeAsync(250)
+		const result = await done
+		expect(result.holders).toEqual([])
+		expect(m.kill).not.toHaveBeenCalled()
+	})
+
+	it('never touches a node-mode helper that belongs to another install folder', async () => {
+		const other = 'C:\\Other\\Namzu'
+		const m = machine([
+			proc(
+				600,
+				1,
+				`${other}\\app-0.8.74\\Namzu-app.exe`,
+				`"${other}\\app-0.8.74\\Namzu-app.exe" "${other}\\app-0.8.74\\resources\\cli\\bin.js" acp --desktop`,
+			),
+			proc(601, 1, 'C:\\Program Files\\nodejs\\node.exe', 'node server.js schedule __fire'),
+		])
+		const result = await m.run()
+		expect(m.kill).not.toHaveBeenCalled()
+		expect(result.holders).toEqual([])
+		expect(result.kinds).toEqual({ helper: 0, run: 0, service: 0, copy: 0 })
+	})
+
+	it('names a real second copy and ends only the helpers without it', async () => {
+		const m = machine([proc(201, 9999, app, `${cli} acp --desktop`), proc(400, 4, app, `"${app}"`)])
+		const done = m.run()
+		await vi.advanceTimersByTimeAsync(10_000)
+		const result = await done
+		expect(m.kill.mock.calls.map(([pid]) => pid)).toEqual([201])
+		expect(result.holders).toEqual([{ pid: 400, role: 'copy' }])
+		expect(result.kinds.copy).toBe(1)
+	})
+
+	it('closes the second copy, and its browser helpers go with it, when the person asked', async () => {
+		const m = machine([
+			proc(400, 4, app, `"${app}"`),
+			proc(401, 400, app, `"${app}" --type=renderer`),
+		])
+		const done = m.run({ closeCopies: true })
+		await vi.advanceTimersByTimeAsync(10_000)
+		const result = await done
+		// One tree kill for the copy: its renderer is not a holder of its own.
+		expect(m.kill.mock.calls.map(([pid]) => pid)).toEqual([400])
+		expect(result.holders).toEqual([])
+		// No grace for a copy the person asked to close.
+		expect(result.waitedMs).toBe(250)
+	})
+
+	it('forces a process that will not exit by itself, and reports one that still stays after the wait', async () => {
+		const m = machine([proc(201, 9999, app, `${cli} acp --desktop`)], { stubborn: [201] })
+		const done = m.run()
+		await vi.advanceTimersByTimeAsync(10_000)
+		const result = await done
+		expect(m.kill).toHaveBeenCalledTimes(1)
+		expect(result.waitedMs).toBe(10_000)
+		expect(result.holders).toEqual([{ pid: 201, role: 'app' }])
+	})
+
+	it('says plainly that a copy it was not allowed to close is the person’s to close', async () => {
+		const m = machine([proc(400, 4, app, `"${app}"`)], { refuse: [400] })
+		const done = m.run({ closeCopies: true })
+		await vi.advanceTimersByTimeAsync(10_000)
+		const result = await done
+		expect(result.holders).toEqual([{ pid: 400, role: 'copy', refused: true }])
+		expect(canCloseCopies(result.holders)).toBe(false)
+		const text = blockedMessage(result.holders)
+		expect(text).toContain('isn’t allowed to close it')
+		expect(text).toContain('Close it yourself, then press Try again.')
+		expect(text).not.toContain('Close it and update')
+		expect(canCloseCopies([{ pid: 400, role: 'copy' }])).toBe(true)
+	})
+
+	it('treats a leftover browser helper of a dead browser process as ours to end', async () => {
+		const m = machine([proc(500, 7777, app, `"${app}" --type=gpu-process`)])
+		const done = m.run()
+		await vi.advanceTimersByTimeAsync(10_000)
+		await done
+		expect(m.kill).toHaveBeenCalledWith(500)
+	})
+
+	it('keeps the process numbers and kinds only in what it records', async () => {
+		const m = machine([proc(201, 9999, app, `${cli} acp --desktop`)])
+		const done = m.run()
+		await vi.advanceTimersByTimeAsync(10_000)
+		await done
+		for (const [line] of m.record.mock.calls) expect(line).not.toMatch(/bin\.js|acp|Namzu-app/)
 	})
 })

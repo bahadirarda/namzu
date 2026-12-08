@@ -61,23 +61,42 @@ which showed as "Couldn't update Namzu" after every restart.
 **What the app does** (`update-quiesce.ts`, run after the engines are stopped and before the launcher is asked):
 
 1. It reads the process list once and keeps only programs at exactly `<install>\app-<version>\Namzu-app.exe`, the
-   launcher's own rule. A process is *ours* when it is a descendant of the app, a pid the app tracks, or the
-   schedule service of this install (its parent is this install's `Namzu.exe`, or its command line is the
-   service's). Everything else counted is *not ours*. The match is by full path under this install, never by file name.
+   launcher's own rule, and sorts each by what it is, never by who its parent is (a parent that has exited breaks
+   a chain, and the launcher starts the app detached). *Ours*: the schedule service of this install (its parent is
+   this install's `Namzu.exe`, or its command line is the service's), a process the app tracks or started, and a
+   node-mode helper of this install, which its command line shows: an engine (`acp --desktop`), a scheduled run
+   (`schedule __fire`), the extension sign-in runner (`daemon run`) or the install's own `resources\cli` program.
+   *A copy*: a bare app program that is none of these, a second Desktop. The match is by full path under this
+   install, never by file name, so a helper of another install folder is not counted and is never ended.
 2. It waits up to 5 s for ours to end on their own, ends the remaining ones by number (with their children), then
    waits up to 5 s more and looks once more. That is the whole bound: at most 10 s of waiting, plus the reads.
-   A scheduled run that is cut off is picked up again by the service's own catch-up rules, and the Windows task
-   starts the service again on the new version.
-3. Nothing outside the install is touched, and a process the app did not start is named, never ended. The live app's own browser helpers (renderer, graphics, utility) end with it and are left alone. The process list is read as UTF-8, so an install path with Turkish letters still matches.
+   A scheduled run that is cut off is recorded as interrupted by the scheduler and can be run again; after the
+   restart Namzu says so once, with a count and no name: "A scheduled task was running when Namzu restarted. It
+   stopped and can be run again." The Windows task starts the service again on the new version.
+3. Nothing outside the install is touched, and a second copy is named, not ended, unless the person asks (step 6).
+   The live app's own browser helpers (renderer, graphics, utility) end with it and are left alone, and so are those
+   of a second copy (they go with it). A browser helper whose browser process is gone is ours. The process list is
+   read as UTF-8, so an install path with Turkish letters still matches.
 4. If anything is left, the switch is not attempted. The app keeps `update-attempt.json` with the holders (a
-   process number and a role each, `service` or `app`; no command line, no path), starts again on the installed
-   version, and says in plain words what holds the install: "Namzu's background service was still running and
-   could not be stopped" or "Another copy of Namzu is still open (process number 4812)", always with "Your
-   current version is still in place and nothing was changed". Try again runs the step again.
-5. A step that cannot read the process list does not block the update; the launcher decides.
-6. When something the app did not start holds the install, the switch is refused whatever the app ends, so the app
-   ends nothing: the background service keeps running, the holder is named, and the app starts again as it was.
-   (A holder that appears while the service is still ending has the same effect: the service is not ended.)
+   process number and a role each, `service`, `app` or `copy`, and `refused` when ending it was tried and denied; no
+   command line, no path), starts again on the installed version, and says in plain words what holds the install:
+   "Namzu's background service was still running and could not be stopped" or "Another copy of Namzu is open
+   (process number 4812)", always with "Your current version is still in place and nothing was changed". Try again
+   runs the step again.
+5. The log line `update_handover` carries what was found by kind (helper, run, service, copy) and what was left, by
+   process number and role, so the next report names the process without a guess.
+6. A second copy is not ended by the update on its own. The message offers **Close it and update**, which runs the
+   step again with the person's word: the copy is ended with its children, the table is read again and the update
+   goes on. Nothing outside the install is ended. When Windows refuses (another user, or higher rights), the
+   message says Namzu isn't allowed to close it and the person closes it themselves, then presses Try again.
+   What the app ends first (engines, runs, the service) is ended whether or not a copy is open; the service is
+   started again when the switch does not happen.
+7. A step that cannot read the process list does not block the update; the launcher decides.
+
+A refused second launch no longer waits for ever on its question: the instance that answers is seen even when its
+answer predates the refused launch's own start (its time is read before the single-instance lock is requested),
+and an unanswered "not responding" question closes itself after a minute and starts nothing.
+
 
 **The restart race.** The Windows task starts the background service every five minutes, so it could start again
 between the app's clean-up and the launcher's idle check. While a hand-over is in progress the app writes

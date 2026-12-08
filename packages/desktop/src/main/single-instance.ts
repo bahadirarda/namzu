@@ -7,6 +7,8 @@ export const secondLaunchAnsweredFile = 'second-launch-answered'
 
 /** How long a refused launch waits for the running instance to answer before it offers to end it. */
 export const holderAnswerWaitMs = 5000
+/** How long the "not responding" question stays open before the refused launch gives up and exits. */
+export const refusedDialogWaitMs = 60_000
 const pollMs = 250
 
 /** The running instance's side: note that it answered. Never throws. */
@@ -44,6 +46,13 @@ export interface RefusedLaunchDeps {
 	relaunch: () => void
 	exit: (code: number) => void
 	waitMs?: number
+	/**
+	 * When this launch began, read before the lock was requested: the running instance may answer
+	 * within the first milliseconds, before the refused launch took a time of its own.
+	 */
+	launchedAt?: number
+	/** How long the question may stay open; unanswered, the launch exits and starts nothing. */
+	dialogWaitMs?: number
 }
 
 /**
@@ -52,7 +61,7 @@ export interface RefusedLaunchDeps {
  * person is offered to end it (their click, only processes of this app for this user) and start.
  */
 export async function handleRefusedLaunch(deps: RefusedLaunchDeps): Promise<void> {
-	const started = deps.now()
+	const started = Math.min(deps.launchedAt ?? deps.now(), deps.now())
 	deps.record('second_launch_refused')
 	const waitMs = deps.waitMs ?? holderAnswerWaitMs
 	while (deps.now() - started < waitMs) {
@@ -67,7 +76,12 @@ export async function handleRefusedLaunch(deps: RefusedLaunchDeps): Promise<void
 		return
 	}
 	deps.record('second_launch_unanswered')
-	if (!(await deps.askEndOld())) {
+	const dialogMs = deps.dialogWaitMs ?? refusedDialogWaitMs
+	// The question is never left open for good: a copy waiting on it forever is what an update
+	// later finds still running.
+	const timedOut = Symbol('timed out')
+	const answer = await Promise.race([deps.askEndOld(), deps.sleep(dialogMs).then(() => timedOut)])
+	if (answer !== true) {
 		deps.exit(0)
 		return
 	}

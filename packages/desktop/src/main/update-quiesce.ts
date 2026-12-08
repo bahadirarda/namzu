@@ -13,12 +13,22 @@ import { join, win32 } from 'node:path'
  * touched, and a process the app did not start is named, never ended.
  */
 
-export type HolderRole = 'service' | 'app'
+/**
+ * `service`: the background schedule service. `app`: something this app started (an engine, a
+ * scheduled run, a helper) that did not end. `copy`: a second Desktop of this install that nothing
+ * here started; it is closed only when the person asks.
+ */
+export type HolderRole = 'service' | 'app' | 'copy'
+
+/** What a process is, for the log: counts by kind, never a command line. */
+export type HolderKind = 'helper' | 'run' | 'service' | 'copy'
 
 /** One process that is keeping the switch from happening. A number and a role, never a command line. */
 export interface Holder {
 	pid: number
 	role: HolderRole
+	/** Set when ending it was tried and refused (another user, or higher rights): it is the person's to close. */
+	refused?: true
 }
 
 /** One row of the machine's process list. The command line is read to classify, never kept or shown. */
@@ -29,11 +39,15 @@ export interface ProcInfo {
 	commandLine?: string
 }
 
+export interface ClassifiedHolder extends Holder {
+	kind: HolderKind
+}
+
 export interface Classified {
 	/** Counted by the launcher and ours to end. */
-	owned: Holder[]
-	/** Counted by the launcher and not ours. */
-	foreign: Holder[]
+	owned: ClassifiedHolder[]
+	/** Counted by the launcher and not ours: a real second copy. */
+	foreign: ClassifiedHolder[]
 }
 
 const fold = (path: string): string => win32.normalize(path).toLowerCase()
@@ -56,10 +70,28 @@ const daemonMarkers = [
 	"'schedule', 'service', 'daemon'",
 ]
 
+/** The command lines of what the app starts in its own node mode, apart from the service itself. */
+const helperMarkers = ['schedule __fire', 'acp --desktop', 'daemon run']
+
+const runMarker = 'schedule __fire'
+
 /**
- * Splits what the launcher would count into ours and not ours. Ours: a pid the app tracks, a
- * descendant of the app, or the schedule service of this install (its parent is this install's
- * launcher, or its command line is the service's).
+ * True for a node-mode process of this install: its command line names a thing the app starts
+ * (an engine, a scheduled run, the sign-in runner) or the install's own bundled command line
+ * program. A bare app program with none of these is a second Desktop.
+ */
+export function isHelperCommand(root: string, commandLine: string | undefined): boolean {
+	if (!commandLine) return false
+	if (helperMarkers.some((m) => commandLine.includes(m))) return true
+	const folded = fold(commandLine)
+	return folded.includes(`${fold(root)}\\`) && /\\resources\\cli\\/.test(folded)
+}
+
+/**
+ * Splits what the launcher would count into ours and not ours, by what each process is. Ours: the
+ * schedule service of this install, anything the app tracks or started, and a node-mode helper of
+ * this install whatever became of its parent. Not ours: a bare app program, a second Desktop.
+ * Chromium's helpers of the live app, and of a second copy, are left to their own browser process.
  */
 export function classify(
 	table: readonly ProcInfo[],
@@ -76,21 +108,33 @@ export function classify(
 		}
 		return false
 	}
-	const owned: Holder[] = []
-	const foreign: Holder[] = []
+	const owned: ClassifiedHolder[] = []
+	const foreign: ClassifiedHolder[] = []
 	for (const proc of table) {
 		if (proc.pid === ownPid || !isCountedImage(root, proc.image)) continue
-		// Chromium's own helpers of the live app (renderer, gpu, utility) share its program and end
-		// with it; ending them now would crash the windows. They are not what holds the switch.
-		if (proc.commandLine?.includes('--type=') && descendant(proc.pid)) continue
+		if (proc.commandLine?.includes('--type=')) {
+			// Chromium's own helpers (renderer, gpu, utility) share the program and end with their
+			// browser process: ending them now would crash the windows. Only one whose browser
+			// process is gone is left over.
+			const parent = byPid.get(proc.parentPid)
+			if (descendant(proc.pid) || (parent && isCountedImage(root, parent.image))) continue
+			owned.push({ pid: proc.pid, role: 'app', kind: 'helper' })
+			continue
+		}
 		const parent = byPid.get(proc.parentPid)
 		const service =
 			(parent !== undefined && isLauncherImage(root, parent.image)) ||
 			daemonMarkers.some((m) => proc.commandLine?.includes(m))
-		if (service) owned.push({ pid: proc.pid, role: 'service' })
+		if (service) owned.push({ pid: proc.pid, role: 'service', kind: 'service' })
+		else if (isHelperCommand(root, proc.commandLine))
+			owned.push({
+				pid: proc.pid,
+				role: 'app',
+				kind: proc.commandLine?.includes(runMarker) ? 'run' : 'helper',
+			})
 		else if (tracked.has(proc.pid) || descendant(proc.pid))
-			owned.push({ pid: proc.pid, role: 'app' })
-		else foreign.push({ pid: proc.pid, role: 'app' })
+			owned.push({ pid: proc.pid, role: 'app', kind: 'helper' })
+		else foreign.push({ pid: proc.pid, role: 'copy', kind: 'copy' })
 	}
 	return { owned, foreign }
 }
@@ -101,7 +145,7 @@ export interface QuiesceDeps {
 	/** Pids the app started and tracks; descendants are found from the process list as well. */
 	tracked?: () => ReadonlySet<number>
 	table: () => Promise<ProcInfo[]>
-	/** Ends one process and its children. */
+	/** Ends one process and its children. A refusal (another user, higher rights) rejects. */
 	kill: (pid: number) => Promise<void>
 	sleep: (ms: number) => Promise<void>
 	record?: (line: string) => void
@@ -112,6 +156,8 @@ export interface QuiesceDeps {
 	pollMs?: number
 	/** Called once, the first time the service is seen and before anything is ended. */
 	onServiceSeen?: () => void
+	/** The person chose to close a second copy: it is ended with the rest. */
+	closeCopies?: boolean
 }
 
 export interface QuiesceResult {
@@ -124,16 +170,23 @@ export interface QuiesceResult {
 	serviceSeen: boolean
 	/** The service was seen and is gone at the end: only then does it need to be started again. */
 	serviceEnded: boolean
+	/** What was found at the start, by kind; counts only. */
+	kinds: Record<HolderKind, number>
+	/** Scheduled runs that were still going and had to be ended: they are recorded as interrupted. */
+	runsEnded: number
 }
 
 /** The longest the whole step can wait: grace plus force. */
 export const quiesceGraceMs = 5_000
 export const quiesceForceMs = 5_000
 
+const emptyKinds = (): Record<HolderKind, number> => ({ helper: 0, run: 0, service: 0, copy: 0 })
+
 /**
  * Ends what the app owns of the install, bounded: it waits up to the grace period for the owned
- * processes to end on their own, ends the ones left by force, waits up to the force period, then
- * looks once more. What remains is returned for the person to see; nothing is retried here.
+ * processes to end on their own, ends the ones left (their whole tree), waits up to the force
+ * period, then looks once more. A second copy is ended only when `closeCopies` says the person
+ * asked; otherwise it is named. What remains is returned; nothing is retried here.
  */
 export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> {
 	const poll = deps.pollMs ?? 250
@@ -146,8 +199,12 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 		)
 	let waited = 0
 	let killed = 0
+	let runsEnded = 0
 	let serviceSeen = false
+	const kinds = emptyKinds()
+	const refused = new Set<number>()
 	let now = await read()
+	for (const proc of [...now.owned, ...now.foreign]) kinds[proc.kind]++
 	const look = (): void => {
 		if (now.owned.some((h) => h.role === 'service') && !serviceSeen) {
 			serviceSeen = true
@@ -155,12 +212,12 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 		}
 	}
 	look()
-	// Something the app did not start holds the install, so the switch is refused whatever the
-	// app ends: the service is left running and the holder is named.
-	const outside = (): Holder[] => now.foreign
-	const wait = async (limit: number): Promise<void> => {
+	// What this step ends: ours, and a second copy only on the person's word.
+	const targets = (): ClassifiedHolder[] =>
+		deps.closeCopies ? [...now.owned, ...now.foreign] : now.owned
+	const wait = async (limit: number, among: () => ClassifiedHolder[]): Promise<void> => {
 		let spent = 0
-		while (now.owned.length > 0 && now.foreign.length === 0 && spent < limit) {
+		while (among().length > 0 && spent < limit) {
 			await deps.sleep(poll)
 			spent += poll
 			waited += poll
@@ -168,25 +225,35 @@ export async function quiesceInstall(deps: QuiesceDeps): Promise<QuiesceResult> 
 			look()
 		}
 	}
-	await wait(deps.graceMs ?? quiesceGraceMs)
-	if (now.owned.length > 0 && now.foreign.length === 0) {
-		for (const holder of now.owned) {
+	// A second copy is given no grace: the person asked, or it is not touched at all.
+	await wait(deps.graceMs ?? quiesceGraceMs, () => now.owned)
+	const toEnd = targets()
+	if (toEnd.length > 0) {
+		for (const holder of toEnd) {
 			try {
 				await deps.kill(holder.pid)
 				killed++
+				if (holder.kind === 'run') runsEnded++
 			} catch {
-				// Still listed afterwards, and so reported.
+				refused.add(holder.pid)
 			}
 		}
-		deps.record?.(`ended ${killed} of ${now.owned.length} processes of this install`)
-		await wait(deps.forceMs ?? quiesceForceMs)
+		deps.record?.(`ended ${killed} of ${toEnd.length} processes of this install`)
+		await wait(deps.forceMs ?? quiesceForceMs, targets)
 	}
+	const left: Holder[] = [...now.owned, ...now.foreign].map(({ pid, role }) => ({
+		pid,
+		role,
+		...(refused.has(pid) ? { refused: true as const } : {}),
+	}))
 	return {
-		holders: outside().length > 0 ? outside() : now.owned,
+		holders: left,
 		killed,
 		waitedMs: waited,
 		serviceSeen,
 		serviceEnded: serviceSeen && !now.owned.some((h) => h.role === 'service'),
+		kinds,
+		runsEnded,
 	}
 }
 
@@ -245,22 +312,38 @@ export function restartService(root: string, home: string, spawn: DetachedSpawn 
 /** The words for what keeps an update from happening; no command, no file name. */
 export function blockedMessage(holders: readonly Holder[]): string {
 	const service = holders.some((h) => h.role === 'service')
-	const apps = holders.filter((h) => h.role === 'app')
-	const parts: string[] = []
-	if (service) parts.push('Namzu’s background service was still running and could not be stopped.')
-	if (apps.length > 0) {
-		const numbers = apps
+	const copies = holders.filter((h) => h.role === 'copy')
+	const others = holders.filter((h) => h.role === 'app')
+	const list = (items: readonly Holder[]): string =>
+		`${items
 			.slice(0, 3)
 			.map((h) => h.pid)
-			.join(', ')
+			.join(', ')}${items.length > 3 ? ' and more' : ''}`
+	const parts: string[] = []
+	if (service) parts.push('Namzu’s background service was still running and could not be stopped.')
+	if (others.length > 0)
+		parts.push(`Something Namzu started is still running (process number ${list(others)}).`)
+	const closeRefused = copies.some((h) => h.refused)
+	if (copies.length > 0)
 		parts.push(
-			`Another copy of Namzu is still open (process number ${numbers}${apps.length > 3 ? ' and more' : ''}).`,
+			closeRefused
+				? `Another copy of Namzu is open (process number ${list(copies)}) and Namzu isn’t allowed to close it.`
+				: `Another copy of Namzu is open (process number ${list(copies)}).`,
 		)
-	}
 	if (parts.length === 0) return ''
-	return `Couldn’t update Namzu. ${parts.join(' ')} Your current version is still in place and nothing was changed. ${
-		apps.length > 0 ? 'Close it, then press Try again.' : 'Press Try again.'
-	}`
+	const ask =
+		copies.length > 0
+			? closeRefused
+				? 'Close it yourself, then press Try again.'
+				: 'Close it and update, or close it yourself and press Try again.'
+			: 'Press Try again.'
+	return `Couldn’t update Namzu. ${parts.join(' ')} Your current version is still in place and nothing was changed. ${ask}`
+}
+
+/** True when the message offers to close the other copy: a copy is left and none refused. */
+export function canCloseCopies(holders: readonly Holder[]): boolean {
+	const copies = holders.filter((h) => h.role === 'copy')
+	return copies.length > 0 && !copies.some((h) => h.refused)
 }
 
 /** The note the launcher leaves when its wait ran out; only holders written for an attempt at or after `since`. */
@@ -272,7 +355,11 @@ export function readBlockedNote(root: string, since: number): Holder[] {
 		}
 		if (typeof parsed.at !== 'number' || parsed.at < since || !Array.isArray(parsed.holders))
 			return []
-		return parseHolders(parsed.holders)
+		// The launcher cannot tell what holds it: everything it names that is not the service is
+		// an app program this install did not start, so it reads as a second copy.
+		return parseHolders(parsed.holders).map((h) =>
+			h.role === 'app' ? { pid: h.pid, role: 'copy' as const } : h,
+		)
 	} catch {
 		return []
 	}
@@ -284,7 +371,12 @@ export function parseHolders(value: unknown): Holder[] {
 	for (const item of value.slice(0, 16)) {
 		const h = item as { pid?: unknown; role?: unknown }
 		if (typeof h.pid === 'number' && Number.isInteger(h.pid) && h.pid > 0)
-			if (h.role === 'service' || h.role === 'app') found.push({ pid: h.pid, role: h.role })
+			if (h.role === 'service' || h.role === 'app' || h.role === 'copy')
+				found.push({
+					pid: h.pid,
+					role: h.role,
+					...((item as { refused?: unknown }).refused === true ? { refused: true as const } : {}),
+				})
 	}
 	return found
 }

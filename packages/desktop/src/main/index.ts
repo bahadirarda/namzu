@@ -333,6 +333,7 @@ import { showUpdateNotice } from './update-notice-window.js'
 import {
 	type Holder,
 	blockedMessage,
+	canCloseCopies,
 	clearHandoverNote,
 	quiesceInstall,
 	readBlockedNote,
@@ -411,6 +412,7 @@ if (isSelfCheck(process.argv)) {
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
+const launchedAt = Date.now()
 if (!app.requestSingleInstanceLock()) {
 	// A second launch does nothing visible unless the running instance answers; a stale or hung
 	// one is offered to the person to end. The module stops here and never starts a second app.
@@ -419,6 +421,7 @@ if (!app.requestSingleInstanceLock()) {
 		userData: app.getPath('userData'),
 		record: (event) => refusedLog.record(event),
 		now: Date.now,
+		launchedAt,
 		sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 		answered: (since) => answeredSince(app.getPath('userData'), since),
 		askEndOld: async () => {
@@ -3139,7 +3142,11 @@ function register(): void {
 	handle('updateInfo', () => updates.info())
 	handle('downloadUpdate', () => updates.download())
 	handle('checkForUpdate', () => updates.check())
-	handle('installUpdate', () => updates.install())
+	handle('installUpdate', (options?: unknown) =>
+		updates.install({
+			closeCopies: (options as { closeCopies?: unknown } | undefined)?.closeCopies === true,
+		}),
+	)
 	handle('cancelUpdateInstall', () => updates.cancel())
 	handleWindow('reportUiBusy', ({ id }, busy: unknown) => updates.report(id, busy))
 	handle('engineDelivery', () => engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW)
@@ -4679,6 +4686,8 @@ const appCanUpdate =
 		})
 }
 let handoverServiceWasOn = false
+/** Scheduled runs the last hand-over step had to end: told once after the restart, as a count. */
+let handoverRunsEnded = 0
 const updates = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
@@ -4751,12 +4760,15 @@ const updates = new UpdateController({
 					...(lastSwapResult && lastSwapResult.kind !== 'finished'
 						? { message: lastSwapResult.message }
 						: lastHolders.length > 0
-							? { message: blockedMessage(lastHolders) }
+							? {
+									message: blockedMessage(lastHolders),
+									...(canCloseCopies(lastHolders) ? { closable: true } : {}),
+								}
 							: {}),
 				}
 			: undefined,
 	quiesce: layoutRuntime
-		? async () => {
+		? async ({ closeCopies }) => {
 				const began = Date.now()
 				const installRoot = layoutRuntime.layout.root
 				// From here until the launcher has started the app again, the background service of
@@ -4770,6 +4782,7 @@ const updates = new UpdateController({
 					kill: windowsKill,
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
+					closeCopies,
 					// Before anything is ended: an app ended mid-step must still leave a note that
 					// says the service was on.
 					onServiceSeen: () =>
@@ -4779,7 +4792,14 @@ const updates = new UpdateController({
 					survivors: result.holders.length,
 					killed: result.killed,
 					elapsedMs: Date.now() - began,
+					// Process numbers and kinds only, so a report names what held the switch.
+					detail: `found ${result.kinds.helper} helper, ${result.kinds.run} run, ${result.kinds.service} service, ${result.kinds.copy} copy; left ${
+						result.holders
+							.map((h) => `${h.pid} ${h.role}${h.refused ? ' refused' : ''}`)
+							.join(', ') || 'none'
+					}`,
 				})
+				handoverRunsEnded = result.runsEnded
 				handoverServiceWasOn = result.serviceEnded
 				// The note's bound starts again from the switch itself, and says whether the
 				// launcher starts the service once the new version is up.
@@ -4803,7 +4823,13 @@ const updates = new UpdateController({
 	},
 	beforeHandover: async (to) => {
 		const sessions = countSessions(namzuHome())
-		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), sessions })
+		writeUpdateAttempt(updateAttemptDir, {
+			from: app.getVersion(),
+			to,
+			at: Date.now(),
+			sessions,
+			...(handoverRunsEnded > 0 ? { runsEnded: handoverRunsEnded } : {}),
+		})
 		snapshotStateFiles(
 			[
 				join(updateAttemptDir, 'desktop-settings.json'),
@@ -4879,6 +4905,10 @@ function settleUpdateAttempt(): void {
 	if (lastUpdateOutcome === 'stale') clearUpdateAttempt(updateAttemptDir)
 	if (lastUpdateOutcome !== 'done' || !lastUpdateAttempt) return
 	clearUpdateAttempt(updateAttemptDir)
+	// Counts only: a scheduled task was running when Namzu restarted; it is recorded as interrupted.
+	if (lastUpdateAttempt.runsEnded && layoutNotice === undefined)
+		layoutNotice =
+			'A scheduled task was running when Namzu restarted. It stopped and can be run again.'
 	if (lastUpdateAttempt.sessions === undefined) return
 	const sessionsAfter = countSessions(namzuHome())
 	const dropped = sessionsAfter < lastUpdateAttempt.sessions

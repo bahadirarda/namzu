@@ -1,13 +1,14 @@
 import {
 	type UpdateBlocker,
 	type UpdateInfo,
+	type UpdateInstallOptions,
 	type UpdateInstallResult,
 	type UpdateState,
 	type UpdateUiBusy,
 	isUpdateUiBusy,
 } from '../shared/update-protocol.js'
 import type { HandoverResult } from './update-handover.js'
-import { type Holder, blockedMessage } from './update-quiesce.js'
+import { type Holder, blockedMessage, canCloseCopies } from './update-quiesce.js'
 import {
 	type CheckReport,
 	type CheckTrigger,
@@ -257,7 +258,10 @@ export interface UpdateControllerOptions {
 	 * The versioned layout only: ends what the app owns of the install that would keep the
 	 * launcher from switching, and says what is left. Runs after the runtime stopped.
 	 */
-	quiesce?: () => Promise<{ holders: Holder[] }>
+	quiesce?: (options: { closeCopies: boolean }) => Promise<{
+		holders: Holder[]
+		runsEnded?: number
+	}>
 	/** Called when something is left after `quiesce`: keeps the attempt, with who held it, for the next start. */
 	onBlocked?: (version: string, holders: Holder[]) => Promise<void>
 	/**
@@ -292,7 +296,7 @@ export interface UpdateControllerOptions {
 	 * The last hand-over that did not end in the new version: the installer ran after the app
 	 * quit and the old version is still the one running. The update is offered again.
 	 */
-	failedAttempt?: { to: string; message?: string }
+	failedAttempt?: { to: string; message?: string; closable?: boolean }
 	broadcast: (state: UpdateState) => void
 	/** Read each time an update is found; absent means download on its own. */
 	autoDownload?: () => boolean
@@ -354,6 +358,7 @@ export class UpdateController {
 				status: 'ready',
 				version: failed.to,
 				error: failed.message ?? (options.layout ? layoutSwitchNotDone : installerLeftOldFiles),
+				...(failed.closable ? { closable: true } : {}),
 			}
 			options.record('update_failed', { stage: 'install-after-quit' })
 		}
@@ -574,7 +579,7 @@ export class UpdateController {
 	 * Restart now. A blocked request is remembered and retried at idle moments until Later;
 	 * nothing installs unless this was called.
 	 */
-	async install(): Promise<UpdateInstallResult> {
+	async install(options: UpdateInstallOptions = {}): Promise<UpdateInstallResult> {
 		const state = this.current
 		if (state.status !== 'ready') return { ok: false, error: 'No update is ready to install.' }
 		const blockers = this.blockers()
@@ -590,7 +595,7 @@ export class UpdateController {
 				return { ok: false, error: 'The update could not be downloaded again.' }
 			version = fetched
 		}
-		return this.perform(version)
+		return this.perform(version, options.closeCopies === true)
 	}
 
 	/**
@@ -812,7 +817,7 @@ export class UpdateController {
 		}
 	}
 
-	private async perform(version: string): Promise<UpdateInstallResult> {
+	private async perform(version: string, closeCopies = false): Promise<UpdateInstallResult> {
 		if (this.installing) return { ok: true }
 		this.installing = true
 		this.clearIdleTimer()
@@ -836,7 +841,7 @@ export class UpdateController {
 			return { ok: false, error: 'Namzu couldn’t stop, so the update wasn’t installed.' }
 		}
 		this.showPhase(version, 'installing')
-		const blocked = await this.quiesceInstall(version)
+		const blocked = await this.quiesceInstall(version, closeCopies)
 		if (blocked) return blocked
 		try {
 			await this.options.beforeHandover?.(version)
@@ -891,11 +896,14 @@ export class UpdateController {
 	 * install is ended (bounded). When something that cannot be ended is left, the switch is not
 	 * attempted: the install stays as it is and the person is told who holds it.
 	 */
-	private async quiesceInstall(version: string): Promise<UpdateInstallResult | undefined> {
+	private async quiesceInstall(
+		version: string,
+		closeCopies: boolean,
+	): Promise<UpdateInstallResult | undefined> {
 		if (!this.options.layout || !this.options.quiesce) return undefined
 		let holders: Holder[] = []
 		try {
-			holders = (await this.options.quiesce()).holders
+			holders = (await this.options.quiesce({ closeCopies })).holders
 		} catch (error) {
 			// A step that could not look must not block the update: the launcher decides.
 			this.options.record('update_failed', { stage: 'quiesce', error })
@@ -914,7 +922,13 @@ export class UpdateController {
 			stage: 'quiesce',
 			error: new Error(`still running: ${holders.map((h) => h.role).join(', ')}`),
 		})
-		this.set({ status: 'ready', version, staged: this.staged, error: message })
+		this.set({
+			status: 'ready',
+			version,
+			staged: this.staged,
+			error: message,
+			...(canCloseCopies(holders) ? { closable: true } : {}),
+		})
 		// The runtime is stopped already, so the app starts again, as for any refused switch.
 		this.options.relaunch()
 		return { ok: false, error: message }

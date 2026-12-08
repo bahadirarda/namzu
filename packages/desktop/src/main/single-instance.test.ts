@@ -39,6 +39,23 @@ function world(over: Partial<RefusedLaunchDeps> & { answerAt?: number; accept?: 
 }
 
 describe('a launch whose single-instance lock was refused', () => {
+	it('counts an answer written before the refused launch took a time of its own', async () => {
+		// The running instance answered at 990, ten milliseconds before the clock first read 1000.
+		const { deps, calls } = world({ launchedAt: 900, answered: (since) => since <= 990 })
+		await handleRefusedLaunch(deps)
+		expect(calls).toEqual(['record:second_launch_refused', 'exit:0'])
+	})
+
+	it('never waits on its question for good: unanswered, it exits and ends nothing', async () => {
+		const { deps, calls } = world({ askEndOld: () => new Promise<boolean>(() => undefined) })
+		await handleRefusedLaunch(deps)
+		expect(calls).toEqual([
+			'record:second_launch_refused',
+			'record:second_launch_unanswered',
+			'exit:0',
+		])
+	})
+
 	it('records the refusal, then exits once the running instance answers', async () => {
 		const { deps, calls } = world({ answerAt: 2000 })
 		await handleRefusedLaunch(deps)
