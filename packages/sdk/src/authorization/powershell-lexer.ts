@@ -201,6 +201,12 @@ export function lexPowerShellLine(
 				i += 2
 				continue
 			}
+			// A pipe with no command before it takes what the line before it printed (PowerShell 7 reads a
+			// line that starts with `|` as a continuation), which would hide where its input came from.
+			if (words.length === 0) {
+				refuse('a pipe has no command before it')
+				return result()
+			}
 			pipe()
 			afterPipe = true
 			i++

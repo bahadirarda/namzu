@@ -417,7 +417,7 @@ const WINDOWS_PROGRAMS: Readonly<Record<string, (args: readonly string[]) => boo
 /** A program name that stands for a file in the working folder first on Windows PowerShell 5.1. */
 const CWD_FIRST_EXTENSIONS = ['.exe', '.cmd', '.bat', '.com', '.ps1']
 
-/** The longest `Start-Sleep` a read-only line may hold, in milliseconds. */
+/** The longest wait a read-only line may hold, all its `Start-Sleep` commands together, in milliseconds. */
 const MAX_READ_ONLY_SLEEP_MS = 10_000
 
 const RESERVED_DEVICE =
@@ -500,6 +500,8 @@ function operandsOf(spec: Cmdlet, words: readonly LexedWord[]): Operands {
 	let position = 0
 	for (let i = 1; i < words.length; i++) {
 		const word = words[i] as LexedWord
+		// `--` ends the parameters: what follows binds by position, which this table does not model.
+		if (word.kind === 'bare' && word.value === '--') return { ok: false, paths, values }
 		if (word.kind === 'parameter') {
 			const name = word.value.slice(1).toLowerCase()
 			if (switches.has(name)) continue
@@ -560,7 +562,12 @@ function directoryHasProgram(
 function commandIsReadOnly(
 	command: LexedPowerShellCommand,
 	options: PowerShellReadOptions,
-): { readonly readOnly: boolean; readonly program?: string; readonly cmdlet?: string } {
+): {
+	readonly readOnly: boolean
+	readonly program?: string
+	readonly cmdlet?: string
+	readonly sleepMs?: number
+} {
 	const first = command.words[0]
 	if (first === undefined) return { readOnly: true }
 	const cmdlet = resolveCmdlet(first, options)
@@ -575,6 +582,7 @@ function commandIsReadOnly(
 		if (cmdlet === 'start-sleep') {
 			const ms = sleepMilliseconds(cmdlet, found.values, command.words)
 			if (ms === undefined || ms > MAX_READ_ONLY_SLEEP_MS) return { readOnly: false, cmdlet }
+			return { readOnly: true, cmdlet, sleepMs: ms }
 		}
 		return { readOnly: true, cmdlet }
 	}
@@ -600,10 +608,9 @@ function commandIsReadOnly(
 	if (args.some((word) => word.kind === 'parameter' && word.text.includes(':')))
 		return { readOnly: false, program }
 	for (const word of args) {
-		if (word.kind === 'bare' || word.kind === 'parameter') {
-			// A program's own path arguments get the same refusal as a cmdlet's.
-			if (/^[\\/]{2}/u.test(word.value)) return { readOnly: false, program }
-		}
+		// A program's own path arguments get the same refusal as a cmdlet's, quoted or not.
+		if (/^[\\/][\\/?]/u.test(word.value) || /^-[^=]*=[\\/][\\/?]/u.test(word.value))
+			return { readOnly: false, program }
 	}
 	const check = WINDOWS_PROGRAMS[program]
 	if (check !== undefined) {
@@ -630,6 +637,8 @@ export function isReadOnlyPowerShellLine(line: string, options: PowerShellReadOp
 	if (!lexed.complete || lexed.opaque || lexed.commands.length === 0) return false
 	let runsCd = false
 	let runsGit = false
+	let runsProgram = false
+	let sleptMs = 0
 	// Whether everything piped into the command at hand came from a lister of this computer's
 	// own files (and filters of it): only then may a path cmdlet take its path from the pipeline.
 	let pipeIsClean = true
@@ -655,11 +664,26 @@ export function isReadOnlyPowerShellLine(line: string, options: PowerShellReadOp
 		} else if (!(verdict.cmdlet !== undefined && PIPE_FILTERS.has(verdict.cmdlet))) {
 			pipeIsClean = false
 		}
+		// `-ExpandProperty` turns an object into one of its properties (`LinkTarget`, `Target`): a string
+		// that can name any path, handed on to the next reader.
+		if (
+			verdict.cmdlet === 'select-object' &&
+			command.words.some(
+				(word) => word.kind === 'parameter' && word.value.toLowerCase() === '-expandproperty',
+			)
+		)
+			pipeIsClean = false
+		sleptMs += verdict.sleepMs ?? 0
+		if (sleptMs > MAX_READ_ONLY_SLEEP_MS) return false
+		if (verdict.program !== undefined) runsProgram = true
 		if (verdict.cmdlet === 'set-location') runsCd = true
 		if (verdict.program === 'git' || verdict.program === 'gh') runsGit = true
 	}
 	// A folder change and git on one line: the folder may be a planted repository.
 	if (runsCd && runsGit) return false
+	// Windows PowerShell 5.1 looks in the working folder before PATH, and the folder a `cd` moved to
+	// was not listed.
+	if (runsCd && runsProgram && options.edition === '5.1') return false
 	return true
 }
 

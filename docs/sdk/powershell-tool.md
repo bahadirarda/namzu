@@ -27,7 +27,8 @@ The command is sent as `-EncodedCommand` with `-NoLogo -NoProfile -NonInteractiv
 
 `commandDialect` stays `cmd`, so the shell reader treats the line as opaque; `commandLanguage: 'powershell'` routes it to a PowerShell reader instead.
 
-- Read-only: a line is read-only only when it is written out literally (words, `-Parameter`, plain quotes, `;`, `|`) and every command is a known read-only cmdlet or program (`Get-ChildItem`, `Get-Content`, `Select-String`, `git status` and similar). Variables, sub-expressions, script blocks, call operators, redirections to files and abbreviated parameters make it a question.
+- Read-only: a line is read-only only when it is written out literally (words, `-Parameter`, plain quotes, `;`, `|`) and every command is a known read-only cmdlet or program (`Get-ChildItem`, `Get-Content`, `Select-String`, `git status` and similar). Variables, sub-expressions, script blocks, call operators, redirections to files and abbreviated parameters make it a question. So do `--`, a pipe that starts a line, a pipeline that hands a property (`-ExpandProperty`) to a path reader, waits that add up past ten seconds, and (on Windows PowerShell 5.1) a program after a folder change.
+- Person-only CLI commands: a line that builds the CLI's verb or program out of variables, `+`, `-f` or a wildcard is a question for a person, as a line that spells the command out is refused.
 - Always refused: recursive removal of a drive, system folder, home folder or the working folder; disk and boot commands; `Set-ExecutionPolicy`; switching off Defender; deleting shadow copies; shutting the machine down.
 - A path outside the allowed folders is asked about, as for `bash`.
 - A session allow never covers a PowerShell line: the question offers this call only.

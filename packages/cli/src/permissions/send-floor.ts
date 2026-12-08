@@ -2245,6 +2245,13 @@ function dataLessLine(line: string, dialect: ShellDialect): string {
 	}
 }
 
+/** PowerShell ways to spell a word out of pieces: a variable, a joined string, a format, a decoded value. */
+const POWERSHELL_BUILDS_WORDS =
+	/\$(?:[a-z{(]|env:)|['"]\s*\+\s*['"$(]|\s-f\s|\s-join\b|\[char\]|\[convert\]|frombase64/i
+
+/** PowerShell calls of a program the line does not name: through a variable or group, or a wildcard in its path. */
+const POWERSHELL_UNNAMED_PROGRAM = /(?:^|[\s;|(])[&.]\s*[$(]|[*?][^\s]*\.(?:cmd|exe|bat|ps1)\b/i
+
 function scanSendLine(line: string, dialect: ShellDialect, report: (why: string) => void): void {
 	// An encoded PowerShell command hides its text in every dialect, `cmd` included.
 	if (ENCODED_SHELL.test(line)) report('it hands a shell encoded text')
@@ -2274,6 +2281,13 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 			(word('acp') && /--desktop/.test(plain))
 		if (cli.test(plain) && operator) report('the command line names a person-only CLI command')
 		else if (unreadOperation(line)) report(UNREAD_COMMAND_REASON)
+		else if (
+			(cli.test(plain) && POWERSHELL_BUILDS_WORDS.test(line)) ||
+			(operator && POWERSHELL_UNNAMED_PROGRAM.test(line))
+		)
+			// PowerShell builds a word out of variables, `+`, `-f` or `-join`, and calls a program held in a
+			// variable or named by a wildcard: the line may run the CLI with a verb it never spells out.
+			report('the command line may build the CLI or its verb out of parts the reader cannot join')
 		return
 	}
 	const dialects: readonly ('bash' | 'sh')[] = dialect === 'bash' ? ['bash'] : ['sh', 'bash']
