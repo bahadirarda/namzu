@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-08
+- **Update** [Permission layers](cli/permission-layers.md): the send floor's unread-text rule no longer asks about a line that writes a file and then type-checks it with `tsc`, or unpacks a package, copies it under `node_modules/@scope/name` and imports it by that scoped name. Proof: `send-floor.test.ts`, `send-floor-attack-b2-r1-unread-text.test.ts`, `send-floor-attack-b2-r2-unread-text.test.ts`. `.changeset/cli-send-floor-compiler-and-scoped-import.md`.
 - **Update** [Permission layers](cli/permission-layers.md): the send floor's check for a copy or link of the CLI no longer counts a path into another `@namzu/<package>` or a `NAMZU_*` variable that is only the folder ahead of a literal file name as naming the CLI. Proof: `send-floor-alias-check-names-the-cli.test.ts`. `.changeset/cli-send-floor-alias-check.md`.
 - **Update** [The bash tool](sdk/bash-tool.md#a-command-has-no-input): on macOS and Linux too the `bash` tool's spawn sets `GIT_EDITOR=true`, so a bare `git commit` or `git rebase --continue` no longer opens an editor and hangs. `.changeset/sdk-shell-git-editor-posix.md`.
 
