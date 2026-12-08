@@ -3,9 +3,9 @@ import type { SavedMemory } from '../shared/memory-protocol.js'
 import {
 	DELETE_COPY,
 	FIND_CONVERSATIONS,
+	filterMemories,
 	findQuery,
 	foundText,
-	filterMemories,
 	instructionsNote,
 	instructionsToSave,
 	originText,
@@ -69,7 +69,9 @@ it('says the cost under the instructions and that a long text was cut', () => {
 
 describe('deleting a memory is honest about earlier conversations', () => {
 	it('says earlier conversations still hold it and can be searched', () => {
-		expect(DELETE_COPY.description).toContain('Earlier conversations that mention it are not changed')
+		expect(DELETE_COPY.description).toContain(
+			'Earlier conversations that mention it are not changed',
+		)
 		expect(DELETE_COPY.description).not.toContain('will not recall it again')
 		expect(FIND_CONVERSATIONS).toBe('Find conversations that mention this')
 		expect(findQuery('  Budget limit  ')).toBe('Budget limit')

@@ -390,9 +390,7 @@ function MemoryEditor({
 				</Button>
 				{found && (
 					<div className="memory-find-results">
-						<p className="settings-note" role="status">
-							{foundText(found.length)}
-						</p>
+						<output className="settings-note">{foundText(found.length)}</output>
 						{found.map((hit) => (
 							<button
 								key={hit.conversationId}

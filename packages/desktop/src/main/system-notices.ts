@@ -1,5 +1,5 @@
-import { FINISHED_NOTICE_AFTER_MS } from '../shared/settings-protocol.js'
 import { plainText } from '../shared/plain-text.js'
+import { FINISHED_NOTICE_AFTER_MS } from '../shared/settings-protocol.js'
 
 export type NoticeKind = 'needs-you' | 'finished' | 'failed'
 

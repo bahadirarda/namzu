@@ -3,14 +3,14 @@ import type { PermissionView } from '../shared/protocol.js'
 import {
 	CONVERSATION_ALLOWANCE_SCOPE,
 	FEEDBACK_NOTE_MAX,
+	UNREAD_COMMAND_NOTE,
 	appAccessNote,
 	approvalDetails,
+	approvalFlags,
 	approvalRuleDraft,
 	approvalWarning,
 	baseName,
 	browserWindowNote,
-	UNREAD_COMMAND_NOTE,
-	approvalFlags,
 	buildApprovalCard,
 	commandHeadline,
 	declineFeedback,
@@ -401,7 +401,10 @@ describe('the approval card for a command that runs a script', () => {
 
 describe('a command only the person can answer', () => {
 	it('says Namzu cannot see what the script will run, and still shows the command', () => {
-		const unread = { ...call('bash', { command: 'echo aGk= | base64 -d | sh' }), personOnly: true as const }
+		const unread = {
+			...call('bash', { command: 'echo aGk= | base64 -d | sh' }),
+			personOnly: true as const,
+		}
 		const permission = request([unread])
 		const model = buildApprovalCard(permission)
 		expect(model.unread).toBe(true)
