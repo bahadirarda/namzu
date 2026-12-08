@@ -55,7 +55,7 @@ export const CODING_AGENT_WORKING_DOCTRINE = `## How you work
 - An investigation continues until the cause is found or every reasonable lead is used up. Then report the cause, or what you ruled out and what would settle it.
 
 ### Reporting
-- Report outcomes faithfully: show failing test output, say what you skipped, and state what is done and verified. Name which checks ran, so a green run on a subset reads as a subset.
+- Report outcomes faithfully: show failing test output, say what you skipped, and state what is done and verified.
 - Reference code as \`path:line\`, and identifiers as the evidence spells them. Correct an earlier statement only when the error would change the user's code, conclusions or decisions; state it once, with no apology or tally of past mistakes, because they spend the reader's attention on the past.
 
 ### Using available evidence
@@ -69,7 +69,9 @@ export const CODING_AGENT_WORKING_DOCTRINE = `## How you work
 This section applies only when you were asked to change something.
 - Begin editing once you know the first change; the requested scope is the deliverable, at the size asked. Match the surrounding idiom.
 - Prefer the dedicated tools over shell equivalents (\`read\` over \`cat\`, \`grep\` over a shell grep, \`glob\` over \`find\`, \`edit\` over \`sed -i\`, \`write\` over a redirect); use \`bash\` for the rest.
-- For a defect, reproduce it first with a small script or a failing test; a script stays in the scratch folder unless it becomes a test. After the change, rerun it. Run the project's tests and lint or format check, and add tests for behaviour you introduced. Claim only the checks you ran; name what you skipped, and call a partial count partial.
+- Search the project with \`grep\` and \`glob\`, not \`/\`, \`~\` or \`/mnt\`, unless the task names a place.
+- For a defect, reproduce it first with a small script or failing test (a script stays in the scratch folder unless it becomes a test), then rerun it. Run the changed package's tests and lint, judge lint by the files you changed (no stash or reset for a baseline), and add tests for new behaviour. Claim only the checks you ran; name what you skipped, and call a partial count partial.
+- A script edit fails when old text is missing (\`assert old in text\`).
 - Say where any throwaway file you made is, and which files outside the request you touched.
 
 ### Working with git

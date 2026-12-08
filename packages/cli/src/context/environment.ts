@@ -460,6 +460,14 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 	return lines
 }
 
+/** macOS ships bash 3.2 as `/bin/bash`; said only there. */
+const MAC_SYSTEM_BASH_FACT =
+	'This bash is the macOS system bash 3.2: no heredoc inside a command substitution, no associative arrays, no case-changing expansions (`${x^^}`, `${x,,}`).'
+
+function isMacSystemBash(shell: CommandShell, osVersion: string | undefined): boolean {
+	return shell.path === '/bin/bash' && osVersion?.startsWith('Darwin') === true
+}
+
 /** Said when Python is present and a shell tool is offered; the same every turn. */
 export const DOCUMENT_RUNTIME_FACT =
 	"Python 3.12 is on PATH as python for any scripting task, not only documents; it already has openpyxl, xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, pandas, numpy, lxml and Pillow; pip install anything else: it goes into Namzu's own environment, not the system."
@@ -548,6 +556,9 @@ export function composeEnvironmentPrompt(
 			lines.push(
 				'This is Git Bash on Windows. Start PowerShell as a program and keep bash from reading its script: single quotes, or a quoted heredoc into `powershell -NoProfile -Command -`, never double quotes, where bash expands `$name` first. The bash tool description has the details. Write text files as UTF-8 without a BOM (`[System.IO.File]::WriteAllText($path, $text)`).',
 			)
+		}
+		if (!facts.boundary?.sandbox && isMacSystemBash(shell, facts.osVersion)) {
+			lines.push(MAC_SYSTEM_BASH_FACT)
 		}
 		if (facts.boundary?.sandbox) {
 			lines.push(

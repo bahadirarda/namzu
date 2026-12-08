@@ -304,6 +304,17 @@ overrides and the platform fallback; it is not the login `$SHELL`. For a
 sandbox, the context distinguishes the host from the guest launcher: bash
 when available in the guest, otherwise `/bin/sh`.
 
+When the host shell is `/bin/bash` on macOS, one more sentence says it is the
+system bash 3.2 and names what it lacks (a heredoc inside a command
+substitution, associative arrays, case-changing expansions). No other host
+gets it. Proof: `execution-environment.test.ts`.
+
+The working doctrine also tells the model to search inside the project with
+`grep` and `glob` (never `/`, `~` or `/mnt`), to run the checks of the package
+it changed and judge lint by the files it changed without stashing or
+resetting the tree for a baseline, and to make a script edit fail when the old
+text is missing. Proof: `the-doctrine-fits-its-reader.test.ts`.
+
 When the user's PATH has no `node`, the environment block says so and names the directory of the runtime's own node binary, which shell commands get at the end of their PATH (see [The bash tool](../sdk/bash-tool.md#node-on-the-shells-path)). It says nothing when `node` already resolves.
 
 Read-only Git probes compare the worktree's administration directory with its
