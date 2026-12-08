@@ -175,7 +175,16 @@ const GREP_FAMILY = new Set(['grep', 'egrep', 'fgrep'])
 const RECURSIVE_WRITERS = new Set(['rm', 'mv', 'cp', 'rsync', 'chmod', 'chown', 'chgrp', 'unzip'])
 const GLOB_CAP = 20_000
 /** The session's scratch folder, which a line may name by this variable. */
-const SCRATCH_WORD = /^\$(?:\{NAMZU_SCRATCH\}|NAMZU_SCRATCH)(?:\/|$)/
+const SCRATCH_WORD_START = /^\$(?:\{NAMZU_SCRATCH\}|NAMZU_SCRATCH)(?:\/|$)/
+/** A path below the scratch folder by its plain name: no `..`, no other expansion, nothing that climbs out. */
+const SCRATCH_WORD = {
+	test(value: string): boolean {
+		const match = SCRATCH_WORD_START.exec(value)
+		if (match === null) return false
+		const rest = value.slice(match[0].length)
+		return !/[$`*?[{~\\]/.test(rest) && !rest.split('/').includes('..')
+	},
+}
 
 function word(value: string): ShellWord {
 	return { text: value, value, expands: true, quoted: false, substitutes: true }
@@ -951,9 +960,11 @@ export function shellPathRules(
 			links: reading.links,
 			moves: reading.moves,
 			lostTrack: reading.lostTrack,
+			// A line that makes a link may point one into the scratch folder at a file a rule names.
 			scratchHeld:
+				reading.links.length === 0 &&
 				line.split('NAMZU_SCRATCH').length - 1 ===
-				line.split('$NAMZU_SCRATCH').length - 1 + (line.split('${NAMZU_SCRATCH}').length - 1),
+					line.split('$NAMZU_SCRATCH').length - 1 + (line.split('${NAMZU_SCRATCH}').length - 1),
 		})
 	}
 	const safely = (call: Parameters<typeof evaluate>[0]) => {

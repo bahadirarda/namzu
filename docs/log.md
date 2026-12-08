@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-08
+- **Update** [Where files go](cli/where-files-go.md): in a shell line, `$NAMZU_SCRATCH` stands for the scratch folder only when nothing climbs out of it (`..`, another variable, a glob or brace) and the line makes no link; a path rule for a file now applies to `cat "$NAMZU_SCRATCH/../app/.env"` like any other path
 - **Update** [Desktop](cli/desktop.md): a command shows the temporary folder `$NAMZU_SCRATCH` as `temp`; the conversation's own folder stays `scratch`.
 - **Update** [The auto-review classifier](sdk/auto-review.md): names the tooling trigger files (build files, CI folders, `.env`, `*rc`, `*.config.*`) whose writes still go to review in `classify` mode.
 - **Update** [Where files go](cli/where-files-go.md): a file-tool path that starts with `$NAMZU_SCRATCH` or `${NAMZU_SCRATCH}` is settled to the session's scratch folder before the permission check and the call, any other leading `$NAME` is refused with the absolute path to use, and the document skill names Namzu's own Python and its libraries first and says not to look for packages or `pip install`. Proof: `a-variable-in-a-file-path-is-settled-before-the-check.test.ts`. `.changeset/sdk-cli-scratch-variable-paths.md`.

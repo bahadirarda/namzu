@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -190,4 +190,20 @@ describe('a path that starts with any other variable', () => {
 		const out = await run('write', () => ({ path: 'a/$HOME/x.txt', content: 'x' }))
 		expect(out.texts).not.toContain('do not expand variables')
 	})
+})
+
+describe('a path that climbs out of the scratch folder after the variable', () => {
+	it.each(['$NAMZU_SCRATCH', '${NAMZU_SCRATCH}'])(
+		'is checked as the folder it really names (%s)',
+		async (variable) => {
+			const out = await run('write', (own) => ({
+				path: `${variable}/${relative(own, join(own, '..', '..', '..', '..', 'outside-the-roots.txt'))}`,
+				content: 'x',
+			}))
+			expect(out.prompt).toHaveBeenCalled()
+			await expect(
+				readFile(join(out.own, '..', '..', '..', '..', 'outside-the-roots.txt')),
+			).rejects.toThrow()
+		},
+	)
 })

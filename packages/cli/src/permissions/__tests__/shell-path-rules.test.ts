@@ -457,3 +457,28 @@ describe('attacks: a denied path reached without a refusal', () => {
 		expect(verdict(EDIT_DENY, 'ls -la src && cat src/a.ts')).toBe('none')
 	})
 })
+
+describe('the scratch variable names the scratch folder and nothing above or beside it', () => {
+	const reaches = [
+		'cat "$NAMZU_SCRATCH/../app/.env"',
+		'cat $NAMZU_SCRATCH/../../app/.env',
+		'cat "${NAMZU_SCRATCH:-/x}/../app/.env"',
+		'cat $NAMZU_SCRATCHX/../app/.env',
+		'ln -s "$PWD/.env" "$NAMZU_SCRATCH/l" && cat "$NAMZU_SCRATCH/l"',
+		'ln -s .env "$NAMZU_SCRATCH/l"',
+	]
+	for (const command of reaches) {
+		it(`still asks: ${command}`, () => {
+			expect(['deny', 'review']).toContain(verdict(READ_DENY, command))
+		})
+	}
+	it('asks about a write that climbs out of it', () => {
+		expect(['deny', 'review']).toContain(
+			verdict(EDIT_DENY, 'echo x > "$NAMZU_SCRATCH/../app/secret.txt"'),
+		)
+	})
+	it('leaves a plain file below it alone', () => {
+		expect(verdict(READ_DENY, 'cat "$NAMZU_SCRATCH/a.txt"')).toBe('none')
+		expect(verdict(EDIT_DENY, 'echo x > "$NAMZU_SCRATCH/sub/out.py"')).toBe('none')
+	})
+})
