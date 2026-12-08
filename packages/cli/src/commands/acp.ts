@@ -2380,7 +2380,7 @@ export function createCliAcpRuntime(
 					// app has no other place for a sentence from here). Only a run of
 					// blocks hands the rest of the turn to the person.
 					onAutoModeLimit: (event) => {
-						if (event.limit !== 'unavailable') turn.mode = 'prompt'
+						if (event.limit !== 'unavailable' && event.limit !== 'failed') turn.mode = 'prompt'
 					},
 					...(undoNote ? { systemNote: undoNote } : {}),
 					...(computer

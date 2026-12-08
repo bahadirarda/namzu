@@ -6014,9 +6014,13 @@ function AppBody({
 	 */
 	const handleAutoModeLimit = useCallback(
 		(event: {
-			readonly limit: 'consecutive' | 'total' | 'unavailable' | 'asked'
+			readonly limit: 'consecutive' | 'total' | 'unavailable' | 'asked' | 'failed'
 			readonly reason: string
 		}): void => {
+			// One failed check is already told to the model on the call's own refusal;
+			// the terminal says it when the check keeps failing (`unavailable`) or a
+			// person is asked (`asked`).
+			if (event.limit === 'failed') return
 			if (event.limit === 'asked') {
 				// The check could not be completed; the person is asked about this
 				// call instead. Nothing changes about the mode.
