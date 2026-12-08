@@ -108,6 +108,7 @@ import { gitStatusForLine } from './auto-review/git-status.js'
 import {
 	type ScriptEvidence,
 	analyzeLaunches,
+	analyzePowerShellLaunches,
 	changedSinceRead,
 	readLaunchedScripts,
 } from './auto-review/script-evidence.js'
@@ -1185,11 +1186,13 @@ export class ToolExecutor {
 		callId: string,
 		line: string,
 		dialect: ShellDialect,
+		language?: 'powershell',
 	): Promise<readonly LaunchedScript[]> {
 		if (this.sandboxed) {
 			// A sandbox's files are not on this host's disk. Say so rather than
 			// letting a launch inside one look like a launch of nothing.
-			const analysis = analyzeLaunches(line, dialect)
+			const analysis =
+				language === 'powershell' ? analyzePowerShellLaunches(line) : analyzeLaunches(line, dialect)
 			const named = analysis.launches.map((l) => l.path)
 			return named.length === 0 && analysis.unresolved.length === 0
 				? []
@@ -1202,17 +1205,24 @@ export class ToolExecutor {
 						},
 					]
 		}
-		const evidence = await readLaunchedScripts(line, dialect, {
-			cwd: effectiveBashWorkingDirectory(this.config.sessionId, this.config.workingDirectory, {
-				sandboxed: false,
-			}),
-			startedAt: this.fileReadTracker.startedAt ?? this.startedAt,
-			...(this.fileReadTracker.authoredFingerprint
-				? {
-						authoredFingerprint: (key: string) => this.fileReadTracker.authoredFingerprint?.(key),
-					}
-				: {}),
-		})
+		const evidence = await readLaunchedScripts(
+			line,
+			dialect,
+			{
+				cwd: (language === 'powershell'
+					? effectivePowerShellWorkingDirectory
+					: effectiveBashWorkingDirectory)(this.config.sessionId, this.config.workingDirectory, {
+					sandboxed: false,
+				}),
+				startedAt: this.fileReadTracker.startedAt ?? this.startedAt,
+				...(this.fileReadTracker.authoredFingerprint
+					? {
+							authoredFingerprint: (key: string) => this.fileReadTracker.authoredFingerprint?.(key),
+						}
+					: {}),
+			},
+			language,
+		)
 		if (evidence.watch.length > 0) this.reviewedScripts.set(callId, evidence.watch)
 		else this.reviewedScripts.delete(callId)
 		return evidence.scripts

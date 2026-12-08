@@ -234,6 +234,7 @@ export interface ResumeContext {
 		callId: string,
 		line: string,
 		dialect: ShellDialect,
+		language?: 'powershell',
 	) => Promise<readonly LaunchedScript[]>
 	/**
 	 * The working tree's short status (`git status --porcelain --branch`,
