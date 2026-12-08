@@ -118,17 +118,35 @@ function webPreferences() {
 	}
 }
 
+/** The recording windows that are open, so a change of the app's own appearance can reach them. */
+const locked = new Set<BrowserWindow>()
+
+function tellTheme(window: BrowserWindow): void {
+	if (!window.isDestroyed() && !window.webContents.isDestroyed())
+		window.webContents.send('recording:theme', nativeTheme.shouldUseDarkColors)
+}
+
+/**
+ * Tells every open recording window the current light or dark choice. The app calls it after it sets
+ * the system theme itself: `nativeTheme` does not emit `updated` for that on every platform (it does
+ * not on Linux without a desktop settings service), and the page must follow the choice all the same.
+ */
+export function announceRecordingTheme(): void {
+	for (const window of locked) tellTheme(window)
+}
+
 function lock(window: BrowserWindow): void {
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
 	// The page follows the app's own light or dark choice, which is the system theme the app sets.
-	const tell = () => {
-		if (!window.isDestroyed() && !window.webContents.isDestroyed())
-			window.webContents.send('recording:theme', nativeTheme.shouldUseDarkColors)
-	}
+	const tell = () => tellTheme(window)
+	locked.add(window)
 	nativeTheme.on('updated', tell)
 	window.webContents.on('did-finish-load', tell)
-	window.once('closed', () => nativeTheme.removeListener('updated', tell))
+	window.once('closed', () => {
+		locked.delete(window)
+		nativeTheme.removeListener('updated', tell)
+	})
 }
 
 /** Shows the chooser over `parent` and answers with what the person pressed. */

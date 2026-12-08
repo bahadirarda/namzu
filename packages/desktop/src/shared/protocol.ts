@@ -78,6 +78,7 @@ import type {
 } from './engine-update-protocol.js'
 import type { ExtensionPageEvent, PageBounds } from './extension-ui.js'
 import type { ExtensionStateEvent } from './extensions-view.js'
+import type { FirstRunState, ScanResult, TrustScannedResult } from './first-run-protocol.js'
 import type { HooksReport } from './hooks-report.js'
 import type { LimitsNotification } from './limits-protocol.js'
 import type {
@@ -1868,6 +1869,14 @@ export interface DesktopApi {
 	openPalComputerStream?(id: string, generation: string): Promise<PalComputerStreamView>
 	closePalComputerStream?(id: string): Promise<void>
 	humanComputer?(): Promise<HumanComputerView>
+	/** Whether this window opens on the first-run page; read once, before the first paint. */
+	firstRun?: FirstRunState
+	/** Saves that the first run is over, by Start or by Skip. Rejects when the choice could not be saved. */
+	finishFirstRun?(outcome: 'started' | 'skipped'): Promise<FirstRunState>
+	/** Searches other tools' session history for folders. Reads paths and remotes only; main keeps nothing on disk. */
+	scanProjects?(): Promise<ScanResult>
+	/** Adds the folders the person ticked and confirmed; only paths the last search returned are accepted. */
+	trustScannedFolders?(paths: string[]): Promise<TrustScannedResult>
 	takeOverPalComputer?(id: string, generation: string): Promise<PalComputerView>
 	returnPalComputerControl?(id: string, generation: string): Promise<PalComputerView>
 	palComputerInput?(id: string, generation: string, input: PalComputerInput): Promise<void>

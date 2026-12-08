@@ -97,7 +97,18 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await createFolderless(w, "Garden");
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 		const group = w.page.locator("[data-project-group]").first();
-		await group.getByRole("button", { name: "Overview", exact: true }).click();
+		// A new project connects its engine after its row appears; the Overview opens only once it is
+		// ready, and a click before that is answered with "not connected" and opens nothing. Click again
+		// until the Overview is the page (the same retry a person makes).
+		await expect
+			.poll(
+				async () => {
+					await group.getByRole("button", { name: "Overview", exact: true }).click();
+					return await w.page.locator("[data-overview-greeting]").count();
+				},
+				{ timeout: T },
+			)
+			.toBeGreaterThan(0);
 		const panel = w.page.locator("[data-project-threads-panel]");
 		const composer = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(composer).toBeEnabled({ timeout: T });

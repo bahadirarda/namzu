@@ -50,7 +50,9 @@ export function freezeApp(root) {
 }
 
 /**
- * @param {{ rules?: any[], seed?: (ctx: any) => Promise<void> | void, models?: (string | { id: string, [key: string]: unknown })[], keepRoot?: string, files?: Record<string,string> }} opts
+ * `firstRun: "show"` leaves the first-run page in place for a flow about it; every other flow starts
+ * with the first run already over, the way a person who pressed Skip would.
+ * @param {{ firstRun?: "show", rules?: any[], seed?: (ctx: any) => Promise<void> | void, models?: (string | { id: string, [key: string]: unknown })[], keepRoot?: string, files?: Record<string,string> }} opts
  */
 export async function createWorld(opts = {}) {
 	const root = opts.keepRoot ?? mkdtempSync(join(tmpdir(), "namzu-e2e-"));
@@ -109,6 +111,7 @@ export async function createWorld(opts = {}) {
 		tabs: opts.tabs,
 		noCli: opts.noCli === true,
 		pageNeverLoads: opts.pageNeverLoads === true,
+		firstRun: opts.firstRun,
 	};
 	await opts.seed?.(world);
 	return world;
@@ -121,6 +124,13 @@ export async function launch(world) {
 	const settingsFile = join(world.userData, "desktop-settings.json");
 	if (world.tabs !== "hidden" && !existsSync(settingsFile))
 		writeFileSync(settingsFile, JSON.stringify({ version: 1, showConversationTabs: true }));
+	// The first run is over for every flow but the ones about it, so each starts on the normal welcome.
+	const firstRunFile = join(world.userData, "first-run.json");
+	if (world.firstRun !== "show" && !existsSync(firstRunFile))
+		writeFileSync(
+			firstRunFile,
+			JSON.stringify({ version: 1, finishedAt: "2026-01-01T00:00:00.000Z", outcome: "skipped" }),
+		);
 	const env = {};
 	for (const [k, v] of Object.entries(process.env))
 		if (INHERIT.test(k) && v !== undefined) env[k] = v;

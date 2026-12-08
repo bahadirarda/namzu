@@ -484,7 +484,10 @@ flow(
 		await enableTerminalDebug(w);
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeVisible({ timeout: T });
 		await resize(w, 900, 720);
-		await newTerminal(w);
+		// Under 720px of workspace the "New terminal tab" button steps aside and the "+" menu still lists the
+		// terminal (9600cfa73, narrow tabs keep their title), so the first terminal comes from that menu.
+		await w.page.getByRole("button", { name: "More ways to add a tab" }).click();
+		await w.page.getByRole("menuitem", { name: "New terminal", exact: true }).click();
 		await expect(terminalTabs(w)).toHaveCount(1, { timeout: T });
 		await w.page.getByRole("button", { name: "More ways to add a tab" }).click();
 		await w.page.getByRole("menuitem", { name: "New terminal to the right" }).click();
@@ -514,6 +517,8 @@ flow(
 		await setAppearance(w, "dark");
 		await shot(w, "split-900-dark");
 		// The tab menu offers the split too.
+		// In the narrow strip the actions button floats over the tab's end and appears on hover (9600cfa73).
+		await w.page.getByRole("tab", { name: /^sh · project, terminal/ }).first().hover({ position: { x: 6, y: 6 } });
 		await w.page.getByRole("button", { name: /^Actions for sh · project/ }).first().click();
 		await expect(w.page.getByRole("menuitem", { name: "New terminal below" })).toBeVisible();
 		await w.page.keyboard.press("Escape");

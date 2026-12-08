@@ -15,6 +15,12 @@ export const ALLOWED = [
 	},
 	{
 		source: "main",
+		pattern: /ERROR:third_party\/crashpad\/crashpad\/util\/process\/process_memory_linux\.cc:\d+\] pread64: Input\/output error/,
+		reason:
+			"Chromium's crash reporter reads another process's memory (/proc/<pid>/mem) while a window is torn down; on a CI runner's virtual machine the read fails with an I/O error and it logs the failed pread64 once. It is the runner's crash reporter reading memory, not the app.",
+	},
+	{
+		source: "main",
 		pattern: /ERROR:dbus\/(bus|object_proxy)\.cc/,
 		reason:
 			"Chromium looks for a desktop session bus; the e2e run (a bare Xvfb, no session) has none, so it logs the failed connection. Environment noise, not the app.",
