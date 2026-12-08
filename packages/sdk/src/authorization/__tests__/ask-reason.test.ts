@@ -79,4 +79,22 @@ describe('the cause a command is asked about for', () => {
 		expect(why('ls | wc -l')).toBeUndefined()
 		expect(askReasonFor({ toolDef: undefined, toolInput: {} })).toBeUndefined()
 	})
+
+	it('names a sed or a here-document written to a file named as it runs', () => {
+		expect(why('sed \'s/a/b/\' in.txt > "$OUT"')).toBe(
+			"It writes sed output to a file named as it runs, so it can't be checked ahead.",
+		)
+		expect(why('cat <<EOF > $DEST\nhello\nEOF')).toBe(
+			"It writes a here-document output to a file named as it runs, so it can't be checked ahead.",
+		)
+	})
+
+	it('names a sed fed through a redirect that cannot be read to the end', () => {
+		expect(why("sed 's/a/b/' <(cat x) > out.txt")).toMatch(/redirect that can't be read/)
+	})
+
+	it('says nothing for a sed or here-document with a plain target', () => {
+		expect(why("sed 's/a/b/' in.txt > out.txt")).toBeUndefined()
+		expect(why('cat <<EOF > out.txt\nhello\nEOF')).toBeUndefined()
+	})
 })

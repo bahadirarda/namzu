@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants, type Stats } from 'node:fs'
-import { lstat, open, realpath } from 'node:fs/promises'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { hostGitEnv } from '@namzu/sdk'
@@ -69,7 +69,9 @@ export async function scanWorkspace(
 	const list = async (...args: string[]) => {
 		const { stdout } = await run('git', ['ls-files', '-z', ...args, '--', '.'], {
 			cwd,
-			env: hostGitEnv(),
+			// Git's "not a git repository" is read below in its English words, so ask for them
+			// whatever the person's locale is.
+			env: { ...hostGitEnv(), LC_ALL: 'C', LANGUAGE: '' },
 			timeout: remaining(),
 			maxBuffer: MAX_LIST_BYTES,
 			encoding: 'buffer',
@@ -80,12 +82,22 @@ export async function scanWorkspace(
 			.split('\0')
 			.filter(Boolean)
 	}
-	const visible = new Set(await list('--cached', '--others', '--exclude-standard'))
-	// A file that becomes visible after changing ignore rules is only a creation
-	// if it did not already exist in an ignored path.
-	const ignored = before
-		? before.ignored
-		: new Set(await list('--others', '--ignored', '--exclude-standard', '--directory'))
+	let visible: Set<string>
+	let ignored: ReadonlySet<string>
+	try {
+		visible = new Set(await list('--cached', '--others', '--exclude-standard'))
+		// A file that becomes visible after changing ignore rules is only a creation
+		// if it did not already exist in an ignored path.
+		ignored = before
+			? before.ignored
+			: new Set(await list('--others', '--ignored', '--exclude-standard', '--directory'))
+	} catch (error) {
+		// A folder that is not a Git checkout has no tracked list to read: walk it,
+		// bounded the same way, so a command's edits there are recorded too.
+		if (!isNotARepository(error)) throw error
+		visible = await walkFolder(cwd, historyRoot, remaining)
+		ignored = new Set()
+	}
 	const paths = new Set([...(before?.files.keys() ?? []), ...visible])
 	if (paths.size + ignored.size > MAX_PATHS)
 		throw new Error('Workspace snapshot path limit reached.')
@@ -126,6 +138,37 @@ export async function scanWorkspace(
 	}
 	remaining()
 	return { files, ignored }
+}
+
+function isNotARepository(error: unknown): boolean {
+	const { stderr } = error as { stderr?: Buffer | string }
+	return /not a git repository/i.test(stderr === undefined ? '' : String(stderr))
+}
+
+/** Folders a walk never enters: Git's own, installed packages and Namzu's per-project state. */
+const WALK_SKIPS = new Set(['.git', 'node_modules', '.namzu'])
+
+async function walkFolder(
+	cwd: string,
+	historyRoot: string,
+	remaining: () => number,
+): Promise<Set<string>> {
+	const found = new Set<string>()
+	const pending = ['']
+	while (pending.length > 0) {
+		remaining()
+		const dir = pending.pop() as string
+		const here = dir === '' ? cwd : resolve(cwd, dir)
+		if (here === historyRoot) continue
+		for (const entry of await readdir(here, { withFileTypes: true }).catch(() => [])) {
+			if (WALK_SKIPS.has(entry.name)) continue
+			const rel = dir === '' ? entry.name : `${dir}/${entry.name}`
+			if (entry.isDirectory()) pending.push(rel)
+			else if (entry.isFile()) found.add(rel)
+			if (found.size > MAX_PATHS) throw new Error('Workspace snapshot path limit reached.')
+		}
+	}
+	return found
 }
 
 async function inspectWorkspaceFile(

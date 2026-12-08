@@ -1,4 +1,4 @@
-import type { AcpFileChangePreview } from '../../types/acp/index.js'
+import type { AcpFileChangePreview, AcpSedEditPreview } from '../../types/acp/index.js'
 import type {
 	HITLResumeDecision,
 	ToolCallDeclined,
@@ -29,6 +29,8 @@ export interface AcpPermissionRequest {
 	readonly toolCalls: readonly (ToolCallSummary & {
 		/** Rides to the client untouched; see {@link AcpFileChangePreview}. */
 		readonly preview?: AcpFileChangePreview
+		/** Rides to the client untouched; see {@link AcpSedEditPreview}. */
+		readonly sedEdit?: AcpSedEditPreview
 		/**
 		 * The host says this call must be put to a person even after an
 		 * "approve all" (a sandbox escape, a path outside the roots, a call a

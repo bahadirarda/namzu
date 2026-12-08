@@ -201,3 +201,17 @@ it('names Git Bash on a Windows host and keeps the CMD guidance out of the promp
 	expect(prompt).toContain('Execution shell for bash: bash (Git Bash on Windows, host).')
 	expect(prompt).not.toContain('Use native Windows CMD')
 })
+
+it('names Git sh on a Windows host for the MinGit case', () => {
+	setHostCommandShellForTesting({
+		path: 'C:\\Git\\usr\\bin\\sh.exe',
+		dialect: 'sh',
+		source: 'sh',
+		windows: true,
+	})
+	const prompt = new PromptBuilder({ tools: manager([testToolset(BashTool)]) }).build(
+		'full',
+		'/workspace',
+	)
+	expect(prompt).toContain("Execution shell for bash: sh (Git's sh on Windows, host).")
+})

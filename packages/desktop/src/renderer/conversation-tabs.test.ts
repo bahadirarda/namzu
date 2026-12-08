@@ -96,3 +96,16 @@ it('names the overflow control with how many tabs are hidden', () => {
 	expect(showAllTabsLabel(0)).toBe('Show all tabs')
 	expect(showAllTabsLabel(3)).toBe('Show all tabs (3 hidden)')
 })
+
+it('names a Namzu tab for the brand, and leaves the other engines as they are', () => {
+	const brand = { productName: 'DT Harness', shortName: 'DT Harness', agentName: 'DT Harness' }
+	;(globalThis as { window?: unknown }).window = { namzu: { brand } }
+	try {
+		const html = render()
+		expect(html).toContain('aria-label="DT Harness: First thread"')
+		expect(html).toContain('aria-label="Codex CLI: Native thread"')
+		expect(html).not.toContain('aria-label="Namzu: First thread"')
+	} finally {
+		;(globalThis as { window?: unknown }).window = undefined
+	}
+})

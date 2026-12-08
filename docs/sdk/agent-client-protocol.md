@@ -130,6 +130,15 @@ would refuse. The bridge forwards the field untouched, an older client ignores i
 and an agent that never sets it behaves as before. A client must treat it as a
 description of the file at the time of the request, not as a promise.
 
+A `bash` call that is exactly one `sed -i` of plain `s` commands over literal files may carry
+`sedEdit` (`AcpSedEditPreview`): `{ files: [{ path, changedLines, rows, moreLines? }], backupSuffix? }`.
+`path` is the file as the command names it, `rows` are the first changed lines as a `remove` row and
+an `add` row each (`{ kind, line, text }`), and `moreLines` counts the rest. A gateway works it out
+with `sedEditPreview` from `@namzu/sdk`, in JavaScript and without running `sed`, and sends none when
+any part of the command or any file is not fully understood (see
+[Permission layers](../cli/permission-layers.md#a-sed--i-shown-as-the-change-it-makes)). It is a
+preview only: the command runs and is asked about as before, and an older client ignores the field.
+
 `reject`'s `feedback` reaches the model as the tool result of every call in the
 batch, so a client that lets a person say what to do instead should send that text
 there.

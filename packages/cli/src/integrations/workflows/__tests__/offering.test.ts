@@ -80,7 +80,7 @@ describe('the opt-in rule the model reads', () => {
 			'When hypermode is on, that is a standing opt-in: author and run a workflow for every substantive task',
 		)
 		expect(WORKFLOW_TOOL_DESCRIPTION).toContain(
-			'work alone only on a conversational or trivial turn',
+			'work alone on conversational turns, questions and trivial mechanical edits',
 		)
 		expect(WORKFLOW_TOOL_DESCRIPTION).not.toContain('you ask one question first')
 		expect(WORKFLOW_TOOL_DESCRIPTION).toContain('script file of an earlier run')
@@ -100,7 +100,7 @@ describe('the opt-in rule the model reads', () => {
 			'author and run a workflow for every substantive task by default',
 			'token cost is not a constraint',
 			'one per phase',
-			'Work alone only on a conversational turn or a trivial mechanical edit',
+			'Work alone on a conversational turn, a question or a trivial mechanical edit',
 			'hypermode is off, the opt-in rule in the tool description applies again',
 		])
 			expect(WORKFLOW_AUTHORING_GUIDANCE.replace(/\n\s+/g, ' ')).toContain(needle)

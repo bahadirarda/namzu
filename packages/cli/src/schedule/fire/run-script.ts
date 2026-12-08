@@ -102,6 +102,8 @@ export async function runScript(
 			env: options.env,
 			timeout: options.timeoutMs,
 			maxBuffer: options.maxOutputBytes ?? 10 * 1024 * 1024,
+			// Too much output ends a script or a gate; it is not saved to a file.
+			spill: false,
 			shell: selected,
 			...(options.onOutput ? { onOutput: options.onOutput } : {}),
 		})

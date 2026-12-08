@@ -56,7 +56,7 @@ An unsigned file is `<Namzu home>/brand/brand.json`: the manifest without `id`, 
 
 ## What it changes
 
-The product name where Namzu writes it (the sidebar's top-left, the start screen, window titles, tray, native dialogs and notifications, the recovery card, Settings, About, the Plugins list, tagged Brand pack) and the small logo mark. The name is set in exactly the typography, size, weight and colour of the Namzu wordmark; nothing else of the look changes: no accent colour, no badge, no new layout. Also the computer-use own-window guard (the brand name is treated as the app's own window), and the agent's identity line in the Desktop and the terminal.
+The product name where Namzu writes it (the sidebar's top-left, the start screen, window titles, tray, native dialogs and notifications, the recovery card, the working pill and its questions, the Quick Entry box, the update notices, a conversation tab's screen-reader label, Settings, About, the Plugins list, tagged Brand pack) and the small logo mark. The name is set in exactly the typography, size, weight and colour of the Namzu wordmark; nothing else of the look changes: no accent colour, no badge, no new layout. Also the computer-use own-window guard (the brand name is treated as the app's own window), and the agent's identity line in the Desktop and the terminal.
 Remaining interface words are rewritten by a text layer that never touches the conversation, the composer's text, code, a terminal, a conversation's title, paths, package names or commands.
 
 ## What still shows Namzu

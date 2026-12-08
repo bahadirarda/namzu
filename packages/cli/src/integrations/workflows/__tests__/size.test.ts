@@ -148,8 +148,8 @@ describe('isLargeRun', () => {
 			}),
 		).toBe(true)
 	})
-	it('is suppressed by hypermode', () => {
-		expect(isLargeRun({ ...base, scheduledAgents: 99, hypermode: true })).toBe(false)
+	it('still warns under hypermode', () => {
+		expect(isLargeRun({ ...base, scheduledAgents: 99, hypermode: true })).toBe(true)
 	})
 	it('keeps the default cap at 25 when no guideline was configured, and moves it for an explicit medium', () => {
 		const eleven = { ...base, scheduledAgents: 11, startedAgents: 11 }
@@ -221,7 +221,7 @@ describe('isLargeRun', () => {
 				startedAgents: 0,
 				totalTokens: 9e6,
 			}),
-		).toBe(false)
+		).toBe(true)
 	})
 	it('lets the environment override both caps', () => {
 		const env = {
@@ -284,8 +284,8 @@ describe('largeRunReason', () => {
 			}),
 		).toEqual({ by: 'tokens' })
 	})
-	it('is quiet in hypermode', () => {
-		expect(largeRunReason({ ...base, guideline: 'small', hypermode: true })).toBeUndefined()
+	it('still speaks in hypermode', () => {
+		expect(largeRunReason({ ...base, guideline: 'small', hypermode: true })).toBeDefined()
 	})
 })
 

@@ -870,6 +870,18 @@ export interface PermissionPreview {
 	added?: number
 	removed?: number
 }
+/** What one `sed -i` of plain substitutions would change in each file, worked out by the CLI without running it. */
+export interface SedEditView {
+	files: {
+		/** The file as the command names it. */
+		path: string
+		changedLines: number
+		/** The first changed lines: a remove row then an add row each. */
+		rows: { kind: 'remove' | 'add'; line: number; text: string }[]
+		moreLines?: number
+	}[]
+	backupSuffix?: string
+}
 export interface PermissionView {
 	id: string
 	sessionId: string
@@ -881,6 +893,8 @@ export interface PermissionView {
 		isDestructive: boolean
 		/** Absent for other tools and for engines that send none. */
 		preview?: PermissionPreview
+		/** For a command that is one `sed -i` of plain substitutions: the change it makes to each file. Preview only. */
+		sedEdit?: SedEditView
 		/**
 		 * Set by the agent on a call it asks about every time, whatever the person said before:
 		 * a run outside the sandbox, a path outside the project or a protected one, a catastrophic

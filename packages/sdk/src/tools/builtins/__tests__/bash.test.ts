@@ -108,3 +108,23 @@ describe('the model is told the shell has no keyboard', () => {
 		expect(movedToBackgroundMessage('job-1', 5000)).toContain(COMMAND_HAS_NO_INPUT)
 	})
 })
+
+describe('an interactive git form that ran with no one to answer', () => {
+	it('says so after the command, and the command still ran', async () => {
+		const result = await BashTool.execute(
+			{
+				command: 'git -c advice.detachedHead=false add -p --dry-run -- /nonexistent-namzu-path',
+			} as never,
+			{ workingDirectory: process.cwd() } as never,
+		)
+		expect(result.output).toContain('stage by path instead')
+	})
+
+	it('adds nothing to a plain command', async () => {
+		const result = await BashTool.execute(
+			{ command: 'echo hello' } as never,
+			{ workingDirectory: process.cwd() } as never,
+		)
+		expect(result.output).not.toContain('stage by path instead')
+	})
+})

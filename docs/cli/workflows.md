@@ -99,16 +99,17 @@ choose a different model. The selected model must support the requested effort.
 
 The standing mode's reminder is three short sentences (the most exhaustive,
 correct answer; the `workflow` tool on every substantive task, cost no
-constraint; solo only on conversational or trivial turns) that point at the
+constraint; work alone on conversational turns, questions and trivial mechanical edits) that point at the
 **Hypermode** section of the authoring guidance. That section holds the
 rest: the keyword turn and the standing mode in the model's terms; several
 workflows in sequence, one per phase, for multi-phase work; hand over only
 independent scopes that the main agent will not read itself; once a scope is
 delegated, do not do the same work in the main conversation, wait for the
 result; when a result arrives late, say in the answer what was applied and what
-was dropped; the agent count the size guideline advises is a guide that a wide task may go past; and a
-substantive one-scope task gets an independent check as its second unit rather
-than being done alone. A turn that did not opt in is offered a third path in the
+was dropped; and the agent count the size guideline advises still applies. A one-scope
+task is not made into a workflow: with fewer than two independent units the
+model does the work itself, and a question, a conversational turn or a
+trivial mechanical edit never opens one. A turn that did not opt in is offered a third path in the
 tool text: say in a sentence what a workflow would do and roughly what it would
 cost, and ask whether to run one. The workflow launch notice says
 the same: carry on only with work that does not overlap the run's scopes, or end
@@ -295,14 +296,7 @@ progress read. The workflow start result says the same in one sentence. It does
 not wait for the run: the completion message is the only delivery, and it is never
 delivered twice.
 
-Under hypermode, wording alone did not move a smaller model to a workflow before
-the work, so the first `edit`, `write` or `notebook_edit` of a turn with no
-`workflow` call yet still runs, and the next request carries one short reminder
-(`hypermode-workflow`): hypermode is on, start a workflow with at least two agents
-(one doing, one checking) for the rest of the task. It speaks once per turn, never
-blocks, and never in plan mode, without the `workflow` tool, or in a sub-agent or
-workflow agent (only the person's own turn feeds it). A shell command is not
-counted, because the executor cannot tell whether it changes files.
+Hypermode sends no reminder after an edit: only the standing reminders above, so a small edit is never followed by a push to start a workflow.
 
 ## What the person sees
 
@@ -633,8 +627,8 @@ gets one quiet line, once per run, saying why and how to stop it. For as long as
   advises. It keeps running; press ↓ then x on its row, or open /workflows, to stop it.
 ```
 
-Nothing is stopped for it. Neither the mark nor the line appears while
-hypermode is on. `NAMZU_WORKFLOW_SIZE_WARNING_AGENTS` and
+Nothing is stopped for it. The mark and the line appear under hypermode
+too. `NAMZU_WORKFLOW_SIZE_WARNING_AGENTS` and
 `NAMZU_WORKFLOW_SIZE_WARNING_TOKENS` override the two thresholds.
 
 ### Token target
@@ -674,7 +668,7 @@ Wire (optional group `workflows`, so an older engine only loses the cards): `nam
 
 - In `bypass` mode ("bypass permissions on") a workflow starts without a review, like any other call.
 - A run has its own token ledger, apart from the turn's: its agents share the turn's budget limit but are counted on the run.
-- An agent's `schema` option is carried as an instruction in its prompt, and the reply is parsed and validated against the schema; a reply that does not match makes that agent's `agent()` give `null`. The reply is read whole, from one fenced block, or, when the agent wrote a sentence first, from its last fenced block or last JSON object. A run in which two or more agents ran and all of them failed ends as `failed`, with the reasons, rather than `completed` with an empty result; what the script returned stays on the run record and in the completion notice beside the error, and the run is still `failed`. The tool description tells the model to pass the script inline in `script`; a script the model writes as a file under the session's own `workflows/` folder in the Namzu home (`projects/<slug>/<session>/workflows/`) is working material, not settings, and is written without a protected-file question under the session's permission mode. Under hypermode a one-scope task still gets a workflow, with an independent check as its second unit.
+- An agent's `schema` option is carried as an instruction in its prompt, and the reply is parsed and validated against the schema; a reply that does not match makes that agent's `agent()` give `null`. The reply is read whole, from one fenced block, or, when the agent wrote a sentence first, from its last fenced block or last JSON object. A run in which two or more agents ran and all of them failed ends as `failed`, with the reasons, rather than `completed` with an empty result; what the script returned stays on the run record and in the completion notice beside the error, and the run is still `failed`. The tool description tells the model to pass the script inline in `script`; a script the model writes as a file under the session's own `workflows/` folder in the Namzu home (`projects/<slug>/<session>/workflows/`) is working material, not settings, and is written without a protected-file question under the session's permission mode.
 
 ## Not in this version
 

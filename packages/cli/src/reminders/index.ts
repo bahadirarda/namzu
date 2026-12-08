@@ -6,7 +6,7 @@ import type { EnvironmentReminderFacts } from '../context/environment.js'
 import type { PermissionMode } from '../permissions/mode.js'
 import { type ChangedFilesInput, changedFileReminders } from './changed-files.js'
 import { environmentReminders } from './environment.js'
-import { hypermodeReminders, hypermodeWorkflowNudge } from './hypermode.js'
+import { hypermodeReminders } from './hypermode.js'
 import { type McpInstructionsInput, mcpInstructionsReminders } from './mcp-instructions.js'
 import { type MemoryIndexInput, memoryIndexReminders } from './memory-index.js'
 import { memoryNudge } from './memory-nudge.js'
@@ -25,7 +25,6 @@ export {
 	HYPERMODE_REMINDER_EVERY,
 	hypermodeExitOwed,
 	hypermodeReminders,
-	hypermodeWorkflowNudge,
 } from './hypermode.js'
 export { planModeReminders } from './plan-mode.js'
 export { skillListingReminders } from './skills.js'
@@ -142,9 +141,6 @@ export function createCliReminderSource(options: CliReminderOptions): ReminderSo
 		if (options.hypermode) {
 			const hypermode = options.hypermode()
 			out.push(...hypermodeReminders({ messages, ...hypermode }))
-			out.push(
-				...hypermodeWorkflowNudge({ messages, ...hypermode, planMode: options.mode() === 'plan' }),
-			)
 		}
 		if (options.tasks) {
 			// Counted before the read: no list is fetched on the many requests that owe no nudge.

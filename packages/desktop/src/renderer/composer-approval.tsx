@@ -10,7 +10,7 @@ import {
 	useRef,
 	useState,
 } from 'react'
-import type { PermissionResponse, PermissionView } from '../shared/protocol.js'
+import type { PermissionResponse, PermissionView, SedEditView } from '../shared/protocol.js'
 import {
 	type ApprovalCardModel,
 	CONVERSATION_ALLOWANCE_SCOPE,
@@ -248,6 +248,54 @@ function PreviewRows({
 					</span>
 				</div>
 			))}
+		</div>
+	)
+}
+
+/** What one `sed -i` would change in each file, drawn under the command. Preview only: the command runs as written. */
+function SedChanges({ edit, wrap }: { edit: SedEditView; wrap: boolean }) {
+	return (
+		<div className="approval-sed" data-testid="approval-sed">
+			<p className="approval-note">
+				Changes this would make, worked out from the files as they are now. The command itself runs
+				as written.
+			</p>
+			{edit.files.map((file) => (
+				<div key={file.path} className="approval-sed-file">
+					<p className="approval-sed-head">
+						<span className="approval-sed-path" title={file.path}>
+							{file.path}
+						</span>
+						<span className="approval-sed-count">
+							{file.changedLines === 0
+								? 'No line matches'
+								: `${file.changedLines} ${lineWord(file.changedLines)} ${file.changedLines === 1 ? 'changes' : 'change'}`}
+						</span>
+					</p>
+					{file.rows.length > 0 && (
+						// biome-ignore lint/a11y/useSemanticElements: a fieldset would draw its own frame and legend
+						<div role="group" aria-label={`Changes to ${file.path}`} className="approval-box">
+							<div className="approval-preview">
+								<PreviewRows
+									preview={{ rows: file.rows, total: file.rows.length }}
+									wrap={wrap}
+									numbered={true}
+								/>
+							</div>
+						</div>
+					)}
+					{file.moreLines ? (
+						<p className="approval-note">
+							{file.moreLines} more changed {lineWord(file.moreLines)} not shown.
+						</p>
+					) : null}
+				</div>
+			))}
+			{edit.backupSuffix && (
+				<p className="approval-note">
+					Each file is also kept as a copy, named with {edit.backupSuffix} added.
+				</p>
+			)}
 		</div>
 	)
 }
@@ -691,10 +739,10 @@ export function ComposerApproval({
 						) : expanded ? (
 							<div
 								className="approval-full"
-								// biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region
-								tabIndex={0}
 								// biome-ignore lint/a11y/useSemanticElements: a section would read as a page landmark
 								role="region"
+								// biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region
+								tabIndex={0}
 								aria-label={boxLabel}
 							>
 								<PreviewRows
@@ -736,6 +784,7 @@ export function ComposerApproval({
 						)}
 					</div>
 				)}
+				{model.sedEdit && <SedChanges edit={model.sedEdit} wrap={wrap} />}
 				{model.askReason && (
 					<p className="approval-note approval-cause" data-testid="approval-cause">
 						{model.askReason}

@@ -1299,6 +1299,8 @@ export type {
 } from './bridge/acp/index.js'
 export type {
 	AcpFileChangePreview,
+	AcpSedEditPreview,
+	AcpSedEditRow,
 	AcpFsReadParams,
 	AcpFsReadResult,
 	AcpFsWriteParams,
@@ -1369,6 +1371,16 @@ export {
 // (`tail`, `grep`) out of the rule it remembers and declines a line that writes.
 export { writesThroughRedirection } from './authorization/command-line.js'
 export { isReadOnlyCommandLine } from './authorization/readonly-commands.js'
+// A `sed -i` of plain substitutions as the change it would make, worked out in
+// JavaScript from the files' text without running sed: a host's approval shows
+// it beside the command line. Preview only; it never changes what runs.
+export {
+	parseSedEdit,
+	previewSedEdit,
+	sedEditPreview,
+	type SedDialect,
+	type SedEditPlan,
+} from './authorization/sed-edit.js'
 
 // The question the kernel asks before it lets a write through in any mode: is
 // this path one of the protected kinds (hooks, shell rc files, credential

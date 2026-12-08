@@ -8,6 +8,7 @@ import { describeAgentChange } from '../config/agent-settings.js'
 import { type ResumeReview, resumeReviewLines } from '../integrations/workflows/resume.js'
 import { displayPath } from './display-path.js'
 import { formatSpan } from './person-terms.js'
+import { sedReviewLines } from './sed-review.js'
 import { withoutCdToCwd } from './shell-display.js'
 import { terminalDisplayText } from './terminal-display.js'
 
@@ -786,6 +787,10 @@ function summarizeKnownCall(
 			return {
 				lines: [
 					...commandLines(withoutCdToCwd(input.command as string, context.cwd)),
+					// A `sed -i` of plain substitutions, as the change it makes to each file.
+					...sedReviewLines(withoutCdToCwd(input.command as string, context.cwd), (path) =>
+						diskTextOf(context, path),
+					),
 					// The model's own label for the command, on one line after a field
 					// name so it can never pose as the command or as another field.
 					...(typeof input.description === 'string' && input.description.trim() !== ''
