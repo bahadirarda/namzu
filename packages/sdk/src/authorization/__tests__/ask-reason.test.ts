@@ -55,6 +55,15 @@ describe('the cause a command is asked about for', () => {
 		)
 	})
 
+	it('names a workdir joined to a git command, as the cd it stands for', () => {
+		expect(
+			askReasonFor({ toolDef: bash, toolInput: { command: 'git status', workdir: 'sub' } }),
+		).toMatch(/changes folder and runs git/)
+		expect(
+			askReasonFor({ toolDef: bash, toolInput: { command: 'ls', workdir: 'sub' } }),
+		).toBeUndefined()
+	})
+
 	it('names a cd joined to a git command', () => {
 		expect(why('cd sub && git status')).toBe(
 			'It changes folder and runs git in one line, so git is not read as read-only.',

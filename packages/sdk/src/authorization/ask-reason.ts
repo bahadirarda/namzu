@@ -94,12 +94,22 @@ export function askReasonFor(input: AskReasonInput): string | undefined {
 		!executed.serialized &&
 		input.toolDef?.commandArgument !== undefined
 	) {
-		return commandShapeReason(executed.text, dialect)
+		return commandShapeReason(executed.text, dialect, namesWorkdir(input.toolInput))
 	}
 	return undefined
 }
 
-function commandShapeReason(line: string, dialect: ShellDialect): string | undefined {
+/** True when a shell call names a `workdir`, which the gate reads as a leading `cd` to that folder. */
+function namesWorkdir(toolInput: unknown): boolean {
+	if (typeof toolInput !== 'object' || toolInput === null) return false
+	return typeof (toolInput as Record<string, unknown>).workdir === 'string'
+}
+
+function commandShapeReason(
+	line: string,
+	dialect: ShellDialect,
+	foldedCd = false,
+): string | undefined {
 	if (dialect === 'cmd') return undefined
 	if (hasCommandSubstitution(line)) {
 		return "It runs a command built from another command's output, so it can't be checked ahead."
@@ -110,7 +120,7 @@ function commandShapeReason(line: string, dialect: ShellDialect): string | undef
 			return "The parts of this pipe can't be checked one by one."
 		}
 		const heads = lexed.commands.map((command) => command.words[command.assignments]?.value)
-		if (heads.includes('cd') && (heads.includes('git') || heads.includes('gh'))) {
+		if ((foldedCd || heads.includes('cd')) && (heads.includes('git') || heads.includes('gh'))) {
 			return 'It changes folder and runs git in one line, so git is not read as read-only.'
 		}
 	} catch {
