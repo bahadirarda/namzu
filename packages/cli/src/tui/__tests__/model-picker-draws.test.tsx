@@ -108,11 +108,12 @@ describe('the model step', () => {
 		try {
 			expect(lastFrame()).not.toMatch(/free models|experimental/i)
 			stdin.write('\r')
-			await flush()
-			expect(lastFrame()).toContain('Default GLM')
+			// The list is fetched asynchronously (and the saved-list lookup reads a
+			// file first), so wait for the screen to change, not for a fixed delay.
+			await vi.waitFor(() => expect(lastFrame()).toContain('Default GLM'))
 			expect(lastFrame()).toContain('Big Pickle')
 			stdin.write('\r')
-			await flush()
+			await vi.waitFor(() => expect(onSubmit).toHaveBeenCalled())
 			expect(onSubmit).toHaveBeenCalledWith(
 				{ provider: 'zen', model: entry.defaultModel },
 				expect.any(AbortSignal),
