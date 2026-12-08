@@ -380,7 +380,7 @@ const DECODER_HEADS = new Set([
 	'unzstd',
 ])
 const ENCODED_SHELL =
-	/\b(?:pwsh|powershell)(?:\.exe)?\b[^\n]*\s-e(?:c|nc(?:odedcommand)?)?\s+[a-z0-9+/=]{8,}/i
+	/\b(?:pwsh|powershell)(?:\.exe)?\b(?:[^\n]|`\r?\n)*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?\s+["']?[a-z0-9+/=]{8,}/i
 
 const CLI_THEN_OPERATOR =
 	/(?:^|[^a-z0-9_.-])(?:namzu(?:\.(?:exe|cmd|bat|ps1))?|@namzu\/cli(?:@[a-z0-9._-]+)?|bin\.[cm]?js)(?![a-z0-9_-])[\s\S]{0,400}?(?:(?:^|[^a-z0-9_.-])mcp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|[^a-z0-9_.-])approve(?![a-z0-9_-])|(?:^|[^a-z0-9_.-])acp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|\s)--desktop(?![a-z0-9_-]))/

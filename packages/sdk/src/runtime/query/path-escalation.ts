@@ -654,13 +654,29 @@ export async function powershellEscalations(
 		edition: context.edition ?? (hostPowerShell()?.powershellEdition === '7' ? '7' : '5.1'),
 		windows,
 	})) {
-		if (powershellPathProblem(operand, true) !== undefined) {
+		// A path that starts with a variable leads wherever the variable says at run time.
+		if (operand.includes('$') || powershellPathProblem(operand, true) !== undefined) {
 			outside.add(operand)
 			continue
 		}
-		const spelled = here ? expandHomePath(operand) : operand
+		// PowerShell reads `~` as the home folder when a separator or nothing follows it, either separator.
+		const homeSpelled = /^~(?:[\\/]|$)/u.test(operand)
+		if (homeSpelled && !here) {
+			// The home folder of another system is not known here.
+			outside.add(operand)
+			continue
+		}
+		const spelled = homeSpelled ? rules.join(homedir(), operand.slice(1)) : operand
 		// PowerShell on a POSIX system reads a backslash as a separator in a path as well.
 		const written = windows ? spelled : spelled.replace(/\\/gu, '/')
+		// A `..` after a wildcard segment climbs out of every folder the wildcard matches, so it cannot be
+		// folded away before the wildcard is expanded: the path is read as reaching outside.
+		const parts = written.split(/[\\/]/u)
+		const wild = parts.findIndex((part) => /[*?[]/u.test(part))
+		if (wild >= 0 && parts.slice(wild + 1).includes('..')) {
+			outside.add(operand)
+			continue
+		}
 		const driveOnPosix = !windows && /^[A-Za-z]:[\\/]/u.test(spelled)
 		if (driveOnPosix) {
 			outside.add(operand)

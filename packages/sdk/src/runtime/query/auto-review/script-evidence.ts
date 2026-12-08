@@ -151,6 +151,8 @@ export interface Launch {
 	readonly path: string
 	/** The directories an earlier `cd` in the line moved to, or `unknown` when one could not be followed. */
 	readonly cd?: readonly string[] | 'unknown'
+	/** A file that may or may not be what runs (a name given without its extension): not said when it is absent. */
+	readonly optional?: boolean
 }
 
 export interface LaunchAnalysis {
@@ -315,7 +317,11 @@ export function analyzeLaunches(line: string, dialect: ShellDialect): LaunchAnal
 
 /** A script file a PowerShell line can launch: PowerShell, a batch file, a module. */
 const POWERSHELL_SCRIPT =
-	/\.(?:ps1|psm1|psd1|cmd|bat|vbs|vbe|js|jse|wsf|wsh|hta|py|pyw|mjs|cjs|sh|rb|pl|php)$/i
+	/\.(?:ps1|psm1|psd1|cmd|bat|vbs|vbe|js|jse|wsf|wsh|hta|py|pyw|mjs|cjs|sh|rb|pl|php)(?::[^\\/]*)?[. ]*$/i
+/** The extensions PowerShell and `cmd` try on a name written without one. */
+const POWERSHELL_TRIED_EXTENSIONS = ['.ps1', '.cmd', '.bat']
+/** A path that names a file by where it is, with no extension at all: `.\\build`, `tools/run`. */
+const EXTENSIONLESS_PATH = /[\\/][^\\/.]+$|^\.{1,2}[\\/]?[^\\/.]*$/
 const POWERSHELL_PROGRAMS = new Set([
 	'powershell',
 	'pwsh',
@@ -435,12 +441,17 @@ export function analyzePowerShellLaunches(line: string, depth = 0): LaunchAnalys
 	const launches: Launch[] = []
 	const unresolved: string[] = []
 	let cd: string[] | 'unknown' = []
-	const addPath = (path: string): void => {
+	const addPath = (path: string, optional = false): void => {
 		const at = cd === 'unknown' || cd.length > 0 ? { cd: cd === 'unknown' ? cd : [...cd] } : {}
 		const key = JSON.stringify([path, at])
 		if (!launches.some((l) => JSON.stringify([l.path, l.cd ? { cd: l.cd } : {}]) === key)) {
-			launches.push({ path, ...at })
+			launches.push({ path, ...at, ...(optional ? { optional: true } : {}) })
 		}
+	}
+	/** A name written without an extension: whichever script of that name is there is what runs. */
+	const addExtensionless = (path: string): void => {
+		if (!EXTENSIONLESS_PATH.test(path)) return
+		for (const extension of POWERSHELL_TRIED_EXTENSIONS) addPath(`${path}${extension}`, true)
 	}
 	const note = (why: string): void => {
 		if (!unresolved.includes(why)) unresolved.push(why)
@@ -480,13 +491,17 @@ export function analyzePowerShellLaunches(line: string, depth = 0): LaunchAnalys
 			addPath(head.value)
 			return
 		}
+		// `.\build send`: PowerShell runs `.\build.ps1` (or a `.cmd` or `.bat`) for a name with no extension.
+		if (/[\\/]/.test(head.value) && !/\.[A-Za-z0-9]+$/.test(head.value)) {
+			addExtensionless(head.value)
+		}
 		const rest = words.slice(1)
 		// A command string handed to another shell (`pwsh -c "& .\x.ps1"`) is read as a line of its own.
 		if (POWERSHELL_PROGRAMS.has(name) && depth < 3) {
 			for (const w of rest) {
 				if (/\s/.test(w.value)) {
 					const inner = analyzePowerShellLaunches(w.value, depth + 1)
-					for (const launch of inner.launches) addPath(launch.path)
+					for (const launch of inner.launches) addPath(launch.path, launch.optional === true)
 					for (const why of inner.unresolved) note(why)
 				}
 			}
@@ -495,8 +510,26 @@ export function analyzePowerShellLaunches(line: string, depth = 0): LaunchAnalys
 			const file = rest.find(
 				(w) => !w.built && !/^(?:call|[&.])\s/i.test(w.value) && POWERSHELL_SCRIPT.test(w.value),
 			)
+			// `cmd /c build`, `pwsh .\build`, `Import-Module .\m`: the shell finds the file by trying extensions.
+			const searchesByName = ['cmd', 'call', 'start', 'start-process', 'saps'].includes(name)
+			const bare = rest.find(
+				(w) =>
+					!w.built &&
+					!w.value.startsWith('-') &&
+					!/^\/[a-z]$/i.test(w.value) &&
+					!(name === 'cmd' && /^(?:call|start)$/i.test(w.value)) &&
+					!/\s/.test(w.value) &&
+					!POWERSHELL_SCRIPT.test(w.value) &&
+					(/[\\/]/.test(w.value) || searchesByName) &&
+					!/\.[A-Za-z0-9]+$/.test(w.value),
+			)
 			if (file !== undefined) addPath(file.value)
-			else if (primary && rest.some((w) => w.built && POWERSHELL_SCRIPT.test(w.value)))
+			else if (bare !== undefined) {
+				if (/[\\/]/.test(bare.value)) addExtensionless(bare.value)
+				else
+					for (const extension of POWERSHELL_TRIED_EXTENSIONS)
+						addPath(`${bare.value}${extension}`, true)
+			} else if (primary && rest.some((w) => w.built && POWERSHELL_SCRIPT.test(w.value)))
 				note(`${name} runs a script file named at run time`)
 			return
 		}
@@ -671,6 +704,8 @@ export async function readLaunchedScripts(
 			failure = error instanceof Error ? error.message : String(error)
 		}
 		if (read === undefined && failure === undefined) {
+			// A name tried with each extension: the ones that are not there are not said.
+			if (launch.optional === true && wrote === undefined) continue
 			add(
 				wrote === undefined
 					? {

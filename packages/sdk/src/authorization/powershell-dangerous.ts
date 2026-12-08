@@ -34,6 +34,8 @@ const DISK_COMMANDS = new Set([
 	'remove-partition',
 ])
 
+const SHELL_WRAPPERS = new Set(['cmd', 'powershell', 'pwsh'])
+
 const POWER_COMMANDS = new Set(['stop-computer', 'restart-computer', 'shutdown', 'shutdown.exe'])
 
 const WINDOWS_PROTECTED = new Set([
@@ -95,6 +97,27 @@ function normalize(text: string, windows: boolean): string {
 	return windows ? value.toLowerCase() : value
 }
 
+/**
+ * What a variable (or the current location) names as a removal target, whatever machine this is: the
+ * home folder, a Windows folder, a drive, or the folder the session works in. Only the folder itself
+ * counts, optionally followed by `\\` or `\\*`; a path under it is an ordinary path.
+ */
+function variableTarget(
+	target: string,
+): 'home' | 'windows' | 'drive' | 'programs' | 'cwd' | undefined {
+	const text = target.toLowerCase().replace(/^["'(]+|["')]+$/gu, '')
+	if (/^(?:get-location|gl|pwd)$/u.test(text)) return 'cwd'
+	const found = /^\$(?:\{([^}]*)\}?|([a-z_][a-z0-9_:]*))[\\/]*\*?$/u.exec(text)
+	const name = found?.[1] ?? found?.[2]
+	if (name === undefined) return undefined
+	if (/^(?:home|env:userprofile|env:homepath)$/u.test(name)) return 'home'
+	if (/^env:(?:windir|systemroot)$/u.test(name)) return 'windows'
+	if (name === 'env:systemdrive' || name === 'env:homedrive') return 'drive'
+	if (/^env:(?:programfiles|programfiles\(x86\)|programdata)$/u.test(name)) return 'programs'
+	if (/^(?:pwd|psscriptroot|psscriptroot)$/u.test(name)) return 'cwd'
+	return undefined
+}
+
 function removalReason(
 	words: readonly string[],
 	options: PowerShellDangerOptions,
@@ -109,7 +132,15 @@ function removalReason(
 		if (raw.startsWith('-') || (windows && /^\/[a-z]$/iu.test(raw))) continue
 		const target = strip(raw)
 		if (target === '' || (target.startsWith('-') && target.length > 1)) continue
+		const variable = variableTarget(raw)
+		if (variable === 'home') return 'it removes the home folder'
+		if (variable === 'windows') return 'it removes a Windows system folder'
+		if (variable === 'drive') return 'it removes a whole drive'
+		if (variable === 'programs') return 'it removes a Windows system folder'
+		if (variable === 'cwd') return 'it removes the folder this session works in'
 		const bare = normalize(target, windows)
+		// `\` or `/` alone is the root of the current drive.
+		if (windows && /^[\\/]+$/u.test(target)) return 'it removes a whole drive'
 		if (windows && /^[a-z]:$/u.test(bare)) return 'it removes a whole drive'
 		if (windows && WINDOWS_PROTECTED.has(bare)) return 'it removes a Windows system folder'
 		if (!windows && POSIX_PROTECTED.has(bare === '' ? '/' : bare))
@@ -126,6 +157,9 @@ function removalReason(
 				resolved === here
 			)
 				return 'it removes the folder this session works in'
+			// A folder above the one the session works in holds it.
+			if (here.startsWith(`${resolved}${windows ? '\\' : '/'}`))
+				return 'it removes a folder that holds the folder this session works in'
 			for (const guarded of ['.git', '.claude']) {
 				if (exists(path.join(resolved, guarded))) return `it removes a folder that holds ${guarded}`
 			}
@@ -137,12 +171,30 @@ function removalReason(
 function commandReason(
 	words: readonly string[],
 	options: PowerShellDangerOptions,
+	depth = 0,
 ): string | undefined {
 	const head = words[0]
 	if (head === undefined) return undefined
 	const name = programName(head)
 	const rest = words.slice(1).map((word) => strip(word).toLowerCase())
 	if (REMOVERS.has(name)) return removalReason(words, options)
+	// A shell handed the code to run: the code is read as a line of its own.
+	if (SHELL_WRAPPERS.has(name) && depth < 3) {
+		const at = rest.findIndex((word) => /^[-/](?:c|command|k|r)$/iu.test(word))
+		if (at >= 0) {
+			const inner = findDangerousPowerShell(
+				words
+					.slice(at + 2)
+					.map((word) => strip(word))
+					.join(' '),
+				options,
+				depth + 1,
+			)
+			if (inner !== undefined) return inner
+		}
+	}
+	if ((name === 'format' || name === 'format.com') && rest.some((word) => /^[a-z]:$/u.test(word)))
+		return 'it erases a disk'
 	if (DISK_COMMANDS.has(name)) return 'it erases or repartitions a disk'
 	if (name === 'set-executionpolicy') return 'it changes the PowerShell execution policy'
 	if (name === 'set-mppreference' && rest.some((word) => word.startsWith('-disable')))
@@ -191,6 +243,7 @@ function looseStatements(line: string): string[][] {
 export function findDangerousPowerShell(
 	line: string,
 	options: PowerShellDangerOptions = {},
+	depth = 0,
 ): string | undefined {
 	const lexed = lexPowerShellLine(line, { edition: '7' })
 	const statements: string[][] =
@@ -198,7 +251,7 @@ export function findDangerousPowerShell(
 			? lexed.commands.map((command) => command.words.map((word) => word.value))
 			: looseStatements(line)
 	for (const words of statements) {
-		const found = commandReason(words, options)
+		const found = commandReason(words, options, depth)
 		if (found !== undefined) return found
 	}
 	// A line that could not be read may hide the command in a script block or a variable:
@@ -206,7 +259,7 @@ export function findDangerousPowerShell(
 	if (!(lexed.complete && !lexed.opaque)) {
 		for (const words of looseStatements(line.replace(/[{}()[\]]/gu, ' '))) {
 			for (let at = 0; at < words.length; at++) {
-				const found = commandReason(words.slice(at), options)
+				const found = commandReason(words.slice(at), options, depth)
 				if (found !== undefined) return found
 			}
 		}

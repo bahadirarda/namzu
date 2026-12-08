@@ -181,6 +181,16 @@ const FUNCTION_MAKERS = new Set(['function', 'filter', 'workflow'])
 /** The options that hand a shell the code to run. */
 const SHELL_CODE_FLAGS = /^(?:-c|-command|-e|-ec|-enc|-encodedcommand|\/c|\/k)$/i
 
+/** Whether a word is `-Command` or `-CommandWithArgs` as PowerShell reads it, any unambiguous prefix. */
+function isPowerShellCodeFlag(value: string): boolean {
+	const flag = value.toLowerCase()
+	return (
+		/^[-/]c(?:o(?:m(?:m(?:a(?:n(?:d(?:w(?:i(?:t(?:h(?:a(?:r(?:g(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/.test(
+			flag,
+		) || flag === '-cwa'
+	)
+}
+
 /** Signs that text is being decoded or assembled at run time. */
 const ENCODING_HINT = /frombase64string|\[char\]|-bxor|-replace|-join|\s-f\s/i
 const SHELLS = /^(?:pwsh|powershell|cmd|sh|bash|dash|zsh|wsl|fish)$/
@@ -276,8 +286,12 @@ function textWords(raw: string): Word[] {
 		.replace(/[`'"+!]/g, '')
 		.split(/[\s,()=;{}[\]]+/)
 		.filter((part) => part !== '')
-		.map((part) => ({ value: part, dynamic: false, quoted: false, parameter: false }))
+		.map((part) => ({ value: part, dynamic: part.includes('$'), quoted: false, parameter: false }))
 }
+
+/** Words that make git or ripgrep run a command out of what they are given. */
+const RUNS_A_COMMAND =
+	/^(?:-x|--exec(?:=.*)?|--extcmd(?:=.*)?|--pre(?:=.*)?|--hostname-bin(?:=.*)?|--(?:tree|index|msg|env|commit|parent|tag-name|subdirectory)-filter(?:=.*)?|run|foreach|-c|--config-env.*|--upload-pack.*|--receive-pack.*|--exec-path.*|alias\..*|core\..*|.*=!.*|!.*)$/i
 
 /** Text that runs a string as code from inside an expression: whatever string it is given cannot be read. */
 const RUNS_TEXT = /scriptblock\]::create|invokescript|\.invoke\(/i
@@ -725,6 +739,9 @@ export function readPowerShellSendLine(
 	}
 
 	let writesText = false
+	// How many commands write text: a script put together out of several writes is read as one only
+	// when the writes are put back together, which the text of the line alone does not do.
+	let writeCount = 0
 	let textNamesOperation = false
 	let runsFile = false
 	let copiesCli = false
@@ -751,8 +768,18 @@ export function readPowerShellSendLine(
 				ask(UNREAD_BUILT)
 		}
 
+		// A program that runs another program it is handed: `git rebase -x 'namzu send x'`, `git bisect run`,
+		// `git submodule foreach`, `git filter-branch --tree-filter`, `git difftool -x`, `git config alias.x '!…'`,
+		// `rg --pre 'namzu send x'`. The words are read as the line they hold.
+		if ((program === 'git' || program === 'rg') && args.some((w) => RUNS_A_COMMAND.test(w.value))) {
+			if (judgeWords(textWords(args.map((w) => w.value).join(' '))) !== null) ask(UNREAD_BUILT)
+		}
+
 		// A command's own words are text: when it writes a file, the text may be a script naming the CLI.
-		if (WRITERS.has(name) || command.redirected) writesText = true
+		if (WRITERS.has(name) || command.redirected) {
+			writesText = true
+			writeCount++
+		}
 		if (command.redirected || head.quoted || WRITERS.has(name) || TEXT_ONLY.has(name)) {
 			const texts = command.words.flatMap(splitText)
 			const at = texts.findIndex(isCli)
@@ -889,6 +916,13 @@ export function readPowerShellSendLine(
 	if (writesText && textNamesOperation && runsFile && visible === null) refuse(VISIBLE_SCRIPT)
 	else if (writesText && mentioned && GUARDED_WORD.test(line) && runsFile && visible === null)
 		ask(UNREAD_SCRIPT)
+	else if (
+		writeCount >= 2 &&
+		(mentioned || GUARDED_WORD.test(line)) &&
+		runsFile &&
+		visible === null
+	)
+		ask(UNREAD_SCRIPT)
 	if (copiesCli && runsProgram) refuse(VISIBLE_COPY)
 	return done()
 }
@@ -924,6 +958,24 @@ function readShellText(
 	depth: number,
 	merge: (reading: PowerShellSendReading) => void,
 ): void {
+	// The words after the code flag, however the line cut them up: `cmd /c n^amzu send x` hands cmd one
+	// command line, and cmd takes the carets out of it.
+	const flat = args.flatMap(splitText)
+	const flagAt = flat.findIndex((w) =>
+		shell === 'cmd'
+			? /^\/[ckr]$/i.test(w.value)
+			: shell === 'pwsh' || shell === 'powershell'
+				? isPowerShellCodeFlag(w.value)
+				: false,
+	)
+	if (flagAt >= 0 && flagAt < flat.length - 1) {
+		const joined = flat
+			.slice(flagAt + 1)
+			.map((w) => w.value)
+			.join(' ')
+		if (shell === 'cmd') merge(other(joined, 'cmd'))
+		else merge(readPowerShellSendLine(joined, other, depth + 1))
+	}
 	for (const w of args) {
 		if (w.parameter || !/\s/.test(w.value)) continue
 		if (shell === 'pwsh' || shell === 'powershell')

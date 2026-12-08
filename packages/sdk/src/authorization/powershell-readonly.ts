@@ -103,17 +103,7 @@ const COMPARISONS = [
 /** The readers, by canonical lower-case name. */
 const CMDLETS: Readonly<Record<string, Cmdlet>> = {
 	'get-childitem': {
-		switches: [
-			'recurse',
-			'force',
-			'file',
-			'directory',
-			'hidden',
-			'readonly',
-			'system',
-			'name',
-			'followsymlink',
-		],
+		switches: ['recurse', 'force', 'file', 'directory', 'hidden', 'readonly', 'system', 'name'],
 		valued: ['path', 'literalpath', 'filter', 'include', 'exclude', 'depth', 'attributes'],
 		pathParams: ['path', 'literalpath'],
 		positional: ['path'],
@@ -442,9 +432,12 @@ export function powershellPathProblem(raw: string, glob: boolean): string | unde
 		if (RESERVED_DEVICE.test(stem.replace(/\..*$/u, ''))) return 'a reserved device name'
 		if (/~\d/u.test(stem)) return 'a short 8.3 name'
 	}
-	const last = segments.at(-1) ?? ''
-	if (last !== '.' && last !== '..' && last !== '' && /[. ]$/u.test(last))
-		return 'a name that ends with a dot or a space'
+	// Windows drops a trailing dot or space from a name, and a name of dots only (`...`) is no folder:
+	// a segment spelled so may stand for another one than the text says, anywhere in the path.
+	for (const segment of segments) {
+		if (segment !== '.' && segment !== '..' && segment !== '' && /[. ]$/u.test(segment))
+			return 'a name that ends with a dot or a space'
+	}
 	if (!glob && /[*?[\]]/u.test(raw)) return 'a wildcard where this reader takes none'
 	return undefined
 }
@@ -691,6 +684,9 @@ export function powershellPathOperands(
 ): readonly string[] {
 	const lexed = lexPowerShellLine(line, { edition: options.edition })
 	const found: string[] = []
+	// A line the lexer did not read in full (a variable, a group, a script block) is read word by word
+	// as well: a path named in it is as much a path as one on a line that was read.
+	if (!lexed.complete || lexed.opaque) found.push(...looseSpelledPaths(line))
 	for (const command of lexed.commands) {
 		const first = command.words[0]
 		if (first === undefined) continue
@@ -729,4 +725,31 @@ function spelledAsPath(value: string): boolean {
 		/^[A-Za-z]:/u.test(value) ||
 		value.split(/[\\/]/u).includes('..')
 	)
+}
+
+/**
+ * The words of a line that was not read in full that name a place: a word spelled like a path, and a
+ * word that starts with a variable and carries on as a path (`$env:TEMP\x`, `"$HOME/.ssh/config"`), which
+ * is kept with its `$` so the caller knows it cannot say where it leads. Quotes, a leading `-Name:` and
+ * grouping characters are taken off.
+ */
+function looseSpelledPaths(line: string): string[] {
+	const found: string[] = []
+	for (const raw of line.split(/[\s;|(){}&,=]+/u)) {
+		let word = raw.replace(/^["'@`]+|["'`]+$/gu, '')
+		word = word.replace(/^-[A-Za-z]+:/u, '')
+		if (word === '' || (word.startsWith('-') && !/^-[\\/]/u.test(word))) continue
+		if (word.includes('$')) {
+			const at = word.indexOf('$')
+			if (at === 0) {
+				if (/^\$\{?[A-Za-z_][\w:]*\}?[\\/]/u.test(word)) found.push(word)
+			} else if (spelledAsPath(word.slice(0, at))) {
+				// The part written out before the variable is a place; what the variable adds is not known.
+				found.push(word.slice(0, at))
+			}
+			continue
+		}
+		if (spelledAsPath(word)) found.push(word)
+	}
+	return found
 }
