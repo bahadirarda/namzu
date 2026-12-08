@@ -157,6 +157,22 @@ describe('the brand pack as an extension kind', () => {
 		expect(existsSync(join(home, 'brand', 'brand.json'))).toBe(false)
 	})
 
+	it('validate does not ask a brand pack, which has no platform, for one in its file name', () => {
+		const bytes = zipOf(buildBrandPackFiles(key))
+		const named = (f: string) => validatePackage(bytes, trustedKeys(env), f)
+		const { id, version } = named('x.nzx')
+		const expected = `${id}-${version}.nzx`
+		expect(named(expected).warnings).toBeUndefined()
+		expect(named(`${id}-${version}-win32-x64.nzx`).warnings).toBeUndefined()
+		expect(named(`dist/${id}-${version}-linux-arm64.nzx`).warnings).toBeUndefined()
+		expect(named(`C:\\out\\${id}-${version}-darwin-arm64.nzx`).warnings).toBeUndefined()
+		for (const wrong of ['x.nzx', `${id}-${version}-any.nzx`, `${id}-${version}-win32.nzx`]) {
+			const w = named(wrong).warnings?.join(' ')
+			expect(w).toContain(expected)
+			expect(w).not.toMatch(/platform/)
+		}
+	})
+
 	it('validate reads a brand package and a brand folder', () => {
 		const pkg = validatePackage(zipOf(buildBrandPackFiles(key)), trustedKeys(env), 'x.nzx')
 		expect(pkg).toMatchObject({
