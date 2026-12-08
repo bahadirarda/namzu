@@ -736,6 +736,11 @@ export function ComposerApproval({
 						)}
 					</div>
 				)}
+				{model.askReason && (
+					<p className="approval-note approval-cause" data-testid="approval-cause">
+						{model.askReason}
+					</p>
+				)}
 				{model.message !== undefined && (
 					<p className="approval-note">
 						{palMessageNote(

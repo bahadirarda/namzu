@@ -1,0 +1,120 @@
+/**
+ * Why the kernel asks a person before a call runs, as one short sentence a
+ * person can read on the approval prompt.
+ *
+ * The kernel already knows the cause when it decides to ask (a command built
+ * from another command's output, a program it cannot read, `sudo`, a download
+ * piped into a shell, a hook that asked, a `cd` joined to a `git` command, a
+ * pipe whose parts it cannot check one by one). Without this the prompt says
+ * only that the agent wants to run something. A call that is asked about for
+ * no cause worth saying (a command that is simply not on the read-only list)
+ * gets `undefined`, never a generic line.
+ */
+
+import type { ToolCallEscalation } from '../types/hitl/index.js'
+import type { ToolDefinition } from '../types/tool/index.js'
+
+import { findDangerousCommand } from './dangerous-commands.js'
+import { executedText } from './rules.js'
+import { type ShellDialect, lexShellCommandLine } from './shell-lexer.js'
+
+const HOOK_REASON_MAX = 160
+
+export interface AskReasonInput {
+	readonly toolDef: ToolDefinition | undefined
+	readonly toolInput: unknown
+	readonly escalation?: ToolCallEscalation | undefined
+	readonly hookPermission?: { readonly decision?: string; readonly reason?: string } | undefined
+	readonly dialect?: ShellDialect
+}
+
+/** True when the line has `$(` or a backtick outside single quotes. */
+function hasCommandSubstitution(line: string): boolean {
+	let single = false
+	for (let i = 0; i < line.length; i += 1) {
+		const c = line[i] as string
+		if (c === '\\' && !single) {
+			i += 1
+			continue
+		}
+		if (c === "'") {
+			single = !single
+			continue
+		}
+		if (single) continue
+		if (c === '`') return true
+		if (c === '$' && line[i + 1] === '(') return true
+	}
+	return false
+}
+
+function oneLine(text: string): string {
+	const flat = text.replace(/\s+/g, ' ').trim()
+	return flat.length > HOOK_REASON_MAX ? `${flat.slice(0, HOOK_REASON_MAX - 1).trimEnd()}…` : flat
+}
+
+function capitalise(clause: string): string {
+	return clause.charAt(0).toUpperCase() + clause.slice(1)
+}
+
+/** The one-sentence cause for asking about this call, or `undefined` when none is known. */
+export function askReasonFor(input: AskReasonInput): string | undefined {
+	const dialect = input.dialect ?? 'sh'
+	const escalation = input.escalation
+	if (escalation?.unfinishedCheck !== undefined) {
+		return "The safety checks on this call did not finish, so it can't be checked ahead."
+	}
+	if (escalation?.unknownProgram !== undefined) {
+		return "It runs a program that is only decided as it runs, so it can't be checked ahead."
+	}
+	const executed = (() => {
+		try {
+			return executedText(input.toolDef, input.toolInput)
+		} catch {
+			return undefined
+		}
+	})()
+	if (executed !== undefined) {
+		try {
+			const finding = findDangerousCommand(executed.text, {
+				dialect,
+				serialized: executed.serialized,
+			})
+			if (finding?.tier === 'ask') return `${capitalise(finding.reason)}.`
+		} catch {
+			// A check that throws names no cause; the other causes are still read.
+		}
+	}
+	if (input.hookPermission?.decision === 'ask') {
+		const why = input.hookPermission.reason ? oneLine(input.hookPermission.reason) : ''
+		return why ? `A hook asked for your approval: ${why}` : 'A hook asked for your approval.'
+	}
+	if (
+		executed !== undefined &&
+		!executed.serialized &&
+		input.toolDef?.commandArgument !== undefined
+	) {
+		return commandShapeReason(executed.text, dialect)
+	}
+	return undefined
+}
+
+function commandShapeReason(line: string, dialect: ShellDialect): string | undefined {
+	if (dialect === 'cmd') return undefined
+	if (hasCommandSubstitution(line)) {
+		return "It runs a command built from another command's output, so it can't be checked ahead."
+	}
+	try {
+		const lexed = lexShellCommandLine(line, { dialect })
+		if ((!lexed.complete || lexed.opaque) && /\|/.test(line)) {
+			return "The parts of this pipe can't be checked one by one."
+		}
+		const heads = lexed.commands.map((command) => command.words[command.assignments]?.value)
+		if (heads.includes('cd') && (heads.includes('git') || heads.includes('gh'))) {
+			return 'It changes folder and runs git in one line, so git is not read as read-only.'
+		}
+	} catch {
+		return undefined
+	}
+	return undefined
+}

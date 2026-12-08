@@ -415,6 +415,29 @@ describe('a command only the person can answer', () => {
 	})
 })
 
+describe('the cause the agent gives for asking', () => {
+	it.each([
+		"It runs a command built from another command's output, so it can't be checked ahead.",
+		'It runs with elevated privileges (sudo).',
+		'It pipes a download into a shell.',
+		'A hook asked for your approval: touches prod',
+		'It changes folder and runs git in one line, so git is not read as read-only.',
+		"The parts of this pipe can't be checked one by one.",
+	])('shows %s under the command', (why) => {
+		const model = buildApprovalCard(
+			request([{ ...call('bash', { command: 'echo $(whoami)' }), askReason: why }]),
+		)
+		expect(model.askReason).toBe(why)
+		expect(model.command).toBe('echo $(whoami)')
+	})
+
+	it('shows nothing when the agent gave no cause', () => {
+		const model = buildApprovalCard(request([call('bash', { command: 'npm test' })]))
+		expect(model.askReason).toBeUndefined()
+		expect(model).not.toHaveProperty('askReason')
+	})
+})
+
 describe('the standing yes and where Enter lands', () => {
 	const created = call(
 		'write',

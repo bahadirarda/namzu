@@ -160,3 +160,17 @@ it('reads the words of a settings change and drops a malformed set', () => {
 	expect(calls[0]?.settingChange).toEqual({ setting: 'Output style', from: 'not set', to: 'short' })
 	expect(calls[1]).not.toHaveProperty('settingChange')
 })
+
+it('keeps the cause the agent gave for asking, as one bounded line, and drops anything else', () => {
+	const base = { id: 'c1', name: 'bash', input: { command: 'ls' }, isDestructive: false }
+	const [given, none, notText, long] = readPermissionCalls([
+		{ ...base, askReason: '  It runs\n sudo.  ' },
+		{ ...base, id: 'c2' },
+		{ ...base, id: 'c3', askReason: 42 },
+		{ ...base, id: 'c4', askReason: 'x'.repeat(1000) },
+	])
+	expect(given?.askReason).toBe('It runs sudo.')
+	expect(none).not.toHaveProperty('askReason')
+	expect(notText).not.toHaveProperty('askReason')
+	expect(long?.askReason?.length).toBe(300)
+})

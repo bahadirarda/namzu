@@ -1,3 +1,4 @@
+import { askReasonFor } from '../../../../authorization/ask-reason.js'
 import { allowRuleScope } from '../../../../authorization/gate.js'
 import type { AuthorizationGate } from '../../../../authorization/index.js'
 import { dangerousFindingFor } from '../../../../authorization/rules.js'
@@ -755,8 +756,19 @@ export async function* runToolReview(
 				}
 			}
 			const { toolCall, gateResult } = gr
+			const askWhy =
+				gateResult.decision === 'review'
+					? askReasonFor({
+							toolDef: ctx.tools.get(toolCall.name),
+							toolInput: toolCall.input,
+							escalation: toolCall.escalation,
+							hookPermission: toolCall.hookPermission,
+							dialect: dialectFor(toolCall.name).commandDialect ?? 'sh',
+						})
+					: undefined
 			toolCall.authorization = {
 				decision: gateResult.decision,
+				...(askWhy !== undefined ? { askReason: askWhy } : {}),
 				...(gateResult.reason ? { reason: gateResult.reason } : {}),
 				...(ruleAsked || hookAsked ? { explicitReview: true as const } : {}),
 				...(ruleAsked || hookAsked ? { askRule: true as const } : {}),
@@ -1042,7 +1054,11 @@ export async function* runToolReview(
 			}
 			for (const path of tc.escalation?.protectedPaths ?? []) {
 				await ctx.recorder.recordAudit({
-					what: { action: 'protected_path_write', tool: tc.name, resource: path },
+					what: {
+						action: 'protected_path_write',
+						tool: tc.name,
+						resource: path,
+					},
 					outcome: 'approved',
 					reason: "the turn's review approved this call",
 				})

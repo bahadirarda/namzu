@@ -33,6 +33,8 @@ export interface ApprovalCardModel {
 	headline?: string
 	/** The agent could not read what the command will run; only the person can answer. */
 	unread?: true
+	/** Why the agent asks about this command, in its own one sentence. Absent when it gave none. */
+	askReason?: string
 	/** The script file the command runs, as the command names it, when it names one. */
 	script?: { name: string; path: string }
 	/** The text a message to a Pal would carry, drawn whole rather than summarised. */
@@ -438,6 +440,7 @@ export function buildApprovalCard(
 			...(headline ? { headline } : {}),
 			...(script ? { script } : {}),
 			...(first.personOnly === true ? { unread: true as const } : {}),
+			...(first.askReason ? { askReason: first.askReason } : {}),
 			previewMissing: false,
 			entries: [],
 			destructive,

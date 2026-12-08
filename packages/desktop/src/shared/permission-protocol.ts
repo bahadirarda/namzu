@@ -139,6 +139,18 @@ export function readPermissionResponse(value: unknown): PermissionResponse {
 	}
 }
 
+const ASK_REASON_MAX = 300
+
+/** The cause the agent gave for asking: one trimmed line of bounded length, or nothing. */
+function readAskReason(value: unknown): string | undefined {
+	if (typeof value !== 'string') return undefined
+	const line = value.replace(/\s+/g, ' ').trim()
+	if (line === '') return undefined
+	return line.length > ASK_REASON_MAX
+		? `${line.slice(0, ASK_REASON_MAX - 1).trimEnd()}\u2026`
+		: line
+}
+
 /** The calls of a permission request, with a malformed or oversized preview dropped rather than shown. */
 export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 	if (!Array.isArray(value)) return []
@@ -153,6 +165,7 @@ export function readPermissionCalls(value: unknown): PermissionView['calls'] {
 			// Only the agent's literal word counts; anything else is an ordinary call.
 			...(raw.alwaysAsk === true ? { alwaysAsk: true as const } : {}),
 			...(raw.personOnly === true ? { personOnly: true as const } : {}),
+			...(readAskReason(raw.askReason) ? { askReason: readAskReason(raw.askReason) } : {}),
 		}
 		const computer = readComputerCall(raw.computer)
 		if (computer) call.computer = computer

@@ -1177,6 +1177,8 @@ export interface PermissionToolCall {
 		readonly explicitReview?: true
 		readonly askRule?: true
 		readonly defaultAsk?: true
+		/** Why the kernel asks, in one sentence, when it knows; see `ToolCallSummary.authorization.askReason`. */
+		readonly askReason?: string
 	}
 	/** A hook asked for this call; no mode or remembered answer may skip it. */
 	readonly hookPermission?: { readonly decision?: string }

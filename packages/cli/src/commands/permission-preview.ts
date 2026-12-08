@@ -149,6 +149,9 @@ export async function withPreviews(
 					? { alwaysAsk: true as const }
 					: {}),
 				...(call.authorization?.personOnly !== undefined ? { personOnly: true as const } : {}),
+				...(typeof call.authorization?.askReason === 'string' && call.authorization.askReason !== ''
+					? { askReason: call.authorization.askReason }
+					: {}),
 			}
 		}),
 	)

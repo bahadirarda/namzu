@@ -410,6 +410,12 @@ export function permissionEscalationNotes(toolCalls: readonly PermissionToolCall
 			'Removes something that should not be removed by accident (the home folder, the working folder or a parent, or a path a variable could empty). Asked every time; no earlier answer covers it.',
 		)
 	}
+	// The cause the kernel gave for asking, one line per distinct sentence. Nothing is added
+	// when it gave none.
+	for (const call of toolCalls) {
+		const why = call.authorization?.askReason?.trim()
+		if (why && !notes.includes(why)) notes.push(why)
+	}
 	return notes
 }
 
@@ -644,6 +650,7 @@ export function PermissionOverlay({
 	const offersEdits = answers.some((answer) => answer.kind === 'approve-edits')
 	const typing = reason !== undefined
 	const escalationNotes = permissionEscalationNotes(toolCalls)
+	const causeNotes = new Set(toolCalls.map((call) => call.authorization?.askReason?.trim()))
 	const sharingNotes = sharing ? screenConsentNotes(screenConsent.provider) : []
 
 	const titleText = detailsOpen
@@ -707,7 +714,8 @@ export function PermissionOverlay({
 				</Text>
 			))}
 			{escalationNotes.map((note) => (
-				<Text key={note} color={theme.status.error}>
+				// The cause is a quiet line; the notes about reaching past the boundary stay red.
+				<Text key={note} color={causeNotes.has(note) ? theme.text.muted : theme.status.error}>
 					{terminalDisplayText(note)}
 				</Text>
 			))}

@@ -118,6 +118,10 @@
 	margin: 0;
 	color: var(--muted-foreground);
 }
+/* Why the agent asks: one quiet sentence under the command, wrapping when the card is narrow. */
+.approval-cause {
+	overflow-wrap: anywhere;
+}
 /* What the command is for, in the model's words: the first thing read under the question. */
 .approval-headline {
 	margin: 0;

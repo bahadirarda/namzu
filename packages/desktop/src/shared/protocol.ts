@@ -890,6 +890,12 @@ export interface PermissionView {
 		/** The agent cannot see what this command will run, so only the person can answer; the card says so. */
 		personOnly?: true
 		/**
+		 * One short sentence saying why the agent asks about this call ("It runs a command built from
+		 * another command's output, so it can't be checked ahead."). Absent when the agent knows no
+		 * cause or sends none; the card shows nothing then.
+		 */
+		askReason?: string
+		/**
 		 * For a `computer_use` call, when the agent could tell: the application it works on, and
 		 * why it should be asked about even where that application was allowed (it closes, deletes,
 		 * sends or submits).
