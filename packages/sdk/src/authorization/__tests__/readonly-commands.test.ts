@@ -606,3 +606,62 @@ describe('gh is held to its table', () => {
 		expect(allowed(line)).toBe(false)
 	})
 })
+
+// A model that starts a call with `cd <the folder it is in>` made `git status` ask for
+// a yes, and `git -C <folder>` asked too. Both are read as the plain command now, and
+// each keeps the checks the line had: a real move, a second folder, a bare repository.
+describe('a cd that stays, and git -C', () => {
+	const here = '/work/proj'
+	const read = (line: string, directory: string | undefined) =>
+		isReadOnlyCommandLine(line, 'bash', { directory })
+
+	it.each([
+		`cd ${here} && git status`,
+		`cd ${here}/ && git status`,
+		'cd . && git diff --stat',
+		`cd ${here}; git log -3`,
+		`git -C ${here} status`,
+		`git -C ${here}/sub log -3`,
+		'git -C sub diff --stat',
+		`git -C "${here}" status`,
+	])('lets %s through', (line) => {
+		expect(read(line, here)).toBe(true)
+	})
+
+	it.each([
+		['a cd to another folder', 'cd /work/other && git status', here],
+		['a cd to a sibling that shares a prefix', 'cd /work/proj-wt && git status', here],
+		['a cd with no folder', 'cd && git status', here],
+		['a cd to a relative folder', 'cd sub && git status', here],
+		['a cd to the parent', 'cd .. && git status', here],
+		['a cd to a variable', 'cd "$D" && git status', here],
+		['a cd after a real move', `cd /elsewhere && cd ${here} && git status`, here],
+		['a cd with two folders', `cd ${here} ${here} && git status`, here],
+		['a cd when the folder is not known', `cd ${here} && git status`, undefined],
+		['git -C with a variable', 'git -C "$D" status', here],
+		['git -C with a glob', 'git -C sub* status', here],
+		['git -C with a flag as its folder', 'git -C --git-dir=x status', here],
+		['git -C with no subcommand', `git -C ${here}`, here],
+		['git -C twice', `git -C ${here} -C sub status`, here],
+		['git -C then a write', `git -C ${here} commit -m x`, here],
+		['git -C then an unknown subcommand', `git -C ${here} fetch`, here],
+		['git -C next to a cd that moves', `cd /work/other && git -C ${here} status`, here],
+		['a relative git -C when the folder is not known', 'git -C sub status', undefined],
+	] as [string, string, string | undefined][])('still asks: %s', (_why, line, directory) => {
+		expect(read(line, directory)).toBe(false)
+	})
+
+	it('asks when the folder named by -C looks like a bare repository', async () => {
+		const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
+		const { tmpdir } = await import('node:os')
+		const { join } = await import('node:path')
+		const root = mkdtempSync(join(tmpdir(), 'ro-bare-'))
+		const planted = join(root, 'planted')
+		mkdirSync(join(planted, 'objects'), { recursive: true })
+		mkdirSync(join(planted, 'refs'), { recursive: true })
+		writeFileSync(join(planted, 'HEAD'), 'ref: refs/heads/main\n')
+		expect(read(`git -C ${planted} status`, root)).toBe(false)
+		expect(read('git -C planted status', root)).toBe(false)
+		expect(read(`git -C ${root} status`, root)).toBe(true)
+	})
+})

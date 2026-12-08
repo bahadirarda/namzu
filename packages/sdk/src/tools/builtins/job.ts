@@ -46,6 +46,11 @@ const inputSchema = z.object({
 
 type JobInput = z.infer<typeof inputSchema>
 
+/**
+ * @deprecated A job's output is saved to a file the ordinary `read` tool opens, and a
+ * job is stopped with `stop_task`; a turn that has such a file no longer offers this tool.
+ * It remains for a host with no output file to read.
+ */
 export const JobTool = defineTool({
 	name: 'job',
 	description:

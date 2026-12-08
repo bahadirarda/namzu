@@ -125,11 +125,11 @@ return await parallel([1, 2].map((n) => () => agent('p' + n, { label: 'g' + n, p
 })
 
 describe('the words of stop_task', () => {
-	it('is one tool for agents and runs, points at job for shell work, and says when to stop', () => {
-		expect(STOP_TASK_DESCRIPTION).toContain('agent task (by task ID or name) or a workflow run')
+	it('is one tool for agents, runs and background jobs, and says when to stop', () => {
+		expect(STOP_TASK_DESCRIPTION).toContain('agent task (by task ID or name), a workflow run')
 		expect(STOP_TASK_DESCRIPTION).toContain('already ended')
 		expect(STOP_TASK_DESCRIPTION).toContain('Acceptance is not proof of termination')
-		expect(STOP_TASK_DESCRIPTION).toContain('job tool (kill)')
+		expect(STOP_TASK_DESCRIPTION).not.toContain('job tool')
 		expect(STOP_WORK_GUIDANCE).toBe(
 			'Background work you started is yours to end once it no longer serves the task: stop it when the person changed course, when a result already in hand answers the question, or when an earlier stage failed so the rest is pointless. Do not stop work that is only slow; a task agent_task_list labels stalled or dead is a candidate. Say in one sentence what you stopped and why.',
 		)
@@ -192,5 +192,57 @@ describe('the texts that tell the model it may stop work', () => {
 		expect(noTool.join('\n')).toContain(
 			'More agents are not a goal: stop an agent with stop_task when its result can no longer change your answer.',
 		)
+	})
+})
+
+describe('stop_task on a background job', () => {
+	// Guard test: a job is stopped with the one stop tool, now that the model has
+	// no job tool to stop it with; an id that is not a job is still looked up as a task.
+	const jobs = (status: 'running' | 'exited') => {
+		const kill = async (id: string) => ({ id, status: 'killed' })
+		const killed: string[] = []
+		return {
+			killed,
+			registry: {
+				get: (id: string) => {
+					if (id !== 'b00000001') throw new Error(`unknown ${id}`)
+					return { id, status, command: 'pnpm dev' }
+				},
+				kill: async (id: string) => {
+					killed.push(id)
+					return kill(id)
+				},
+			},
+		}
+	}
+
+	it('stops a running job and says so', async () => {
+		const h = await make()
+		const { registry, killed } = jobs('running')
+		const stopped = await h.runtime.stopTaskTool.execute(
+			{ id: 'b00000001', reason: 'no longer needed' },
+			{ ...h.context, backgroundJobs: registry } as never,
+		)
+		expect(stopped.success).toBe(true)
+		expect(killed).toEqual(['b00000001'])
+		expect(stopped.output).toContain('Background job b00000001 is killed.')
+		expect(stopped.output).toContain('Reason noted: no longer needed')
+	})
+
+	it('says already ended for a job that ended, and stops nothing', async () => {
+		const h = await make()
+		const { registry, killed } = jobs('exited')
+		const stopped = await h.runtime.stopTaskTool.execute({ id: 'b00000001' }, {
+			...h.context,
+			backgroundJobs: registry,
+		} as never)
+		expect(stopped.success).toBe(true)
+		expect(stopped.output).toContain('already ended')
+		expect(killed).toEqual([])
+	})
+
+	it('describes the job id in its description', () => {
+		expect(STOP_TASK_DESCRIPTION).toContain('a background job or monitor')
+		expect(STOP_TASK_DESCRIPTION).not.toContain('ended with the job tool')
 	})
 })

@@ -18,6 +18,8 @@ import { ToolResultHalted } from '../../registry/tool/screen.js'
 import type { ActivityStore } from '../../store/activity/memory.js'
 import {
 	effectiveBashWorkingDirectory,
+	physicalWorkdir,
+	pinBashWorkdir,
 	pinBashWorkingDirectory,
 } from '../../tools/builtins/bash-cwd.js'
 import { BashTool } from '../../tools/builtins/bash.js'
@@ -301,7 +303,10 @@ function boundedToolProgress(message: string): string {
  */
 class ToolProgressPublisher {
 	private pending:
-		| (ToolProgressDetails & { readonly message: string; readonly fraction?: number })
+		| (ToolProgressDetails & {
+				readonly message: string
+				readonly fraction?: number
+		  })
 		| undefined
 	private draining: Promise<void> | null = null
 	private accepting = true
@@ -887,6 +892,7 @@ export class ToolExecutor {
 	private readonly toolCallBudget?: ToolCallBudget
 	private readonly preparedBatches = new WeakSet<PreparedToolBatch>()
 	private readonly preparedBashDirectories = new WeakMap<PreparedSafetyCall, string>()
+	private readonly preparedBashWorkdirs = new WeakMap<PreparedSafetyCall, string | null>()
 	/** Script files a classifier read for a call, by call id, to be checked again when it runs. */
 	private readonly reviewedScripts = new Map<string, ScriptEvidence['watch']>()
 	private readonly startedAt = Date.now()
@@ -1195,7 +1201,9 @@ export class ToolExecutor {
 			}),
 			startedAt: this.fileReadTracker.startedAt ?? this.startedAt,
 			...(this.fileReadTracker.authoredFingerprint
-				? { authoredFingerprint: (key: string) => this.fileReadTracker.authoredFingerprint?.(key) }
+				? {
+						authoredFingerprint: (key: string) => this.fileReadTracker.authoredFingerprint?.(key),
+					}
 				: {}),
 		})
 		if (evidence.watch.length > 0) this.reviewedScripts.set(callId, evidence.watch)
@@ -1445,11 +1453,32 @@ export class ToolExecutor {
 		return mode === undefined ? {} : { reviewMode: mode }
 	}
 
+	/**
+	 * A shell call that names a `workdir` is read as the `cd <folder> &&` line it
+	 * stands for, so every rule that reads a leading cd (the path check, the
+	 * read-only allow, the git -C rules) reads this call the same way and a
+	 * folder outside the roots is asked about exactly as a cd to it would be.
+	 */
+	private foldWorkdir(toolName: string, input: unknown): unknown {
+		const asRecord = input as Record<string, unknown> | null
+		if (
+			toolName !== 'bash' ||
+			asRecord === null ||
+			typeof asRecord !== 'object' ||
+			typeof asRecord.workdir !== 'string' ||
+			typeof asRecord.command !== 'string'
+		) {
+			return input
+		}
+		const folder = resolve(this.config.workingDirectory, asRecord.workdir).replace(/'/g, `'\\''`)
+		return { ...asRecord, command: `cd -- '${folder}' && ${asRecord.command}` }
+	}
+
 	/** Evaluate the turn's operator policy against one already-prepared value. */
 	private evaluatePreparedAuthorizationIn(toolName: string, input: unknown) {
 		return this.config.authorizationGate?.evaluate({
 			toolName,
-			toolInput: input,
+			toolInput: this.foldWorkdir(toolName, input),
 			toolDef: this.config.tools.get(toolName),
 			commandDialect: this.commandDialect(toolName),
 			toolSource: this.toolSource(toolName),
@@ -1523,7 +1552,10 @@ export class ToolExecutor {
 				tool.execute === WriteFileTool.execute ||
 				tool.execute === EditTool.execute) &&
 			isAllowedFile(
-				{ workingDirectory: this.config.workingDirectory, allowedFiles: this.config.allowedFiles },
+				{
+					workingDirectory: this.config.workingDirectory,
+					allowedFiles: this.config.allowedFiles,
+				},
 				path,
 			)
 		)
@@ -1666,6 +1698,12 @@ export class ToolExecutor {
 					})
 				: undefined
 		if (shellCwd !== undefined) this.preparedBashDirectories.set(call, shellCwd)
+		if (shellCwd !== undefined && typeof input.workdir === 'string') {
+			this.preparedBashWorkdirs.set(
+				call,
+				physicalWorkdir(this.config.workingDirectory, input.workdir),
+			)
+		}
 		let outsidePaths: string[] | undefined
 		if (
 			this.config.outsideRootAccess === 'review' &&
@@ -1755,7 +1793,10 @@ export class ToolExecutor {
 			}
 		}
 		if (tool.commandArgument !== undefined) {
-			const line = input[tool.commandArgument]
+			// A `workdir` is read as the `cd` it stands for, so a folder outside the roots is asked about.
+			const line = (this.foldWorkdir(tool.name, input) as Record<string, unknown>)[
+				tool.commandArgument
+			]
 			if (typeof line === 'string') {
 				const dialect = tool.commandDialect?.({ sandboxed }) ?? 'sh'
 				const found = await shellEscalations(line, dialect, {
@@ -2085,6 +2126,8 @@ export class ToolExecutor {
 			if (preparedCall) {
 				const cwd = this.preparedBashDirectories.get(preparedCall)
 				if (cwd !== undefined) pinBashWorkingDirectory(ctx, cwd)
+				const workdir = this.preparedBashWorkdirs.get(preparedCall)
+				if (workdir !== undefined) pinBashWorkdir(ctx, workdir)
 			}
 			const run = async () => {
 				try {
@@ -2477,7 +2520,7 @@ export class ToolExecutor {
 
 		const gateResult = this.config.authorizationGate?.evaluate({
 			toolName: name,
-			toolInput: preparedInput,
+			toolInput: this.foldWorkdir(name, preparedInput),
 			toolDef: this.config.tools.get(name),
 			commandDialect: this.commandDialect(name),
 			toolSource: this.toolSource(name),
@@ -2546,7 +2589,11 @@ export class ToolExecutor {
 			// command at load must not lose to the model's own call, which the classifier
 			// decides without that guard. A refusal is the answer, and nothing is handed off.
 			if (handedOff && options?.beforeRun) {
-				const refusal = await options.beforeRun({ name, input: preparedInput, toolUseId: nestedId })
+				const refusal = await options.beforeRun({
+					name,
+					input: preparedInput,
+					toolUseId: nestedId,
+				})
 				signal.throwIfAborted()
 				if (refusal !== undefined) {
 					await progress.close()
@@ -2646,10 +2693,16 @@ export class ToolExecutor {
 
 		const nestedCwd = this.preparedBashDirectories.get(preparedCall)
 		if (nestedCwd !== undefined) pinBashWorkingDirectory(childContext, nestedCwd)
+		const nestedWorkdir = this.preparedBashWorkdirs.get(preparedCall)
+		if (nestedWorkdir !== undefined) pinBashWorkdir(childContext, nestedWorkdir)
 		// The caller's last word, after every rule has allowed the call and before
 		// anything starts: a refusal here is an answer, not a failure of the tool.
 		if (options?.beforeRun) {
-			const refusal = await options.beforeRun({ name, input: preparedInput, toolUseId: nestedId })
+			const refusal = await options.beforeRun({
+				name,
+				input: preparedInput,
+				toolUseId: nestedId,
+			})
 			signal.throwIfAborted()
 			if (refusal !== undefined) {
 				await progress.close()
@@ -2867,7 +2920,9 @@ export class ToolExecutor {
 			abortSignal: this.config.abortSignal,
 			env: this.config.env,
 			...(this.config.pluginManager && !this.config.sandbox
-				? { pluginBinDirs: () => this.config.pluginManager?.enabledBinDirs() ?? [] }
+				? {
+						pluginBinDirs: () => this.config.pluginManager?.enabledBinDirs() ?? [],
+					}
 				: {}),
 			log: (level, message) => this.log[level](message),
 			permissionContext: {
@@ -2943,12 +2998,16 @@ export class ToolExecutor {
 								// Every job's output is also saved to a file the model is told
 								// about, so it has no reason to redirect it into the project.
 								...(this.config.scratchpadDirectory !== undefined && !this.sandboxed
-									? { outputDirectory: join(this.config.scratchpadDirectory, 'jobs') }
+									? {
+											outputDirectory: join(this.config.scratchpadDirectory, 'jobs'),
+										}
 									: {}),
 								workingDirectory: this.config.workingDirectory,
 								env: this.config.env,
 								...(this.config.pluginManager && !this.config.sandbox
-									? { pathDirs: () => this.config.pluginManager?.enabledBinDirs() ?? [] }
+									? {
+											pathDirs: () => this.config.pluginManager?.enabledBinDirs() ?? [],
+										}
 									: {}),
 								...(this.config.sandbox?.spawnDetached
 									? {

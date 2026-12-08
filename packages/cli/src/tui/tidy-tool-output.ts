@@ -69,7 +69,9 @@ export function tidyTerminalOutput(raw: string): TidyOutput {
 	}
 	while (kept.length > 0 && plainOf(kept[kept.length - 1] ?? '').trim() === '') kept.pop()
 	const output = kept.map(plainOf).join('\n')
-	const background = /^Started background job /.test(output)
+	const background = /^(?:Command running in background with ID:|Started background job) /.test(
+		output,
+	)
 	const code = failure ? /\d+/.exec(failure)?.[0] : undefined
 	const shell: ShellOutput = {
 		stdout: background || output.length === 0 ? [] : kept,

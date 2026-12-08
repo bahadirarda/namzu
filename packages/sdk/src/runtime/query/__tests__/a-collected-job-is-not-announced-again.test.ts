@@ -18,11 +18,7 @@ import {
 	BackgroundJobRegistry,
 } from '../../jobs/registry.js'
 import { drainQuery } from '../index.js'
-import {
-	JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES,
-	SteeringBinding,
-	formatJobExitNotice,
-} from '../steering.js'
+import { SteeringBinding } from '../steering.js'
 
 /**
  * A job that exits while the model is waiting on it is told once: by the result
@@ -132,49 +128,12 @@ describe('a job whose exit a tool result already delivered', () => {
 		expect(acknowledgements).toEqual([['b00000001']])
 	})
 
-	it('is announced once when nothing collected it, with the output that fits inline', async () => {
+	it('is announced once when nothing collected it, naming the job and not copying its output in', async () => {
 		const { notice, acknowledgements } = await run({ collect: false })
-		expect(typeof notice?.content === 'string' ? notice.content : '').toContain('built ok')
+		const text = typeof notice?.content === 'string' ? notice.content : ''
+		expect(text).toContain('Background job b00000001')
+		expect(text).not.toContain('built ok')
 		expect(acknowledgements).toEqual([['b00000001']])
-	})
-})
-
-describe('the output a job-exit notice carries', () => {
-	const job = {
-		id: 'b00000001',
-		command: 'build',
-		status: 'exited',
-		exitCode: 0,
-	} as const
-
-	it('is inlined, framed as untrusted, when the whole of it fits the limit', () => {
-		const text = formatJobExitNotice(job, {
-			chunk: 'ok\n',
-			nextOffset: 3,
-			droppedBytes: 0,
-		})
-		expect(text).toContain('ok')
-		expect(text).toContain('not the operator')
-		expect(text).not.toContain('Read its output with the job tool')
-	})
-
-	it('is left to the job tool when it is larger than the limit', () => {
-		const text = formatJobExitNotice(job, {
-			chunk: 'x'.repeat(10),
-			nextOffset: JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES + 1,
-			droppedBytes: 0,
-		})
-		expect(text).toContain('Read its output with the job tool')
-		expect(text).not.toContain('xxxx')
-	})
-
-	it('is left to the job tool when the retention cap dropped some of it', () => {
-		const text = formatJobExitNotice(job, {
-			chunk: 'tail',
-			nextOffset: 4,
-			droppedBytes: 9,
-		})
-		expect(text).toContain('Read its output with the job tool')
 	})
 })
 

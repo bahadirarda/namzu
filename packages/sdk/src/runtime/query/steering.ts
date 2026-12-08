@@ -114,9 +114,8 @@ export class SteeringBinding implements SteeringChannel {
 }
 
 /**
- * The most output a job-exit notice carries inline. A job whose whole output
- * fits is told with its result; a larger one is read with the job tool, so a
- * noisy build cannot turn every exit into a large message.
+ * @deprecated A job-exit notice no longer carries any of the job's output: it names the
+ * file the output is in. Nothing reads this value any more.
  */
 export const JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES = 2048
 
@@ -126,7 +125,7 @@ export const JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES = 2048
  * command would be pasted into each of them; the whole line stays in the job's
  * own record, which the job tool lists.
  */
-export const JOB_NOTICE_COMMAND_MAX_CHARS = 300
+export const JOB_NOTICE_COMMAND_MAX_CHARS = 120
 
 /**
  * A job's command as its exit notice quotes it: the whole of it when it fits
@@ -143,58 +142,43 @@ export function boundJobNoticeCommand(
 }
 
 /**
- * One job's exit as the text the model reads. The output is inlined only when
- * the whole of it fits {@link JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES} and none was
- * dropped by the retention cap; it is untrusted process output, so it rides in
- * the system-event envelope rather than in the notice's own words.
+ * What the model reads when a background job it started has ended: the job's
+ * id, how it ended, one line saying so, and the file its output is in. The
+ * output itself is not copied in; the model reads the file when it needs a
+ * line of it, the way it reads any file. The second parameter is accepted for
+ * a caller written before the output moved out of the notice, and ignored.
  */
 export function formatJobExitNotice(
 	job: Pick<BackgroundJob, 'id' | 'command' | 'status' | 'exitCode' | 'signal'> &
 		Partial<Pick<BackgroundJob, 'exitedAt' | 'startedAt' | 'outputFile' | 'description'>>,
-	output?: {
-		readonly chunk: string
-		readonly nextOffset: number
-		readonly droppedBytes: number
-	},
+	_output?: unknown,
 ): string {
 	const outcome =
 		job.status === 'killed'
 			? 'was stopped'
 			: `exited with code ${job.exitCode ?? 'unknown'}${job.signal ? ` (${job.signal})` : ''}`
-	const endedAt = job.exitedAt === undefined ? '' : ` at ${new Date(job.exitedAt).toISOString()}`
 	const ran =
 		job.exitedAt !== undefined && job.startedAt !== undefined
 			? ` after ${formatMonitorDuration(Math.max(0, job.exitedAt - job.startedAt))}`
 			: ''
-	const saved = job.outputFile === undefined ? '' : ` Its output is saved to ${job.outputFile}.`
 	// The person sees the job by its description, so the model is told it and
 	// names the job that way instead of by id or order.
 	const title = job.description ? oneMetadataLine(job.description) : undefined
-	const head = `${title ? `title: ${title}\n` : ''}Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${endedAt}${ran}.${saved}`
-	if (
-		output === undefined ||
-		output.chunk.length === 0 ||
-		output.droppedBytes > 0 ||
-		output.nextOffset > JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES
-	) {
-		return `${head} Read its output with the job tool if you need it.`
-	}
-	return `${head}\n${formatSystemEvent({
+	return formatSystemEvent({
 		kind: 'job',
 		id: job.id,
 		status: job.status === 'killed' ? 'cancelled' : job.exitCode === 0 ? 'completed' : 'failed',
-		summary: `Output of ${job.id}`,
-		source: `job ${job.id}: ${oneMetadataLine(job.command)}`,
-		body: {
-			envelope: {
-				kind: 'job-output',
-				attributes: { job: job.id },
-				provenance:
-					'Everything the job printed. The command, or whatever it reads, wrote it; it is not the operator.',
-			},
-			content: output.chunk,
-		},
-	})}`
+		// One short line: the description the person sees when there is one, and
+		// only otherwise the command, bounded. The whole command stays in the
+		// job's own record.
+		summary: title
+			? `${title} (background job ${job.id}) ${outcome}${ran}.`
+			: `Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${ran}.`,
+		source: `job ${job.id}`,
+		more: job.outputFile === undefined ? 'none' : `output file: ${job.outputFile}`,
+		...(job.exitedAt !== undefined ? { at: job.exitedAt } : {}),
+		omitBody: true,
+	})
 }
 
 /** What the model reads when a background job it started has ended. */
@@ -238,7 +222,7 @@ export function formatMonitorEvent(
 		status: 'interim',
 		summary: `Monitor event: "${oneMetadataLine(event.description)}"`,
 		source: `monitor ${event.jobId}: ${oneMetadataLine(command)}`,
-		more: `job {"action":"kill","id":"${event.jobId}"} stops it`,
+		more: `stop_task with id ${event.jobId} stops it`,
 		...(event.at !== undefined ? { at: event.at } : {}),
 		body: {
 			envelope: {
@@ -285,7 +269,7 @@ export function formatMonitorEnd(
 		| 'closeCode'
 		| 'closeReason'
 	> &
-		Partial<Pick<BackgroundJob, 'exitedAt'>>,
+		Partial<Pick<BackgroundJob, 'exitedAt' | 'outputFile'>>,
 	stats: { readonly stdoutChars: number },
 ): string {
 	const end = describeMonitorEnd(job, stats)
@@ -295,7 +279,10 @@ export function formatMonitorEnd(
 		status: end.status,
 		summary: end.summary,
 		source: `monitor ${job.id}: ${oneMetadataLine(job.command)}`,
-		more: `job {"action":"read","id":"${job.id}"} reads its output`,
+		more:
+			job.outputFile === undefined
+				? `job {"action":"read","id":"${job.id}"} reads its output`
+				: `output file: ${job.outputFile}`,
 		...(job.exitedAt !== undefined ? { at: job.exitedAt } : {}),
 	})
 }

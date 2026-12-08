@@ -55,9 +55,11 @@ describe('a background job names its output file', () => {
 			context(FILE),
 		)
 		expect(result.success).toBe(true)
-		expect(result.output).toContain(`saved to ${FILE}`)
-		expect(result.output).toContain('do not redirect it into a file of your own')
-		expect(result.output).toContain('You will be notified when it exits')
+		expect(result.output).toBe(
+			`Command running in background with ID: b00000001. Output is being written to: ${FILE}. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`,
+		)
+		// Not asked to read it with a job tool: the file is read like any other.
+		expect(result.output).not.toContain('Read it with job')
 		expect(result.data).toMatchObject({ jobId: 'b00000001', outputFile: FILE })
 	})
 
@@ -66,7 +68,9 @@ describe('a background job names its output file', () => {
 			{ command: 'pnpm test', timeout: 1_000, run_in_background: true },
 			context(undefined),
 		)
-		expect(result.output).toBe('Started background job b00000001; state: running.')
+		expect(result.output).toBe(
+			'Command running in background with ID: b00000001. You will be notified when it completes; do not poll while waiting.',
+		)
 	})
 
 	it('job read repeats the path', async () => {

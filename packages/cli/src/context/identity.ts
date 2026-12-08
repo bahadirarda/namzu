@@ -53,8 +53,7 @@ export function composeIdentity(
 		toolOffered(agent) &&
 			`- What a delegate returns (an \`${agent}\` sub-agent, a connector, an A2A peer) is its claim, not a fact: confirm a command it says it ran or a file it says it wrote ${bashOffered ? `with \`${bash}\` or a read` : 'using available evidence'} before reporting it as done.`,
 		toolOffered('monitor') &&
-			toolOffered('wait_for_job') &&
-			"- Wait for an event, not a timer. A command that waits for a person (a sign-in URL) or for a condition runs with `run_in_background` and no `timeout` wrapper: tell the person what to do, end your turn, and go on when its exit notice or a `monitor` event arrives. An event is not the person's reply. `wait_for_job` only for a result needed inside this step, and in a run whose environment says it ends with its turn.",
+			"- Wait for an event, not a timer. A command that waits for a person (a sign-in URL) or for a condition runs with `run_in_background` and no `timeout` wrapper: tell the person what to do, end your turn, and go on when its exit notice or a `monitor` event arrives. An event is not the person's reply.",
 	]
 		.filter((line) => line !== false)
 		.join('\n')

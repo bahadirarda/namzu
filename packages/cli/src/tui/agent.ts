@@ -400,7 +400,7 @@ import { type MonitorInbox, createMonitorInbox } from '../integrations/monitors/
 import { MONITOR_WEB_ACCESS_HINT } from '../integrations/monitors/web-access-hint.js'
 import { collectOutstanding } from '../integrations/outstanding/collect.js'
 import { createOutstandingFacts } from '../integrations/outstanding/facts.js'
-import { createOutstandingWorkStep } from '../integrations/outstanding/note.js'
+import { createOutstandingWorkStep, runningJobLines } from '../integrations/outstanding/note.js'
 import {
 	type ProgressNotice,
 	createProgressNotices,
@@ -3560,6 +3560,12 @@ export interface AgentSessionOptions {
 	 */
 	readonly wakesOnJobEnd?: boolean
 	/**
+	 * The run stays open after its last turn for a background command that is still going
+	 * (`HostDescriptor.waitsForJobsAtEnd`). A host that neither wakes nor waits keeps `job` and
+	 * `wait_for_job` on the model's list, because nothing else would bring an exit back.
+	 */
+	readonly waitsForJobsAtEnd?: boolean
+	/**
 	 * Offer `get_settings` and `set_setting` (deferred): the model reads the safe settings and,
 	 * with the person's yes on a card, changes one. Present only for a host that can ask a person
 	 * (the terminal app, the desktop host); the host leaves it out when `agentSettings` is off.
@@ -4379,13 +4385,7 @@ export async function createAgentSession(
 				return
 			}
 			if (options.jobExitsInInbox !== true) return
-			let output: ReturnType<typeof jobRegistry.read> | undefined
-			try {
-				output = jobRegistry.read(job.id)
-			} catch {
-				// The record is gone; the notice still stands without its output.
-			}
-			monitorInbox.addExit(job, output)
+			monitorInbox.addExit(job)
 		})
 	}
 	// Session-scoped and mutable: `/add dir` adds to it, and every turn reads
@@ -4959,6 +4959,9 @@ export async function createAgentSession(
 				: agent.viewId,
 	})
 	const outstandingWorkStep = createOutstandingWorkStep(outstandingFacts)
+	// After a summary the model no longer sees that a command it started is running: say so, once for each.
+	const runningJobsFor = (sessionId: SessionId): readonly string[] =>
+		runningJobLines(collectOutstanding({ ...outstandingFacts(sessionId), now: Date.now() }))
 	const progressNotices = createProgressNotices()
 	const goalToolNames = new Set<string>(SESSION_GOAL_TOOL_NAMES)
 	// What ends a goal: the model's report, as before, unless the setting or the
@@ -7244,6 +7247,7 @@ export async function createAgentSession(
 				...(options.desktop ? { host: 'desktop' as const } : {}),
 				...skillEnvironmentFacts(skillOffered),
 				monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
+				waitedAtEnd: options.waitsForJobsAtEnd === true,
 				singleShot:
 					waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
 				...(computerUseOffered() ? { computerUseOffer: true, ...computerUseFailureFact() } : {}),
@@ -7428,6 +7432,7 @@ export async function createAgentSession(
 							goals: options.sessionGoals,
 							sessionId: entry.sessionId,
 							tenantId: entry.tenantId,
+							jobs: runningJobsFor(entry.sessionId),
 						}),
 					...(summaryRouteFor(entry.sessionId)
 						? { compactionSummaryRoute: summaryRouteFor(entry.sessionId) }
@@ -7727,6 +7732,7 @@ export async function createAgentSession(
 					goals: options.sessionGoals,
 					sessionId,
 					tenantId: scope.tenantId,
+					jobs: runningJobsFor(sessionId),
 				})
 				// The checklist goes across as it stands, statuses and order, so the
 				// model is not left to rewrite it from a stale summary.
@@ -8793,6 +8799,7 @@ export async function createAgentSession(
 								...(options.desktop ? { host: 'desktop' as const } : {}),
 								...skillEnvironmentFacts(skillOffered),
 								monitorOff: waitForJobOnOffer && (options.monitorTool === false || !monitorOnOffer),
+								waitedAtEnd: options.waitsForJobsAtEnd === true,
 								singleShot:
 									waitForJobOnOffer && monitorOnOffer && options.monitorTimeoutCapMs !== undefined,
 								...(computerUseOffered()
@@ -9185,6 +9192,10 @@ export async function createAgentSession(
 											backgroundJobs: jobRegistry,
 											backgroundJobOwner: jobOwner,
 											monitors: monitorInbox,
+											// Nothing wakes this host and it does not hold its run open: the model keeps the reader.
+											...(options.wakesOnJobEnd !== true && options.waitsForJobsAtEnd !== true
+												? { exposeJobTools: true }
+												: {}),
 										}
 									: {}),
 								...(options.monitorTimeoutCapMs !== undefined
@@ -9279,6 +9290,7 @@ export async function createAgentSession(
 										goals: options.sessionGoals,
 										sessionId: turnScope.sessionId,
 										tenantId: turnScope.tenantId,
+										jobs: runningJobsFor(turnScope.sessionId),
 									}),
 								...(summaryRouteFor(turnScope.sessionId)
 									? { compactionSummaryRoute: summaryRouteFor(turnScope.sessionId) }
@@ -10340,6 +10352,8 @@ interface TurnParams {
 	/** The session's job registry and the owner its jobs are bound to. */
 	readonly backgroundJobs?: BackgroundJobRegistry
 	readonly backgroundJobOwner?: string
+	/** Keep `job` and `wait_for_job` on the model's list; see `query()`'s `exposeJobTools`. */
+	readonly exposeJobTools?: boolean
 	/** Where monitor events the kernel delivered in this turn are marked as read. */
 	readonly monitors?: MonitorInbox
 	readonly monitorTimeoutCapMs?: number
@@ -10462,6 +10476,7 @@ async function* runTurn({
 	consolidateInto,
 	backgroundJobs,
 	backgroundJobOwner,
+	exposeJobTools,
 	monitors,
 	monitorTimeoutCapMs,
 	scratchpadDirectory,
@@ -10589,6 +10604,7 @@ async function* runTurn({
 			compactionConfig,
 			...(consolidateInto ? { consolidateInto, consolidationScreen } : {}),
 			...(backgroundJobs ? { backgroundJobs, backgroundJobOwner } : {}),
+			...(exposeJobTools ? { exposeJobTools: true } : {}),
 			// A monitor's end is acknowledged through the job-exit callback with its
 			// job id, its events through their own; both also clear the session's
 			// ledger so a delivered event is never offered to a later turn.

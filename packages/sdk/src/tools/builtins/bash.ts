@@ -43,7 +43,10 @@ import { looksBinary, windowText } from '../text-window.js'
 import {
 	bashWorkingDirectoryForExecution,
 	newCwdFile,
+	physicalWorkdir,
 	recordDirectory,
+	resolveWorkdir,
+	reviewedBashWorkdir,
 	withCwdCapture,
 } from './bash-cwd.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
@@ -122,9 +125,22 @@ function startsWithSleep(command: string): boolean {
 export const COMMAND_HAS_NO_INPUT =
 	'Stdin is closed and there is no terminal, so a prompt for input or a password cannot be answered: use a non-interactive flag, put the answer in the command, or ask the person.'
 
+/**
+ * What the model reads when a command started as a background job. The job
+ * outlives the turn and its exit wakes the session, so the model is told to
+ * stop watching it; where an output file exists it is the ordinary `read`
+ * tool's, not a job reader's.
+ */
+export function backgroundStartedMessage(jobId: string, outputFile: string | undefined): string {
+	if (outputFile === undefined) {
+		return `Command running in background with ID: ${jobId}. You will be notified when it completes; do not poll while waiting.`
+	}
+	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`
+}
+
 export function movedToBackgroundMessage(jobId: string, timeoutMs: number): string {
 	const seconds = Math.max(1, Math.round(timeoutMs / 1000))
-	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. You will be told when it ends. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
 }
 
 /**
@@ -146,7 +162,7 @@ export function handedOffMessage(jobId: string, reason: 'user' | 'message' | 'in
 			: reason === 'message'
 				? 'so a message from the person could reach you'
 				: 'because the person interrupted the turn'
-	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. You will be told when it ends. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
 }
 
 const inputSchema = z.object({
@@ -160,7 +176,7 @@ const inputSchema = z.object({
 			isWindowsBash(hostCommandShell()) ? rewriteWindowsNullRedirect(command) : command,
 		)
 		.describe(
-			'The bash command to execute. Required, non-empty. Single command per call (use `&&` / `;` chaining for compound commands). Large file content belongs in `write` (see its description), not in a heredoc.',
+			'The bash command to execute. Chain steps with `&&` / `;`, with no echo labels between them. Large file content belongs in `write`, not in a heredoc.',
 		),
 	timeout: z
 		.preprocess(
@@ -179,19 +195,26 @@ const inputSchema = z.object({
 		.max(200)
 		.optional()
 		.describe(
-			'A short label in plain words (about 5 to 10) for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file, such as "Create budget.xlsx from the CSV", because that is all the person has to go on when asked to approve it.',
+			'A short plain-words label for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file, such as "Create budget.xlsx from the CSV", because that is all the person has to go on when asked to approve it.',
+		),
+	workdir: z
+		.string()
+		.min(1)
+		.optional()
+		.describe(
+			'Folder to run this call in, for this call only: absolute, or relative to the session folder. One outside the session folders asks like a `cd` does. Use it instead of `cd`.',
 		),
 	run_in_background: z
 		.boolean()
 		.optional()
 		.describe(
-			'Start the command as a background job and return its id at once. You are told when it exits: end your turn or keep working, and do not poll or wait for it. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. To wait for a condition, background an until-loop (`until <check>; do sleep 2; done`) and end your turn, or give it to `monitor`. For a persistent server, `wait_for_job` with output_contains observes its readiness marker; verify health separately. Use `job` action "read" for output. Background a command with this parameter, since `cmd &` is not a registered job: strict execution ownership can retire the allocation when the launcher exits with live descendants. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
+			'Start the command as a background job and return its id at once. You are told when it exits; do not poll. A command that waits for a person (it prints a sign-in URL) goes here too, with no `timeout` wrapper: tell them the step and end your turn. Use this parameter, not `cmd &`, which is not a registered job. An interactive application may belong to a dedicated computer only when that computer explicitly supports application lifetime; its launch result is not a registered job or proof the application has finished.',
 		),
 	dangerously_disable_sandbox: z
 		.boolean()
 		.optional()
 		.describe(
-			'Run this one command on the host, outside the sandbox. Only meaningful when commands are sandboxed, and only for a command that cannot work inside it (it needs the network, a path the sandbox does not mount, a host tool). The user is asked to approve it every time, whatever else is approved (plan and strict modes refuse it); with nobody to ask it is refused. Never set it to get around a permission refusal, and never with run_in_background.',
+			'Run this one command on the host, outside the sandbox. Only for a command that cannot work inside a sandbox (it needs the network, a path the sandbox does not mount, a host tool). The user is asked to approve it every time, whatever else is approved (plan and strict modes refuse it); with nobody to ask it is refused. Never set it to get around a permission refusal, and never with run_in_background.',
 		),
 })
 
@@ -206,7 +229,17 @@ function bashInputIsReadOnly(input: BashInput | undefined): boolean {
 	if (typeof input?.command !== 'string') return false
 	if (input.run_in_background === true || input.dangerously_disable_sandbox === true) return false
 	try {
-		return isReadOnlyCommandLine(input.command, hostCommandShell().dialect)
+		// A `workdir` is read as the `cd` it stands for, so a git command started in another folder
+		// is not read-only, exactly as `cd <folder> && git ...` is not: that folder may be a planted repository.
+		// The trailing `/.` keeps a `.` (or the folder the shell is in) from reading as a cd that stays
+		// where the shell was: a workdir names a folder against the session folder, which is not
+		// where an earlier cd may have left the shell.
+		const folder = `${input.workdir?.startsWith('-') ? './' : ''}${input.workdir}/.`
+		const line =
+			input.workdir === undefined
+				? input.command
+				: `cd '${folder.replace(/'/g, `'\\''`)}' && ${input.command}`
+		return isReadOnlyCommandLine(line, hostCommandShell().dialect)
 	} catch {
 		return false
 	}
@@ -373,7 +406,9 @@ export function execHostShell(
 		 * hand it over later. `background` returns whether the process was
 		 * taken over; it settles the call with `backgroundedJobId` set.
 		 */
-		onRunning?: (control: { background(reason: 'user' | 'message'): boolean }) => void
+		onRunning?: (control: {
+			background(reason: 'user' | 'message'): boolean
+		}) => void
 	},
 ): Promise<{
 	/** Set when the process was taken over; the command was not stopped. */
@@ -678,7 +713,7 @@ export const SANDBOX_ESCAPE_NOT_APPROVED =
  */
 export const HELD_OUTPUT_GRACE_MS = 1500
 
-const BASH_DESCRIPTION = `Executes a command line using the execution shell disclosed in the system context and returns stdout/stderr output. The working directory persists between calls, but shell state does not. Prefer absolute paths to \`cd\`; a \`cd\` is reported in the result and the file tools follow it. Command timeout is configurable. Read and search with \`read\`, \`grep\` and \`glob\`, not shell loops: a file read through the shell earns no read credit, so its next edit is refused once. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+const BASH_DESCRIPTION = `Runs a command line in the execution shell named in the system context and returns stdout/stderr. The working directory persists between calls, but shell state does not. Keep your working directory by using absolute paths, \`workdir\` or a folder flag (\`git -C\`, \`--filter\`), not \`cd\`; use \`cd\` only when the user asks. A call starts where the last \`cd\` left the shell, so never \`cd\` to the folder you are in, and never put \`cd <folder> &&\` before git: the compound asks for approval. Read and search with \`read\`, \`grep\` and \`glob\`; \`cat\`, \`head\` or \`sed -n\` of a literal path counts as a read. Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, use monitor with an until-loop (\`until <check>; do sleep 2; done\`). To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BashToolBase = defineTool({
 	name: 'bash',
@@ -709,6 +744,14 @@ const BashToolBase = defineTool({
 	// ways to wait. The same answer is given here, before a person is asked to
 	// approve a command that would be blocked the moment they said yes.
 	refuseBeforeReview: async (input: BashInput, context) => {
+		if (input.workdir !== undefined) {
+			const found = await resolveWorkdir(
+				input.workdir,
+				context,
+				input.dangerously_disable_sandbox === true,
+			)
+			if ('error' in found) return { error: found.error }
+		}
 		if (!context.backgroundJobs || backgroundTasksDisabled()) return undefined
 		if (input.run_in_background) {
 			const cappedBg = cappedSignIn(input.command)
@@ -751,7 +794,27 @@ const BashToolBase = defineTool({
 	},
 
 	async execute(input, context) {
-		const startDirectory = bashWorkingDirectoryForExecution(context)
+		let startDirectory = bashWorkingDirectoryForExecution(context)
+		if (input.workdir !== undefined) {
+			const found = await resolveWorkdir(
+				input.workdir,
+				context,
+				input.dangerously_disable_sandbox === true,
+			)
+			if ('error' in found) return { success: false, output: '', error: found.error }
+			// Run where the folder leads now, and only if that is where it led when the call was
+			// reviewed: a link moved while the question was open must not be followed.
+			const physical = physicalWorkdir(context.workingDirectory, input.workdir)
+			const reviewed = reviewedBashWorkdir(context)
+			if (physical === null || (reviewed !== undefined && reviewed !== physical)) {
+				return {
+					success: false,
+					output: '',
+					error: `workdir ${found.dir} changed after this call was reviewed. Nothing ran. Retry the call so its folder can be checked again.`,
+				}
+			}
+			startDirectory = physical
+		}
 		// Names this line gives the integer attribute to are remembered for the
 		// session: a later line that stores a subscript into one is arithmetic.
 		recordShellCommand(
@@ -776,7 +839,11 @@ const BashToolBase = defineTool({
 		if (input.run_in_background && context.backgroundJobs && !backgroundTasksDisabled()) {
 			const cappedBg = cappedSignIn(input.command)
 			if (cappedBg !== null) {
-				return { success: false, output: '', error: cappedSignInRefusal(cappedBg, true) }
+				return {
+					success: false,
+					output: '',
+					error: cappedSignInRefusal(cappedBg, true),
+				}
 			}
 		}
 
@@ -785,11 +852,19 @@ const BashToolBase = defineTool({
 		if (!input.run_in_background && context.backgroundJobs && !backgroundTasksDisabled()) {
 			const longSleep = leadingLongSleep(input.command) ?? chainedSleeps(input.command)
 			if (longSleep !== null) {
-				return { success: false, output: '', error: longSleepRefusal(longSleep) }
+				return {
+					success: false,
+					output: '',
+					error: longSleepRefusal(longSleep),
+				}
 			}
 			const capped = cappedSignIn(input.command)
 			if (capped !== null) {
-				return { success: false, output: '', error: cappedSignInRefusal(capped) }
+				return {
+					success: false,
+					output: '',
+					error: cappedSignInRefusal(capped),
+				}
 			}
 		}
 
@@ -872,17 +947,18 @@ const BashToolBase = defineTool({
 				}
 				return {
 					success: true,
-					output: `Started background job ${job.id}; state: running.${
-						job.outputFile === undefined
-							? ''
-							: ` Its output is saved to ${job.outputFile}; do not redirect it into a file of your own. You will be notified when it exits: end your turn or keep working, do not poll or wait for it. Read it with job.`
-					}`,
+					output: backgroundStartedMessage(job.id, job.outputFile),
 					data: {
 						jobId: job.id,
 						background: true,
 						...(job.outputFile === undefined ? {} : { outputFile: job.outputFile }),
 					},
-					facts: { kind: 'command', command: input.command, background: true, jobId: job.id },
+					facts: {
+						kind: 'command',
+						command: input.command,
+						background: true,
+						jobId: job.id,
+					},
 					// Only started: what the job does is told by its own exit notice.
 					launched: true,
 				}
@@ -1035,12 +1111,18 @@ const BashToolBase = defineTool({
 			typeof context.sessionId === 'string' &&
 			hostShell.path !== undefined &&
 			hostShell.windows !== true
-		const cwdFile = carryDirectory ? newCwdFile() : undefined
+		const cwdFile = carryDirectory && input.workdir === undefined ? newCwdFile() : undefined
 		let settled = false
 		const settle = async (): Promise<string | undefined> => {
 			if (cwdFile === undefined) return undefined
 			settled = true
-			return recordDirectory(context.sessionId, cwdFile, context, context.workingDirectoryChanged)
+			return recordDirectory(
+				context.sessionId,
+				cwdFile,
+				context,
+				context.workingDirectoryChanged,
+				input.command,
+			)
 		}
 
 		// Found once per process by a file check (a valid runtime.json and the interpreter file), no

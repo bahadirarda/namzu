@@ -49,6 +49,8 @@ export interface CarriedAcrossCompaction {
 	readonly goals?: Pick<SessionGoalStore, 'getGoal'>
 	readonly sessionId: SessionId
 	readonly tenantId: TenantId
+	/** One line for each background command still running; a summary says nothing that is still true of them. */
+	readonly jobs?: readonly string[]
 }
 
 /** Everything the host adds after a compaction summary, or `undefined` when there is nothing. */
@@ -61,6 +63,7 @@ export async function carriedAcrossCompaction(
 		source.goals
 			? goalCarriedAcrossCompaction(source.goals, source.sessionId, source.tenantId, now)
 			: undefined,
+		source.jobs && source.jobs.length > 0 ? source.jobs.join('\n') : undefined,
 	])
 	const present = parts.filter((part): part is string => part !== undefined)
 	return present.length > 0 ? present.join('\n\n') : undefined

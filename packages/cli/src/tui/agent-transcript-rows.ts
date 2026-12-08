@@ -421,9 +421,30 @@ export function doneClock(at: Date): string {
 	})
 }
 
-/** `2 running in the background`, or `undefined` when nothing runs. */
-export function backgroundRunningNote(count: number): string | undefined {
-	return count > 0 ? `${count} running in the background` : undefined
+/** Background work still running at the end of a turn, counted by kind. */
+export interface BackgroundRunningCounts {
+	readonly shells: number
+	readonly monitors: number
+	readonly agents: number
+	readonly workflows: number
+}
+
+/**
+ * `1 shell, 1 monitor still running`, or `undefined` when nothing runs. A bare
+ * number says `2 still running`; counts by kind name each kind that runs.
+ */
+export function backgroundRunningNote(
+	running: number | BackgroundRunningCounts,
+): string | undefined {
+	if (typeof running === 'number') return running > 0 ? `${running} still running` : undefined
+	const kinds: [number, string, string][] = [
+		[running.shells, 'shell', 'shells'],
+		[running.monitors, 'monitor', 'monitors'],
+		[running.agents, 'agent', 'agents'],
+		[running.workflows, 'workflow', 'workflows'],
+	]
+	const parts = kinds.filter(([n]) => n > 0).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`)
+	return parts.length > 0 ? `${parts.join(', ')} still running` : undefined
 }
 
 /**
@@ -444,8 +465,8 @@ export function backgroundRunningNote(count: number): string | undefined {
  * With `showDuration` false the `Worked for … · done …` part is left out. A
  * turn that delegated still says what its agents came to (`3 agents · 27.0k
  * tokens`), since that is spend and not time; one that delegated nothing has
- * no line at all. Background work still running adds `· 2 running in the
- * background` (and is the whole line when nothing else would be said).
+ * no line at all. Background work still running adds `· 1 shell, 1 monitor
+ * still running` (and is the whole line when nothing else would be said).
  */
 export function settleLine(
 	elapsedMs: number,
@@ -454,8 +475,8 @@ export function settleLine(
 	/** What the agents spent in all, when the caller knows it and the agents do not carry it. */
 	spentInAll?: number,
 	showDuration: boolean = DEFAULT_SHOW_TURN_DURATION,
-	/** Background work still running when the line is written: `· 2 running in the background`. */
-	backgroundRunning = 0,
+	/** Background work still running when the line is written: `· 1 shell, 1 monitor still running`. */
+	backgroundRunning: number | BackgroundRunningCounts = 0,
 ): string | undefined {
 	const worked = (ms: number): string =>
 		`Worked for ${formatElapsed(Math.max(0, ms))}${doneAt ? ` · done ${doneClock(doneAt)}` : ''}`

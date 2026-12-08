@@ -83,7 +83,7 @@ export function expiryNotice(
 	}
 	const stderr =
 		options.stderrJobId !== undefined
-			? ` Its command wrote to stderr, which is not delivered as events and may mean it failed: read it with job {"action":"read","id":"${options.stderrJobId}"}${options.outputFile !== undefined ? ` or see ${options.outputFile}` : ''}.`
+			? ` Its command wrote to stderr, which is not delivered as events and may mean it failed: ${options.outputFile !== undefined ? `read ${options.outputFile}` : `read it with job {"action":"read","id":"${options.stderrJobId}"}`}.`
 			: ''
 	return `[Monitor expired after ${formatMonitorDuration(ms)} with no events delivered.${stderr} Start it again if you still need the watch — and widen the filter if silence was unexpected.]`
 }

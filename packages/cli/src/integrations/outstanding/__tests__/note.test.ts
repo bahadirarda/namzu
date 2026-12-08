@@ -52,10 +52,21 @@ describe('the outstanding-work note', () => {
 		expect(formatOutstandingNote([])).toBeUndefined()
 	})
 
+	// Guard test: a running background command is one line that says it runs and
+	// not to start it again; no state word, no age, nothing to go and check.
+	it('says a running background command is still running, not to start it again, and how to stop it', () => {
+		const note = formatOutstandingNote([item()]) ?? ''
+		expect(note).toContain(
+			'- Background job b1 is still running (npm test). Do not start it again; to restart it, stop it with stop_task first.',
+		)
+		expect(note).not.toContain('last progress')
+		expect(note).not.toContain('- job b1')
+	})
+
 	it('lists one line per item under a header that says what the lines are', () => {
 		const note = formatOutstandingNote([item(), item({ id: 'b2', alive: false })]) ?? ''
 		expect(note).toContain('still going')
-		expect(note).toContain('- job b1 "npm test" - progressing - last progress 4s ago')
+		expect(note).toContain('- Background job b1 is still running (npm test).')
 		expect(note).toContain('- job b2 "npm test" - dead: gone without a result')
 		expect(note).not.toMatch(/\b(MUST|CRITICAL|NEVER)\b/)
 	})
@@ -64,7 +75,8 @@ describe('the outstanding-work note', () => {
 		const note = formatOutstandingNote([item()]) ?? ''
 		for (const verdict of ['progressing', 'waiting', 'stalled', 'dead'])
 			expect(note).toContain(verdict)
-		expect(note).toContain('how long ago it last moved')
+		expect(note).toContain('how long since it last moved')
+		expect(note).toContain('do not read its output file or sleep until it ends')
 		expect(note).toContain('finished (with its result), running (and where it is), queued')
 		expect(note).toContain('say it is still running')
 		expect(note).toContain('offer to run it again')
@@ -83,7 +95,7 @@ describe('the outstanding-work note', () => {
 			item({ id: `b${i}` }),
 		)
 		const note = formatOutstandingNote(many) ?? ''
-		expect(note.match(/^- job /gm)).toHaveLength(OUTSTANDING_NOTE_MAX_LINES)
+		expect(note.match(/^- Background job /gm)).toHaveLength(OUTSTANDING_NOTE_MAX_LINES)
 		expect(note).toContain('- and 3 more not listed')
 	})
 
@@ -104,7 +116,7 @@ describe('the outstanding-work note', () => {
 		expect(withJob(stepContext(100))).toBeUndefined()
 		const out = withJob(stepContext()) as { context: string; recordedContext?: unknown }
 		expect(out.context).toContain('Existing request guidance')
-		expect(out.context).toContain('job b1 "make" - progressing')
+		expect(out.context).toContain('Background job b1 is still running (make)')
 		expect(out.recordedContext).toBeUndefined()
 	})
 })
@@ -156,16 +168,15 @@ describe('work started in an earlier turn', () => {
 			}
 
 			const fresh = await run('ne alemde')
-			expect(fresh.first).toContain(
-				`job ${job.id} \\"npm test\\" - progressing - last progress 12s ago`,
-			)
-			expect(fresh.first).toContain('suite one passed')
+			expect(fresh.first).toContain(`Background job ${job.id} is still running (npm test)`)
 			// Request-only: it is not part of what the turn recorded.
 			expect(JSON.stringify(fresh.result.messages ?? [])).not.toContain('still going')
 
 			clock += 200_000
 			const later = await run('and now?')
-			expect(later.first).toContain('stalled - last progress 3m 32s ago')
+			// A silent command is still only running: no state word and no age to go and check.
+			expect(later.first).toContain(`Background job ${job.id} is still running (npm test)`)
+			expect(later.first).not.toContain('stalled - last progress')
 
 			child.emit('close', 0, null)
 			await registry.waitForExit(job.id)

@@ -1,5 +1,25 @@
 # Changelog
 
+## 85.0.0
+
+### Major Changes
+
+- 52e9b76: The shell tool stops models from starting every call with `cd <the folder they are in>`, and three things a caller can see change with it. (1) The `bash` result can now end with an extra line: `The shell was already in <dir>: a call starts where the last cd left it, so leave out a cd to it.` when the call's first command was a `cd` that went nowhere; a reset line now carries a reason (`Shell cwd was reset to <dir>: <folder> is not one of the folders this session works in, ...`, still starting with the old words), and a move between two checkouts of one repository adds a sentence about the linked worktree or the main checkout. A host that matches the whole result line exactly must match its start instead; `cwdResetNotice` takes the folder the command ended in as an optional second argument. (2) `isReadOnlyCommandLine` and the default allow now accept `cd .` or `cd <exactly the folder the line starts in>` and one `git -C <literal folder>` in front of a read-only git command; before, `cd <here> && git status` and `git -C <dir> status` asked for a yes. The folder named by `-C` gets the bare-repository check, a relative one needs the starting folder to be known, and a folder outside the roots is still asked about by the path check. A host that wants the old question for these lines keeps an `ask` rule for `git -C *` or a rule for the line. (3) The `bash` description changed text (the opener and two clauses trimmed, a rule that a call starts where the last `cd` left the shell, `command` says to chain with `&&` / `;` and no echo labels, and the false claim that a shell read earns no read credit is gone); tools-block size is 21 bytes smaller. A sibling git worktree is still outside the roots until it is added. (4) The `bash` tool takes a new optional `workdir` (absolute, or relative to the session folder): the call starts there and the shell the next call continues from does not move; a folder that is missing or not a folder returns an error and runs nothing. A permission check reads such a call as `cd -- '<folder>' && <command>`, so a folder outside the session's folders asks exactly as a `cd` to it does; a host that builds its own rule set for `bash` sees the folded line in `toolInput.command`, with the original `workdir` still present. A caller that validates `bash` input against a closed schema adds `workdir`. The description now says to use absolute paths, `workdir` or a folder flag instead of `cd`, and `cd` only when the user asks; the tools block is about 20,250 bytes with the waiting advice (ceiling 20,400).
+
+  Under a sandbox a `workdir` call is refused (`workdir is not available in a sandbox`); use absolute paths or a folder flag there.
+
+- 58139d7: A background job is now waited for by ending the turn, and the model is no longer offered a tool that reads a running job. Breaking, three changes a caller can see:
+
+  - `query()` and the agents built on it withhold `job` and `wait_for_job` from the model's tool list whenever the turn saves a job's output to a file (it has a scratch folder: a session on disk, or `scratchpadDirectory`) and offers a `stop_task` tool. The model reads that file with `read`. To keep the old list, pass the new `exposeJobTools: true`, or do not offer `stop_task`; a sandboxed turn or one with no scratch folder is unchanged. `JobTool` and `WaitForJobTool` are still exported, marked `@deprecated`.
+  - The text the model reads changed. `bash` with `run_in_background` now answers `Command running in background with ID: <id>. Output is being written to: <file>. ...` instead of `Started background job <id>; state: running...`; a caller that matches the old sentence must match the new one. A job's exit notice is now a `system-event` block (id, status, one summary line, the output file) and no longer copies up to 2048 bytes of the job's output; read the file instead. `formatJobExitNotice`'s second argument is ignored and `JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES` is `@deprecated` and unused.
+  - `SystemEvent` gains the optional `omitBody`, and the monitor start text names `stop_task` first.
+
+  `query()` also keeps `job` and `wait_for_job` when `stop_task` is denied or left out of `allowedTools`, since the model would otherwise have no way to stop a job.
+
+  A job's exit notice names the job by its description when it has one and only otherwise quotes the command, cut at 120 characters (`JOB_NOTICE_COMMAND_MAX_CHARS` was 300); a caller that matched `Background job <id> (<command>)` in a described job's notice must match `<description> (background job <id>)`.
+
+  The result of starting a background command ends its advice with an example, "such as a server's ready line or port", and says "the user" where it said "the person". A job's exit notice names its file on a `more: output file: <path>` line (it read `more: its output is in <path>`); a caller that matched the old words should match the new ones.
+
 ## 84.0.1
 
 ### Patch Changes

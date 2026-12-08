@@ -266,7 +266,7 @@ export interface BackgroundJobRegistryRef {
 		description: string
 		timeoutMs: number
 		workingDirectory?: string
-	}): { job: { id: string; status: string }; timeoutMs: number }
+	}): { job: { id: string; status: string; outputFile?: string }; timeoutMs: number }
 	/**
 	 * Start a monitor whose source is a WebSocket connection. Separate from
 	 * {@link startMonitor} so a host that implements that one for commands is
@@ -279,7 +279,7 @@ export interface BackgroundJobRegistryRef {
 		timeoutMs: number
 		workingDirectory?: string
 		webSocket: MonitorWebSocketTarget
-	}): { job: { id: string; status: string }; timeoutMs: number }
+	}): { job: { id: string; status: string; outputFile?: string }; timeoutMs: number }
 	get(id: string): {
 		id: string
 		status: string

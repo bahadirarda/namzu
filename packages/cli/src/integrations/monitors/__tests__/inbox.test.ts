@@ -159,10 +159,9 @@ describe('the inbox and a background command that ended', () => {
 		expect(ids).toEqual(['b00000002'])
 		expect(text).toContain('Background job b00000002 (sh ./login.sh) exited with code 0')
 		expect(text).toContain('after 14s')
-		expect(text).toContain('Its output is saved to /tmp/jobs/login.out')
-		// The output is the job's, so it is inside the untrusted frame.
-		expect(text).toMatch(/namzu-untrusted/)
-		expect(text).toContain('signed in')
+		expect(text).toContain('output file: /tmp/jobs/login.out')
+		// Only the file is named: none of the output is copied into the notice.
+		expect(text).not.toContain('signed in')
 		expect(origins).toEqual([{ kind: 'job-exit', jobIds: ['b00000002'] }])
 		expect(inbox.wakes()).toBe(true)
 	})

@@ -79,6 +79,7 @@ import {
 	capabilityOptionsFromConfig,
 	sessionOptionsFromConfig,
 	turnOptionsFromConfig,
+	waitOptionsFromHost,
 } from '../config/session-options.js'
 import { unattendedTeams } from '../integrations/teams/unattended.js'
 import { refusedByName } from '../schedule/policy.js'
@@ -524,6 +525,7 @@ export async function execJson(
 		...(structuredOutput ? { structuredOutput } : {}),
 		monitorTimeoutCapMs: EXEC_BACKGROUND_WAIT_CEILING_MS,
 		jobExitsInInbox: true,
+		...waitOptionsFromHost(HOSTS.execJson),
 		...(cli && conversationId
 			? {
 					scope: {

@@ -94,6 +94,11 @@ const inputSchema = z
 
 type WaitForJobInput = z.infer<typeof inputSchema>
 
+/**
+ * @deprecated A host that can wake when a job exits ends the turn and is told; a turn
+ * with an output file for the job no longer offers this tool. It remains for a host that
+ * can neither be woken nor read a file.
+ */
 export const WaitForJobTool = defineTool({
 	name: 'wait_for_job',
 	description:

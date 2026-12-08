@@ -17,6 +17,8 @@ import { ReadFileTool } from '../read-file.js'
 
 /** The three descriptions before the guidance was added, in estimated tokens (characters / 4). */
 const BEFORE_TOKENS = 98 + 243 + 94
+/** The shell's `run_in_background` parameter text before the waiting advice moved into the description, in the same estimate. */
+const BACKGROUND_PARAMETER_BEFORE_TOKENS = 242
 /** What the guidance may add across all of them. */
 const BUDGET_TOKENS = 250
 
@@ -33,18 +35,40 @@ function makeContext(workingDirectory: string): ToolContext {
 
 describe('the tool guidance', () => {
 	it('grows the shell, grep and glob descriptions by less than the budget', () => {
-		const now = [BashTool, GrepTool, GlobTool].reduce(
-			(sum, tool) => sum + estimateTextTokens(tool.description),
-			0,
-		)
+		// The shell's waiting advice moved from its `run_in_background` parameter into
+		// its description, so the parameter's text counts with it: the sum is what the
+		// model reads, and it did not grow.
+		const background = (
+			BashTool.inputSchema as unknown as {
+				shape: { run_in_background: { description?: string } }
+			}
+		).shape.run_in_background.description
+		const now =
+			[BashTool, GrepTool, GlobTool].reduce(
+				(sum, tool) => sum + estimateTextTokens(tool.description),
+				0,
+			) + estimateTextTokens(background ?? '')
 		expect(now).toBeGreaterThan(BEFORE_TOKENS)
-		expect(now - BEFORE_TOKENS).toBeLessThanOrEqual(BUDGET_TOKENS)
+		expect(now - BEFORE_TOKENS - BACKGROUND_PARAMETER_BEFORE_TOKENS).toBeLessThanOrEqual(
+			BUDGET_TOKENS,
+		)
 	})
 
+	// Pins changed on purpose: the old sentence said a read through the shell earns no
+	// credit and the next edit is refused once, which the code has not done since
+	// `shell-read-credit.ts` credits `cat`, `head`, `tail` and `sed -n` of a literal path
+	// (also after a leading `cd <dir> &&`). The new text says what is true and names the
+	// wasted-`cd` habit that cost the most calls.
 	it('has the shell tool send reading and searching to the dedicated tools, and say why', () => {
 		expect(BashTool.description).toContain('`read`, `grep` and `glob`')
-		expect(BashTool.description).toContain('earns no read credit')
-		expect(BashTool.description).toContain('refused once')
+		expect(BashTool.description).toContain(
+			'`cat`, `head` or `sed -n` of a literal path counts as a read',
+		)
+		expect(BashTool.description).toContain('never `cd` to the folder you are in')
+		// Added with the `workdir` parameter: a measured run of the same tasks started 51% of calls
+		// with a `cd` under the old text and 25% with this text and the parameter, with no loss of success.
+		expect(BashTool.description).toContain('`workdir`')
+		expect(BashTool.description).toContain('use `cd` only when the user asks')
 	})
 
 	it('has the shell tool say to run a check on its own, because a pipe hides the status', () => {

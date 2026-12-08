@@ -278,6 +278,8 @@ export interface EnvironmentFacts {
 	readonly monitorOff?: boolean
 	/** True for a run that is one turn and waits for its monitors before it exits (`exec`): a background command's exit starts no new turn. */
 	readonly singleShot?: boolean
+	/** The run stays open after its last turn for a background command (`exec`); absent, nothing waits for one. */
+	readonly waitedAtEnd?: boolean
 	/** The switch is on but the desktop did not start: why, in one line. */
 	readonly computerUseFailure?: string
 }
@@ -488,11 +490,15 @@ export const COMPUTER_USE_OFFER_FACT_DESKTOP = COMPUTER_USE_OFFER_FACT.replace(
 
 /** Said to a run that ends with its turn: no event can start another one. */
 export const MONITOR_OFF_FACT =
+	'Waiting: this run ends with its turn, so no monitor is offered and nothing can wake it later. A background command still running when you finish is waited for, and you are told when it ends; finish what you can and say what is left.'
+
+/** Said to a run that ends with its turn and holds nothing open for a command: the model waits inside the turn. */
+export const MONITOR_OFF_NO_WAIT_FACT =
 	'Waiting: this run ends with its turn, so no monitor is offered and nothing can wake it later. Do not end your turn on a background command; wait for it inside the turn with `wait_for_job`, or finish what you can and say what is left.'
 
 /** Said to a one-turn run that still offers `monitor`: only a monitor event is waited for. */
 export const SINGLE_SHOT_WAIT_FACT =
-	"Waiting: this run ends with its turn. A background command's exit does not start another one, so wait for a result you need inside the turn with `wait_for_job`; a `monitor` you started is waited for before the run ends."
+	'Waiting: this run ends with its turn. A background command still running when you finish is waited for, and you are told when it ends; a `monitor` you started is waited for before the run ends.'
 
 /** What a session knows about creating skills, so a question about it is answered without a search. */
 export function skillFactLines(save: boolean): string[] {
@@ -563,7 +569,8 @@ export function composeEnvironmentPrompt(
 	if (facts.temporaryFolder) lines.push(TEMPORARY_FOLDER_FACT)
 	if (facts.skills && facts.tools?.length !== 0) lines.push(...skillFactLines(facts.skills.save))
 	if (toolOnOffer(facts.tools, 'wait_for_job')) {
-		if (facts.monitorOff) lines.push(MONITOR_OFF_FACT)
+		if (facts.monitorOff)
+			lines.push(facts.waitedAtEnd === true ? MONITOR_OFF_FACT : MONITOR_OFF_NO_WAIT_FACT)
 		else if (facts.singleShot) lines.push(SINGLE_SHOT_WAIT_FACT)
 	}
 	const computerUseOffer = facts.computerUseOffer && facts.tools?.length !== 0
