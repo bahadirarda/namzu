@@ -18,7 +18,7 @@
  * file tools' one declared argument to the paths a shell line names.
  */
 
-import { lstat } from 'node:fs/promises'
+import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, parse, posix, relative, resolve, sep, win32 } from 'node:path'
 
@@ -385,6 +385,106 @@ export function climbsAfterGlob(path: string): boolean {
 	return segments.some((segment, i) => (i > at && segment === '..') || globCanMatchParent(segment))
 }
 
+/**
+ * Whether a path steps `..` out of a folder that is a link. The shell takes `..` from the folder the link
+ * leads to, not from the folder that holds the link, so folding `lnk/..` away lexically names the wrong place.
+ * Read as outside, whatever the link points at.
+ */
+async function climbsOutOfLink(from: string, path: string): Promise<boolean> {
+	const segments = path.split('/')
+	const last = segments.lastIndexOf('..')
+	let here = isAbsolute(path) ? sep : from
+	for (let i = 0; i < last; i++) {
+		const segment = segments[i] as string
+		if (segment === '' || segment === '.') continue
+		if (segment === '..') {
+			here = dirname(here)
+			continue
+		}
+		here = resolve(here, segment)
+		try {
+			if ((await lstat(here)).isSymbolicLink()) return true
+		} catch {
+			// A name that does not exist is not a link.
+		}
+	}
+	return false
+}
+
+/** A pattern for one glob segment; an extglob group matches any name, which is the cautious reading. */
+function segmentPattern(segment: string): RegExp {
+	let source = ''
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i] as string
+		if (c === '*') source += '.*'
+		else if (c === '?') source += '.'
+		else if (c === '[') {
+			const end = segment.indexOf(']', i + 2)
+			if (end < 0) return /^.*$/s
+			const body = segment.slice(i + 1, end)
+			source += `[${body.startsWith('!') ? `^${body.slice(1)}` : body}]`
+			i = end
+		} else if (/[@+!]/.test(c) && segment[i + 1] === '(') return /^.*$/s
+		else source += c.replace(/[\\^$.|+(){}]/g, '\\$&')
+	}
+	try {
+		return new RegExp(`^${source}$`, 's')
+	} catch {
+		return /^.*$/s
+	}
+}
+
+/**
+ * The names a glob path matches that are links leading out of the roots. `beforeGlob` stops at the first
+ * wildcard, so `l*\/passwd` looks like the folder it starts in; the wildcard can match a link, and the
+ * shell then reads through it. Walks the matches on disk (bounded) and reports the first link that leaves.
+ */
+async function globLinkEscape(
+	roots: readonly string[],
+	candidate: string,
+): Promise<string | undefined> {
+	const segments = candidate.split(sep)
+	const first = segments.findIndex(holdsGlob)
+	if (first < 0) return undefined
+	let frontier = [segments.slice(0, first).join(sep) || sep]
+	for (let i = first; i < segments.length; i++) {
+		const segment = segments[i] as string
+		const next: string[] = []
+		if (segment === '' || segment === '.') {
+			continue
+		}
+		if (holdsGlob(segment)) {
+			const pattern = segmentPattern(segment)
+			for (const dir of frontier) {
+				let names: string[]
+				try {
+					names = await readdir(dir)
+				} catch {
+					continue
+				}
+				for (const name of names.slice(0, 2000)) {
+					if (name.startsWith('.') && !segment.startsWith('.')) continue
+					if (pattern.test(name)) next.push(resolve(dir, name))
+				}
+			}
+		} else {
+			for (const dir of frontier) next.push(resolve(dir, segment))
+		}
+		frontier = next.slice(0, 512)
+		for (const entry of frontier) {
+			try {
+				if ((await lstat(entry)).isSymbolicLink()) {
+					const reached = await pathOutsideRoots(roots, entry)
+					if (reached !== undefined) return reached
+				}
+			} catch {
+				// A name that does not exist leads nowhere.
+			}
+		}
+	}
+	return undefined
+}
+
 /** The part of a glob path before the first segment that holds a glob character. */
 export function beforeGlob(path: string): string {
 	const at = path.search(/[*?[]/)
@@ -613,6 +713,15 @@ export async function shellEscalations(
 					outside.add(spelled)
 					continue
 				}
+				if (!isAbsolute(base) || spelled.includes('..')) {
+					const froms = isAbsolute(base) ? [cwd] : starts
+					let linked = false
+					for (const from of froms) if (await climbsOutOfLink(from, base)) linked = true
+					if (linked) {
+						outside.add(spelled)
+						continue
+					}
+				}
 				for (const candidate of absolutes) {
 					if (
 						madeHere.some((link) => candidate === link || candidate.startsWith(`${link}${sep}`))
@@ -622,6 +731,10 @@ export async function shellEscalations(
 					}
 					const reached = await pathOutsideRoots(context.roots, beforeGlob(candidate))
 					if (reached !== undefined) outside.add(reached)
+					else {
+						const linked = await globLinkEscape(context.roots, candidate)
+						if (linked !== undefined) outside.add(linked)
+					}
 				}
 			}
 		}

@@ -66,3 +66,28 @@ describe('git and rg that run a program', () => {
 		expect(isReadOnlyCommandLine(line)).toBe(true)
 	})
 })
+
+/** Options that make a reader walk through links: a link inside the roots then lists what it leads to. */
+describe('readers that follow links', () => {
+	it.each([
+		'find -L . -name x',
+		'find . -follow',
+		'grep -R x .',
+		'grep --dereference-recursive x .',
+		'rg -L x .',
+		'rg --follow x .',
+		'tree -l .',
+		'ls -LR .',
+		'ls -L -R',
+		'ls --dereference --recursive',
+	])('asks: %s', (line) => {
+		expect(isReadOnlyCommandLine(line)).toBe(false)
+	})
+
+	it.each(['find . -name x', 'grep -r x .', 'rg x .', 'tree .', 'ls -R', 'ls -L', 'ls -la'])(
+		'runs: %s',
+		(line) => {
+			expect(isReadOnlyCommandLine(line)).toBe(true)
+		},
+	)
+})

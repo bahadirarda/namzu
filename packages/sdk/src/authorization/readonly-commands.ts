@@ -765,7 +765,8 @@ function jqIsReadOnly(args: readonly string[]): boolean {
 }
 
 function findIsReadOnly(args: readonly string[]): boolean {
-	return !args.some((word) => FIND_WRITES.has(word))
+	// `-L` and `-follow` walk through links, so a link inside the roots lists what it leads to.
+	return !args.some((word) => FIND_WRITES.has(word) || word === '-L' || word === '-follow')
 }
 
 function dockerIsReadOnly(args: readonly string[]): boolean {
@@ -849,6 +850,17 @@ function headOf(vector: readonly string[]): string {
 	return argv[0] ?? ''
 }
 
+function listsThroughLinks(args: readonly string[]): boolean {
+	const letters = args
+		.filter((word) => /^-[^-]/.test(word))
+		.join('')
+		.replace(/-/g, '')
+	const long = new Set(args.filter((word) => word.startsWith('--')))
+	const follows = letters.includes('L') || long.has('--dereference')
+	const recurses = letters.includes('R') || long.has('--recursive')
+	return follows && recurses
+}
+
 function commandIsReadOnlyByList(vector: readonly string[], text: string): boolean {
 	// `git --no-optional-locks status`: the option keeps git from taking the
 	// index lock for an opportunistic refresh, so it only makes a read gentler.
@@ -861,6 +873,8 @@ function commandIsReadOnlyByList(vector: readonly string[], text: string): boole
 	}
 	const [head, ...rest] = argv
 	if (head === undefined) return false
+	// `ls -LR` walks through links, so a link inside the roots lists what it leads to.
+	if (head === 'ls' && listsThroughLinks(rest)) return false
 	if (ANY_ARGUMENTS.has(head)) return true
 	switch (head) {
 		case 'pwd':
