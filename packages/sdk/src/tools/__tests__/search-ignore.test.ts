@@ -24,6 +24,7 @@ beforeEach(async () => {
 	process.env.XDG_CONFIG_HOME = join(home, '.config')
 })
 afterEach(async () => {
+	vi.unstubAllEnvs()
 	vi.useRealTimers()
 	process.env.HOME = saved.home
 	if (saved.xdg === undefined) Reflect.deleteProperty(process.env, 'XDG_CONFIG_HOME')
@@ -172,6 +173,8 @@ describe('a limit is a normal result', () => {
 	})
 
 	it('says an empty result skipped ignored directories', async () => {
+		// The in-process walk counts the directories it skipped; the ripgrep search says so another way.
+		vi.stubEnv('NAMZU_NO_BUNDLED_RG', '1')
 		const parent = await realpath(await mkdtemp(join(tmpdir(), 'namzu-search-empty-')))
 		dirs.push(parent)
 		await put(parent, '.git/HEAD', 'ref: refs/heads/main')

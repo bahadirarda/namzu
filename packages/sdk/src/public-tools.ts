@@ -162,6 +162,15 @@ export {
 export type { MonitorToolOptions } from './tools/builtins/monitor.js'
 export type { BrowserToolsOptions } from './tools/builtins/browser.js'
 export { GlobTool } from './tools/builtins/glob.js'
+// The ripgrep that ships with Namzu: where it is, whether it runs, and the folder a shell
+// command's PATH gets so `rg` works there too.
+export {
+	RIPGREP_PATH_ENV,
+	bundledRipgrep,
+	bundledToolDirectories,
+	describeRipgrep,
+} from './tools/builtins/ripgrep.js'
+export type { RipgrepLookup, RipgrepStatus } from './tools/builtins/ripgrep.js'
 export { GrepTool } from './tools/builtins/grep.js'
 // Reads, lists and stops what `bash run_in_background` starts. Ships in
 // the default builtin set alongside bash, because the two are one

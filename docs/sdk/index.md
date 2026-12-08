@@ -85,6 +85,7 @@ The kernel.
 * [Container-tier egress](sandbox-egress.md) - The internal-network topology that makes the docker tier's allowlist a kernel boundary rather than a proxy environment variable, the two images to build, the reach a sandbox keeps, and what is stated rather than measured.
 * [Zen and Zen Go](zen.md) - Native model protocol routing, conversation attribution, validated reasoning replay and catalogue limits.
 * [Bounded file discovery](file-discovery.md) - Explicit glob scope, incremental sandbox enumeration and recoverable incomplete results.
+* [The bundled ripgrep](ripgrep.md) - The ripgrep that ships with Namzu: how it is found, what grep and glob do with it, the in-process fallback and `rg` in a shell.
 * [File tools - reads, edits and searches](file-tool-limits.md) - The read size and token caps, the read-before-edit rule, grep output modes and paging, and the combined result budget for one assistant message.
 * [Handing a file to the person](present-file.md) - The present_file tool: the roots and file checks, the refusals, the shared fact, and the terminal row and desktop card.
 * [The notification tool](push-notification.md) - The push_notification tool: when it is offered, the one-line message, the one-a-minute pace, and the tui.notifications setting that allows it.

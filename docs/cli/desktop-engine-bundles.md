@@ -334,6 +334,17 @@ app accepts. Raising the floor (`workflow_dispatch` with `floor`) and withdrawin
 manifest signed with the old key could roll back to, but cannot stop a new, malicious one signed with it. This
 is the limit of the design: the installer feed is unsigned too, so it is the weakest link.
 
+## The search binary in a bundle
+
+The staged CLI carries `@vscode/ripgrep` and the one platform package of its target
+(`@vscode/ripgrep-<platform>-<arch>`, in `node_modules`), because the package is in
+`packages/cli/scripts/externals.mjs` and the keep-set follows its optional dependencies for the target.
+`checkStagedCli` fails a staging whose target has no `bin/rg` (or `bin/rg.exe`), and runs
+`rg --version` when the machine is the target; `STAGED_CLI_FILES` plus `ripgrepRequiredFile(target)` is the list
+the Windows build machine asserts on the packed tree. The archive stores every file with mode 0644, so a
+Linux or macOS kernel unpacks `bin/rg` without its execute bit; the engine gives it the bit once when it first
+looks for it (see [The bundled ripgrep](../sdk/ripgrep.md)). The cost is about 2 MB compressed.
+
 ## Local trial
 
 ```sh

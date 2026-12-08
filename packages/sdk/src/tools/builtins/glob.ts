@@ -2,16 +2,28 @@ import { stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { z } from 'zod'
 import { walkFilesLocally } from '../../sandbox/file-walk.js'
-import type { SandboxWalkFilesOptions, SandboxWalkSummary } from '../../types/sandbox/index.js'
+import type {
+	SandboxFileEntry,
+	SandboxWalkFilesOptions,
+	SandboxWalkSummary,
+} from '../../types/sandbox/index.js'
 import { defineTool } from '../defineTool.js'
 import { resolveWithin, resolveWithinAny, resolveWithinAnyReal, toolRoots } from '../paths.js'
 import { refuseSandboxHomePath, relativePosix, resolveWithinPosix } from '../posix-path.js'
 import { searchSample } from '../search-sample.js'
+import { findsWhenIgnoredToo, ripgrepListedFiles, withWalkFallback } from './ripgrep-search.js'
+import {
+	RIPGREP_CAPPED_NOTICE,
+	RipgrepUnavailableError,
+	bundledRipgrep,
+	ripgrepFallbackNotice,
+} from './ripgrep.js'
 import {
 	SEARCH_BUDGET_MS,
 	SEARCH_TOOL_TIMEOUT_MS,
 	hostDisplayPath,
 	ignoredHint,
+	ignoredMatchHint,
 	isEntryLimit,
 	isReadDenied,
 	missingSearchRoot,
@@ -140,7 +152,44 @@ export const GlobTool = defineTool({
 				summary = value
 			},
 		}
-		const entries = walkSandbox ? walkSandbox(root, options) : walkFilesLocally(root, options)
+		const search = {
+			pattern,
+			includeHidden: input.include_hidden ?? true,
+			includeIgnored: input.include_ignored === true,
+		}
+		let fallbackNotice: string | undefined
+		let rgOutputCapped = false
+		const noteRipgrepEnd = (end: { outputCapped: boolean }) => {
+			if (end.outputCapped) rgOutputCapped = true
+		}
+		let rgBinary: string | undefined
+		let entries: AsyncIterable<SandboxFileEntry>
+		if (walkSandbox) {
+			entries = walkSandbox(root, options)
+		} else {
+			const lookup = bundledRipgrep()
+			if (!lookup.found) {
+				if (!lookup.disabled) fallbackNotice = ripgrepFallbackNotice(lookup.reason)
+			} else if (await isDirectory(root)) rgBinary = lookup.path
+			entries =
+				rgBinary === undefined
+					? walkFilesLocally(root, options)
+					: withWalkFallback(
+							ripgrepListedFiles(search, {
+								binary: rgBinary,
+								root,
+								signal: budget.signal,
+								onEnd: noteRipgrepEnd,
+							}),
+							() => walkFilesLocally(root, options),
+							(error) => {
+								rgBinary = undefined
+								if (error instanceof RipgrepUnavailableError)
+									fallbackNotice = ripgrepFallbackNotice(error.message)
+							},
+						)
+		}
+		let ignoredMatch = false
 		const found: { shown: string; host?: string }[] = []
 		let capped = false
 		let timedOut = false
@@ -170,6 +219,16 @@ export const GlobTool = defineTool({
 								),
 								host: absolute,
 							},
+				)
+			}
+			if (rgBinary !== undefined && found.length === 0 && !search.includeIgnored) {
+				ignoredMatch = await findsWhenIgnoredToo(
+					ripgrepListedFiles(
+						{ ...search, includeIgnored: true },
+						{ binary: rgBinary, root, signal: budget.signal },
+					),
+					budget.signal,
+					(entry) => !isReadDenied(context, entry.path),
 				)
 			}
 		} catch (error) {
@@ -214,9 +273,12 @@ export const GlobTool = defineTool({
 				: []),
 			...(incomplete ? [stoppedNotice(timedOut ? 'time' : 'entries', endState?.visited)] : []),
 			...(failure ? [`[Search incomplete: ${failure}]`] : []),
+			...(fallbackNotice ? [fallbackNotice] : []),
+			...(rgOutputCapped ? [RIPGREP_CAPPED_NOTICE] : []),
 		]
 		const ignored = endState?.ignoredDirectories ?? 0
-		const hint = ignored > 0 ? `\n${ignoredHint(ignored)}` : ''
+		const hint =
+			ignored > 0 ? `\n${ignoredHint(ignored)}` : ignoredMatch ? `\n${ignoredMatchHint()}` : ''
 		const sample = searchSample()
 		if (!sandbox) for (const file of files.slice(0, 20)) sample.add(file)
 		const empty = `No files found matching pattern "${input.pattern}" in ${root}${hint}`
@@ -244,6 +306,14 @@ export const GlobTool = defineTool({
 		}
 	},
 })
+
+async function isDirectory(path: string): Promise<boolean> {
+	try {
+		return (await stat(path)).isDirectory()
+	} catch {
+		return false
+	}
+}
 
 /**
  * Newest modification first; ties by path. A file that cannot be stat'ed sorts

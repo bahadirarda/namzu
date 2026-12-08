@@ -65,9 +65,12 @@ vi.mock('node:fs', async (original) => {
 
 const temporary: string[] = []
 beforeEach(() => {
+	// These tests count the in-process reader's file-system calls, so the search runs without ripgrep.
+	vi.stubEnv('NAMZU_NO_BUNDLED_RG', '1')
 	for (const key of Object.keys(calls)) calls[key as keyof typeof calls] = 0
 })
 afterEach(() => {
+	vi.unstubAllEnvs()
 	for (const path of temporary.splice(0)) removeTempDir(path)
 })
 

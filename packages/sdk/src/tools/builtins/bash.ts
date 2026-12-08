@@ -58,6 +58,7 @@ import {
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
+import { bundledToolDirectories } from './ripgrep.js'
 import { broadSearchNote } from './search-root-note.js'
 import { modelShellText } from './shell-model-text.js'
 import { creditShellReads } from './shell-read-credit.js'
@@ -1410,7 +1411,7 @@ const BashToolBase = defineTool({
 						{ ...inherited.env, ...context.env },
 						{
 							python: { runtime: pythonRuntime, layer: pythonLayer },
-							pluginBinDirs: context.pluginBinDirs?.() ?? [],
+							pluginBinDirs: [...(context.pluginBinDirs?.() ?? []), ...bundledToolDirectories()],
 						},
 					),
 					maxBuffer: DEFAULT_BASH_MAX_BUFFER_BYTES,
