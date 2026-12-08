@@ -348,7 +348,10 @@ export const BACKGROUND_ON = 'Tasks run in the background, even when Namzu is cl
 
 /** Why the background service cannot start, as a sentence; the system's own words only when it gave some. */
 function plainReason(reason: string | undefined): string {
-	const why = reason?.replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '')
+	const why = reason
+		?.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/[.\s]+$/, '')
 	return why
 		? `Running in the background could not start: ${why}.`
 		: 'Running in the background could not start.'

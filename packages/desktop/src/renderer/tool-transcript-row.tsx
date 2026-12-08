@@ -479,6 +479,7 @@ export function ToolTranscriptRow({
 	if (kind === 'memory')
 		return (
 			<div {...props}>
+				{/* biome-ignore lint/a11y/noNoninteractiveTabindex: the row's tooltip and description appear on keyboard focus, so a summary with no control of its own must be reachable */}
 				<div className="tool-trigger tool-summary" tabIndex={0} {...focusProps}>
 					<Icon className="tool-icon" aria-hidden="true" />
 					{text}

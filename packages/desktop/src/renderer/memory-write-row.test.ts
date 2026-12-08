@@ -1,5 +1,5 @@
-import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { type ThreadState, applyEvent, emptyThread } from '../shared/projection.js'
 import { OpenMemoryContext } from './activity-actions.js'
@@ -8,7 +8,11 @@ import { ToolTranscriptRow } from './tool-transcript-row.js'
 import { actionRunLabel, runActionOf } from './transcript-layout.js'
 
 function thread(title: string, label: string, status: 'pending' | 'completed' | 'failed') {
-	let t: ThreadState = applyEvent(emptyThread(), { kind: 'prompt', sessionId: 's', prompt: 'note it' })
+	let t: ThreadState = applyEvent(emptyThread(), {
+		kind: 'prompt',
+		sessionId: 's',
+		prompt: 'note it',
+	})
 	t = applyEvent(t, { kind: 'state', sessionId: 's', running: true, queued: [] })
 	return applyEvent(t, {
 		kind: 'update',
@@ -35,7 +39,9 @@ describe('a memory write', () => {
 	})
 
 	it('words an update, a removal and a failure', () => {
-		expect(memoryRowLabel('update_memory', 'completed', 'Budget limit')).toBe('Updated a note: Budget limit')
+		expect(memoryRowLabel('update_memory', 'completed', 'Budget limit')).toBe(
+			'Updated a note: Budget limit',
+		)
 		expect(memoryRowLabel('delete_memory', 'completed', undefined)).toBe('Removed a note')
 		expect(memoryRowLabel('save_memory', 'failed', undefined)).toBe('Couldn’t save a note')
 	})
