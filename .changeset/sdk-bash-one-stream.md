@@ -1,5 +1,5 @@
 ---
-'@namzu/sdk': minor
+'@namzu/sdk': major
 ---
 
 The `bash` tool's result text is now one unlabelled stream. Before, a result read `STDOUT:\n...\n\nSTDERR:\n...`; now stderr is merged into stdout in the order the command wrote it (a POSIX shell, and the sandbox launcher, get `exec 2>&1` before the line; cmd and PowerShell are merged in arrival order), so a `2>&1` of the model's own adds nothing and the labels are gone. A host that parsed those labels out of `ToolResult.output` should read `ToolResult.facts` (`stdout`, `stderr`) instead; a merged run has an empty `stderr`. The same holds for a skill's or command's inline shell block: its output is the merged text, so the `[stderr]` line no longer appears there. `execHostShell` gains an opt-in `mergeStderr` option and `sandboxShellSpawn` an optional second argument; both are additive, and other callers keep their two streams.
