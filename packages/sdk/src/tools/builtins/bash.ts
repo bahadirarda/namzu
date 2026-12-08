@@ -55,6 +55,7 @@ import {
 	takeGoneDirectory,
 	withCwdCapture,
 } from './bash-cwd.js'
+import { dataImageResult } from './data-image-output.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
@@ -1268,6 +1269,27 @@ const BashToolBase = defineTool({
 				.filter(Boolean)
 				.join('\n\n')
 
+			if (
+				result.exitCode === 0 &&
+				!result.timedOut &&
+				!result.attribution &&
+				clipped.length === 0 &&
+				result.stderr === ''
+			) {
+				const picture = await dataImageResult(result.stdout, context.abortSignal)
+				if (picture) {
+					return {
+						...picture,
+						data: { ...(picture.data as object), sandboxed: true },
+						facts: commandFacts({
+							command: input.command,
+							exitCode: 0,
+							stdout: picture.output,
+							stderr: '',
+						}),
+					}
+				}
+			}
 			const judged = result.timedOut ? undefined : judgeExit(input.command, result.exitCode)
 			const answered =
 				judged !== undefined && !judged.isError && result.attribution?.kind !== 'runner-failure'
@@ -1479,6 +1501,26 @@ const BashToolBase = defineTool({
 			}
 			const reset = await settle()
 			await creditShellReads(input.command, context, startDirectory)
+			// A command whose whole output is one data:image block gave a picture.
+			if (
+				spilled === undefined &&
+				!leftRunning &&
+				!reset &&
+				(stdoutBytes ?? stdout.length) <= stdout.length
+			) {
+				const picture = await dataImageResult(stdout, context.abortSignal)
+				if (picture) {
+					return {
+						...picture,
+						facts: commandFacts({
+							command: input.command,
+							exitCode: 0,
+							stdout: picture.output,
+							stderr: '',
+						}),
+					}
+				}
+			}
 			return {
 				success: true,
 				output: withResetNotice(

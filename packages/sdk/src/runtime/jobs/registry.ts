@@ -108,6 +108,12 @@ export interface BackgroundJob {
 	 */
 	readonly stoppedBecause?: string
 	/**
+	 * Set once the job's output went past the output file cap and the registry
+	 * stopped writing it down: `output past 256 MiB was not kept`. The job is
+	 * not stopped for it; its exit notice quotes this line.
+	 */
+	readonly outputNotKept?: string
+	/**
 	 * What the monitor's source is, when it is not a command: `websocket` for a
 	 * monitor of a WebSocket connection, whose `command` is then
 	 * `websocket <url>` and which has no exit code of a process.
@@ -125,7 +131,7 @@ export interface BackgroundJob {
 	readonly outputFile?: string
 }
 
-/** The most one job writes to its output file; past it the job is stopped and the file says so. */
+/** The most one job writes to its output file; past it the job keeps running, nothing more is written, and the file and the exit notice say so. */
 export const JOB_OUTPUT_FILE_MAX_BYTES = 256 * 1024 * 1024
 
 /**
@@ -1152,10 +1158,10 @@ export class BackgroundJobRegistry {
 						writeSync(outputFd, chunk.bytes)
 						outputWritten += chunk.bytes.length
 					} else {
-						const because = `it printed more than ${describeBytes(outputCap)}`
-						writeSync(outputFd, `\n[stopped: ${because}]\n`)
+						const note = `output past ${describeBytes(outputCap)} was not kept`
+						writeSync(outputFd, `\n[${note}]\n`)
 						closeOutputFile()
-						if (entry.monitor === undefined) this.stopForLimit(entry, because)
+						entry.record = { ...entry.record, outputNotKept: note }
 					}
 				} catch {
 					// A full disk must not take the job's live output with it.

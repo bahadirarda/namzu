@@ -34,7 +34,7 @@ Every job's whole output (stdout and stderr, in the order they arrived) is also
 written to a file, `<scratch folder>/jobs/<job id>.log`, in the session's
 [scratch folder](where-files-go.md#the-scratch-folder-is-always-there). The folder is
 private (mode 0700, the file 0600) and the file stops at 256 MiB with a line
-saying so while the job runs on. The model is told the path in the result that
+saying so (`[output past 256 MiB was not kept]`) while the job runs on, and its exit notice says it too. The model is told the path in the result that
 starts the job ("Its output is saved to <path>; do not redirect it into a file of your
 own", and that it is told when the job exits) and in every `job read` and
 `wait_for_job` result ("the whole output is in <path>"). Before this the
