@@ -1,5 +1,13 @@
 # @namzu/desktop
 
+## 0.8.84
+
+### Patch Changes
+
+- Updated dependencies [0287125]
+- Updated dependencies [410bb7c]
+  - @namzu/sdk@85.2.0
+
 ## 0.8.83
 
 ### Patch Changes

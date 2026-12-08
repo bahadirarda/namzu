@@ -1,5 +1,18 @@
 # @namzu/cli
 
+## 68.9.1
+
+### Patch Changes
+
+- 410bb7c: A command that answers with a non-zero exit (a `grep` that finds nothing) still reads as its plain answer in the detailed transcript now that the model's text carries an exit-code line.
+- 8b65f25: A commit or pull request message passed through a quoted here-document (`git commit -F - <<'EOF'`, `git tag -F -`, `gh pr create --body-file -`, `gh pr edit --body-file -`, `gh issue create --body-file -`) is now read as plain text, so a message that happens to mention a person-only command is no longer refused when the rest of the line is one Namzu cannot read. The git or gh command is judged as it was, and an unquoted here-document that expands something keeps its old reading. Nothing to change on your side.
+- 7d101c7: A shell or interpreter that reads a here-document with its output redirected (`sh > /dev/null <<'EOF'`, `node > out <<'EOF'`) is no longer treated as a file being written, so a person-only command in its body is refused as it is without the redirection instead of only being asked about. Only `cat` and `tee` copying a body to a file keep the old reading. Nothing to change on your side.
+- 29f0494: A here-document written with `cat` or `tee` is read as a file's text only when its output goes into a file. `cat > /dev/stdout <<'EOF' | sh`, `tee f <<'EOF' | sh` and `tee >(sh) <<'EOF'` hand the body to a program, so a person-only command in it is refused as it is without the `cat` or `tee`, instead of only being asked about. Writing a file with `cat > file <<'EOF'` or `tee file <<'EOF'` is unchanged. Nothing to change on your side.
+- 0287125: Auto mode no longer refuses every write and command when the review model rejects a request parameter. With an OpenAI main model the review model (gpt-5-nano) answered HTTP 400 "Unsupported parameter: 'stop'", so every check failed and the turn ended with no reply. The review request is now resent without the parameter the provider names (`stop`, `temperature`, `top_p`, `top_k`) and remembered for that model; other models still receive them as before. When a review cannot run for any provider error, `namzu exec` also prints one line, "auto mode could not run its safety review: <reason>", instead of ending silently. The review policy gains an optional `onClassifierCheckFailed` hook; nothing existing changes, so no action is needed.
+- Updated dependencies [0287125]
+- Updated dependencies [410bb7c]
+  - @namzu/sdk@85.2.0
+
 ## 68.9.0
 
 ### Minor Changes
