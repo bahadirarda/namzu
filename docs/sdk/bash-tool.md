@@ -226,3 +226,9 @@ The floor also reads through the programs that run another program: `xargs` and 
 A refusal's reason is the specific one: `Blocked by the authorization gate: this command removes the file system root.` followed by `Nothing ran. Do not retry it or a reworded form; tell the user what you were trying to do and let them run it or decide.` The first line is what a host shows the person (`ToolFacts` `failure.note`).
 
 The `bash` and `monitor` tools keep their own check as a second line. It stops only the first tier, so it never takes back a command the gate let through as a question.
+
+## What the description steers away from the shell
+
+The description pairs each dedicated tool with the shell commands it replaces: `read` over `cat`/`head`/`tail`/`sed -n`, `edit` over `sed -i`/`awk`, `write` over `echo >` and heredocs, `grep` and `glob` over `grep`/`rg`/`find`, with the reason in a word (the call is reviewable), and says the shell is for programs, builds, tests and git. The text is the same in every permission mode: the tools block sits in the cached prefix, so it does not change with the mode. A `cat`, `head`, `tail` or `sed -n` of a literal path still counts as a read for `edit` when a model uses it anyway (see above).
+
+Output size: a tool result is capped for the model at 40,000 characters (`maxToolOutputChars` on the query config, `0` disables) with the rest saved to a file the `read` tool opens; `NAMZU_BASH_MAX_BUFFER_BYTES` is the capture cap. There is no bash-only output setting. A line that is long or oddly quoted has no length cap and no tokenizer-mismatch refusal here: the checker is one lexer (`shell-lexer.ts`), so a line it cannot read to the end is asked about, not refused.
