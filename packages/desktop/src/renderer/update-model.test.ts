@@ -71,6 +71,16 @@ describe('dialog model', () => {
 		expect(updateBannerModel({ status: 'idle' })).toBeUndefined()
 	})
 
+	it('offers to close the other copy only when the update says it may', () => {
+		const text = 'Another copy of Namzu is open.'
+		expect(updateBannerModel({ ...ready, error: text, closable: true })?.actions).toEqual([
+			'close-copies',
+			'retry',
+			'later',
+		])
+		expect(updateBannerModel({ ...ready, error: text })?.actions).toEqual(['retry', 'later'])
+	})
+
 	it('shows the real download percentage while downloading', () => {
 		expect(
 			updateDialogModel({ status: 'downloading', percent: 37, bytesPerSecond: 9 })?.progress,
