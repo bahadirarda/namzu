@@ -96,4 +96,16 @@ describe('read of a job output file in a turn that refuses outside paths', () =>
 		expect(out).toContain('progress 42%')
 		expect(out).not.toContain(NOTE)
 	})
+	it("refuses another session's job log and a cleaned session's log", async () => {
+		const other = join(privateTempRootPath(), `job-log-other-${randomUUID()}`)
+		dirs.push(other)
+		await mkdir(join(other, 'jobs'), { recursive: true, mode: 0o700 })
+		await writeFile(join(other, 'jobs', 'b0abc12de.log'), 'OTHER_SESSION\r')
+		const foreign = await run(() => join(other, 'jobs', 'b0abc12de.log'))
+		expect(foreign).toContain(NOTE)
+		expect(foreign).not.toContain('OTHER_SESSION')
+
+		const cleaned = await run((jobs) => join(jobs, 'b0gone000.log'))
+		expect(cleaned).not.toContain('progress 42%')
+	})
 })
