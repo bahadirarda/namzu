@@ -1351,6 +1351,57 @@ function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineCo
 	return { env, hooksMoved, narrow, setsRunnerVariable }
 }
 
+/** The bodies of the substitutions in a word (`$(…)` with balanced parentheses, and backtick pairs); null when one is not closed. */
+function substitutionBodies(text: string): string[] | null {
+	const bodies: string[] = []
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === '`') {
+			const end = text.indexOf('`', i + 1)
+			if (end < 0) return null
+			bodies.push(text.slice(i + 1, end))
+			i = end
+		} else if (text[i] === '$' && text[i + 1] === '(') {
+			let depth = 1
+			let j = i + 2
+			for (; j < text.length && depth > 0; j++) {
+				if (text[j] === '(') depth++
+				else if (text[j] === ')') depth--
+			}
+			if (depth > 0) return null
+			bodies.push(text.slice(i + 2, j - 1))
+			i = j - 1
+		}
+	}
+	return bodies
+}
+
+/** Programs that print where something is or what it is called, never text a shell would run. */
+const LOCATORS = /^(?:dirname|basename|pwd|readlink|realpath|which|find|ls|type|uname|whoami)$/
+/** Filters that may follow a locator in a pipe to pick one of its answers. */
+const PICKERS = /^(?:head|tail|sort|uniq)$/
+
+/**
+ * Every substitution in the word only asks where something is (`$(dirname "$0")`, `$(find . -name x | head -1)`):
+ * what it prints names a program or a folder, it is not text the line builds to be run. A substitution that
+ * echoes, prints, reads a file or is not closed is not that.
+ */
+function onlyLocates(text: string): boolean {
+	const bodies = substitutionBodies(text)
+	if (bodies === null || bodies.length === 0) return false
+	return bodies.every((body) => {
+		const plain = body.replace(/\d?>&\d|\d?>\s*\/dev\/null/g, '')
+		if (/\$\(|`|[<>]|\$\{[^}]*[:=+?-]|-exec|-ok|-fprint|-delete/.test(plain)) return false
+		return plain.split(/&&|\|\||;|\n/).every((chain) =>
+			chain.split('|').every((part, index) => {
+				const parts = part.trim().split(/\s+/)
+				const name = commandName((parts[0] ?? '').replace(/^["']|["']$/g, ''))
+				if (index === 0) return LOCATORS.test(name)
+				return PICKERS.test(name) && parts.slice(1).every((arg) => /^-/.test(arg))
+			}),
+		)
+	})
+}
+
 /** Git subcommands that read or record files and run nothing a file holds, unless a hook or filter is set. */
 const GIT_RECORDING = new Set(['add', 'rm', 'mv', 'diff', 'status', 'commit', 'log', 'show'])
 
@@ -2421,7 +2472,18 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 		)) {
 			const name = lower(quoted ?? single ?? plain ?? '')
 			if (name !== '' && !/^\/dev\/(?:null|stdout|stderr|tty)$/.test(name)) {
-				for (const entry of [commandName(name), `path:${name}`, 'text:']) written.add(entry)
+				// A log nothing on the line names, runs or reads at start is only a log: the line writes it and stops.
+				const base = commandName(name)
+				const named = reading.commands.some((command) =>
+					command.words.some((word) => lower(word.value).includes(base)),
+				)
+				const special =
+					STARTUP_FILES.test(base) ||
+					HOOK_FILE_NAME.test(`path:${name}`) ||
+					HOOK_OR_GIT_PATH.test(name)
+				if (named || special) {
+					for (const entry of [base, `path:${name}`, 'text:']) written.add(entry)
+				}
 			}
 		}
 		const context = lineContext(reading.commands, narrow)
@@ -2557,11 +2619,11 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 		for (const command of reading.commands)
 			for (const word of command.words.slice(0, command.assignments)) {
 				const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=.*(?:\$\(|`)/s.exec(word.value)
-				if (match?.[1]) filled.add(match[1])
+				if (match?.[1] && !onlyLocates(word.value)) filled.add(match[1])
 			}
 		const headBuilt = reading.commands.some((command) => {
 			const head = command.words[command.assignments]?.value ?? ''
-			if (/^(?:\$\(|`)/.test(head)) return true
+			if (/^(?:\$\(|`)/.test(head)) return !onlyLocates(head)
 			const named = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(head)
 			return named?.[1] !== undefined && filled.has(named[1])
 		})
