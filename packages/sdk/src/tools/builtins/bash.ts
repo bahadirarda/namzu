@@ -118,14 +118,18 @@ interface SpillState {
 	stopped?: boolean
 }
 
+/** Said at the end of a result the model reads for itself, so ids and paths stay out of its reply. */
+const FOR_YOU_ALONE =
+	'This note is for you: do not repeat its ids, paths or folder names to the person unless they need them.'
+
 /** The one line that tells the model where the whole stream is. */
 export function spillNotice(spill: SpilledStream): string {
 	if (spill.stillRunning === true) {
-		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}]`
+		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}] ${FOR_YOU_ALONE}`
 	}
 	return spill.stopped
-		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}]`
-		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}]`
+		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}] ${FOR_YOU_ALONE}`
+		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}] ${FOR_YOU_ALONE}`
 }
 
 /**
@@ -178,10 +182,6 @@ function startsWithSleep(command: string): boolean {
  */
 export const COMMAND_HAS_NO_INPUT =
 	'Stdin is closed and there is no terminal, so a prompt for input or a password cannot be answered: use a non-interactive flag, put the answer in the command, or ask the person.'
-
-/** Said at the end of a result the model reads for itself, so ids and paths stay out of its reply. */
-const FOR_YOU_ALONE =
-	'This note is for you: do not repeat its ids, paths or folder names to the person unless they need them.'
 
 /**
  * What the model reads when a command started as a background job. The job

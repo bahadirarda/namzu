@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import { cwdMovedNotice, cwdResetNotice } from '../bash-cwd.js'
-import { backgroundStartedMessage, handedOffMessage, movedToBackgroundMessage } from '../bash.js'
+import {
+	backgroundStartedMessage,
+	handedOffMessage,
+	movedToBackgroundMessage,
+	spillNotice,
+} from '../bash.js'
 import { unreadEditTooLargeError } from '../content-fingerprint.js'
 
 /**
@@ -32,5 +37,11 @@ describe('tool results that stay out of the reply', () => {
 		const text = unreadEditTooLargeError('/work/a.txt')
 		expect(text).toContain('Read the whole file first')
 		expect(text).not.toContain('read tool')
+	})
+
+	it('keeps the saved-output path in the notice but marks it for the model', () => {
+		const text = spillNotice({ stream: 'stdout', bytes: 200000, path: '/tmp/x/out.txt' } as never)
+		expect(text).toContain('/tmp/x/out.txt]')
+		expect(text).toContain('This note is for you')
 	})
 })
