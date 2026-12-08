@@ -61,4 +61,28 @@ describe('a sandboxed failure is read for who refused it', () => {
 		expect(attribute('x: Read-only file system\n', 'linux-namespace')).toBeUndefined()
 		expect(attribute('x: Read-only file system\n', 'basic')).toBeUndefined()
 	})
+
+	it('names a command that could not reach the network, per tool wording', () => {
+		for (const stderr of [
+			'curl: (6) Could not resolve host: example.com\n',
+			"fatal: unable to access 'https://x/y.git/': Could not resolve host: x\n",
+			'npm error code EAI_AGAIN\nnpm error request to https://registry.npmjs.org/x failed\n',
+			'npm ERR! code ENOTFOUND\n',
+			'WARNING: Retrying: Failed to establish a new connection: [Errno -3] Temporary failure in name resolution\n',
+			'curl: (7) Failed to connect: Network is unreachable\n',
+			'ssh: Could not resolve hostname github.com: Name or service not known\n',
+		]) {
+			const result = attribute(stderr)
+			expect(result?.kind, stderr).toBe('network-cut')
+			expect(result?.message).toContain('dangerously_disable_sandbox')
+		}
+		expect(attribute('curl: (6) Could not resolve host: x\n', 'basic')).toBeUndefined()
+	})
+
+	it('adds no note to an ordinary failure', () => {
+		expect(attribute('error: expected ; at line 3\n')).toBeUndefined()
+		expect(attribute('curl: (22) The requested URL returned error: 404\n')).toBeUndefined()
+		expect(attribute('npm error code E404\n')).toBeUndefined()
+		expect(attribute('FAIL src/a.test.ts\n')).toBeUndefined()
+	})
 })

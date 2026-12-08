@@ -84,11 +84,9 @@ describe('the text of a failed tool call', () => {
 		expect(toolFailureText('boom', false)).toBe('Error: boom')
 	})
 
-	it('unwraps the tool error wrapper and drops error tags and sandbox blocks', () => {
+	it('unwraps the tool error wrapper and drops error tags', () => {
 		expect(toolFailureText('<tool_use_error>nope</tool_use_error>', false)).toBe('Error: nope')
-		expect(
-			toolFailureText('a <error>b</error>\n<sandbox_violations>x\ny</sandbox_violations>', false),
-		).toBe('Error: a b')
+		expect(toolFailureText('a <error>b</error>', false)).toBe('Error: a b')
 	})
 
 	it('says "Tool execution failed" when the call has no text', () => {
