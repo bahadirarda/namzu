@@ -15,6 +15,8 @@ export interface EvaluateRuleOptions {
 	 * opaque. `ToolDefinition.commandDialect` supplies it for a tool.
 	 */
 	readonly commandDialect?: ShellDialect
+	/** The shell session the call runs in, handed to a `predicate` rule. */
+	readonly sessionId?: string
 	/**
 	 * Where the tool named by this call came from, when the caller has a
 	 * `ToolManager` to ask (`ToolManager.sourceOf`). `allow_read_only` reads
@@ -285,6 +287,7 @@ export function evaluateRule(
 					toolDef,
 					commandDialect: dialect,
 					...(options.reviewMode !== undefined ? { reviewMode: options.reviewMode } : {}),
+					...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
 				})
 			} catch {
 				return 'deny'
