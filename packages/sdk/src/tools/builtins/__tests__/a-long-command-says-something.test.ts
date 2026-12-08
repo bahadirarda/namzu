@@ -242,8 +242,9 @@ describe('sandbox command evidence survives a failure', () => {
 
 		expect(result.success).toBe(false)
 		expect(result.error).toContain(reason)
-		expect(result.output).toContain('STDOUT:\n3 tests failed')
-		expect(result.output).toContain('STDERR:\ncompiler diagnostics')
+		expect(result.output).toContain('3 tests failed\n\ncompiler diagnostics')
+		expect(result.output).not.toContain('STDOUT:')
+		expect(result.output).not.toContain('STDERR:')
 		expect(result.output).toContain('truncated by the sandbox output cap')
 		expect(result.output).not.toContain('re-run with a filter')
 		expect(result.output).toContain('saved artifact or a read-only observation')

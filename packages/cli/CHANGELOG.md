@@ -1,5 +1,39 @@
 # @namzu/cli
 
+## 68.11.0
+
+### Minor Changes
+
+- a58c48a: The terminal app and the desktop host now offer a `powershell` tool on Windows when a PowerShell is installed. Set `tools.powershell` to `off` (or `NAMZU_POWERSHELL_TOOL=0`) to keep it away, or to `on` to offer it on macOS and Linux where `pwsh` exists.
+- 1ff4144: Namzu now ships ripgrep. `@namzu/sdk` and `@namzu/cli` depend on `@vscode/ripgrep` 1.18.0 (ripgrep 15.0.0), whose per-platform optional packages hold the binary; it has no install script and no download, so an offline mirror or `--ignore-scripts` is unaffected. On the host, `grep` and `glob` now find files with it (a large search that took seconds in process takes tens of milliseconds) and return the same files, lines, counts, ordering and limits as before; sandboxed sessions keep the in-process walk. The folder holding the binary is added to the end of the `PATH` of every host shell command, so `rg` works in `bash` and a `rg` you installed still wins. What can break: an install that leaves optional dependencies out (`--omit=optional`) or a registry mirror that blocks `@vscode/*` has no binary, and then the tools search in process as before and end the result with a line saying so; `namzu doctor` reports it as `runtime.bundled-ripgrep`. A file ripgrep cannot read is no longer counted in "N files could not be read". Additive: `bundledRipgrep()`, `describeRipgrep()`, `bundledToolDirectories()` and `RIPGREP_PATH_ENV` are exported from `@namzu/sdk`; `NAMZU_RG_PATH` names a binary to use instead and `NAMZU_NO_BUNDLED_RG=1` turns it off.
+
+### Patch Changes
+
+- 608db62: On macOS, when commands run in `/bin/bash`, the environment facts now say it is bash 3.2 and name what it lacks (a heredoc inside a command substitution, associative arrays, case-changing expansions). Other hosts see no change.
+- 14270ae: `namzu extension validate` no longer warns that the file name of a correctly signed brand pack is wrong. A brand pack is now checked against `<id>-<version>.nzx` or `<id>-<version>-<platform>.nzx` (any platform name an extension manifest allows) instead of always asking for a platform. Nothing a caller does has to change.
+- 8bcd392: A turn spends less time between a tool result and the next request. The memory store no longer flushes its lock file to the disk on every read and write, and in a project with more than 6,000 paths the file-undo snapshot gives up after one listing instead of listing the folder twice before and after every command. No setting changes; undo, resume and the permission floors behave as before.
+- e342275: A shell path with `..` after a wildcard (`ls ./*/../../x`) is now treated as outside the working folders and asks, instead of being folded as if the wildcard matched a plain folder. A command handed to `git` or `rg` through a word only known at run time (`git rebase -x $CMD`, `rg --pre "$P"`) now asks when it could reach a person-only command. Nothing to change for ordinary `git log`, `git diff`, `rg pattern` or `ls src/*/x.ts`. A path through a link (`lnk/..`, `cat l*/passwd` where `l*` matches a link out of the working folders), a `tree`, `du`, `realpath` or `readlink` operand outside them, and the link-following options `find -L`, `grep -R`, `rg -L`, `tree -l` and `ls -LR` now ask instead of running unasked.
+- f584f43: The per-turn history lookup no longer holds the main request for seconds. The lookup plan has a 1.5 second limit (`EVIDENCE_PLAN_TIMEOUT_MS`, or `planningTimeoutMs` on the recall step, at most 10,000): past it the request is ended and the search uses the words of the question alone (the model is told earlier references were not resolved), with one `History lookup planning timed out` log line. New optional `resolveQueryModel` on the recall step and `model` on a preparation text request let a host run the plan on a small fast model of the turn's own provider; the CLI does so once the provider's small model is known. Nothing to change for existing callers; a host that wants the old unbounded wait sets `planningTimeoutMs: 10000`.
+- Updated dependencies [8bcd392]
+- Updated dependencies [6a67637]
+- Updated dependencies [1d9f74e]
+- Updated dependencies [1ff4144]
+- Updated dependencies [e342275]
+- Updated dependencies [f584f43]
+- Updated dependencies [608db62]
+- Updated dependencies [ae5dd97]
+- Updated dependencies [a58c48a]
+- Updated dependencies [93f203c]
+  - @namzu/sdk@86.0.0
+  - @namzu/browser@3.5.0
+  - @namzu/computer-use@4.13.0
+  - @namzu/anthropic@7.4.0
+  - @namzu/http@6.3.0
+  - @namzu/ollama@2.4.1
+  - @namzu/openai@5.0.2
+  - @namzu/openrouter@4.0.2
+  - @namzu/sandbox@61.0.0
+
 ## 68.10.1
 
 ### Patch Changes

@@ -32,7 +32,7 @@ import {
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { palImageAssetName } from './check-pal-image.mjs'
-import { STAGED_CLI_FILES } from './check-staged-cli.mjs'
+import { STAGED_CLI_FILES, ripgrepRequiredFile } from './check-staged-cli.mjs'
 import { stageCuaDriver } from './stage-cua-driver.mjs'
 import { stageToolchain } from './stage-toolchain.mjs'
 import { kernelJsonText, readKernelFacts } from './kernel/facts.mjs'
@@ -424,7 +424,7 @@ async function main() {
 	// packages this check found and the files it asserted, so the two machines never keep separate lists.
 	writeFileSync(
 		join(out, 'packed-smoke.json'),
-		`${JSON.stringify({ target: targetName, natives: report.natives, requiredFiles: STAGED_CLI_FILES }, null, 2)}\n`,
+		`${JSON.stringify({ target: targetName, natives: report.natives, requiredFiles: [...STAGED_CLI_FILES, ripgrepRequiredFile(target)] }, null, 2)}\n`,
 	)
 
 	// 3. The Pal computer image, when this build carries one.

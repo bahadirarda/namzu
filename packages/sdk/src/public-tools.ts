@@ -131,6 +131,20 @@ export {
 	backgroundTasksDisabled,
 	execHostShell,
 } from './tools/builtins/bash.js'
+// The PowerShell tool: one tool, offered by the host only where a PowerShell is wanted and found.
+export {
+	POWERSHELL_TOOL_NAME,
+	PowerShellTool,
+	getPowerShellTools,
+} from './tools/builtins/powershell.js'
+export {
+	type PowerShellOffering,
+	type PowerShellShell,
+	hostPowerShell,
+	type PowerShellToolSetting,
+	powershellToolOffering,
+	setPowerShellToolSetting,
+} from './tools/powershell-shell.js'
 // Authorization and execution must agree after a session carries its shell cwd.
 export {
 	effectiveBashWorkingDirectory,
@@ -162,6 +176,15 @@ export {
 export type { MonitorToolOptions } from './tools/builtins/monitor.js'
 export type { BrowserToolsOptions } from './tools/builtins/browser.js'
 export { GlobTool } from './tools/builtins/glob.js'
+// The ripgrep that ships with Namzu: where it is, whether it runs, and the folder a shell
+// command's PATH gets so `rg` works there too.
+export {
+	RIPGREP_PATH_ENV,
+	bundledRipgrep,
+	bundledToolDirectories,
+	describeRipgrep,
+} from './tools/builtins/ripgrep.js'
+export type { RipgrepLookup, RipgrepStatus, VersionRunner } from './tools/builtins/ripgrep.js'
 export { GrepTool } from './tools/builtins/grep.js'
 // Reads, lists and stops what `bash run_in_background` starts. Ships in
 // the default builtin set alongside bash, because the two are one

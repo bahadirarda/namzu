@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { NOOP_LOGGER, generateScheduleRunId } from '@namzu/sdk'
 import { afterEach, expect, it } from 'vitest'
 import {
+	RUN_ENDED_SILENT,
 	RUN_NEVER_STARTED,
 	RUN_STOPPED_BEFORE_START,
+	RUN_STOPPED_WORKING,
 	ScheduleDaemon,
 	spawnFireProcess,
 } from '../daemon/daemon.js'
@@ -14,6 +16,16 @@ import { readState, writeState } from '../store/state.js'
 import { type Sandbox, confirmedJob, sandbox } from './fixtures.js'
 
 let box: Sandbox | undefined
+it('every lost-run reason tells the person to run it again (Desktop offers "Run again" on that)', () => {
+	for (const reason of [
+		RUN_STOPPED_BEFORE_START,
+		RUN_STOPPED_WORKING,
+		RUN_ENDED_SILENT,
+		RUN_NEVER_STARTED,
+	])
+		expect(reason).toMatch(/\bRun it again\b/)
+})
+
 afterEach(() => {
 	box?.cleanup()
 	box = undefined

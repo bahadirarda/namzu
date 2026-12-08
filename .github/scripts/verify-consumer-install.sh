@@ -622,6 +622,13 @@ if (check.status !== 'pass' || !/child process/.test(check.message)) {
   throw new Error(`Packed CLI cannot run its code index: ${check.status} ${check.message}`)
 }
 console.log(`    ✓ packed CLI index works with no @namzu/analysis installed: ${check.message}`)
+// The search tools' ripgrep arrives as a dependency of the packed CLI: present, executable, running.
+const rg = report.checks.find((entry) => entry.id === 'runtime.bundled-ripgrep')
+if (!rg) throw new Error('Packed CLI doctor report has no runtime.bundled-ripgrep check')
+if (rg.status !== 'pass' || !/^Bundled ripgrep \d/.test(rg.message)) {
+  throw new Error(`Packed CLI has no working bundled ripgrep: ${rg.status} ${rg.message}`)
+}
+console.log(`    ✓ ${rg.message}`)
 NODE
 rm -rf "$DOCTOR_HOME" cli-packed-files.txt cli-packed-manifest.json doctor-report.json
 

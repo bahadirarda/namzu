@@ -27,22 +27,27 @@ const HIGHLIGHT_LIMIT = 4000
  * The input of a command step: the command line on a dark box behind a prompt, coloured when the
  * highlighter is ready, with its own scroll past about ten lines. The prompt is not part of the text.
  */
-export function CommandInput({ command }: { command: string }) {
+export function CommandInput({ command, shell }: { command: string; shell?: 'powershell' }) {
 	// A pasted script of many kilobytes stays plain text: colouring it would hold the renderer for nothing.
 	// The conversation's own folder reads as `scratch`; the whole command is the tooltip and what Copy copies.
 	const shown = withScratchLabel(command)
-	const coloured = useHighlightedCode(shown, 'bash', shown.length <= HIGHLIGHT_LIMIT)
+	const coloured = useHighlightedCode(
+		shown,
+		shell === 'powershell' ? 'powershell' : 'bash',
+		shown.length <= HIGHLIGHT_LIMIT,
+	)
+	const label = shell === 'powershell' ? 'PowerShell command' : 'Command'
 	return (
 		<div className="command-input" data-command-input>
 			<pre
 				className="command-input-text"
 				// biome-ignore lint/a11y/noNoninteractiveTabindex: a long command is scrolled by keyboard
 				tabIndex={0}
-				aria-label="Command"
+				aria-label={label}
 				title={shown === command ? undefined : command}
 			>
 				<span className="command-input-prompt" aria-hidden="true">
-					${' '}
+					{shell === 'powershell' ? 'PS> ' : '$ '}
 				</span>
 				<code>{coloured ?? shown}</code>
 			</pre>
@@ -121,7 +126,7 @@ export function ShellCell({
 			data-structured={structured || undefined}
 			data-failed={cell.failed || undefined}
 		>
-			{structured && cell.command && <CommandInput command={cell.command} />}
+			{structured && cell.command && <CommandInput command={cell.command} shell={cell.shell} />}
 			{structured && (exitLine || visible) && (
 				<div className="command-output-head" data-command-output-head>
 					{exitLine ? (

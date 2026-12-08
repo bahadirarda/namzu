@@ -334,6 +334,7 @@ import { showUpdateNotice } from './update-notice-window.js'
 import {
 	type Holder,
 	blockedMessage,
+	canCloseCopies,
 	clearHandoverNote,
 	quiesceInstall,
 	readBlockedNote,
@@ -412,6 +413,7 @@ if (isSelfCheck(process.argv)) {
 
 // One operator owns this profile's sessions and persistent view metadata.
 // Additional native views are created only through the authenticated workspace API.
+const launchedAt = Date.now()
 if (!app.requestSingleInstanceLock()) {
 	// A second launch does nothing visible unless the running instance answers; a stale or hung
 	// one is offered to the person to end. The module stops here and never starts a second app.
@@ -420,6 +422,7 @@ if (!app.requestSingleInstanceLock()) {
 		userData: app.getPath('userData'),
 		record: (event) => refusedLog.record(event),
 		now: Date.now,
+		launchedAt,
 		sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 		answered: (since) => answeredSince(app.getPath('userData'), since),
 		askEndOld: async () => {
@@ -1353,6 +1356,23 @@ const projectPause = new ProjectPauseStore(
 	(error, operation) =>
 		diagnostics.record('ipc_failed', { operation: `projectPause.${operation}`, error }),
 )
+/**
+ * How long an engine may sit unused before it is put to sleep. Tests set `NAMZU_DESKTOP_ENGINE_IDLE_MS`
+ * to a few seconds; a person's app always uses the defaults.
+ */
+function engineSleepFromEnvironment(): { idleMs?: number; minIdleMs?: number } | undefined {
+	const idleMs = Number(process.env.NAMZU_DESKTOP_ENGINE_IDLE_MS)
+	if (!Number.isFinite(idleMs) || idleMs <= 0) return undefined
+	return { idleMs, minIdleMs: idleMs }
+}
+const sleepLookEveryMs = Math.max(
+	200,
+	Math.min(30_000, (Number(process.env.NAMZU_DESKTOP_ENGINE_IDLE_MS) || 60_000) / 2),
+)
+
+/** Whether a project has a terminal tab; set once the terminals exist, which need the operator first. */
+let terminalTabsOpen: (projectId: string) => boolean = () => false
+
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -1449,6 +1469,8 @@ const operator = new Operator(
 			},
 		},
 		autoReconnect: true,
+		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
+		engineSleep: engineSleepFromEnvironment(),
 		// Background runs of scheduled tasks are on unless the person turned them off.
 		scheduleBackground: {
 			// A test copy never installs an operating-system service on its own.
@@ -2163,6 +2185,7 @@ const terminals = new TerminalHub({
 	onError: (error, operation) => diagnostics.record('ipc_failed', { operation, error }),
 	onEnd: (info) => void engineUpdates.terminalEnded(info),
 })
+terminalTabsOpen = (projectId) => terminals.list().some((tab) => tab.projectId === projectId)
 const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
@@ -3160,7 +3183,11 @@ function register(): void {
 	handle('updateInfo', () => updates.info())
 	handle('downloadUpdate', () => updates.download())
 	handle('checkForUpdate', () => updates.check())
-	handle('installUpdate', () => updates.install())
+	handle('installUpdate', (options?: unknown) =>
+		updates.install({
+			closeCopies: (options as { closeCopies?: unknown } | undefined)?.closeCopies === true,
+		}),
+	)
 	handle('cancelUpdateInstall', () => updates.cancel())
 	handleWindow('reportUiBusy', ({ id }, busy: unknown) => updates.report(id, busy))
 	handle('engineDelivery', () => engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW)
@@ -4711,6 +4738,8 @@ const appCanUpdate =
 		})
 }
 let handoverServiceWasOn = false
+/** Scheduled runs the last hand-over step had to end: told once after the restart, as a count. */
+let handoverRunsEnded = 0
 const updates = new UpdateController({
 	// Required lazily: a development install carries no updater package, and only an enabled updater needs it.
 	updater: () =>
@@ -4783,12 +4812,15 @@ const updates = new UpdateController({
 					...(lastSwapResult && lastSwapResult.kind !== 'finished'
 						? { message: lastSwapResult.message }
 						: lastHolders.length > 0
-							? { message: blockedMessage(lastHolders) }
+							? {
+									message: blockedMessage(lastHolders),
+									...(canCloseCopies(lastHolders) ? { closable: true } : {}),
+								}
 							: {}),
 				}
 			: undefined,
 	quiesce: layoutRuntime
-		? async () => {
+		? async ({ closeCopies }) => {
 				const began = Date.now()
 				const installRoot = layoutRuntime.layout.root
 				// From here until the launcher has started the app again, the background service of
@@ -4802,6 +4834,7 @@ const updates = new UpdateController({
 					kill: windowsKill,
 					sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
 					record: (line) => diagnostics.record('update_handover', { detail: line }),
+					closeCopies,
 					// Before anything is ended: an app ended mid-step must still leave a note that
 					// says the service was on.
 					onServiceSeen: () =>
@@ -4811,7 +4844,14 @@ const updates = new UpdateController({
 					survivors: result.holders.length,
 					killed: result.killed,
 					elapsedMs: Date.now() - began,
+					// Process numbers and kinds only, so a report names what held the switch.
+					detail: `found ${result.kinds.helper} helper, ${result.kinds.run} run, ${result.kinds.service} service, ${result.kinds.copy} copy; left ${
+						result.holders
+							.map((h) => `${h.pid} ${h.role}${h.refused ? ' refused' : ''}`)
+							.join(', ') || 'none'
+					}`,
 				})
+				handoverRunsEnded = result.runsEnded
 				handoverServiceWasOn = result.serviceEnded
 				// The note's bound starts again from the switch itself, and says whether the
 				// launcher starts the service once the new version is up.
@@ -4835,7 +4875,13 @@ const updates = new UpdateController({
 	},
 	beforeHandover: async (to) => {
 		const sessions = countSessions(namzuHome())
-		writeUpdateAttempt(updateAttemptDir, { from: app.getVersion(), to, at: Date.now(), sessions })
+		writeUpdateAttempt(updateAttemptDir, {
+			from: app.getVersion(),
+			to,
+			at: Date.now(),
+			sessions,
+			...(handoverRunsEnded > 0 ? { runsEnded: handoverRunsEnded } : {}),
+		})
 		snapshotStateFiles(
 			[
 				join(updateAttemptDir, 'desktop-settings.json'),
@@ -4911,6 +4957,10 @@ function settleUpdateAttempt(): void {
 	if (lastUpdateOutcome === 'stale') clearUpdateAttempt(updateAttemptDir)
 	if (lastUpdateOutcome !== 'done' || !lastUpdateAttempt) return
 	clearUpdateAttempt(updateAttemptDir)
+	// Counts only: a scheduled task was running when Namzu restarted; it is recorded as interrupted.
+	if (lastUpdateAttempt.runsEnded && layoutNotice === undefined)
+		layoutNotice =
+			'A scheduled task was running when Namzu restarted. It stopped and can be run again.'
 	if (lastUpdateAttempt.sessions === undefined) return
 	const sessionsAfter = countSessions(namzuHome())
 	const dropped = sessionsAfter < lastUpdateAttempt.sessions
@@ -5586,18 +5636,16 @@ void app
 				...legacyPaths,
 			]),
 		]
-		const restorePaths = [
-			...new Set([
-				...operator.restoredProjectPaths(
-					[
-						...tabs,
-						...saved.flatMap((item) => item.closedTabs?.map((tab) => tab.conversationId) ?? []),
-					],
-					terminals.list().map((tab) => tab.projectId),
-				),
-				...priorPaths,
-			]),
-		]
+		const openPaths = operator.restoredProjectPaths(
+			[
+				...tabs,
+				...saved.flatMap((item) => item.closedTabs?.map((tab) => tab.conversationId) ?? []),
+			],
+			terminals.list().map((tab) => tab.projectId),
+		)
+		const restorePaths = [...new Set([...openPaths, ...priorPaths])]
+		// Only these are being looked at; the others are opened to be listed and then sleep.
+		const looking = new Set(openPaths)
 		// Told before any window can ask, so no first read sees "no projects" for a folder that
 		// is only waiting its turn.
 		operator.expectProjects(restorePaths)
@@ -5610,6 +5658,7 @@ void app
 			open: async (path) => {
 				await operator.openProject(path)
 				await operator.stopIfPaused(path)
+				if (!looking.has(path)) await operator.settleRestoredProject(path)
 				recordOnce('engine_ready')
 				removeInstallLeftoversOnce()
 			},
@@ -5617,6 +5666,7 @@ void app
 			failed: (error) => diagnostics.record('project_restore_failed', { error }),
 		})
 		canOpenMainWindow = true
+		operator.startEngineSleeper(sleepLookEveryMs)
 		// Every window is made first and they load side by side; each is shown as soon as it paints.
 		if (saved.length)
 			await Promise.all(saved.map((layout) => createWindow(layout.id, layout.bounds)))

@@ -226,6 +226,7 @@ import {
 	getCodeAnalysisTools,
 	getMonitorTools,
 	getNotebookTools,
+	getPowerShellTools,
 	isClaimableTaskStore,
 	isNamzuError,
 	isReviewExempt,
@@ -242,6 +243,7 @@ import {
 	screenshotLimitsForModel,
 	seedObservationLedger,
 	sessionStartHookContext,
+	setPowerShellToolSetting,
 	stripModelWindowSuffix,
 	toPlatformError,
 	toolset,
@@ -513,7 +515,11 @@ import {
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { closeTurnWithoutCheckpoint } from '../integrations/sessions/uncheckpointed-turn.js'
 import { parseSmallModel } from '../integrations/small-model/route.js'
-import { type SideModel, createSideModel } from '../integrations/small-model/side-model.js'
+import {
+	type SideModel,
+	createSideModel,
+	smallModelOnProvider,
+} from '../integrations/small-model/side-model.js'
 import { buildSessionCostTool } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { readIdentity } from '../integrations/state/identity.js'
@@ -2773,6 +2779,8 @@ export const EAGER_TOOLS_WHEN_DEFERRED = [
 	'write',
 	'edit',
 	'bash',
+	// Offered only where PowerShell is (Windows by default): a name absent from the roster costs nothing.
+	'powershell',
 	'job',
 	WAIT_FOR_JOB_TOOL_NAME,
 	// Reading a page is the first step of most web work; a search first would hide
@@ -2975,10 +2983,17 @@ function foregroundOnlyBash(tool: ToolDefinition): ToolDefinition {
 	}
 }
 
-function builtinTools(backgroundJobs: boolean): ToolDefinition[] {
-	return [...getBuiltinTools(), ...getNotebookTools(), PresentFileTool].flatMap((source) => {
+function builtinTools(backgroundJobs: boolean, sandboxed = false): ToolDefinition[] {
+	// PowerShell is offered where the SDK says so (Windows by default, elsewhere when asked for),
+	// next to `bash`, and never to a turn that runs in a sandbox.
+	return [
+		...getBuiltinTools(),
+		...getPowerShellTools({ sandboxed }),
+		...getNotebookTools(),
+		PresentFileTool,
+	].flatMap((source) => {
 		if (EXCLUDED_BUILTINS.has(source.name)) return []
-		const tool = ['bash', 'write', 'edit', 'notebook_edit'].includes(source.name)
+		const tool = ['bash', 'powershell', 'write', 'edit', 'notebook_edit'].includes(source.name)
 			? { ...source, executionBarrier: true }
 			: source
 		if (backgroundJobs) return [tool]
@@ -3021,8 +3036,9 @@ function buildBaseToolsets(
 	paths: SessionPaths,
 	backgroundJobs: boolean,
 	memoryRoot?: string,
+	sandboxed = false,
 ): BaseToolsets {
-	const builtin = toolset('builtin', builtinTools(backgroundJobs))
+	const builtin = toolset('builtin', builtinTools(backgroundJobs, sandboxed))
 	// Stored memory: the agent gets search_memory / read_memory / save_memory
 	// over typed Markdown files, one per memory, in this project's `memory/`
 	// under the application home (`projects/<slug>/memory`), so every
@@ -3346,6 +3362,8 @@ export interface AgentSessionOptions {
 	 * have to stay distinguishable.
 	 */
 	readonly toolResultScreens?: readonly ToolResultScreenConfig[]
+	/** See `NamzuCliConfig.tools`: whether the PowerShell tool is offered. Absent is `auto`. */
+	readonly powershellTool?: 'auto' | 'on' | 'off'
 	/** See `NamzuCliConfig.compaction`. Absent means the kernel's structured strategy. */
 	readonly compaction?: CompactionCliConfig
 	readonly memory?: MemoryCliConfig
@@ -3656,6 +3674,8 @@ export async function createAgentSession(
 		: undefined
 	// Before any provider is built: how long the cache is asked to live.
 	setPromptCacheTtl(options.compaction?.promptCacheTtl)
+	// Whether the PowerShell tool is offered, before any tool list is built.
+	setPowerShellToolSetting(options.powershellTool)
 	// `cwd` is settled further down; the store reads it when an answer arrives.
 	const sessionAllows = createSessionAllows(commandArguments, {
 		cwd: () => cwd,
@@ -4427,6 +4447,7 @@ export async function createAgentSession(
 		paths,
 		backgroundJobs,
 		options.memoryDirectory,
+		sandbox.provider !== undefined,
 	)
 	// Every tool this session mounts, as named toolsets (plan.md v3 §8),
 	// combined into one `ToolManager` once composition finishes below. A
@@ -5321,6 +5342,17 @@ export async function createAgentSession(
 				},
 				options.compaction?.resolveEvidenceQueries !== false,
 				true,
+				// The lookup plan is a side request: it runs on the small model when
+				// the provider has one and the route is already known, as titles and
+				// summaries do. It never waits on the listing that finds the model
+				// (that read starts now and serves the next turn), and a small model
+				// on another provider cannot share this turn's metered provider: in
+				// both cases the plan stays on the turn's model.
+				() =>
+					smallModelOnProvider(
+						sideModel?.routeIfReady?.(sessionId),
+						turnRouteTarget?.provider ?? primary.id,
+					),
 			)
 			evidenceRecallSteps.set(sessionId, step)
 		}
@@ -11236,7 +11268,7 @@ export function toAgentEvent(
 							: presented
 					// A shell call whose line starts with `cd <the working folder> &&` is shown without it.
 					const typed =
-						event.toolName === 'bash' &&
+						(event.toolName === 'bash' || event.toolName === 'powershell') &&
 						typeof event.input === 'object' &&
 						event.input !== null &&
 						typeof (event.input as { command?: unknown }).command === 'string'
@@ -11290,7 +11322,12 @@ export function toAgentEvent(
 				...(readsOnly?.(event.toolName, event.input) ? { readOnly: true as const } : {}),
 				...(() => {
 					const asked = (event.input as { timeout?: unknown } | null)?.timeout
-					if (event.toolName !== 'bash' || typeof asked !== 'number' || !(asked > 0)) return {}
+					if (
+						(event.toolName !== 'bash' && event.toolName !== 'powershell') ||
+						typeof asked !== 'number' ||
+						!(asked > 0)
+					)
+						return {}
 					// The tool clamps a request to its ceiling: say the limit that will apply.
 					const applied = BashTool.inputSchema.safeParse({ command: 'true', timeout: asked })
 					return { timeoutMs: applied.success ? applied.data.timeout : asked }

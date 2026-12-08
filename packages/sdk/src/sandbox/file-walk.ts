@@ -434,6 +434,31 @@ export async function* walkFilesLocally(
 	yield* executeWalk(planWalk(rootPath, options), options)
 }
 
+/**
+ * The match rule of a walk pattern, for a caller that lists files some other
+ * way (ripgrep) and still wants this module's glob semantics: wildcards that do
+ * not cross a slash, braces, `**`, and dot-names matched only when hidden files
+ * are included.
+ */
+export interface GlobFilter {
+	/** Literal leading directories every match lies under. */
+	readonly prefix: readonly string[]
+	/** The deepest a match can be below the root, counting the prefix; null when unbounded. */
+	readonly maxDepth: number | null
+	/** Whether a path relative to the root, with `/` separators, matches. */
+	matches(relative: string): boolean
+}
+
+export function createGlobFilter(pattern: string, includeHidden: boolean): GlobFilter {
+	const plan = planWalk('/', { pattern, includeHidden, maxEntries: 1 })
+	const matchers = plan.expressions.map(({ source, flags }) => new RegExp(source, `${flags}s`))
+	return {
+		prefix: plan.prefix,
+		maxDepth: plan.maxDepth,
+		matches: (relative) => matchers.some((matcher) => matcher.test(relative)),
+	}
+}
+
 /** The existing sandbox execution seam; no separate worker protocol is needed. */
 export type SandboxFileWalkExec = (
 	command: string,

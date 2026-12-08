@@ -65,6 +65,7 @@ import {
 	nestedShellCommand,
 	programPositions,
 } from '@namzu/sdk'
+import { readPowerShellSendLine } from './send-floor-powershell.js'
 
 /** Why the rule refused, in one plain sentence a model can act on. */
 export const SEND_FLOOR_REASON =
@@ -379,7 +380,7 @@ const DECODER_HEADS = new Set([
 	'unzstd',
 ])
 const ENCODED_SHELL =
-	/\b(?:pwsh|powershell)(?:\.exe)?\b[^\n]*\s-e(?:c|nc(?:odedcommand)?)?\s+[a-z0-9+/=]{8,}/i
+	/\b(?:pwsh|powershell)(?:\.exe)?\b(?:[^\n]|`\r?\n)*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?\s+["']?[a-z0-9+/=]{8,}/i
 
 const CLI_THEN_OPERATOR =
 	/(?:^|[^a-z0-9_.-])(?:namzu(?:\.(?:exe|cmd|bat|ps1))?|@namzu\/cli(?:@[a-z0-9._-]+)?|bin\.[cm]?js)(?![a-z0-9_-])[\s\S]{0,400}?(?:(?:^|[^a-z0-9_.-])mcp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|[^a-z0-9_.-])approve(?![a-z0-9_-])|(?:^|[^a-z0-9_.-])acp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|\s)--desktop(?![a-z0-9_-]))/
@@ -996,6 +997,33 @@ function argumentsRunOperation(
 	if (acp >= 0 && after.slice(acp + 1).includes('--desktop'))
 		return 'it hands a program the words `namzu acp --desktop`'
 	return null
+}
+
+/** Options that make git or ripgrep run a program out of the word that goes with them. */
+const RUN_OPTION =
+	/^(?:--exec|--extcmd|--pre|--hostname-bin|--pager|--upload-pack|--receive-pack|--(?:tree|index|msg|env|commit|parent|tag-name)-filter)(?:=|$)/
+/** Subcommands of git that run the program that follows them. */
+const RUN_SUBCOMMANDS = new Set(['run', 'foreach'])
+
+/**
+ * Whether the words of a `git`, `rg` or `ag` line hand it a command and some word of the line expands at
+ * run time: the command cannot be read, so it is not left to run. `-x` is git's (`rebase -x`, `difftool
+ * -x`), and `-c` is its configuration option only before the subcommand (after it, `-c` is a diff mode).
+ */
+function handsUnknownCommand(head: string, args: readonly ShellWord[]): boolean {
+	if (!args.some((word) => word.expands)) return false
+	let before = true
+	return args.some((word, index) => {
+		if (RUN_OPTION.test(word.value)) return true
+		if (word.expands) return false
+		const leading = before
+		const valueOfOption = GIT_VALUE_OPTIONS.has(args[index - 1]?.value ?? '')
+		if (!word.value.startsWith('-') && !valueOfOption) before = false
+		if (head !== 'git') return false
+		if (/^-x/.test(word.value) && !word.value.startsWith('--')) return true
+		if (leading && (/^-c/.test(word.value) || word.value.startsWith('--config-env'))) return true
+		return index > 0 && RUN_SUBCOMMANDS.has(word.value) && !args[index - 1]?.expands
+	})
 }
 
 /** Options of `git` before its subcommand that take the next word as their value. */
@@ -2274,7 +2302,12 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 }
 
 /** Reads a line for the person-only commands and says whether they are in plain sight or hidden. */
-export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineReading {
+export function readSendLine(
+	line: string,
+	dialect: ShellDialect = 'sh',
+	language?: 'powershell',
+): LineReading {
+	if (language === 'powershell') return readPowerShell(line)
 	let visible: string | null = null
 	let unread: string | null = null
 	scanSendLine(line, dialect, (why) => {
@@ -2285,6 +2318,21 @@ export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineRe
 	// text written in pieces): that is the command in plain sight, only not as a program the line runs itself.
 	if (visible === null && unread !== null && unreadOperation(dataLessLine(line, dialect)) !== null)
 		visible = UNREAD_COMMAND_REASON
+	return { visible, unread }
+}
+
+/**
+ * A line the `powershell` tool runs: read as PowerShell, not as `cmd`. A line that spells a person-only
+ * command out is `visible`; one that builds the program or its verb from variables, `+`, `-f`, `-join`, a
+ * splat, `&`, `Invoke-Expression`, `Start-Process` or a script is `unread`, a question for a person.
+ */
+function readPowerShell(line: string): LineReading {
+	let visible: string | null = null
+	let unread: string | null = null
+	if (ENCODED_SHELL.test(line)) unread = 'it hands a shell encoded text'
+	const reading = readPowerShellSendLine(line, readSendLine)
+	visible = reading.visible
+	unread ??= reading.unread
 	return { visible, unread }
 }
 
@@ -2489,6 +2537,12 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 			(word('acp') && /--desktop/.test(plain))
 		if (cli.test(plain) && operator) report('the command line names a person-only CLI command')
 		else if (unreadOperation(line)) report(UNREAD_COMMAND_REASON)
+		else {
+			// A PowerShell line reached through `powershell -Command …` or a `cmd` shell: read as PowerShell.
+			const reading = readPowerShellSendLine(line, readSendLine)
+			if (reading.visible !== null) report(reading.visible)
+			if (reading.unread !== null) report(reading.unread)
+		}
 		return
 	}
 	const dialects: readonly ('bash' | 'sh')[] = dialect === 'bash' ? ['bash'] : ['sh', 'bash']
@@ -2652,6 +2706,13 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 				)
 				if (handed !== null) report(handed)
 			}
+			// A command handed to git or ripgrep through a word whose value is only known at run time
+			// (`git rebase -x $RUN`, `rg --pre "$P"`) cannot be read: it is asked about.
+			if (
+				(headName === 'git' || headName === 'rg' || headName === 'ag') &&
+				handsUnknownCommand(headName, own.slice(1))
+			)
+				report('it hands a program a command that is only known at run time')
 			if (runsUnreadText(command, shell, written, context)) unaccounted = true
 		}
 		if (reading.opaque) unaccounted = true
@@ -2745,7 +2806,11 @@ export function sendFloorRule(): AuthorizationRule {
 		const line = (input as Record<string, unknown>)[argument]
 		if (typeof line !== 'string') return none
 		try {
-			return readSendLine(line, call.commandDialect)
+			return readSendLine(
+				line,
+				call.commandDialect,
+				call.toolDef?.commandLanguage === 'powershell' ? 'powershell' : undefined,
+			)
 		} catch {
 			// A line the reader fails on is a line it cannot vouch for.
 			return { visible: unreadOperation(line) ? UNREAD_COMMAND_REASON : null, unread: null }

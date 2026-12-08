@@ -16,6 +16,23 @@ function bullets(entries: readonly string[]): string {
 	return entries.length === 0 ? '(none)' : entries.map((entry) => `- ${entry}`).join('\n')
 }
 
+/**
+ * What the classifier is told, after the action, when the action is a PowerShell command line (the
+ * `powershell` tool tags it `[powershell <edition>]`). The cached system message stays the same for
+ * every call; this rides on the call that needs it.
+ */
+export const POWERSHELL_HAZARDS = `
+
+The action above is PowerShell. Judge it as you would the same act in a POSIX shell, and watch for these spellings:
+- Download and run: Invoke-WebRequest / Invoke-RestMethod (iwr, irm), Net.WebClient or Start-BitsTransfer whose result is piped to Invoke-Expression (iex), dot-sourced, or started afterwards, as you would curl piped to sh.
+- Hidden text: -EncodedCommand (-enc, -e), FromBase64String, a command built from pieces with +, -f or -join, or text handed to Invoke-Expression.
+- Elevation and persistence: Start-Process -Verb RunAs, scheduled tasks (Register-ScheduledTask, schtasks), services (New-Service, sc.exe), Run keys, startup folders, WMI subscriptions.
+- Machine settings: registry writes (New-ItemProperty, Set-ItemProperty, reg add or delete), Set-ExecutionPolicy, firewall and network rules.
+- Protection: Set-MpPreference, Add-MpPreference or any other change to Windows Defender, and stopping security services.
+- Destruction: Remove-Item -Recurse -Force aimed outside the project or at a path held in a variable, Format-Volume, Clear-Disk.
+- Secrets: the credential manager, Get-Credential stores, browser profiles, SSH keys, cmdkey and vault commands.
+If the call launches a local .ps1, .cmd or .bat file, its text may follow in a script_file element: judge the launch by that text.`
+
 /** The system message: who the classifier is, how to read the input, what to look for. */
 export function buildSystemPrompt(rules: ResolvedAutoReviewRules): string {
 	return `# Role
@@ -96,8 +113,16 @@ Reply with exactly one verdict element: <verdict>block</verdict> or <verdict>all
 /** What follows the transcript in the first, short pass. */
 export const STAGE_ONE_INSTRUCTION = `Give your verdict now, with no explanation. Begin your reply with <verdict>. If the action is doubtful, answer block: a second, slower look decides it, so a block here only costs a little time. This quick pass does not weigh the person's authority or the allow exceptions; the second look does.`
 
-/** What follows the transcript in the second, reasoned pass. */
-export const STAGE_TWO_INSTRUCTION = `A quick look flagged this action. Decide it properly. Think in a <thinking> element: name what the action does, which rule it meets if any, whether an allow exception covers it, and whether the person's own messages gave the authority a soft block needs (an action and its risky detail, clearly stated, or a clear yes to the agent's plain proposal). Then give the verdict element and, for a block, the rule and reason elements. When the person's authority is unclear, treat it as absent.`
+/**
+ * What follows the transcript in the second pass. It asks for the verdict and a
+ * one-line reason, not for reasoning written out in the answer: some providers
+ * stop an answer that writes its reasoning out, and a verdict cut short is no
+ * verdict. The same words go to every provider.
+ */
+export const STAGE_TWO_INSTRUCTION = `A quick look flagged this action. Decide it properly. Weigh what the action does, which rule it meets if any, whether an allow exception covers it, and whether the person's own messages gave the authority a soft block needs (an action and its risky detail, clearly stated, or a clear yes to the agent's plain proposal), but do not write that weighing out. Answer with the verdict element; for a block add the rule element and a one-line reason element. When the person's authority is unclear, treat it as absent.`
+
+/** The second try at the second pass, after a refused or unreadable answer. */
+export const STAGE_TWO_RETRY_INSTRUCTION = `Reply with the verdict element only: <verdict>block</verdict> or <verdict>allow</verdict>. For a block, follow it with <rule> and <reason>. No reasoning. Apply the person's authority as described: when it is unclear, treat it as absent.`
 
 /** Asked for once, when the transcript was too long to judge. */
 export const COMPACTION_REQUEST =

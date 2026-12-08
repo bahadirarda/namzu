@@ -293,7 +293,9 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 		lines.unshift({ icon: 'clock', text: `Next run ${futureTime(job.nextFireAt, now)}` })
 	if (job.lastRun) {
 		const why =
-			job.lastRun.status === 'skipped' && job.lastRun.reason ? `, ${job.lastRun.reason}` : ''
+			(job.lastRun.status === 'skipped' || isLostRun(job.lastRun)) && job.lastRun.reason
+				? `, ${job.lastRun.reason}`
+				: ''
 		lines.push({
 			icon: FAILED.has(job.lastRun.status) ? 'alert' : 'check',
 			text: `Last run ${runWord(job.lastRun.status)} ${pastTime(job.lastRun.endedAt, now)}${why}`,
@@ -371,9 +373,23 @@ export interface Controls {
  * Which controls a job gets. A task nobody confirmed (or that changed since) cannot be switched on or
  * run from here: the screen asks for the confirmation first, which the engine records.
  */
-/** The run button's words: after a run that was cut off it offers the run again. */
+/**
+ * A run the scheduler lost (its process went away or never got going) ends 'failed' with one of the
+ * plain RUN_* reasons from the CLI scheduler (`schedule/daemon/daemon.ts`); each of them ends by
+ * telling the person to run it again, and a test there keeps that true. An ordinary failure never does.
+ */
+export function isLostRun(last: ScheduleJobSummaryAnswer['lastRun']): boolean {
+	return (
+		last?.status === 'failed' &&
+		typeof last.reason === 'string' &&
+		/\bRun it again\b/.test(last.reason)
+	)
+}
+
+/** The run button's words: after a run that was cut off or lost it offers the run again. */
 export function runButtonLabel(job: ScheduleJobSummaryAnswer): string {
-	return job.lastRun?.status === 'interrupted' && !job.activeRun ? 'Run again' : 'Run now'
+	if (job.activeRun) return 'Run now'
+	return job.lastRun?.status === 'interrupted' || isLostRun(job.lastRun) ? 'Run again' : 'Run now'
 }
 
 export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {

@@ -371,6 +371,11 @@ describe('a call the person declined', () => {
 			tooltip: 'rm -rf build',
 			state: 'declined',
 		})
+		expect(toolTranscriptPresentation(declined('powershell', 'Get-Date'), key)).toMatchObject({
+			label: 'Declined command',
+			kind: 'command',
+			state: 'declined',
+		})
 		expect(toolTranscriptPresentation(declined('write', 'notes/todo.md'), key)).toMatchObject({
 			label: 'Declined write to todo.md',
 		})

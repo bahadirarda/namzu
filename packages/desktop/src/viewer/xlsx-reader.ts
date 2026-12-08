@@ -199,8 +199,17 @@ const ROW_TAG = new RegExp(`<${TAG}row\\s([^>]*)>`, 'g')
 const PANE_TAG = new RegExp(`<${TAG}pane\\s([^>]*)>`)
 const VIEW_TAG = new RegExp(`<${TAG}sheetView\\s([^>]*)>`)
 
-const attrOf = (tag: string, name: string): string | undefined =>
-	new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(tag)?.[1]
+// One pattern per attribute name, built once: a sheet with tens of thousands of cells asks for the
+// same few names that many times, and building a pattern for each ask is most of the scan.
+const ATTRIBUTE_PATTERNS = new Map<string, RegExp>()
+const attrOf = (tag: string, name: string): string | undefined => {
+	let pattern = ATTRIBUTE_PATTERNS.get(name)
+	if (pattern === undefined) {
+		pattern = new RegExp(`(?:^|\\s)${name}="([^"]*)"`)
+		ATTRIBUTE_PATTERNS.set(name, pattern)
+	}
+	return pattern.exec(tag)?.[1]
+}
 
 /**
  * The parts a text reader does not give: the style index of each cell, row heights, the frozen

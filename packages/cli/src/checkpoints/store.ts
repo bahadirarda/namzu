@@ -71,6 +71,7 @@ import { renameResilient } from '@namzu/sdk'
 import {
 	CHECKPOINT_MAX_BYTES,
 	type WorkspaceSnapshot,
+	WorkspaceTooLargeError,
 	sameWorkspaceState,
 	scanWorkspace,
 	wasIgnored,
@@ -242,6 +243,8 @@ export class FileCheckpointStore {
 	/** The same histories once loaded, for the synchronous readers. */
 	private readonly ready = new Map<string, History>()
 	private readonly byId = new Map<string, Rec>()
+	/** Folders whose listing went past the snapshot path limit; the session does not list them again. */
+	private readonly tooLarge = new Set<string>()
 	private readonly tails = new Map<string, Promise<unknown>>()
 	private current: Rec | undefined
 	private readonly now: () => number
@@ -662,7 +665,16 @@ export class FileCheckpointStore {
 	async snapshotWorkspace(turnId?: string): Promise<WorkspaceSnapshot | undefined> {
 		const budget = workspaceBudget()
 		if (!budget) return undefined
-		return scanWorkspace(await this.workspaceRoot(), this.rootOf(turnId), budget)
+		const cwd = await this.workspaceRoot()
+		// A folder past the path limit stays past it for the rest of the session in
+		// practice; do not list it again before every command to learn that again.
+		if (this.tooLarge.has(cwd)) throw new WorkspaceTooLargeError()
+		try {
+			return await scanWorkspace(cwd, this.rootOf(turnId), budget)
+		} catch (error) {
+			if (error instanceof WorkspaceTooLargeError) this.tooLarge.add(cwd)
+			throw error
+		}
 	}
 
 	async settleWorkspace(

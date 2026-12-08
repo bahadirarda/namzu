@@ -14,13 +14,15 @@ const C3 = 'Background command C: waits for its file'
 
 const shots = process.env.NAMZU_FLOW_SHOTS
 
-/** Every title any completion notice in the request named. */
+/** Every title any completion notice or job event in the request named. */
 const titlesIn = (messages) => {
 	const found = []
 	for (const m of messages) {
 		if (m.role !== 'user') continue
 		const text = typeof m.content === 'string' ? m.content : (m.content ?? []).map((p) => p.text ?? '').join('')
 		for (const hit of text.matchAll(/^title: (.+)$/gm)) found.push(hit[1].trim())
+		// A background command's own completion event names it in its summary line.
+		for (const hit of text.matchAll(/^summary: (.+?) \(background job /gm)) found.push(hit[1].trim())
 	}
 	return found
 }

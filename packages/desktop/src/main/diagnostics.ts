@@ -37,6 +37,8 @@ const EVENTS = {
 	cli_turn_failed: 'Desktop CLI turn failed',
 	cli_transport_failed: 'Desktop CLI transport failed',
 	cli_closed: 'Desktop CLI connection closed',
+	engine_stopped: 'Desktop put an idle engine to sleep',
+	engine_woke: 'Desktop woke a sleeping engine',
 	computer_stream_failed: 'Desktop live computer connection failed',
 	local_speech_failed: 'Desktop local speech failed',
 	local_listening_failed: 'Desktop local listening failed',
@@ -125,6 +127,14 @@ export interface DesktopDiagnosticContext {
 		| 'unhandled-rejection'
 		| 'process-ended'
 		| 'turn-failed'
+		/** engine_stopped: nothing was running and the engine had not been used for a while. */
+		| 'idle'
+		/** engine_stopped: more engines were awake than the cap allows, and this was the longest unused. */
+		| 'cap'
+		/** engine_stopped: the computer was running short of memory. */
+		| 'memory'
+		/** engine_stopped: a project that was only restored at launch, with nothing open on it. */
+		| 'restored'
 		/** The engine ended a reply as cancelled that nobody had asked to stop. */
 		| 'unasked-stop'
 		/** The window stopped answering and was ended by Namzu after a grace period. */
@@ -790,6 +800,8 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 							event === 'cli_started' ||
 							event === 'engine_resolve' ||
 							event === 'cli_closed' ||
+							event === 'engine_stopped' ||
+							event === 'engine_woke' ||
 							event === 'engine_timing'
 						? 'info'
 						: event === 'cli_stderr' ||

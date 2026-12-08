@@ -80,8 +80,8 @@ describe('a foreground command on the host', () => {
 			child.finish()
 		}
 		const result = await pending
-		expect(result.output).toContain('STDOUT:\ncompiling module one')
-		expect(result.output).toContain('STDERR:\nwarning: unused import')
+		// One ordered stream: the text is in the order the chunks arrived, with no labels.
+		expect(result.output).toBe('compilwarning: unused import\ning module one\n')
 		const count = report.mock.calls.length
 		child.stdout.emit('data', Buffer.from('late output'))
 		expect(report).toHaveBeenCalledTimes(count)
@@ -109,7 +109,7 @@ describe('a foreground command on the host', () => {
 		} finally {
 			child.finish()
 		}
-		expect((await pending).output).toBe(`STDOUT:\n${'x'.repeat(100_000)}\ncompleted 😀`)
+		expect((await pending).output).toBe(`${'x'.repeat(100_000)}\ncompleted 😀`)
 	})
 
 	it('does not turn a failed progress observer into a command failure', async () => {
@@ -144,7 +144,7 @@ describe('a foreground command on the host', () => {
 		const result = await pending
 		expect(result.success).toBe(false)
 		expect(result.error).toContain('stdout output file limit exceeded')
-		expect(result.output).toContain('STDOUT:\n012345678\n\nSTDERR:\nfailure')
+		expect(result.output).toContain('012345678')
 		expect(result.output).toContain('The command printed more than 9 bytes and was stopped')
 		expect(result.output).not.toContain('0123456789')
 		expect(result.data).toMatchObject({ timedOut: false })
@@ -163,7 +163,7 @@ describe('a foreground command on the host', () => {
 		child.finish(null, 'SIGTERM')
 		const result = await pending
 		expect(result.success).toBe(false)
-		expect(result.output).toContain('STDOUT:\n123456')
+		expect(result.output).toContain('123456')
 		expect(result.output).not.toContain('�')
 		expect(result.output).not.toContain('😀')
 	})
@@ -188,11 +188,10 @@ describe('a foreground command on the host', () => {
 		expect(result.data).toMatchObject({
 			timedOut: true,
 			stdoutTruncated: true,
-			stderrTruncated: true,
 		})
-		expect(result.output).toContain('STDOUT:\nbefore a')
-		expect(result.output).toContain('STDERR:\ncleanup ')
-		expect(result.output).toContain('stdout and stderr were truncated')
+		// One stream: both pipes fill the same 8-byte capture.
+		expect(result.output).toContain('before a')
+		expect(result.output).toContain('stdout was truncated')
 		expect(stopTree.mock.calls.map(([, signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL'])
 	})
 })

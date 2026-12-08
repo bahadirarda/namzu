@@ -41,6 +41,7 @@ import {
 	sep,
 } from 'node:path'
 
+import { usesWindowsPaths } from '../tools/windows-path.js'
 import type { ShellWord } from './shell-lexer.js'
 import { type ShellInvocation, type ShellReading, expandsAtRuntime } from './shell-paths.js'
 
@@ -77,7 +78,7 @@ function canonical(path: string): string {
 	for (;;) {
 		if (existsSync(existing)) {
 			try {
-				const real = realpathSync(existing)
+				const real = usesWindowsPaths() ? realpathSync.native(existing) : realpathSync(existing)
 				return rest === '' ? real : join(real, rest)
 			} catch {
 				return path
@@ -300,7 +301,14 @@ function checkTarget(
 				return `${program} ${spelled}: that is the file system root, a top-level directory or the home directory`
 			}
 			const directories = globbed ? scope.everyDirectory : scope.workdirs
-			if (directories.some((directory) => isWithinOrEqual(candidate, directory))) {
+			if (
+				directories.some(
+					(directory) =>
+						isWithinOrEqual(candidate, directory) ||
+						// A Windows folder may be named by its 8.3 alias on one side only.
+						(usesWindowsPaths() && isWithinOrEqual(candidate, canonical(directory))),
+				)
+			) {
 				return `${program} ${spelled}: that is the working directory or one of its parents`
 			}
 		}

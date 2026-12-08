@@ -105,7 +105,8 @@ describe('a running foreground command the person hands to the background', () =
 		const [job] = registry.list('turn-1')
 		expect(job).toMatchObject({ command: 'make all', status: 'running' })
 		expect(result.success).toBe(true)
-		expect(result.output).toContain('STDOUT:\ncompiling a')
+		expect(result.output).toContain('compiling a')
+		expect(result.output).not.toContain('STDOUT:')
 		expect(result.output).toContain(handedOffMessage(job?.id ?? '', 'user'))
 		expect(result.data).toMatchObject({
 			jobId: job?.id,

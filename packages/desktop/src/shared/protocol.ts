@@ -155,6 +155,7 @@ import type {
 import type { TranscriptSnapshot } from './transcript-snapshot.js'
 import type {
 	UpdateInfo,
+	UpdateInstallOptions,
 	UpdateInstallResult,
 	UpdateState,
 	UpdateUiBusy,
@@ -2245,7 +2246,7 @@ export interface DesktopApi {
 	downloadUpdate?(): Promise<void>
 	checkForUpdate?(): Promise<void>
 	/** Restart now. A blocked install waits for the next idle moment until `cancelUpdateInstall`. */
-	installUpdate?(): Promise<UpdateInstallResult>
+	installUpdate?(options?: UpdateInstallOptions): Promise<UpdateInstallResult>
 	cancelUpdateInstall?(): Promise<void>
 	reportUiBusy?(busy: UpdateUiBusy): Promise<void>
 	onUpdateState?(listener: (state: UpdateState) => void): () => void

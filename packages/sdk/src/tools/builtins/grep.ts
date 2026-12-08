@@ -2,7 +2,11 @@ import { stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
 import { walkFilesLocally } from '../../sandbox/file-walk.js'
-import type { SandboxWalkFilesOptions, SandboxWalkSummary } from '../../types/sandbox/index.js'
+import type {
+	SandboxFileEntry,
+	SandboxWalkFilesOptions,
+	SandboxWalkSummary,
+} from '../../types/sandbox/index.js'
 import type { ToolContext } from '../../types/tool/index.js'
 import { subscribeToAbort } from '../../utils/abort.js'
 import { defineTool } from '../defineTool.js'
@@ -23,12 +27,20 @@ import {
 	readBoundedFile,
 	readBoundedFileSync,
 } from './bounded-file-read.js'
+import { findsWhenIgnoredToo, ripgrepMatchingFiles, withWalkFallback } from './ripgrep-search.js'
+import {
+	RIPGREP_CAPPED_NOTICE,
+	RipgrepUnavailableError,
+	bundledRipgrep,
+	ripgrepFallbackNotice,
+} from './ripgrep.js'
 import {
 	MAX_FILES_SEARCHED,
 	SEARCH_BUDGET_MS,
 	SEARCH_TOOL_TIMEOUT_MS,
 	hostDisplayPath,
 	ignoredHint,
+	ignoredMatchHint,
 	isEntryLimit,
 	isReadDenied,
 	missingSearchRoot,
@@ -423,9 +435,51 @@ export const GrepTool = defineTool({
 		}
 		// A local walk is read ahead so its directory reads overlap with matching; a
 		// sandbox's walk is left as the adapter produces it.
-		const entries = walkSandbox
-			? walkSandbox(root, options)
-			: readAhead(walkFilesLocally(root, { ...options, withoutSizes: CAN_REFUSE_LINKS }))
+		const localWalk = () =>
+			readAhead(walkFilesLocally(root, { ...options, withoutSizes: CAN_REFUSE_LINKS }))
+		// On the host the bundled ripgrep finds the files that hold a match, and only those are
+		// read below; the walk stays for a sandbox and for a machine without the binary.
+		const search = {
+			pattern: filePattern,
+			includeHidden: input.include_hidden ?? true,
+			includeIgnored: input.include_ignored === true,
+			regexp: input.pattern,
+			caseSensitive: input.case_sensitive ?? true,
+			multiline,
+		}
+		let fallbackNotice: string | undefined
+		let rgOutputCapped = false
+		const noteRipgrepEnd = (end: { outputCapped: boolean }) => {
+			if (end.outputCapped) rgOutputCapped = true
+		}
+		let rgBinary: string | undefined
+		let entries: AsyncIterable<SandboxFileEntry>
+		if (walkSandbox) {
+			entries = walkSandbox(root, options)
+		} else {
+			const lookup = bundledRipgrep()
+			if (!lookup.found) {
+				if (!lookup.disabled) fallbackNotice = ripgrepFallbackNotice(lookup.reason)
+			} else if (await isSearchDirectory(root)) rgBinary = lookup.path
+			entries =
+				rgBinary === undefined
+					? localWalk()
+					: withWalkFallback(
+							ripgrepMatchingFiles(search, {
+								binary: rgBinary,
+								root,
+								signal,
+								onEnd: noteRipgrepEnd,
+							}),
+							localWalk,
+							(error) => {
+								rgBinary = undefined
+								// A pattern ripgrep cannot read is searched in process without comment.
+								if (error instanceof RipgrepUnavailableError)
+									fallbackNotice = ripgrepFallbackNotice(error.message)
+							},
+						)
+		}
 
 		// `execute` is reachable without the schema's defaults.
 		const mode = input.output_mode ?? 'files_with_matches'
@@ -450,6 +504,7 @@ export const GrepTool = defineTool({
 		let timedOut = false
 		let legacyEntryLimit = false
 		let fileLimit = false
+		let ignoredMatch = false
 		// A file list is ordered newest first and content and count rows by path,
 		// so the walk cannot stop at the first page: it reads a generous multiple
 		// of it, then sorts and pages.
@@ -603,6 +658,19 @@ export const GrepTool = defineTool({
 					break
 				}
 			}
+			// Nothing found: say so when the rules that skip files are what hid a match.
+			if (rgBinary !== undefined && totalMatches === 0 && !search.includeIgnored && offset === 0) {
+				ignoredMatch = await findsWhenIgnoredToo(
+					ripgrepMatchingFiles(
+						{ ...search, includeIgnored: true },
+						{ binary: rgBinary, root, signal },
+					),
+					signal,
+					(entry) =>
+						!(fileType && !matchesType(entry.path, fileType)) &&
+						!isReadDenied(context, entry.path, undefined),
+				)
+			}
 		} catch (error) {
 			// A caller's cancellation is reported with the matches already found:
 			// grep-search-scope.test.ts pins that, so a cancelled search keeps what it read.
@@ -665,6 +733,8 @@ export const GrepTool = defineTool({
 						: `No matches found for pattern "${input.pattern}"`
 			if ((endState?.ignoredDirectories ?? 0) > 0 && offset === 0) {
 				summary = `${summary}\n${ignoredHint(endState?.ignoredDirectories ?? 0)}`
+			} else if (ignoredMatch) {
+				summary = `${summary}\n${ignoredMatchHint()}`
 			}
 			// An empty result a line break in the pattern forced is not evidence that
 			// the text is absent, so the pattern is named rather than left to read so.
@@ -694,6 +764,8 @@ export const GrepTool = defineTool({
 					]
 				: []),
 			...(failure ? [`[Search incomplete: ${failure}]`] : []),
+			...(fallbackNotice ? [fallbackNotice] : []),
+			...(rgOutputCapped ? [RIPGREP_CAPPED_NOTICE] : []),
 		]
 		return {
 			success: failure === undefined,
@@ -724,6 +796,15 @@ export const GrepTool = defineTool({
 		}
 	},
 })
+
+/** Whether ripgrep can search this root: a folder, which is what its walk and ignore rules are written for. */
+async function isSearchDirectory(root: string): Promise<boolean> {
+	try {
+		return (await stat(root)).isDirectory()
+	} catch {
+		return false
+	}
+}
 
 /** A line past the column cap is not printed: one minified bundle would be the whole result. */
 function clipLine(line: string, kind: 'matching' | 'context'): string {

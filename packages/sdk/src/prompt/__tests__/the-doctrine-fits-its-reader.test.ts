@@ -50,6 +50,13 @@ describe('the coding-agent doctrine', () => {
 		)
 	})
 
+	it('keeps searches in the project, scopes checks to the change and makes script edits fail loudly', () => {
+		const d = CODING_AGENT_WORKING_DOCTRINE
+		expect(d).toContain('Search the project with `grep` and `glob`, not `/`, `~` or `/mnt`')
+		expect(d).toContain('judge lint by the files you changed (no stash or reset for a baseline)')
+		expect(d).toContain('assert old in text')
+	})
+
 	it('forbids changing git config or other persistent settings without asking', () => {
 		// A live session set `git config user.name`/`user.email` on its own
 		// when a commit failed for want of an identity.
@@ -260,7 +267,7 @@ describe('the coding-agent doctrine', () => {
 		for (const rule of [
 			'Begin editing once you know the first change',
 			'reproduce it first',
-			"Run the project's tests",
+			"Run the changed package's tests and lint",
 		]) {
 			expect(code).toContain(rule)
 			// Outside that heading these rules do not ride on a plain question.

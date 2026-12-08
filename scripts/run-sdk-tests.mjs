@@ -4,11 +4,13 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+	comparablePath,
 	createTestScratchRoot,
+	isOwnedTestRoot,
 	TEST_ROOT_PREFIX,
 } from "./test-scratch-root.mjs";
 
@@ -96,15 +98,7 @@ function validateArguments(args) {
 }
 
 function validateOwnedRoot(path, temporaryRoot) {
-	const name = basename(path);
-	const suffix = name.slice(TEST_ROOT_PREFIX.length);
-	if (
-		dirname(path) !== temporaryRoot ||
-		!name.startsWith(TEST_ROOT_PREFIX) ||
-		suffix.length < 6 ||
-		suffix.includes("/") ||
-		suffix.includes("\\")
-	) {
+	if (!isOwnedTestRoot(path, temporaryRoot)) {
 		throw new Error(
 			`Refusing an SDK test root outside the owned temporary boundary: ${path}`,
 		);
@@ -123,7 +117,9 @@ async function makeFoldersWritable(root) {
 		}
 		if (!entry.isDirectory()) continue;
 		if ((entry.mode & 0o700) !== 0o700) {
-			await chmod(current, (entry.mode & 0o7777) | 0o700).catch(() => undefined);
+			await chmod(current, (entry.mode & 0o7777) | 0o700).catch(
+				() => undefined,
+			);
 		}
 		let names = [];
 		try {
@@ -159,9 +155,14 @@ async function removeOwnedRoot(path, temporaryRoot, identity) {
 		);
 	}
 
+	// `fs.promises.realpath` resolves through the OS, which on Windows spells the
+	// temporary folder in its long form (`runneradmin`, not `RUNNER~1`) and with
+	// the drive's own letter case, where the synchronous call that produced
+	// `temporaryRoot` may not. Judge the canonical path against the canonical
+	// spelling of the same parent.
 	const canonical = await realpath(path);
-	validateOwnedRoot(canonical, temporaryRoot);
-	if (canonical !== path) {
+	validateOwnedRoot(canonical, await realpath(temporaryRoot));
+	if (comparablePath(canonical) !== comparablePath(path)) {
 		throw new Error(
 			`Refusing to remove an SDK test root whose canonical path changed: ${path}`,
 		);
@@ -266,7 +267,7 @@ async function main() {
 		const identity = await lstat(created);
 		ownedRootIdentity = { dev: identity.dev, ino: identity.ino };
 		ownedRoot = await realpath(created);
-		validateOwnedRoot(ownedRoot, temporaryRoot);
+		validateOwnedRoot(ownedRoot, await realpath(temporaryRoot));
 
 		// `NAMZU_HOME` is the session layout's home (`~/.namzu` by default,
 		// `packages/sdk/src/session/home.ts`). `resolveNamzuHome` requires an
@@ -377,7 +378,8 @@ async function main() {
 			`[namzu:sdk-test-root] entries outside the test temporary directory: ${JSON.stringify(leftoverEntries.sort())}\n`,
 		);
 	}
-	process.exitCode = cleanupFailure || leftoverEntries.length ? 1 : (outcome.code ?? 1);
+	process.exitCode =
+		cleanupFailure || leftoverEntries.length ? 1 : (outcome.code ?? 1);
 }
 
 main().catch((error) => {

@@ -106,7 +106,9 @@ export function WorkspaceHost() {
 		if (action === 'later') {
 			void api.cancelUpdateInstall?.().catch(report)
 			setBannerHidden(true)
-		} else void api.installUpdate?.().catch(report)
+		} else if (action === 'close-copies')
+			void api.installUpdate?.({ closeCopies: true }).catch(report)
+		else void api.installUpdate?.().catch(report)
 	}
 	const update =
 		api.updateState === undefined

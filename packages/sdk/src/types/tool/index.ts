@@ -232,12 +232,24 @@ export interface MonitorWebSocketTarget {
  * outlives, or is billed to, somebody else's run.
  */
 export interface BackgroundJobRegistryRef {
-	start(params: { command: string; workingDirectory: string; description?: string }): {
+	start(params: {
+		command: string
+		workingDirectory: string
+		description?: string
+		/** Run the line in PowerShell and not in the host's `bash` shell. Check {@link supportsShell} first. */
+		shell?: 'powershell'
+	}): {
 		id: string
 		status: string
 		/** The file the job's output is also written to, when the host keeps one. */
 		outputFile?: string
 	}
+	/**
+	 * Whether `start` can run a line in this shell. A registry that does not
+	 * know the word would run the line in `bash`, so a tool that needs another
+	 * shell asks first and refuses when this is absent or false.
+	 */
+	supportsShell?(shell: 'powershell'): boolean
 	/**
 	 * Register work this host runs itself — a remote server's task, not a
 	 * command — as a job, so the model reads its result through the same id,
@@ -726,6 +738,12 @@ export interface ToolContext {
 	 * result it came from. Set by the executor whenever the turn retains output.
 	 */
 	retainedOutputDirectory?: string
+	/**
+	 * Absolute path of the folder holding THIS session's background job output
+	 * files. `read` may open a job's own `.log` file there by its exact path,
+	 * whatever the working roots are; nothing else in or beside the folder.
+	 */
+	jobOutputDirectory?: string
 	/**
 	 * Absolute paths outside the working directory and the added directories
 	 * that THIS call was approved to reach.
@@ -1369,6 +1387,14 @@ export interface ToolDefinition<TInput = unknown> extends ToolPresentation<TInpu
 	 * CMD reports `cmd`, whose command-specific permission reading is opaque.
 	 */
 	commandDialect?: (context: { readonly sandboxed: boolean }) => ShellDialect
+	/**
+	 * The language {@link commandArgument} is written in, when it is not a POSIX
+	 * shell's. `powershell` says the line is PowerShell: the permission reading
+	 * uses the PowerShell reader and not the shell lexer, which still sees the
+	 * conservative `cmd` dialect and so never vouches for a line by itself.
+	 * Absent on every tool whose argument is read as `commandDialect` says.
+	 */
+	commandLanguage?: 'powershell'
 	/**
 	 * The argument that holds a filesystem path the tool resolves against the
 	 * turn's roots (the working directory and the added directories).

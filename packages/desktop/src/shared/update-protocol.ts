@@ -25,9 +25,17 @@ export type UpdateState =
 			error?: string
 			/** The new copy is already unpacked beside the installed one, so the restart is quick. */
 			staged?: boolean
+			/** Another copy of Namzu is open and may be closed on the person's word (one button). */
+			closable?: boolean
 	  }
 	| { status: 'installing'; version: string; phase: 'preparing' | 'installing' | 'restarting' }
 	| { status: 'error'; message: string }
+
+/** What the person chose when they pressed Restart. */
+export interface UpdateInstallOptions {
+	/** Close another open copy of Namzu of this install and go on with the update. */
+	closeCopies?: boolean
+}
 
 export type UpdateInstallResult =
 	| { ok: true }

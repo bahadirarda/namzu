@@ -8,6 +8,7 @@
 //   sharp                                                                   native, optional; loaded on first use to shrink a pasted image
 //   oxc-parser                                                             native; a real dependency (@namzu/analysis itself is bundled, like @namzu/decision)
 //   quickjs-emscripten-core, @jitl/quickjs-wasmfile-release-sync           resolved by path
+//   @vscode/ripgrep                                                        the search tools' ripgrep: found by path at run time; its platform package holds the binary
 export const external = [
 	'@namzu/browser',
 	'@namzu/sandbox',
@@ -15,6 +16,7 @@ export const external = [
 	'@namzu/computer-use',
 	'node-pty',
 	'sharp',
+	'@vscode/ripgrep',
 	'@lydell/node-pty',
 	'oxc-parser',
 	'playwright-core',

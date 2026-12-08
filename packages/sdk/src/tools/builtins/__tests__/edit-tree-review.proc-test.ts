@@ -56,11 +56,11 @@ const edit = (path: string, from: string, to: string, c: ToolContext) =>
 	EditTool.execute({ path, old_string: from, new_string: to }, c)
 
 describe('shell forms that move or do not move the directory', () => {
-	it('cd a && cd ../b ends in b, one notice naming the final move', async () => {
+	it('cd a && cd ../b ends in b, with no notice (the edit lands in b)', async () => {
 		const root = layout()
 		const c = context(root)
 		const r = await sh('cd a && cd ../b', c)
-		expect(r.output).toContain(`Shell cwd is now ${join(root, 'b')} (was ${root})`)
+		expect(r.output).not.toContain('Shell cwd')
 		expect((await edit('f.txt', 'in-b', 'X', c)).success).toBe(true)
 		expect(readFileSync(join(root, 'b', 'f.txt'), 'utf8')).toBe('X\n')
 	})
@@ -69,21 +69,21 @@ describe('shell forms that move or do not move the directory', () => {
 		const root = layout()
 		const c = context(root)
 		const r = await sh('(cd a; pwd)', c)
-		expect(r.output).not.toContain('Shell cwd is now')
+		expect(r.output).not.toContain('Shell cwd')
 		expect((await edit('f.txt', 'top', 'X', c)).success).toBe(true)
 		expect(readFileSync(join(root, 'f.txt'), 'utf8')).toBe('X\n')
 		expect(readFileSync(join(root, 'a', 'f.txt'), 'utf8')).toBe('in-a\n')
 	})
 
-	it('pushd in one call moves; the directory stack does not carry, a round trip is quiet', async () => {
+	it('pushd in one call moves; the directory stack does not carry, and no move is announced', async () => {
 		const root = layout()
 		const c = context(root)
 		const moved = await sh('pushd a >/dev/null', c)
-		expect(moved.output).toContain(`Shell cwd is now ${join(root, 'a')}`)
+		expect(moved.output).not.toContain('Shell cwd')
 		const roundTrip = await sh('pushd ../b >/dev/null; popd >/dev/null; cd ..', c)
-		expect(roundTrip.output).toContain(`Shell cwd is now ${root} (was ${join(root, 'a')})`)
+		expect(roundTrip.output).not.toContain('Shell cwd')
 		const quiet = await sh('pushd b >/dev/null; popd >/dev/null', c)
-		expect(quiet.output).not.toContain('Shell cwd is now')
+		expect(quiet.output).not.toContain('Shell cwd')
 		expect((await edit('f.txt', 'top', 'X', c)).success).toBe(true)
 		expect(readFileSync(join(root, 'f.txt'), 'utf8')).toBe('X\n')
 	})
@@ -92,9 +92,9 @@ describe('shell forms that move or do not move the directory', () => {
 		const root = layout()
 		const c = context(root)
 		const r = await sh('ls -C a >/dev/null; false', c)
-		expect(r.output).not.toContain('Shell cwd is now')
+		expect(r.output).not.toContain('Shell cwd')
 		const failed = await sh('cd a && false', c)
-		expect(failed.output).toContain(`Shell cwd is now ${join(root, 'a')}`)
+		expect(failed.output).not.toContain('Shell cwd')
 		expect((await edit('f.txt', 'in-a', 'Y', c)).success).toBe(true)
 	})
 
@@ -140,7 +140,7 @@ describe('the carried directory is not a standing grant', () => {
 		writeFileSync(join(outside, 'secret.txt'), 'private\n')
 		const approved = context(root, { approvedPaths: [outside] })
 		const r = await sh(`cd ${outside}`, approved)
-		expect(r.output).toContain(`Shell cwd is now ${outside}`)
+		expect(r.output).not.toContain('Shell cwd')
 		const later = context(root)
 		const read = await ReadFileTool.execute({ path: 'secret.txt' }, later)
 		expect(read.success).toBe(false)

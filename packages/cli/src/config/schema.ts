@@ -1222,6 +1222,13 @@ export interface NamzuCliConfig {
 	 */
 	readonly toolResultScreens?: readonly ToolResultScreenConfig[]
 	/**
+	 * Which optional tools are offered. `powershell` is `auto` by default: the PowerShell tool is
+	 * on where Windows has a PowerShell, next to `bash`, and off elsewhere. `on` offers it wherever
+	 * a PowerShell is found; `off` never. The environment variable `NAMZU_POWERSHELL_TOOL`
+	 * (`1` or `0`) wins over this key.
+	 */
+	readonly tools?: { readonly powershell?: 'auto' | 'on' | 'off' }
+	/**
 	 * How the kernel keeps a long conversation inside the model's window.
 	 * File-only: a strategy is a property of a project's runs, not of a
 	 * shell. Absent means the kernel's `salience` strategy.

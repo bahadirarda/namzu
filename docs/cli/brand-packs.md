@@ -48,6 +48,8 @@ namzu extension validate dt-harness.nzx       # check without installing
 
 In Desktop, open the file with Namzu (double-click) or use Plugins, **Add from file…**: the dialog says it is a brand pack, who signed it and that it takes effect at the next start, and offers **Restart now**. See [Extensions in Desktop](desktop-extensions.md#the-list).
 
+A pack file is named `<id>-<version>.nzx` (`com.cogitave.brand.dt-1.0.0.nzx`), or with one platform name appended (`com.cogitave.brand.dt-1.0.0-win32-x64.nzx`) when a build tags it; the platform names are the ones an extension manifest allows (`win32-x64`, `win32-arm64`, `darwin-x64`, `darwin-arm64`, `linux-x64`, `linux-arm64`). `validate` warns, never refuses, for any other name.
+
 For a machine-wide brand an administrator controls, put the unpacked pack (`pack/`) or a `brand.json` in `NAMZU_BRAND_POLICY_DIR`, else `%ProgramData%\Namzu\brand` (Windows), `/Library/Application Support/Namzu/brand` (macOS) or `/etc/namzu/brand`. The machine-wide folder wins over the person's pack. Desktop verifies the pack at every start; a pack that fails is not used, and Plugins says why. `NAMZU_BRAND=off` ignores brands.
 
 An unsigned file is `<Namzu home>/brand/brand.json`: the manifest without `id`, `version`, `publisher` and `signing`; image paths are relative to its folder.

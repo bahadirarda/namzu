@@ -43,7 +43,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { type as osType, release } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { hostGitEnv } from '@namzu/sdk'
+import { hostGitEnv, hostPowerShell, powershellToolOffering } from '@namzu/sdk'
 import {
 	type CommandShell,
 	hostCommandShell,
@@ -257,6 +257,8 @@ export interface EnvironmentFacts {
 	readonly osVersion?: string
 	/** The resolver used by host command execution, never the login `$SHELL`. */
 	readonly executionShell?: CommandShell
+	/** Set on a Windows host that offers the `powershell` tool: the edition it runs. */
+	readonly powershell?: '5.1' | '7'
 	/**
 	 * Set when the user's PATH has no `node`: the directory of the runtime's own
 	 * binary, which shell commands get at the end of their PATH.
@@ -324,6 +326,8 @@ export interface EnvironmentProbe {
 	readonly git?: (cwd: string, args: readonly string[]) => Promise<string | null>
 	readonly osVersion?: () => string
 	readonly executionShell?: () => CommandShell
+	/** The PowerShell edition the tool runs where it is offered on a Windows host; absent elsewhere. */
+	readonly powershell?: () => '5.1' | '7' | undefined
 	readonly nodeDirectory?: () => string | undefined
 	/** Whether Python is present (a file check, nothing is started). */
 	readonly documentRuntime?: () => boolean
@@ -374,10 +378,20 @@ export async function readEnvironmentFacts(
 			: {}),
 		osVersion: (probe.osVersion ?? (() => `${osType()} ${release()}`))(),
 		executionShell: (probe.executionShell ?? hostCommandShell)(),
+		...powershellFact((probe.powershell ?? hostPowerShellEdition)()),
 		...nodeDirectoryFact((probe.nodeDirectory ?? ownNodeDirectory)()),
 		...((probe.documentRuntime ?? documentRuntimeIsPresent)() ? { documentRuntime: true } : {}),
 		...((probe.temporaryFolder ?? hasTemporaryFolderMarker)(cwd) ? { temporaryFolder: true } : {}),
 	}
+}
+
+function hostPowerShellEdition(): '5.1' | '7' | undefined {
+	if (process.platform !== 'win32' || !powershellToolOffering({}).offered) return undefined
+	return hostPowerShell()?.powershellEdition
+}
+
+function powershellFact(edition: '5.1' | '7' | undefined): { powershell?: '5.1' | '7' } {
+	return edition === undefined ? {} : { powershell: edition }
 }
 
 /**
@@ -458,6 +472,14 @@ export function environmentFactLines(facts: EnvironmentReminderFacts): string[] 
 		)
 	}
 	return lines
+}
+
+/** macOS ships bash 3.2 as `/bin/bash`; said only there. */
+const MAC_SYSTEM_BASH_FACT =
+	'This bash is the macOS system bash 3.2: no heredoc inside a command substitution, no associative arrays, no case-changing expansions (`${x^^}`, `${x,,}`).'
+
+function isMacSystemBash(shell: CommandShell, osVersion: string | undefined): boolean {
+	return shell.path === '/bin/bash' && osVersion?.startsWith('Darwin') === true
 }
 
 /** Said when Python is present and a shell tool is offered; the same every turn. */
@@ -546,11 +568,19 @@ export function composeEnvironmentPrompt(
 		)
 		const windowsFact = facts.boundary?.sandbox ? undefined : windowsShellFact(shell)
 		if (windowsFact !== undefined) lines.push(windowsFact)
+		if (!facts.boundary?.sandbox && isMacSystemBash(shell, facts.osVersion)) {
+			lines.push(MAC_SYSTEM_BASH_FACT)
+		}
 		if (facts.boundary?.sandbox) {
 			lines.push(
 				'Inside the sandbox, commands use bash if the guest has it, otherwise /bin/sh; the host shell above applies only to host execution.',
 			)
 		}
+	}
+	if (facts.powershell && toolOnOffer(facts.tools, 'powershell') && !facts.boundary?.sandbox) {
+		lines.push(
+			`Shells here: \`bash\` and \`powershell\` (${facts.powershell === '7' ? 'PowerShell 7' : 'Windows PowerShell 5.1'}). Use \`powershell\` for cmdlets and .ps1 scripts; in it the scratch folder is \`$env:NAMZU_SCRATCH\`.`,
+		)
 	}
 	if (shellOffered && facts.nodeDirectory) {
 		lines.push(

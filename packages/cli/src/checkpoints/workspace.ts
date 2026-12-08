@@ -12,6 +12,14 @@ const SCAN_BATCH_SIZE = 32
 const MAX_LIST_BYTES = 1024 * 1024
 export const CHECKPOINT_MAX_BYTES = 8 * 1024 * 1024
 
+/** The folder lists more paths than a snapshot may hold: no scan of it can succeed until it shrinks. */
+export class WorkspaceTooLargeError extends Error {
+	constructor() {
+		super('Workspace snapshot path limit reached.')
+		this.name = 'WorkspaceTooLargeError'
+	}
+}
+
 export interface WorkspaceBudget {
 	readonly bytes: number
 	readonly ms: number
@@ -86,6 +94,9 @@ export async function scanWorkspace(
 	let ignored: ReadonlySet<string>
 	try {
 		visible = new Set(await list('--cached', '--others', '--exclude-standard'))
+		// The visible paths alone are past the limit, so the total is too: leave
+		// without the second listing, whose result could not be used.
+		if (visible.size > MAX_PATHS) throw new WorkspaceTooLargeError()
 		// A file that becomes visible after changing ignore rules is only a creation
 		// if it did not already exist in an ignored path.
 		ignored = before
@@ -99,8 +110,7 @@ export async function scanWorkspace(
 		ignored = new Set()
 	}
 	const paths = new Set([...(before?.files.keys() ?? []), ...visible])
-	if (paths.size + ignored.size > MAX_PATHS)
-		throw new Error('Workspace snapshot path limit reached.')
+	if (paths.size + ignored.size > MAX_PATHS) throw new WorkspaceTooLargeError()
 
 	const files = new Map<string, WorkspaceFile>()
 	let bytes = 0

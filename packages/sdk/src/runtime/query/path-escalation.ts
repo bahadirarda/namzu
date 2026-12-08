@@ -18,10 +18,14 @@
  * file tools' one declared argument to the paths a shell line names.
  */
 
-import { lstat } from 'node:fs/promises'
+import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, parse, posix, relative, resolve, sep, win32 } from 'node:path'
 
+import {
+	powershellPathOperands,
+	powershellPathProblem,
+} from '../../authorization/powershell-readonly.js'
 import { isPersonOnlyProtectedPath, isProtectedPath } from '../../authorization/protected-paths.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
 import { dangerousRemoval } from '../../authorization/removal.js'
@@ -33,6 +37,12 @@ import {
 } from '../../authorization/top-level-entries.js'
 import { resolveNamzuHome } from '../../session/home.js'
 import { canonicalize, expandHomePath, pathOutsideRoots } from '../../tools/paths.js'
+import { hostPowerShell } from '../../tools/powershell-shell.js'
+import {
+	isWithinWindows,
+	usesWindowsPaths,
+	windowsRelativeWithin,
+} from '../../tools/windows-path.js'
 import { isEntityId } from '../../utils/id.js'
 
 /** What the escalation records carry. */
@@ -154,7 +164,9 @@ function protectedScope(absolute: string, roots: readonly string[]): string {
 	for (const root of roots) {
 		const base = resolve(root)
 		if (isProtectedPath(base) && !isManagedWorktreeRoot(base)) continue
-		const below = relative(base, absolute)
+		const below = usesWindowsPaths()
+			? (windowsRelativeWithin(base, absolute) ?? '')
+			: relative(base, absolute)
 		if (below === '' || below.startsWith('..') || isAbsolute(below)) continue
 		if (best === undefined || below.length < best.length) best = below
 	}
@@ -339,6 +351,147 @@ function settle(
 	return spelledOut ? { path: spelled, resolved: true } : { path: spelled }
 }
 
+/** Whether a path segment holds a glob character (`*`, `?`, a class, or an extglob group). */
+function holdsGlob(segment: string): boolean {
+	return /[*?[]|[@+!]\(/.test(segment)
+}
+
+/** Whether a glob segment can match the name `..` (`.*`, `..?`, `.[.]`): older shells let a leading dot match it. */
+function globCanMatchParent(segment: string): boolean {
+	if (!segment.startsWith('.') || !holdsGlob(segment)) return false
+	let source = ''
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i] as string
+		if (c === '*') source += '.*'
+		else if (c === '?') source += '.'
+		else if (c === '[') {
+			const end = segment.indexOf(']', i + 2)
+			if (end < 0) return true
+			const body = segment.slice(i + 1, end)
+			source += `[${body.startsWith('!') ? `^${body.slice(1)}` : body}]`
+			i = end
+		} else if (/[@+!]/.test(c) && segment[i + 1] === '(') return true
+		else source += c.replace(/[\\^$.|+(){}]/g, '\\$&')
+	}
+	try {
+		return new RegExp(`^${source}$`).test('..')
+	} catch {
+		return true
+	}
+}
+
+/**
+ * Whether a path climbs with `..` after a segment that holds a glob character, or holds a glob segment
+ * that may match `..` itself. A wildcard can match a link, so `src/*\/..` is not the folder `src`: folding the
+ * `..` away before the wildcard is expanded says nothing about where the path leads. Read as outside.
+ */
+export function climbsAfterGlob(path: string): boolean {
+	const segments = path.split('/')
+	const at = segments.findIndex(holdsGlob)
+	if (at < 0) return false
+	return segments.some((segment, i) => (i > at && segment === '..') || globCanMatchParent(segment))
+}
+
+/**
+ * Whether a path steps `..` out of a folder that is a link. The shell takes `..` from the folder the link
+ * leads to, not from the folder that holds the link, so folding `lnk/..` away lexically names the wrong place.
+ * Read as outside, whatever the link points at.
+ */
+async function climbsOutOfLink(from: string, path: string): Promise<boolean> {
+	const segments = path.split('/')
+	const last = segments.lastIndexOf('..')
+	let here = isAbsolute(path) ? sep : from
+	for (let i = 0; i < last; i++) {
+		const segment = segments[i] as string
+		if (segment === '' || segment === '.') continue
+		if (segment === '..') {
+			here = dirname(here)
+			continue
+		}
+		here = resolve(here, segment)
+		try {
+			if ((await lstat(here)).isSymbolicLink()) return true
+		} catch {
+			// A name that does not exist is not a link.
+		}
+	}
+	return false
+}
+
+/** A pattern for one glob segment; an extglob group matches any name, which is the cautious reading. */
+function segmentPattern(segment: string): RegExp {
+	let source = ''
+	for (let i = 0; i < segment.length; i++) {
+		const c = segment[i] as string
+		if (c === '*') source += '.*'
+		else if (c === '?') source += '.'
+		else if (c === '[') {
+			const end = segment.indexOf(']', i + 2)
+			if (end < 0) return /^.*$/s
+			const body = segment.slice(i + 1, end)
+			source += `[${body.startsWith('!') ? `^${body.slice(1)}` : body}]`
+			i = end
+		} else if (/[@+!]/.test(c) && segment[i + 1] === '(') return /^.*$/s
+		else source += c.replace(/[\\^$.|+(){}]/g, '\\$&')
+	}
+	try {
+		return new RegExp(`^${source}$`, 's')
+	} catch {
+		return /^.*$/s
+	}
+}
+
+/**
+ * The names a glob path matches that are links leading out of the roots. `beforeGlob` stops at the first
+ * wildcard, so `l*\/passwd` looks like the folder it starts in; the wildcard can match a link, and the
+ * shell then reads through it. Walks the matches on disk (bounded) and reports the first link that leaves.
+ */
+async function globLinkEscape(
+	roots: readonly string[],
+	candidate: string,
+): Promise<string | undefined> {
+	const segments = candidate.split(sep)
+	const first = segments.findIndex(holdsGlob)
+	if (first < 0) return undefined
+	let frontier = [segments.slice(0, first).join(sep) || sep]
+	for (let i = first; i < segments.length; i++) {
+		const segment = segments[i] as string
+		const next: string[] = []
+		if (segment === '' || segment === '.') {
+			continue
+		}
+		if (holdsGlob(segment)) {
+			const pattern = segmentPattern(segment)
+			for (const dir of frontier) {
+				let names: string[]
+				try {
+					names = await readdir(dir)
+				} catch {
+					continue
+				}
+				for (const name of names.slice(0, 2000)) {
+					if (name.startsWith('.') && !segment.startsWith('.')) continue
+					if (pattern.test(name)) next.push(resolve(dir, name))
+				}
+			}
+		} else {
+			for (const dir of frontier) next.push(resolve(dir, segment))
+		}
+		frontier = next.slice(0, 512)
+		for (const entry of frontier) {
+			try {
+				if ((await lstat(entry)).isSymbolicLink()) {
+					const reached = await pathOutsideRoots(roots, entry)
+					if (reached !== undefined) return reached
+				}
+			} catch {
+				// A name that does not exist leads nowhere.
+			}
+		}
+	}
+	return undefined
+}
+
 /** The part of a glob path before the first segment that holds a glob character. */
 export function beforeGlob(path: string): string {
 	const at = path.search(/[*?[]/)
@@ -383,7 +536,7 @@ const SCRIPT_PROGRAMS =
 	/^(?:powershell|pwsh|cmd)(?:\.exe)?$|^(?:python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)(?:\.exe)?$/i
 /** A word of a script that writes, copies, moves or opens for write. */
 const SCRIPT_WRITE =
-	/set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|clear-content|tee-object|writealltext|writealllines|appendalltext|writefile|appendfile|copyfile|rename|\bwrite|\bcopy|\bmove|\bmv\b|\bcp\b|\becho\b|>/i
+	/set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|clear-content|remove-item|set-itemproperty|new-itemproperty|export-\w+|tee-object|writealltext|writealllines|appendalltext|writefile|appendfile|copyfile|rename|\bwrite|\bcopy|\bmove|\bmv\b|\bcp\b|\becho\b|\b(?:sc|ac|ni|mi|cpi|rni|ri|rm|del|erase|rd|rmdir|tee|sp|clc|iwr|invoke-webrequest|curl|wget)\b|-outfile|>/i
 
 /**
  * Whether a script calls `open(path, mode)` with a mode that is not a plain read. `open(path)` and
@@ -422,9 +575,7 @@ function scriptedPersonOnlyPaths(
 		}
 		for (const word of arg.value.split(/["'\s;,=()|<>&]+/)) {
 			if (word === '' || !/[\\/.]/.test(word)) continue
-			const spelled = expandHomePath(
-				word.replace(/^\$(?:env:)?(?:\{)?(?:HOME|USERPROFILE)(?:\})?/i, '~'),
-			)
+			const spelled = expandHomePath(word.replace(/^\$\{?(?:env:)?(?:HOME|USERPROFILE)\}?/i, '~'))
 			if (isPersonOnlyProtectedPath(spelled, { roots }))
 				found.push(resolve(roots[0] ?? home, spelled))
 		}
@@ -540,6 +691,10 @@ export async function shellEscalations(
 					}
 				}
 				if (!context.reviewOutside) continue
+				if (climbsAfterGlob(spelled)) {
+					outside.add(spelled)
+					continue
+				}
 				if (unresolved) {
 					// A write whose target is decided at runtime cannot be checked; a
 					// read of one is left alone. The exception is a read through
@@ -565,6 +720,15 @@ export async function shellEscalations(
 					outside.add(spelled)
 					continue
 				}
+				if (!isAbsolute(base) || spelled.includes('..')) {
+					const froms = isAbsolute(base) ? [cwd] : starts
+					let linked = false
+					for (const from of froms) if (await climbsOutOfLink(from, base)) linked = true
+					if (linked) {
+						outside.add(spelled)
+						continue
+					}
+				}
 				for (const candidate of absolutes) {
 					if (
 						madeHere.some((link) => candidate === link || candidate.startsWith(`${link}${sep}`))
@@ -574,6 +738,10 @@ export async function shellEscalations(
 					}
 					const reached = await pathOutsideRoots(context.roots, beforeGlob(candidate))
 					if (reached !== undefined) outside.add(reached)
+					else {
+						const linked = await globLinkEscape(context.roots, candidate)
+						if (linked !== undefined) outside.add(linked)
+					}
 				}
 			}
 		}
@@ -612,4 +780,88 @@ export async function shellEscalations(
 		protectedPaths: [...protectedPaths],
 		...(removal !== undefined ? { dangerousRemoval: removal } : {}),
 	}
+}
+
+/**
+ * What a PowerShell line reaches: the path operands of the commands the reader
+ * knows, compared with the turn's roots. A path the reader refuses to take
+ * literally (a network or provider path) is reported as outside, so it asks.
+ */
+export async function powershellEscalations(
+	line: string,
+	context: PathEscalationContext & {
+		readonly edition?: '5.1' | '7'
+		/** The operating system the line runs on; this host's unless a test says otherwise. */
+		readonly platform?: NodeJS.Platform
+	},
+): Promise<PathEscalations> {
+	const outside = new Set<string>()
+	// A line that writes and names a person-only place (`Set-Content $PROFILE …`, `Add-Content
+	// ~\.ssh\config …`, `… > $HOME\.ssh\authorized_keys`) is reported whatever the roots are: no mode may
+	// approve it, and the path reader cannot see through a variable, so the text is read as it stands.
+	const protectedPaths = [
+		...new Set(scriptedPersonOnlyPaths('powershell', [{ value: line }], homedir(), context.roots)),
+	]
+	if (!context.reviewOutside) return { outsidePaths: [], protectedPaths }
+	const cwd = context.cwd ?? context.roots[0]
+	if (cwd === undefined) return { outsidePaths: [], protectedPaths }
+	const platform = context.platform ?? process.platform
+	const windows = platform === 'win32'
+	const here = platform === process.platform
+	// `..` segments are folded away before the comparison, by the rules of the system the line runs on:
+	// `C:\a\..\..\x` is a path above `C:\a`, and a Windows path is compared without regard to case.
+	const rules = windows ? win32 : posix
+	const inside = (root: string, path: string): boolean => {
+		// This host's Windows paths are compared by their canonical spelling (8.3 aliases, case).
+		if (windows && here && usesWindowsPaths()) return isWithinWindows(root, path)
+		const rel = rules.relative(rules.resolve(root), path)
+		return rel === '' || (!rel.startsWith('..') && !rules.isAbsolute(rel))
+	}
+	for (const operand of powershellPathOperands(line, {
+		edition: context.edition ?? (hostPowerShell()?.powershellEdition === '7' ? '7' : '5.1'),
+		windows,
+	})) {
+		// A path that starts with a variable leads wherever the variable says at run time.
+		if (operand.includes('$') || powershellPathProblem(operand, true) !== undefined) {
+			outside.add(operand)
+			continue
+		}
+		// PowerShell reads `~` as the home folder when a separator or nothing follows it, either separator.
+		const homeSpelled = /^~(?:[\\/]|$)/u.test(operand)
+		if (homeSpelled && !here) {
+			// The home folder of another system is not known here.
+			outside.add(operand)
+			continue
+		}
+		const spelled = homeSpelled ? rules.join(homedir(), operand.slice(1)) : operand
+		// PowerShell on a POSIX system reads a backslash as a separator in a path as well.
+		const written = windows ? spelled : spelled.replace(/\\/gu, '/')
+		// A `..` after a wildcard segment climbs out of every folder the wildcard matches, so it cannot be
+		// folded away before the wildcard is expanded: the path is read as reaching outside.
+		const parts = written.split(/[\\/]/u)
+		const wild = parts.findIndex((part) => /[*?[]/u.test(part))
+		if (wild >= 0 && parts.slice(wild + 1).includes('..')) {
+			outside.add(operand)
+			continue
+		}
+		const driveOnPosix = !windows && /^[A-Za-z]:[\\/]/u.test(spelled)
+		if (driveOnPosix) {
+			outside.add(operand)
+			continue
+		}
+		const absolute = rules.isAbsolute(written)
+			? rules.resolve(beforeGlob(written))
+			: rules.resolve(cwd, beforeGlob(written))
+		if (context.roots.length > 0 && !context.roots.some((root) => inside(root, absolute))) {
+			outside.add(absolute)
+			continue
+		}
+		// The roots hold the path as written; where the file system is this host's, the same check the
+		// file tools run decides again, symlinks included.
+		if (here) {
+			const reached = await pathOutsideRoots(context.roots, absolute)
+			if (reached !== undefined) outside.add(reached)
+		}
+	}
+	return { outsidePaths: [...outside], protectedPaths }
 }

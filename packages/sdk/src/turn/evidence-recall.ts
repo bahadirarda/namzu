@@ -15,7 +15,11 @@ import { evidenceRecordedAt } from '../utils/evidence-time.js'
 import { evidenceTokenKey, evidenceTokens, isEvidenceToken } from '../utils/evidence-tokens.js'
 import { isEntityId } from '../utils/id.js'
 import { type Logger, resolveLogger } from '../utils/logger.js'
-import { createEvidenceQueryResolver } from './evidence-query.js'
+import {
+	EVIDENCE_PLAN_TIMEOUT_MS,
+	EvidencePlanTimeout,
+	createEvidenceQueryResolver,
+} from './evidence-query.js'
 import { ANSWER_FROM_VISIBLE_HISTORY, historyContentShed } from './history-shed.js'
 import { PreparationContextError } from './preparation-context-error.js'
 
@@ -85,6 +89,20 @@ export interface EvidenceRecallOptions {
 	readonly query?: string
 	/** Resolve references through one turn-metered preparation call per operator input. Default false. */
 	readonly resolveQuery?: boolean
+	/**
+	 * With `resolveQuery`: the model of the turn's provider the planning
+	 * request runs on, typically a small fast one. It shares the planning time
+	 * limit. Absent or resolving to `undefined`: the turn's own model.
+	 */
+	readonly resolveQueryModel?: (
+		signal: AbortSignal,
+	) => Promise<string | undefined> | string | undefined
+	/**
+	 * With `resolveQuery`: how long the planning request may take, in
+	 * milliseconds. Past it the request ends and the turn goes on without the
+	 * recalled evidence. Default 1,500; maximum 10,000.
+	 */
+	readonly planningTimeoutMs?: number
 	/**
 	 * Keep the passages found in the conversation instead of showing them for
 	 * one request. A passage is recorded once, as an entry under the key
@@ -621,8 +639,25 @@ export function createScopedEvidenceRecallStep(
 	const fallbackQuery = options.query
 	const record = options.record === true
 	const sessionMaxChars = bounded(options.sessionMaxChars ?? 24_000, 1_000_000, 'sessionMaxChars')
-	const resolveQuery = createEvidenceQueryResolver()
+	const planningTimeoutMs = bounded(
+		options.planningTimeoutMs ?? EVIDENCE_PLAN_TIMEOUT_MS,
+		10_000,
+		'planningTimeoutMs',
+	)
 	const log = resolveLogger(options.log)
+	const resolveQuery = createEvidenceQueryResolver({
+		timeoutMs: planningTimeoutMs,
+		...(options.resolveQueryModel ? { model: options.resolveQueryModel } : {}),
+		// The turn goes on without the passages; the line is what lets the cost be measured.
+		onTimeout: ({ timeoutMs, elapsedMs, model }) =>
+			log.info('History lookup planning timed out', {
+				'namzu.evidence.stage': 'query_planning',
+				'namzu.evidence.reason': 'planning_timeout',
+				'namzu.evidence.timeout_ms': timeoutMs,
+				'namzu.evidence.elapsed_ms': elapsedMs,
+				...(model ? { 'namzu.evidence.model': model } : {}),
+			}),
+	})
 	/**
 	 * One structured line for the operator when a lookup stage did not run; the
 	 * model reads only the fixed note. The line carries a reason code, never the
@@ -692,10 +727,13 @@ export function createScopedEvidenceRecallStep(
 			resolution = options.resolveQuery ? await resolveQuery(context, query) : undefined
 		} catch (error) {
 			signal?.throwIfAborted()
-			reportRejected('query_planning', error)
-			const note = availabilityNote('query_planning', 'failed', true, boundary.kind, shed)
+			// The time limit already wrote its own line (with the model and the time taken).
+			const timedOut = error instanceof EvidencePlanTimeout
+			if (!timedOut) reportRejected('query_planning', error)
+			const reason = timedOut ? 'timeout' : 'failed'
+			const note = availabilityNote('query_planning', reason, true, boundary.kind, shed)
 			if (charBudget <= note.length + 2 + headerText.length + 200)
-				throw unavailable(error, 'query_planning', 'failed', charBudget, boundary.kind, shed)
+				throw unavailable(error, 'query_planning', reason, charBudget, boundary.kind, shed)
 			// A rejected optional interpretation does not invalidate the original
 			// query. Keep its literal tokens and spend the existing retrieval budget.
 			planningFailure = { cause: error, note }

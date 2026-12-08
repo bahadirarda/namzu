@@ -170,6 +170,8 @@ export type ToolFacts =
 			readonly jobId?: string
 			/** The time limit, in milliseconds, whose end moved the command to the background. */
 			readonly timeLimitMs?: number
+			/** The shell the line is written for, when it is not the host's `bash`. */
+			readonly shell?: 'powershell'
 	  }
 	| {
 			readonly kind: 'read'

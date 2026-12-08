@@ -6,6 +6,7 @@ import './update-banner.css'
 const actionLabel: Record<UpdateBannerAction, string> = {
 	restart: 'Restart now',
 	retry: 'Try again',
+	'close-copies': 'Close it and update',
 	later: 'Later',
 }
 

@@ -2314,6 +2314,23 @@ const DECLARED: readonly SettingDescriptor[] = [
 
 	// Tools
 	d(
+		'tools.powershell',
+		'tools',
+		'PowerShell',
+		'Let Namzu run PowerShell commands, next to the shell it already uses. On by default on Windows, and off elsewhere, where the shell is already there.',
+		pick(
+			['auto', 'Automatic', 'On for Windows when PowerShell is found, off elsewhere.'],
+			['on', 'On', 'Offered wherever a PowerShell is found.'],
+			['off', 'Off', 'Namzu does not run PowerShell commands.'],
+		),
+		{
+			group: 'code-plugins',
+			keywords: ['PowerShell tool', 'pwsh', 'powershell', 'Windows shell'],
+			default: 'auto',
+			appliesWhen: 'next-conversation',
+		},
+	),
+	d(
 		'web.search',
 		'tools',
 		'Web search',

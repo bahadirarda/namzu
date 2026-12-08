@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 
+import { withoutBashStartup } from '../tools/bash-startup-env.js'
+
 /**
  * Git Bash children that the Windows process tree cannot reach.
  *
@@ -102,6 +104,8 @@ function killMsysTagged(shell: { readonly bash: string; readonly tag: string }):
 	].join(' ')
 	try {
 		execFileSync(shell.bash, ['-c', script], {
+			// The killer reads no startup file the environment names.
+			env: withoutBashStartup(process.env),
 			stdio: 'ignore',
 			windowsHide: true,
 			timeout: 5000,

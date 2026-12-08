@@ -132,7 +132,12 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'Code tools',
-			paths: ['codeAnalysis.enabled', 'semanticSearch.mode', 'imageGeneration.enabled'],
+			paths: [
+				'codeAnalysis.enabled',
+				'semanticSearch.mode',
+				'imageGeneration.enabled',
+				'tools.powershell',
+			],
 		},
 		{
 			heading: 'Helpers and teammates',

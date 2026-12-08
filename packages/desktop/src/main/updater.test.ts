@@ -61,11 +61,13 @@ function build(
 		now?: () => number
 		feedMayHoldNoRelease?: boolean
 		beforeHandover?: (version: string) => Promise<void>
-		quiesce?: () => Promise<{ holders: { pid: number; role: 'service' | 'app' }[] }>
+		quiesce?: (options: { closeCopies: boolean }) => Promise<{
+			holders: { pid: number; role: 'service' | 'app' | 'copy'; refused?: true }[]
+		}>
 		endHandover?: () => void
 		onBlocked?: (
 			version: string,
-			holders: { pid: number; role: 'service' | 'app' }[],
+			holders: { pid: number; role: 'service' | 'app' | 'copy' }[],
 		) => Promise<void>
 		failedAttempt?: { to: string; message?: string }
 		stage?: (file: string) => Promise<StageOutcome>
@@ -1277,12 +1279,45 @@ describe('the versioned layout', () => {
 		expect(controller.state).toMatchObject({ status: 'ready', staged: true })
 	})
 
+	it('offers to close another copy, and a press of that button asks the step to close it', async () => {
+		const asked: boolean[] = []
+		let left = true
+		const { controller, states } = await ready({
+			swap: async (): Promise<HandoverResult> => 'started',
+			quit: () => undefined,
+			quiesce: async ({ closeCopies }) => {
+				asked.push(closeCopies)
+				if (closeCopies) left = false
+				return { holders: left ? [{ pid: 35008, role: 'copy' }] : [] }
+			},
+		})
+		const first = await controller.install()
+		expect(first.ok).toBe(false)
+		const last = states.at(-1) as { error?: string; closable?: boolean }
+		expect(last.error).toContain('Another copy of Namzu is open (process number 35008)')
+		expect(last.closable).toBe(true)
+		await expect(controller.install({ closeCopies: true })).resolves.toEqual({ ok: true })
+		expect(asked).toEqual([false, true])
+	})
+
+	it('does not offer the button for a copy it was refused', async () => {
+		const { controller, states } = await ready({
+			swap: async (): Promise<HandoverResult> => 'started',
+			quit: () => undefined,
+			quiesce: async () => ({ holders: [{ pid: 35008, role: 'copy', refused: true }] }),
+		})
+		await controller.install({ closeCopies: true })
+		const last = states.at(-1) as { error?: string; closable?: boolean }
+		expect(last.closable).toBeUndefined()
+		expect(last.error).toContain('Close it yourself')
+	})
+
 	it('ends the hand-over note when a holder keeps the switch from happening, so the service may start again', async () => {
 		const endHandover = vi.fn()
 		const { controller } = await ready({
 			swap: async (): Promise<HandoverResult> => 'started',
 			quit: () => undefined,
-			quiesce: async () => ({ holders: [{ pid: 400, role: 'app' }] }),
+			quiesce: async () => ({ holders: [{ pid: 400, role: 'copy' }] }),
 			endHandover,
 		})
 		await controller.install()

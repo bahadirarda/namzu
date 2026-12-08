@@ -17,6 +17,7 @@ import { folderFilesCheck } from './checks/folder-files.js'
 import { hooksCheck } from './checks/hooks.js'
 import { builtInDoctorChecks } from './checks/index.js'
 import { keybindingsCheck } from './checks/keybindings.js'
+import { ripgrepCheck } from './checks/ripgrep.js'
 import { sessionExportCheck } from './checks/session-export.js'
 import {
 	type DoctorRegistry,
@@ -38,6 +39,7 @@ export function buildDoctorRegistry(config: NamzuCliConfig = {}): DoctorRegistry
 	registry.register(folderFilesCheck())
 	registry.register(keybindingsCheck())
 	registry.register(computerUseCheck())
+	registry.register(ripgrepCheck())
 	return registry
 }
 

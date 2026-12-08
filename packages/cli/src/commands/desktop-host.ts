@@ -935,7 +935,9 @@ function historyWork(
 			...(latest.type === 'tool_completed' && !latest.skipped && latest.toolName !== 'computer_use'
 				? { attachments: admitToolImageReferences(latest.attachments) }
 				: {}),
-			...(latest.type === 'tool_completed' && latest.toolName === 'bash' && latest.outputTruncated
+			...(latest.type === 'tool_completed' &&
+			(latest.toolName === 'bash' || latest.toolName === 'powershell') &&
+			latest.outputTruncated
 				? { outputClipped: true as const }
 				: {}),
 			...(durationMs === undefined ? {} : { durationMs }),
@@ -1979,7 +1981,7 @@ export function createDesktopHostExtensions(
 						record.type === 'tool_completed' &&
 						record.turnId === turnId &&
 						record.toolUseId === toolCallId &&
-						record.toolName === 'bash'
+						(record.toolName === 'bash' || record.toolName === 'powershell')
 					)
 						tool = record
 				}

@@ -88,6 +88,23 @@ export function nativeStatus(packageDir, root, target, host = { platform: proces
 	}
 }
 
+/** Where the ripgrep binary of a target sits in the staged CLI folder, with `/` separators. */
+export function ripgrepRequiredFile(target) {
+	return `node_modules/@vscode/ripgrep-${target.platform}-${target.arch}/bin/${target.platform === 'win32' ? 'rg.exe' : 'rg'}`
+}
+
+/**
+ * The ripgrep binary the search tools run, in a staged tree: the file of the platform package for
+ * the target. `path` is undefined when the tree has no such package or the package has no binary.
+ */
+export function stagedRipgrep(cliDir, target) {
+	const name = `@vscode/ripgrep-${target.platform}-${target.arch}`
+	const binary = target.platform === 'win32' ? 'rg.exe' : 'rg'
+	const dir = findPackage(name, cliDir, cliDir)
+	const path = dir ? join(dir, 'bin', binary) : undefined
+	return { name, binary, path: path && existsSync(path) ? path : undefined }
+}
+
 /**
  * Files the CLI loads by path, which no import of a specifier would find missing, relative to the
  * staged CLI folder. A name ending in `/` is a folder that must hold at least one entry.
@@ -292,6 +309,19 @@ export async function checkStagedCli({ cliDir, externals, target, host = { platf
 		// for the target, so a missing binding is a build that would ship without that feature.
 		for (const status of natives.values())
 			if (!status.hasTarget) failures.push(`${status.name} has no binary for ${target.platform}-${target.arch} (${status.detail}).`)
+
+		// The search tools run this file, so it has to be there for the target and, where this machine
+		// is the target, it has to run.
+		if (externals.includes('@vscode/ripgrep')) {
+			const rg = stagedRipgrep(cliDir, target)
+			if (!rg.path) failures.push(`${rg.name}/bin/${rg.binary} is not in the staged tree; the search tools would run in process.`)
+			else if (!crossTarget) {
+				const ran = await runToEnd(rg.path, ['--version'], options).catch((error) => ({ code: null, stdout: '', stderr: String(error.message) }))
+				report.ripgrep = ran.stdout.split('\n')[0].trim()
+				if (ran.code !== 0 || !ran.stdout.startsWith('ripgrep '))
+					failures.push(`${rg.name}/bin/${rg.binary} --version: exit ${ran.code}, stdout "${ran.stdout.trim().slice(0, 80)}", stderr "${ran.stderr.trim().slice(-300)}"`)
+			}
+		}
 
 		const kept = checkKeptPackageImports(cliDir)
 		report.keptPackagesScanned = kept.scanned

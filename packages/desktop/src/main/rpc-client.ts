@@ -1,4 +1,5 @@
 /** One owned CLI process per project. The renderer never sees this transport. */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -24,6 +25,11 @@ const MAX_FRAME = 8 * 1024 * 1024
 export const SLOW_AFTER_MS = 30_000
 /** After the slow state, how much longer before the request is given up. */
 const NOT_ANSWERING_AFTER_MS = 90_000
+
+/** Set while the engine is being woken, so the wake's own requests do not wait for the wake. */
+const waking = new AsyncLocalStorage<true>()
+/** Reads that only look at background work: they neither count as use nor wake a sleeping engine's owner. */
+const PASSIVE_METHODS: ReadonlySet<string> = new Set(['namzu/jobs/list', 'namzu/workflows/list'])
 
 /** The engine answered other things but not this one in time. Nothing was lost; asking again is safe. */
 export class EngineSlowError extends Error {
@@ -368,6 +374,12 @@ export class RuntimeClient extends EventEmitter {
 	/** When the engine last sent anything at all; a silent loop is the sign of a stuck engine. */
 	private lastInboundAt = 0
 	private readonly slowRequests = new Set<number>()
+	/** True from the moment the engine process is being put to sleep until it is woken or closed. */
+	private sleeping = false
+	private wakeRun?: Promise<void>
+	private waker?: () => Promise<void>
+	/** When the person or the app last used this engine; passive reads do not count. */
+	private activityAt = Date.now()
 	private readonly pending = new Map<
 		number,
 		{
@@ -653,11 +665,88 @@ export class RuntimeClient extends EventEmitter {
 			)
 		}
 	}
+	/** What to do right after a woken engine has initialised, before the request that woke it goes out. */
+	onWake(waker: () => Promise<void>): void {
+		this.waker = waker
+	}
+	isSleeping(): boolean {
+		return this.sleeping
+	}
+	/** Requests sent and not yet answered. */
+	pendingCount(): number {
+		return this.pending.size
+	}
+	/** The last time the engine was asked for something that is not a passive read, or spoke. */
+	lastActivityAt(): number {
+		return this.activityAt
+	}
+	/**
+	 * Stops the engine process and keeps this connection: the next request starts it again and
+	 * waits for it. Refused (false) while a request is open, so nothing in flight is cut off.
+	 * Nobody hears a `closed` event: to everything above, the connection is still there.
+	 */
+	async sleep(reason: 'idle' | 'cap' | 'memory' | 'restored' = 'idle'): Promise<boolean> {
+		if (this.sleeping || this.wakeRun || this.closed || !this.child || this.shutdown) return false
+		if (this.pending.size > 0) return false
+		this.sleeping = true
+		this.report('engine_stopped', { reason })
+		try {
+			await this.close()
+		} catch (error) {
+			// A process that would not stop is not asleep: it is closed the ordinary way, loudly.
+			this.sleeping = false
+			this.emit('closed', error instanceof Error ? error : new Error(String(error)))
+			throw error
+		}
+		return true
+	}
+	private wake(): Promise<void> {
+		this.wakeRun ??= waking.run(true, async () => {
+			try {
+				await this.shutdown?.catch(() => undefined)
+				if (!this.sleeping) throw new ExpectedRuntimeCloseError()
+				this.child = undefined
+				this.closed = false
+				this.expectedClose = false
+				this.processClosed = false
+				this.shutdown = undefined
+				this.partial = []
+				this.partialLength = 0
+				this.stderrBuffer = ''
+				this.diagnostic = ''
+				this.suppressed = undefined
+				this.exitReport = undefined
+				this.run = undefined
+				this.slowRequests.clear()
+				this.report('engine_woke')
+				await this.start()
+				this.sleeping = false
+				this.activityAt = Date.now()
+				await this.waker?.()
+			} catch (error) {
+				const failure = error instanceof Error ? error : new Error(String(error))
+				const retired = !this.sleeping
+				this.sleeping = false
+				if (!retired) {
+					// A start that failed said nothing while it was asleep: everyone hears of it now, once.
+					this.closed = false
+					this.fail(failure)
+				}
+				throw failure
+			} finally {
+				this.wakeRun = undefined
+			}
+		})
+		return this.wakeRun
+	}
 	request(
 		method: string,
 		params: Record<string, unknown> = {},
 		timeoutMs = 30_000,
 	): Promise<unknown> {
+		if ((this.sleeping || this.wakeRun) && !waking.getStore())
+			return (this.wakeRun ?? this.wake()).then(() => this.request(method, params, timeoutMs))
+		if (!PASSIVE_METHODS.has(method)) this.activityAt = Date.now()
 		const id = ++this.sequence
 		if (this.closed || !this.child) {
 			const error = this.expectedClose
@@ -752,6 +841,8 @@ export class RuntimeClient extends EventEmitter {
 				if (line) {
 					this.lastInboundAt = Date.now()
 					const frame = JSON.parse(line) as Record<string, unknown>
+					// Whatever the engine says of its own accord is use; the answer to a passive read is not.
+					if (typeof frame?.method === 'string') this.activityAt = this.lastInboundAt
 					if (!frame || frame.jsonrpc !== '2.0')
 						throw new Error(
 							'Namzu got a reply it couldn’t read, so the connection was reset. Try again.',
@@ -762,6 +853,7 @@ export class RuntimeClient extends EventEmitter {
 						if (entry) {
 							clearTimeout(entry.timer)
 							this.pending.delete(frame.id)
+							if (!PASSIVE_METHODS.has(entry.method)) this.activityAt = this.lastInboundAt
 							if (this.slowRequests.delete(frame.id)) this.emit('request-recovered')
 							if (frame.error) {
 								const error = new Error(
@@ -846,10 +938,16 @@ export class RuntimeClient extends EventEmitter {
 			this.closed = true
 			// While a start may still be retried on another engine, nobody hears of the failure yet.
 			if (this.quiet) this.suppressed = error
-			else this.emit('closed', error)
+			else if (!this.sleeping) this.emit('closed', error)
 		}
 	}
 	close(): Promise<void> {
+		if (this.sleeping && this.shutdown && !this.wakeRun) {
+			// Closed for good while asleep: it stays down, and nothing wakes it again.
+			this.sleeping = false
+			this.expectedClose = true
+			return this.shutdown
+		}
 		if (this.shutdown) return this.shutdown
 		if (!this.closed) this.expectedClose = true
 		this.fail(new ExpectedRuntimeCloseError(), true)

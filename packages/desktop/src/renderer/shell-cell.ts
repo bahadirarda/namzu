@@ -27,6 +27,8 @@ export interface ShellCellData {
 	timeLimitMs?: number
 	/** Output that is not text, in a sentence. */
 	notice?: string
+	/** The command is PowerShell, so it is drawn with PowerShell's prompt and colours. */
+	shell?: 'powershell'
 }
 
 /** Lines of a stream shown before "+N lines"; a failed command shows more. */

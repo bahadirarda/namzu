@@ -105,6 +105,11 @@ export function ignoredHint(ignoredDirectories: number): string {
 	return `(${plural(ignoredDirectories, 'ignored directory', 'ignored directories')} skipped by ignore rules; pass include_ignored: true to search ${ignoredDirectories === 1 ? 'it' : 'them'}.)`
 }
 
+/** Tells the model that an empty result hides files an ignore rule excluded that do match. */
+export function ignoredMatchHint(): string {
+	return '(Files that .gitignore or .ignore rules exclude do match; pass include_ignored: true to search them.)'
+}
+
 /** A walker written before the entry bound became a normal stop still throws this. */
 export function isEntryLimit(error: unknown): boolean {
 	return (error as { code?: unknown } | null)?.code === 'ERR_FILE_WALK_LIMIT'

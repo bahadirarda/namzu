@@ -17,6 +17,8 @@ prefix is added. Enumeration skips symlink entries; an authorized local root
 alias is resolved before traversal, and returned paths remain readable through
 that alias, including paths from explicitly added directories.
 
+On the host the files are found by the [bundled ripgrep](ripgrep.md) when it is installed, with the walk described here as the fallback and as the only enumerator inside a sandbox; the glob rule, the caps and the notices below are the same either way.
+
 Hidden files and directories are included in wildcard matches by default, in
 `glob` and `grep` alike. Pass `include_hidden: false` to leave them out; a
 dotfile named explicitly, such as `.env` or `.config/*.json`, still matches.

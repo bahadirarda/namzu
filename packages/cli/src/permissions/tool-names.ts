@@ -25,7 +25,7 @@ function registry(): ReadonlyMap<string, string> {
 	if (registered === undefined) {
 		const byKey = new Map<string, string>()
 		for (const tool of getBuiltinTools()) byKey.set(squash(tool.name), tool.name)
-		for (const name of [AGENT_TOOL_NAME, WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME]) {
+		for (const name of [AGENT_TOOL_NAME, WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME, 'powershell']) {
 			byKey.set(squash(name), name)
 		}
 		registered = byKey

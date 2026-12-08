@@ -38,6 +38,57 @@ describe('observed execution environment', () => {
 		expect(prompt).not.toMatch(/Ubuntu|macOS|zsh/)
 	})
 
+	it('names the PowerShell the tool runs in one line, only where it is offered', async () => {
+		const facts = await readEnvironmentFacts('/repo', now, {
+			...probe([null, null, null, null]),
+			powershell: () => '7',
+		})
+		expect(facts.powershell).toBe('7')
+		const prompt = composeEnvironmentPrompt(facts, { stable: true })
+		expect(prompt.split('\n').filter((line) => line.startsWith('Shells here:'))).toHaveLength(1)
+		expect(prompt).toContain('PowerShell 7')
+		// Not offered to a sandbox, nor when --tools leaves it out.
+		expect(
+			composeEnvironmentPrompt(
+				{ ...facts, boundary: { sandbox: { environment: 'test', enforced: [] } } as never },
+				{ stable: true },
+			),
+		).not.toContain('Shells here')
+		expect(composeEnvironmentPrompt({ ...facts, tools: ['bash'] }, { stable: true })).not.toContain(
+			'Shells here',
+		)
+		// Nothing where the tool is not offered (the POSIX default).
+		const none = await readEnvironmentFacts('/repo', now, {
+			...probe([null, null, null, null]),
+			powershell: () => undefined,
+		})
+		expect(composeEnvironmentPrompt(none, { stable: true })).not.toContain('Shells here')
+	})
+
+	it('names what the macOS system bash lacks, and says nothing on other hosts', async () => {
+		const mac = await readEnvironmentFacts('/repo', now, {
+			...probe(['true', 'main', '.git', '.git']),
+			osVersion: () => 'Darwin 25.1.0',
+			executionShell: () => ({ path: '/bin/bash', dialect: 'bash', source: 'bash' }),
+		})
+		const text = composeEnvironmentPrompt(mac, { stable: true })
+		expect(text).toContain('macOS system bash 3.2')
+		expect(text).toContain('no heredoc inside a command substitution')
+		expect(text).toContain('no associative arrays')
+		expect(text).toContain('no case-changing expansions')
+		const brew = await readEnvironmentFacts('/repo', now, {
+			...probe(['true', 'main', '.git', '.git']),
+			osVersion: () => 'Darwin 25.1.0',
+			executionShell: () => ({ path: '/opt/homebrew/bin/bash', dialect: 'bash', source: 'bash' }),
+		})
+		expect(composeEnvironmentPrompt(brew, { stable: true })).not.toContain('bash 3.2')
+		const linux = await readEnvironmentFacts('/repo', now, {
+			...probe(['true', 'main', '.git', '.git']),
+			executionShell: () => ({ path: '/bin/bash', dialect: 'bash', source: 'bash' }),
+		})
+		expect(composeEnvironmentPrompt(linux, { stable: true })).not.toContain('bash 3.2')
+	})
+
 	it('says where node comes from only when the user PATH has none', async () => {
 		const none = await readEnvironmentFacts('/repo', now, {
 			...probe([null, null, null, null]),

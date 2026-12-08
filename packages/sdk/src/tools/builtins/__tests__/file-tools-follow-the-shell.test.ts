@@ -13,12 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ToolContext } from '../../../types/tool/index.js'
 import { createFileReadTracker } from '../../file-read-tracker.js'
-import {
-	cwdMovedNotice,
-	cwdResetNotice,
-	forgetCarriedDirectories,
-	recordDirectory,
-} from '../bash-cwd.js'
+import { cwdResetNotice, forgetCarriedDirectories, recordDirectory } from '../bash-cwd.js'
 import { EditTool } from '../edit.js'
 import { GlobTool } from '../glob.js'
 import { ReadFileTool } from '../read-file.js'
@@ -64,11 +59,11 @@ function contextFor(base: string, extra: Partial<ToolContext> = {}): ToolContext
 async function shellEndedIn(
 	context: ToolContext,
 	endedIn: string,
-	command?: string,
+	_command?: string,
 ): Promise<string | undefined> {
 	const file = join(context.workingDirectory, `.capture-${Math.random().toString(36).slice(2)}`)
 	await writeFile(file, endedIn)
-	return recordDirectory(context.sessionId, file, context, undefined, command)
+	return recordDirectory(context.sessionId, file, context)
 }
 
 describe('relative paths follow the shell', () => {
@@ -143,14 +138,10 @@ describe('relative paths follow the shell', () => {
 })
 
 describe('the shell says where it moved', () => {
-	it('names the new and the old directory after a cd inside the roots', async () => {
+	it('says nothing after a cd inside the roots: a call starts where the last one ended', async () => {
 		const { main } = await repository()
 		const context = contextFor(main)
-		const notice = await shellEndedIn(context, join(main, 'sub'))
-		expect(notice).toBe(cwdMovedNotice(main, join(main, 'sub')))
-		expect(notice).toBe(
-			`Shell cwd is now ${join(main, 'sub')} (was ${main}). Relative paths in the shell and in the file tools resolve there until the next change.`,
-		)
+		expect(await shellEndedIn(context, join(main, 'sub'))).toBeUndefined()
 	})
 
 	it('says nothing when the command ended where it started', async () => {
@@ -183,54 +174,10 @@ describe('the shell says where it moved', () => {
 })
 
 describe('a cd to the folder the shell is already in', () => {
-	it.each([
-		['the folder spelled out', (here: string) => `cd ${here} && npm test`],
-		['the folder with a slash', (here: string) => `cd ${here}/ && npm test`],
-		['a dot', () => 'cd . && npm test'],
-		['a quoted folder', (here: string) => `cd "${here}"; npm test`],
-		['the folder alone', (here: string) => `cd ${here}`],
-	])('says so once, for %s', async (_why, line) => {
+	it('is not commented on', async () => {
 		const { main } = await repository()
 		const context = contextFor(main)
-		const notice = await shellEndedIn(context, main, line(main))
-		expect(notice).toBe(
-			`The shell was already in ${main}: a call starts where the last cd left it, so leave out a cd to it.`,
-		)
-	})
-
-	it('says it from the folder the last call left the shell in', async () => {
-		const { main } = await repository()
-		const context = contextFor(main)
-		await shellEndedIn(context, join(main, 'sub'))
-		const here = join(main, 'sub')
-		expect(await shellEndedIn(context, here, `cd ${here} && ls`)).toContain('already in')
-		// The session's start is not "here" any more, so a cd back to it is a move.
-		expect(await shellEndedIn(context, main, `cd ${main} && ls`)).toContain('Shell cwd is now')
-	})
-
-	it.each([
-		['another folder', (main: string) => `cd ${main}/sub && ls`],
-		['a relative folder', () => 'cd sub && ls'],
-		['no cd', () => 'ls'],
-		['a cd later in the line', (main: string) => `ls && cd ${main}`],
-		['a variable', () => 'cd "$PWD" && ls'],
-		['a substitution', () => 'cd $(pwd) && ls'],
-		['the previous folder', () => 'cd - && ls'],
-		['a home folder', () => 'cd ~ && ls'],
-		['a flag', (main: string) => `cd -P ${main} && ls`],
-		['two folders', (main: string) => `cd ${main} ${main} && ls`],
-	])('says nothing for %s', async (_why, line) => {
-		const { main } = await repository()
-		const context = contextFor(main)
-		expect(await shellEndedIn(context, main, line(main))).toBeUndefined()
-	})
-
-	it('says nothing when the line did move the shell', async () => {
-		const { main } = await repository()
-		const context = contextFor(main)
-		const notice = await shellEndedIn(context, join(main, 'sub'), `cd ${main} && cd sub`)
-		expect(notice).toContain('Shell cwd is now')
-		expect(notice).not.toContain('already in')
+		expect(await shellEndedIn(context, main, `cd ${main} && npm test`)).toBeUndefined()
 	})
 })
 
@@ -240,7 +187,7 @@ describe('a worktree of the repository, entered and left', () => {
 		const context = contextFor(main, { additionalDirectories: [wt] })
 		const notice = await shellEndedIn(context, wt)
 		expect(notice).toBe(
-			`${cwdMovedNotice(main, wt)} This is a linked worktree of the same repository, with its own files and branch: run commands from here and do not cd back to ${main}.`,
+			`This is a linked worktree of the same repository, with its own files and branch: run commands from here and do not cd back to ${main}.`,
 		)
 	})
 
@@ -249,17 +196,13 @@ describe('a worktree of the repository, entered and left', () => {
 		const context = contextFor(main, { additionalDirectories: [wt] })
 		await shellEndedIn(context, wt)
 		const notice = await shellEndedIn(context, main)
-		expect(notice).toBe(
-			`${cwdMovedNotice(wt, main)} This is the main checkout of the repository, left from a linked worktree.`,
-		)
+		expect(notice).toBe('This is the main checkout of the repository, left from a linked worktree.')
 	})
 
 	it('adds nothing for a move inside one checkout, or into an unrelated folder', async () => {
 		const { main } = await repository()
 		const context = contextFor(main)
-		expect(await shellEndedIn(context, join(main, 'sub'))).toBe(
-			cwdMovedNotice(main, join(main, 'sub')),
-		)
+		expect(await shellEndedIn(context, join(main, 'sub'))).toBeUndefined()
 	})
 
 	it('does not widen the roots: the sibling worktree stays outside until it is added', async () => {

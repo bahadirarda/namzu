@@ -184,7 +184,7 @@ smaller memory as the whole. Import its records, then move `index.json` aside.
 
 Files are written by atomic rename with mode `0600`; the directory is created
 `0700`. Operations take the same `operation.lock` as `DiskMemoryStore` (below),
-so the two never interleave on one directory. A rename writes the new file
+so the two never interleave on one directory. The lock's owner record is written when the lock is taken but not flushed to the disk: another process reads it through the page cache, and a record a power loss emptied is a lock with no readable owner, which is cleared after its grace period. A rename writes the new file
 before removing the old one, and an update's `updatedAt` is always later than
 the one it replaces — for a hand-written file, later than its modification
 time. A crash between the two writes leaves two files claiming one id, and the

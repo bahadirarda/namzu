@@ -21,6 +21,8 @@ export interface UpdateAttempt {
 	sessions?: number
 	/** Who kept the switch from happening, when the app itself found out (a number and a role each). */
 	holders?: Holder[]
+	/** Scheduled runs that were still going and ended for the switch; a count, nothing more. */
+	runsEnded?: number
 }
 
 export const updateAttemptFile = 'update-attempt.json'
@@ -64,6 +66,9 @@ export function readUpdateAttempt(dir: string): UpdateAttempt | undefined {
 			to: parsed.to,
 			at: parsed.at,
 			...(typeof parsed.sessions === 'number' ? { sessions: parsed.sessions } : {}),
+			...(typeof parsed.runsEnded === 'number' && parsed.runsEnded > 0
+				? { runsEnded: Math.floor(parsed.runsEnded) }
+				: {}),
 			...(parseHolders(parsed.holders).length > 0 ? { holders: parseHolders(parsed.holders) } : {}),
 		}
 	} catch {

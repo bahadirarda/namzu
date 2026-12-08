@@ -3,6 +3,11 @@ export { WriteFileTool } from './write-file.js'
 export { EditTool } from './edit.js'
 export { NotebookEditTool } from './notebook-edit.js'
 export { BashTool } from './bash.js'
+export {
+	POWERSHELL_TOOL_NAME,
+	PowerShellTool,
+	getPowerShellTools,
+} from './powershell.js'
 export { GlobTool } from './glob.js'
 export {
 	CODE_ANALYSIS_TOOL_NAME,

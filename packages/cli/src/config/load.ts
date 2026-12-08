@@ -1911,6 +1911,25 @@ const CONFIG_READERS: ConfigReaders = {
 		if (v === 'auto' || v === '12-hour' || v === '24-hour') return v
 		return invalidConfigValue(context, [], 'must be auto, 12-hour or 24-hour')
 	},
+	tools: (v, context) => {
+		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
+		for (const key of Object.keys(v)) {
+			if (key !== 'powershell')
+				return invalidConfigValue(
+					context,
+					[key],
+					'is not a known key; the only one is `powershell`',
+				)
+		}
+		if (
+			v.powershell !== undefined &&
+			v.powershell !== 'auto' &&
+			v.powershell !== 'on' &&
+			v.powershell !== 'off'
+		)
+			return invalidConfigValue(context, ['powershell'], 'must be `auto`, `on` or `off`')
+		return v.powershell === undefined ? {} : { powershell: v.powershell }
+	},
 	toolResultScreens: (v, context) => {
 		if (!Array.isArray(v)) {
 			return invalidConfigValue(context, [], 'must be a list of screen names')
@@ -3622,6 +3641,8 @@ export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	// carries scalars, and a screen is a list of names whose meaning belongs
 	// where a project's runs are reviewed.
 	toolResultScreens: undefined,
+	// Which tools are offered is a file decision (`NAMZU_POWERSHELL_TOOL` is read by the SDK itself).
+	tools: undefined,
 	// A strategy is a property of a project's runs, declared where they are reviewed.
 	compaction: 'NAMZU_AUTO_COMPACT_WINDOW',
 	memory: undefined,

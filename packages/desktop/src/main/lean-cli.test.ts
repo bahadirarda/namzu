@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -32,9 +40,13 @@ type Check = {
 		externals: string[]
 		target: Target
 		requiredFiles?: string[]
-	}) => Promise<{ failures: string[]; report: { notImported: string[] } }>
+	}) => Promise<{ failures: string[]; report: { notImported: string[]; ripgrep?: string } }>
 	missingFiles: (cliDir: string, files: string[]) => string[]
 	STAGED_CLI_FILES: string[]
+	stagedRipgrep: (
+		cliDir: string,
+		target: Target,
+	) => { name: string; binary: string; path: string | undefined }
 }
 const lean = (await import(
 	/* @vite-ignore */ new URL('../../scripts/lean-cli.mjs', import.meta.url).href
@@ -390,4 +402,94 @@ export const lazy = () => import('fakeext/sub.js')
 		})
 		expect(failures.join('\n')).toMatch(/fakeext/)
 	})
+})
+
+describe('the ripgrep the search tools run', () => {
+	const RG = ['@vscode/ripgrep']
+	const PLATFORMS = ['win32-x64', 'win32-arm64', 'linux-x64', 'darwin-arm64']
+
+	/** A staged CLI whose externals are the real ones, with the package layout @vscode/ripgrep 1.18 ships. */
+	function stagedWithRipgrep(): string {
+		const root = cliRoot({ dependencies: { '@vscode/ripgrep': '1.18.0' } })
+		write(
+			join(root, 'dist/bin.js'),
+			`if (process.argv.includes('--version')) { console.log('9.9.9'); process.exit(0) }
+import('node:readline').then(({ createInterface }) => { (async () => { for await (const line of createInterface({ input: process.stdin })) { const m = JSON.parse(line); process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } }) + '\\n') } })() })
+`,
+		)
+		write(join(root, 'dist/chunks/none.js'), 'export {}\n')
+		pkg(
+			root,
+			'@vscode/ripgrep',
+			{
+				type: 'module',
+				exports: { '.': { default: './lib/index.js' } },
+				optionalDependencies: Object.fromEntries(
+					PLATFORMS.map((name) => [`@vscode/ripgrep-${name}`, '1.18.0']),
+				),
+			},
+			{ 'lib/index.js': 'export const rgPath = "x"\n' },
+		)
+		for (const name of PLATFORMS) {
+			const [os, cpu] = name.split('-')
+			pkg(root, `@vscode/ripgrep-${name}`, { os: [os], cpu: [cpu] })
+		}
+		return root
+	}
+
+	it('keeps the binary package of the target and no other', () => {
+		const root = stagedWithRipgrep()
+		for (const name of PLATFORMS) {
+			const [platform, arch] = name.split('-') as [string, string]
+			const { keep } = lean.deriveKeepSet({ externals: RG, root, target: { platform, arch } })
+			const kept = [...keep.keys()].map((dir) => dir.slice(join(root, 'node_modules').length + 1))
+			expect(kept.sort()).toEqual(['@vscode/ripgrep', `@vscode/ripgrep-${name}`])
+		}
+	})
+
+	it('finds the binary of the target in a staged tree, named rg.exe on Windows', () => {
+		const root = stagedWithRipgrep()
+		write(join(root, 'node_modules/@vscode/ripgrep-win32-arm64/bin/rg.exe'), 'MZ')
+		write(join(root, 'node_modules/@vscode/ripgrep-linux-x64/bin/rg'), '#!/bin/sh\n')
+		expect(check.stagedRipgrep(root, { platform: 'win32', arch: 'arm64' }).path).toMatch(/rg\.exe$/)
+		expect(check.stagedRipgrep(root, { platform: 'linux', arch: 'x64' }).path).toMatch(/[\\/]rg$/)
+		expect(check.stagedRipgrep(root, { platform: 'win32', arch: 'x64' }).path).toBeUndefined()
+	})
+
+	it('fails a tree whose package for the target has no binary', async () => {
+		const root = stagedWithRipgrep()
+		const { failures } = await check.checkStagedCli({
+			cliDir: root,
+			externals: RG,
+			target: { platform: 'win32', arch: 'arm64' },
+		})
+		expect(failures.join('\n')).toContain(
+			'@vscode/ripgrep-win32-arm64/bin/rg.exe is not in the staged tree',
+		)
+	})
+
+	it.skipIf(process.platform === 'win32')(
+		'runs the binary when this machine is the target',
+		async () => {
+			const root = stagedWithRipgrep()
+			const target = { platform: process.platform, arch: process.arch }
+			const dir = join(root, 'node_modules', `@vscode/ripgrep-${target.platform}-${target.arch}`)
+			pkg(root, `@vscode/ripgrep-${target.platform}-${target.arch}`, {
+				os: [target.platform],
+				cpu: [target.arch],
+			})
+			write(join(dir, 'bin/rg'), '#!/bin/sh\necho "ripgrep 15.0.0"\n')
+			chmodSync(join(dir, 'bin/rg'), 0o755)
+			const { failures, report } = await check.checkStagedCli({
+				cliDir: root,
+				externals: RG,
+				target,
+			})
+			expect(failures.filter((failure) => failure.includes('ripgrep'))).toEqual([])
+			expect(report.ripgrep).toBe('ripgrep 15.0.0')
+			write(join(dir, 'bin/rg'), '#!/bin/sh\nexit 3\n')
+			const broken = await check.checkStagedCli({ cliDir: root, externals: RG, target })
+			expect(broken.failures.join('\n')).toMatch(/bin\/rg --version: exit 3/)
+		},
+	)
 })

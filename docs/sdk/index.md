@@ -85,6 +85,7 @@ The kernel.
 * [Container-tier egress](sandbox-egress.md) - The internal-network topology that makes the docker tier's allowlist a kernel boundary rather than a proxy environment variable, the two images to build, the reach a sandbox keeps, and what is stated rather than measured.
 * [Zen and Zen Go](zen.md) - Native model protocol routing, conversation attribution, validated reasoning replay and catalogue limits.
 * [Bounded file discovery](file-discovery.md) - Explicit glob scope, incremental sandbox enumeration and recoverable incomplete results.
+* [The bundled ripgrep](ripgrep.md) - The ripgrep that ships with Namzu: how it is found, what grep and glob do with it, the in-process fallback and `rg` in a shell.
 * [File tools - reads, edits and searches](file-tool-limits.md) - The read size and token caps, the read-before-edit rule, grep output modes and paging, and the combined result budget for one assistant message.
 * [Handing a file to the person](present-file.md) - The present_file tool: the roots and file checks, the refusals, the shared fact, and the terminal row and desktop card.
 * [The notification tool](push-notification.md) - The push_notification tool: when it is offered, the one-line message, the one-a-minute pace, and the tui.notifications setting that allows it.
@@ -105,6 +106,7 @@ The kernel.
 * [Hook events](hooks.md) - The events the kernel fires for extensions and shell hooks (`turn_start`, `turn_end`, `session_start`, …), what each carries, which can answer with a verdict, the exit codes and JSON a shell hook answers with, and the limits on what a hook may decide.
 * [Skills and allowed-tools](skills.md) - Loading a SKILL.md through the skill tool, the directory a host tells the model a skill's files are in, and allowed-tools as a turn-scoped pre-approval that never narrows the tool set.
 * [The bash tool](bash-tool.md) - Which shell the bash tool runs a command in, on the host and in a sandbox, and how the permission rules follow that choice.
+* [The PowerShell tool](powershell-tool.md) - The powershell tool: where it is offered, how a command runs, what a rule can read of it and what is always refused.
 * [The Python runtime](document-runtime.md) - How the engine finds (a file check, nothing started), checks on request and exposes the Python that comes with Namzu.
 * [The monitor tool](monitor-tool.md) - The opt-in monitor tool: each stdout line of a long-running command, or each frame of a WebSocket, becomes an event the model reads while it works, batched and rationed, with an expiry, events steered onto tool results, and a turn that stays open for a monitor it owns.
 * [Liveness of running work](liveness.md) - Where a background job is, when it last wrote and whether its process is still there; the progressing, waiting, stalled, dead and finished verdict and its thresholds; the line every status read prints; the time on job and monitor notices.

@@ -111,7 +111,7 @@ export function updateDialogModel(state: UpdateState): UpdateDialogModel | undef
 	}
 }
 
-export type UpdateBannerAction = 'restart' | 'retry' | 'later'
+export type UpdateBannerAction = 'restart' | 'retry' | 'later' | 'close-copies'
 
 export interface UpdateBannerModel {
 	/** One line. */
@@ -127,7 +127,11 @@ export function updateBannerModel(state: UpdateState): UpdateBannerModel | undef
 	if (state.status === 'installing' && state.phase === 'restarting')
 		return { text: 'Restarting to update…', actions: [] }
 	if (state.status !== 'ready') return undefined
-	if (state.error) return { text: state.error, actions: ['retry', 'later'] }
+	if (state.error)
+		return {
+			text: state.error,
+			actions: state.closable ? ['close-copies', 'retry', 'later'] : ['retry', 'later'],
+		}
 	if (state.waiting) return { text: waitingBody(state.waiting), actions: ['later'] }
 	return {
 		text: `Namzu ${state.version} is ready. Restart to update.`,
