@@ -126,6 +126,7 @@ export { NotebookEditTool } from './tools/builtins/notebook-edit.js'
 export {
 	BashTool,
 	type ExecHostShellProgress,
+	type SpilledStream,
 	SANDBOX_ESCAPE_NOT_APPROVED,
 	backgroundTasksDisabled,
 	execHostShell,

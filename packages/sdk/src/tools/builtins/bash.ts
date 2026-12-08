@@ -97,7 +97,7 @@ function describeStreamBytes(bytes: number): string {
 }
 
 /** A stream that outgrew the in-memory limit and went on into a file. */
-interface SpilledStream {
+export interface SpilledStream {
 	stream: 'stdout' | 'stderr'
 	path: string
 	/** Bytes written to the file: everything the stream printed, up to the stop. */
