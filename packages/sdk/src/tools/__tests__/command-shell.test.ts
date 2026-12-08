@@ -158,15 +158,29 @@ describe('the spawn', () => {
 		)
 		expect(spawned.file).toBe('/usr/bin/bash')
 		expect(spawned.args).toEqual(['-c', 'git status'])
-		expect(spawned.env).toEqual({ PATH: '/usr/bin', KEEP: '1', GIT_EDITOR: 'true' })
+		expect(spawned.env).toEqual({
+			PATH: '/usr/bin',
+			KEEP: '1',
+			GIT_EDITOR: 'true',
+			GIT_TERMINAL_PROMPT: '0',
+			GCM_INTERACTIVE: 'never',
+			SSH_ASKPASS_REQUIRE: 'never',
+			GH_PROMPT_DISABLED: '1',
+		})
 	})
 
-	it('runs /bin/sh -c with the environment untouched where there is no bash', () => {
+	it('runs /bin/sh -c with the environment as given, plus the no-prompt variables, where there is no bash', () => {
 		const spawned = hostShellSpawn('git status', { BASH_ENV: '/tmp/x' }, NO_BASH)
 		expect(spawned).toEqual({
 			file: '/bin/sh',
 			args: ['-c', 'git status'],
-			env: { BASH_ENV: '/tmp/x' },
+			env: {
+				BASH_ENV: '/tmp/x',
+				GIT_TERMINAL_PROMPT: '0',
+				GCM_INTERACTIVE: 'never',
+				SSH_ASKPASS_REQUIRE: 'never',
+				GH_PROMPT_DISABLED: '1',
+			},
 		})
 	})
 
@@ -205,6 +219,59 @@ function hostContext(env: Record<string, string> = {}): ToolContext {
 		log: () => {},
 	} as unknown as ToolContext
 }
+
+describe('commands never wait for a person', () => {
+	const quiet = {
+		GIT_TERMINAL_PROMPT: '0',
+		GCM_INTERACTIVE: 'never',
+		SSH_ASKPASS_REQUIRE: 'never',
+		GH_PROMPT_DISABLED: '1',
+	}
+	const bash: CommandShell = { path: '/bin/bash', dialect: 'bash', source: 'bash' }
+
+	it('adds the four variables to a bash command, with no ask-pass program of its own', () => {
+		const spawned = hostShellSpawn('git fetch', { PATH: '/usr/bin' }, bash)
+		expect(spawned.env).toMatchObject(quiet)
+		expect(spawned.env.GIT_EDITOR).toBe('true')
+		expect(spawned.env).not.toHaveProperty('GIT_ASKPASS')
+	})
+
+	it('adds them for the other shells too', () => {
+		expect(
+			hostShellSpawn('x', {}, { path: undefined, dialect: 'cmd', source: 'platform' }).env,
+		).toMatchObject(quiet)
+		expect(
+			hostShellSpawn(
+				'x',
+				{},
+				{ path: '/usr/bin/pwsh', dialect: 'cmd', source: 'platform', powershell: true },
+			).env,
+		).toMatchObject(quiet)
+	})
+
+	it('keeps a value the person set, and leaves their GIT_ASKPASS alone', () => {
+		const spawned = hostShellSpawn(
+			'git pull',
+			{ GIT_TERMINAL_PROMPT: '1', SSH_ASKPASS_REQUIRE: 'force', GIT_ASKPASS: '/me/askpass' },
+			bash,
+		)
+		expect(spawned.env.GIT_TERMINAL_PROMPT).toBe('1')
+		expect(spawned.env.SSH_ASKPASS_REQUIRE).toBe('force')
+		expect(spawned.env.GIT_ASKPASS).toBe('/me/askpass')
+		expect(spawned.env.GCM_INTERACTIVE).toBe('never')
+	})
+
+	it('still strips BASH_ENV and exported functions', () => {
+		const spawned = hostShellSpawn(
+			'git status',
+			{ BASH_ENV: '/x', 'BASH_FUNC_git%%': '() { :; }' },
+			bash,
+		)
+		expect(spawned.env).not.toHaveProperty('BASH_ENV')
+		expect(spawned.env).not.toHaveProperty('BASH_FUNC_git%%')
+		expect(spawned.env).toMatchObject(quiet)
+	})
+})
 
 describe('the bash tool', () => {
 	it.skipIf(!hasBash)('spawns bash on a host that has it', async () => {

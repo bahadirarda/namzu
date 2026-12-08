@@ -20,6 +20,7 @@ import type { ToolProgressDetails } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
 import { subscribeToAbort } from '../../utils/abort.js'
 import { readPositiveIntEnv } from '../../utils/env.js'
+import { startLoginPathRead, withLoginPath } from '../../utils/login-path.js'
 import { withNodeOnPath } from '../../utils/node-on-path.js'
 import { withPythonRuntime } from '../../utils/python-on-path.js'
 import {
@@ -36,7 +37,7 @@ import {
 } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
 import { scrubInheritedEnv, withheldEnvNoticeText } from '../env-scrub.js'
-import { withSafeGitConfig } from '../git-config-env.js'
+import { withNonInteractiveEnv, withSafeGitConfig } from '../git-config-env.js'
 import { createHostOutputDecoder } from '../host-output.js'
 import { ShellOutputWindow } from '../shell-output-window.js'
 import { looksBinary, windowText } from '../text-window.js'
@@ -1046,6 +1047,12 @@ const BashToolBase = defineTool({
 		// Found once per process by a file check (a valid runtime.json and the interpreter file), no
 		// process is started and nothing is timed: a runtime that is present goes on PATH, as any
 		// bundled runtime does. A machine without the runtime changes nothing.
+		// The person's login PATH (version managers, Homebrew) is read once per process by a short
+		// background shell; the first command waits for it at most the read's own limit.
+		// A test run is hermetic and never asks the machine's shell.
+		if (process.env.VITEST === undefined) {
+			await startLoginPathRead({ debug: (message) => context.log('info', message) })
+		}
 		const pythonChecking = startPythonRuntimeCheck()
 		if (!pythonRuntimeChecked()) await pythonChecking
 		const pythonRuntime = presentPythonRuntime()
@@ -1071,14 +1078,16 @@ const BashToolBase = defineTool({
 					// Last: a folder the model wrote that looks like a repository must not
 					// get git to run the program its config names (see git-config-env.ts).
 					env: withSafeGitConfig(
-						appendDirsToPath(
-							withPythonRuntime(
-								withNodeOnPath({ ...inherited.env, ...context.env }),
-								pythonRuntime,
-								process.platform,
-								pythonLayer,
+						withNonInteractiveEnv(
+							appendDirsToPath(
+								withPythonRuntime(
+									withNodeOnPath(withLoginPath({ ...inherited.env, ...context.env })),
+									pythonRuntime,
+									process.platform,
+									pythonLayer,
+								),
+								context.pluginBinDirs?.() ?? [],
 							),
-							context.pluginBinDirs?.() ?? [],
 						),
 					),
 					maxBuffer: DEFAULT_BASH_MAX_BUFFER_BYTES,

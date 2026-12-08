@@ -16,7 +16,14 @@ describe('the POSIX shell spawn keeps git from opening an editor', () => {
 			posix,
 		)
 		expect(spawned.args).toEqual(['-c', 'git commit'])
-		expect(spawned.env).toEqual({ A: '1', GIT_EDITOR: 'true' })
+		expect(spawned.env).toEqual({
+			A: '1',
+			GIT_EDITOR: 'true',
+			GCM_INTERACTIVE: 'never',
+			GH_PROMPT_DISABLED: '1',
+			GIT_TERMINAL_PROMPT: '0',
+			SSH_ASKPASS_REQUIRE: 'never',
+		})
 	})
 
 	it.skipIf(process.platform === 'win32')(

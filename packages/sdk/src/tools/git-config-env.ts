@@ -141,3 +141,47 @@ function programName(command: string): string {
 export function isGitProgram(command: string): boolean {
 	return programName(command) === 'git'
 }
+
+/**
+ * Variables that keep a command a model runs from waiting on a person who is
+ * not there. A command has no keyboard, so a git that asks for a user name, a
+ * password or a key passphrase, or hands the question to a credential dialog
+ * nobody sees, would otherwise sit until the timeout.
+ *
+ * - `GIT_TERMINAL_PROMPT=0`: git fails instead of asking on the terminal.
+ * - `GCM_INTERACTIVE=never`: the credential manager fails instead of opening a
+ *   sign-in window.
+ * - `SSH_ASKPASS_REQUIRE=never`: ssh does not start an askpass program for a
+ *   passphrase.
+ * - `GH_PROMPT_DISABLED=1`: the GitHub command line fails instead of asking.
+ *
+ * A name the person's environment already sets keeps their value, and a
+ * `GIT_ASKPASS` they set is not touched (it is not in this list at all).
+ */
+export const NONINTERACTIVE_ENV: readonly (readonly [name: string, value: string])[] =
+	Object.freeze([
+		['GIT_TERMINAL_PROMPT', '0'] as const,
+		['GCM_INTERACTIVE', 'never'] as const,
+		['SSH_ASKPASS_REQUIRE', 'never'] as const,
+		['GH_PROMPT_DISABLED', '1'] as const,
+	])
+
+/**
+ * A copy of `env` with {@link NONINTERACTIVE_ENV} added for each name it does
+ * not already hold. Windows names are not case-sensitive, so a variable that
+ * differs only in case counts as set there. Never mutates its input.
+ */
+export function withNonInteractiveEnv<E extends Record<string, string | undefined>>(
+	env: E,
+	platform: NodeJS.Platform = process.platform,
+): E {
+	const out: Record<string, string | undefined> = { ...env }
+	for (const [name, value] of NONINTERACTIVE_ENV) {
+		const held =
+			platform === 'win32'
+				? Object.keys(out).some((k) => k.toUpperCase() === name && out[k] !== undefined)
+				: out[name] !== undefined
+		if (!held) out[name] = value
+	}
+	return out as E
+}

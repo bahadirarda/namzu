@@ -277,7 +277,14 @@ describe('the spawn', () => {
 		)
 		expect(spawned.file).toBe(PF_BASH)
 		expect(spawned.args).toEqual(['-c', 'git commit 2>/dev/null'])
-		expect(spawned.env).toEqual({ A: '1', GIT_EDITOR: 'true' })
+		expect(spawned.env).toEqual({
+			A: '1',
+			GIT_EDITOR: 'true',
+			GCM_INTERACTIVE: 'never',
+			GH_PROMPT_DISABLED: '1',
+			GIT_TERMINAL_PROMPT: '0',
+			SSH_ASKPASS_REQUIRE: 'never',
+		})
 	})
 
 	it('spawns hidden, not detached, with no input to wait for', () => {
@@ -288,6 +295,10 @@ describe('the spawn', () => {
 			// The tag is how a kill finds what the command forked.
 			env: {
 				GIT_EDITOR: 'true',
+				GCM_INTERACTIVE: 'never',
+				GH_PROMPT_DISABLED: '1',
+				GIT_TERMINAL_PROMPT: '0',
+				SSH_ASKPASS_REQUIRE: 'never',
 				NAMZU_STARTED_BY_SESSION: '1',
 				PYTHONIOENCODING: 'utf-8:surrogateescape',
 				PYTHONUTF8: '1',
@@ -318,7 +329,14 @@ describe('the spawn', () => {
 		expect(hostShellSpawn('ls 2>nul', { A: '1' }, posix)).toEqual({
 			file: '/usr/bin/bash',
 			args: ['-c', 'ls 2>nul'],
-			env: { A: '1', GIT_EDITOR: 'true' },
+			env: {
+				A: '1',
+				GIT_EDITOR: 'true',
+				GCM_INTERACTIVE: 'never',
+				GH_PROMPT_DISABLED: '1',
+				GIT_TERMINAL_PROMPT: '0',
+				SSH_ASKPASS_REQUIRE: 'never',
+			},
 		})
 	})
 })
