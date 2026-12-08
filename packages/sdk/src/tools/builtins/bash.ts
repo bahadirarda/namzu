@@ -59,6 +59,7 @@ import {
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
+import { bundledToolDirectories } from './ripgrep.js'
 import { creditShellReads } from './shell-read-credit.js'
 import {
 	cappedSignIn,
@@ -1379,7 +1380,7 @@ const BashToolBase = defineTool({
 									process.platform,
 									pythonLayer,
 								),
-								context.pluginBinDirs?.() ?? [],
+								[...(context.pluginBinDirs?.() ?? []), ...bundledToolDirectories()],
 							),
 						),
 					),

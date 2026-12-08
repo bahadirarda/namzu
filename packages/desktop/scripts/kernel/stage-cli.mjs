@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { STAGED_CLI_FILES, checkStagedCli } from '../check-staged-cli.mjs'
+import { STAGED_CLI_FILES, checkStagedCli, ripgrepRequiredFile } from '../check-staged-cli.mjs'
 import { leanCli, loadExternals, measure } from '../lean-cli.mjs'
 
 /**
@@ -127,7 +127,7 @@ export async function stageCliFolder({
 		cliDir: cli,
 		externals,
 		target,
-		requiredFiles: STAGED_CLI_FILES,
+		requiredFiles: [...STAGED_CLI_FILES, ripgrepRequiredFile(target)],
 	})
 	log(
 		`Staged CLI check: --version ${report.version} in ${report.timings.versionMs?.toFixed(0)} ms, initialize in ${report.timings.initializeMs?.toFixed(0)} ms, ${report.specifiers} specifiers resolved, ${report.imported} imported${report.notImported.length ? `, not imported on this host (assert files for ${name}): ${report.notImported.join(', ')}` : ''}${report.notShipped.length ? `; deliberately not shipped: ${report.notShipped.join(', ')}` : ''}`,

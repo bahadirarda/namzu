@@ -210,3 +210,7 @@ Used by the document viewer to read the cells, formulas, number formats, merges 
 Package: https://github.com/dream-num/univer
 Used by the document viewer to draw a spreadsheet read-only: the grid, the sheet tabs, the name box and formula bar, and the calculation of formulas that carry no stored result. Full license: licenses/viewer-univer-Apache-2.0.txt.
 Its own dependencies, each under its own license and none of them copyleft (MIT, ISC, BSD-3-Clause or Apache-2.0): rxjs, react, react-dom, ot-json1, ot-text-unicode, kdbush, protobufjs with its @protobufjs packages, and @grpc/grpc-js. Where one is drawn into the viewer's bundle its notice is the one in its own package.
+
+22. ripgrep 15.0.0 (the binary, carried by @vscode/ripgrep 1.18.0 and its platform packages) — MIT (ripgrep is offered under MIT or the Unlicense; used under MIT)
+Package: https://github.com/BurntSushi/ripgrep and https://github.com/microsoft/vscode-ripgrep
+Run as a separate program by the grep and glob tools to search files, and put on the end of the shell's PATH so the command rg works there. It sits in the cli folder of the installed app (cli/node_modules/@vscode/ripgrep-<platform>-<cpu>/bin) next to a copy of its package licence. Full license: licenses/search-ripgrep-MIT.txt.
