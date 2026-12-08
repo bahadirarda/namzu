@@ -69,7 +69,11 @@ async function probeHealth(origin: string, fetchFn: FetchFn, timeoutMs: number):
 	const controller = new AbortController()
 	const timer = setTimeout(() => controller.abort(), timeoutMs)
 	try {
-		const res = await fetchFn(`${origin}/health`, { method: 'GET', signal: controller.signal })
+		const res = await fetchFn(`${origin}/health`, {
+			method: 'GET',
+			redirect: 'error',
+			signal: controller.signal,
+		})
 		return res.ok
 	} catch {
 		return false
@@ -94,7 +98,11 @@ export async function proxyAnswers(
 	const controller = new AbortController()
 	const timer = setTimeout(() => controller.abort(), timeoutMs)
 	try {
-		await fetchFn(`${baseUrl}/models`, { method: 'GET', signal: controller.signal })
+		await fetchFn(`${baseUrl}/models`, {
+			method: 'GET',
+			redirect: 'error',
+			signal: controller.signal,
+		})
 		return true
 	} catch {
 		return false
@@ -180,6 +188,7 @@ export async function listProxyModels(
 	try {
 		const res = await fetchFn(`${baseUrl}/models`, {
 			method: 'GET',
+			redirect: 'error',
 			signal: controller.signal,
 			...(options.key ? { headers: { Authorization: `Bearer ${options.key}` } } : {}),
 		})
