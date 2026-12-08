@@ -20,7 +20,11 @@ async function size(world, width, height) {
 		},
 		[width, height],
 	);
-	await world.page.waitForTimeout(300);
+	await world.page.waitForFunction((w) => window.innerWidth === w, width);
+	// Two frames: the layout has reflowed to the new width, whatever transition follows.
+	await world.page.evaluate(
+		() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+	);
 }
 
 /** The layout audit: the bar fits, its controls do not overlap, nothing overflows sideways. */
