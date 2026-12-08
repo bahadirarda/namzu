@@ -225,6 +225,14 @@ export const layoutApplyFailed =
 export const installerLeftOldFiles =
 	'Couldn’t update Namzu. Your current version is still in place and nothing was changed. Press Try again; if it keeps failing, restart Windows first.'
 
+/**
+ * Shown when the versioned layout had a switch that did not happen and nothing says who held it
+ * (the attempt came from an older version of the app): the reason is the old version, not a locked
+ * file, so it does not tell the person to close windows.
+ */
+export const layoutSwitchNotDone =
+	'Couldn’t update Namzu. The old version was still running when the new one was due to start, so the switch did not happen and nothing was changed. Quit Namzu completely (also from the tray), start it again, then press Try again.'
+
 export interface UpdateControllerOptions {
 	/** Read lazily: electron-updater is touched only when updates are enabled. */
 	updater: () => AutoUpdaterLike
@@ -319,6 +327,8 @@ export class UpdateController {
 	private fetching = false
 	/** The installer this process downloaded, and whether its unpacked copy is waiting beside the install. */
 	private downloadedFile?: string
+	/** The version the last download or ready copy was about; a retry after a failed attempt adopts it. */
+	private fetchedVersion?: string
 	private staged = false
 	private staging = false
 	/** The version whose copy is being unpacked before it is announced as ready. */
@@ -343,7 +353,7 @@ export class UpdateController {
 			this.current = {
 				status: 'ready',
 				version: failed.to,
-				error: failed.message ?? installerLeftOldFiles,
+				error: failed.message ?? (options.layout ? layoutSwitchNotDone : installerLeftOldFiles),
 			}
 			options.record('update_failed', { stage: 'install-after-quit' })
 		}
@@ -451,6 +461,7 @@ export class UpdateController {
 		updater.on('update-downloaded', ((info: { version?: string; downloadedFile?: string }) => {
 			if (this.current.status === 'installing') return
 			const version = info.version ?? 'new'
+			this.fetchedVersion = version
 			this.downloadedFile = info.downloadedFile
 			this.staged = false
 			// "Ready" is announced only once the copy is unpacked, so Restart is instant whenever it
@@ -572,17 +583,23 @@ export class UpdateController {
 			this.scheduleIdleCheck()
 			return { ok: false, blockers }
 		}
-		if (this.needsFetch && !(await this.fetchAgain(state.version)))
-			return { ok: false, error: 'The update could not be downloaded again.' }
-		return this.perform(state.version)
+		let version = state.version
+		if (this.needsFetch) {
+			const fetched = await this.fetchAgain(version)
+			if (fetched === undefined)
+				return { ok: false, error: 'The update could not be downloaded again.' }
+			version = fetched
+		}
+		return this.perform(version)
 	}
 
 	/**
 	 * After a restart this process has not downloaded the update, so the updater cannot install it.
 	 * Asking for it again reuses the installer already in the cache when its checksum matches.
 	 */
-	private async fetchAgain(version: string): Promise<boolean> {
+	private async fetchAgain(version: string): Promise<string | undefined> {
 		const updater = this.options.updater()
+		this.fetchedVersion = undefined
 		this.fetching = true
 		this.set({ status: 'downloading', percent: 0, bytesPerSecond: 0 })
 		updater.autoDownload = false
@@ -590,12 +607,16 @@ export class UpdateController {
 			await updater.checkForUpdates()
 			await updater.downloadUpdate()
 			this.needsFetch = false
-			this.set({ status: 'ready', version, staged: this.staged })
-			return true
+			// The feed may name a newer version than the failed attempt did (the app was updated
+			// again while the old attempt sat there): the copy that was just fetched is the one to
+			// switch to, not the version the failure record remembers.
+			const fetched = this.fetchedVersion ?? version
+			this.set({ status: 'ready', version: fetched, staged: this.staged })
+			return fetched
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'download', error })
 			this.set({ status: 'ready', version, error: installerLeftOldFiles })
-			return false
+			return undefined
 		} finally {
 			updater.autoDownload = this.autoDownload
 			this.fetching = false
