@@ -65,6 +65,30 @@ describe('observed execution environment', () => {
 		expect(composeEnvironmentPrompt(none, { stable: true })).not.toContain('Shells here')
 	})
 
+	it('names what the macOS system bash lacks, and says nothing on other hosts', async () => {
+		const mac = await readEnvironmentFacts('/repo', now, {
+			...probe(['true', 'main', '.git', '.git']),
+			osVersion: () => 'Darwin 25.1.0',
+			executionShell: () => ({ path: '/bin/bash', dialect: 'bash', source: 'bash' }),
+		})
+		const text = composeEnvironmentPrompt(mac, { stable: true })
+		expect(text).toContain('macOS system bash 3.2')
+		expect(text).toContain('no heredoc inside a command substitution')
+		expect(text).toContain('no associative arrays')
+		expect(text).toContain('no case-changing expansions')
+		const brew = await readEnvironmentFacts('/repo', now, {
+			...probe(['true', 'main', '.git', '.git']),
+			osVersion: () => 'Darwin 25.1.0',
+			executionShell: () => ({ path: '/opt/homebrew/bin/bash', dialect: 'bash', source: 'bash' }),
+		})
+		expect(composeEnvironmentPrompt(brew, { stable: true })).not.toContain('bash 3.2')
+		const linux = await readEnvironmentFacts('/repo', now, {
+			...probe(['true', 'main', '.git', '.git']),
+			executionShell: () => ({ path: '/bin/bash', dialect: 'bash', source: 'bash' }),
+		})
+		expect(composeEnvironmentPrompt(linux, { stable: true })).not.toContain('bash 3.2')
+	})
+
 	it('says where node comes from only when the user PATH has none', async () => {
 		const none = await readEnvironmentFacts('/repo', now, {
 			...probe([null, null, null, null]),
