@@ -1,5 +1,5 @@
-import type { ToolSourceRef } from '../../toolsets/types.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
+import type { ToolSourceRef } from '../../toolsets/types.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 
 /**

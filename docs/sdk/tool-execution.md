@@ -182,6 +182,17 @@ candidate and consumes no schema correction. Existing turn limits, including
 `maxIterations`, still bound repeated skips. See
 [structured output review](structured-output-review.md#tool-mode-schema-corrections).
 
+## Starting reads while the reply streams
+
+A reply of several reads does not wait for its last word before the first read begins. When a tool call's block closes, the executor may start it at once, under rules that keep the outcome the same as when nothing starts early:
+
+- Only a prefix of the reply starts early. A call starts only when every call before it has started, so a later read never overtakes an earlier write or a shell line that changes where later lines run (`cd`, `export`, `source`, an assignment). The first call that does not qualify closes the prefix, and it and everything after it wait for the end of the reply and go through the review as before. A repeated or empty call id, or a block that is not the next one written, closes it too.
+- A call qualifies only when the tool says it is read-only, safe beside others and not destructive, and needs no approval or screen capture; network tools and tools that start, wait for or hand work to another party (`agent`, `skill`, `monitor`, `browser`, `computer_use`, the wait and task tools) never start early.
+- The turn's own rules run first: validation, the `pre_tool_use` hooks (once; the batch reuses their answer), the path floors and the authorization gate must all say a call needs no question. A turn with no gate, `plan` or `strict` mode, a mode that reviews allowed calls, a step that hands the task back, a call the repeat-call tracker would refuse and a call whose hook asked for a person all leave the call to the batch.
+- Results reach the model in the order the calls were written, whatever finished first. A call is answered with its early run only when the reply that arrived holds the same id, name and arguments and no refusal or denial was recorded for it; otherwise the run is stopped and the call goes through the batch as if it had not started. A run no batch claims is stopped when the step ends, and a restarted or failed stream drops every early start. A call handed back as still running keeps going.
+
+`QueryParams.streamingToolStart` is on unless set to `false`. A call dropped this way can leave a second `tool_executing`/`tool_completed` pair in the log for the same id, and an early call counts against `maxToolCalls` again when it is re-admitted. Proof: `streaming-starts-attack.test.ts`, `streaming-starts-design.test.ts`.
+
 ## Ordering a batch
 
 `ToolDefinition.executionBarrier` and `defineTool({ executionBarrier: true, ... })`

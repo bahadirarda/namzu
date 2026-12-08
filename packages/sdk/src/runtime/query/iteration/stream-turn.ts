@@ -1,4 +1,3 @@
-import type { StreamingStarts } from '../streaming-starts.js'
 import { type Span, SpanStatusCode } from '@opentelemetry/api'
 import {
 	assertHostedWebSearchSupported,
@@ -50,6 +49,7 @@ import { generateMessageId, generateToolCallId } from '../../../utils/id.js'
 import type { Logger } from '../../../utils/logger.js'
 import type { EmitEvent } from '../events.js'
 import type { RequestImageIdentity } from '../request-rich-content.js'
+import type { StreamingStarts } from '../streaming-starts.js'
 import {
 	type TextOnlyModelRecovery,
 	streamWithProviderRejectedImageRecovery,

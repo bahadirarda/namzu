@@ -305,7 +305,6 @@ export class IterationOrchestrator {
 		)
 	}
 
-	/** What a request for `model` does when its model turns out to read text only. */
 	/**
 	 * What lets this step's calls start while the reply streams. Nothing when
 	 * the step cannot end in a call, or the executor, the turn's rules or its
@@ -325,6 +324,7 @@ export class IterationOrchestrator {
 		return executor.beginStreamingStarts.call(this.ctx.toolExecutor, admit)
 	}
 
+	/** What a request for `model` does when its model turns out to read text only. */
 	private textOnlyRecovery(model: string): TextOnlyModelRecovery {
 		return {
 			servedBy: () => this.servingModel(model),
