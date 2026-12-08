@@ -1,5 +1,12 @@
 # @namzu/cli
 
+## 68.9.2
+
+### Patch Changes
+
+- 8dafcf7: A scheduled run started by the scheduler service of a Desktop install on Windows no longer opens a second Desktop that waits on its single-instance dialog; the run now starts as a plain Node and works. A run that loses its process ends `interrupted` with a plain reason (Namzu was closed, restarted or updated) instead of "its process ended", and a child that never writes anything is stopped after two minutes. Nothing to do; no API changed.
+- b8bc753: A command line that writes a file, stages or commits it and prints an exit status (`printf 'a\n' > notes.txt && git add notes.txt && git commit -F - <<'EOF' … EOF; echo "exit=$?"`) no longer needs a person's yes in auto mode when it never names the CLI. `echo` and `printf` only print, and `git add`, `rm`, `mv`, `diff`, `status`, `commit`, `log` and `show` only read or record a file the line wrote. A written file that is then run, sourced or handed to `xargs`, `env` or `eval`, a hook or filter file, a git option that names a program, and a substitution in printed text are still asked about. Nothing to change on your side.
+
 ## 68.9.1
 
 ### Patch Changes

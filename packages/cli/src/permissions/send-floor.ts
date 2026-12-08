@@ -1271,15 +1271,63 @@ interface LineContext {
 	readonly env: readonly ShellWord[]
 	/** The line points git's hooks at a folder of its choosing (`git config core.hooksPath .`, `git -c core.hooksPath=…`). */
 	readonly hooksMoved: boolean
+	/**
+	 * The line never names the CLI, so printing and recording what it wrote (`echo "$?"`, `git add`) is only
+	 * that. A line that names the CLI keeps the stricter reading of both.
+	 */
+	readonly narrow: boolean
+	/** The line sets a variable git (or a program it starts) reads to find a program or a config file to run. */
+	readonly setsRunnerVariable: boolean
 }
-const NO_CONTEXT: LineContext = { env: [], hooksMoved: false }
+const NO_CONTEXT: LineContext = {
+	env: [],
+	hooksMoved: false,
+	narrow: false,
+	setsRunnerVariable: false,
+}
 
-function lineContext(commands: readonly ShellCommand[]): LineContext {
+/** Variables whose value names a program, a folder of programs or a config file that a program then runs. */
+const RUNNER_VARIABLE =
+	/^(?:GIT_|EDITOR$|VISUAL$|PAGER$|PATH$|HOME$|XDG_|BASH_ENV$|ENV$|SHELL$|IFS$|PS4$|PROMPT_COMMAND$|LD_|SSH_|[A-Z_]*(?:EDITOR|PAGER|ASKPASS|PROXY|CONFIG)[A-Z_]*$)/
+
+/** A path that is, or sits in, a hook folder, a git folder or a git config file. */
+const HOOK_OR_GIT_PATH =
+	/(?:^|\/)(?:hooks|\.husky|\.githooks)(?:\/|$)|(?:^|\/)\.git(?:\/|$|config$|attributes$|modules$)|\.config\/git(?:\/|$)|^--(?:git-dir|work-tree|namespace)\b/i
+
+/** Names git runs by themselves when they sit in a hook folder, and the config files it reads. */
+const HOOK_FILE_NAME =
+	/^path:(?:.*\/)?(?:applypatch-msg|pre-applypatch|post-applypatch|pre-commit|pre-merge-commit|prepare-commit-msg|commit-msg|post-commit|pre-rebase|post-checkout|post-merge|pre-push|pre-receive|post-receive|post-update|reference-transaction|push-to-checkout|pre-auto-gc|post-rewrite|post-index-change|fsmonitor-watchman|sendemail-validate|config|attributes|gitconfig|gitattributes|gitmodules)$/
+
+function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineContext {
 	const env: ShellWord[] = []
 	let hooksMoved = false
+	let setsRunnerVariable = false
 	for (const command of commands) {
 		const own = command.words.slice(command.assignments)
+		// `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath … git commit`: the variables name what git runs.
+		for (const word of command.words.slice(0, command.assignments)) {
+			if (/hookspath/i.test(word.value)) hooksMoved = true
+			const named = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(word.value)
+			if (named?.[1] && RUNNER_VARIABLE.test(named[1])) setsRunnerVariable = true
+		}
 		const head = own[0] ? commandName(own[0].value) : ''
+		for (const word of own.slice(1)) {
+			// A variable git reads, named without a value (`read GIT_PAGER`, `printf -v GIT_PAGER`, `for v in GIT_PAGER`).
+			if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(word.value) && RUNNER_VARIABLE.test(word.value))
+				setsRunnerVariable = true
+		}
+		// A command that redefines how a name is found, or moves a file by a path built at run time.
+		if (/^(?:hash|enable|alias|unalias|builtin|trap|shopt|set)$/.test(head))
+			setsRunnerVariable = true
+		if (
+			/^(?:cp|mv|ln|install|rsync|tee|dd|ditto|chmod|cd|pushd|mkdir|touch|cat|sed|awk|tar|unzip|curl|wget)$/.test(
+				head,
+			) &&
+			own.slice(1).some((word) => word.expands)
+		)
+			setsRunnerVariable = true
+		// A word that names a hook folder, a git folder or a git config file, whatever command it is handed to.
+		if (own.some((word) => HOOK_OR_GIT_PATH.test(word.value))) setsRunnerVariable = true
 		const sets =
 			own.length === 0
 				? command.words.slice(0, command.assignments)
@@ -1287,7 +1335,12 @@ function lineContext(commands: readonly ShellCommand[]): LineContext {
 					? own.slice(1)
 					: []
 		for (const word of sets) {
+			// `export $v=./a`, `export "$name"`: the name itself is built, so it may be one git reads.
+			if (own.length > 0 && word.expands) setsRunnerVariable = true
+			if (own.length > 0 && RUNNER_VARIABLE.test(word.value.replace(/=.*$/s, '')))
+				setsRunnerVariable = true
 			const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(word.value)
+			if (match?.[1] && RUNNER_VARIABLE.test(match[1])) setsRunnerVariable = true
 			if (match?.[1] && LOADER_VARIABLE.test(match[1])) {
 				env.push(word)
 				if (/hookspath/i.test(word.value)) hooksMoved = true
@@ -1295,7 +1348,126 @@ function lineContext(commands: readonly ShellCommand[]): LineContext {
 		}
 		if (head === 'git' && own.some((word) => /core\.hookspath/i.test(word.value))) hooksMoved = true
 	}
-	return { env, hooksMoved }
+	return { env, hooksMoved, narrow, setsRunnerVariable }
+}
+
+/** The bodies of the substitutions in a word (`$(…)` with balanced parentheses, and backtick pairs); null when one is not closed. */
+function substitutionBodies(text: string): string[] | null {
+	const bodies: string[] = []
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === '`') {
+			const end = text.indexOf('`', i + 1)
+			if (end < 0) return null
+			bodies.push(text.slice(i + 1, end))
+			i = end
+		} else if (text[i] === '$' && text[i + 1] === '(') {
+			let depth = 1
+			let j = i + 2
+			for (; j < text.length && depth > 0; j++) {
+				if (text[j] === '(') depth++
+				else if (text[j] === ')') depth--
+			}
+			if (depth > 0) return null
+			bodies.push(text.slice(i + 2, j - 1))
+			i = j - 1
+		}
+	}
+	return bodies
+}
+
+/** Programs that print where something is or what it is called, never text a shell would run. */
+const LOCATORS = /^(?:dirname|basename|pwd|readlink|realpath|which|find|ls|type|uname|whoami)$/
+/** Filters that may follow a locator in a pipe to pick one of its answers. */
+const PICKERS = /^(?:head|tail|sort|uniq)$/
+
+/**
+ * Every substitution in the word only asks where something is (`$(dirname "$0")`, `$(find . -name x | head -1)`):
+ * what it prints names a program or a folder, it is not text the line builds to be run. A substitution that
+ * echoes, prints, reads a file or is not closed is not that.
+ */
+function onlyLocates(text: string): boolean {
+	const bodies = substitutionBodies(text)
+	if (bodies === null || bodies.length === 0) return false
+	return bodies.every((body) => {
+		const plain = body.replace(/\d?>&\d|\d?>\s*\/dev\/null/g, '')
+		if (/\$\(|`|[<>]|\$\{[^}]*[:=+?-]|-exec|-ok|-fprint|-delete/.test(plain)) return false
+		return plain.split(/&&|\|\||;|\n/).every((chain) =>
+			chain.split('|').every((part, index) => {
+				const parts = part.trim().split(/\s+/)
+				const name = commandName((parts[0] ?? '').replace(/^["']|["']$/g, ''))
+				if (index === 0) return LOCATORS.test(name)
+				return PICKERS.test(name) && parts.slice(1).every((arg) => /^-/.test(arg))
+			}),
+		)
+	})
+}
+
+/**
+ * A path word whose last part is a pattern or built from expansions (`./w.lo?`, `$f.sh`, `$a$b`) can end up
+ * naming the file: it counts as naming it when that part, with every expansion read as "anything", matches.
+ */
+function couldNameFile(word: string, base: string): boolean {
+	const last = word.replace(/["']/g, '').split('/').pop() ?? ''
+	if (last === '' || !/^[\w.$*?[\]{},@%+=~!^:()`-]+$/.test(last)) return false
+	if (!/[*?[{$`]/.test(last)) return false
+	const pattern = last
+		.replace(/\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!$-]/g, '*')
+		.toLowerCase()
+	let source = ''
+	let depth = 0
+	for (let i = 0; i < pattern.length; i++) {
+		const ch = pattern[i] ?? ''
+		if (ch === '*') source += '.*'
+		else if (ch === '?') source += '.'
+		else if (ch === '[') {
+			const end = pattern.indexOf(']', i + 2)
+			if (end < 0) source += '\\['
+			else {
+				const set = pattern
+					.slice(i + 1, end)
+					.replace(/^[!^]/, '^')
+					.replace(/\\/g, '\\\\')
+				source += `[${set}]`
+				i = end
+			}
+		} else if (ch === '{') {
+			depth++
+			source += '(?:'
+		} else if (ch === '}' && depth > 0) {
+			depth--
+			source += ')'
+		} else if (ch === ',' && depth > 0) source += '|'
+		else source += ch.replace(/[.+^$()|\\\]]/g, '\\$&')
+	}
+	source += ')'.repeat(depth)
+	try {
+		return new RegExp(`^${source}$`).test(base)
+	} catch {
+		return true
+	}
+}
+
+/** Git subcommands that read or record files and run nothing a file holds, unless a hook or filter is set. */
+const GIT_RECORDING = new Set(['add', 'rm', 'mv', 'diff', 'status', 'commit', 'log', 'show'])
+
+/** `git <recording subcommand> …` with no option before the subcommand (`-c`, `--exec-path`, `--git-dir`) and no option that names a program. */
+function recordsOnly(words: readonly ShellWord[]): boolean {
+	const sub = words[1]
+	if (!sub || sub.expands || !GIT_RECORDING.has(sub.value)) return false
+	return !words.some(
+		(word) =>
+			word.expands ||
+			// A path that is a hook, a hook folder or a git file: `git mv f .git/hooks/pre-commit`, `--output=…`.
+			/hooks|\.husky|(?:^|\/)\.git(?:\/|$|config|attributes|modules)|\.config\/git|^--output|^-O/i.test(
+				word.value,
+			) ||
+			/^--(?:ext-diff|textconv|template|exec|upload-pack|receive-pack|config-env|exec-path)/.test(
+				word.value,
+			) ||
+			/(?:core\.|alias\.|diff\.|filter\.|gpg\.|credential\.)|hookspath|sshcommand/i.test(
+				word.value,
+			),
+	)
 }
 
 /** Whether a command runs text the reader did not read as commands. */
@@ -1311,12 +1483,32 @@ function runsUnreadText(
 	// program by what they are handed, and git runs hooks from the places a line can write to.
 	if (written.size > 0 && words[0] && !words[0].expands && !namesCliItself(words[0])) {
 		const name = commandName(words[0].value)
+		// The line wrote a file under the name of the program it then runs (`PATH=.:$PATH echo`, `git`).
+		if (context.narrow && written.has(name) && /^(?:echo|printf|git)$/.test(name)) return true
 		// A loader variable an earlier command exported names a written file (or is built at runtime), or a
 		// written file is one a program reads on its own at start: whatever then runs may load it.
 		const fed = context.env.some((word) => namesWrittenFile(word, written))
 		const startup = [...written].some((entry) => STARTUP_FILES.test(entry))
 		if ((fed || startup) && !BENIGN_HEADS.has(name)) return true
 		if (fed && TEXT_HEADS_THAT_RUN.has(name)) return true
+		// `git add`, `commit`, `log` and the like of a file the line wrote read and record it; they run it
+		// only through a hook or a filter, and the places a line can put those are checked here.
+		if (
+			context.narrow &&
+			name === 'git' &&
+			command.assignments === 0 &&
+			!context.setsRunnerVariable &&
+			recordsOnly(words)
+		) {
+			const hooks = [...written].some(
+				(entry) =>
+					HOOK_FILE_NAME.test(entry) ||
+					/^path:.*(?:\.git\/|\.husky|\.githooks|\.gitconfig|\.gitattributes|(?:^path:|\/)hooks\/|\.config\/git)/.test(
+						entry,
+					),
+			)
+			if (!hooks && !context.hooksMoved) return finishUnreadText(command, dialect, words, written)
+		}
 		const filter =
 			(PURE_FILTERS.has(name) &&
 				!words.some((word) => /^--(?:compress-program|files0-from|pre)/.test(word.value))) ||
@@ -1344,7 +1536,9 @@ function runsUnreadText(
 					.some((part) => part !== '' && written.has(part)),
 			)
 			const hooks = [...written].some((entry) =>
-				/^path:.*(?:\.git\/|\.husky|\.gitconfig|\.gitattributes)/.test(entry),
+				/^path:.*(?:\.git\/|\.husky|\.gitconfig|\.gitattributes|\/hooks\/|\.config\/git)/.test(
+					entry,
+				),
 			)
 			if (handed || hooks || context.hooksMoved) return true
 		}
@@ -1450,6 +1644,15 @@ function writtenNames(commands: readonly ShellCommand[]): Set<string> {
 	return names
 }
 
+/** A command that may take its standard input and put it in a file: it redirects output, or is a copier. */
+function copiesStdinToFile(command: ShellCommand): boolean {
+	const own = command.words.slice(command.assignments)
+	const head = own[0] ? commandName(own[0].value) : ''
+	if (head === 'echo' || head === 'printf') return false
+	if (/^(?:tee|dd|sponge|cat|sed|awk|gawk|mawk|nawk|tr|cp|install)$/.test(head)) return true
+	return command.redirections.some((r) => /^(?:&?>>?|>\||<>)$/.test(r.operator))
+}
+
 /**
  * Whether the text a line writes or pipes is made by a program (a decoder, an editor, a format, an
  * escape, a variable) so that what runs afterwards is not what the line spells. Only read when the line
@@ -1458,6 +1661,7 @@ function writtenNames(commands: readonly ShellCommand[]): Set<string> {
 function obscuredText(
 	commands: readonly ShellCommand[],
 	written: ReadonlySet<string>,
+	narrow = false,
 ): string | null {
 	const why = 'it runs text that a decoder, an editor, an escape or a variable builds'
 	// A shell or interpreter that reads its program from standard input: a pipe feeds it.
@@ -1476,8 +1680,19 @@ function obscuredText(
 		}
 		if (head === 'echo' || head === 'printf' || head === 'cat') {
 			const args = own.slice(1)
-			if (args.some((word) => word.expands || /\\(?:x|u|[0-7])|[$`]|\{[^{}]*,/i.test(word.value)))
-				return why
+			// `echo` and `printf` only print: a variable or a special parameter (`$?`, `$#`) in what they
+			// print builds no text a shell runs, as long as the output goes to the screen. Output that is
+			// redirected, or that another command on the line can copy into a file, is what may be run later.
+			const printsOnly =
+				narrow &&
+				head !== 'cat' &&
+				!written.has(head) &&
+				!command.redirections.some((r) => /^(?:&?>>?|>\||<>)$/.test(r.operator)) &&
+				!commands.some((other) => other !== command && copiesStdinToFile(other))
+			const builds = printsOnly
+				? (word: ShellWord) => /\$\(|`|\\(?:x|u|[0-7])|\{[^{}]*,/i.test(word.value)
+				: (word: ShellWord) => word.expands || /\\(?:x|u|[0-7])|[$`]|\{[^{}]*,/i.test(word.value)
+			if (args.some(builds)) return why
 			if (head === 'printf' && args.some((word) => word.value.includes('%'))) return why
 		}
 	}
@@ -2281,10 +2496,44 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 	let unaccounted = false
 	let obscured: string | null | undefined
 	let wroteFiles = false
+	const bare = dataLessLine(line, dialect)
+	// An alias, a function or a disabled builtin can make `echo` or `git` something else: the strict reading stays.
+	const redefines =
+		/\b(?:alias|enable|function|trap|unalias)\b|\b(?:echo|printf|git)\s*\(\s*\)/.test(bare)
+	const narrow = !mentionsCli(bare) && !redefines
+	// A pipe or a process substitution hands what `echo` prints to another program, which may run it.
+	const piped =
+		/[<>]\(/.test(bare) ||
+		// A group, loop or condition with a redirection of its own sends what `echo` prints to a file.
+		/(?:[})]|\b(?:done|fi|esac))\s*\d*(?:&>|>>?|>\|)/.test(bare) ||
+		/\bexec\b[^;&|\n]*[<>]/.test(bare) ||
+		/(?:^|[^|])\|(?!\|)/.test(bare.replace(/\|\|/g, ' '))
 	for (const [index, reading] of readings.entries()) {
 		const shell = dialects[index] ?? 'sh'
 		const written = writtenNames(reading.commands)
-		const context = lineContext(reading.commands)
+		// A group, loop or condition with a redirection of its own (`{ echo "$x"; } > s.sh`) writes a file too.
+		for (const [, quoted, single, plain] of bare.matchAll(
+			/(?:[})]|\b(?:done|fi|esac))\s*\d*(?:&>|>>?|>\|)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()]+))/g,
+		)) {
+			const name = lower(quoted ?? single ?? plain ?? '')
+			if (name !== '' && !/^\/dev\/(?:null|stdout|stderr|tty)$/.test(name)) {
+				// A log nothing on the line names, runs or reads at start is only a log: the line writes it and stops.
+				const base = commandName(name)
+				const named = reading.commands.some((command) =>
+					command.words.some(
+						(word) => lower(word.value).includes(base) || couldNameFile(word.value, base),
+					),
+				)
+				const special =
+					STARTUP_FILES.test(base) ||
+					HOOK_FILE_NAME.test(`path:${name}`) ||
+					HOOK_OR_GIT_PATH.test(name)
+				if (named || special) {
+					for (const entry of [base, `path:${name}`, 'text:']) written.add(entry)
+				}
+			}
+		}
+		const context = lineContext(reading.commands, narrow)
 		if (written.size > 0) wroteFiles = true
 		// A link or copy of the CLI under another name, with something else run on the same line.
 		const assigned = new Set<string>(
@@ -2409,7 +2658,23 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 		const runner = (command: ShellCommand) =>
 			!DECODER_HEADS.has(commandName(command.words[command.assignments]?.value ?? '')) &&
 			runsUnreadText(command, shell, written, context)
-		if (reading.commands.some(runner)) obscured ??= obscuredText(reading.commands, written)
+		if (reading.commands.some(runner))
+			obscured ??= obscuredText(reading.commands, written, narrow && !piped)
+		// A command word that is itself a substitution, or a variable the line filled from one, runs text the line
+		// does not spell (`$(echo "$x")`, `c=$(echo "$x"); $c hi`).
+		const filled = new Set<string>()
+		for (const command of reading.commands)
+			for (const word of command.words.slice(0, command.assignments)) {
+				const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=.*(?:\$\(|`)/s.exec(word.value)
+				if (match?.[1] && !onlyLocates(word.value)) filled.add(match[1])
+			}
+		const headBuilt = reading.commands.some((command) => {
+			const head = command.words[command.assignments]?.value ?? ''
+			if (/^(?:\$\(|`)/.test(head)) return !onlyLocates(head)
+			const named = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(head)
+			return named?.[1] !== undefined && filled.has(named[1])
+		})
+		if (headBuilt) report('it runs text that a decoder, an editor, an escape or a variable builds')
 		const building = inlineCodeBuildsCommand(reading.commands)
 		if (building !== null) report(building)
 	}

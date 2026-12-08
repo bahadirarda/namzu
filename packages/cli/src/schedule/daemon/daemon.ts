@@ -111,6 +111,16 @@ export const LEASE_RENEW_MS = 30_000
 export const TICK_MS = 30_000
 /** A run with no result and no session this long after it started is gone. */
 const START_GRACE_MS = 120_000
+
+/** Why a run that lost its process says so, in words a person reads on the run card. */
+export const RUN_STOPPED_BEFORE_START =
+	'Namzu was closed, restarted or updated before this run got going, so it never started. Run it again when you are ready.'
+export const RUN_STOPPED_WORKING =
+	'Namzu was closed, restarted or updated while this run was working, so it stopped part way. Run it again to finish it.'
+export const RUN_ENDED_SILENT =
+	'This run ended without saying how it went. Namzu may have been closed, restarted or updated. Run it again.'
+export const RUN_NEVER_STARTED =
+	'This run never got going: its process started but did nothing, so Namzu stopped it. Run it again.'
 const SCRIPT_EXIT_MARGIN_MS = 60_000
 const CLAIM_RETENTION_EXTRA_MS = 24 * 60 * 60 * 1000
 const HOUSEKEEPING_MS = 24 * 60 * 60 * 1000
@@ -1138,7 +1148,31 @@ export class ScheduleDaemon {
 		const run = state.activeRun
 		if (!run) return state
 		const tracked = this.#running.get(run.runId)
-		if (tracked?.run) return state
+		if (tracked?.run) {
+			// A child we spawned that is alive but never wrote anything (not even the first
+			// "running" record) is not a run: it is a process that never reached the scheduler's
+			// code. Waiting for it forever kept a run "running" for the whole morning.
+			if (
+				run.status === 'running' &&
+				!readRunResult(this.#o.paths, job.id, run.runId) &&
+				now - Date.parse(run.startedAt) >= (run.noSessionGraceMs ?? noSessionStartGraceMs(job))
+			) {
+				tracked.run.terminate()
+				this.#running.delete(run.runId)
+				return this.#finalize(
+					job,
+					run,
+					{
+						...this.#emptyResult(job, run),
+						status: 'failed',
+						exitCode: 1,
+						reason: RUN_NEVER_STARTED,
+					},
+					now,
+				)
+			}
+			return state
+		}
 		const result = readRunResult(this.#o.paths, job.id, run.runId)
 		if (run.status === 'running') {
 			if (isFinal(result)) return this.#finalize(job, run, result as ScheduleRunResult, now)
@@ -1194,7 +1228,7 @@ export class ScheduleDaemon {
 					status: outcome?.status ?? 'interrupted',
 					exitCode: outcome?.status === 'completed' ? 0 : 1,
 					reason:
-						outcome?.reason ?? 'the run stopped without recording a result (its process ended)',
+						outcome?.reason ?? (ref && facts ? RUN_STOPPED_WORKING : RUN_STOPPED_BEFORE_START),
 				},
 				now,
 			)
@@ -1661,7 +1695,7 @@ export class ScheduleDaemon {
 											...(result ?? {}),
 											status: 'interrupted',
 											exitCode: 1,
-											reason: 'the run ended without recording a result',
+											reason: RUN_ENDED_SILENT,
 										},
 								this.#now(),
 							)
@@ -1683,7 +1717,7 @@ export class ScheduleDaemon {
 												...(result ?? {}),
 												status: 'interrupted',
 												exitCode: 1,
-												reason: 'the run ended without recording a result',
+												reason: RUN_ENDED_SILENT,
 											},
 									new Date(this.#now()).toISOString(),
 								)
@@ -1814,6 +1848,10 @@ export function spawnFireProcess(options: {
 	readonly electron?: boolean
 	readonly nodeArgs?: readonly string[]
 }): (request: FireSpawnRequest) => SpawnedRun {
+	// Desktop's own program is the node here: started without this switch it is the app, not a
+	// node, and a run would open a second Desktop (refused by its single-instance lock) instead of
+	// running. So the default follows the daemon's own mode.
+	const electron = options.electron ?? options.env.ELECTRON_RUN_AS_NODE === '1'
 	return (request) => {
 		const logPath = options.paths.runLog(request.job.id, request.runId)
 		ensureDir(dirname(logPath))
@@ -1848,7 +1886,7 @@ export function spawnFireProcess(options: {
 					cwd: request.job.folder.canonical,
 					env: {
 						...childEnvironment(options.env, options.paths.home),
-						...(options.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+						...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
 					},
 					stdio: ['ignore', fd, fd],
 					detached: process.platform !== 'win32',
