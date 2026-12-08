@@ -2,6 +2,7 @@
 
 ## 2026-12-09
 - **Update** [The bash tool](sdk/bash-tool.md#a-command-never-waits-for-a-person): every host command gets `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, `SSH_ASKPASS_REQUIRE=never` and `GH_PROMPT_DISABLED=1` unless the person set them, and on macOS and Linux the person's login PATH is read once in the background and merged after the PATH a command has (`NAMZU_DISABLE_LOGIN_PATH=1` turns it off). `.changeset/shell-env-noninteractive.md`.
+- **Update** [The bash tool](sdk/bash-tool.md#the-persons-login-path): the login PATH read keeps its answer when a startup file leaves a process holding the output, survives a large banner, starts in the home folder, ignores relative or oversized entries, and an `SSH_ASKPASS` the person set is no longer overridden. Proof: `login-path-attacks.test.ts`, `noninteractive-person-askpass.test.ts`.
 
 ## 2026-12-08
 - **Update** [Permission layers](cli/permission-layers.md): the send floor's unread-text rule no longer asks about a line that writes a file and then type-checks it with `tsc`, or unpacks a package, copies it under `node_modules/@scope/name` and imports it by that scoped name. Proof: `send-floor.test.ts`, `send-floor-attack-b2-r1-unread-text.test.ts`, `send-floor-attack-b2-r2-unread-text.test.ts`. `.changeset/cli-send-floor-compiler-and-scoped-import.md`.

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn as nodeSpawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { delimiter } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, isAbsolute } from 'node:path'
 
 /**
  * The PATH a person's login shell builds.
@@ -15,7 +16,7 @@ import { delimiter } from 'node:path'
  * but its PATH. Only that one value is taken: the shell's startup files are
  * never sourced into the command's shell, and no function or `BASH_ENV` comes
  * with it. Entries the command already has keep their order; new ones go after
- * them. Windows, a failed read and a read that outlasts its limit change
+ * them, and only absolute folders; a relative one is the project's to write into. Windows, a failed read and a read that outlasts its limit change
  * nothing. `NAMZU_DISABLE_LOGIN_PATH` turns the whole thing off.
  */
 
@@ -23,6 +24,14 @@ export const DISABLE_LOGIN_PATH_ENV = 'NAMZU_DISABLE_LOGIN_PATH'
 
 /** How long the login shell may take before its answer is dropped. */
 export const LOGIN_PATH_TIMEOUT_MS = 3000
+
+/** The longest PATH taken: one past it is not a PATH, and would overflow every command's environment. */
+export const MAX_LOGIN_PATH_CHARS = 32_768
+
+function startDirectory(env: NodeJS.ProcessEnv): string {
+	const home = env.HOME
+	return home !== undefined && isAbsolute(home) ? home : homedir()
+}
 
 export function loginPathDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	const value = env[DISABLE_LOGIN_PATH_ENV]?.trim().toLowerCase()
@@ -62,27 +71,32 @@ export function readLoginPath(options: LoginPathReadOptions = {}): Promise<strin
 		let settled = false
 		let child: ChildProcess | undefined
 		let out = ''
+		let began = false
 		const timer = setTimeout(() => finish(undefined, `no answer in ${timeoutMs} ms`), timeoutMs)
 		timer.unref?.()
 		const finish = (value: string | undefined, why?: string): void => {
 			if (settled) return
 			settled = true
 			clearTimeout(timer)
-			if (value === undefined) {
-				try {
-					if (child?.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
-					else child?.kill('SIGKILL')
-				} catch {
-					// already gone
-				}
-				debug(`login PATH not read: ${why ?? 'unknown'}`)
+			// Whatever the answer, nothing the startup files left running outlives the
+			// read (a `sleep &` that holds the output open, a watcher they started).
+			try {
+				if (child?.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+				else child?.kill('SIGKILL')
+			} catch {
+				// already gone
 			}
+			if (value === undefined) debug(`login PATH not read: ${why ?? 'unknown'}`)
 			resolve(value)
 		}
 		try {
 			child = spawnFn(shell, ['-l', '-i', '-c', script], {
 				stdio: ['ignore', 'pipe', 'ignore'],
 				detached: true,
+				// Not the project's folder: a startup hook that acts on the folder it is
+				// started in (an env loader, a version switcher) must not read a project it
+				// has not been told to trust.
+				cwd: startDirectory(env),
 				env: { ...env },
 				windowsHide: true,
 			})
@@ -92,16 +106,30 @@ export function readLoginPath(options: LoginPathReadOptions = {}): Promise<strin
 		}
 		child.on('error', (error) => finish(undefined, error.message))
 		child.stdout?.setEncoding('utf8')
+		// Banner text before the answer can be any size: only the tail that could
+		// still be the start of the begin marker is kept until the marker is seen,
+		// and the answer is taken the moment its end marker arrives, not when the
+		// shell (or a process it left holding the output) lets go of the pipe.
 		child.stdout?.on('data', (chunk: string) => {
-			if (out.length < 1_000_000) out += chunk
+			if (settled) return
+			out += chunk
+			if (!began) {
+				const at = out.indexOf(begin)
+				if (at < 0) {
+					out = out.slice(-(begin.length - 1))
+					return
+				}
+				began = true
+				out = out.slice(at + begin.length)
+			}
+			const to = out.indexOf(end)
+			if (to >= 0) {
+				const value = out.slice(0, to)
+				return finish(value === '' ? undefined : value, 'empty answer')
+			}
+			if (out.length > MAX_LOGIN_PATH_CHARS + end.length) finish(undefined, 'answer too large')
 		})
-		child.on('close', () => {
-			const from = out.indexOf(begin)
-			const to = out.indexOf(end, from + begin.length)
-			if (from < 0 || to < 0) return finish(undefined, 'no answer between the markers')
-			const value = out.slice(from + begin.length, to)
-			finish(value === '' ? undefined : value, 'empty answer')
-		})
+		child.on('close', () => finish(undefined, 'no answer between the markers'))
 	})
 }
 
@@ -113,10 +141,16 @@ const WINDOWS_MOUNT = /^\/mnt\/[a-z](?:\/|$)/i
  * WSL machine are not added.
  */
 export function mergeLoginPath(current: string, login: string): string {
+	if (login.length > MAX_LOGIN_PATH_CHARS) return current
 	const have = new Set(current.split(delimiter))
 	const extra: string[] = []
 	for (const entry of login.split(delimiter)) {
 		if (entry === '' || have.has(entry) || WINDOWS_MOUNT.test(entry)) continue
+		// A folder named relative to where a command runs would be the project's,
+		// which a model can write into: `jq` is judged read-only by its name, and
+		// `bin/jq` would answer to it. Control characters are not part of a folder.
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
+		if (!isAbsolute(entry) || /[\u0000-\u001f\u007f]/.test(entry)) continue
 		have.add(entry)
 		extra.push(entry)
 	}

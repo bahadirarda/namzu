@@ -152,7 +152,9 @@ export function isGitProgram(command: string): boolean {
  * - `GCM_INTERACTIVE=never`: the credential manager fails instead of opening a
  *   sign-in window.
  * - `SSH_ASKPASS_REQUIRE=never`: ssh does not start an askpass program for a
- *   passphrase.
+ *   passphrase. Not added when the person set an `SSH_ASKPASS` program of their
+ *   own (a keychain helper, a password-manager bridge): that program is how
+ *   their ssh answers without a keyboard, and forcing `never` would break it.
  * - `GH_PROMPT_DISABLED=1`: the GitHub command line fails instead of asking.
  *
  * A name the person's environment already sets keeps their value, and a
@@ -176,12 +178,14 @@ export function withNonInteractiveEnv<E extends Record<string, string | undefine
 	platform: NodeJS.Platform = process.platform,
 ): E {
 	const out: Record<string, string | undefined> = { ...env }
+	const holds = (name: string): boolean =>
+		platform === 'win32'
+			? Object.keys(out).some((k) => k.toUpperCase() === name && out[k] !== undefined)
+			: out[name] !== undefined
+	const ownAskpass = holds('SSH_ASKPASS') && (out.SSH_ASKPASS ?? '') !== ''
 	for (const [name, value] of NONINTERACTIVE_ENV) {
-		const held =
-			platform === 'win32'
-				? Object.keys(out).some((k) => k.toUpperCase() === name && out[k] !== undefined)
-				: out[name] !== undefined
-		if (!held) out[name] = value
+		if (name === 'SSH_ASKPASS_REQUIRE' && ownAskpass) continue
+		if (!holds(name)) out[name] = value
 	}
 	return out as E
 }
