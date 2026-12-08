@@ -1,6 +1,6 @@
 {
 	"name": "@namzu/desktop",
-	"version": "0.8.78",
+	"version": "0.8.79",
 	"private": true,
 	"description": "Native Namzu operator application backed by the installed CLI runtime.",
 	"type": "module",

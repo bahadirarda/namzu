@@ -313,12 +313,12 @@ describe('the spawn', () => {
 		expect(call[2].stdio).toEqual(['pipe', 'pipe', 'pipe'])
 	})
 
-	it('does not change the POSIX spawn', () => {
+	it('leaves the line alone on POSIX and only keeps git from opening an editor', () => {
 		const posix: CommandShell = { path: '/usr/bin/bash', dialect: 'bash', source: 'bash' }
 		expect(hostShellSpawn('ls 2>nul', { A: '1' }, posix)).toEqual({
 			file: '/usr/bin/bash',
 			args: ['-c', 'ls 2>nul'],
-			env: { A: '1' },
+			env: { A: '1', GIT_EDITOR: 'true' },
 		})
 	})
 })

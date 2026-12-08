@@ -581,7 +581,10 @@ export function hostShellSpawn(
 			args: ['-c', rewriteWindowsNullRedirect(command)],
 			env: { ...clean, GIT_EDITOR: 'true' },
 		}
-	return { file: shell.path, args: ['-c', command], env: clean }
+	// Every host: a bare `git commit` or `git rebase --continue` must fail or
+	// finish, never open an editor on a command that has no keyboard. Like the
+	// Windows branch, this replaces a GIT_EDITOR the person's environment set.
+	return { file: shell.path, args: ['-c', command], env: { ...clean, GIT_EDITOR: 'true' } }
 }
 
 /** Why a command could not be started, in the words a model or operator reads. */
