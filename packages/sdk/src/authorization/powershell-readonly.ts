@@ -596,6 +596,9 @@ function commandIsReadOnly(
 		return { readOnly: false, program }
 	if (args.some((word) => word.kind === 'parameter' && word.text.includes(':')))
 		return { readOnly: false, program }
+	// Windows PowerShell 5.1 (and 7 before 7.3) drops an empty argument, so `git log '' x` is not the
+	// command the reader checked.
+	if (args.some((word) => word.value === '')) return { readOnly: false, program }
 	for (const word of args) {
 		// A program's own path arguments get the same refusal as a cmdlet's, quoted or not.
 		if (/^[\\/][\\/?]/u.test(word.value) || /^-[^=]*=[\\/][\\/?]/u.test(word.value))
@@ -692,9 +695,38 @@ export function powershellPathOperands(
 		const first = command.words[0]
 		if (first === undefined) continue
 		const cmdlet = resolveCmdlet(first, options)
-		if (cmdlet === undefined) continue
-		const operands = operandsOf(CMDLETS[cmdlet] as Cmdlet, command.words)
-		for (const operand of operands.paths) found.push(operand.path)
+		if (cmdlet !== undefined) {
+			const operands = operandsOf(CMDLETS[cmdlet] as Cmdlet, command.words)
+			for (const operand of operands.paths) found.push(operand.path)
+			continue
+		}
+		// A program, or a command the table does not hold: every word that is spelled like a path, the
+		// program's own name included (`..\..\tool.exe`), and the value of `--git-dir=<path>`.
+		for (const word of command.words) {
+			if (word.kind === 'parameter') continue
+			const value =
+				word.kind === 'bare' && word.value.startsWith('-')
+					? word.value.slice(word.value.indexOf('=') + 1)
+					: word.value
+			if (word.value.startsWith('-') && !word.value.includes('=')) continue
+			if (spelledAsPath(value)) found.push(value)
+		}
 	}
 	return found
+}
+
+const URL_LIKE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//u
+const REVISION_LIKE = /^[\w.@^~-]{2,}:[^\\/]/u
+const PATH_START = /^(?:[A-Za-z]:[\\/]|~|\.\.?(?:[\\/]|$)|[\\/])/u
+
+/** Whether a program's argument names a place on disk, as opposed to a word, a revision or an address. */
+function spelledAsPath(value: string): boolean {
+	if (value === '' || URL_LIKE.test(value) || REVISION_LIKE.test(value)) return false
+	if (/\s/u.test(value) && !PATH_START.test(value)) return false
+	return (
+		PATH_START.test(value) ||
+		/[\\/]/u.test(value) ||
+		/^[A-Za-z]:/u.test(value) ||
+		value.split(/[\\/]/u).includes('..')
+	)
 }

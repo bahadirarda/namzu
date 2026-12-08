@@ -388,7 +388,7 @@ const SCRIPT_PROGRAMS =
 	/^(?:powershell|pwsh|cmd)(?:\.exe)?$|^(?:python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)(?:\.exe)?$/i
 /** A word of a script that writes, copies, moves or opens for write. */
 const SCRIPT_WRITE =
-	/set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|clear-content|tee-object|writealltext|writealllines|appendalltext|writefile|appendfile|copyfile|rename|\bwrite|\bcopy|\bmove|\bmv\b|\bcp\b|\becho\b|>/i
+	/set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|clear-content|remove-item|set-itemproperty|new-itemproperty|export-\w+|tee-object|writealltext|writealllines|appendalltext|writefile|appendfile|copyfile|rename|\bwrite|\bcopy|\bmove|\bmv\b|\bcp\b|\becho\b|\b(?:sc|ac|ni|mi|cpi|rni|ri|rm|del|erase|rd|rmdir|tee|sp|clc|iwr|invoke-webrequest|curl|wget)\b|-outfile|>/i
 
 /**
  * Whether a script calls `open(path, mode)` with a mode that is not a plain read. `open(path)` and
@@ -427,9 +427,7 @@ function scriptedPersonOnlyPaths(
 		}
 		for (const word of arg.value.split(/["'\s;,=()|<>&]+/)) {
 			if (word === '' || !/[\\/.]/.test(word)) continue
-			const spelled = expandHomePath(
-				word.replace(/^\$(?:env:)?(?:\{)?(?:HOME|USERPROFILE)(?:\})?/i, '~'),
-			)
+			const spelled = expandHomePath(word.replace(/^\$\{?(?:env:)?(?:HOME|USERPROFILE)\}?/i, '~'))
 			if (isPersonOnlyProtectedPath(spelled, { roots }))
 				found.push(resolve(roots[0] ?? home, spelled))
 		}
@@ -633,9 +631,15 @@ export async function powershellEscalations(
 	},
 ): Promise<PathEscalations> {
 	const outside = new Set<string>()
-	if (!context.reviewOutside) return { outsidePaths: [], protectedPaths: [] }
+	// A line that writes and names a person-only place (`Set-Content $PROFILE …`, `Add-Content
+	// ~\.ssh\config …`, `… > $HOME\.ssh\authorized_keys`) is reported whatever the roots are: no mode may
+	// approve it, and the path reader cannot see through a variable, so the text is read as it stands.
+	const protectedPaths = [
+		...new Set(scriptedPersonOnlyPaths('powershell', [{ value: line }], homedir(), context.roots)),
+	]
+	if (!context.reviewOutside) return { outsidePaths: [], protectedPaths }
 	const cwd = context.cwd ?? context.roots[0]
-	if (cwd === undefined) return { outsidePaths: [], protectedPaths: [] }
+	if (cwd === undefined) return { outsidePaths: [], protectedPaths }
 	const platform = context.platform ?? process.platform
 	const windows = platform === 'win32'
 	const here = platform === process.platform
@@ -676,5 +680,5 @@ export async function powershellEscalations(
 			if (reached !== undefined) outside.add(reached)
 		}
 	}
-	return { outsidePaths: [...outside], protectedPaths: [] }
+	return { outsidePaths: [...outside], protectedPaths }
 }

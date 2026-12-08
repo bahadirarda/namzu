@@ -314,9 +314,55 @@ export function analyzeLaunches(line: string, dialect: ShellDialect): LaunchAnal
 }
 
 /** A script file a PowerShell line can launch: PowerShell, a batch file, a module. */
-const POWERSHELL_SCRIPT = /\.(?:ps1|psm1|cmd|bat)$/i
-const POWERSHELL_PROGRAMS = new Set(['powershell', 'pwsh', 'cmd'])
-const POWERSHELL_STARTERS = new Set(['start-process', 'saps', 'start', 'invoke-item', 'ii', 'call'])
+const POWERSHELL_SCRIPT =
+	/\.(?:ps1|psm1|psd1|cmd|bat|vbs|vbe|js|jse|wsf|wsh|hta|py|pyw|mjs|cjs|sh|rb|pl|php)$/i
+const POWERSHELL_PROGRAMS = new Set([
+	'powershell',
+	'pwsh',
+	'cmd',
+	'node',
+	'nodejs',
+	'python',
+	'python3',
+	'py',
+	'ruby',
+	'perl',
+	'php',
+	'deno',
+	'bun',
+	'wscript',
+	'cscript',
+	'mshta',
+	'bash',
+	'sh',
+	'wsl',
+])
+const POWERSHELL_STARTERS = new Set([
+	'start-process',
+	'saps',
+	'start',
+	'invoke-item',
+	'ii',
+	'call',
+	'invoke-command',
+	'icm',
+	'start-job',
+	'sajb',
+	'import-module',
+	'ipmo',
+	'invoke-expression',
+	'iex',
+	'set-alias',
+	'sal',
+	'new-alias',
+	'nal',
+])
+/** Text run as code at run time: what it holds is whatever was read or built, so the reviewer is told. */
+const POWERSHELL_TEXT_RUNNER = /(?:^|[\s;|&({])(?:iex|invoke-expression)(?=[\s(;|)}]|$)/i
+/** A call or dot-source of a value, anywhere in the line, inside a block or after a pipe. */
+const POWERSHELL_VALUE_CALL = /(?:^|[\s;|{(])[&.]\s*[$([]/
+/** A type's member called at the head of a statement: `[scriptblock]::Create(...).Invoke()`. */
+const POWERSHELL_MEMBER_CALL = /^\[[^\]]+\]::/
 const POWERSHELL_FOLDER_MOVES = new Set([
 	'cd',
 	'chdir',
@@ -385,7 +431,7 @@ function powershellWords(statement: string): { value: string; built: boolean }[]
  * `. .\x.ps1`, `pwsh x.ps1`, `powershell -File x.ps1`, `cmd /c x.cmd`, `Start-Process x.bat`. A launch
  * through a variable or group is said in `unresolved`, so the reviewer is told rather than left to assume.
  */
-export function analyzePowerShellLaunches(line: string): LaunchAnalysis {
+export function analyzePowerShellLaunches(line: string, depth = 0): LaunchAnalysis {
 	const launches: Launch[] = []
 	const unresolved: string[] = []
 	let cd: string[] | 'unknown' = []
@@ -396,7 +442,11 @@ export function analyzePowerShellLaunches(line: string): LaunchAnalysis {
 			launches.push({ path, ...at })
 		}
 	}
-	for (const statement of line.split(/[;|\n\r]+|&&|\|\|/)) {
+	const note = (why: string): void => {
+		if (!unresolved.includes(why)) unresolved.push(why)
+	}
+	/** One statement. `primary` statements also say what they cannot resolve; the block pass only finds files. */
+	const readStatement = (statement: string, primary: boolean): void => {
 		let words = powershellWords(statement.trim())
 		let called = false
 		while (words[0] !== undefined && /^[&.]$/.test(words[0].value)) {
@@ -404,9 +454,10 @@ export function analyzePowerShellLaunches(line: string): LaunchAnalysis {
 			called = true
 		}
 		const head = words[0]
-		if (head === undefined) continue
+		if (head === undefined) return
 		const name = (head.value.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.exe$/, '')
 		if (POWERSHELL_FOLDER_MOVES.has(name)) {
+			if (!primary) return
 			const target = words.slice(1).find((w) => !w.value.startsWith('-'))
 			if (target === undefined || target.built || cd === 'unknown') cd = 'unknown'
 			else
@@ -414,28 +465,58 @@ export function analyzePowerShellLaunches(line: string): LaunchAnalysis {
 					isAbsolute(target.value) || /^[A-Za-z]:[\\/]/.test(target.value)
 						? [target.value]
 						: [...cd, target.value]
-			continue
+			return
 		}
 		if (head.built) {
-			if (called || /^[$(]/.test(head.value))
-				unresolved.push(
-					`a call through a value built at run time (${JSON.stringify(clip(head.value))})`,
-				)
-			continue
+			if (
+				primary &&
+				(called || /^[$(]/.test(head.value) || POWERSHELL_MEMBER_CALL.test(head.value))
+			)
+				note(`a call through a value built at run time (${JSON.stringify(clip(head.value))})`)
+			return
 		}
-		if (POWERSHELL_READERS.has(name)) continue
+		if (POWERSHELL_READERS.has(name)) return
 		if (POWERSHELL_SCRIPT.test(head.value)) {
 			addPath(head.value)
-			continue
+			return
 		}
 		const rest = words.slice(1)
-		if (POWERSHELL_PROGRAMS.has(name) || POWERSHELL_STARTERS.has(name)) {
-			const file = rest.find((w) => !w.built && POWERSHELL_SCRIPT.test(w.value))
-			if (file !== undefined) addPath(file.value)
-			else if (rest.some((w) => w.built && POWERSHELL_SCRIPT.test(w.value)))
-				unresolved.push(`${name} runs a script file named at run time`)
+		// A command string handed to another shell (`pwsh -c "& .\x.ps1"`) is read as a line of its own.
+		if (POWERSHELL_PROGRAMS.has(name) && depth < 3) {
+			for (const w of rest) {
+				if (/\s/.test(w.value)) {
+					const inner = analyzePowerShellLaunches(w.value, depth + 1)
+					for (const launch of inner.launches) addPath(launch.path)
+					for (const why of inner.unresolved) note(why)
+				}
+			}
 		}
+		if (POWERSHELL_PROGRAMS.has(name) || POWERSHELL_STARTERS.has(name)) {
+			const file = rest.find(
+				(w) => !w.built && !/^(?:call|[&.])\s/i.test(w.value) && POWERSHELL_SCRIPT.test(w.value),
+			)
+			if (file !== undefined) addPath(file.value)
+			else if (primary && rest.some((w) => w.built && POWERSHELL_SCRIPT.test(w.value)))
+				note(`${name} runs a script file named at run time`)
+			return
+		}
+		// Any other command that names a script file as a word: the file may be what it runs through an
+		// alias, a function or a program of its own (`Set-Alias go .\x.ps1; go`). A file that is old and
+		// untouched is skipped later, so naming one costs nothing.
+		for (const w of rest)
+			if (!w.built && !/\s/.test(w.value) && POWERSHELL_SCRIPT.test(w.value)) addPath(w.value)
 	}
+	for (const statement of line.split(/[;|\n\r]+|&&|\|\|/)) readStatement(statement, true)
+	// The statements inside blocks and groups (`if (…) { .\x.ps1 }`, `1 | % { & .\x.ps1 }`).
+	for (const statement of line.split(/[;|\n\r{}()]+|&&|\|\|/)) readStatement(statement, false)
+	if (POWERSHELL_TEXT_RUNNER.test(line)) {
+		note('Invoke-Expression runs text that was read or built at run time')
+		// `Get-Content x.ps1 | iex`: a file read by a reader and then run.
+		for (const w of powershellWords(line))
+			if (!w.built && !/\s/.test(w.value) && POWERSHELL_SCRIPT.test(w.value)) addPath(w.value)
+	}
+	if (POWERSHELL_VALUE_CALL.test(line) && !unresolved.some((u) => u.startsWith('a call through')))
+		note('a call through a value built at run time (inside a block or after a pipe)')
 	return { launches, unresolved }
 }
 

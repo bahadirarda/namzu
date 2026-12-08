@@ -177,6 +177,12 @@ const COPIERS = new Set([
 const EXPRESSION_RUNNERS = new Set(['invoke-expression', 'iex'])
 const PROCESS_STARTERS = new Set(['start-process', 'saps', 'start'])
 const ALIAS_MAKERS = new Set(['set-alias', 'sal', 'new-alias', 'nal'])
+const FUNCTION_MAKERS = new Set(['function', 'filter', 'workflow'])
+/** The options that hand a shell the code to run. */
+const SHELL_CODE_FLAGS = /^(?:-c|-command|-e|-ec|-enc|-encodedcommand|\/c|\/k)$/i
+
+/** Signs that text is being decoded or assembled at run time. */
+const ENCODING_HINT = /frombase64string|\[char\]|-bxor|-replace|-join|\s-f\s/i
 const SHELLS = /^(?:pwsh|powershell|cmd|sh|bash|dash|zsh|wsl|fish)$/
 const SCRIPT_FILE = /\.(?:ps1|cmd|bat|psm1|sh)$/i
 const LAUNCHERS =
@@ -259,6 +265,26 @@ function judgeArguments(args: readonly Word[]): 'visible' | 'ask' | null {
 	}
 	return null
 }
+
+/**
+ * The raw text of a command as words: quotes, backticks and `+` taken out (`'na'+'mzu'` reads `namzu`),
+ * split at the characters that group or separate (`(`, `)`, `,`, `=`, `;`, `{`, `}`, `[`, `]`, `.` is kept),
+ * so a method call or a hashtable that holds the CLI and a person-only verb is read like a command line.
+ */
+function textWords(raw: string): Word[] {
+	return raw
+		.replace(/[`'"+!]/g, '')
+		.split(/[\s,()=;{}[\]]+/)
+		.filter((part) => part !== '')
+		.map((part) => ({ value: part, dynamic: false, quoted: false, parameter: false }))
+}
+
+/** Text that runs a string as code from inside an expression: whatever string it is given cannot be read. */
+const RUNS_TEXT = /scriptblock\]::create|invokescript|\.invoke\(/i
+
+/** Methods and objects that start a program or run text from inside an expression. */
+const RUNS_FROM_EXPRESSION =
+	/scriptblock\]::create|\.invoke\(|invokescript|invokecommand|process\]::start|createprocess|interaction\]::shell|wscript\.shell|shell\.application|shellexecute|\.run\(|\.exec\(|\.create\(|win32_process|wmiclass/i
 
 function plain(value: string, quoted = false): Word {
 	return {
@@ -656,15 +682,25 @@ export function readPowerShellSendLine(
 	if (unbalanced && mentionsCli(line) && GUARDED_WORD.test(line)) ask(UNREAD_BUILT)
 	const mentioned = mentionsCli(line)
 
-	// A name made for the CLI by `Set-Alias`: a later command by that name is the CLI.
+	// A name made for the CLI by `Set-Alias`: a later command by that name is the CLI. A name made by
+	// `Set-Alias`, `New-Alias`, `function` or `filter` for anything else is still a name the reader cannot
+	// follow: a later command by that name is asked about when it carries a person-only verb.
 	const cliNames = new Set<string>()
+	const madeNames = new Set<string>()
 	for (const command of commands) {
 		const { head, args } = split(command)
-		if (head === undefined || head.dynamic || !ALIAS_MAKERS.has(head.value.toLowerCase())) continue
+		if (head === undefined || head.dynamic) continue
+		const headName = head.value.toLowerCase()
+		if (FUNCTION_MAKERS.has(headName)) {
+			const made = args.find((w) => !w.parameter)
+			if (made !== undefined) madeNames.add(programName(made.value))
+			continue
+		}
+		if (!ALIAS_MAKERS.has(headName)) continue
 		const values = args.filter((w) => !w.parameter)
-		const named = values.find((w, index) => index > 0 && namesCli(w.value))
-		const aliasName = values[0]
-		if (named !== undefined && aliasName !== undefined) cliNames.add(aliasName.value.toLowerCase())
+		for (const w of values) madeNames.add(programName(w.value))
+		if (values.some((w) => !w.dynamic && namesCli(w.value)))
+			for (const w of values) if (!namesCli(w.value)) cliNames.add(programName(w.value))
 	}
 	const isCli = (w: Word): boolean =>
 		!w.dynamic && (namesCli(w.value) || cliNames.has(programName(w.value)))
@@ -674,6 +710,18 @@ export function readPowerShellSendLine(
 		const flat = words.filter((w) => !w.parameter || true).flatMap(splitText)
 		const at = flat.findIndex(isCli)
 		return at < 0 ? null : judgeArguments(flat.slice(at + 1))
+	}
+
+	/**
+	 * The raw text of a command that is not a plain print or search, read as words: a person-only command
+	 * written inside an argument, a hashtable or a method call (`CommandLine='namzu send x'`) is a question.
+	 */
+	const textNet = (command: Command): void => {
+		const text = command.words
+			.filter((w) => !w.value.startsWith('{'))
+			.map((w) => w.value)
+			.join(' ')
+		if (judgeWords(textWords(text)) !== null) ask(UNREAD_BUILT)
 	}
 
 	let writesText = false
@@ -688,6 +736,21 @@ export function readPowerShellSendLine(
 		const name = head.dynamic ? '' : head.value.toLowerCase()
 		const program = head.dynamic ? '' : programName(head.value)
 
+		// A string made into code inside an expression (`[scriptblock]::Create($t).Invoke()`) is unreadable.
+		if (!TEXT_ONLY.has(name) && !WRITERS.has(name)) {
+			const joined = command.words
+				.filter((w) => !w.value.startsWith('{'))
+				.map((w) => w.value)
+				.join(' ')
+			if (RUNS_TEXT.test(joined)) ask(UNREAD_BUILT)
+		}
+		// `git -c alias.x='!namzu send x' x`: a value handed to git's `-c` is run as a command.
+		if (program === 'git') {
+			const configured = args.filter((_, index) => args[index - 1]?.value === '-c')
+			if (judgeWords(textWords(configured.map((w) => w.value).join(' '))) !== null)
+				ask(UNREAD_BUILT)
+		}
+
 		// A command's own words are text: when it writes a file, the text may be a script naming the CLI.
 		if (WRITERS.has(name) || command.redirected) writesText = true
 		if (command.redirected || head.quoted || WRITERS.has(name) || TEXT_ONLY.has(name)) {
@@ -701,9 +764,28 @@ export function readPowerShellSendLine(
 			const verdict = judgeArguments(args)
 			if (verdict === 'visible') ask(UNREAD_BUILT)
 			else if (mentioned && (verdict === 'ask' || (calls && args.length === 0))) ask(UNREAD_BUILT)
+			// Neither the program nor its first argument is written out (`& $a $b x`, `& $cmd @args`): nothing on
+			// the line says what runs, so a person is asked, whether or not the line names the CLI.
+			else if (calls && args[0]?.dynamic === true && !head.value.startsWith('{')) ask(UNREAD_BUILT)
+			if (
+				/comspec|cmd|pwsh|powershell/i.test(head.value) &&
+				args.some((w, index) => w.dynamic && SHELL_CODE_FLAGS.test(args[index - 1]?.value ?? ''))
+			)
+				ask(UNREAD_BUILT)
+			if (RUNS_FROM_EXPRESSION.test(head.value)) {
+				// A program started from inside an expression (`[scriptblock]::Create(…).Invoke()`,
+				// `[Diagnostics.Process]::Start(…)`, a COM shell's `.Run(…)`).
+				const inText = judgeWords(textWords(command.words.map((w) => w.value).join(' ')))
+				if (inText !== null || mentioned || ENCODING_HINT.test(line)) ask(UNREAD_BUILT)
+			} else if (!head.value.startsWith('{')) textNet(command)
 			continue
 		}
 		if (ALIAS_MAKERS.has(name)) continue
+		// A name the line made for something the reader cannot follow, called with a person-only verb.
+		if (!isCli(head) && madeNames.has(program) && !FUNCTION_MAKERS.has(name)) {
+			const verdict = judgeArguments(args)
+			if (verdict === 'visible' || (verdict === 'ask' && mentioned)) ask(UNREAD_BUILT)
+		}
 		if (COPIERS.has(name)) {
 			const names = command.words.some(
 				(w) =>
@@ -731,9 +813,9 @@ export function readPowerShellSendLine(
 			const values = args.filter((w) => !w.parameter)
 			for (const w of values) if (w.quoted) merge(readPowerShellSendLine(w.value, other, depth + 1))
 			const stdin = command.position > 0 && values.length === 0
-			if (values.some((w) => w.dynamic && !w.quoted) && (mentioned || GUARDED_WORD.test(line)))
-				ask(UNREAD_BUILT)
-			if (stdin) readsStdin(commands, command, isCli, refuse, ask, mentioned)
+			// Text that is built or decoded at run time cannot be read, whatever it names.
+			if (values.some((w) => w.dynamic && !w.quoted)) ask(UNREAD_BUILT)
+			if (stdin) readsStdin(commands, command, isCli, refuse, ask)
 			continue
 		}
 		if (PROCESS_STARTERS.has(name)) {
@@ -741,6 +823,12 @@ export function readPowerShellSendLine(
 			runsFile = true
 			const { file, argv } = processParts(args)
 			if (file === undefined) continue
+			// The program, or the code a shell is handed, is not written out: nothing says what starts.
+			if (
+				(file.dynamic && argv.some((w) => w.dynamic)) ||
+				(!file.dynamic && SHELLS.test(programName(file.value)) && argv.some((w) => w.dynamic))
+			)
+				ask(UNREAD_BUILT)
 			if (file.dynamic) {
 				const verdict = judgeArguments(argv)
 				if (verdict === 'visible' || (verdict === 'ask' && mentioned)) ask(UNREAD_BUILT)
@@ -767,9 +855,11 @@ export function readPowerShellSendLine(
 			const verdict = judgeWords(args)
 			if (verdict === 'visible') refuse(VISIBLE_CLI)
 			else if (verdict === 'ask') ask(UNREAD_BUILT)
-			const hasCode = args.some((w) => !w.parameter && w.value !== '')
-			if (command.position > 0 && !hasCode)
-				readsStdin(commands, command, isCli, refuse, ask, mentioned)
+			// The code handed to the shell is not written out (`pwsh -Command $c`, `cmd /c $c`).
+			if (args.some((w, index) => w.dynamic && SHELL_CODE_FLAGS.test(args[index - 1]?.value ?? '')))
+				ask(UNREAD_BUILT)
+			const hasCode = args.some((w) => !w.parameter && w.value !== '' && w.value !== '-')
+			if (command.position > 0 && !hasCode) readsStdin(commands, command, isCli, refuse, ask)
 			continue
 		}
 		if (SCRIPT_FILE.test(head.value) || /^(?:invoke-item|ii)$/.test(name)) {
@@ -787,7 +877,8 @@ export function readPowerShellSendLine(
 		const verdict = judgeWords(args)
 		if (verdict === 'visible') refuse(VISIBLE_CLI)
 		else if (verdict === 'ask') ask(UNREAD_BUILT)
-		else if (LAUNCHERS.test(program) && args.some((w) => w.dynamic)) {
+		else if (!SHELLS.test(program)) textNet(command)
+		if (verdict === null && LAUNCHERS.test(program) && args.some((w) => w.dynamic)) {
 			// `node $script send`: a launcher handed a program that is not written out.
 			const after = judgeArguments(args)
 			if (after === 'visible' || (after === 'ask' && mentioned)) ask(UNREAD_BUILT)
@@ -809,7 +900,6 @@ function readsStdin(
 	isCli: (w: Word) => boolean,
 	refuse: (why: string) => void,
 	ask: (why: string) => void,
-	mentioned: boolean,
 ): void {
 	const earlier = commands.filter(
 		(c) => c.pipeline === consumer.pipeline && c.position < consumer.position,
@@ -822,7 +912,8 @@ function readsStdin(
 		else if (verdict === 'ask') ask(UNREAD_BUILT)
 		return
 	}
-	if (mentioned && words.some((w) => w.dynamic)) ask(UNREAD_BUILT)
+	// What a command runs from its input cannot be read when the input is not text written on the line.
+	ask(UNREAD_BUILT)
 }
 
 /** The text a shell is handed with `-Command`, `-c` or `/c`: read as the line of the shell it is. */
