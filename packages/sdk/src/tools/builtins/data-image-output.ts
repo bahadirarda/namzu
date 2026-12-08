@@ -42,12 +42,24 @@ export async function dataImageResult(
 			? shown.content.find((block) => block.type === 'image')
 			: undefined
 		if (!image) return undefined
-		const note = `${label} (an image, shown as a picture).`
+		// The picture's own type (read from its bytes) wins over the label the
+		// command printed; its resize note stays so coordinates can be mapped back.
+		const shownType = (image as { mediaType?: string }).mediaType ?? type
+		const detail = Array.isArray(shown.content)
+			? shown.content.find((block) => block.type === 'text')
+			: undefined
+		const note = `Command output: ${shownType}, ${humanSize(bytes.length)} (an image, shown as a picture).`
 		return {
 			success: true,
 			output: note,
-			content: [{ type: 'text', text: note }, image],
-			data: { exitCode: 0, image: true, mediaType: type, bytes: bytes.length },
+			content: [
+				{
+					type: 'text',
+					text: detail && 'text' in detail ? `${note}\n${detail.text}` : note,
+				},
+				image,
+			],
+			data: { exitCode: 0, image: true, mediaType: shownType, bytes: bytes.length },
 		}
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error)

@@ -29,6 +29,13 @@ describe('a command that prints one data:image block', () => {
 		expect(result?.output).toContain('image/png')
 	})
 
+	it('names the type the bytes really are, not the one the output claimed', async () => {
+		const result = await dataImageResult(`data:image/jpeg;base64,${PNG}`, signal)
+		const blocks = result?.content as readonly { type: string; mediaType?: string }[]
+		expect(blocks[1]?.mediaType).toBe('image/png')
+		expect(result?.output).toContain('image/png')
+	})
+
 	it('leaves anything else as text', async () => {
 		expect(await dataImageResult(`here: data:image/png;base64,${PNG}`, signal)).toBeUndefined()
 		expect(await dataImageResult(`data:image/png;base64,${PNG}\nmore`, signal)).toBeUndefined()
