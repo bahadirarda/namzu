@@ -201,6 +201,23 @@ export interface TurnConfig {
 	pruneKeepLast?: number
 
 	/**
+	 * When the turn ends completed, prune its checkpoint set down to the
+	 * newest N (0 deletes them all, and with them its token ledger). Default
+	 * `undefined`: a finished turn keeps what `pruneKeepLast` left.
+	 *
+	 * Nothing resumes a completed turn: a resume continues a paused or
+	 * interrupted one, from its newest checkpoint or the one an open decision
+	 * names. A completed turn's checkpoints are therefore only what a caller
+	 * of `listCheckpoints` / `forkQuery` can still fork from, and a session of
+	 * many turns accumulates a set of them per turn. A host that never forks
+	 * from a finished turn sets 0 to stop that growth. A turn that paused,
+	 * failed or was cancelled is left alone, and so is a checkpoint an open
+	 * decision references. The ledger goes only with the last checkpoint (0), when this
+	 * turn is its own root and nothing it spawned is still unsettled.
+	 */
+	pruneKeepLastWhenCompleted?: number
+
+	/**
 	 * How long a human-in-the-loop park stays worth serving, in ms.
 	 *
 	 * Written onto the park as an ABSOLUTE deadline, so it survives the

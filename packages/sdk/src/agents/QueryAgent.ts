@@ -28,6 +28,7 @@ const configRoutes = {
 	costLimitUsd: 'turn',
 	permissionMode: 'turn',
 	pruneKeepLast: 'turn',
+	pruneKeepLastWhenCompleted: 'turn',
 	paths: 'query',
 	sessionLog: 'query',
 	pluginManager: 'query',

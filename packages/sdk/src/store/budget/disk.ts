@@ -23,6 +23,12 @@ import {
 export interface SessionTokenBudgetStore {
 	load(scope: SessionTokenBudgetScope): Promise<SessionTokenBudgetSnapshot | null>
 	save(scope: SessionTokenBudgetScope, snapshot: SessionTokenBudgetSnapshot): Promise<void>
+	/**
+	 * Delete the ledger of a root turn that has ended and left nothing open.
+	 * Optional: a store without it keeps every ledger. A missing ledger is not
+	 * an error.
+	 */
+	remove?(scope: SessionTokenBudgetScope): Promise<void>
 }
 
 export interface DiskSessionTokenBudgetStoreOptions {
@@ -54,6 +60,14 @@ export class DiskSessionTokenBudgetStore implements SessionTokenBudgetStore {
 		const path = this.#path(scope)
 		await this.#writes.get(path)?.catch(() => undefined)
 		return this.#read(path, validateBudgetScope(scope))
+	}
+
+	async remove(scope: SessionTokenBudgetScope): Promise<void> {
+		const path = this.#path(scope)
+		await this.#writes.get(path)?.catch(() => undefined)
+		await unlink(path).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'ENOENT') throw error
+		})
 	}
 
 	async save(scope: SessionTokenBudgetScope, snapshot: SessionTokenBudgetSnapshot): Promise<void> {

@@ -154,8 +154,13 @@ function decideClaim(
 
 const FENCE_NAME = /^lease\.([0-9]{1,15})\.json$/
 const TEMP_NAME = /^\.lease-tmp-/
-/** Holdings kept below the current fence, as handover history for an operator. */
-const KEEP_BELOW_MAX = 8
+/**
+ * Holdings kept below the current fence: the one before it, so an operator
+ * reading the directory sees who held the session last. Every turn takes a
+ * fence and releases it at the next, so keeping more only fills the session
+ * folder with files nothing reads; only the top fence decides anything.
+ */
+const KEEP_BELOW_MAX = 1
 /** A scratch file older than this belongs to a process that is not coming back. */
 const TEMP_TTL_MS = 10 * 60_000
 

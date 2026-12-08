@@ -134,7 +134,7 @@ import { EXIT_PLAN_MODE_TOOL_NAME } from '../../plan/approval.js'
 import { changeDetectorFor } from '../outcome/change-detector.js'
 import { teammateIdle, teammateStart, teammateStop } from '../plugins/lifecycle-events.js'
 import type { SideLedger } from '../small-model/side-model.js'
-import { CLI_CHECKPOINT_RETENTION } from '../state/retention.js'
+import { CLI_CHECKPOINT_RETENTION, CLI_COMPLETED_TURN_CHECKPOINTS } from '../state/retention.js'
 import { TeamColors, fallbackTeamColor } from '../teams/colors.js'
 import {
 	TeamError,
@@ -5597,6 +5597,7 @@ function buildDefinition(
 					: {}),
 				maxHookRefusals: limits.maxHookRefusals ?? DEFAULT_MAX_HOOK_REFUSALS,
 				pruneKeepLast: CLI_CHECKPOINT_RETENTION,
+				pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 				provider,
 				...(pluginManager ? { pluginManager } : {}),
 				...(opts.compactionConfig ? { compactionConfig: opts.compactionConfig } : {}),

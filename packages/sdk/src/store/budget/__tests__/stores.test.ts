@@ -81,6 +81,31 @@ const backends: [string, () => SessionTokenBudgetStore][] = [
 ]
 
 describe.each(backends)('%s session token budget store', (_name, make) => {
+	it('removes one ledger, leaves another, and tolerates a ledger that is already gone', async () => {
+		const store = make()
+		const other = { rootSessionId: scope.rootSessionId, rootTurnId: generateTurnId() }
+		await store.save(scope, snapshot)
+		const otherRoot = uuidv7()
+		await store.save(other, {
+			...snapshot,
+			rootTurnId: other.rootTurnId,
+			rootAccountId: otherRoot,
+			accounts: [
+				{
+					id: otherRoot,
+					limit: 1_000,
+					settled: false,
+					turn: { sessionId: other.rootSessionId, turnId: other.rootTurnId },
+					usage: { [other.rootTurnId]: usage(10) },
+				},
+			],
+		})
+		await store.remove?.(scope)
+		await store.remove?.(scope)
+		expect(await store.load(scope)).toBeNull()
+		expect(await store.load(other)).not.toBeNull()
+	})
+
 	it('shares one ledger across a three-level child session tree and reopens each account', async () => {
 		const store = make()
 		const root = await openSessionTokenBudget({ store, scope, limit: 1_000 })

@@ -29,6 +29,10 @@ export class InMemorySessionTokenBudgetStore implements SessionTokenBudgetStore 
 		return saved === undefined ? null : structuredClone(saved)
 	}
 
+	async remove(scope: SessionTokenBudgetScope): Promise<void> {
+		this.#records.delete(this.#key(scope))
+	}
+
 	async save(scope: SessionTokenBudgetScope, snapshot: SessionTokenBudgetSnapshot): Promise<void> {
 		const key = this.#key(scope)
 		const checked = validateSnapshotScope(structuredClone(snapshot), validateBudgetScope(scope))

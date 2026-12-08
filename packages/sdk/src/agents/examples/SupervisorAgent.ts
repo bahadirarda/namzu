@@ -412,6 +412,9 @@ export class SupervisorAgent extends AbstractAgent<SupervisorAgentConfig, Superv
 					temperature: config.temperature,
 					env: config.env,
 					...(config.pruneKeepLast !== undefined ? { pruneKeepLast: config.pruneKeepLast } : {}),
+					...(config.pruneKeepLastWhenCompleted !== undefined
+						? { pruneKeepLastWhenCompleted: config.pruneKeepLastWhenCompleted }
+						: {}),
 					logger: this.log,
 					// See ReactiveAgent: a hand-listed literal drops what nobody
 					// remembered to add, and reports nothing when it does.
