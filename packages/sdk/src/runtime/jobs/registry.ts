@@ -7,12 +7,12 @@ import { isSignalablePid, killTree } from '../../process/kill-tree.js'
 import { describeSpawnFailure, spawnHostShell } from '../../tools/command-shell.js'
 import { scrubInheritedEnv } from '../../tools/env-scrub.js'
 import { createHostOutputDecoder } from '../../tools/host-output.js'
+import { currentPowerShell, wrapPowerShellScript } from '../../tools/powershell-shell.js'
 import {
 	currentShellPythonState,
 	shellEnvironment,
 	startShellEnvironmentReads,
 } from '../../tools/shell-env.js'
-import { currentPowerShell, wrapPowerShellScript } from '../../tools/powershell-shell.js'
 import type {
 	BackgroundJobOutputWaitOptions,
 	BackgroundJobOutputWaitResult,
