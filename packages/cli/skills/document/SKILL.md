@@ -23,21 +23,20 @@ standard libraries, then say in one reply what you made.
 
 ## Office files
 
-`python` in the `bash` tool is Python 3.12 with openpyxl, xlsxwriter, pandas,
-numpy, python-docx, python-pptx, pypdf, pdfplumber, pypdfium2, reportlab, lxml,
-matplotlib and Pillow already installed. Use these first. If another library is
-needed, `pip install` it: it goes into Namzu's own Python environment, not the
-system, and stays for the next time. Do not look for other tools. Write the
-script to a file in the session's scratch folder (the path is `$NAMZU_SCRATCH`;
-the `write` tool needs it spelled out, so print it once with
-`echo "$NAMZU_SCRATCH"`) and run it with `python -X utf8 /scratch/make.py`.
+Use `python` in the `bash` tool: it is Namzu's own Python 3.12, and `xlsxwriter`,
+`openpyxl`, `python-docx`, `python-pptx`, `pandas`, `matplotlib` and the rest are
+already in it. Do not look for Python packages, other Pythons or `pip`, and do
+not `pip install` anything for a document: import the library and write the
+file. Write the script to a file in the session's scratch folder
+(`$NAMZU_SCRATCH/make.py`, which `write` and `bash` both accept) and run it with
+`python -X utf8 "$NAMZU_SCRATCH/make.py"`.
 Keep scripts out of the project; the Office file itself goes in the project
 folder. Paths with spaces or accented letters work as they are: keep them in
 quotes on the command line and in the script (a raw string or `pathlib.Path`),
 and do not rewrite the folder the person named. Write text in the script file
 with the `write` tool, never typed on the shell command line.
 
-If `import openpyxl` fails, the document runtime is missing: say so in one
+If `import xlsxwriter` fails, the document runtime is missing: say so in one
 plain sentence (Desktop: it comes with the app, so reinstalling Namzu restores
 it; terminal: `namzu runtime setup`) and offer Markdown. Do not hunt for Python.
 

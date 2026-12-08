@@ -59,7 +59,12 @@ folder; the prompt says to use it in shell commands. The long path stays the
 real one, and when the link cannot be made `$NAMZU_SCRATCH` is the long path.
 The link is put in place by an atomic rename, and a link whose folder is gone is
 removed the next time one is made, so they do not pile up. A sandboxed turn has
-no scratch folder and gets no link.
+no scratch folder and gets no link. The file tools (`read`, `write`, `edit`,
+`glob`, `grep`, `ls`, `notebook_edit`) do not expand variables, but a path that
+starts with `$NAMZU_SCRATCH` or `${NAMZU_SCRATCH}` is settled to the scratch
+folder before the call is checked or run, so the permission check sees the real
+path. A path that starts with any other `$NAME` is refused with the absolute
+path to use, and no folder named after a variable is made.
 
 A session that keeps nothing else on disk (`exec --no-session-persistence`,
 `exec --json` without a store) still gets the folder, under the same temporary
