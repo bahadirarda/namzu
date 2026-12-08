@@ -56,7 +56,7 @@ describe('a background job names its output file', () => {
 		)
 		expect(result.success).toBe(true)
 		expect(result.output).toBe(
-			`Command running in background with ID: b00000001. Output is being written to: ${FILE}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`,
+			`Command running in background with ID: b00000001. Output is being written to: ${FILE}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port. This note is for you: do not repeat its ids, paths or folder names to the person unless they need them.`,
 		)
 		// Not asked to read it with a job tool: the file is read like any other.
 		expect(result.output).not.toContain('Read it with job')
@@ -69,7 +69,7 @@ describe('a background job names its output file', () => {
 			context(undefined),
 		)
 		expect(result.output).toBe(
-			'Command running in background with ID: b00000001. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting.',
+			'Command running in background with ID: b00000001. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting. This note is for you: do not repeat its ids, paths or folder names to the person unless they need them.',
 		)
 	})
 

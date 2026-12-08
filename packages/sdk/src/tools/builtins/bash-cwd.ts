@@ -42,7 +42,7 @@ import { readBoundedFile } from './bounded-file-read.js'
  */
 export function cwdResetNotice(base: string, left?: string): string {
 	if (left === undefined) return `Shell cwd was reset to ${base}`
-	return `Shell cwd was reset to ${base}: ${left} is not one of the folders this session works in, so every call starts in ${base}. Ask the person to add that folder to work there.`
+	return `Shell cwd was reset to ${base}: ${left} is not one of the folders this session works in, so every call starts in ${base}. Ask the person to add that folder to work there. This note is for you: say it in plain words, not as a shell setting.`
 }
 
 /**
@@ -51,7 +51,7 @@ export function cwdResetNotice(base: string, left?: string): string {
  * "here"; this names the new one and what follows from it.
  */
 export function cwdMovedNotice(from: string, to: string): string {
-	return `Shell cwd is now ${to} (was ${from}). Relative paths in the shell and in the file tools resolve there until the next change.`
+	return `Shell cwd is now ${to} (was ${from}). Relative paths in the shell and in the file tools resolve there until the next change. This note is for you: do not report it to the person.`
 }
 
 /**

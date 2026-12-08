@@ -404,14 +404,14 @@ describe('commands', () => {
 	it('leads with a short human headline and keeps the whole command for the tooltip', () => {
 		const long = `echo ${'a'.repeat(100)}\nsecond line`
 		const thread = done(long, { kind: 'command', command: long, exitCode: 0 })
-		expect(row(thread)?.label).toBe(`Ran echo ${'a'.repeat(54)}…`)
+		expect(row(thread)?.label).toBe('Ran a command')
 		expect(row(thread)?.tooltip).toBe(long)
 	})
 
 	it('says Running while the command is live', () => {
 		const thread = send(begin(), 'c', 'bash', 'pending', bash('sleep 75; echo ok'))
 		expect(row(thread)).toMatchObject({
-			label: 'Running sleep 75; echo ok',
+			label: 'Running a command',
 			kind: 'command',
 			state: 'running',
 		})
@@ -435,7 +435,7 @@ describe('commands', () => {
 		const failed = row(thread)
 		expect(failed).toMatchObject({
 			// The headline never repeats the failure: the cell under it says "Didn’t finish (code 3)", once.
-			label: 'Ran echo oops >&2; ls /nonexistent; exit 3',
+			label: 'Ran a command',
 			state: 'failed',
 			shell: {
 				failed: true,
@@ -508,7 +508,7 @@ describe('commands', () => {
 			undefined,
 		)
 		expect(row(thread)).toMatchObject({
-			label: 'Ran ls',
+			label: 'Ran a command',
 			detailView: { kind: 'terminal' },
 		})
 	})
@@ -548,7 +548,7 @@ describe('failures', () => {
 			{ kind: 'generic', label: 'ls' },
 			{ kind: 'failure', reason: 'unknown_tool', subject: 'ls' },
 		)
-		expect(row(thread)?.label).toBe('Namzu couldn’t use that tool (ls)')
+		expect(row(thread)?.label).toBe('Namzu couldn’t use that tool')
 	})
 
 	it('says what was wrong with an unreadable request, in plain words', () => {
@@ -722,7 +722,7 @@ describe('the rendered row', () => {
 			'failed',
 		)
 		const html = renderToStaticMarkup(createElement(ToolTranscriptRow, { thread, id: key() }))
-		expect(plain(html)).toContain('Ran exit 3')
+		expect(plain(html)).toContain('Ran a command')
 		// The step opens as input and output: the command box, the code once, then the output.
 		expect(html.match(/Exit code 3/g)).toHaveLength(1)
 		expect(html).not.toContain('Didn’t finish')

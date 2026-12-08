@@ -12,6 +12,7 @@
  * |---------------------------|--------------|--------------|-----------|
  * | identity                  | yes          | yes          | no, own role |
  * | working doctrine          | yes          | yes          | yes (inside its role) |
+ * | plain-reply guidance      | yes (Desktop adds a line) | yes | no |
  * | browser/desktop routing   | yes          | yes          | no        |
  * | delegation doctrine       | if the Agent tool is not withheld | same | no, a child does not delegate |
  * | pal block                 | yes          | yes          | no        |
@@ -42,6 +43,18 @@ import {
 	NAMZU_WORKING_DOCTRINE_WITHOUT_CLOSING,
 } from './doctrine.js'
 import { AGENT_LAUNCH_TOOL, composeIdentity } from './identity.js'
+
+/**
+ * Who reads a reply, said to every session turn. The person sees the model's
+ * messages and, apart from them, a list of its steps; what they need from a
+ * message is the result, in their own words.
+ */
+export const PLAIN_REPLY_GUIDANCE =
+	'The person reads your messages, and sees the steps you take in a separate list, so a message need not repeat that list. Write what you found or made in plain words about their goal. Do not name tools, ids, flags, error codes, background jobs or internal folders or variables (scratch, session, `$NAMZU_` names); name a file only where the person has to open or find it. Keep progress notes to one short sentence, and write one only when it helps. Report results, not mechanics. When the person asks for a command, or has to run one, give it in a code block.'
+
+/** Added for the Desktop application, whose person is often not a developer. */
+export const PLAIN_REPLY_GUIDANCE_DESKTOP =
+	'The person using this application may not be a developer: leave out code, your own working files and technical terms unless they ask, and when one is needed, explain it in a few words.'
 
 /**
  * Said only where a person is typing at the session. They can run any line
@@ -271,6 +284,8 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 			input.agentName ?? activeAgentName(),
 		),
 		toolOffered ? filterFileToolGuidance(doctrine, toolOffered) : doctrine,
+		PLAIN_REPLY_GUIDANCE,
+		input.hostName?.endsWith(' Desktop') ? PLAIN_REPLY_GUIDANCE_DESKTOP : undefined,
 		replyStyleNote(input.outputStyle),
 		attributionNote(input.attribution),
 		input.browserDesktopRouting,

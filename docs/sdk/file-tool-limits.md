@@ -111,8 +111,8 @@ session, so this edit was not applied. It has now been read for you; its current
 against them, without reading the file again. Nothing was written.`, followed by the numbered contents. The file is already in hand when the refusal is
 made, so showing it and crediting the read that showing amounts to keeps the turn: the repeat is one call and is
 admitted. A file too large to hand over (more than 600 lines or 24,000 characters, or not text) is refused with the
-remedy in one line, `<path> has not been read in this session, so the edit was not applied. Read it with the read tool
-(one call, no range), then repeat the edit.`, and is not credited. A file that was read and then changed on disk is
+remedy in one line, `<path> has not been read in this session, so the edit was not applied. Read the whole file first
+(one call, no range), then repeat the edit; this is for you, not the person.`, and is not credited. A file that was read and then changed on disk is
 still refused as stale. `write` still refuses an existing file it had not read. Both consult
 the turn's `fileReadTracker`; a host that supplies none is not refused, because it has nothing to ask. A windowed
 read counts as a read here (the ledger records the whole body); an edit after a partial view is not refused.

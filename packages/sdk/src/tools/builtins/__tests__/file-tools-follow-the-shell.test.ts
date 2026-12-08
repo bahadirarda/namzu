@@ -149,7 +149,7 @@ describe('the shell says where it moved', () => {
 		const notice = await shellEndedIn(context, join(main, 'sub'))
 		expect(notice).toBe(cwdMovedNotice(main, join(main, 'sub')))
 		expect(notice).toBe(
-			`Shell cwd is now ${join(main, 'sub')} (was ${main}). Relative paths in the shell and in the file tools resolve there until the next change.`,
+			`Shell cwd is now ${join(main, 'sub')} (was ${main}). Relative paths in the shell and in the file tools resolve there until the next change. This note is for you: do not report it to the person.`,
 		)
 	})
 
@@ -172,7 +172,7 @@ describe('the shell says where it moved', () => {
 			const notice = await shellEndedIn(context, wt)
 			expect(notice).toBe(cwdResetNotice(main, wt))
 			expect(notice).toBe(
-				`Shell cwd was reset to ${main}: ${wt} is not one of the folders this session works in, so every call starts in ${main}. Ask the person to add that folder to work there.`,
+				`Shell cwd was reset to ${main}: ${wt} is not one of the folders this session works in, so every call starts in ${main}. Ask the person to add that folder to work there. This note is for you: say it in plain words, not as a shell setting.`,
 			)
 			expect(notice?.startsWith(cwdResetNotice(main))).toBe(true)
 		} finally {

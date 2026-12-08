@@ -292,6 +292,14 @@ describe('the coding-agent doctrine', () => {
 		expect(CODING_AGENT_WORKING_DOCTRINE).not.toContain('Before your first tool call')
 	})
 
+	it("asks for progress lines in the goal's words and keeps commands and ids out of replies", () => {
+		const text = CODING_AGENT_WORKING_DOCTRINE.slice(
+			CODING_AGENT_WORKING_DOCTRINE.indexOf('### Keeping the user informed'),
+		)
+		expect(text).toContain('Name the goal in plain words, not the tool or command.')
+		expect(text).toContain('tools used, command lines, job ids and where you looked unless asked')
+	})
+
 	it('keeps the mismatch rule for evidence', () => {
 		expect(CODING_AGENT_WORKING_DOCTRINE).toContain(
 			'If a check or an exact-match edit reports a mismatch, inspect the current state and revise',

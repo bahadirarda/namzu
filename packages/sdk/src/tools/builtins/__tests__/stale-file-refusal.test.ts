@@ -366,7 +366,7 @@ describe('an edit against a file that moved is refused, not applied', () => {
 
 		const first = await EditTool.execute(input, context)
 		expect(first.success).toBe(false)
-		expect(first.error).toContain('Read it with the read tool')
+		expect(first.error).toContain('Read the whole file first')
 		expect(first.error).not.toContain('xxxx')
 		expect((await EditTool.execute(input, context)).success).toBe(false)
 	})

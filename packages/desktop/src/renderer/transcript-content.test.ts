@@ -145,7 +145,7 @@ describe('truthful action receipts in normal and Pal views', () => {
 			expect(html).toContain('data-tool-state="waiting"')
 			expect(plain(html)).toContain('Waiting to run check-review')
 			expect(html).toContain('data-tool-state="running"')
-			expect(plain(html)).toContain('Ran check-failed')
+			expect(plain(html)).toContain('Ran a command')
 			expect(html).toContain('failed')
 			expect(html).toContain('Exact error evidence')
 			expect(html).toContain('No output yet.')

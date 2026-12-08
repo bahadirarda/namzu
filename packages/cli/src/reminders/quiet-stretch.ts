@@ -37,7 +37,7 @@ export interface QuietStretchOptions {
 }
 
 const NUDGE =
-	'You have been working for a while without telling the person anything. In your next response, write one sentence on what you are doing and what you have found so far, and make your next tool call in that same response, then carry on. Do not stop to wait for a reply, and do not repeat this note. It is for you alone.'
+	'You have been working for a while without telling the person anything. In your next response, write one plain sentence about what the person wants: what you have found or what comes next, without naming a tool, command or file, and make your next tool call in that same response, then carry on. Do not stop to wait for a reply, and do not repeat this note. It is for you alone.'
 
 /** Where the current quiet stretch begins: the person's last message, or the assistant's last visible text. */
 function stretchStart(messages: readonly Message[]): number {

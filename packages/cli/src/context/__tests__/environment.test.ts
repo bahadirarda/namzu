@@ -237,6 +237,7 @@ describe('the session scratch folder', () => {
 		expect(stable(facts)).toMatchInlineSnapshot(`
 			"## Environment
 
+			These facts are for you. Do not retell them to the person unless they ask or they need one to act.
 			This session has a private scratch folder, named in the environment facts and available to shell commands as \`$NAMZU_SCRATCH\`, which the file tools can write to without asking. Keep temporary files there rather than in the shared temporary folder."
 		`)
 		expect(stable({ ...facts, tools: ['read', 'grep', 'glob', 'write', 'edit', 'bash'] })).toBe(
