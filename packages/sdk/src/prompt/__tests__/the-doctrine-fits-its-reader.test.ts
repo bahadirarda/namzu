@@ -299,7 +299,7 @@ describe('the coding-agent doctrine', () => {
 		expect(CODING_AGENT_WORKING_DOCTRINE).not.toContain('Before your first tool call')
 	})
 
-	it("keeps commands and ids out of replies", () => {
+	it('keeps commands and ids out of replies', () => {
 		const text = CODING_AGENT_WORKING_DOCTRINE.slice(
 			CODING_AGENT_WORKING_DOCTRINE.indexOf('### Keeping the user informed'),
 		)
