@@ -96,7 +96,7 @@ The setting chooses where an approved call runs. It approves nothing: a covered 
 
 ### Run it outside the sandbox after a failure
 
-When a sandboxed command fails for a sandbox reason (the sandbox has no network, or it refused a path or action), the same call is offered again outside the sandbox. The question says `Run outside the sandbox` and what failed. A yes runs that one command once on the host and its result replaces the failed one; a no keeps the failed result. It goes through the same review as any escape: asked every time, the reviewer in `auto` mode, never run unasked, refused where escapes are refused (`sandbox.allowEscape: false`, `plan`, `strict`, nobody to ask). A call that already left the sandbox, or runs in the background, is not offered again.
+When a sandboxed command fails for a sandbox reason (the sandbox has no network, or it refused a path or action), the same call is offered again outside the sandbox. The question says `Run outside the sandbox` and what the error text looks like; that text is the command's own output, so the question says so and does not state the cause as a fact. A yes runs that one command once on the host and its result replaces the failed one; a no keeps the failed result. It goes through the same review as any escape: asked every time, the reviewer in `auto` mode, never run unasked, refused where escapes are refused (`sandbox.allowEscape: false`, `plan`, `strict`, nobody to ask). A call that already left the sandbox, or runs in the background, is not offered again.
 
 ## The browser
 
