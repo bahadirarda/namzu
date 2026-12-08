@@ -9,33 +9,33 @@
  * this is true (see `readonly-commands.ts`).
  */
 
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, sep } from "node:path";
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, parse, sep } from 'node:path'
 
 /** The sentence a person reads when a git line is asked about for this reason. */
 export const BARE_INDICATORS_REASON =
-	"Git command in a folder that looks like a bare repository (HEAD, objects and refs outside a .git folder). Git may read it as a repository and run the configuration and programs it names. To work with a real bare repository, name it: git --git-dir=<folder> <command>.";
+	'Git command in a folder that looks like a bare repository (HEAD, objects and refs outside a .git folder). Git may read it as a repository and run the configuration and programs it names. To work with a real bare repository, name it: git --git-dir=<folder> <command>.'
 
 /** The sentence for a `cd` and a `git` command in one line. */
 export const CD_AND_GIT_REASON =
-	"A line that changes folder and runs git needs approval: the folder it enters may hold a repository that was planted there.";
+	'A line that changes folder and runs git needs approval: the folder it enters may hold a repository that was planted there.'
 
 // A path longer than this many folders is not a real checkout; stop looking.
-const MAX_DEPTH = 64;
+const MAX_DEPTH = 64
 
 function isDirectory(path: string): boolean {
 	try {
-		return statSync(path).isDirectory();
+		return statSync(path).isDirectory()
 	} catch {
-		return false;
+		return false
 	}
 }
 
 function isFile(path: string): boolean {
 	try {
-		return statSync(path).isFile();
+		return statSync(path).isFile()
 	} catch {
-		return false;
+		return false
 	}
 }
 
@@ -45,31 +45,31 @@ function hasBareMarks(folder: string): boolean {
 		isFile(`${folder}${sep}HEAD`) &&
 		isDirectory(`${folder}${sep}objects`) &&
 		isDirectory(`${folder}${sep}refs`)
-	);
+	)
 }
 
 /** Whether `folder` is, or lies inside, a `.git` folder. */
 function insideDotGit(folder: string): boolean {
-	return folder.split(/[\\/]/).includes(".git");
+	return folder.split(/[\\/]/).includes('.git')
 }
 
 function realOrSelf(path: string): string {
 	try {
-		return realpathSync(path);
+		return realpathSync(path)
 	} catch {
-		return path;
+		return path
 	}
 }
 
 function walkUp(start: string): string | undefined {
-	let folder = start;
+	let folder = start
 	for (let depth = 0; depth < MAX_DEPTH; depth++) {
-		if (!insideDotGit(folder) && hasBareMarks(folder)) return folder;
-		const parent = dirname(folder);
-		if (parent === folder) return undefined;
-		folder = parent;
+		if (!insideDotGit(folder) && hasBareMarks(folder)) return folder
+		const parent = dirname(folder)
+		if (parent === folder) return undefined
+		folder = parent
 	}
-	return undefined;
+	return undefined
 }
 
 /**
@@ -80,7 +80,7 @@ function walkUp(start: string): string | undefined {
  * is nothing git could read.
  */
 export function bareRepositoryIndicator(cwd: string): string | undefined {
-	return walkUp(cwd) ?? walkUp(realOrSelf(cwd));
+	return walkUp(cwd) ?? walkUp(realOrSelf(cwd))
 }
 
 /**
@@ -89,43 +89,42 @@ export function bareRepositoryIndicator(cwd: string): string | undefined {
  * lexical normalisation does not do.
  */
 export function physicalPath(base: string, folder: string): string {
-	let current = isAbsolute(folder) ? parse(folder).root : realOrSelf(base);
-	const parts = folder.split(/[\\/]/);
+	let current = isAbsolute(folder) ? parse(folder).root : realOrSelf(base)
+	const parts = folder.split(/[\\/]/)
 	for (const part of parts) {
-		if (part === "" || part === ".") continue;
-		if (part === "..") current = dirname(realOrSelf(current));
-		else current = join(current, part);
+		if (part === '' || part === '.') continue
+		if (part === '..') current = dirname(realOrSelf(current))
+		else current = join(current, part)
 	}
-	return realOrSelf(current);
+	return realOrSelf(current)
 }
 
 // Settings in a repository's own config that make git run a program.
 const RUNS_PROGRAM =
-	/fsmonitor|pager|external|textconv|editor|sshcommand|hookspath|askpass|credential|gpg|filter|alias|diff\.\w+\.command|\bcommand\s*=|\bprogram\s*=|\bproxy|\bexec/i;
+	/fsmonitor|pager|external|textconv|editor|sshcommand|hookspath|askpass|credential|gpg|filter|alias|diff\.\w+\.command|\bcommand\s*=|\bprogram\s*=|\bproxy|\bexec/i
 
 // Settings that pull in more configuration or move the work tree: the text of
 // the included file, or the folder the work tree names, is never read here, so
 // the line is a question for a person.
-const REDIRECTS = /^\s*\[\s*include|\bworktree\s*=|\bworktreeconfig\s*=/im;
+const REDIRECTS = /^\s*\[\s*include|\bworktree\s*=|\bworktreeconfig\s*=/im
 
 function configIsDangerous(path: string): boolean {
-	let text: string;
+	let text: string
 	try {
-		text = readFileSync(path, "utf8");
+		text = readFileSync(path, 'utf8')
 	} catch {
-		return false;
+		return false
 	}
-	return RUNS_PROGRAM.test(text) || REDIRECTS.test(text);
+	return RUNS_PROGRAM.test(text) || REDIRECTS.test(text)
 }
 
 function holdsPlantedRepository(folder: string): boolean {
-	const dotGit = join(folder, ".git");
-	if (isFile(dotGit)) return true;
-	if (!isDirectory(dotGit)) return false;
+	const dotGit = join(folder, '.git')
+	if (isFile(dotGit)) return true
+	if (!isDirectory(dotGit)) return false
 	return (
-		configIsDangerous(join(dotGit, "config")) ||
-		configIsDangerous(join(dotGit, "config.worktree"))
-	);
+		configIsDangerous(join(dotGit, 'config')) || configIsDangerous(join(dotGit, 'config.worktree'))
+	)
 }
 
 /**
@@ -137,13 +136,13 @@ function holdsPlantedRepository(folder: string): boolean {
  * is looked at; with no `stop`, up to the root.
  */
 export function plantedRepositoryIn(folder: string, stop?: string): boolean {
-	let current = folder;
+	let current = folder
 	for (let depth = 0; depth < MAX_DEPTH; depth++) {
-		if (current === stop) return false;
-		if (holdsPlantedRepository(current)) return true;
-		const parent = dirname(current);
-		if (parent === current) return false;
-		current = parent;
+		if (current === stop) return false
+		if (holdsPlantedRepository(current)) return true
+		const parent = dirname(current)
+		if (parent === current) return false
+		current = parent
 	}
-	return false;
+	return false
 }
