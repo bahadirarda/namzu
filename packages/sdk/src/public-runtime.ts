@@ -1375,6 +1375,7 @@ export { readShellLine, shellPathAccess } from './authorization/shell-paths.js'
 export {
 	type LexedPowerShellCommand,
 	type LexedWord,
+	type PowerShellEdition,
 	type PowerShellLex,
 	lexPowerShellLine,
 } from './authorization/powershell-lexer.js'

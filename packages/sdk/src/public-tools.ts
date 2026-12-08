@@ -139,6 +139,7 @@ export {
 } from './tools/builtins/powershell.js'
 export {
 	type PowerShellOffering,
+	type PowerShellShell,
 	hostPowerShell,
 	type PowerShellToolSetting,
 	powershellToolOffering,
@@ -183,7 +184,7 @@ export {
 	bundledToolDirectories,
 	describeRipgrep,
 } from './tools/builtins/ripgrep.js'
-export type { RipgrepLookup, RipgrepStatus } from './tools/builtins/ripgrep.js'
+export type { RipgrepLookup, RipgrepStatus, VersionRunner } from './tools/builtins/ripgrep.js'
 export { GrepTool } from './tools/builtins/grep.js'
 // Reads, lists and stops what `bash run_in_background` starts. Ships in
 // the default builtin set alongside bash, because the two are one

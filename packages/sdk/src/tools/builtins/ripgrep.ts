@@ -194,7 +194,7 @@ export interface RipgrepStatus {
 	readonly remediation?: string
 }
 
-type VersionRunner = (
+export type VersionRunner = (
 	file: string,
 	args: readonly string[],
 	callback: (error: Error | null, stdout: string) => void,
