@@ -51,6 +51,7 @@ import {
 	historyRow,
 	listView,
 	metaLines,
+	runButtonLabel,
 	runFacts,
 	runStatus,
 	scheduleParts,
@@ -678,12 +679,12 @@ function Controls({
 					type="button"
 					className="schedule-run"
 					disabled={c.runNow.disabled || busy}
-					title={c.runNow.why ?? 'Run now'}
-					aria-label={`Run ${job.name} now`}
+					title={c.runNow.why ?? runButtonLabel(job)}
+					aria-label={`Run ${job.name} ${runButtonLabel(job) === 'Run again' ? 'again' : 'now'}`}
 					onClick={onRun}
 				>
 					<PlayIcon aria-hidden="true" />
-					<span className="schedule-run-label">Run now</span>
+					<span className="schedule-run-label">{runButtonLabel(job)}</span>
 				</button>
 			)}
 			<Switch

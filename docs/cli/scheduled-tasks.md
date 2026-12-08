@@ -862,6 +862,15 @@ one is there to review a script), so the note says to delegate substantial
 work to parallel agents with the `Agent` tool; see
 [Slash commands](slash-commands.md#hypermode).
 
+A run that loses its process (Namzu was closed, restarted or updated while it ran, or before
+it got going) ends `interrupted` with a reason a person can read, for example "Namzu was closed,
+restarted or updated before this run got going, so it never started. Run it again when you are
+ready." It is not run again by itself: a daily task fires at its next time, and the task's page
+offers **Run again** in place of **Run now** until a run finishes. A run's process that starts but
+never writes anything is stopped after two minutes and ends `failed` with its own reason. When the
+scheduler runs inside Desktop's program, its runs start as plain Node (not as a second Desktop
+window), so a run no longer waits behind Desktop's single-instance dialog.
+
 A run ends as one of: `completed`, `failed`, `awaiting-approval`, `timed-out`,
 `blocked-config`, `interrupted`, `approval-expired`, `needs-a-person` (see [a run that needs a person](#a-run-that-needs-a-person)), `skipped` (an agent
 job's [gate](#a-gate-run-only-when-there-is-something-to-do) said not to run;

@@ -110,6 +110,12 @@ describe('scheduled run notices', () => {
 		expect(t.delivered[0]?.[0]).toMatchObject({ kind: 'needs-you', sessionId: 's9' })
 	})
 
+	it('tells a cut-off run it can be run again', () => {
+		expect(runSentence('interrupted')?.text).toBe(
+			'Was cut off before it finished. You can run it again.',
+		)
+	})
+
 	it('says a finished run with refused calls did not do everything', () => {
 		expect(runSentence('completed', 2)?.text).toBe(
 			'Finished, but some steps were not allowed to run.',

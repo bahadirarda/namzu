@@ -371,6 +371,11 @@ export interface Controls {
  * Which controls a job gets. A task nobody confirmed (or that changed since) cannot be switched on or
  * run from here: the screen asks for the confirmation first, which the engine records.
  */
+/** The run button's words: after a run that was cut off it offers the run again. */
+export function runButtonLabel(job: ScheduleJobSummaryAnswer): string {
+	return job.lastRun?.status === 'interrupted' && !job.activeRun ? 'Run again' : 'Run now'
+}
+
 export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 	const finished = isHiddenByDefault(job)
 	const confirmWhy = 'Confirm this task first.'
