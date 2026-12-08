@@ -43,8 +43,10 @@ import { looksBinary, windowText } from '../text-window.js'
 import {
 	bashWorkingDirectoryForExecution,
 	newCwdFile,
+	physicalWorkdir,
 	recordDirectory,
 	resolveWorkdir,
+	reviewedBashWorkdir,
 	withCwdCapture,
 } from './bash-cwd.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
@@ -229,10 +231,14 @@ function bashInputIsReadOnly(input: BashInput | undefined): boolean {
 	try {
 		// A `workdir` is read as the `cd` it stands for, so a git command started in another folder
 		// is not read-only, exactly as `cd <folder> && git ...` is not: that folder may be a planted repository.
+		// The trailing `/.` keeps a `.` (or the folder the shell is in) from reading as a cd that stays
+		// where the shell was: a workdir names a folder against the session folder, which is not
+		// where an earlier cd may have left the shell.
+		const folder = `${input.workdir?.startsWith('-') ? './' : ''}${input.workdir}/.`
 		const line =
 			input.workdir === undefined
 				? input.command
-				: `cd '${(input.workdir.startsWith('-') ? `./${input.workdir}` : input.workdir).replace(/'/g, `'\\''`)}' && ${input.command}`
+				: `cd '${folder.replace(/'/g, `'\\''`)}' && ${input.command}`
 		return isReadOnlyCommandLine(line, hostCommandShell().dialect)
 	} catch {
 		return false
@@ -400,7 +406,9 @@ export function execHostShell(
 		 * hand it over later. `background` returns whether the process was
 		 * taken over; it settles the call with `backgroundedJobId` set.
 		 */
-		onRunning?: (control: { background(reason: 'user' | 'message'): boolean }) => void
+		onRunning?: (control: {
+			background(reason: 'user' | 'message'): boolean
+		}) => void
 	},
 ): Promise<{
 	/** Set when the process was taken over; the command was not stopped. */
@@ -794,7 +802,18 @@ const BashToolBase = defineTool({
 				input.dangerously_disable_sandbox === true,
 			)
 			if ('error' in found) return { success: false, output: '', error: found.error }
-			startDirectory = found.dir
+			// Run where the folder leads now, and only if that is where it led when the call was
+			// reviewed: a link moved while the question was open must not be followed.
+			const physical = physicalWorkdir(context.workingDirectory, input.workdir)
+			const reviewed = reviewedBashWorkdir(context)
+			if (physical === null || (reviewed !== undefined && reviewed !== physical)) {
+				return {
+					success: false,
+					output: '',
+					error: `workdir ${found.dir} changed after this call was reviewed. Nothing ran. Retry the call so its folder can be checked again.`,
+				}
+			}
+			startDirectory = physical
 		}
 		// Names this line gives the integer attribute to are remembered for the
 		// session: a later line that stores a subscript into one is arithmetic.
@@ -820,7 +839,11 @@ const BashToolBase = defineTool({
 		if (input.run_in_background && context.backgroundJobs && !backgroundTasksDisabled()) {
 			const cappedBg = cappedSignIn(input.command)
 			if (cappedBg !== null) {
-				return { success: false, output: '', error: cappedSignInRefusal(cappedBg, true) }
+				return {
+					success: false,
+					output: '',
+					error: cappedSignInRefusal(cappedBg, true),
+				}
 			}
 		}
 
@@ -829,11 +852,19 @@ const BashToolBase = defineTool({
 		if (!input.run_in_background && context.backgroundJobs && !backgroundTasksDisabled()) {
 			const longSleep = leadingLongSleep(input.command) ?? chainedSleeps(input.command)
 			if (longSleep !== null) {
-				return { success: false, output: '', error: longSleepRefusal(longSleep) }
+				return {
+					success: false,
+					output: '',
+					error: longSleepRefusal(longSleep),
+				}
 			}
 			const capped = cappedSignIn(input.command)
 			if (capped !== null) {
-				return { success: false, output: '', error: cappedSignInRefusal(capped) }
+				return {
+					success: false,
+					output: '',
+					error: cappedSignInRefusal(capped),
+				}
 			}
 		}
 
@@ -922,7 +953,12 @@ const BashToolBase = defineTool({
 						background: true,
 						...(job.outputFile === undefined ? {} : { outputFile: job.outputFile }),
 					},
-					facts: { kind: 'command', command: input.command, background: true, jobId: job.id },
+					facts: {
+						kind: 'command',
+						command: input.command,
+						background: true,
+						jobId: job.id,
+					},
 					// Only started: what the job does is told by its own exit notice.
 					launched: true,
 				}

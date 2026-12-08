@@ -118,7 +118,10 @@ export async function recordDirectory(
 	file: string,
 	context: Parameters<typeof toolRoots>[0],
 	/** Told once when the directory the next call starts in is a different folder from this call's. */
-	onChange?: (change: { readonly from: string; readonly to: string }) => Promise<void> | void,
+	onChange?: (change: {
+		readonly from: string
+		readonly to: string
+	}) => Promise<void> | void,
 	/** The command line that ran, to say when its leading `cd` went nowhere. */
 	command?: string,
 ): Promise<string | undefined> {
@@ -217,7 +220,11 @@ export function forgetCarriedDirectories(): void {
 const REVIEWED_CWD = Symbol('namzu.bash.reviewed-cwd')
 
 export function pinBashWorkingDirectory(context: object, cwd: string): void {
-	Object.defineProperty(context, REVIEWED_CWD, { value: cwd, enumerable: true, configurable: true })
+	Object.defineProperty(context, REVIEWED_CWD, {
+		value: cwd,
+		enumerable: true,
+		configurable: true,
+	})
 }
 
 export function bashWorkingDirectoryForExecution(context: {
@@ -234,4 +241,30 @@ export function bashWorkingDirectoryForExecution(context: {
 			'Shell working directory changed after this call was reviewed. Nothing ran. Retry the call so its paths can be checked in the current directory.',
 		)
 	return reviewed ?? current
+}
+
+// The folder a call's `workdir` led to when it was reviewed, as a physical path (`null`: it was
+// not there). A link moved after the question is not followed to somewhere nobody was asked about.
+const REVIEWED_WORKDIR = Symbol('namzu.bash.reviewed-workdir')
+
+export function pinBashWorkdir(context: object, physical: string | null): void {
+	Object.defineProperty(context, REVIEWED_WORKDIR, {
+		value: physical,
+		enumerable: true,
+		configurable: true,
+	})
+}
+
+/** The physical folder a call's `workdir` led to at review, `null` if absent then, undefined if not pinned. */
+export function reviewedBashWorkdir(context: object): string | null | undefined {
+	return (context as { [REVIEWED_WORKDIR]?: string | null })[REVIEWED_WORKDIR]
+}
+
+/** The physical path of the folder `workdir` names now, or null when it cannot be read. */
+export function physicalWorkdir(base: string, workdir: string): string | null {
+	try {
+		return realpathSync(resolve(base, workdir))
+	} catch {
+		return null
+	}
 }
