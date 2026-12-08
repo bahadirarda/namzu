@@ -149,7 +149,7 @@ describe('a background job notice names the jobs it speaks for', () => {
 		})
 		const text = String(delivered[0]?.content)
 		expect(text).toContain('after 14s')
-		expect(text).toContain('its output is in /tmp/jobs/build.out')
+		expect(text).toContain('output file: /tmp/jobs/build.out')
 		// The typed origin is in the durable record, not only in memory.
 		const read = await sessionLog.readAll()
 		expect(JSON.stringify(read.entries)).toContain(

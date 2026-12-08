@@ -11,3 +11,5 @@ A background job is now waited for by ending the turn, and the model is no longe
 `query()` also keeps `job` and `wait_for_job` when `stop_task` is denied or left out of `allowedTools`, since the model would otherwise have no way to stop a job.
 
 A job's exit notice names the job by its description when it has one and only otherwise quotes the command, cut at 120 characters (`JOB_NOTICE_COMMAND_MAX_CHARS` was 300); a caller that matched `Background job <id> (<command>)` in a described job's notice must match `<description> (background job <id>)`.
+
+The result of starting a background command ends its advice with an example, "such as a server's ready line or port", and says "the user" where it said "the person". A job's exit notice names its file on a `more: output file: <path>` line (it read `more: its output is in <path>`); a caller that matched the old words should match the new ones.

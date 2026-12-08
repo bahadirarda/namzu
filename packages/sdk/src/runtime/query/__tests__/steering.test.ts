@@ -235,7 +235,7 @@ describe('what a job-exit notice carries', () => {
 		expect(text).toContain(
 			'summary: Background job b00000001 (pnpm -r build) exited with code 2 after 140s.',
 		)
-		expect(text).toContain('more: its output is in /tmp/scratch/jobs/b00000001.log')
+		expect(text).toContain('more: output file: /tmp/scratch/jobs/b00000001.log')
 	})
 
 	it('never copies the output in, and never sends the model to a job tool', () => {

@@ -132,7 +132,7 @@ export function backgroundStartedMessage(jobId: string, outputFile: string | und
 	if (outputFile === undefined) {
 		return `Command running in background with ID: ${jobId}. You will be notified when it completes; do not poll while waiting.`
 	}
-	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the person asks for progress, or if you need a line it prints before you can go on.`
+	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.`
 }
 
 export function movedToBackgroundMessage(jobId: string, timeoutMs: number): string {

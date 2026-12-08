@@ -175,7 +175,7 @@ export function formatJobExitNotice(
 			? `${title} (background job ${job.id}) ${outcome}${ran}.`
 			: `Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${ran}.`,
 		source: `job ${job.id}`,
-		more: job.outputFile === undefined ? 'none' : `its output is in ${job.outputFile}`,
+		more: job.outputFile === undefined ? 'none' : `output file: ${job.outputFile}`,
 		...(job.exitedAt !== undefined ? { at: job.exitedAt } : {}),
 		omitBody: true,
 	})
@@ -282,7 +282,7 @@ export function formatMonitorEnd(
 		more:
 			job.outputFile === undefined
 				? `job {"action":"read","id":"${job.id}"} reads its output`
-				: `its output is in ${job.outputFile}`,
+				: `output file: ${job.outputFile}`,
 		...(job.exitedAt !== undefined ? { at: job.exitedAt } : {}),
 	})
 }

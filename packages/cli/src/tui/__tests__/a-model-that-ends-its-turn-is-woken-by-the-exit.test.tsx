@@ -277,7 +277,7 @@ it('is never sent back to look at a silent command, and the exit wakes it once w
 	expect(woke).toContain('kind="job"')
 	expect(woke).toContain('id="b00000010"')
 	expect(woke).toContain('status="completed"')
-	expect(woke).toContain('its output is in /tmp/scratch/jobs/b00000010.log')
+	expect(woke).toContain('output file: /tmp/scratch/jobs/b00000010.log')
 	expect(woke).toContain('NOT a message from the operator')
 	// Only the file is named: no reader tool, and none of the output is copied in.
 	expect(woke).not.toContain('job tool')

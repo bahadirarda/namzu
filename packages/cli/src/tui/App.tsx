@@ -440,6 +440,7 @@ import {
 	ORPHAN_NOTICE_PREFIX,
 	WakeLedger,
 	type WakeSnapshot,
+	jobList,
 } from '../rounds/wake-ledger.js'
 import { schedulePaths } from '../schedule/paths.js'
 import { localSkillOverrideKeys, saveSkillOverrides } from '../skills/overrides.js'
@@ -13015,7 +13016,7 @@ function AppBody({
 					...ended,
 					...(monitorNotice?.text ? [monitorNotice.text] : []),
 					...(jobLines.length > 0
-						? [`Background jobs that ended:\n${jobLines.map(([, line]) => `- ${line}`).join('\n')}`]
+						? [`Background jobs that ended:\n${jobList(jobLines.map(([, line]) => line))}`]
 						: []),
 				].join('\n\n')
 			}
