@@ -185,6 +185,21 @@ withBinary('a search with the bundled ripgrep finds what the in-process search f
 		}
 	})
 
+	it('finds a match in a file past the in-process size cap, which only ripgrep reaches', async () => {
+		const root = await fixture()
+		await put(
+			root,
+			'big/server.txt',
+			`${`${'x'.repeat(1023)}\n`.repeat(6 * 1024)}needle at the end\n`,
+		)
+		const result = await grep({ output_mode: 'content', path: 'big' })(root)
+		expect(result.success).toBe(true)
+		expect(result.output).toContain('server.txt:6145:needle at the end')
+		vi.stubEnv('NAMZU_NO_BUNDLED_RG', '1')
+		const inProcess = await grep({ path: 'big' })(root)
+		expect(inProcess.output).toContain('No matches found')
+	})
+
 	it('keeps a gitignored file out even when the pattern names it', async () => {
 		const root = await fixture()
 		const result = await glob('secret.txt')(root)

@@ -43,12 +43,13 @@ in process and say nothing about it.
 The decision stays with the tools, ripgrep does the finding.
 
 - `grep` asks ripgrep which files hold a match (`--files-with-matches`,
-  `--engine=auto` so look-around and back-references work, `--max-filesize=5M`,
-  `--text` so the tool's own rule decides what is binary, `--no-config`). Only
+  `--engine=auto` so look-around and back-references work, `--text` so the tool's own rule decides what is binary, `--no-config`). Only
   those files are read by the tool, which makes the same lines, counts, context
-  and clipped long lines (500 columns) as before. Modes, paging, the 12 second
-  budget (`NAMZU_SEARCH_TIMEOUT_SECONDS`), the 250-entry page and the session's
-  read rules are unchanged.
+  and clipped long lines (500 columns) as before. Modes, paging, the time
+  budget (20 seconds, 60 under WSL; `NAMZU_SEARCH_TIMEOUT_SECONDS`), the 250-entry page
+  and the session's read rules are unchanged. ripgrep sets no file size limit, so a match
+  in a large log or a bundled script is found; the files it names are read up to 64 MiB
+  (the in-process search skips files over 5 MiB), and long lines are clipped as always.
 - `glob` asks ripgrep for the files (`--files`) below the pattern's literal
   folders, no deeper than the pattern can match, and applies the walk's own glob
   rule to each path, so `*`, `**`, braces and hidden names mean what they always
@@ -62,10 +63,12 @@ The decision stays with the tools, ripgrep does the finding.
   order of ripgrep's parallel threads.
 - An empty result with the ignore rules on is checked once more without them; if
   an excluded file matches, the result says so and names `include_ignored`.
-- A run that fails with a resource error ("Resource temporarily unavailable") is
-  repeated once with `-j 1`. A run that prints more than 64 MiB of paths is
+- A run that fails with a resource error ("Resource temporarily unavailable") before any
+  output is repeated once with `-j 1`. A run that prints more than 64 MiB of paths is
   stopped and reported incomplete. Aborting a search (the budget, the user, the
-  end of the turn) kills the process.
+  end of the turn) sends SIGTERM and kills the process after 5 seconds if it has not
+  exited; what it had already found is returned, and a search whose budget ran out says
+  "Search stopped early after N seconds. Results may be incomplete".
 - Sandboxed sessions do not use it: they walk through the sandbox's own exec, as
   before. A search root that is a file is searched by the walk too.
 

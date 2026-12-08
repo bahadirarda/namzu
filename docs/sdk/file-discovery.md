@@ -38,7 +38,7 @@ bound (see [Ignore files](#ignore-files-and-the-entry-bound)) and a spent time
 budget all return `success: true` with the paths found so far and a note saying
 what was cut. Only a search that ends with nothing found because its time budget
 ran out, or whose walk cannot start, is an error, because "no files" would then
-be untrue. The tool stops itself after 12 seconds (`NAMZU_SEARCH_TIMEOUT_SECONDS`), inside an execution deadline 3 seconds longer, so that it can still return what it has; its abort signal
+be untrue. The tool stops itself after 20 seconds, 60 under WSL (`NAMZU_SEARCH_TIMEOUT_SECONDS`), inside an execution deadline 3 seconds longer, so that it can still return what it has; its abort signal
 reaches the enumerator. Paths are shown relative to the working directory when
 the file lies under it and absolute otherwise, without a `./` prefix; in a
 sandbox they are relative to the sandbox root.
@@ -78,7 +78,7 @@ Choose a narrow `path` or a directory prefix in `include` to limit traversal.
 Wildcard dotfiles remain included in sandbox Grep searches and excluded on
 the host; explicitly named dotfiles remain searchable on either path.
 
-Grep stops itself after 12 seconds (`NAMZU_SEARCH_TIMEOUT_SECONDS`), inside an execution deadline 3 seconds longer, and
+Grep stops itself after 20 seconds, 60 under WSL (`NAMZU_SEARCH_TIMEOUT_SECONDS`), inside an execution deadline 3 seconds longer, and
 after reading 50,000 files. It skips symlink entries, binary contents and files
 larger than 5 MiB (5,242,880 bytes). In a sandboxed walk the enumerator's size
 metadata rejects known oversized files before a read; the host walk reports no
@@ -177,7 +177,7 @@ inside a denied directory; their contents are never returned, and only files are
 filtered.
 
 When the search root is a home directory, hidden caches (`~/.cache`, `~/.npm`,
-`~/.local`) are walked like any folder. A walk that outlasts the 12-second
+`~/.local`) are walked like any folder. A walk that outlasts the time budget (20 seconds, 60 under WSL)
 budget returns the matches found so far as a normal result with the "stopped
 early" note; it is an error only when it found nothing.
 

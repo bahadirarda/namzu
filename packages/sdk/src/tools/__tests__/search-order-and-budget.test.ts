@@ -94,10 +94,19 @@ describe('grep content and count rows are ordered by path', () => {
 })
 
 describe('the search timeout knob', () => {
-	it('defaults to a 12 s budget and a 15 s tool deadline', async () => {
+	it('defaults to a 20 s budget and a 23 s tool deadline', async () => {
+		vi.stubEnv('WSL_DISTRO_NAME', '')
+		vi.stubEnv('WSL_INTEROP', '')
+		vi.resetModules()
 		const support = await import('../builtins/search-support.js')
-		expect(support.SEARCH_BUDGET_MS).toBe(12_000)
-		expect(support.SEARCH_TOOL_TIMEOUT_MS).toBe(15_000)
+		expect(support.SEARCH_BUDGET_MS).toBe(20_000)
+		expect(support.SEARCH_TOOL_TIMEOUT_MS).toBe(23_000)
+	})
+	it('allows 60 s under WSL and 20 s elsewhere', async () => {
+		const support = await import('../builtins/search-support.js')
+		expect(support.defaultSearchSeconds({ WSL_DISTRO_NAME: 'Ubuntu' })).toBe(60)
+		expect(support.defaultSearchSeconds({ WSL_INTEROP: '/run/WSL/1_interop' })).toBe(60)
+		expect(support.defaultSearchSeconds({})).toBe(20)
 	})
 	it('NAMZU_SEARCH_TIMEOUT_SECONDS sets both, and a bad value falls back', async () => {
 		vi.stubEnv('NAMZU_SEARCH_TIMEOUT_SECONDS', '40')
@@ -109,15 +118,19 @@ describe('the search timeout knob', () => {
 		expect(glob.GlobTool.timeoutMs).toBe(43_000)
 		expect(grep.GrepTool.timeoutMs).toBe(43_000)
 		vi.stubEnv('NAMZU_SEARCH_TIMEOUT_SECONDS', 'soon')
+		vi.stubEnv('WSL_DISTRO_NAME', '')
+		vi.stubEnv('WSL_INTEROP', '')
 		vi.resetModules()
-		expect((await import('../builtins/search-support.js')).SEARCH_BUDGET_MS).toBe(12_000)
+		expect((await import('../builtins/search-support.js')).SEARCH_BUDGET_MS).toBe(20_000)
 	})
 	it('a value past the timer limit falls back instead of overflowing', async () => {
 		vi.stubEnv('NAMZU_SEARCH_TIMEOUT_SECONDS', '3000000')
+		vi.stubEnv('WSL_DISTRO_NAME', '')
+		vi.stubEnv('WSL_INTEROP', '')
 		vi.resetModules()
 		const support = await import('../builtins/search-support.js')
-		expect(support.SEARCH_BUDGET_MS).toBe(12_000)
-		expect(support.SEARCH_TOOL_TIMEOUT_MS).toBe(15_000)
+		expect(support.SEARCH_BUDGET_MS).toBe(20_000)
+		expect(support.SEARCH_TOOL_TIMEOUT_MS).toBe(23_000)
 		vi.stubEnv('NAMZU_SEARCH_TIMEOUT_SECONDS', '600')
 		vi.resetModules()
 		expect((await import('../builtins/search-support.js')).SEARCH_BUDGET_MS).toBe(600_000)

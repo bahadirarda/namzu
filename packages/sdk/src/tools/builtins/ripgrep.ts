@@ -240,6 +240,9 @@ export const RIPGREP_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 export const RIPGREP_CAPPED_NOTICE =
 	"[Search incomplete: ripgrep's output passed its size limit and the search stopped there. Narrow the pattern or path.]"
 
+/** How long a stopped ripgrep has to exit on SIGTERM before it is killed outright. */
+export const RIPGREP_KILL_GRACE_MS = 5000
+
 /** Most bytes of error text kept from one run. */
 const MAX_STDERR_BYTES = 16 * 1024
 
@@ -290,9 +293,10 @@ const RESOURCE_ERROR = /Resource temporarily unavailable|EAGAIN/i
 
 /**
  * Runs ripgrep and yields each NUL-terminated record of its output (a path),
- * as the records arrive. Stopping the iteration, or aborting the signal, kills
- * the process. A run that fails with a resource error before any output is
- * repeated once with `-j 1`.
+ * as the records arrive. Stopping the iteration kills the process; aborting
+ * the signal asks it to stop (SIGTERM) and kills it after
+ * `RIPGREP_KILL_GRACE_MS`. A run that fails with a resource error before any
+ * output is repeated once with `-j 1`.
  *
  * Throws `RipgrepUnavailableError` when the binary cannot start,
  * `RipgrepRejectedError` when it rejects the pattern or a flag before any
@@ -331,8 +335,16 @@ export async function* ripgrepRecords(options: RipgrepRunOptions): AsyncGenerato
 					errorBytes += buffer.length
 				}
 			})
+			// An abort (the search budget, the user, the end of the turn) asks the process to stop and
+			// forces it after a grace period; what it had already printed is still read.
+			let forceKill: ReturnType<typeof setTimeout> | undefined
+			void closed.then(() => clearTimeout(forceKill))
 			const stopWatching = options.signal
-				? subscribeToAbort(options.signal, () => child.kill('SIGKILL'))
+				? subscribeToAbort(options.signal, () => {
+						child.kill('SIGTERM')
+						forceKill = setTimeout(() => child.kill('SIGKILL'), RIPGREP_KILL_GRACE_MS)
+						forceKill.unref?.()
+					})
 				: undefined
 			let pending = ''
 			let received = 0

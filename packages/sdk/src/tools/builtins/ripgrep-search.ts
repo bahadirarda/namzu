@@ -11,9 +11,6 @@ import {
 	ripgrepRecords,
 } from './ripgrep.js'
 
-/** Largest file a search reads, as ripgrep spells it (1024-based, like the tools' own cap). */
-const MAX_FILE_SIZE_FLAG = '--max-filesize=5M'
-
 /** Flags every run carries: no config file, no colour, NUL-terminated paths, quiet on unreadable files. */
 const COMMON_FLAGS = ['--no-config', '--color=never', '--null', '--no-messages'] as const
 
@@ -82,7 +79,6 @@ export function contentSearchArgs(
 		'--files-with-matches',
 		// The default engine, then PCRE2 for look-around and back-references.
 		'--engine=auto',
-		MAX_FILE_SIZE_FLAG,
 		// The reader decides what is binary (a NUL in the first 512 bytes), as it always has; ripgrep's own rule is wider.
 		'--text',
 		search.caseSensitive ? '--case-sensitive' : '--ignore-case',
