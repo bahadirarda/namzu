@@ -1,6 +1,0 @@
----
-'@namzu/sdk': minor
-'@namzu/cli': minor
----
-
-Namzu now ships ripgrep. `@namzu/sdk` and `@namzu/cli` depend on `@vscode/ripgrep` 1.18.0 (ripgrep 15.0.0), whose per-platform optional packages hold the binary; it has no install script and no download, so an offline mirror or `--ignore-scripts` is unaffected. On the host, `grep` and `glob` now find files with it (a large search that took seconds in process takes tens of milliseconds) and return the same files, lines, counts, ordering and limits as before; sandboxed sessions keep the in-process walk. The folder holding the binary is added to the end of the `PATH` of every host shell command, so `rg` works in `bash` and a `rg` you installed still wins. What can break: an install that leaves optional dependencies out (`--omit=optional`) or a registry mirror that blocks `@vscode/*` has no binary, and then the tools search in process as before and end the result with a line saying so; `namzu doctor` reports it as `runtime.bundled-ripgrep`. A file ripgrep cannot read is no longer counted in "N files could not be read". Additive: `bundledRipgrep()`, `describeRipgrep()`, `bundledToolDirectories()` and `RIPGREP_PATH_ENV` are exported from `@namzu/sdk`; `NAMZU_RG_PATH` names a binary to use instead and `NAMZU_NO_BUNDLED_RG=1` turns it off.

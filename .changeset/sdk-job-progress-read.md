@@ -1,5 +1,0 @@
----
-'@namzu/sdk': minor
----
-
-A model can now answer "how far along is it?" from a background job's output file. `read` opens a job's own log (`<scratch folder>/jobs/<job id>.log`, by that exact path and no other file) whatever the working roots are, shows a progress meter that redraws one line with carriage returns as its last version (and says it did), and, when no window is named, returns the last 200 lines of a long log with the next call to get earlier ones, reading only the last 4 MiB from the disk; a job's log is never reported as unchanged. Before, a download meter was one line that `read` refused above 256 KiB or 25,000 tokens. The text that starts a job now says a program that buffers its output, or a pipe into one such as `tail`, can keep the file empty until the command ends. The file tools' `ToolContext` gains the optional `jobOutputDirectory`; the executor sets it, and a host that builds its own context does not need to. Nothing else changes for a caller; a `read` row for a job log is labelled "Read background job output".

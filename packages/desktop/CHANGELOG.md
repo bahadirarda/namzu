@@ -1,5 +1,27 @@
 # @namzu/desktop
 
+## 0.8.88
+
+### Patch Changes
+
+- 1ff4144: The installer and the engine updates carry ripgrep for the platform they are built for (about 5 MB), so the agent's search tools are fast and `rg` works in its shell. The build now stops if the packed engine has no ripgrep binary for its target.
+- 1e18837: Namzu Desktop no longer keeps one running engine per saved project for as long as it is open. A project nobody has used for 15 minutes, and the longest unused ones beyond six (one more for every 3 GiB of memory), have their engine stopped and started again by the next message, with the conversation where it was and no error shown. A reply, a question waiting for you, a terminal tab, a background job or a workflow run keeps its engine awake. Projects that were only restored at launch, with nothing open on them, are listed and then put to sleep. Nothing changes for what you see.
+- a58c48a: PowerShell commands the agent runs are drawn like shell commands, with a PowerShell prompt and colours.
+- 14270ae: A scheduled run that never started, or was lost when Namzu closed, restarted or updated, now shows "Run again" and the plain reason in the schedule view, as an interrupted run already did. An ordinary failure keeps "Run now".
+- 8023093: Restart to update now closes Namzu's own other processes itself instead of stopping with "Another copy of Namzu is still open". Engines, scheduled runs and helpers left behind are ended even when the process that started them is gone. A real second copy of Namzu gets a "Close it and update" button, and if Windows does not let Namzu close it, the message says so and asks you to close it yourself. A scheduled task that was running is stopped and can be run again. A second launch of Namzu no longer waits for ever on its "not responding" question.
+- Updated dependencies [8bcd392]
+- Updated dependencies [6a67637]
+- Updated dependencies [1d9f74e]
+- Updated dependencies [1ff4144]
+- Updated dependencies [e342275]
+- Updated dependencies [f584f43]
+- Updated dependencies [608db62]
+- Updated dependencies [ae5dd97]
+- Updated dependencies [a58c48a]
+- Updated dependencies [93f203c]
+  - @namzu/sdk@86.0.0
+  - @namzu/computer-use@4.13.0
+
 ## 0.8.87
 
 ### Patch Changes
