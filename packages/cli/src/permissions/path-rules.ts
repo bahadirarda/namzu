@@ -61,9 +61,9 @@ const PATH_ARGUMENT = 'path'
 const PATHS_ARGUMENT = 'paths'
 /** `notebook_edit` names its file in `notebook_path`; a rule on `edit` covers it all the same. */
 const NOTEBOOK_ARGUMENT = 'notebook_path'
-const WINDOWS = process.platform === 'win32'
+export const WINDOWS = process.platform === 'win32'
 
-function slashed(value: string): string {
+export function slashed(value: string): string {
 	return value.replaceAll('\\', '/')
 }
 
@@ -91,14 +91,14 @@ function physical(path: string): string {
 	}
 }
 
-function expandHome(value: string, home: string): string {
+export function expandHome(value: string, home: string): string {
 	if (value === '~') return home
 	if (value.startsWith('~/') || value.startsWith('~\\')) return join(home, value.slice(2))
 	return value
 }
 
 /** Where a rule's pattern points, as an absolute glob under each base spelling. */
-function globsOf(pattern: string, base: { cwd: string; home: string }): string[] {
+export function globsOf(pattern: string, base: { cwd: string; home: string }): string[] {
 	const spell = (cwd: string, home: string): string => {
 		const text = slashed(pattern.trim())
 		if (text.startsWith('//')) return posix.normalize(text.slice(1))
@@ -116,14 +116,14 @@ function globsOf(pattern: string, base: { cwd: string; home: string }): string[]
 	return [...spellings].map((glob) => (glob.length > 1 ? glob.replace(/\/+$/, '') : glob))
 }
 
-function candidatesOf(value: string, base: { cwd: string; home: string }): string[] {
+export function candidatesOf(value: string, base: { cwd: string; home: string }): string[] {
 	const logical = slashed(resolve(base.cwd, expandHome(value.trim(), base.home)))
 	const onDisk = physical(logical)
 	return onDisk === logical ? [logical] : [logical, onDisk]
 }
 
 /** Whether the path, or a folder above it, is named by the glob. */
-function covers(glob: string, path: string): boolean {
+export function covers(glob: string, path: string): boolean {
 	const options = {
 		dot: true,
 		nocase: WINDOWS,

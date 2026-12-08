@@ -9,6 +9,7 @@ import {
 	chipTone,
 	countLines,
 	failureWords,
+	installFacts,
 	keptWords,
 	languageName,
 	licenceLines,
@@ -414,5 +415,76 @@ describe('the one state word of a row', () => {
 	})
 	it('words the line under the name', () => {
 		expect(publisherLine(row({ publisher: 'Cogitave', version: '0.2.0' }))).toBe('Cogitave · 0.2.0')
+	})
+})
+
+describe('what the add dialog says about a package', () => {
+	const disclosure = {
+		extensionId: 'a.b.c',
+		name: 'A',
+		version: '1.2.0',
+		publisher: { name: 'Publisher Ltd', contact: 'x@y.z' },
+		licence: 'A licence key file is needed.',
+		licenseRequired: true,
+	} as never
+
+	it('names an extension, who signed it and what its licence needs', () => {
+		const facts = installFacts(row({}), disclosure)
+		expect(facts.kindLabel).toBe('Extension')
+		expect(facts.trustLine).toBe('Publisher Ltd · signature verified')
+		expect(facts.licenceLine).toBe('A licence key file is needed.')
+		expect(facts.needsRestart).toBe(false)
+		expect(facts.devWarning).toBeUndefined()
+	})
+
+	it('warns about a developer key', () => {
+		const facts = installFacts(row({ dev: true }), disclosure)
+		expect(facts.trustLine).toMatch(/developer key/)
+		expect(facts.devWarning).toMatch(/only for testing/)
+	})
+
+	it('says a brand pack takes effect at the next start and runs nothing', () => {
+		const facts = installFacts(
+			row({
+				kind: 'brand',
+				brand: { productName: 'DT', tenant: 'DT Ltd', trust: 'signed', verifiedBy: 'Cogitave' },
+			}),
+			disclosure,
+		)
+		expect(facts.kindLabel).toBe('Brand pack')
+		expect(facts.needsRestart).toBe(true)
+		expect(facts.lead).toMatch(/runs nothing/)
+	})
+
+	it('says an unverified pack is not verified', () => {
+		const facts = installFacts(
+			row({ kind: 'brand', brand: { productName: 'DT', tenant: 'DT', trust: 'unverified' } }),
+			disclosure,
+		)
+		expect(facts.trustLine).toMatch(/not verified/)
+	})
+})
+
+describe('plain words for a file that cannot be added', () => {
+	it('a damaged file, an older version, a changed file of the same version and a lock', () => {
+		expect(
+			failureWords({ code: 'bad-package', check: 'zip', message: 'The zip ends too early.' }),
+		).toMatch(/damaged or is not an extension package/)
+		expect(
+			failureWords({ code: 'bad-package', check: 'file', message: 'That is not a package file.' }),
+		).toMatch(/Pick the \.nzx file/)
+		expect(
+			failureWords({
+				code: 'version',
+				check: 'older',
+				message: 'Version 1.0.0 is older than the added 1.2.0.',
+			}),
+		).toBe('Version 1.0.0 is older than the added 1.2.0. Nothing was changed.')
+		expect(
+			failureWords({ code: 'version', check: 'same-version', message: 'Version 1.0.0 differs.' }),
+		).toMatch(/needs a higher version number/)
+		expect(failureWords({ code: 'admin-locked', check: 'lock', message: 'x' })).toMatch(
+			/administrator locked this extension/,
+		)
 	})
 })

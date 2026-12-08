@@ -45,14 +45,35 @@ runs, the word is the one the extension declared for its state in the manifest's
 recorder can say "Recording"; every other word is Namzu's own. **Add from file** sits at the top
 right. With nothing added the list says "No extensions yet" and what an extension is.
 
-- **Add from file** opens the system file dialog for a `.nzx` and hands the chosen file to the
-  engine. The page never names a path; a dropped or typed path is not a way in. A refusal is
-  said in words: "This file was not signed by a publisher Namzu trusts.", "This file was
-  changed after it was signed.", "This extension needs Namzu 53.5 or newer." Nothing is
-  installed.
-- The **install dialog** shows what it asks for, from the manifest only (the same words
-  `namzu extension add` prints), with **Continue** (leaves it added, off) and **Cancel**
-  (removes it).
+- **Add from file…** opens the system file dialog for a `.nzx` and hands the chosen file to the
+  engine, which runs the same add as `namzu extension add`: the same signature, publisher key,
+  licence and notice checks, with no second verifier in the app. The page never names a path; a
+  dropped or typed path is not a way in. It is offered in Settings, Plugins (**Add a program from a
+  file**) and in the Plugins page's **Add** menu (**Add extension from file…**), which opens
+  Settings with the same dialog. A refusal is said in words, and nothing is installed:
+  "This file was not signed by a publisher Namzu trusts.", "This file was changed after it was
+  signed.", "This file is damaged or is not an extension package, so Namzu cannot read it.",
+  "Version 0.9.0 is older than the added 1.0.0. Nothing was changed.", "This extension needs Namzu
+  53.5 or newer.", "An administrator locked this extension."
+- The **install dialog** says what the file is: a tag (**Extension** or **Brand pack**), the
+  version, who signed it and whether the signature was verified (a developer key is called that,
+  with "Add it only for testing"), then what it asks for, from the manifest only (the same words
+  `namzu extension add` prints) and its licence. **Continue** leaves it added, off; **Cancel**
+  removes it. A **brand pack** runs nothing and asks for nothing, so the dialog says what it
+  changes and that it takes effect the next time Namzu starts; **Keep it** then offers **Restart
+  now** or **Later**.
+
+## Opening a file with Namzu
+
+A `.nzx` opens with Namzu: the Windows installer registers the type and the macOS Info.plist
+declares it (`fileAssociations` in `electron-builder.yml`). Double-clicking one, or "Open with
+Namzu", brings the window to the front and shows the same add dialog in Settings, Plugins. A
+running app takes the path from the second launch's arguments (Windows, Linux) or the system's
+open-file event (macOS); an app that is still starting takes it as soon as its window is up. The
+main process keeps only the one path, and only when it is an existing file ending in `.nzx`
+(`src/main/extension-file-open.ts`); the page asks the engine to add that held file and never
+sees the path. The dialog is the only way it goes in: nothing is added or started by opening a
+file.
 
 ## An extension's own screen
 

@@ -152,6 +152,7 @@ import {
 import { EngineUpdates } from './engine-updates.js'
 import { existingFolders } from './existing-folders.js'
 import { isQuitRefusal } from './expected-close.js'
+import { createOpenedExtensionFile, extensionFileFromArgv } from './extension-file-open.js'
 import { closePageAfter } from './extension-page-close.js'
 import { ExtensionUiService, registerExtensionScheme } from './extension-ui/electron.js'
 import { externalSourceUrl } from './external-url.js'
@@ -819,7 +820,25 @@ function watchTransfer(id: string): void {
 	timer.unref()
 	transferTimers.set(id, timer)
 }
-app.on('second-instance', (_event, argv) => {
+// A `.nzx` the system opens with this app (a double-click, "Open with", or a path in the arguments) is
+// held until the Extensions page takes it, so the person sees the same add dialog as for a picked file.
+const openedExtensionFile = createOpenedExtensionFile()
+function noteOpenedExtensionFile(path: string | undefined): void {
+	if (!path || !openedExtensionFile.offer(path)) return
+	const target = showMainWindow()
+	// A window that is still opening asks for the file once its page is up (extensionsHasOpenedFile).
+	if (target && !target.isDestroyed() && !target.webContents.isLoading())
+		target.webContents.send('namzu:event', { kind: 'extension-file-opened' } satisfies DesktopEvent)
+}
+// macOS hands a file to a running or starting app through this event, never through the arguments.
+app.on('open-file', (event, path) => {
+	event.preventDefault()
+	noteOpenedExtensionFile(path)
+})
+// The first launch of Windows and Linux carries the file in the arguments.
+const launchExtensionFile = extensionFileFromArgv(process.argv.slice(1))
+if (launchExtensionFile) openedExtensionFile.offer(launchExtensionFile)
+app.on('second-instance', (_event, argv, workingDirectory) => {
 	// Tell the refused launch someone is home; while quitting there is no window to show, so it
 	// stays unanswered and that launch offers to end this process.
 	if (!quitting && !stopped) noteSecondLaunchAnswered(app.getPath('userData'))
@@ -828,6 +847,7 @@ app.on('second-instance', (_event, argv) => {
 		CONTINUE_SETUP_FLAG,
 		() => void palComputerSetup.continueAfterRestart(),
 		showMainWindow,
+		(args) => noteOpenedExtensionFile(extensionFileFromArgv(args.slice(1), workingDirectory)),
 	)
 })
 const SAFE_START_FLAG = '--safe-start'
@@ -1449,6 +1469,7 @@ const operator = new Operator(
 			return settingsStore.get().newConversationModel
 		},
 		projectNames: projectNameStore,
+		namzuHome: () => namzuHome(),
 		projectRecords: { folderlessAt: (path) => projectRecords.byFilesFolder(path) },
 		extraFolders: (path) => {
 			const record = projectRecords.byRoot(path)
@@ -3536,16 +3557,27 @@ function register(): void {
 		const t = readTheme(theme)
 		if (t) extensionUi?.setTheme(t.dark, t.tokens)
 	})
-	handleWindow('extensionsAddFromFile', async ({ window }, locale?: string) => {
+	handle('extensionsHasOpenedFile', () => openedExtensionFile.has())
+	handle('restartApp', () => {
+		app.relaunch(safeStart ? { args: normalLaunchArgs } : undefined)
+		app.quit()
+	})
+	handleWindow('extensionsAddFromFile', async ({ window }, locale?: string, opened?: unknown) => {
 		if (!window) return null
-		const picked = await dialog.showOpenDialog(window, {
-			title: 'Add an extension',
-			properties: ['openFile'],
-			filters: [{ name: 'Namzu extension', extensions: ['nzx'] }],
-		})
-		if (picked.canceled || !picked.filePaths[0]) return null
+		// A file the system opened is added like a picked one; the page never names a path.
+		const chosen =
+			opened === true
+				? openedExtensionFile.take()
+				: await dialog
+						.showOpenDialog(window, {
+							title: 'Add an extension',
+							properties: ['openFile'],
+							filters: [{ name: 'Namzu extension', extensions: ['nzx'] }],
+						})
+						.then((picked) => (picked.canceled ? undefined : picked.filePaths[0]))
+		if (!chosen) return null
 		return operator.extensions('namzu/extensions/add', {
-			path: picked.filePaths[0],
+			path: chosen,
 			...(typeof locale === 'string' && locale.length <= 35 ? { locale } : {}),
 		})
 	})

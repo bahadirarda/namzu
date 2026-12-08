@@ -1,4 +1,5 @@
 import type { ToolCallView, ToolFacts, ToolFailureReason } from '@namzu/sdk'
+import { withScratchLabel } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type { ProjectedToolCall, ThreadState } from '../shared/projection.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
@@ -378,7 +379,7 @@ function observedActionLabel(
 
 /** The first line of a command, collapsed to one line and cut to what a headline can hold. */
 export function shortCommand(command: string, max = 60): string {
-	const line = firstLine(command).replace(/\s+/g, ' ')
+	const line = withScratchLabel(firstLine(command)).replace(/\s+/g, ' ')
 	return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 

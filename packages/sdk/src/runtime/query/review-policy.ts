@@ -35,6 +35,7 @@ import {
 	shellPathAccess,
 } from '../../authorization/shell-paths.js'
 import { withShellSession } from '../../authorization/shell-session-state.js'
+import { isToolingTriggerFile } from '../../authorization/tooling-trigger-files.js'
 import { effectiveBashWorkingDirectory } from '../../tools/builtins/bash-cwd.js'
 import { BashTool } from '../../tools/builtins/bash.js'
 import { isTrustedReadOnly } from '../../tools/trusted-read-only.js'
@@ -85,6 +86,8 @@ function classifierRefusal(decision: Extract<AutoReviewDecision, { verdict: 'blo
 /**
  * How many answers with no verdict in a row `classify` holds back, telling the model to try
  * again, before it asks a person. One failed check says little; a run of them says the check is down.
+ * The run is counted over the calls the check was asked about: a batch of reads or a skill call
+ * between two of them does not end it.
  */
 export const AUTO_OUTAGE_ASKS_AFTER = 2
 
@@ -944,6 +947,11 @@ export interface ToolReviewRequest {
 	readonly turnId?: TurnId
 	readonly toolCalls: readonly ToolCallSummary[]
 	/**
+	 * Why a person is asked about calls auto mode would have settled itself, in a plain
+	 * sentence: its safety check could not be completed. Absent for every other question.
+	 */
+	readonly reason?: string
+	/**
 	 * This batch would send the screen to the model provider for the first
 	 * time in the session (see {@link ReviewPolicyOptions.screenConsent}).
 	 * The question is whether the model may see the screen for the rest of
@@ -1409,6 +1417,15 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 			allowScope: tc.authorization?.allowScope,
 		})
 
+	/** Whether an edit or a write names a file that a tool loads and runs by itself. */
+	const writesToolingTrigger = (tc: ToolCallSummary): boolean => {
+		if (!ACCEPT_EDITS_TOOLS.has(tc.name)) return false
+		const input = tc.input as Record<string, unknown> | null
+		const key = toolOf(tc.name)?.pathArgument
+		const value = input?.[key ?? 'path'] ?? input?.file_path ?? input?.path ?? input?.notebook_path
+		return typeof value !== 'string' || isToolingTriggerFile(value)
+	}
+
 	/** Whether `classify` decides this call without the classifier: it would not be asked, or is plainly safe. */
 	const neverSent = async (tc: ToolCallSummary, sessionId?: string): Promise<boolean> => {
 		if (tc.authorization?.decision === 'allow' && !allowRuleTooWide(tc)) return true
@@ -1431,7 +1448,16 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		) {
 			return true
 		}
-		return acceptEditsAllows(tc, sessionId)
+		// What `accept-edits` would approve: an edit or a write inside the roots (the
+		// session's scratch folder is one), and file commands inside them. A new file
+		// and a replaced one are the same kind of edit there, so the `write` tool's
+		// destructive flag does not send it to the judge; a protected path, a path
+		// outside the roots or a rule's ask still does.
+		// A file some tool loads and runs by itself (a build or test config, a package's
+		// scripts, a CI workflow) is read by the judge: nothing reads it again when the
+		// command that runs it comes.
+		if (writesToolingTrigger(tc)) return false
+		return acceptEditsAllows(isFileWrite(tc.name) ? { ...tc, isDestructive: false } : tc, sessionId)
 	}
 
 	// Decisions that refuse one call and say so. The wrapper below splits a batch on
@@ -1458,6 +1484,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		const ask = async (
 			screenConsent?: true,
 			shown?: readonly ToolCallSummary[],
+			reason?: string,
 		): Promise<ToolReviewAnswer> =>
 			answered ??
 			askUntilMessage(
@@ -1466,6 +1493,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					sessionId: request.sessionId,
 					turnId: request.turnId,
 					toolCalls: shown ?? request.toolCalls,
+					...(reason ? { reason } : {}),
 					...(screenConsent ? { screenConsent } : {}),
 					...(request.perCall ? { perCall: true as const } : {}),
 				},
@@ -1580,8 +1608,9 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 			const askPerson = async (
 				escapes: readonly string[],
 				shown?: readonly ToolCallSummary[],
+				reason?: string,
 			): Promise<HITLResumeDecision> => {
-				const answer = await ask(undefined, shown)
+				const answer = await ask(undefined, shown, reason)
 				if (answer.kind === 'reject') {
 					return {
 						action: 'reject_tools',
@@ -1619,6 +1648,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					}
 					return kept
 				}
+				let judged = false
 				for (const tc of live) {
 					// The questions a person must answer are asked of a person, never of a model.
 					if (isBypassImmune(tc, mode, rootsNow()) || (await neverSent(tc, request.sessionId)))
@@ -1635,6 +1665,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					})
 					if (decision.verdict === 'allow') {
 						transcriptTooLong = false
+						judged = true
 						continue
 					}
 					if (decision.verdict === 'too_long') {
@@ -1669,7 +1700,11 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 							if (outageRun >= AUTO_OUTAGE_ASKS_AFTER) {
 								outageRun = 0
 								options.onClassifierFellBack?.({ reason: decision.reason })
-								return askPerson(escapes, await unsettled())
+								return askPerson(
+									escapes,
+									await unsettled(),
+									`Auto mode could not check this: ${decision.reason.replace(/,? so the action was not run\.?$/, '')}.`,
+								)
 							}
 							return { action: 'reject_tools', feedback: classifierRefusal(decision) }
 						}
@@ -1699,9 +1734,11 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 					}
 					return { action: 'reject_tools', feedback: classifierRefusal(decision) }
 				}
+				// Every call put to the check got a verdict: it is reachable, the run of outages ends.
+				// A batch the check was never asked about (reads, a skill, file work the rules settle)
+				// says nothing about it and leaves the run as it was.
+				if (judged) outageRun = 0
 			}
-			// Every call of the batch got a verdict: the check is reachable, the run of outages ends.
-			if (mode === 'classify') outageRun = 0
 			if (!live.some((tc) => isBypassImmune(tc, mode, rootsNow()))) {
 				// `bypass` is the person's yes to leaving the sandbox; the kernel still
 				// wants each escape named by id.

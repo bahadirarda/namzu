@@ -566,7 +566,7 @@ it('refreshes stored memory and tasks as user context on a real paused-turn resu
 	writeFileSync(projectPath, 'PROJECT_MEMORY_BEFORE_RESUME')
 	const scripted = new MockLLMProvider({
 		turns: [
-			{ toolCalls: [{ name: 'bash', args: { command: 'printf marker' } }] },
+			{ toolCalls: [{ name: 'bash', args: { command: 'touch marker' } }] },
 			{ text: 'Resumed.' },
 		],
 		onRequest: (params) => requests.push({ ...params, messages: structuredClone(params.messages) }),
@@ -643,7 +643,7 @@ it('keeps one stored-index snapshot across model steps and refreshes it on the n
 	let memoryPath = ''
 	const scripted = new MockLLMProvider({
 		turns: [
-			{ toolCalls: [{ name: 'bash', args: { command: 'printf marker' } }] },
+			{ toolCalls: [{ name: 'bash', args: { command: 'touch marker' } }] },
 			{ text: 'Checked.' },
 		],
 		onRequest: (params) => {

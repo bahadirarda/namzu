@@ -11,6 +11,14 @@ directories:
 # Identity: electron-builder writes the NSIS install folder from productName and Electron derives
 # app.getPath('userData') from the same name, so an installed build uses %APPDATA%\Namzu exactly
 # like the development app does. Do not rename productName without migrating that folder.
+# A signed extension or brand pack (.nzx) opens with Namzu: the installer registers the type on Windows and
+# writes the document type into the macOS Info.plist. The path arrives in the arguments (Windows, Linux) or
+# the open-file event (macOS); src/main/extension-file-open.ts takes it.
+fileAssociations:
+  - ext: nzx
+    name: Namzu extension
+    description: Namzu extension or brand pack
+    role: Viewer
 asar: true
 # The speech engine is a native addon plus the DLLs beside it, and a worker thread cannot be started
 # from inside the archive, so the worker script and both packages are unpacked next to it.

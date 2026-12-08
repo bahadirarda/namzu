@@ -360,7 +360,9 @@ const api: DesktopApi = {
 	scheduleConfirmReview: (id) => invoke('scheduleConfirmReview', id),
 	scheduleConfirm: (id, token) => invoke('scheduleConfirm', id, token),
 	extensionsCall: (method, params) => invoke('extensionsCall', method, params),
-	extensionsAddFromFile: (locale) => invoke('extensionsAddFromFile', locale),
+	extensionsAddFromFile: (locale, opened) => invoke('extensionsAddFromFile', locale, opened),
+	extensionsHasOpenedFile: () => invoke('extensionsHasOpenedFile'),
+	restartApp: () => invoke('restartApp'),
 	extensionPageShow: (extensionId, pageId, bounds) =>
 		invoke('extensionPageShow', extensionId, pageId, bounds),
 	extensionPageBounds: (extensionId, pageId, bounds) =>

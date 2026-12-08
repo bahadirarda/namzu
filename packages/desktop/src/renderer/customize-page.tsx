@@ -39,7 +39,12 @@ import {
 	pluginEntries,
 } from './customize-plugins.js'
 import { SkillContents, SkillDetail, type SkillDetailTab, menuFor } from './customize-skills.js'
-import { selectExtension, useExtensionsSnapshot } from './extensions-store.js'
+import {
+	openExtensionsPage,
+	requestAddExtension,
+	selectExtension,
+	useExtensionsSnapshot,
+} from './extensions-store.js'
 import {
 	FolderPlusIcon,
 	MonitorIcon,
@@ -387,6 +392,19 @@ export function CustomizePage({
 				]
 			: []),
 		{ label: 'Create skill with Namzu', icon: PlusIcon, onSelect: onCreateSkill },
+		// A signed `.nzx` (an extension or a brand pack): Settings, Plugins opens with the file dialog.
+		...(api.extensionsAddFromFile
+			? [
+					{
+						label: 'Add extension from file…',
+						icon: UploadIcon,
+						onSelect: () => {
+							requestAddExtension('pick')
+							openExtensionsPage()
+						},
+					},
+				]
+			: []),
 		...(onRecordScreen
 			? [{ label: 'Record your screen', icon: MonitorIcon, onSelect: onRecordScreen }]
 			: []),

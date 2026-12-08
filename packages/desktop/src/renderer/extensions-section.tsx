@@ -8,6 +8,7 @@ import {
 } from '../shared/extensions-view.js'
 import { CollectedPage } from './extension-collected.js'
 import {
+	AddFailureDialog,
 	AdminDialog,
 	type Api,
 	Failure,
@@ -35,10 +36,12 @@ import {
 } from './extensions-model.js'
 import {
 	ADD_EXTENSION_EVENT,
+	ADD_REQUEST_EVENT,
 	ask,
 	openExtensionPage,
 	refreshExtensions,
 	selectExtension,
+	takeAddExtension,
 	takePanelRequest,
 	useExtensionsSnapshot,
 } from './extensions-store.js'
@@ -496,6 +499,8 @@ export function ExtensionsSection({
 	const snap = useExtensionsSnapshot()
 	const [panel, setPanel] = useState<Panel>()
 	const [failure, setFailure] = useState<ExtensionFailure | string>()
+	// Why a chosen file was not added: a dialog, since the add button can be far above the page's own messages.
+	const [addFailure, setAddFailure] = useState<ExtensionFailure | string>()
 	const [adding, setAdding] = useState(false)
 	const selected = snap.rows.find((r) => r.id === snap.selected)
 	// Another part of the window asked for a dialog on this extension (a page's strip).
@@ -509,16 +514,18 @@ export function ExtensionsSection({
 		)
 		takePanelRequest()
 	}, [wanted, snap.selected])
-	const add = async () => {
+	const add = async (opened = false) => {
 		setFailure(undefined)
+		setAddFailure(undefined)
 		setAdding(true)
 		try {
 			const answer = await bridge.extensionsAddFromFile?.(
 				typeof navigator === 'undefined' ? undefined : navigator.language,
+				opened,
 			)
 			if (answer === null || answer === undefined) return
 			const f = readFailure(answer)
-			if (f) return setFailure(f)
+			if (f) return setAddFailure(f)
 			const a = answer as {
 				view?: unknown
 				disclosure?: unknown
@@ -532,6 +539,7 @@ export function ExtensionsSection({
 					kind: 'install',
 					id: view.id,
 					disclosure,
+					row: view,
 					...(a.update
 						? {
 								update: {
@@ -544,7 +552,7 @@ export function ExtensionsSection({
 						: {}),
 				})
 		} catch (error) {
-			setFailure(error instanceof Error ? error.message : 'Could not add the file.')
+			setAddFailure(error instanceof Error ? error.message : 'Could not add the file.')
 		} finally {
 			setAdding(false)
 		}
@@ -553,8 +561,18 @@ export function ExtensionsSection({
 	addRef.current = add
 	useEffect(() => {
 		const again = () => void addRef.current()
+		// A request from outside this page (a menu, or a file the system opened): taken once, by whichever page is mounted.
+		const opened = () => {
+			const kind = takeAddExtension()
+			if (kind) void addRef.current(kind === 'opened')
+		}
 		window.addEventListener(ADD_EXTENSION_EVENT, again)
-		return () => window.removeEventListener(ADD_EXTENSION_EVENT, again)
+		window.addEventListener(ADD_REQUEST_EVENT, opened)
+		opened()
+		return () => {
+			window.removeEventListener(ADD_EXTENSION_EVENT, again)
+			window.removeEventListener(ADD_REQUEST_EVENT, opened)
+		}
 	}, [])
 	const close = () => {
 		setPanel(undefined)
@@ -569,12 +587,15 @@ export function ExtensionsSection({
 			variant="outline"
 			size="sm"
 			className="extension-add"
-			onClick={() => void add()}
+			onClick={() => void add(false)}
 			disabled={adding}
 		>
 			<PlusIcon aria-hidden="true" />
-			Add from file
+			Add from file…
 		</Button>
+	)
+	const addFailed = (
+		<AddFailureDialog failure={addFailure} onClose={() => setAddFailure(undefined)} />
 	)
 	if (selected && panel?.kind === 'collected')
 		return <CollectedPage api={bridge} row={selected} onBack={() => setPanel(undefined)} />
@@ -599,6 +620,7 @@ export function ExtensionsSection({
 				{panel?.kind === 'install' && (
 					<InstallDialog api={bridge} panel={panel} onClose={close} onNext={setPanel} />
 				)}
+				{addFailed}
 			</>
 		)
 	if (listless)
@@ -608,6 +630,7 @@ export function ExtensionsSection({
 				{panel?.kind === 'install' && (
 					<InstallDialog api={bridge} panel={panel} onClose={close} onNext={setPanel} />
 				)}
+				{addFailed}
 			</>
 		)
 	return (
@@ -645,6 +668,7 @@ export function ExtensionsSection({
 			{panel?.kind === 'install' && (
 				<InstallDialog api={bridge} panel={panel} onClose={close} onNext={setPanel} />
 			)}
+			{addFailed}
 		</>
 	)
 }

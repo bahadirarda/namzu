@@ -216,4 +216,24 @@ describe('the cause for asking, sent with the call', () => {
 		expect(none).not.toHaveProperty('askReason')
 		expect(blank).not.toHaveProperty('askReason')
 	})
+
+	it('gives every call the request reason, without replacing a cause the kernel gave', async () => {
+		const base = { name: 'bash', isDestructive: false }
+		const reason = 'Auto mode could not check this: the safety check could not be completed.'
+		const [own, plain] = await withPreviews(
+			[
+				{
+					...base,
+					id: 'a',
+					input: { command: 'sudo ls' },
+					authorization: { askReason: 'It runs with elevated privileges (sudo).' },
+				},
+				{ ...base, id: 'b', input: { command: 'npm test' }, authorization: {} },
+			],
+			[dir],
+			{ reason },
+		)
+		expect(own?.askReason).toBe('It runs with elevated privileges (sudo).')
+		expect(plain?.askReason).toBe(reason)
+	})
 })

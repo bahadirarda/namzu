@@ -1,5 +1,17 @@
 # @namzu/cli
 
+## 68.10.1
+
+### Patch Changes
+
+- bb6f9c2: When auto mode's safety check cannot run and Namzu asks you instead, the approval card now says why in one plain sentence (for example that the check could not be completed and the provider's status), and a read or skill call between two failed checks no longer hides the outage, so the question is not skipped.
+- 4ea3d82: A `deny` or `ask` written for a file (`read(.env)`, `edit(secret.txt)`, `edit(src/**)`) now also applies when a shell line reaches the file: `cat .env`, `sed -i s/a/b/ secret.txt`, `echo x > secret.txt`, `tee`, `cp`, `mv`, `rm`, a glob or a link that leads to it, and a recursive search or removal that starts above it. A line whose files cannot be read before it runs (a variable, a substitution, code passed inline to an interpreter, names piped to `xargs`) and that could touch such a file now asks. Nothing changes where no `read` or `edit` pattern is set. If a command now asks that you want to run without a question, name its files in the line, or narrow the rule.
+- b9450ca: A file-tool path that starts with `$NAMZU_SCRATCH` or `${NAMZU_SCRATCH}` now names the session's scratch folder instead of creating a folder called `$NAMZU_SCRATCH` in the project; any other path starting with a variable is refused with the absolute path to use. The document skill now says to use Namzu's own Python and its libraries and not to look for packages. Nothing a caller does needs to change.
+- Updated dependencies [bb6f9c2]
+- Updated dependencies [b9450ca]
+- Updated dependencies [4ea3d82]
+  - @namzu/sdk@85.4.0
+
 ## 68.10.0
 
 ### Minor Changes

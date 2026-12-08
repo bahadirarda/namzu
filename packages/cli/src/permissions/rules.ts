@@ -34,6 +34,7 @@ import {
 	pathRule,
 	readDenyWriteTools,
 } from './path-rules.js'
+import { shellPathRules } from './shell-path-rules.js'
 
 /** What the operator wants to happen when a rule matches. */
 export type PermissionEffect = 'allow' | 'ask' | 'deny'
@@ -475,6 +476,12 @@ export function compilePermissions(
 			// "every call" and keeps the rule that says so.
 			if (isPathRuleTool(tool) && pattern.replaceAll('*', '') !== '') {
 				rules.push(pathRule(tool, pattern, effect, pathContext))
+				if (effect !== 'allow') {
+					// The same path, named in a shell line, is the same file.
+					const shell = shellPathRules(tool, pattern, effect, pathContext, commandArguments)
+					if (shell.denial !== undefined) descendantDenials.push(shell.denial)
+					if (shell.review !== undefined) descendantReviews.push(shell.review)
+				}
 				if (tool === 'read' && effect === 'deny') {
 					descendantDenials.push(pathRule(tool, pattern, effect, pathContext, readDenyWriteTools()))
 				}

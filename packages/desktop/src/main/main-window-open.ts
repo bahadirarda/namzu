@@ -30,7 +30,10 @@ export function secondInstance(
 	continueFlag: string,
 	continueSetup: () => void,
 	open: () => void,
+	/** Told the arguments of a launch that may carry a file the system asked this app to open. */
+	opened?: (argv: string[]) => void,
 ): void {
 	if (argv.includes(continueFlag)) continueSetup()
+	opened?.(argv)
 	open()
 }

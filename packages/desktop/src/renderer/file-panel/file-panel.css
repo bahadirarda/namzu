@@ -736,3 +736,58 @@
 	flex-direction: column;
 	overflow: hidden;
 }
+
+.conversation-files-heading {
+	margin: 0;
+	padding: 10px 14px 6px;
+	font-size: var(--text-caption);
+	font-weight: 600;
+	color: var(--muted-foreground);
+}
+
+.conversation-files-elsewhere {
+	flex: none;
+	max-height: 40%;
+	overflow: auto;
+	border-top: 1px solid var(--border);
+	padding-bottom: 8px;
+}
+.conversation-files-elsewhere ul {
+	margin: 0;
+	padding: 0 8px;
+	list-style: none;
+}
+.conversation-files-row {
+	display: flex;
+	width: 100%;
+	min-width: 0;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 6px;
+	border: 0;
+	border-radius: var(--radius-chip);
+	background: transparent;
+	color: var(--foreground);
+	text-align: left;
+	cursor: pointer;
+}
+.conversation-files-row:hover {
+	background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.conversation-files-name {
+	min-width: 0;
+	flex: none;
+	max-width: 60%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.conversation-files-folder {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}

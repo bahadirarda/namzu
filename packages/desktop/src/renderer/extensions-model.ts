@@ -1,4 +1,5 @@
 import {
+	type ExtensionDisclosure,
 	type ExtensionFailure,
 	type ExtensionRow,
 	type ExtensionState,
@@ -17,10 +18,19 @@ export function failureWords(failure: ExtensionFailure): string {
 		case 'tampered':
 			return 'This file was changed after it was signed. Nothing was added.'
 		case 'engine':
-			return failure.message.replace(/^This extension needs Namzu/, 'This extension needs Namzu')
+			return failure.message
 		case 'platform':
 			return 'This extension has no build for this computer.'
 		case 'version':
+			return failure.check === 'older'
+				? `${failure.message.replace(/\.$/, '')}. Nothing was changed.`
+				: failure.check === 'same-version'
+					? 'This version is already added, but the file is different. A changed file needs a higher version number, so nothing was changed.'
+					: failure.message
+		case 'admin-locked':
+			return 'An administrator locked this extension. Enter the administrator password to change or remove it.'
+		case 'admin-wrong':
+		case 'admin-wait':
 			return failure.message
 		case 'wording-changed':
 			return 'This update changes what it tells you without raising its notice version, so it was refused.'
@@ -29,11 +39,57 @@ export function failureWords(failure: ExtensionFailure): string {
 		case 'stale-notice':
 			return 'The notice changed while you were reading it. Read it again.'
 		case 'bad-package':
-			return `This is not a package Namzu can add (${failure.message.replace(/\.$/, '')}).`
+			return failure.check === 'file'
+				? 'That is not a file Namzu can add. Pick the .nzx file you were given.'
+				: `This file is damaged or is not an extension package, so Namzu cannot read it (${failure.message.replace(/\.$/, '')}). Nothing was added.`
 		case 'manifest-invalid':
 			return `This extension’s description is not valid: ${failure.message}`
 		default:
 			return failure.message || 'Something went wrong.'
+	}
+}
+
+/** What the add dialog says about the package before the person decides. */
+export interface InstallFacts {
+	/** Brand pack or extension, in the words the list uses. */
+	kindLabel: 'Brand pack' | 'Extension'
+	/** Who it is from and whether Namzu verified the signature. */
+	trustLine: string
+	/** A package signed with a developer key says so, loudly. */
+	devWarning?: string
+	/** One sentence on what adding does. */
+	lead: string
+	/** What the licence needs, in words. */
+	licenceLine: string
+	/** A change that takes effect only after the app starts again. */
+	needsRestart: boolean
+}
+
+export function installFacts(
+	row: ExtensionRow | undefined,
+	disclosure: ExtensionDisclosure,
+): InstallFacts {
+	const brand = row?.kind === 'brand'
+	const publisher = disclosure.publisher.name || row?.publisher || 'an unknown publisher'
+	const dev = row?.dev === true
+	const signed = brand ? row?.brand?.trust !== 'unverified' : true
+	const trustLine = !signed
+		? `${publisher} · not verified`
+		: dev
+			? `${publisher} · signature checked with a developer key`
+			: `${publisher} · signature verified`
+	return {
+		kindLabel: brand ? 'Brand pack' : 'Extension',
+		trustLine,
+		...(dev
+			? { devWarning: 'This file is signed with a developer key. Add it only for testing.' }
+			: {}),
+		lead: brand
+			? 'A brand pack changes the name and the small logo this app shows. It runs nothing and asks for nothing.'
+			: 'This is everything it asks for, taken from the file itself. Nothing is running yet.',
+		licenceLine:
+			disclosure.licence || `Licence needed: ${disclosure.licenseRequired ? 'yes' : 'no'}.`,
+		needsRestart: brand,
 	}
 }
 

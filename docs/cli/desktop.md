@@ -61,6 +61,7 @@ After a reply that finished, Namzu asks the small model once for a short message
 - **When it is asked.** Once, after a reply that finished (not a failed or stopped one), in a Namzu conversation of a trusted folder, never for a Pal, a side chat or without a small model. The request never holds the next turn: a message you send first drops it, and a slow or failed request shows nothing and no error.
 - **What is sent.** Only your last message and the reply, each cut to 2,000 characters (`namzu/prompt-suggestion/ask`, `shared/prompt-suggestion.ts`; the engine side is `integrations/sessions/prompt-suggestion.ts`, the same writer the terminal app uses). It costs one small request per reply, counted like any side request.
 - **Kept with the conversation.** The suggestion is a field of the conversation's saved view (`ConversationView.promptSuggestion`, written to `desktop-conversations.json`) until the next message you send, so reopening the conversation or restarting shows it again.
+- **Inside the box.** A suggestion alone stays on one line that ends in an ellipsis, inside the message box at every width, with the side pane open or closed (the layer behind the box is laid out again whenever the box's width changes, not only when the text does). Typed text wraps as before.
 
 Proof: `composer-keys.test.ts` (the accept rules), `operator.prompt-suggestion.test.ts`, `desktop-conversation-store.test.ts`, `desktop-host.test.ts` (on by default, off sends nothing) and `e2e/prompt-suggestion.test.mjs` (shown, taken with the arrow and Tab, setting off).
 
@@ -4832,6 +4833,13 @@ The same visibility rules apply to listing, searching, reading and linking. `.gi
 The config key `respectGitignore` (default on; Settings > Projects > *Respect .gitignore*) decides the `.gitignore` half of this. With it off, files that `.gitignore` files and `.git/info/exclude` name are listed, indexed and readable like any other file, and the app asks first because a local secrets file or a build folder then shows in every file list; `.git` and `node_modules` stay hidden either way. The key is read from the user and managed files only, the app asks the engine for it at each listing (kept for a few seconds), and a failed read keeps the files hidden. The terminal app's `@` file list follows the same key by adding ignored files after the tracked and unignored ones, and a model's own `glob` and `grep` still skip ignored files unless a call asks for them.
 
 The project index is a bounded walk (50,000 paths, depth 24, a 3 s budget checked inside each folder too) cached for 30 s, and it reports `truncated` when a cap was hit. "Open in" finds VS Code and Cursor in the per-user install folder, under Program Files and on `PATH`, and starts the first one found with separate arguments and no shell.
+
+
+### A conversation with no project
+
+A conversation in the shared chats folder has no project folder, but the engine gives it a folder of its own (`<home>/projects/<slug>/<session>/scratch-<day>-<hex>`). The Files pane shows that folder under the heading "Files from this conversation", with the same tree, the same previews (a spreadsheet opens as a grid) and the same Save a copy and Open actions as a project's list. The Files calls take `conversation:<session>` in place of a project id for it (`shared/conversation-files.ts`, `Operator.conversationRoot`); the host finds the folder by the session's name, and a file the agent wrote or shared outside it is listed under "Saved somewhere else" and opens by the same card. Reads stay inside that folder or inside files this conversation wrote or shared; nothing else of the shared chats folder is listed.
+
+Steps and commands do not print the long path: the folder reads as `scratch` (`scratch/Report.xlsx`), `$NAMZU_SCRATCH` (the temporary folder) in a command reads as `temp`, and the whole text is the tooltip and what Copy copies. A path is never wrapped over several lines.
 
 ## Outputs beside a conversation
 

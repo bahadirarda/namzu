@@ -1,5 +1,16 @@
 # Changelog
 
+## 85.4.0
+
+### Minor Changes
+
+- bb6f9c2: In auto mode, a shell line that only prints (`echo` or `printf` of literals and plain variables such as `printf '%s\n' "$NAMZU_SCRATCH"`) is read-only and runs without a review, and the judge is no longer asked about an `edit` or `write` inside the working folder or the session's scratch folder. A substitution, a redirection to a file, `printf -v` and a variable outside a short list of harmless ones (`NAMZU_SCRATCH`, `HOME`, `USER`, `PATH` and the like) and a variable in the format of `printf` still go to review. When the safety check could not run twice in a row, a read or skill call in between no longer starts the count over, so the person is asked instead of every call being held back. New optional `ToolReviewRequest.reason` says why the person is asked. Nothing for a caller to change; to keep reviewing such calls, ask for `strict` or a rule with `ask`.
+- 4ea3d82: Adds `readShellLine` and `shellPathAccess` (with their types) to the exports, so a host can read which paths a shell line reads and writes the same way the gate does, and hands a `predicate` rule the call's `sessionId`. Nothing existing changes.
+
+### Patch Changes
+
+- b9450ca: A file-tool path that starts with `$NAMZU_SCRATCH` or `${NAMZU_SCRATCH}` now names the session's scratch folder instead of creating a folder called `$NAMZU_SCRATCH` in the project; any other path starting with a variable is refused with the absolute path to use. The document skill now says to use Namzu's own Python and its libraries and not to look for packages. Nothing a caller does needs to change.
+
 ## 85.3.0
 
 ### Minor Changes

@@ -2190,6 +2190,8 @@ export function createCliAcpRuntime(
 						isDestructive: boolean
 					})[]
 					screenConsent?: true
+					/** Why the question is asked when auto mode's check could not run; shown on the card. */
+					reason?: string
 					/** Aborts when the person wrote instead of answering: the card comes down. */
 					signal?: AbortSignal
 				}) => {
@@ -2201,6 +2203,7 @@ export function createCliAcpRuntime(
 						...(request.signal ? { signal: request.signal } : {}),
 						toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
 							askEveryCall: request.screenConsent === true,
+							...(request.reason ? { reason: request.reason } : {}),
 							computer: (call) =>
 								record.session.describeComputerUseCall?.(call.name, call.input) ??
 								Promise.resolve(undefined),
@@ -2583,6 +2586,7 @@ export function createCliAcpRuntime(
 							...(teammate ? { teammate } : {}),
 							toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
 								askEveryCall: request.screenConsent === true,
+								...(request.reason ? { reason: request.reason } : {}),
 								computer: (call) =>
 									record.session.describeComputerUseCall?.(call.name, call.input) ??
 									Promise.resolve(undefined),
