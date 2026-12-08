@@ -50,7 +50,7 @@
 param(
 	[Parameter(Mandatory = $true)][string]$NewInstaller,
 	[Parameter(Mandatory = $true)][string]$Out,
-	[ValidateSet('fresh', 'background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'cleanup', 'uninstall', 'holder-service', 'holder-job', 'holder-service-published', 'manual-installer-over-stuck', 'migrate-swap', 'migrate-installer', 'migrate-unfinished')][string]$Scenario = 'fresh',
+	[ValidateSet('fresh', 'background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'cleanup', 'uninstall', 'holder-service', 'holder-job', 'holder-service-published', 'older-stuck-then-plain-start', 'manual-installer-over-stuck', 'migrate-swap', 'migrate-installer', 'migrate-unfinished')][string]$Scenario = 'fresh',
 	# The previous release's installer: a flat layout one for the migrate scenarios, a versioned one for the holder and manual ones.
 	[string]$OldInstaller = '',
 	# latest.json and Namzu-app-<next>.zip of the next version.
@@ -414,8 +414,8 @@ try {
 	if (@(Get-Process -Name 'Namzu', 'Namzu-app' -ErrorAction SilentlyContinue).Count -gt 0) { throw 'a Namzu process is already running on this machine; the smoke needs a clean one' }
 	Log ('scenario {0}: new {1}, next {2}, old {3}' -f $Scenario, $newVersion, $nextVersion, $oldVersion)
 	$migrate = $Scenario -like 'migrate-*'
-	$needsNext = $Scenario -in @('background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'holder-service', 'holder-job', 'holder-service-published')
-	if ($Scenario -eq 'holder-service-published' -and -not $OldInstaller) { throw 'this scenario needs -OldInstaller' }
+	$needsNext = $Scenario -in @('background', 'next-launch', 'shortcut-cwd', 'lingering', 'tampered', 'corrupt', 'rollback-crash', 'holder-service', 'holder-job', 'holder-service-published', 'older-stuck-then-plain-start')
+	if ($Scenario -in @('holder-service-published', 'older-stuck-then-plain-start') -and -not $OldInstaller) { throw 'this scenario needs -OldInstaller' }
 	if ($needsNext -and -not $nextVersion) { throw 'this scenario needs -NextDir with latest.json and the next archive' }
 	if ($migrate -and -not $OldInstaller) { throw 'this scenario needs -OldInstaller' }
 
@@ -575,6 +575,35 @@ try {
 		$switched = (Read-Pointer).current -eq $nextVersion
 		if ($switched) { Summary ('holder-service-published: ' + $oldVersion + ' switched to ' + $nextVersion + ' with the service running') }
 		else { Summary ('holder-service-published: REFUSED by ' + $oldVersion + ' (idle=' + $idle.idle + '); the installed version stays. This is the failure from the field.') }
+		Stop-InstallProcesses
+	}
+	elseif ($Scenario -eq 'older-stuck-then-plain-start') {
+		# The field case: an older published version that cannot end its own background service stages the
+		# next version, asks for the switch, and the launcher refuses it again and again. The way out that
+		# needs no installer: end every Namzu process of the install, then start Namzu the plain way (no
+		# waiting for a process). The launcher then finds the staged version whole and no app running, so it
+		# switches by itself.
+		Install-With (Resolve-Path -LiteralPath $OldInstaller).Path @('/S') 'the published installer'
+		$installed = $true
+		Seed-Data
+		Start-Feed (Prepare-Feed 'good')
+		[void](Start-And-Wait $oldVersion $Work 'the published version')
+		$mainId = (Get-Main $oldVersion).ProcessId
+		Check (Start-Schedule-Service $oldVersion) 'the schedule service did not start from the published version'
+		Check (Wait-Staged $nextVersion) ('the next version ' + $nextVersion + ' was not staged')
+		[void](Start-Launcher $installDir @(('--launcher-wait-pid=' + $mainId)))
+		$process = Get-Process -Id $mainId -ErrorAction SilentlyContinue
+		if ($process) { [void]$process.CloseMainWindow(); if (-not $process.WaitForExit(3000)) { Kill-Main $oldVersion } }
+		Start-Sleep -Seconds 20
+		$data = Get-DataHashes
+		# Whatever the first switch did, the service must still be there for the next step to mean anything.
+		Log ('pointer after the refused switch: ' + (Read-Pointer).current)
+		Stop-InstallProcesses
+		Check (Wait-Until { @(Get-InstallProcesses).Count -eq 0 } 30) 'processes of the install are still running after they were ended'
+		[void](Start-Launcher $installDir @())
+		Check (Wait-Until { (Read-Pointer).current -eq $nextVersion } 60) ('a plain start with nothing running did not switch to ' + $nextVersion + ' (pointer: ' + (Read-Pointer).current + ')')
+		Check-Data $data 'by the plain start'
+		Summary ('older-stuck-then-plain-start: ' + $oldVersion + ' stuck -> every process ended -> plain start -> ' + $nextVersion)
 		Stop-InstallProcesses
 	}
 	else {
