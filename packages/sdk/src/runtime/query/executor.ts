@@ -1541,7 +1541,7 @@ export class ToolExecutor {
 			this.admitScratchpad(beforeReview)
 			const call = await this.refusedOutsideRoot(beforeReview)
 			calls.set(toolCall.id, call)
-			const escalation = this.withRetryOffer(toolCall.id, await this.escalationOrUnfinished(call))
+			const escalation = this.withRetryOffer(toolCall, await this.escalationOrUnfinished(call))
 			if (escalation) escalations.set(toolCall.id, escalation)
 			if (await this.writesScratchpad(call, escalation)) scratchpadWrites.add(toolCall.id)
 		}
@@ -1610,28 +1610,53 @@ export class ToolExecutor {
 		return prepared
 	}
 
+	/**
+	 * The offer's wording belongs to the one call it was made for: the same id
+	 * AND the same arguments. A later call that borrows the id (the model picks
+	 * ids) is an ordinary request and is worded as one.
+	 */
 	private withRetryOffer(
-		id: string,
+		toolCall: ToolCall,
 		escalation: ToolCallEscalation | undefined,
 	): ToolCallEscalation | undefined {
-		const kind = this.retryOffers.get(id)
-		if (kind === undefined || escalation?.sandboxEscape !== true) return escalation
-		return { ...escalation, afterSandboxFailure: kind }
+		const offer = this.retryOffers.get(toolCall.id)
+		if (
+			offer === undefined ||
+			offer.arguments !== toolCall.function.arguments ||
+			escalation?.sandboxEscape !== true
+		) {
+			return escalation
+		}
+		return { ...escalation, afterSandboxFailure: offer.kind }
 	}
 
-	/** Calls that failed inside the sandbox for a sandbox reason, by call id. */
-	private readonly sandboxViolations = new Map<string, 'network-cut' | 'denial'>()
+	/** Calls that failed inside the sandbox for a sandbox reason, by call id, with the arguments that failed. */
+	private readonly sandboxViolations = new Map<
+		string,
+		{ kind: 'network-cut' | 'denial'; arguments: string }
+	>()
 	/** Calls being re-offered outside the sandbox after such a failure, by the new call id. */
-	private readonly retryOffers = new Map<string, 'network-cut' | 'denial'>()
+	private readonly retryOffers = new Map<
+		string,
+		{ kind: 'network-cut' | 'denial'; arguments: string }
+	>()
 
-	private noteSandboxViolation(id: string, toolName: string, input: unknown, data: unknown): void {
+	private noteSandboxViolation(
+		id: string,
+		toolName: string,
+		input: unknown,
+		data: unknown,
+		sent: string,
+	): void {
 		if (this.config.sandboxEscape !== 'review' || !this.sandboxed) return
 		const argument = this.config.tools.get(toolName)?.sandboxEscapeArgument
 		if (argument === undefined || input === null || typeof input !== 'object') return
 		const given = input as Record<string, unknown>
 		if (given[argument] === true || given.run_in_background === true) return
 		const kind = (data as { sandboxAttribution?: unknown } | null | undefined)?.sandboxAttribution
-		if (kind === 'network-cut' || kind === 'denial') this.sandboxViolations.set(id, kind)
+		if (kind === 'network-cut' || kind === 'denial') {
+			this.sandboxViolations.set(id, { kind, arguments: sent })
+		}
 	}
 
 	/**
@@ -1642,9 +1667,13 @@ export class ToolExecutor {
 	takeSandboxRetry(
 		toolCall: ToolCall,
 	): { toolCall: ToolCall; kind: 'network-cut' | 'denial' } | undefined {
-		const kind = this.sandboxViolations.get(toolCall.id)
-		if (kind === undefined) return undefined
+		const failed = this.sandboxViolations.get(toolCall.id)
+		if (failed === undefined) return undefined
 		this.sandboxViolations.delete(toolCall.id)
+		// Only the call that failed is offered: a different call under the same
+		// id is not what the failure was about.
+		if (failed.arguments !== toolCall.function.arguments) return undefined
+		const kind = failed.kind
 		const argument = this.config.tools.get(toolCall.function.name)?.sandboxEscapeArgument
 		if (argument === undefined) return undefined
 		let input: unknown
@@ -1655,16 +1684,14 @@ export class ToolExecutor {
 		}
 		if (input === null || typeof input !== 'object' || Array.isArray(input)) return undefined
 		const id = `${toolCall.id}-outside`
-		this.retryOffers.set(id, kind)
+		const asked = JSON.stringify({ ...(input as Record<string, unknown>), [argument]: true })
+		this.retryOffers.set(id, { kind, arguments: asked })
 		return {
 			kind,
 			toolCall: {
 				...toolCall,
 				id,
-				function: {
-					...toolCall.function,
-					arguments: JSON.stringify({ ...(input as Record<string, unknown>), [argument]: true }),
-				},
+				function: { ...toolCall.function, arguments: asked },
 			},
 		}
 	}
@@ -3574,7 +3601,13 @@ export class ToolExecutor {
 			})
 		}
 
-		this.noteSandboxViolation(toolCall.id, toolName, input, result.data)
+		this.noteSandboxViolation(
+			toolCall.id,
+			toolName,
+			input,
+			result.data,
+			toolCall.function.arguments,
+		)
 
 		if (activity) {
 			if (effectiveIsError) {
