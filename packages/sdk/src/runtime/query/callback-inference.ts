@@ -14,6 +14,7 @@ const requestSchema = z
 		system: z.string().min(1).max(12_000),
 		prompt: z.string().min(1).max(12_000),
 		maxTokens: z.number().int().min(1).max(1024).default(256),
+		model: z.string().min(1).max(256).optional(),
 		timeoutMs: z.number().int().min(1).max(10_000).default(10_000),
 	})
 	.strict()
@@ -58,12 +59,13 @@ export function createCallbackInference(
 				lifetime.signal,
 				...(requestedSignal ? [requestedSignal] : []),
 			])
+			const requestModel = input.model ?? model
 			const requested = ctx.servingMember?.() ?? { index: 0, providerId: ctx.provider.id }
 			const route = () => {
 				const member = ctx.servingMember?.() ?? requested
 				return {
 					providerId: member.providerId,
-					model: member.model ?? model,
+					model: member.model ?? requestModel,
 					chainIndex: member.index,
 				}
 			}
@@ -76,7 +78,7 @@ export function createCallbackInference(
 				// can switch it off for one request, room for it where it cannot.
 				// The turn's own thinking and effort stay the turn's.
 				for await (const chunk of chatStreamForSideRequest(ctx.provider, {
-					model,
+					model: requestModel,
 					providerRoute: route(),
 					messages: [createSystemMessage(input.system), createUserMessage(input.prompt)],
 					maxTokens: input.maxTokens,

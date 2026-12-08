@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { StepStopped } from '../provider/step-stopped.js'
 import type { Message } from '../types/message/index.js'
 import { escapeNoticeFrame, readOperatorNotice } from '../types/message/notice-frame.js'
 import type { PrepareStepContext } from '../types/session/prepare-step.js'
@@ -440,8 +441,33 @@ export function referentIsInView(
 	})
 }
 
+/**
+ * How long the planning request may take before the turn goes on without the
+ * recalled evidence. The lookup is a help, not a gate: a slow answer costs the
+ * person more than the passages it would have found.
+ */
+export const EVIDENCE_PLAN_TIMEOUT_MS = 1_500
+
+export interface EvidenceQueryResolverOptions {
+	/**
+	 * The model the planning request runs on, when the host keeps a small fast
+	 * one aside. It runs under the same time limit as the request. `undefined`:
+	 * the turn's own model.
+	 */
+	readonly model?: (signal: AbortSignal) => Promise<string | undefined> | string | undefined
+	/** Default {@link EVIDENCE_PLAN_TIMEOUT_MS}. */
+	readonly timeoutMs?: number
+	/** Told once when the limit ended a request, so the host can record it. */
+	readonly onTimeout?: (info: {
+		readonly timeoutMs: number
+		readonly elapsedMs: number
+		readonly model: string | undefined
+	}) => void
+}
+
 /** One cached plan for the same operator input; evidence bytes are never cached. */
-export function createEvidenceQueryResolver() {
+export function createEvidenceQueryResolver(options: EvidenceQueryResolverOptions = {}) {
+	const timeoutMs = options.timeoutMs ?? EVIDENCE_PLAN_TIMEOUT_MS
 	let cached:
 		| {
 				turnId: string
@@ -451,7 +477,8 @@ export function createEvidenceQueryResolver() {
 		  }
 		| undefined
 	return (context: PrepareStepContext, query: string): Promise<QueryPlan> => {
-		if (!context.generateText) return Promise.resolve(undefined)
+		const generateText = context.generateText
+		if (!generateText) return Promise.resolve(undefined)
 		if (query.length > 1000) return Promise.resolve(undefined)
 		let identity = context.latestUserMessage
 		if (!identity) {
@@ -478,21 +505,48 @@ export function createEvidenceQueryResolver() {
 		if (referentIsInView(current, history, context.messages)) return Promise.resolve(undefined)
 		const input = buildEvidenceQueryInput(current, history)
 		if (!input?.tokens.length) return Promise.resolve(undefined)
-		const plan = context
-			.generateText({
-				system: SYSTEM,
-				prompt: input.prompt,
-				maxTokens: 512,
-				signal: context.signal,
-			})
-			.then(({ text, finishReason }) =>
+		// The limit ends the request on purpose, with the reason the token ledger
+		// closes on an estimate; any other abort would leave the spend unresolved.
+		const limit = new AbortController()
+		let timedOut = false
+		let chosen: string | undefined
+		const started = Date.now()
+		const timer = setTimeout(() => {
+			timedOut = true
+			limit.abort(new StepStopped())
+		}, timeoutMs)
+		const signal = context.signal ? AbortSignal.any([context.signal, limit.signal]) : limit.signal
+		const plan = (async (): Promise<QueryPlan> => {
+			try {
+				if (options.model) {
+					try {
+						chosen = await options.model(signal)
+					} catch {
+						chosen = undefined
+					}
+					signal.throwIfAborted()
+				}
+				const { text, finishReason } = await generateText({
+					system: SYSTEM,
+					prompt: input.prompt,
+					maxTokens: 512,
+					...(chosen ? { model: chosen } : {}),
+					signal,
+				})
 				// A planner that came back empty, or ran out of tokens before it
 				// finished, said nothing about the question. That is not a failed
 				// plan to report to the model: the lookup adds nothing this turn.
-				!text.trim() || finishReason === 'length'
+				return !text.trim() || finishReason === 'length'
 					? null
-					: validateEvidenceQueryResolution(text, current, history),
-			)
+					: validateEvidenceQueryResolution(text, current, history)
+			} catch (error) {
+				if (!timedOut || context.signal?.aborted) throw error
+				options.onTimeout?.({ timeoutMs, elapsedMs: Date.now() - started, model: chosen })
+				return null
+			} finally {
+				clearTimeout(timer)
+			}
+		})()
 		cached = { turnId: context.turnId, query, operator: identity, plan }
 		return plan
 	}

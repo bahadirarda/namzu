@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { removeTempDirs } from '../../../__fixtures__/temp-dir.js'
 import { MockLLMProvider } from '../../../provider/mock.js'
+import { StepStopped } from '../../../provider/step-stopped.js'
 import { createUserMessage } from '../../../types/message/index.js'
 import { ProviderError } from '../../../types/provider/errors.js'
 import type { LLMProvider, MockTurn } from '../../../types/provider/index.js'
@@ -242,4 +243,49 @@ it('cancels a noncooperative preparation stream without admitting more spend', a
 	expect(contacted).toHaveBeenCalledOnce()
 	expect(result.budget?.inFlightRequests).toBe(1)
 	expect(result.budget?.unresolvedRequests).toBe(1)
+})
+
+it('runs one request on the model the stage names, and meters it under that model', async () => {
+	const { result, provider } = await run(
+		async ({ generateText }) => {
+			const completion = await generateText!({ ...input, model: 'small-fast' })
+			expect(completion.servedBy).toMatchObject({ providerId: 'mock', model: 'small-fast' })
+			return undefined
+		},
+		[
+			{ text: 'QUERY_LABEL', usage: usage(100) },
+			{ text: 'answer', usage: usage(20) },
+		],
+	)
+	expect(provider.requests.map((request) => request.model)).toEqual(['small-fast', 'main-model'])
+	expect(result.tokenUsage.totalTokens).toBe(120)
+})
+
+it('closes a request the stage ended on purpose, so the turn keeps its budget', async () => {
+	const controller = new AbortController()
+	const provider: LLMProvider = {
+		id: 'mock',
+		name: 'mock',
+		async *chatStream() {
+			if (!controller.signal.aborted) {
+				controller.abort(new StepStopped())
+				await new Promise(() => {})
+			}
+			yield { id: 'main', delta: { content: 'answer' }, usage: usage(20), finishReason: 'stop' }
+		},
+	}
+	const { result } = await run(
+		async ({ generateText }) => {
+			await expect(generateText!({ ...input, signal: controller.signal })).rejects.toBeInstanceOf(
+				StepStopped,
+			)
+			return undefined
+		},
+		[],
+		{ provider },
+	)
+	expect(result.budget?.inFlightRequests).toBe(0)
+	expect(result.budget?.unresolvedRequests).toBe(0)
+	// The turn's own request still went out and answered.
+	expect(JSON.stringify(result.messages)).toContain('answer')
 })

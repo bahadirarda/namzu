@@ -252,8 +252,17 @@ One plan promise is cached for the same turn and operator-message identity, also
 keyed by question text. New turns or steering input invalidate it. A failed plan
 is not retried on every iteration. Evidence bytes are retrieved and
 revalidated on the first call of each turn (see below for the later calls). This cache is local to the hook, not durable memory.
-The planning call permits at most 512 output tokens (plus the reasoning headroom a driver that cannot switch reasoning off needs) and ten seconds, sharing the
-turn's provider chain, token ledger and cancellation. Those tokens count toward
+The planning call permits at most 512 output tokens (plus the reasoning headroom a driver that cannot switch reasoning off needs), sharing the
+turn's provider chain, token ledger and cancellation. It also has a time limit,
+`EVIDENCE_PLAN_TIMEOUT_MS` (1,500 ms; `planningTimeoutMs` sets another, at most
+10,000): past it the request is ended, the turn's own request goes out without
+recalled evidence, and the log gets one `History lookup planning timed out` line
+(`namzu.evidence.reason` `planning_timeout`, with the limit, the time taken and the
+model) so the cost can be measured. `resolveQueryModel` lets a host run the plan
+on a small fast model of the turn's own provider instead of the turn's model (the
+choosing counts against the same limit; absent or `undefined` keeps the turn's
+model). The CLI names the provider's small model once its route is known, and
+keeps the turn's model until then. Those tokens count toward
 the turn; the subsequent retrieval deadline is separate. These are bounded
 preparation costs, not free retrieval or a hard provider billing ceiling.
 

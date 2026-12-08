@@ -513,7 +513,11 @@ import {
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { closeTurnWithoutCheckpoint } from '../integrations/sessions/uncheckpointed-turn.js'
 import { parseSmallModel } from '../integrations/small-model/route.js'
-import { type SideModel, createSideModel } from '../integrations/small-model/side-model.js'
+import {
+	type SideModel,
+	createSideModel,
+	smallModelOnProvider,
+} from '../integrations/small-model/side-model.js'
 import { buildSessionCostTool } from '../integrations/spend/session-cost.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { readIdentity } from '../integrations/state/identity.js'
@@ -5321,6 +5325,17 @@ export async function createAgentSession(
 				},
 				options.compaction?.resolveEvidenceQueries !== false,
 				true,
+				// The lookup plan is a side request: it runs on the small model when
+				// the provider has one and the route is already known, as titles and
+				// summaries do. It never waits on the listing that finds the model
+				// (that read starts now and serves the next turn), and a small model
+				// on another provider cannot share this turn's metered provider: in
+				// both cases the plan stays on the turn's model.
+				() =>
+					smallModelOnProvider(
+						sideModel?.routeIfReady?.(sessionId),
+						turnRouteTarget?.provider ?? primary.id,
+					),
 			)
 			evidenceRecallSteps.set(sessionId, step)
 		}
