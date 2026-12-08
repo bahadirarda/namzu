@@ -1,3 +1,5 @@
+import { brandName } from './brand.js'
+
 /**
  * The page one glow window shows: a soft green wash along the edge of a display and a thin ring on
  * the edge itself. It draws and takes no input. Its strength over time is `GlowTimeline`, the same
@@ -47,7 +49,7 @@ export function glowPage(ringOnly: boolean): string {
 	return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>Namzu glow</title>
+<title>${brandName().replace(/[&<>"]/g, ' ')} glow</title>
 <style>
 html,body{margin:0;height:100%;background:transparent;overflow:hidden;pointer-events:none;user-select:none}
 #g{position:fixed;inset:0;box-sizing:border-box;border:2px solid rgba(52,211,105,.9);box-shadow:${wash};opacity:0}

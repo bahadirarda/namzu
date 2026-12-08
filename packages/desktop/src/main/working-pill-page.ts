@@ -1,3 +1,6 @@
+import { brandName, brandWords } from './brand.js'
+import type { PillView } from './working-pill.js'
+
 /**
  * The page the working pill shows. It draws what the main process sends and reports button presses;
  * it holds no state of its own and reads nothing but text, which it sets as text and never as markup.
@@ -5,11 +8,22 @@
 export const PILL_WIDTH = 392
 export const PILL_COLLAPSED_HEIGHT = 52
 
-export function pillPage(): string {
+/** Text for a place in the page: markup-safe, and safe inside a single-quoted script string. */
+const forHtml = (text: string): string =>
+	text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const forScript = (text: string): string =>
+	text
+		.replace(/\\/g, '\\\\')
+		.replace(/'/g, "\\'")
+		.replace(/</g, '\\u003c')
+		.replace(/[\r\n\u2028\u2029]/g, ' ')
+
+/** The page. The product name is the brand's, or Namzu. */
+export function pillPage(name: string = brandName()): string {
 	return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>Namzu working</title>
+<title>${forHtml(name)} working</title>
 <style>
 :root{color-scheme:dark;--bg:#1b1b1d;--fg:#f2f2f3;--mute:#a4a4aa;--line:#3a3a40;--green:#7cff8a;--red:#ff6b6b;--warn:#ffcf5c}
 *{box-sizing:border-box}
@@ -37,7 +51,7 @@ button.deny{border-color:#5a3a3a}
 <body><div class="pill" id="pill" role="status" aria-live="polite">
 <div class="row"><span class="dot" aria-hidden="true"></span>
 <div class="text"><div class="title" id="title"></div><div class="step" id="step"></div></div>
-<button class="stop" id="stop" type="button" aria-label="Stop Namzu">Stop</button></div>
+<button class="stop" id="stop" type="button" aria-label="Stop ${forHtml(name)}">Stop</button></div>
 <div class="ask" id="ask" hidden role="group" aria-labelledby="q">
 <div class="q" id="q"></div><div class="d" id="d"></div><div class="w" id="w"></div>
 <div class="btns"><button class="deny" id="deny" type="button">Deny</button><button id="once" type="button">Allow once</button><button class="allow" id="allow" type="button">Allow</button></div>
@@ -48,7 +62,7 @@ let view=null;
 window.pill.onFlags((f)=>{document.documentElement.dataset.captureExcluded=String(!!(f&&f.captureExcluded));document.documentElement.dataset.captureEffective=String(!!(f&&f.captureEffective));document.documentElement.dataset.focusable=String(!!(f&&f.focusable))});
 window.pill.onView((v)=>{
   view=v;
-  $('title').textContent='Namzu is using '+v.app;
+  $('title').textContent='${forScript(name)} is using '+v.app;
   $('step').textContent=v.step;
   const a=v.approval;
   $('ask').hidden=!a;
@@ -64,4 +78,19 @@ window.pill.onView((v)=>{
 $('stop').addEventListener('click',()=>{if(view)window.pill.act({type:'stop',sessionId:view.sessionId})});
 for(const choice of ['allow','once','deny'])$(choice).addEventListener('click',()=>{if(view&&view.approval)window.pill.act({type:'answer',requestId:view.approval.requestId,choice})});
 </script></body></html>`
+}
+
+/** The question, what it is about and its warning say the brand's name; the step and the application are what was seen, so they stay. */
+export function brandPillView(view: PillView): PillView {
+	const ask = view.approval
+	if (!ask) return view
+	return {
+		...view,
+		approval: {
+			...ask,
+			title: brandWords(ask.title),
+			...(ask.detail === undefined ? {} : { detail: brandWords(ask.detail) }),
+			...(ask.warning === undefined ? {} : { warning: brandWords(ask.warning) }),
+		},
+	}
 }

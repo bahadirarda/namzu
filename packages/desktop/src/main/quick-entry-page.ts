@@ -1,4 +1,5 @@
 import type { WindowAppearance } from '../shared/protocol.js'
+import { brandName } from './brand.js'
 
 /** Where the Quick Entry box's script talks to main: the preload exposes these two calls. */
 export const QUICK_ENTRY_SUBMIT = 'namzu:quick-entry-submit'
@@ -25,6 +26,9 @@ export interface QuickEntryLook {
 	fontData?: string
 }
 
+const htmlText = (text: string): string =>
+	text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
 /** The Quick Entry box: one line. Enter starts a conversation with it; Escape closes the box. */
 export function quickEntryPage(look: QuickEntryLook = {}): string {
 	const appearance = look.appearance === 'light' ? 'light' : 'dark'
@@ -33,7 +37,7 @@ export function quickEntryPage(look: QuickEntryLook = {}): string {
 		? `@font-face{font-family:"Geist";font-weight:100 900;src:url("${look.fontData}") format("woff2")}`
 		: ''
 	return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Namzu Quick Entry</title>
+<html lang="en"><head><meta charset="utf-8"><title>${htmlText(brandName())} Quick Entry</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="${appearance}">
 <style>
@@ -45,7 +49,7 @@ input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:inherit
 input::placeholder{color:var(--hint)}
 </style></head><body>
 <input id="line" type="text" autocomplete="off" spellcheck="true" maxlength="4000"
- aria-label="Start a conversation" placeholder="Ask Namzu something, then press Enter">
+ aria-label="Start a conversation" placeholder="Ask ${htmlText(brandName())} something, then press Enter">
 <script>
 const line=document.getElementById('line')
 line.focus()
