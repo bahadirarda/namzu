@@ -1276,14 +1276,32 @@ interface LineContext {
 	 * that. A line that names the CLI keeps the stricter reading of both.
 	 */
 	readonly narrow: boolean
+	/** The line sets a variable git (or a program it starts) reads to find a program or a config file to run. */
+	readonly setsRunnerVariable: boolean
 }
-const NO_CONTEXT: LineContext = { env: [], hooksMoved: false, narrow: false }
+const NO_CONTEXT: LineContext = {
+	env: [],
+	hooksMoved: false,
+	narrow: false,
+	setsRunnerVariable: false,
+}
+
+/** Variables whose value names a program, a folder of programs or a config file that a program then runs. */
+const RUNNER_VARIABLE =
+	/^(?:GIT_|EDITOR$|VISUAL$|PAGER$|PATH$|HOME$|XDG_|BASH_ENV$|ENV$|SHELL$|IFS$|PS4$|PROMPT_COMMAND$|LD_|SSH_|[A-Z_]*(?:EDITOR|PAGER|ASKPASS|PROXY|CONFIG)[A-Z_]*$)/
 
 function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineContext {
 	const env: ShellWord[] = []
 	let hooksMoved = false
+	let setsRunnerVariable = false
 	for (const command of commands) {
 		const own = command.words.slice(command.assignments)
+		// `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath … git commit`: the variables name what git runs.
+		for (const word of command.words.slice(0, command.assignments)) {
+			if (/hookspath/i.test(word.value)) hooksMoved = true
+			const named = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(word.value)
+			if (named?.[1] && RUNNER_VARIABLE.test(named[1])) setsRunnerVariable = true
+		}
 		const head = own[0] ? commandName(own[0].value) : ''
 		const sets =
 			own.length === 0
@@ -1293,6 +1311,7 @@ function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineCo
 					: []
 		for (const word of sets) {
 			const match = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(word.value)
+			if (match?.[1] && RUNNER_VARIABLE.test(match[1])) setsRunnerVariable = true
 			if (match?.[1] && LOADER_VARIABLE.test(match[1])) {
 				env.push(word)
 				if (/hookspath/i.test(word.value)) hooksMoved = true
@@ -1300,7 +1319,7 @@ function lineContext(commands: readonly ShellCommand[], narrow: boolean): LineCo
 		}
 		if (head === 'git' && own.some((word) => /core\.hookspath/i.test(word.value))) hooksMoved = true
 	}
-	return { env, hooksMoved, narrow }
+	return { env, hooksMoved, narrow, setsRunnerVariable }
 }
 
 /** Git subcommands that read or record files and run nothing a file holds, unless a hook or filter is set. */
@@ -1313,6 +1332,10 @@ function recordsOnly(words: readonly ShellWord[]): boolean {
 	return !words.some(
 		(word) =>
 			word.expands ||
+			// A path that is a hook, a hook folder or a git file: `git mv f .git/hooks/pre-commit`, `--output=…`.
+			/hooks|\.husky|(?:^|\/)\.git(?:\/|$|config|attributes|modules)|\.config\/git|^--output|^-O/i.test(
+				word.value,
+			) ||
 			/^--(?:ext-diff|textconv|template|exec|upload-pack|receive-pack|config-env|exec-path)/.test(
 				word.value,
 			) ||
@@ -1335,6 +1358,8 @@ function runsUnreadText(
 	// program by what they are handed, and git runs hooks from the places a line can write to.
 	if (written.size > 0 && words[0] && !words[0].expands && !namesCliItself(words[0])) {
 		const name = commandName(words[0].value)
+		// The line wrote a file under the name of the program it then runs (`PATH=.:$PATH echo`, `git`).
+		if (context.narrow && written.has(name) && /^(?:echo|printf|git)$/.test(name)) return true
 		// A loader variable an earlier command exported names a written file (or is built at runtime), or a
 		// written file is one a program reads on its own at start: whatever then runs may load it.
 		const fed = context.env.some((word) => namesWrittenFile(word, written))
@@ -1343,9 +1368,17 @@ function runsUnreadText(
 		if (fed && TEXT_HEADS_THAT_RUN.has(name)) return true
 		// `git add`, `commit`, `log` and the like of a file the line wrote read and record it; they run it
 		// only through a hook or a filter, and the places a line can put those are checked here.
-		if (context.narrow && name === 'git' && recordsOnly(words)) {
+		if (
+			context.narrow &&
+			name === 'git' &&
+			command.assignments === 0 &&
+			!context.setsRunnerVariable &&
+			recordsOnly(words)
+		) {
 			const hooks = [...written].some((entry) =>
-				/^path:.*(?:\.git\/|\.husky|\.gitconfig|\.gitattributes|\/hooks\/)/.test(entry),
+				/^path:.*(?:\.git\/|\.husky|\.gitconfig|\.gitattributes|\/hooks\/|\.config\/git)/.test(
+					entry,
+				),
 			)
 			if (!hooks && !context.hooksMoved) return finishUnreadText(command, dialect, words, written)
 		}
@@ -1376,7 +1409,9 @@ function runsUnreadText(
 					.some((part) => part !== '' && written.has(part)),
 			)
 			const hooks = [...written].some((entry) =>
-				/^path:.*(?:\.git\/|\.husky|\.gitconfig|\.gitattributes|\/hooks\/)/.test(entry),
+				/^path:.*(?:\.git\/|\.husky|\.gitconfig|\.gitattributes|\/hooks\/|\.config\/git)/.test(
+					entry,
+				),
 			)
 			if (handed || hooks || context.hooksMoved) return true
 		}
@@ -1524,6 +1559,7 @@ function obscuredText(
 			const printsOnly =
 				narrow &&
 				head !== 'cat' &&
+				!written.has(head) &&
 				!command.redirections.some((r) => /^(?:&?>>?|>\||<>)$/.test(r.operator)) &&
 				!commands.some((other) => other !== command && copiesStdinToFile(other))
 			const builds = printsOnly
@@ -2333,10 +2369,30 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 	let unaccounted = false
 	let obscured: string | null | undefined
 	let wroteFiles = false
-	const narrow = !mentionsCli(dataLessLine(line, dialect))
+	const bare = dataLessLine(line, dialect)
+	// An alias, a function or a disabled builtin can make `echo` or `git` something else: the strict reading stays.
+	const redefines =
+		/\b(?:alias|enable|function|trap|unalias)\b|\b(?:echo|printf|git)\s*\(\s*\)/.test(bare)
+	const narrow = !mentionsCli(bare) && !redefines
+	// A pipe or a process substitution hands what `echo` prints to another program, which may run it.
+	const piped =
+		/[<>]\(/.test(bare) ||
+		// A group, loop or condition with a redirection of its own sends what `echo` prints to a file.
+		/(?:[})]|\b(?:done|fi|esac))\s*\d*(?:&>|>>?|>\|)/.test(bare) ||
+		/\bexec\b[^;&|\n]*[<>]/.test(bare) ||
+		/(?:^|[^|])\|(?!\|)/.test(bare.replace(/\|\|/g, ' '))
 	for (const [index, reading] of readings.entries()) {
 		const shell = dialects[index] ?? 'sh'
 		const written = writtenNames(reading.commands)
+		// A group, loop or condition with a redirection of its own (`{ echo "$x"; } > s.sh`) writes a file too.
+		for (const [, quoted, single, plain] of bare.matchAll(
+			/(?:[})]|\b(?:done|fi|esac))\s*\d*(?:&>|>>?|>\|)\s*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()]+))/g,
+		)) {
+			const name = lower(quoted ?? single ?? plain ?? '')
+			if (name !== '' && !/^\/dev\/(?:null|stdout|stderr|tty)$/.test(name)) {
+				for (const entry of [commandName(name), `path:${name}`, 'text:']) written.add(entry)
+			}
+		}
 		const context = lineContext(reading.commands, narrow)
 		if (written.size > 0) wroteFiles = true
 		// A link or copy of the CLI under another name, with something else run on the same line.
@@ -2462,7 +2518,8 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 		const runner = (command: ShellCommand) =>
 			!DECODER_HEADS.has(commandName(command.words[command.assignments]?.value ?? '')) &&
 			runsUnreadText(command, shell, written, context)
-		if (reading.commands.some(runner)) obscured ??= obscuredText(reading.commands, written, narrow)
+		if (reading.commands.some(runner))
+			obscured ??= obscuredText(reading.commands, written, narrow && !piped)
 		const building = inlineCodeBuildsCommand(reading.commands)
 		if (building !== null) report(building)
 	}
