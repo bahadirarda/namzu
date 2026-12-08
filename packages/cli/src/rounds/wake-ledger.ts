@@ -79,10 +79,7 @@ export const ORPHAN_NOTICE_PREFIX = 'orphan:'
 export function jobList(lines: readonly string[]): string {
 	return lines
 		.map((line) => (line.startsWith('<system-event') ? line : `- ${line}`))
-		.join(lines.some((line) => line.startsWith('<system-event')) ? '
-
-' : '
-')
+		.join(lines.some((line) => line.startsWith('<system-event')) ? '\n\n' : '\n')
 }
 
 export class WakeLedger<Owner = unknown> {
