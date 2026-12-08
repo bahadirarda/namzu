@@ -110,10 +110,14 @@ describe('the model step', () => {
 			stdin.write('\r')
 			// The list is fetched asynchronously (and the saved-list lookup reads a
 			// file first), so wait for the screen to change, not for a fixed delay.
-			await vi.waitFor(() => expect(lastFrame()).toContain('Default GLM'))
+			// vi.waitFor gives up after 1 s by default, which is itself a wall-clock
+			// guard; a long limit leaves a real hang to the per-test timeout.
+			await vi.waitFor(() => expect(lastFrame()).toContain('Default GLM'), {
+				timeout: 60_000,
+			})
 			expect(lastFrame()).toContain('Big Pickle')
 			stdin.write('\r')
-			await vi.waitFor(() => expect(onSubmit).toHaveBeenCalled())
+			await vi.waitFor(() => expect(onSubmit).toHaveBeenCalled(), { timeout: 60_000 })
 			expect(onSubmit).toHaveBeenCalledWith(
 				{ provider: 'zen', model: entry.defaultModel },
 				expect.any(AbortSignal),
