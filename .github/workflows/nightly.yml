@@ -3,7 +3,8 @@ name: Nightly
 # The heavy suites that no longer run on every pull-request push, run daily on
 # `main` (and on demand): the whole unit suite on both Node versions, SDK
 # coverage with its floor gate, the SDK test-presence gate, the process-level
-# regression tests, Rust, and the Windows helper. The Desktop e2e suite has its
+# regression tests, Rust, the Windows helper, and the PowerShell tool on both
+# Windows PowerShells. The Desktop e2e suite has its
 # own nightly in desktop-e2e.yml.
 #
 # Nothing here is a release gate and nothing here writes a validated-tree
@@ -73,6 +74,40 @@ jobs:
         run: node .github/scripts/check-sdk-test-presence.mjs
       - name: Process-level regression tests
         run: pnpm --filter @namzu/sdk test:proc
+
+  powershell-windows:
+    # The `powershell` tool against the two PowerShells a Windows machine has. The tests are in
+    # `powershell-real.test.ts` and run on ubuntu in the SDK suite wherever `pwsh` is installed; here
+    # they run on Windows, where the tool is on by default, once per edition. `NAMZU_POWERSHELL` names
+    # the program, and `NAMZU_REQUIRE_REAL_POWERSHELL` makes a runner without it fail rather than skip.
+    name: PowerShell tool (${{ matrix.edition }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: PowerShell 7
+            program: C:\Program Files\PowerShell\7\pwsh.exe
+          - edition: Windows PowerShell 5.1
+            program: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+    env:
+      NAMZU_POWERSHELL: ${{ matrix.program }}
+      NAMZU_REQUIRE_REAL_POWERSHELL: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the SDK
+        run: pnpm --filter "@namzu/sdk..." build
+      - name: PowerShell tool tests
+        run: pnpm --filter @namzu/sdk test -- src/tools/builtins/__tests__/powershell-real.test.ts
 
   rust:
     name: Rust (Linux)

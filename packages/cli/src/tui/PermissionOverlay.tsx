@@ -257,6 +257,8 @@ export function permissionTitle(toolCalls: readonly PermissionToolCall[], cwd?: 
 		switch (first.name) {
 			case 'bash':
 				return 'Bash command'
+			case 'powershell':
+				return 'PowerShell command'
 			case 'edit':
 				return path ? `Edit file ${path}` : 'Edit file'
 			case 'write':
@@ -295,6 +297,7 @@ export function teammateTitle(
 		const path = asked !== undefined && cwd !== undefined ? displayPath(asked, cwd) : asked
 		switch (first.name) {
 			case 'bash':
+			case 'powershell':
 				return `${name} wants to run a command`
 			case 'edit':
 				return `${name} wants to edit ${path ?? 'a file'}`
@@ -351,6 +354,7 @@ export function permissionQuestion(toolCalls: readonly PermissionToolCall[]): st
 			case PLAN_TOOL:
 				return 'Do you want to approve this plan?'
 			case 'bash':
+			case 'powershell':
 				return 'Do you want to proceed?'
 			case 'edit':
 				return path

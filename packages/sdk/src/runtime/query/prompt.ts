@@ -6,6 +6,7 @@ import {
 	SKILLS_CONTRIBUTION_ID,
 } from '../../prompt/contributions.js'
 import { isWindowsShell } from '../../tools/command-shell.js'
+import { hostPowerShell } from '../../tools/powershell-shell.js'
 import type { ToolManager } from '../../toolsets/manager.js'
 import type { AgentRuntimeContext } from '../../types/agent/base.js'
 import type { AgentContextLevel } from '../../types/agent/factory.js'
@@ -127,6 +128,8 @@ function hasFilesystemTools(tools: ToolManager, allowedTools?: string[]): boolea
 /** The actual execution dialect, independent of the host operating system. */
 function buildShellContext(config: PromptBuilderConfig): string | undefined {
 	const lines: string[] = []
+	let hasPowerShell = false
+	let cmdShell = false
 	for (const name of config.allowedTools ?? config.tools.listNames()) {
 		const tool = config.tools.get(name)
 		if (
@@ -135,6 +138,20 @@ function buildShellContext(config: PromptBuilderConfig): string | undefined {
 			config.tools.availability(name) !== 'active'
 		)
 			continue
+		if (tool.commandLanguage === 'powershell') {
+			hasPowerShell = true
+			const shell = hostPowerShell()
+			lines.push(
+				`Execution shell for ${name}: ${
+					shell?.powershellEdition === '7'
+						? 'PowerShell 7 (pwsh)'
+						: shell?.powershellEdition === '5.1'
+							? 'Windows PowerShell 5.1 (powershell.exe)'
+							: 'PowerShell'
+				}, host.`,
+			)
+			continue
+		}
 		const dialect = tool.commandDialect({ sandboxed: config.sandboxed === true })
 		// Git Bash and Git's sh on a Windows host are named, so the line does not read as
 		// the Linux shell it is not. The syntax rules are in the tool's description.
@@ -147,11 +164,14 @@ function buildShellContext(config: PromptBuilderConfig): string | undefined {
 					? " (Git's sh on Windows, host)"
 					: ' (host)'
 		lines.push(`Execution shell for ${name}: ${dialect}${where}.`)
+		if (dialect === 'cmd') cmdShell = true
 		if (dialect === 'cmd')
 			lines.push(
 				'Use native Windows CMD command syntax. Single quotes do not quote arguments; backslashes do not escape shell operators. PowerShell syntax requires explicitly invoking PowerShell. Command-specific automatic permission grants are unavailable; an exact-call review may be required.',
 			)
 	}
+	// cmd is read as opaque, so every command in it needs a person's yes; PowerShell has a reader.
+	if (hasPowerShell && cmdShell) lines.push('Prefer powershell for commands: bash here is cmd.')
 	return lines.length > 0 ? lines.join('\n') : undefined
 }
 

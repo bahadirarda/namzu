@@ -256,7 +256,11 @@ async function fixture() {
 	}
 }
 
-describe('durable Pal communication', () => {
+// Every test here writes real session logs and mailbox files, and the log fsyncs its boundary
+// records. Alone a test takes about 150 ms; inside the whole suite on a loaded runner the disk
+// is shared with dozens of other workers and the same work has been seen to pass 5 s. Nothing in
+// them waits on the clock, so the longer limit only lets slow file I/O finish.
+describe('durable Pal communication', { timeout: 60_000 }, () => {
 	it('captures all request values and deeply freezes verified sender identity before authorization awaits', async () => {
 		const f = await fixture()
 		const c = f.pals.create({ name: 'Other Pal' })

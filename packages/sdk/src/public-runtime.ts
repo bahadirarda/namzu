@@ -1370,6 +1370,14 @@ export {
 // path rules against a shell line reads it with the same reader the gate uses.
 export { readShellLine, shellPathAccess } from './authorization/shell-paths.js'
 
+// The reader of the literal part of a PowerShell line: what a host's rule about a `powershell`
+// call reads first, before it falls back to a looser reading of a line that is not literal.
+export {
+	type LexedPowerShellCommand,
+	type LexedWord,
+	type PowerShellLex,
+	lexPowerShellLine,
+} from './authorization/powershell-lexer.js'
 // Whether a command line only reads, and whether it writes a file through a
 // redirection: a host that offers "don't ask again" leaves a read-only filter
 // (`tail`, `grep`) out of the rule it remembers and declines a line that writes.

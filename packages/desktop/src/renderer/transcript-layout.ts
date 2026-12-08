@@ -461,7 +461,7 @@ export function turnNotice(thread: ThreadState, closedWhileRunning = false): str
 	const kinds = new Set(
 		waited.map((call) => {
 			const name = call.name.toLowerCase()
-			if (['bash', 'shell', 'run_command', 'exec'].includes(name)) return 'command'
+			if (['bash', 'powershell', 'shell', 'run_command', 'exec'].includes(name)) return 'command'
 			if (['edit', 'write', 'multiedit', 'delete', 'delete_file'].includes(name)) return 'change'
 			return 'action'
 		}),

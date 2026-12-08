@@ -1301,6 +1301,7 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 				tc.id,
 				line,
 				tool.commandDialect?.({ sandboxed: false }) ?? 'sh',
+				tool.commandLanguage,
 			)
 		} catch {
 			// Reading a script is an addition to the review. A failure to do it is

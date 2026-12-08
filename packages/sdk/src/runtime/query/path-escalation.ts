@@ -20,8 +20,12 @@
 
 import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, parse, posix, relative, resolve, sep, win32 } from 'node:path'
 
+import {
+	powershellPathOperands,
+	powershellPathProblem,
+} from '../../authorization/powershell-readonly.js'
 import { isPersonOnlyProtectedPath, isProtectedPath } from '../../authorization/protected-paths.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
 import { dangerousRemoval } from '../../authorization/removal.js'
@@ -33,6 +37,12 @@ import {
 } from '../../authorization/top-level-entries.js'
 import { resolveNamzuHome } from '../../session/home.js'
 import { canonicalize, expandHomePath, pathOutsideRoots } from '../../tools/paths.js'
+import { hostPowerShell } from '../../tools/powershell-shell.js'
+import {
+	isWithinWindows,
+	usesWindowsPaths,
+	windowsRelativeWithin,
+} from '../../tools/windows-path.js'
 import { isEntityId } from '../../utils/id.js'
 
 /** What the escalation records carry. */
@@ -154,7 +164,9 @@ function protectedScope(absolute: string, roots: readonly string[]): string {
 	for (const root of roots) {
 		const base = resolve(root)
 		if (isProtectedPath(base) && !isManagedWorktreeRoot(base)) continue
-		const below = relative(base, absolute)
+		const below = usesWindowsPaths()
+			? (windowsRelativeWithin(base, absolute) ?? '')
+			: relative(base, absolute)
 		if (below === '' || below.startsWith('..') || isAbsolute(below)) continue
 		if (best === undefined || below.length < best.length) best = below
 	}
@@ -383,7 +395,7 @@ const SCRIPT_PROGRAMS =
 	/^(?:powershell|pwsh|cmd)(?:\.exe)?$|^(?:python[\d.]*|node|nodejs|bun|deno|perl|ruby|php)(?:\.exe)?$/i
 /** A word of a script that writes, copies, moves or opens for write. */
 const SCRIPT_WRITE =
-	/set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|clear-content|tee-object|writealltext|writealllines|appendalltext|writefile|appendfile|copyfile|rename|\bwrite|\bcopy|\bmove|\bmv\b|\bcp\b|\becho\b|>/i
+	/set-content|add-content|out-file|new-item|copy-item|move-item|rename-item|clear-content|remove-item|set-itemproperty|new-itemproperty|export-\w+|tee-object|writealltext|writealllines|appendalltext|writefile|appendfile|copyfile|rename|\bwrite|\bcopy|\bmove|\bmv\b|\bcp\b|\becho\b|\b(?:sc|ac|ni|mi|cpi|rni|ri|rm|del|erase|rd|rmdir|tee|sp|clc|iwr|invoke-webrequest|curl|wget)\b|-outfile|>/i
 
 /**
  * Whether a script calls `open(path, mode)` with a mode that is not a plain read. `open(path)` and
@@ -422,9 +434,7 @@ function scriptedPersonOnlyPaths(
 		}
 		for (const word of arg.value.split(/["'\s;,=()|<>&]+/)) {
 			if (word === '' || !/[\\/.]/.test(word)) continue
-			const spelled = expandHomePath(
-				word.replace(/^\$(?:env:)?(?:\{)?(?:HOME|USERPROFILE)(?:\})?/i, '~'),
-			)
+			const spelled = expandHomePath(word.replace(/^\$\{?(?:env:)?(?:HOME|USERPROFILE)\}?/i, '~'))
 			if (isPersonOnlyProtectedPath(spelled, { roots }))
 				found.push(resolve(roots[0] ?? home, spelled))
 		}
@@ -612,4 +622,88 @@ export async function shellEscalations(
 		protectedPaths: [...protectedPaths],
 		...(removal !== undefined ? { dangerousRemoval: removal } : {}),
 	}
+}
+
+/**
+ * What a PowerShell line reaches: the path operands of the commands the reader
+ * knows, compared with the turn's roots. A path the reader refuses to take
+ * literally (a network or provider path) is reported as outside, so it asks.
+ */
+export async function powershellEscalations(
+	line: string,
+	context: PathEscalationContext & {
+		readonly edition?: '5.1' | '7'
+		/** The operating system the line runs on; this host's unless a test says otherwise. */
+		readonly platform?: NodeJS.Platform
+	},
+): Promise<PathEscalations> {
+	const outside = new Set<string>()
+	// A line that writes and names a person-only place (`Set-Content $PROFILE …`, `Add-Content
+	// ~\.ssh\config …`, `… > $HOME\.ssh\authorized_keys`) is reported whatever the roots are: no mode may
+	// approve it, and the path reader cannot see through a variable, so the text is read as it stands.
+	const protectedPaths = [
+		...new Set(scriptedPersonOnlyPaths('powershell', [{ value: line }], homedir(), context.roots)),
+	]
+	if (!context.reviewOutside) return { outsidePaths: [], protectedPaths }
+	const cwd = context.cwd ?? context.roots[0]
+	if (cwd === undefined) return { outsidePaths: [], protectedPaths }
+	const platform = context.platform ?? process.platform
+	const windows = platform === 'win32'
+	const here = platform === process.platform
+	// `..` segments are folded away before the comparison, by the rules of the system the line runs on:
+	// `C:\a\..\..\x` is a path above `C:\a`, and a Windows path is compared without regard to case.
+	const rules = windows ? win32 : posix
+	const inside = (root: string, path: string): boolean => {
+		// This host's Windows paths are compared by their canonical spelling (8.3 aliases, case).
+		if (windows && here && usesWindowsPaths()) return isWithinWindows(root, path)
+		const rel = rules.relative(rules.resolve(root), path)
+		return rel === '' || (!rel.startsWith('..') && !rules.isAbsolute(rel))
+	}
+	for (const operand of powershellPathOperands(line, {
+		edition: context.edition ?? (hostPowerShell()?.powershellEdition === '7' ? '7' : '5.1'),
+		windows,
+	})) {
+		// A path that starts with a variable leads wherever the variable says at run time.
+		if (operand.includes('$') || powershellPathProblem(operand, true) !== undefined) {
+			outside.add(operand)
+			continue
+		}
+		// PowerShell reads `~` as the home folder when a separator or nothing follows it, either separator.
+		const homeSpelled = /^~(?:[\\/]|$)/u.test(operand)
+		if (homeSpelled && !here) {
+			// The home folder of another system is not known here.
+			outside.add(operand)
+			continue
+		}
+		const spelled = homeSpelled ? rules.join(homedir(), operand.slice(1)) : operand
+		// PowerShell on a POSIX system reads a backslash as a separator in a path as well.
+		const written = windows ? spelled : spelled.replace(/\\/gu, '/')
+		// A `..` after a wildcard segment climbs out of every folder the wildcard matches, so it cannot be
+		// folded away before the wildcard is expanded: the path is read as reaching outside.
+		const parts = written.split(/[\\/]/u)
+		const wild = parts.findIndex((part) => /[*?[]/u.test(part))
+		if (wild >= 0 && parts.slice(wild + 1).includes('..')) {
+			outside.add(operand)
+			continue
+		}
+		const driveOnPosix = !windows && /^[A-Za-z]:[\\/]/u.test(spelled)
+		if (driveOnPosix) {
+			outside.add(operand)
+			continue
+		}
+		const absolute = rules.isAbsolute(written)
+			? rules.resolve(beforeGlob(written))
+			: rules.resolve(cwd, beforeGlob(written))
+		if (context.roots.length > 0 && !context.roots.some((root) => inside(root, absolute))) {
+			outside.add(absolute)
+			continue
+		}
+		// The roots hold the path as written; where the file system is this host's, the same check the
+		// file tools run decides again, symlinks included.
+		if (here) {
+			const reached = await pathOutsideRoots(context.roots, absolute)
+			if (reached !== undefined) outside.add(reached)
+		}
+	}
+	return { outsidePaths: [...outside], protectedPaths }
 }

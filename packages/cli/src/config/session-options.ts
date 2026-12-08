@@ -1,6 +1,9 @@
 import { resolve } from 'node:path'
 
+import { type CommandShellProbe, type PowerShellOffering, powershellToolOffering } from '@namzu/sdk'
+
 import { type LaunchEnvironment, launchRefusal } from '../permissions/launch.js'
+import { toolOnOffer } from '../permissions/tool-flags.js'
 import type { AgentSessionOptions } from '../tui/agent.js'
 import { hookSwitch } from './hook-layers.js'
 import type { NamzuCliConfig, TurnLimitsConfig } from './schema.js'
@@ -61,6 +64,7 @@ export type ConfigSessionOptions = Pick<
 	| 'sandbox'
 	| 'decision'
 	| 'toolResultScreens'
+	| 'powershellTool'
 	| 'codeAnalysis'
 	| 'imageGeneration'
 	| 'additionalDirectories'
@@ -135,6 +139,7 @@ export const SESSION_KEY_MAP: Readonly<Record<keyof NamzuCliConfig, string>> = {
 		'excluded: read where sessions find their credentials (`probeAgentSession`), from the user and managed files only',
 	additionalDirectories: 'additionalDirectories',
 	toolResultScreens: 'toolResultScreens',
+	tools: 'powershellTool',
 	compaction: 'compaction',
 	memory: 'memory',
 	telemetry: 'excluded: set up once by the process, not per session',
@@ -220,6 +225,7 @@ export function sessionOptionsFromConfig(
 		...(config.toolResultScreens !== undefined
 			? { toolResultScreens: config.toolResultScreens }
 			: {}),
+		...(config.tools?.powershell !== undefined ? { powershellTool: config.tools.powershell } : {}),
 	}
 }
 
@@ -710,4 +716,28 @@ export function foregroundPolicyFor(
 ): 'ask' | 'never' | 'allow' {
 	if (setting === 'never') return 'never'
 	return setting === 'allow' && hasPerson ? 'allow' : 'ask'
+}
+
+/**
+ * Whether a host offers the `powershell` tool, the one answer every entry point reads: the SDK's
+ * rule (on by default on Windows where a PowerShell is found, off elsewhere unless asked for,
+ * `NAMZU_POWERSHELL_TOOL=0` or `tools.powershell: off` removes it) with the three ways a host can
+ * close it: a Pal works on its own computer, a sandboxed turn runs in the sandbox's own shell, and
+ * `--tools` that does not name it.
+ */
+export function powershellOfferFor(
+	host: HostDescriptor,
+	context: {
+		readonly sandboxed?: boolean
+		readonly onlyTools?: readonly string[]
+		readonly setting?: 'auto' | 'on' | 'off'
+		readonly probe?: CommandShellProbe
+	} = {},
+): PowerShellOffering {
+	if (host.isPal || context.sandboxed === true) return { offered: false, why: 'sandbox' }
+	if (!toolOnOffer(context.onlyTools, 'powershell')) return { offered: false, why: 'switched-off' }
+	return powershellToolOffering({
+		...(context.setting !== undefined ? { setting: context.setting } : {}),
+		...(context.probe !== undefined ? { probe: context.probe } : {}),
+	})
 }

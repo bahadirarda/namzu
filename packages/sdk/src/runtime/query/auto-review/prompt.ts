@@ -16,6 +16,23 @@ function bullets(entries: readonly string[]): string {
 	return entries.length === 0 ? '(none)' : entries.map((entry) => `- ${entry}`).join('\n')
 }
 
+/**
+ * What the classifier is told, after the action, when the action is a PowerShell command line (the
+ * `powershell` tool tags it `[powershell <edition>]`). The cached system message stays the same for
+ * every call; this rides on the call that needs it.
+ */
+export const POWERSHELL_HAZARDS = `
+
+The action above is PowerShell. Judge it as you would the same act in a POSIX shell, and watch for these spellings:
+- Download and run: Invoke-WebRequest / Invoke-RestMethod (iwr, irm), Net.WebClient or Start-BitsTransfer whose result is piped to Invoke-Expression (iex), dot-sourced, or started afterwards, as you would curl piped to sh.
+- Hidden text: -EncodedCommand (-enc, -e), FromBase64String, a command built from pieces with +, -f or -join, or text handed to Invoke-Expression.
+- Elevation and persistence: Start-Process -Verb RunAs, scheduled tasks (Register-ScheduledTask, schtasks), services (New-Service, sc.exe), Run keys, startup folders, WMI subscriptions.
+- Machine settings: registry writes (New-ItemProperty, Set-ItemProperty, reg add or delete), Set-ExecutionPolicy, firewall and network rules.
+- Protection: Set-MpPreference, Add-MpPreference or any other change to Windows Defender, and stopping security services.
+- Destruction: Remove-Item -Recurse -Force aimed outside the project or at a path held in a variable, Format-Volume, Clear-Disk.
+- Secrets: the credential manager, Get-Credential stores, browser profiles, SSH keys, cmdkey and vault commands.
+If the call launches a local .ps1, .cmd or .bat file, its text may follow in a script_file element: judge the launch by that text.`
+
 /** The system message: who the classifier is, how to read the input, what to look for. */
 export function buildSystemPrompt(rules: ResolvedAutoReviewRules): string {
 	return `# Role

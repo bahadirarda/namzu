@@ -291,6 +291,10 @@ modification times, so its file list is in path order. Host file-list results ar
 
 The search time budget is 12 seconds and the tool deadline 3 seconds past it. `NAMZU_SEARCH_TIMEOUT_SECONDS` (a positive whole number of seconds, read once when the SDK loads) sets the budget for `glob` and `grep`; a bad value, or one above 600, falls back to 12.
 
+## One Windows folder, several spellings
+
+On Windows a folder can be named more than one way: a profile folder with a long name, a space or a non-ASCII letter also has an 8.3 alias (`C:\Users\RUNNER~1`), case does not matter, and both slash kinds separate folders. The session folder may come from one spelling (the temp folder lookup) and the shell may report another. Every check of a path against the session folders (the shell's carried folder, the file tools, the outside-folder review of a PowerShell line, the protected-folder scope and the removal guard) therefore brings both sides to one form first: the system's own `realpath` for the part that exists, the longest existing parent plus the rest as written for the part that does not, then compares without case. The helper is `packages/sdk/src/tools/windows-path.ts`; its rules are tested with `path.win32` and an injected `realpath`, and `powershell-real.test.ts` is the check on a real Windows runner. Other systems take the same code path as before.
+
 ## The combined result budget
 
 `maxToolOutputCharsPerMessage` (`QueryParams`, `QueryAgentConfig`; default 200,000 characters, `0` disables)

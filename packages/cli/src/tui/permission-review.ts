@@ -766,7 +766,7 @@ function summarizeKnownCall(
 	input: unknown,
 	context: PermissionSummaryContext = {},
 ): ReadableCallSummary {
-	if (name === 'bash' && isRecord(input)) {
+	if ((name === 'bash' || name === 'powershell') && isRecord(input)) {
 		const allowed = new Set([
 			'command',
 			'description',
@@ -1376,6 +1376,7 @@ const PLAIN_TOOL_NAME = /^[\w.:-]+$/u
 /** The tools with a formatter above; an evolved shape of one opens exact-first. */
 const FORMATTED_TOOLS: ReadonlySet<string> = new Set([
 	'bash',
+	'powershell',
 	'edit',
 	'write',
 	'Agent',

@@ -95,7 +95,10 @@ describe('descriptor examples are values the loader accepts', () => {
 		const control = entry('permissionChecks').control
 		if (control.kind !== 'permission-checks') throw new Error('kind')
 		const engine = builtinCommandArguments()
-		expect([...engine.keys()].sort()).toEqual([...control.commandTools].sort())
+		// A PowerShell rule never holds a command pattern (its line is read by the tool's own
+		// reader, and a prefix rule declines), so the command box does not offer it.
+		const offered = [...engine.keys()].filter((name) => name !== 'powershell')
+		expect(offered.sort()).toEqual([...control.commandTools].sort())
 		for (const tool of control.commandTools) expect(engine.get(tool)).toBe(control.commandField)
 		expect(getBuiltinTools().length).toBeGreaterThan(0)
 	})

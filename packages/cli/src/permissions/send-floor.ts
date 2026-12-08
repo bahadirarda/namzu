@@ -65,6 +65,7 @@ import {
 	nestedShellCommand,
 	programPositions,
 } from '@namzu/sdk'
+import { readPowerShellSendLine } from './send-floor-powershell.js'
 
 /** Why the rule refused, in one plain sentence a model can act on. */
 export const SEND_FLOOR_REASON =
@@ -379,7 +380,7 @@ const DECODER_HEADS = new Set([
 	'unzstd',
 ])
 const ENCODED_SHELL =
-	/\b(?:pwsh|powershell)(?:\.exe)?\b[^\n]*\s-e(?:c|nc(?:odedcommand)?)?\s+[a-z0-9+/=]{8,}/i
+	/\b(?:pwsh|powershell)(?:\.exe)?\b(?:[^\n]|`\r?\n)*\s[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?\s+["']?[a-z0-9+/=]{8,}/i
 
 const CLI_THEN_OPERATOR =
 	/(?:^|[^a-z0-9_.-])(?:namzu(?:\.(?:exe|cmd|bat|ps1))?|@namzu\/cli(?:@[a-z0-9._-]+)?|bin\.[cm]?js)(?![a-z0-9_-])[\s\S]{0,400}?(?:(?:^|[^a-z0-9_.-])mcp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|[^a-z0-9_.-])approve(?![a-z0-9_-])|(?:^|[^a-z0-9_.-])acp(?![a-z0-9_-])[\s\S]{0,400}?(?:^|\s)--desktop(?![a-z0-9_-]))/
@@ -2274,7 +2275,12 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 }
 
 /** Reads a line for the person-only commands and says whether they are in plain sight or hidden. */
-export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineReading {
+export function readSendLine(
+	line: string,
+	dialect: ShellDialect = 'sh',
+	language?: 'powershell',
+): LineReading {
+	if (language === 'powershell') return readPowerShell(line)
 	let visible: string | null = null
 	let unread: string | null = null
 	scanSendLine(line, dialect, (why) => {
@@ -2285,6 +2291,21 @@ export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineRe
 	// text written in pieces): that is the command in plain sight, only not as a program the line runs itself.
 	if (visible === null && unread !== null && unreadOperation(dataLessLine(line, dialect)) !== null)
 		visible = UNREAD_COMMAND_REASON
+	return { visible, unread }
+}
+
+/**
+ * A line the `powershell` tool runs: read as PowerShell, not as `cmd`. A line that spells a person-only
+ * command out is `visible`; one that builds the program or its verb from variables, `+`, `-f`, `-join`, a
+ * splat, `&`, `Invoke-Expression`, `Start-Process` or a script is `unread`, a question for a person.
+ */
+function readPowerShell(line: string): LineReading {
+	let visible: string | null = null
+	let unread: string | null = null
+	if (ENCODED_SHELL.test(line)) unread = 'it hands a shell encoded text'
+	const reading = readPowerShellSendLine(line, readSendLine)
+	visible = reading.visible
+	unread ??= reading.unread
 	return { visible, unread }
 }
 
@@ -2489,6 +2510,12 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 			(word('acp') && /--desktop/.test(plain))
 		if (cli.test(plain) && operator) report('the command line names a person-only CLI command')
 		else if (unreadOperation(line)) report(UNREAD_COMMAND_REASON)
+		else {
+			// A PowerShell line reached through `powershell -Command …` or a `cmd` shell: read as PowerShell.
+			const reading = readPowerShellSendLine(line, readSendLine)
+			if (reading.visible !== null) report(reading.visible)
+			if (reading.unread !== null) report(reading.unread)
+		}
 		return
 	}
 	const dialects: readonly ('bash' | 'sh')[] = dialect === 'bash' ? ['bash'] : ['sh', 'bash']
@@ -2745,7 +2772,11 @@ export function sendFloorRule(): AuthorizationRule {
 		const line = (input as Record<string, unknown>)[argument]
 		if (typeof line !== 'string') return none
 		try {
-			return readSendLine(line, call.commandDialect)
+			return readSendLine(
+				line,
+				call.commandDialect,
+				call.toolDef?.commandLanguage === 'powershell' ? 'powershell' : undefined,
+			)
 		} catch {
 			// A line the reader fails on is a line it cannot vouch for.
 			return { visible: unreadOperation(line) ? UNREAD_COMMAND_REASON : null, unread: null }

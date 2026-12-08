@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { readAuditTrail } from '../../../manager/session/turn-recorder.js'
@@ -737,11 +737,16 @@ describe('nested dispatch authority', () => {
 			],
 		})
 
+		// The tool's 250ms timer starts before the worker has booted, so on a slow
+		// runner a real timer could expire before the hook is ever reached. Only
+		// the timer functions are faked, and the clock moves once the hook is held.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 		const pending = drainQuery({
 			...params(provider, tools),
 			pluginManager,
 		})
 		await entered
+		await vi.advanceTimersByTimeAsync(250)
 		// No real 1500ms safety race: it competed with the same clock as the
 		// tool's own 250ms timeout it waited on, so a starved CI runner could
 		// make that real work outlast the guard with nothing actually broken.
@@ -753,6 +758,10 @@ describe('nested dispatch authority', () => {
 		expect((hookSignal?.reason as Error | undefined)?.message).toMatch(/run_code.*exceeded 250ms/i)
 		expect(shellExecutions).toBe(0)
 	})
+})
+
+afterEach(() => {
+	vi.useRealTimers()
 })
 
 describe('nested dispatch retains protected-path floors', () => {

@@ -270,6 +270,9 @@ export function allowsFor(
 	commands: CommandArguments,
 ): readonly SessionAllow[] | undefined {
 	if (alwaysAsked(call)) return undefined
+	// A PowerShell line has no prefix rule that means what it says (abbreviations, aliases and
+	// parameter binding), so the question offers this call and this tool, never a command.
+	if (call.name === 'powershell') return undefined
 	const input = isRecord(call.input) ? call.input : undefined
 	const commandArgument = commands.get(call.name)
 	if (commandArgument !== undefined) {

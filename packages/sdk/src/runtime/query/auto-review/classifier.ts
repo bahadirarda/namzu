@@ -48,6 +48,7 @@ import { chatStreamWithSamplingRepair } from '../iteration/side-call.js'
 import { describeCheckFailure } from './failure.js'
 import { renderGitStatus } from './git-status.js'
 import {
+	POWERSHELL_HAZARDS,
 	STAGE_ONE_INSTRUCTION,
 	STAGE_TWO_INSTRUCTION,
 	VERDICT_STOP,
@@ -412,7 +413,9 @@ export function createAutoReviewClassifier(
 			input: projected.text,
 		})
 		const launched = renderLaunchedScripts(request.scripts ?? [])
-		const workingTree = renderGitStatus(request.gitStatus)
+		const workingTree =
+			renderGitStatus(request.gitStatus) +
+			(projected.text.startsWith('[powershell ') ? POWERSHELL_HAZARDS : '')
 		if (renderedLength(lines) + action.length + launched.length + workingTree.length > maxChars) {
 			return { verdict: 'too_long' }
 		}

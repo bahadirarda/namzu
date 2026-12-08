@@ -151,6 +151,8 @@ export interface Launch {
 	readonly path: string
 	/** The directories an earlier `cd` in the line moved to, or `unknown` when one could not be followed. */
 	readonly cd?: readonly string[] | 'unknown'
+	/** A file that may or may not be what runs (a name given without its extension): not said when it is absent. */
+	readonly optional?: boolean
 }
 
 export interface LaunchAnalysis {
@@ -313,18 +315,260 @@ export function analyzeLaunches(line: string, dialect: ShellDialect): LaunchAnal
 	return { launches, unresolved }
 }
 
+/** A script file a PowerShell line can launch: PowerShell, a batch file, a module. */
+const POWERSHELL_SCRIPT =
+	/\.(?:ps1|psm1|psd1|cmd|bat|vbs|vbe|js|jse|wsf|wsh|hta|py|pyw|mjs|cjs|sh|rb|pl|php)(?::[^\\/]*)?[. ]*$/i
+/** The extensions PowerShell and `cmd` try on a name written without one. */
+const POWERSHELL_TRIED_EXTENSIONS = ['.ps1', '.cmd', '.bat']
+/** A path that names a file by where it is, with no extension at all: `.\\build`, `tools/run`. */
+const EXTENSIONLESS_PATH = /[\\/][^\\/.]+$|^\.{1,2}[\\/]?[^\\/.]*$/
+const POWERSHELL_PROGRAMS = new Set([
+	'powershell',
+	'pwsh',
+	'cmd',
+	'node',
+	'nodejs',
+	'python',
+	'python3',
+	'py',
+	'ruby',
+	'perl',
+	'php',
+	'deno',
+	'bun',
+	'wscript',
+	'cscript',
+	'mshta',
+	'bash',
+	'sh',
+	'wsl',
+])
+const POWERSHELL_STARTERS = new Set([
+	'start-process',
+	'saps',
+	'start',
+	'invoke-item',
+	'ii',
+	'call',
+	'invoke-command',
+	'icm',
+	'start-job',
+	'sajb',
+	'import-module',
+	'ipmo',
+	'invoke-expression',
+	'iex',
+	'set-alias',
+	'sal',
+	'new-alias',
+	'nal',
+])
+/** Text run as code at run time: what it holds is whatever was read or built, so the reviewer is told. */
+const POWERSHELL_TEXT_RUNNER = /(?:^|[\s;|&({])(?:iex|invoke-expression)(?=[\s(;|)}]|$)/i
+/** A call or dot-source of a value, anywhere in the line, inside a block or after a pipe. */
+const POWERSHELL_VALUE_CALL = /(?:^|[\s;|{(])[&.]\s*[$([]/
+/** A type's member called at the head of a statement: `[scriptblock]::Create(...).Invoke()`. */
+const POWERSHELL_MEMBER_CALL = /^\[[^\]]+\]::/
+const POWERSHELL_FOLDER_MOVES = new Set([
+	'cd',
+	'chdir',
+	'set-location',
+	'sl',
+	'push-location',
+	'pushd',
+])
+/** Programs whose arguments are data, never a file they run. */
+const POWERSHELL_READERS = new Set([
+	'get-content',
+	'gc',
+	'cat',
+	'type',
+	'set-content',
+	'sc',
+	'add-content',
+	'ac',
+	'out-file',
+	'remove-item',
+	'ri',
+	'rm',
+	'del',
+	'copy-item',
+	'cp',
+	'copy',
+	'move-item',
+	'mv',
+	'move',
+	'select-string',
+	'sls',
+	'test-path',
+	'get-item',
+	'get-childitem',
+	'ls',
+	'dir',
+	'gci',
+	'new-item',
+	'ni',
+	'write-output',
+	'write-host',
+	'echo',
+	'git',
+])
+
+/** The words of one PowerShell statement, quotes removed; a word that is built at run time carries `built`. */
+function powershellWords(statement: string): { value: string; built: boolean }[] {
+	const out: { value: string; built: boolean }[] = []
+	for (const m of statement.matchAll(/"((?:[^"`]|`.)*)"|'((?:[^']|'')*)'|([^\s"']+)/g)) {
+		const double = m[1]
+		const single = m[2]
+		const bare = m[3]
+		const value = double ?? single?.replace(/''/g, "'") ?? bare ?? ''
+		out.push({
+			value,
+			built:
+				(double !== undefined && value.includes('$')) ||
+				(bare !== undefined && /[$(@*?]/.test(bare)),
+		})
+	}
+	return out
+}
+
+/**
+ * The script files a PowerShell line launches by a path it names: `.\x.ps1`, `& 'C:\a\b.ps1'`,
+ * `. .\x.ps1`, `pwsh x.ps1`, `powershell -File x.ps1`, `cmd /c x.cmd`, `Start-Process x.bat`. A launch
+ * through a variable or group is said in `unresolved`, so the reviewer is told rather than left to assume.
+ */
+export function analyzePowerShellLaunches(line: string, depth = 0): LaunchAnalysis {
+	const launches: Launch[] = []
+	const unresolved: string[] = []
+	let cd: string[] | 'unknown' = []
+	const addPath = (path: string, optional = false): void => {
+		const at = cd === 'unknown' || cd.length > 0 ? { cd: cd === 'unknown' ? cd : [...cd] } : {}
+		const key = JSON.stringify([path, at])
+		if (!launches.some((l) => JSON.stringify([l.path, l.cd ? { cd: l.cd } : {}]) === key)) {
+			launches.push({ path, ...at, ...(optional ? { optional: true } : {}) })
+		}
+	}
+	/** A name written without an extension: whichever script of that name is there is what runs. */
+	const addExtensionless = (path: string): void => {
+		if (!EXTENSIONLESS_PATH.test(path)) return
+		for (const extension of POWERSHELL_TRIED_EXTENSIONS) addPath(`${path}${extension}`, true)
+	}
+	const note = (why: string): void => {
+		if (!unresolved.includes(why)) unresolved.push(why)
+	}
+	/** One statement. `primary` statements also say what they cannot resolve; the block pass only finds files. */
+	const readStatement = (statement: string, primary: boolean): void => {
+		let words = powershellWords(statement.trim())
+		let called = false
+		while (words[0] !== undefined && /^[&.]$/.test(words[0].value)) {
+			words = words.slice(1)
+			called = true
+		}
+		const head = words[0]
+		if (head === undefined) return
+		const name = (head.value.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.exe$/, '')
+		if (POWERSHELL_FOLDER_MOVES.has(name)) {
+			if (!primary) return
+			const target = words.slice(1).find((w) => !w.value.startsWith('-'))
+			if (target === undefined || target.built || cd === 'unknown') cd = 'unknown'
+			else
+				cd =
+					isAbsolute(target.value) || /^[A-Za-z]:[\\/]/.test(target.value)
+						? [target.value]
+						: [...cd, target.value]
+			return
+		}
+		if (head.built) {
+			if (
+				primary &&
+				(called || /^[$(]/.test(head.value) || POWERSHELL_MEMBER_CALL.test(head.value))
+			)
+				note(`a call through a value built at run time (${JSON.stringify(clip(head.value))})`)
+			return
+		}
+		if (POWERSHELL_READERS.has(name)) return
+		if (POWERSHELL_SCRIPT.test(head.value)) {
+			addPath(head.value)
+			return
+		}
+		// `.\build send`: PowerShell runs `.\build.ps1` (or a `.cmd` or `.bat`) for a name with no extension.
+		if (/[\\/]/.test(head.value) && !/\.[A-Za-z0-9]+$/.test(head.value)) {
+			addExtensionless(head.value)
+		}
+		const rest = words.slice(1)
+		// A command string handed to another shell (`pwsh -c "& .\x.ps1"`) is read as a line of its own.
+		if (POWERSHELL_PROGRAMS.has(name) && depth < 3) {
+			for (const w of rest) {
+				if (/\s/.test(w.value)) {
+					const inner = analyzePowerShellLaunches(w.value, depth + 1)
+					for (const launch of inner.launches) addPath(launch.path, launch.optional === true)
+					for (const why of inner.unresolved) note(why)
+				}
+			}
+		}
+		if (POWERSHELL_PROGRAMS.has(name) || POWERSHELL_STARTERS.has(name)) {
+			const file = rest.find(
+				(w) => !w.built && !/^(?:call|[&.])\s/i.test(w.value) && POWERSHELL_SCRIPT.test(w.value),
+			)
+			// `cmd /c build`, `pwsh .\build`, `Import-Module .\m`: the shell finds the file by trying extensions.
+			const searchesByName = ['cmd', 'call', 'start', 'start-process', 'saps'].includes(name)
+			const bare = rest.find(
+				(w) =>
+					!w.built &&
+					!w.value.startsWith('-') &&
+					!/^\/[a-z]$/i.test(w.value) &&
+					!(name === 'cmd' && /^(?:call|start)$/i.test(w.value)) &&
+					!/\s/.test(w.value) &&
+					!POWERSHELL_SCRIPT.test(w.value) &&
+					(/[\\/]/.test(w.value) || searchesByName) &&
+					!/\.[A-Za-z0-9]+$/.test(w.value),
+			)
+			if (file !== undefined) addPath(file.value)
+			else if (bare !== undefined) {
+				if (/[\\/]/.test(bare.value)) addExtensionless(bare.value)
+				else
+					for (const extension of POWERSHELL_TRIED_EXTENSIONS)
+						addPath(`${bare.value}${extension}`, true)
+			} else if (primary && rest.some((w) => w.built && POWERSHELL_SCRIPT.test(w.value)))
+				note(`${name} runs a script file named at run time`)
+			return
+		}
+		// Any other command that names a script file as a word: the file may be what it runs through an
+		// alias, a function or a program of its own (`Set-Alias go .\x.ps1; go`). A file that is old and
+		// untouched is skipped later, so naming one costs nothing.
+		for (const w of rest)
+			if (!w.built && !/\s/.test(w.value) && POWERSHELL_SCRIPT.test(w.value)) addPath(w.value)
+	}
+	for (const statement of line.split(/[;|\n\r]+|&&|\|\|/)) readStatement(statement, true)
+	// The statements inside blocks and groups (`if (…) { .\x.ps1 }`, `1 | % { & .\x.ps1 }`).
+	for (const statement of line.split(/[;|\n\r{}()]+|&&|\|\|/)) readStatement(statement, false)
+	if (POWERSHELL_TEXT_RUNNER.test(line)) {
+		note('Invoke-Expression runs text that was read or built at run time')
+		// `Get-Content x.ps1 | iex`: a file read by a reader and then run.
+		for (const w of powershellWords(line))
+			if (!w.built && !/\s/.test(w.value) && POWERSHELL_SCRIPT.test(w.value)) addPath(w.value)
+	}
+	if (POWERSHELL_VALUE_CALL.test(line) && !unresolved.some((u) => u.startsWith('a call through')))
+		note('a call through a value built at run time (inside a block or after a pipe)')
+	return { launches, unresolved }
+}
+
 /** The paths a shell line launches by a name it gives; see {@link analyzeLaunches}. */
 export function launchedScriptPaths(line: string, dialect: ShellDialect): string[] {
 	return analyzeLaunches(line, dialect).launches.map((l) => l.path)
 }
 
 /** Other files a script's own text launches, sources or requires, by a relative or literal path. */
-function nestedLaunches(text: string, dialect: ShellDialect): string[] {
+function nestedLaunches(text: string, dialect: ShellDialect, language?: 'powershell'): string[] {
 	const found = new Set<string>()
 	for (const raw of text.split('\n').slice(0, 5_000)) {
 		if (raw.length > 2_000) continue
 		try {
-			for (const launch of analyzeLaunches(raw, dialect).launches) found.add(launch.path)
+			for (const launch of (language === 'powershell'
+				? analyzePowerShellLaunches(raw)
+				: analyzeLaunches(raw, dialect)
+			).launches)
+				found.add(launch.path)
 		} catch {
 			// A line that is not shell is not a launch.
 		}
@@ -424,8 +668,10 @@ export async function readLaunchedScripts(
 	line: string,
 	dialect: ShellDialect,
 	options: ScriptEvidenceOptions,
+	language?: 'powershell',
 ): Promise<ScriptEvidence> {
-	const analysis = analyzeLaunches(line, dialect)
+	const analysis =
+		language === 'powershell' ? analyzePowerShellLaunches(line) : analyzeLaunches(line, dialect)
 	const scripts: LaunchedScript[] = []
 	const watch: ScriptWatch[] = []
 	let skipped = 0
@@ -458,6 +704,8 @@ export async function readLaunchedScripts(
 			failure = error instanceof Error ? error.message : String(error)
 		}
 		if (read === undefined && failure === undefined) {
+			// A name tried with each extension: the ones that are not there are not said.
+			if (launch.optional === true && wrote === undefined) continue
 			add(
 				wrote === undefined
 					? {
@@ -523,7 +771,7 @@ export async function readLaunchedScripts(
 		watch.push({ path: asTyped, real, fingerprint: fingerprint ?? statFingerprint(read) })
 		const changed = wrote !== undefined && fingerprint !== undefined && fingerprint !== wrote
 		const unverifiable = wrote !== undefined && fingerprint === undefined
-		const nested = read.whole === undefined ? [] : nestedLaunches(read.whole, dialect)
+		const nested = read.whole === undefined ? [] : nestedLaunches(read.whole, dialect, language)
 		const cutNote =
 			cap.cut > 0
 				? ` It is long, so only its start and end are shown; ${cap.cut} characters in the middle are not, and cannot be assumed harmless.`

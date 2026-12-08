@@ -25,8 +25,10 @@ import {
 import { BashTool } from '../../tools/builtins/bash.js'
 import { fingerprintContent } from '../../tools/builtins/content-fingerprint.js'
 import { EditTool } from '../../tools/builtins/edit.js'
+import { PowerShellTool } from '../../tools/builtins/powershell.js'
 import { ReadFileTool } from '../../tools/builtins/read-file.js'
 import { WriteFileTool } from '../../tools/builtins/write-file.js'
+import { effectivePowerShellWorkingDirectory } from '../../tools/carried-directory.js'
 import { sandboxShellSpawn, withoutBashStartup } from '../../tools/command-shell.js'
 import { isAlwaysDestructive } from '../../tools/defineTool.js'
 import { createFileReadTracker } from '../../tools/file-read-tracker.js'
@@ -106,6 +108,7 @@ import { gitStatusForLine } from './auto-review/git-status.js'
 import {
 	type ScriptEvidence,
 	analyzeLaunches,
+	analyzePowerShellLaunches,
 	changedSinceRead,
 	readLaunchedScripts,
 } from './auto-review/script-evidence.js'
@@ -128,7 +131,12 @@ import {
 } from './file-evidence-context.js'
 import { seedObservationLedger } from './file-evidence-seed.js'
 import { DEFAULT_TOOL_RESULT_GUARDRAILS } from './guardrail-presets.js'
-import { declaredWriteEscalation, protectedRoots, shellEscalations } from './path-escalation.js'
+import {
+	declaredWriteEscalation,
+	powershellEscalations,
+	protectedRoots,
+	shellEscalations,
+} from './path-escalation.js'
 import type { ToolResultObservation } from './project-instructions.js'
 import { CLASSIFY_NESTED_REFUSAL, allowedCallTooWide } from './review-policy.js'
 import { savedPresentation } from './saved-presentation.js'
@@ -1186,11 +1194,13 @@ export class ToolExecutor {
 		callId: string,
 		line: string,
 		dialect: ShellDialect,
+		language?: 'powershell',
 	): Promise<readonly LaunchedScript[]> {
 		if (this.sandboxed) {
 			// A sandbox's files are not on this host's disk. Say so rather than
 			// letting a launch inside one look like a launch of nothing.
-			const analysis = analyzeLaunches(line, dialect)
+			const analysis =
+				language === 'powershell' ? analyzePowerShellLaunches(line) : analyzeLaunches(line, dialect)
 			const named = analysis.launches.map((l) => l.path)
 			return named.length === 0 && analysis.unresolved.length === 0
 				? []
@@ -1203,17 +1213,24 @@ export class ToolExecutor {
 						},
 					]
 		}
-		const evidence = await readLaunchedScripts(line, dialect, {
-			cwd: effectiveBashWorkingDirectory(this.config.sessionId, this.config.workingDirectory, {
-				sandboxed: false,
-			}),
-			startedAt: this.fileReadTracker.startedAt ?? this.startedAt,
-			...(this.fileReadTracker.authoredFingerprint
-				? {
-						authoredFingerprint: (key: string) => this.fileReadTracker.authoredFingerprint?.(key),
-					}
-				: {}),
-		})
+		const evidence = await readLaunchedScripts(
+			line,
+			dialect,
+			{
+				cwd: (language === 'powershell'
+					? effectivePowerShellWorkingDirectory
+					: effectiveBashWorkingDirectory)(this.config.sessionId, this.config.workingDirectory, {
+					sandboxed: false,
+				}),
+				startedAt: this.fileReadTracker.startedAt ?? this.startedAt,
+				...(this.fileReadTracker.authoredFingerprint
+					? {
+							authoredFingerprint: (key: string) => this.fileReadTracker.authoredFingerprint?.(key),
+						}
+					: {}),
+			},
+			language,
+		)
 		if (evidence.watch.length > 0) this.reviewedScripts.set(callId, evidence.watch)
 		else this.reviewedScripts.delete(callId)
 		return evidence.scripts
@@ -1737,7 +1754,13 @@ export class ToolExecutor {
 				? effectiveBashWorkingDirectory(this.config.sessionId, this.config.workingDirectory, {
 						sandboxed,
 					})
-				: undefined
+				: tool.execute === PowerShellTool.execute
+					? effectivePowerShellWorkingDirectory(
+							this.config.sessionId,
+							this.config.workingDirectory,
+							{ sandboxed },
+						)
+					: undefined
 		if (shellCwd !== undefined) this.preparedBashDirectories.set(call, shellCwd)
 		if (shellCwd !== undefined && typeof input.workdir === 'string') {
 			this.preparedBashWorkdirs.set(
@@ -1809,7 +1832,12 @@ export class ToolExecutor {
 	private async pathEscalationsOf(
 		tool: Pick<
 			ToolDefinition,
-			'name' | 'pathArgument' | 'commandArgument' | 'commandDialect' | 'isReadOnly'
+			| 'name'
+			| 'pathArgument'
+			| 'commandArgument'
+			| 'commandDialect'
+			| 'commandLanguage'
+			| 'isReadOnly'
 		>,
 		input: Record<string, unknown>,
 		sandboxed: boolean,
@@ -1842,7 +1870,15 @@ export class ToolExecutor {
 			]
 			if (typeof line === 'string') {
 				const dialect = tool.commandDialect?.({ sandboxed }) ?? 'sh'
-				const found = await shellEscalations(line, dialect, {
+				const find =
+					tool.commandLanguage === 'powershell'
+						? (
+								text: string,
+								_dialect: ShellDialect,
+								context: Parameters<typeof shellEscalations>[2],
+							) => powershellEscalations(text, context)
+						: shellEscalations
+				const found = await find(line, dialect, {
 					roots,
 					...(shellCwd !== undefined ? { cwd: shellCwd } : {}),
 					reviewOutside: this.config.outsideRootAccess === 'review' && !sandboxed,

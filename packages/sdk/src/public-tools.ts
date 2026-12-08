@@ -131,6 +131,19 @@ export {
 	backgroundTasksDisabled,
 	execHostShell,
 } from './tools/builtins/bash.js'
+// The PowerShell tool: one tool, offered by the host only where a PowerShell is wanted and found.
+export {
+	POWERSHELL_TOOL_NAME,
+	PowerShellTool,
+	getPowerShellTools,
+} from './tools/builtins/powershell.js'
+export {
+	type PowerShellOffering,
+	hostPowerShell,
+	type PowerShellToolSetting,
+	powershellToolOffering,
+	setPowerShellToolSetting,
+} from './tools/powershell-shell.js'
 // Authorization and execution must agree after a session carries its shell cwd.
 export {
 	effectiveBashWorkingDirectory,

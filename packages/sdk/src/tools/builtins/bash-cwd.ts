@@ -32,6 +32,7 @@ import {
 } from '../carried-directory.js'
 import { checkoutOf } from '../checkout.js'
 import { pathOutsideRoots, toolRoots } from '../paths.js'
+import { isWithinWindows, usesWindowsPaths } from '../windows-path.js'
 import { readBoundedFile } from './bounded-file-read.js'
 
 /**
@@ -176,6 +177,10 @@ export async function resolveWorkdir(
 /** Whether two paths are one folder: the shell reports its physical path, a session may hold a link. */
 function sameFolder(a: string, b: string): boolean {
 	if (a === b) return true
+	if (usesWindowsPaths()) {
+		// One Windows folder has several spellings (8.3 alias, case, slash kind).
+		return isWithinWindows(a, b) && isWithinWindows(b, a)
+	}
 	try {
 		return realpathSync(a) === realpathSync(b)
 	} catch {
@@ -243,4 +248,9 @@ export function physicalWorkdir(base: string, workdir: string): string | null {
 	} catch {
 		return null
 	}
+}
+
+/** The folder the executor pinned for a call when it was reviewed, or undefined when none was. */
+export function reviewedShellWorkingDirectory(context: object): string | undefined {
+	return (context as { [REVIEWED_CWD]?: string })[REVIEWED_CWD]
 }

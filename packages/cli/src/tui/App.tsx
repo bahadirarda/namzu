@@ -12170,7 +12170,12 @@ function AppBody({
 					// one that fails, stops or moves to the background ends the line then.
 					if (event.fold)
 						readSearchGroup.start(`${event.turnId ?? ''}:${event.toolUseId}`, event.fold)
-					else if (!(event.toolName === 'bash' && event.command !== undefined))
+					else if (
+						!(
+							(event.toolName === 'bash' || event.toolName === 'powershell') &&
+							event.command !== undefined
+						)
+					)
 						readSearchGroup.close()
 					setThinking(null)
 					setState('tool')
@@ -12251,6 +12256,7 @@ function AppBody({
 					// here so the footer and rail update while the model continues.
 					if (
 						event.toolName === 'bash' ||
+						event.toolName === 'powershell' ||
 						event.toolName === 'job' ||
 						event.toolName === MONITOR_TOOL_NAME
 					)
@@ -12270,7 +12276,7 @@ function AppBody({
 					)
 					const done = i >= 0 ? running[i] : undefined
 					// A shell call that opened or changed a pull request links the conversation to it.
-					if (event.toolName === 'bash') {
+					if (event.toolName === 'bash' || event.toolName === 'powershell') {
 						const linked = pullRequestOfShellCall({
 							command: done?.command,
 							output: event.output,

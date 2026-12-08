@@ -493,8 +493,8 @@ function resumeContextOf(ctx: IterationContext, scope?: AskScope): ResumeContext
 		...(ctx.waitForOperator ? { waitForOperator: ctx.waitForOperator } : {}),
 		...(typeof ctx.toolExecutor?.launchedScripts === 'function'
 			? {
-					launchedScripts: (callId, line, dialect) =>
-						ctx.toolExecutor.launchedScripts(callId, line, dialect),
+					launchedScripts: (callId, line, dialect, language) =>
+						ctx.toolExecutor.launchedScripts(callId, line, dialect, language),
 				}
 			: {}),
 		...(typeof ctx.toolExecutor?.gitStatusForReview === 'function'

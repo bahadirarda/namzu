@@ -32,6 +32,7 @@
 
 import type { ToolDefinition } from '../types/tool/index.js'
 import { getBuiltinTools } from './builtins/index.js'
+import { PowerShellTool } from './builtins/powershell.js'
 
 /** The argument holding a command line, or undefined when the tool has none. */
 export function commandArgumentOf(tool: ToolDefinition): string | undefined {
@@ -50,5 +51,9 @@ export function builtinCommandArguments(): ReadonlyMap<string, string> {
 	for (const tool of getBuiltinTools()) {
 		if (tool.commandArgument !== undefined) byName.set(tool.name, tool.commandArgument)
 	}
+	// The PowerShell tool is not in the default set (a host adds it where it is offered), but a
+	// rule that names it must still be read as commands, never as text: its line is opaque to
+	// the shell reader, so such a rule declines and the call is asked about.
+	byName.set(PowerShellTool.name, PowerShellTool.commandArgument as string)
 	return byName
 }

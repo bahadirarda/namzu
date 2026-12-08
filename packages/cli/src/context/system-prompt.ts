@@ -210,7 +210,7 @@ export function sessionPromptInput(
 		memoryGuidance: withNote(facts.memoryGuidance, MEMORY_DEFERRED_NOTE),
 		shellEscapeGuidance: facts.shellEscapeGuidance,
 		questionGuidance: toolOffered('ask_user_question') ? facts.questionGuidance : undefined,
-		filePlacementGuidance: ['bash', 'edit', 'write'].some(toolOffered)
+		filePlacementGuidance: ['bash', 'powershell', 'edit', 'write'].some(toolOffered)
 			? facts.filePlacementGuidance
 			: undefined,
 		toolsDeferred,

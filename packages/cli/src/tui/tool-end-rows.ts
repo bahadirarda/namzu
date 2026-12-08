@@ -509,7 +509,7 @@ export function toolEndRows(
 		// moved to the background (it has not finished).
 		if (
 			!failed &&
-			event.toolName === 'bash' &&
+			(event.toolName === 'bash' || event.toolName === 'powershell') &&
 			shell.background !== true &&
 			command.trim().length > 0
 		) {

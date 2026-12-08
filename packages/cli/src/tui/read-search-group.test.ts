@@ -7,6 +7,7 @@ import {
 	type GroupState,
 	HINT_MAX_CHARS,
 	classifyCall,
+	classifyPowerShell,
 	classifyShell,
 	commandRows,
 	displayPath,
@@ -187,6 +188,34 @@ describe('which shell commands only look', () => {
 		'cat "unterminated',
 	])('%s stays a row of its own', (command) => {
 		expect(classifyShell(command)).toBeUndefined()
+	})
+})
+
+describe('which PowerShell commands only look', () => {
+	it.each([
+		['Get-Content a.ts', 'read'],
+		['Get-ChildItem -Recurse src', 'list'],
+		['Select-String -Pattern foo -Path a.ts', 'search'],
+		['Get-Content a.ts | Measure-Object -Line', 'read'],
+		['Get-ChildItem src | Select-String foo', 'list'],
+		['Write-Output start; Get-Content a.ts', 'read'],
+	])('%s is a %s', (command, kind) => {
+		expect(classifyPowerShell(command)).toBe(kind)
+	})
+
+	it.each([
+		'git status',
+		'Write-Output hi',
+		'Get-Content $x',
+		'Get-Content a.ts > out.txt',
+		'Get-ChildItem | Remove-Item',
+		'Remove-Item a.ts',
+		'Get-Content (Get-Item a)',
+		'Get-Content a.ts; Set-Content b.ts x',
+		'& .\\run.ps1',
+		'Get-Content "unterminated',
+	])('%s stays a row of its own', (command) => {
+		expect(classifyPowerShell(command)).toBeUndefined()
 	})
 })
 
