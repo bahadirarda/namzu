@@ -1933,9 +1933,12 @@ function readsMessageFromStdin(command: ShellCommand): boolean {
 function withoutWrittenHeredocs(line: string, commands: readonly ShellCommand[]): string {
 	let text = line
 	for (const command of commands) {
+		// A body is a file's content only for a program that copies its input out: `cat > f`, `tee f`. A shell
+		// or interpreter with its output redirected (`sh > /dev/null <<'EOF'`) still runs what it reads.
+		const program = commandName(command.words[command.assignments]?.value ?? '')
 		const writes =
-			command.redirections.some((r) => /^(?:&?>>?|>\|)$/.test(r.operator)) ||
-			commandName(command.words[command.assignments]?.value ?? '') === 'tee'
+			program === 'tee' ||
+			(program === 'cat' && command.redirections.some((r) => /^(?:&?>>?|>\|)$/.test(r.operator)))
 		const message = readsMessageFromStdin(command)
 		if (!writes && !message) continue
 		for (const redirection of command.redirections) {
