@@ -718,7 +718,11 @@ const BashToolBase = defineTool({
 	// approve a command that would be blocked the moment they said yes.
 	refuseBeforeReview: async (input: BashInput, context) => {
 		if (input.workdir !== undefined) {
-			const found = await resolveWorkdir(input.workdir, context)
+			const found = await resolveWorkdir(
+				input.workdir,
+				context,
+				input.dangerously_disable_sandbox === true,
+			)
 			if ('error' in found) return { error: found.error }
 		}
 		if (!context.backgroundJobs || backgroundTasksDisabled()) return undefined
@@ -765,7 +769,11 @@ const BashToolBase = defineTool({
 	async execute(input, context) {
 		let startDirectory = bashWorkingDirectoryForExecution(context)
 		if (input.workdir !== undefined) {
-			const found = await resolveWorkdir(input.workdir, context)
+			const found = await resolveWorkdir(
+				input.workdir,
+				context,
+				input.dangerously_disable_sandbox === true,
+			)
 			if ('error' in found) return { success: false, output: '', error: found.error }
 			startDirectory = found.dir
 		}

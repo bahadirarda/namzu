@@ -173,8 +173,17 @@ export async function recordDirectory(
  */
 export async function resolveWorkdir(
 	workdir: string,
-	context: Parameters<typeof toolRoots>[0],
+	context: Parameters<typeof toolRoots>[0] & { readonly sandbox?: unknown },
+	leavesSandbox = false,
 ): Promise<{ readonly dir: string } | { readonly error: string }> {
+	// A sandbox is given no starting folder and its paths are not the host's: refuse rather than
+	// check a host folder and then run the command somewhere else.
+	if (context.sandbox !== undefined && !leavesSandbox) {
+		return {
+			error:
+				'workdir is not available in a sandbox: its folders are not the host\'s. Use absolute paths, or a folder flag such as `git -C`. Nothing ran.',
+		}
+	}
 	const dir = resolve(context.workingDirectory, workdir)
 	let error: string | undefined
 	try {

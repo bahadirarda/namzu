@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ToolContext } from '../../../types/tool/index.js'
 import { forgetCarriedDirectories } from '../bash-cwd.js'
@@ -85,5 +85,21 @@ describe('the shell tool workdir', () => {
 	it('is named in the description in place of a cd', () => {
 		expect(BashTool.description).toContain('`workdir`')
 		expect(BashTool.description).not.toMatch(/sub-?agent/i)
+	})
+
+	// A sandbox runs the command in its own folder and is given no starting folder, so a
+	// workdir there would be checked on the host and then silently not honoured.
+	it('is refused under a sandbox rather than checked on the host and ignored', async () => {
+		const { base, context } = await project()
+		const exec = vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0 }))
+		const sandboxed = { ...context, sandbox: { exec } } as unknown as ToolContext
+		const result = await call({ command: 'rm -rf *', workdir: 'sub' }, sandboxed)
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('Nothing ran.')
+		expect(exec).not.toHaveBeenCalled()
+		expect(
+			await BashTool.refuseBeforeReview?.(input({ command: 'ls', workdir: 'sub' }), sandboxed),
+		).toEqual({ error: expect.stringContaining('Nothing ran.') })
+		expect(base).toBeTruthy()
 	})
 })
