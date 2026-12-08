@@ -226,7 +226,7 @@ describe('parallel and pipeline', () => {
 			`${META}await agent(${JSON.stringify(long)}); await agent('short  one', {label: ' own   label '}); await agent('...')`,
 		)
 		const labels = agentEvents(events).map((e) => e.label)
-		expect(labels).toContain('Review the retry logic in')
+		expect(labels).toContain('Review the retry logic')
 		expect(labels).toContain('own label')
 		expect(labels.some((label) => /^Agent \d+$/u.test(label))).toBe(true)
 	})
@@ -243,13 +243,20 @@ describe('parallel and pipeline', () => {
 
 	it("replaces a label that is only a number with the prompt's first words", () => {
 		expect(readableAgentLabel('research:3', 'Study HTTP error contracts in depth', 3)).toBe(
-			'Study HTTP error contracts in',
+			'Study HTTP error contracts',
 		)
 		expect(readableAgentLabel('angle1', 'x', 1)).toBe('angle1')
 		expect(readableAgentLabel('research:angle2', 'Study timing', 2)).toBe('Study timing')
 		expect(readableAgentLabel('verify:b.ts:0:1', 'Check it', 2)).toBe('verify:b.ts:0:1')
 		expect(readableAgentLabel('scan:core', 'Scan core', 1)).toBe('scan:core')
 		expect(readableAgentLabel(undefined, 'Scan core now', 1)).toBe('Scan core now')
+	})
+
+	it('does not end a fallback label on a word that needs the next one', () => {
+		expect(defaultAgentLabel('Write one summary line for the person. Then stop', 0)).toBe(
+			'Write one summary line',
+		)
+		expect(defaultAgentLabel('The', 0)).toBe('The')
 	})
 
 	it('keeps a fallback label to one sentence, 40 characters and no trailing punctuation', () => {

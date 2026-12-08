@@ -53,6 +53,25 @@ const FALLBACK_LABEL_MAX_CHARS = 40
 /** The most words a row title made from a prompt keeps. */
 const FALLBACK_LABEL_MAX_WORDS = 5
 
+/** Words a row title is not left ending on. */
+const DANGLING_WORDS = new Set([
+	'a',
+	'an',
+	'and',
+	'at',
+	'by',
+	'for',
+	'from',
+	'in',
+	'of',
+	'on',
+	'or',
+	'the',
+	'then',
+	'to',
+	'with',
+])
+
 /**
  * The row title of an agent the script did not label: the first words of its prompt's first
  * sentence, at most five and 40 characters, never cut inside a word and with no trailing
@@ -61,13 +80,18 @@ const FALLBACK_LABEL_MAX_WORDS = 5
 export function defaultAgentLabel(prompt: string, index: number): string {
 	const squeezed = prompt.replace(/\s+/g, ' ').trim()
 	const sentence = squeezed.split(/(?<=[.!?])\s/u)[0] ?? ''
-	let label = ''
+	const words: string[] = []
 	for (const word of sentence.split(' ').slice(0, FALLBACK_LABEL_MAX_WORDS)) {
-		const next = label.length === 0 ? word : `${label} ${word}`
-		if (next.length > FALLBACK_LABEL_MAX_CHARS) break
-		label = next
+		if ([...words, word].join(' ').length > FALLBACK_LABEL_MAX_CHARS) break
+		words.push(word)
 	}
-	label = label.replace(/[\s.,;:!?\-–—"'`(\[{]+$/u, '').replace(/^["'`(\[{]+/u, '')
+	// A row never ends on a word that needs the next one (`Write one summary line for`).
+	while (words.length > 1 && DANGLING_WORDS.has((words[words.length - 1] ?? '').toLowerCase()))
+		words.pop()
+	const label = words
+		.join(' ')
+		.replace(/[\s.,;:!?\-–—"'`(\[{]+$/u, '')
+		.replace(/^["'`(\[{]+/u, '')
 	return label.length > 0 ? label : `Agent ${index}`
 }
 

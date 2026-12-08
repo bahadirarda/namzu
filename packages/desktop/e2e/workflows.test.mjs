@@ -39,7 +39,7 @@ async function audit(world, label) {
 
 const CHECK = `export const meta = { name: "check-three", description: "Check two areas, then write one summary", phases: [{ title: "Scan", detail: "two agents side by side" }, { title: "Summary", detail: "one agent" }] }
 const found = await parallel(["alpha", "beta"].map((n) => () => agent("AGENT-SCAN " + n, { label: "scan:" + n, phase: "Scan" })))
-const summary = await agent("AGENT-SUMMARY " + found.filter(Boolean).length, { label: "summary:all", phase: "Summary" })
+const summary = await agent("Write one summary line for the person. AGENT-SUMMARY " + found.filter(Boolean).length, { phase: "Summary" })
 return summary`
 
 const WAIT = (name) => `export const meta = { name: "${name}", description: "Wait for one agent", phases: [{ title: "Wait", detail: "one agent that takes a while" }] }
@@ -163,6 +163,9 @@ flow('a workflow is reviewed, runs with a live card, is listed with its agents, 
 	await audit(w, 'narrow window')
 	await shot(w, '4b-background-tasks-900')
 	await w.page.setViewportSize({ width: 1280, height: 820 })
+
+	// An agent the script did not label is named by the first words of its prompt, not a cut of it.
+	await expect(detail.getByRole('button', { name: 'Write one summary line', exact: true })).toBeVisible()
 
 	// An agent opens its own transcript in the agent panel.
 	await detail.getByRole('button', { name: 'scan:alpha' }).click()
