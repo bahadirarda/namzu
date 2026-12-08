@@ -459,11 +459,26 @@ describe('classify routing', () => {
 			bash('sed -f script.sed notes.txt'),
 			bash('npm install lodash'),
 			bash('mkdir a && git push'),
-			call('write', { path: 'a.ts', content: 'x' }, { isDestructive: true }),
+			call(
+				'write',
+				{ path: 'a.ts', content: 'x' },
+				{ isDestructive: true, authorization: { decision: 'review', explicitReview: true } },
+			),
 			call('web_fetch', { url: 'https://example.com' }),
 		]
 		for (const c of sent) await handler(review(c))
 		expect(seen.map((s) => s.call.id)).toEqual(sent.map((c) => c.id))
+	})
+
+	it('does not send a write or an edit inside the roots, which accept-edits would approve', async () => {
+		const { handler, seen } = decide({ roots: [base] })
+		const mine = [
+			call('write', { path: 'a.ts', content: 'x' }, { isDestructive: true }),
+			call('write', { path: 'report.xlsx', content: 'x' }, { isDestructive: true }),
+			call('edit', { path: 'a.ts', old_string: 'a', new_string: 'b' }),
+		]
+		for (const c of mine) await handler(review(c))
+		expect(seen).toEqual([])
 	})
 
 	it('asks about a file command only when the host says what the roots are', async () => {
@@ -753,6 +768,26 @@ describe('a classifier that gives no verdict', () => {
 			reason: 'the safety check could not be completed, so the action was not run',
 		})
 		expect(onClassifierUnavailable).not.toHaveBeenCalled()
+	})
+
+	it('counts failed checks over the calls the check was asked about, not over batches', async () => {
+		const { classifier, seen } = scripted(() => noVerdict())
+		const prompt = approve()
+		const handler = createReviewHandler({ mode: 'classify', classifier, prompt, registry })
+		// One refusal; then a batch the check is never asked about (a read); then the next call.
+		expect(await handler(review(bash('npm run build')))).toMatchObject({ action: 'reject_tools' })
+		expect(await handler(review(call('read', { path: 'src/a.ts' })))).toEqual({
+			action: 'approve_tools',
+		})
+		expect(prompt).not.toHaveBeenCalled()
+		const asked = await handler(review(bash('npm test')))
+		// The read did not end the run of failures: the person is asked, with the reason.
+		expect(asked).toEqual({ action: 'approve_tools' })
+		expect(prompt).toHaveBeenCalledTimes(1)
+		expect((prompt as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toMatchObject({
+			reason: 'Auto mode could not check this: the safety check could not be completed.',
+		})
+		expect(seen).toHaveLength(2)
 	})
 
 	it('puts every call of the batch to the person when the check could not be completed for one of them', async () => {

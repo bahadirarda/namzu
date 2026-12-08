@@ -56,7 +56,7 @@ retention gaps are described in [Observing background output](tool-execution.md#
 
 ## Read-only lines
 
-`isReadOnly` and `isConcurrencySafe` of the builtin tool are decided per call from the command line (`isReadOnlyCommandLine`, `authorization/readonly-commands.ts`). A line is read-only when every command in it is on the vetted list and nothing in it is decided at run time. A read-only call runs without review in `prompt` and `accept-edits`, is allowed in `plan`, and runs beside other read-only calls instead of alone.
+`isReadOnly` and `isConcurrencySafe` of the builtin tool are decided per call from the command line (`isReadOnlyCommandLine`, `authorization/readonly-commands.ts`). A line is read-only when every command in it is on the vetted list and nothing in it is decided at run time. A line made only of `echo` and `printf` is read-only too, whatever it prints: literals and plain variables (`printf '%s\n' "$NAMZU_SCRATCH"`), because printing runs and writes nothing. A substitution, any other expansion, a redirection to a file, `printf -v` and a variable named like a secret (`KEY`, `TOKEN`, `SECRET`, `PASS`, `CRED`, `AUTH`, `COOKIE`, `PRIVATE`, `SIGN`, `CERT`, `SESSION`) keep the question. A read-only call runs without review in `prompt` and `accept-edits`, is allowed in `plan`, and runs beside other read-only calls instead of alone.
 
 What is vetted:
 

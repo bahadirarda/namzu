@@ -98,6 +98,8 @@ export async function withPreviews(
 	roots: readonly string[],
 	options: {
 		readonly askEveryCall?: boolean
+		/** Why the whole request is asked when a call carries no cause of its own (auto mode's check could not run). */
+		readonly reason?: string
 		/** What a host can add about a call it knows more of (the application a computer action works on). */
 		readonly computer?: (
 			call: CallLike,
@@ -151,7 +153,9 @@ export async function withPreviews(
 				...(call.authorization?.personOnly !== undefined ? { personOnly: true as const } : {}),
 				...(typeof call.authorization?.askReason === 'string' && call.authorization.askReason !== ''
 					? { askReason: call.authorization.askReason }
-					: {}),
+					: options.reason
+						? { askReason: options.reason }
+						: {}),
 			}
 		}),
 	)
