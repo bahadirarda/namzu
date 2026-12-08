@@ -120,11 +120,45 @@ function commandShapeReason(
 			return "The parts of this pipe can't be checked one by one."
 		}
 		const heads = lexed.commands.map((command) => command.words[command.assignments]?.value)
+		const redirected = redirectedTextReason(lexed, heads)
+		if (redirected !== undefined) return redirected
 		if ((foldedCd || heads.includes('cd')) && (heads.includes('git') || heads.includes('gh'))) {
 			return 'It changes folder and runs git in one line, so git is not read as read-only.'
 		}
 	} catch {
 		return undefined
+	}
+	return undefined
+}
+
+const WRITING_REDIRECTS: ReadonlySet<string> = new Set(['>', '>>', '>|', '&>', '&>>', '<>'])
+const HERE_OPERATORS: ReadonlySet<string> = new Set(['<<', '<<-', '<<<'])
+
+/**
+ * A `sed` or a here-document whose text goes through a redirect the check
+ * cannot read: the target is decided as the line runs, or the line is one the
+ * lexer could not read to its end. Either way the check cannot say what gets
+ * written, so a person is asked, and the prompt says why.
+ */
+function redirectedTextReason(
+	lexed: ReturnType<typeof lexShellCommandLine>,
+	heads: readonly (string | undefined)[],
+): string | undefined {
+	const usesSed = heads.some((head) => head === 'sed' || head === 'gsed')
+	const usesHere = lexed.redirections.some((redirection) =>
+		HERE_OPERATORS.has(redirection.operator),
+	)
+	if (!usesSed && !usesHere) return undefined
+	const what = usesSed && usesHere ? 'sed and a here-document' : usesSed ? 'sed' : 'a here-document'
+	if (
+		lexed.redirections.some(
+			(redirection) => WRITING_REDIRECTS.has(redirection.operator) && redirection.target.expands,
+		)
+	) {
+		return `It writes ${what} output to a file named as it runs, so it can't be checked ahead.`
+	}
+	if ((!lexed.complete || lexed.opaque) && lexed.redirections.length > 0) {
+		return `It feeds ${what} through a redirect that can't be read to the end, so it can't be checked ahead.`
 	}
 	return undefined
 }

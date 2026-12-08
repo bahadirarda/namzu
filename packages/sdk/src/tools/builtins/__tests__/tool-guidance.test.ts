@@ -60,10 +60,12 @@ describe('the tool guidance', () => {
 	// (also after a leading `cd <dir> &&`). The new text says what is true and names the
 	// wasted-`cd` habit that cost the most calls.
 	it('has the shell tool send reading and searching to the dedicated tools, and say why', () => {
-		expect(BashTool.description).toContain('`read`, `grep` and `glob`')
-		expect(BashTool.description).toContain(
-			'`cat`, `head` or `sed -n` of a literal path counts as a read',
-		)
+		// Each dedicated tool is paired with the shell commands it replaces; the shell is for programs.
+		expect(BashTool.description).toContain('read over cat/head/tail/sed -n')
+		expect(BashTool.description).toContain('edit over sed -i/awk')
+		expect(BashTool.description).toContain('write over echo >/heredocs')
+		expect(BashTool.description).toContain('grep/glob over grep/rg/find')
+		expect(BashTool.description).toContain('Shell: programs, builds, tests, git.')
 		expect(BashTool.description).toContain('never `cd` to the folder you are in')
 		// Added with the `workdir` parameter: a measured run of the same tasks started 51% of calls
 		// with a `cd` under the old text and 25% with this text and the parameter, with no loss of success.
