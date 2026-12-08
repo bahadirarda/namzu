@@ -68,13 +68,14 @@ test("idle engines sleep, and a conversation of a project that slept still answe
 		await expect(world.page.getByText("First answer.")).toBeVisible({ timeout: T });
 		await expect(world.page.getByRole("button", { name: "Copy reply" })).toBeVisible({ timeout: T });
 		const appPid = world.app.process().pid;
-		const started = liveEngines(appPid).length;
+		// The idle time is short, so an engine may already have gone to sleep by now: an engine that was
+		// running is one still alive plus one the app recorded as put to sleep, whenever the count is read.
+		const stopped = () => events(world).filter((name) => name === "namzu.desktop.engine_stopped").length;
+		const started = liveEngines(appPid).length + stopped();
 		assert.ok(started >= 3, `an engine for each of the three projects was running, saw ${started}`);
 
 		// Nothing is touched now: every project engine stops by itself.
-		await expect.poll(() => liveEngines(appPid).length, { timeout: 120_000, intervals: [500] }).toBeLessThan(started);
-		await expect.poll(() => events(world).filter((name) => name === "namzu.desktop.engine_stopped").length, { timeout: 120_000 })
-			.toBeGreaterThanOrEqual(3);
+		await expect.poll(stopped, { timeout: 120_000, intervals: [500] }).toBeGreaterThanOrEqual(3);
 		// The sidebar still shows all three projects and no error banner or notice appeared.
 		await expect(world.page.locator(".project-row")).toHaveCount(3);
 		await expect(world.page.getByText(/not connected|reconnect/i)).toHaveCount(0);
