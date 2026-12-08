@@ -12,6 +12,7 @@ import {
 	M365_KEY_TEXT,
 	M365_LEAN_TOOL_LIMIT,
 	M365_MAX_OUTPUT_TOKENS,
+	M365_SIGNIN_TEXT,
 	M365_STATIC_MODELS,
 	leanTools,
 	listProxyModels,
@@ -280,6 +281,14 @@ describe('the provider through a fake proxy', () => {
 			expect(p.chatBodies).toHaveLength(1)
 		},
 	)
+	it('says to sign in again in the proxy, not to paste a key, when its sign-in ran out', async () => {
+		const p = await proxy({ authError: 'authentication_required' })
+		const error = (await drain(
+			build(p).chatStream({ model: 'm365-copilot', messages: user }),
+		).catch((e: unknown) => e)) as { detail?: string; shouldRetry?: boolean }
+		expect(error.detail).toBe(M365_SIGNIN_TEXT)
+		expect(error.shouldRetry).toBe(false)
+	})
 	it('says what to do on a missing key, and sends the key when there is one', async () => {
 		const p = await proxy({ key: 'secret-key' })
 		const error = (await drain(

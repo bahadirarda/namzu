@@ -17,6 +17,8 @@ export interface FakeProxyOptions {
 	readonly models?: readonly string[] | null
 	/** Answer every chat request with this error code (HTTP 422). */
 	readonly errorCode?: string
+	/** Answer every chat request with 401 and this code, as when the proxy's sign-in ran out. */
+	readonly authError?: string
 	/** Reply to a chat request with one tool call instead of text. */
 	readonly toolCall?: { readonly name: string; readonly args: string }
 }
@@ -55,7 +57,9 @@ export async function startFakeProxy(options: FakeProxyOptions = {}): Promise<Fa
 			return json(res, 200, { ok: true })
 		}
 		if (options.key && req.headers.authorization !== `Bearer ${options.key}`)
-			return json(res, 401, { error: { message: 'bad key', type: 'invalid_request_error' } })
+			return json(res, 401, {
+				error: { message: 'bad key', type: 'invalid_request_error', code: 'invalid_api_key' },
+			})
 		if (path === '/v1/models') {
 			if (options.models === null) return json(res, 500, { error: 'no list' })
 			const ids = options.models ?? ['gpt-5.5-think-deeper', 'm365-copilot']
@@ -65,6 +69,10 @@ export async function startFakeProxy(options: FakeProxyOptions = {}): Promise<Fa
 			const body = JSON.parse(await readBody(req)) as Record<string, unknown>
 			chatBodies.push(body)
 			chatAuth.push(req.headers.authorization)
+			if (options.authError)
+				return json(res, 401, {
+					error: { message: 'sign in', type: 'invalid_request_error', code: options.authError },
+				})
 			if (options.errorCode)
 				return json(res, 422, {
 					error: {

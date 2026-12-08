@@ -67,11 +67,11 @@ own, because retrying a throttle extends it.
 
 | Code | What you read |
 | --- | --- |
-| `m365_throttled` | Microsoft is slowing this account down. Wait about an hour before sending more. |
+| `m365_throttled`, `m365_throttle_hold` | Microsoft is slowing this account down. Wait about an hour before sending more. |
 | `m365_not_served` | Your account does not include this model, or its Copilot credits are used up. |
 | `m365_turn_rejected` | Microsoft refused this message. Try rephrasing it, or start a new conversation. |
 | `m365_disengaged` | Microsoft ended the reply without an answer. This often happens when too many tools are offered. |
-| 401 | The proxy asked for its key. Paste the key you started it with. |
+| 401 `invalid_api_key` | The proxy asked for its key. Paste the key you started it with. |
+| 401 `authentication_required` | The proxy needs you to sign in to Microsoft again. Do that in the proxy, not in Namzu. |
 
 No proxy running reads "No Microsoft 365 proxy is running on this computer. Start it, then try again."
-Signing in again is done in the proxy, not in Namzu.

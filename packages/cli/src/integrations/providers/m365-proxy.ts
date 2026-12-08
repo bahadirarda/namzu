@@ -153,9 +153,13 @@ export async function listProxyModels(
 }
 
 /** The proxy's four error codes, as plain sentences. */
+const M365_THROTTLED_TEXT =
+	'Microsoft is slowing this account down. Wait about an hour before sending more. Namzu will not retry on its own.'
+
 export const M365_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
-	m365_throttled:
-		'Microsoft is slowing this account down. Wait about an hour before sending more. Namzu will not retry on its own.',
+	m365_throttled: M365_THROTTLED_TEXT,
+	// A proxy that holds a turn back to avoid a throttle answers with this code instead.
+	m365_throttle_hold: M365_THROTTLED_TEXT,
 	m365_not_served:
 		'Your Microsoft 365 account does not include this model, or its Copilot credits are used up. Pick another model, or ask your administrator.',
 	m365_turn_rejected:
@@ -164,6 +168,9 @@ export const M365_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
 		'Microsoft ended the reply without an answer. This often happens when too many tools are offered. Namzu will use fewer tools in a new turn.',
 })
 
+/** The proxy's own Microsoft sign-in ran out; a different thing from a wrong proxy key. */
+export const M365_SIGNIN_TEXT =
+	'The proxy needs you to sign in to Microsoft again. Do that in the proxy, not in Namzu.'
 export const M365_KEY_TEXT = 'The proxy asked for its key. Paste the key you started it with.'
 export const M365_UNREACHABLE_TEXT =
 	'No Microsoft 365 proxy is running on this computer. Start it, then try again.'
@@ -179,9 +186,11 @@ export function mapProxyError(error: unknown): unknown {
 	const text =
 		code !== undefined && Object.hasOwn(M365_ERROR_TEXT, code)
 			? M365_ERROR_TEXT[code]
-			: error.status === 401
-				? M365_KEY_TEXT
-				: undefined
+			: code === 'authentication_required'
+				? M365_SIGNIN_TEXT
+				: error.status === 401
+					? M365_KEY_TEXT
+					: undefined
 	if (text === undefined) return error
 	return new ProviderRequestError({
 		kind: error.kind,
