@@ -119,7 +119,9 @@ test("column is 768 px at most, and the bar holds at 960 px with a long title", 
 		for (const width of [1280, 960, 820]) {
 			await size(w, width, 700);
 			await expect(frontTitle(w)).toBeVisible();
-			const fit = await w.page.evaluate(() => {
+			// The pane buttons fold into View options in the frame after a resize (the bar is watched by a
+			// ResizeObserver), so read until the layout has settled instead of racing that frame.
+			const readFit = () => w.page.evaluate(() => {
 				const header = document.querySelector(".workspace-conversation-header");
 				const inner = document.querySelector(".conversation-bar");
 				const buttons = [...document.querySelectorAll(".conversation-bar-buttons button")];
@@ -137,6 +139,8 @@ test("column is 768 px at most, and the bar holds at 960 px with a long title", 
 					buttonsStart: buttons[0].getBoundingClientRect().left,
 				};
 			});
+			await expect.poll(async () => (await readFit()).outside).toBe(0);
+			const fit = await readFit();
 			assert.equal(fit.wrapped, 36, `bar stays 36 px at ${width}`);
 			assert.equal(fit.clipped, false, `nothing clipped at ${width}`);
 			assert.equal(fit.outside, 0, `buttons reachable at ${width}: ${fit.outsideNames.join("; ")}`);
@@ -233,7 +237,11 @@ test("View options keeps pane controls reachable at the minimum window width", {
 		const bounds = await view.boundingBox();
 		assert.ok(bounds && bounds.x + bounds.width <= 560 - 142, "View options clears the caption buttons");
 		const panes = bar(w).getByRole("toolbar", { name: "Panes" });
-		await expect(panes.getByRole("button")).toHaveCount(1);
+		// Only View options holds the pane controls here; the Project settings button beside it is a project's own
+		// (19c4dce96, project settings), not a pane button.
+		await expect(panes.getByRole("button")).toHaveCount(2);
+		await expect(panes.getByRole("button", { name: "Project settings" })).toHaveCount(1);
+		await expect(panes.locator("[data-pane-button]")).toHaveCount(0);
 		await view.click();
 		const menu = w.page.getByRole("menu", { name: "View options" });
 		for (const name of ["Session", "Terminal", "Changes", "Browser", "Files"]) {

@@ -57,6 +57,7 @@ const MEASURE = () => {
 		dock: rect(q("[data-composer-dock]")),
 		heading: heading && getComputedStyle(heading).visibility !== "hidden" ? { ...rect(heading), font: getComputedStyle(heading).fontSize } : null,
 		starters: rect(q(".starter-actions")),
+		strip: rect(q(".project-folder-strip")),
 		startersVisible: !!q(".starter-actions") && getComputedStyle(q(".starter-actions")).display !== "none",
 		home: rect(q(".composer-home")),
 		plus: rect(q(".composer-add")),
@@ -159,7 +160,11 @@ test("the box is one row of 44 with 12 corners; send appears with text; the home
 		// The heading and the starters are one block, centred in the free area above the dock, 16 apart.
 		assert.ok(home.heading, "the heading is drawn");
 		assert.ok(home.startersVisible, "the starters are drawn");
-		assert.equal(home.starters.y - home.heading.bottom, 24, "the starters are 24 under the heading");
+		// A project's home carries the folder chip between them (8bc19125f, projects without a folder):
+		// 12 under the heading and 28 high, and the starters are 24 under whatever is above them.
+		if (home.strip) assert.equal(home.strip.y - home.heading.bottom, 12, "the folder chip is 12 under the heading");
+		const above = home.strip ?? home.heading;
+		assert.equal(home.starters.y - above.bottom, 24, "the starters are 24 under the heading, or under the folder chip when there is one");
 		const blockTop = home.heading.y;
 		const blockBottom = home.starters.bottom;
 		const free = { top: home.lane.y, bottom: home.dock.y };
