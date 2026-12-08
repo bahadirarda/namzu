@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { BrowserWindow, type Display, ipcMain, screen } from 'electron'
 import { brandName } from './brand.js'
 import { markProtectedByDefault } from './recording/protection.js'
-import { PILL_COLLAPSED_HEIGHT, PILL_WIDTH, pillPage } from './working-pill-page.js'
+import { PILL_COLLAPSED_HEIGHT, PILL_WIDTH, brandPillView, pillPage } from './working-pill-page.js'
 import type { PillAction, PillSurface, PillView } from './working-pill.js'
 
 /** The height the pill needs for what it shows. */
@@ -96,7 +96,8 @@ export function createPillSurface(act: (action: PillAction) => void): PillSurfac
 		window.webContents.send('pill:view', last)
 	}
 	return {
-		show(view) {
+		show(shown) {
+			const view = brandPillView(shown)
 			last = view
 			const cursor = screen.getCursorScreenPoint()
 			const display = screen.getDisplayNearestPoint(cursor)

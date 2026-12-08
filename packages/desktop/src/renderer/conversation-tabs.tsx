@@ -11,6 +11,7 @@ import { commandHint } from '../shared/commands.js'
 import type { ConversationView } from '../shared/protocol.js'
 import type { TerminalTabView } from '../shared/terminal-tabs.js'
 import type { WorkspaceWindowBounds } from '../shared/workspace-layout.js'
+import { productName } from './brand.js'
 import { useCommandShortcuts } from './command-shortcuts-context.js'
 import {
 	ComputerWorkspaceComputerTab,
@@ -453,7 +454,7 @@ function ConversationTab({
 				aria-label={
 					isPal
 						? label
-						: `${view.harness === 'codex-cli' ? 'Codex CLI' : view.harness === 'claude-code' ? 'Claude Code' : 'Namzu'}: ${label}${view.pinned ? ', pinned' : ''}`
+						: `${view.harness === 'codex-cli' ? 'Codex CLI' : view.harness === 'claude-code' ? 'Claude Code' : productName()}: ${label}${view.pinned ? ', pinned' : ''}`
 				}
 			>
 				<span className="conversation-tab-mark" aria-hidden="true">

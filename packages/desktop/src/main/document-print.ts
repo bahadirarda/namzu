@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserWindow } from 'electron'
+import { brandName } from './brand.js'
 import { checkPrintPages, printPageHtml } from './document-print-html.js'
 
 /**
@@ -16,7 +17,7 @@ export async function printDocumentPages(name: unknown, pages: unknown): Promise
 	const folder = await mkdtemp(join(tmpdir(), 'namzu-print-'))
 	const window = new BrowserWindow({
 		show: false,
-		title: typeof name === 'string' ? name.slice(0, 120) : 'Namzu',
+		title: typeof name === 'string' ? name.slice(0, 120) : brandName(),
 		webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
 	})
 	try {

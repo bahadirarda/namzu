@@ -23,3 +23,24 @@ it('uses the app font, with the embedded face when one is given', () => {
 		'src:url("data:font/woff2;base64,AAAA")',
 	)
 })
+
+it('says the brand name in its title and its hint, and Namzu without a brand', async () => {
+	const { setBrandForTest } = await import('./brand.js')
+	expect(quickEntryPage()).toContain('placeholder="Ask Namzu something, then press Enter"')
+	setBrandForTest({
+		productName: 'DT Harness',
+		shortName: 'DT Harness',
+		agentName: 'DT Harness',
+		tenant: 'DT Harness',
+		trust: 'unverified',
+		source: 'local',
+	} as never)
+	try {
+		const page = quickEntryPage()
+		expect(page).toContain('<title>DT Harness Quick Entry</title>')
+		expect(page).toContain('placeholder="Ask DT Harness something, then press Enter"')
+		expect(page).not.toContain('Namzu')
+	} finally {
+		setBrandForTest(null)
+	}
+})
