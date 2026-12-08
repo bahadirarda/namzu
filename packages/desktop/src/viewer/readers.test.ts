@@ -26,6 +26,22 @@ const sheetFile = (name: string) =>
 		readFileSync(fileURLToPath(new URL(`./__fixtures__/sheets/${name}`, import.meta.url))),
 	)
 
+/** Rewrites the uncompressed size a package's central directory declares for one entry. */
+function declareUncompressedSize(bytes: Uint8Array, name: string, size: number): void {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+	const wanted = new TextEncoder().encode(name)
+	for (let at = 0; at + 46 <= bytes.length; at += 1) {
+		if (view.getUint32(at, true) !== 0x02014b50) continue
+		const nameLength = view.getUint16(at + 28, true)
+		const found = bytes.subarray(at + 46, at + 46 + nameLength)
+		if (found.length === wanted.length && found.every((byte, i) => byte === wanted[i])) {
+			view.setUint32(at + 24, size, true)
+			return
+		}
+	}
+	throw new Error(`no central directory entry for ${name}`)
+}
+
 /** A one-sheet workbook whose sheet XML is the text given. */
 async function oneSheet(sheetXml: string, extra: Record<string, string> = {}): Promise<Uint8Array> {
 	const zip = new JSZip()
@@ -183,9 +199,12 @@ describe('the spreadsheet reader', () => {
 	})
 
 	it('refuses a part that unpacks far larger than the package is', async () => {
-		const bytes = await oneSheet('<worksheet/>', {
-			'xl/big.bin': '\0'.repeat(65 * 1024 * 1024),
-		})
+		// The reader judges a part by the size its header declares, before it
+		// unpacks anything. So the fixture only has to declare a huge size: a
+		// small part whose central-directory header is rewritten, instead of
+		// deflating tens of megabytes just to throw them away.
+		const bytes = await oneSheet('<worksheet/>', { 'xl/big.bin': '\0'.repeat(1024) })
+		declareUncompressedSize(bytes, 'xl/big.bin', 65 * 1024 * 1024)
 		expect(bytes.length).toBeLessThan(200_000)
 		await expect(readXlsx(bytes, parse)).rejects.toBeInstanceOf(ViewerRefusal)
 	})
