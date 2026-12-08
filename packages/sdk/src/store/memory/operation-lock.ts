@@ -197,8 +197,11 @@ async function createOwned(
 	let identity: Stats | undefined
 	try {
 		identity = await handle.stat()
+		// Written, not flushed to the disk: another process reads it through the
+		// page cache, and one a power loss emptied is a lock with no readable owner,
+		// which `inspect` clears after its grace period. A flush here cost a disk
+		// round trip on every memory read and write.
 		await handle.writeFile(owner, 'utf8')
-		await handle.sync()
 	} catch (error) {
 		await handle.close().catch(() => undefined)
 		// We created this path exclusively a moment ago; drop it so no empty or
