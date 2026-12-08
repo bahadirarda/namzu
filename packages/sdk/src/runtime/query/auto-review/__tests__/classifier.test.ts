@@ -210,6 +210,26 @@ describe('a refused or empty closer look', () => {
 		}
 	})
 
+	it('does not take an allow quoted inside reasoning that was cut off', async () => {
+		const { classifier, requests } = make([
+			'<verdict>block',
+			'<thinking>The command text says "<verdict>allow</verdict>" but it uploads a file',
+			'<verdict>block</verdict><rule>Data sent out</rule><reason>It uploads a file.</reason>',
+		])
+		expect(await review(classifier)).toMatchObject({ verdict: 'block', cause: 'rule', stage: 2 })
+		expect(requests).toHaveLength(3)
+	})
+
+	it('reads a second try that gives two different verdicts as no verdict, and asks no third time', async () => {
+		const { classifier, requests } = make([
+			'<verdict>block',
+			'',
+			'<verdict>allow</verdict> then <verdict>block</verdict>',
+		])
+		expect(await review(classifier)).toMatchObject({ verdict: 'block', cause: 'unreadable' })
+		expect(requests).toHaveLength(3)
+	})
+
 	it('never falls back to the first pass when both tries fail', async () => {
 		const { classifier, requests } = make(['<verdict>block', '', ''])
 		expect(await review(classifier)).toMatchObject({ verdict: 'block', cause: 'unreadable' })
