@@ -130,6 +130,23 @@ export function judgeTyped(
 	}
 }
 
+/** A box's value after a send reads as the text that was sent (collapsed whitespace), and not as its hint. */
+export function showsText(
+	facts: { readonly role: string; readonly name: string },
+	value: string | undefined,
+	text: string,
+): boolean {
+	if (value === undefined || looksLikeHint({ ...facts, value })) return false
+	const wanted = squash(text)
+	return wanted.length > 0 && squash(value).includes(wanted)
+}
+
+/** A box still holds what it held before (or nothing, or only its hint): a send that did not arrive. */
+export function typedNothing(now: string | undefined, before: string | undefined): boolean {
+	const shown = squash(now ?? '')
+	return shown.length === 0 || shown === squash(before ?? '')
+}
+
 /** Two window handles ("0x2a" or a decimal) name the same window. */
 export function sameWindow(a: string, b: string): boolean {
 	const x = Number(a)

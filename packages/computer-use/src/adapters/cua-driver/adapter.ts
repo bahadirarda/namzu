@@ -79,6 +79,8 @@ import {
 	linesOf,
 	looksLikeHint,
 	sameWindow,
+	showsText,
+	typedNothing,
 } from './text-field.js'
 import {
 	type ParsedUiTree,
@@ -181,6 +183,13 @@ const CHOICE_ROLES = /^(ComboBox|List|ListBox)$/i
 const OBSERVE_WAITS_MS = [0, 80, 200, 450] as const
 /** expand and collapse: a first read after the click, and a second one this much later that must agree. */
 const EXPAND_WAITS_MS = [150, 450] as const
+
+/** Pauses (ms) before each re-read of a box after a paste key, while the text has not shown yet. */
+const PASTE_READ_WAITS_MS = [100, 250, 500, 1000] as const
+
+/** Why a typed fill is reported unverified where the driver does not say which control holds the focus. */
+const UNREAD_FOCUS =
+	'The driver does not report which control holds the focus, so it could not be confirmed that the box does.'
 /** Pauses (ms) before each read of a toggled control's own state: at once, then after a settle. */
 const TOGGLE_WAITS_MS = [0, 150, 450] as const
 /**
@@ -2198,6 +2207,8 @@ export class CuaDriverAdapter implements Adapter {
 			'The box could not be filled by typing either. Click it in a window screenshot and use type_text, or use the browser tool for a web page.'
 		let how = 'Typed into the box.'
 		let restored = true
+		// Whether the box itself holds the focus: 'box', or 'unknown' where the driver does not say.
+		let focus: 'box' | 'unknown' | undefined
 		const ran = await this.inForeground(ref, stale, instead, async (burst, at) => {
 			await burst.checkpoint()
 			await this.callTool(
@@ -2207,27 +2218,48 @@ export class CuaDriverAdapter implements Adapter {
 				at.uiRef,
 			)
 			await burst.checkpoint()
-			// Keys go only to the window the box is in: checked before every send, and an
-			// unreadable front window counts as not confirmed. If focus is elsewhere, nothing more is typed.
+			// Keys go only to the window the box is in, and to the box itself: both are checked before every
+			// send. An unreadable front window counts as not confirmed. If focus is elsewhere, nothing more is typed.
 			const mine = windowIdOf(at.facts.hwnd)
 			let sent = false
+			const stopped = (detail: string, partial: string): UiActResult => ({
+				ok: false,
+				delivery: sent ? 'delivered_unverified' : 'not_delivered',
+				retrySafety: sent ? 'unsafe' : 'safe',
+				detail: sent ? partial : detail,
+			})
 			const away = async (): Promise<UiActResult | undefined> => {
-				if (!burst.front) return undefined
-				const front = await burst.front()
-				if (front !== undefined && sameWindow(front, mine)) return undefined
-				return {
-					ok: false,
-					delivery: sent ? 'delivered_unverified' : 'not_delivered',
-					retrySafety: sent ? 'unsafe' : 'safe',
-					detail: sent
-						? "the focus left the box's window part-way, so typing stopped and only part of the text may have been entered. Look at the window before trying again."
-						: "the focus is not in the box's window after clicking it, so nothing was typed. Bring the window to the front and try again.",
+				if (burst.front) {
+					const front = await burst.front()
+					if (front === undefined || !sameWindow(front, mine))
+						return stopped(
+							"the focus is not in the box's window after clicking it, so nothing was typed. Bring the window to the front and try again.",
+							"the focus left the box's window part-way, so typing stopped and only part of the text may have been entered. Look at the window before trying again.",
+						)
 				}
+				const now = await this.focusOn(at.facts)
+				if (focus === undefined && now !== 'elsewhere') focus = now
+				if (now === 'elsewhere' || (focus === 'box' && now !== 'box'))
+					return stopped(
+						"another control in the box's window holds the focus after clicking the box, so nothing was typed. Click the box in a window screenshot and use type_text.",
+						'the focus left the box part-way, so typing stopped and only part of the text may have been entered. Look at the window before trying again.',
+					)
+				return undefined
 			}
 			const stray = await away()
 			if (stray) return stray
-			// What is there is replaced, as set_value would.
-			await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'a'] })
+			if (focus === 'box') {
+				// What is there is replaced, as set_value would.
+				await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'a'] })
+			} else if (text.length === 0) {
+				// Select-all and delete need the focus to be the box's own, and it cannot be read.
+				return {
+					ok: false,
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail: `${UNREAD_FOCUS} It was not cleared, because select-all and delete would go to whatever holds the focus. Clear it yourself in the window.`,
+				}
+			}
 			sent = true
 			await burst.checkpoint()
 			if (text.length === 0) {
@@ -2241,6 +2273,7 @@ export class CuaDriverAdapter implements Adapter {
 			const kept =
 				text.length >= PASTE_FROM || /[\r\n]/.test(text) ? await this.stashClipboard() : undefined
 			if (kept) {
+				let landed = false
 				try {
 					await this.callTool('clipboard_write', { text })
 					pasted = true
@@ -2249,13 +2282,26 @@ export class CuaDriverAdapter implements Adapter {
 					if (gone) return gone
 					await this.callTool('hotkey', { ...at.scope, keys: ['ctrl', 'v'] })
 					how = 'Pasted into the box.'
+					// A rich editor may read the clipboard after the key: it is put back only once the text shows.
+					landed = await this.pasteShows(at.facts, text)
 				} catch (error) {
 					// A clipboard the driver may not write is not a reason to give up: the text is typed.
 					if (!(error instanceof McpToolError) || pasted) throw error
 				} finally {
 					if (pasted) restored = await this.putClipboardBack(kept.text)
 				}
-				if (pasted) return undefined
+				if (pasted && landed) return undefined
+				if (pasted) {
+					const now = await this.readBack(at.facts)
+					if (!now || !typedNothing(now.value, at.facts.value))
+						return {
+							ok: false,
+							delivery: 'delivered_unverified',
+							retrySafety: 'unsafe',
+							detail: `The text was pasted but the box did not show it, and it now holds something else, so it was not typed again.${restored ? '' : ' The clipboard could not be put back.'} Look at the window before trying again.`,
+						}
+					how = 'The paste did not show in the box, so the text was typed.'
+				}
 			}
 			const lines = linesOf(text)
 			for (const [index, line] of lines.entries()) {
@@ -2282,6 +2328,15 @@ export class CuaDriverAdapter implements Adapter {
 			: 'The box has no value to set, so it was filled by typing instead.'
 		const said = `${cause} ${how}${restored ? '' : ' The clipboard could not be put back.'}`
 		const judged = judgeTyped(facts, text, await this.readBack(facts), said)
+		if (focus === 'unknown')
+			return {
+				...judged,
+				ok: true,
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail:
+					`${judged.detail ?? ''} ${UNREAD_FOCUS} The text was typed at the caret after clicking the box, not replacing what was there, so it is not verified.`.trim(),
+			}
 		if (note)
 			return {
 				...judged,
@@ -2292,6 +2347,36 @@ export class CuaDriverAdapter implements Adapter {
 		return judged.delivery === 'delivered_verified'
 			? { ...judged, detail: `${judged.detail ?? ''} ${foregroundNote(outcome)}`.trim() }
 			: judged
+	}
+
+	/**
+	 * Which control holds the focus in the box's window, from a fresh read: 'box' when it is the box, 'elsewhere'
+	 * when another control is flagged focused, 'unknown' when the driver flags none or the box is not found.
+	 */
+	private async focusOn(box: UiRefEntry): Promise<'box' | 'elsewhere' | 'unknown'> {
+		try {
+			const target = { hwnd: box.hwnd, pid: box.pid }
+			const read = await this.readWindowTree(target, {})
+			const found = locate(box, read.tree, { actionable: false })
+			this.bindRead(target, read, { shown: new Set(), regions: new Set() })
+			const focused = read.tree.nodes.filter((node) => node.element.states?.includes('focused'))
+			if (focused.length === 0 || found.kind !== 'found') return 'unknown'
+			return focused.some((node) => pathKey(node.path) === pathKey(found.node.path))
+				? 'box'
+				: 'elsewhere'
+		} catch {
+			return 'unknown'
+		}
+	}
+
+	/** After a paste key: re-read the box a bounded number of times, each after a pause, until it shows the text. */
+	private async pasteShows(box: UiRefEntry, text: string): Promise<boolean> {
+		for (const wait of PASTE_READ_WAITS_MS) {
+			await this.settle(wait)
+			const now = await this.readBack(box)
+			if (now && showsText(box, now.value, text)) return true
+		}
+		return false
 	}
 
 	/** The clipboard's text, so a paste can put it back; undefined where it is not text or the driver cannot read it. */

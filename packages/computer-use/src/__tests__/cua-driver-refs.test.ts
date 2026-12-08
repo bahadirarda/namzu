@@ -42,6 +42,7 @@ function window(
 		foreground?: CuaDriverAdapterOptions['foreground']
 		a11y?: CuaDriverAdapterOptions['a11y']
 		selectedText?: string
+		settle?: (ms: number) => Promise<void>
 	} = {},
 ) {
 	const state = {
@@ -197,7 +198,7 @@ function window(
 		spawnProcess: spawner.spawnProcess,
 		requestTimeoutMs: 1_000,
 		startTimeoutMs: 1_000,
-		settle: async () => undefined,
+		settle: options.settle ?? (async () => undefined),
 		now: () => state.clock,
 		...(options.foreground ? { foreground: options.foreground } : {}),
 		...(options.a11y ? { a11y: options.a11y } : {}),
@@ -1301,11 +1302,12 @@ describe('filling a text box the value call did not change', () => {
 				value: await burst({ checkpoint: async () => undefined, ...(front ? { front } : {}) }),
 			}),
 		}) as unknown as CuaDriverAdapterOptions['foreground']
-	const composer = (label = 'Message', value = 'Type a message\n'): Node => ({
+	const composer = (label = 'Message', value = 'Type a message\n', focused = true): Node => ({
 		role: 'Edit',
 		label,
 		actions: ['set_value'],
 		value,
+		...(focused ? { focused: true } : {}),
 	})
 	const names = (calls: ToolCall[]): string[] =>
 		calls
@@ -1532,6 +1534,136 @@ describe('filling a text box the value call did not change', () => {
 		expect(outcome.detail).toMatch(/type_text/)
 		expect(names(w.calls)).toEqual(['set_value'])
 		await w.adapter.dispose()
+	})
+
+	it('types nothing when another control in the window holds the focus', async () => {
+		const box = composer('Message', 'Type a message\n', false)
+		const other: Node = { role: 'Edit', label: 'Search', actions: ['set_value'], focused: true }
+		const w = window(page(box, other), { foreground: ladder(async () => '0x64') })
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(outcome.detail).toMatch(/another control/)
+		expect(names(w.calls)).toEqual(['set_value', 'click'])
+		await w.adapter.dispose()
+	})
+
+	it('stops when the focus moves to another control part-way', async () => {
+		const box = composer()
+		const other: Node = { role: 'Edit', label: 'Search', actions: ['set_value'] }
+		const w = window(page(box, other), {
+			foreground: ladder(async () => '0x64'),
+			onTool: (call) => {
+				if (call.name === 'hotkey') {
+					box.focused = false
+					other.focused = true
+				}
+			},
+		})
+		const outcome = await act(w, 'first\nsecond')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'delivered_unverified' })
+		expect(outcome.detail).toMatch(/focus left the box/)
+		expect(w.calls.filter((call) => call.name === 'type_text')).toHaveLength(0)
+		await w.adapter.dispose()
+	})
+
+	it('does not select all where the focus cannot be read: it types at the caret and says unverified', async () => {
+		const box = composer('Message', 'Type a message\n', false)
+		const w = window(page(box), {
+			foreground: ladder(async () => '0x64'),
+			onTool: (call) => {
+				if (call.name === 'type_text') box.value = String(call.arguments.text)
+			},
+		})
+		const outcome = await act(w, 'hello')
+		expect(outcome).toMatchObject({
+			ok: true,
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+		expect(outcome.detail).toMatch(/does not report which control holds the focus/)
+		expect(keys(w.calls)).toEqual([])
+		expect(names(w.calls)).toEqual(['set_value', 'click', 'type_text'])
+		await w.adapter.dispose()
+	})
+
+	it('does not clear a box by select-all and delete where the focus cannot be read', async () => {
+		const w = window(page(composer('Message', 'old text', false)), {
+			foreground: ladder(async () => '0x64'),
+		})
+		const outcome = await act(w, '')
+		expect(outcome).toMatchObject({ ok: false, delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(names(w.calls)).toEqual(['set_value', 'click'])
+		await w.adapter.dispose()
+	})
+
+	describe('a paste a rich editor reads late', () => {
+		const long = 'long text. '.repeat(60)
+		const copied = 'what the person copied'
+		const setup = (landsAfter: number | undefined, otherwise?: string) => {
+			const box = composer()
+			const written: string[] = []
+			const order: string[] = []
+			let pasteKey = false
+			let waits = 0
+			const w = window(page(box), {
+				foreground: ladder(),
+				settle: async () => {
+					if (!pasteKey) return
+					waits += 1
+					if (landsAfter !== undefined && waits >= landsAfter) box.value = long
+					else if (otherwise !== undefined) box.value = otherwise
+				},
+				answer: (call) =>
+					call.name === 'clipboard_read'
+						? toolResult({ content_kind: 'text', text: copied })
+						: undefined,
+				onTool: (call) => {
+					if (call.name === 'clipboard_write') {
+						written.push(String(call.arguments.text))
+						order.push(`write:${written.length}`)
+					}
+					if (call.name === 'hotkey' && (call.arguments.keys as string[]).includes('v'))
+						pasteKey = true
+					if (call.name === 'type_text') box.value = String(call.arguments.text)
+				},
+			})
+			return { w, written, order, waits: () => waits }
+		}
+
+		it('keeps the clipboard until the text shows, re-reading the box', async () => {
+			const t = setup(3)
+			const outcome = await act(t.w, long)
+			expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+			expect(t.waits()).toBe(3)
+			expect(t.written).toEqual([long, copied])
+			expect(names(t.w.calls)).not.toContain('type_text')
+			await t.w.adapter.dispose()
+		})
+
+		it('types the text once when the paste never arrived and the box is unchanged', async () => {
+			const t = setup(undefined)
+			const outcome = await act(t.w, long)
+			expect(outcome).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+			expect(t.waits()).toBe(4)
+			expect(t.written).toEqual([long, copied])
+			expect(t.w.calls.filter((call) => call.name === 'type_text')).toHaveLength(1)
+			expect(outcome.detail).toMatch(/paste did not show/)
+			await t.w.adapter.dispose()
+		})
+
+		it('does not type a second time when the box holds something else, and reports not verified', async () => {
+			const t = setup(undefined, 'something else')
+			const outcome = await act(t.w, long)
+			expect(outcome).toMatchObject({
+				ok: false,
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+			})
+			expect(outcome.detail).toMatch(/not typed again/)
+			expect(t.written).toEqual([long, copied])
+			expect(names(t.w.calls)).not.toContain('type_text')
+			await t.w.adapter.dispose()
+		})
 	})
 
 	it('clears a box with select-all and delete', async () => {
