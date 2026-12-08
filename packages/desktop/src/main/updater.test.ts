@@ -19,6 +19,7 @@ import {
 	installerCanStage,
 	installerLeftOldFiles,
 	layoutApplyFailed,
+	layoutSwitchNotDone,
 	restartNoticeMs,
 	uiBlockers,
 	updateFailureClass,
@@ -677,6 +678,38 @@ describe('the hand-over to the installer', () => {
 			error: installerLeftOldFiles,
 		})
 		expect(records).toEqual(['update_failed'])
+	})
+
+	it('says the old version was running, not a locked file, for a layout switch that did not happen', () => {
+		const { controller } = build({ layout: true, failedAttempt: { to: '2.0.0' } })
+		expect(controller.state).toEqual({
+			status: 'ready',
+			version: '2.0.0',
+			error: layoutSwitchNotDone,
+		})
+		expect(layoutSwitchNotDone).not.toMatch(/other Namzu windows/)
+	})
+
+	it('hands over the version it fetched again, not the one the failed attempt remembers', async () => {
+		const swapped: string[] = []
+		const { updater, controller } = build({
+			layout: true,
+			failedAttempt: { to: '2.0.0' },
+			stage: async () => ({ ok: true }),
+			swap: async (version) => {
+				swapped.push(version)
+				return 'started'
+			},
+			quit: () => undefined,
+		})
+		updater.downloadUpdate = () => {
+			updater.downloads += 1
+			updater.emit('update-downloaded', { version: '2.0.5' })
+			return Promise.resolve()
+		}
+		controller.start()
+		expect(await controller.install()).toEqual({ ok: true })
+		expect(swapped).toEqual(['2.0.5'])
 	})
 
 	it('shows no error when the last attempt reached its version', () => {

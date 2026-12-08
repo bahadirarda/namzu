@@ -197,6 +197,9 @@ runner (only `schedule service install` makes one), so the scenario starts the s
 starts the current version's service. The smoke hook keeps its request file until the app has answered it (it is asked again while no update is
 ready), and `rollback-crash` ends the new version at its start, after checking its trial is still on. The runs keep
 `launcher.ndjson` and `update-blocked.json` with their other files.
+`older-stuck-then-plain-start` is the way out for an install whose running version is too old to end its own background
+service: the next version is staged, the switch is refused, then every process of the install is ended and Namzu is started
+the plain way; the launcher finds the staged version whole and nothing running, and switches by itself.
 
 ## Not built
 

@@ -53,7 +53,7 @@ describe('a quoted here-document message to git or gh', () => {
 				expect(readSendLine(line, dialect)).toEqual({ visible: null, unread: null })
 			})
 		}
-		it(`still has what the line writes and runs judged as before (${dialect})`, () => {
+		it(`reads what the line writes and stages as the same line with a plain message (${dialect})`, () => {
 			for (const { reader, plain } of READERS.filter((r) => r.name.startsWith('git commit -F'))) {
 				const heredoc = readSendLine(
 					`${WRITES}${reader} <<'EOF'\nfix: a change\nEOF${STATUS}`,
@@ -61,7 +61,8 @@ describe('a quoted here-document message to git or gh', () => {
 				)
 				const without = readSendLine(`${WRITES}${plain}${STATUS}`, dialect)
 				expect(heredoc).toEqual(without)
-				expect(heredoc.unread).not.toBeNull()
+				// A line that never names the CLI and only writes, stages, commits and prints is not asked about.
+				expect(heredoc).toEqual({ visible: null, unread: null })
 			}
 		})
 		it(`does not let a message mentioning the CLI turn a question into a refusal (${dialect})`, () => {
