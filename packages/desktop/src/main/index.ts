@@ -1356,6 +1356,23 @@ const projectPause = new ProjectPauseStore(
 	(error, operation) =>
 		diagnostics.record('ipc_failed', { operation: `projectPause.${operation}`, error }),
 )
+/**
+ * How long an engine may sit unused before it is put to sleep. Tests set `NAMZU_DESKTOP_ENGINE_IDLE_MS`
+ * to a few seconds; a person's app always uses the defaults.
+ */
+function engineSleepFromEnvironment(): { idleMs?: number; minIdleMs?: number } | undefined {
+	const idleMs = Number(process.env.NAMZU_DESKTOP_ENGINE_IDLE_MS)
+	if (!Number.isFinite(idleMs) || idleMs <= 0) return undefined
+	return { idleMs, minIdleMs: idleMs }
+}
+const sleepLookEveryMs = Math.max(
+	200,
+	Math.min(30_000, (Number(process.env.NAMZU_DESKTOP_ENGINE_IDLE_MS) || 60_000) / 2),
+)
+
+/** Whether a project has a terminal tab; set once the terminals exist, which need the operator first. */
+let terminalTabsOpen: (projectId: string) => boolean = () => false
+
 const operator = new Operator(
 	command,
 	(event: DesktopEvent) => {
@@ -1452,6 +1469,8 @@ const operator = new Operator(
 			},
 		},
 		autoReconnect: true,
+		terminalsOpen: (projectId: string): boolean => terminalTabsOpen(projectId),
+		engineSleep: engineSleepFromEnvironment(),
 		// Background runs of scheduled tasks are on unless the person turned them off.
 		scheduleBackground: {
 			// A test copy never installs an operating-system service on its own.
@@ -2166,6 +2185,7 @@ const terminals = new TerminalHub({
 	onError: (error, operation) => diagnostics.record('ipc_failed', { operation, error }),
 	onEnd: (info) => void engineUpdates.terminalEnded(info),
 })
+terminalTabsOpen = (projectId) => terminals.list().some((tab) => tab.projectId === projectId)
 const dataFolders = (): Record<DataFolderKind, string> => ({
 	app: app.getPath('userData'),
 	namzu: namzuHome(),
@@ -5616,18 +5636,16 @@ void app
 				...legacyPaths,
 			]),
 		]
-		const restorePaths = [
-			...new Set([
-				...operator.restoredProjectPaths(
-					[
-						...tabs,
-						...saved.flatMap((item) => item.closedTabs?.map((tab) => tab.conversationId) ?? []),
-					],
-					terminals.list().map((tab) => tab.projectId),
-				),
-				...priorPaths,
-			]),
-		]
+		const openPaths = operator.restoredProjectPaths(
+			[
+				...tabs,
+				...saved.flatMap((item) => item.closedTabs?.map((tab) => tab.conversationId) ?? []),
+			],
+			terminals.list().map((tab) => tab.projectId),
+		)
+		const restorePaths = [...new Set([...openPaths, ...priorPaths])]
+		// Only these are being looked at; the others are opened to be listed and then sleep.
+		const looking = new Set(openPaths)
 		// Told before any window can ask, so no first read sees "no projects" for a folder that
 		// is only waiting its turn.
 		operator.expectProjects(restorePaths)
@@ -5640,6 +5658,7 @@ void app
 			open: async (path) => {
 				await operator.openProject(path)
 				await operator.stopIfPaused(path)
+				if (!looking.has(path)) await operator.settleRestoredProject(path)
 				recordOnce('engine_ready')
 				removeInstallLeftoversOnce()
 			},
@@ -5647,6 +5666,7 @@ void app
 			failed: (error) => diagnostics.record('project_restore_failed', { error }),
 		})
 		canOpenMainWindow = true
+		operator.startEngineSleeper(sleepLookEveryMs)
 		// Every window is made first and they load side by side; each is shown as soon as it paints.
 		if (saved.length)
 			await Promise.all(saved.map((layout) => createWindow(layout.id, layout.bounds)))

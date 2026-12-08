@@ -672,3 +672,93 @@ describe('a request the engine takes long to answer', () => {
 		expect(events).toEqual([])
 	})
 })
+describe('an engine put to sleep', () => {
+	const alive = (pid: number) => {
+		try {
+			process.kill(pid, 0)
+			return true
+		} catch {
+			return false
+		}
+	}
+	it('stops its process without telling anyone it closed, and starts again for the next request', async () => {
+		const runtime = client()
+		const closed = vi.fn()
+		runtime.on('closed', closed)
+		await runtime.start()
+		const first = (await runtime.request('test/pid')) as number
+		expect(await runtime.sleep()).toBe(true)
+		expect(runtime.isSleeping()).toBe(true)
+		expect(alive(first)).toBe(false)
+		expect(closed).not.toHaveBeenCalled()
+		const second = (await runtime.request('test/pid')) as number
+		expect(second).not.toBe(first)
+		expect(alive(second)).toBe(true)
+		expect(runtime.isSleeping()).toBe(false)
+		expect(closed).not.toHaveBeenCalled()
+		expect(await runtime.request('test/echo')).toBe('Türkçe 🧪')
+	})
+	it('runs the wake step before the request that woke it, and that step does not wait for itself', async () => {
+		const runtime = client()
+		const order: string[] = []
+		runtime.onWake(async () => {
+			order.push('wake')
+			await runtime.request('test/echo')
+			order.push('wake done')
+		})
+		await runtime.start()
+		await runtime.sleep()
+		const first = runtime.request('test/pid').then(() => order.push('first'))
+		const second = runtime.request('test/pid').then(() => order.push('second'))
+		await Promise.all([first, second])
+		expect(order.slice(0, 2)).toEqual(['wake', 'wake done'])
+		expect(order.slice(2).sort()).toEqual(['first', 'second'])
+	})
+	it('is refused while a request is open, so nothing in flight is cut off', async () => {
+		const runtime = client()
+		await runtime.start()
+		const open = runtime.request('test/wait', {}, 0).catch(() => undefined)
+		expect(await runtime.sleep()).toBe(false)
+		expect(runtime.isSleeping()).toBe(false)
+		expect(runtime.pendingCount()).toBe(1)
+		await runtime.close()
+		await open
+	})
+	it('stays down when it is closed while asleep', async () => {
+		const runtime = client()
+		await runtime.start()
+		await runtime.sleep()
+		await runtime.close()
+		expect(runtime.isSleeping()).toBe(false)
+		await expect(runtime.request('test/pid')).rejects.toBeInstanceOf(ExpectedRuntimeCloseError)
+	})
+	it('tells everyone it closed when it cannot be woken', async () => {
+		const runtime = client()
+		await runtime.start()
+		await runtime.sleep()
+		const closed = vi.fn()
+		runtime.on('closed', closed)
+		;(runtime as unknown as { command: { program: string } }).command.program = join(
+			tmpdir(),
+			'namzu-no-such-engine-program',
+		)
+		await expect(runtime.request('test/pid')).rejects.toThrow()
+		expect(closed).toHaveBeenCalledTimes(1)
+		expect(runtime.isSleeping()).toBe(false)
+	})
+	it('counts what the person does as use, and passive background reads as none', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		try {
+			const runtime = client()
+			await runtime.start()
+			const started = runtime.lastActivityAt()
+			vi.setSystemTime(Date.now() + 120_000)
+			await runtime.request('namzu/jobs/list', { sessionId: 'x' })
+			expect(runtime.lastActivityAt()).toBe(started)
+			await runtime.request('test/pid')
+			expect(runtime.lastActivityAt()).toBeGreaterThan(started + 100_000)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+})
