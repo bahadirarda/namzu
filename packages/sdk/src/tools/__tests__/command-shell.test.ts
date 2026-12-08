@@ -117,14 +117,14 @@ describe('resolution', () => {
 	it('recognizes explicit Windows POSIX interpreter paths without selecting WSL automatically', () => {
 		expect(
 			findCommandShell({
-				...probe([]),
+				...probe(['C:\\Program Files\\Git\\bin\\bash.exe']),
 				platform: 'win32',
 				env: { NAMZU_BASH_SHELL: 'C:\\Program Files\\Git\\bin\\bash.exe' },
 			}).dialect,
 		).toBe('bash')
 		expect(
 			findCommandShell({
-				...probe([]),
+				...probe(['C:\\tools\\sh.exe']),
 				platform: 'win32',
 				env: { NAMZU_BASH_SHELL: 'C:\\tools\\sh.exe' },
 			}).dialect,

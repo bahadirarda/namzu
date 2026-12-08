@@ -20,7 +20,7 @@ import type { MonitorWebSocketTarget } from '../../types/tool/index.js'
 import {
 	bashToolDialect,
 	hostCommandShell,
-	isWindowsBash,
+	isWindowsPosixShell,
 	rewriteWindowsNullRedirect,
 } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
@@ -96,7 +96,7 @@ const inputSchema = z
 			// Same rewrite as `bash`, for the same reason: the rules read the line a
 			// shell will run.
 			.transform((command) =>
-				isWindowsBash(hostCommandShell()) ? rewriteWindowsNullRedirect(command) : command,
+				isWindowsPosixShell(hostCommandShell()) ? rewriteWindowsNullRedirect(command) : command,
 			)
 			.optional()
 			.describe(

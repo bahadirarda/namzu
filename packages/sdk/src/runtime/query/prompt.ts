@@ -5,7 +5,7 @@ import {
 	type PromptContributionRegistry,
 	SKILLS_CONTRIBUTION_ID,
 } from '../../prompt/contributions.js'
-import { isWindowsBash } from '../../tools/command-shell.js'
+import { isWindowsShell } from '../../tools/command-shell.js'
 import type { ToolManager } from '../../toolsets/manager.js'
 import type { AgentRuntimeContext } from '../../types/agent/base.js'
 import type { AgentContextLevel } from '../../types/agent/factory.js'
@@ -136,12 +136,17 @@ function buildShellContext(config: PromptBuilderConfig): string | undefined {
 		)
 			continue
 		const dialect = tool.commandDialect({ sandboxed: config.sandboxed === true })
-		// Git Bash on a Windows host is named, so the line does not read as the
-		// Linux shell it is not. The syntax rules are in the tool's description.
-		const gitBash = !config.sandboxed && dialect === 'bash' && isWindowsBash()
-		lines.push(
-			`Execution shell for ${name}: ${dialect}${config.sandboxed ? ' (sandbox guest)' : gitBash ? ' (Git Bash on Windows, host)' : ' (host)'}.`,
-		)
+		// Git Bash and Git's sh on a Windows host are named, so the line does not read as
+		// the Linux shell it is not. The syntax rules are in the tool's description.
+		const onWindows = !config.sandboxed && isWindowsShell()
+		const where = config.sandboxed
+			? ' (sandbox guest)'
+			: onWindows && dialect === 'bash'
+				? ' (Git Bash on Windows, host)'
+				: onWindows && dialect === 'sh'
+					? " (Git's sh on Windows, host)"
+					: ' (host)'
+		lines.push(`Execution shell for ${name}: ${dialect}${where}.`)
 		if (dialect === 'cmd')
 			lines.push(
 				'Use native Windows CMD command syntax. Single quotes do not quote arguments; backslashes do not escape shell operators. PowerShell syntax requires explicitly invoking PowerShell. Command-specific automatic permission grants are unavailable; an exact-call review may be required.',
