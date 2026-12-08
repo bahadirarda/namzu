@@ -948,12 +948,12 @@ export class Operator {
 			projectFolders?: ProjectFolderMover
 			/** The folders a project carries besides its own; the engine is told them for new conversations. */
 			extraFolders?: (path: string) => string[]
+			/** `NAMZU_HOME`: where a conversation with no project keeps its own folder. */
+			namzuHome?: () => string
 			/**
 			 * The folder, out of the ones the project was given, a conversation's next prompt is told
 			 * to work in: the one the person chose for it, or the project's default for its first.
 			 */
-			/** `NAMZU_HOME`: where a conversation with no project keeps its own folder. */
-			namzuHome?: () => string
 			conversationFolders?: {
 				forPrompt(projectId: string, sessionId: string, first: boolean): string | undefined
 			}
