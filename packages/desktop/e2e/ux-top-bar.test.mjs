@@ -124,7 +124,8 @@ test("column is 768 px at most, and the bar holds at 960 px with a long title", 
 			const readFit = () => w.page.evaluate(() => {
 				const header = document.querySelector(".workspace-conversation-header");
 				const inner = document.querySelector(".conversation-bar");
-				const buttons = [...document.querySelectorAll(".conversation-bar-buttons button")];
+				// A folded button is display:none and has no box: only the ones a person can see count.
+				const buttons = [...document.querySelectorAll(".conversation-bar-buttons button")].filter((b) => b.getBoundingClientRect().width > 0);
 				const limit = inner.getBoundingClientRect().right + 1;
 				return {
 					wrapped: header.getBoundingClientRect().height,
@@ -140,6 +141,23 @@ test("column is 768 px at most, and the bar holds at 960 px with a long title", 
 				};
 			});
 			await expect.poll(async () => (await readFit()).outside).toBe(0);
+			// The window reaches its size before the layout does (the column animates to its new width), so
+			// wait for the bar to rest, then require it to stay put: every frame of a further read must
+			// agree, so buttons that fold and unfold again while the window holds still fail here.
+			const readFrames = () => w.page.evaluate(() => new Promise((resolve) => {
+				const reads = [];
+				const bar = document.querySelector(".conversation-bar");
+				const tick = () => {
+					const buttons = [...document.querySelectorAll(".conversation-bar-buttons button")].filter((b) => b.getBoundingClientRect().width > 0);
+					reads.push(`${Math.round(bar.getBoundingClientRect().width)}|${buttons.map((b) => b.getAttribute("aria-label")).join(",")}|${Math.round(buttons[0].getBoundingClientRect().left)}`);
+					if (reads.length < 6) requestAnimationFrame(tick);
+					else resolve(reads);
+				};
+				tick();
+			}));
+			await expect.poll(async () => new Set(await readFrames()).size, { timeout: T }).toBe(1);
+			const frames = await readFrames();
+			assert.equal(new Set(frames).size, 1, `layout is the same on every frame at ${width}: ${[...new Set(frames)].join(" / ")}`);
 			const fit = await readFit();
 			assert.equal(fit.wrapped, 36, `bar stays 36 px at ${width}`);
 			assert.equal(fit.clipped, false, `nothing clipped at ${width}`);

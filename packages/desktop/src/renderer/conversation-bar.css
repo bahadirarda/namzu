@@ -178,6 +178,13 @@
 		display: none;
 	}
 }
+/* The pane buttons fold into View options below PANE_FOLD_WIDTH (conversation-bar.tsx): in CSS, so the
+   frame that narrows the bar has them gone already. Before a conversation starts there is no View options. */
+@container conversation-bar (max-width: 327.98px) {
+	.pane-buttons[data-started] .pane-button-foldable {
+		display: none;
+	}
+}
 /* Keep room for the pane buttons and kept drafts before the panes move into View options. */
 @container conversation-bar (max-width: 380px) {
 	.conversation-bar-title {
