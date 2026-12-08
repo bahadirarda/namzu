@@ -329,6 +329,8 @@ export class WorkflowRuntime {
 		const resume = options.resume
 		let latch = false
 		const seenContent = new Map<string, number>()
+		// Row titles made from prompts, so two agents whose prompts open alike are told apart.
+		const madeLabels = new Map<string, number>()
 		const phases = new PhaseRegistry()
 		const agents = new Map<number, AgentRecord>()
 		const inFlight = new Set<Promise<unknown>>()
@@ -619,7 +621,13 @@ export class WorkflowRuntime {
 			const queuedAt = now()
 			const agent: AgentRecord = {
 				index,
-				label: readableAgentLabel(call.label, call.prompt, index),
+				label: (() => {
+					const given = readableAgentLabel(call.label, call.prompt, index)
+					if (given === call.label) return given
+					const seen = (madeLabels.get(given) ?? 0) + 1
+					madeLabels.set(given, seen)
+					return seen === 1 ? given : `${given} ${seen}`
+				})(),
 				prompt: call.prompt,
 				...(phase ? { phaseIndex: phase.index, phaseTitle: phase.title } : {}),
 				...(call.agentType !== undefined ? { agentType: call.agentType } : {}),

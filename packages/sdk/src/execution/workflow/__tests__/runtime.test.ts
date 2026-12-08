@@ -231,6 +231,16 @@ describe('parallel and pipeline', () => {
 		expect(labels.some((label) => /^Agent \d+$/u.test(label))).toBe(true)
 	})
 
+	it('tells apart unlabelled agents whose prompts open alike', async () => {
+		const { events } = await runScript(
+			`${META}await parallel([0, 1, 2].map((i) => () => agent('Use web search to study angle ' + i)))`,
+		)
+		const labels = agentEvents(events).map((e) => e.label)
+		expect(labels).toContain('Use web search to study')
+		expect(labels).toContain('Use web search to study 2')
+		expect(labels).toContain('Use web search to study 3')
+	})
+
 	it("replaces a label that is only a number with the prompt's first words", () => {
 		expect(readableAgentLabel('research:3', 'Study HTTP error contracts in depth', 3)).toBe(
 			'Study HTTP error contracts in',
