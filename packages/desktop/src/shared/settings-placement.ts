@@ -305,6 +305,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'sandbox.enabled',
 				'sandbox.allowEscape',
 				'sandbox.allowUnattendedEscape',
+				'sandbox.excludedCommands',
 				'sandbox.requireIsolation',
 				'sandbox.workspace',
 				'sandbox.teardownTimeoutMs',
