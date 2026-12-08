@@ -188,7 +188,8 @@ describe('history keyed by the journal turn', () => {
 			} as unknown as ToolDefinition,
 			store,
 		)
-		const ctx = { turnId: T1, log: () => {} } as unknown as ToolContext
+		// A sandboxed call is one the snapshot cannot cover, so the note is made.
+		const ctx = { turnId: T1, log: () => {}, sandbox: {} } as unknown as ToolContext
 		await shell.execute({}, ctx)
 		await edit(store, T1, a, 'v1')
 		// And once the turn has a manifest, a later call still lands in it.
