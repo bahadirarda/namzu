@@ -84,6 +84,8 @@ export interface DefineToolOptions<S extends z.ZodType> {
 	commandArgument?: string
 	/** The shell the command argument runs in; see {@link ToolDefinition.commandDialect}. */
 	commandDialect?: ToolDefinition['commandDialect']
+	/** The language the command argument is written in; see {@link ToolDefinition.commandLanguage}. */
+	commandLanguage?: ToolDefinition['commandLanguage']
 	/** The argument holding a filesystem path; see {@link ToolDefinition.pathArgument}. */
 	pathArgument?: string
 	/** Tools `search_tools` loads together with this one; see {@link ToolDefinition.loadsWith}. */
@@ -154,6 +156,7 @@ export function defineTool<S extends z.ZodType>(
 		...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
 		...(options.commandArgument !== undefined ? { commandArgument: options.commandArgument } : {}),
 		...(options.commandDialect !== undefined ? { commandDialect: options.commandDialect } : {}),
+		...(options.commandLanguage !== undefined ? { commandLanguage: options.commandLanguage } : {}),
 		...(options.pathArgument !== undefined ? { pathArgument: options.pathArgument } : {}),
 		...(options.loadsWith !== undefined && options.loadsWith.length > 0
 			? { loadsWith: options.loadsWith }

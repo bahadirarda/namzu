@@ -84,6 +84,7 @@ export function publicFacts(value: unknown): ToolFacts | undefined {
 				continued: flag(value.continued),
 				jobId: text(value.jobId),
 				timeLimitMs: count(value.timeLimitMs),
+				shell: value.shell === 'powershell' ? 'powershell' : undefined,
 			})
 		case 'read': {
 			const path = text(value.path)

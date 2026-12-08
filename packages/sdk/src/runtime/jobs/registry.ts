@@ -6,6 +6,10 @@ import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { isSignalablePid, killTree } from '../../process/kill-tree.js'
 import { describeSpawnFailure, spawnHostShell } from '../../tools/command-shell.js'
+import {
+	currentPowerShell,
+	wrapPowerShellScript,
+} from '../../tools/powershell-shell.js'
 import { scrubInheritedEnv } from '../../tools/env-scrub.js'
 import { withSafeGitConfig } from '../../tools/git-config-env.js'
 import { createHostOutputDecoder } from '../../tools/host-output.js'
@@ -275,12 +279,25 @@ export interface JobProcess {
 	terminate?(signal?: NodeJS.Signals): Promise<void>
 }
 
+/** The PowerShell a job runs in; refuses, like a spawn that failed, when the host has none. */
+function powershellForJob() {
+	const shell = currentPowerShell()
+	if (shell === undefined) throw new Error('PowerShell could not be started on this computer.')
+	return shell
+}
+
 export interface StartJobParams {
 	readonly owner: string
 	readonly command: string
 	/** A short label for a command that is not a monitor; see {@link BackgroundJob.description}. */
 	readonly description?: string
 	readonly workingDirectory: string
+	/**
+	 * Run the line in PowerShell, wrapped so its exit status is the command's own
+	 * (and without the folder-recording line a foreground call adds). Absent:
+	 * the host's `bash` shell. Ignored when `spawn` is given.
+	 */
+	readonly shell?: 'powershell'
 	readonly env?: Readonly<Record<string, string>>
 	/** Folders added to the END of the host shell's PATH (a plugin's `bin/`). Ignored when `spawn` is given. */
 	readonly pathDirs?: readonly string[]
@@ -923,22 +940,26 @@ export class BackgroundJobRegistry {
 		const started: JobProcess | JobSource = params.spawn
 			? params.spawn(host)
 			: {
-					child: spawnHostShell(params.command, {
-						cwd: params.workingDirectory,
-						// A background job and a monitor are git-capable shells like `bash`: the
-						// same settings, so a planted folder cannot get git to run its program.
-						env: withSafeGitConfig(
-							appendDirsToPath(
-								withNodeOnPath({ ...inherited.env, ...params.env }),
-								params.pathDirs ?? [],
+					child: spawnHostShell(
+						params.shell === 'powershell' ? wrapPowerShellScript(params.command) : params.command,
+						{
+							...(params.shell === 'powershell' ? { shell: powershellForJob() } : {}),
+							cwd: params.workingDirectory,
+							// A background job and a monitor are git-capable shells like `bash`: the
+							// same settings, so a planted folder cannot get git to run its program.
+							env: withSafeGitConfig(
+								appendDirsToPath(
+									withNodeOnPath({ ...inherited.env, ...params.env }),
+									params.pathDirs ?? [],
+								),
 							),
-						),
-						// `detached` makes the child the leader of its own process group
-						// off Windows, which is what `killTree` needs to reach the command
-						// and everything it forks rather than only the wrapping shell. See
-						// `process/kill-tree.ts`.
-						stdio: ['ignore', 'pipe', 'pipe'],
-					}),
+							// `detached` makes the child the leader of its own process group
+							// off Windows, which is what `killTree` needs to reach the command
+							// and everything it forks rather than only the wrapping shell. See
+							// `process/kill-tree.ts`.
+							stdio: ['ignore', 'pipe', 'pipe'],
+						},
+					),
 				}
 		const child = started.child
 		// Started, not adopted: this process stays the parent for the job's
@@ -1684,7 +1705,12 @@ export function bindOwner(
 		return job
 	}
 	const launch = (
-		params: { command: string; workingDirectory?: string; description?: string },
+		params: {
+			command: string
+			workingDirectory?: string
+			description?: string
+			shell?: 'powershell'
+		},
 		monitor?: StartJobParams['monitor'],
 	): BackgroundJob => {
 		const workingDirectory = params.workingDirectory ?? defaults.workingDirectory ?? process.cwd()
@@ -1694,6 +1720,7 @@ export function bindOwner(
 			owner,
 			command: params.command,
 			workingDirectory,
+			...(params.shell !== undefined ? { shell: params.shell } : {}),
 			...(!monitor && params.description !== undefined ? { description: params.description } : {}),
 			...(jobsFolder !== undefined ? { outputDirectory: jobsFolder } : {}),
 			...(defaults.env ? { env: defaults.env } : {}),
@@ -1714,8 +1741,14 @@ export function bindOwner(
 	const clampMonitorTimeout = (requested: number): number =>
 		Math.min(requested, defaults.monitorTimeoutCapMs ?? MONITOR_TIMEOUT_CAP_MS)
 	return {
-		start: (params: { command: string; workingDirectory?: string; description?: string }) =>
-			launch(params),
+		start: (params: {
+			command: string
+			workingDirectory?: string
+			description?: string
+			shell?: 'powershell'
+		}) => launch(params),
+		// A host spawner of its own (a sandbox) knows no PowerShell; the registry's own spawn does.
+		supportsShell: (shell: 'powershell') => shell === 'powershell' && !defaults.spawn,
 		// Work this host runs itself: the same owner, cap and output folder as
 		// `start`, and no process for the registry to spawn or signal.
 		startExternal: (params: { command: string; description?: string }) => {

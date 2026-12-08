@@ -268,3 +268,8 @@ export function physicalWorkdir(base: string, workdir: string): string | null {
 		return null
 	}
 }
+
+/** The folder the executor pinned for a call when it was reviewed, or undefined when none was. */
+export function reviewedShellWorkingDirectory(context: object): string | undefined {
+	return (context as { [REVIEWED_CWD]?: string })[REVIEWED_CWD]
+}

@@ -76,6 +76,8 @@ export interface CommandShell {
 	 * and `dialect` is `cmd`: the shell lexer cannot read PowerShell.
 	 */
 	readonly powershell?: true
+	/** For PowerShell: `7` is `pwsh`, `5.1` is Windows PowerShell. Read from the program's file name. */
+	readonly powershellEdition?: '5.1' | '7'
 }
 
 /** What resolution looks at. Injected by tests to simulate a host without bash. */
@@ -110,7 +112,7 @@ function windowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
 }
 
 /** Is `path` the working directory or inside it? Windows paths compare without case. */
-function insideDirectory(path: string, directory: string): boolean {
+export function insideDirectory(path: string, directory: string): boolean {
 	const relative = win32.relative(directory, path)
 	return relative === '' || (!relative.startsWith('..') && !win32.isAbsolute(relative))
 }
@@ -333,7 +335,7 @@ export function findCommandShellForDialect(
 /** The interpreters a scheduled script job can record. */
 export type ScriptShellName = 'bash' | 'sh' | 'powershell'
 
-function windowsProgramName(path: string): string {
+export function windowsProgramName(path: string): string {
 	return (
 		path
 			.split(/[\\/]/)
@@ -388,7 +390,13 @@ export function findScriptShell(
 			if (program !== 'pwsh' && program !== 'powershell') continue
 			if (!win32.isAbsolute(candidate) || insideDirectory(candidate, cwd)) continue
 			if (probe.isExecutable(candidate)) {
-				return { path: candidate, dialect: 'cmd', source: 'platform', powershell: true }
+				return {
+					path: candidate,
+					dialect: 'cmd',
+					source: 'platform',
+					powershell: true,
+					powershellEdition: program === 'pwsh' ? '7' : '5.1',
+				}
 			}
 		}
 		return undefined
@@ -468,7 +476,7 @@ export const POWERSHELL_MAX_SCRIPT_CHARS = 8000
 
 /** Output is read as UTF-8, so the console is told to write it. */
 const POWERSHELL_PROLOGUE =
-	"if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {} }\n"
+	"if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding } catch {} }\n$ProgressPreference = 'SilentlyContinue'\n"
 
 /**
  * Whether a program path is the Windows Store's Python alias: a stub in
@@ -504,6 +512,7 @@ export function withUtf8Python(
  */
 export function powershellArgs(script: string): readonly string[] {
 	return [
+		'-NoLogo',
 		'-NoProfile',
 		'-NonInteractive',
 		'-OutputFormat',
@@ -513,7 +522,7 @@ export function powershellArgs(script: string): readonly string[] {
 	]
 }
 
-function isExecutable(path: string): boolean {
+export function isExecutable(path: string): boolean {
 	try {
 		accessSync(path, constants.X_OK)
 		return true

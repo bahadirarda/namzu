@@ -69,8 +69,8 @@ import {
 // up to 3600s while ignoring Stop entirely. The model can still ask for
 // longer via the tool's own `timeout` argument when it knows a build is
 // slow; the point is that the DEFAULT is survivable.
-const DEFAULT_BASH_TIMEOUT_MS = readPositiveIntEnv('NAMZU_BASH_TIMEOUT_MS', 2 * 60 * 1000)
-const DEFAULT_BASH_MAX_BUFFER_BYTES = readPositiveIntEnv(
+export const DEFAULT_BASH_TIMEOUT_MS = readPositiveIntEnv('NAMZU_BASH_TIMEOUT_MS', 2 * 60 * 1000)
+export const DEFAULT_BASH_MAX_BUFFER_BYTES = readPositiveIntEnv(
 	'NAMZU_BASH_MAX_BUFFER_BYTES',
 	100 * 1024 * 1024,
 )
@@ -92,7 +92,7 @@ const DEFAULT_BASH_MAX_BUFFER_BYTES = readPositiveIntEnv(
  * the deadline that was actually applied, so the number the model sees on a
  * timeout is the one that fired.
  */
-const MAX_BASH_TIMEOUT_MS = readPositiveIntEnv('NAMZU_BASH_MAX_TIMEOUT_MS', 10 * 60 * 1000)
+export const MAX_BASH_TIMEOUT_MS = readPositiveIntEnv('NAMZU_BASH_MAX_TIMEOUT_MS', 10 * 60 * 1000)
 
 /**
  * Background work switched off for this process: a command that outruns its
@@ -110,7 +110,7 @@ export function backgroundTasksDisabled(): boolean {
  * A command that is only waiting (`sleep 30`, also as the head of a chain)
  * has nothing to keep running when its time is up, so it is still stopped.
  */
-function startsWithSleep(command: string): boolean {
+export function startsWithSleep(command: string): boolean {
 	const head = command
 		.split(/&&|\|\||;|\||\n/)[0]
 		?.trim()
@@ -322,7 +322,7 @@ function progressLine(value: string): string {
  * Reports stay synchronous: the executor owns coalescing and backpressure.
  * Only the rolling window and the current partial lines are held.
  */
-function shellProgress(
+export function shellProgress(
 	report?: (message: string, fraction?: number, details?: ToolProgressDetails) => void,
 ) {
 	if (!report) return undefined
@@ -1381,7 +1381,7 @@ const BashToolBase = defineTool({
  * output was bytes rather than text. The model's text (labels, the withheld
  * environment note) is not an input here and is never reproduced.
  */
-function commandFacts(input: {
+export function commandFacts(input: {
 	command: string
 	exitCode?: number
 	exitNote?: string
@@ -1391,6 +1391,7 @@ function commandFacts(input: {
 	stderr: string
 	stdoutBytes?: number
 	stderrBytes?: number
+	shell?: 'powershell'
 }): ToolFacts {
 	const outBinary = looksBinary(input.stdout)
 	const errBinary = looksBinary(input.stderr)
@@ -1400,6 +1401,7 @@ function commandFacts(input: {
 	return {
 		kind: 'command',
 		command: input.command,
+		...(input.shell !== undefined ? { shell: input.shell } : {}),
 		...(input.exitCode !== undefined ? { exitCode: input.exitCode } : {}),
 		...(input.exitNote ? { exitNote: input.exitNote } : {}),
 		...(input.timedOut ? { timedOut: true } : {}),
@@ -1416,21 +1418,21 @@ function commandFacts(input: {
  * Shared by the success and failure paths so a command tells the model the
  * same shape either way — the failure path used to tell it nothing at all.
  */
-function formatShellOutput(stdout: string | undefined, stderr: string | undefined): string {
+export function formatShellOutput(stdout: string | undefined, stderr: string | undefined): string {
 	return [stdout ? `STDOUT:\n${stdout}` : '', stderr ? `STDERR:\n${stderr}` : '']
 		.filter(Boolean)
 		.join('\n\n')
 }
 
 /** Said when the shell is done and a program it started is still running. */
-const LEFT_RUNNING_NOTICE = 'Started; a program it launched is still running.'
+export const LEFT_RUNNING_NOTICE = 'Started; a program it launched is still running.'
 
-function withLeftRunningNotice(output: string, leftRunning: boolean | undefined): string {
+export function withLeftRunningNotice(output: string, leftRunning: boolean | undefined): string {
 	return leftRunning === true ? `${output}\n\n${LEFT_RUNNING_NOTICE}` : output
 }
 
 /** The result text with the directory-reset line, when there is one, on its own last line. */
-function withResetNotice(output: string, notice: string | undefined): string {
+export function withResetNotice(output: string, notice: string | undefined): string {
 	return notice === undefined ? output : `${output}\n${notice}`
 }
 

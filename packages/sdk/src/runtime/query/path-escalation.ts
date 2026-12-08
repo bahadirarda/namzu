@@ -23,6 +23,10 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
 
 import { isPersonOnlyProtectedPath, isProtectedPath } from '../../authorization/protected-paths.js'
+import {
+	powershellPathOperands,
+	powershellPathProblem,
+} from '../../authorization/powershell-readonly.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
 import { dangerousRemoval } from '../../authorization/removal.js'
 import type { ShellDialect } from '../../authorization/shell-lexer.js'
@@ -33,6 +37,7 @@ import {
 } from '../../authorization/top-level-entries.js'
 import { resolveNamzuHome } from '../../session/home.js'
 import { canonicalize, expandHomePath, pathOutsideRoots } from '../../tools/paths.js'
+import { hostPowerShell } from '../../tools/powershell-shell.js'
 import { isEntityId } from '../../utils/id.js'
 
 /** What the escalation records carry. */
@@ -612,4 +617,32 @@ export async function shellEscalations(
 		protectedPaths: [...protectedPaths],
 		...(removal !== undefined ? { dangerousRemoval: removal } : {}),
 	}
+}
+
+/**
+ * What a PowerShell line reaches: the path operands of the commands the reader
+ * knows, compared with the turn's roots. A path the reader refuses to take
+ * literally (a network or provider path) is reported as outside, so it asks.
+ */
+export async function powershellEscalations(
+	line: string,
+	context: PathEscalationContext & { readonly edition?: '5.1' | '7' },
+): Promise<PathEscalations> {
+	const outside = new Set<string>()
+	if (!context.reviewOutside) return { outsidePaths: [], protectedPaths: [] }
+	const cwd = context.cwd ?? context.roots[0]
+	if (cwd === undefined) return { outsidePaths: [], protectedPaths: [] }
+	for (const operand of powershellPathOperands(line, {
+		edition: context.edition ?? (hostPowerShell()?.powershellEdition === '7' ? '7' : '5.1'),
+	})) {
+		if (powershellPathProblem(operand, true) !== undefined) {
+			outside.add(operand)
+			continue
+		}
+		const spelled = expandHomePath(operand)
+		const absolute = isAbsolute(spelled) ? resolve(spelled) : resolve(cwd, spelled)
+		const reached = await pathOutsideRoots(context.roots, beforeGlob(absolute))
+		if (reached !== undefined) outside.add(reached)
+	}
+	return { outsidePaths: [...outside], protectedPaths: [] }
 }

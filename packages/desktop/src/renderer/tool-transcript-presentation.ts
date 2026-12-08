@@ -463,6 +463,7 @@ function commandShell(facts: CommandFacts): ShellCellData {
 	return {
 		failed: status !== undefined,
 		command: facts.command,
+		...(facts.shell === 'powershell' ? { shell: 'powershell' as const } : {}),
 		...(facts.exitCode !== undefined && facts.exitCode !== 0 && !facts.exitNote
 			? { exitCode: facts.exitCode }
 			: {}),
@@ -917,7 +918,7 @@ function questionRowLabel(state: ToolTranscriptState): string {
 }
 
 const FILE_TOOLS = new Set(['edit', 'write', 'multiedit'])
-const COMMAND_TOOLS = new Set(['bash', 'shell', 'run_command', 'exec'])
+const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'run_command', 'exec'])
 
 /**
  * A call the person said No to. The recorded view names its target (a path, a

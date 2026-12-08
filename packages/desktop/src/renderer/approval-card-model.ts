@@ -59,7 +59,7 @@ export interface ApprovalCardModel {
 
 const FILE_TOOLS = new Set(['edit', 'write', 'multiedit'])
 const DELETE_TOOLS = new Set(['delete', 'delete_file', 'remove', 'remove_file'])
-const COMMAND_TOOLS = new Set(['bash', 'shell', 'run_command', 'exec'])
+const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'run_command', 'exec'])
 const VALUE_MAX = 240
 /** The name of the tool an ordinary conversation uses to message a Pal. */
 export const PAL_MESSAGE_TOOL = 'send_pal_message'

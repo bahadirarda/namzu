@@ -61,6 +61,7 @@ export type ConfigSessionOptions = Pick<
 	| 'sandbox'
 	| 'decision'
 	| 'toolResultScreens'
+	| 'powershellTool'
 	| 'codeAnalysis'
 	| 'imageGeneration'
 	| 'additionalDirectories'
@@ -135,6 +136,7 @@ export const SESSION_KEY_MAP: Readonly<Record<keyof NamzuCliConfig, string>> = {
 		'excluded: read where sessions find their credentials (`probeAgentSession`), from the user and managed files only',
 	additionalDirectories: 'additionalDirectories',
 	toolResultScreens: 'toolResultScreens',
+	tools: 'powershellTool',
 	compaction: 'compaction',
 	memory: 'memory',
 	telemetry: 'excluded: set up once by the process, not per session',
@@ -220,6 +222,7 @@ export function sessionOptionsFromConfig(
 		...(config.toolResultScreens !== undefined
 			? { toolResultScreens: config.toolResultScreens }
 			: {}),
+		...(config.tools?.powershell !== undefined ? { powershellTool: config.tools.powershell } : {}),
 	}
 }
 

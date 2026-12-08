@@ -98,7 +98,7 @@ async function executeFileTool(
 }
 
 /** Tools that may change more than one path on the host. */
-export const SHELL_TOOLS: readonly string[] = ['bash', 'job', 'run_code']
+export const SHELL_TOOLS: readonly string[] = ['bash', 'powershell', 'job', 'run_code']
 
 interface Writer {
 	overlapped: boolean

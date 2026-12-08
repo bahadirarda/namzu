@@ -82,3 +82,25 @@ export function effectiveBashWorkingDirectory(
 		return workingDirectory
 	return startingDirectory(sessionId, workingDirectory)
 }
+
+/**
+ * The key a session's PowerShell folder is carried under: beside the `bash`
+ * one, never the same, since the two shells end in different places.
+ */
+export function powershellCarryKey(sessionId: string): string {
+	return `${sessionId}\u0000powershell`
+}
+
+/**
+ * Where a session's next foreground PowerShell call starts. Unlike `bash`, this
+ * works on Windows: the folder is a native path there. A sandboxed turn never
+ * carries one.
+ */
+export function effectivePowerShellWorkingDirectory(
+	sessionId: string | undefined,
+	workingDirectory: string,
+	options: { sandboxed?: boolean } = {},
+): string {
+	if (options.sandboxed || sessionId === undefined) return workingDirectory
+	return startingDirectory(powershellCarryKey(sessionId), workingDirectory)
+}
