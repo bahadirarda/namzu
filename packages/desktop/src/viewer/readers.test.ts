@@ -168,10 +168,14 @@ describe('the spreadsheet reader', () => {
 	})
 
 	it('cuts a sheet to the grid limits and says how big it really is', async () => {
+		// The cut depends on how many rows and columns the sheet declares, not on how full they are:
+		// one cell per row, with the first row three wide, proves it with a third of the cells.
 		const rows = Array.from({ length: MAX_ROWS + 50 }, (_, row) => {
-			const cells = [0, 1, 2]
-				.map((col) => `<c r="${columnLabel(col)}${row + 1}"><v>${row * 3 + col}</v></c>`)
-				.join('')
+			const width = row === 0 ? 3 : 1
+			const cells = Array.from(
+				{ length: width },
+				(_, col) => `<c r="${columnLabel(col)}${row + 1}"><v>${row * 3 + col}</v></c>`,
+			).join('')
 			return `<row r="${row + 1}">${cells}</row>`
 		}).join('')
 		const book = await readXlsx(

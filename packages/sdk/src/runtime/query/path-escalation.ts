@@ -38,6 +38,11 @@ import {
 import { resolveNamzuHome } from '../../session/home.js'
 import { canonicalize, expandHomePath, pathOutsideRoots } from '../../tools/paths.js'
 import { hostPowerShell } from '../../tools/powershell-shell.js'
+import {
+	isWithinWindows,
+	usesWindowsPaths,
+	windowsRelativeWithin,
+} from '../../tools/windows-path.js'
 import { isEntityId } from '../../utils/id.js'
 
 /** What the escalation records carry. */
@@ -159,7 +164,9 @@ function protectedScope(absolute: string, roots: readonly string[]): string {
 	for (const root of roots) {
 		const base = resolve(root)
 		if (isProtectedPath(base) && !isManagedWorktreeRoot(base)) continue
-		const below = relative(base, absolute)
+		const below = usesWindowsPaths()
+			? (windowsRelativeWithin(base, absolute) ?? '')
+			: relative(base, absolute)
 		if (below === '' || below.startsWith('..') || isAbsolute(below)) continue
 		if (best === undefined || below.length < best.length) best = below
 	}
@@ -647,6 +654,8 @@ export async function powershellEscalations(
 	// `C:\a\..\..\x` is a path above `C:\a`, and a Windows path is compared without regard to case.
 	const rules = windows ? win32 : posix
 	const inside = (root: string, path: string): boolean => {
+		// This host's Windows paths are compared by their canonical spelling (8.3 aliases, case).
+		if (windows && here && usesWindowsPaths()) return isWithinWindows(root, path)
 		const rel = rules.relative(rules.resolve(root), path)
 		return rel === '' || (!rel.startsWith('..') && !rules.isAbsolute(rel))
 	}
