@@ -53,6 +53,8 @@ describe.skipIf(process.platform === 'win32')('host bash owns its shell descenda
 				let tool = BashTool
 				if (stop === 'maxBuffer') {
 					vi.stubEnv('NAMZU_BASH_MAX_BUFFER_BYTES', '256')
+					// Past the in-memory limit the stream goes into a file; the far-off stop is this.
+					vi.stubEnv('NAMZU_BASH_MAX_OUTPUT_FILE_BYTES', '512')
 					vi.resetModules()
 					tool = (await import('../bash.js')).BashTool
 				}
@@ -65,7 +67,7 @@ describe.skipIf(process.platform === 'win32')('host bash owns its shell descenda
 						"process.stdout.write('descendant ready\\n')",
 						...(stop === 'maxBuffer'
 							? [
-									"setInterval(() => { if (fs.existsSync('overflow')) { fs.unlinkSync('overflow'); process.stdout.write('x'.repeat(300)) } }, 20)",
+									"setInterval(() => { if (fs.existsSync('overflow')) { fs.unlinkSync('overflow'); process.stdout.write('x'.repeat(1000)) } }, 20)",
 								]
 							: []),
 						'setInterval(() => {}, 1000)',
@@ -88,7 +90,11 @@ describe.skipIf(process.platform === 'win32')('host bash owns its shell descenda
 						command: `${quote(process.execPath)} parent.cjs ${quote(token)}; true`,
 						timeout: stop === 'timeout' ? 1000 : 8000,
 					},
-					{ workingDirectory: dir, abortSignal: caller.signal } as ToolContext,
+					{
+						workingDirectory: dir,
+						abortSignal: caller.signal,
+						toolOutputDirectory: join(dir, 'spill'),
+					} as ToolContext,
 				)
 				// No wall-clock guard: a descendant that never starts is caught by the
 				// test's own timeout, which does not depend on how fast the host is.
@@ -103,7 +109,7 @@ describe.skipIf(process.platform === 'win32')('host bash owns its shell descenda
 					expect(result.output).toContain('descendant ready')
 				}
 				if (stop === 'maxBuffer') {
-					expect(result.error).toContain('stdout maxBuffer length exceeded')
+					expect(result.error).toContain('stdout output file limit exceeded')
 					expect(result.data).toMatchObject({ timedOut: false })
 					expect(result.output).toContain('descendant ready')
 				}

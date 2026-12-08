@@ -1,4 +1,8 @@
+import { randomUUID } from 'node:crypto'
+import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join as joinPath } from 'node:path'
 import { z } from 'zod'
 import { findDangerousCommand } from '../../authorization/dangerous-commands.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
@@ -7,6 +11,7 @@ import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { killTree } from '../../process/kill-tree.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
+import { JOB_OUTPUT_FILE_MAX_BYTES } from '../../runtime/jobs/registry.js'
 import { commandMentionsPip, recordAddedPackages } from '../../runtime/python-env.js'
 import {
 	presentPythonRuntime,
@@ -74,6 +79,52 @@ const DEFAULT_BASH_MAX_BUFFER_BYTES = readPositiveIntEnv(
 	'NAMZU_BASH_MAX_BUFFER_BYTES',
 	100 * 1024 * 1024,
 )
+// The far-off stop: once a stream passes the in-memory limit it goes on into a
+// file, and only a command that prints more than this into one file is stopped.
+const DEFAULT_BASH_MAX_OUTPUT_FILE_BYTES = readPositiveIntEnv(
+	'NAMZU_BASH_MAX_OUTPUT_FILE_BYTES',
+	JOB_OUTPUT_FILE_MAX_BYTES,
+)
+/** What a stream that passed the in-memory limit keeps of its start and of its end. */
+const SPILLED_HEAD_BYTES = 16 * 1024
+const SPILLED_TAIL_BYTES = 12 * 1024
+
+function describeStreamBytes(bytes: number): string {
+	const mib = 1024 * 1024
+	return bytes >= mib && bytes % mib === 0 ? `${bytes / mib} MiB` : `${bytes} bytes`
+}
+
+/** A stream that outgrew the in-memory limit and went on into a file. */
+interface SpilledStream {
+	stream: 'stdout' | 'stderr'
+	path: string
+	/** Bytes written to the file: everything the stream printed, up to the stop. */
+	bytes: number
+	/** The command printed past the file limit and was stopped. */
+	stopped: boolean
+	/** The command was handed to the job registry and still runs; the file holds what it printed until then. */
+	stillRunning?: boolean
+}
+
+interface SpillState {
+	path: string
+	fd: number
+	written: number
+	/** The last bytes the stream printed past the in-memory limit. */
+	tail: Buffer[]
+	tailBytes: number
+	stopped?: boolean
+}
+
+/** The one line that tells the model where the whole stream is. */
+export function spillNotice(spill: SpilledStream): string {
+	if (spill.stillRunning === true) {
+		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}]`
+	}
+	return spill.stopped
+		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}]`
+		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}]`
+}
 
 /**
  * The longest deadline this tool will accept from the model.
@@ -383,6 +434,13 @@ export function execHostShell(
 		env: NodeJS.ProcessEnv
 		timeout: number
 		maxBuffer: number
+		/**
+		 * Where a stream that passes `maxBuffer` goes on being written, instead of
+		 * stopping the command. Absent, a folder of the system temp folder.
+		 */
+		spillDirectory?: string
+		/** Bytes one stream may write to its file before the command is stopped. */
+		maxOutputFileBytes?: number
 		/** An interpreter selected and verified by the host for this command. */
 		shell?: CommandShell
 		signal?: AbortSignal
@@ -434,6 +492,8 @@ export function execHostShell(
 	/** Bytes captured on each stream, before decoding; absent from a runner that does not count them. */
 	stdoutBytes?: number
 	stderrBytes?: number
+	/** Streams that passed the in-memory limit; `stdout`/`stderr` then hold the start and the end only. */
+	spilled?: SpilledStream[]
 	/**
 	 * The shell exited but a program it started still holds its output pipes
 	 * (a window opened with `start`, a server forked with `&`). The call
@@ -457,13 +517,37 @@ export function execHostShell(
 				bytes: 0,
 				truncated: false,
 				decoder: createHostOutputDecoder(),
+				spill: undefined as SpillState | undefined,
 			},
 			stderr: {
 				chunks: [] as Buffer[],
 				bytes: 0,
 				truncated: false,
 				decoder: createHostOutputDecoder(),
+				spill: undefined as SpillState | undefined,
 			},
+		}
+		const fileCap = options.maxOutputFileBytes ?? DEFAULT_BASH_MAX_OUTPUT_FILE_BYTES
+		const openSpill = (stream: 'stdout' | 'stderr', head: Buffer[]): SpillState | undefined => {
+			try {
+				const folder = options.spillDirectory ?? joinPath(tmpdir(), 'namzu-bash-output')
+				mkdirSync(folder, { recursive: true, mode: 0o700 })
+				const path = joinPath(folder, `bash-${randomUUID()}-${stream}.txt`)
+				const fd = openSync(path, 'wx', 0o600)
+				for (const chunk of head) writeSync(fd, chunk)
+				// The end of what the command printed so far is in memory, not in `rest`.
+				const tail: Buffer[] = []
+				let tailBytes = 0
+				for (let i = head.length - 1; i >= 0 && tailBytes < SPILLED_TAIL_BYTES; i--) {
+					const chunk = head[i] as Buffer
+					tail.unshift(chunk)
+					tailBytes += chunk.length
+				}
+				return { path, fd, written: head.reduce((n, c) => n + c.length, 0), tail, tailBytes }
+			} catch {
+				// No place to write: the command is stopped at the limit, as it always was.
+				return undefined
+			}
 		}
 		let cause: 'caller' | 'timeout' | 'maxBuffer' | undefined
 		let failure: (Error & { code?: string | number }) | undefined
@@ -501,10 +585,49 @@ export function execHostShell(
 			if (kept < chunk.length) {
 				state.truncated = true
 				if (cause === undefined) {
-					failure = Object.assign(new RangeError(`${stream} maxBuffer length exceeded`), {
-						code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
-					})
-					cancel('maxBuffer')
+					// Past the in-memory limit the stream goes on into a file; the
+					// command is not stopped for printing a lot.
+					state.spill ??= openSpill(stream, state.chunks)
+					const spill = state.spill
+					if (spill === undefined) {
+						failure = Object.assign(new RangeError(`${stream} maxBuffer length exceeded`), {
+							code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+						})
+						cancel('maxBuffer')
+					} else {
+						const rest = chunk.subarray(kept)
+						const room = Math.max(0, fileCap - spill.written)
+						try {
+							if (room > 0) writeSync(spill.fd, rest.subarray(0, room))
+							spill.written += Math.min(room, rest.length)
+							if (rest.length > room) {
+								// The far-off stop: a runaway cannot fill the disk.
+								const because = `it printed more than ${describeStreamBytes(fileCap)}`
+								writeSync(spill.fd, `\n[stopped: ${because}]\n`)
+								spill.stopped = true
+								failure = Object.assign(new RangeError(`${stream} output file limit exceeded`), {
+									code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+								})
+								cancel('maxBuffer')
+							}
+						} catch {
+							// A full disk or a vanished folder: the same stop as no file at all.
+							failure = Object.assign(new RangeError(`${stream} maxBuffer length exceeded`), {
+								code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+							})
+							cancel('maxBuffer')
+						}
+						// Only what the file holds: the tail shown is the end of the file.
+						const stored = Buffer.from(rest.subarray(0, Math.min(room, rest.length)))
+						spill.tail.push(stored)
+						spill.tailBytes += stored.length
+						while (
+							spill.tail.length > 1 &&
+							spill.tailBytes - (spill.tail[0]?.length ?? 0) >= SPILLED_TAIL_BYTES
+						) {
+							spill.tailBytes -= spill.tail.shift()?.length ?? 0
+						}
+					}
 				}
 			}
 			if (options.onOutput) {
@@ -535,15 +658,52 @@ export function execHostShell(
 		child.once('error', onError)
 		const decodeCapture = (stream: 'stdout' | 'stderr') => {
 			const state = captures[stream]
+			if (state.spill !== undefined) {
+				// The start and the end of what it printed; the whole stream is in the file.
+				const head = Buffer.concat(state.chunks, state.bytes).subarray(0, SPILLED_HEAD_BYTES)
+				// Never repeat what the start already holds (a small in-memory limit).
+				const tailRoom = Math.min(
+					SPILLED_TAIL_BYTES,
+					Math.max(0, state.spill.written - head.length),
+				)
+				let tail = Buffer.concat(state.spill.tail).subarray(
+					tailRoom === 0 ? Number.POSITIVE_INFINITY : -tailRoom,
+				)
+				// Do not start on the middle of a character.
+				let skip = 0
+				while (skip < tail.length && skip < 4 && ((tail[skip] ?? 0) & 0xc0) === 0x80) skip++
+				tail = tail.subarray(skip)
+				const contiguous = state.spill.written <= head.length + tail.length
+				return `${createHostOutputDecoder().write(head)}${contiguous ? '' : '\n[... omitted ...]\n'}${createHostOutputDecoder().write(tail)}`
+			}
 			const bytes = Buffer.concat(state.chunks, state.bytes)
 			// Do not flush an incomplete character cut by our byte cap.
 			const decoder = createHostOutputDecoder()
 			const text = decoder.write(bytes)
 			return state.truncated ? text : text + decoder.end()
 		}
+		const spilledStreams = (): SpilledStream[] =>
+			(['stdout', 'stderr'] as const).flatMap((stream) => {
+				const spill = captures[stream].spill
+				return spill === undefined
+					? []
+					: [{ stream, path: spill.path, bytes: spill.written, stopped: spill.stopped === true }]
+			})
+		const closeSpills = () => {
+			for (const stream of ['stdout', 'stderr'] as const) {
+				const spill = captures[stream].spill
+				if (spill === undefined) continue
+				try {
+					closeSync(spill.fd)
+				} catch {
+					// Already closed.
+				}
+			}
+		}
 		const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
 			if (closed) return
 			closed = true
+			closeSpills()
 			if (drainTimer !== undefined) clearTimeout(drainTimer)
 			disposeAbort?.()
 			clearTimeout(deadline)
@@ -567,6 +727,7 @@ export function execHostShell(
 					stderr,
 					stdoutBytes: captures.stdout.bytes,
 					stderrBytes: captures.stderr.bytes,
+					...(spilledStreams().length > 0 ? { spilled: spilledStreams() } : {}),
 					...(leftRunning ? { leftRunning: true } : {}),
 				})
 				return
@@ -592,6 +753,7 @@ export function execHostShell(
 					stderrBytes: captures.stderr.bytes,
 					stdoutTruncated: captures.stdout.truncated,
 					stderrTruncated: captures.stderr.truncated,
+					spilled: spilledStreams(),
 					code: failure?.code ?? (cause === 'caller' ? 'ABORT_ERR' : code),
 					killed: cause !== undefined,
 					signal,
@@ -653,6 +815,7 @@ export function execHostShell(
 			// The registry owns the process from here: stop listening to it,
 			// so a later Stop or its exit is not this call's business.
 			closed = true
+			closeSpills()
 			disposeAbort?.()
 			clearTimeout(deadline)
 			child.stdout?.off('data', onStdout)
@@ -666,6 +829,9 @@ export function execHostShell(
 				backgroundedBy: reason,
 				stdout: decodeCapture('stdout'),
 				stderr: decodeCapture('stderr'),
+				...(spilledStreams().length > 0
+					? { spilled: spilledStreams().map((one) => ({ ...one, stillRunning: true })) }
+					: {}),
 			})
 			return true
 		}
@@ -1167,6 +1333,7 @@ const BashToolBase = defineTool({
 				backgroundedJobId,
 				backgroundedBy,
 				leftRunning,
+				spilled,
 			} = await execHostShell(
 				cwdFile === undefined ? input.command : withCwdCapture(input.command, cwdFile),
 				{
@@ -1188,6 +1355,9 @@ const BashToolBase = defineTool({
 						),
 					),
 					maxBuffer: DEFAULT_BASH_MAX_BUFFER_BYTES,
+					...(context.toolOutputDirectory !== undefined
+						? { spillDirectory: context.toolOutputDirectory }
+						: {}),
 					signal: context.abortSignal,
 					onOutput,
 					...(canMoveOnTimeout ? { onTimeout: adoptRunning } : {}),
@@ -1220,6 +1390,7 @@ const BashToolBase = defineTool({
 					success: true,
 					output: [
 						formatShellOutput(stdout, stderr),
+						...(spilled ?? []).map(spillNotice),
 						timedOut || backgroundedBy === undefined
 							? movedToBackgroundMessage(backgroundedJobId, input.timeout)
 							: handedOffMessage(backgroundedJobId, backgroundedBy),
@@ -1232,6 +1403,9 @@ const BashToolBase = defineTool({
 						...(timedOut || backgroundedBy === undefined ? { timedOut: true } : {}),
 						movedToBackground: true,
 						...(backgroundedBy ? { backgroundedBy } : {}),
+						...(spilled !== undefined
+							? { outputFiles: spilled.map(({ stream, path }) => ({ stream, path })) }
+							: {}),
 					},
 					facts: {
 						kind: 'command',
@@ -1248,11 +1422,17 @@ const BashToolBase = defineTool({
 			return {
 				success: true,
 				output: withResetNotice(
-					withLeftRunningNotice(formatShellOutput(stdout, stderr) || '(no output)', leftRunning),
+					withLeftRunningNotice(
+						withSpillNotices(formatShellOutput(stdout, stderr) || '(no output)', spilled),
+						leftRunning,
+					),
 					reset,
 				),
 				data: {
 					exitCode: 0,
+					...(spilled !== undefined
+						? { outputFiles: spilled.map(({ stream, path }) => ({ stream, path })) }
+						: {}),
 					...(leftRunning === true ? { leftRunning: true } : {}),
 					...(leaveSandbox ? { sandboxed: false, sandboxEscape: true } : {}),
 				},
@@ -1278,6 +1458,7 @@ const BashToolBase = defineTool({
 				signal?: string
 				timedOut?: boolean
 				leftRunning?: boolean
+				spilled?: SpilledStream[]
 			}
 
 			// A caller-owned Stop is the caller's, not a command failure.
@@ -1287,9 +1468,11 @@ const BashToolBase = defineTool({
 			// runner latches the first cancellation cause before signalling.
 			const timedOut = failure.timedOut === true
 			const exitCode = typeof failure.code === 'number' ? failure.code : undefined
+			const spilledNotices = (failure.spilled ?? []).map(spillNotice)
+			const spilledStreamNames = new Set((failure.spilled ?? []).map((one) => one.stream))
 			const clipped = [
-				failure.stdoutTruncated ? 'stdout' : '',
-				failure.stderrTruncated ? 'stderr' : '',
+				failure.stdoutTruncated && !spilledStreamNames.has('stdout') ? 'stdout' : '',
+				failure.stderrTruncated && !spilledStreamNames.has('stderr') ? 'stderr' : '',
 			].filter(Boolean)
 			// Only the failure path reports removed variables (in `data`, for the
 			// kernel's notice). A successful command did not need to know; a failing
@@ -1303,6 +1486,7 @@ const BashToolBase = defineTool({
 			const reset = await settle()
 			const output = [
 				formatShellOutput(failure.stdout, failure.stderr),
+				...spilledNotices,
 				clipped.length > 0
 					? `[${clipped.join(' and ')} ${clipped.length === 1 ? 'was' : 'were'} truncated by the host output cap. The omitted output is unavailable in this result.]`
 					: '',
@@ -1336,6 +1520,9 @@ const BashToolBase = defineTool({
 						: {}),
 					...(leaveSandbox ? { sandboxed: false, sandboxEscape: true } : {}),
 					timedOut,
+					...(failure.spilled !== undefined && failure.spilled.length > 0
+						? { outputFiles: failure.spilled.map(({ stream, path }) => ({ stream, path })) }
+						: {}),
 					stdoutTruncated: failure.stdoutTruncated ?? false,
 					stderrTruncated: failure.stderrTruncated ?? false,
 					...(failure.signal ? { signal: failure.signal } : {}),
@@ -1420,6 +1607,12 @@ function formatShellOutput(stdout: string | undefined, stderr: string | undefine
 	return [stdout ? `STDOUT:\n${stdout}` : '', stderr ? `STDERR:\n${stderr}` : '']
 		.filter(Boolean)
 		.join('\n\n')
+}
+
+function withSpillNotices(output: string, spilled: SpilledStream[] | undefined): string {
+	return spilled === undefined || spilled.length === 0
+		? output
+		: [output, ...spilled.map(spillNotice)].join('\n\n')
 }
 
 /** Said when the shell is done and a program it started is still running. */
