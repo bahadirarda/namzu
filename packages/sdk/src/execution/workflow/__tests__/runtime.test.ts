@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 import { FileWorkflowJournal } from '../journal.js'
 import { summarizeWorkflowPhases } from '../phases.js'
+import { defaultAgentLabel } from '../runtime.js'
 import type {
 	WorkflowAgentEvent,
 	WorkflowEvent,
@@ -219,14 +220,25 @@ describe('parallel and pipeline', () => {
 		])
 	})
 
-	it('labels an unlabelled agent with the first 60 characters of its prompt, whitespace squeezed', async () => {
-		const long = `${'word  \n'.repeat(20)}`
+	it('names an unlabelled agent by the first words of its prompt, never a cut of it', async () => {
+		const long = 'Review the retry logic in packages/sdk/src/runtime.ts for races. Then report.'
 		const { events } = await runScript(
-			`${META}await agent(${JSON.stringify(long)}); await agent('short  one', {label: ' own   label '})`,
+			`${META}await agent(${JSON.stringify(long)}); await agent('short  one', {label: ' own   label '}); await agent('...')`,
 		)
 		const labels = agentEvents(events).map((e) => e.label)
-		expect(labels).toContain('word word word word word word word word word')
+		expect(labels).toContain('Review the retry logic in')
 		expect(labels).toContain('own label')
+		expect(labels.some((label) => /^Agent \d+$/u.test(label))).toBe(true)
+	})
+
+	it('keeps a fallback label to one sentence, 40 characters and no trailing punctuation', () => {
+		expect(defaultAgentLabel('Find the bug.\nThen fix it everywhere in the tree', 0)).toBe(
+			'Find the bug',
+		)
+		expect(defaultAgentLabel('Scan: every package for stale settings', 0)).toBe(
+			'Scan: every package for stale',
+		)
+		expect(defaultAgentLabel(`${'x'.repeat(50)} tail`, 3)).toBe('Agent 3')
 	})
 
 	it('parallel never rejects: a throwing thunk resolves to null and says why through log()', async () => {

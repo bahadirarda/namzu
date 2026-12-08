@@ -48,9 +48,26 @@ const AGENT_CALL_KEYS = new Set([
 	'effort',
 ])
 
-/** The row title of an agent the script did not label: the first 60 characters of its prompt, whitespace squeezed. */
+/** The longest row title made from a prompt. */
+const FALLBACK_LABEL_MAX_CHARS = 40
+/** The most words a row title made from a prompt keeps. */
+const FALLBACK_LABEL_MAX_WORDS = 5
+
+/**
+ * The row title of an agent the script did not label: the first words of its prompt's first
+ * sentence, at most five and 40 characters, never cut inside a word and with no trailing
+ * punctuation, else `Agent <index>`.
+ */
 export function defaultAgentLabel(prompt: string, index: number): string {
-	const label = prompt.slice(0, 60).replace(/\s+/g, ' ').trim()
+	const squeezed = prompt.replace(/\s+/g, ' ').trim()
+	const sentence = squeezed.split(/(?<=[.!?])\s/u)[0] ?? ''
+	let label = ''
+	for (const word of sentence.split(' ').slice(0, FALLBACK_LABEL_MAX_WORDS)) {
+		const next = label.length === 0 ? word : `${label} ${word}`
+		if (next.length > FALLBACK_LABEL_MAX_CHARS) break
+		label = next
+	}
+	label = label.replace(/[\s.,;:!?\-–—"'`(\[{]+$/u, '').replace(/^["'`(\[{]+/u, '')
 	return label.length > 0 ? label : `Agent ${index}`
 }
 

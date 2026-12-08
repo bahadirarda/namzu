@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-09
+
+- **Update** [Workflows](cli/workflows.md) and [Workflows (SDK)](sdk/workflows.md): an unlabelled agent's row is named by the first words of its prompt's first sentence (at most five words and 40 characters), not the first 60 characters cut anywhere; the tool text asks for a description under 90 characters in the person's language, phase titles that name what the agents do, and labels that are never numbered. The `Agent` tool's `description`, `name`, `workflow` and `phase` fields say how to word them. A conversation title keeps a file name or identifier at its start as written (`a.ts review`, not `A.ts review`) and drops the switch word `hypermode`. Proof: `runtime.test.ts`, `offering.test.ts`, `ai-title.test.ts`, `tool-transcript-presentation.test.ts`. `.changeset/sdk-agent-fallback-label.md`, `.changeset/cli-agent-names-wording.md`.
+
 ## 2026-12-08
 
 - **Update** [The powershell tool](sdk/powershell-tool.md): attack round 3b closes a home folder spelled `~\` and a `..` after a wildcard in the outside-folder check, a path named on a line the strict reader does not read in full, `-FollowSymlink`, a trailing dot or space in the middle of a path, recursive removal through `$HOME`/`$env:USERPROFILE`/`$env:windir`, `..` or a `cmd /c` wrapper, a script launched by a name without its extension, and in the send floor `cmd /c` carets, `git rebase -x`/`rg --pre`, a verb held in a script block parameter, abbreviated `-EncodedCommand` and a script built from several writes.

@@ -71,8 +71,20 @@ describe('reading a reply', () => {
 		expect(parseTitle('"cache invalidation"\n')).toBe('Cache invalidation')
 	})
 
-	it('capitalises the first letter only', () => {
-		expect(parseTitle('{"title":"useSession hook race"}')).toBe('UseSession hook race')
+	it('capitalises the first letter of a plain word only', () => {
+		expect(parseTitle('{"title":"cache invalidation bug"}')).toBe('Cache invalidation bug')
+	})
+
+	it('leaves a first word that is code exactly as written', () => {
+		expect(parseTitle('{"title":"a.ts b.ts review"}')).toBe('a.ts b.ts review')
+		expect(parseTitle('{"title":"useSession hook race"}')).toBe('useSession hook race')
+		expect(parseTitle('{"title":"snake_case rename"}')).toBe('snake_case rename')
+		expect(parseTitle('{"title":"src/app.ts cleanup"}')).toBe('src/app.ts cleanup')
+	})
+
+	it('keeps the switch word hypermode out of a title', () => {
+		expect(parseTitle('{"title":"Hypermode: retry test"}')).toBe('Retry test')
+		expect(TITLE_INSTRUCTION).toMatch(/hypermode/u)
 	})
 
 	it('puts the title on one line and without control characters', () => {
