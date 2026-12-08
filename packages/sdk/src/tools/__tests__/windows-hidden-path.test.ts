@@ -1,3 +1,4 @@
+import { win32 } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { powershellEscalations, shellEscalations } from '../../runtime/query/path-escalation.js'
@@ -128,5 +129,15 @@ describe('the shell readers', () => {
 		expect(posix.outsidePaths).toEqual([])
 		const plain = await shellEscalations('cat src/a.txt', 'bash', { ...ctx, platform: 'win32' })
 		expect(plain.outsidePaths).toEqual([])
+	})
+})
+
+describe('a Git Bash folder below a root with a short alias', () => {
+	it('is carried, while a short name below the root is not', () => {
+		const roots = ['C:\\Users\\RUNNER~1\\work']
+		expect(windowsBashDirectory('C:/Users/RUNNER~1/work/src', win32, roots)).toBe(
+			'C:\\Users\\RUNNER~1\\work\\src',
+		)
+		expect(windowsBashDirectory('C:/Users/RUNNER~1/work/PROGRA~1', win32, roots)).toBeUndefined()
 	})
 })

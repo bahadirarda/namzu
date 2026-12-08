@@ -108,16 +108,19 @@ export function hiddenWindowsPathReason(path: string): string | undefined {
 
 /**
  * The folder a Git Bash `pwd -PW` printed (`C:/Users/me/work`) as a Windows path, or undefined when
- * it is not a drive path or hides what it names ({@link hiddenWindowsPathReason}). A folder the
+ * it is not a drive path or hides what it names ({@link hiddenWindowsOperand}). A folder the
  * shell cannot report this way is not carried.
  */
 export function windowsBashDirectory(
 	reported: string,
 	rules: typeof win32 = win32,
+	roots: readonly string[] = [],
 ): string | undefined {
 	if (!/^[A-Za-z]:[\\/]/u.test(reported)) return undefined
 	const native = rules.normalize(reported)
-	return hiddenWindowsPathReason(native) === undefined ? native : undefined
+	// Below a root only the part under it is read, so a session folder that itself has a short alias
+	// does not stop every later folder from being carried.
+	return hiddenWindowsOperand(native, roots) === undefined ? native : undefined
 }
 
 /**

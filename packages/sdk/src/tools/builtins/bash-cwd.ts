@@ -131,7 +131,7 @@ export async function recordDirectory(
 	}
 	if (reported === '') return undefined
 	if (options.windowsBash === true) {
-		const native = windowsBashDirectory(reported)
+		const native = windowsBashDirectory(reported, undefined, toolRoots(context))
 		// Not a drive path, or spelled so that it hides what it names: the previous folder stays.
 		if (native === undefined) {
 			return /^[A-Za-z]:[\\/]/u.test(reported)
