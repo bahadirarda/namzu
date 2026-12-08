@@ -148,6 +148,7 @@ import {
 } from './conversation-order.js'
 import {
 	blankConversationTabs,
+	conversationTop,
 	readShowTabsHint,
 	tabsReplacedOnOpen,
 	visibleChordTabs,
@@ -286,6 +287,7 @@ import {
 } from './outputs-model.js'
 import { OverviewHeaderChip } from './overview-header-chip.js'
 import { useOverviewOn, useOverviewSetting } from './overview-setting.js'
+import { PalBar } from './pal-bar.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
 import { PalCommunicationDialog, type PalSettingsTab } from './pal-communication-dialog.js'
 import {
@@ -7658,7 +7660,7 @@ export function App({
 	// terminal), the terminals, and blank conversations kept for unsent work, which have no sidebar
 	// row. Tabs that a sidebar row opens (an upgrader's saved tabs) are not stepped through.
 	const chordIds = (): readonly string[] =>
-		showTabsRef.current || palConversation || pal || computerPage
+		showTabsRef.current
 			? stripIds
 			: visibleChordTabs({
 					tabs: stripIds,
@@ -8329,7 +8331,7 @@ export function App({
 						setPalScreen(undefined)
 						requestAnimationFrame(() =>
 							paneRoot.current
-								?.querySelector<HTMLElement>('[data-pal-chat-tab]')
+								?.querySelector<HTMLElement>('[data-pal-chat-tab], [data-pal-computer-open]')
 								?.focus({ preventScroll: true }),
 						)
 					},
@@ -8405,9 +8407,17 @@ export function App({
 			}
 		/>
 	)
-	// The strip of tabs stays for a Pal (its computer is a tab) and wherever the person turned it on;
-	// otherwise one bar carries the conversation's title, how full it is, and its panel buttons.
-	const stripVisible = showTabs || palConversation || Boolean(pal) || computerPage
+	// The strip of tabs shows wherever the person turned it on, a Pal's conversation included;
+	// otherwise one bar carries the conversation's title, how full it is, and its panel buttons. A
+	// Pal's bar carries its face, state, actions, profile and computer in the same place.
+	const top = conversationTop({
+		showTabs,
+		palWorkspace: Boolean(palTabs),
+		pageOpen,
+		palsPage: Boolean(palsPage),
+	})
+	const stripVisible = top === 'strip'
+	const palBarVisible = top === 'pal-bar'
 	const barVisible =
 		!stripVisible &&
 		!pageOpen &&
@@ -9776,6 +9786,12 @@ export function App({
 				>
 					{stripVisible && (normalTabs.length > 0 || stripTerminals.length > 0) ? (
 						groupTabs
+					) : palBarVisible && palTabs && pal ? (
+						<PalBar
+							{...palTabs}
+							appearance={pal.appearance}
+							status={palContextProps?.status ?? 'idle'}
+						/>
 					) : barVisible ? (
 						<ConversationBar
 							title={barTitle}
@@ -9862,8 +9878,9 @@ export function App({
 				{computerPage && pal && palContextProps && (
 					<PalComputerView
 						id={computerIds.computerPanel}
-						aria-labelledby={computerIds.computerTab}
-						role="tabpanel"
+						{...(stripVisible
+							? { 'aria-labelledby': computerIds.computerTab, role: 'tabpanel' }
+							: { 'aria-label': `${pal.name}’s computer`, role: 'region' })}
 						key={`${pal.id}:${palComputer?.generation ?? 'offline'}`}
 						palName={pal.name}
 						computer={{
@@ -10339,8 +10356,8 @@ export function App({
 						inert={computerPage && !chatMotion.interactive}
 						aria-hidden={computerPage && !chatMotion.interactive ? true : undefined}
 						id={palWorkspace ? computerIds.chatPanel : undefined}
-						role={palWorkspace ? 'tabpanel' : undefined}
-						aria-labelledby={palWorkspace ? computerIds.chatTab : undefined}
+						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
+						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
 						data-empty={!pal && !historyPending && thread.messages.length === 0}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
