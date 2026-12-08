@@ -69,7 +69,9 @@ export async function scanWorkspace(
 	const list = async (...args: string[]) => {
 		const { stdout } = await run('git', ['ls-files', '-z', ...args, '--', '.'], {
 			cwd,
-			env: hostGitEnv(),
+			// Git's "not a git repository" is read below in its English words, so ask for them
+			// whatever the person's locale is.
+			env: { ...hostGitEnv(), LC_ALL: 'C', LANGUAGE: '' },
 			timeout: remaining(),
 			maxBuffer: MAX_LIST_BYTES,
 			encoding: 'buffer',

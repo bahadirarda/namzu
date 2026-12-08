@@ -739,10 +739,10 @@ export function ComposerApproval({
 						) : expanded ? (
 							<div
 								className="approval-full"
-								// biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region
-								tabIndex={0}
 								// biome-ignore lint/a11y/useSemanticElements: a section would read as a page landmark
 								role="region"
+								// biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region
+								tabIndex={0}
 								aria-label={boxLabel}
 							>
 								<PreviewRows
