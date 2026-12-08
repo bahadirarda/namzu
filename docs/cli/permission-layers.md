@@ -90,6 +90,14 @@ Search and listing tools authorize a root, not each returned entry. A search roo
 
 This check uses path/glob overlap rather than enumerating the disk, so a currently absent restricted descendant is not silently exempt. Existing logical and physical spellings of the search root are checked; this is not an atomic filesystem confinement guarantee against concurrent symlink changes.
 
+### The same paths in a shell line
+
+A file rule is also read against the paths a `bash` (or `monitor`) command line names, background jobs included, using the same reading of the line the gate uses for protected paths. A `deny` or `ask` on `read` applies to what the line reads (`cat`, `head`, `tail`, `less`, `grep`, `rg`, `sed -n`, `awk`, `cp` from the file, `< file`, `source`, `tar`/`zip` of it, `curl -T`/`-d @file`); a rule on `edit` or `write` applies to what it writes (`> file`, `>>`, `tee`, `cp`/`mv` to or from it, `rm`, `sed -i`, `perl -i`, `awk -i inplace`, `truncate`, `dd of=`, editors). A `deny` on `read` also refuses writes, as it does for the file tools. A refusal says which path and which program, in plain words.
+
+A path is spelled however the line likes: `./.env`, `src/../.env`, `~` and `$HOME`, brace lists, a glob that matches the file on disk, a link (the file it leads to), a relative path after `cd` (the line's own `cd` targets and the call's `workdir` are followed) and a file name handed on by `find ... -exec` or `xargs`.
+
+What the line does not say before it runs is a question, never a pass: a path built by a variable or a substitution, a `cd` the reader cannot follow, a glob too large to walk, code passed inline to an interpreter (`python -c`, `node -e`, `perl -e`, `awk` with `getline`, `sed` with `r`/`w`), `eval`, a line that does not parse, a name made by `ln` on the same line, a PowerShell or `cmd` line, and `find`, `xargs` or a recursive `grep`, `rg`, `cp`, `rm`, `mv` that starts above a covered path. Where the rule says `deny`, such a line is sent for review, not refused, because a person can answer it. With no `read` or `edit` pattern in any layer none of this runs and no command changes. An `allow` on a file tool never lets a shell line through. A script file that is run (`python run.py`) is read as a file, not looked into: write the file with the file tools and run it as its own call.
+
 Before this, the pattern was matched against the call's serialised input, so `*.ts` matched a `.ts` file in any folder and `*/.env` matched `.env` anywhere. Now `*.ts` means the `.ts` files directly in the settings folder; write `**/*.ts` for any folder.
 
 ## The project's files

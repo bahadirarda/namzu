@@ -1364,6 +1364,10 @@ export {
 	lexShellCommandLine,
 	nestedShellCommand,
 } from './authorization/shell-lexer.js'
+// The files a shell line names and how it touches each: a host that matches
+// path rules against a shell line reads it with the same reader the gate uses.
+export { readShellLine, shellPathAccess } from './authorization/shell-paths.js'
+
 // Whether a command line only reads, and whether it writes a file through a
 // redirection: a host that offers "don't ask again" leaves a read-only filter
 // (`tail`, `grep`) out of the rule it remembers and declines a line that writes.

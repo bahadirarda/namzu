@@ -182,6 +182,8 @@ export interface AuthorizationPredicateCall {
 	 * is the reading that holds whichever shell runs it.
 	 */
 	readonly commandDialect: ShellDialect
+	/** The shell session the call runs in, when the caller knows it. */
+	readonly sessionId?: string
 	/**
 	 * The review mode the turn is decided under, when the caller knows it. A
 	 * rule about what a person has already accepted (the mode that runs without

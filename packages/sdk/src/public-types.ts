@@ -369,6 +369,14 @@ export type {
 	ShellRedirection,
 	ShellWord,
 } from './authorization/shell-lexer.js'
+export type {
+	PathAccess,
+	ShellDirectory,
+	ShellInvocation,
+	ShellPathAccess,
+	ShellPathUse,
+	ShellReading,
+} from './authorization/shell-paths.js'
 
 export type {
 	DiskSessionStoreConfig,
