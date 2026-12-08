@@ -144,6 +144,7 @@ import type { ProjectInstructionContext } from './project-instructions.js'
 import type { PromptCache } from './prompt-cache.js'
 import { PromptBuilder } from './prompt.js'
 import type { PromptSegments } from './prompt.js'
+import { pruneCompletedTurn } from './prune-completed-turn.js'
 import { PendingAnswers, QuestionParkBinding } from './question-park.js'
 import { releaseTurnResources } from './release-turn.js'
 import { RepeatCallTracker } from './repeat-call.js'
@@ -3211,7 +3212,15 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			// than after, because a store that throws on the way out must not send
 			// the abandonment path over the same broken ground.
 			settled = true
-			return await resultAssembler.finalize()
+			const finished = await resultAssembler.finalize()
+			await pruneCompletedTurn({
+				recorder: ctx.recorder,
+				checkpoints: checkpointMgr,
+				tokenBudget: ctx.storage.tokenBudget,
+				keepLast: turnConfig.pruneKeepLastWhenCompleted,
+				log: ctx.log,
+			})
+			return finished
 		})()
 
 		try {

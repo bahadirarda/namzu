@@ -529,7 +529,10 @@ import {
 	excludeProjectLegacy,
 } from '../integrations/state/project-legacy.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
-import { CLI_CHECKPOINT_RETENTION } from '../integrations/state/retention.js'
+import {
+	CLI_CHECKPOINT_RETENTION,
+	CLI_COMPLETED_TURN_CHECKPOINTS,
+} from '../integrations/state/retention.js'
 import type {
 	SubagentActivity,
 	SubagentActivitySource,
@@ -7491,6 +7494,7 @@ export async function createAgentSession(
 						maxResponseTokens: resumedLimits.maxResponseTokens ?? 8192,
 						permissionMode: 'auto',
 						pruneKeepLast: CLI_CHECKPOINT_RETENTION,
+						pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 					},
 					agentId: 'namzu',
 					agentName: 'namzu',
@@ -10678,6 +10682,7 @@ async function* runTurn({
 				permissionMode: 'auto',
 				// The kernel keeps every checkpoint unless told otherwise.
 				pruneKeepLast: CLI_CHECKPOINT_RETENTION,
+				pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 			},
 			// The operator's gate, if they set one. Omitted rather than passed
 			// as undefined so a turn with no gate is byte-identical to the one

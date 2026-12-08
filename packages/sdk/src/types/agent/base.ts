@@ -46,6 +46,12 @@ export interface BaseAgentConfig {
 	 * keeps every checkpoint, as before.
 	 */
 	pruneKeepLast?: number
+	/**
+	 * What a completed turn keeps of its checkpoints and ledger. See
+	 * {@link import('../session/config.js').TurnConfig.pruneKeepLastWhenCompleted};
+	 * absent keeps what `pruneKeepLast` left.
+	 */
+	pruneKeepLastWhenCompleted?: number
 
 	/**
 	 * The durable layout for this agent invocation: where its session log,

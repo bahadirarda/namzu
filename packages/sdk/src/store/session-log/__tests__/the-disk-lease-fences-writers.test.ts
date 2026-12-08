@@ -123,7 +123,7 @@ describe('the disk lease', () => {
 		expect((await readdir(dir)).sort()).toEqual(['lease.1.json', 'lease.json'])
 	})
 
-	it('keeps only a window of holdings below the current fence', async () => {
+	it('keeps only the holding before the current fence, however many turns took the session', async () => {
 		const dir = await sessionDir()
 		for (let i = 0; i < 20; i++) {
 			await new DiskSessionLeaseStore(dir).claim({ holder: `w${i}`, ttlMs: 1, now: i * 10 })
@@ -133,7 +133,20 @@ describe('the disk lease', () => {
 			.filter((f) => f !== undefined)
 			.map(Number)
 		expect(Math.max(...fences)).toBe(20)
-		expect(Math.min(...fences)).toBe(12)
+		expect(Math.min(...fences)).toBe(19)
+	})
+
+	it('leaves a handful of files after a long run of claims and releases', async () => {
+		const dir = await sessionDir()
+		const store = new DiskSessionLeaseStore(dir)
+		for (let turn = 0; turn < 100; turn++) {
+			const lease = await store.claim({ holder: 'p', ttlMs: 60_000, now: turn * 10 })
+			if (lease === null) throw new Error('claim failed')
+			await store.release(lease)
+		}
+		// The tombstone, the holding before it and the readable view.
+		expect((await readdir(dir)).length).toBeLessThanOrEqual(4)
+		expect(await store.fence()).toBe(200)
 	})
 })
 
