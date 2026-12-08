@@ -654,6 +654,11 @@ export interface ProviderConnectionView {
 	/** A pasted key Namzu holds, which Remove deletes. */
 	hasSavedKey: boolean
 	help?: string
+	/**
+	 * The Microsoft 365 proxy row only, when a proxy was found: it wants its key, or its own
+	 * Microsoft sign-in ran out.
+	 */
+	proxy?: 'needs-key' | 'needs-sign-in'
 	/** The WSL distribution whose sign-in is in use (Windows only). */
 	fromWsl?: string
 	/** Stopped WSL distributions that may hold a sign-in (Windows only); not started or read. */

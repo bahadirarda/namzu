@@ -304,9 +304,9 @@ const BUILTIN_PROVIDERS: Readonly<Record<BuiltinProviderId, ProviderRegistryEntr
 			// Probed by discovery's own m365 block (the port is configurable), not by the generic loop.
 			defaultModel: 'gpt-5.5-think-deeper',
 			requiresApiKey: false,
-			// The optional proxy key comes from `NAMZU_M365_PROXY_KEY` or the saved keys; the
-			// row is listed only once a proxy is found, like the other local servers.
-			acceptsTypedCredential: false,
+			// The optional proxy key (the one the proxy was started with) is pasted like any key;
+			// a key on its own never makes the row look found.
+			acceptsTypedCredential: true,
 			constructible: true,
 			driverPackage: '@namzu/http',
 		},

@@ -19,6 +19,7 @@ import {
 	writeStoredGeminiApiKey,
 } from './credential-store.js'
 import { type DetectedProvider, type DiscoverOptions, discoverProviders } from './discover.js'
+import { M365_PROVIDER_ID, listProxyModels } from './m365-proxy.js'
 import { ALL_PROVIDER_IDS, PROVIDER_REGISTRY, type ProviderId } from './registry.js'
 import { sharedWslHomes, wslDistroOfPath } from './wsl-credentials.js'
 
@@ -47,6 +48,11 @@ export interface ProviderConnection {
 	help?: string
 	/** The WSL distribution whose Claude Code or Codex sign-in is in use (Windows only). */
 	fromWsl?: string
+	/**
+	 * Only the Microsoft 365 proxy row, and only when a proxy was found: its model list answered
+	 * 401, so it wants its key, or its own Microsoft sign-in ran out.
+	 */
+	proxy?: 'needs-key' | 'needs-sign-in'
 	/** Windows only: stopped WSL distributions that may hold a sign-in; they were not started or read. */
 	wslStopped?: string[]
 }
@@ -109,6 +115,8 @@ function helpFor(id: ProviderId): string | undefined {
 			return 'Or sign in with Claude Code and Namzu will use that sign-in.'
 		case 'codex':
 			return 'Sign in with Codex and Namzu will use that sign-in.'
+		case 'm365copilot':
+			return 'No Microsoft 365 proxy is running on this computer. Start it, then press Check again.'
 		default:
 			return undefined
 	}
@@ -151,10 +159,27 @@ export function connectionsFrom(
 		.map(({ row }) => row)
 }
 
+/** Asks a found proxy for its model list, so a row that needs its key says so before a turn fails. */
+async function withProxyState(
+	rows: ProviderConnection[],
+	detected: readonly DetectedProvider[],
+): Promise<ProviderConnection[]> {
+	const found = detected.find((item) => item.entry.id === M365_PROVIDER_ID)
+	if (!found?.baseUrl) return rows
+	const listed = await listProxyModels(found.baseUrl, {
+		...(found.apiKey ? { key: found.apiKey } : {}),
+		timeoutMs: 1500,
+	})
+	if (listed.problem === undefined) return rows
+	const proxy = listed.problem === 'sign-in' ? 'needs-sign-in' : 'needs-key'
+	return rows.map((row) => (row.id === M365_PROVIDER_ID ? { ...row, proxy } : row))
+}
+
 export async function listProviderConnections(
 	options: DiscoverOptions = {},
 ): Promise<ProviderConnection[]> {
-	const rows = connectionsFrom(await discoverProviders(options), options.home)
+	const detected = await discoverProviders(options)
+	const rows = await withProxyState(connectionsFrom(detected, options.home), detected)
 	// A stopped distribution is never started to look inside it; it only earns a hint when no
 	// sign-in was found for the provider.
 	const lookup =

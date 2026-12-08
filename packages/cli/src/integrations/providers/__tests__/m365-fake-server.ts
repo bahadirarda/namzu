@@ -15,10 +15,14 @@ export interface FakeProxyOptions {
 	readonly noHealth?: boolean
 	/** Model ids `/v1/models` lists; `null` makes the route fail. */
 	readonly models?: readonly string[] | null
-	/** Answer every chat request with this error code (HTTP 422). */
+	/** Answer every chat request with this error code, at the status the proxy uses for it. */
 	readonly errorCode?: string
 	/** Answer every chat request with 401 and this code, as when the proxy's sign-in ran out. */
 	readonly authError?: string
+	/** Answer `/v1/models` with 401 and this code. */
+	readonly modelsAuthError?: string
+	/** Cut the first reply at the length cap, then answer a second request normally. */
+	readonly cutOnce?: boolean
 	/** Reply to a chat request with one tool call instead of text. */
 	readonly toolCall?: { readonly name: string; readonly args: string }
 }
@@ -42,6 +46,14 @@ function readBody(req: IncomingMessage): Promise<string> {
 	})
 }
 
+/** The status each proxy answers a code with: 429 for a throttle, 400 for a bad request, else 422. */
+export function statusForCode(code: string): number {
+	if (code.startsWith('m365_throttle') || code === 'm365_turn_budget') return 429
+	if (['context_length_exceeded', 'model_not_found', 'm365_invalid_request'].includes(code))
+		return 400
+	return 422
+}
+
 function json(res: ServerResponse, status: number, body: unknown): void {
 	res.writeHead(status, { 'content-type': 'application/json' })
 	res.end(JSON.stringify(body))
@@ -60,6 +72,10 @@ export async function startFakeProxy(options: FakeProxyOptions = {}): Promise<Fa
 			return json(res, 401, {
 				error: { message: 'bad key', type: 'invalid_request_error', code: 'invalid_api_key' },
 			})
+		if (path === '/v1/models' && options.modelsAuthError)
+			return json(res, 401, {
+				error: { message: 'sign in', type: 'invalid_request_error', code: options.modelsAuthError },
+			})
 		if (path === '/v1/models') {
 			if (options.models === null) return json(res, 500, { error: 'no list' })
 			const ids = options.models ?? ['gpt-5.5-think-deeper', 'm365-copilot']
@@ -74,13 +90,14 @@ export async function startFakeProxy(options: FakeProxyOptions = {}): Promise<Fa
 					error: { message: 'sign in', type: 'invalid_request_error', code: options.authError },
 				})
 			if (options.errorCode)
-				return json(res, 422, {
+				return json(res, statusForCode(options.errorCode), {
 					error: {
 						message: `proxy says ${options.errorCode}`,
 						type: 'invalid_request_error',
 						code: options.errorCode,
 					},
 				})
+			const cut = options.cutOnce === true && chatBodies.length === 1
 			const delta = options.toolCall
 				? {
 						tool_calls: [
@@ -92,8 +109,14 @@ export async function startFakeProxy(options: FakeProxyOptions = {}): Promise<Fa
 							},
 						],
 					}
-				: { content: 'Hello from the fake proxy' }
-			const finish = options.toolCall ? 'tool_calls' : 'stop'
+				: {
+						content: options.cutOnce
+							? cut
+								? 'Hello from'
+								: ' the fake proxy'
+							: 'Hello from the fake proxy',
+					}
+			const finish = options.toolCall ? 'tool_calls' : cut ? 'length' : 'stop'
 			if (body.stream === true) {
 				res.writeHead(200, { 'content-type': 'text/event-stream' })
 				const frame = (value: unknown) => res.write(`data: ${JSON.stringify(value)}\n\n`)

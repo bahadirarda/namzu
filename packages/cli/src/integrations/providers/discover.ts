@@ -41,7 +41,7 @@ import {
 	readOpenCodeApiCredentialCandidates,
 } from './harness-credentials.js'
 import { KEYCHAIN_SERVICE, readAgentKeychainCredential } from './keychain.js'
-import { M365_KEY_ENV, resolveProxy } from './m365-proxy.js'
+import { M365_KEY_ENV, type ProxyResolution, proxyAnswers, resolveProxy } from './m365-proxy.js'
 import type { CredentialOrigin } from './oauth.js'
 import {
 	PROVIDER_REGISTRY,
@@ -335,6 +335,14 @@ export async function discoverProviders(
 		...(opts.fetch ? { fetch: opts.fetch } : {}),
 		...(opts.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: opts.probeTimeoutMs }),
 		skipProbes: opts.skipProbes === true,
+	}).then(async (found): Promise<ProxyResolution> => {
+		// An address the person named is only found while something answers there.
+		if (found.kind !== 'found' || found.via === 'probe' || opts.skipProbes) return found
+		const alive = await proxyAnswers(found.baseUrl, {
+			...(opts.fetch ? { fetch: opts.fetch } : {}),
+			...(opts.probeTimeoutMs === undefined ? {} : { timeoutMs: opts.probeTimeoutMs }),
+		})
+		return alive ? found : { kind: 'none' }
 	})
 	const probes = new Map<ProviderId, Promise<boolean>>()
 	if (!opts.skipProbes) {

@@ -11,8 +11,14 @@
  * involved.
  */
 
-import { ProviderRequestError } from '@namzu/sdk'
-import type { ChatCompletionParams, LLMProvider, LLMToolSchema, StreamChunk } from '@namzu/sdk'
+import { ProviderRequestError, createAssistantMessage, createUserMessage } from '@namzu/sdk'
+import type {
+	ChatCompletionParams,
+	LLMProvider,
+	LLMToolSchema,
+	Message,
+	StreamChunk,
+} from '@namzu/sdk'
 import { M365_NOT_LOOPBACK_MESSAGE, normalizeProxyUrl } from './m365-url.js'
 
 export const M365_PROVIDER_ID = 'm365copilot'
@@ -72,6 +78,31 @@ async function probeHealth(origin: string, fetchFn: FetchFn, timeoutMs: number):
 	}
 }
 
+/**
+ * Whether something answers at a configured proxy address: `/health` when the proxy has one,
+ * otherwise any reply from `/models` (a 401 is an answer). A refused or silent connection is not.
+ * An address the person named is trusted as given by {@link resolveProxy}; this is what lets the
+ * row say Not found once the proxy has stopped.
+ */
+export async function proxyAnswers(
+	baseUrl: string,
+	options: { readonly fetch?: FetchFn; readonly timeoutMs?: number } = {},
+): Promise<boolean> {
+	const fetchFn = options.fetch ?? globalThis.fetch
+	const timeoutMs = options.timeoutMs ?? 300
+	if (await probeHealth(new URL(baseUrl).origin, fetchFn, timeoutMs)) return true
+	const controller = new AbortController()
+	const timer = setTimeout(() => controller.abort(), timeoutMs)
+	try {
+		await fetchFn(`${baseUrl}/models`, { method: 'GET', signal: controller.signal })
+		return true
+	} catch {
+		return false
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
 export interface ResolveProxyOptions {
 	readonly env?: NodeJS.ProcessEnv
 	/** `providers.m365copilot.baseUrl` from settings. */
@@ -117,9 +148,28 @@ export interface ProxyModelList {
 	readonly models: readonly [string, ...string[]]
 	/** False when the proxy's own list could not be read and the short built-in one is shown. */
 	readonly listed: boolean
+	/**
+	 * Set when the proxy answered 401: `key` means it wants its key (missing or wrong),
+	 * `sign-in` means its own Microsoft sign-in ran out.
+	 */
+	readonly problem?: 'key' | 'sign-in'
 }
 
-/** The proxy's model list, or the short built-in one when it cannot be read. */
+async function errorCodeOf(res: Response): Promise<string | undefined> {
+	try {
+		const body = (await res.json()) as { error?: { code?: unknown } } | null
+		const code = body?.error?.code
+		return typeof code === 'string' ? code : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * The proxy's model list, or the short built-in one when it cannot be read. The
+ * proxy key goes along when one is set; a 401 comes back as `problem`, so the
+ * row can say what to do instead of showing an empty list.
+ */
 export async function listProxyModels(
 	baseUrl: string,
 	options: { readonly fetch?: FetchFn; readonly key?: string; readonly timeoutMs?: number } = {},
@@ -133,6 +183,14 @@ export async function listProxyModels(
 			signal: controller.signal,
 			...(options.key ? { headers: { Authorization: `Bearer ${options.key}` } } : {}),
 		})
+		if (res.status === 401) {
+			const code = await errorCodeOf(res)
+			return {
+				models: M365_STATIC_MODELS,
+				listed: false,
+				problem: code === 'authentication_required' ? 'sign-in' : 'key',
+			}
+		}
 		if (res.ok) {
 			const body = (await res.json()) as { data?: unknown }
 			const ids = Array.isArray(body.data)
@@ -152,7 +210,7 @@ export async function listProxyModels(
 	return { models: M365_STATIC_MODELS, listed: false }
 }
 
-/** The proxy's four error codes, as plain sentences. */
+/** The proxy's error codes, as plain sentences. */
 const M365_THROTTLED_TEXT =
 	'Microsoft is slowing this account down. Wait about an hour before sending more. Namzu will not retry on its own.'
 
@@ -166,12 +224,22 @@ export const M365_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
 		'Microsoft refused this message. Try rephrasing it, or start a new conversation.',
 	m365_disengaged:
 		'Microsoft ended the reply without an answer. This often happens when too many tools are offered. Namzu will use fewer tools in a new turn.',
+	// The proxy held the turn back on purpose, so Microsoft would not slow the account further.
+	m365_turn_budget:
+		'The proxy did not send this message, to keep Microsoft from slowing this account down. Wait a little before sending more.',
+	m365_invalid_request:
+		'Microsoft refused this request as not valid. Try rephrasing it, or start a new conversation.',
+	context_length_exceeded:
+		'This conversation is too long for Microsoft 365 Copilot. Compact it or start a new conversation.',
+	model_not_found:
+		'Microsoft 365 Copilot does not offer this model now. Pick another model from the list.',
 })
 
 /** The proxy's own Microsoft sign-in ran out; a different thing from a wrong proxy key. */
 export const M365_SIGNIN_TEXT =
 	'The proxy needs you to sign in to Microsoft again. Do that in the proxy, not in Namzu.'
-export const M365_KEY_TEXT = 'The proxy asked for its key. Paste the key you started it with.'
+export const M365_KEY_TEXT =
+	'The proxy did not accept its key. Paste the key you started it with, then try again.'
 export const M365_UNREACHABLE_TEXT =
 	'No Microsoft 365 proxy is running on this computer. Start it, then try again.'
 
@@ -188,7 +256,7 @@ export function mapProxyError(error: unknown): unknown {
 			? M365_ERROR_TEXT[code]
 			: code === 'authentication_required'
 				? M365_SIGNIN_TEXT
-				: error.status === 401
+				: code === 'invalid_api_key' || error.status === 401
 					? M365_KEY_TEXT
 					: undefined
 	if (text === undefined) return error
@@ -243,11 +311,42 @@ export interface M365ProfileOptions {
 	readonly chatOnlyModels?: readonly string[]
 }
 
+/** How many of the newest messages carry over into a fresh upstream conversation. */
+const ROLLOVER_KEEP = 40
+
+/**
+ * What to send upstream: the history from the start of the current upstream
+ * conversation. The service ends a conversation at 600 messages, so before that
+ * (see {@link shouldRollConversation}) the window moves forward to a user message
+ * near the end, which the proxy sees as a different conversation. Namzu's own
+ * session keeps every message. Worked out from the history alone, so a provider
+ * built again for the next turn lands on the same window and no extra
+ * conversation is started.
+ */
+export function conversationWindow(messages: readonly Message[]): Message[] {
+	const head = messages.findIndex((message) => message.role !== 'system')
+	const lead = head === -1 ? messages.length : head
+	let start = lead
+	while (shouldRollConversation(messages.length - start)) {
+		let next = -1
+		for (let i = start + M365_MESSAGE_ROLLOVER - ROLLOVER_KEEP; i < messages.length; i++) {
+			if (messages[i]?.role === 'user') {
+				next = i
+				break
+			}
+		}
+		if (next === -1) break
+		start = next
+	}
+	return start === lead ? [...messages] : [...messages.slice(0, lead), ...messages.slice(start)]
+}
+
 function shape(params: ChatCompletionParams, options: M365ProfileOptions): ChatCompletionParams {
 	const chatOnly = params.model !== undefined && options.chatOnlyModels?.includes(params.model)
 	const { tools, toolChoice: _toolChoice, ...rest } = params
 	const base: ChatCompletionParams = {
 		...(chatOnly ? rest : params),
+		messages: conversationWindow(params.messages),
 		maxTokens: Math.min(params.maxTokens ?? M365_MAX_OUTPUT_TOKENS, M365_MAX_OUTPUT_TOKENS),
 	}
 	if (chatOnly || tools === undefined) return base
@@ -259,9 +358,52 @@ function shape(params: ChatCompletionParams, options: M365ProfileOptions): ChatC
 	}
 }
 
+export const M365_CONTINUE_REQUEST =
+	'Continue exactly where you stopped. Do not repeat what you already wrote.'
+
+/**
+ * The profile's stream: one request, and when the service cut the reply at its
+ * length cap with only text written, one short request to carry on. A second cut
+ * is left to the turn loop. Errors come out in the proxy's own words.
+ */
+async function* streamWithContinue(
+	send: (params: ChatCompletionParams) => AsyncIterable<StreamChunk>,
+	params: ChatCompletionParams,
+): AsyncIterable<StreamChunk> {
+	let written = ''
+	let sawTool = false
+	let cut = false
+	for await (const chunk of send(params)) {
+		written += chunk.delta.content ?? ''
+		if (chunk.delta.toolCalls?.length) sawTool = true
+		if (chunk.finishReason === 'length' && chunk.finishDetail === undefined) {
+			cut = true
+			const { finishReason: _finish, ...kept } = chunk
+			yield kept
+			continue
+		}
+		yield chunk
+	}
+	if (!cut) return
+	if (sawTool || written === '') {
+		// Nothing a plain continue could pick up: report the cut as it was.
+		yield { id: 'm365-length', delta: {}, finishReason: 'length' }
+		return
+	}
+	yield* send({
+		...params,
+		messages: [
+			...params.messages,
+			createAssistantMessage(written),
+			createUserMessage(M365_CONTINUE_REQUEST),
+		],
+	})
+}
+
 /**
  * The proxy's profile on one provider: the short toolset, one tool call at a
- * time, the reply-length cap, and the proxy's errors in plain words. Patched in
+ * time, the reply-length cap with one continue, a window that moves on before
+ * the conversation limit, and the proxy's errors in plain words. Patched in
  * place so a host that keys state on the provider object keeps finding it.
  */
 export function withM365Profile<T extends LLMProvider>(
@@ -272,7 +414,7 @@ export function withM365Profile<T extends LLMProvider>(
 	const chatStream = provider.chatStream.bind(provider)
 	target.chatStream = async function* (params: ChatCompletionParams): AsyncIterable<StreamChunk> {
 		try {
-			yield* chatStream(shape(params, options))
+			yield* streamWithContinue(chatStream, shape(params, options))
 		} catch (error) {
 			throw mapProxyError(error)
 		}

@@ -461,9 +461,7 @@ const isWireValueDoc = (path) =>
  * around these APIs. A comment explains why namzu's own code has its
  * shape, and a vendor is never that reason; `claude`, `chatgpt` and `gemini`
  * are assistants namzu does not drive, so naming one is positioning wherever
- * it appears. `copilot` is allowed in published prose only because the
- * Microsoft 365 provider row (a proxy on this computer, reached through the
- * HTTP driver) is named in its own page and settings text.
+ * it appears.
  */
 const DRIVEN_SERVICES = new Set([
 	'anthropic',
@@ -473,7 +471,6 @@ const DRIVEN_SERVICES = new Set([
 	'ollama',
 	'mistral',
 	'cohere',
-	'copilot',
 ])
 
 // Commissioned source comparisons must attribute the implementation examined.
@@ -755,6 +752,10 @@ const DISCRIMINATOR_CASES = [
 	['openaiCompatible', 'openai', true],
 	['an open standard', 'openai', false],
 	['the copilot seat', 'copilot', true],
+	['we modelled this on GitHub Copilot', 'copilot', true],
+	['the Microsoft 365 Copilot (local proxy) row', 'copilot', false],
+	['an M365 Copilot proxy on this computer', 'copilot', false],
+	['the m365copilot provider id', 'copilot', false],
 	// Multi-word entries, which is what the title-case repair is for.
 	['we copied Semantic Kernel planner design', 'semantic kernel', true],
 	['we copied Fly Machines API design', 'fly machines', true],
@@ -833,7 +834,7 @@ function selfCheck() {
 			broken.push(`no forbidden entry named ${name}`)
 			continue
 		}
-		const actual = terms.some((term) => matches(term, text))
+		const actual = terms.some((term) => matches(term, maskAllowedServiceNames(text)))
 		if (actual !== expected) {
 			broken.push(`[${name}] ${expected ? 'should flag' : 'should ignore'}: ${text}`)
 		}
@@ -890,6 +891,16 @@ function importComments(line, state) {
 	return comments.join(' ')
 }
 
+/**
+ * The one Copilot namzu does drive is Microsoft 365 Copilot, through a proxy
+ * on this computer (the `m365copilot` provider row). Its service name and id
+ * are blanked before matching; any other copilot (another company's coding
+ * assistant, "the co-pilot seat") is still refused.
+ */
+const ALLOWED_SERVICE_NAMES = /\b(?:microsoft 365|m365) copilot\b|\bm365copilot\b/gi
+const maskAllowedServiceNames = (line) =>
+	line.replace(ALLOWED_SERVICE_NAMES, (name) => ' '.repeat(name.length))
+
 function findings(source, path) {
 	// Exempt outright. These files exist to name a service or to carry its
 	// wire values, including in the examples that show how to use them;
@@ -909,11 +920,12 @@ function findings(source, path) {
 	let inFrontmatter = isMarkdown && source.startsWith('---')
 
 	const lines = source.split('\n')
-	lines.forEach((line, index) => {
+	lines.forEach((rawLine, index) => {
 		if (inFrontmatter) {
-			if (index > 0 && line.trim() === '---') inFrontmatter = false
+			if (index > 0 && rawLine.trim() === '---') inFrontmatter = false
 			return
 		}
+		const line = maskAllowedServiceNames(rawLine)
 		// A fenced block inside a doc comment is a code sample — API usage,
 		// which is the same category as a wire value, not prose.
 		if (line.includes('```')) {

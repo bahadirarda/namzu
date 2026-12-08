@@ -7,7 +7,10 @@ import {
 	connectedCount,
 	connectionSource,
 	connectionStatus,
+	isProxyRow,
+	keyNoun,
 	keyProblem,
+	proxyCheckOutcome,
 	savedKeyIgnoredNote,
 	testOutcome,
 	unconnectedHint,
@@ -92,6 +95,9 @@ function ProviderRow({
 	const anyBusy = connections.busy !== undefined
 	const connected = row.state === 'connected'
 	const signedIn = connected && row.canSignIn && row.how?.endsWith('-sign-in')
+	const proxy = isProxyRow(row)
+	const noun = keyNoun(row)
+	const article = proxy ? 'a' : 'an'
 	const api = typeof window === 'undefined' ? undefined : window.namzu
 
 	const close = () => {
@@ -103,8 +109,10 @@ function ProviderRow({
 		setOutcome(undefined)
 		const result = await connections.test(row.id)
 		if (result) {
-			setRejected(result === 'rejected')
-			setOutcome(testOutcome(result, row.label, row.how))
+			setRejected(result === 'rejected' && !proxy)
+			setOutcome(proxy ? proxyCheckOutcome(result) : testOutcome(result, row.label, row.how))
+			// The proxy row's status line is read from the list, so it is read again.
+			if (proxy) connections.reload()
 		}
 	}
 	const submit = async () => {
@@ -155,7 +163,27 @@ function ProviderRow({
 					)}
 				</div>
 				<div className="models-row-actions">
-					{connected && (
+					{proxy && (
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={connections.loading}
+							aria-label={`Check again for ${row.label}`}
+							onClick={() => {
+								setOutcome(undefined)
+								connections.reload()
+							}}
+						>
+							{connections.loading ? (
+								<LoaderCircle
+									aria-hidden="true"
+									className="animate-spin motion-reduce:animate-none"
+								/>
+							) : null}
+							Check again
+						</Button>
+					)}
+					{connected && !proxy && (
 						<Button
 							size="sm"
 							variant="outline"
@@ -180,8 +208,8 @@ function ProviderRow({
 							disabled={anyBusy}
 							aria-label={
 								row.hasSavedKey
-									? `Replace the API key for ${row.label}`
-									: `Add an API key for ${row.label}`
+									? `Replace the ${noun} for ${row.label}`
+									: `Add ${article} ${noun} for ${row.label}`
 							}
 							onClick={() => {
 								setOutcome(undefined)
@@ -196,7 +224,7 @@ function ProviderRow({
 							size="sm"
 							variant="outline"
 							disabled={anyBusy}
-							aria-label={`Remove the saved API key for ${row.label}`}
+							aria-label={`Remove the saved ${noun} for ${row.label}`}
 							onClick={() =>
 								void connections.remove(row.id).then((removed) => {
 									if (removed) setOutcome({ text: 'The saved key was removed.', tone: 'quiet' })
@@ -232,8 +260,8 @@ function ProviderRow({
 					name="api-key"
 					title={
 						row.hasSavedKey
-							? `Replace the API key for ${row.label}`
-							: `Add an API key for ${row.label}`
+							? `Replace the ${noun} for ${row.label}`
+							: `Add ${article} ${noun} for ${row.label}`
 					}
 					description="The key is stored on this computer, in Namzu’s private folder, and is never shown again."
 					submitLabel="Save key"
@@ -244,7 +272,7 @@ function ProviderRow({
 					onCancel={close}
 					returnFocus={() => opener.current}
 				>
-					<DialogField label={`${row.label} API key`}>
+					<DialogField label={`${row.label} ${noun}`}>
 						<input
 							ref={input}
 							id={inputId}
@@ -257,7 +285,7 @@ function ProviderRow({
 							value={draft}
 							disabled={busy}
 							aria-invalid={problem ? true : undefined}
-							placeholder="Paste your API key"
+							placeholder={`Paste your ${noun}`}
 							onChange={(event) => {
 								setDraft(event.target.value)
 								if (problem) setProblem(undefined)

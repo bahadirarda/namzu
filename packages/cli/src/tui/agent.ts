@@ -21,6 +21,9 @@ import { TextOnlyModels } from '../integrations/providers/image-input.js'
 import {
 	M365_CONTEXT_WINDOW_TOKENS,
 	M365_DEFAULT_BASE_URL,
+	M365_KEY_TEXT,
+	M365_SIGNIN_TEXT,
+	listProxyModels,
 	withM365Profile,
 } from '../integrations/providers/m365-proxy.js'
 import { promptCacheTtl, setPromptCacheTtl } from '../integrations/providers/prompt-cache-ttl.js'
@@ -9971,6 +9974,21 @@ export async function describeProviderModels(
 		signal?.throwIfAborted()
 		if (det.customEndpoint)
 			return { kind: 'ok', models: det.customEndpoint.models.map((id) => ({ id, name: id })) }
+		if (id === 'm365copilot') {
+			// The proxy lists its own models. Its key rides along when one is set, and a
+			// 401 says what to do instead of showing an empty list.
+			const listed = await listProxyModels(det.baseUrl ?? M365_DEFAULT_BASE_URL, {
+				...(det.apiKey ? { key: det.apiKey } : {}),
+			})
+			signal?.throwIfAborted()
+			if (listed.problem !== undefined)
+				return {
+					kind: 'failed',
+					reason: listed.problem === 'sign-in' ? M365_SIGNIN_TEXT : M365_KEY_TEXT,
+					cause: 'rejected',
+				}
+			return { kind: 'ok', models: listed.models.map((model) => ({ id: model, name: model })) }
+		}
 		// constructProvider calls ProviderRegistry.create, which throws
 		// "Unsupported provider type" until the vendor package has registered
 		// itself. The turn path registers lazily via ensureRegistered; the
@@ -10074,6 +10092,19 @@ export async function verifyCredential(
 > {
 	try {
 		signal?.throwIfAborted()
+		if (id === 'm365copilot') {
+			// The proxy has no probe of its own; its model list answers 401 without the right key.
+			const listed = await listProxyModels(det.baseUrl ?? M365_DEFAULT_BASE_URL, {
+				...(det.apiKey ? { key: det.apiKey } : {}),
+			})
+			signal?.throwIfAborted()
+			if (listed.problem !== undefined)
+				return {
+					kind: 'rejected',
+					reason: listed.problem === 'sign-in' ? M365_SIGNIN_TEXT : M365_KEY_TEXT,
+				}
+			return listed.listed ? { kind: 'verified' } : { kind: 'unverifiable', cause: 'no-answer' }
+		}
 		await ensureRegistered(id)
 		signal?.throwIfAborted()
 		const provider = constructProvider(id, det, det.entry.defaultModel)

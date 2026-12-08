@@ -1,29 +1,40 @@
 import { registerHttp } from '@namzu/http'
 import { ProviderRegistry, ProviderRequestError, isProviderRequestError } from '@namzu/sdk'
-import type { LLMToolSchema } from '@namzu/sdk'
+import type { LLMToolSchema, Message } from '@namzu/sdk'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { makeTempDir } from '../../__fixtures__/temp-dir.js'
-import { type FakeProxy, startFakeProxy } from './__tests__/m365-fake-server.js'
+import { describeProviderModels } from '../../tui/agent.js'
+import { type FakeProxy, startFakeProxy, statusForCode } from './__tests__/m365-fake-server.js'
 import { writeStoredApiKey } from './credential-store.js'
 import { discoverProviders, findDetected } from './discover.js'
 import {
+	M365_CONTINUE_REQUEST,
 	M365_ERROR_TEXT,
 	M365_KEY_TEXT,
 	M365_LEAN_TOOL_LIMIT,
 	M365_MAX_OUTPUT_TOKENS,
+	M365_MESSAGE_ROLLOVER,
 	M365_SIGNIN_TEXT,
 	M365_STATIC_MODELS,
+	conversationWindow,
 	leanTools,
 	listProxyModels,
 	mapProxyError,
 	normalizeProxyUrl,
+	proxyAnswers,
 	resolveProxy,
 	shouldRollConversation,
 	withM365Profile,
 } from './m365-proxy.js'
 import { PROVIDER_REGISTRY, VENDOR_NAMES } from './registry.js'
 
+const history = (count: number): Message[] =>
+	Array.from({ length: count }, (_, i) =>
+		i % 2 === 0
+			? ({ role: 'user', content: `u${i}`, timestamp: 0 } as Message)
+			: ({ role: 'assistant', content: `a${i}`, timestamp: 0 } as Message),
+	)
 const open: FakeProxy[] = []
 async function proxy(options?: Parameters<typeof startFakeProxy>[0]) {
 	const p = await startFakeProxy(options)
@@ -123,6 +134,17 @@ describe('resolveProxy', () => {
 	})
 })
 
+describe('proxyAnswers', () => {
+	it('is true while something answers, with or without /health, and false once it stops', async () => {
+		const withHealth = await proxy()
+		expect(await proxyAnswers(withHealth.url)).toBe(true)
+		const noHealth = await proxy({ noHealth: true, key: 'k' })
+		expect(await proxyAnswers(noHealth.url)).toBe(true)
+		await withHealth.close()
+		expect(await proxyAnswers(withHealth.url)).toBe(false)
+	})
+})
+
 describe('listProxyModels', () => {
 	it('reads the proxy list', async () => {
 		const p = await proxy({ models: ['a', 'b'] })
@@ -132,6 +154,16 @@ describe('listProxyModels', () => {
 		const p = await proxy({ key: 'k1', models: ['a'] })
 		expect((await listProxyModels(p.url)).listed).toBe(false)
 		expect(await listProxyModels(p.url, { key: 'k1' })).toEqual({ models: ['a'], listed: true })
+	})
+	it('says what is wrong on a 401: its key, or its Microsoft sign-in', async () => {
+		const wrongKey = await proxy({ key: 'k1' })
+		expect(await listProxyModels(wrongKey.url, { key: 'nope' })).toEqual({
+			models: M365_STATIC_MODELS,
+			listed: false,
+			problem: 'key',
+		})
+		const signedOut = await proxy({ modelsAuthError: 'authentication_required' })
+		expect((await listProxyModels(signedOut.url)).problem).toBe('sign-in')
 	})
 	it('falls back to the short built-in list', async () => {
 		const p = await proxy({ models: null })
@@ -279,6 +311,7 @@ describe('the provider through a fake proxy', () => {
 			expect(e.detail).toBe(M365_ERROR_TEXT[code])
 			expect(e.shouldRetry).toBe(false)
 			expect(p.chatBodies).toHaveLength(1)
+			expect((error as { status?: number }).status).toBe(statusForCode(code))
 		},
 	)
 	it('says to sign in again in the proxy, not to paste a key, when its sign-in ran out', async () => {
@@ -298,6 +331,51 @@ describe('the provider through a fake proxy', () => {
 		expect(error.shouldRetry).toBe(false)
 		await drain(build(p, 'secret-key').chatStream({ model: 'm365-copilot', messages: user }))
 		expect(p.chatAuth).toEqual(['Bearer secret-key'])
+	})
+	it('sends only the window upstream while Namzu keeps its whole history', async () => {
+		const p = await proxy()
+		const messages = history(560)
+		await (async () => {
+			for await (const _ of build(p).chatStream({ model: 'm365-copilot', messages })) void _
+		})()
+		expect((p.chatBodies[0]?.messages as unknown[]).length).toBeLessThan(M365_MESSAGE_ROLLOVER)
+		expect(messages).toHaveLength(560)
+	})
+	it('continues a reply cut at the length cap once, with a short request', async () => {
+		const p = await proxy({ cutOnce: true })
+		const chunks: { delta?: { content?: string }; finishReason?: string }[] = []
+		for await (const chunk of build(p).chatStream({ model: 'm365-copilot', messages: user }))
+			chunks.push(chunk)
+		expect(chunks.map((c) => c.delta?.content ?? '').join('')).toBe('Hello from the fake proxy')
+		expect(chunks.filter((c) => c.finishReason).map((c) => c.finishReason)).toEqual(['stop'])
+		expect(p.chatBodies).toHaveLength(2)
+		const second = p.chatBodies[1]?.messages as { role: string; content: string }[]
+		expect(second.slice(-2).map((m) => [m.role, m.content])).toEqual([
+			['assistant', 'Hello from'],
+			['user', M365_CONTINUE_REQUEST],
+		])
+	})
+})
+
+describe('the conversation window', () => {
+	it('sends everything below the limit', () => {
+		expect(conversationWindow(history(549))).toHaveLength(549)
+	})
+	it('moves to a fresh window at a user message, and the same list gives the same window', () => {
+		const messages = history(560)
+		const window = conversationWindow(messages)
+		expect(window.length).toBeLessThan(M365_MESSAGE_ROLLOVER)
+		expect(window[0]?.role).toBe('user')
+		expect(conversationWindow(messages)).toEqual(window)
+		// Grows with the conversation: the window start stays put until the next roll.
+		expect(conversationWindow(history(562))[0]).toEqual(window[0])
+		expect(conversationWindow(history(562))).toHaveLength(window.length + 2)
+	})
+	it('keeps leading system messages', () => {
+		const system = { role: 'system', content: 's', timestamp: 0 } as Message
+		const window = conversationWindow([system, ...history(600)])
+		expect(window[0]).toBe(system)
+		expect(window[1]?.role).toBe('user')
 	})
 })
 
@@ -343,5 +421,35 @@ describe('registry and discovery', () => {
 			env: { NAMZU_M365_PROXY_URL: 'http://10.1.1.1:4141' },
 		})
 		expect(findDetected(refused, 'm365copilot')).toBeNull()
+	})
+	it('lists the proxy models for the row, sending its key, and says what to do on a 401', async () => {
+		const p = await proxy({ key: 'k1', models: ['m-a', 'm-b'] })
+		const home = makeTempDir('namzu-m365-')
+		const detect = async (key?: string) => {
+			if (key) writeStoredApiKey('m365copilot', key, home)
+			const found = findDetected(
+				await discoverProviders({
+					skipProbes: true,
+					skipKeychain: true,
+					home,
+					env: { NAMZU_M365_PROXY_URL: p.origin },
+				}),
+				'm365copilot',
+			)
+			if (!found) throw new Error('not found')
+			return found
+		}
+		expect(await describeProviderModels('m365copilot', await detect())).toMatchObject({
+			kind: 'failed',
+			reason: M365_KEY_TEXT,
+			cause: 'rejected',
+		})
+		expect(await describeProviderModels('m365copilot', await detect('k1'))).toEqual({
+			kind: 'ok',
+			models: [
+				{ id: 'm-a', name: 'm-a' },
+				{ id: 'm-b', name: 'm-b' },
+			],
+		})
 	})
 })

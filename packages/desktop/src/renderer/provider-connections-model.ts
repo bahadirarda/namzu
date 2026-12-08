@@ -1,8 +1,55 @@
 import type { CustomEndpointCheck } from '../shared/custom-endpoint-protocol.js'
 import type { ProviderConnectionView, ProviderTestResult } from '../shared/protocol.js'
 
+/** The Microsoft 365 row: a proxy the person runs on this computer, not a sign-in or an account. */
+export const PROXY_ROW_ID = 'm365copilot'
+
+export function isProxyRow(row: Pick<ProviderConnectionView, 'id'>): boolean {
+	return row.id === PROXY_ROW_ID
+}
+
+/** What a pasted key is called on this row. */
+export function keyNoun(row: Pick<ProviderConnectionView, 'id'>): string {
+	return isProxyRow(row) ? 'proxy key' : 'API key'
+}
+
+/** Found, Not found or Needs its key: the proxy row's whole status, in plain words. */
+function proxyStatus(row: ProviderConnectionView): string {
+	if (row.state === 'unknown') return 'Status not known'
+	if (row.proxy === 'needs-key') return 'Needs its key'
+	if (row.proxy === 'needs-sign-in') return 'Needs you to sign in again'
+	return row.state === 'connected' ? 'Found on this computer' : 'Not found'
+}
+
+/** What the proxy row tells the person to do, or nothing when it is found and ready. */
+export function proxyHint(row: ProviderConnectionView): string | undefined {
+	if (!isProxyRow(row)) return undefined
+	if (row.proxy === 'needs-key')
+		return 'The proxy asked for its key. Add the key you started it with, then press Check again.'
+	if (row.proxy === 'needs-sign-in')
+		return 'The proxy needs you to sign in to Microsoft again. Do that in the proxy, not in Namzu, then press Check again.'
+	if (row.state === 'not-connected')
+		return 'No Microsoft 365 proxy is running on this computer. Start it, then press Check again.'
+	return undefined
+}
+
+/** What the person is told after Check again on the proxy row. */
+export function proxyCheckOutcome(result: ProviderTestResult): {
+	text: string
+	tone: 'good' | 'bad' | 'quiet'
+} {
+	if (result === 'ok') return { text: 'The proxy answered.', tone: 'good' }
+	if (result === 'rejected')
+		return {
+			text: 'The proxy did not accept its key. Add the key you started it with.',
+			tone: 'bad',
+		}
+	return { text: 'The proxy did not answer. Start it, then check again.', tone: 'quiet' }
+}
+
 /** Plain words for how a provider is connected. Never carries a key. */
 export function connectionStatus(row: ProviderConnectionView): string {
+	if (isProxyRow(row)) return proxyStatus(row)
 	if (row.state === 'unknown') return 'Status not known'
 	if (row.state === 'not-connected') return 'Not connected'
 	switch (row.how) {
@@ -51,6 +98,7 @@ export function savedKeyIgnoredNote(row: ProviderConnectionView): string | undef
 
 /** What an unconnected row tells the person to do. */
 export function unconnectedHint(row: ProviderConnectionView): string | undefined {
+	if (isProxyRow(row)) return proxyHint(row)
 	if (row.state !== 'not-connected') return undefined
 	const stopped = wslStoppedHint(row)
 	if (stopped) return stopped

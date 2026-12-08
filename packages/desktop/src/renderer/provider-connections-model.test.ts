@@ -3,7 +3,10 @@ import type { ProviderConnectionView } from '../shared/protocol.js'
 import {
 	connectedCount,
 	connectionStatus,
+	keyNoun,
 	keyProblem,
+	proxyCheckOutcome,
+	proxyHint,
 	savedKeyIgnoredNote,
 	testOutcome,
 	wslStoppedHint,
@@ -92,5 +95,30 @@ describe('a sign-in borrowed from WSL', () => {
 		expect(wslStoppedHint({ ...stopped, wslStopped: ['A', 'B'] })).toContain('(A or B)')
 		expect(wslStoppedHint({ ...stopped, id: 'openai' })).toBeUndefined()
 		expect(wslStoppedHint(row({ id: 'anthropic' }))).toBeUndefined()
+	})
+})
+
+describe('the Microsoft 365 proxy row', () => {
+	const proxy = (over: Partial<ProviderConnectionView> = {}) =>
+		row({ id: 'm365copilot', label: 'Microsoft 365 Copilot (local proxy)', how: 'local', ...over })
+	it('says Found, Not found or Needs its key', () => {
+		expect(connectionStatus(proxy())).toBe('Found on this computer')
+		expect(connectionStatus(proxy({ state: 'not-connected', how: undefined }))).toBe('Not found')
+		expect(connectionStatus(proxy({ proxy: 'needs-key' }))).toBe('Needs its key')
+		expect(connectionStatus(proxy({ proxy: 'needs-sign-in' }))).toBe('Needs you to sign in again')
+	})
+	it('tells what to do, and says nothing when it is ready', () => {
+		expect(proxyHint(proxy())).toBeUndefined()
+		expect(proxyHint(proxy({ state: 'not-connected' }))).toContain('Check again')
+		expect(proxyHint(proxy({ proxy: 'needs-key' }))).toContain('key you started it with')
+		expect(proxyHint(proxy({ proxy: 'needs-sign-in' }))).toContain('not in Namzu')
+		expect(proxyHint(row({}))).toBeUndefined()
+	})
+	it('calls a pasted key a proxy key, and reads a check in plain words', () => {
+		expect(keyNoun(proxy())).toBe('proxy key')
+		expect(keyNoun(row({}))).toBe('API key')
+		expect(proxyCheckOutcome('ok').tone).toBe('good')
+		expect(proxyCheckOutcome('rejected').tone).toBe('bad')
+		expect(proxyCheckOutcome('no-answer').tone).toBe('quiet')
 	})
 })

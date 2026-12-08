@@ -1925,7 +1925,11 @@ plain words how it is connected ("Connected with the key you saved", "Connected 
 (a password-type field, focused, Esc cancels and returns focus to the button that opened it),
 **Check**, and **Remove key** for a key Namzu holds. A provider that signs in rather than takes a key
 (the Codex subscription) says how to sign in, and every other unconnected row says what to do ("Add an
-API key to use …", or "Start Ollama on this computer and Namzu will find it."). After a key is saved
+API key to use …", or "Start Ollama on this computer and Namzu will find it."). The Microsoft 365 Copilot (local proxy) row
+reads **Found on this computer**, **Not found** or **Needs its key** (or **Needs you to sign in again**
+when the proxy's own Microsoft sign-in ran out), says what to do in plain words, and has **Check again**,
+which looks for the proxy once more; a pasted key there is called a proxy key
+([details](m365-copilot-proxy.md)). After a key is saved
 Namzu checks it with the provider's own credential probe (a cheap authenticated call, never a model
 turn) and says "OpenAI accepted the key.", "…did not accept this key…" (the row then reads **Key not
 accepted** instead of "Connected" and leads with **Replace key**), that the account is out of credit,
