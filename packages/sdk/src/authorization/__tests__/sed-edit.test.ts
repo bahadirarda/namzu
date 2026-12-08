@@ -291,3 +291,13 @@ describe('the preview of a command', () => {
 		expect(seen).toEqual(['x', 'y'])
 	})
 })
+
+describe('a line too long for a pattern to search in bounded time', () => {
+	it('declines the preview instead of stalling on a long line', () => {
+		const plan = parseSedEdit("sed -i 's/^a*a*$/X/' f", { dialect: 'gnu' })
+		expect(plan).toBeDefined()
+		const p = plan as NonNullable<typeof plan>
+		expect(applySedEdit(p, `${'a'.repeat(10_001)}\n`)).toBeUndefined()
+		expect(applySedEdit(p, `${'a'.repeat(10_000)}\n`)).toBe('X\n')
+	})
+})

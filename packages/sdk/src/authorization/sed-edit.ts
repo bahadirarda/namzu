@@ -66,6 +66,8 @@ export const SED_PREVIEW_MAX_FILES = 8
 export const SED_PREVIEW_MAX_BYTES = 1024 * 1024
 /** The most changed lines shown per file; the rest are counted. */
 export const SED_PREVIEW_MAX_LINES = 10
+/** The longest line a preview works on; a longer one declines it, so a pattern's search cannot stall the host. */
+export const SED_PREVIEW_MAX_LINE_CHARS = 10_000
 /** The most characters of one line shown. */
 const ROW_MAX_CHARS = 240
 
@@ -533,6 +535,8 @@ export function applySedEdit(plan: SedEditPlan, text: string): string | undefine
 	if (!endsWithNewline && plan.dialect === 'bsd') return undefined
 	const lines = text.split('\n')
 	if (endsWithNewline) lines.pop()
+	// A pattern's search can take time that grows with the square of a line's length; a minified file is not previewed.
+	if (lines.some((line) => line.length > SED_PREVIEW_MAX_LINE_CHARS)) return undefined
 	const changed = lines.map((line) => {
 		let current = line
 		for (const command of plan.commands) current = substitute(command, current)
