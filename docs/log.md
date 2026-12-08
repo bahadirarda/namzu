@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-08
+- **Update** [The auto-review classifier](sdk/auto-review.md): the reasoned pass no longer asks for reasoning written out in the answer (some providers stop such an answer partway, and the call was blocked as unreadable); a refused or verdict-less reasoned pass is asked once more for the verdict alone, text from a refused answer is never read, and the refusal category is logged. Proof: `classifier.test.ts`. `.changeset/sdk-auto-review-refused-second-look.md`.
 - **Update** [Where files go](cli/where-files-go.md): in a shell line, `$NAMZU_SCRATCH` stands for the scratch folder only when nothing climbs out of it (`..`, another variable, a glob or brace) and the line makes no link; a path rule for a file now applies to `cat "$NAMZU_SCRATCH/../app/.env"` like any other path
 - **Update** [Desktop](cli/desktop.md): a command shows the temporary folder `$NAMZU_SCRATCH` as `temp`; the conversation's own folder stays `scratch`.
 - **Update** [The auto-review classifier](sdk/auto-review.md): names the tooling trigger files (build files, CI folders, `.env`, `*rc`, `*.config.*`) whose writes still go to review in `classify` mode.

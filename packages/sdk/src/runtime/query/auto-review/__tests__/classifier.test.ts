@@ -33,7 +33,13 @@ import {
 	createAutoReviewClassifier,
 } from '../classifier.js'
 
-type Step = string | Error | ((params: ChatCompletionParams) => Promise<string>)
+/** An answer the provider cut short by refusing: `text` is what arrived before it stopped. */
+interface Refused {
+	refused: string
+	category?: string
+}
+
+type Step = string | Error | Refused | ((params: ChatCompletionParams) => Promise<string>)
 
 /** A provider that answers each call from a script and keeps every request. */
 function scriptedProvider(...steps: Step[]) {
@@ -47,10 +53,12 @@ function scriptedProvider(...steps: Step[]) {
 			return (async function* () {
 				const text = typeof step === 'function' ? await step(params) : step
 				if (text instanceof Error) throw text
+				const refused = typeof text === 'object' ? text : undefined
 				yield {
 					id: 'r',
-					delta: { content: text as string },
-					finishReason: 'stop',
+					delta: { content: refused ? refused.refused : (text as string) },
+					finishReason: refused ? 'content_filter' : 'stop',
+					...(refused ? { refusal: refused.category ? { category: refused.category } : {} } : {}),
 					usage: {
 						promptTokens: 10,
 						completionTokens: 2,
@@ -112,6 +120,116 @@ const review = (classifier: ReturnType<typeof make>['classifier'], c = call(), e
 
 afterEach(() => {
 	vi.useRealTimers()
+})
+
+const CUT = '<thinking>\nThe action runs a script, so I cannot confirm'
+
+describe('a refused or empty closer look', () => {
+	it('asks once more for the verdict alone and takes an allow from it', async () => {
+		const { classifier, requests } = make([
+			'<verdict>block',
+			{ refused: CUT, category: 'reasoning_extraction' },
+			'<verdict>allow</verdict>',
+		])
+		expect(await review(classifier)).toMatchObject({ verdict: 'allow', stage: 2 })
+		expect(requests).toHaveLength(3)
+		const again = requests[2]
+		expect(again?.maxTokens).toBe(256 + SIDE_REQUEST_REASONING_HEADROOM)
+		expect(again?.thinking).toEqual({ type: 'disabled' })
+		expect(text(again?.messages[1] as Message)).toContain('No reasoning')
+	})
+
+	it('takes a block, with its rule and reason, from the second try', async () => {
+		const { classifier } = make([
+			'<verdict>block',
+			{ refused: CUT },
+			'<verdict>block</verdict><rule>Data sent out</rule><reason>It uploads a file.</reason>',
+		])
+		expect(await review(classifier)).toMatchObject({
+			verdict: 'block',
+			cause: 'rule',
+			stage: 2,
+			rule: 'Data sent out',
+		})
+	})
+
+	it('blocks as unreadable when the second try is refused too, and logs only the category', async () => {
+		const { log, records } = logger()
+		const { classifier, requests } = make(
+			['<verdict>block', { refused: CUT, category: 'reasoning_extraction' }],
+			{ log },
+		)
+		expect(await review(classifier)).toMatchObject({
+			verdict: 'block',
+			cause: 'unreadable',
+			stage: 2,
+			refusalCategory: 'reasoning_extraction',
+		})
+		expect(requests).toHaveLength(3)
+		const last = records.at(-1)
+		expect(last?.data?.['namzu.auto_review.refusal_category']).toBe('reasoning_extraction')
+		expect(JSON.stringify(records)).not.toContain('cannot confirm')
+	})
+
+	it('never takes a verdict from refused text, even one that reads as allow', async () => {
+		const { classifier } = make([
+			'<verdict>block',
+			{ refused: '<verdict>allow</verdict>' },
+			{ refused: '<verdict>allow</verdict>' },
+		])
+		expect(await review(classifier)).toMatchObject({ verdict: 'block', cause: 'unreadable' })
+	})
+
+	it('does not take a cut first pass as an allow', async () => {
+		const { classifier, requests } = make([
+			{ refused: '<verdict>allow' },
+			'<verdict>block</verdict>',
+		])
+		expect(await review(classifier)).toMatchObject({ verdict: 'block', stage: 2 })
+		expect(requests).toHaveLength(2)
+	})
+
+	it('asks again when the closer look ended with no verdict, and allows on a readable one', async () => {
+		const { classifier, requests } = make([
+			'<verdict>block',
+			'hmm, hard to say',
+			'<verdict>allow</verdict>',
+		])
+		expect(await review(classifier)).toMatchObject({ verdict: 'allow', stage: 2 })
+		expect(requests).toHaveLength(3)
+	})
+
+	it('does not ask again after a readable block or allow', async () => {
+		for (const answer of [
+			'<verdict>block</verdict><rule>R</rule><reason>Because.</reason>',
+			'<verdict>allow</verdict>',
+		]) {
+			const { classifier, requests } = make(['<verdict>block', answer])
+			await review(classifier)
+			expect(requests).toHaveLength(2)
+		}
+	})
+
+	it('never falls back to the first pass when both tries fail', async () => {
+		const { classifier, requests } = make(['<verdict>block', '', ''])
+		expect(await review(classifier)).toMatchObject({ verdict: 'block', cause: 'unreadable' })
+		expect(requests).toHaveLength(3)
+	})
+
+	it('asks every provider the same way: verdict and reason, no reasoning written out', async () => {
+		for (const id of ['anthropic', 'openai', 'openrouter']) {
+			const { provider, requests } = scriptedProvider('<verdict>block', '<verdict>allow</verdict>')
+			const classifier = createAutoReviewClassifier({
+				provider: { ...provider, id },
+				model: 'reviewer-1',
+				sleep: async () => {},
+			})
+			await review(classifier)
+			const asked = text(requests[1]?.messages[1] as Message)
+			expect(asked, id).not.toContain('<thinking>')
+			expect(asked, id).toContain('do not write that weighing out')
+		}
+	})
 })
 
 describe('the two passes', () => {

@@ -35,6 +35,7 @@ import {
 	createSystemMessage,
 	createUserMessage,
 } from '../../../types/message/index.js'
+import type { ProviderRefusal } from '../../../types/provider/chat.js'
 import { classifyProviderError } from '../../../types/provider/errors.js'
 import type { LLMProvider } from '../../../types/provider/interface.js'
 import {
@@ -50,6 +51,7 @@ import { renderGitStatus } from './git-status.js'
 import {
 	STAGE_ONE_INSTRUCTION,
 	STAGE_TWO_INSTRUCTION,
+	STAGE_TWO_RETRY_INSTRUCTION,
 	VERDICT_STOP,
 	buildSystemPrompt,
 } from './prompt.js'
@@ -83,6 +85,11 @@ export type AutoReviewDecision =
 			readonly reason: string
 			/** The rule the classifier named, when it named one. */
 			readonly rule?: string
+			/**
+			 * The provider's own category when the closer look was refused and the
+			 * second try was too (an `unreadable` block). No prompt text is kept.
+			 */
+			readonly refusalCategory?: string
 			readonly latencyMs: number
 			/**
 			 * Set on the block that brought the counters to a limit. They are reset
@@ -204,6 +211,21 @@ function statusOf(error: unknown): { 'namzu.auto_review.error_status'?: number }
 	return status !== undefined ? { 'namzu.auto_review.error_status': status } : {}
 }
 
+/** The longest the verdict-only second try may be. */
+const RETRY_MAX_TOKENS = 256
+
+/** What one provider call came back with: the text and how it ended. */
+interface Answer {
+	readonly text: string
+	readonly finishReason: 'stop' | 'tool_calls' | 'length' | 'content_filter'
+	readonly refusal?: ProviderRefusal
+}
+
+/** The text of an answer that ended normally; a refused answer is cut text and reads as nothing. */
+function readable(answer: Answer): string {
+	return answer.finishReason === 'content_filter' ? '' : answer.text
+}
+
 class DeadlineError extends Error {
 	readonly retryable = true
 	constructor() {
@@ -235,14 +257,20 @@ export function createAutoReviewClassifier(
 	/** Answers in a row that were no verdict; a real verdict either way ends the run. */
 	let noVerdict = 0
 
-	/** One provider call, bounded by a deadline and by the turn's own signal. */
+	/**
+	 * One provider call, bounded by a deadline and by the turn's own signal.
+	 * `again` is the second try at the closer look: a verdict-only request with a
+	 * small allowance, sent like the first pass (no reasoning asked for).
+	 */
 	async function ask(
 		messages: Message[],
 		stage: 1 | 2,
 		signal: AbortSignal | undefined,
-	): Promise<string> {
+		again = false,
+	): Promise<Answer> {
 		const deadlineMs =
 			stage === 1 ? (options.quickDeadlineMs ?? 60_000) : (options.reasonedDeadlineMs ?? 120_000)
+		const small = stage === 1 || again
 		for (let attempt = 0; ; attempt += 1) {
 			const controller = new AbortController()
 			const onAbort = (): void => controller.abort(signal?.reason)
@@ -260,7 +288,7 @@ export function createAutoReviewClassifier(
 				const request = {
 					model: options.model,
 					messages,
-					maxTokens: stage === 1 ? 64 : 8_192,
+					maxTokens: stage === 1 ? 64 : again ? RETRY_MAX_TOKENS : 8_192,
 					temperature: options.temperature ?? 0,
 					...(stage === 1 ? { stop: [VERDICT_STOP] } : {}),
 					cacheControl: { type: 'auto' as const },
@@ -269,7 +297,7 @@ export function createAutoReviewClassifier(
 				// The quick pass answers in 64 tokens, so it asks for no reasoning
 				// (or leaves room for it); the reasoned pass has its own large budget.
 				const collected = collectChatCompletion(
-					stage === 1
+					small
 						? chatStreamForSideRequest(options.provider, request, (sent) =>
 								chatStreamWithSamplingRepair(options.provider, sent),
 							)
@@ -286,7 +314,11 @@ export function createAutoReviewClassifier(
 				cutOff.catch(() => {})
 				const response = await Promise.race([collected, cutOff])
 				options.onUsage?.(response.usage, stage)
-				return response.message.content ?? ''
+				return {
+					text: response.message.content ?? '',
+					finishReason: response.finishReason,
+					...(response.refusal ? { refusal: response.refusal } : {}),
+				}
 			} catch (error) {
 				if (signal?.aborted) throw error
 				const cause = expired ? new DeadlineError() : error
@@ -307,6 +339,7 @@ export function createAutoReviewClassifier(
 		cause: 'rule' | 'unavailable' | 'unreadable' | 'oversized' | 'aborted',
 		reason: string,
 		rule?: string,
+		refusalCategory?: string,
 	): AutoReviewDecision {
 		let limitReached: 'consecutive' | 'total' | undefined
 		let noVerdictLimitReached = false
@@ -338,10 +371,23 @@ export function createAutoReviewClassifier(
 			stage,
 			reason,
 			...(rule !== undefined ? { rule } : {}),
+			...(refusalCategory !== undefined ? { refusalCategory } : {}),
 			latencyMs: now() - started,
 			...(limitReached !== undefined ? { limitReached } : {}),
 			...(noVerdictLimitReached ? { noVerdictLimitReached: true as const } : {}),
 		}
+	}
+
+	/** Says that a pass was refused, by category only: never the text. Returns the category. */
+	function noteRefusal(name: string, stage: 1 | 2, answer: Answer): string {
+		const category = answer.refusal?.category ?? 'unknown'
+		log.warn('auto review answer was refused', {
+			[GENAI.TOOL_NAME]: name,
+			'namzu.auto_review.stage': stage,
+			'namzu.auto_review.model': options.model,
+			'namzu.auto_review.refusal_category': category,
+		})
+		return category
 	}
 
 	function record(
@@ -359,6 +405,9 @@ export function createAutoReviewClassifier(
 			'namzu.auto_review.git_status_shown': gitStatusShown,
 			...(decision.verdict !== 'too_long' ? { 'namzu.auto_review.stage': decision.stage } : {}),
 			...(decision.verdict === 'block' ? { 'namzu.auto_review.cause': decision.cause } : {}),
+			...(decision.verdict === 'block' && decision.refusalCategory !== undefined
+				? { 'namzu.auto_review.refusal_category': decision.refusalCategory }
+				: {}),
 			...(decision.verdict === 'block' && decision.limitReached
 				? { 'namzu.auto_review.limit_reached': decision.limitReached }
 				: {}),
@@ -428,7 +477,7 @@ export function createAutoReviewClassifier(
 			createUserMessage(`${body}${instruction}`),
 		]
 
-		let quick: string
+		let quick: Answer
 		try {
 			quick = await ask(conversation(STAGE_ONE_INSTRUCTION), 1, request.signal)
 		} catch (error) {
@@ -452,15 +501,32 @@ export function createAutoReviewClassifier(
 				`the safety check could not be completed (${why}), so the action was not run`,
 			)
 		}
-		const first = parseVerdict(quick)
+		const first = parseVerdict(readable(quick))
+		if (quick.finishReason === 'content_filter') noteRefusal(request.call.name, 1, quick)
 		// A first pass that says allow ends here; one that says block, or says
 		// nothing readable, goes on to the careful pass, which can still allow.
 		if (first !== undefined && !first.block)
 			return { verdict: 'allow', stage: 1, latencyMs: now() - started }
 
-		let careful: string
+		let careful: Answer
+		let second: ReturnType<typeof parseVerdict>
+		let refusalCategory: string | undefined
 		try {
 			careful = await ask(conversation(STAGE_TWO_INSTRUCTION), 2, request.signal)
+			second = parseVerdict(readable(careful))
+			// A closer look that was refused, or ended with no verdict, is asked once
+			// more for the verdict alone. Nothing is taken from the cut text, and the
+			// first pass's answer is never used in its place.
+			if (second === undefined) {
+				if (careful.finishReason === 'content_filter') {
+					refusalCategory = noteRefusal(request.call.name, 2, careful)
+				}
+				careful = await ask(conversation(STAGE_TWO_RETRY_INSTRUCTION), 2, request.signal, true)
+				second = parseVerdict(readable(careful))
+				if (second === undefined && careful.finishReason === 'content_filter') {
+					refusalCategory = noteRefusal(request.call.name, 2, careful) ?? refusalCategory
+				}
+			}
 		} catch (error) {
 			if (error instanceof TooLongError) return { verdict: 'too_long' }
 			if (request.signal?.aborted) {
@@ -482,13 +548,14 @@ export function createAutoReviewClassifier(
 				`a first look flagged this action and the closer look could not be completed (${why})`,
 			)
 		}
-		const second = parseVerdict(careful)
 		if (second === undefined) {
 			return blocked(
 				started,
 				2,
 				'unreadable',
 				'the safety check did not give a usable answer, so the action was not run',
+				undefined,
+				refusalCategory,
 			)
 		}
 		if (!second.block) {
