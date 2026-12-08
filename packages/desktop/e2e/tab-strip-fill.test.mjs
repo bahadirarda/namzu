@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createWorld, dispose, enableTerminalDebug, expect, launch, openProject, send } from "./harness.mjs";
 
 const T = 60000;
-const MIN_TAB = 136;
+// The minimum tab is 136px; under 720px of workspace it is 72px instead (9600cfa73, narrow tabs keep their title); measure() says which.
 const WRITE = {
 	match: /write the file/i,
 	steps: [{ tool: "write", args: { path: "out.txt", content: "hello\n" } }, { text: "Wrote out.txt." }],
@@ -49,6 +49,7 @@ const measure = (w) =>
 			activeShown: Boolean(active && shown.includes(active)),
 			overflow: overflow ? rect(overflow) : null,
 			cut,
+			minTab: document.querySelector(".workspace").getBoundingClientRect().width < 720 ? 72 : 136,
 		};
 	});
 
@@ -88,10 +89,10 @@ const measure = (w) =>
 						if (first.left - m.list.left > 16) problems.push(`gap before first tab ${first.left - m.list.left}`);
 						const last = m.shown[m.shown.length - 1];
 						const end = m.overflow ? m.overflow.left : m.list.right;
-						if (m.shown.length < m.total && end - last.right >= MIN_TAB)
+						if (m.shown.length < m.total && end - last.right >= m.minTab)
 							problems.push(`spare ${end - last.right} after last tab`);
 						if (m.shown.length < m.total && !m.overflow) problems.push("tabs left out with no menu");
-						for (const tab of m.shown) if (tab.width < MIN_TAB - 1) problems.push(`tab ${tab.width} narrower than the minimum`);
+						for (const tab of m.shown) if (tab.width < m.minTab - 1) problems.push(`tab ${tab.width} narrower than the minimum`);
 						if (m.cut.length) problems.push(`cut mid-letter: ${m.cut.join(", ")}`);
 						return problems.map((p) => `${label}: ${p}`);
 					}, { timeout: T })

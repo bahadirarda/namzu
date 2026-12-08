@@ -156,7 +156,8 @@ test("Pals have no group up to three, a foldable one at four, and Recents never 
 		const recents = w.page.locator("section.sidebar-recents");
 		await expect(recents.getByRole("heading", { name: "Recents" })).toBeVisible({ timeout: T });
 		await expect(recents.locator(".sidebar-section-toggle")).toHaveCount(0);
-		await expect(recents.locator("[aria-expanded]")).toHaveCount(0);
+		// The Group and sort menu button (70b29f1c9) opens a menu, so it carries aria-expanded; it does not fold the section.
+		await expect(recents.locator('[aria-expanded]:not([aria-label="Group and sort"])')).toHaveCount(0);
 		await expect(section(w, "Recents")).toHaveCount(0);
 		await shoot(w, "recents-plain");
 

@@ -90,13 +90,21 @@ const windowGone = (w, title) =>
 async function shootWindow(w, win, name) {
 	mkdirSync(OUT, { recursive: true });
 	for (const mode of ["dark", "light"]) {
-		await w.app.evaluate(({ nativeTheme }, m) => { nativeTheme.themeSource = m; }, mode);
-		// The window's colour scheme follows the system theme a moment after it changes.
+		// Change the app's own appearance the way a person does; the recording window follows it. Setting
+		// nativeTheme directly would emit no "updated" on Linux without a desktop settings service.
+		await w.page.evaluate((next) => {
+			localStorage.setItem("namzu.appearance", next);
+			window.dispatchEvent(new StorageEvent("storage", { key: "namzu.appearance", newValue: next }));
+		}, mode);
+		// The window's colour scheme follows the app's appearance a moment after it changes.
 		await expect.poll(() => win.evaluate(() => document.documentElement.dataset.theme), { timeout: T }).toBe(mode);
 		await win.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 		await picture(win, { path: join(OUT, `${name}-${mode}.png`) });
 	}
-	await w.app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = "dark"; });
+	await w.page.evaluate(() => {
+		localStorage.setItem("namzu.appearance", "dark");
+		window.dispatchEvent(new StorageEvent("storage", { key: "namzu.appearance", newValue: "dark" }));
+	});
 }
 /** Nothing in a small window spills out of it or is cut off. */
 const auditWindow = (win) =>
