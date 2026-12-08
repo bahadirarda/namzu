@@ -1,5 +1,19 @@
 # @namzu/cli
 
+## 68.9.0
+
+### Minor Changes
+
+- 6e4e56b: The permission box in the terminal now says why it asks about a command, in one muted line, when the agent knows the cause (a command built from another command's output, a program it cannot read, `sudo`, a download piped into a shell, a hook that asked, `cd` joined to `git`). When no cause is known the box looks as before. The agent protocol carries the sentence to Desktop as `askReason` on each permission call. Nothing to change on your side.
+
+### Patch Changes
+
+- e1fe953: The working rules now tell the model three habits for git. It lets hooks and signing run and skips them (`--no-verify`, `--no-gpg-sign`) only when you ask, fixing the cause and making a new commit when a hook fails. It stages files by name instead of `git add -A` or `git add .` and leaves out files likely to hold secrets (`.env`, credential files, local settings files), but commits one if you ask and warns you. It passes a long commit message or pull request body through a quoted heredoc and avoids interactive `-i` commands. Nothing to change on your side; ask the model plainly if you want a hook skipped or a secret-looking file committed.
+- Updated dependencies [6e4e56b]
+- Updated dependencies [e1fe953]
+- Updated dependencies [6ba1a62]
+  - @namzu/sdk@85.1.0
+
 ## 68.8.0
 
 ### Minor Changes
