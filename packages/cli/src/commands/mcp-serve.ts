@@ -6,7 +6,7 @@
 
 import { resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import { getBuiltinTools } from '@namzu/sdk'
+import { getBuiltinTools, getPowerShellTools } from '@namzu/sdk'
 import { commandConfigOptions } from '../config/command-config-options.js'
 
 import { loadConfig } from '../config/load.js'
@@ -136,7 +136,13 @@ export async function runMcpServe(opts: {
 		rules: compiled.rules,
 		withheld: refusedByLayers(tables),
 		...(mode !== undefined ? { mode } : {}),
-		tools: getBuiltinTools(),
+		// PowerShell next to bash where the host offers it (Windows by default).
+		tools: [
+			...getBuiltinTools(),
+			...getPowerShellTools(
+				config.tools?.powershell !== undefined ? { setting: config.tools.powershell } : {},
+			),
+		],
 	})
 	ctx.formatter.info(`namzu mcp serve · ${provider.listTools().length} tools · ${trust.cwd}`)
 	await serveMcpTools(provider, { input: opts.input, output: opts.output }, CLI_VERSION)

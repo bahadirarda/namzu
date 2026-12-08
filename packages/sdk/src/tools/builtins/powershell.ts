@@ -9,7 +9,7 @@ import { genericLabel } from '../../registry/tool/presentation.js'
 import type { ToolDefinition } from '../../types/tool/index.js'
 import { withNodeOnPath } from '../../utils/node-on-path.js'
 import { effectivePowerShellWorkingDirectory, powershellCarryKey } from '../carried-directory.js'
-import { hostCommandShell, isWindowsBash } from '../command-shell.js'
+import { type CommandShellProbe, hostCommandShell, isWindowsBash } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
 import { scrubInheritedEnv } from '../env-scrub.js'
 import { withNonInteractiveEnv, withSafeGitConfig } from '../git-config-env.js'
@@ -608,7 +608,12 @@ export const PowerShellTool: typeof PowerShellToolBase = Object.defineProperty(
  * `tools.powershell` setting `on`). A sandboxed turn never gets it.
  */
 export function getPowerShellTools(
-	options: { readonly setting?: PowerShellToolSetting; readonly sandboxed?: boolean } = {},
+	options: {
+		readonly setting?: PowerShellToolSetting
+		readonly sandboxed?: boolean
+		/** What the machine is, for a test that fakes a host; absent reads the real one. */
+		readonly probe?: CommandShellProbe
+	} = {},
 ): ToolDefinition[] {
 	return powershellToolOffering(options).offered ? [PowerShellTool as ToolDefinition] : []
 }

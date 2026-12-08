@@ -65,6 +65,7 @@ import {
 	nestedShellCommand,
 	programPositions,
 } from '@namzu/sdk'
+import { readPowerShellSendLine } from './send-floor-powershell.js'
 
 /** Why the rule refused, in one plain sentence a model can act on. */
 export const SEND_FLOOR_REASON =
@@ -2059,7 +2060,12 @@ export function findSendInLine(line: string, dialect: ShellDialect = 'sh'): stri
 }
 
 /** Reads a line for the person-only commands and says whether they are in plain sight or hidden. */
-export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineReading {
+export function readSendLine(
+	line: string,
+	dialect: ShellDialect = 'sh',
+	language?: 'powershell',
+): LineReading {
+	if (language === 'powershell') return readPowerShell(line)
 	let visible: string | null = null
 	let unread: string | null = null
 	scanSendLine(line, dialect, (why) => {
@@ -2070,6 +2076,21 @@ export function readSendLine(line: string, dialect: ShellDialect = 'sh'): LineRe
 	// text written in pieces): that is the command in plain sight, only not as a program the line runs itself.
 	if (visible === null && unread !== null && unreadOperation(dataLessLine(line, dialect)) !== null)
 		visible = UNREAD_COMMAND_REASON
+	return { visible, unread }
+}
+
+/**
+ * A line the `powershell` tool runs: read as PowerShell, not as `cmd`. A line that spells a person-only
+ * command out is `visible`; one that builds the program or its verb from variables, `+`, `-f`, `-join`, a
+ * splat, `&`, `Invoke-Expression`, `Start-Process` or a script is `unread`, a question for a person.
+ */
+function readPowerShell(line: string): LineReading {
+	let visible: string | null = null
+	let unread: string | null = null
+	if (ENCODED_SHELL.test(line)) unread = 'it hands a shell encoded text'
+	const reading = readPowerShellSendLine(line, readSendLine)
+	visible = reading.visible
+	unread ??= reading.unread
 	return { visible, unread }
 }
 
@@ -2245,13 +2266,6 @@ function dataLessLine(line: string, dialect: ShellDialect): string {
 	}
 }
 
-/** PowerShell ways to spell a word out of pieces: a variable, a joined string, a format, a decoded value. */
-const POWERSHELL_BUILDS_WORDS =
-	/\$(?:[a-z{(]|env:)|['"]\s*\+\s*['"$(]|\s-f\s|\s-join\b|\[char\]|\[convert\]|frombase64/i
-
-/** PowerShell calls of a program the line does not name: through a variable or group, or a wildcard in its path. */
-const POWERSHELL_UNNAMED_PROGRAM = /(?:^|[\s;|(])[&.]\s*[$(]|[*?][^\s]*\.(?:cmd|exe|bat|ps1)\b/i
-
 function scanSendLine(line: string, dialect: ShellDialect, report: (why: string) => void): void {
 	// An encoded PowerShell command hides its text in every dialect, `cmd` included.
 	if (ENCODED_SHELL.test(line)) report('it hands a shell encoded text')
@@ -2281,13 +2295,12 @@ function scanSendLine(line: string, dialect: ShellDialect, report: (why: string)
 			(word('acp') && /--desktop/.test(plain))
 		if (cli.test(plain) && operator) report('the command line names a person-only CLI command')
 		else if (unreadOperation(line)) report(UNREAD_COMMAND_REASON)
-		else if (
-			(cli.test(plain) && POWERSHELL_BUILDS_WORDS.test(line)) ||
-			(operator && POWERSHELL_UNNAMED_PROGRAM.test(line))
-		)
-			// PowerShell builds a word out of variables, `+`, `-f` or `-join`, and calls a program held in a
-			// variable or named by a wildcard: the line may run the CLI with a verb it never spells out.
-			report('the command line may build the CLI or its verb out of parts the reader cannot join')
+		else {
+			// A PowerShell line reached through `powershell -Command …` or a `cmd` shell: read as PowerShell.
+			const reading = readPowerShellSendLine(line, readSendLine)
+			if (reading.visible !== null) report(reading.visible)
+			if (reading.unread !== null) report(reading.unread)
+		}
 		return
 	}
 	const dialects: readonly ('bash' | 'sh')[] = dialect === 'bash' ? ['bash'] : ['sh', 'bash']
@@ -2494,7 +2507,11 @@ export function sendFloorRule(): AuthorizationRule {
 		const line = (input as Record<string, unknown>)[argument]
 		if (typeof line !== 'string') return none
 		try {
-			return readSendLine(line, call.commandDialect)
+			return readSendLine(
+				line,
+				call.commandDialect,
+				call.toolDef?.commandLanguage === 'powershell' ? 'powershell' : undefined,
+			)
 		} catch {
 			// A line the reader fails on is a line it cannot vouch for.
 			return { visible: unreadOperation(line) ? UNREAD_COMMAND_REASON : null, unread: null }

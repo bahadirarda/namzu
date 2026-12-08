@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { CommandShellProbe } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
 import type { NamzuCliConfig } from './schema.js'
@@ -17,6 +18,7 @@ import {
 	foregroundPolicyFor,
 	hypermodeRefusal,
 	oneTurnSessionOptions,
+	powershellOfferFor,
 	sessionOptionsFromConfig,
 	toolOptionsFromConfig,
 	turnOptionsFromConfig,
@@ -511,5 +513,70 @@ describe('the tools each host offers, listed once', () => {
 	it('has the desktop host and the terminal read the resolver, not their own spelling', () => {
 		for (const file of ['../commands/acp.ts', '../tui/App.tsx'])
 			expect(read(file), file).toContain('toolOptionsFromConfig(')
+	})
+})
+
+describe('the powershell tool, host by host', () => {
+	const PWSH7 = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+	const windows: CommandShellProbe = {
+		platform: 'win32',
+		env: { ProgramFiles: 'C:\\Program Files', SystemRoot: 'C:\\Windows' },
+		cwd: 'C:\\work\\repo',
+		isExecutable: (path) => path.toLowerCase() === PWSH7.toLowerCase(),
+		windowsPowerShell: () => [],
+	}
+	const posix: CommandShellProbe = {
+		platform: 'linux',
+		env: { PATH: '' },
+		cwd: '/work/repo',
+		isExecutable: (path) => path === '/usr/bin/pwsh',
+	}
+	const hosts = Object.entries(HOSTS) as [keyof typeof HOSTS, (typeof HOSTS)[keyof typeof HOSTS]][]
+
+	it('is offered on a Windows host, except to a Pal', () => {
+		for (const [name, host] of hosts) {
+			expect(powershellOfferFor(host, { probe: windows }).offered, name).toBe(!host.isPal)
+		}
+	})
+
+	it('is off on a POSIX host unless NAMZU_POWERSHELL_TOOL=1 or the setting says on', () => {
+		for (const [name, host] of hosts) {
+			expect(powershellOfferFor(host, { probe: posix }).offered, name).toBe(false)
+			const forced = powershellOfferFor(host, {
+				probe: { ...posix, env: { PATH: '', NAMZU_POWERSHELL_TOOL: '1' } },
+			})
+			expect(forced.offered, name).toBe(!host.isPal)
+			expect(powershellOfferFor(host, { probe: posix, setting: 'on' }).offered, name).toBe(
+				!host.isPal,
+			)
+		}
+	})
+
+	it('is never offered to a sandboxed turn', () => {
+		for (const [name, host] of hosts) {
+			expect(powershellOfferFor(host, { probe: windows, sandboxed: true }).offered, name).toBe(
+				false,
+			)
+		}
+	})
+
+	it('is removed by --tools that leaves it out, and by the switches', () => {
+		for (const [name, host] of hosts) {
+			if (host.isPal) continue
+			expect(powershellOfferFor(host, { probe: windows, onlyTools: ['bash'] }).offered, name).toBe(
+				false,
+			)
+			expect(
+				powershellOfferFor(host, { probe: windows, onlyTools: ['bash', 'PowerShell'] }).offered,
+				name,
+			).toBe(true)
+			expect(powershellOfferFor(host, { probe: windows, setting: 'off' }).offered, name).toBe(false)
+			expect(
+				powershellOfferFor(host, {
+					probe: { ...windows, env: { ...windows.env, NAMZU_POWERSHELL_TOOL: '0' } },
+				}).offered,
+				name,
+			).toBe(false)
+		}
 	})
 })

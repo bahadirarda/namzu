@@ -131,6 +131,7 @@ export {
 	getPowerShellTools,
 } from './tools/builtins/powershell.js'
 export {
+	type PowerShellOffering,
 	type PowerShellToolSetting,
 	powershellToolOffering,
 	setPowerShellToolSetting,
