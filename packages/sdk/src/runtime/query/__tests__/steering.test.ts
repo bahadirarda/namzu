@@ -142,8 +142,9 @@ describe('the command a job-exit notice quotes', () => {
 			description: 'Background command A: 5-second timed task',
 		})
 		expect(text).toContain(
-			'summary: Background command A: 5-second timed task: Background job b00000001 (sleep 5) exited with code 0.',
+			'summary: Background command A: 5-second timed task (background job b00000001) exited with code 0.',
 		)
+		expect(text).not.toContain('sleep 5')
 		expect(formatJobExitNotice(job('sleep 5'))).toContain(
 			'summary: Background job b00000001 (sleep 5) exited with code 0.',
 		)

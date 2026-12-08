@@ -125,7 +125,7 @@ export const JOB_NOTICE_INLINE_OUTPUT_MAX_BYTES = 2048
  * command would be pasted into each of them; the whole line stays in the job's
  * own record, which the job tool lists.
  */
-export const JOB_NOTICE_COMMAND_MAX_CHARS = 300
+export const JOB_NOTICE_COMMAND_MAX_CHARS = 120
 
 /**
  * A job's command as its exit notice quotes it: the whole of it when it fits
@@ -168,7 +168,12 @@ export function formatJobExitNotice(
 		kind: 'job',
 		id: job.id,
 		status: job.status === 'killed' ? 'cancelled' : job.exitCode === 0 ? 'completed' : 'failed',
-		summary: `${title ? `${title}: ` : ''}Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${ran}.`,
+		// One short line: the description the person sees when there is one, and
+		// only otherwise the command, bounded. The whole command stays in the
+		// job's own record.
+		summary: title
+			? `${title} (background job ${job.id}) ${outcome}${ran}.`
+			: `Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${ran}.`,
 		source: `job ${job.id}`,
 		more: job.outputFile === undefined ? 'none' : `its output is in ${job.outputFile}`,
 		...(job.exitedAt !== undefined ? { at: job.exitedAt } : {}),
