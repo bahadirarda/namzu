@@ -17,6 +17,7 @@ export type BuiltinProviderId =
 	| 'deepseek'
 	| 'ollama'
 	| 'lmstudio'
+	| 'm365copilot'
 	| 'bedrock'
 	| 'http'
 
@@ -69,6 +70,7 @@ export const VENDOR_NAMES = Object.freeze({
 	'zen-go': 'Zen Go',
 	ollama: 'Ollama (local)',
 	lmstudio: 'LM Studio (local)',
+	m365copilot: 'Microsoft 365 Copilot (local proxy)',
 	bedrock: 'AWS Bedrock',
 	http: 'Custom HTTP (OpenAI-compatible)',
 } as const)
@@ -289,6 +291,24 @@ const BUILTIN_PROVIDERS: Readonly<Record<BuiltinProviderId, ProviderRegistryEntr
 			requiresApiKey: false,
 			acceptsTypedCredential: false,
 			constructible: false,
+		},
+		m365copilot: {
+			id: 'm365copilot',
+			label: 'Microsoft 365 Copilot (local proxy)',
+			// Its own vendor: the optional proxy key is not a credential for any other row.
+			vendor: 'm365copilot',
+			// The proxy key is read by the m365 block in discovery, not as a generic
+			// environment key: a key alone must never make the row look found.
+			envVars: [],
+			defaultBaseUrl: 'http://127.0.0.1:4141/v1',
+			// Probed by discovery's own m365 block (the port is configurable), not by the generic loop.
+			defaultModel: 'gpt-5.5-think-deeper',
+			requiresApiKey: false,
+			// The optional proxy key (the one the proxy was started with) is pasted like any key;
+			// a key on its own never makes the row look found.
+			acceptsTypedCredential: true,
+			constructible: true,
+			driverPackage: '@namzu/http',
 		},
 		bedrock: {
 			id: 'bedrock',

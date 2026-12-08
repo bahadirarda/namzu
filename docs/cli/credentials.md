@@ -47,7 +47,10 @@ pasted key for any provider that takes one in `api-keys.json` beside the other c
 (`{ "version": 1, "keys": { "<provider id>": "<key>" } }`, created `0600` in a `0700` directory and
 read back and verified like them, refused rather than stored unprotected); discovery reads it after
 the environment, names it `saved API key · this device`, and every Namzu surface then uses it.
-Removing the last key deletes the file. The terminal picker writes the same file, so a key
+The Microsoft 365 Copilot proxy row takes an optional proxy key the same way
+(`providers` id `m365copilot`, or `NAMZU_M365_PROXY_KEY`): it is the key you started the proxy with,
+not a Microsoft credential, and it is sent only to the proxy on this computer
+([details](m365-copilot-proxy.md)). Removing the last key deletes the file. The terminal picker writes the same file, so a key
 entered in one surface is found by the others.
 
 A key added with `/auth` lives in `accounts.json` with its label, and only there: startup reads it

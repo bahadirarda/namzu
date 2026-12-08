@@ -142,6 +142,15 @@ export function settableProviders(): readonly ProviderRegistryEntry[] {
 }
 
 /**
+ * The Microsoft 365 proxy row takes a key (the one the proxy was started with) in Desktop, but this
+ * screen sets up a provider by its key, and a key alone never makes that row work: the proxy has to
+ * be found first.
+ */
+function isProxyOnlyRow(entry: ProviderRegistryEntry): boolean {
+	return entry.id === 'm365copilot'
+}
+
+/**
  * Every way one vendor can be used, in the order the screen offers them:
  * what is already detected, then the API key, then — where nothing works yet —
  * a sign-in the registry declares.
@@ -208,7 +217,7 @@ export function vendorPaths(
 				provider.source.kind === 'stored-api-key'),
 	)
 	for (const entry of entries) {
-		if (!entry.constructible || !entry.acceptsTypedCredential) continue
+		if (!entry.constructible || !entry.acceptsTypedCredential || isProxyOnlyRow(entry)) continue
 		if (aKeyIsAlreadyHere) continue
 		paths.push({ kind: 'credential', entry })
 	}
@@ -260,6 +269,7 @@ export function providerListRows(
 	}
 	if (includeUnconfigured) {
 		for (const entry of settableProviders()) {
+			if (isProxyOnlyRow(entry)) continue
 			if (byVendor.has(entry.vendor)) continue
 			byVendor.set(entry.vendor, [])
 			order.push(entry.vendor)

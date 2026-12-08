@@ -25,7 +25,16 @@ const GENERAL_WHEN: readonly string[] = ['startup', 'last-settings-section']
 /** The pages, in the order of the headings they draw. */
 export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock[]>> = {
 	models: [
-		{ heading: 'Your models', ids: ['models'], paths: ['customEndpoints', 'shareDesktopSignIn'] },
+		{
+			heading: 'Your models',
+			ids: ['models'],
+			paths: [
+				'customEndpoints',
+				'shareDesktopSignIn',
+				'providers.m365copilot.baseUrl',
+				'providers.m365copilot.leanTools',
+			],
+		},
 		{
 			heading: 'Choosing a model',
 			ids: ['new-conversation-model'],

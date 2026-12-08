@@ -50,6 +50,7 @@ const PROVIDER_NAMES = new Map<string, string>([
 	['zen-go', 'OpenCode Go'],
 	['ollama', 'Ollama'],
 	['lmstudio', 'LM Studio'],
+	['m365copilot', 'Microsoft 365 Copilot'],
 	['mistral', 'Mistral'],
 	['groq', 'Groq'],
 	['xai', 'xAI'],

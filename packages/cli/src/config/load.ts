@@ -51,6 +51,7 @@ import { compilePermissions } from '../permissions/rules.js'
 import { parsePrefix } from '../workspaces/prefix.js'
 
 import { parse as yamlParse } from 'yaml'
+import { normalizeProxyUrl } from '../integrations/providers/m365-url.js'
 import { parseCustomEndpoints } from './custom-endpoints.js'
 import { configFilePolicy } from './file-policy.js'
 
@@ -1237,6 +1238,43 @@ function proseSetting(v: unknown, context: ConfigReaderContext): string {
 }
 
 const CONFIG_READERS: ConfigReaders = {
+	providers: (v, context) => {
+		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
+		const raw = v as Record<string, unknown>
+		for (const key of Object.keys(raw))
+			if (key !== 'm365copilot')
+				return invalidConfigValue(context, [key], 'is not a provider with settings (m365copilot)')
+		if (raw.m365copilot === undefined) return {}
+		if (!isConfigMapping(raw.m365copilot))
+			return invalidConfigValue(context, ['m365copilot'], 'must be a mapping')
+		const m = raw.m365copilot as Record<string, unknown>
+		for (const key of Object.keys(m))
+			if (key !== 'baseUrl' && key !== 'leanTools')
+				return invalidConfigValue(
+					context,
+					['m365copilot', key],
+					'is not a setting of this provider (baseUrl, leanTools)',
+				)
+		if (m.leanTools === 'true') m.leanTools = true
+		else if (m.leanTools === 'false') m.leanTools = false
+		if (m.leanTools !== undefined && typeof m.leanTools !== 'boolean')
+			return invalidConfigValue(context, ['m365copilot', 'leanTools'], 'must be true or false')
+		if (m.baseUrl !== undefined) {
+			const url = typeof m.baseUrl === 'string' ? normalizeProxyUrl(m.baseUrl) : null
+			if (url === null)
+				return invalidConfigValue(
+					context,
+					['m365copilot', 'baseUrl'],
+					'must be an http address on this computer (127.0.0.1, ::1 or localhost)',
+				)
+		}
+		return {
+			m365copilot: {
+				...(m.baseUrl !== undefined ? { baseUrl: m.baseUrl as string } : {}),
+				...(m.leanTools !== undefined ? { leanTools: m.leanTools as boolean } : {}),
+			},
+		}
+	},
 	customEndpoints: (value, context) => {
 		try {
 			return parseCustomEndpoints(value)
@@ -3559,6 +3597,8 @@ type EnvVariableNames = {
 
 export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	customEndpoints: undefined,
+	// The proxy address has its own variable, `NAMZU_M365_PROXY_URL`, read by the provider's resolver.
+	providers: undefined,
 	format: 'NAMZU_FORMAT',
 	quiet: 'NAMZU_QUIET',
 	permissions: undefined,
@@ -4639,6 +4679,7 @@ function mergeConfigs(
 				continue
 			}
 			if (key === 'customEndpoints' && isProjectSource(layer.sourceFor(key))) continue
+			if (key === 'providers' && isProjectSource(layer.sourceFor(key))) continue
 			// Same widened-view assignment as `sanitize`: a cast on the target,
 			// not the value, is what lets a generic key write onto a
 			// heterogeneous mapped type without silently dropping a field this
@@ -4912,6 +4953,7 @@ export function projectLayerHolds(path: string, value: unknown): boolean {
 	const [head, tail] = path.split('.')
 	switch (head) {
 		case 'customEndpoints':
+		case 'providers':
 			return false
 		case 'tui':
 			return tail === undefined || !PROJECT_DROPPED_TUI_KEYS.includes(tail)
