@@ -43,6 +43,8 @@ export interface ToolingBootstrapConfig {
 	outsideRootRefusal?: string
 	/** See `QueryParams.sandboxEscape`. */
 	sandboxEscape?: 'refuse' | 'review'
+	/** See `QueryParams.sandboxExcludedCommands`. */
+	sandboxExcludedCommands?: readonly string[]
 	/** A resolver, so an approval inside a turn can change it. See the executor. */
 	permissionMode: PermissionMode | (() => PermissionMode)
 	env: Record<string, string>
@@ -126,6 +128,9 @@ export class ToolingBootstrap {
 				...(config.outsideRootAccess ? { outsideRootAccess: config.outsideRootAccess } : {}),
 				...(config.outsideRootRefusal ? { outsideRootRefusal: config.outsideRootRefusal } : {}),
 				...(config.sandboxEscape ? { sandboxEscape: config.sandboxEscape } : {}),
+				...(config.sandboxExcludedCommands?.length
+					? { sandboxExcludedCommands: config.sandboxExcludedCommands }
+					: {}),
 				permissionMode: config.permissionMode,
 				env: config.env,
 				abortSignal: config.abortSignal,

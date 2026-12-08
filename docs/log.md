@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-08
+- **Update** [Where tools run](cli/tool-boundary.md#commands-that-always-run-outside-the-sandbox): `sandbox.excludedCommands` lists command starts that run on the host (matched by the shell lexer on the whole line, no substitutions or wrappers, still asked about like any escape), and a command that failed inside the sandbox for a sandbox reason is offered again once as "Run outside the sandbox"; [Permission layers](cli/permission-layers.md#the-sandbox-block) lists the key as the operator's. Proof: `excluded-commands.test.ts`, `a-listed-command-and-a-failed-call-offer-leaving-the-sandbox.test.ts`. `.changeset/sdk-cli-sandbox-excluded-commands.md`, `.changeset/desktop-sandbox-retry-question.md`.
 - **Update** [Where files go](cli/where-files-go.md): in a shell line, `$NAMZU_SCRATCH` stands for the scratch folder only when nothing climbs out of it (`..`, another variable, a glob or brace) and the line makes no link; a path rule for a file now applies to `cat "$NAMZU_SCRATCH/../app/.env"` like any other path
 - **Update** [Desktop](cli/desktop.md): a command shows the temporary folder `$NAMZU_SCRATCH` as `temp`; the conversation's own folder stays `scratch`.
 - **Update** [The auto-review classifier](sdk/auto-review.md): names the tooling trigger files (build files, CI folders, `.env`, `*rc`, `*.config.*`) whose writes still go to review in `classify` mode.

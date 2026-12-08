@@ -670,6 +670,16 @@ export interface QueryParams {
 	 * written to the audit trail.
 	 */
 	sandboxEscape?: 'refuse' | 'review'
+	/**
+	 * Command prefixes that always run on the host (`sandbox.excludedCommands`).
+	 *
+	 * Only meaningful with `sandboxEscape: 'review'` and a sandbox. A bash call
+	 * whose whole line is covered (see `isExcludedCommandLine`) is treated as if
+	 * it had asked to leave the sandbox: the same review, the same confirmation
+	 * of its id, the same audit record. It never runs unasked. Under
+	 * `'refuse'` the setting does nothing and the call runs in the sandbox.
+	 */
+	sandboxExcludedCommands?: readonly string[]
 	pricing?: ModelPricing
 	enableActivityTracking?: boolean
 	messages: Message[]
@@ -1753,6 +1763,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				...(params.outsideRootAccess ? { outsideRootAccess: params.outsideRootAccess } : {}),
 				...(params.outsideRootRefusal ? { outsideRootRefusal: params.outsideRootRefusal } : {}),
 				...(params.sandboxEscape ? { sandboxEscape: params.sandboxEscape } : {}),
+				...(params.sandboxExcludedCommands?.length
+					? { sandboxExcludedCommands: params.sandboxExcludedCommands }
+					: {}),
 				permissionMode: () => ctx.permissionMode.current,
 				env: {
 					// A short path for the scratch folder, so a command need not type the long one.

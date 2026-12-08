@@ -1315,6 +1315,18 @@ const DECLARED: readonly SettingDescriptor[] = [
 		{ group: 'sandbox', keywords: ['workspace', 'throwaway copy'], default: 'working-directory' },
 	),
 	d(
+		'sandbox.excludedCommands',
+		'projects',
+		'Commands that always run outside the sandbox',
+		'Command starts such as git fetch or npm install that run on this computer, where the network works, instead of in the sandbox. Each one is still asked about like any other command, and it only applies when every command in the line starts with one of these.',
+		{ kind: 'list', itemLabel: 'command start', placeholder: 'git fetch' },
+		{
+			group: 'sandbox',
+			keywords: ['excluded commands', 'run outside the sandbox', 'network', 'git', 'npm'],
+			default: [],
+		},
+	),
+	d(
 		'sandbox.teardownTimeoutMs',
 		'projects',
 		'Sandbox cleanup time limit',
