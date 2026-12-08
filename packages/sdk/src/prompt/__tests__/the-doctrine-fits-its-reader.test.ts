@@ -63,6 +63,26 @@ describe('the coding-agent doctrine', () => {
 		)
 	})
 
+	it('steers commits: hooks and signing stay on, secrets stay out, messages go through standard input', () => {
+		const git = section('### Working with git', '### Keeping the user informed')
+		// Skipping is allowed on request, so a requested commit is never refused.
+		expect(git).toContain('`--no-verify`')
+		expect(git).toContain('`--no-gpg-sign`')
+		expect(git).toContain('only when the person asks')
+		expect(git).toContain('fix its cause and make a new commit')
+		expect(git).toContain('Stage files by name')
+		expect(git).toContain('`git add -A`')
+		expect(git).toContain('`.env`')
+		expect(git).toContain('if the person asks you to commit one, do it and warn them')
+		expect(git).toContain("quoted delimiter (`git commit -F - <<'EOF'`")
+		expect(git).toContain("`gh pr create --body-file - <<'EOF'`")
+		expect(git).toContain('`rebase -i`')
+		// Each habit is said once.
+		expect(git.split('--no-verify').length).toBe(2)
+		expect(git.split('git add -A').length).toBe(2)
+		expect(git.split("<<'EOF'").length).toBe(3)
+	})
+
 	it('keeps the delegation rules out of a sub-agent prompt on request', () => {
 		const parent = codingAgentDoctrineContribution().render({})
 		const child = codingAgentDoctrineContribution({ delegation: false }).render({})
