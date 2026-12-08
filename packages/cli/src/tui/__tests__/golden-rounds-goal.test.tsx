@@ -391,6 +391,9 @@ it('G1 stops after an abnormal round and sends nothing until /goal resume', asyn
 	}
 	const { harness } = await mountedApp('namzu-golden-goal-abnormal-')
 	await submit(harness, '/goal fail once')
+	// An admitted goal that is not armed yet also reads 'Goal paused', so the
+	// footer alone does not say the failed round happened. Wait for the send.
+	await until(() => roundLog.entries.length === 1, 'the goal round never reached session.send')
 	await until(
 		() => harness.lastFrame()?.includes('Goal paused (/goal resume)') === true,
 		'the disarmed goal did not reach the footer',

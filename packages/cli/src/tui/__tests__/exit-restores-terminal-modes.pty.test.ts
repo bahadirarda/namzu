@@ -126,6 +126,17 @@ globalThis.fetch = (input, init) => {
 	if (url.hostname === '127.0.0.1') return real(input, init)
 	return Promise.reject(new Error('blocked: ' + url.host))
 }
+// The terminal's answer to the keyboard-protocol question is handed to the process the moment the
+// question is written, so it is read before the 200 ms the question waits. Written by the test
+// process over the pty instead, the answer lands behind whatever a loaded host is doing, and a
+// start-up that blocks its own loop for 200 ms (the fullscreen screen's first paint does) misses
+// it on every launch.
+const writeOut = process.stdout.write.bind(process.stdout)
+process.stdout.write = (chunk, ...rest) => {
+	const written = writeOut(chunk, ...rest)
+	if (String(chunk).includes('\\u001b[?u')) process.stdin.unshift(Buffer.from('\\u001b[?0u'))
+	return written
+}
 // The fault the exit routes use: SIGUSR2 raises an error nothing catches, or a rejection nothing handles.
 process.on('SIGUSR2', () => {
 	if (process.env.TEST_FAULT === 'rejection') Promise.reject(new Error('test fault: unhandled rejection'))
