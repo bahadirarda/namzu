@@ -326,6 +326,7 @@ import {
 } from './desktop-conversation-store.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { readDocumentAt, readProjectDocument } from './document-preview.js'
+import { type SleepPolicy, defaultSleepPolicy, lowOnMemory, planSleep } from './engine-sleep.js'
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
@@ -934,6 +935,10 @@ export class Operator {
 			/** The Project settings pages Environment, Usage and Advanced: pause, computer, folders, tokens. */
 			environment?: ProjectEnvironmentHooks
 			autoReconnect?: boolean
+			/** Whether a terminal tab of the project is open: its shell lives in the engine, so the engine stays awake. */
+			terminalsOpen?: (projectId: string) => boolean
+			/** When idle engines sleep; absent: 15 minutes, six engines or one per 3 GiB of memory. */
+			engineSleep?: Partial<SleepPolicy> & { now?: () => number; underPressure?: () => boolean }
 			newConversationModel?: (projectId?: string) => DesktopSettings['newConversationModel']
 			projectNames?: ProjectNameStore
 			/**
@@ -1162,6 +1167,7 @@ export class Operator {
 			this.projects.get(project.view.id) === project &&
 			project.view.status === 'ready' &&
 			project.view.trusted &&
+			client.isSleeping?.() !== true &&
 			this.conversations.get(sessionId) === session &&
 			session.client === client &&
 			session.runtimeSessionId === runtimeSessionId &&
@@ -3851,6 +3857,14 @@ export class Operator {
 		)
 		this.ownedClients.add(client)
 		const project = { view, client }
+		// A woken engine starts empty: what the engine keeps in memory for this project is told again.
+		client.onWake?.(async () => {
+			if (this.closing || this.projects.get(view.id) !== project) return
+			if (view.trusted && !view.palId) {
+				await this.sendProjectFolders(client, cwd).catch(() => undefined)
+				await this.sendProjectContext(client, view.id).catch(() => undefined)
+			}
+		})
 		for (const saved of this.savedDesktop?.conversations ?? []) {
 			if (saved.view.projectId !== view.id || this.conversations.has(saved.view.id)) continue
 			this.conversations.set(
@@ -4296,6 +4310,14 @@ export class Operator {
 				.map((session) => this.displayConversation(session.view))
 		const project = this.project(id)
 		if (!project.view.trusted) return []
+		// A sleeping engine is not woken to draw the sidebar: the list it gave last is shown.
+		if (project.client.isSleeping?.() && project.conversationCatalogue) {
+			const views = new Map(project.conversationCatalogue)
+			for (const session of this.conversations.values())
+				if (session.view.projectId === id && !views.has(session.view.id))
+					views.set(session.view.id, { ...session.view })
+			return [...views.values()].map((view) => this.displayConversation(view))
+		}
 		const assertCurrent = this.metadataRead(project)
 		const archivedDrafts = new Map(
 			[...this.archivedDrafts].filter(([, draft]) => draft.projectId === id),
@@ -7413,6 +7435,132 @@ export class Operator {
 				}
 			}
 	}
+	/** What keeps a project's engine awake right now, or undefined when nothing does. */
+	private awakeReason(project: Project): string | undefined {
+		const { id } = project.view
+		if (this.closing || project.view.status !== 'ready' || project.view.palId) return 'not-ordinary'
+		if (this.removingProjects.has(id) || this.restartingProjects.has(id)) return 'changing'
+		if (this.options.environment?.paused(id)) return 'paused'
+		if (project.client.isSleeping?.() || project.client.pendingCount() > 0) return 'busy'
+		const sessions = [...this.conversations.values()].filter((s) => s.view.projectId === id)
+		if (projectBusyReason(project.view.name, sessions, this.changingPlugins) !== undefined)
+			return 'reply'
+		for (const s of sessions)
+			if (
+				s.historyRead ||
+				s.readyRead ||
+				this.archivingConversations.has(s.view.id) ||
+				this.pendingConversationRemovals.has(s.view.id)
+			)
+				return 'reading'
+		if (this.options.terminalsOpen?.(id)) return 'terminal'
+		for (const viewer of this.computerViewers.values())
+			if (viewer.client === project.client) return 'viewer'
+		return undefined
+	}
+	/**
+	 * Stops one project's engine and keeps everything about the project: its conversations are
+	 * marked to be loaded again, and the next request of any kind starts the engine and waits for
+	 * it. Refused, with false, while a reply, a question, a terminal, a background job or a
+	 * workflow is alive in it, so nothing is cut off.
+	 */
+	async sleepProject(id: string, reason: 'idle' | 'cap' | 'memory' | 'restored'): Promise<boolean> {
+		const project = this.projects.get(id)
+		if (!project || this.awakeReason(project)) return false
+		const { client } = project
+		const sessions = [...this.conversations.values()].filter(
+			(s) => s.view.projectId === id && s.client === client,
+		)
+		// Background jobs and workflow runs belong to a loaded conversation; any that runs, or
+		// cannot be told, keeps the engine awake.
+		for (const session of sessions) {
+			if (session.needsLoad || !session.hasPrompted) continue
+			try {
+				const jobs = await client.request(
+					'namzu/jobs/list',
+					{ sessionId: session.runtimeSessionId },
+					8_000,
+				)
+				if (!Array.isArray(jobs) || jobs.some((job) => job?.status === 'running')) return false
+				if (client.supportsWorkflows()) {
+					const reply = (await client.request(
+						'namzu/workflows/list',
+						{ sessionId: session.runtimeSessionId },
+						8_000,
+					)) as { runs?: unknown } | undefined
+					if (
+						!Array.isArray(reply?.runs) ||
+						reply.runs.some((run: { status?: unknown }) => run?.status === 'running')
+					)
+						return false
+				}
+			} catch {
+				return false
+			}
+		}
+		// The look took time: it all counts again, in the same step as the stop.
+		if (this.projects.get(id) !== project || this.awakeReason(project)) return false
+		const was = new Map(sessions.map((s) => [s, s.needsLoad]))
+		for (const session of sessions) session.needsLoad = true
+		this.backgroundWork.invalidateProject(id)
+		this.releasePanes(client, 'engine-asleep')
+		let slept = false
+		try {
+			slept = await client.sleep(reason)
+		} finally {
+			if (!slept) for (const [session, before] of was) session.needsLoad = before
+		}
+		return slept
+	}
+	/** Puts the engines of projects that were only restored at launch to sleep, once they have listed their conversations. */
+	async settleRestoredProject(path: string): Promise<void> {
+		const entry = [...this.projects].find(([, project]) => project.view.path === path)
+		if (!entry) return
+		const [id, project] = entry
+		if (project.view.status !== 'ready' || project.view.palId) return
+		if (project.view.trusted) await this.listConversations(id).catch(() => undefined)
+		// Something already opened a conversation here: it is in use.
+		for (const session of this.conversations.values())
+			if (session.view.projectId === id && session.client === project.client && !session.needsLoad)
+				return
+		await this.sleepProject(id, 'restored').catch(() => false)
+	}
+	private sweepingEngines = false
+	/** One look over every awake engine: the unused ones, and the longest unused beyond the cap, go to sleep. */
+	async sleepIdleEngines(): Promise<number> {
+		if (this.sweepingEngines || this.closing) return 0
+		this.sweepingEngines = true
+		try {
+			const config = this.options.engineSleep ?? {}
+			const policy: SleepPolicy = { ...defaultSleepPolicy(), ...config }
+			const now = (config.now ?? Date.now)()
+			const awake = [...this.projects.values()].filter(
+				(project) => !project.client.isSleeping?.() && project.view.status === 'ready',
+			)
+			const plan = planSleep(
+				awake.map((project) => ({
+					id: project.view.id,
+					idleMs: Math.max(0, now - project.client.lastActivityAt()),
+					sleepable: this.awakeReason(project) === undefined,
+				})),
+				awake.length,
+				policy,
+				(config.underPressure ?? lowOnMemory)(),
+			)
+			let slept = 0
+			for (const item of plan)
+				if (await this.sleepProject(item.id, item.reason).catch(() => false)) slept++
+			return slept
+		} finally {
+			this.sweepingEngines = false
+		}
+	}
+	/** Looks for engines to put to sleep now and then; the returned function stops the looking. */
+	startEngineSleeper(everyMs = 30_000): () => void {
+		const timer = setInterval(() => void this.sleepIdleEngines(), everyMs)
+		timer.unref?.()
+		return () => clearInterval(timer)
+	}
 	/** The conversations of a project as the Usage page lists them. */
 	usageConversations(id: string): { id: string; title: string; replied: boolean }[] {
 		return [...this.conversations.values()]
@@ -7461,6 +7609,8 @@ export class Operator {
 		for (const [id, project] of [...this.projects]) {
 			if (project.view.status === 'connecting') continue
 			if (this.options.environment?.paused(id)) continue
+			// A sleeping engine is not restarted: it chooses its files again when it wakes.
+			if (project.client.isSleeping?.()) continue
 			const sessions = [...this.conversations.values()].filter(
 				(session) => session.view.projectId === id,
 			)

@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-08
+- **Update** [Desktop](cli/desktop.md#engines-that-sleep): an engine nobody has used for 15 minutes, and the longest unused ones beyond six (one more per 3 GiB of memory), are stopped and started again by the next request, with the conversation loaded again and no error; projects only restored at launch are listed and then put to sleep. A reply, question, terminal tab, background job or workflow run keeps its engine awake. Proof: `engine-sleep.test.ts`, `operator.engine-sleep.test.ts`, `e2e/engine-sleep.test.mjs`. `.changeset/desktop-idle-engines-sleep.md`.
 - **Update** [Where files go](cli/where-files-go.md): in a shell line, `$NAMZU_SCRATCH` stands for the scratch folder only when nothing climbs out of it (`..`, another variable, a glob or brace) and the line makes no link; a path rule for a file now applies to `cat "$NAMZU_SCRATCH/../app/.env"` like any other path
 - **Update** [Desktop](cli/desktop.md): a command shows the temporary folder `$NAMZU_SCRATCH` as `temp`; the conversation's own folder stays `scratch`.
 - **Update** [The auto-review classifier](sdk/auto-review.md): names the tooling trigger files (build files, CI folders, `.env`, `*rc`, `*.config.*`) whose writes still go to review in `classify` mode.
