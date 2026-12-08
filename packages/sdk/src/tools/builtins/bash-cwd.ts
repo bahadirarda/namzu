@@ -10,8 +10,7 @@
  * directory has to lie inside the turn's roots (the working directory, the
  * directories added for the session, any path this call was approved for); a
  * command that leaves them is put back at the session's working directory and
- * the result says so. And a directory that no longer exists is dropped without
- * ceremony. Nothing here applies to a sandboxed command or to Windows shells,
+ * the result says so. And a directory that no longer exists is dropped, and the next result says so. Nothing here applies to a sandboxed command or to Windows shells,
  * whose paths a host process cannot use as they are printed.
  */
 
@@ -20,7 +19,6 @@ import { realpathSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
-import { lexShellCommandLine } from '../../authorization/shell-lexer.js'
 import { forgetAllShellSessions } from '../../authorization/shell-session-state.js'
 import { tempFilePath } from '../../utils/temp.js'
 import {
@@ -30,6 +28,7 @@ import {
 	effectiveBashWorkingDirectory,
 	rememberLastShellDirectory,
 	startingDirectory,
+	takeGoneDirectory,
 } from '../carried-directory.js'
 import { checkoutOf } from '../checkout.js'
 import { pathOutsideRoots, toolRoots } from '../paths.js'
@@ -46,34 +45,14 @@ export function cwdResetNotice(base: string, left?: string): string {
 }
 
 /**
- * The notice appended to a result when the command moved the shell inside the
- * allowed directories. Silent moves left the model holding two pictures of
- * "here"; this names the new one and what follows from it.
+ * The notice appended to a result when the folder the last call ended in no longer
+ * exists, so this call started in the base folder instead.
  */
-export function cwdMovedNotice(from: string, to: string): string {
-	return `Shell cwd is now ${to} (was ${from}). Relative paths in the shell and in the file tools resolve there until the next change.`
-}
-
-/**
- * One line for a call that began with `cd` into the folder the shell was
- * already in: the model does it on nearly every call, and a call starts where
- * the last one ended. Read with the shell lexer, so a quoted or substituted
- * target is not guessed at. Undefined for any other line.
- */
-export function wastedCdNotice(command: string, start: string): string | undefined {
-	const first = lexShellCommandLine(command).commands[0]
-	if (first === undefined || first.origin !== 'line') return undefined
-	const words = first.words.slice(first.assignments)
-	const target = words[1]
-	if (words.length !== 2 || words[0]?.value !== 'cd' || words[0].quoted || words[0].expands) {
-		return undefined
+export function cwdGoneNotice(base: string, gone: string, redirected = false): string {
+	if (redirected) {
+		return `Shell cwd was reset to ${base}: ${gone} now leads somewhere else, so every call starts in ${base}.`
 	}
-	if (target === undefined || target.expands || target.substitutes || target.value === '') {
-		return undefined
-	}
-	if (target.value.startsWith('-') || target.value.startsWith('~')) return undefined
-	if (!sameFolder(resolve(start, target.value), start)) return undefined
-	return `The shell was already in ${start}: a call starts where the last cd left it, so leave out a cd to it.`
+	return `Shell cwd was reset to ${base}: ${gone} no longer exists.`
 }
 
 /**
@@ -122,8 +101,6 @@ export async function recordDirectory(
 		readonly from: string
 		readonly to: string
 	}) => Promise<void> | void,
-	/** The command line that ran, to say when its leading `cd` went nowhere. */
-	command?: string,
 ): Promise<string | undefined> {
 	const previous = carried.get(sessionId)
 	const from =
@@ -160,12 +137,11 @@ export async function recordDirectory(
 		}
 	}
 	if (outside !== undefined) return cwdResetNotice(base, reported)
-	if (moved) {
-		const checkout = await checkoutMoveSentence(from, next).catch(() => undefined)
-		const notice = cwdMovedNotice(from, next)
-		return checkout === undefined ? notice : `${notice} ${checkout}`
-	}
-	return command === undefined ? undefined : wastedCdNotice(command, from)
+	// A move inside the roots is not announced: a call starts where the last one ended, as the
+	// description says, and a note on every `cd` did not stop the model from repeating it. Only a
+	// move between two checkouts of one repository is said, because that changes the files.
+	if (moved) return checkoutMoveSentence(from, next).catch(() => undefined)
+	return undefined
 }
 
 /**
@@ -207,7 +183,7 @@ function sameFolder(a: string, b: string): boolean {
 	}
 }
 
-export { effectiveBashWorkingDirectory, startingDirectory }
+export { effectiveBashWorkingDirectory, startingDirectory, takeGoneDirectory }
 
 /** For tests: forget every session. */
 export function forgetCarriedDirectories(): void {

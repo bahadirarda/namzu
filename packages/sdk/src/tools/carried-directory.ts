@@ -8,7 +8,7 @@
  * `edit` and `write` alike. This module holds the one value both read.
  */
 
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 
 import { type CommandShell, hostCommandShell } from './command-shell.js'
 
@@ -42,9 +42,22 @@ export function lastShellDirectory(sessionId: string | undefined): string | unde
 	return sessionId === undefined ? undefined : lastShell.get(sessionId)
 }
 
+/** Sessions whose carried folder was found removed, waiting for the next result to say so. */
+const gone = new Map<string, { readonly directory: string; readonly redirected: boolean }>()
+
+/** The folder that went away since the last call, once; the result of the call that starts at the base says so. */
+export function takeGoneDirectory(
+	sessionId: string,
+): { readonly directory: string; readonly redirected: boolean } | undefined {
+	const directory = gone.get(sessionId)
+	gone.delete(sessionId)
+	return directory
+}
+
 export function clearCarried(): void {
 	carried.clear()
 	lastShell.clear()
+	gone.clear()
 }
 
 /** Where this session's next foreground call starts. Synchronous: the spawn must not wait on it. */
@@ -55,10 +68,22 @@ export function startingDirectory(sessionId: string, base: string): string {
 		carried.delete(sessionId)
 		return base
 	}
+	let redirected = false
 	try {
-		if (statSync(entry.cwd).isDirectory()) return entry.cwd
+		if (statSync(entry.cwd).isDirectory()) {
+			// The shell reported a physical path. If the path now resolves elsewhere, a folder on it
+			// was replaced by a link between calls: the roots were checked for the old place.
+			if (realpathSync(entry.cwd) === entry.cwd) return entry.cwd
+			redirected = true
+		}
 	} catch {
 		// Removed or unreadable: start again from the base.
+	}
+	gone.delete(sessionId)
+	gone.set(sessionId, { directory: entry.cwd, redirected })
+	if (gone.size > MAX_SESSIONS) {
+		const oldest = gone.keys().next().value
+		if (oldest !== undefined) gone.delete(oldest)
 	}
 	entry.cwd = base
 	return base

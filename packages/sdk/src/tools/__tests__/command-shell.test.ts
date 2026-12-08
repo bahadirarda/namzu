@@ -169,13 +169,49 @@ describe('the spawn', () => {
 		})
 	})
 
-	it('runs /bin/sh -c with the environment as given, plus the no-prompt variables, where there is no bash', () => {
+	it.each([
+		'POSIXLY_CORRECT',
+		'CDPATH',
+		'GLOBIGNORE',
+		'EXECIGNORE',
+		'BASH_XTRACEFD',
+		'BASH_LOADABLES_PATH',
+		'TMOUT',
+		'SECONDS',
+		'PS4',
+		'PROMPT_COMMAND',
+		'BASH_COMPAT',
+		'FUNCNEST',
+	])('does not hand bash an inherited %s', (name) => {
+		const shell: CommandShell = { path: '/usr/bin/bash', dialect: 'bash', source: 'bash' }
+		const spawned = hostShellSpawn('ls', { PATH: '/usr/bin', [name]: '1', KEEP: '1' }, shell)
+		expect(spawned.env).not.toHaveProperty(name)
+		expect(spawned.env).toMatchObject({ KEEP: '1', PATH: '/usr/bin' })
+		expect(withoutBashStartup({ [name]: '1', A: 'b' })).toEqual({ A: 'b' })
+	})
+
+	it('leaves LD_PRELOAD alone: it belongs to the loader, not to the shell', () => {
+		const shell: CommandShell = { path: '/usr/bin/bash', dialect: 'bash', source: 'bash' }
+		const spawned = hostShellSpawn('ls', { PATH: '/usr/bin', LD_PRELOAD: '/lib/x.so' }, shell)
+		expect(spawned.env.LD_PRELOAD).toBe('/lib/x.so')
+	})
+
+	it('puts stderr down the stdout pipe for a POSIX shell when asked, and not otherwise', () => {
+		const shell: CommandShell = { path: '/usr/bin/bash', dialect: 'bash', source: 'bash' }
+		expect(hostShellSpawn('make', {}, shell, true).args).toEqual(['-c', 'exec 2>&1\nmake'])
+		expect(hostShellSpawn('make', {}, shell).args).toEqual(['-c', 'make'])
+		expect(hostShellSpawn('make', {}, NO_BASH, true).args).toEqual(['-c', 'exec 2>&1\nmake'])
+		// cmd and PowerShell have no such line: their streams are merged where they are read.
+		const cmd: CommandShell = { path: undefined, dialect: 'cmd', source: 'platform' }
+		expect(hostShellSpawn('dir', {}, cmd, true).args).toEqual(['dir'])
+	})
+
+	it('runs /bin/sh -c with the environment minus the shell startup variables, plus the no-prompt variables, where there is no bash', () => {
 		const spawned = hostShellSpawn('git status', { BASH_ENV: '/tmp/x' }, NO_BASH)
 		expect(spawned).toEqual({
 			file: '/bin/sh',
 			args: ['-c', 'git status'],
 			env: {
-				BASH_ENV: '/tmp/x',
 				GIT_TERMINAL_PROMPT: '0',
 				GCM_INTERACTIVE: 'never',
 				SSH_ASKPASS_REQUIRE: 'never',
@@ -190,6 +226,7 @@ describe('the spawn', () => {
 			args: ['-c', SANDBOX_SHELL_LAUNCHER, 'sh', "echo '; rm -rf ~'"],
 		})
 		expect(withoutBashStartup({ BASH_ENV: 'x', A: 'b' })).toEqual({ A: 'b' })
+		expect(sandboxShellSpawn('make', true).args.at(-1)).toBe('exec 2>&1\nmake')
 	})
 
 	it.skipIf(!existsSync('/bin/sh') || process.platform === 'win32')(
@@ -326,12 +363,40 @@ describe('the bash tool', () => {
 			{ command: 'git status', timeout: 1000 },
 			{ ...hostContext({ BASH_ENV: '/x', KEEP: '1' }), sandbox },
 		)
-		const launch = sandboxShellSpawn('git status')
+		const launch = sandboxShellSpawn('git status', true)
 		expect(exec).toHaveBeenCalledWith(
 			launch.file,
 			launch.args,
 			expect.objectContaining({ env: { KEEP: '1' } }),
 		)
+	})
+
+	it('gives the model one unlabelled stream from a sandbox, stderr merged by the launcher line', async () => {
+		const exec = vi.fn(
+			async (_command: string, args?: string[], _options?: SandboxExecOptions) => ({
+				// What the guest wrote, in order, down one pipe.
+				stdout: 'building\nerror: boom\n',
+				stderr: '',
+				exitCode: 2,
+				timedOut: false,
+				durationMs: 1,
+				args,
+			}),
+		)
+		const result = await BashTool.execute(
+			{ command: 'make', timeout: 1000 },
+			{ ...hostContext(), sandbox: { exec } as unknown as Sandbox },
+		)
+		expect(exec.mock.calls[0]?.[1]?.at(-1)).toBe('exec 2>&1\nmake')
+		expect(result.output).toContain('building\nerror: boom')
+		expect(result.output).not.toContain('STDOUT:')
+		expect(result.output).not.toContain('STDERR:')
+	})
+
+	it('tells the model to leave the timeout out for the default', () => {
+		const shape = (BashTool.inputSchema as unknown as { shape: Record<string, { description?: string }> })
+			.shape
+		expect(shape.timeout?.description).toMatch(/Leave it out for the default \(120000\)/)
 	})
 
 	it('reports the dialect of the shell it will spawn', () => {

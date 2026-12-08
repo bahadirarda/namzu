@@ -8,7 +8,6 @@ import { findDangerousCommand } from '../../authorization/dangerous-commands.js'
 import { isReadOnlyCommandLine } from '../../authorization/readonly-commands.js'
 import { recordShellCommand } from '../../authorization/shell-session.js'
 import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
-import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { killTree } from '../../process/kill-tree.js'
 import { genericLabel } from '../../registry/tool/presentation.js'
 import { JOB_OUTPUT_FILE_MAX_BYTES } from '../../runtime/jobs/registry.js'
@@ -25,9 +24,7 @@ import type { ToolProgressDetails } from '../../types/tool/index.js'
 import type { ToolFacts } from '../../types/tool/presentation.js'
 import { subscribeToAbort } from '../../utils/abort.js'
 import { readPositiveIntEnv } from '../../utils/env.js'
-import { startLoginPathRead, withLoginPath } from '../../utils/login-path.js'
-import { withNodeOnPath } from '../../utils/node-on-path.js'
-import { withPythonRuntime } from '../../utils/python-on-path.js'
+import { startLoginPathRead } from '../../utils/login-path.js'
 import {
 	type CommandShell,
 	bashToolDialect,
@@ -43,7 +40,7 @@ import {
 } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
 import { scrubInheritedEnv, withheldEnvNoticeText } from '../env-scrub.js'
-import { withNonInteractiveEnv, withSafeGitConfig } from '../git-config-env.js'
+import { shellEnvironment } from '../shell-env.js'
 import { createHostOutputDecoder } from '../host-output.js'
 import { ShellOutputWindow } from '../shell-output-window.js'
 import { looksBinary, windowText } from '../text-window.js'
@@ -54,10 +51,14 @@ import {
 	recordDirectory,
 	resolveWorkdir,
 	reviewedBashWorkdir,
+	cwdGoneNotice,
+	takeGoneDirectory,
 	withCwdCapture,
 } from './bash-cwd.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
+import { broadSearchNote } from './search-root-note.js'
+import { modelShellText } from './shell-model-text.js'
 import { jsonStringEscapes } from './json-string-hint.js'
 import { creditShellReads } from './shell-read-credit.js'
 import {
@@ -232,6 +233,10 @@ export function handedOffMessage(jobId: string, reason: 'user' | 'message' | 'in
 	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
 }
 
+/** What the model reads when a command line holds a NUL byte; the line itself is not repeated. */
+export const NUL_BYTE_REFUSAL =
+	'The command contains a NUL byte, which a shell cannot take. Nothing ran. Write binary data to a file with the write tool.'
+
 const inputSchema = z.object({
 	command: z
 		.string()
@@ -255,7 +260,7 @@ const inputSchema = z.object({
 				.transform((ms) => Math.min(ms, MAX_BASH_TIMEOUT_MS)),
 		)
 		.describe(
-			`Command timeout in milliseconds. Default: ${DEFAULT_BASH_TIMEOUT_MS}, maximum: ${MAX_BASH_TIMEOUT_MS}. For work that legitimately runs longer than the maximum, set run_in_background and end your turn; you are told when it exits. A foreground command still running when the timeout elapses is moved to a background job (and reported as such) instead of being stopped, where the host has background jobs.`,
+			`Command timeout in milliseconds. Leave it out for the default (${DEFAULT_BASH_TIMEOUT_MS}); maximum ${MAX_BASH_TIMEOUT_MS}. For longer work set run_in_background and end your turn; you are told when it exits. A foreground command still running at the timeout moves to a background job (reported), where the host has them.`,
 		),
 	description: z
 		.string()
@@ -450,6 +455,12 @@ export function execHostShell(
 		spill?: boolean
 		/** Bytes one stream may write to its file before the command is stopped. */
 		maxOutputFileBytes?: number
+		/**
+		 * One ordered stream: a POSIX shell writes stderr to the stdout pipe, and a shell
+		 * that cannot (cmd, PowerShell) has its stderr chunks captured as stdout in arrival
+		 * order. `stderr` of the result is then empty. Default `false`.
+		 */
+		mergeStderr?: boolean
 		/** An interpreter selected and verified by the host for this command. */
 		shell?: CommandShell
 		signal?: AbortSignal
@@ -519,6 +530,7 @@ export function execHostShell(
 			cwd: options.cwd,
 			env: options.env,
 			...(options.shell === undefined ? {} : { shell: options.shell }),
+			...(options.mergeStderr === true ? { mergeStderr: true } : {}),
 		})
 		const captures = {
 			stdout: {
@@ -646,7 +658,7 @@ export function execHostShell(
 			}
 		}
 		const onStdout = (chunk: Buffer) => capture('stdout', chunk)
-		const onStderr = (chunk: Buffer) => capture('stderr', chunk)
+		const onStderr = (chunk: Buffer) => capture(options.mergeStderr === true ? 'stdout' : 'stderr', chunk)
 		child.stdout?.on('data', onStdout)
 		child.stderr?.on('data', onStderr)
 		let spawned = false
@@ -917,7 +929,7 @@ const WAIT_CMD =
 	'use monitor with a command that checks it and exits when it holds (cmd has no `until` or `sleep`)'
 
 const bashDescription = (cwd: string, wait: string = WAIT_POSIX): string =>
-	`Runs a command line in the execution shell named in the system context and returns stdout/stderr. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BASH_DESCRIPTION = bashDescription(CWD_CARRIED)
 
@@ -950,6 +962,7 @@ const BashToolBase = defineTool({
 	// ways to wait. The same answer is given here, before a person is asked to
 	// approve a command that would be blocked the moment they said yes.
 	refuseBeforeReview: async (input: BashInput, context) => {
+		if (input.command.includes('\0')) return { error: NUL_BYTE_REFUSAL }
 		if (input.workdir !== undefined) {
 			const found = await resolveWorkdir(
 				input.workdir,
@@ -1000,7 +1013,13 @@ const BashToolBase = defineTool({
 	},
 
 	async execute(input, context) {
+		if (input.command.includes('\0')) {
+			return { success: false, output: '', error: NUL_BYTE_REFUSAL }
+		}
 		let startDirectory = bashWorkingDirectoryForExecution(context)
+		// A folder the last call ended in that has since been removed: this call starts at the base.
+		const goneDirectory =
+			typeof context.sessionId === 'string' ? takeGoneDirectory(context.sessionId) : undefined
 		if (input.workdir !== undefined) {
 			const found = await resolveWorkdir(
 				input.workdir,
@@ -1200,7 +1219,7 @@ const BashToolBase = defineTool({
 		if (context.sandbox && !leaveSandbox) {
 			// bash if the guest has it, `/bin/sh` if not; read in the `sh`
 			// dialect, which holds for both.
-			const launch = sandboxShellSpawn(input.command)
+			const launch = sandboxShellSpawn(input.command, true)
 			const result = await context.sandbox.exec(launch.file, launch.args, {
 				timeout: input.timeout,
 				...(context.env ? { env: withoutBashStartup(context.env) } : {}),
@@ -1227,15 +1246,15 @@ const BashToolBase = defineTool({
 			].filter(Boolean)
 
 			const output = [
-				result.stdout ? `STDOUT:\n${result.stdout}` : '',
-				result.stderr ? `STDERR:\n${result.stderr}` : '',
+				formatShellOutput(result.stdout, result.stderr),
 				clipped.length > 0
 					? `[${clipped.join(' and ')} was truncated by the sandbox output cap. The omitted output is unavailable in this result. Use a saved artifact or a read-only observation; do not repeat a state-changing action to recover its output.]`
 					: '',
 				result.attribution ? `[${result.attribution.message}]` : '',
-				commandNotFoundHint(result.exitCode, result.stderr) ?? '',
-				bareRepositoryHint(result.stderr) ?? '',
+				commandNotFoundHint(result.exitCode, mergedOutput(result.stdout, result.stderr)) ?? '',
+				bareRepositoryHint(mergedOutput(result.stdout, result.stderr)) ?? '',
 				interactiveGitNote(input.command) ?? '',
+				broadSearchNote(input.command) ?? '',
 			]
 				.filter(Boolean)
 				.join('\n\n')
@@ -1325,15 +1344,19 @@ const BashToolBase = defineTool({
 		const cwdFile = carryDirectory && input.workdir === undefined ? newCwdFile() : undefined
 		let settled = false
 		const settle = async (): Promise<string | undefined> => {
-			if (cwdFile === undefined) return undefined
+			const gone =
+				goneDirectory === undefined
+					? undefined
+					: cwdGoneNotice(context.workingDirectory, goneDirectory.directory, goneDirectory.redirected)
+			if (cwdFile === undefined) return gone
 			settled = true
-			return recordDirectory(
+			const reset = await recordDirectory(
 				context.sessionId,
 				cwdFile,
 				context,
 				context.workingDirectoryChanged,
-				input.command,
 			)
+			return [gone, reset].filter(Boolean).join('\n') || undefined
 		}
 
 		// The person's login PATH (version managers, Homebrew) is read once per process by a short
@@ -1368,20 +1391,15 @@ const BashToolBase = defineTool({
 				{
 					cwd: startDirectory,
 					timeout: input.timeout,
+					mergeStderr: true,
 					// Last: a folder the model wrote that looks like a repository must not
 					// get git to run the program its config names (see git-config-env.ts).
-					env: withSafeGitConfig(
-						withNonInteractiveEnv(
-							appendDirsToPath(
-								withPythonRuntime(
-									withNodeOnPath(withLoginPath({ ...inherited.env, ...context.env })),
-									pythonRuntime,
-									process.platform,
-									pythonLayer,
-								),
-								context.pluginBinDirs?.() ?? [],
-							),
-						),
+					env: shellEnvironment(
+						{ ...inherited.env, ...context.env },
+						{
+							python: { runtime: pythonRuntime, layer: pythonLayer },
+							pluginBinDirs: context.pluginBinDirs?.() ?? [],
+						},
 					),
 					maxBuffer: DEFAULT_BASH_MAX_BUFFER_BYTES,
 					...(context.toolOutputDirectory !== undefined
@@ -1454,8 +1472,9 @@ const BashToolBase = defineTool({
 					withLeftRunningNotice(
 						withSpillNotices(
 							[
-								formatShellOutput(stdout, stderr) || '(no output)',
+								formatShellOutput(stdout, stderr, stdoutBytes, stderrBytes) || '(no output)',
 								interactiveGitNote(input.command) ?? '',
+								broadSearchNote(input.command) ?? '',
 							]
 								.filter(Boolean)
 								.join('\n\n'),
@@ -1522,15 +1541,16 @@ const BashToolBase = defineTool({
 			const answered = judged !== undefined && !judged.isError
 			const reset = await settle()
 			const output = [
-				formatShellOutput(failure.stdout, failure.stderr),
+				formatShellOutput(failure.stdout, failure.stderr, failure.stdoutBytes, failure.stderrBytes),
 				...spilledNotices,
 				clipped.length > 0
 					? `[${clipped.join(' and ')} ${clipped.length === 1 ? 'was' : 'were'} truncated by the host output cap. The omitted output is unavailable in this result.]`
 					: '',
 				failure.leftRunning === true ? LEFT_RUNNING_NOTICE : '',
-				commandNotFoundHint(exitCode, failure.stderr ?? '') ?? '',
-				bareRepositoryHint(failure.stderr ?? '') ?? '',
+				commandNotFoundHint(exitCode, mergedOutput(failure.stdout, failure.stderr)) ?? '',
+				bareRepositoryHint(mergedOutput(failure.stdout, failure.stderr)) ?? '',
 				interactiveGitNote(input.command) ?? '',
+				broadSearchNote(input.command) ?? '',
 			]
 				.filter(Boolean)
 				.join('\n\n')
@@ -1636,15 +1656,32 @@ function commandFacts(input: {
 }
 
 /**
- * The two streams, labelled, with empty ones left out.
+ * The command's output as the model reads it: no labels, one stream. The shell
+ * writes stderr to the stdout pipe (see `MERGE_STDERR_PREFIX`), so what is here
+ * is in the order it was written; a second stream, where a shell could not be
+ * merged, follows the first. Binary bytes, redrawn lines and escape sequences
+ * are reduced (see `shell-model-text.ts`); the person's view keeps the raw text.
  *
  * Shared by the success and failure paths so a command tells the model the
- * same shape either way — the failure path used to tell it nothing at all.
+ * same shape either way.
  */
-function formatShellOutput(stdout: string | undefined, stderr: string | undefined): string {
-	return [stdout ? `STDOUT:\n${stdout}` : '', stderr ? `STDERR:\n${stderr}` : '']
+function formatShellOutput(
+	stdout: string | undefined,
+	stderr: string | undefined,
+	stdoutBytes?: number,
+	stderrBytes?: number,
+): string {
+	return [
+		stdout ? modelShellText(stdout, stdoutBytes) : '',
+		stderr ? modelShellText(stderr, stderrBytes) : '',
+	]
 		.filter(Boolean)
-		.join('\n\n')
+		.join('\n')
+}
+
+/** Everything the command printed, for the hints that look for a phrase in it. */
+function mergedOutput(stdout: string | undefined, stderr: string | undefined): string {
+	return [stdout, stderr].filter(Boolean).join('\n')
 }
 
 function withSpillNotices(output: string, spilled: SpilledStream[] | undefined): string {
