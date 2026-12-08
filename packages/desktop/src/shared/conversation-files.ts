@@ -9,6 +9,9 @@ const SCRATCH_FOLDER = /^(.*?[\\/]scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6})(?:[\\/]
 /** The label a conversation's own folder goes by in a row. */
 export const SCRATCH_LABEL = 'scratch'
 
+/** The label the temporary folder a command reads as `$NAMZU_SCRATCH` goes by in a row. */
+export const TEMP_LABEL = 'temp'
+
 /** The heading of the Files pane for a conversation that has no project folder. */
 export const CONVERSATION_FILES_HEADING = 'Files from this conversation'
 
@@ -46,10 +49,10 @@ const SCRATCH_VARIABLE =
 	/\$\{NAMZU_SCRATCH\}|\$NAMZU_SCRATCH\b|%NAMZU_SCRATCH%|\$env:NAMZU_SCRATCH\b/gi
 
 /**
- * A command or a sentence as a person reads it: the conversation's own folder, written out in full or
- * as the variable a command reads it from, is shown as `scratch`. The full text stays in the tooltip
- * and in what a copy button copies.
+ * A command or a sentence as a person reads it: the conversation's own folder is shown as `scratch`
+ * and the temporary folder a command reads as `$NAMZU_SCRATCH` as `temp`. The full text stays in the
+ * tooltip and in what a copy button copies.
  */
 export function withScratchLabel(text: string): string {
-	return text.replace(SCRATCH_PATH_IN_TEXT, SCRATCH_LABEL).replace(SCRATCH_VARIABLE, SCRATCH_LABEL)
+	return text.replace(SCRATCH_PATH_IN_TEXT, SCRATCH_LABEL).replace(SCRATCH_VARIABLE, TEMP_LABEL)
 }

@@ -4839,7 +4839,7 @@ The project index is a bounded walk (50,000 paths, depth 24, a 3 s budget checke
 
 A conversation in the shared chats folder has no project folder, but the engine gives it a folder of its own (`<home>/projects/<slug>/<session>/scratch-<day>-<hex>`). The Files pane shows that folder under the heading "Files from this conversation", with the same tree, the same previews (a spreadsheet opens as a grid) and the same Save a copy and Open actions as a project's list. The Files calls take `conversation:<session>` in place of a project id for it (`shared/conversation-files.ts`, `Operator.conversationRoot`); the host finds the folder by the session's name, and a file the agent wrote or shared outside it is listed under "Saved somewhere else" and opens by the same card. Reads stay inside that folder or inside files this conversation wrote or shared; nothing else of the shared chats folder is listed.
 
-Steps and commands do not print the long path: the folder reads as `scratch` (`scratch/Report.xlsx`), `$NAMZU_SCRATCH` in a command reads as `scratch`, and the whole text is the tooltip and what Copy copies. A path is never wrapped over several lines.
+Steps and commands do not print the long path: the folder reads as `scratch` (`scratch/Report.xlsx`), `$NAMZU_SCRATCH` (the temporary folder) in a command reads as `temp`, and the whole text is the tooltip and what Copy copies. A path is never wrapped over several lines.
 
 ## Outputs beside a conversation
 

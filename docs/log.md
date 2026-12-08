@@ -1,6 +1,7 @@
 # Documentation update log
 
 ## 2026-12-08
+- **Update** [Desktop](cli/desktop.md): a command shows the temporary folder `$NAMZU_SCRATCH` as `temp`; the conversation's own folder stays `scratch`.
 - **Update** [The auto-review classifier](sdk/auto-review.md): names the tooling trigger files (build files, CI folders, `.env`, `*rc`, `*.config.*`) whose writes still go to review in `classify` mode.
 - **Update** [Where files go](cli/where-files-go.md): a file-tool path that starts with `$NAMZU_SCRATCH` or `${NAMZU_SCRATCH}` is settled to the session's scratch folder before the permission check and the call, any other leading `$NAME` is refused with the absolute path to use, and the document skill names Namzu's own Python and its libraries first and says not to look for packages or `pip install`. Proof: `a-variable-in-a-file-path-is-settled-before-the-check.test.ts`. `.changeset/sdk-cli-scratch-variable-paths.md`.
 - **Update** [Permission layers](cli/permission-layers.md#the-same-paths-in-a-shell-line): `read`, `edit` and `write` path rules are also read against the paths a `bash` or `monitor` line (background jobs too) reads and writes: a denied write or read is refused, an ask is asked, and a line whose paths cannot be read before it runs and that could reach such a path is sent for review. The SDK exports `readShellLine` and `shellPathAccess`, and a `predicate` rule is handed the call's `sessionId`. Proof: `shell-path-rules.test.ts`. `.changeset/cli-path-rules-cover-shell.md`, `.changeset/sdk-path-reading-exports.md`.

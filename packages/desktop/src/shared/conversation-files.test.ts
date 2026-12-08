@@ -28,7 +28,7 @@ describe('a conversation with no project', () => {
 
 	it('shortens the folder and the variable inside a command, and nothing else', () => {
 		expect(withScratchLabel('python "$NAMZU_SCRATCH/satis_kontrol.py"')).toBe(
-			'python "scratch/satis_kontrol.py"',
+			'python "temp/satis_kontrol.py"',
 		)
 		expect(withScratchLabel(`python ${POSIX}`)).toBe('python scratch/out/report.xlsx')
 		expect(withScratchLabel('ls -la ./data')).toBe('ls -la ./data')
