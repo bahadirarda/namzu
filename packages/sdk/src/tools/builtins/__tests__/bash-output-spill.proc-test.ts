@@ -55,7 +55,7 @@ describe.skipIf(process.platform === 'win32')(
 			expect(result.success).toBe(true)
 			expect(result.data).toMatchObject({ exitCode: 0 })
 			expect(result.output).toContain('END-OF-OUTPUT')
-			expect(result.output).toContain('\n1\n2\n')
+			expect(result.output).toMatch(/^1\n2\n/)
 			expect(result.output).toContain('[... omitted ...]')
 			expect(result.output).toMatch(
 				/\[stdout: the middle is omitted\. The command printed 1\d{5} bytes; the whole stream is saved to /,
@@ -82,7 +82,7 @@ describe.skipIf(process.platform === 'win32')(
 			expect(result.data).toMatchObject({ exitCode: 7, timedOut: false })
 			expect(result.error).toContain('code 7')
 			expect(result.output).toContain('final-error-line')
-			expect(result.output).toContain('[stderr: the middle is omitted.')
+			expect(result.output).toContain('the middle is omitted.')
 			expect(existsSync(spilledPath(result.output))).toBe(true)
 		})
 

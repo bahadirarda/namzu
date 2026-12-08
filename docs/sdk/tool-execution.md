@@ -269,7 +269,7 @@ Built-in grep accepts a single regular-file path as a one-entry search. The loca
 
 ## What a call did, as fields
 
-`ToolResult.output` is written for the model, and its wording (`STDOUT:` and `STDERR:` labels, the note about
+`ToolResult.output` is written for the model, and its wording (one unlabelled stream, stderr merged in the order written, the note about
 credential variables that were withheld, "Edited /path: 1 replacement(s)", "Found 2 match(es)") is the model's
 interface and does not change. A person is shown something else, and reading their screen out of that prose
 is how those labels reached it. So a tool also reports `ToolResult.facts`, a closed union (`ToolFacts`) of what it

@@ -58,6 +58,7 @@ import { delimiter, isAbsolute, join, win32 } from 'node:path'
 import { MSYS_TAG_VARIABLE, registerMsysShell, registerProcessTag } from '../process/kill-tree.js'
 import { withSessionChildMarker } from '../process/session-child.js'
 import type { ShellDialect } from '../types/tool/index.js'
+import { withoutBashStartup } from './bash-startup-env.js'
 import { withNonInteractiveEnv } from './git-config-env.js'
 
 /** The shell a host-side command runs in. */
@@ -103,11 +104,10 @@ export interface CommandShellProbe {
 	readonly cwd?: string
 }
 
+export { withoutBashStartup }
+
 const WELL_KNOWN_BASH = ['/bin/bash', '/usr/bin/bash']
 const WELL_KNOWN_SH = ['/bin/sh', '/usr/bin/sh']
-
-/** Environment variables that change what a bash command line means. */
-const BASH_STARTUP_VARIABLES = new Set(['BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS'])
 
 /** A variable of a Windows environment, whose names are not case-sensitive. */
 function windowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -659,6 +659,12 @@ export function setHostCommandShellForTesting(shell: CommandShell | undefined): 
 }
 
 /**
+ * Put before a POSIX line to send stderr down stdout's pipe. The model reads one stream in
+ * the order the command wrote it, so a `2>&1` of its own adds nothing.
+ */
+export const MERGE_STDERR_PREFIX = 'exec 2>&1\n'
+
+/**
  * The spawn for one command on the host: executable, arguments, environment.
  * For bash, the variables that would change the line's meaning are dropped.
  */
@@ -666,6 +672,8 @@ export function hostShellSpawn(
 	command: string,
 	env: NodeJS.ProcessEnv,
 	shell: CommandShell = hostCommandShell(),
+	/** Point the shell's stderr at its stdout before the line runs: one pipe, in the order it was written. */
+	mergeStderr = false,
 ): {
 	readonly file: string | undefined
 	readonly args: readonly string[]
@@ -677,21 +685,22 @@ export function hostShellSpawn(
 	if (shell.path === undefined) return { file: undefined, args: [command], env: quiet }
 	if (shell.powershell === true)
 		return { file: shell.path, args: powershellArgs(command), env: quiet }
-	if (shell.dialect !== 'bash') return { file: shell.path, args: ['-c', command], env: quiet }
+	const line = (text: string): string => (mergeStderr ? `${MERGE_STDERR_PREFIX}${text}` : text)
 	const clean = withoutBashStartup(quiet)
+	if (shell.dialect !== 'bash') return { file: shell.path, args: ['-c', line(command)], env: clean }
 	// Git for Windows: the line is read as bash, so `>nul` must already have
 	// become `/dev/null` (the tool's input does that before the rules read it;
 	// this covers a caller that did not), and git must never open an editor.
 	if (shell.windows === true)
 		return {
 			file: shell.path,
-			args: ['-c', rewriteWindowsNullRedirect(command)],
+			args: ['-c', line(rewriteWindowsNullRedirect(command))],
 			env: { ...clean, GIT_EDITOR: 'true' },
 		}
 	// Every host: a bare `git commit` or `git rebase --continue` must fail or
 	// finish, never open an editor on a command that has no keyboard. Like the
 	// Windows branch, this replaces a GIT_EDITOR the person's environment set.
-	return { file: shell.path, args: ['-c', command], env: { ...clean, GIT_EDITOR: 'true' } }
+	return { file: shell.path, args: ['-c', line(command)], env: { ...clean, GIT_EDITOR: 'true' } }
 }
 
 /** Why a command could not be started, in the words a model or operator reads. */
@@ -787,6 +796,8 @@ export function spawnHostShell(
 		/** Default: true off Windows. */
 		readonly detached?: boolean
 		readonly shell?: CommandShell
+		/** A POSIX shell writes stderr to the stdout pipe; see {@link MERGE_STDERR_PREFIX}. */
+		readonly mergeStderr?: boolean
 		/** For tests: the platform the options are shaped for. */
 		readonly platform?: NodeJS.Platform
 		/** For tests: the spawn that runs it. */
@@ -795,7 +806,7 @@ export function spawnHostShell(
 ): ChildProcess {
 	const spawnFn = options.spawnImpl ?? nodeSpawn
 	const shell = options.shell ?? hostCommandShell()
-	const spawned = hostShellSpawn(command, options.env, shell)
+	const spawned = hostShellSpawn(command, options.env, shell, options.mergeStderr === true)
 	// Tag the shell so a kill can find what a forked command left: under Git
 	// Bash, the processes its runtime forked out of the Windows tree's reach; on
 	// Linux, the ones that started their own session and so left the process
@@ -838,17 +849,6 @@ export function spawnHostShell(
 	})
 }
 
-export function withoutBashStartup<T extends Readonly<Record<string, string | undefined>>>(
-	env: T,
-): T {
-	const out: Record<string, string | undefined> = {}
-	for (const [name, value] of Object.entries(env)) {
-		if (BASH_STARTUP_VARIABLES.has(name) || name.startsWith('BASH_FUNC_')) continue
-		out[name] = value
-	}
-	return out as T
-}
-
 /**
  * The command a sandbox runs for one command line: bash when the guest has
  * it, `/bin/sh` otherwise. The rules read a sandboxed line in the `sh`
@@ -863,11 +863,23 @@ export function withoutBashStartup<T extends Readonly<Record<string, string | un
 export const SANDBOX_SHELL_LAUNCHER =
 	'if command -v bash >/dev/null 2>&1; then exec bash -c "$1"; fi; exec /bin/sh -c "$1"'
 
-export function sandboxShellSpawn(command: string): {
+export function sandboxShellSpawn(
+	command: string,
+	/** Merge stderr into stdout, as {@link MERGE_STDERR_PREFIX} does on the host. */
+	mergeStderr = false,
+): {
 	readonly file: string
 	readonly args: string[]
 } {
-	return { file: '/bin/sh', args: ['-c', SANDBOX_SHELL_LAUNCHER, 'sh', command] }
+	return {
+		file: '/bin/sh',
+		args: [
+			'-c',
+			SANDBOX_SHELL_LAUNCHER,
+			'sh',
+			mergeStderr ? `${MERGE_STDERR_PREFIX}${command}` : command,
+		],
+	}
 }
 
 /** The dialect a `bash` tool command is read in. */

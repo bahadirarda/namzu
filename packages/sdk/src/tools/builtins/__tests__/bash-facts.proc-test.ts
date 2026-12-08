@@ -30,15 +30,15 @@ async function run(command: string) {
 }
 
 describe('a command reports its streams and exit code as fields', () => {
-	it('keeps stdout apart from stderr and leaves the model labels out of both', async () => {
+	it('gives one ordered stream, with no labels, and the facts hold it whole', async () => {
 		const result = await run('echo hello; echo oops >&2')
 		expect(result.success).toBe(true)
-		expect(result.output).toContain('STDOUT:')
+		expect(result.output).toBe('hello\noops\n')
+		// One merged stream: the facts hold it whole under stdout.
 		expect(result.facts).toMatchObject({
 			kind: 'command',
 			exitCode: 0,
-			stdout: { head: 'hello', totalLines: 1 },
-			stderr: { head: 'oops', totalLines: 1 },
+			stdout: { head: 'hello\noops', totalLines: 2 },
 		})
 	})
 
@@ -115,7 +115,8 @@ describe('a command that answers with its exit status', () => {
 	it('reads differing files as a result and keeps their output', async () => {
 		const result = await run('printf a > a.txt; printf b > b.txt; diff a.txt b.txt')
 		expect(result.success).toBe(true)
-		expect(result.output).toContain('STDOUT:')
+		expect(result.output).toContain('< a')
+		expect(result.output).not.toContain('STDOUT:')
 		expect(result.facts).toMatchObject({
 			exitCode: 1,
 			exitNote: 'Files differ',

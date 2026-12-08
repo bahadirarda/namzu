@@ -27,7 +27,7 @@ afterEach(() => {
 })
 
 describe('a cd, then a relative edit', () => {
-	it('tells the model where the shell is and edits there', async () => {
+	it('edits where the shell is, with no note on the cd', async () => {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), 'namzu-edit-here-')))
 		dirs.push(root)
 		mkdirSync(join(root, 'sub'))
@@ -40,7 +40,7 @@ describe('a cd, then a relative edit', () => {
 		} as unknown as ToolContext
 
 		const moved = await BashTool.execute(BashTool.inputSchema.parse({ command: 'cd sub' }), context)
-		expect(moved.output).toContain(`Shell cwd is now ${join(root, 'sub')} (was ${root})`)
+		expect(moved.output).not.toContain('Shell cwd is now')
 
 		const quiet = await BashTool.execute(BashTool.inputSchema.parse({ command: 'pwd' }), context)
 		expect(quiet.output).not.toContain('Shell cwd is now')

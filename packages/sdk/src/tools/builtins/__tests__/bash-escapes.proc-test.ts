@@ -19,7 +19,7 @@ afterEach(() => {
 })
 
 describe('a command that prints colour codes', () => {
-	it('gives the model, the live line and the facts the raw output', async () => {
+	it('gives the model plain text, and the live line and the facts the raw output', async () => {
 		const workingDirectory = mkdtempSync(join(tmpdir(), 'namzu-bash-escapes-'))
 		dirs.push(workingDirectory)
 		const reports: string[] = []
@@ -32,7 +32,7 @@ describe('a command that prints colour codes', () => {
 			timeout: 20_000,
 		})
 		const result = await BashTool.execute(parsed as never, context)
-		expect(result.output).toBe('STDOUT:\n\u001b[32mgreen\u001b[0m\n')
+		expect(result.output).toBe('green\n')
 		expect(result.facts).toMatchObject({ stdout: { head: '\u001b[32mgreen\u001b[0m' } })
 		expect(reports).toContain('\u001b[32mgreen\u001b[0m')
 	})

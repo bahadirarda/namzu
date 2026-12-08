@@ -477,7 +477,7 @@ That grants the listed commands for **that load only**. It answers only what no 
 
 ### What replaces the marker
 
-Only the marker (the span, or the fence with its lines) is replaced; the text around it is kept. The replacement is the command's standard output, trimmed; when it wrote to standard error, a `[stderr]` line and that text follow. A command that **exits non-zero**, runs past its deadline or is interrupted fails the load with its output (`Shell command failed for pattern "<command>": ...`), and nothing is sent.
+Only the marker (the span, or the fence with its lines) is replaced; the text around it is kept. The replacement is the command's output, trimmed: standard error is merged into standard output in the order the command wrote it (the shell tool returns one stream), with no `[stderr]` line. A command that **exits non-zero**, runs past its deadline or is interrupted fails the load with its output (`Shell command failed for pattern "<command>": ...`), and nothing is sent.
 
 ### Limits
 

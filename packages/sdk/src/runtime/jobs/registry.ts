@@ -3,19 +3,21 @@ import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 
 import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
-import { appendDirsToPath } from '../../plugin/bin-path.js'
 import { isSignalablePid, killTree } from '../../process/kill-tree.js'
 import { describeSpawnFailure, spawnHostShell } from '../../tools/command-shell.js'
 import { scrubInheritedEnv } from '../../tools/env-scrub.js'
-import { withSafeGitConfig } from '../../tools/git-config-env.js'
 import { createHostOutputDecoder } from '../../tools/host-output.js'
+import {
+	currentShellPythonState,
+	shellEnvironment,
+	startShellEnvironmentReads,
+} from '../../tools/shell-env.js'
 import type {
 	BackgroundJobOutputWaitOptions,
 	BackgroundJobOutputWaitResult,
 } from '../../types/job/index.js'
 import type { MonitorWebSocketTarget } from '../../types/tool/index.js'
 import { subscribeToAbort } from '../../utils/abort.js'
-import { withNodeOnPath } from '../../utils/node-on-path.js'
 import { oneMetadataLine } from '../system-events.js'
 import { stopAtHostExit } from './host-exit-finalizer.js'
 import { createBackgroundJobId } from './job-id.js'
@@ -784,6 +786,9 @@ export class BackgroundJobRegistry {
 	}
 
 	constructor(private readonly config: BackgroundJobRegistryConfig = {}) {
+		// The login PATH and the Python runtime are read once per process; started here so the
+		// first job already has them, as a foreground command's first call does.
+		startShellEnvironmentReads().catch(() => undefined)
 		for (const key of ['maxOutputWaiters', 'maxOutputWaitersPerOwner'] as const) {
 			const value = config[key]
 			if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) {
@@ -927,11 +932,9 @@ export class BackgroundJobRegistry {
 						cwd: params.workingDirectory,
 						// A background job and a monitor are git-capable shells like `bash`: the
 						// same settings, so a planted folder cannot get git to run its program.
-						env: withSafeGitConfig(
-							appendDirsToPath(
-								withNodeOnPath({ ...inherited.env, ...params.env }),
-								params.pathDirs ?? [],
-							),
+						env: shellEnvironment(
+							{ ...inherited.env, ...params.env },
+							{ python: currentShellPythonState(), pluginBinDirs: params.pathDirs ?? [] },
 						),
 						// `detached` makes the child the leader of its own process group
 						// off Windows, which is what `killTree` needs to reach the command

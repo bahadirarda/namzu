@@ -69,9 +69,9 @@ describe('the commands run in the session’s shell tool', () => {
 		expect(await run.expand(request('Here: !`pwd`.'))).toBe(`Here: ${cwd}.`)
 	})
 
-	it('puts a stderr block after the output', async () => {
+	it('puts the command’s output in place, stderr merged in the order written', async () => {
 		const { shell: run } = shell()
-		expect(await run.expand(request('!`echo out; echo err >&2`'))).toBe('out\n[stderr]\nerr')
+		expect(await run.expand(request('!`echo out; echo err >&2`'))).toBe('out\nerr')
 	})
 
 	it('runs a fenced block as one command', async () => {
@@ -88,7 +88,7 @@ describe('the commands run in the session’s shell tool', () => {
 		const { shell: run } = shell()
 		await expect(run.expand(request('!`echo nope >&2; exit 3`'))).rejects.toMatchObject({
 			reason: 'failed',
-			message: expect.stringContaining('[stderr]\nnope'),
+			message: expect.stringContaining('nope'),
 		})
 	})
 })
