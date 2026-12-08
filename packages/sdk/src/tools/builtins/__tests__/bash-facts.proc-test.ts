@@ -100,7 +100,7 @@ describe('a command that answers with its exit status', () => {
 		const result = await run('printf "a\\n" | grep zzz')
 		expect(result.success).toBe(true)
 		expect(result.error).toBeUndefined()
-		expect(result.output).toBe('(no output)')
+		expect(result.output).toBe('(no output)\n[Exit code 1: No matches found]')
 		expect(result.data).toMatchObject({
 			exitCode: 1,
 			exitNote: 'No matches found',
@@ -130,5 +130,24 @@ describe('a command that answers with its exit status', () => {
 		const other = await run('exit 1')
 		expect(other.success).toBe(false)
 		expect(other.error).toBe('Command exited with code 1')
+	})
+})
+
+describe('what the model reads when the shell ends the command', () => {
+	it('adds no exit line for a command that exited 0', async () => {
+		const result = await run('true')
+		expect(result.output).toBe('(no output)')
+	})
+
+	it('says a signal ended the command, once, with no doubled prefix', async () => {
+		const result = await run('kill -TERM $$')
+		expect(result.success).toBe(false)
+		expect(result.error).toBe('Command was killed by SIGTERM')
+		expect(result.data).toMatchObject({ signal: 'SIGTERM' })
+	})
+
+	it('names a possible out-of-memory kill for SIGKILL', async () => {
+		const result = await run('kill -KILL $$')
+		expect(result.error).toBe('Command was killed by SIGKILL (possibly out of memory)')
 	})
 })

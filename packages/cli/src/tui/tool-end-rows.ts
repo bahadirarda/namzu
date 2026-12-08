@@ -262,8 +262,13 @@ export function toolEndRows(
 		// A command that answered with its status and printed nothing reads as
 		// that answer in the detailed transcript, not as "(no output)".
 		const answer = event.shell?.note
+		// The model's text adds a `[Exit code N: note]` line to that answer; the
+		// rows already show the note, so the line does not count as output.
+		const printed = raw.filter((line) => !/^\[Exit code \d+(: .*)?\]$/u.test(line))
 		const output =
-			answer !== undefined && raw.join('').trim().toLowerCase() === '(no output)' ? [answer] : raw
+			answer !== undefined && printed.join('').trim().toLowerCase() === '(no output)'
+				? [answer]
+				: raw
 		const state = foldOp(EMPTY_GROUP, { ...fold, hint: undefined })
 		const headline = event.headline ?? start?.label ?? headOf(event, start)
 		return rows([

@@ -1,0 +1,5 @@
+---
+"@namzu/sdk": minor
+---
+
+A shell command's result now says more. A command whose non-zero exit is an answer (`grep` finding nothing, `diff` finding a difference) ends its text with `[Exit code 1: No matches found]` instead of a bare `(no output)`; exit 0 is unchanged. A command ended by a signal reads `Command was killed by SIGTERM` (for `SIGKILL`, `possibly out of memory`) and no longer carries the doubled `Command failed: Command failed:` prefix. A background job that prints past its output file cap is now stopped, process tree included, and its exit notice says `was stopped: it printed more than 256 MiB`. New optional `NAMZU_BASH_BACKGROUND_TIMEOUT_MS` (off by default) stops a background command after that many milliseconds and names the limit in the exit notice; `StartJobParams.timeoutMs` does the same for one job. The background start messages tell the model not to start a second copy while one runs. If you parse the text of a bash result, expect the extra exit-code line; the structured `data` and `facts` are as before. A job that used to keep running past the output cap now stops: write large output to a file you own instead.

@@ -150,12 +150,19 @@ export function boundJobNoticeCommand(
  */
 export function formatJobExitNotice(
 	job: Pick<BackgroundJob, 'id' | 'command' | 'status' | 'exitCode' | 'signal'> &
-		Partial<Pick<BackgroundJob, 'exitedAt' | 'startedAt' | 'outputFile' | 'description'>>,
+		Partial<
+			Pick<
+				BackgroundJob,
+				'exitedAt' | 'startedAt' | 'outputFile' | 'description' | 'stoppedBecause'
+			>
+		>,
 	_output?: unknown,
 ): string {
 	const outcome =
 		job.status === 'killed'
-			? 'was stopped'
+			? job.stoppedBecause
+				? `was stopped: ${job.stoppedBecause}`
+				: 'was stopped'
 			: `exited with code ${job.exitCode ?? 'unknown'}${job.signal ? ` (${job.signal})` : ''}`
 	const ran =
 		job.exitedAt !== undefined && job.startedAt !== undefined
