@@ -115,6 +115,13 @@ export interface SideModel {
 	/** The route a side request would take now. Never throws. */
 	route(sessionId: SessionId, signal: AbortSignal): Promise<SideRoute>
 	/**
+	 * The route now, without waiting for it: `undefined` while the provider
+	 * listing it needs is still being read. The first call starts that read in
+	 * the background, so a later call has the answer. For a caller that must not
+	 * spend its own time budget on a listing.
+	 */
+	routeIfReady?(sessionId: SessionId): SideRoute | undefined
+	/**
 	 * The small model's provider, for a caller that sends its own request and
 	 * counts its own tokens. Resolves `undefined` when no small model is set
 	 * aside (the route fell back to the conversation's own model) or no
@@ -123,6 +130,18 @@ export interface SideModel {
 	smallProvider(sessionId: SessionId, signal: AbortSignal): Promise<SideProvider | undefined>
 	/** The reply text, or `undefined` when the request could not be made or counted. */
 	ask(request: SideRequest): Promise<string | undefined>
+}
+
+/**
+ * The small model a request that rides the turn's own provider may name, or
+ * `undefined` for the turn's own model: the route fell back to the
+ * conversation's model, or set the small model on another provider, which this
+ * turn's metered provider cannot reach.
+ */
+export function smallModelOnProvider(route: SideRoute | undefined, providerId: string) {
+	return route && route.source !== 'main' && route.providerId === providerId
+		? route.model
+		: undefined
 }
 
 /** A rough size in tokens, for admission and for a cancelled request. */
@@ -185,6 +204,29 @@ export function createSideModel(deps: SideModelDeps): SideModel {
 			})
 		}
 		return pending
+	}
+
+	const settled = new Map<string, SideRoute>()
+	const routeIfReady = (sessionId: SessionId): SideRoute | undefined => {
+		const active = deps.active()
+		// A named small model needs no listing.
+		if (deps.configured !== undefined) {
+			return {
+				...parseSmallModel(deps.configured, active.providerId, deps.isKnownProvider),
+				source: 'configured',
+			}
+		}
+		const key = `${active.providerId}\n${active.model}\n`
+		const ready = settled.get(key)
+		if (ready) return ready
+		// Not tied to any one request: a request that ends must not cancel the
+		// read the next one is waiting for.
+		void route(sessionId, new AbortController().signal)
+			.then((value) => {
+				settled.set(key, value)
+			})
+			.catch(() => {})
+		return undefined
 	}
 
 	const ask = async (request: SideRequest): Promise<string | undefined> => {
@@ -250,5 +292,5 @@ export function createSideModel(deps: SideModelDeps): SideModel {
 		}
 	}
 
-	return { route, ask, smallProvider }
+	return { route, routeIfReady, ask, smallProvider }
 }

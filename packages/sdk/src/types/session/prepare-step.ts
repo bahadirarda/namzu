@@ -13,6 +13,13 @@ export interface PreparationTextRequest {
 	/** Default 256; maximum 1,024. A provider limit, not a hard billing ceiling. */
 	readonly maxTokens?: number
 	/**
+	 * A model of the turn's own provider to run this one request on, instead of
+	 * the model the turn is using: a host that keeps a small, fast model aside
+	 * for side requests names it here. Absent: the turn's model. A fallback
+	 * member that ends up serving the request still answers with its own model.
+	 */
+	readonly model?: string
+	/**
 	 * Accepted and validated; no longer bounds the request.
 	 *
 	 * @deprecated An auxiliary request that ends without its final usage

@@ -1,7 +1,7 @@
 import type { LLMProvider, ModelInfo, SessionId, StreamChunk, TokenUsage, TurnId } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 
-import { type SideLedger, createSideModel } from '../side-model.js'
+import { type SideLedger, createSideModel, smallModelOnProvider } from '../side-model.js'
 
 const sessionId = 'session-1' as SessionId
 const turnId = 'turn-1' as TurnId
@@ -465,5 +465,41 @@ describe('a request that names its own model', () => {
 			{ providerId: 'zen', model: 'luna' },
 			{ providerId: 'acme', model: 'tiny' },
 		])
+	})
+})
+
+describe('smallModelOnProvider', () => {
+	it('names the small model when it is on the provider the turn runs on', () => {
+		expect(
+			smallModelOnProvider(
+				{ providerId: 'anthropic', model: 'haiku', source: 'cheapest' },
+				'anthropic',
+			),
+		).toBe('haiku')
+		expect(
+			smallModelOnProvider(
+				{ providerId: 'anthropic', model: 'haiku', source: 'configured' },
+				'anthropic',
+			),
+		).toBe('haiku')
+	})
+
+	it('names nothing when the route fell back to the turn model', () => {
+		expect(
+			smallModelOnProvider(
+				{ providerId: 'anthropic', model: 'sonnet', source: 'main' },
+				'anthropic',
+			),
+		).toBeUndefined()
+		expect(smallModelOnProvider(undefined, 'anthropic')).toBeUndefined()
+	})
+
+	it('names nothing when the small model is on another provider', () => {
+		expect(
+			smallModelOnProvider(
+				{ providerId: 'openai', model: 'mini', source: 'configured' },
+				'anthropic',
+			),
+		).toBeUndefined()
 	})
 })

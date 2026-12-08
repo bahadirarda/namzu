@@ -101,11 +101,13 @@ export function createConversationEvidenceRecall(
 	assertOwner: (turnId: string | undefined) => void,
 	resolveQuery = false,
 	record = false,
+	resolveQueryModel?: (signal: AbortSignal) => Promise<string | undefined> | string | undefined,
 ): PrepareStep {
 	const scope = { tenantId: sessions.tenantId, projectId: sessions.projectId, sessionId }
 	return createEvidenceRecallStep({
 		scope,
 		resolveQuery,
+		...(resolveQueryModel ? { resolveQueryModel } : {}),
 		record,
 		// Why a lookup did not run goes to the operator's log; the model reads a fixed note.
 		log: cliLogger(),
