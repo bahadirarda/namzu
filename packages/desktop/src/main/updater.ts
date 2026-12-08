@@ -615,11 +615,7 @@ export class UpdateController {
 			return fetched
 		} catch (error) {
 			this.options.record('update_failed', { stage: 'download', error })
-			this.set({
-				status: 'ready',
-				version,
-				error: this.options.layout ? layoutSwitchNotDone : installerLeftOldFiles,
-			})
+			this.set({ status: 'ready', version, error: installerLeftOldFiles })
 			return undefined
 		} finally {
 			updater.autoDownload = this.autoDownload
