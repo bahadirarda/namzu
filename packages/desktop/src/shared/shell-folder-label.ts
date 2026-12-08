@@ -134,6 +134,9 @@ export function leadingMove(
 	const target = unquoteWord(match[1] as string).trim()
 	if (target === '' || target === '-' || target.includes('$') || target.includes('`'))
 		return undefined
+	// A name that carries control or direction characters, a line break or a command operator would
+	// read as part of the command beside it: such a line is shown as written.
+	if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}&;|<>·]/u.test(target)) return undefined
 	const words = folderWords(target, where)
 	if (!words) return undefined
 	return words.folder === undefined ? { rest } : { rest, folder: words.folder }

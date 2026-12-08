@@ -61,3 +61,15 @@ describe('a move into a folder at the start of a line', () => {
 			expect(leadingMove(command, where), command).toBeUndefined()
 	})
 })
+
+describe('a folder name that could pass for part of the command', () => {
+	it.each([
+		'cd "a && b" && c',
+		'cd "a\nb" && c',
+		'cd "a\u001b[2Jb" && c',
+		'cd "/etc/\u202ex" && c',
+		'cd "a · in b" && c',
+	])('is shown as written: %j', (line) => {
+		expect(leadingMove(line, { cwd: '/p', home: '/home/u' })).toBeUndefined()
+	})
+})
