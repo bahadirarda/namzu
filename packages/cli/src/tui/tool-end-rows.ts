@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { isBackgroundLaunch } from '../integrations/workflows/notice.js'
 import { WORKFLOW_TOOL_NAME, workflowLaunchNote } from '../integrations/workflows/offering.js'
 import type { AgentEvent } from './agent.js'
@@ -11,6 +12,7 @@ import { commandSection } from './group-rows.js'
 import { modelCatalogueView } from './model-catalogue-view.js'
 import { EMPTY_GROUP, type FoldOp, foldOp, groupText } from './read-search-group.js'
 import { type ShellOutput, shellCommandFull, shellCommandHeader } from './shell-cell.js'
+import { leadingMove, withFolderBeside } from './shell-display.js'
 import { isTaskTool } from './task-activity.js'
 import { tokenColor } from './theme.js'
 import { TURN_STOPPED_LINE, declinedLine } from './tidy-tool-output.js'
@@ -491,8 +493,16 @@ export function toolEndRows(
 		// how it ended; the elapsed time is not repeated per command.
 		const failed = event.isError || event.shell.failed
 		const command = start.command
+		// A line that starts by moving into a folder is headed with what it runs; the folder is named
+		// beside it, and the whole line stays in the expanded view.
+		const move = command ? leadingMove(command, { cwd: ctx.cwd, home: homedir() }) : undefined
 		const header = command
-			? formatToolCall(event.toolName, shellCommandHeader(command))
+			? formatToolCall(
+					event.toolName,
+					move?.folder !== undefined
+						? withFolderBeside(shellCommandHeader(move.rest), move.folder)
+						: shellCommandHeader(command),
+				)
 			: start.label
 		const full = command ? formatToolCall(event.toolName, shellCommandFull(command)) : undefined
 		// A tool that failed without an exit status (blocked, refused) has its

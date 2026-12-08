@@ -3,6 +3,7 @@
 ## 2026-12-09
 
 - **Update** [The bash tool](sdk/bash-tool.md#the-working-directory-between-calls): a leading `cd` to the folder the call already runs in is dropped before the line is reviewed and run, and the result says so; the powershell tool description steers away from `Set-Location`. Proof: `bash-leading-cd.test.ts`. `.changeset/sdk-drop-redundant-cd.md`.
+- **Update** [Terminal design](cli/terminal-design.md) and [Desktop](cli/desktop.md): a command that starts with `cd <folder> &&` (or `;`, or PowerShell `Set-Location X;`) is shown as the rest of the line with the folder named beside it (`npm test · in packages/b`) in the terminal rows and the Desktop step rows; the approval box and card, the opened step, the tooltip and Copy keep the exact line, and what runs is unchanged. Proof: `shell-display.test.ts`, `a-command-row-names-its-folder.test.tsx`, `shell-folder-label.test.ts`, `e2e/ux-command-folder-rows.test.mjs`. `.changeset/cli-command-row-names-folder.md`, `.changeset/desktop-command-row-names-folder.md`.
 
 ## 2026-12-08
 

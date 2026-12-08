@@ -294,6 +294,26 @@ describe('actual tool lifecycle', () => {
 		expect(toolTranscriptPresentation(failed, key)?.detailView).toBeUndefined()
 	})
 
+	it('heads a command that starts by moving into a folder with what it runs, the folder beside it', () => {
+		const typed = 'cd packages/b && npm test 2>&1 | tail -40'
+		const running = start({ kind: 'terminal', command: typed, output: '' })
+		const row = toolTranscriptPresentation(running, key)
+		expect(row?.label).toBe('Running npm test 2>&1 | tail -40 · in packages/b')
+		// The whole line stays where a person inspects it.
+		expect(row?.tooltip).toBe(typed)
+		const failed = result(running, { kind: 'terminal', command: typed, output: 'x' }, 'failed')
+		expect(toolTranscriptPresentation(failed, key)?.label).toBe(
+			'Ran npm test 2>&1 | tail -40 · in packages/b · failed',
+		)
+	})
+
+	it('leaves a line alone when the move is not at its start or has nothing after it', () => {
+		for (const command of ['cd packages/b', 'cd -', 'echo hi && cd a && ls']) {
+			const row = toolTranscriptPresentation(start({ kind: 'terminal', command, output: '' }), key)
+			expect(row?.label, command).toBe(`Running ${command}`)
+		}
+	})
+
 	it('labels failed commands truthfully but does not call a plain result a command execution', () => {
 		const terminal = start({ kind: 'terminal', command: 'pwd', output: '' })
 		expect(toolTranscriptPresentation(terminal, key)?.label).toBe('Running a command')

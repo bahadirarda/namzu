@@ -2272,8 +2272,14 @@ The box names a file relative to the working folder (`Edit file src/summary.js`,
 diff's first line); a file outside the folder keeps its full path, or `~/…` under the home folder, never
 `../..`. A shell command that begins with `cd <the working folder> &&` (or `;`) is shown without it, in
 the box, in the call's waiting row and in the collapsed tool rows, since every command already runs
-there; a `cd` anywhere else is kept, since it changes what follows. The exact input behind `d` is not
-changed. While a call waits for its answer its own row (`● Bash(npm test)` over `⎿ Waiting…`) is the
+there. A command that begins with a move into another folder (`cd packages/b && npm test`, `cd packages;
+ls`, or PowerShell's `Set-Location X; …`) is drawn as the rest of the line with the folder named beside
+it in plain words, `Bash(npm test · in packages/b)`: relative to the working folder when it is inside
+it, `~/…` under the home folder, otherwise its last two names (`…/deep/logs`). A bare `cd`, `cd -`, a
+folder the shell has to work out (`$HOME`, a backtick), a `cd` later in the line and a line that is only
+the move are drawn as written. The box that asks, the expanded view (`Ctrl+O`, and the row opened in
+place) and the call's own input keep the whole line as the model wrote it; what runs and what the model
+sees do not change. While a call waits for its answer its own row (`● Bash(npm test)` over `⎿ Waiting…`) is the
 one waiting row, and the box is the question under it; only when there is no call row to show does a
 `✻ Waiting for your approval · the question below` line say that the turn waits.
 

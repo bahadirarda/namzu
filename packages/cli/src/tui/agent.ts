@@ -55,7 +55,7 @@ import { withoutJobFooter } from './job-result-footer.js'
 import { createLiveModelStep } from './live-model-step.js'
 import { homePath } from './person-terms.js'
 import { explainFailure, workingDirectoryProblem } from './plain-failure.js'
-import { withoutCdToCwd } from './shell-display.js'
+import { leadingMove, withFolderBeside, withoutCdToCwd } from './shell-display.js'
 import { shortenPathMiddle } from './shorten-path.js'
 import { scriptText } from './terminal-display.js'
 import {
@@ -281,6 +281,7 @@ import {
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
 import { appendFile, mkdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join, parse, resolve, sep } from 'node:path'
 import {
 	type BrowserControl,
@@ -11347,12 +11348,19 @@ export function toAgentEvent(
 							: undefined
 					const bare = typed !== undefined ? withoutCdToCwd(typed, cwd) : undefined
 					const cut = bare !== undefined && bare !== typed
+					// A move into another folder at the start of the line: the row shows the rest, with the
+					// folder beside it; the command itself is kept whole.
+					const found =
+						typed !== undefined && !cut ? leadingMove(typed, { cwd, home: homedir() }) : undefined
+					const moved = found?.folder !== undefined ? found : undefined
 					return {
 						summary: event.toolName.startsWith('mcp__')
 							? connectorCallSummary(event.input)
 							: cut
 								? truncate(bare, 120)
-								: pathSummary(viewToSummary(view), event.input, cwd),
+								: moved
+									? truncate(withFolderBeside(moved.rest, moved.folder), 120)
+									: pathSummary(viewToSummary(view), event.input, cwd),
 						...(() => {
 							const command = cut
 								? bare
