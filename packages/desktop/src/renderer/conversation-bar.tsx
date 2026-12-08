@@ -353,6 +353,19 @@ export function paneAvailableBeforeStart(kind: PaneKind): boolean {
 	return UNSTARTED_PANES.includes(kind)
 }
 
+/**
+ * Below this bar width the pane buttons fold into View options. The buttons themselves fold in CSS
+ * (a container query on the same number, in conversation-bar.css), so the very frame that narrows the
+ * bar already has them gone and nothing waits on a script to catch up; this number only decides
+ * which list the menu carries. The decision reads the bar's own width, never the buttons' width, so
+ * folding cannot change what it measures and the two states cannot chase each other.
+ */
+export const PANE_FOLD_WIDTH = 328
+
+export function panesFolded(barWidth: number): boolean {
+	return barWidth < PANE_FOLD_WIDTH
+}
+
 /** Session, Terminal, Changes, Browser, Files, Background tasks and View options. */
 export function PaneButtons({
 	open,
@@ -373,7 +386,7 @@ export function PaneButtons({
 		const bar = toolbar.current?.closest('.conversation-bar')
 		if (!bar) return
 		// Leave room for the title, its menu and kept drafts as well as the pane buttons.
-		const update = (width: number) => setCompact(width < 328)
+		const update = (width: number) => setCompact(panesFolded(width))
 		update(bar.getBoundingClientRect().width)
 		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width))
 		observer.observe(bar)
@@ -400,7 +413,13 @@ export function PaneButtons({
 		}
 	})
 	return (
-		<div ref={toolbar} className="pane-buttons" role="toolbar" aria-label="Panes">
+		<div
+			ref={toolbar}
+			className="pane-buttons"
+			role="toolbar"
+			aria-label="Panes"
+			data-started={started || undefined}
+		>
 			{projectSettings && (
 				<PaneButtonTip tip="Project settings" plain={false}>
 					<Button
@@ -416,37 +435,38 @@ export function PaneButtons({
 					</Button>
 				</PaneButtonTip>
 			)}
-			{(!compact || !started) &&
-				controls.map(({ kind, reason, running, name, Icon }) => (
-					<Fragment key={kind}>
-						<PaneButtonTip
-							tip={reason ?? paneTooltip(kind, open[kind], mac, shortcuts)}
-							plain={Boolean(reason) || Boolean(disabled)}
+			{controls.map(({ kind, reason, running, name, Icon }) => (
+				<Fragment key={kind}>
+					<PaneButtonTip
+						tip={reason ?? paneTooltip(kind, open[kind], mac, shortcuts)}
+						plain={Boolean(reason) || Boolean(disabled)}
+					>
+						<Button
+							type="button"
+							variant="ghost-muted"
+							size="icon-sm"
+							className="pane-button pane-button-foldable"
+							aria-label={name}
+							aria-pressed={open[kind]}
+							disabled={disabled || Boolean(reason)}
+							data-pane-button={kind}
+							data-open={open[kind] || undefined}
+							data-testid={kind === 'session' ? 'session-panel-toggle' : undefined}
+							onClick={() => onToggle(kind)}
 						>
-							<Button
-								type="button"
-								variant="ghost-muted"
-								size="icon-sm"
-								className="pane-button"
-								aria-label={name}
-								aria-pressed={open[kind]}
-								disabled={disabled || Boolean(reason)}
-								data-pane-button={kind}
-								data-open={open[kind] || undefined}
-								data-testid={kind === 'session' ? 'session-panel-toggle' : undefined}
-								onClick={() => onToggle(kind)}
-							>
-								<Icon aria-hidden="true" />
-								{running > 0 && (
-									<span className="conversation-bar-count" aria-hidden="true">
-										{running}
-									</span>
-								)}
-							</Button>
-						</PaneButtonTip>
-						{kind === 'session' && <span className="pane-buttons-divider" aria-hidden="true" />}
-					</Fragment>
-				))}
+							<Icon aria-hidden="true" />
+							{running > 0 && (
+								<span className="conversation-bar-count" aria-hidden="true">
+									{running}
+								</span>
+							)}
+						</Button>
+					</PaneButtonTip>
+					{kind === 'session' && (
+						<span className="pane-buttons-divider pane-button-foldable" aria-hidden="true" />
+					)}
+				</Fragment>
+			))}
 			{started && (
 				<ViewOptionsMenu
 					{...viewOptions}
