@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 import { FileWorkflowJournal } from '../journal.js'
 import { summarizeWorkflowPhases } from '../phases.js'
-import { defaultAgentLabel } from '../runtime.js'
+import { defaultAgentLabel, readableAgentLabel } from '../runtime.js'
 import type {
 	WorkflowAgentEvent,
 	WorkflowEvent,
@@ -229,6 +229,17 @@ describe('parallel and pipeline', () => {
 		expect(labels).toContain('Review the retry logic in')
 		expect(labels).toContain('own label')
 		expect(labels.some((label) => /^Agent \d+$/u.test(label))).toBe(true)
+	})
+
+	it("replaces a label that is only a number with the prompt's first words", () => {
+		expect(readableAgentLabel('research:3', 'Study HTTP error contracts in depth', 3)).toBe(
+			'Study HTTP error contracts in',
+		)
+		expect(readableAgentLabel('angle1', 'x', 1)).toBe('angle1')
+		expect(readableAgentLabel('research:angle2', 'Study timing', 2)).toBe('Study timing')
+		expect(readableAgentLabel('verify:b.ts:0:1', 'Check it', 2)).toBe('verify:b.ts:0:1')
+		expect(readableAgentLabel('scan:core', 'Scan core', 1)).toBe('scan:core')
+		expect(readableAgentLabel(undefined, 'Scan core now', 1)).toBe('Scan core now')
 	})
 
 	it('keeps a fallback label to one sentence, 40 characters and no trailing punctuation', () => {

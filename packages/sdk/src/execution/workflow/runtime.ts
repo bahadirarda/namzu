@@ -71,6 +71,18 @@ export function defaultAgentLabel(prompt: string, index: number): string {
 	return label.length > 0 ? label : `Agent ${index}`
 }
 
+/** A label that is a kind and a bare number (`research:3`, `angle:2`) says nothing; the prompt's first words do. */
+const NUMBERED_LABEL = /^[\w-]+:\s*[a-z-]*\d+$/iu
+
+/** The label a script gave, or the prompt's first words when it gave none or only a numbered one. */
+export function readableAgentLabel(
+	label: string | undefined,
+	prompt: string,
+	index: number,
+): string {
+	return label && !NUMBERED_LABEL.test(label) ? label : defaultAgentLabel(prompt, index)
+}
+
 function integer(name: string, value: number, min: number, max: number): number {
 	if (!Number.isSafeInteger(value) || value < min || value > max) {
 		throw new RangeError(`${name} must be an integer between ${min} and ${max}.`)
@@ -607,7 +619,7 @@ export class WorkflowRuntime {
 			const queuedAt = now()
 			const agent: AgentRecord = {
 				index,
-				label: call.label || defaultAgentLabel(call.prompt, index),
+				label: readableAgentLabel(call.label, call.prompt, index),
 				prompt: call.prompt,
 				...(phase ? { phaseIndex: phase.index, phaseTitle: phase.title } : {}),
 				...(call.agentType !== undefined ? { agentType: call.agentType } : {}),

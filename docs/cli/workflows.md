@@ -209,7 +209,7 @@ runtime does not enforce; the limits it does enforce are in brackets.
 | `phases` | One entry per stage of the script. | up to 50 |
 | a phase `title` | One or two capitalised words naming what the stage's agents do (`Review`, `Verify`), the same word for the same job each time, used letter for letter in `phase()` and `opts.phase`. A title matches a declared one exactly first; only without an exact match does it match ignoring case (the first declared one wins and its spelling is shown). Two declared titles that differ only by case are two phases. | up to 120 |
 | a phase `detail` | What the stage does and how it fans out: `one read-only agent per package, side by side`. | up to 300 |
-| an agent's `label` | Always given, as `kind:target`, under 40 characters, never the prompt and never a number (`angle1`): `scan:core`. Without one the row shows the first words of the prompt's first sentence (at most five words and 40 characters, no trailing punctuation), or `Agent <n>` when the prompt has none. | up to 120 |
+| an agent's `label` | Always given, as `kind:target`, under 40 characters, never the prompt and never a number (`angle1`): `scan:core`. Without one the row shows the first words of the prompt's first sentence (at most five words and 40 characters, no trailing punctuation), or `Agent <n>` when the prompt has none. A label that is only a kind and a number (`research:3`) is replaced the same way. The call row cuts a longer summary at a word near 100 characters. | up to 120 |
 | `log()` lines | Short facts with counts; when the script capped something, say what was left out. | up to 2000 |
 
 A title from `phase()` or `opts.phase` that matches nothing declared is an
