@@ -1044,15 +1044,15 @@ const BashToolBase = defineTool({
 			return recordDirectory(context.sessionId, cwdFile, context, context.workingDirectoryChanged)
 		}
 
-		// Found once per process by a file check (a valid runtime.json and the interpreter file), no
-		// process is started and nothing is timed: a runtime that is present goes on PATH, as any
-		// bundled runtime does. A machine without the runtime changes nothing.
 		// The person's login PATH (version managers, Homebrew) is read once per process by a short
 		// background shell; the first command waits for it at most the read's own limit.
 		// A test run is hermetic and never asks the machine's shell.
 		if (process.env.VITEST === undefined) {
 			await startLoginPathRead({ debug: (message) => context.log('info', message) })
 		}
+		// Found once per process by a file check (a valid runtime.json and the interpreter file), no
+		// process is started and nothing is timed: a runtime that is present goes on PATH, as any
+		// bundled runtime does. A machine without the runtime changes nothing.
 		const pythonChecking = startPythonRuntimeCheck()
 		if (!pythonRuntimeChecked()) await pythonChecking
 		const pythonRuntime = presentPythonRuntime()
