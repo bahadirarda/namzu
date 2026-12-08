@@ -1054,11 +1054,7 @@ export async function* runToolReview(
 			}
 			for (const path of tc.escalation?.protectedPaths ?? []) {
 				await ctx.recorder.recordAudit({
-					what: {
-						action: 'protected_path_write',
-						tool: tc.name,
-						resource: path,
-					},
+					what: { action: 'protected_path_write', tool: tc.name, resource: path },
 					outcome: 'approved',
 					reason: "the turn's review approved this call",
 				})
