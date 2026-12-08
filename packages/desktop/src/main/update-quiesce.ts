@@ -1,5 +1,5 @@
 import { execFile, spawn as nodeSpawn } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 
 /**
@@ -396,10 +396,29 @@ export function windowsProcessTable(): () => Promise<ProcInfo[]> {
 				{ timeout: 8_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },
 				(error, stdout) => {
 					if (error) return reject(error)
-					resolve(parseProcessTable(stdout))
+					resolve(longImages(parseProcessTable(stdout)))
 				},
 			)
 		})
+}
+
+/**
+ * A program path spelled with 8.3 short names (`PROGRA~1`) names the same file as the long one but
+ * would not match the install root. Only such a row is resolved; one that cannot be resolved is
+ * kept as it is, and so is never mistaken for this install.
+ */
+export function longImages(
+	rows: ProcInfo[],
+	resolve: (path: string) => string = (p) => realpathSync.native(p),
+): ProcInfo[] {
+	return rows.map((row) => {
+		if (!/~\d/.test(row.image)) return row
+		try {
+			return { ...row, image: resolve(row.image) }
+		} catch {
+			return row
+		}
+	})
 }
 
 export function parseProcessTable(text: string): ProcInfo[] {

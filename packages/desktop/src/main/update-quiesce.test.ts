@@ -10,6 +10,7 @@ import {
 	clearHandoverNote,
 	handoverNoteMs,
 	isCountedImage,
+	longImages,
 	parseProcessTable,
 	processTableScript,
 	quiesceInstall,
@@ -83,6 +84,18 @@ describe('who owns what', () => {
 	it('reads a process list line by line and survives a tab in a command line', () => {
 		const rows = parseProcessTable(`7264\t4\t${app}\ta\tb\n\nnot a row\n12\t1\t\tx\n`)
 		expect(rows).toEqual([{ pid: 7264, parentPid: 4, image: app, commandLine: 'a\tb' }])
+	})
+})
+
+describe('a path spelled with short names', () => {
+	it('is resolved to the long path before it is compared, and left alone when it cannot be', () => {
+		const short = 'C:\\USERS\\SAHIN~1\\AppData\\Local\\Programs\\Namzu\\app-0.8.74\\Namzu-app.exe'
+		const rows = [proc(500, 4, short), proc(501, 4, app), proc(502, 4, `${short}x`)]
+		const out = longImages(rows, (p) => {
+			if (p === short) return app
+			throw new Error('gone')
+		})
+		expect(out.map((r) => r.image)).toEqual([app, app, `${short}x`])
 	})
 })
 
