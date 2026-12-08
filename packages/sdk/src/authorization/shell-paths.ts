@@ -68,6 +68,34 @@ function invocationOf(
 	}
 }
 
+/** Programs `parallel` is read to run: the ones whose in-place edit this module classifies. */
+const PARALLEL_EDITORS = new Set(['sed', 'perl', 'awk', 'gawk', 'mawk', 'nawk'])
+
+/**
+ * `parallel [options] CMD ARGS {} ::: a b`: the command is the first literal
+ * word that names an editor, its arguments run up to the first `:::` or `::::`,
+ * and the literal items after it are the files it is handed. An item list read
+ * from a file (`::::`) or from stdin leaves `{}` for the caller to treat as
+ * files it cannot name.
+ */
+function parallelInvocation(args: readonly ShellWord[]): ShellInvocation | undefined {
+	const start = args.findIndex(
+		(a) => !a.expands && !a.quoted && PARALLEL_EDITORS.has(basename(a.value)),
+	)
+	if (start < 0) return undefined
+	const clause: ShellWord[] = []
+	let j = start
+	for (; j < args.length; j += 1) {
+		const word = args[j] as ShellWord
+		if (!word.expands && (word.value === ':::' || word.value === '::::')) break
+		clause.push(word)
+	}
+	if (args[j] !== undefined && args[j]?.value === ':::') {
+		clause.push(...args.slice(j + 1).filter((a) => !(!a.expands && a.value === ':::')))
+	}
+	return invocationOf(clause)
+}
+
 /** Every program a line runs, and every redirection it carries. */
 export function readShellLine(line: string, dialect: ShellDialect): ShellReading {
 	const lexed = lexShellCommandLine(line, { dialect })
@@ -76,6 +104,11 @@ export function readShellLine(line: string, dialect: ShellDialect): ShellReading
 		const own = invocationOf(command.words.slice(command.assignments), command.redirections)
 		if (own === undefined) continue
 		invocations.push(own)
+		if (own.program === 'parallel' || own.program === 'xargs') {
+			const nested = parallelInvocation(own.args)
+			if (nested !== undefined) invocations.push(nested)
+			continue
+		}
 		if (own.program !== 'find') continue
 		// `find … -exec CMD … ;` runs CMD on each match; its arguments up to the
 		// terminator are CMD's.
@@ -628,7 +661,18 @@ const rgOperands = patternThenFiles(
 )
 
 function awkOperands(args: Args): ShellWord[] {
-	const valued = set('-F', '--field-separator', '-v', '--assign', '-e', '--source')
+	const valued = set(
+		'-F',
+		'--field-separator',
+		'-v',
+		'--assign',
+		'-e',
+		'--source',
+		'-i',
+		'--include',
+		'-l',
+		'--load',
+	)
 	const files = ['-f', '--file', '-E', '--exec']
 	const out: ShellWord[] = []
 	let afterDashes = false
@@ -1554,6 +1598,32 @@ function editsInPlace(args: Args): boolean {
 	})
 }
 
+/** Whether `args` of awk load gawk's `inplace` extension: `-i inplace`, `-iinplace`, `--include=inplace`. */
+function awkEditsInPlace(args: Args): boolean {
+	for (let i = 0; i < args.length; i += 1) {
+		const text = (args[i] as ShellWord).value
+		if (text === '-i' || text === '--include') {
+			if (args[i + 1]?.value.replace(/\.awk$/, '') === 'inplace') return true
+		} else if (text === '-iinplace' || text.startsWith('--include=')) {
+			if (text.replace(/^(?:-i|--include=)/, '').replace(/\.awk$/, '') === 'inplace') return true
+		}
+	}
+	return false
+}
+
+const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk'])
+
+/** Whether this call rewrites the files it is handed: `sed -i`, `perl -i`, `awk -i inplace`. */
+function rewritesInPlace(program: string, args: Args): boolean {
+	if (program === 'sed') return editsInPlace(args)
+	if (program === 'perl')
+		return args.some((a) => /^-[A-Za-z0-9]*i/.test(a.value) && !a.value.startsWith('--'))
+	return AWKS.has(program) && awkEditsInPlace(args)
+}
+
+/** A runner's placeholder for the file it supplies: `{}`, `{1}`, `{.}`, `{/}`. */
+const PLACEHOLDER = /^\{[^{}]*\}$/
+
 /** The directory a line is in after `invocation`, given the one before it. */
 function directoryAfter(
 	before: ShellDirectory | undefined,
@@ -1591,10 +1661,26 @@ export function shellPathAccess(reading: ShellReading): ShellPathAccess {
 		const { program, args } = invocation
 		if (CD_PROGRAMS.has(program)) changesDirectory = true
 		const extract = EXTRACTORS[program]
+		const inPlace = rewritesInPlace(program, args)
+		// An in-place edit with no file named, or with a runner's placeholder,
+		// is handed its files by `xargs`, `parallel` or `find`: which ones is
+		// not in the line, so it is a write that cannot be checked.
+		if (inPlace) {
+			const named = extract !== undefined ? extract(args) : outputTargets(program, args)
+			if (named.length === 0 || named.some((o) => PLACEHOLDER.test(o.value))) {
+				uses.push({
+					path: '{}',
+					access: 'write',
+					via: program,
+					unresolved: true,
+					...(directory !== undefined ? { directory } : {}),
+				})
+			}
+		}
 		if (extract !== undefined) {
-			const access: PathAccess =
-				WRITERS.has(program) || (program === 'sed' && editsInPlace(args)) ? 'write' : 'read'
-			for (const arg of extract(args)) {
+			const access: PathAccess = WRITERS.has(program) || inPlace ? 'write' : 'read'
+			const operands = extract(args)
+			for (const arg of operands) {
 				if (arg.value === '' || isHarmlessTarget(arg.value)) continue
 				uses.push({
 					path: arg.value,
