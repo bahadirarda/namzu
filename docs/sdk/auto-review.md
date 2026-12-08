@@ -44,7 +44,7 @@ A host that mounts `classify` must also answer `QueryParams.reviewAllowedCalls` 
 | Decision | Meaning |
 | --- | --- |
 | `{ verdict: 'allow', stage, latencyMs }` | Run it. |
-| `{ verdict: 'block', cause, stage, reason, rule?, latencyMs, limitReached?, noVerdictLimitReached? }` | Do not run it. `cause` is `rule` (judged unsafe), `unavailable` (the check could not be completed), `unreadable` (the answer was not a verdict), `oversized` (the action is longer than the check reads, so no model was asked) or `aborted` (the turn was cancelled). |
+| `{ verdict: 'block', cause, stage, reason, rule?, refusalCategory?, latencyMs, limitReached?, noVerdictLimitReached? }` | Do not run it. `cause` is `rule` (judged unsafe), `unavailable` (the check could not be completed), `unreadable` (the answer was not a verdict), `oversized` (the action is longer than the check reads, so no model was asked) or `aborted` (the turn was cancelled). |
 | `{ verdict: 'too_long' }` | The conversation is too long to read. Nothing was judged. |
 
 It never throws for a provider failure. A failure is a block.
@@ -52,7 +52,7 @@ It never throws for a provider failure. A failure is a block.
 # Two passes
 
 1. **A short verdict**, at most 64 output tokens, stopping at the closing tag. It is told to answer `block` when in doubt and does not weigh the person's authority. `allow` ends the review.
-2. **A reasoned pass**, at most 8192 output tokens, on `block` or on an answer it cannot read. It reasons in a `<thinking>` element, weighs the allow exceptions and what the person said, and the verdicts outside the thinking must agree: an answer that both blocks and allows has no verdict, and no verdict at this pass is a block. It names the rule and gives one plain sentence as the reason.
+2. **A reasoned pass**, at most 8192 output tokens, on `block` or on an answer it cannot read. It weighs the allow exceptions and what the person said, but is not asked to write that weighing out: the same instruction goes to every provider, because some providers stop an answer that writes its reasoning out, and a verdict cut short is no verdict. The answer is the verdict element and, for a block, the rule and one plain sentence as the reason. The verdicts outside any `<thinking>` element must agree: an answer that both blocks and allows has no verdict. When this pass ends refused (finish reason `content_filter`) or with no readable verdict, it is asked **once more** for the verdict alone (at most 256 output tokens, no reasoning asked for), and that answer goes through the same reading. Text from a refused answer is never read for a verdict, and the first pass's answer is never used in its place. When the second try fails too, the call is blocked with `cause: 'unreadable'`, carrying `refusalCategory` when the provider named one; the category (never any prompt text) is also in the log as `namzu.auto_review.refusal_category`. A first pass that was refused is read as no verdict, so it goes on to the reasoned pass.
 
 Both passes send the same system message (marked `cacheHint: 'cache'`, with `cacheControl: { type: 'auto' }` on the request) so a provider that caches a prefix reuses it. Each pass has a deadline (60 and 120 seconds by default), enforced by racing the provider call, so a provider that ignores the abort signal is cut off too; a pass that outlives it is retried like a transient failure. `temperature` defaults to 0.
 
@@ -130,7 +130,7 @@ Every path from "could not check" leads to a block:
 - a retryable error (rate limit, overload, server error, timeout, network, or a pass past its deadline) is retried at most twice, waiting 2 s then 4 s (up to 10 s) with a quarter of jitter. `sleep`, `random` and `now` are injectable so a test never waits;
 - the quick pass asks for no reasoning through `chatStreamForSideRequest`; a driver that refuses those controls, including one that checks the request itself and refuses `thinking: disabled` beside any effort but `none` (the Codex subscription driver), is asked again once without them, and the finding is kept for the model, so a check on that route is not lost to the refusal;
 - an action longer than the 8000 characters it can read blocks (`cause: 'oversized'`) without a provider call; it counts as a block for the limits below, not in the run of answers with no verdict;
-- a first answer that cannot be read goes to the second pass; a second that cannot be read, or that both blocks and allows, blocks (`cause: 'unreadable'`);
+- a first answer that cannot be read goes to the second pass; a second that cannot be read, or that both blocks and allows, is asked once more for the verdict alone, and when that cannot be read either it blocks (`cause: 'unreadable'`);
 - a second pass that fails blocks on the strength of the first;
 - a cancelled turn blocks (`cause: 'aborted'`) and is not counted.
 
