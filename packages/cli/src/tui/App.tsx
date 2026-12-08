@@ -1068,6 +1068,7 @@ import { usePrStatus } from './use-pr-status.js'
 import { useSelectionIndex } from './use-selection-index.js'
 import { useNotifications } from './useNotifications.js'
 import { useReadSearchGroup } from './useReadSearchGroup.js'
+import { wakeSettleMs } from './wake-settle.js'
 import { workingFolderNotice } from './working-folder-notice.js'
 import { renderWorkspaceDiff, workspaceDiff } from './workspace-diff.js'
 import {
@@ -19096,11 +19097,26 @@ function AppBody({
 			)
 		)
 			return
-		enqueueQueued({
-			kind: 'notice',
-			text: 'Something finished while you were idle.',
-			generation: conversationGenRef.current,
-		})
+		// Two commands that end a moment apart are one piece of news: the wake waits
+		// out a short settle, and every further end restarts it, so the model is
+		// told once and not once per command.
+		const generation = conversationGenRef.current
+		const start = () => {
+			if (conversationGenRef.current !== generation) return
+			if (admissionBlocked('notice', roundGateFacts()) !== null) return
+			enqueueQueued({
+				kind: 'notice',
+				text: 'Something finished while you were idle.',
+				generation,
+			})
+		}
+		const settle = wakeSettleMs()
+		if (settle <= 0) {
+			start()
+			return
+		}
+		const timer = setTimeout(start, settle)
+		return () => clearTimeout(timer)
 	}, [
 		shellRunning,
 		phase,

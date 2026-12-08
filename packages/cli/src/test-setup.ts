@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 import { afterAll, beforeEach, inject, vi } from 'vitest'
 
 import { removeTempDir } from './__fixtures__/temp-dir.js'
+import { setWakeSettleMs } from './tui/wake-settle.js'
 
 /**
  * `vi.waitFor`'s own default timeout is 1000ms (interval 50ms) — a real
@@ -70,6 +71,8 @@ const MIN_WAIT_FOR_TIMEOUT_MS = 500
 let currentTestStartedAt: number | undefined
 beforeEach(() => {
 	currentTestStartedAt = performance.now()
+	// An idle wake starts at once in a test; the test about the settle sets it back.
+	setWakeSettleMs(0)
 })
 
 function defaultWaitForTimeoutMs(): number {

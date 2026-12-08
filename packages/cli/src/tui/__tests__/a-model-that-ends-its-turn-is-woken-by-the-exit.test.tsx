@@ -17,6 +17,7 @@ import type { Preferences } from '../../integrations/providers/index.js'
 import { genericPresenter } from '../__fixtures__/generic-presenter.js'
 import type { AgentEvent, AgentSession, SendOptions } from '../agent.js'
 import type { TuiContext } from '../types.js'
+import { setWakeSettleMs } from '../wake-settle.js'
 import { type Screen, renderToScreen } from './support/screen.js'
 
 const PREFS: Preferences = {
@@ -206,6 +207,7 @@ const ctx: TuiContext = { cwd: '/work', version: '0.0.0-test' }
 let mounted: Screen | null = null
 
 afterEach(async () => {
+	vi.useRealTimers()
 	await mounted?.unmount()
 	mounted = null
 	sends.length = 0
@@ -287,4 +289,45 @@ it('is never sent back to look at a silent command, and the exit wakes it once w
 	expect(drawn.split('finished (exit code 0)').length - 1).toBe(1)
 	expect(drawn.toLowerCase()).not.toContain('background output')
 	expect(sends).toHaveLength(2)
+})
+
+it('tells one wake about two commands that end a moment apart, instead of waking twice', async () => {
+	jobs = ['b00000021', 'b00000022'].map((id) => ({
+		id,
+		owner: 'session',
+		command: 'sleep 140',
+		description: `Build ${id}`,
+		status: 'running',
+		startedAt: T0,
+		outputFile: `/tmp/scratch/jobs/${id}.log`,
+	})) as BackgroundJob[]
+	const screen = await renderToScreen(<App ctx={ctx} />, {
+		cols: 120,
+		rows: 40,
+		scrollback: 200,
+	})
+	mounted = screen
+	await waitUntil(screen, () => screen.scrollback().join('\n').includes('a-model'))
+	await say(screen, 'start two builds', 1)
+
+	// Only the timer the wait uses is faked, and only the test moves it.
+	setWakeSettleMs(300)
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+	announce?.({ ...jobs[0], status: 'exited', exitedAt: T0 + 1000, exitCode: 0 } as BackgroundJob)
+	await screen.waitForRender()
+	await vi.advanceTimersByTimeAsync(200)
+	announce?.({ ...jobs[1], status: 'exited', exitedAt: T0 + 1098, exitCode: 0 } as BackgroundJob)
+	await screen.waitForRender()
+	// The second end restarted the wait: 200 ms after the first is not enough.
+	await vi.advanceTimersByTimeAsync(200)
+	expect(sends).toHaveLength(1)
+	await vi.advanceTimersByTimeAsync(100)
+	vi.useRealTimers()
+	await waitUntil(screen, () => sends.length >= 2)
+	const woke = lastMessages[1]?.text ?? ''
+	expect(woke).toContain('id="b00000021"')
+	expect(woke).toContain('id="b00000022"')
+	for (let index = 0; index < 20; index += 1) await screen.waitForRender()
+	expect(sends).toHaveLength(2)
+	expect(wakeTurns()).toBe(1)
 })
