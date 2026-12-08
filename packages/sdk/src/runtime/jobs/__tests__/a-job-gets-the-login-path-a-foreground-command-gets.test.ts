@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { resetLoginPathForTesting, startLoginPathRead } from '../../../utils/login-path.js'
-import { type MonitorEvent, BackgroundJobRegistry } from '../registry.js'
+import { BackgroundJobRegistry, type MonitorEvent } from '../registry.js'
 
 /**
  * A background job and a monitor are shells like a foreground `bash` call: the

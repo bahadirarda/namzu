@@ -11,7 +11,17 @@ import type { ShellCommand } from '../../authorization/shell-lexer.js'
 export const BROAD_SEARCH_NOTE =
 	'That searched from the top of a disk. To search the project, use the grep and glob tools; they are faster and stay in the folders you work in.'
 
-const BROAD_ROOTS = new Set(['/', '~', '~/', '$HOME', '${HOME}', '$HOME/', '${HOME}/', '/mnt', '/mnt/'])
+const BROAD_ROOTS = new Set([
+	'/',
+	'~',
+	'~/',
+	'$HOME',
+	'${HOME}',
+	'$HOME/',
+	'${HOME}/',
+	'/mnt',
+	'/mnt/',
+])
 
 function isBroadRoot(word: string): boolean {
 	if (BROAD_ROOTS.has(word)) return true

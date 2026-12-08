@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
 import type { ToolContext } from '../../../types/tool/index.js'
-import { BashTool, NUL_BYTE_REFUSAL } from '../bash.js'
 import { cwdGoneNotice, forgetCarriedDirectories } from '../bash-cwd.js'
+import { BashTool, NUL_BYTE_REFUSAL } from '../bash.js'
 
 /**
  * What the model reads of a real command: one stream in the order it was written,
@@ -53,7 +53,9 @@ describe.skipIf(!posix)('one ordered stream', () => {
 	it('reads the hints from the merged text: a missing command and a bare repository', async () => {
 		const missing = await run('namzu_no_such_program_xyz')
 		expect(missing.output).toMatch(/not found/)
-		expect(missing.output.toLowerCase()).toMatch(/command not found|is not installed|not on path|path/)
+		expect(missing.output.toLowerCase()).toMatch(
+			/command not found|is not installed|not on path|path/,
+		)
 	})
 
 	it('says exactly what a 2>&1 of its own adds: nothing', async () => {
@@ -69,7 +71,7 @@ describe.skipIf(!posix)('output reduced to what the model can use', () => {
 	})
 
 	it('shows binary output as one line with its size', async () => {
-		const result = await run("head -c 2048 /dev/zero")
+		const result = await run('head -c 2048 /dev/zero')
 		expect(result.output).toBe('[binary output, 2048 bytes, not shown]')
 	})
 })

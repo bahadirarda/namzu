@@ -22,9 +22,9 @@ describe('the model text of command output', () => {
 	})
 
 	it('strips colour and OSC sequences', () => {
-		expect(stripEscapeSequences('\u001b[31mred\u001b[0m and \u001b[1;38;2;1;2;3mmore\u001b[m')).toBe(
-			'red and more',
-		)
+		expect(
+			stripEscapeSequences('\u001b[31mred\u001b[0m and \u001b[1;38;2;1;2;3mmore\u001b[m'),
+		).toBe('red and more')
 		expect(stripEscapeSequences('\u001b]0;title\u0007text')).toBe('text')
 		expect(stripEscapeSequences('\u001b]8;;http://x\u001b\\link\u001b]8;;\u001b\\')).toBe(
 			'link (http://x)',
@@ -33,9 +33,9 @@ describe('the model text of command output', () => {
 	})
 
 	it('applies all three, in an order that handles an erase-line after a redraw', () => {
-		expect(modelShellText('\u001b[32mstep 1\u001b[0m\rstep 2\u001b[K\r\u001b[32mstep 3\u001b[0m\n')).toBe(
-			'step 3\n',
-		)
+		expect(
+			modelShellText('\u001b[32mstep 1\u001b[0m\rstep 2\u001b[K\r\u001b[32mstep 3\u001b[0m\n'),
+		).toBe('step 3\n')
 	})
 
 	it('leaves ordinary text and the empty string alone', () => {

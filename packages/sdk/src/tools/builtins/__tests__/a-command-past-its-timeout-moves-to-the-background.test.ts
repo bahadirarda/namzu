@@ -77,8 +77,10 @@ describe('a foreground command that outruns its timeout', () => {
 		const [job] = registry.list('turn-1')
 		expect(job).toMatchObject({ command: 'make all', status: 'running' })
 		expect(result.success).toBe(true)
-		expect(result.output).toContain('STDOUT:\ncompiling a')
-		expect(result.output).toContain('STDERR:\nwarning: slow')
+		// One stream, in the order it arrived, with no labels.
+		expect(result.output).toContain('compiling a\nwarning: slow')
+		expect(result.output).not.toContain('STDOUT:')
+		expect(result.output).not.toContain('STDERR:')
 		expect(result.output).toContain(movedToBackgroundMessage(job?.id ?? '', 120_000))
 		expect(result.output).toContain('120s timeout')
 		// The result states what happened; how to wait, read or stop is in the job tools' descriptions.

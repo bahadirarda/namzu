@@ -394,8 +394,9 @@ describe('the bash tool', () => {
 	})
 
 	it('tells the model to leave the timeout out for the default', () => {
-		const shape = (BashTool.inputSchema as unknown as { shape: Record<string, { description?: string }> })
-			.shape
+		const shape = (
+			BashTool.inputSchema as unknown as { shape: Record<string, { description?: string }> }
+		).shape
 		expect(shape.timeout?.description).toMatch(/Leave it out for the default \(120000\)/)
 	})
 

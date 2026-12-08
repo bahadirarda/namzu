@@ -13,11 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ToolContext } from '../../../types/tool/index.js'
 import { createFileReadTracker } from '../../file-read-tracker.js'
-import {
-	cwdResetNotice,
-	forgetCarriedDirectories,
-	recordDirectory,
-} from '../bash-cwd.js'
+import { cwdResetNotice, forgetCarriedDirectories, recordDirectory } from '../bash-cwd.js'
 import { EditTool } from '../edit.js'
 import { GlobTool } from '../glob.js'
 import { ReadFileTool } from '../read-file.js'
@@ -200,9 +196,7 @@ describe('a worktree of the repository, entered and left', () => {
 		const context = contextFor(main, { additionalDirectories: [wt] })
 		await shellEndedIn(context, wt)
 		const notice = await shellEndedIn(context, main)
-		expect(notice).toBe(
-			`This is the main checkout of the repository, left from a linked worktree.`,
-		)
+		expect(notice).toBe('This is the main checkout of the repository, left from a linked worktree.')
 	})
 
 	it('adds nothing for a move inside one checkout, or into an unrelated folder', async () => {

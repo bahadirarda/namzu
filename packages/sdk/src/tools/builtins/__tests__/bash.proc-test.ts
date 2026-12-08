@@ -110,8 +110,8 @@ describe('a command that succeeds', () => {
 		}
 		const result = await pending
 		expect(result.success).toBe(true)
-		expect(result.output).toContain('STDOUT:\nstdout ready')
-		expect(result.output).toContain('STDERR:\nstderr ready')
+		// One stream, in the order written, with no labels.
+		expect(result.output).toBe('stdout ready\nstderr ready\n')
 	}, 10_000)
 
 	it('returns its stdout', async () => {

@@ -56,9 +56,9 @@ import { constants, accessSync, existsSync } from 'node:fs'
 import { delimiter, isAbsolute, join, win32 } from 'node:path'
 
 import { MSYS_TAG_VARIABLE, registerMsysShell, registerProcessTag } from '../process/kill-tree.js'
-import { withoutBashStartup } from './bash-startup-env.js'
 import { withSessionChildMarker } from '../process/session-child.js'
 import type { ShellDialect } from '../types/tool/index.js'
+import { withoutBashStartup } from './bash-startup-env.js'
 import { withNonInteractiveEnv } from './git-config-env.js'
 
 /** The shell a host-side command runs in. */
@@ -108,7 +108,6 @@ export { withoutBashStartup }
 
 const WELL_KNOWN_BASH = ['/bin/bash', '/usr/bin/bash']
 const WELL_KNOWN_SH = ['/bin/sh', '/usr/bin/sh']
-
 
 /** A variable of a Windows environment, whose names are not case-sensitive. */
 function windowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
@@ -849,7 +848,6 @@ export function spawnHostShell(
 		windowsVerbatimArguments: true,
 	})
 }
-
 
 /**
  * The command a sandbox runs for one command line: bash when the guest has

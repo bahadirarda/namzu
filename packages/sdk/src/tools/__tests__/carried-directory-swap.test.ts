@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { carried, clearCarried, startingDirectory, takeGoneDirectory } from '../carried-directory.js'
+import {
+	carried,
+	clearCarried,
+	startingDirectory,
+	takeGoneDirectory,
+} from '../carried-directory.js'
 
 const made: string[] = []
 afterEach(() => {

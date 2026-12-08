@@ -40,26 +40,26 @@ import {
 } from '../command-shell.js'
 import { defineTool } from '../defineTool.js'
 import { scrubInheritedEnv, withheldEnvNoticeText } from '../env-scrub.js'
-import { shellEnvironment } from '../shell-env.js'
 import { createHostOutputDecoder } from '../host-output.js'
+import { shellEnvironment } from '../shell-env.js'
 import { ShellOutputWindow } from '../shell-output-window.js'
 import { looksBinary, windowText } from '../text-window.js'
 import {
 	bashWorkingDirectoryForExecution,
+	cwdGoneNotice,
 	newCwdFile,
 	physicalWorkdir,
 	recordDirectory,
 	resolveWorkdir,
 	reviewedBashWorkdir,
-	cwdGoneNotice,
 	takeGoneDirectory,
 	withCwdCapture,
 } from './bash-cwd.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
+import { jsonStringEscapes } from './json-string-hint.js'
 import { broadSearchNote } from './search-root-note.js'
 import { modelShellText } from './shell-model-text.js'
-import { jsonStringEscapes } from './json-string-hint.js'
 import { creditShellReads } from './shell-read-credit.js'
 import {
 	cappedSignIn,
@@ -595,7 +595,14 @@ export function execHostShell(
 			escalation.unref?.()
 			killTree(child, 'SIGTERM')
 		}
-		const capture = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
+		// `source` is the pipe the bytes came from: with `mergeStderr` they are kept in the stdout
+		// capture (one ordered stream) but still decoded and reported per pipe, so a character or a
+		// line half written on one pipe is not joined to the other pipe's text.
+		const capture = (
+			stream: 'stdout' | 'stderr',
+			chunk: Buffer,
+			source: 'stdout' | 'stderr' = stream,
+		) => {
 			const state = captures[stream]
 			// Output still arriving after the exit is the shell's own: keep waiting for it.
 			if (drainTimer !== undefined) armDrain()
@@ -653,12 +660,13 @@ export function execHostShell(
 				}
 			}
 			if (options.onOutput) {
-				const data = state.decoder.write(chunk)
-				if (data) options.onOutput({ stream, data })
+				const data = captures[source].decoder.write(chunk)
+				if (data) options.onOutput({ stream: source, data })
 			}
 		}
 		const onStdout = (chunk: Buffer) => capture('stdout', chunk)
-		const onStderr = (chunk: Buffer) => capture(options.mergeStderr === true ? 'stdout' : 'stderr', chunk)
+		const onStderr = (chunk: Buffer) =>
+			capture(options.mergeStderr === true ? 'stdout' : 'stderr', chunk, 'stderr')
 		child.stdout?.on('data', onStdout)
 		child.stderr?.on('data', onStderr)
 		let spawned = false
@@ -1347,7 +1355,11 @@ const BashToolBase = defineTool({
 			const gone =
 				goneDirectory === undefined
 					? undefined
-					: cwdGoneNotice(context.workingDirectory, goneDirectory.directory, goneDirectory.redirected)
+					: cwdGoneNotice(
+							context.workingDirectory,
+							goneDirectory.directory,
+							goneDirectory.redirected,
+						)
 			if (cwdFile === undefined) return gone
 			settled = true
 			const reset = await recordDirectory(

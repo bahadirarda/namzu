@@ -15,8 +15,8 @@ import { looksBinary } from '../text-window.js'
 // biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences are the point
 const STRING_SEQUENCE = /\u001b[\]PX^_][^\u0007\u001b\n]*(?:\u0007|\u001b\\)?/g
 // An OSC 8 hyperlink: the text it wraps and where it leads.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences are the point
 const HYPERLINK =
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: escape sequences are the point
 	/\u001b\]8;[^;\u0007\u001b\n]*;([^\u0007\u001b\n]*)(?:\u0007|\u001b\\)([^\u001b\n]*)\u001b\]8;[^\u0007\u001b\n]*(?:\u0007|\u001b\\)/g
 
 /** The 8-bit control characters written as their two-character escape forms. */
@@ -92,7 +92,8 @@ export function renderTerminalText(text: string, overwrite = true): string {
 				if (final !== undefined && /[@-~]/.test(final)) {
 					if (overwrite && final === 'K') {
 						if (params === '' || params === '0') line.length = Math.min(line.length, col)
-						else if (params === '1') for (let k = 0; k < Math.min(col, line.length); k++) line[k] = ' '
+						else if (params === '1')
+							for (let k = 0; k < Math.min(col, line.length); k++) line[k] = ' '
 						else if (params === '2') line = []
 					}
 					i = j
@@ -138,7 +139,8 @@ function withoutBinaryRuns(text: string, bytes: number | undefined): string {
 		} else run += Buffer.byteLength(line, 'utf8') + 1
 	}
 	flush()
-	if (kept === 0) return `[binary output, ${bytes ?? Buffer.byteLength(text, 'utf8')} bytes, not shown]`
+	if (kept === 0)
+		return `[binary output, ${bytes ?? Buffer.byteLength(text, 'utf8')} bytes, not shown]`
 	return out.join('\n')
 }
 

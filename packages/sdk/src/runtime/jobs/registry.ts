@@ -6,8 +6,12 @@ import { SANDBOX_KILL_GRACE_MS } from '../../constants/sandbox/index.js'
 import { isSignalablePid, killTree } from '../../process/kill-tree.js'
 import { describeSpawnFailure, spawnHostShell } from '../../tools/command-shell.js'
 import { scrubInheritedEnv } from '../../tools/env-scrub.js'
-import { currentShellPythonState, shellEnvironment, startShellEnvironmentReads } from '../../tools/shell-env.js'
 import { createHostOutputDecoder } from '../../tools/host-output.js'
+import {
+	currentShellPythonState,
+	shellEnvironment,
+	startShellEnvironmentReads,
+} from '../../tools/shell-env.js'
 import type {
 	BackgroundJobOutputWaitOptions,
 	BackgroundJobOutputWaitResult,

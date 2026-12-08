@@ -38,10 +38,9 @@ export interface ShellPythonState {
 export function startShellEnvironmentReads(debug?: (message: string) => void): Promise<void> {
 	const python = startPythonRuntimeCheck()
 	if (process.env.VITEST !== undefined) return python
-	return Promise.all([
-		startLoginPathRead(debug === undefined ? {} : { debug }),
-		python,
-	]).then(() => undefined)
+	return Promise.all([startLoginPathRead(debug === undefined ? {} : { debug }), python]).then(
+		() => undefined,
+	)
 }
 
 /** What is known of the Python runtime right now, without waiting. */
