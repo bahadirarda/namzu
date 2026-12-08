@@ -441,6 +441,13 @@ export function execHostShell(
 		 * stopping the command. Absent, a folder of the system temp folder.
 		 */
 		spillDirectory?: string
+		/**
+		 * `false` keeps the old limit: a stream that passes `maxBuffer` stops the
+		 * command with `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` and nothing is written
+		 * to a file. For a caller that must not leave files behind, or that treats
+		 * too much output as a failure (a schedule gate). Default `true`.
+		 */
+		spill?: boolean
 		/** Bytes one stream may write to its file before the command is stopped. */
 		maxOutputFileBytes?: number
 		/** An interpreter selected and verified by the host for this command. */
@@ -531,6 +538,7 @@ export function execHostShell(
 		}
 		const fileCap = options.maxOutputFileBytes ?? DEFAULT_BASH_MAX_OUTPUT_FILE_BYTES
 		const openSpill = (stream: 'stdout' | 'stderr', head: Buffer[]): SpillState | undefined => {
+			if (options.spill === false) return undefined
 			try {
 				const folder = options.spillDirectory ?? joinPath(tmpdir(), 'namzu-bash-output')
 				mkdirSync(folder, { recursive: true, mode: 0o700 })

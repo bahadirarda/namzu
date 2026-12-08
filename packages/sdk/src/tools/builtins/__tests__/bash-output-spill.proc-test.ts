@@ -131,3 +131,24 @@ describe.skipIf(process.platform === 'win32')('a command that prints without end
 		expect(whole.length).toBeLessThan(8192 + 100)
 	})
 })
+
+describe.skipIf(process.platform === 'win32')('a host that asks for no spill', () => {
+	it('has the command stopped at the in-memory limit and writes no file', async () => {
+		const { dir } = scratch()
+		const { execHostShell } = await import('../bash.js')
+		const spillDirectory = join(dir, 'out')
+		const failure = await execHostShell('yes', {
+			cwd: dir,
+			env: process.env,
+			timeout: 60_000,
+			maxBuffer: 1024,
+			spill: false,
+			spillDirectory,
+		}).then(
+			() => undefined,
+			(error: unknown) => error as { code?: string },
+		)
+		expect(failure?.code).toBe('ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+		expect(existsSync(spillDirectory)).toBe(false)
+	})
+})

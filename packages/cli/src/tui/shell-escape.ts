@@ -63,6 +63,7 @@ export async function runShellEscape(
 			env: process.env,
 			timeout: options.timeoutMs ?? SHELL_ESCAPE_TIMEOUT_MS,
 			maxBuffer: SHELL_ESCAPE_MAX_OUTPUT_CHARS * 4,
+			spill: false,
 			// The shell the model's own `bash` tool runs in, so a line behaves the same
 			// typed after `!` as it does when the model runs it: bash where the machine
 			// has it (arrays, `[[ ]]`, process substitution work), the POSIX shell where
