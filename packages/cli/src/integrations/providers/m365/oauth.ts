@@ -80,6 +80,8 @@ async function postForm(
 					accept: 'application/json',
 				},
 				body: new URLSearchParams(form).toString(),
+				// A refresh token or a code is in this body: a redirect would carry it to another address.
+				redirect: 'error',
 				signal,
 			}),
 			abortion,
@@ -127,13 +129,22 @@ function text(value: unknown): string | undefined {
 	return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+/** A name from a token, with terminal control characters removed: the row prints it as written. */
+function label(value: unknown): string | undefined {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the point
+	return text(
+		typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '') : value,
+	)
+}
+
 /** "Ada Lovelace (ada@contoso.com)", the name alone, the address alone, or a plain fallback. */
 export function accountLabel(
 	access: Record<string, unknown>,
 	identity: Record<string, unknown> | null,
 ): string {
-	const name = text(access.name) ?? text(identity?.name)
-	const address = text(access.upn) ?? text(identity?.preferred_username) ?? text(access.unique_name)
+	const name = label(access.name) ?? label(identity?.name)
+	const address =
+		label(access.upn) ?? label(identity?.preferred_username) ?? label(access.unique_name)
 	if (name && address && name !== address) return `${name} (${address})`
 	return address ?? name ?? 'Microsoft account'
 }

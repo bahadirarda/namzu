@@ -34,12 +34,11 @@ function fromParams(params: URLSearchParams): NativeclientAddress {
 		}
 	}
 	const code = params.get('code')
-	if (!code) return { kind: 'invalid', reason: NOT_A_FINISHED_ADDRESS }
-	return {
-		kind: 'code',
-		code,
-		...(params.get('state') ? { state: params.get('state') as string } : {}),
-	}
+	// An address or query string that Microsoft produced always carries the `state` this attempt
+	// sent. One without it was made by hand or by another page, so it is not trusted as a finish.
+	const state = params.get('state')
+	if (!code || !state) return { kind: 'invalid', reason: NOT_A_FINISHED_ADDRESS }
+	return { kind: 'code', code, state }
 }
 
 /** Whether `value` is an address on the registered redirect (origin and path), query aside. */

@@ -11,6 +11,16 @@
 
 export const RECORD_SEPARATOR = '\u001e'
 
+/**
+ * Text from the service, made safe to print in a terminal row: every control character goes except
+ * the line break and the tab (the escape byte, the C1 controls and the bell included), so a
+ * reply cannot carry a sequence that moves the cursor, sets the title or rewrites the screen.
+ */
+export function stripControls(text: string): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the point
+	return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+}
+
 /** Splits a stream of socket messages into parsed JSON frames. */
 export class FrameSplitter {
 	private tail = ''
@@ -97,7 +107,10 @@ export class TurnComposer {
 		if (typeof record.writeAtCursor === 'string') {
 			if (this.cursor === null) return ''
 			this.deltaSeen.add(this.cursor)
-			this.texts.set(this.cursor, (this.texts.get(this.cursor) ?? '') + record.writeAtCursor)
+			this.texts.set(
+				this.cursor,
+				(this.texts.get(this.cursor) ?? '') + stripControls(record.writeAtCursor),
+			)
 		}
 		if (Array.isArray(record.messages)) {
 			for (const message of record.messages) this.snapshot(message as BotMessage)
@@ -114,7 +127,7 @@ export class TurnComposer {
 	private snapshot(message: BotMessage, final = false): void {
 		if (message.author !== 'bot') return
 		const id = typeof message.messageId === 'string' ? message.messageId : null
-		const text = typeof message.text === 'string' ? message.text : ''
+		const text = typeof message.text === 'string' ? stripControls(message.text) : ''
 		const type = typeof message.messageType === 'string' ? message.messageType : ''
 		if (type !== '') {
 			if (type === 'Disengaged') this.disengagedFlag = true

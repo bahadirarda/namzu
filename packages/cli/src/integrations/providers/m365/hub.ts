@@ -78,10 +78,14 @@ export interface HubOptions {
 	readonly socketFactory?: HubSocketFactory
 	/** No frame for this long ends the turn. */
 	readonly idleMs?: number
+	/** Characters one turn may carry before it ends as a failure. */
+	readonly maxChars?: number
 	readonly client?: Clientside
 }
 
 export const HUB_IDLE_MS = 120_000
+/** A turn that sends more than this many characters is not a chat reply; it ends as a network failure. */
+export const HUB_MAX_TURN_CHARS = 16_000_000
 const STOP_GRACE_MS = 2_000
 
 interface Pending<T> {
@@ -163,7 +167,13 @@ export async function* runHubTurn(
 		arm()
 		socket.send(encodeFrame(HANDSHAKE))
 	})
+	let received = 0
 	socket.onMessage((data) => {
+		received += data.length
+		if (received > (options.maxChars ?? HUB_MAX_TURN_CHARS)) {
+			queue.push({ kind: 'idle' })
+			return
+		}
 		arm()
 		for (const frame of splitter.push(data)) queue.push({ kind: 'frame', frame })
 	})

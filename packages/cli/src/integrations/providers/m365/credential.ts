@@ -23,6 +23,7 @@ import {
 	withCredentialStoreLock,
 	writeCredentialBodyUnlocked,
 } from '../credential-store.js'
+import { clearPendingLogin } from '../pending-login.js'
 
 export const M365_CREDENTIAL_VERSION = 1 as const
 
@@ -133,6 +134,8 @@ export function replaceStoredM365Credential(
 /** Sign out: remove the file. Returns whether there was one. */
 export function clearStoredM365Credential(home?: string): boolean {
 	const path = m365CredentialPath(home)
+	// A sign-in kept for `--code` holds the verifier of an attempt; signing out ends it too.
+	clearPendingLogin(home, 'm365copilot')
 	if (credentialEntryAbsent(path)) return false
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
 	return withCredentialStoreLock(path, () => {

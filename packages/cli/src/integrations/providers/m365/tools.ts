@@ -396,6 +396,14 @@ export function renderToolCall(
 	return ['```' + name, ...lines, '```'].join('\n')
 }
 
+/**
+ * Text that did not come from the model (a pasted message, a file a tool printed) with the
+ * markers this driver uses made inert, so it cannot pose as a tool result or a tool list.
+ */
+export function neutralizeMarkers(text: string): string {
+	return text.replace(/<(\/?)(tool_response|tool_result|tools)\b/gi, '<$1\u200b$2')
+}
+
 /** A tool result as the model reads it, so an `ls` is not taken for file contents. */
 export function wrapToolResult(
 	name: string,
@@ -405,6 +413,7 @@ export function wrapToolResult(
 ): string {
 	const first = Object.values(args).find((value) => typeof value === 'string')
 	const label = typeof first === 'string' ? first.replace(/\s+/g, ' ').slice(0, 120) : ''
-	const body = isError ? `Error: ${content}` : content
+	const safe = neutralizeMarkers(content)
+	const body = isError ? `Error: ${safe}` : safe
 	return `<tool_response tool="${name}"${label ? ` command="${label.replace(/"/g, "'")}"` : ''}>\n${body}\n</tool_response>`
 }

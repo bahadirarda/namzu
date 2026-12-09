@@ -97,7 +97,11 @@ export function m365Endpoints(origin: string = testEndpointsFromEnv().login): M3
 		authorizeUrl: `${root}/common/oauth2/v2.0/authorize`,
 		tokenUrl: `${root}/common/oauth2/v2.0/token`,
 		redirectUri: `${root}/common/oauth2/nativeclient`,
-		tokenUrlFor: (tenantId) => `${root}/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`,
+		// Only a directory id (or a domain name) names a tenant; anything else, `..` included, asks the common endpoint.
+		tokenUrlFor: (tenantId) =>
+			/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(tenantId)
+				? `${root}/${tenantId}/oauth2/v2.0/token`
+				: `${root}/common/oauth2/v2.0/token`,
 	}
 }
 

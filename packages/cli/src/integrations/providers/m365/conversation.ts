@@ -17,7 +17,7 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import type { LLMToolSchema, Message, ToolMessage } from '@namzu/sdk'
 
-import { renderToolCall, wrapToolResult } from './tools.js'
+import { neutralizeMarkers, renderToolCall, wrapToolResult } from './tools.js'
 
 /** A new conversation starts here, before the service's own limit of 600 messages. */
 export const M365_ROLLOVER_TURNS = 550
@@ -247,7 +247,7 @@ export function renderMessage(message: Message, context: RenderContext): string 
 	}
 	if (message.role === 'assistant') {
 		const parts: string[] = []
-		if (message.content) parts.push(message.content)
+		if (message.content) parts.push(neutralizeMarkers(message.content))
 		for (const call of message.toolCalls ?? []) {
 			let args: Record<string, unknown> = {}
 			try {
@@ -260,7 +260,7 @@ export function renderMessage(message: Message, context: RenderContext): string 
 		}
 		return `Assistant:\n${parts.join('\n')}`
 	}
-	return typeof message.content === 'string' ? message.content : ''
+	return typeof message.content === 'string' ? neutralizeMarkers(message.content) : ''
 }
 
 /** Split text into pieces of at most `maxBytes` UTF-8 bytes, on line breaks where possible. */
