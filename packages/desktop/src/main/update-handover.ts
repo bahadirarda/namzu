@@ -2,6 +2,7 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
+import { handOverEnvironment } from './derived-environment.js'
 import { probeLock, updateLockPath } from './update-lock.js'
 
 /**
@@ -321,8 +322,10 @@ async function tryHelper(
 	})
 }
 
-function realSpawn(file: string, args: string[]): ChildProcess {
+/** Starts the helper. The app it will start inherits this environment, so it carries nothing derived. */
+export function realSpawn(file: string, args: string[]): ChildProcess {
 	return spawn(file, args, {
+		env: handOverEnvironment(process.env),
 		detached: true,
 		windowsHide: false,
 		stdio: ['ignore', 'pipe', 'ignore'],

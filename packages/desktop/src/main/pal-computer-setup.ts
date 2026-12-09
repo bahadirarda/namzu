@@ -62,6 +62,8 @@ const FAILURES: Record<string, string> = {
 	'image-download-failed':
 		'The Pal computer could not be downloaded. Check the internet connection and try again.',
 	'image-download-corrupt': 'The Pal computer that was downloaded did not check out. Try again.',
+	'image-download-gone':
+		'This Pal computer download is no longer offered. Restart Namzu to use the current one.',
 	'image-corrupt': 'The Pal computer files are damaged. Try again, or reinstall Namzu.',
 	'image-load-failed': 'The Pal computer could not be added.',
 	'image-mismatch':

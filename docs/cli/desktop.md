@@ -336,8 +336,10 @@ The installed app is self-contained under `resources/`:
     log shows the real layout.
   - The `publish` job uploads the archive, and a copy of the manifest beside it, to `desktop-latest` before the
     installer, so the feed never holds an installer that names an archive that is not there. An asset with the
-    same name must have the same size or the job stops; an asset is never replaced. It keeps the two newest
-    archives, one for each installer the feed keeps, and removes older ones.
+    same name must have the same size or the job stops; an asset is never replaced. It keeps the six newest
+    archives (an app a few versions behind sets its Pal computer up from the archive its own manifest names) and
+    never removes the one this release's manifest names; older ones go. After the cleanup a ranged GET (one
+    byte) of the archive the manifest names must answer 200 or 206, or the job fails.
     A dispatch with `dry_run` builds and checks everything, keeps the installer as a seven-day artifact and skips
     `publish`. Dispatch a dry run first and install that installer on a Windows PC before the first real release.
   - Each release rebuilds the image from the moving `node:22-bookworm-slim` tag and unpinned `apt` packages, so its
@@ -688,7 +690,7 @@ test and still stop at start on a clean PC: Desktop 0.8.14 did, with `ERR_MODULE
 from `app.asar`, since nothing installed the installer or started the packed app.
 
 `stage` (Linux) and `package` (`windows-latest`) repeat the release workflow's steps and build the same
-unsigned NSIS installer, without the Pal computer image manifest (the installer carries no archive, and the smoke never reaches the first-use download). Then `install-smoke` runs on one fresh
+unsigned NSIS installer, without the Pal computer image manifest (the installer carries no archive, and the smoke never reaches the first-use download; when an installer does carry the manifest, the install check also asks the feed for one byte of the archive it names and fails on a 404). Then `install-smoke` runs on one fresh
 `windows-latest` machine per account, with `packages/desktop/scripts/install-smoke.ps1`:
 
 1. installs with `Namzu-Setup-<version>.exe /S` for the account, waits for the installer process to exit

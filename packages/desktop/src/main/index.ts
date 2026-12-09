@@ -128,6 +128,7 @@ import {
 	readStoredFile,
 } from './damaged-files.js'
 import { WrittenExports, previewExport, runExport } from './data-export.js'
+import { rememberDerivedEnvironment } from './derived-environment.js'
 import { DesktopSettingsStore } from './desktop-settings.js'
 import {
 	DesktopDiagnostics,
@@ -477,15 +478,15 @@ registerExtensionScheme([
 let extensionUi: ExtensionUiService | undefined
 // The Pal computer's engine and image are decided before anything reads the environment, so the
 // runtime, the setup commands and the diagnostics all see the same ones.
-Object.assign(
-	process.env,
-	palComputerEnvironment({
-		platform: process.platform,
-		env: process.env,
-		resourcesPath: process.resourcesPath,
-		exists: existsSync,
-	}),
-)
+const palComputerAdded = palComputerEnvironment({
+	platform: process.platform,
+	env: process.env,
+	resourcesPath: process.resourcesPath,
+	exists: existsSync,
+})
+Object.assign(process.env, palComputerAdded)
+// What this app derived describes this version; an update must not hand it to the next one.
+rememberDerivedEnvironment(palComputerAdded)
 const diagnostics = new DesktopDiagnostics(app.getPath('userData'))
 // Native crash dumps stay on this computer, in the app's data folder; nothing is uploaded. What
 // the last run left is looked at first, then pruned by age and size, then the reporter starts.

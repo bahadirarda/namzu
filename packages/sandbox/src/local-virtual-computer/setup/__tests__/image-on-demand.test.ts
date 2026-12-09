@@ -160,10 +160,26 @@ describe('downloadPalImage', () => {
 		expect(await readdir(dl)).toEqual([])
 	})
 
-	it('fails at once on a 404 and names a download failure', async () => {
+	it('fails at once on a 404 and says the download is no longer offered, naming the archive', async () => {
 		const { manifest } = await manifestOnly()
 		const { base, requests } = await serve((_request, response) => {
 			response.writeHead(404)
+			response.end()
+		})
+		const result = await downloadPalImage({
+			manifest,
+			directory: join(directory, 'dl'),
+			source: { baseUrl: base },
+		})
+		expect(result).toMatchObject({ outcome: 'failed', code: 'image-download-gone' })
+		expect(result.outcome === 'failed' ? result.detail : '').toContain(manifest.file)
+		expect(requests).toHaveLength(1)
+	})
+
+	it('keeps a plain download failure for another 4xx answer', async () => {
+		const { manifest } = await manifestOnly()
+		const { base, requests } = await serve((_request, response) => {
+			response.writeHead(403)
 			response.end()
 		})
 		const result = await downloadPalImage({

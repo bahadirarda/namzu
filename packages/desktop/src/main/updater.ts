@@ -7,6 +7,7 @@ import {
 	type UpdateUiBusy,
 	isUpdateUiBusy,
 } from '../shared/update-protocol.js'
+import { releaseDerivedEnvironment } from './derived-environment.js'
 import type { HandoverResult } from './update-handover.js'
 import { type Holder, blockedMessage, canCloseCopies } from './update-quiesce.js'
 import {
@@ -879,11 +880,14 @@ export class UpdateController {
 			this.options.relaunch()
 			return { ok: false, error: layoutApplyFailed }
 		}
+		// The installer starts the new version with this environment: nothing this app derived.
+		const restoreEnvironment = releaseDerivedEnvironment()
 		try {
 			// Not silent: the installer shows its small window while it swaps the copy in, and
 			// force-run opens the new version when it is done.
 			this.options.updater().quitAndInstall(false, true)
 		} catch (error) {
+			restoreEnvironment()
 			this.installerFailed(error)
 			return { ok: false, error: 'The installer could not start.' }
 		}

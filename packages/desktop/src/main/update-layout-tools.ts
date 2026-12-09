@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process'
 import { win32 } from 'node:path'
+import { handOverEnvironment } from './derived-environment.js'
 import { launcherPath } from './update-layout.js'
 
 /**
@@ -106,8 +107,15 @@ export function runHelper(
 	})
 }
 
-const realSpawn = (file: string, args: string[], cwd: string): ChildProcess =>
-	spawn(file, args, { detached: true, windowsHide: true, stdio: 'ignore', cwd })
+/** The launcher starts the next app with what it was given: nothing this app derived. */
+export const realSpawn = (file: string, args: string[], cwd: string): ChildProcess =>
+	spawn(file, args, {
+		detached: true,
+		windowsHide: true,
+		stdio: 'ignore',
+		cwd,
+		env: handOverEnvironment(process.env),
+	})
 
 /**
  * Starts the launcher detached so it outlives this app: it waits for `pid` to end, then runs the

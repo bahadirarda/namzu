@@ -13,6 +13,8 @@ const PROGRESS_STEP_BYTES = 512 * 1024
 
 class RetryableError extends Error {}
 class FatalError extends Error {}
+/** The archive is not at that address any more (404 or 410): a newer app names a newer one. */
+class GoneError extends FatalError {}
 
 function fileNameOf(url: string): string {
 	const name = new URL(url).pathname.split('/').pop() ?? ''
@@ -106,6 +108,7 @@ async function attempt(
 	if (response.status !== 200 && response.status !== 206) {
 		const message = `The server answered ${response.status}.`
 		if (response.status === 429 || response.status >= 500) throw new RetryableError(message)
+		if (response.status === 404 || response.status === 410) throw new GoneError(message)
 		throw new FatalError(message)
 	}
 	if (!response.body) throw new RetryableError('The server sent no data.')
@@ -185,7 +188,7 @@ export type VerifiedDownloadResult =
 	| { readonly outcome: 'ok'; readonly path: string }
 	| {
 			readonly outcome: 'failed'
-			readonly reason: 'failed' | 'corrupt'
+			readonly reason: 'failed' | 'corrupt' | 'gone'
 			readonly detail: string
 	  }
 
@@ -232,7 +235,11 @@ export async function downloadVerified(
 		} catch (error) {
 			if (signal?.aborted) throw signal.reason
 			if (error instanceof FatalError) {
-				return { outcome: 'failed', reason: 'failed', detail: error.message }
+				return {
+					outcome: 'failed',
+					reason: error instanceof GoneError ? 'gone' : 'failed',
+					detail: error.message,
+				}
 			}
 			if (error instanceof RetryableError) {
 				lastError = error.message
