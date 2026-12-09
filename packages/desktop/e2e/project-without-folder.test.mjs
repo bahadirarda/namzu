@@ -51,6 +51,10 @@ async function createFolderless(w, name, brief) {
 	if (brief) await w.page.getByLabel("What do you want to work on?").fill(brief);
 	await w.page.getByRole("button", { name: "Create project" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
+	// A project made in the app opens on its Overview (on by default). This flow is about the project's home, so
+	// it waits for that landing and then opens the home from the project's row, the way a person does.
+	await expect(w.page.getByRole("heading", { level: 2, name: "Overview", exact: true })).toBeVisible({ timeout: T });
+	await w.page.getByRole("button", { name: new RegExp(`^Open ${name}`) }).first().click();
 }
 
 const rules = [{ match: /hello garden/i, steps: [{ text: "Hello from the garden." }] }];

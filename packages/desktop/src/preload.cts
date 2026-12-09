@@ -174,6 +174,30 @@ const api: DesktopApi = {
 	projectInstructions: (id) => invoke('projectInstructions', id),
 	saveProjectInstructions: (id, text, revision) =>
 		invoke('saveProjectInstructions', id, text, revision),
+	projectFiles: (id) => invoke('projectFiles', id),
+	projectStorage: (id) => invoke('projectStorage', id),
+	addProjectFiles: (id, request) => invoke('addProjectFiles', id, request),
+	// A dropped file's path is read here, where Electron allows it. A file that came from another
+	// app has none: it is sent as bytes when small, and named as unreadable when not.
+	dropProjectFiles: async (id, files, into) => {
+		const paths: string[] = []
+		const blobs: { name: string; data: Uint8Array }[] = []
+		const unreadable: string[] = []
+		for (const file of Array.from(files).slice(0, 500)) {
+			const path = webUtils.getPathForFile(file)
+			if (path.length > 0) paths.push(path)
+			else if (file.size <= 32 * 1024 * 1024)
+				blobs.push({ name: file.name, data: new Uint8Array(await file.arrayBuffer()) })
+			else unreadable.push(file.name)
+		}
+		return invoke('addProjectFiles', id, { from: 'dropped', into, paths, blobs, unreadable })
+	},
+	confirmProjectFiles: (id, token) => invoke('confirmProjectFiles', id, token),
+	newProjectFolder: (id, parent, name) => invoke('newProjectFolder', id, parent, name),
+	openProjectFile: (id, path) => invoke('openProjectFile', id, path),
+	showProjectFile: (id, path) => invoke('showProjectFile', id, path),
+	renameProjectFile: (id, path, name) => invoke('renameProjectFile', id, path, name),
+	deleteProjectFile: (id, path) => invoke('deleteProjectFile', id, path),
 	installedSkills: (projectId) => invoke('installedSkills', projectId),
 	skillCatalog: (projectId) => invoke('skillCatalog', projectId),
 	skillFiles: (name, projectId) => invoke('skillFiles', name, projectId),

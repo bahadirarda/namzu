@@ -19,7 +19,10 @@ import { FolderIcon, FolderPlusIcon, XIcon } from './icons.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
 import { publishProjectAccess, useProjectAccess } from './project-access-store.js'
+import { keepsFiles } from './project-files-model.js'
+import { ProjectContextFiles } from './project-files.js'
 import { baseName } from './project-folder-strip-model.js'
+import { ProjectInstructionsCard } from './project-instructions-card.js'
 import { removeFolderCopy } from './project-settings-environment.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { publishThreadCount } from './project-thread-counts.js'
@@ -39,7 +42,7 @@ export function ProjectThreadsPanel({
 	initialTab = 'threads',
 }: {
 	api: DesktopApi
-	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless'>
+	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
 	/** The Overview conversation: its live agents are the project's threads. */
 	overviewId: string
 	onOpenThread: (id: string, title: string) => void
@@ -342,7 +345,7 @@ function ContextTab({
 	project,
 }: {
 	api: DesktopApi
-	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless'>
+	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
 }) {
 	const access = useProjectAccess(project.id)
 	const give = useGiveFolderAccess({ projectId: project.id, projectName: project.name })
@@ -350,15 +353,18 @@ function ContextTab({
 	const [notes, setNotes] = useState<number>()
 	const [removing, setRemoving] = useState<ProjectAccessFolder>()
 	const [failure, setFailure] = useState<string>()
+	const ownFiles = keepsFiles(project)
 
 	useEffect(() => {
 		let live = true
 		setInstructions(undefined)
 		setNotes(undefined)
-		api
-			.projectInstructions?.(project.id)
-			.then((view) => live && setInstructions(view.text))
-			.catch(() => live && setInstructions(''))
+		// A project that keeps its own files reads its instructions in its own card.
+		if (!ownFiles)
+			api
+				.projectInstructions?.(project.id)
+				.then((view) => live && setInstructions(view.text))
+				.catch(() => live && setInstructions(''))
 		api
 			.savedMemories?.(project.id)
 			.then((view) => live && setNotes(view?.memories.length ?? 0))
@@ -366,7 +372,7 @@ function ContextTab({
 		return () => {
 			live = false
 		}
-	}, [api, project.id])
+	}, [api, project.id, ownFiles])
 
 	const run = async (action: () => Promise<ProjectAccessView> | undefined, what: string) => {
 		setFailure(undefined)
@@ -385,24 +391,8 @@ function ContextTab({
 		.filter(Boolean)
 		.slice(0, 3)
 		.join('\n')
-	return (
-		<div className="project-context" data-project-context>
-			<button
-				type="button"
-				className="context-card"
-				data-context-card="instructions"
-				onClick={() => openProjectSettings(project.id, 'memory')}
-			>
-				<span className="context-card-head">
-					<span className="context-card-title">Instructions</span>
-					<span className="context-card-meta">AGENTS.md</span>
-				</span>
-				<span className="context-card-text">
-					Tell Namzu how to work in this project. Every new thread reads them.
-				</span>
-				{firstLines && <span className="context-card-sample">{firstLines}</span>}
-				{instructions === '' && <span className="context-card-sample">Nothing written yet.</span>}
-			</button>
+	const memoryCard = (
+		<>
 			<button
 				type="button"
 				className="context-card"
@@ -418,6 +408,10 @@ function ContextTab({
 						: `${notes} ${notes === 1 ? 'note' : 'notes'} Namzu wrote itself · read by every thread`}
 				</span>
 			</button>
+		</>
+	)
+	const foldersBlock = (
+		<>
 			<h3 className="project-threads-group project-context-group">
 				<span>Folders Namzu can use · {folders.length}</span>
 				<button
@@ -521,6 +515,39 @@ function ContextTab({
 					}}
 				/>
 			)}
+		</>
+	)
+	if (ownFiles)
+		return (
+			<ProjectContextFiles
+				api={api}
+				projectId={project.id}
+				top={<ProjectInstructionsCard api={api} projectId={project.id} />}
+			>
+				{memoryCard}
+				{foldersBlock}
+			</ProjectContextFiles>
+		)
+	return (
+		<div className="project-context" data-project-context>
+			<button
+				type="button"
+				className="context-card"
+				data-context-card="instructions"
+				onClick={() => openProjectSettings(project.id, 'memory')}
+			>
+				<span className="context-card-head">
+					<span className="context-card-title">Instructions</span>
+					<span className="context-card-meta">AGENTS.md</span>
+				</span>
+				<span className="context-card-text">
+					Tell Namzu how to work in this project. Every new thread reads them.
+				</span>
+				{firstLines && <span className="context-card-sample">{firstLines}</span>}
+				{instructions === '' && <span className="context-card-sample">Nothing written yet.</span>}
+			</button>
+			{memoryCard}
+			{foldersBlock}
 		</div>
 	)
 }

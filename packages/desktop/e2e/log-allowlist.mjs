@@ -182,4 +182,11 @@ export const ALLOWED = [
 		reason:
 			"Copying a picture puts it on the X clipboard; a bare Xvfb has no desktop portal, so the toolkit reports its portal file-transfer types as unknown atoms. Environment, not the app.",
 	},
+	{
+		source: "main",
+		files: ["project-files.test.mjs"],
+		pattern: /Error occurred in handler for 'namzu:listAgents': Error: This conversation does not belong to this project\./,
+		reason:
+			"After a restart the project panel reads its threads once before the project's chat is open again in the host; the host refuses with the ownership error, the panel keeps its empty list and reads again two seconds later.",
+	},
 ];

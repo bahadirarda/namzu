@@ -1,5 +1,13 @@
 # @namzu/desktop
 
+## 0.8.98
+
+### Patch Changes
+
+- 603aced: A conversation shown right after a restart no longer makes the engine log "This conversation does not belong to this project" when its context usage is read before the engine has it again; the conversation is attached first, as every other read of it does. Nothing to do on your side.
+- 450fe4c: The composer footer no longer shows "N running tasks" or "N tasks finished". Background work stays in the top bar's Background tasks button and the Session panel, and a background command's line in the conversation opens the pane at that task.
+- d0d3732: A project made without a folder now has its own files in the side panel: upload files or folders, drop them in, search by name, and see how much space they use. Project records also carry a kind (folder work or project); older records read as before and no file is rewritten.
+
 ## 0.8.97
 
 ### Patch Changes

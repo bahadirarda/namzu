@@ -87,7 +87,7 @@ included) opens this dialog, the same as **Project settings** in the project's m
   error carries no reset time in the error the Desktop host receives (the engine reports it as a
   hint); the reset times Desktop knows come from the separate limits feed, not from the stopped
   conversation. Without a real time, a timer would guess, so the switch is absent.
-- **Coordinator.** Namzu has no coordinator conversation; **Main model** and **Helper agents** replace it.
+- **Coordinator.** The project's Overview conversation is the coordinator (see [Project overview](project-overview.md)); **Main model** and **Helper agents** are the project's own model settings and sit beside it.
 - **New memory file.** The engine has no call to create a memory by hand, so there is no button for it.
 - **Cloud environment, repositories in every thread, debug access, sidebar sections.** Namzu runs no
   cloud environment, clones nothing per conversation, has no safe project-to-project read and no user

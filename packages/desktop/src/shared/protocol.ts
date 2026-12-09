@@ -104,6 +104,12 @@ import type {
 	ArchiveProjectChatsResult,
 } from './project-archive-chats-protocol.js'
 import type {
+	ProjectFilesAddRequest,
+	ProjectFilesAddResult,
+	ProjectFilesView,
+	ProjectStorageView,
+} from './project-files-protocol.js'
+import type {
 	PickFolderOptions,
 	ProjectFoldersView,
 	SaveProjectInput,
@@ -381,6 +387,11 @@ export interface ProjectView {
 	 * person gives it folders later. `path` is that files area, not a folder of the person's.
 	 */
 	folderless?: true
+	/**
+	 * `project`: a named container with its own files, instructions and threads, not a folder.
+	 * Absent or `folder`: plain work in a folder. Set from the project record.
+	 */
+	kind?: 'folder' | 'project'
 	/** Said once, on the answer to a rename: why the folder kept its name. */
 	folderNote?: string
 	/**
@@ -1660,6 +1671,33 @@ export interface DesktopApi {
 	): Promise<ProjectSettings>
 	/** Ids of archived projects (hidden from the sidebar). */
 	archivedProjects?(): Promise<string[]>
+	/** The files of a project made without a folder (its Context tab); paths are relative to its files folder. */
+	projectFiles?(projectId: string): Promise<ProjectFilesView>
+	/** Bytes the project's files use and the free space on their volume. */
+	projectStorage?(projectId: string): Promise<ProjectStorageView>
+	/** Opens the file or folder dialog and copies what was chosen into `into`; large files ask first (`confirm`). */
+	addProjectFiles?(
+		projectId: string,
+		request: ProjectFilesAddRequest,
+	): Promise<ProjectFilesAddResult>
+	/** Files dropped on the panel: the preload reads their paths (or bytes) and copies them in. */
+	dropProjectFiles?(
+		projectId: string,
+		files: ArrayLike<File>,
+		into: string,
+	): Promise<ProjectFilesAddResult>
+	/** Copies what `addProjectFiles` held back for a large file, after the person agreed. */
+	confirmProjectFiles?(projectId: string, token: string): Promise<ProjectFilesAddResult>
+	/** A new folder under `parent`; answers its relative path. */
+	newProjectFolder?(projectId: string, parent: string, name: string): Promise<string>
+	/** Opens a file with the system. */
+	openProjectFile?(projectId: string, path: string): Promise<void>
+	/** Shows a file in the system's file manager. */
+	showProjectFile?(projectId: string, path: string): Promise<void>
+	/** Renames a file or folder in place; answers the new relative path. */
+	renameProjectFile?(projectId: string, path: string, name: string): Promise<string>
+	/** Moves a file or folder to the system trash. */
+	deleteProjectFile?(projectId: string, path: string): Promise<void>
 	/** The project's AGENTS.md as the Memory section edits it. */
 	projectInstructions?(projectId: string): Promise<ProjectInstructionsView>
 	saveProjectInstructions?(

@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
 
 const T = 60000;
 const SIZES = [
@@ -120,7 +120,7 @@ const MENUS = {
 		popup: ".conversation-actions-popup",
 		rows: ".conversation-actions-item",
 		trigger: null,
-		open: (p) => p.locator("li[data-thread-item]").first().click({ button: "right" }),
+		open: (p) => p.locator(CONVERSATION_ITEM).first().click({ button: "right" }),
 	},
 };
 

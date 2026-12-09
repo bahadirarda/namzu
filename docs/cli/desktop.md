@@ -1323,6 +1323,30 @@ of a project with no folder says "<project> · No folder" (not "This computer");
 project are Research a topic, Draft a document and Plan a task. The Environment page says "No folder yet." for
 its folder list.
 
+#### Project storage (the Context tab)
+
+A project record carries a `kind`: `folder` (work in a folder the person chose) or `project` (made without a
+folder, working in its own files folder); a record without one reads as `folder` and no file is rewritten. For a
+`project` the side panel's **Context** tab shows the files folder (`src/main/project-files-store.ts`, panel in
+`src/renderer/project-files.tsx`; a folder project's Context is unchanged):
+
+- **Instructions** card on top, without a file name: the first lines, **Edit**, a 16,000 character limit, and
+  "Tell Namzu how to work in this project" when empty. The text is the folder's `AGENTS.md`, which is not listed as a row.
+- **All files**: a tree of the files folder (hidden names and the instructions file left out, at most 5,000 entries),
+  a **+** menu (**Upload files**, **Upload folder**, **New folder**; the dialogs run in the main process and copy) and a name
+  search. Dropping files or folders on the panel copies them the same way; a file dragged from another app that has no
+  path is read as bytes (up to 32 MB, larger ones are named and refused). A row opens with the system; its menu has
+  **Show in folder**, **Rename** and **Delete** (asks first, moves to the trash).
+- Every path is resolved inside the files folder: a name with a slash or `..`, an absolute path, or a symlink that
+  points out is refused in words. A name that exists is not overwritten ("“x” already exists here."). A file over
+  512 MB asks before it is copied (`PROJECT_FILE_LARGE_BYTES`); a folder of more than 20,000 files is refused.
+- An empty folder shows a drop zone ("Files here are used in every thread") with **Upload files**.
+- **Project storage** at the bottom: bytes used by the folder (a bounded walk of 1.5 s, shown as "at least" when cut short)
+  and free space on its volume (`fs.statfs`), for example "2.1 MB used · 412 GB free", with a thin bar.
+- Memory and **Folders Namzu can use** (with **Give access to a folder**) follow below.
+
+Proof: `project-files-store.test.ts`, `project-files-model.test.ts`, `e2e/project-files.test.mjs`.
+
 The project list is the **project record**, `project-records.json` in the profile folder; see
 [Project and session state](project-state.md#the-project-record). A removed project leaves the record; its
 files folder stays on disk.
@@ -4891,12 +4915,12 @@ The model is told so in one line of its environment facts, in a Desktop conversa
 
 A command the agent starts in the background, and a monitor it starts to watch a command's output, are tasks of the conversation. They have their own pane (`background-tasks-pane.tsx`), the fifth kind of [the pane grid](#the-pane-grid) beside Terminal, Changes, Browser and Files, so it docks, stacks, resizes and maximises like them.
 
-- **Opening it.** The Background tasks button (a list icon with the number of tasks that run, `data-pane-button="tasks"`) sits after Files in the top bar. It is drawn only while the conversation has tasks or the pane is open, and it has no keyboard shortcut. The composer's button, the Session panel's rows and a command row's "See it" open the same pane. The pane's width and place are the grid's; whether it is open is the grid's choice, kept with the other panes.
-- **Header.** The title "Background tasks" and a ghost icon button "Clear finished tasks", disabled while nothing has finished. Clearing hides the finished tasks from this conversation's lists (the pane, the Session panel, the composer button); it deletes nothing, and a task that runs again is shown again. The cleared ids and whether Finished is open are kept per conversation (`namzu.background-tasks.1.<conversation>`, at most 100 ids, forgotten with the conversation).
+- **Opening it.** The Background tasks button (a list icon with the number of tasks that run, `data-pane-button="tasks"`) sits after Files in the top bar. It is drawn only while the conversation has tasks or the pane is open, and it has no keyboard shortcut. The Session panel's rows and a command row's action in the conversation open the same pane. The pane's width and place are the grid's; whether it is open is the grid's choice, kept with the other panes.
+- **Header.** The title "Background tasks" and a ghost icon button "Clear finished tasks", disabled while nothing has finished. Clearing hides the finished tasks from this conversation's lists (the pane and the Session panel); it deletes nothing, and a task that runs again is shown again. The cleared ids and whether Finished is open are kept per conversation (`namzu.background-tasks.1.<conversation>`, at most 100 ids, forgotten with the conversation).
 - **Sections.** "Running" with its count, oldest first, and "Finished" with its count, newest first. Finished is a folded section: it opens by itself only while nothing runs, and the person's choice is remembered for the conversation. With nothing to show the pane reads "Background tasks appear here" under a list icon.
 - **A row** is 28 px: a kind icon (a terminal for a command, an eye for a monitor), the title (the command, or "Monitoring: <what it watches>"), a caret that opens the output, then on the right the state and the time, then Stop on a running task. While it runs the time is the elapsed time in tabular figures (a monitor also says "Watching"); a task that ended says how long it took, with a word only when the ending is worth one: **Failed** in the error colour (a non-zero exit), **Stopped**, and for a monitor **Ran out of time** or **Too much output**. A task whose stop was asked for and not confirmed says **Needs attention** and keeps its Stop button as "Retry stop"; while a stop is on its way the row says **Stopping…**. Stop is a ghost icon-only button named "Stop <title>".
 - **The output** opens under the row: `$ <command>` first, then the end of what the task printed, in the code size, at most 200 px tall and scrolling inside itself. The window reads the last 64 KB and shows at most 8000 characters from a whole line, with "(Earlier output not shown)" above when there is more. It reads at once and then again while the row is open and the task runs: every 2 s, every 5 s once the output is over 128 KB and every 10 s over 512 KB (`pollIntervalMs`), and once more after the task ends. It follows the end of the output unless the person scrolled up more than 16 px. Fallback words: "Loading output…", "No output yet" and "Output unavailable" (a failed read, tried again every 10 s). The engine keeps at most 1 MiB of a task's output, so the window never meets a size it cannot show; the whole 1 MiB is read on each poll and cut to 64 KB in the main process. A conversation reads its task list once when it opens, so the Tasks button is there after a restart even when no pane is open. A fifth pane opened with four already in the grid takes the place of the bottom pane of the last column, so a reload shows what was drawn.
-- **The composer's button** reads "N running task(s)" while any runs and "N task(s) finished" when none does, is pressed while the pane is open, and opens it. Desktop says "task" everywhere the earlier build said "shell".
+- **Nothing under the composer.** The composer footer carries no count of running or finished tasks; the top bar's Background tasks button and the Session panel's line are where they are counted. A background command's line in the conversation (**View live output**, **Open** or **See it**) opens this pane at that task. Desktop says "task" everywhere the earlier build said "shell".
 - **The transcript.** A command that went to the background says what its task is doing now: "Running in background", "Finished in background", "Failed in background" (error colour) or "Stopped in background"; "Started in background" while the list is not known or the task is gone. When the command's own time limit moved it, a second line says "Moved to the background after its time limit of 2m 0s". The row's "See it" opens the pane at that task. The row finds its task by the job id the call's facts carry (`jobId`, and `timeLimitMs`).
 - **Where the data comes from.** The window reads the conversation's jobs every 2 s while something shows them: the Session panel or this pane is open, the conversation has started a background command, or the engine says one runs. A job row carries `completedAt` (epoch milliseconds, from the engine's `exitedAt`; absent while it runs and from an older engine), and `readJob` answers the last 64 KB with `size`, the bytes the engine holds. Background agents, workflows and loops are not in the engine's job list and so are not in the pane.
 
@@ -5866,7 +5890,7 @@ Under the box, outside it, as wide as it and about 6 px below, is **one row of t
 fill. At the left: on the home screen "*project* · This computer" (it opens one menu: the project list, with search,
 new project, an existing folder, no project, and under it the computer the work runs on; there is one computer
 to choose, so it is shown as the one checked choice), then the **permission mode** ("Ask first" and the others, the same
-menu), then the background-tasks button and the pull request chip when they have something to say. At the right: the
+menu), then the pull request chip when it has something to say. At the right: the
 **model** (with the effort as before, the same popup) and the **context read-out**, a pie with the share and the cost
 ("14% · $0.06", hover for the token counts; amber at 75% and red at 90%). Chevrons are not drawn at rest but their room is
 kept, so nothing in the row moves when the pointer arrives; Full access keeps its warning mark and colour. After the
@@ -5948,7 +5972,7 @@ and nothing the model said about its action.
   command, or the message).
 - **The composer is a 40 px bar** while a decision waits: an amber dot, "Waiting for you. A message here closes the request.",
   the attach **+** and the permission word, and **Stop** as the quiet square it always is (no fill, an 8 percent fill under the pointer). The model
-  word, the context ring, the microphone, the tasks button and the pull request chip are not drawn until the
+  word, the context ring, the microphone and the pull request chip are not drawn until the
   card is answered (the model cannot change while a reply runs). Typing in the bar is what it always was: Enter
   sends the text to the running reply and Ctrl+Enter or Tab holds it for after it. Enter closes the card
   instead of leaving it open beside the reply: the agent takes the request back (`$/cancel_request`), the card

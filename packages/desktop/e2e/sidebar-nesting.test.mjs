@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(pictureDir(process.env.SHOTS, join(tmpdir(), "sidebar-nesting")));
@@ -116,7 +116,7 @@ test(
 				w.page.getByText("Reply.", { exact: true }).first(),
 			).toBeVisible({ timeout: T });
 			const first = w.page.locator(GROUP).first();
-			await expect(first.locator("li[data-thread-item]")).toHaveCount(1, {
+			await expect(first.locator(CONVERSATION_ITEM)).toHaveCount(1, {
 				timeout: T,
 			});
 			// A second conversation started from the project's own "New conversation".
@@ -125,7 +125,7 @@ test(
 				.first()
 				.click();
 			await send(w, "chat two");
-			await expect(first.locator("li[data-thread-item]")).toHaveCount(2, {
+			await expect(first.locator(CONVERSATION_ITEM)).toHaveCount(2, {
 				timeout: T,
 			});
 			// Recents holds nothing the project's list already shows.
@@ -138,10 +138,10 @@ test(
 			await shoot(w, "2-empty-project-added");
 			// A conversation started while another project is the open one lands under that one.
 			await send(w, "chat three");
-			await expect(empty.locator("li[data-thread-item]")).toHaveCount(1, {
+			await expect(empty.locator(CONVERSATION_ITEM)).toHaveCount(1, {
 				timeout: T,
 			});
-			await expect(first.locator("li[data-thread-item]")).toHaveCount(2);
+			await expect(first.locator(CONVERSATION_ITEM)).toHaveCount(2);
 			const more = await addProject(w, "thirdfolder");
 			await addProject(w, "fourthfolder");
 			await shoot(w, "3-many-projects");
@@ -162,7 +162,7 @@ test(
 			if (!process.env.BEFORE) {
 				const name = await textLeft(first.locator(".project-row"));
 				const rows = first.locator(
-					"li[data-thread-item] .conversation-row-title",
+					`${CONVERSATION_ITEM} .conversation-row-title`,
 				);
 				for (let i = 0; i < 2; i++) {
 					const title = await textLeft(rows.nth(i));
@@ -175,7 +175,7 @@ test(
 						`title ${i} is inset by ${title - name}px, not adrift`,
 					);
 				}
-				const geometry = await first.evaluate((el) => {
+				const geometry = await first.evaluate((el, item) => {
 					const folder = el
 						.querySelector(".sidebar-project-folder")
 						.getBoundingClientRect();
@@ -184,7 +184,7 @@ test(
 						.getBoundingClientRect();
 					const line = el.querySelector(".sidebar-project-list");
 					const rowBox = el
-						.querySelector("li[data-thread-item]")
+						.querySelector(item)
 						.getBoundingClientRect();
 					return {
 						folderCx: folder.left + folder.width / 2,
@@ -193,7 +193,7 @@ test(
 						rowHeight: rowBox.height,
 						panelLeft: panel.left,
 					};
-				});
+				}, CONVERSATION_ITEM);
 				assert.ok(
 					Math.abs(geometry.lineX + 0.5 - geometry.folderCx) <= 1,
 					`the guide line runs from the folder's centre (${geometry.lineX} vs ${geometry.folderCx})`,

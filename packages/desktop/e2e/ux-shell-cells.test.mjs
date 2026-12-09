@@ -89,8 +89,9 @@ test("commands show their output, how they ended once, and background ones say s
 		assert.equal((await bad.innerText()).match(/Exit code 3/g)?.length, 1);
 		assert.ok(!(await bad.innerText()).includes("Didn’t finish"), "the code is its own line, not a second note");
 		assert.ok(!(await bad.innerText()).includes("failed (exit"), "the headline does not repeat the failure");
-		await expect(await opened(row(w, "Ran true"))).toContainText("(No output)");
-		const background = row(w, "sleep 300");
+		// A command step reads "Ran a command" with the command under it, so the step is found by that command.
+		await expect(await opened(row(w, /true/))).toContainText("(No output)");
+		const background = row(w, "Running in background");
 		await expect(background).toContainText("Running in background");
 		// A background job's output is one action on its row, in the pane that lists the tasks.
 		await background.getByRole("button", { name: "View live output" }).click();
