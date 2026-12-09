@@ -79,4 +79,20 @@ describe('a command description in the tense of its row', () => {
 		expect(inflectCommandTitle('Testlerin durumu', 'done')).toBe('Testlerin durumu')
 		expect(inflectCommandTitle('çalıştır', 'done')).toBe('çalıştır')
 	})
+
+	it('spells verbs that double their last letter and leaves noun phrases and mixed clauses sensible', () => {
+		expect(inflectCommandTitle('Format the disk', 'done')).toBe('Formatted the disk')
+		expect(inflectCommandTitle('Debug the server', 'running')).toBe('Debugging the server')
+		expect(inflectCommandTitle('Tag the release', 'done')).toBe('Tagged the release')
+		expect(inflectCommandTitle('Test results summary', 'done')).toBe('Test results summary')
+		expect(inflectCommandTitle('Stop the server then start it', 'running')).toBe(
+			'Stopping the server then starting it',
+		)
+	})
+
+	it('passes control characters and odd text through untouched', () => {
+		expect(inflectCommandTitle('Run\u001b[31m the tests', 'done')).toBe('Run\u001b[31m the tests')
+		expect(inflectCommandTitle('   ', 'running')).toBe('   ')
+		expect(inflectCommandTitle('Ran the tests', 'done')).toBe('Ran the tests')
+	})
 })

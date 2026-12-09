@@ -54,6 +54,10 @@ const DOUBLING = new Set([
 	'wrap',
 	'plug',
 	'tap',
+	'format',
+	'debug',
+	'tag',
+	'sum',
 ])
 
 // Verbs that read as plain verbs at the start of a description. A word that is as often a noun
@@ -84,6 +88,11 @@ const DETERMINERS = new Set(
 )
 
 // What follows a verb after "and" when it starts a new sentence ("... and tests fail").
+// A noun that follows a word that is as often a noun ("test results", "build output").
+const NOUN_AFTER = new Set(
+	'result results summary output coverage report reports status log logs'.split(' '),
+)
+
 const CLAUSE_WORDS = new Set([
 	'is',
 	'are',
@@ -130,8 +139,10 @@ function inflectWord(word: string, tense: CommandTense): string {
 		: form
 }
 
-function isSecondVerb(verb: string, after: string | undefined): boolean {
+function isSecondVerb(joiner: string, verb: string, after: string | undefined): boolean {
 	const lower = verb.toLowerCase()
+	// "then" starts the next step: a listed verb there is a verb ("then start it").
+	if (joiner === 'then') return VERBS.has(lower)
 	const next = after?.trim().toLowerCase() ?? ''
 	if (!VERBS.has(lower) || CLAUSE_WORDS.has(next)) return false
 	return !AMBIGUOUS.has(lower) || DETERMINERS.has(next)
@@ -144,11 +155,14 @@ function english(text: string, tense: CommandTense): string | undefined {
 	let rest = match?.[2] ?? ''
 	// "the list of ...": the first word is a noun there.
 	if (/^\s+of\b/iu.test(rest)) return undefined
+	// "test results summary": a word that is as often a noun, followed by a noun, is a noun phrase.
+	const next = /^\s+([A-Za-z]+)/u.exec(rest)?.[1]?.toLowerCase()
+	if (AMBIGUOUS.has(first.toLowerCase()) && next && NOUN_AFTER.has(next)) return undefined
 	// A second verb after "and" or "then" is inflected too, unless a clause follows it.
 	rest = rest.replace(
 		/\b(and|then)\s+([A-Za-z]+)(?=(\s+[A-Za-z]+)?)/u,
 		(whole, joiner: string, verb: string, after?: string) =>
-			isSecondVerb(verb, after) ? `${joiner} ${inflectWord(verb, tense)}` : whole,
+			isSecondVerb(joiner, verb, after) ? `${joiner} ${inflectWord(verb, tense)}` : whole,
 	)
 	return `${inflectWord(first, tense)}${rest}`
 }

@@ -585,8 +585,8 @@ function commandRow(
 			? clip(
 					inflectCommandTitle(
 						description?.replace(/\s+/g, ' ').trim() ?? '',
-						// A stopped step is neither: the order stays as written.
-						stopped ? 'infinitive' : finished ? 'done' : 'running',
+						// A stopped or failed step did not do it: the order stays as written.
+						stopped || state === 'failed' ? 'infinitive' : finished ? 'done' : 'running',
 					),
 					120,
 				)
