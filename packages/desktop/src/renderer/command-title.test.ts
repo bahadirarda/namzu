@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { inflectCommandTitle } from './command-title.js'
+import { commandTitle, inflectCommandTitle } from './command-title.js'
 
 describe('a command description in the tense of its row', () => {
 	it('says what is happening while it runs and what happened once it ran', () => {
@@ -94,5 +94,32 @@ describe('a command description in the tense of its row', () => {
 		expect(inflectCommandTitle('Run\u001b[31m the tests', 'done')).toBe('Run\u001b[31m the tests')
 		expect(inflectCommandTitle('   ', 'running')).toBe('   ')
 		expect(inflectCommandTitle('Ran the tests', 'done')).toBe('Ran the tests')
+	})
+
+	it('says where the verb is: the first word in English, the last word in Turkish, none when unknown', () => {
+		const spanOf = (text: string, tense: 'running' | 'done' | 'infinitive') => {
+			const title = commandTitle(text, tense)
+			return title.verb ? title.text.slice(title.verb.start, title.verb.end) : null
+		}
+		expect(spanOf('Run the tests', 'done')).toBe('Ran')
+		expect(spanOf('Run the tests', 'running')).toBe('Running')
+		expect(spanOf('Count lines and show totals', 'done')).toBe('Counted')
+		expect(spanOf('Testleri çalıştır', 'done')).toBe('çalıştırdı')
+		expect(spanOf('Testleri çalıştır', 'running')).toBe('çalıştırıyor')
+		expect(spanOf('Syntax-check the package a source file', 'done')).toBeNull()
+		expect(spanOf('Test results summary', 'done')).toBeNull()
+		expect(spanOf('Testlerin durumu', 'done')).toBeNull()
+		expect(spanOf('', 'done')).toBeNull()
+	})
+
+	it('still finds the verb when the order stays as written', () => {
+		const english = commandTitle('Run the tests', 'infinitive')
+		expect(english).toEqual({ text: 'Run the tests', verb: { start: 0, end: 3 } })
+		const turkish = commandTitle('Testleri çalıştır', 'infinitive')
+		expect(turkish).toEqual({ text: 'Testleri çalıştır', verb: { start: 9, end: 17 } })
+		expect(commandTitle('Syntax-check it', 'infinitive')).toEqual({
+			text: 'Syntax-check it',
+			verb: null,
+		})
 	})
 })

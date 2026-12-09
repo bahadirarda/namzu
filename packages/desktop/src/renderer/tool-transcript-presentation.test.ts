@@ -728,3 +728,31 @@ describe('plain row titles', () => {
 		expect(row?.tooltip).toContain('git status --porcelain')
 	})
 })
+
+describe('where a command title puts its verb', () => {
+	function shellRow(description: string, status: 'pending' | 'completed' | 'failed') {
+		const view = { kind: 'terminal', command: 'echo x', output: '' } as const
+		let thread = start(view, 'bash')
+		if (status !== 'pending') thread = result(thread, view, status, 'bash')
+		thread.tools[key] = {
+			...thread.tools[key]!,
+			facts: { kind: 'command', command: 'echo x', description },
+		}
+		return toolTranscriptPresentation(thread, key)
+	}
+	const muted = (row: ReturnType<typeof shellRow>) =>
+		row?.verb && row.main ? row.main.slice(row.verb.start, row.verb.end) : null
+
+	it('mutes the first word of an English title and the last of a Turkish one', () => {
+		expect(muted(shellRow('Run the tests', 'completed'))).toBe('Ran')
+		expect(muted(shellRow('Run the tests', 'pending'))).toBe('Running')
+		expect(muted(shellRow('Testleri çalıştır', 'completed'))).toBe('çalıştırdı')
+	})
+
+	it('mutes nothing when no verb is known, and the failed order keeps its verb', () => {
+		const unknown = shellRow('Syntax-check the package a source file', 'completed')
+		expect(unknown?.verb).toBeNull()
+		expect(unknown?.main).toBe('Syntax-check the package a source file')
+		expect(muted(shellRow('Run the tests', 'failed'))).toBe('Run')
+	})
+})

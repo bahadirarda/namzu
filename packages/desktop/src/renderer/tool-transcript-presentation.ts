@@ -4,7 +4,7 @@ import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type { ProjectedToolCall, ThreadState } from '../shared/projection.js'
 import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
-import { inflectCommandTitle } from './command-title.js'
+import { commandTitle } from './command-title.js'
 import type { ShellCellData } from './shell-cell.js'
 import { humanBytes } from './tool-output.js'
 import { baseName } from './turn-changes.js'
@@ -83,6 +83,8 @@ export interface ToolTranscriptPresentation {
 	tail?: string
 	/** A command shown as code beside the plain verb when the model gave no description. */
 	meta?: string
+	/** Where the verb is in `main`, for the row to mute; `null` when none is known; absent: the first word. */
+	verb?: { start: number; end: number } | null
 	/** Lines added and removed by an edit or a created file. */
 	stats?: { added: number; removed: number }
 	/** What the row opens to, instead of `detailView`, when the tool reported typed facts. */
@@ -546,6 +548,8 @@ export interface FactsRow {
 	tail?: string
 	/** The command beside a plain verb when the model gave no description; drawn as code. */
 	meta?: string
+	/** See `ToolTranscriptPresentation.verb`. */
+	verb?: { start: number; end: number } | null
 	tooltip?: string
 	body?: ToolBody
 	stats?: { added: number; removed: number }
@@ -580,17 +584,23 @@ function commandRow(
 	// A step is titled with what the model said it is for, while it runs as well as after: the live
 	// line and the group's rows name it, never its raw command. A request waiting for an answer keeps
 	// the command, because that is what the person is deciding on.
-	const named =
+	const titled =
 		finished || state === 'running' || stopped
-			? clip(
-					inflectCommandTitle(
-						description?.replace(/\s+/g, ' ').trim() ?? '',
-						// A stopped or failed step did not do it: the order stays as written.
-						stopped || state === 'failed' ? 'infinitive' : finished ? 'done' : 'running',
-					),
-					120,
+			? commandTitle(
+					description?.replace(/\s+/g, ' ').trim() ?? '',
+					// A stopped or failed step did not do it: the order stays as written.
+					stopped || state === 'failed' ? 'infinitive' : finished ? 'done' : 'running',
 				)
-			: ''
+			: undefined
+	const named = titled ? clip(titled.text, 120) : ''
+	const verb =
+		named && titled?.verb
+			? titled.verb.start < named.length
+				? { start: titled.verb.start, end: Math.min(titled.verb.end, named.length) }
+				: null
+			: named
+				? null
+				: undefined
 	// Without a name from the model the headline is a plain verb; the command itself is in the opened
 	// step and the tooltip. Only a request waiting for an answer shows it, because that is what is decided on.
 	const waitingOn = shown && state === 'waiting'
@@ -615,6 +625,7 @@ function commandRow(
 		main,
 		kind: 'command',
 		...(meta ? { meta } : {}),
+		...(verb !== undefined ? { verb } : {}),
 		...(tail ? { tail } : {}),
 		...(command?.trim() ? { tooltip: clip(command.trim(), 1000) } : {}),
 		...(body ? { body } : {}),
@@ -1140,6 +1151,7 @@ export function toolTranscriptPresentation(
 	let main: string | undefined
 	let tail: string | undefined
 	let meta: string | undefined
+	let verb: { start: number; end: number } | null | undefined
 	let body: ToolBody | undefined
 	let shell: ShellCellData | undefined
 	let stats: { added: number; removed: number } | undefined
@@ -1250,6 +1262,7 @@ export function toolTranscriptPresentation(
 		main = typed.main
 		tail = typed.tail
 		meta = typed.meta
+		verb = typed.verb
 		tooltip = typed.tooltip
 		body = typed.body
 		shell = typed.shell
@@ -1303,6 +1316,7 @@ export function toolTranscriptPresentation(
 			label = row.label
 			main = row.main
 			meta = row.meta
+			verb = row.verb
 			tooltip = row.tooltip
 			reason = row.reason
 		}
@@ -1337,8 +1351,9 @@ export function toolTranscriptPresentation(
 		...(skill ? { skill } : {}),
 		...(lead ? { lead } : {}),
 		...(file ? { file } : {}),
-		...(main !== undefined && (tail || meta) ? { main } : {}),
+		...(main !== undefined && (tail || meta || verb !== undefined) ? { main } : {}),
 		...(meta ? { meta } : {}),
+		...(verb !== undefined ? { verb } : {}),
 		...(tail ? { tail } : {}),
 		...(stats ? { stats } : {}),
 		...(body ? { body } : {}),

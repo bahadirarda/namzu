@@ -8,6 +8,12 @@
 
 export type CommandTense = 'running' | 'done' | 'infinitive'
 
+/** A title and the span of its verb (`end` exclusive), or `null` when no word in it is known to be one. */
+export interface CommandTitle {
+	text: string
+	verb: { start: number; end: number } | null
+}
+
 // Past forms that are not "stem + ed".
 const IRREGULAR_PAST: Record<string, string> = {
 	run: 'ran',
@@ -132,6 +138,7 @@ function past(verb: string): string {
 }
 
 function inflectWord(word: string, tense: CommandTense): string {
+	if (tense === 'infinitive') return word
 	const lower = word.toLowerCase()
 	const form = tense === 'running' ? ing(lower) : past(lower)
 	return word[0] === word[0]?.toUpperCase() && word[0] !== word[0]?.toLowerCase()
@@ -148,7 +155,7 @@ function isSecondVerb(joiner: string, verb: string, after: string | undefined): 
 	return !AMBIGUOUS.has(lower) || DETERMINERS.has(next)
 }
 
-function english(text: string, tense: CommandTense): string | undefined {
+function english(text: string, tense: CommandTense): CommandTitle | undefined {
 	const match = /^([A-Za-z]+)(\s.*)?$/su.exec(text)
 	const first = match?.[1]
 	if (!first || !VERBS.has(first.toLowerCase())) return undefined
@@ -164,7 +171,8 @@ function english(text: string, tense: CommandTense): string | undefined {
 		(whole, joiner: string, verb: string, after?: string) =>
 			isSecondVerb(joiner, verb, after) ? `${joiner} ${inflectWord(verb, tense)}` : whole,
 	)
-	return `${inflectWord(first, tense)}${rest}`
+	const head = inflectWord(first, tense)
+	return { text: `${head}${rest}`, verb: { start: 0, end: head.length } }
 }
 
 // Turkish verbs with a regular stem; the description's last word is the stem (the order form).
@@ -197,7 +205,7 @@ function turkishTense(stem: string, tense: CommandTense): string {
 	return `${stem}${voiceless ? 't' : 'd'}${turkishFour(stem)}`
 }
 
-function turkish(text: string, tense: CommandTense): string | undefined {
+function turkish(text: string, tense: CommandTense): CommandTitle | undefined {
 	const match = /^(.*?)([\p{L}]+)$/su.exec(text)
 	const stem = match?.[2]
 	if (!stem || !match) return undefined
@@ -205,14 +213,24 @@ function turkish(text: string, tense: CommandTense): string | undefined {
 	if (!TURKISH_STEMS.has(lower)) return undefined
 	// Only a description that is more than the bare verb: the object comes first in Turkish.
 	if (!match[1]?.trim()) return undefined
-	return `${match[1]}${turkishTense(lower, tense)}`
+	const head = tense === 'infinitive' ? stem : turkishTense(lower, tense)
+	return {
+		text: `${match[1]}${head}`,
+		verb: { start: match[1].length, end: match[1].length + head.length },
+	}
 }
 
 /**
- * `text` in the tense of the row: "Run the tests" becomes "Running the tests" or "Ran the tests".
- * Text that does not start with a listed verb comes back as written.
+ * `text` in the tense of the row, and where its verb is: "Run the tests" becomes "Ran the tests"
+ * with the verb at 0-3, "Testleri çalıştır" becomes "Testleri çalıştırdı" with the verb at the end.
+ * Text that does not start with a listed verb (and does not end in a listed Turkish one) comes back
+ * as written with `verb: null`, because no word in it is known to be the verb.
  */
+export function commandTitle(text: string, tense: CommandTense): CommandTitle {
+	return english(text, tense) ?? turkish(text, tense) ?? { text, verb: null }
+}
+
+/** `text` in the tense of the row; see `commandTitle`. */
 export function inflectCommandTitle(text: string, tense: CommandTense): string {
-	if (tense === 'infinitive') return text
-	return english(text, tense) ?? turkish(text, tense) ?? text
+	return commandTitle(text, tense).text
 }

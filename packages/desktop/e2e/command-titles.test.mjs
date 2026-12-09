@@ -101,6 +101,15 @@ flow(
 		]) {
 			await expect(w.page.getByText(title, { exact: true }).first()).toBeVisible({ timeout: T })
 		}
+		// The muted part is the verb: the first word, the Turkish title's last word, and nothing where no verb is known.
+		const muted = async (title) => {
+			const main = w.page.locator('.tool-main', { hasText: title }).first()
+			return main.locator('.tool-verb').allTextContents()
+		}
+		assert.deepEqual(await muted('Ran package b tests'), ['Ran'])
+		assert.deepEqual(await muted('Testleri çalıştırdı'), ['çalıştırdı'])
+		assert.deepEqual(await muted('Syntax-check the package a source file'), [])
+		assert.deepEqual(await muted('Counted lines and showed totals'), ['Counted'])
 		await shot(w, 'command-titles-done')
 	},
 )
