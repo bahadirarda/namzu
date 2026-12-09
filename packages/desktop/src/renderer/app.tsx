@@ -294,7 +294,7 @@ import {
 	outputToOpen,
 } from './outputs-model.js'
 import { OverviewHeaderChip } from './overview-header-chip.js'
-import { useOverviewOn, useOverviewSetting } from './overview-setting.js'
+import { overviewKnown, useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalBar } from './pal-bar.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
 import { PalCommunicationDialog, type PalSettingsTab } from './pal-communication-dialog.js'
@@ -1419,6 +1419,7 @@ export function App({
 	const conversation = conversations.find((item) => item.id === sessionId)
 	// The Overview of a project: with the setting on it gets the Threads and Context panel.
 	const overviewOn = useOverviewOn()
+	const chatProject = projects.find((item) => item.id === conversation?.projectId)
 	const overviewHere = overviewOn && conversation?.overview === true && Boolean(api.listAgents)
 	const [overviewTab, setOverviewTab] = useState<{ tab: 'threads' | 'context'; nonce: number }>({
 		tab: 'threads',
@@ -2190,6 +2191,9 @@ export function App({
 			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
+	// In a project made in the app a thread opens in the main area, with a way back to the chat, and the
+	// panel stays where it is; everywhere else a thread opens in the side area as before.
+	const threadInMain = Boolean(openedAgent) && overviewHere && chatProject?.kind === 'project'
 	// The session panel reads the project's tool servers only while it is open.
 	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
 	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
@@ -4203,7 +4207,11 @@ export function App({
 	>(async () => {})
 	const landingTarget = useCallback(
 		async (item: ProjectView, overview: boolean): Promise<string> => {
-			if (overview && overviewOnRef.current && api.openOverview && item.trusted) {
+			// A project made in the app opens on its own chat, and a new folder on its Overview, while the Overview is on.
+			const chat =
+				(overview && overviewOnRef.current) ||
+				(item.kind === 'project' && (overviewOnRef.current || !overviewKnown()))
+			if (chat && api.openOverview && item.trusted) {
 				try {
 					const view = await makeOverviewRef.current(item.id)
 					overviewLanded.current = view
@@ -4425,6 +4433,15 @@ export function App({
 	const selectProject = async (id: string) => {
 		const item = projects.find((item) => item.id === id)
 		if (!item || context.current.frozen) return
+		// A project made in the app opens on its own chat, with its panel beside it.
+		if (
+			item.kind === 'project' &&
+			api.openOverview &&
+			(overviewOnRef.current || !overviewKnown())
+		) {
+			await openOverview(id)
+			return
+		}
 		abandonTabRestore()
 		const generation = ++navigation.current
 		setLoading(true)
@@ -10545,6 +10562,7 @@ export function App({
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
 						data-empty={!pal && !historyPending && thread.messages.length === 0}
+						data-thread-open={threadInMain || undefined}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
 						{palContextProps && !computerPage && palProfileOpen && (
@@ -11153,6 +11171,25 @@ export function App({
 						</div>
 					</div>
 				)}
+				{threadInMain && openedAgent && (
+					<section className="project-thread-main" aria-label="Thread" data-project-thread-main>
+						<SubagentPane
+							key={openedAgent.child}
+							title={openedAgent.label}
+							read={readDelegation}
+							send={sendToAgent}
+							close={() => setAgentPane(undefined)}
+							back={() => setAgentPane(undefined)}
+							backLabel="Back to the project chat"
+							choices={agentChoices}
+							activeChild={openedAgent.child}
+							onChoose={(child) => {
+								const row = agentChoices.find((choice) => choice.child === child)
+								setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
+							}}
+						/>
+					</section>
+				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
 						load={() =>
@@ -11180,10 +11217,10 @@ export function App({
 						onHide={closeDetails}
 						onClosed={focusPaneButton}
 						onCloseSession={() =>
-							openedAgent ? setAgentPane(undefined) : setSessionPanelOpen(false)
+							openedAgent && !threadInMain ? setAgentPane(undefined) : setSessionPanelOpen(false)
 						}
 						session={
-							openedAgent ? (
+							openedAgent && !threadInMain ? (
 								<SubagentPane
 									key={openedAgent.child}
 									title={openedAgent.label}
@@ -11207,6 +11244,8 @@ export function App({
 									project={project}
 									overviewId={sessionId}
 									initialTab={overviewTab.tab}
+									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
+									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									onClose={() => setSessionPanelOpen(false)}
 									onOpenThread={(child, label) => setAgentPane({ owner: sessionId, child, label })}
 								/>

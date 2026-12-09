@@ -97,12 +97,11 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 	try {
 		await launch(w);
 		await createFolderless(w, "Garden");
-		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 		const group = w.page.locator("[data-project-group]").first();
-		// A new project connects its engine after its row appears; one click on the Overview row waits for the
-		// connection and opens it.
-		await group.getByRole("button", { name: "Overview", exact: true }).click();
+		// A project made in the app opens on its own chat, with its panel beside it: no Overview row, no click.
+		await expect(group.getByRole("button", { name: "Overview", exact: true })).toHaveCount(0);
 		await expect(w.page.locator("[data-overview-greeting]")).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-project-threads-panel]")).toBeVisible({ timeout: T });
 		const panel = w.page.locator("[data-project-threads-panel]");
 		const composer = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(composer).toBeEnabled({ timeout: T });
@@ -139,21 +138,27 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await expect(panel.locator('[data-thread-group="done"]')).toContainText("Done · 2");
 		await expect(panel.locator("[data-threads-foot]")).toHaveText("1 running");
 		// The project's row says how many run.
-		await expect(group.getByRole("button", { name: "Overview", exact: true })).toContainText("1 running", { timeout: T });
+		await expect(group.locator("[data-project-running]")).toHaveText("1 running", { timeout: T });
 		await shot(w, "2-three-threads");
 
-		// A thread opens in the side panel with its own transcript; the Threads tab is one click back.
+		// A thread opens in the main area with its own transcript and a way back; the panel stays where it is.
 		await card("Weed the beds").getByRole("button", { name: "Open thread Weed the beds" }).click();
-		await expect(w.page.getByText("Weeding thread brief", { exact: false }).first()).toBeVisible({ timeout: T });
+		const main = w.page.locator("[data-project-thread-main]");
+		await expect(main.getByText("Weeding thread brief", { exact: false }).first()).toBeVisible({ timeout: T });
+		await expect(panel).toBeVisible();
+		// Threads never enter the sidebar.
+		await expect(w.page.locator("aside.sidebar").getByText("Weed the beds")).toHaveCount(0);
 		await shot(w, "3-thread-open");
-		await w.page.getByRole("button", { name: /Back|Close/ }).first().click();
+		await main.getByRole("button", { name: "Back to the project chat" }).click();
+		await expect(main).toHaveCount(0);
+		await expect(w.page.getByText("Started three threads: weeding, watering and composting.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(panel).toBeVisible({ timeout: T });
 
 		// Stopping the working one ends it: it moves to Done as Stopped and the count drops.
 		await card("Compost the clippings").getByRole("button", { name: "Stop Compost the clippings" }).click();
 		await expect(card("Compost the clippings")).toHaveAttribute("data-thread-status", "stopped", { timeout: T });
 		await expect(panel.locator("[data-threads-foot]")).toHaveText("0 running", { timeout: T });
-		await expect(group.getByRole("button", { name: "Overview", exact: true })).not.toContainText("running", { timeout: T });
+		await expect(group.locator("[data-project-running]")).toHaveCount(0, { timeout: T });
 		w.model.release("compost");
 
 		// Context, mockup 3b: the project has no folder yet.

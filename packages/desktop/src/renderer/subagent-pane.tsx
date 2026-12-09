@@ -29,6 +29,7 @@ export function SubagentPane({
 	send,
 	close,
 	back,
+	backLabel,
 	expanded,
 	onToggleExpanded,
 	choices,
@@ -41,6 +42,8 @@ export function SubagentPane({
 	send?: (message: string) => Promise<unknown>
 	close: () => void
 	back?: () => void
+	/** Words for the way back; with them the button reads as text, not as an arrow. */
+	backLabel?: string
 	expanded?: boolean
 	onToggleExpanded?: () => void
 	choices?: readonly SubagentChoice[]
@@ -129,6 +132,7 @@ export function SubagentPane({
 			submit={submit}
 			close={close}
 			back={back}
+			backLabel={backLabel}
 			expanded={expanded}
 			onToggleExpanded={onToggleExpanded}
 			choices={choices}
@@ -192,6 +196,7 @@ export function SubagentPaneView({
 	submit,
 	close,
 	back,
+	backLabel,
 	expanded,
 	onToggleExpanded,
 	choices,
@@ -208,6 +213,7 @@ export function SubagentPaneView({
 	submit: (text: string) => Promise<void>
 	close: () => void
 	back?: () => void
+	backLabel?: string
 	expanded?: boolean
 	onToggleExpanded?: () => void
 	choices?: readonly SubagentChoice[]
@@ -228,11 +234,24 @@ export function SubagentPaneView({
 	return (
 		<section className="subagent-pane" aria-label="Subagent" data-expanded={expanded || undefined}>
 			<header className="subagent-pane-header">
-				{back && (
-					<Button type="button" size="icon-xs" variant="ghost" aria-label="Back" onClick={back}>
-						<ChevronLeftIcon aria-hidden="true" />
-					</Button>
-				)}
+				{back &&
+					(backLabel ? (
+						<Button
+							type="button"
+							size="xs"
+							variant="ghost"
+							className="subagent-pane-back"
+							data-thread-back
+							onClick={back}
+						>
+							<ChevronLeftIcon aria-hidden="true" />
+							{backLabel}
+						</Button>
+					) : (
+						<Button type="button" size="icon-xs" variant="ghost" aria-label="Back" onClick={back}>
+							<ChevronLeftIcon aria-hidden="true" />
+						</Button>
+					))}
 				{others ? (
 					<div className="subagent-pane-switcher">
 						<Button
