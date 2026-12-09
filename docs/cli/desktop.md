@@ -1323,6 +1323,30 @@ of a project with no folder says "<project> · No folder" (not "This computer");
 project are Research a topic, Draft a document and Plan a task. The Environment page says "No folder yet." for
 its folder list.
 
+#### Project storage (the Context tab)
+
+A project record carries a `kind`: `folder` (work in a folder the person chose) or `project` (made without a
+folder, working in its own files folder); a record without one reads as `folder` and no file is rewritten. For a
+`project` the side panel's **Context** tab shows the files folder (`src/main/project-files-store.ts`, panel in
+`src/renderer/project-files.tsx`; a folder project's Context is unchanged):
+
+- **Instructions** card on top, without a file name: the first lines, **Edit**, a 16,000 character limit, and
+  "Tell Namzu how to work in this project" when empty. The text is the folder's `AGENTS.md`, which is not listed as a row.
+- **All files**: a tree of the files folder (hidden names and the instructions file left out, at most 5,000 entries),
+  a **+** menu (**Upload files**, **Upload folder**, **New folder**; the dialogs run in the main process and copy) and a name
+  search. Dropping files or folders on the panel copies them the same way; a file dragged from another app that has no
+  path is read as bytes (up to 32 MB, larger ones are named and refused). A row opens with the system; its menu has
+  **Show in folder**, **Rename** and **Delete** (asks first, moves to the trash).
+- Every path is resolved inside the files folder: a name with a slash or `..`, an absolute path, or a symlink that
+  points out is refused in words. A name that exists is not overwritten ("“x” already exists here."). A file over
+  512 MB asks before it is copied (`PROJECT_FILE_LARGE_BYTES`); a folder of more than 20,000 files is refused.
+- An empty folder shows a drop zone ("Files here are used in every thread") with **Upload files**.
+- **Project storage** at the bottom: bytes used by the folder (a bounded walk of 1.5 s, shown as "at least" when cut short)
+  and free space on its volume (`fs.statfs`), for example "2.1 MB used · 412 GB free", with a thin bar.
+- Memory and **Folders Namzu can use** (with **Give access to a folder**) follow below.
+
+Proof: `project-files-store.test.ts`, `project-files-model.test.ts`, `e2e/project-files.test.mjs`.
+
 The project list is the **project record**, `project-records.json` in the profile folder; see
 [Project and session state](project-state.md#the-project-record). A removed project leaves the record; its
 files folder stays on disk.

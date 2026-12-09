@@ -53,6 +53,7 @@ import type {
 	PalSubscriptionDisable,
 } from '../shared/pal-communication-protocol.js'
 import { parseArchiveProjectChatsOptions } from '../shared/project-archive-chats-protocol.js'
+import type { ProjectFilesAddRequest } from '../shared/project-files-protocol.js'
 import {
 	PROJECT_FOLDERS_LIMIT,
 	orderedFolders,
@@ -212,6 +213,15 @@ import { PalStreamProxy } from './pal-stream-proxy.js'
 import { PendingQueue } from './pending-entries.js'
 import { LegacyAccessMirror, ProjectAccess, mirrorToOlderFiles } from './project-access.js'
 import { projectDraftOwner } from './project-draft-owner.js'
+import {
+	copyIntoProject,
+	existingEntry,
+	listProjectFiles,
+	makeProjectFolder,
+	projectStorage,
+	renameProjectEntry,
+	trashProjectEntry,
+} from './project-files-store.js'
 import { setFileSortLocale } from './project-files.js'
 import { ProjectFolderStore, checkFolders } from './project-folders.js'
 import { readProjectInstructions, saveProjectInstructions } from './project-instructions-file.js'
@@ -2351,6 +2361,11 @@ function register(): void {
 		'setProjectPinned',
 		'setProjectComputer',
 		'chooseProjectFolder',
+		'addProjectFiles',
+		'confirmProjectFiles',
+		'newProjectFolder',
+		'renameProjectFile',
+		'deleteProjectFile',
 		'grantProjectFolder',
 		'allowProjectFolder',
 		'setProjectStart',
@@ -2940,6 +2955,111 @@ function register(): void {
 			throw new ExpectedHostAnswer('The instructions are not text.')
 		return saveProjectInstructions(projectFolder(id), text, revision)
 	})
+	// The files of a project made without a folder: its Context tab lists them, copies files in,
+	// opens, renames and trashes them. Every path is relative to the project's own files folder.
+	const projectFilesRoot = async (id: unknown): Promise<string> => {
+		const record = projectRecords.get(readProjectId(id))
+		if (!record?.filesFolder || projectKindOf(record) !== 'project')
+			throw new ExpectedHostAnswer('This project keeps no files of its own.')
+		await mkdir(record.filesFolder, { recursive: true, mode: 0o700 })
+		return record.filesFolder
+	}
+	// Large files wait here for the person's yes; the answer to the first call names the token.
+	const heldUploads = new Map<string, { projectId: string; into: string; paths: string[] }>()
+	// An end-to-end run (never a packaged app) names the paths each upload dialog would return, one list per call.
+	const e2eUploadPicks: string[][] = (() => {
+		const raw = !app.isPackaged ? process.env.NAMZU_E2E_PROJECT_UPLOAD_PICK : undefined
+		if (!raw) return []
+		try {
+			const parsed: unknown = JSON.parse(raw)
+			return Array.isArray(parsed)
+				? parsed.map((list) =>
+						Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string') : [],
+					)
+				: []
+		} catch {
+			return []
+		}
+	})()
+	handle('projectFiles', async (id: unknown) => listProjectFiles(await projectFilesRoot(id)))
+	handle('projectStorage', async (id: unknown) => projectStorage(await projectFilesRoot(id)))
+	handleWindow('addProjectFiles', async ({ window }, id: unknown, request: unknown) => {
+		const root = await projectFilesRoot(id)
+		const ask = request as Partial<ProjectFilesAddRequest> | null
+		if (!ask || typeof ask !== 'object' || typeof ask.into !== 'string')
+			throw new ExpectedHostAnswer('That upload could not be read.')
+		const into = ask.into
+		let paths: string[] = []
+		let blobs: { name: string; data: Uint8Array }[] = []
+		let unreadable: string[] = []
+		if (ask.from === 'dropped') {
+			paths = Array.isArray(ask.paths)
+				? ask.paths.filter((p): p is string => typeof p === 'string').slice(0, 500)
+				: []
+			blobs = Array.isArray(ask.blobs)
+				? ask.blobs
+						.filter((b) => b && typeof b.name === 'string' && b.data instanceof Uint8Array)
+						.slice(0, 500)
+				: []
+			unreadable = Array.isArray(ask.unreadable)
+				? ask.unreadable.filter((n): n is string => typeof n === 'string')
+				: []
+		} else if (ask.from === 'files' || ask.from === 'folder') {
+			const e2e = e2eUploadPicks.shift()
+			if (e2e) paths = e2e
+			else {
+				if (!window) return { added: [], copied: 0, refused: [], cancelled: true as const }
+				const answer = await dialog.showOpenDialog(window, {
+					title: ask.from === 'files' ? 'Upload files' : 'Upload a folder',
+					properties:
+						ask.from === 'files'
+							? ['openFile', 'multiSelections']
+							: ['openDirectory', 'multiSelections'],
+				})
+				if (answer.canceled || answer.filePaths.length === 0)
+					return { added: [], copied: 0, refused: [], cancelled: true as const }
+				paths = answer.filePaths
+			}
+		} else throw new ExpectedHostAnswer('That upload could not be read.')
+		const result = await copyIntoProject({ root, into, paths, blobs, allowLarge: false })
+		for (const name of unreadable)
+			result.refused.push({
+				name,
+				reason: `${name} is too large to take this way. Drag it from your file manager or use Upload files.`,
+			})
+		if (result.confirm) {
+			heldUploads.set(result.confirm.token, { projectId: readProjectId(id), into, paths })
+			if (heldUploads.size > 16) heldUploads.delete(heldUploads.keys().next().value as string)
+		}
+		return result
+	})
+	handle('confirmProjectFiles', async (id: unknown, token: unknown) => {
+		const root = await projectFilesRoot(id)
+		const held = typeof token === 'string' ? heldUploads.get(token) : undefined
+		if (!held || held.projectId !== readProjectId(id) || typeof token !== 'string')
+			throw new ExpectedHostAnswer('Choose the files again, then copy them.')
+		heldUploads.delete(token)
+		return copyIntoProject({ root, into: held.into, paths: held.paths, allowLarge: true })
+	})
+	handle('newProjectFolder', async (id: unknown, parent: unknown, name: unknown) => {
+		if (typeof parent !== 'string')
+			throw new ExpectedHostAnswer('That place is not in this project.')
+		return makeProjectFolder(await projectFilesRoot(id), parent, name)
+	})
+	handle('openProjectFile', async (id: unknown, path: unknown) => {
+		const file = await existingEntry(await projectFilesRoot(id), path)
+		const failure = await shell.openPath(file)
+		if (failure) throw new ExpectedHostAnswer('Namzu could not open that file.')
+	})
+	handle('showProjectFile', async (id: unknown, path: unknown) => {
+		shell.showItemInFolder(await existingEntry(await projectFilesRoot(id), path))
+	})
+	handle('renameProjectFile', async (id: unknown, path: unknown, name: unknown) =>
+		renameProjectEntry(await projectFilesRoot(id), path, name),
+	)
+	handle('deleteProjectFile', async (id: unknown, path: unknown) =>
+		trashProjectEntry(await projectFilesRoot(id), path, (file) => shell.trashItem(file)),
+	)
 	// Project settings, Environment / Usage / Advanced.
 	handle('projectUsage', (id: unknown) =>
 		projectUsage.view(readProjectId(id), operator.usageConversations(readProjectId(id))),
