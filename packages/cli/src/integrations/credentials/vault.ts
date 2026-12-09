@@ -9,6 +9,7 @@
  * Backends in this build:
  *  - `file`: today's owner-only files, unchanged (same paths, locks, proofs and errors).
  *  - `memory`: entries in this process only (tests, and a way to hold a sign-in that must not reach disk).
+ *  - `os`: the operating system's secret store (macOS Keychain, Linux Secret Service), chosen on purpose.
  *  - `none`: storage is off; nothing is kept and nothing is read.
  *
  * Nothing in this module carries a secret except the values handed to and from `get` and `put`.
@@ -43,20 +44,26 @@ export type NamedVaultKind = 'api-key' | 'mcp-oauth'
 /** Kinds that hold a rotating token a refresher replaces by compare-and-swap. */
 export type SwappableVaultKind = 'claude-sign-in' | 'chatgpt-sign-in' | 'm365-sign-in'
 
-export type VaultBackendId = 'file' | 'memory' | 'none'
+export type VaultBackendId = 'file' | 'memory' | 'os' | 'none'
 
 /**
  * How an entry is protected where it lives, in the words `namzu auth status` uses.
  *  - `owner-only-file`: a plain file only this account can open (mode 0600, or an access list on Windows)
  *  - `process-memory`: held in this process only
+ *  - `os-keychain`: the macOS Keychain (a large value is in an encrypted file, its key in the Keychain)
+ *  - `os-secret-service`: the Linux Secret Service (the same overflow arrangement)
  */
-export type VaultProtection = 'owner-only-file' | 'process-memory'
+export type VaultProtection =
+	| 'owner-only-file'
+	| 'process-memory'
+	| 'os-keychain'
+	| 'os-secret-service'
 
 /** Where one entry lives. Never carries a secret. */
 export interface VaultLocation {
 	readonly backend: Exclude<VaultBackendId, 'none'>
 	readonly protection: VaultProtection
-	/** The file, or `null` for memory. */
+	/** The file, or `null` for memory. For an OS store, the encrypted file when the value is too large to keep inline. */
 	readonly path: string | null
 	/** `desktop` when the entry is Namzu Desktop's, read in place from Windows. */
 	readonly shared: 'desktop' | null
@@ -114,6 +121,12 @@ export interface CredentialVault {
  */
 export function storedInSentence(where: VaultLocation): string {
 	if (where.protection === 'process-memory') return 'in memory only (not saved to disk)'
+	if (where.protection === 'os-keychain' || where.protection === 'os-secret-service') {
+		const store = where.protection === 'os-keychain' ? 'macOS Keychain' : 'Secret Service'
+		return where.path === null
+			? store
+			: `${store}, with the larger part encrypted in ${where.path} and its key in the ${store}`
+	}
 	const place =
 		where.shared === 'desktop' ? `${where.path} (Namzu Desktop's file on Windows)` : where.path
 	return `plain file, owner-only (${place})`
@@ -122,3 +135,7 @@ export function storedInSentence(where: VaultLocation): string {
 /** The one line `namzu auth status` ends with, so the plain-file fact is never hidden. */
 export const PLAIN_FILE_NOTE =
 	'This build keeps sign-ins in a plain file only your account can open. They are not encrypted.'
+
+/** What `namzu auth status` ends with when the operating system's store is the one chosen. */
+export const OS_STORE_NOTE =
+	"This build keeps sign-ins in your operating system's secret store, as you chose (NAMZU_CREDENTIAL_STORE=os). A value too large for the store is kept encrypted in a file, with its key in the store."

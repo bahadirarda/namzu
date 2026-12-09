@@ -32,7 +32,8 @@ function slot(kind: VaultKind, name: string | undefined): string {
 
 const copy = <T>(value: T): T => structuredClone(value)
 
-function same(kind: SwappableVaultKind, held: unknown, expected: unknown): boolean {
+/** Whether `held` is the entry a refresher started from, by the comparison each kind already uses. */
+export function sameSwappable(kind: SwappableVaultKind, held: unknown, expected: unknown): boolean {
 	if (held === null || held === undefined) return false
 	switch (kind) {
 		case 'claude-sign-in':
@@ -86,7 +87,7 @@ export function createMemoryVault(): CredentialVault {
 			replacement: VaultValues[K],
 		): VaultSwap<VaultValues[K]> {
 			const current = get(kind)
-			if (!same(kind, current, expected)) return { replaced: false, current }
+			if (!sameSwappable(kind, current, expected)) return { replaced: false, current }
 			held.set(kind, copy(replacement))
 			return { replaced: true, current: copy(replacement) }
 		},

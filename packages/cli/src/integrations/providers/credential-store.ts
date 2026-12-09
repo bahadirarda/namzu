@@ -112,6 +112,7 @@ export type CredentialFailureReason =
 	| 'not-a-directory'
 	| 'write-failed'
 	| 'storage-off'
+	| 'os-store'
 	| 'other'
 
 /** Thrown when a credential could not be stored *privately*. Never carries a secret. */
