@@ -170,7 +170,8 @@ export function readOwnStoredApiKey(providerId: string, home?: string): string |
 /** Every saved key at once, from one read of the file. Never throws. */
 export function readStoredApiKeys(home?: string): Readonly<Record<string, string>> {
 	const vault = openCredentialVault(home)
-	const keys: Record<string, string> = { ...vault.readAll('api-key') }
+	// No prototype, so an account named like an Object member ("constructor") is not mistaken for a held key.
+	const keys: Record<string, string> = Object.assign(Object.create(null), vault.readAll('api-key'))
 	if (vault.backend === 'none') return keys
 	for (const entry of readAccountKeys(home))
 		if (!(entry.provider in keys) && entry.provider !== 'google') keys[entry.provider] = entry.key
