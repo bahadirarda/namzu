@@ -43,7 +43,7 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	'runtime/query/turn/outcome-ledger.ts#SNAPSHOT_VERSION': { version: 1, onDisk: true },
 	'store/budget/ledger.ts#SESSION_TOKEN_BUDGET_VERSION': { version: 2, onDisk: true },
 	'store/schema.ts#INITIAL_SCHEMA_VERSION': { version: 1, onDisk: false },
-	'store/session-index/sqlite.ts#SESSION_INDEX_VERSION': { version: 1, onDisk: true },
+	'store/session-index/sqlite.ts#SESSION_INDEX_VERSION': { version: 2, onDisk: true },
 	'store/session-log/conformance.ts#SESSION_LOG_CONTRACT_VERSION': { version: 2, onDisk: false },
 	// New with teams: no older engine writes or reads a team directory, so nothing older misreads it.
 	'teams/types.ts#TEAM_CONFIG_VERSION': { version: 1, onDisk: true },

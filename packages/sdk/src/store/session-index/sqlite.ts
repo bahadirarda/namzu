@@ -42,7 +42,7 @@ import {
 import type { ExternalRefClaim, ExternalRefKind, ExternalRefTarget } from './refs.js'
 
 /** `PRAGMA user_version` of an index this module writes. Any other version is rebuilt, never migrated. */
-export const SESSION_INDEX_VERSION = 1
+export const SESSION_INDEX_VERSION = 2
 
 /**
  * The index holds every prompt's opening text and the full text of tool

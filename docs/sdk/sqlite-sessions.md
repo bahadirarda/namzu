@@ -103,7 +103,7 @@ session log itself (`activeTurn()`) is what tells `running`, `paused` and
   seq 1), `unindexed` or `missing`. `refresh` acts on the answer and `sync`
   does it for every log under a home.
 - **Rebuilt, never migrated.** An index that is missing, or at a
-  `PRAGMA user_version` other than `SESSION_INDEX_VERSION` (1), is rebuilt
+  `PRAGMA user_version` other than `SESSION_INDEX_VERSION` (2), is rebuilt
   from the logs into a temporary file and renamed over the old one. Two
   processes rebuilding at once both finish; one index remains, complete.
   The version is read through a connection that may write, so a hot journal

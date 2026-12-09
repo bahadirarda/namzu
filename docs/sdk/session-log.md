@@ -39,7 +39,7 @@ computes every path below and checks every id that becomes a path segment.
 
 ```text
 $NAMZU_HOME/
-├── index.sqlite                        rebuildable index (PRAGMA user_version = 1)
+├── index.sqlite                        rebuildable index (PRAGMA user_version = 2)
 └── projects/<slug>/
     ├── project.json                    {"v":1,"kind":"project","projectId":…,"cwd":…,"slug":…,"createdAt":…}
     ├── memory/   worktrees/<label>/
