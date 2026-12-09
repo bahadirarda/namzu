@@ -23,7 +23,11 @@ Every session turn carries one paragraph after the working rules (`PLAIN_REPLY_G
 - no tool names, ids, flags, error codes, background jobs, internal folders or variables, no line numbers or code unless asked; a file is named only where the person has to open or find it, at most one per sentence; a change is said by what it did, not by file, function or line; a missing program is said in plain words without its name or an install command;
 - lead with the outcome, say first what could not be checked, and end with one or two sentences: what changed and what comes next;
 - when the person asks for a command, or has to run one, give it in a code block;
-- when the request is clear enough, act rather than offering a menu of options.
+- the closing message is a few plain sentences or a short list: no headings or labels ("Summary", "What I ran", "Evidence"), no list of what was read or run, no quoted command output, no signature with the model's name; a diagnosis says the cause in words and a suggested fix is one sentence, not a patch, unless the person asks for code;
+- after the first sentence, a response that makes tool calls holds only the calls until there is a finding, a change of direction or a blocker;
+- when the request is clear enough, act rather than offering a menu of options, and close with the one next step the model recommends, not a question offering several.
+
+The working rules agree with this: failing output, `path:line` references and checks are asked for when the person asks about code or a check, not in every reply.
 
 Desktop (a host named `<product> Desktop`) adds one line: the person may not be a developer, so leave out code, the model's own working files and technical terms unless asked, and explain a needed one in a few words. The terminal does not get that line.
 

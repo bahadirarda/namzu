@@ -76,7 +76,7 @@ const inputSchema = z.object({
 		.max(200)
 		.optional()
 		.describe(
-			'A short plain-words label for what this command does, such as "List the running services". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file.',
+			'Clear, short description of what this command does, in active voice, in the person\'s language: "Run the tests", "List the running services". Do not repeat the command, its flags or file paths. It titles the step and a background job. For a script you wrote, say what it creates or changes.',
 		),
 	run_in_background: z
 		.boolean()
@@ -117,7 +117,7 @@ export function powershellToolDescription(
 		powershellEditionBlock(edition),
 		COMMON_RULES,
 		tools,
-		`run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground wait of ${LONG_SLEEP_SECONDS} seconds or more is blocked. ${COMMAND_HAS_NO_INPUT}`,
+		`Fill in \`description\` on every call of this tool only. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground wait of ${LONG_SLEEP_SECONDS} seconds or more is blocked. ${COMMAND_HAS_NO_INPUT}`,
 	].join(' ')
 }
 

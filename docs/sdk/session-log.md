@@ -39,7 +39,7 @@ computes every path below and checks every id that becomes a path segment.
 
 ```text
 $NAMZU_HOME/
-├── index.sqlite                        rebuildable index (PRAGMA user_version = 1)
+├── index.sqlite                        rebuildable index (PRAGMA user_version = 2)
 └── projects/<slug>/
     ├── project.json                    {"v":1,"kind":"project","projectId":…,"cwd":…,"slug":…,"createdAt":…}
     ├── memory/   worktrees/<label>/
@@ -231,7 +231,7 @@ The turn lifecycle events are checked field by field:
 
 | Type | Payload |
 |---|---|
-| `turn_started` | `userMessageId`, `systemPrompt?`, `config` (model, token budget, timeout and the other durable limits), `origin?`, `budget?` (`{rootSessionId, rootTurnId, accountId}`) |
+| `turn_started` | `userMessageId`, `systemPrompt?` (the turn's prompt text only when the log does not already hold that exact text in an earlier `turn_started`; otherwise left out and named by a `turn_system_prompt_referenced` record, see [A system prompt is stored once](#a-system-prompt-is-stored-once)), `config` (model, token budget, timeout and the other durable limits), `origin?`, `budget?` (`{rootSessionId, rootTurnId, accountId}`) |
 | `request_envelope` | `iteration`, `model`, `effort?` (the reasoning effort sent with the request, after the model's own levels and a forced action step's low effort were applied; absent when none was sent, so a change in the middle of a conversation shows on the next envelope and journals from before the field read as they did), `toolNames`, `toolSchemaDigest`, and either `systemPrompt` or `systemPromptFrom: 'turn_started'`. The pointer is written when the request's system text is the turn's own prompt (the request joins its parts with a blank line where the turn prompt uses a rule, so the two are compared with that one separator swapped; the pointer means "the same up to that separator", so a reader rebuilding the request text from `turn_started` gets the rule form), and the text is then read from the turn's `turn_started`. A request whose prompt a step rewrote keeps its `systemPrompt`. Logs written before this carry the text in both; both forms read the same. The live event always carries `systemPrompt`. |
 | `turn_paused` | `reason`, `checkpointId`, `failure?`, `providerError?`, `explanation?`, `budget?`, `handoff?` (a tool asked for a person; see [Tool handoff](tool-handoff.md)). Ends a segment; **not** terminal. |
 | `turn_resuming` | `fromCheckpointId`, `resolvedDecisionId?` |
@@ -369,7 +369,13 @@ moves the fold, which only `message`, `message_replaced`, `message_edited` and
 `compaction` records do. The flag excuses nothing else: a known type is validated by its own
 schema whatever the flag says, an unknown type without the flag is refused so a
 record that does move the fold fails loudly, and a flagged record cannot be the
-first of a log. This release writes seven: the three [turn outcome](turn-outcome.md) records above, `message_edited`, `compaction_measured` (what a compaction pass measured; an older release skips it and still has the `compaction` record's real sizes) and `skill_hooks_attached` (a skill's hooks were attached to the conversation; see [After a resume](hooks.md#after-a-resume)), and `log_gap` (see [a volume that stops accepting writes](#a-volume-that-stops-accepting-writes)). An older release skips `message_edited` and so folds the message with the text it was first recorded with (see [a compaction edit](#a-compaction-edit)).
+first of a log. This release writes eight: `turn_system_prompt_referenced` (see [A system prompt is stored once](#a-system-prompt-is-stored-once); an older release skips it and reads the turn with no prompt), the three [turn outcome](turn-outcome.md) records above, `message_edited`, `compaction_measured` (what a compaction pass measured; an older release skips it and still has the `compaction` record's real sizes) and `skill_hooks_attached` (a skill's hooks were attached to the conversation; see [After a resume](hooks.md#after-a-resume)), and `log_gap` (see [a volume that stops accepting writes](#a-volume-that-stops-accepting-writes)). An older release skips `message_edited` and so folds the message with the text it was first recorded with (see [a compaction edit](#a-compaction-edit)).
+
+### A system prompt is stored once
+
+A turn's system prompt is about 20 KB, and every turn used to write it whole in its `turn_started`: over a long session a fifth of the log was one text repeated. Now the first `turn_started` that has a prompt keeps the text, and a later turn whose prompt is byte-identical to a text the log already holds leaves `systemPrompt` out and follows its `turn_started` with a `turn_system_prompt_referenced` record, `{ turnId, ignorable: true, sha256 }`, where `sha256` is the lowercase hex SHA-256 of the prompt's UTF-8 bytes. A prompt that changed is written whole again, and later turns with that text refer to it.
+
+The hash is on a record of its own, not a field of `turn_started`, because an older release validates `turn_started` strictly and would refuse a log with an added field; it skips an `ignorable` record and reads the turn with no prompt, which `turn_started` always allowed. The records stay in the hash chain and verify like any other. `resolveTurnSystemPrompt(records, turnId)` returns a turn's prompt: its own text, or the earlier text its reference names. A log written before this holds the text in every `turn_started` and no reference, and reads as it did. A copy of a conversation (a fork, a branch) starts a log of its own, so its first turn writes the prompt whole. Nothing in a resume reads the prompt back from the log; it is rebuilt from the configuration, so a resume is unchanged.
 
 ### Children that outlive their turn
 

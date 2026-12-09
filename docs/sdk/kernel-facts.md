@@ -103,7 +103,7 @@ than read, because reading it would drop the fields this build does not know and
 | Session store files | `session.json`, `subsession.json`, `summary.json` | engine | `schemaVersion` (`session-store` 4) | refuses a newer record |
 | Project document | `projects/<slug>/project.json` | engine, minted once | `v: 1`, `kind: 'project'` | not checked beyond the shape check |
 | Root path index | `projects/root-path-index.json` | engine | not checked | not checked |
-| Session index | `index.sqlite` | engine; derived from the logs | `PRAGMA user_version` (`SESSION_INDEX_VERSION` = 1) | any other version is rebuilt from the logs, never migrated |
+| Session index | `index.sqlite` | engine; derived from the logs | `PRAGMA user_version` (`SESSION_INDEX_VERSION` = 2) | any other version is rebuilt from the logs, never migrated |
 | Memory | `projects/<slug>/memory/` (`index.json`, markdown notes) | engine and command line | `schemaVersion` (`memory-store` 1, `markdown-memory` 1; markdown records none while at 1) | refuses a newer record |
 | Topic state and objective | topic directories | engine | `schemaVersion` (`topic-state` 1, `topic-objective` 1) | refuses a newer record |
 | Scratch space | `$TMPDIR/namzu-<user>/<slug>/<session>/scratchpad/` | engine | none | scratch, not read back across engines |

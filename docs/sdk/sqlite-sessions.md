@@ -77,7 +77,7 @@ SQLite.
 | `listPendingDecisions({ sessionId? })` | Decisions parked turns are waiting on, with their checkpoint and deadline. `namzu drain` and `drainParkedTurns` start here. |
 | `batches({ sessionId? })` | Groups of children spawned together, from `child_session_spawned.batch` |
 | `resolveExternal(protocol, kind, externalId)`, `listExternalRefs(sessionId)` | Which session a caller-side id (an AG-UI thread, an A2A context, an ACP or desktop session) names. Any string is accepted. |
-| `searchEvidence({ … })` | Full-text search over message and tool text (FTS5 in SQLite), with the session, turn and seq of each hit |
+| `searchEvidence({ … })` | Full-text search over message and tool text (FTS5 in SQLite), with the session, turn and seq of each hit. A text longer than 20,480 characters is indexed as its first 16,384 and its last 4,096 (two parts), so a word in the middle of a very long output is not found; the log keeps it whole. See [What the index weighs](#what-the-index-weighs) |
 
 A host server resolves a caller-side id with `resolveExternalSession({ index,
 protocol, externalId })`: an id that is an existing session, then an id a
@@ -103,7 +103,7 @@ session log itself (`activeTurn()`) is what tells `running`, `paused` and
   seq 1), `unindexed` or `missing`. `refresh` acts on the answer and `sync`
   does it for every log under a home.
 - **Rebuilt, never migrated.** An index that is missing, or at a
-  `PRAGMA user_version` other than `SESSION_INDEX_VERSION` (1), is rebuilt
+  `PRAGMA user_version` other than `SESSION_INDEX_VERSION` (2), is rebuilt
   from the logs into a temporary file and renamed over the old one. Two
   processes rebuilding at once both finish; one index remains, complete.
   The version is read through a connection that may write, so a hot journal
@@ -133,3 +133,9 @@ session log itself (`activeTurn()`) is what tells `running`, `paused` and
 recorder, into the session log, and read with `foldSessionMessages`; listing
 is this index. An existing `sessions.sqlite` is not read: `namzu state`
 reports it as legacy.
+
+## What the index weighs
+
+The evidence table is the part of `index.sqlite` that grows with a conversation: it stores the text of every tool result, assistant message and shed message beside a trigram index of it. Two things keep it small. The trigram index keeps no token positions (`detail = none`, no column sizes), a third of what the positional one weighed; a query is asked of it as the trigrams the term is made of, joined by AND, and every candidate is checked against its stored text, so the hits are the ones the positional index returned. And a long text is stored as its head and its tail, as the table above says. Over a 200-turn session this took the index from 8.3 MB to 2.9 MB.
+
+An index built before this keeps its positional table and still answers the same queries; it becomes the smaller table when it is rebuilt (delete `index.sqlite` and it is derived again from the logs).

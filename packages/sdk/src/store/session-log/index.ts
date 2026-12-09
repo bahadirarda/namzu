@@ -112,3 +112,8 @@ export {
 } from './spill.js'
 export { readStructuredOutput, type StructuredResultReadOptions } from './structured-result.js'
 export { STRUCTURED_RESULT_MAX_BYTES } from '../../utils/structured-result-json.js'
+export {
+	logHoldsSystemPrompt,
+	resolveTurnSystemPrompt,
+	systemPromptDigest,
+} from './system-prompt.js'

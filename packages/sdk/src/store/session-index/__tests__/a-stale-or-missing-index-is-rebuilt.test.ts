@@ -220,6 +220,43 @@ describe('SqliteSessionIndex: rebuild, never migrate', () => {
 		}
 	})
 
+	it('rebuilds an index that has the slimmed layout but the earlier version number', async () => {
+		// What an earlier release would have left, or what an earlier reader's check sees: version 1.
+		const first = await SqliteSessionIndex.open({ home, path })
+		first.close()
+		const db = new DatabaseSync(path)
+		db.exec('PRAGMA user_version = 1;')
+		db.exec('DROP TABLE evidence_fts;')
+		db.exec(
+			"CREATE VIRTUAL TABLE evidence_fts USING fts5(text, session_id UNINDEXED, turn_id UNINDEXED, seq UNINDEXED, part UNINDEXED, source UNINDEXED, tool_name UNINDEXED, is_error UNINDEXED, tokenize = 'trigram');",
+		)
+		db.close()
+		const index = await SqliteSessionIndex.open({ home, path })
+		try {
+			expect((await index.listSessions()).length).toBeGreaterThanOrEqual(12)
+		} finally {
+			index.close()
+		}
+		const after = new DatabaseSync(path, { readOnly: true })
+		try {
+			expect(after.prepare('PRAGMA user_version').get()?.user_version).toBe(SESSION_INDEX_VERSION)
+		} finally {
+			after.close()
+		}
+	})
+
+	it('writes a version an earlier release does not accept, so it rebuilds its own index', async () => {
+		const index = await SqliteSessionIndex.open({ home, path })
+		index.close()
+		const db = new DatabaseSync(path, { readOnly: true })
+		try {
+			// The earlier release rebuilds any file whose user_version is not 1.
+			expect(Number(db.prepare('PRAGMA user_version').get()?.user_version)).not.toBe(1)
+		} finally {
+			db.close()
+		}
+	})
+
 	it('rebuilds a file that is not a database', async () => {
 		writeFileSync(path, 'not a database, just bytes '.repeat(200))
 		const index = await SqliteSessionIndex.open({ home, path })
