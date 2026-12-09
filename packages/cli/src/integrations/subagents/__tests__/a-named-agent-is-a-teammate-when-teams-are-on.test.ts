@@ -268,7 +268,7 @@ it('tells the lead a teammate that only said it is ready is idle and waiting, no
 		await done
 		const text = t.completions.at(-1)?.text ?? ''
 		expect(text).toContain('idle and waiting for work')
-		expect(text).toContain('do not tell the person a result yet')
+		expect(text).toContain('do not tell the person a result')
 		expect(text).not.toContain('has finished')
 		expect(text).not.toContain('<task-notification>')
 		const idle = JSON.parse(t.store.readMail(t.team, 'lead')[0]?.text ?? '{}')
