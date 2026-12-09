@@ -414,6 +414,7 @@ pre {
 }
 .project-row:hover,
 .sidebar-new-conversation:hover,
+.sidebar-new-conversation[aria-current],
 .project-row[aria-current] {
 	background: var(--sidebar-row-hover);
 }

@@ -2992,7 +2992,7 @@ rail and the menu row, and the conversation). The icon rail is the collapsed sid
 is open the rail is not drawn and its controls are the foot of the sidebar, a row at the bottom with
 only the Settings gear (same tooltip with its shortcut) and, when there is something to install, a small dot on it
 with the announcement. Plugins is a row under Scheduled in the sidebar's top rows (an icon in the collapsed rail's
-upper stack), not a foot button. Home is not repeated there, because it leads to the same
+upper stack), not a foot button. The top rows show the selected look (`aria-current="page"`) exactly while their screen is the one in the main area, and only one sidebar row at a time: New conversation while the new conversation screen is open (an empty draft nobody wrote in, or the first screen; `newScreenOpen` in `src/renderer/new-screen.ts`), Scheduled and Plugins while their pages are open. Search opens an overlay, so it only shows hover. A conversation, a project opened from its row, Settings, Pals and the other pages clear New. Home is not repeated there, because it leads to the same
 screen as the New conversation row; on the Settings and Customize pages, whose own sidebars have no such
 row, the foot also carries Home, so the way back is never lost. While the sidebar is collapsed
 (by the header's panel control, Ctrl/Cmd+B, a narrow window, or the Changes pane at 1280 px and
