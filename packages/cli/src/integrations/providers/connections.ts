@@ -15,12 +15,14 @@ import {
 	clearStoredGeminiApiKey,
 	readStoredApiKey,
 	readStoredGeminiApiKey,
+	readStoredM365Credential,
+	storedInForSource,
 	writeStoredApiKey,
 	writeStoredGeminiApiKey,
-} from './credential-store.js'
+} from '../credentials/index.js'
 import { type DetectedProvider, type DiscoverOptions, discoverProviders } from './discover.js'
 import { M365_PROVIDER_ID, listProxyModels } from './m365-proxy.js'
-import { readStoredM365Credential } from './m365/credential.js'
+
 import { ALL_PROVIDER_IDS, PROVIDER_REGISTRY, type ProviderId } from './registry.js'
 import { sharedWslHomes, wslDistroOfPath } from './wsl-credentials.js'
 
@@ -64,6 +66,12 @@ export interface ProviderConnection {
 	 * Namzu's own sign-in or a proxy on this computer.
 	 */
 	route?: 'sign-in' | 'proxy'
+	/**
+	 * Only a sign-in or key Namzu stores itself: where it lives, in words ("plain file, owner-only
+	 * (<path>)"). Absent when the credential is an environment variable or a session another program
+	 * keeps. Never a secret.
+	 */
+	storedIn?: string
 	/** Windows only: stopped WSL distributions that may hold a sign-in; they were not started or read. */
 	wslStopped?: string[]
 }
@@ -152,6 +160,7 @@ export function connectionsFrom(
 			found && (found.source.kind === 'claude-file' || found.source.kind === 'codex-file')
 				? wslDistroOfPath(found.source.path)
 				: undefined
+		const storedIn = found ? storedInForSource(found.source) : undefined
 		rows.push({
 			id,
 			label: entry.label,
@@ -162,6 +171,7 @@ export function connectionsFrom(
 			...(help ? { help } : {}),
 			...(fromWsl ? { fromWsl } : {}),
 			...(account ? { account } : {}),
+			...(storedIn !== undefined ? { storedIn } : {}),
 			...(found?.m365 ? { route: found.m365.mode } : {}),
 		})
 	}

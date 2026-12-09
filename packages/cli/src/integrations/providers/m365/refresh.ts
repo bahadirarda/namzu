@@ -8,11 +8,8 @@
  * still shown); a network failure never counts as a withdrawn sign-in.
  */
 
-import {
-	type StoredM365Credential,
-	readStoredM365Credential,
-	replaceStoredM365Credential,
-} from './credential.js'
+import { readStoredM365Credential, replaceStoredM365Credential } from '../../credentials/index.js'
+import type { StoredM365Credential } from './credential.js'
 import { M365_EXPIRED_TEXT } from './errors.js'
 import { type M365Endpoints, m365Endpoints } from './identity.js'
 import { M365SignInError, refreshStoredCredential } from './oauth.js'

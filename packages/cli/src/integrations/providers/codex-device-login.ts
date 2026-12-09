@@ -1,10 +1,7 @@
 /** Namzu-owned ChatGPT/Codex device authorization for machines without Codex installed. */
 
-import {
-	credentialWorkFolder,
-	credentialsPath,
-	writeStoredCodexCredential,
-} from './credential-store.js'
+import { writeStoredCodexCredential } from '../credentials/index.js'
+import { credentialWorkFolder, credentialsPath } from './credential-store.js'
 import { type CodexOAuthCredential, codexCredentialFromTokens } from './harness-credentials.js'
 import { reportStoreFailure } from './store-failure.js'
 

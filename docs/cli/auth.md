@@ -48,9 +48,24 @@ Credentials:
   For an expired Namzu sign-in, run `namzu auth login <provider>` again.
   A `usable` row does not verify that the provider will accept the credential.
 
+A sign-in or key Namzu stores itself also has a `stored in:` line under its row, naming where it lives
+and how it is protected, for example:
+
+```text
+  anthropic    subscription sign-in   signed in with Namzu                   usable
+    stored in: plain file, owner-only (/home/ada/.namzu/credentials.json)
+```
+
+An environment variable, or a session another program keeps, has no such line, since Namzu does not store
+it. When any row has one, the report ends with a note that this build keeps sign-ins in a plain file only your
+account can open and that they are not encrypted. With `NAMZU_CREDENTIAL_STORE=none` it ends with a note that
+credential storage is off and credentials are read from environment variables only. Where the sign-ins are kept,
+and how to turn storage off, are on [Provider credentials and private state](credentials.md#where-sign-ins-are-stored).
+
 Local model servers and the anonymous free option are not credentials and are not listed.
 
 The exit status is 0 when at least one credential is usable and 1 when none is, so a
 script can ask `namzu auth status >/dev/null`. With `--json` the same rows are printed as
-one JSON array of `{ provider, label, account, kind, state }`, with `kind` one of
+one JSON array of `{ provider, label, account, kind, state, storedIn? }` (`storedIn` is present only for a sign-in
+or key Namzu stores, and holds the same words as the `stored in:` line), with `kind` one of
 `subscription`, `api-key`, `environment` and `state` one of `usable`, `expired`.

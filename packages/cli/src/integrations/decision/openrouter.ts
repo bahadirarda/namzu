@@ -1,5 +1,5 @@
 import type { ChoicePickerOption } from '../../tui/ChoicePicker.js'
-import { readStoredApiKey } from '../providers/credential-store.js'
+import { readStoredApiKey } from '../credentials/index.js'
 
 /**
  * OpenRouter as a decision service: the models it lists for decisions, the key Namzu may

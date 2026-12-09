@@ -1,14 +1,16 @@
 export {
 	type ConditionalM365Write,
-	clearStoredM365Credential,
 	legacyM365CredentialPath,
 	m365CredentialFolder,
 	m365CredentialPath,
+	type StoredM365Credential,
+} from './credential.js'
+export {
+	clearStoredM365Credential,
 	readStoredM365Credential,
 	replaceStoredM365Credential,
-	type StoredM365Credential,
 	writeStoredM365Credential,
-} from './credential.js'
+} from '../../credentials/index.js'
 export {
 	M365_CANCELLED_TEXT,
 	M365_EXPIRED_TEXT,

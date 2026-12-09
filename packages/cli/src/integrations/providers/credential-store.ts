@@ -95,6 +95,7 @@ export const CREDENTIALS_FILE_VERSION = 1 as const
  *  - `lock-failed`: the store lock could not be prepared
  *  - `not-a-directory`: the folder is not a real folder (a link, a file)
  *  - `write-failed`: the file could not be written or put in place
+ *  - `storage-off`: credential storage is turned off (`NAMZU_CREDENTIAL_STORE=none`), so nothing was kept
  *  - `other`: anything else
  */
 export type CredentialFailureReason =
@@ -110,6 +111,7 @@ export type CredentialFailureReason =
 	| 'lock-failed'
 	| 'not-a-directory'
 	| 'write-failed'
+	| 'storage-off'
 	| 'other'
 
 /** Thrown when a credential could not be stored *privately*. Never carries a secret. */
@@ -185,7 +187,7 @@ export function readStoredGeminiApiKey(home?: string): string | null {
 }
 
 /** The Gemini key file alone, without the account fallback. */
-function readOwnGeminiApiKey(home?: string): string | null {
+export function readOwnGeminiApiKey(home?: string): string | null {
 	const path = googleApiKeyPath(home)
 	if (credentialEntryAbsent(path)) return null
 	try {
@@ -274,6 +276,11 @@ function readApiKeyDocument(home?: string): Record<string, string> {
 	} catch {
 		return {}
 	}
+}
+
+/** Every key in `api-keys.json` alone, from one read, without the account fallback. Never throws. */
+export function readOwnStoredApiKeys(home?: string): Readonly<Record<string, string>> {
+	return readApiKeyDocument(home)
 }
 
 /** The saved key for one provider id, or `null`. Never throws. */
@@ -1093,7 +1100,10 @@ export function clearAllStoredCredentials(home?: string): void {
 	withCredentialStoreLock(path, () => rmSync(path, { force: true }))
 }
 
-function sameCredential(left: AgentOAuthCredential | null, right: AgentOAuthCredential): boolean {
+export function sameCredential(
+	left: AgentOAuthCredential | null,
+	right: AgentOAuthCredential,
+): boolean {
 	if (!left) return false
 	if (
 		left.accessToken !== right.accessToken ||

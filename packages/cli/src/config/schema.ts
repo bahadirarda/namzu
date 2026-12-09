@@ -1319,6 +1319,14 @@ export interface NamzuCliConfig {
 	 */
 	readonly shareDesktopSignIn?: boolean
 	/**
+	 * Where Namzu keeps the sign-ins and keys it stores itself: `auto` (the default; in this build the
+	 * plain owner-only file), `file` (that file, by choice) or `none` (nothing is stored and nothing
+	 * stored is read, so credentials come only from environment variables, and a sign-in says it was
+	 * not stored). Read before a project is trusted, so a project file does not affect it.
+	 * `NAMZU_CREDENTIAL_STORE` overrides it.
+	 */
+	readonly credentialStore?: 'auto' | 'file' | 'none'
+	/**
 	 * Start with hypermode on. Absent or `false` means off: no conversation starts in it, and the
 	 * word `hypermode` in a message still turns it on for that message. `true` makes the interactive
 	 * terminal start every conversation with the mode on (`/hypermode off` ends it for that conversation;

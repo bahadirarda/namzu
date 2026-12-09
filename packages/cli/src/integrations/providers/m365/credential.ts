@@ -182,7 +182,10 @@ function body(credential: StoredM365Credential): string {
 	return `${JSON.stringify({ version: M365_CREDENTIAL_VERSION, ...credential }, null, 2)}\n`
 }
 
-function same(left: StoredM365Credential | null, right: StoredM365Credential): boolean {
+export function sameM365Credential(
+	left: StoredM365Credential | null,
+	right: StoredM365Credential,
+): boolean {
 	return (
 		left !== null &&
 		left.accessToken === right.accessToken &&
@@ -218,7 +221,7 @@ export function replaceStoredM365Credential(
 	ensureCredentialFolder(path)
 	return withCredentialStoreLock(path, () => {
 		const current = readAt(path, false)
-		if (!same(current, expected)) return { replaced: false, current }
+		if (!sameM365Credential(current, expected)) return { replaced: false, current }
 		writeCredentialBodyUnlocked(body(replacement), path)
 		return { replaced: true, current: replacement }
 	})

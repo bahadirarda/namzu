@@ -1,12 +1,8 @@
 /** Refresh for a Codex credential owned by Namzu's credential store. */
 
+import { readStoredCodexCredential, replaceStoredCodexCredential } from '../credentials/index.js'
 import { CODEX_AUTH_ORIGIN, CODEX_OAUTH_CLIENT_ID } from './codex-device-login.js'
-import {
-	type StoredCodexCredential,
-	readStoredCodexCredential,
-	replaceStoredCodexCredential,
-	sameCodexCredential,
-} from './credential-store.js'
+import { type StoredCodexCredential, sameCodexCredential } from './credential-store.js'
 import { type CodexOAuthCredential, codexCredentialFromTokens } from './harness-credentials.js'
 import {
 	CredentialPublicationError,

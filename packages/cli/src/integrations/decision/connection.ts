@@ -9,11 +9,7 @@ import {
 	type DecisionConfig,
 	type DecisionPointsConfig,
 } from '../../config/schema.js'
-import {
-	clearStoredApiKey,
-	readStoredApiKey,
-	writeStoredApiKey,
-} from '../providers/credential-store.js'
+import { clearStoredApiKey, readStoredApiKey, writeStoredApiKey } from '../credentials/index.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { defaultPointMode } from './points.js'
 

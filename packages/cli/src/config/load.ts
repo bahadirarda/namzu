@@ -56,6 +56,10 @@ import { parseCustomEndpoints } from './custom-endpoints.js'
 import { configFilePolicy } from './file-policy.js'
 
 import { REASONING_EFFORT_LEVELS } from '../commands/effort-levels.js'
+import {
+	CREDENTIAL_STORE_ENV,
+	parseCredentialStoreChoice,
+} from '../integrations/credentials/mode.js'
 import { splitProjectMcpServers } from '../integrations/mcp/project-approval.js'
 import type { McpServersConfig } from '../integrations/mcp/servers.js'
 import {
@@ -1302,6 +1306,13 @@ const CONFIG_READERS: ConfigReaders = {
 	shareDesktopSignIn: (v, context) => {
 		if (typeof v === 'boolean') return v
 		return invalidConfigValue(context, [], 'must be a boolean')
+	},
+	credentialStore: (v, context) => {
+		if (typeof v === 'string') {
+			const choice = parseCredentialStoreChoice(v)
+			if (choice !== undefined) return choice
+		}
+		return invalidConfigValue(context, [], 'must be one of "auto", "file", or "none"')
 	},
 	hypermode: (v, context) => {
 		if (typeof v === 'boolean') return v
@@ -3764,6 +3775,8 @@ export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	modelCatalogueRefresh: 'NAMZU_MODEL_CATALOGUE_REFRESH',
 	// A scalar switch a shell or a CI job can set without a file.
 	shareDesktopSignIn: 'NAMZU_SHARE_DESKTOP_SIGNIN',
+	// Where stored sign-ins live (or that none are kept): a shell or a CI job decides this without a file.
+	credentialStore: CREDENTIAL_STORE_ENV,
 }
 
 const configWarnings = new Set<string>()
@@ -3997,6 +4010,23 @@ function readEnv(env: NodeJS.ProcessEnv): {
 			}
 			config.shareDesktopSignIn = share === '1' || share === 'true'
 			variables.shareDesktopSignIn = shareVar
+		}
+	}
+
+	const storeVar = ENV_VARIABLE_NAMES.credentialStore
+	if (storeVar) {
+		const store = env[storeVar]
+		if (store !== undefined && store.trim() !== '') {
+			const choice = parseCredentialStoreChoice(store)
+			if (choice === undefined) {
+				throw new ConfigValueError(
+					{ kind: 'environment', variable: storeVar },
+					'credentialStore',
+					'must be one of "auto", "file", or "none"',
+				)
+			}
+			config.credentialStore = choice
+			variables.credentialStore = storeVar
 		}
 	}
 

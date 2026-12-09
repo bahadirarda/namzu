@@ -766,6 +766,26 @@ const DECLARED: readonly SettingDescriptor[] = [
 		},
 	),
 	d(
+		'credentialStore',
+		'models',
+		'Where sign-ins are kept',
+		'Automatic keeps the sign-ins and API keys Namzu stores in a plain file only your account can open. Choose "Do not store" to keep nothing on disk: Namzu then finds credentials only in environment variables, and a sign-in says it was not stored. The NAMZU_CREDENTIAL_STORE variable overrides this.',
+		pick(
+			['auto', 'Automatic', 'A plain file only your account can open.'],
+			['file', 'Plain file', 'The same file, chosen on purpose.'],
+			[
+				'none',
+				'Do not store',
+				'Keep nothing on disk; read credentials from environment variables only.',
+			],
+		),
+		{
+			group: 'choosing-models',
+			keywords: ['credentials', 'sign-in', 'storage', 'keychain', 'secrets', 'api key', 'store'],
+			default: 'auto',
+		},
+	),
+	d(
 		'decision',
 		'models',
 		'Set up a decision model',
