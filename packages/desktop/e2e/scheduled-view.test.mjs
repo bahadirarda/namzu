@@ -1,7 +1,7 @@
 // The Scheduled screen on a real Electron window with a fixture home of five jobs: the list, the
 // empty state with the New task menu, a detail page, the actions (pause, resume, run now, delete)
 // and the guards (an unconfirmed task cannot be resumed or run from here).
-// Pictures go to SCHED_SHOTS (a folder outside the repository) at 1440x960 and 900x900.
+// Pictures go to SCHED_SHOTS (a folder outside the repository) at 1280x900 and 760x900.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/scheduled-view.test.mjs
 // SCHED_PHASE=before takes only the pictures of the app without the screen (a build made before it).
 import assert from "node:assert/strict";
@@ -40,8 +40,8 @@ const SHOTS = process.env.SCHED_SHOTS
 	: undefined;
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const SIZES = [
-	[1440, 960],
-	[900, 900],
+	[1280, 900],
+	[760, 900],
 ];
 
 /** The fixture home, written by the CLI's own job builders (a real digest on every job). */
@@ -185,6 +185,12 @@ test("the list: five tasks as cards, the sidebar mark, and a clean layout at 144
 		// The rail button carries the mark: one task waits for the person, one failed, one is held.
 		await expect(page.locator("[data-schedule-mark]").first()).toBeVisible();
 		await expect(page.locator("li.schedule-card")).toHaveCount(5, { timeout: T });
+		// Background runs are a Settings switch: this screen has no line about them and no Turn off.
+		await expect(page.locator("[data-schedule-service]")).toHaveCount(0);
+		await expect(page.getByText(/even when Namzu is closed/)).toHaveCount(0);
+		await expect(page.getByRole("button", { name: "Turn off", exact: true })).toHaveCount(0);
+		await shootAll(world, "list-no-background-row");
+		await size(world, 1440, 960);
 		// Next run is the default order: the 30-minute script is the soonest.
 		const names = await page.locator(".schedule-card-name").allTextContents();
 		assert.equal(names[0], "disk-watch");
@@ -204,7 +210,7 @@ test("the list: five tasks as cards, the sidebar mark, and a clean layout at 144
 		await expect(page.locator("aside.sidebar .sidebar-scheduled-row [data-schedule-mark]")).toBeVisible();
 		await expect(held.getByRole("switch")).toBeDisabled();
 		await expect(held.getByRole("button", { name: /^Run .* now$/ })).toBeDisabled();
-		await expect(page.getByText(/Tasks run while Namzu is open, including in the tray/)).toBeVisible();
+		await expect(page.getByText(/Tasks run while Namzu is open, including in the tray/)).toHaveCount(0);
 		const wide = await clean(world, "list 1440");
 		assert.ok(wide.width >= 900, `content width ${wide.width}`);
 		await shoot(world, "list", 1440, 960);

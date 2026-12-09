@@ -306,47 +306,30 @@ export function metaLines(job: ScheduleJobSummaryAnswer, now: Date): MetaLine[] 
 }
 
 /**
- * The line about background runs. It exists only when it matters: at least one task would run on its
- * own, so what happens when Namzu is closed is a question. With no task, or a healthy service on a
- * page that has tasks, the page says nothing about it beyond a quiet footnote.
+ * The background-runs switch in Settings. The Scheduled page says nothing about it: the switch is on
+ * when the optional service is installed, and a service that could not start gets a plain note and one
+ * way to repair it. With no answer from the engine the saved wish is shown.
  */
-export interface ServiceLine {
-	tone: 'good' | 'warn' | 'plain'
-	text: string
-	/** The one thing a person can do about it, as a button; absent when nothing needs doing. */
-	action?: { kind: 'turn-on' | 'repair'; label: string }
-	/** A quiet "Turn off" beside the text, when the service is installed. */
-	canTurnOff: boolean
+export interface BackgroundSwitch {
+	on: boolean
+	/** Only while it is true: why background runs could not start, so tasks run while Namzu is open only. */
+	problem?: string
+	canRepair: boolean
 }
 
-/** The label of the button that makes tasks run while Namzu is closed. */
-export const SERVICE_SWITCH_LABEL = 'Also run tasks when Namzu is closed'
-
-export function serviceLine(
+export function backgroundSwitch(
 	service: ScheduleServiceAnswer | null | undefined,
-	jobs: readonly ScheduleJobSummaryAnswer[] = [],
-): ServiceLine | undefined {
-	if (!service) return undefined
-	if (!jobs.some((job) => job.state === 'active')) return undefined
-	if (service.status === 'running' || (service.status === 'installed' && service.waiting))
-		return { tone: 'good', text: BACKGROUND_ON, canTurnOff: true }
-	if (service.status === 'installed')
+	saved: boolean | undefined,
+): BackgroundSwitch {
+	if (!service) return { on: saved ?? true, canRepair: false }
+	if (service.status === 'installed' && !service.waiting)
 		return {
-			tone: 'warn',
-			text: `${plainReason(service.reason)} They still run while Namzu is open.`,
-			action: { kind: 'repair', label: 'Repair' },
-			canTurnOff: true,
+			on: true,
+			problem: `${plainReason(service.reason)} Tasks still run while Namzu is open.`,
+			canRepair: true,
 		}
-	return {
-		tone: 'plain',
-		text: 'Tasks run while Namzu is open, including in the tray, and not when it is closed.',
-		action: { kind: 'turn-on', label: SERVICE_SWITCH_LABEL },
-		canTurnOff: false,
-	}
+	return { on: service.status !== 'not-installed', canRepair: false }
 }
-
-/** The line the page shows while tasks run in the background. */
-export const BACKGROUND_ON = 'Tasks run in the background, even when Namzu is closed.'
 
 /** Why the background service cannot start, as a sentence; the system's own words only when it gave some. */
 function plainReason(reason: string | undefined): string {

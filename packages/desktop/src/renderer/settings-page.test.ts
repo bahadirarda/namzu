@@ -935,6 +935,28 @@ describe('the rows the system applies', () => {
 		expect(markup).toContain('This connection is metered right now')
 	})
 
+	it('has the background-runs switch in System, with a plain label and description', () => {
+		const markup = renderToStaticMarkup(
+			createElement(DesktopSection, { settings: controls(), os: windows }),
+		)
+		expect(markup).toContain('id="setting-schedule-background"')
+		expect(markup).toContain('Run scheduled tasks in the background')
+		expect(markup).toContain('Tasks keep running when Namzu is closed.')
+		expect(markup).toMatch(
+			/aria-label="Run scheduled tasks in the background"[^>]*aria-checked="true"/,
+		)
+		const off = renderToStaticMarkup(
+			createElement(DesktopSection, {
+				settings: controls(undefined, { scheduleBackground: false }),
+				os: windows,
+			}),
+		)
+		expect(off).toMatch(
+			/aria-label="Run scheduled tasks in the background"[^>]*aria-checked="false"/,
+		)
+		expect(SETTINGS_ENTRIES.map((entry) => entry.id)).toContain('schedule-background')
+	})
+
 	it('says plainly what the system refused, under the row', () => {
 		const markup = renderToStaticMarkup(
 			createElement(DesktopSection, {

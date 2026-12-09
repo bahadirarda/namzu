@@ -5,7 +5,7 @@ import type {
 } from '../shared/schedule-protocol.js'
 import {
 	SCHEDULE_TEMPLATES,
-	SERVICE_SWITCH_LABEL,
+	backgroundSwitch,
 	controlsFor,
 	createProblem,
 	cronFor,
@@ -22,7 +22,6 @@ import {
 	runButtonLabel,
 	runStatus,
 	scheduleLine,
-	serviceLine,
 	slugName,
 	statusChip,
 	tidyPath,
@@ -177,53 +176,40 @@ describe('lines', () => {
 		).toBe('Last run skipped just now, gate was silent')
 	})
 
-	it('says nothing about background runs unless a task would run on its own', () => {
-		const active = [job()]
-		const paused = [job({ state: 'paused', pausedBy: 'operator' })]
-		for (const status of ['running', 'installed', 'not-installed'] as const)
-			expect(
-				serviceLine({ v: 1, status, installed: status !== 'not-installed' }, []),
-			).toBeUndefined()
-		expect(serviceLine({ v: 1, status: 'installed', installed: true }, paused)).toBeUndefined()
-		expect(serviceLine(undefined, active)).toBeUndefined()
-	})
-
-	it('keeps the switch on and says why nothing runs in the background yet when the service waits for the app', () => {
-		const line = serviceLine({ v: 1, status: 'running', installed: true, waiting: true }, [job()])
-		expect(line).toMatchObject({ tone: 'good', canTurnOff: true })
-		expect(line?.text).toBe('Tasks run in the background, even when Namzu is closed.')
-		expect(line?.action).toBeUndefined()
-	})
-
-	it('offers one action: turn on when it is off, repair when it is set up but not starting', () => {
-		const active = [job()]
-		expect(serviceLine({ v: 1, status: 'running', installed: true }, active)).toEqual({
-			tone: 'good',
-			text: 'Tasks run in the background, even when Namzu is closed.',
-			canTurnOff: true,
+	it('the background switch follows the service and says nothing while it works', () => {
+		expect(backgroundSwitch({ v: 1, status: 'running', installed: true }, false)).toEqual({
+			on: true,
+			canRepair: false,
 		})
-		const bad = serviceLine(
+		expect(
+			backgroundSwitch({ v: 1, status: 'running', installed: true, waiting: true }, true),
+		).toEqual({ on: true, canRepair: false })
+		expect(backgroundSwitch({ v: 1, status: 'not-installed', installed: false }, true)).toEqual({
+			on: false,
+			canRepair: false,
+		})
+	})
+
+	it('shows the saved wish when the engine cannot say', () => {
+		expect(backgroundSwitch(undefined, false).on).toBe(false)
+		expect(backgroundSwitch(null, undefined).on).toBe(true)
+	})
+
+	it('names a service that could not start, with one way to repair it', () => {
+		const bad = backgroundSwitch(
 			{
 				v: 1,
 				status: 'installed',
 				installed: true,
 				reason: 'Windows refused to start it (access denied)',
 			},
-			active,
+			true,
 		)
-		expect(bad).toMatchObject({
-			tone: 'warn',
-			action: { kind: 'repair', label: 'Repair' },
-			canTurnOff: true,
-		})
-		expect(bad?.text).toBe(
-			'Running in the background could not start: Windows refused to start it (access denied). They still run while Namzu is open.',
-		)
-		expect(serviceLine({ v: 1, status: 'not-installed', installed: false }, active)).toEqual({
-			tone: 'plain',
-			text: 'Tasks run while Namzu is open, including in the tray, and not when it is closed.',
-			action: { kind: 'turn-on', label: SERVICE_SWITCH_LABEL },
-			canTurnOff: false,
+		expect(bad).toEqual({
+			on: true,
+			problem:
+				'Running in the background could not start: Windows refused to start it (access denied). Tasks still run while Namzu is open.',
+			canRepair: true,
 		})
 	})
 })

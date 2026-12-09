@@ -56,7 +56,6 @@ import {
 	runStatus,
 	scheduleParts,
 	sentence,
-	serviceLine,
 	slugName,
 	statusChip,
 } from './schedule-model.js'
@@ -75,7 +74,6 @@ import {
 	createScheduleJob,
 	reviewScheduleConfirm,
 	runScheduleAction,
-	setScheduleService,
 	useSchedule,
 } from './schedule-store.js'
 import './schedule-page.css'
@@ -244,14 +242,6 @@ export function SchedulePage({
 
 	const scopedJobs = jobsInScope(jobs, projectRefs, activeScope)
 	const view = listView(scopedJobs, { query, filter, sort, showCompleted })
-	const service = serviceLine(schedule.service, jobs)
-	const [serviceBusy, setServiceBusy] = useState(false)
-	const changeService = async (enabled: boolean, repair = false) => {
-		setServiceBusy(true)
-		const result = await setScheduleService(api, enabled, repair)
-		setServiceBusy(false)
-		notify(result.message, { tone: result.ok ? 'success' : 'warning' })
-	}
 
 	return (
 		<main className="schedule-page" aria-label="Scheduled tasks" data-schedule-page>
@@ -446,32 +436,6 @@ export function SchedulePage({
 								{problem.message}
 							</p>
 						))}
-						{service && (
-							<p className="schedule-service" data-tone={service.tone} data-schedule-service>
-								<span className="schedule-dot" aria-hidden="true" />
-								<span className="schedule-service-text">{service.text}</span>
-								{service.action && (
-									<button
-										type="button"
-										className="schedule-secondary"
-										disabled={serviceBusy}
-										onClick={() => void changeService(true, service.action?.kind === 'repair')}
-									>
-										{serviceBusy ? 'Working on it…' : service.action.label}
-									</button>
-								)}
-								{service.canTurnOff && (
-									<button
-										type="button"
-										className="schedule-link"
-										disabled={serviceBusy}
-										onClick={() => void changeService(false)}
-									>
-										Turn off
-									</button>
-								)}
-							</p>
-						)}
 						{tab === 'templates' ? (
 							<TemplateList onUse={useTemplate} />
 						) : !schedule.loaded ? (
