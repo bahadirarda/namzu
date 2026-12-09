@@ -49,16 +49,18 @@ export function reportStoreFailure(
 ): string {
 	const reason: CredentialFailureReason =
 		error instanceof CredentialStoreError ? error.reason : 'other'
-	cliLogger().warn(
-		`${options.sign} sign-in was not stored (reason=${reason}): ${
-			error instanceof CredentialStoreError
-				? error.message
-				: `${error instanceof Error ? error.name : 'error'}${
-						typeof (error as NodeJS.ErrnoException | undefined)?.code === 'string'
-							? ` ${(error as NodeJS.ErrnoException).code}`
-							: ''
-					}`
-		}`,
-	)
+	const detail =
+		error instanceof CredentialStoreError
+			? error.message
+			: `${error instanceof Error ? error.name : 'error'}${
+					typeof (error as NodeJS.ErrnoException | undefined)?.code === 'string'
+						? ` ${(error as NodeJS.ErrnoException).code}`
+						: ''
+				}`
+	cliLogger().warn('sign-in was not stored', {
+		'namzu.credential.store.sign': options.sign,
+		'namzu.credential.store.reason': reason,
+		'exception.message': detail,
+	})
 	return storeFailureSentence(reason, options.folder, options.lead)
 }

@@ -870,8 +870,9 @@ function settleWindowsFinish(
 	}
 	if (finding === undefined) {
 		cliLogger().warn('A stored sign-in file could not be proved private again; it was kept', {
-			reason: 'acl-unconfirmed',
-			cause: transient instanceof CredentialStoreError ? transient.reason : 'other',
+			'namzu.credential.store.reason': 'acl-unconfirmed',
+			'namzu.credential.store.cause':
+				transient instanceof CredentialStoreError ? transient.reason : 'other',
 		})
 		return
 	}
