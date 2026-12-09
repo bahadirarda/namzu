@@ -1312,7 +1312,7 @@ const CONFIG_READERS: ConfigReaders = {
 			const choice = parseCredentialStoreChoice(v)
 			if (choice !== undefined) return choice
 		}
-		return invalidConfigValue(context, [], 'must be one of "auto", "file", or "none"')
+		return invalidConfigValue(context, [], 'must be one of "auto", "file", "os", or "none"')
 	},
 	hypermode: (v, context) => {
 		if (typeof v === 'boolean') return v
@@ -4031,7 +4031,7 @@ function readEnv(env: NodeJS.ProcessEnv): {
 				throw new ConfigValueError(
 					{ kind: 'environment', variable: storeVar },
 					'credentialStore',
-					'must be one of "auto", "file", or "none"',
+					'must be one of "auto", "file", "os", or "none"',
 				)
 			}
 			config.credentialStore = choice

@@ -769,10 +769,15 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'credentialStore',
 		'models',
 		'Where sign-ins are kept',
-		'Automatic keeps the sign-ins and API keys Namzu stores in a plain file only your account can open. Choose "Do not store" to keep nothing on disk: Namzu then finds credentials only in environment variables, and a sign-in says it was not stored. The NAMZU_CREDENTIAL_STORE variable overrides this.',
+		'Automatic keeps the sign-ins and API keys Namzu stores in a plain file only your account can open. Choose "Operating system store" for the macOS Keychain or the Linux Secret Service (Namzu says so and keeps nothing when it cannot reach one). Choose "Do not store" to keep nothing on disk: Namzu then finds credentials only in environment variables, and a sign-in says it was not stored. The NAMZU_CREDENTIAL_STORE variable overrides this.',
 		pick(
 			['auto', 'Automatic', 'A plain file only your account can open.'],
 			['file', 'Plain file', 'The same file, chosen on purpose.'],
+			[
+				'os',
+				'Operating system store',
+				'The macOS Keychain or the Linux Secret Service. Never falls back to a plain file.',
+			],
 			[
 				'none',
 				'Do not store',

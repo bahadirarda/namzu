@@ -24,11 +24,15 @@ import type { ConditionalM365Write, StoredM365Credential } from '../providers/m3
 import { createFileVault } from './file-backend.js'
 import { credentialBackendId } from './mode.js'
 import { createNoStorageVault } from './none-backend.js'
+import { openOsVault } from './os-select.js'
 import type { CredentialVault, VaultInspection } from './vault.js'
 
 export { createFileVault } from './file-backend.js'
 export { createMemoryVault } from './memory-backend.js'
 export { createNoStorageVault } from './none-backend.js'
+export { createOsVault } from './os-backend.js'
+export type { OsVault } from './os-backend.js'
+export { openOsVault, osStoreLabel } from './os-select.js'
 export {
 	CREDENTIAL_STORE_CHOICES,
 	CREDENTIAL_STORE_ENV,
@@ -39,7 +43,7 @@ export {
 	parseCredentialStoreChoice,
 } from './mode.js'
 export type { CredentialStoreChoice, CredentialStoreSelection } from './mode.js'
-export { PLAIN_FILE_NOTE, storedInSentence } from './vault.js'
+export { OS_STORE_NOTE, PLAIN_FILE_NOTE, storedInSentence } from './vault.js'
 export { storedInForSource } from './stored-in.js'
 export type * from './vault.js'
 
@@ -53,7 +57,11 @@ export function setCredentialVaultForTests(vault: CredentialVault | undefined): 
 /** The vault the current choice selects, for one Namzu home (the default home when omitted). */
 export function openCredentialVault(home?: string): CredentialVault {
 	if (override !== undefined) return override
-	return credentialBackendId() === 'none' ? createNoStorageVault() : createFileVault(home)
+	const backend = credentialBackendId()
+	if (backend === 'none') return createNoStorageVault()
+	// With `os`, MCP server sign-ins keep their own files (they are read by the MCP client directly).
+	if (backend === 'os') return openOsVault(home, createFileVault(home))
+	return createFileVault(home)
 }
 
 /** Whether stored sign-ins and keys are read at all. False when storage is off. */

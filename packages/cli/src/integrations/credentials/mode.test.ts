@@ -33,9 +33,16 @@ describe('credential storage choice', () => {
 		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'auto' })).toBe('file')
 	})
 
-	it('ignores a variable that is not one of the three words and falls back to the setting', () => {
+	it('chooses the operating system store only on purpose', () => {
+		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'os' })).toBe('os')
+		configureCredentialStore('os')
+		expect(credentialBackendId({})).toBe('os')
+		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'file' })).toBe('file')
+	})
+
+	it('ignores a variable that is not one of the words and falls back to the setting', () => {
 		configureCredentialStore('none')
-		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'os' })).toBe('none')
+		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'keychain' })).toBe('none')
 		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: '' })).toBe('none')
 	})
 

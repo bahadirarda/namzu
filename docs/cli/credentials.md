@@ -313,16 +313,18 @@ Google key, and one tool server's sign-in (by address). A caller asks the vault 
 remove, swap or list an entry and to say where it lives; it never opens a file for that itself, and a test
 (`credentials/entry-points.test.ts`) fails when a caller reads one of the stores behind the vault directly.
 
-This build has one place to keep them, the plain owner-only file, and one way to keep nothing:
+This build has two places to keep them, the plain owner-only file and (when you choose it) the operating
+system's secret store, and one way to keep nothing:
 
 | Choice | What it does |
 |---|---|
 | `auto` (the default) | Namzu picks. In this build that is the plain file. |
 | `file` | The plain file, chosen on purpose. |
+| `os` | The operating system's secret store: the macOS Keychain, or the Linux Secret Service. Never falls back to a plain file. |
 | `none` | Nothing is stored and nothing stored is read. |
 
 Set it with the `NAMZU_CREDENTIAL_STORE` variable or the `credentialStore` setting (Desktop: **Settings,
-Models, Where sign-ins are kept**). The variable wins over the setting. A value that is not one of the three
+Models, Where sign-ins are kept**). The variable wins over the setting. A value that is not one of the four
 words is refused at start-up with a plain message. The setting is read before any project is trusted, so a
 project file does not decide where your sign-ins go.
 
@@ -332,6 +334,28 @@ proved private the same way: `credentials.json` (the Claude and Codex sign-ins),
 same files. The file is plain text: it is not encrypted, and only your account can open it (mode `0600` in a
 `0700` folder, or an access list that names only your account on Windows). Nothing here protects a sign-in
 from other programs that run as you.
+
+**The operating system store (`os`).** `auto` stays the plain file in this build; `os` is only for those who
+choose it. Nothing is installed for it: on macOS Namzu runs the system `security` command, on Linux
+`secret-tool` (libsecret, from the `libsecret-tools` package). A secret is never put on a command line,
+where any program that lists processes could read it: `security` is driven through its command mode and
+`secret-tool` reads from standard input.
+
+All the entries are kept as one item in the store (service `namzu-credentials`, account `vault`). A
+document too large for the store (about 1,200 bytes on the Keychain, 3,000 on the Secret Service, or any size the
+store refuses) is encrypted into `secrets/os-vault.enc` in the Namzu home with AES-256-GCM (a fresh 12-byte IV for
+each write, a 16-byte tag), written atomically; the item then holds only the key and a pointer, so the file is
+useless without the store. Every write is read back from the store and compared, and a store that keeps something
+else than what was written is reported, not trusted. MCP server sign-ins keep their own files in this build.
+
+When the store cannot be used, Namzu says so in plain words and keeps nothing; it does not write a plain file
+behind your back. The sentences name the cause: the command is not installed, there is no Secret Service
+running (normal in WSL, over SSH and on servers), the store is locked, it did not allow the access, it did not
+answer in time, or it would not take an item that large. `namzu auth status` ends with that sentence, and a
+sign-in that finishes while the store is unavailable says it was not kept. To use a plain file instead, set
+`NAMZU_CREDENTIAL_STORE=file` (or back to `auto`). Sign-ins already in the plain files are not moved: reading
+them into the store and removing the files is a separate, later step, so with `os` set an existing plain sign-in is
+not found until you sign in again. Windows has no store of this kind in this build and says so.
 
 **Storage off (`none`).** Reads find nothing, so a credential can only come from an environment variable
 such as `ANTHROPIC_API_KEY`: a CI job or a shared machine leaves nothing behind. A sign-in that finishes says so in plain
@@ -343,7 +367,8 @@ keep (Claude Code, Codex, Google's own sign-in tool, OpenCode): those are not Na
 
 **Saying where a sign-in lives.** `namzu auth status` prints a `stored in:` line under each sign-in or key Namzu
 stores, such as `stored in: plain file, owner-only (/home/ada/.namzu/credentials.json)`, and ends with one note that this
-build keeps sign-ins in a plain file only your account can open. A sign-in read in place from Namzu
+build keeps sign-ins in a plain file only your account can open. With `os` the line reads `stored in: macOS Keychain`
+or `stored in: Secret Service`, and the note says the operating system's store was your choice. A sign-in read in place from Namzu
 Desktop's file on Windows says so. An environment variable or another program's session has no line, since
 Namzu does not store it. With storage off the status ends with a note that says so. In Desktop, Settings,
 Models shows the same words as a **Stored in:** line under a connected row. An older engine does not send it,
