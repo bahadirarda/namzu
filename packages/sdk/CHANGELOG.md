@@ -1,5 +1,16 @@
 # Changelog
 
+## 88.1.0
+
+### Minor Changes
+
+- 2c49fa5: A session's log and search index are smaller. A turn's system prompt is written once per distinct text: a later turn with the same prompt leaves `systemPrompt` out of its `turn_started` and follows it with a new `turn_system_prompt_referenced` record (`ignorable`, so an older release skips it and reads the turn with no prompt; logs written before this read as they did). `resolveTurnSystemPrompt(records, turnId)` and `systemPromptDigest(text)` are exported from the session-log module. Code that read `turn_started.systemPrompt` straight from a log must use `resolveTurnSystemPrompt`, which returns the turn's own text or the earlier text its reference names. The evidence index keeps no token positions and stores a text longer than 20,480 characters as its first 16,384 and last 4,096 characters, so `searchEvidence` no longer finds a word in the middle of a very long result (the log still holds all of it); `ftsMatchExpression` now returns trigram terms joined by AND instead of a quoted phrase. The index version is now 2: an index built by an earlier release is rebuilt from the logs on first open, and an earlier release that opens an index written by this one finds a version it does not know and rebuilds its own, so switching between releases rebuilds the index each time and search works throughout.
+
+### Patch Changes
+
+- ee146f9: The model is asked to close with a few plain sentences instead of a report: no headings such as "Summary" or "Evidence", no list of what it read or ran, no quoted output, no signature. The working rules in the SDK no longer ask for failing output and `path:line` in every reply, only when the person asks about code or a check. Nothing to change on your side; a host that wants the old report style can say so in its own system prompt.
+- 522ff84: The `bash` and `powershell` tools now ask the model for a short active-voice description of every command, in the person's language, without the command's own words, flags or paths; the field stays optional and a call without one still runs. Desktop titles a command's step in the tense of the moment ("Running the tests" while it runs, "Ran the tests" when done) for a listed set of verbs, and a Turkish description with a known verb in its own endings; any other description reads as written. The row mutes only the verb found in the title (the last word of a Turkish one), and nothing when none is known. Nothing to change in a host.
+
 ## 88.0.0
 
 ### Major Changes
