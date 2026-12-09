@@ -730,7 +730,7 @@
 	text-align: center;
 }
 
-/* Quiet footer indicators beside the mode: how many shells run, and the branch's pull request. */
+/* Quiet footer indicators beside the mode: the branch's pull request. */
 .composer-footer-chip {
 	font-size: var(--text-caption);
 	line-height: var(--leading-caption);

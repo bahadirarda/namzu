@@ -101,13 +101,6 @@ export const runningText = (count: number): string => `${count} running`
 /** "2 finished", the link that opens the pane on its Finished section. */
 export const finishedLinkText = (count: number): string => `${count} finished`
 
-/** The composer's button: how many run, or how many are done when none does. Absent with no task. */
-export function tasksButtonText(running: number, finished: number): string | undefined {
-	if (running > 0) return `${running} running ${running === 1 ? 'task' : 'tasks'}`
-	if (finished > 0) return `${finished} ${finished === 1 ? 'task' : 'tasks'} finished`
-	return undefined
-}
-
 /** The pane's button in the bar shows while the conversation has tasks, or while the pane is open. */
 export const showTasksButton = (taskCount: number, paneOpen: boolean): boolean =>
 	taskCount > 0 || paneOpen
