@@ -21,6 +21,11 @@ describe('a cd to another folder followed by something that is not a read', () =
 		['cd docs && echo x > notes.md', 'docs', 'a redirect'],
 		['cd docs && ls | tee out.txt', 'docs', 'tee'],
 		['cd docs\nnpm test', 'docs', 'npm'],
+		['builtin cd docs && npm test', 'docs', 'npm'],
+		['command cd docs && npm test', 'docs', 'npm'],
+		['pushd docs && npm test', 'docs', 'npm'],
+		['(cd docs && npm test)', 'docs', 'npm'],
+		['cd docs || npm test', 'docs', 'npm'],
 	])('is found: %s', (line, folder, program) => {
 		expect(found(line)).toEqual({ folder, program })
 	})

@@ -31,7 +31,7 @@ export function cdCompoundWrite(
 	dialect: ShellDialect,
 	directory?: string,
 ): CdCompound | undefined {
-	if (dialect === 'cmd' || !/\b(?:cd|pushd|chdir)\b/.test(line)) return undefined
+	if (dialect === 'cmd' || !/\b(?:cd|pushd)\b/.test(line)) return undefined
 	try {
 		const lexed = lexShellCommandLine(line, { dialect })
 		const start = directory ?? currentShellDirectory()
@@ -39,10 +39,19 @@ export function cdCompoundWrite(
 		let folder: string | undefined
 		for (const command of lexed.commands) {
 			if (command.origin !== 'line') continue
-			const head = command.words[command.assignments]
+			let at = command.assignments
+			// `builtin cd x` and `command cd x` are the same move.
+			while (
+				command.words[at] !== undefined &&
+				(command.words[at]?.value === 'builtin' || command.words[at]?.value === 'command') &&
+				['cd', 'pushd'].includes(command.words[at + 1]?.value ?? '')
+			) {
+				at += 1
+			}
+			const head = command.words[at]
 			if (head === undefined) continue
 			if (head.value === 'cd' || head.value === 'pushd') {
-				const argv = command.words.slice(command.assignments).map((word) => word.value)
+				const argv = command.words.slice(at).map((word) => word.value)
 				if (!staysInFolder(argv, start, moved)) {
 					moved = true
 					const target = argv.length === 2 ? argv[1] : undefined
