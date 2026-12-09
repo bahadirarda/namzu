@@ -31,6 +31,8 @@ function plainObject(value: unknown): Record<string, unknown> | undefined {
 		: undefined
 }
 
+const LOW_SURROGATE = /[\uDC00-\uDFFF]/
+
 const ROLES = new Set(['system', 'user', 'assistant', 'tool'])
 
 interface ShedText {
@@ -81,27 +83,59 @@ function shedTexts(messages: unknown): ShedText[] {
 	return strings.concat(blocks)
 }
 
+/**
+ * How much of one long text the index keeps: its first and its last
+ * characters, each as a part of its own so a query never matches across the
+ * cut. A tool result, a message and a shed message can each be tens of
+ * thousands of characters, the index stores every one of them next to its
+ * trigrams, and the text in the middle of a long output is what a model was
+ * least likely to be shown (the log keeps all of it; this only bounds what a
+ * search can find). Applied here, where both index backends take their text
+ * from, so they still return the same hits.
+ */
+export const EVIDENCE_HEAD_CHARS = 16_384
+export const EVIDENCE_TAIL_CHARS = 4_096
+
+/** `text` as one part, or as its head and tail parts when it is longer than the two together. */
+function boundedParts(text: string): string[] {
+	if (text.length <= EVIDENCE_HEAD_CHARS + EVIDENCE_TAIL_CHARS) return [text]
+	let headEnd = EVIDENCE_HEAD_CHARS
+	let tailStart = text.length - EVIDENCE_TAIL_CHARS
+	// Never cut a surrogate pair in two.
+	if (LOW_SURROGATE.test(text[headEnd] ?? '')) headEnd--
+	if (LOW_SURROGATE.test(text[tailStart] ?? '')) tailStart++
+	return [text.slice(0, headEnd), text.slice(tailStart)]
+}
+
+/** `texts` with each long one cut to its head and tail, numbered in order. */
+function bounded(texts: readonly Omit<EvidenceText, 'part'>[]): EvidenceText[] {
+	const out: EvidenceText[] = []
+	for (const entry of texts) {
+		for (const text of boundedParts(entry.text)) out.push({ ...entry, text, part: out.length })
+	}
+	return out
+}
+
 /** The searchable text parts of one record; empty for a record that carries none. */
 export function evidenceTexts(record: SessionRecord): EvidenceText[] {
 	switch (record.type) {
 		case 'tool_completed':
 			return typeof record.result === 'string'
-				? [
+				? bounded([
 						{
-							part: 0,
 							source: 'tool_completed',
 							text: record.result,
 							toolName: record.toolName,
 							isError: record.isError,
 						},
-					]
+					])
 				: []
 		case 'message_completed':
 			return typeof record.content === 'string'
-				? [{ part: 0, source: 'message_completed', text: record.content }]
+				? bounded([{ source: 'message_completed', text: record.content }])
 				: []
 		case 'compaction_shed':
-			return shedTexts(record.messages).map((text, part) => ({ part, ...text }))
+			return bounded(shedTexts(record.messages))
 		default:
 			return []
 	}
@@ -129,8 +163,6 @@ export interface EvidenceMatch {
 export class EvidenceQueryError extends Error {
 	override readonly name = 'EvidenceQueryError'
 }
-
-const LOW_SURROGATE = /[\uDC00-\uDFFF]/
 
 function queryTerms(query: EvidenceQuery): readonly string[] {
 	if (query.terms !== undefined && query.query !== undefined) {
@@ -201,13 +233,21 @@ export function evidenceMatcher(query: EvidenceQuery): (text: string) => Evidenc
 const FOLDS_FROM_NON_ASCII = /[ks]/i
 const PRINTABLE_ASCII = /^[\x20-\x7e]+$/
 
+/** Most trigrams one term contributes to the narrowing; a longer term is narrowed by its first ones. */
+const MAX_TRIGRAMS_PER_TERM = 24
+
 /**
  * The FTS5 `MATCH` expression that narrows the candidates for a query, or
  * `undefined` when narrowing could drop a hit and every part must be checked.
  *
- * The trigram tokenizer folds ASCII case and matches a quoted string as a
- * substring, so for printable-ASCII terms of three or more characters its
- * result is a superset of the literal and token matches.
+ * The index keeps no token positions (`detail = none`, a third of what a
+ * positional trigram index weighs), so a quoted multi-character string, which
+ * is a phrase, cannot be asked of it. A term is asked as the trigrams it is
+ * made of instead, each its own one-token string joined by AND: a text that
+ * holds the term holds every one of them, so the result is a superset of the
+ * literal and token matches, and every candidate is checked against its text
+ * anyway. The trigram tokenizer folds ASCII case, so the narrowing is the same
+ * for a case-sensitive and a case-insensitive query.
  */
 export function ftsMatchExpression(query: EvidenceQuery): string | undefined {
 	const terms = queryTerms(query)
@@ -216,5 +256,13 @@ export function ftsMatchExpression(query: EvidenceQuery): string | undefined {
 		if (term.length < 3 || !PRINTABLE_ASCII.test(term)) return undefined
 		if (!caseSensitive && FOLDS_FROM_NON_ASCII.test(term)) return undefined
 	}
-	return terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' OR ')
+	return terms
+		.map((term) => {
+			const grams = new Set<string>()
+			for (let at = 0; at + 3 <= term.length && grams.size < MAX_TRIGRAMS_PER_TERM; at++) {
+				grams.add(term.slice(at, at + 3).toLowerCase())
+			}
+			return `(${[...grams].map((gram) => `"${gram.replace(/"/g, '""')}"`).join(' AND ')})`
+		})
+		.join(' OR ')
 }

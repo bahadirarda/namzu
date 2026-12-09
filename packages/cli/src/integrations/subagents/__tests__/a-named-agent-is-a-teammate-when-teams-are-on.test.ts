@@ -257,10 +257,11 @@ it('hands work between two teammates, and the lead hears the result as another s
 		})
 		const mail = t.store.readMail(t.team, 'bob')
 		expect(mail[0]).toMatchObject({ from: 'alice', text: 'the answer is 42', read: true })
-		// What bob was handed says plainly where it came from.
+		// What bob was handed says plainly where it came from. Alice's own later request
+		// holds the same words (they are her send_message call), so it is not the one read.
 		const handed = t.requests
 			.map((r) => JSON.stringify(r.messages))
-			.find((text) => text.includes('the answer is 42'))
+			.find((text) => text.includes('the answer is 42') && !text.includes('You are \\"alice\\"'))
 		expect(handed).toContain('your teammate alice')
 		expect(handed).toContain('not from the person')
 	} finally {

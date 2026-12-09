@@ -1,0 +1,5 @@
+---
+"@namzu/sdk": minor
+---
+
+A session's log and search index are smaller. A turn's system prompt is written once per distinct text: a later turn with the same prompt leaves `systemPrompt` out of its `turn_started` and follows it with a new `turn_system_prompt_referenced` record (`ignorable`, so an older release skips it and reads the turn with no prompt; logs written before this read as they did). `resolveTurnSystemPrompt(records, turnId)` and `systemPromptDigest(text)` are exported from the session-log module. Code that read `turn_started.systemPrompt` straight from a log must use `resolveTurnSystemPrompt`, which returns the turn's own text or the earlier text its reference names. The evidence index keeps no token positions and stores a text longer than 20,480 characters as its first 16,384 and last 4,096 characters, so `searchEvidence` no longer finds a word in the middle of a very long result (the log still holds all of it); `ftsMatchExpression` now returns trigram terms joined by AND instead of a quoted phrase. An index built before this keeps working and gets smaller when it is rebuilt.

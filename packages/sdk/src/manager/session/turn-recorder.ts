@@ -22,6 +22,7 @@ import {
 	withMessageId,
 } from '../../store/session-log/index.js'
 import type { SpillRef } from '../../store/session-log/spill.js'
+import { logHoldsSystemPrompt, systemPromptDigest } from '../../store/session-log/system-prompt.js'
 import { getActiveSpanContext } from '../../telemetry/runtime-accessors.js'
 import {
 	type CostInfo,
@@ -950,12 +951,18 @@ export class TurnRecorder {
 		this.#turnSystemPrompt = draft.systemPrompt
 		const binding = this.budget?.binding
 		const entry = await this.#enqueue(async () => {
+			// A prompt this log already holds is not written again: the turn names it.
+			const held =
+				draft.systemPrompt !== undefined &&
+				(await logHoldsSystemPrompt(this.log, draft.systemPrompt))
 			const begun = await this.log.beginTurn(
 				await this.#leaseForWrite(),
 				{
 					turnId: this.turnId,
 					userMessageId,
-					...(draft.systemPrompt !== undefined ? { systemPrompt: draft.systemPrompt } : {}),
+					...(draft.systemPrompt !== undefined && !held
+						? { systemPrompt: draft.systemPrompt }
+						: {}),
 					config: snapshotTurnConfig(this.#config.turnConfig),
 					...(draft.origin ? { origin: draft.origin } : {}),
 					...(binding ? { budget: binding } : {}),
@@ -963,6 +970,18 @@ export class TurnRecorder {
 				draft.abandonInterrupted ? { abandonInterrupted: true } : {},
 			)
 			this.#lastEntry = begun
+			if (held && draft.systemPrompt !== undefined) {
+				try {
+					await this.#append({
+						type: 'turn_system_prompt_referenced',
+						turnId: this.turnId,
+						ignorable: true,
+						sha256: systemPromptDigest(draft.systemPrompt),
+					})
+				} catch {
+					// The reference is a convenience of the reader; the turn does not depend on it.
+				}
+			}
 			return begun
 		})
 		this.#phase = 'active'

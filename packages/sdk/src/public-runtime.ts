@@ -2245,6 +2245,7 @@ export {
 	TurnOutcomeRecordedRecordSchema,
 	TurnSettlementSchema,
 	TurnStartedRecordSchema,
+	TurnSystemPromptReferencedRecordSchema,
 	parseSessionRecord,
 } from './types/session/records.js'
 export {

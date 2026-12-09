@@ -151,7 +151,7 @@ CREATE TABLE batches (
 	PRIMARY KEY (session_id, batch_id));
 CREATE VIRTUAL TABLE evidence_fts USING fts5(
 	text, session_id UNINDEXED, turn_id UNINDEXED, seq UNINDEXED, part UNINDEXED, source UNINDEXED,
-	tool_name UNINDEXED, is_error UNINDEXED, tokenize = 'trigram');
+	tool_name UNINDEXED, is_error UNINDEXED, tokenize = 'trigram', detail = none, columnsize = 0);
 PRAGMA user_version = ${SESSION_INDEX_VERSION};
 `
 

@@ -720,6 +720,21 @@ export const SkillHooksAttachedRecordSchema = recordSchema('skill_hooks_attached
 	toolCallId: text.min(1).optional(),
 })
 
+/**
+ * The turn's system prompt is the text an earlier `turn_started` of this log
+ * already holds, so this turn's own `turn_started` leaves `systemPrompt` out and
+ * this record names it by the SHA-256 (lowercase hex) of that text. Written
+ * right after `turn_started`, flagged `ignorable`: a release that does not know
+ * the type skips it and reads a `turn_started` with no prompt, which it always
+ * allowed. Never a field of `turn_started`, for the reason the outcome records
+ * give above: that record is validated strictly. A prompt is stored once, in
+ * the first `turn_started` that had it; `resolveTurnSystemPrompt` reads it back.
+ */
+export const TurnSystemPromptReferencedRecordSchema = inTurn('turn_system_prompt_referenced', {
+	ignorable: z.literal(true),
+	sha256: z.string().regex(/^[a-f0-9]{64}$/),
+})
+
 export const LogRepairedRecordSchema = recordSchema('log_repaired', {
 	truncatedBytes: positive,
 	lastGoodSeq: positive,
@@ -764,6 +779,7 @@ const RECORD_ONLY_SCHEMAS = {
 	child_outcome_recorded: ChildOutcomeRecordedRecordSchema,
 	outcome_progress_written: OutcomeProgressWrittenRecordSchema,
 	skill_hooks_attached: SkillHooksAttachedRecordSchema,
+	turn_system_prompt_referenced: TurnSystemPromptReferencedRecordSchema,
 } as const
 
 export type SessionRecordOnlyType = keyof typeof RECORD_ONLY_SCHEMAS
@@ -1202,6 +1218,9 @@ export type TurnOutcomeRecordedRecord = z.infer<typeof TurnOutcomeRecordedRecord
 export type ChildOutcomeRecordedRecord = z.infer<typeof ChildOutcomeRecordedRecordSchema>
 export type OutcomeProgressWrittenRecord = z.infer<typeof OutcomeProgressWrittenRecordSchema>
 export type SkillHooksAttachedRecord = z.infer<typeof SkillHooksAttachedRecordSchema>
+export type TurnSystemPromptReferencedRecord = z.infer<
+	typeof TurnSystemPromptReferencedRecordSchema
+>
 
 export type SessionRecordOnly =
 	| SessionStartedRecord
@@ -1225,6 +1244,7 @@ export type SessionRecordOnly =
 	| ChildOutcomeRecordedRecord
 	| OutcomeProgressWrittenRecord
 	| SkillHooksAttachedRecord
+	| TurnSystemPromptReferencedRecord
 
 /** One line of a session log. */
 export type SessionRecord = SessionEventRecord | SessionRecordOnly
