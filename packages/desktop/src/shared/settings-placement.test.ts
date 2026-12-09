@@ -56,6 +56,18 @@ describe('where every engine row lives', () => {
 	)
 })
 
+describe('the project overview rows', () => {
+	it('sit on the Projects page, under their own heading, and no longer under an Experimental one', () => {
+		for (const path of ['coordinator.enabled', 'coordinator.firstTurn'])
+			expect(placementOfPath(path), path).toMatchObject({
+				section: 'projects',
+				heading: 'Project overview',
+			})
+		for (const section of SETTINGS_SECTIONS)
+			expect(pageHeadings(section)).not.toContain('Experimental')
+	})
+})
+
 describe('the pages', () => {
 	it('are exactly the sections, each with at least one heading and no heading twice', () => {
 		expect(Object.keys(SETTINGS_PAGES).sort()).toEqual([...SETTINGS_SECTIONS].sort())

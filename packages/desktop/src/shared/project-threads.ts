@@ -194,3 +194,17 @@ export function overviewStarters(folderless: boolean): readonly [string, string,
 		? ['Plan a task', 'Research a topic', 'What can you do?']
 		: ['Explore this project', 'Review a change', 'Plan a task']
 }
+
+/** What a click on the Overview row says when the project's engine will not connect. */
+export function overviewNotReadyText(): string {
+	return 'Namzu is not connected to this project. Reconnect it, then open the Overview again.'
+}
+
+/**
+ * What a click on a project's Overview row does for the project's connection: open it now, wait for the
+ * connection and open it then (the project's engine is still starting), or say it cannot be opened.
+ */
+export function overviewClick(status: string | undefined): 'open' | 'wait' | 'refuse' {
+	if (status === undefined || status === 'ready') return 'open'
+	return status === 'connecting' ? 'wait' : 'refuse'
+}

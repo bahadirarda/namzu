@@ -730,6 +730,55 @@ describe('the CLI sub-agent activity monitor', () => {
 		expect(clipped?.kind === 'tool' && clipped.detail?.length).toBe(2_048)
 	})
 
+	it('shows the model the turn runs on when the launch named none, and keeps the named one', () => {
+		const monitor = new SubagentActivityMonitor()
+		const unnamed = monitor.begin({ agentId: 'worker', description: 'a', prompt: 'x' })
+		unnamed.onEvent(turnStarted)
+		const named = monitor.begin({
+			agentId: 'worker',
+			description: 'b',
+			prompt: 'x',
+			model: 'pinned-model',
+		})
+		named.onEvent(turnStarted)
+		const rows = monitor.getSnapshot()
+		expect(rows.find((row) => row.description === 'a')?.model).toBe('a-model')
+		expect(rows.find((row) => row.description === 'b')?.model).toBe('pinned-model')
+	})
+
+	it('does not read a finished tool call out as a step line, failed or not', () => {
+		const monitor = new SubagentActivityMonitor()
+		const tracker = monitor.begin({ agentId: 'worker', description: 'work', prompt: 'x' })
+		for (const [toolUseId, isError] of [
+			['ok', false],
+			['bad', true],
+		] as const) {
+			tracker.onEvent({
+				type: 'tool_executing',
+				sessionId,
+				turnId,
+				iteration: 1,
+				toolUseId,
+				toolName: 'task_list',
+				input: {},
+				isDestructive: false,
+			} as SessionEvent)
+			tracker.onEvent({
+				type: 'tool_completed',
+				sessionId,
+				turnId,
+				iteration: 1,
+				toolUseId,
+				toolName: 'task_list',
+				isError,
+				result: 'nothing',
+			} as SessionEvent)
+			const line = monitor.getSnapshot()[0]?.latestActivity
+			expect(line).toBe('Working')
+			expect(line).not.toMatch(/task_list|done|failed/)
+		}
+	})
+
 	it('keeps UTF-16 streaming text while retaining only the capped recent tail', () => {
 		const monitor = new SubagentActivityMonitor()
 		const tracker = monitor.begin({ agentId: 'worker', description: 'stream', prompt: 'x' })

@@ -33,6 +33,15 @@ import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
 import { THREAD_ONLY_PREFIX, type ThreadRowFields } from '../integrations/threads/controller.js'
+import {
+	OVERVIEW_FIRST_TURN_EFFORT,
+	OVERVIEW_FIRST_TURN_PREFIX,
+	OVERVIEW_FIRST_TURN_TOOLS,
+	type OverviewFirstTurnGate,
+	overviewFirstTurnGate,
+	overviewFirstTurnPrompt,
+} from '../integrations/threads/first-turn.js'
+import { coordinatorOn } from '../integrations/threads/overview.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -507,6 +516,11 @@ interface AcpRuntimeRecord {
 	readonly provider: string
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
 	readonly turnOptions: ReturnType<typeof turnOptionsFromConfig>
+	/**
+	 * Whether this conversation may run the Overview's first turn now, read from the config files at the
+	 * moment of the question. Absent for a conversation that has no project (a chat, a Pal).
+	 */
+	readonly overviewFirstTurn?: () => OverviewFirstTurnGate
 	/** `workflow.enabled: false`: a hypermode asked for in the composer is refused, not sent. */
 	readonly workflowsOff?: true
 	/** What a workflow may start, from the configuration; the review card says it. */
@@ -1630,6 +1644,18 @@ export function createCliAcpRuntime(
 						: HOSTS.acpBare
 				const liveConfig = () =>
 					(deps.refreshProjectContext ?? deps.resolveProjectContext)(bootstrapCtx, cwd).config
+				// The project this conversation is the Overview of, as the app last said, or nothing.
+				const overviewProjectOf = () => {
+					const context = runtimeOptions.projectContext?.()
+					const chosen = context?.overview
+					if (!chosen || (chosen.sessionId !== sessionId && chosen.sessionId !== target.sessionId))
+						return undefined
+					return {
+						id: chosen.projectId,
+						name: chosen.projectName,
+						...(context?.brief ? { goal: context.brief } : {}),
+					}
+				}
 				// A conversation in the app's chats folder has no project: it gets its own empty working
 				// folder and its own memory, inside its session folder. One that began earlier keeps the
 				// shared folder and memory it always had.
@@ -1665,21 +1691,8 @@ export function createCliAcpRuntime(
 										autoContinue: () => runtimeOptions.projectContext?.().autoContinue !== false,
 										limitResetAt: () => runtimeOptions.projectContext?.().limitResetsAt,
 									},
-									enabled: () => liveConfig().coordinator?.enabled === true,
-									of: () => {
-										const context = runtimeOptions.projectContext?.()
-										const chosen = context?.overview
-										if (
-											!chosen ||
-											(chosen.sessionId !== sessionId && chosen.sessionId !== target.sessionId)
-										)
-											return undefined
-										return {
-											id: chosen.projectId,
-											name: chosen.projectName,
-											...(context?.brief ? { goal: context.brief } : {}),
-										}
-									},
+									enabled: () => coordinatorOn(liveConfig()),
+									of: overviewProjectOf,
 								},
 							}
 						: {}),
@@ -1916,6 +1929,16 @@ export function createCliAcpRuntime(
 						? { permissionSettings: projectCtx.config.permissionSettings }
 						: {}),
 					turnOptions: turnOptionsFromConfig(projectCtx.config),
+					...(runtimeOptions.projectContext && !palEnvironment && !chatScope
+						? {
+								overviewFirstTurn: () =>
+									overviewFirstTurnGate({
+										enabled: coordinatorOn(liveConfig()),
+										firstTurn: liveConfig().coordinator?.firstTurn,
+										project: overviewProjectOf(),
+									}),
+							}
+						: {}),
 					...(hypermodeRefusal(projectCtx.config) ? { workflowsOff: true as const } : {}),
 					workflowLimits: resolveWorkflowLimits(projectCtx.config.workflow),
 					staleResults: new IdleCompactor(staleResultsDeps(sessionId)),
@@ -2067,6 +2090,15 @@ export function createCliAcpRuntime(
 				if (signal.aborted) return { stopReason: 'cancelled' }
 				throw error
 			}
+			// The Overview's first turn: the app asks for it with a sentinel prompt, and only a conversation
+			// that is the Overview of a project, with the setting on, may run it.
+			const overviewFirst = !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
+			let overviewFirstText: string | undefined
+			if (overviewFirst) {
+				const gate = record.overviewFirstTurn?.()
+				if (!gate?.ok) throw new Error(gate?.reason ?? 'This conversation is not an Overview.')
+				overviewFirstText = overviewFirstTurnPrompt(gate.project)
+			}
 			let repeatedMessageId: string | undefined
 			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
 			if (repeatFailed) {
@@ -2140,7 +2172,8 @@ export function createCliAcpRuntime(
 				!repeatFailed &&
 				prompt.trim().length > 0 &&
 				wakeRunOf(prompt) === undefined &&
-				prompt !== WORK_WAKE_PREFIX
+				prompt !== WORK_WAKE_PREFIX &&
+				!overviewFirst
 			)
 				titleFeed?.expect(sessionId, prompt)
 			const routedEvent = (event: SessionEvent): void => {
@@ -2256,12 +2289,17 @@ export function createCliAcpRuntime(
 					throw new Error('That workflow has nothing new to report.')
 				if (waking !== undefined) record.workflowNews?.delete(waking)
 				const typed =
-					woken !== undefined
-						? createUserMessage(woken, undefined, {
+					overviewFirstText !== undefined
+						? createUserMessage(overviewFirstText, undefined, {
 								type: 'runtime-context',
-								kind: 'task-completion',
+								kind: 'turn-context',
 							})
-						: createUserMessage(prompt, attachments)
+						: woken !== undefined
+							? createUserMessage(woken, undefined, {
+									type: 'runtime-context',
+									kind: 'task-completion',
+								})
+							: createUserMessage(prompt, attachments)
 				// The host checked the ranges against `prompt`; each gets its own nonce, kept
 				// with the message so every request and a resume frame it the same way.
 				const pastedMessage: Message = pasted?.length
@@ -2279,7 +2317,12 @@ export function createCliAcpRuntime(
 				// The kernel already reads the durable conversation for a fresh turn.
 				const messages = repeatFailed ? [] : [...(history as Message[]), userMessage]
 				const settings = validateComposerSendSettings(
-					options,
+					// A short turn: a low effort when the model has that level, and nothing else of the composer's.
+					overviewFirst
+						? record.session.reasoningEffortLevels?.includes(OVERVIEW_FIRST_TURN_EFFORT)
+							? { effort: OVERVIEW_FIRST_TURN_EFFORT }
+							: undefined
+						: options,
 					record.session,
 					record.ownedPal ? 'auto' : 'prompt',
 				)
@@ -2373,7 +2416,12 @@ export function createCliAcpRuntime(
 							: {}),
 					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
 					// The words the person sent: a target such as +500k is read from these only.
-					typedInput: woken !== undefined ? '' : prompt,
+					typedInput: woken !== undefined || overviewFirst ? '' : prompt,
+					// The first turn offers a short list of tools, so it cannot start a thread, edit a file
+					// or run a command, and runs on the small model when one is set aside.
+					...(overviewFirst
+						? { onlyTools: OVERVIEW_FIRST_TURN_TOOLS, smallModel: true as const }
+						: {}),
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
 						: {}),

@@ -2,14 +2,18 @@ import { useEffect, useSyncExternalStore } from 'react'
 import type { ConfigSettingsView } from '../shared/config-settings-protocol.js'
 import type { ConversationView, DesktopApi } from '../shared/protocol.js'
 
-/** The setting's path in the engine's config file: "Project overview and threads" under Experimental. */
+/** The setting's path in the engine's config file: "Project overview and threads" under Projects. */
 export const OVERVIEW_PATH = 'coordinator.enabled'
 
-/** Whether projects have an Overview. Off unless the setting says on. */
+/**
+ * Whether projects have an Overview: on unless the setting says off. Until the settings have been read
+ * nothing is known, and the row stays out rather than appearing and going.
+ */
 export function overviewFrom(view: ConfigSettingsView | undefined): boolean {
-	const state = view?.settings.find((entry) => entry.path === OVERVIEW_PATH)
+	if (view === undefined) return false
+	const state = view.settings.find((entry) => entry.path === OVERVIEW_PATH)
 	const value = state?.effective !== undefined ? state.effective : state?.value
-	return value === true || value === 'true'
+	return !(value === false || value === 'false')
 }
 
 // One value for the window, like the status marks: every project row reads it.

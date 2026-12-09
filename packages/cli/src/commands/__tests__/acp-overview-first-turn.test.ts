@@ -1,0 +1,145 @@
+/**
+ * The Overview's first turn: the app asks for it with a sentinel prompt. Only the conversation the app named
+ * as a project's Overview, with the Overview and its first turn on, may run it. The turn's message is
+ * written by the engine (never the sentinel), the tool list is cut to the looking tools, the effort is
+ * low, and it asks for the small model.
+ */
+import { type Message, asSessionId } from '@namzu/sdk'
+import { describe, expect, it, vi } from 'vitest'
+import { fixtureUuid } from '../../../../sdk/src/test-support/ids.js'
+import type { Preferences } from '../../integrations/providers/index.js'
+import {
+	OVERVIEW_FIRST_TURN_PREFIX,
+	OVERVIEW_FIRST_TURN_TOOLS,
+} from '../../integrations/threads/first-turn.js'
+import type { SendOptions } from '../../tui/agent.js'
+import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
+
+function fixture(opts: { coordinator?: Record<string, boolean>; overviewOf?: string } = {}) {
+	const sessionId = asSessionId(fixtureUuid('first-turn-owner'))
+	const preferences: Preferences = {
+		version: 3,
+		providers: [{ id: 'zen', model: 'selected' }],
+		allowCapabilityMismatch: true,
+		subagents: { active: [] },
+	}
+	const sent: { messages: readonly Message[]; options: SendOptions }[] = []
+	const send = vi.fn((messages: readonly Message[], options: SendOptions) =>
+		(async function* () {
+			sent.push({ messages, options })
+			options.onConversationMessages?.(messages)
+			yield { kind: 'done', stopReason: 'end_turn' } as const
+		})(),
+	)
+	const createSession = vi.fn(async () => ({
+		hasProvider: true,
+		errorHint: null,
+		mcpFailed: [],
+		close: vi.fn(async () => {}),
+		reasoningEffortLevels: ['low', 'high'] as const,
+		reasoningEffortDefault: 'high' as const,
+		jobs: () => [],
+		send,
+	}))
+	const runtime = createCliAcpRuntime(
+		{
+			config: {},
+			formatter: { name: 'text', print: () => {}, info: () => {}, error: () => {} },
+		},
+		{
+			probe: async () => ({
+				preferences,
+				detected: [
+					{ entry: { id: 'zen', label: 'Zen', defaultModel: 'selected' }, apiKey: 'synthetic' },
+				],
+				needsRepickReason: null,
+			}),
+			createSession,
+			describeReasoning: async () => ({
+				effortLevels: ['low', 'high'] as const,
+				effortDefault: 'high',
+			}),
+			readPlugins: async () => ({ plugins: [], live: false, canChange: false }),
+			decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
+			resolveProjectContext: () => ({ config: { coordinator: opts.coordinator } }),
+			resolveSession: async (wire: string) => ({ sessionId: asSessionId(wire) }),
+		} as unknown as AcpRuntimeDependencies,
+		{
+			projectContext: () => ({
+				brief: 'A garden planner.',
+				overview: {
+					sessionId: opts.overviewOf ?? sessionId,
+					projectId: 'p1',
+					projectName: 'Garden',
+				},
+			}),
+		},
+	)
+	const prompt = (text: string) =>
+		runtime.gateway.prompt({
+			sessionId,
+			prompt: text,
+			cwd: '/project',
+			history: [],
+			filesystem: undefined,
+			signal: new AbortController().signal,
+			onEvent: () => {},
+			ask: async () => ({ kind: 'approve' }),
+			options: { permissionMode: 'prompt', effort: 'high' },
+		})
+	return { runtime, prompt, sent }
+}
+
+const text = (message: Message | undefined): string =>
+	typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content ?? '')
+
+describe('the Overview first turn at the engine', () => {
+	it('writes its own message, offers only the looking tools, runs at low effort and asks for the small model', async () => {
+		const f = fixture()
+		try {
+			await f.prompt(OVERVIEW_FIRST_TURN_PREFIX)
+			const turn = f.sent.at(-1)
+			const last = turn?.messages.at(-1)
+			expect(text(last)).toContain('opening of the Overview of the project "Garden"')
+			expect(text(last)).toContain('A garden planner.')
+			expect(text(last)).not.toContain(OVERVIEW_FIRST_TURN_PREFIX)
+			expect((last as { source?: unknown } | undefined)?.source).toMatchObject({
+				type: 'runtime-context',
+			})
+			expect(turn?.options.onlyTools).toEqual(OVERVIEW_FIRST_TURN_TOOLS)
+			expect(turn?.options.smallModel).toBe(true)
+			expect(turn?.options.typedInput).toBe('')
+			expect(turn?.options.effort).toBe('low')
+		} finally {
+			await f.runtime.close()
+		}
+	})
+
+	it('is refused with the first turn off, with the Overview off, and for a conversation that is not the Overview', async () => {
+		for (const f of [
+			fixture({ coordinator: { firstTurn: false } }),
+			fixture({ coordinator: { enabled: false } }),
+			fixture({ overviewOf: 'some-other-conversation' }),
+		]) {
+			try {
+				await expect(f.prompt(OVERVIEW_FIRST_TURN_PREFIX)).rejects.toThrow()
+				expect(f.sent).toHaveLength(0)
+			} finally {
+				await f.runtime.close()
+			}
+		}
+	})
+
+	it('leaves an ordinary message with the composer’s own tools and effort', async () => {
+		const f = fixture()
+		try {
+			await f.prompt('Hello')
+			const turn = f.sent.at(-1)
+			expect(turn?.options.onlyTools).toBeUndefined()
+			expect(turn?.options.smallModel).toBeUndefined()
+			expect(turn?.options.effort).toBe('high')
+		} finally {
+			await f.runtime.close()
+		}
+	})
+})

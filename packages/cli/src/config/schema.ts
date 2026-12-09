@@ -254,9 +254,14 @@ export interface TeamsConfig {
 export interface CoordinatorConfig {
 	/**
 	 * Whether a project may have an Overview: a conversation that coordinates the project and starts
-	 * threads (teammates that carry the project's id). Default false while the feature is experimental.
+	 * threads (teammates that carry the project's id). On unless this says `false`.
 	 */
 	readonly enabled?: boolean
+	/**
+	 * Whether a new Overview opens with one short turn of its own: it looks at the folder, greets and asks
+	 * what to start with, before the person types. On unless this says `false`.
+	 */
+	readonly firstTurn?: boolean
 }
 
 /** Release channel the background updater follows. */

@@ -10,7 +10,7 @@ import type { ProjectRef } from '../integrations/threads/overview.js'
  */
 
 export const OVERVIEW_OFF_TEXT =
-	'The project overview is off. Turn on "Project overview and threads" in Settings, under Experimental, or run: namzu config set coordinator.enabled true'
+	'The project overview is off. Turn on "Project overview and threads" in Settings, under Projects, or run: namzu config set coordinator.enabled true'
 
 export function overviewProjectOf(cwd: string): ProjectRef {
 	return {

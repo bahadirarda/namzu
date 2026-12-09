@@ -2383,6 +2383,7 @@ function register(): void {
 		'trustProject',
 		'newConversation',
 		'openOverview',
+		'overviewFirstTurn',
 		'forkConversation',
 		'restoreConversation',
 		'deleteConversation',
@@ -4117,6 +4118,7 @@ function register(): void {
 		return conversation
 	})
 	handle('openOverview', (id: string) => operator.openOverview(id))
+	handle('overviewFirstTurn', (id: string) => operator.overviewFirstTurn(id))
 	handle('harnesses', (id: string, sessionId?: string) =>
 		operator.rereadCurrent(sessionId, () => operator.harnesses(id, sessionId)),
 	)

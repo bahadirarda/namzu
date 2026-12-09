@@ -4668,7 +4668,7 @@ export async function createSubagentRuntime(
 		if (!scheduler || !opts.overview || opts.overview.enabled()) return
 		const stopped = await scheduler.stopAll(
 			'The project overview was turned off, so this thread was stopped.',
-			'The project overview was turned off. Every running thread was stopped and nothing new starts. Turn it on again in Settings, under Experimental; stopped threads stay stopped.',
+			'The project overview was turned off. Every running thread was stopped and nothing new starts. Turn it on again in Settings, under Projects; stopped threads stay stopped.',
 		)
 		void stopped
 	}
