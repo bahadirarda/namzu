@@ -130,8 +130,8 @@ the refused switch. Once, in plain words:
 The install smoke runs exactly this (`manual-installer-over-stuck`). If that does not clear it, the longer path below
 still works. It needs these steps once, in plain words:
 
-1. Open Namzu, go to the scheduled tasks page and switch off "Tasks run in the background, even when Namzu is
-   closed", if the line is there.
+1. Open Namzu, go to Settings, System, and switch off "Run scheduled tasks in the background", if it is
+   on.
 2. Quit Namzu completely from the tray icon.
 3. Open Task Manager, go to Details, and end every `Namzu-app.exe` and `Namzu.exe` that is left. Namzu is closed,
    so these are only leftovers.

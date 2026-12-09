@@ -57,3 +57,38 @@ test("sleep and sound start on, and each is switched off in Settings", { timeout
 		await dispose(w, { failed });
 	}
 });
+
+test("background runs of scheduled tasks are a switch in Settings, System", { timeout: 240000 }, async () => {
+	const w = await createWorld({});
+	let failed = true;
+	try {
+		await launch(w);
+		await openProject(w);
+		await openSettings(w, "Desktop app");
+		const row = w.page.getByRole("switch", { name: "Run scheduled tasks in the background" });
+		await expect(row).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Tasks keep running when Namzu is closed.")).toBeVisible();
+		for (const [width, height] of [
+			[1280, 900],
+			[760, 900],
+		]) {
+			await w.app.evaluate(
+				({ BrowserWindow }, [x, y]) => {
+					for (const win of BrowserWindow.getAllWindows()) win.setSize(x, y);
+				},
+				[width, height],
+			);
+			await w.page.waitForFunction((x) => window.innerWidth === x, width);
+			await w.page.evaluate(
+				() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+			);
+			await row.scrollIntoViewIfNeeded();
+			const box = await row.boundingBox();
+			assert.ok(box && box.x >= 0 && box.x + box.width <= width, "the switch stays inside the window");
+			await shot(w, `after-schedule-background-${width}`);
+		}
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});

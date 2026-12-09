@@ -99,6 +99,8 @@ import {
 } from './new-conversation-model-setting.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import type { PluginFilter } from './plugins-view-model.js'
+import { backgroundSwitch } from './schedule-model.js'
+import { setScheduleService, useSchedule } from './schedule-store.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import {
 	DATA_FOLDER_NOTES,
@@ -119,7 +121,7 @@ import {
 	updateStatusView,
 	visibleNavGroups,
 } from './settings-model.js'
-import { Row, SegmentedControl, SelectControl } from './settings-row.js'
+import { Row, SegmentedControl, SelectControl, Switch } from './settings-row.js'
 import { CommandShortcutsSection } from './settings-shortcut.js'
 import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
@@ -1531,6 +1533,7 @@ export function SystemRows({ settings, os }: Pick<SectionProps, 'settings' | 'os
 					/>
 				</CatalogueRow>
 			)}
+			<BackgroundRunsRow settings={settings} />
 			<CatalogueRow id="virtualize-conversations">
 				<AppSwitch
 					settings={settings}
@@ -1542,6 +1545,61 @@ export function SystemRows({ settings, os }: Pick<SectionProps, 'settings' | 'os
 				/>
 			</CatalogueRow>
 		</>
+	)
+}
+
+/**
+ * Whether scheduled tasks keep running when Namzu is closed. The switch follows the optional schedule
+ * service itself (installed or not), and changing it asks the engine, then keeps the choice so a new
+ * task does not turn it on again. The Scheduled page carries no such line.
+ */
+export function BackgroundRunsRow({ settings }: Pick<SectionProps, 'settings'>) {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const schedule = useSchedule(bridge)
+	const [busy, setBusy] = useState(false)
+	const [refusal, setRefusal] = useState('')
+	const saved = settings.settings
+	const view = backgroundSwitch(schedule.service, saved?.scheduleBackground)
+	const change = async (enabled: boolean, repair = false) => {
+		setBusy(true)
+		setRefusal('')
+		const result = await setScheduleService(bridge, enabled, repair)
+		setBusy(false)
+		if (!result.ok) setRefusal(result.message)
+	}
+	const note = refusal || view.problem
+	return (
+		<CatalogueRow
+			id="schedule-background"
+			below={
+				note ? (
+					<RowLine>
+						{note}
+						{view.canRepair && !refusal && (
+							<>
+								{' '}
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={busy}
+									onClick={() => void change(true, true)}
+								>
+									Repair
+								</Button>
+							</>
+						)}
+					</RowLine>
+				) : undefined
+			}
+		>
+			<Switch
+				label={labelOf('schedule-background')}
+				checked={view.on}
+				disabled={!saved || busy || schedule.supported === false}
+				onChange={(value) => void change(value)}
+			/>
+		</CatalogueRow>
 	)
 }
 

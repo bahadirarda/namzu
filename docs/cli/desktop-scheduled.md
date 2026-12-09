@@ -61,31 +61,26 @@ closed appears only when it matters (see [Background runs](#background-runs)).
 ## Background runs
 
 Tasks always run while Namzu is open. Whether they also run while it is closed depends on the optional
-[schedule service](scheduler-service.md). The page speaks about it only when at least one task is active, and says it
-in one line with one button:
+[schedule service](scheduler-service.md). The Scheduled tasks page says nothing about it: there is no line and no
+**Turn off** button there. The switch is in **Settings > System** as **Run scheduled tasks in the background** ("Tasks
+keep running when Namzu is closed."). It is on when the service is installed, off when it is not, and shows the saved
+choice while the engine cannot answer. Only a service that is installed but not starting adds a plain note under the
+row ("Running in the background could not start: <why>. Tasks still run while Namzu is open.") with **Repair**.
 
-| State | Line | Button |
-|---|---|---|
-| Not installed | "Tasks run while Namzu is open, including in the tray, and not when it is closed." | **Also run tasks when Namzu is closed** |
-| Installed and answering | "Tasks also run while Namzu is closed." | a quiet **Turn off** |
-| Installed, waiting for Namzu to close | "Background runs are set up. They start when Namzu is closed; until then tasks run here." | a quiet **Turn off** |
-| Installed, no daemon heartbeat | "Running when Namzu is closed is set up but not starting: <why>. Tasks still run while Namzu is open." | **Repair**, and **Turn off** |
-
-With no task, or only paused ones, there is no line. "Answering" means the daemon (not Desktop's own scheduler) wrote
+"Answering" means the daemon (not Desktop's own scheduler) wrote
 a heartbeat in the last 90 seconds. A daemon that started while Desktop owns the home waits on standby and writes its
 own `schedule/daemon/standby-heartbeat.json` (Desktop's heartbeat never overwrites it); a fresh standby beat counts
-as answering, and `namzu/schedule/service` then adds `waiting: true`, so the switch stays on and the line says why
-nothing runs in the background yet. `namzu/schedule/service` adds `reason` to the answer while the service is
+as answering, and `namzu/schedule/service` then adds `waiting: true`, so the switch stays on and no problem is shown. `namzu/schedule/service` adds `reason` to the answer while the service is
 installed and silent: on Windows it asks Task Scheduler for the task's last result and words it (for example "Windows
 refused to start it (access denied)"); other systems say nothing and the line leaves the reason out.
 
-Background runs are on by default: the first time the list shows an active task (a task you created or one that was already switched on), Desktop installs the service once per run of the app, unless you turned **Also run tasks when Namzu is closed** off (`scheduleBackground` in the Desktop settings). A test copy of the app never installs an operating-system service on its own. If the service cannot start, the page says so in the line above.
+Background runs are on by default: the first time the list shows an active task (a task you created or one that was already switched on), Desktop installs the service once per run of the app, unless you turned **Run scheduled tasks in the background** off (`scheduleBackground` in the Desktop settings). A test copy of the app never installs an operating-system service on its own. If the service cannot start, Settings says so under the switch.
 
-The button does what its label says, checked. `namzu/schedule/service/set` with `enabled: true` installs the service and
+The switch does what its label says, checked. `namzu/schedule/service/set` with `enabled: true` installs the service and
 then waits up to 15 seconds for the daemon's first heartbeat (a standby beat counts). If none arrives, it removes the
 task again (jobs and history stay) and answers `ok: false` with "Background runs could not be started: <why>. Tasks
 still run while Namzu is open." (the system's reason, or "the system did not start the background service in time"), so the page never claims a service that is not running. **Repair** sends `{ enabled: true, repair: true }`: remove,
-install again, check. **Turn off** sends `{ enabled: false }`. The page reads the service again after each press and
+install again, check. Turning the switch off sends `{ enabled: false }`. The page reads the service again after each press and
 whenever the window regains focus.
 
 ## Set up manually
@@ -150,7 +145,7 @@ so the rules are the terminal's:
 - The **switch** pauses an active task and resumes a paused one. It is off and says why for a task that is held,
   waiting for its first confirmation or finished: confirm it first with **Review and confirm**.
 - **Run now** asks a running scheduler to start the task. It is hidden for a held or unconfirmed task and off while
-  a run goes or waits. Desktop normally handles the request. If neither scheduler is answering, a notice says so and points at "Also run tasks when Namzu is closed".
+  a run goes or waits. Desktop normally handles the request. If neither scheduler is answering, a notice says so and points at **Run scheduled tasks in the background** in Settings.
 - **Delete** asks first ("Delete “name”?"; its run history stays in Sessions). A task with a run going or waiting,
   or a result still being delivered, is refused until that has finished.
 - A refusal is a notice with one plain line, never a silent failure.
