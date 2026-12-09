@@ -1,10 +1,29 @@
 /* The Context tab of a project that is not a folder: its files, the instructions card, the storage line. */
 .pf-context {
+	/* A column: the content scrolls in .pf-scroll above, the storage line sits below it and never over it. */
 	position: relative;
 	display: flex;
+	flex: 1;
 	flex-direction: column;
 	gap: 8px;
-	min-height: 100%;
+	min-height: 0;
+	padding-top: 0;
+}
+.pf-scroll {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+	padding-top: 8px;
+	overflow-y: auto;
+}
+/* The panel body does not scroll for this tab: its content does, so the footer stays in view. */
+.session-panel-body.project-threads-body:has(> .pf-context) {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	padding-bottom: 12px;
 }
 .pf-head {
 	display: flex;
@@ -242,11 +261,7 @@ h3.context-card-title {
 	grid-template-columns: auto 1fr;
 	align-items: center;
 	gap: 4px 10px;
-	/* Stays at the bottom of the panel while the files scroll under it. */
-	position: sticky;
-	bottom: 0;
-	z-index: 1;
-	margin-top: auto;
+	flex: none;
 	padding: 10px 12px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-lg);

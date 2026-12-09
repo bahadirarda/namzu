@@ -153,3 +153,12 @@ export function instructionsPreview(text: string, lines = 3): string {
 export function keepsFiles(project: { kind?: 'folder' | 'project' }): boolean {
 	return project.kind === 'project'
 }
+
+/** How long a note about the last action stays on screen before it goes away by itself. */
+export const NOTICE_MS = 6000
+
+/** Calls `clear` once after NOTICE_MS; the returned function cancels it (a newer note or a closed panel). */
+export function startNoticeTimer(clear: () => void): () => void {
+	const timer = setTimeout(clear, NOTICE_MS)
+	return () => clearTimeout(timer)
+}

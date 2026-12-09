@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ProjectFileEntry } from '../shared/project-files-protocol.js'
 import {
+	NOTICE_MS,
 	addOutcomeWords,
 	deleteCopy,
 	instructionsPreview,
 	keepsFiles,
 	largeAskCopy,
+	startNoticeTimer,
 	storageFill,
 	storageLine,
 	visibleRows,
@@ -104,5 +106,32 @@ describe('instructions and kind', () => {
 		expect(keepsFiles({ kind: 'project' })).toBe(true)
 		expect(keepsFiles({ kind: 'folder' })).toBe(false)
 		expect(keepsFiles({})).toBe(false)
+	})
+})
+
+describe('startNoticeTimer', () => {
+	it('clears the note after NOTICE_MS and not before', () => {
+		vi.useFakeTimers()
+		try {
+			const clear = vi.fn()
+			startNoticeTimer(clear)
+			vi.advanceTimersByTime(NOTICE_MS - 1)
+			expect(clear).not.toHaveBeenCalled()
+			vi.advanceTimersByTime(1)
+			expect(clear).toHaveBeenCalledTimes(1)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+	it('does nothing once cancelled (a newer note replaced it)', () => {
+		vi.useFakeTimers()
+		try {
+			const clear = vi.fn()
+			startNoticeTimer(clear)()
+			vi.advanceTimersByTime(NOTICE_MS * 2)
+			expect(clear).not.toHaveBeenCalled()
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 })

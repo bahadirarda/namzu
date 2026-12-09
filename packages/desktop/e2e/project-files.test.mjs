@@ -87,7 +87,9 @@ async function audit(w, label) {
 			if (r.width < 2 || r.height < 2) out.push(`${id} is collapsed`);
 			if (r.left < pr.left - 1 || r.right > pr.right + 1) out.push(`${id} leaves the panel (${Math.round(r.left)}..${Math.round(r.right)} of ${Math.round(pr.left)}..${Math.round(pr.right)})`);
 		}
-		const blocks = [...context.children].filter((el) => !el.matches("[data-files-dropping], .pf-storage")).map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ r }) => r.height > 0);
+		const scroller = context.querySelector(".pf-scroll");
+		if (!scroller) return [...out, "no scroll area"];
+		const blocks = [...scroller.children].filter((el) => !el.matches("[data-files-dropping]")).map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ r }) => r.height > 0);
 		for (let i = 1; i < blocks.length; i++) {
 			const a = blocks[i - 1].r;
 			const b = blocks[i].r;
@@ -102,12 +104,52 @@ async function audit(w, label) {
 			const r = el.getBoundingClientRect();
 			if (r.width < (cr.width - 8) * 0.9) out.push(`a file row uses ${Math.round(r.width)} of ${Math.round(cr.width)}px`);
 		}
-		// The storage line sticks to the bottom of the panel over the files as they scroll, so it is the one block allowed over another.
+		// The storage line is a footer below the scrolling content: it is in the panel, never over the content, and the content (not the panel) scrolls.
 		const bottom = context.querySelector(".pf-storage");
-		if (bottom && bottom.getBoundingClientRect().bottom > pr.bottom + 1) out.push("the storage line is below the panel");
+		if (!bottom) return [...out, "no storage line"];
+		const br = bottom.getBoundingClientRect();
+		const sr = scroller.getBoundingClientRect();
+		if (br.bottom > pr.bottom + 1) out.push("the storage line is below the panel");
+		if (br.top < sr.bottom - 1) out.push(`the storage line (${Math.round(br.top)}) overlaps the content (to ${Math.round(sr.bottom)})`);
+		for (const el of shown) {
+			if (el === bottom) continue;
+			const r = el.getBoundingClientRect();
+			const clipped = r.bottom > sr.bottom + 1 || r.top < sr.top - 1;
+			if (!clipped && r.bottom > br.top + 1 && r.top < br.bottom - 1 && r.right > br.left && r.left < br.right) out.push(`${el.className.toString().split(" ")[0]} is under the storage line`);
+		}
+		const body = panel.querySelector(".project-threads-body");
+		if (body && body.scrollHeight > body.clientHeight + 1) out.push("the panel body scrolls instead of the content");
 		return out;
 	});
 	assert.deepEqual(problems, [], `layout audit ${label}`);
+}
+
+/** Scrolls the content to its end and checks that the last control is whole, in view and clear of the storage line. */
+async function lastControlClear(w, label) {
+	const found = await w.page.evaluate(async () => {
+		const scroller = document.querySelector("[data-project-files] .pf-scroll");
+		scroller.scrollTop = scroller.scrollHeight;
+		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+		const controls = [...scroller.querySelectorAll("button, input, a, [role=button]")].filter((el) => {
+			const r = el.getBoundingClientRect();
+			return r.width > 0 && r.height > 0;
+		});
+		const last = controls.at(-1);
+		if (!last) return { none: true };
+		const l = last.getBoundingClientRect();
+		const f = document.querySelector("[data-project-storage]").getBoundingClientRect();
+		const s = scroller.getBoundingClientRect();
+		return {
+			text: (last.textContent || last.getAttribute("aria-label") || "").trim().slice(0, 40),
+			hitsFooter: l.bottom > f.top && l.top < f.bottom && l.right > f.left && l.left < f.right,
+			inView: l.top >= s.top - 1 && l.bottom <= s.bottom + 1,
+			atEnd: scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1,
+		};
+	});
+	assert.ok(!found.none, `${label}: a last control`);
+	assert.equal(found.atEnd, true, `${label}: scrolled to the end`);
+	assert.equal(found.hitsFooter, false, `${label}: the last control (${found.text}) is not under the storage line`);
+	assert.equal(found.inView, true, `${label}: the last control (${found.text}) is fully in view`);
 }
 
 const contextTab = async (w) => {
@@ -149,6 +191,22 @@ test("a project without a folder keeps its own files: upload, drop, search, rena
 		await expect(menu.getByRole("menuitem", { name: "Upload folder" })).toBeVisible();
 		await expect(menu.getByRole("menuitem", { name: "New folder" })).toBeVisible();
 		await shot(w, "context-menu-open-1280");
+		await lastControlClear(w, "empty 1280");
+		await w.page.keyboard.press("Escape");
+		await resize(w, 760, 800);
+		await settled(w);
+		if (await panel.isVisible()) {
+			await panel.getByRole("tab", { name: "Context" }).click();
+			await shot(w, "context-empty-760");
+			await audit(w, "empty 760");
+			await lastControlClear(w, "empty 760");
+			await files.getByRole("button", { name: "Add to the project files" }).click();
+			await expect(w.page.locator("[data-files-add-menu]")).toBeVisible();
+			await shot(w, "context-menu-open-760");
+			await w.page.keyboard.press("Escape");
+		}
+		await resize(w, 1280, 800);
+		await files.getByRole("button", { name: "Add to the project files" }).click();
 		await menu.getByRole("menuitem", { name: "Upload files" }).click();
 		await expect(files.locator("[data-file-path='report.txt']")).toBeVisible({ timeout: T });
 		assert.equal(readFileSync(join(filesFolder, "report.txt"), "utf8"), "quarterly numbers\n");
@@ -188,6 +246,10 @@ test("a project without a folder keeps its own files: upload, drop, search, rena
 
 		await shot(w, "context-files-1280");
 		await audit(w, "with files 1280");
+		await lastControlClear(w, "with files 1280");
+		await shot(w, "context-files-1280-end");
+		// A note about the last action goes away by itself.
+		await expect(files.getByRole("alert")).toHaveCount(0, { timeout: 15_000 });
 
 		// Search by name: only the matches, flat, with the folder they are in.
 		await files.getByRole("searchbox", { name: "Search files" }).fill("PLAN");
@@ -273,6 +335,26 @@ test("a project without a folder keeps its own files: upload, drop, search, rena
 			await panel.getByRole("tab", { name: "Context" }).click();
 			await audit(w, "files 760");
 			await shot(w, "context-files-760");
+			await lastControlClear(w, "files 760");
+		}
+		await resize(w, 1280, 800);
+
+		// Many files: the list scrolls inside the tab, the footer stays in view, the last control is whole at the end.
+		for (let i = 1; i <= 30; i++) writeFileSync(join(filesFolder, `many-${String(i).padStart(2, "0")}.txt`), `file ${i}\n`);
+		await panel.getByRole("tab", { name: "Threads" }).click();
+		await panel.getByRole("tab", { name: "Context" }).click();
+		await expect(files.locator("[data-file-path='many-30.txt']")).toBeVisible({ timeout: T });
+		await shot(w, "context-many-1280");
+		await audit(w, "many 1280");
+		await lastControlClear(w, "many 1280");
+		await shot(w, "context-many-1280-end");
+		await resize(w, 760, 800);
+		await settled(w);
+		if (await panel.isVisible()) {
+			await panel.getByRole("tab", { name: "Context" }).click();
+			await audit(w, "many 760");
+			await lastControlClear(w, "many 760");
+			await shot(w, "context-many-760-end");
 		}
 		await resize(w, 1280, 800);
 

@@ -38,6 +38,7 @@ import {
 	addOutcomeWords,
 	deleteCopy,
 	largeAskCopy,
+	startNoticeTimer,
 	storageFill,
 	storageLine,
 	visibleRows,
@@ -100,6 +101,15 @@ export function ProjectContextFiles({
 		setStorage(undefined)
 		void refresh()
 	}, [refresh])
+
+	// A message about what just happened fades by itself; the next action clears it sooner (see guard).
+	useEffect(() => {
+		if (!note && !failure) return
+		return startNoticeTimer(() => {
+			setNote(undefined)
+			setFailure(undefined)
+		})
+	}, [note, failure])
 
 	const guard = async (run: () => Promise<void>, what: string) => {
 		if (busy) return
@@ -179,165 +189,167 @@ export function ProjectContextFiles({
 			onDragLeave={onDragLeave}
 			onDrop={onDrop}
 		>
-			{top}
-			<div className="pf-head">
-				<h3 className="project-threads-group pf-title">All files</h3>
-				<Menu.Root>
-					<Menu.Trigger
-						render={
-							<Button
-								variant="ghost-muted"
-								size="icon-xs"
-								className="pane-control"
-								aria-label="Add to the project files"
-								title="Add"
-								disabled={busy}
-							/>
-						}
-					>
-						<PlusIcon aria-hidden="true" />
-					</Menu.Trigger>
-					<Menu.Portal>
-						<Menu.Positioner
-							collisionPadding={FLOATING_PADDING}
-							className="z-(--z-popover) outline-none"
-							align="end"
-							sideOffset={MENU_OFFSET}
+			<div className="pf-scroll" data-files-scroll>
+				{top}
+				<div className="pf-head">
+					<h3 className="project-threads-group pf-title">All files</h3>
+					<Menu.Root>
+						<Menu.Trigger
+							render={
+								<Button
+									variant="ghost-muted"
+									size="icon-xs"
+									className="pane-control"
+									aria-label="Add to the project files"
+									title="Add"
+									disabled={busy}
+								/>
+							}
 						>
-							<Menu.Popup
-								aria-label="Add to the project files"
-								className="menu-popup"
-								data-files-add-menu
+							<PlusIcon aria-hidden="true" />
+						</Menu.Trigger>
+						<Menu.Portal>
+							<Menu.Positioner
+								collisionPadding={FLOATING_PADDING}
+								className="z-(--z-popover) outline-none"
+								align="end"
+								sideOffset={MENU_OFFSET}
 							>
-								<Menu.Item
-									className="menu-item"
-									onClick={() => void add({ from: 'files', into: '' })}
+								<Menu.Popup
+									aria-label="Add to the project files"
+									className="menu-popup"
+									data-files-add-menu
 								>
-									<UploadIcon aria-hidden="true" />
-									<span>Upload files</span>
-								</Menu.Item>
-								<Menu.Item
-									className="menu-item"
-									onClick={() => void add({ from: 'folder', into: '' })}
-								>
-									<FolderIcon aria-hidden="true" />
-									<span>Upload folder</span>
-								</Menu.Item>
-								<Menu.Item className="menu-item" onClick={() => setNaming(true)}>
-									<FolderPlusIcon aria-hidden="true" />
-									<span>New folder</span>
-								</Menu.Item>
-							</Menu.Popup>
-						</Menu.Positioner>
-					</Menu.Portal>
-				</Menu.Root>
-			</div>
-			{!empty && view && (
-				<div className="pf-search">
-					<SearchIcon aria-hidden="true" />
-					<Input
-						nativeInput
-						unstyled
-						type="search"
-						aria-label="Search files"
-						placeholder="Search files"
-						value={query}
-						onChange={(event) => setQuery(event.target.value)}
-					/>
+									<Menu.Item
+										className="menu-item"
+										onClick={() => void add({ from: 'files', into: '' })}
+									>
+										<UploadIcon aria-hidden="true" />
+										<span>Upload files</span>
+									</Menu.Item>
+									<Menu.Item
+										className="menu-item"
+										onClick={() => void add({ from: 'folder', into: '' })}
+									>
+										<FolderIcon aria-hidden="true" />
+										<span>Upload folder</span>
+									</Menu.Item>
+									<Menu.Item className="menu-item" onClick={() => setNaming(true)}>
+										<FolderPlusIcon aria-hidden="true" />
+										<span>New folder</span>
+									</Menu.Item>
+								</Menu.Popup>
+							</Menu.Positioner>
+						</Menu.Portal>
+					</Menu.Root>
 				</div>
-			)}
-			{failure && (
-				<p role="alert" className="project-threads-error">
-					{failure}
-				</p>
-			)}
-			{note && (note.done || note.problems.length > 0) && (
-				<div className="pf-note" data-files-note>
-					{note.done && <output>{note.done}</output>}
-					{note.problems.map((problem) => (
-						<p key={problem} role="alert" className="pf-problem">
-							{problem}
-						</p>
-					))}
-				</div>
-			)}
-			{view === undefined && !failure && <p className="pf-reading">Reading…</p>}
-			{empty && !naming && (
-				<div className="pf-drop" data-files-empty>
-					<p className="pf-drop-title">{FILES_EMPTY_TITLE}</p>
-					<p className="pf-drop-text">{FILES_EMPTY_TEXT}</p>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						disabled={busy}
-						onClick={() => void add({ from: 'files', into: '' })}
-					>
-						<UploadIcon aria-hidden="true" />
-						Upload files
-					</Button>
-				</div>
-			)}
-			{(naming || rows.length > 0) && (
-				<ul className="pf-list" aria-label="Project files">
-					{naming && (
-						<li className="pf-row" data-file-new-folder>
-							<FolderIcon className="pf-icon" aria-hidden="true" />
-							<NameField
-								label="Folder name"
-								initial=""
-								onCancel={() => setNaming(false)}
-								onSubmit={(name) => {
-									setNaming(false)
-									void guard(async () => {
-										const made = await api.newProjectFolder?.(projectId, '', name)
-										if (made) setOpen((current) => new Set(current).add(made))
-									}, 'make that folder')
-								}}
-							/>
-						</li>
-					)}
-					{rows.map((row) => (
-						<FileRowView
-							key={row.entry.path}
-							row={row}
-							renaming={renaming === row.entry.path}
-							onToggle={() => toggle(row.entry.path)}
-							onOpen={() =>
-								void guard(async () => {
-									await api.openProjectFile?.(projectId, row.entry.path)
-								}, 'open that file')
-							}
-							onShow={() =>
-								void guard(async () => {
-									await api.showProjectFile?.(projectId, row.entry.path)
-								}, 'show that file')
-							}
-							onRename={() => setRenaming(row.entry.path)}
-							onRenameCancel={() => setRenaming(undefined)}
-							onRenameSubmit={(name) => {
-								setRenaming(undefined)
-								if (name === row.entry.name) return
-								void guard(async () => {
-									await api.renameProjectFile?.(projectId, row.entry.path, name)
-								}, 'rename that')
-							}}
-							onDelete={() => setDeleting(row.entry)}
+				{!empty && view && (
+					<div className="pf-search">
+						<SearchIcon aria-hidden="true" />
+						<Input
+							nativeInput
+							unstyled
+							type="search"
+							aria-label="Search files"
+							placeholder="Search files"
+							value={query}
+							onChange={(event) => setQuery(event.target.value)}
 						/>
-					))}
-				</ul>
-			)}
-			{query.trim() !== '' && rows.length === 0 && view && (
-				<p className="pf-reading" data-files-no-match>
-					No file has that name.
-				</p>
-			)}
-			{view?.truncated && (
-				<p className="pf-reading">
-					This list shows the first {entries.length.toLocaleString('en-US')} items.
-				</p>
-			)}
-			{children}
+					</div>
+				)}
+				{failure && (
+					<p role="alert" className="project-threads-error">
+						{failure}
+					</p>
+				)}
+				{note && (note.done || note.problems.length > 0) && (
+					<div className="pf-note" data-files-note>
+						{note.done && <output>{note.done}</output>}
+						{note.problems.map((problem) => (
+							<p key={problem} role="alert" className="pf-problem">
+								{problem}
+							</p>
+						))}
+					</div>
+				)}
+				{view === undefined && !failure && <p className="pf-reading">Reading…</p>}
+				{empty && !naming && (
+					<div className="pf-drop" data-files-empty>
+						<p className="pf-drop-title">{FILES_EMPTY_TITLE}</p>
+						<p className="pf-drop-text">{FILES_EMPTY_TEXT}</p>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={busy}
+							onClick={() => void add({ from: 'files', into: '' })}
+						>
+							<UploadIcon aria-hidden="true" />
+							Upload files
+						</Button>
+					</div>
+				)}
+				{(naming || rows.length > 0) && (
+					<ul className="pf-list" aria-label="Project files">
+						{naming && (
+							<li className="pf-row" data-file-new-folder>
+								<FolderIcon className="pf-icon" aria-hidden="true" />
+								<NameField
+									label="Folder name"
+									initial=""
+									onCancel={() => setNaming(false)}
+									onSubmit={(name) => {
+										setNaming(false)
+										void guard(async () => {
+											const made = await api.newProjectFolder?.(projectId, '', name)
+											if (made) setOpen((current) => new Set(current).add(made))
+										}, 'make that folder')
+									}}
+								/>
+							</li>
+						)}
+						{rows.map((row) => (
+							<FileRowView
+								key={row.entry.path}
+								row={row}
+								renaming={renaming === row.entry.path}
+								onToggle={() => toggle(row.entry.path)}
+								onOpen={() =>
+									void guard(async () => {
+										await api.openProjectFile?.(projectId, row.entry.path)
+									}, 'open that file')
+								}
+								onShow={() =>
+									void guard(async () => {
+										await api.showProjectFile?.(projectId, row.entry.path)
+									}, 'show that file')
+								}
+								onRename={() => setRenaming(row.entry.path)}
+								onRenameCancel={() => setRenaming(undefined)}
+								onRenameSubmit={(name) => {
+									setRenaming(undefined)
+									if (name === row.entry.name) return
+									void guard(async () => {
+										await api.renameProjectFile?.(projectId, row.entry.path, name)
+									}, 'rename that')
+								}}
+								onDelete={() => setDeleting(row.entry)}
+							/>
+						))}
+					</ul>
+				)}
+				{query.trim() !== '' && rows.length === 0 && view && (
+					<p className="pf-reading" data-files-no-match>
+						No file has that name.
+					</p>
+				)}
+				{view?.truncated && (
+					<p className="pf-reading">
+						This list shows the first {entries.length.toLocaleString('en-US')} items.
+					</p>
+				)}
+				{children}
+			</div>
 			<div className="pf-storage" data-project-storage>
 				<span className="pf-storage-title">Project storage</span>
 				<span className="pf-storage-text" data-storage-text>
