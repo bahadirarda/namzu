@@ -116,8 +116,22 @@ narrow window Details move above the sections.
 **Open session** opens the run's conversation on the model the run used (kept in `schedule/run-models/<session id>.json`
 when the run starts). If that service is signed out, the composer says "This task ran on <service>, which needs signing
 in." with **Sign in** and **Switch model**, and a follow-up is refused with the same sentence; it is never sent to
-another service. Choosing a model by hand there is the way to continue on another one. **Open session** opens the run's conversation when the task's folder is a project in this window; otherwise a notice says
-the conversation is kept with the task's folder, which is not a project in this window.
+another service. Choosing a model by hand there is the way to continue on another one.
+
+**Open session** opens the run's conversation wherever the task works:
+
+- A task made in a conversation with no project works in that conversation's own temporary folder. The run opens as a
+  conversation under Recents (the folder is a chat, not a project), with its history and its folder in Files, and nothing
+  asks you to add a folder. That holds after the chat itself was archived or removed from the window.
+- A task in a folder that is a project in this window opens in that project.
+- A task in a real folder that is not a project here says so and offers to add it as a project.
+- A task whose folder is gone says that, and the run's result stays on the task page.
+
+Only a folder that a task of the schedule works in is opened, and only a chat's own temporary folder (with the app's marker)
+is trusted without asking, the way a new conversation's folder is. The same open serves a click on a run's notification.
+Folders are compared as the app compares them everywhere on this page: slash style, a trailing slash and, on Windows, letter
+case do not matter. A chat's temporary folder that a task works in is kept by the weekly clean-up of empty temporary folders
+for as long as the task exists.
 
 ## Tasks per project
 

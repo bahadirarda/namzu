@@ -269,7 +269,7 @@ import {
 	scheduleDaemonCommand,
 } from './schedule-launcher.js'
 import { PendingRunNotices, ScheduledRunNotices, groupNotices } from './scheduled-run-notices.js'
-import { sweepScratchFolders } from './scratch-cleanup.js'
+import { folderIn, sweepScratchFolders } from './scratch-cleanup.js'
 import { createSessionEndFlush } from './session-end.js'
 import { keepExtension, saveDialogFilters, saveImageCopy } from './session-output.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
@@ -2368,6 +2368,7 @@ function register(): void {
 		'palComputerInput',
 		'openProject',
 		'openChat',
+		'openScheduledRun',
 		'createProject',
 		'trustFolder',
 		'trustScannedFolders',
@@ -3789,23 +3790,34 @@ function register(): void {
 		saveProjects()
 		return project
 	})
+	handle('openScheduledRun', async (sessionId: string, folder?: string) => {
+		const opening = await operator.openScheduledRun(sessionId, folder)
+		if (opening.kind === 'opened') saveProjects()
+		return opening
+	})
 	// Chats without a project keep their files in a folder of their own; the empty ones that
 	// nobody came back to are taken away, once at start and then daily. Nothing with a file in it
 	// is ever deleted.
-	// Paths are compared as the file system does: Windows folds case, so a differently cased
-	// path for an open chat's folder still counts as in use.
-	const folded = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path)
-	const sweepScratch = () =>
-		void sweepScratchFolders({
+	// A scheduled task works in its folder: a chat's own folder that a task points at stays, empty
+	// or not. Paths are compared as the file system does (Windows folds case). When the schedule
+	// cannot be read, nothing is swept this time.
+	const sweepScratch = async () => {
+		const scheduled = await operator.scheduledFolders()
+		await sweepScratchFolders({
 			userData: app.getPath('userData'),
 			now: Date.now(),
-			inUse: (path) => {
-				const target = folded(path)
-				return [...operator.scratchPathsInUse()].some((used) => folded(used) === target)
-			},
-		}).catch((error) => diagnostics.record('ipc_failed', { operation: 'openChat', error }))
-	sweepScratch()
-	setInterval(sweepScratch, 24 * 60 * 60 * 1000).unref()
+			inUse: folderIn(
+				[...operator.scratchPathsInUse(), ...scheduled],
+				process.platform === 'win32',
+			),
+		})
+	}
+	const sweepScratchSafely = () =>
+		void sweepScratch().catch((error) =>
+			diagnostics.record('ipc_failed', { operation: 'sweepScratch', error }),
+		)
+	sweepScratchSafely()
+	setInterval(sweepScratchSafely, 24 * 60 * 60 * 1000).unref()
 	const folderAccess = new FolderAccess({
 		openProject: (path) => operator.openProject(path),
 		findProject: (id) => operator.listProjects().find((item) => item.id === id),

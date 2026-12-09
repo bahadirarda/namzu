@@ -36,6 +36,7 @@ export function createWorkspacePaneApi(
 	const {
 		selectHarness,
 		openChat,
+		openScheduledRun,
 		rebootPalComputer,
 		takeOverPalComputer,
 		returnPalComputerControl,
@@ -696,6 +697,12 @@ export function createWorkspacePaneApi(
 				}
 			: {}),
 		...(openChat ? { openChat: () => invoke(() => openChat(), [], { global: true }) } : {}),
+		...(openScheduledRun
+			? {
+					openScheduledRun: (sessionId, folder) =>
+						invoke(() => openScheduledRun(sessionId, folder), [], { global: true }),
+				}
+			: {}),
 		...(rebootPalComputer
 			? {
 					rebootPalComputer: (id, computerGeneration) =>

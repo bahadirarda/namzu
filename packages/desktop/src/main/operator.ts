@@ -233,6 +233,7 @@ import type {
 	ProviderTestResult,
 	ProviderView,
 	SavedToolOutput,
+	ScheduledRunOpening,
 } from '../shared/protocol.js'
 import { readProviderConnections } from '../shared/provider-connections.js'
 import {
@@ -248,6 +249,7 @@ import {
 import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { lastReplyText } from '../shared/reply.js'
 import { isReviewModeId } from '../shared/review-modes.js'
+import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCHEDULE_ACTION_METHODS,
 	SCHEDULE_CONFIRM_METHOD,
@@ -3669,6 +3671,65 @@ export class Operator {
 		} finally {
 			if (this.chatStarting === operation) this.chatStarting = undefined
 		}
+	}
+	/**
+	 * Opens the conversation of a scheduled task's run. A task made in a conversation with no project
+	 * works in that conversation's own folder, which is a chat here, not a project the person added;
+	 * it opens as a chat (kept under Recents, trusted like any chat folder). A task in a real folder
+	 * opens in that folder's project when it is open, and otherwise says so. Only a folder a task of
+	 * the schedule works in is ever opened, never one the caller made up.
+	 */
+	async openScheduledRun(sessionId: unknown, folder?: unknown): Promise<ScheduledRunOpening> {
+		if (typeof sessionId !== 'string' || !sessionId) throw new Error('Invalid session id.')
+		if (folder !== undefined && typeof folder !== 'string') throw new Error('Invalid folder.')
+		if (this.closing) throw new ExpectedHostAnswer('Namzu is closing.')
+		const jobs = (await this.scheduleJobs())?.jobs ?? []
+		const wanted = folder === undefined ? undefined : normalizeFolder(folder)
+		const job = jobs.find(
+			(item) =>
+				item.folder !== undefined &&
+				(wanted === undefined
+					? item.lastRun?.sessionId === sessionId || item.activeRun?.sessionId === sessionId
+					: normalizeFolder(item.folder) === wanted),
+		)
+		if (!job?.folder) return { kind: 'not-found' }
+		const path = job.folder
+		const same = normalizeFolder(path)
+		let target = [...this.projects.values()]
+			.map(({ view }) => view)
+			.find((view) => !view.palId && normalizeFolder(view.path) === same)
+		if (!target) {
+			if (!this.registryDirectory || !isScratchPath(path, this.registryDirectory)) {
+				const there = await stat(path).then(
+					(entry) => entry.isDirectory(),
+					() => false,
+				)
+				return there
+					? { kind: 'not-a-project', folder: path }
+					: { kind: 'folder-gone', folder: path }
+			}
+			// A chat's own folder: it is opened and trusted the way a new chat is, and only when its
+			// marker says this app made it.
+			if (!(await isScratchWorkspace(path, this.registryDirectory)))
+				return { kind: 'folder-gone', folder: path }
+			target = await this.openProject(path)
+			if (target.status !== 'ready') return { kind: 'not-found' }
+		}
+		if (!target.trusted && target.scratch) target = await this.trust(target.id)
+		if (!target.trusted) return { kind: 'not-a-project', folder: path }
+		const found = (await this.listConversations(target.id)).find((item) => item.id === sessionId)
+		return found
+			? { kind: 'opened', conversation: found, project: { ...target } }
+			: { kind: 'not-found' }
+	}
+	/**
+	 * The folders the schedule's tasks work in, so a chat's folder a task points at is not swept
+	 * away. Throws when the schedule cannot be read: the caller then leaves everything in place.
+	 */
+	async scheduledFolders(): Promise<string[]> {
+		const view = await this.scheduleJobs()
+		if (!view) throw new Error('The schedule cannot be read by this engine.')
+		return view.jobs.flatMap((job) => (job.folder ? [job.folder] : []))
 	}
 	/** True when any conversation, open or saved, belongs to this project. */
 	projectHasConversations(projectId: string): boolean {

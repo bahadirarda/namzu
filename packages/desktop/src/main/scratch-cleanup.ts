@@ -1,5 +1,6 @@
 import { lstat, readdir, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { normalizeFolder } from '../shared/schedule-folder.js'
 import {
 	SCRATCH_MARKER_FILE,
 	type ScratchMarker,
@@ -68,6 +69,19 @@ async function newestChange(disk: ScratchDisk, directory: string): Promise<numbe
 	}
 	await walk(directory)
 	return newest
+}
+
+/**
+ * Whether a folder is one of `paths`, spelled any way the file system reads alike: slashes, a
+ * trailing slash, and on Windows the case.
+ */
+export function folderIn(paths: Iterable<string>, windows: boolean): (path: string) => boolean {
+	const key = (path: string) => {
+		const text = normalizeFolder(path)
+		return windows ? text.toLowerCase() : text
+	}
+	const wanted = new Set([...paths].map(key))
+	return (path) => wanted.has(key(path))
 }
 
 /**
