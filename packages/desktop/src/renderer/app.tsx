@@ -67,6 +67,7 @@ import type {
 } from '../shared/protocol.js'
 import { usableProviders } from '../shared/provider-connections.js'
 import { ReconnectRetry } from '../shared/reconnect-retry.js'
+import { normalizeFolder } from '../shared/schedule-folder.js'
 import type { DataFolderKind, SettingsSection } from '../shared/settings-protocol.js'
 import { dictationPressed } from '../shared/shortcuts.js'
 import type { SidebarSnapshot } from '../shared/sidebar-snapshot.js'
@@ -10075,19 +10076,28 @@ export function App({
 							void act(newConversation)
 						}}
 						onOpenSession={async (runSessionId, folder) => {
-							// A run's conversation is kept with the task's folder; it opens here only when that
-							// folder is one of the projects in this window.
-							const target = folder
-								? projects.find((item) => item.path === folder && !item.palId)
+							// A run's conversation is kept with the task's folder. A chat's own folder opens as a
+							// chat (main decides, and says why when it cannot); a project of this window opens in it.
+							if (api.openScheduledRun) {
+								const opening = await api.openScheduledRun(runSessionId, folder)
+								if (opening.kind !== 'opened') return opening
+								updateProject(opening.project)
+								setRailSection(null)
+								await openConversation(opening.conversation)
+								return opening
+							}
+							const wanted = folder ? normalizeFolder(folder) : undefined
+							const target = wanted
+								? projects.find((item) => normalizeFolder(item.path) === wanted && !item.palId)
 								: undefined
-							if (!target) return false
+							if (!target) return { kind: 'not-found' }
 							const view = (await api.conversations(target.id)).find(
 								(item) => item.id === runSessionId,
 							)
-							if (!view) return false
+							if (!view) return { kind: 'not-found' }
 							setRailSection(null)
 							await openConversation(view)
-							return true
+							return { kind: 'opened', conversation: view, project: target }
 						}}
 					/>
 				)}

@@ -314,6 +314,7 @@ const api: DesktopApi = {
 	locateProject: (id) => invoke('locateProject', id),
 	restoreProject: (token) => invoke('restoreProject', token),
 	openChat: () => invoke('openChat'),
+	openScheduledRun: (sessionId, folder) => invoke('openScheduledRun', sessionId, folder),
 	createProject: (input) => invoke('createProject', input),
 	// A dropped folder's path is read here, where Electron allows it; main checks it is a folder.
 	newProjectLocation: () => invoke('newProjectLocation'),
