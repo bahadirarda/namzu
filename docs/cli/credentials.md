@@ -322,7 +322,15 @@ private before anything opens in it), the temporary file is proved private empty
 written, and the finished file is renamed to its old path (`credentials.json`, `api-keys.json`,
 `gemini-api-key.json`, `identity.json`, `user.json` stay where an older Namzu reads them). A rename on one
 volume keeps the file's own protected access list, and the file at its old path is proved private again
-on the file itself; if that proof fails the file is removed and the sign-in or key reports that it was not kept.
+on the file itself. Before the rename, on Windows, the document being replaced is kept in the `secrets` folder
+(a hard link to the old file, made only after the old file itself is proved private, or a private copy), and
+it is removed once the write is final; a leftover is cleaned by the next writer, like a temporary file. If the
+last proof does not answer (a helper times out, the list cannot be read, the account is not known), it is tried
+again a bounded number of times; still unanswered, the new file is kept (it was proved private as a temporary
+file and a rename keeps its list), the engine log records the reason `acl-unconfirmed`, and the next read proves
+it again. Only a positive finding (another account granted, inheritance on, not a regular file) removes the new
+file and puts the earlier document back; the sign-in or key then reports that the new one was not kept and that
+the earlier ones are intact.
 A read proves the file itself, never its folder, so a file an older Namzu wrote (which inherits the home's
 list) is tightened in place the first time it is read. Because an older Namzu still locks
 `<file>.lock` in the home, a write takes that old lock first and the new one in `secrets` second, so an

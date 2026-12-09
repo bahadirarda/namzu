@@ -66,6 +66,7 @@ import { basename, dirname, join, toNamespacedPath } from 'node:path'
 
 import { createAccountRegistry, renameResilientSync } from '@namzu/sdk'
 
+import { cliLogger } from '../../logging.js'
 import { createAccountActivityStore } from '../accounts/activity.js'
 import { namzuHomePath } from '../state/home.js'
 import { readAccountKeys, readAccountStartupKey } from './account-keys.js'
@@ -84,6 +85,8 @@ export const CREDENTIALS_FILE_VERSION = 1 as const
  *  - `acl-timeout`: a Windows helper (icacls) did not finish in time
  *  - `acl-failed`: a Windows helper failed outright
  *  - `acl-unreadable`: the access list could not be read back, so privacy is unestablished
+ *  - `acl-unconfirmed`: the finished file could not be proved again after the rename, for a reason that
+ *    may pass; it was kept (its temporary file was proved private and a rename keeps the list)
  *  - `account-unknown`: the current account's identifier could not be determined
  *  - `foreign-grant`: another account can open the folder or file
  *  - `inherits`: the folder or file still inherits permissions from its parent
@@ -98,6 +101,7 @@ export type CredentialFailureReason =
 	| 'acl-timeout'
 	| 'acl-failed'
 	| 'acl-unreadable'
+	| 'acl-unconfirmed'
 	| 'account-unknown'
 	| 'foreign-grant'
 	| 'inherits'
@@ -773,6 +777,134 @@ export function replaceStoredSubscriptionCredential(
 	})
 }
 
+/** What a test replaces: the proof of a file, and the waiting between two tries of it. */
+export interface CredentialWriteSeams {
+	readonly prove?: (path: string) => void
+	readonly wait?: (ms: number) => void
+}
+
+/** The pauses between the tries of the final proof after a rename (a helper that did not answer). */
+export const CREDENTIAL_FINAL_PROOF_RETRY_MS: readonly number[] = [100, 300, 800]
+
+function removeQuietly(path: string): void {
+	try {
+		rmSync(path, { force: true })
+	} catch {
+		// A leftover recovery copy is removed by the next lock holder.
+	}
+}
+
+/**
+ * Windows: a recovery copy of the document about to be replaced, inside the private folder beside
+ * the temporary file. Only a file proved private itself is kept (a hard link shares its list; a
+ * private copy is the fallback). Returns the copy's path, or nothing when there is no previous
+ * file or it could not be kept safely.
+ */
+function keepPreviousDocument(
+	path: string,
+	tmp: string,
+	prove: (path: string) => void,
+): string | undefined {
+	try {
+		if (!lstatSync(path).isFile()) return undefined
+	} catch {
+		return undefined
+	}
+	const copy = join(
+		dirname(tmp),
+		`${basename(path)}.prev.${process.pid}.${randomBytes(6).toString('hex')}`,
+	)
+	try {
+		prove(path)
+		try {
+			linkSync(path, copy)
+		} catch {
+			const bytes = readFileSync(path)
+			const fd = openSync(copy, 'wx', FILE_MODE)
+			try {
+				prove(copy)
+				writeSync(fd, bytes, 0, bytes.length)
+				fsyncSync(fd)
+			} finally {
+				closeSync(fd)
+			}
+		}
+		return copy
+	} catch {
+		removeQuietly(copy)
+		return undefined
+	}
+}
+
+/**
+ * Windows: the finished file is proved again. A try that failed for a reason that may pass (a helper
+ * that timed out, a list that could not be read, an account not yet known) is made again a bounded
+ * number of times; still unanswered, the file is kept (its temporary file was proved private and a
+ * rename keeps the list) and a later read proves it again. Only a positive finding (another account
+ * granted, inheritance on, not a regular file) removes the new file and puts the previous document back.
+ */
+function settleWindowsFinish(
+	path: string,
+	previous: string | undefined,
+	prove: (path: string) => void,
+	wait: (ms: number) => void,
+): void {
+	let finding: unknown
+	let transient: unknown
+	for (let attempt = 0; attempt <= CREDENTIAL_FINAL_PROOF_RETRY_MS.length; attempt++) {
+		try {
+			if (!lstatSync(path).isFile()) {
+				throw new CredentialStoreError(`${path} is not a regular file.`, { reason: 'other' })
+			}
+			prove(path)
+			return
+		} catch (err) {
+			if (err instanceof CredentialStoreError && !err.transient) {
+				finding = err
+				break
+			}
+			transient = err
+			const pause = CREDENTIAL_FINAL_PROOF_RETRY_MS[attempt]
+			if (pause !== undefined) wait(pause)
+		}
+	}
+	if (finding === undefined) {
+		cliLogger().warn('A stored sign-in file could not be proved private again; it was kept', {
+			reason: 'acl-unconfirmed',
+			cause: transient instanceof CredentialStoreError ? transient.reason : 'other',
+		})
+		return
+	}
+	let restored = false
+	if (previous) {
+		try {
+			renameResilientSync(previous, path, { cleanup: true })
+			restored = true
+		} catch {
+			restored = false
+		}
+	}
+	let gone = restored
+	if (!restored) {
+		try {
+			rmSync(path, { force: true })
+			gone = true
+		} catch {
+			try {
+				truncateSync(path, 0)
+				gone = true
+			} catch {
+				gone = false
+			}
+		}
+	}
+	const reason = finding instanceof CredentialStoreError ? finding.reason : 'other'
+	throw new CredentialStoreError(
+		`the new sign-in was not kept: ${path} was found open to another account or not private (${finding instanceof Error ? finding.message : String(finding)}). ${restored ? 'The earlier sign-ins are intact.' : gone ? 'It was removed; no earlier file existed to put back.' : 'It could NOT be removed or emptied; delete it by hand.'}`,
+		{ reason },
+	)
+}
+
 function writeCredentialDocumentUnlocked(
 	document: CredentialDocument,
 	path: string,
@@ -792,7 +924,10 @@ export function writeCredentialBodyUnlocked(
 	body: string,
 	path: string,
 	pairedWindowsStore = false,
+	seams: CredentialWriteSeams = {},
 ): string {
+	const prove = seams.prove ?? restrictToOwner
+	const wait = seams.wait ?? pauseSync
 	// The temporary file lives in the private work folder, never in the Namzu home (see
 	// `credentialWorkFolder`); the lock that guards it has already proved that folder.
 	const tmp = join(
@@ -802,13 +937,14 @@ export function writeCredentialBodyUnlocked(
 
 	let fd: number | undefined
 	let placing = false
+	let previous: string | undefined
 	try {
 		// `wx` — refuse an existing path rather than truncate one, so a name
 		// collision can never hand us a file somebody else already opened.
 		fd = openSync(tmp, 'wx', FILE_MODE)
 		// On Windows, `0600` does not govern the ACL. Prove the still-empty
 		// file is private before putting a credential into it.
-		if (!pairedWindowsStore) restrictToOwner(tmp)
+		if (!pairedWindowsStore) prove(tmp)
 		const bytes = Buffer.from(body, 'utf8')
 		for (let offset = 0; offset < bytes.length; ) {
 			const written = writeSync(fd, bytes, offset, bytes.length - offset)
@@ -821,10 +957,16 @@ export function writeCredentialBodyUnlocked(
 		closeSync(fd)
 		fd = undefined
 		// Re-check after the write, before the name becomes discoverable.
-		if (!pairedWindowsStore) restrictToOwner(tmp)
+		if (!pairedWindowsStore) prove(tmp)
+		// Windows: the previous document stays recoverable in the private folder until the new file
+		// is final, so a failed last proof can put it back instead of leaving nothing.
+		if (!pairedWindowsStore && platform() === 'win32') {
+			previous = keepPreviousDocument(path, tmp, prove)
+		}
 		placing = true
 		renameResilientSync(tmp, path, { cleanup: true })
 	} catch (err) {
+		if (previous) removeQuietly(previous)
 		if (fd !== undefined) {
 			try {
 				closeSync(fd)
@@ -845,37 +987,43 @@ export function writeCredentialBodyUnlocked(
 		)
 	}
 	// The file at its old path is private by its own list (a rename on one volume keeps it), and
-	// that is proved here on the file itself, never on the home. A file that cannot be proved is
-	// removed rather than left where an older build or another account could read it.
+	// that is proved here on the file itself, never on the home.
 	if (!pairedWindowsStore) {
-		try {
-			restrictToOwner(path)
-		} catch (err) {
-			let removed = true
+		if (platform() === 'win32') {
+			settleWindowsFinish(path, previous, prove, wait)
+		} else {
 			try {
-				rmSync(path, { force: true })
-			} catch {
-				removed = false
-			}
-			// A file that cannot be removed is at least emptied, so no secret stays in it.
-			let emptied = removed
-			if (!removed) {
+				prove(path)
+			} catch (err) {
+				// A file that cannot be proved is removed rather than left where an older build or
+				// another account could read it.
+				let removed = true
 				try {
-					truncateSync(path, 0)
-					emptied = true
+					rmSync(path, { force: true })
 				} catch {
-					emptied = false
+					removed = false
 				}
+				// A file that cannot be removed is at least emptied, so no secret stays in it.
+				let emptied = removed
+				if (!removed) {
+					try {
+						truncateSync(path, 0)
+						emptied = true
+					} catch {
+						emptied = false
+					}
+				}
+				throw new CredentialStoreError(
+					`${path} could not be proved private after it was put in place, so ${removed ? 'it was removed and nothing was kept' : emptied ? 'it could not be removed but was emptied, nothing was kept; delete it by hand' : 'it could NOT be removed or emptied; delete it by hand'} (${err instanceof Error ? err.message : String(err)}).`,
+					{
+						reason: err instanceof CredentialStoreError ? err.reason : 'other',
+						transient: err instanceof CredentialStoreError && err.transient,
+					},
+				)
 			}
-			throw new CredentialStoreError(
-				`${path} could not be proved private after it was put in place, so ${removed ? 'it was removed and nothing was kept' : emptied ? 'it could not be removed but was emptied, nothing was kept; delete it by hand' : 'it could NOT be removed or emptied; delete it by hand'} (${err instanceof Error ? err.message : String(err)}).`,
-				{
-					reason: err instanceof CredentialStoreError ? err.reason : 'other',
-					transient: err instanceof CredentialStoreError && err.transient,
-				},
-			)
 		}
 	}
+	if (previous) removeQuietly(previous)
 	return path
 }
 
@@ -1080,15 +1228,14 @@ export function protectCredentialParentOnWindows(path: string): void {
 
 /** Only a store-lock owner may remove crash leftovers, never an active writer. */
 function removeCredentialTempsUnlocked(path: string, folder: string): void {
-	const prefix = `${basename(path)}.tmp.`
+	const prefixes = [`${basename(path)}.tmp.`, `${basename(path)}.prev.`]
 	// The work folder, and the file's own folder where a build before the private folder left one.
 	const folders = folder === dirname(path) ? [folder] : [folder, dirname(path)]
 	try {
 		for (const directory of folders) {
 			for (const entry of readdirSync(directory)) {
-				if (!entry.startsWith(prefix) || !/^\d+\.[0-9a-f]{12}$/u.test(entry.slice(prefix.length))) {
-					continue
-				}
+				const prefix = prefixes.find((candidate) => entry.startsWith(candidate))
+				if (!prefix || !/^\d+\.[0-9a-f]{12}$/u.test(entry.slice(prefix.length))) continue
 				rmSync(join(directory, entry), { force: true })
 			}
 		}

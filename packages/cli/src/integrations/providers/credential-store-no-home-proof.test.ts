@@ -157,7 +157,7 @@ describe('no credential store proves the Namzu home on Windows', () => {
 		expect(error).toBeInstanceOf(CredentialStoreError)
 		expect((error as CredentialStoreError).reason).toBe('foreign-grant')
 		expect((error as CredentialStoreError).message).toMatch(
-			/could not be proved private.*it was removed/su,
+			/new sign-in was not kept.*no earlier file existed/su,
 		)
 		expect(existsSync(path)).toBe(false)
 		expect(readdirSync(join(namzuHome, 'secrets'))).toEqual([])
