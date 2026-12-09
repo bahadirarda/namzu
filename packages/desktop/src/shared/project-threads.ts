@@ -197,7 +197,7 @@ export function overviewStarters(folderless: boolean): readonly [string, string,
 
 /** What a click on the Overview row says when the project's engine will not connect. */
 export function overviewNotReadyText(): string {
-	return 'Namzu is not connected to this project. Reconnect it, then open the Overview again.'
+	return 'Namzu is not connected to this project. Reconnect it, then open it again.'
 }
 
 /**

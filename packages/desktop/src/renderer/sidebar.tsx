@@ -452,6 +452,11 @@ export function Sidebar({
 	}, [activeProjectId, sessionId, conversationCollection])
 	const shortcuts = useCommandShortcuts()
 	const searchKeys = searchShortcutLabel(shortcuts)
+	// A project made in the app is open while its own chat is in front; a folder, while its home is.
+	const projectIsOpen = (project: ProjectView, rows: readonly ConversationView[]) =>
+		project.kind === 'project'
+			? rows.some((item) => item.overview === true && item.id === sessionId)
+			: !sessionId && projectId === project.id
 	const renderGroup = ({ project, rows }: { project: ProjectView; rows: ConversationView[] }) =>
 		project.missing ? (
 			<MissingProjectRow
@@ -477,7 +482,7 @@ export function Sidebar({
 			>
 				<ProjectHeading
 					project={project}
-					selected={!sessionId && projectId === project.id}
+					selected={projectIsOpen(project, rows)}
 					pinned={pinnedFolders?.has(project.path) ?? false}
 					attention={projectAttention(rows, threads, unread, marksOn)}
 					chats={{
@@ -534,7 +539,7 @@ export function Sidebar({
 								className="project-row"
 								aria-label={`Open ${project.name}`}
 								aria-describedby={attention ? projectAttentionId(project.id) : undefined}
-								aria-current={!sessionId && projectId === project.id ? 'page' : undefined}
+								aria-current={projectIsOpen(project, rows) ? 'page' : undefined}
 								onClick={() => {
 									panelTravels(project.id)
 									setCollapsedProjects((current) => ({
@@ -546,6 +551,7 @@ export function Sidebar({
 							>
 								<span className="sidebar-project-name">{project.name}</span>
 								{card.pinned && <PinIcon className="sidebar-project-pin" aria-hidden="true" />}
+								{project.kind === 'project' && <ProjectThreadMark projectId={project.id} />}
 								{attention && <ProjectAttentionMark projectId={project.id} attention={attention} />}
 							</ProjectRowWithCard>
 						</>
@@ -559,7 +565,7 @@ export function Sidebar({
 						onOpen={onTerminal}
 						onClose={onCloseTerminal}
 					/>
-					{overviewOn && (
+					{overviewOn && project.kind !== 'project' && (
 						<OverviewRow
 							project={project}
 							rows={rows}
@@ -572,7 +578,11 @@ export function Sidebar({
 						/>
 					)}
 					<ThreadList
-						rows={overviewOn ? rows.filter((item) => item.overview !== true) : rows}
+						rows={
+							overviewOn || project.kind === 'project'
+								? rows.filter((item) => item.overview !== true)
+								: rows
+						}
 						project={project}
 						threads={threads}
 						backgroundWork={backgroundWork}
@@ -1178,6 +1188,17 @@ function OverviewRow({
 				stateText={runningLabel(running)}
 			/>
 		</ul>
+	)
+}
+
+/** On a project made in the app: how many of its threads run now, said at the end of its row. Nothing when none does. */
+function ProjectThreadMark({ projectId }: { projectId: string }) {
+	const words = runningLabel(useRunningThreads(projectId))
+	if (!words) return null
+	return (
+		<span className="sidebar-project-threads" data-project-running>
+			{words}
+		</span>
 	)
 }
 

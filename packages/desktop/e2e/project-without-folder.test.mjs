@@ -6,7 +6,7 @@
 // Pictures (opt in): FOLDERLESS_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-without-folder.test.mjs
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
@@ -51,16 +51,19 @@ async function createFolderless(w, name, brief) {
 	if (brief) await w.page.getByLabel("Goal", { exact: true }).fill(brief);
 	await w.page.getByRole("button", { name: "Create project" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
-	// A project made in the app opens on its Overview (on by default). This flow is about the project's home, so
-	// it waits for that landing and then opens the home from the project's row, the way a person does.
-	await expect(w.page.getByRole("heading", { level: 2, name: "Overview", exact: true })).toBeVisible({ timeout: T });
+	// This flow is about the project's home (its draft conversation), which the project's own chat replaces
+	// while the Overview is on; the chat has its own flows (project-overview, project-threads), so it is off here.
 	await w.page.getByRole("button", { name: new RegExp(`^Open ${name}`) }).first().click();
 }
 
+const seedOverviewOff = (w) => {
+	mkdirSync(w.home, { recursive: true });
+	writeFileSync(join(w.home, "config.yaml"), "coordinator:\n  enabled: false\n");
+};
 const rules = [{ match: /hello garden/i, steps: [{ text: "Hello from the garden." }] }];
 
 test("a project with no folder: created by name, chat in it, still there after a restart", { timeout: 400_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules });
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOverviewOff });
 	let failed = true;
 	try {
 		await launch(w);

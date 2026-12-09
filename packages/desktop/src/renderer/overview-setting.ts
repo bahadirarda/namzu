@@ -18,9 +18,16 @@ export function overviewFrom(view: ConfigSettingsView | undefined): boolean {
 
 // One value for the window, like the status marks: every project row reads it.
 let on = false
+let known = false
 const listeners = new Set<() => void>()
 
+/** Whether the setting has been read yet; before that a project made in the app assumes the default, on. */
+export function overviewKnown(): boolean {
+	return known
+}
+
 export function setOverviewOn(next: boolean): void {
+	known = true
 	if (on === next) return
 	on = next
 	for (const listener of listeners) listener()

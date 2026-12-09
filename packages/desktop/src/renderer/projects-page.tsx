@@ -15,6 +15,7 @@ import {
 import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
 import './projects-page.css'
 import { relativeTimeLabel } from './time-format.js'
+import { floatingPadding } from './ui/floating.js'
 
 /** The words under a project's name: when anything last happened in it. */
 export function projectActivityLabel(updatedAt: number | undefined, now: number): string {
@@ -129,6 +130,7 @@ export function ProjectsPage({
 									className="conversation-actions-positioner"
 									align="end"
 									sideOffset={MENU_OFFSET}
+									collisionPadding={floatingPadding(8)}
 								>
 									<Menu.Popup className="conversation-actions-popup" aria-label="Sort projects">
 										{PROJECT_KIND_SORTS.map((item) => (

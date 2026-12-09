@@ -299,6 +299,7 @@ describe('the serif face', () => {
 							/^:root$|^:root\[data-interface-font="system"\]$|^@font-face$/.test(d.selector)) ||
 						(d.file === 'style.css' && d.selector === '.sidebar-wordmark') ||
 						(d.file === 'customize-page.css' && d.selector === '.customize-title') ||
+						(d.file === 'projects-page.css' && d.selector === '.projects-title') ||
 						(d.file === 'schedule-page.css' &&
 							(d.selector === '.schedule-title' || d.selector === '.schedule-detail-copy h2')) ||
 						(d.file === 'document-page.css' && DOCUMENT_HEADINGS.test(d.selector)) ||

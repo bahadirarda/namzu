@@ -175,6 +175,7 @@ import type {
 	ArchiveProjectChatsOptions,
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
+import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
@@ -6779,6 +6780,14 @@ export class Operator {
 		if (existing) {
 			const project = this.project(projectId)
 			if (!project.view.palId) await this.sendProjectContext(project.client, projectId)
+			// A project's chat that still carries the old fixed title takes the project's name, once.
+			if (projectChatNeedsName(project.view, existing.view)) {
+				try {
+					return await this.renameConversation(existing.view.id, project.view.name)
+				} catch {
+					// The chat opens with its old title; the name is tried again the next time.
+				}
+			}
 			return { ...existing.view }
 		}
 		return this.newConversation(projectId, { overview: true })
@@ -6872,7 +6881,7 @@ export class Operator {
 			this.assertPalAdmission(palId)
 			const view: ConversationView = {
 				id: result.sessionId,
-				title: options.overview ? 'Overview' : 'New conversation',
+				title: options.overview ? projectChatTitle(project.view) : 'New conversation',
 				projectId,
 				updatedAt: new Date().toISOString(),
 				...(options.overview && !project.view.palId ? { overview: true as const } : {}),
@@ -11421,9 +11430,22 @@ export class Operator {
 	async listAgents(sessionId: string) {
 		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
 		const session = this.session(sessionId)
-		return await session.client.request('namzu/agents/list', {
-			sessionId: session.runtimeSessionId,
-		})
+		try {
+			return await session.client.request('namzu/agents/list', {
+				sessionId: session.runtimeSessionId,
+			})
+		} catch (error) {
+			// A chat nobody has written in yet has no journal, so the engine cannot place it in the project
+			// and refuses; it has no threads either. Any other conversation's refusal is a real fault.
+			if (
+				session.hasPrompted === false &&
+				session.projection.messages.length === 0 &&
+				error instanceof Error &&
+				/does not belong to this project/.test(error.message)
+			)
+				return { live: [] }
+			throw error
+		}
 	}
 	async readAgent(sessionId: string, childSessionId: string, cursor?: number) {
 		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')

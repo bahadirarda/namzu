@@ -156,8 +156,8 @@ async function lastControlClear(w, label) {
 
 const contextTab = async (w) => {
 	const panel = w.page.locator("[data-project-threads-panel]");
-	// The panel belongs to the project's Overview conversation: open it from its row.
-	await w.page.locator("[data-project-group]").first().getByRole("button", { name: "Overview", exact: true }).click();
+	// The panel stays beside the project's own chat: opening the project from its row shows both.
+	await w.page.locator("[data-project-group]").first().getByRole("button", { name: /^Open / }).first().click();
 	await expect(panel).toBeVisible({ timeout: T });
 	await panel.getByRole("tab", { name: "Context" }).click();
 	await expect(panel.locator("[data-project-files]")).toBeVisible({ timeout: T });
