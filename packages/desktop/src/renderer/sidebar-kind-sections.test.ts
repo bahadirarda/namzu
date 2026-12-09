@@ -76,3 +76,20 @@ it('says so when there is no project yet', () => {
 	const html = markup([view('b', 'Ledger')])
 	expect(section(html, 'Projects')).toContain('data-sidebar-projects-empty')
 })
+
+it('keeps the chat of a project in its list while the Overview is off, so it stays reachable', () => {
+	const html = markup([view('a', 'Trip', 'project')], {
+		conversations: [
+			{
+				id: 's1',
+				projectId: 'a',
+				title: 'Trip',
+				updatedAt: '2026-01-01T00:00:00.000Z',
+				overview: true,
+			},
+		],
+		initialExpandedProjects: ['a'],
+	})
+	expect(section(html, 'Projects')).toContain('Trip')
+	expect(section(html, 'Projects')).toContain('data-thread-item')
+})

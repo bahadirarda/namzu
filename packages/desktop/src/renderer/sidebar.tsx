@@ -578,11 +578,7 @@ export function Sidebar({
 						/>
 					)}
 					<ThreadList
-						rows={
-							overviewOn || project.kind === 'project'
-								? rows.filter((item) => item.overview !== true)
-								: rows
-						}
+						rows={overviewOn ? rows.filter((item) => item.overview !== true) : rows}
 						project={project}
 						threads={threads}
 						backgroundWork={backgroundWork}
