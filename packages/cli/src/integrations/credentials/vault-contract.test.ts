@@ -1,5 +1,6 @@
 /**
- * One contract, run against every backend that keeps entries: the owner-only files and memory.
+ * One contract, run against every backend that keeps entries: the owner-only files, memory and the
+ * Windows data protection files (through a fake helper).
  * A backend is what a caller can swap, so what a caller relies on (a put replaces, a swap loses to a
  * newer value, a remove of nothing is quiet) is asserted once and held by both.
  */
@@ -9,12 +10,16 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { fakeHelper } from '../../__fixtures__/fake-dpapi.js'
+import { createFakeOsDriver } from '../../__fixtures__/os-fake-driver.js'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { CredentialStoreError, credentialsPath } from '../providers/credential-store.js'
 import type { StoredM365Credential } from '../providers/m365/credential.js'
+import { createDpapiFileVault } from './dpapi-file-backend.js'
 import { createFileVault } from './file-backend.js'
 import { createMemoryVault } from './memory-backend.js'
 import { createNoStorageVault } from './none-backend.js'
+import { createOsVault } from './os-backend.js'
 import type { CredentialVault } from './vault.js'
 
 const claude = (token: string) => ({
@@ -43,6 +48,22 @@ afterEach(() => removeTempDir(home))
 const backends: ReadonlyArray<readonly [string, () => CredentialVault]> = [
 	['file', () => createFileVault(home)],
 	['memory', () => createMemoryVault()],
+	['dpapi', () => createDpapiFileVault(home, { helper: fakeHelper() })],
+	// The OS backend over a fake store: once keeping everything inline, once so small that every
+	// document goes to the encrypted file. Both are held to the same contract.
+	[
+		'os (inline)',
+		() => createOsVault({ driver: createFakeOsDriver(), mcp: createMemoryVault(), home }),
+	],
+	[
+		'os (encrypted file)',
+		() =>
+			createOsVault({
+				driver: createFakeOsDriver({ refuseDocuments: true }),
+				mcp: createMemoryVault(),
+				home,
+			}),
+	],
 ]
 
 describe.each(backends)('the %s backend', (_name, open) => {
@@ -142,6 +163,11 @@ describe.each(backends)('the %s backend', (_name, open) => {
 		if (vault.backend === 'file') {
 			expect(where).toMatchObject({ protection: 'owner-only-file', shared: null })
 			expect(where?.path).toContain('api-keys.json')
+		} else if (vault.backend === 'dpapi') {
+			expect(where).toMatchObject({ protection: 'windows-dpapi', shared: null })
+			expect(where?.path).toContain('dpapi-api-key-')
+		} else if (vault.backend === 'os') {
+			expect(where).toMatchObject({ protection: 'os-keychain', shared: null })
 		} else {
 			expect(where).toMatchObject({ protection: 'process-memory', path: null })
 		}

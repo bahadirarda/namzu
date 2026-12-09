@@ -26,7 +26,7 @@ describe('the credentialStore setting', () => {
 		expect(loadConfig(setup()).credentialStore).toBeUndefined()
 	})
 
-	it.each(['auto', 'file', 'none'])('reads %s from the user file', (value) => {
+	it.each(['auto', 'file', 'os', 'none'])('reads %s from the user file', (value) => {
 		expect(loadConfig(setup({ credentialStore: value })).credentialStore).toBe(value)
 	})
 
@@ -37,11 +37,11 @@ describe('the credentialStore setting', () => {
 		expect(config.credentialStore).toBe('none')
 	})
 
-	it('refuses a value that is not one of the three words, in the file and in the variable', () => {
+	it('refuses a value that is not one of the four words, in the file and in the variable', () => {
 		expect(() => loadConfig(setup({ credentialStore: 'keychain' }))).toThrow(ConfigValueError)
 		expect(() => loadConfig(setup({ credentialStore: true }))).toThrow(ConfigValueError)
-		expect(() => loadConfig(setup(undefined, { NAMZU_CREDENTIAL_STORE: 'os' }))).toThrow(
-			/must be one of "auto", "file", or "none"/,
+		expect(() => loadConfig(setup(undefined, { NAMZU_CREDENTIAL_STORE: 'keychain' }))).toThrow(
+			/must be one of "auto", "file", "os", or "none"/,
 		)
 	})
 

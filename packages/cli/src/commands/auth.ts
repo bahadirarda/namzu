@@ -1,4 +1,5 @@
 import { EXIT_FAIL, EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
+import { openCredentialVault } from '../integrations/credentials/index.js'
 import { credentialBackendId } from '../integrations/credentials/mode.js'
 import { discoverProviders } from '../integrations/providers/discover.js'
 import { AUTH_ACTIONS } from './actions/auth.js'
@@ -79,6 +80,15 @@ export function createAuthCommand(deps: AuthCommandDeps): CommandDef {
 						credentials: rows,
 						text: renderAuthStatus(rows, process.stdout.columns, {
 							storageOff: credentialBackendId() === 'none',
+							...(credentialBackendId() === 'os'
+								? {
+										osStore: {
+											problem:
+												(openCredentialVault() as { problem?: () => string | null }).problem?.() ??
+												null,
+										},
+									}
+								: {}),
 						}),
 					})
 				}

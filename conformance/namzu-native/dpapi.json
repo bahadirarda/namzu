@@ -1,0 +1,38 @@
+{
+"about": "Windows data protection for a stored secret: protect and unprotect, current-user scope, no prompt. data and entropy are standard base64 with padding. entropy: the one value Namzu passes every time, as text and as base64. requests: the lines a caller writes. replies: the lines the helper answers (op names the request they answer). badRequests: lines the helper refuses before the system is asked, with the code (a case with dataFillBytes has its data filled like sizes, that many bytes). failures: the system refused; one message for another account, another machine, a different entropy and a damaged blob. sizes: a secret of that many bytes, byte i being (i*31+7) mod 256, framed as base64; base64Sha256 is the SHA-256 (hex) of that base64 text. maxDataBytes is the largest data (decoded) one call takes; the vectors go to 64 KB.",
+"entropy": {"text":"namzu-credential-vault/1","base64":"bmFtenUtY3JlZGVudGlhbC12YXVsdC8x"},
+"maxDataBytes": 1048576,
+"maxEntropyBytes": 1024,
+"requests": [
+{"name":"protect","wire":{"id":1,"op":"protect","data":"eyJhY2Nlc3NUb2tlbiI6ImExIiwicmVmcmVzaFRva2VuIjoicjEifQ=="}},
+{"name":"protect, with entropy","wire":{"id":2,"op":"protect","data":"eyJhY2Nlc3NUb2tlbiI6ImExIiwicmVmcmVzaFRva2VuIjoicjEifQ==","entropy":"bmFtenUtY3JlZGVudGlhbC12YXVsdC8x"}},
+{"name":"unprotect","wire":{"id":3,"op":"unprotect","data":"AQAAANCMnd8HJkVkg6LB4P8ePVx7mrnY9xY1VHOSsdA="}},
+{"name":"unprotect, with entropy","wire":{"id":4,"op":"unprotect","data":"AQAAANCMnd8HJkVkg6LB4P8ePVx7mrnY9xY1VHOSsdA=","entropy":"bmFtenUtY3JlZGVudGlhbC12YXVsdC8x"}}
+],
+"replies": [
+{"name":"protected","op":"protect","wire":{"id":1,"ok":true,"data":"AQAAANCMnd8HJkVkg6LB4P8ePVx7mrnY9xY1VHOSsdA="}},
+{"name":"unprotected","op":"unprotect","wire":{"id":3,"ok":true,"data":"eyJhY2Nlc3NUb2tlbiI6ImExIiwicmVmcmVzaFRva2VuIjoicjEifQ=="}},
+{"name":"the system refused to protect","op":"protect","wire":{"id":1,"ok":false,"code":"protect_failed","message":"the system could not protect the data"}},
+{"name":"the blob could not be opened","op":"unprotect","wire":{"id":3,"ok":false,"code":"unprotect_failed","message":"the blob could not be opened: it was not protected for this user on this machine with this entropy, or it is damaged"}}
+],
+"badRequests": [
+{"name":"protect, no data","wire":{"id":5,"op":"protect"},"id":5,"code":"bad_request"},
+{"name":"protect, empty data","wire":{"id":6,"op":"protect","data":""},"id":6,"code":"bad_request"},
+{"name":"protect, data is not base64","wire":{"id":7,"op":"protect","data":"not base64!"},"id":7,"code":"bad_request"},
+{"name":"protect, base64 without its padding","wire":{"id":8,"op":"protect","data":"YWJjZA"},"id":8,"code":"bad_request"},
+{"name":"protect, entropy is not base64","wire":{"id":9,"op":"protect","data":"eyJhY2Nlc3NUb2tlbiI6ImExIiwicmVmcmVzaFRva2VuIjoicjEifQ==","entropy":"%%%"},"id":9,"code":"bad_request"},
+{"name":"protect, entropy too long","wire":{"id":10,"op":"protect","data":"eyJhY2Nlc3NUb2tlbiI6ImExIiwicmVmcmVzaFRva2VuIjoicjEifQ==","entropy":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},"id":10,"code":"bad_request"},
+{"name":"protect, data too large","wire":{"id":11,"op":"protect"},"dataFillBytes":1048577,"id":11,"code":"bad_request"},
+{"name":"unprotect, data must be a string","wire":{"id":12,"op":"unprotect","data":7},"id":12,"code":"bad_request"}
+],
+"failures": [
+{"name":"another account, another machine, a different entropy or a damaged blob","op":"unprotect","code":"unprotect_failed","message":"the blob could not be opened: it was not protected for this user on this machine with this entropy, or it is damaged"},
+{"name":"the system refused to protect","op":"protect","code":"protect_failed","message":"the system could not protect the data"}
+],
+"sizes": [
+{"bytes":100,"base64Sha256":"4c69f8e556b2b2341fed2177f4dd244334908f78f6eba360bb07085c237e612a"},
+{"bytes":1024,"base64Sha256":"611bdd49f21c3602aa9a76893a8f107b024a520db455b1622d4c32a4aef4fd48"},
+{"bytes":8192,"base64Sha256":"1aadf53af7f967ed07dbbe3c1cdbcf8ced95434db8da888166de0a7a9be3f5f4"},
+{"bytes":65536,"base64Sha256":"6af95fef8879e226eccbe2dd331c4bffaa468ae3a899ecb93828cd2e8d48c030"}
+]
+}

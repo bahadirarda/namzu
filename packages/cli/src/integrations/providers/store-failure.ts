@@ -33,6 +33,8 @@ export function storeFailureSentence(
 			return `${lead}, but ${folder} is not a plain folder. ${tail}`
 		case 'storage-off':
 			return `${lead}, but it was not stored because credential storage is turned off (NAMZU_CREDENTIAL_STORE=none). Nothing was kept; use an environment variable instead.`
+		case 'os-store-unavailable':
+			return `${lead}, but the operating system store (NAMZU_CREDENTIAL_STORE=os) could not be used. On Windows it needs the Windows helper that Namzu Desktop installs; on macOS and Linux it needs the Keychain or the Secret Service to be reachable (namzu auth status names the cause). Nothing was kept and no plain file was written; set NAMZU_CREDENTIAL_STORE=file to keep a plain file instead.`
 		case 'write-failed':
 			return `${lead}, but the sign-in file could not be written in ${folder}. ${tail}`
 		default:

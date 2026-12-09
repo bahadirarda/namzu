@@ -1,5 +1,11 @@
 # @namzu/cli
 
+## 69.1.0
+
+### Minor Changes
+
+- afe64e2: Add `NAMZU_CREDENTIAL_STORE=os` and the `credentialStore` value `os`: sign-ins and keys are kept in the operating system's own store instead of a plain file. On Windows that is Windows data protection (current user, no prompt) through the Windows helper `namzu-native.exe` that Namzu Desktop installs, kept as encrypted files in the private `secrets` folder; on macOS it is the Keychain (the `security` command), and on Linux the Secret Service (`secret-tool`), with a value too large for the store encrypted into `secrets/os-vault.enc` and its key in the store. Where the store cannot be used (no helper, the command is missing, no Secret Service running as in WSL or over SSH, a locked or refusing store, or any other platform) Namzu says so and keeps nothing; it never writes a plain file, and MCP server sign-ins are refused under `os` too. `auto` is unchanged (the plain file), so nothing changes unless you choose `os`. Sign-ins already in plain files are not moved, so with `os` set an existing sign-in is found only after you sign in again. A config that validated before still does; a tool that reads `credentialStore` as `auto | file | none` should also accept `os`.
+
 ## 69.0.0
 
 ### Major Changes

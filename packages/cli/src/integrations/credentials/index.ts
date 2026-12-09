@@ -2,7 +2,7 @@
  * The way in to stored sign-ins and keys.
  *
  * `openCredentialVault` returns the vault the current choice selects (`NAMZU_CREDENTIAL_STORE`, or the
- * `credentialStore` setting): the owner-only files, or no storage. The functions below keep the names
+ * `credentialStore` setting): the owner-only files, the operating system's store (`os`), or no storage. The functions below keep the names
  * every caller already used (`readStoredSubscriptionCredential`, `writeStoredApiKey`, ...) and answer
  * through the vault, so there is one place that decides where a sign-in is kept and whether it is kept
  * at all. With the file backend each one does exactly what it did before.
@@ -24,11 +24,17 @@ import type { ConditionalM365Write, StoredM365Credential } from '../providers/m3
 import { createFileVault } from './file-backend.js'
 import { credentialBackendId } from './mode.js'
 import { createNoStorageVault } from './none-backend.js'
+import { openOsVault } from './os-select.js'
 import type { CredentialVault, VaultInspection } from './vault.js'
 
+export { createDpapiFileVault } from './dpapi-file-backend.js'
 export { createFileVault } from './file-backend.js'
+export { createUnavailableOsVault } from './os-unavailable-backend.js'
 export { createMemoryVault } from './memory-backend.js'
 export { createNoStorageVault } from './none-backend.js'
+export { createOsVault } from './os-backend.js'
+export type { OsVault } from './os-backend.js'
+export { openOsVault, osStoreLabel } from './os-select.js'
 export {
 	CREDENTIAL_STORE_CHOICES,
 	CREDENTIAL_STORE_ENV,
@@ -39,7 +45,7 @@ export {
 	parseCredentialStoreChoice,
 } from './mode.js'
 export type { CredentialStoreChoice, CredentialStoreSelection } from './mode.js'
-export { PLAIN_FILE_NOTE, storedInSentence } from './vault.js'
+export { OS_STORE_NOTE, PLAIN_FILE_NOTE, storedInSentence } from './vault.js'
 export { storedInForSource } from './stored-in.js'
 export type * from './vault.js'
 
@@ -53,7 +59,14 @@ export function setCredentialVaultForTests(vault: CredentialVault | undefined): 
 /** The vault the current choice selects, for one Namzu home (the default home when omitted). */
 export function openCredentialVault(home?: string): CredentialVault {
 	if (override !== undefined) return override
-	return credentialBackendId() === 'none' ? createNoStorageVault() : createFileVault(home)
+	switch (credentialBackendId()) {
+		case 'none':
+			return createNoStorageVault()
+		case 'os':
+			return openOsVault(home)
+		default:
+			return createFileVault(home)
+	}
 }
 
 /** Whether stored sign-ins and keys are read at all. False when storage is off. */

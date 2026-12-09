@@ -33,6 +33,10 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	// The answer to "what runs by itself in a folder" (`namzu hooks --json`, the Desktop app's
 	// `namzu/hooks/list`): printed or sent, never stored.
 	'config/hooks-report.ts#HOOKS_REPORT_VERSION': { version: 1, onDisk: false },
+	// <home>/secrets/os-vault.enc and the operating system store's item (NAMZU_CREDENTIAL_STORE=os): new with
+	// the OS backend, which only runs when chosen. An older command line never reads either; a version this one
+	// does not know is read as no sign-in, and the document is never overwritten.
+	'integrations/credentials/os-backend.ts#DOCUMENT_VERSION': { version: 1, onDisk: true },
 	'integrations/harness/model-cache.ts#VERSION': { version: 1, onDisk: true },
 	// <home>/model-listings.json: the last good model list of each provider and account. New with the
 	// slow-listing fix; an older command line never reads it, and a version it does not know is ignored.
@@ -43,6 +47,11 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	// file it rewrites; the first release kept this file in the home itself, and 68.15 moves it on first
 	// use), and a version this one does not know is read as no sign-in.
 	'integrations/providers/m365/credential.ts#M365_CREDENTIAL_VERSION': { version: 1, onDisk: true },
+	// <home>/secrets/dpapi-*.json: a sign-in or key protected with Windows data protection, written only when
+	// NAMZU_CREDENTIAL_STORE=os is chosen on Windows. An older command line does not know the files and never
+	// reads or rewrites them (it sees no sign-in and asks to sign in again), and a version this one does not
+	// know is read as no sign-in.
+	'integrations/credentials/dpapi-file-backend.ts#DPAPI_FILE_VERSION': { version: 1, onDisk: true },
 	'integrations/mcp/project-approval.ts#FILE_VERSION': { version: 1, onDisk: true },
 	// <home>/plugins/.install-manifests/<id>.json: new with plugin installs. An older command line
 	// does not know the file and never reads it; a version it does not know stops only that plugin.

@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { configureCredentialStore } from '../integrations/credentials/mode.js'
 
 import type { DetectedProvider } from '../integrations/providers/discover.js'
 import { PROVIDER_REGISTRY } from '../integrations/providers/registry.js'
@@ -103,5 +105,27 @@ describe('namzu auth status: where a sign-in is stored', () => {
 		expect(empty).toContain('No credentials found')
 		expect(empty).toContain('credential storage is turned off')
 		expect(renderAuthStatus(rows, 100)).not.toContain('turned off')
+	})
+})
+
+describe('namzu auth status with the operating system store chosen', () => {
+	afterEach(() => configureCredentialStore(undefined))
+
+	it('names the store, not a file, and says it was the choice', () => {
+		configureCredentialStore('os')
+		const rows = authStatusRows([stored], NOW)
+		const storedIn = rows[0]?.storedIn
+		expect(storedIn).toMatch(/^(macOS Keychain|Secret Service|the operating system store)/u)
+		expect(storedIn).not.toContain(PATH)
+		const text = renderAuthStatus(rows, 100, { osStore: { problem: null } })
+		expect(text).toContain("operating system's own store, as you chose")
+		expect(text).not.toContain('not encrypted')
+	})
+
+	it('prints the plain sentence when the store could not be reached', () => {
+		const text = renderAuthStatus([], 100, {
+			osStore: { problem: 'No Secret Service is running (there is no desktop session bus).' },
+		})
+		expect(text).toContain('Note: No Secret Service is running')
 	})
 })

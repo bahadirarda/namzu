@@ -1,6 +1,7 @@
 //! Holds `namzu-native-core` to `conformance/namzu-native/*.json`, the same files the
 //! TypeScript codec's tests read.
 
+use namzu_native_core::dpapi;
 use namzu_native_core::dpi::{self, Monitor, Point};
 use namzu_native_core::fingerprint::{self, Candidate, Identity, IdentityInput, Match};
 use namzu_native_core::keys::{self, Key, KeyError, Modifier};
@@ -358,6 +359,7 @@ fn every_vector_file_is_an_object_with_an_about() {
         "keys.json",
         "dpi.json",
         "presence.json",
+        "dpapi.json",
     ] {
         let v = load(name);
         let obj: &Map<String, Value> = v.as_object().expect(name);
@@ -409,4 +411,125 @@ fn the_glow_follows_the_vectors() {
             }
         }
     }
+}
+
+fn fill(n: usize) -> Vec<u8> {
+    (0..n).map(|i| ((i * 31 + 7) & 255) as u8).collect()
+}
+
+#[test]
+fn dpapi_requests_and_replies_are_the_lines_the_vectors_name() {
+    let v = load("dpapi.json");
+    for case in list(&v, "requests") {
+        let name = text(case, "name");
+        let wire = &case["wire"];
+        let (id, request) =
+            protocol::decode_request(&wire.to_string()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(Some(id), wire["id"].as_u64(), "{name}");
+        let again: Value = serde_json::from_str(&protocol::encode_request(id, &request)).unwrap();
+        assert!(same(&again, wire), "{name}: {again} != {wire}");
+    }
+    for case in list(&v, "replies") {
+        let name = text(case, "name");
+        let wire = &case["wire"];
+        let (id, reply) = protocol::decode_reply(op_of(text(case, "op")), &wire.to_string())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let again: Value = serde_json::from_str(&protocol::encode_reply(id, &reply)).unwrap();
+        assert!(same(&again, wire), "{name}: {again} != {wire}");
+    }
+}
+
+#[test]
+fn dpapi_failures_use_the_words_the_vectors_name() {
+    let v = load("dpapi.json");
+    for case in list(&v, "failures") {
+        let (code, message) = match text(case, "op") {
+            "protect" => (
+                namzu_native_core::protocol::ErrorCode::ProtectFailed,
+                dpapi::PROTECT_FAILED_MESSAGE,
+            ),
+            _ => (
+                namzu_native_core::protocol::ErrorCode::UnprotectFailed,
+                dpapi::UNPROTECT_FAILED_MESSAGE,
+            ),
+        };
+        assert_eq!(code.as_str(), text(case, "code"));
+        assert_eq!(message, text(case, "message"));
+    }
+}
+
+#[test]
+fn dpapi_refuses_bad_requests_with_the_code_and_the_id() {
+    let v = load("dpapi.json");
+    let sys = dpapi::StandIn { account: "ada" };
+    for case in list(&v, "badRequests") {
+        let name = text(case, "name");
+        let mut wire = case["wire"].clone();
+        if let Some(n) = case["dataFillBytes"].as_u64() {
+            wire["data"] = Value::String(namzu_native_core::bytes::base64(&fill(n as usize)));
+        }
+        let (id, request) = match protocol::decode_request(&wire.to_string()) {
+            Ok((id, request)) => (id, request),
+            Err(e) => {
+                assert_eq!(e.id, case["id"].as_u64(), "{name}");
+                assert_eq!(e.error.code, text(case, "code"), "{name}");
+                continue;
+            }
+        };
+        assert_eq!(Some(id), case["id"].as_u64(), "{name}");
+        let reply = match request {
+            protocol::Request::Protect(r) => dpapi::handle_protect(&r, &sys),
+            protocol::Request::Unprotect(r) => dpapi::handle_unprotect(&r, &sys),
+            other => panic!("{name}: not a dpapi request: {other:?}"),
+        };
+        assert_eq!(reply.unwrap_err().code, text(case, "code"), "{name}");
+    }
+}
+
+#[test]
+fn dpapi_sizes_frame_as_base64_and_round_trip() {
+    let v = load("dpapi.json");
+    let entropy = text(&v["entropy"], "base64").to_owned();
+    assert_eq!(
+        namzu_native_core::bytes::base64(text(&v["entropy"], "text").as_bytes()),
+        entropy
+    );
+    let sys = dpapi::StandIn { account: "ada" };
+    for case in list(&v, "sizes") {
+        let n = case["bytes"].as_u64().expect("bytes") as usize;
+        let data = namzu_native_core::bytes::base64(&fill(n));
+        assert_eq!(
+            namzu_native_core::bytes::sha256_hex(data.as_bytes()),
+            text(case, "base64Sha256"),
+            "{n} bytes"
+        );
+        let blob = match dpapi::handle_protect(
+            &dpapi::ProtectRequest {
+                data: data.clone(),
+                entropy: Some(entropy.clone()),
+            },
+            &sys,
+        ) {
+            Ok(protocol::ReplyBody::Protect(r)) => r.data,
+            other => panic!("{n} bytes: {other:?}"),
+        };
+        match dpapi::handle_unprotect(
+            &dpapi::UnprotectRequest {
+                data: blob,
+                entropy: Some(entropy.clone()),
+            },
+            &sys,
+        ) {
+            Ok(protocol::ReplyBody::Unprotect(r)) => assert_eq!(r.data, data, "{n} bytes"),
+            other => panic!("{n} bytes: {other:?}"),
+        }
+    }
+    assert_eq!(
+        v["maxDataBytes"].as_u64(),
+        Some(dpapi::MAX_DATA_BYTES as u64)
+    );
+    assert_eq!(
+        v["maxEntropyBytes"].as_u64(),
+        Some(dpapi::MAX_ENTROPY_BYTES as u64)
+    );
 }

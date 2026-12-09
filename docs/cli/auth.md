@@ -57,8 +57,8 @@ and how it is protected, for example:
 ```
 
 An environment variable, or a session another program keeps, has no such line, since Namzu does not store
-it. When any row has one, the report ends with a note that this build keeps sign-ins in a plain file only your
-account can open and that they are not encrypted. With `NAMZU_CREDENTIAL_STORE=none` it ends with a note that
+it. When any row is a plain file, the report ends with a note that this build keeps sign-ins in a plain file only your
+account can open and that they are not encrypted. With `NAMZU_CREDENTIAL_STORE=os` the line names the store (`stored in: Windows credential protection (DPAPI), file <path>`, `stored in: macOS Keychain` or `stored in: Secret Service`), the plain-file note is dropped and a note says the store was your choice, and a store that cannot be reached is named in plain words. With `NAMZU_CREDENTIAL_STORE=none` it ends with a note that
 credential storage is off and credentials are read from environment variables only. Where the sign-ins are kept,
 and how to turn storage off, are on [Provider credentials and private state](credentials.md#where-sign-ins-are-stored).
 

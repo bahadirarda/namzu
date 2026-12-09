@@ -9,6 +9,7 @@
  */
 
 import {
+	OS_STORE_NOTE,
 	PLAIN_FILE_NOTE,
 	STORAGE_OFF_NOTE,
 	storedInForSource,
@@ -126,6 +127,11 @@ export function authStatusRows(
 export interface RenderAuthStatusOptions {
 	/** Credential storage is off (`NAMZU_CREDENTIAL_STORE=none`): say so, and that nothing is read from disk. */
 	readonly storageOff?: boolean
+	/**
+	 * The operating system's store is the one chosen (`NAMZU_CREDENTIAL_STORE=os`). `problem` is the
+	 * plain sentence for the last time it could not be reached (not installed, no bus, locked), or null.
+	 */
+	readonly osStore?: { readonly problem: string | null }
 }
 
 export function renderAuthStatus(
@@ -135,7 +141,9 @@ export function renderAuthStatus(
 ): string {
 	const storageNote = options.storageOff
 		? wrapChoiceText(`Note: ${STORAGE_OFF_NOTE}`, columns)
-		: undefined
+		: options.osStore?.problem
+			? wrapChoiceText(`Note: ${options.osStore.problem}`, columns)
+			: undefined
 	if (rows.length === 0) {
 		return [
 			...wrapChoiceText(
@@ -182,8 +190,10 @@ export function renderAuthStatus(
 		}
 		pushStoredIn(row)
 	}
-	if (rows.some((row) => row.storedIn !== undefined)) {
+	if (rows.some((row) => row.storedIn?.startsWith('plain file') === true)) {
 		lines.push('', ...wrapChoiceText(PLAIN_FILE_NOTE, columns))
+	} else if (options.osStore && rows.some((row) => row.storedIn !== undefined)) {
+		lines.push('', ...wrapChoiceText(OS_STORE_NOTE, columns))
 	}
 	if (storageNote) lines.push('', ...storageNote)
 	if (rows.some((row) => row.provider === 'google' && row.state === 'expired')) {
