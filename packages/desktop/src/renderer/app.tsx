@@ -11063,18 +11063,6 @@ export function App({
 								usage={palConversation ? undefined : thread.usage}
 								limits={usageLimits}
 								contextPanel={contextPanelSource}
-								tasks={
-									// The job list is the freshest count; before it is read, the observer's.
-									detailsWork.state === 'known' &&
-									(detailsWork.running > 0 || taskChoices.sections.finished.length > 0)
-										? {
-												running: detailsWork.running,
-												finished: taskChoices.sections.finished.length,
-												open: paneOpen.tasks,
-												onOpen: () => openBackgroundWork(),
-											}
-										: undefined
-								}
 								pullRequest={
 									pullRequest
 										? {

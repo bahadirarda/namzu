@@ -15,7 +15,6 @@ import {
 	startTailPoll,
 	tailView,
 	taskCaption,
-	tasksButtonText,
 } from './background-tasks-model.js'
 
 const job = (over: Partial<JobView> & { id: string }): JobView => ({
@@ -80,12 +79,7 @@ it('says what a row shows on its right side', () => {
 	).toBe('Too much output')
 })
 
-it('words the composer button and decides when the pane button shows', () => {
-	expect(tasksButtonText(1, 4)).toBe('1 running task')
-	expect(tasksButtonText(3, 0)).toBe('3 running tasks')
-	expect(tasksButtonText(0, 1)).toBe('1 task finished')
-	expect(tasksButtonText(0, 2)).toBe('2 tasks finished')
-	expect(tasksButtonText(0, 0)).toBeUndefined()
+it('decides when the pane button shows', () => {
 	expect(showTasksButton(0, false)).toBe(false)
 	expect(showTasksButton(0, true)).toBe(true)
 	expect(showTasksButton(2, false)).toBe(true)
