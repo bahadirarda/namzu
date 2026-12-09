@@ -236,18 +236,18 @@ export async function relaunch(world) {
 }
 
 /**
- * Documentation pictures are opt-in: nothing is photographed (a picture can take longer than the flow
- * it documents on a loaded machine, and a run must not rewrite tracked files) unless NAMZU_E2E_PICTURES=1,
- * or the file's own folder variable (for example ENGINE_SHOTS) is set, which turns them on for that run.
- * A picture a test reads or asserts on, or the failure picture, never goes through here.
- */
-/**
  * A conversation's row in the sidebar. The project's pinned Overview row (on by default) is also an
  * `li[data-thread-item]`, but it has no age, no hover actions and is not a conversation, so a flow that
  * counts or measures conversations leaves it out.
  */
 export const CONVERSATION_ITEM = "li[data-thread-item]:not(.sidebar-overview-list *)";
 
+/**
+ * Documentation pictures are opt-in: nothing is photographed (a picture can take longer than the flow
+ * it documents on a loaded machine, and a run must not rewrite tracked files) unless NAMZU_E2E_PICTURES=1,
+ * or the file's own folder variable (for example ENGINE_SHOTS) is set, which turns them on for that run.
+ * A picture a test reads or asserts on, or the failure picture, never goes through here.
+ */
 export const picturesOn = () => process.env.NAMZU_E2E_PICTURES === "1";
 
 /** The folder a file's pictures go to: its own variable when set (which also turns pictures on), else the default. */
