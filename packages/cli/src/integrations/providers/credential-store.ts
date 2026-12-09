@@ -57,6 +57,7 @@ import {
 	readdirSync,
 	rmSync,
 	statSync,
+	truncateSync,
 	writeFileSync,
 	writeSync,
 } from 'node:fs'
@@ -547,8 +548,9 @@ export function forgetProvenCredentialFiles(): void {
 function proveCredentialFileForRead(path: string): boolean {
 	if (platform() !== 'win32') return true
 	try {
-		const entry = statSync(path, { bigint: true })
-		if (!entry.isFile()) return false
+		// lstat, never stat: an access-list change made through a link lands on the link's target.
+		const entry = lstatSync(path, { bigint: true })
+		if (!entry.isFile() || entry.isSymbolicLink()) return false
 		const identity = `${entry.dev}:${entry.ino}:${entry.birthtimeNs}:${entry.mtimeNs}:${entry.size}`
 		if (provenCredentialFiles.get(path) === identity) return true
 		restrictToOwner(path)
@@ -855,8 +857,18 @@ export function writeCredentialBodyUnlocked(
 			} catch {
 				removed = false
 			}
+			// A file that cannot be removed is at least emptied, so no secret stays in it.
+			let emptied = removed
+			if (!removed) {
+				try {
+					truncateSync(path, 0)
+					emptied = true
+				} catch {
+					emptied = false
+				}
+			}
 			throw new CredentialStoreError(
-				`${path} could not be proved private after it was put in place, so ${removed ? 'it was removed and nothing was kept' : 'it could NOT be removed; delete it by hand'} (${err instanceof Error ? err.message : String(err)}).`,
+				`${path} could not be proved private after it was put in place, so ${removed ? 'it was removed and nothing was kept' : emptied ? 'it could not be removed but was emptied, nothing was kept; delete it by hand' : 'it could NOT be removed or emptied; delete it by hand'} (${err instanceof Error ? err.message : String(err)}).`,
 				{
 					reason: err instanceof CredentialStoreError ? err.reason : 'other',
 					transient: err instanceof CredentialStoreError && err.transient,
@@ -1046,7 +1058,7 @@ function prepareCredentialWorkFolder(path: string, folder: string): void {
 	restrictToOwner(folder)
 }
 
-function assertRealCredentialFolder(folder: string): void {
+export function assertRealCredentialFolder(folder: string): void {
 	const entry = lstatSync(folder)
 	if (entry.isSymbolicLink() || !entry.isDirectory()) {
 		throw new CredentialStoreError(`credential directory must be a real directory: ${folder}`, {

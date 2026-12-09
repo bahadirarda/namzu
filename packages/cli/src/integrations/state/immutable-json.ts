@@ -11,7 +11,11 @@ import {
 import { platform } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
-import { credentialWorkFolder, restrictToOwner } from '../providers/credential-store.js'
+import {
+	assertRealCredentialFolder,
+	credentialWorkFolder,
+	restrictToOwner,
+} from '../providers/credential-store.js'
 
 /**
  * Publish a complete private JSON record only if its canonical name is absent.
@@ -32,6 +36,8 @@ export function publishPrivateJsonIfAbsent(path: string, value: unknown): void {
 	if (platform() === 'win32') {
 		workFolder = credentialWorkFolder(path)
 		mkdirSync(workFolder, { recursive: true, mode: 0o700 })
+		// A link in place of the folder would send the candidate, and the proof, elsewhere.
+		assertRealCredentialFolder(workFolder)
 		restrictToOwner(workFolder)
 	}
 	const candidate = join(workFolder, `${basename(path)}.candidate.${randomUUID()}`)

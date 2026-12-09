@@ -13,6 +13,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,6 +69,7 @@ vi.mock('node:fs', async (importOriginal) => {
 })
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import { publishPrivateJsonIfAbsent } from '../state/immutable-json.js'
 import {
 	CredentialStoreError,
 	apiKeysPath,
@@ -210,5 +212,25 @@ describe('no credential store proves the Namzu home on Windows', () => {
 		writeStoredGeminiApiKey('gemini-fixture', home)
 		expect(existsSync(apiKeysPath(home))).toBe(true)
 		expect(existsSync(googleApiKeyPath(home))).toBe(true)
+	})
+
+	it('never changes the access list behind a link standing at the credential path', () => {
+		const path = credentialsPath(home)
+		const elsewhere = join(home, 'elsewhere.json')
+		writeFileSync(elsewhere, JSON.stringify({ version: 1, subscription: claude }))
+		symlinkSync(elsewhere, path)
+		expect(readStoredSubscriptionCredential(home)).toBeNull()
+		expect(securedPaths()).not.toContain(path)
+		expect(securedPaths()).not.toContain(elsewhere)
+	})
+
+	it('refuses a link standing where the secrets folder belongs, for the identity files too', () => {
+		const elsewhere = join(home, 'elsewhere')
+		mkdirSync(elsewhere)
+		symlinkSync(elsewhere, join(namzuHome, 'secrets'), 'dir')
+		expect(() => publishPrivateJsonIfAbsent(join(namzuHome, 'identity.json'), { id: 1 })).toThrow(
+			/real directory/u,
+		)
+		expect(readdirSync(elsewhere)).toEqual([])
 	})
 })
