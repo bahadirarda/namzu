@@ -1,4 +1,4 @@
-// The Pal panel header: the spinner beside "Working" keeps a gap from the word, is centred on the
+// The Pal panel header (idle shows a dot in the slot, working the spinner): the spinner beside "Working" keeps a gap from the word, is centred on the
 // line, and the words do not move when the spinner comes and goes. No paid model, no owner data.
 // Run: pnpm --filter @namzu/desktop build && cd packages/desktop && xvfb-run -a node --test e2e/ux-pal-working-gap.test.mjs
 // Set PAL_GAP_SHOTS to a directory to keep same-size crops (idle and working, 1280 and 760 wide).
@@ -59,7 +59,12 @@ const measure = (identity) =>
 		const text = range.getBoundingClientRect();
 		const svg = rest.querySelector("svg");
 		const s = svg?.getBoundingClientRect();
+		const dot = rest.querySelector(".pal-status-dot");
+		const d = dot?.getBoundingClientRect();
 		return {
+			dot: d
+				? { mid: d.top + d.height / 2, center: d.left + d.width / 2, width: d.width, color: getComputedStyle(dot).backgroundColor }
+				: null,
 			textLeft: text.left,
 			textMid: text.top + text.height / 2,
 			svg: s ? { right: s.right, mid: s.top + s.height / 2, left: s.left } : null,
@@ -131,6 +136,8 @@ test(
 			await expect(identity.locator(".pal-status-rest")).toHaveText("Ready to chat");
 			const idle = await measure(identity);
 			assert.equal(idle.svg, null, "no spinner when idle");
+			assert.ok(idle.dot, "a dot fills the slot when idle");
+			assert.ok(Math.abs(idle.dot.mid - idle.textMid) <= 1.5, "the dot is centred on the text line");
 			await crop(world, identity, "idle-1280");
 			await narrow(world, "idle");
 
@@ -140,6 +147,7 @@ test(
 			await expect(identity.locator(".pal-status-rest")).toHaveText("Working", { timeout: 60000 });
 			const working = await measure(identity);
 			assert.ok(working.svg, "the spinner shows while working");
+			assert.equal(working.dot, null, "no dot while working");
 			if (!BEFORE) {
 				assert.ok(
 					working.textLeft - working.svg.right >= 4,
@@ -153,6 +161,7 @@ test(
 			await crop(world, identity, "working-1280");
 			await narrow(world, "working", async (inside) => {
 				const m = await measure(inside);
+				assert.equal(m.dot, null, "narrow: no dot while working");
 				assert.ok(m.svg, "the spinner shows in the narrow card too");
 				if (!BEFORE) assert.ok(m.textLeft - m.svg.right >= 4, "narrow: the spinner and the word do not touch");
 			});
@@ -161,6 +170,7 @@ test(
 			await expect(identity.locator(".pal-status-rest")).toHaveText("Ready to chat", { timeout: 60000 });
 			const after = await measure(identity);
 			assert.equal(after.svg, null);
+			assert.ok(after.dot, "the dot is back when idle");
 			if (BEFORE) assert.notEqual(after.textLeft, working.textLeft, "old layout: the words jump");
 			else assert.equal(after.textLeft, working.textLeft, "the words stay put when the spinner goes");
 			assert.deepEqual(world.faults, []);

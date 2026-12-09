@@ -179,6 +179,31 @@
 	width: 13px;
 	height: var(--leading-small);
 }
+/* The dot that fills the slot when the Pal is not working, coloured by state with the app's status tokens. */
+.pal-status-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--muted-foreground);
+}
+.pal-status-dot[data-status="idle"] {
+	background: var(--update);
+}
+.pal-status-dot[data-status="approval"] {
+	background: var(--warning);
+}
+.pal-status-dot[data-status="paused"] {
+	background: var(--muted-foreground);
+}
+.pal-status-dot[data-status="offline"] {
+	background: var(--error);
+}
+.pal-status-dot[data-status="operator"] {
+	background: var(--accent-foreground);
+}
+.pal-status-dot[data-status="hover"] {
+	background: var(--foreground);
+}
 .pal-context-status,
 .pal-status-rest,
 .pal-status-hover {

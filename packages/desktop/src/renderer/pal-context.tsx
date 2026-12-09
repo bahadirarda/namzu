@@ -104,13 +104,18 @@ const statusLabels: Record<PalContextProps['status'], string> = {
 }
 
 /**
- * The leading slot of the status line. It is always there, with the spinner in it only while the
- * Pal works, so the words stay put when the spinner comes and goes and never touch it.
+ * The leading slot of the status line. It is always filled: the spinner while the Pal works, a small
+ * dot coloured by the state otherwise, so the words keep one left edge in every state. The hover
+ * layer shows a dot in the text colour.
  */
-function StatusMark({ working }: { working: boolean }) {
+function StatusMark({ status }: { status: PalContextProps['status'] | 'hover' }) {
 	return (
 		<span className="pal-status-mark" aria-hidden="true">
-			{working && <LoaderCircleIcon className="pal-context-loading" />}
+			{status === 'working' ? (
+				<LoaderCircleIcon className="pal-context-loading" />
+			) : (
+				<span className="pal-status-dot" data-status={status} />
+			)}
 		</span>
 	)
 }
@@ -228,18 +233,18 @@ function PalContextBody({
 								onClick={onPause}
 							>
 								<span className="pal-status-rest" aria-hidden="true">
-									<StatusMark working={status === 'working'} />
+									<StatusMark status={status} />
 									<span>{statusLabels[status]}</span>
 								</span>
 								<span className="pal-status-hover" aria-hidden="true">
-									<StatusMark working={false} />
+									<StatusMark status="hover" />
 									<span>{pauseLabel}</span>
 								</span>
 							</Button>
 						</>
 					) : (
 						<output className="pal-context-status" aria-live="polite">
-							<StatusMark working={status === 'working'} />
+							<StatusMark status={status} />
 							<span>{statusLabels[status]}</span>
 						</output>
 					)}
