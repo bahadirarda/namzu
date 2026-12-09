@@ -3034,10 +3034,18 @@ export async function createSubagentRuntime(
 					return seen ? (seen.lastProgressAt ?? seen.startedAt) : undefined
 				},
 			})
+			// Esc ends a wait for a teammate; the teammate is a member of the team, not work the wait
+			// owns, so it keeps going and its answer still reaches the lead.
+			const waitedViewId = activity
+				.getSnapshot()
+				.find((entry) => entry.taskId === String(task.taskId))?.viewId
+			const waitsForTeammate =
+				waitedViewId !== undefined && conversations.get(waitedViewId)?.teammate !== undefined
 			const outcome = await runBlockingAgentTask({
 				gateway,
 				task,
 				signal: context.abortSignal,
+				...(waitsForTeammate ? { keepTaskOnAbort: true } : {}),
 				completionInbox: await completionInboxForTurn(context.turnId),
 				waitForInbound: (signal) =>
 					Promise.race([
@@ -3354,7 +3362,7 @@ export async function createSubagentRuntime(
 				}
 				return {
 					success: true,
-					output: `Message sent to teammate ${target.name}. It reads it at its next step, resuming first if it was idle, and tells you in turn.`,
+					output: `Message sent to teammate ${target.name}. It reads it at its next step, resuming first if it was idle, and tells you in turn. Its answer arrives by itself as a new message, and it wakes you if you are idle: do not poll or wait for it. When nothing else is left to do, end your turn, and tell the person what it said when it comes.`,
 					data: { task_id: teammateOwner.publicTaskId, status: 'sent', teammate: target.name },
 				}
 			}
@@ -5239,6 +5247,8 @@ type BlockingAgentTaskInput = {
 	readonly onFinished: () => void
 	/** Why the task is cancelled when the caller's signal aborts. A workflow's agents are stopped by the operator, so `user`. */
 	readonly cancelCause?: CancelCause
+	/** The caller only waits: when its signal aborts the wait ends and the task goes on (a teammate lives past one wait). */
+	readonly keepTaskOnAbort?: boolean
 } & (
 	| { readonly create: CreateTaskOptions; readonly task?: never }
 	| { readonly task: TaskHandle; readonly create?: never }
@@ -5260,7 +5270,7 @@ async function runBlockingAgentTask(
 		rejectAbort = reject
 	})
 	const cancel = (task: TaskHandle): void => {
-		if (taskCancellationAttempted) return
+		if (input.keepTaskOnAbort || taskCancellationAttempted) return
 		taskCancellationAttempted = true
 		try {
 			gateway.cancelTask(task.taskId, input.cancelCause ?? 'parent')
