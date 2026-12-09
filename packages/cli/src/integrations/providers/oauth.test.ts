@@ -153,6 +153,8 @@ describe('a refreshed credential is written back to its own store', () => {
 				scopes: ['account:read'],
 			}),
 			expect.objectContaining({ accessToken: 'cc-fresh' }),
+			// The vault passes the home it was opened for; the default home is `undefined`.
+			undefined,
 		)
 		expect(writeStored).toHaveBeenCalledWith(expect.objectContaining({ accessToken: 'cc-fresh' }))
 		expect(writeKeychain).not.toHaveBeenCalled()

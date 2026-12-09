@@ -1,11 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { customisationLocked } from '../config/customisation-lock.js'
 import { pendingProjectMcpServers } from '../config/load.js'
-import {
-	clearMcpOAuthCredentials,
-	hasMcpOAuthTokens,
-	isSecureMcpOAuthUrl,
-} from '../integrations/mcp/oauth-store.js'
+import { clearMcpOAuthCredentials, hasMcpOAuthTokens } from '../integrations/credentials/index.js'
+import { isSecureMcpOAuthUrl } from '../integrations/mcp/oauth-store.js'
 import { pluginServerApproved } from '../integrations/mcp/plugin-remote.js'
 import type { McpServerRow } from '../integrations/mcp/server-listing.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'

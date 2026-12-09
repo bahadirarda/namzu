@@ -34,6 +34,14 @@ export {
 } from './codex-device-login.js'
 export {
 	apiKeysPath,
+	CREDENTIALS_FILE_VERSION,
+	CredentialStoreError,
+	credentialsPath,
+	googleApiKeyPath,
+	type StoredCredentialLocation,
+	type StoredCodexCredential,
+} from './credential-store.js'
+export {
 	clearAllStoredApiKeys,
 	clearStoredApiKey,
 	clearStoredApiKeyIf,
@@ -46,22 +54,16 @@ export {
 	clearStoredSubscriptionCredential,
 	clearStoredCodexCredential,
 	clearStoredGeminiApiKey,
-	CREDENTIALS_FILE_VERSION,
-	CredentialStoreError,
-	credentialsPath,
-	googleApiKeyPath,
 	locateStoredCodexCredential,
 	locateStoredSubscriptionCredential,
-	type StoredCredentialLocation,
 	readStoredSubscriptionCredential,
 	readStoredCodexCredential,
 	readStoredGeminiApiKey,
 	replaceStoredCodexCredential,
-	type StoredCodexCredential,
 	writeStoredSubscriptionCredential,
 	writeStoredCodexCredential,
 	writeStoredGeminiApiKey,
-} from './credential-store.js'
+} from '../credentials/index.js'
 export {
 	configureDesktopSignInSharing,
 	DESKTOP_SIGN_IN_ENV,

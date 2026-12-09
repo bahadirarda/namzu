@@ -15,19 +15,18 @@ import { EnvCredentialProvider } from '@namzu/sdk'
 import { join } from 'node:path'
 import type { CustomEndpoint } from '../../config/custom-endpoints.js'
 import { startupNow, startupSpan, startupTime } from '../../startup-record.js'
-import { hasApiCredential } from './access.js'
-import type { ApiKeyHelper } from './api-key-helper.js'
 import {
-	apiKeysPath,
-	credentialsPath,
-	googleApiKeyPath,
 	locateStoredCodexCredential,
 	locateStoredSubscriptionCredential,
 	readStoredApiKeys,
 	readStoredCodexCredential,
 	readStoredGeminiApiKey,
+	readStoredM365Credential,
 	readStoredSubscriptionCredential,
-} from './credential-store.js'
+} from '../credentials/index.js'
+import { hasApiCredential } from './access.js'
+import type { ApiKeyHelper } from './api-key-helper.js'
+import { apiKeysPath, credentialsPath, googleApiKeyPath } from './credential-store.js'
 import {
 	detectCustomEndpoint,
 	endpointCredentialId,
@@ -42,7 +41,7 @@ import {
 } from './harness-credentials.js'
 import { KEYCHAIN_SERVICE, readAgentKeychainCredential } from './keychain.js'
 import { M365_KEY_ENV, type ProxyResolution, proxyAnswers, resolveProxy } from './m365-proxy.js'
-import { m365CredentialPath, readStoredM365Credential } from './m365/credential.js'
+import { m365CredentialPath } from './m365/credential.js'
 import type { CredentialOrigin } from './oauth.js'
 import {
 	PROVIDER_REGISTRY,

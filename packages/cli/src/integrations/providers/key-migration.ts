@@ -19,7 +19,6 @@
  * key and stays. An unreadable or corrupt file on either side removes nothing.
  */
 
-import { readAccountKeys } from './account-keys.js'
 import {
 	clearStoredApiKeyIf,
 	clearStoredGeminiApiKeyIf,
@@ -27,7 +26,8 @@ import {
 	readStoredGeminiApiKey,
 	writeStoredApiKey,
 	writeStoredGeminiApiKey,
-} from './credential-store.js'
+} from '../credentials/index.js'
+import { readAccountKeys } from './account-keys.js'
 
 export interface KeyRetirement {
 	/** Provider ids whose duplicate copy was removed. */

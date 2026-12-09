@@ -39,12 +39,12 @@ import { accessSync, constants as fsConstants } from 'node:fs'
 import { dirname } from 'node:path'
 import { buildProbeContext, probe } from '@namzu/sdk'
 
-import { SUBSCRIPTION_CREDENTIAL_REF } from './credential-provider.js'
 import {
-	credentialsPath,
 	readStoredSubscriptionCredential,
 	replaceStoredSubscriptionCredential,
-} from './credential-store.js'
+} from '../credentials/index.js'
+import { SUBSCRIPTION_CREDENTIAL_REF } from './credential-provider.js'
+import { credentialsPath } from './credential-store.js'
 import { readClaudeCredentialFile, replaceClaudeCredentialFile } from './harness-credentials.js'
 import { OAUTH_CLIENT_ID, OAUTH_SCOPES, OAUTH_TOKEN_URL } from './identity.js'
 import { type AgentOAuthCredential, readAgentKeychainCredential } from './keychain.js'

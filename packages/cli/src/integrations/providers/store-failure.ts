@@ -31,6 +31,8 @@ export function storeFailureSentence(
 			return `${lead}, but a sign-in is already being saved (or an earlier save did not finish). ${tail} Try again in a moment.`
 		case 'not-a-directory':
 			return `${lead}, but ${folder} is not a plain folder. ${tail}`
+		case 'storage-off':
+			return `${lead}, but it was not stored because credential storage is turned off (NAMZU_CREDENTIAL_STORE=none). Nothing was kept; use an environment variable instead.`
 		case 'write-failed':
 			return `${lead}, but the sign-in file could not be written in ${folder}. ${tail}`
 		default:

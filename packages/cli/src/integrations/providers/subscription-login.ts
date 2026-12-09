@@ -27,11 +27,8 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
-import {
-	credentialWorkFolder,
-	credentialsPath,
-	writeStoredSubscriptionCredential,
-} from './credential-store.js'
+import { writeStoredSubscriptionCredential } from '../credentials/index.js'
+import { credentialWorkFolder, credentialsPath } from './credential-store.js'
 import type { DetectedProvider } from './discover.js'
 import {
 	AUTHORIZE_URL,

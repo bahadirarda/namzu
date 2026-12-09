@@ -6,7 +6,7 @@ import {
 	clearStoredApiKey,
 	readOwnStoredApiKey,
 	writeStoredApiKey,
-} from '../integrations/providers/credential-store.js'
+} from '../integrations/credentials/index.js'
 import {
 	endpointCredentialId,
 	endpointDriverConfig,
