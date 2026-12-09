@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { BackgroundWorkStatus } from '../shared/background-work-protocol.js'
+import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 import { runningLabel } from '../shared/project-threads.js'
 import type { ThreadState } from '../shared/projection.js'
 import type { ConversationView, ProjectView } from '../shared/protocol.js'
@@ -38,6 +39,7 @@ import {
 	XIcon,
 } from './icons.js'
 import { overviewRowFor, useOverviewOn } from './overview-setting.js'
+import { ProjectIconGlyph } from './project-icon-picker.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
 	type ProjectAttention,
@@ -177,7 +179,10 @@ export function Sidebar({
 	foot,
 	scheduled,
 	onOpenOverview,
+	projectIcons,
 }: {
+	/** The icon each project chose, by project id; a project without one shows the default. */
+	projectIcons?: ReadonlyMap<string, ProjectIcon>
 	/** Opens a project's Overview, making it the first time; absent when the host has none. */
 	onOpenOverview?: (projectId: string) => void
 	/** The controls the rail holds while the sidebar is collapsed: Settings and the update button. */
@@ -282,6 +287,13 @@ export function Sidebar({
 			? (next: boolean) => onSectionCollapsedChange(id, next)
 			: undefined,
 	})
+	const sectionAttention = (list: typeof groups) => {
+		const rows = list.flatMap((group) => group.rows)
+		return (
+			conversationsAttention(rows, threads, backgroundWork, unread) ??
+			(rows.some((row) => threads[row.id]?.error) ? 'A conversation needs attention' : undefined)
+		)
+	}
 	const marksOn = useStatusMarks()
 	const overviewOn = useOverviewOn() && onOpenOverview !== undefined
 	const order = compareConversationBy(view)
@@ -309,6 +321,8 @@ export function Sidebar({
 				project.missing ||
 				project.id === (projectId ?? ''),
 		)
+	const projectGroups = groups.filter(({ project }) => project.kind === 'project')
+	const folderGroups = groups.filter(({ project }) => project.kind !== 'project')
 	const projectById = new Map(projects.map((project) => [project.id, project]))
 	const candidates = [...new Map(conversations.map((item) => [item.id, item])).values()]
 		.filter((item) => projectById.has(item.projectId) && !projectById.get(item.projectId)?.missing)
@@ -324,7 +338,8 @@ export function Sidebar({
 	// showing (a collapsed project, or the part behind "Show more"), each with its project's name.
 	const listedUnderProject = new Set(
 		groups.flatMap(({ project, rows }) =>
-			collapsedProjects[project.id] === false && !collapsedSections?.has('projects')
+			collapsedProjects[project.id] === false &&
+			!collapsedSections?.has(project.kind === 'project' ? 'projectsKind' : 'projects')
 				? visibleProjectRows(rows, {
 						expanded: Boolean(expandedLists[project.id]),
 						sessionId,
@@ -437,6 +452,149 @@ export function Sidebar({
 	}, [activeProjectId, sessionId, conversationCollection])
 	const shortcuts = useCommandShortcuts()
 	const searchKeys = searchShortcutLabel(shortcuts)
+	const renderGroup = ({ project, rows }: { project: ProjectView; rows: ConversationView[] }) =>
+		project.missing ? (
+			<MissingProjectRow
+				key={project.id}
+				project={project}
+				onLocate={onLocateProject}
+				onRemove={onRemoveProject}
+			/>
+		) : (
+			<Collapsible
+				key={project.id}
+				className="sidebar-project-group"
+				data-project-group={project.id}
+				data-sidebar-key={`project:${project.id}`}
+				open={collapsedProjects[project.id] === false}
+				onOpenChange={(expanded) => {
+					panelTravels(project.id)
+					setCollapsedProjects((current) => ({
+						...current,
+						[project.id]: !expanded,
+					}))
+				}}
+			>
+				<ProjectHeading
+					project={project}
+					selected={!sessionId && projectId === project.id}
+					pinned={pinnedFolders?.has(project.path) ?? false}
+					attention={projectAttention(rows, threads, unread, marksOn)}
+					chats={{
+						total: archivableChats(rows, project.id).length,
+						running: archivableChats(rows, project.id).filter((row) => threads[row.id]?.running)
+							.length,
+					}}
+					onRemoveProject={onRemoveProject}
+					onEditProject={onEditProject ?? onRenameProject}
+					onPinProject={onPinProject}
+					onArchiveChats={onArchiveProjectChats}
+					onRestartProject={onRestartProject}
+					onOpenProjectFolder={onOpenProjectFolder}
+					onOpenArchived={archive?.onShowArchived}
+				>
+					{({ menuOpen, card, attention }) => (
+						<>
+							<CollapsibleTrigger
+								aria-label={`${collapsedProjects[project.id] === false ? 'Collapse' : 'Expand'} ${project.name} conversations`}
+								render={
+									<Button variant="ghost-muted" size="icon-xs" className="sidebar-project-toggle" />
+								}
+							>
+								{project.kind === 'project' ? (
+									<span
+										className="sidebar-project-tile"
+										data-sidebar-project-tile
+										aria-hidden="true"
+									>
+										<ProjectIconGlyph icon={projectIcons?.get(project.id)} size={16} />
+									</span>
+								) : (
+									<span className="sidebar-project-folder" aria-hidden="true">
+										<FolderIcon className="sidebar-project-folder-closed" />
+										<FolderOpenIcon className="sidebar-project-folder-open" />
+									</span>
+								)}
+							</CollapsibleTrigger>
+							<ProjectRowWithCard
+								model={card}
+								menuOpen={menuOpen}
+								onPin={onPinProject ? () => onPinProject(project, !card.pinned) : undefined}
+								onEdit={
+									(onEditProject ?? onRenameProject)
+										? () =>
+												(onEditProject ?? onRenameProject)?.(
+													project,
+													document.querySelector<HTMLElement>(
+														`[data-project-group="${project.id}"] .project-row`,
+													),
+												)
+										: undefined
+								}
+								className="project-row"
+								aria-label={`Open ${project.name}`}
+								aria-describedby={attention ? projectAttentionId(project.id) : undefined}
+								aria-current={!sessionId && projectId === project.id ? 'page' : undefined}
+								onClick={() => {
+									panelTravels(project.id)
+									setCollapsedProjects((current) => ({
+										...current,
+										[project.id]: false,
+									}))
+									onProject(project.id)
+								}}
+							>
+								<span className="sidebar-project-name">{project.name}</span>
+								{card.pinned && <PinIcon className="sidebar-project-pin" aria-hidden="true" />}
+								{attention && <ProjectAttentionMark projectId={project.id} attention={attention} />}
+							</ProjectRowWithCard>
+						</>
+					)}
+				</ProjectHeading>
+				<CollapsiblePanel className="sidebar-project-panel" instant={!travelling.has(project.id)}>
+					<TerminalList
+						tabs={terminals.filter((tab) => tab.projectId === project.id)}
+						project={project}
+						activeId={activeTerminalId}
+						onOpen={onTerminal}
+						onClose={onCloseTerminal}
+					/>
+					{overviewOn && (
+						<OverviewRow
+							project={project}
+							rows={rows}
+							threads={threads}
+							unread={unread}
+							sessionId={sessionId}
+							active={conversationCollection === 'projects'}
+							onOpen={onOpenOverview}
+							checkbox={checkbox}
+						/>
+					)}
+					<ThreadList
+						rows={overviewOn ? rows.filter((item) => item.overview !== true) : rows}
+						project={project}
+						threads={threads}
+						backgroundWork={backgroundWork}
+						unread={unread}
+						sessionId={sessionId}
+						active={conversationCollection === 'projects'}
+						expanded={Boolean(expandedLists[project.id])}
+						onExpandedChange={(expanded) =>
+							setExpandedLists((current) => ({
+								...current,
+								[project.id]: expanded,
+							}))
+						}
+						onConversation={(view) => onConversation(view, 'projects')}
+						checkbox={checkbox}
+						rowActions={rowActions}
+						quietMotion={quietMotion}
+					/>
+				</CollapsiblePanel>
+			</Collapsible>
+		)
+
 	return (
 		<>
 			{open && (
@@ -542,204 +700,66 @@ export function Sidebar({
 							changeFilter('needs-you')
 							archive?.onViewChange('recents')
 						}}
-						{...sectionProps('projects')}
-						attention={
-							conversationsAttention(candidates, threads, backgroundWork, unread) ??
-							(candidates.some((row) => threads[row.id]?.error)
-								? 'A conversation needs attention'
-								: undefined)
-						}
+						{...sectionProps('projectsKind')}
+						attention={sectionAttention(projectGroups)}
 						actions={
-							<>
-								<Button
-									variant="ghost-muted"
-									size="icon-xs"
-									className="sidebar-open-project"
-									aria-label={USE_EXISTING_FOLDER_LABEL}
-									title={USE_EXISTING_FOLDER_LABEL}
-									disabled={opening}
-									onClick={onOpenProject}
-								>
-									<FolderOpenIcon aria-hidden="true" />
-								</Button>
-								<Button
-									variant="ghost-muted"
-									size="icon-xs"
-									className="sidebar-add-project"
-									aria-label={NEW_PROJECT_LABEL}
-									title={NEW_PROJECT_LABEL}
-									disabled={opening || !onCreateProject}
-									onClick={onCreateProject}
-								>
-									<PlusIcon aria-hidden="true" />
-								</Button>
-							</>
+							<Button
+								variant="ghost-muted"
+								size="icon-xs"
+								className="sidebar-add-project"
+								aria-label={NEW_PROJECT_LABEL}
+								title={NEW_PROJECT_LABEL}
+								disabled={opening || !onCreateProject}
+								onClick={onCreateProject}
+							>
+								<PlusIcon aria-hidden="true" />
+							</Button>
 						}
 					>
-						<nav
-							className="conversations sidebar-project-navigation"
-							aria-label="Projects and conversations"
-						>
-							{groups.map(({ project, rows }) =>
-								project.missing ? (
-									<MissingProjectRow
-										key={project.id}
-										project={project}
-										onLocate={onLocateProject}
-										onRemove={onRemoveProject}
-									/>
-								) : (
-									<Collapsible
-										key={project.id}
-										className="sidebar-project-group"
-										data-project-group={project.id}
-										data-sidebar-key={`project:${project.id}`}
-										open={collapsedProjects[project.id] === false}
-										onOpenChange={(expanded) => {
-											panelTravels(project.id)
-											setCollapsedProjects((current) => ({
-												...current,
-												[project.id]: !expanded,
-											}))
-										}}
-									>
-										<ProjectHeading
-											project={project}
-											selected={!sessionId && projectId === project.id}
-											pinned={pinnedFolders?.has(project.path) ?? false}
-											attention={projectAttention(rows, threads, unread, marksOn)}
-											chats={{
-												total: archivableChats(rows, project.id).length,
-												running: archivableChats(rows, project.id).filter(
-													(row) => threads[row.id]?.running,
-												).length,
-											}}
-											onRemoveProject={onRemoveProject}
-											onEditProject={onEditProject ?? onRenameProject}
-											onPinProject={onPinProject}
-											onArchiveChats={onArchiveProjectChats}
-											onRestartProject={onRestartProject}
-											onOpenProjectFolder={onOpenProjectFolder}
-											onOpenArchived={archive?.onShowArchived}
-										>
-											{({ menuOpen, card, attention }) => (
-												<>
-													<CollapsibleTrigger
-														aria-label={`${collapsedProjects[project.id] === false ? 'Collapse' : 'Expand'} ${project.name} conversations`}
-														render={
-															<Button
-																variant="ghost-muted"
-																size="icon-xs"
-																className="sidebar-project-toggle"
-															/>
-														}
-													>
-														<span className="sidebar-project-folder" aria-hidden="true">
-															<FolderIcon className="sidebar-project-folder-closed" />
-															<FolderOpenIcon className="sidebar-project-folder-open" />
-														</span>
-													</CollapsibleTrigger>
-													<ProjectRowWithCard
-														model={card}
-														menuOpen={menuOpen}
-														onPin={
-															onPinProject ? () => onPinProject(project, !card.pinned) : undefined
-														}
-														onEdit={
-															(onEditProject ?? onRenameProject)
-																? () =>
-																		(onEditProject ?? onRenameProject)?.(
-																			project,
-																			document.querySelector<HTMLElement>(
-																				`[data-project-group="${project.id}"] .project-row`,
-																			),
-																		)
-																: undefined
-														}
-														className="project-row"
-														aria-label={`Open ${project.name}`}
-														aria-describedby={
-															attention ? projectAttentionId(project.id) : undefined
-														}
-														aria-current={
-															!sessionId && projectId === project.id ? 'page' : undefined
-														}
-														onClick={() => {
-															panelTravels(project.id)
-															setCollapsedProjects((current) => ({
-																...current,
-																[project.id]: false,
-															}))
-															onProject(project.id)
-														}}
-													>
-														<span className="sidebar-project-name">{project.name}</span>
-														{card.pinned && (
-															<PinIcon className="sidebar-project-pin" aria-hidden="true" />
-														)}
-														{attention && (
-															<ProjectAttentionMark projectId={project.id} attention={attention} />
-														)}
-													</ProjectRowWithCard>
-												</>
-											)}
-										</ProjectHeading>
-										<CollapsiblePanel
-											className="sidebar-project-panel"
-											instant={!travelling.has(project.id)}
-										>
-											<TerminalList
-												tabs={terminals.filter((tab) => tab.projectId === project.id)}
-												project={project}
-												activeId={activeTerminalId}
-												onOpen={onTerminal}
-												onClose={onCloseTerminal}
-											/>
-											{overviewOn && (
-												<OverviewRow
-													project={project}
-													rows={rows}
-													threads={threads}
-													unread={unread}
-													sessionId={sessionId}
-													active={conversationCollection === 'projects'}
-													onOpen={onOpenOverview}
-													checkbox={checkbox}
-												/>
-											)}
-											<ThreadList
-												rows={overviewOn ? rows.filter((item) => item.overview !== true) : rows}
-												project={project}
-												threads={threads}
-												backgroundWork={backgroundWork}
-												unread={unread}
-												sessionId={sessionId}
-												active={conversationCollection === 'projects'}
-												expanded={Boolean(expandedLists[project.id])}
-												onExpandedChange={(expanded) =>
-													setExpandedLists((current) => ({
-														...current,
-														[project.id]: expanded,
-													}))
-												}
-												onConversation={(view) => onConversation(view, 'projects')}
-												checkbox={checkbox}
-												rowActions={rowActions}
-												quietMotion={quietMotion}
-											/>
-										</CollapsiblePanel>
-									</Collapsible>
-								),
-							)}
-							{projects.length === 0 &&
+						<nav className="conversations sidebar-project-navigation" aria-label="Projects">
+							{projectGroups.map(renderGroup)}
+							{projectGroups.length === 0 &&
 								(projectsLoaded ? (
-									<p className="sidebar-empty-note">Use + to add a project.</p>
+									<p className="sidebar-empty-note" data-sidebar-projects-empty>
+										Use + to add a project.
+									</p>
 								) : (
 									<output className="sidebar-skeleton" aria-busy="true">
 										<span className="sr-only">Loading projects</span>
 									</output>
 								))}
-							{groups.length === 0 && projects.length > 0 && (
+						</nav>
+					</SidebarSection>
+					<SidebarSection
+						label="Folders"
+						ariaLabel="Folders"
+						headingClassName="sidebar-section-heading"
+						onAttention={() => {
+							changeFilter('needs-you')
+							archive?.onViewChange('recents')
+						}}
+						{...sectionProps('projects')}
+						attention={sectionAttention(folderGroups)}
+						actions={
+							<Button
+								variant="ghost-muted"
+								size="icon-xs"
+								className="sidebar-open-project"
+								aria-label={USE_EXISTING_FOLDER_LABEL}
+								title={USE_EXISTING_FOLDER_LABEL}
+								disabled={opening}
+								onClick={onOpenProject}
+							>
+								<FolderOpenIcon aria-hidden="true" />
+							</Button>
+						}
+					>
+						<nav
+							className="conversations sidebar-project-navigation"
+							aria-label="Folders and conversations"
+						>
+							{folderGroups.map(renderGroup)}
+							{folderGroups.length === 0 && projectsLoaded && (
 								<AddProjectMenu
 									disabled={opening}
 									onCreate={onCreateProject}

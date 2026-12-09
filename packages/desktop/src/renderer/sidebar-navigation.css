@@ -672,3 +672,14 @@
 	border-top: 1px solid var(--sidebar-border);
 	font-size: var(--text-caption);
 }
+
+/* A project made in the app shows its own icon on a small square tile where a folder shows the folder glyph. */
+.sidebar-project-tile {
+	display: grid;
+	place-items: center;
+	width: var(--frame-icon-slot);
+	height: var(--frame-icon-slot);
+	flex: none;
+	border-radius: var(--radius-chip);
+	background: color-mix(in srgb, var(--sidebar-icon-color) 14%, transparent);
+}

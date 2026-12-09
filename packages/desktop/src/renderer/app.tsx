@@ -464,6 +464,7 @@ import { useOnline } from './use-online.js'
 import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
+import { useProjectIcons } from './use-project-icons.js'
 import { usePullRequest } from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
@@ -849,6 +850,7 @@ export function App({
 			),
 		[projectRecords, removedCatalogue],
 	)
+	const projectIcons = useProjectIcons(api, projects)
 	// The project in front is known before the first render, so its panel is open on the first frame.
 	const [projectId, setProjectId] = useState(() => {
 		const listed = (sidebarStart?.projects ?? []).filter((item) => !item.palId)
@@ -9800,6 +9802,7 @@ export function App({
 							onEditProject={requestProjectEdit}
 							onPinProject={api.setProjectPinned ? requestProjectPin : undefined}
 							pinnedFolders={pinnedFolders}
+							projectIcons={projectIcons}
 							onArchiveProjectChats={api.archiveProjectChats ? requestArchiveChats : undefined}
 							onRestartProject={restartProject}
 							onLocateProject={
