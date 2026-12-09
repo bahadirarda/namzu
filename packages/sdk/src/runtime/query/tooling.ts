@@ -43,6 +43,8 @@ export interface ToolingBootstrapConfig {
 	outsideRootRefusal?: string
 	/** See `QueryParams.sandboxEscape`. */
 	sandboxEscape?: 'refuse' | 'review'
+	/** See `QueryParams.sandboxExcludedCommands`. */
+	sandboxExcludedCommands?: readonly string[]
 	/** A resolver, so an approval inside a turn can change it. See the executor. */
 	permissionMode: PermissionMode | (() => PermissionMode)
 	env: Record<string, string>
@@ -75,6 +77,7 @@ export interface ToolingBootstrapConfig {
 	web?: import('../../types/tool/index.js').ToolContext['web']
 	toolRetryBackoff?: Partial<BackoffPolicy>
 	maxToolConcurrency?: number
+	streamingToolStart?: boolean
 	maxToolCalls?: number
 	readToolCallBudgetRecords?: () => Promise<readonly SessionRecord[]>
 	maxToolOutputChars?: number
@@ -126,6 +129,9 @@ export class ToolingBootstrap {
 				...(config.outsideRootAccess ? { outsideRootAccess: config.outsideRootAccess } : {}),
 				...(config.outsideRootRefusal ? { outsideRootRefusal: config.outsideRootRefusal } : {}),
 				...(config.sandboxEscape ? { sandboxEscape: config.sandboxEscape } : {}),
+				...(config.sandboxExcludedCommands?.length
+					? { sandboxExcludedCommands: config.sandboxExcludedCommands }
+					: {}),
 				permissionMode: config.permissionMode,
 				env: config.env,
 				abortSignal: config.abortSignal,
@@ -157,6 +163,9 @@ export class ToolingBootstrap {
 					: {}),
 				...(config.maxToolConcurrency !== undefined
 					? { maxToolConcurrency: config.maxToolConcurrency }
+					: {}),
+				...(config.streamingToolStart !== undefined
+					? { streamingToolStart: config.streamingToolStart }
 					: {}),
 				...(config.maxToolOutputChars !== undefined
 					? { maxToolOutputChars: config.maxToolOutputChars }

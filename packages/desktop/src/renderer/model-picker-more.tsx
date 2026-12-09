@@ -22,7 +22,7 @@ function ProviderMark({ provider }: { provider: Provider }) {
 				: provider.id === 'claude-code'
 					? 'anthropic'
 					: provider.id,
-		) ?? (['ollama', 'lmstudio'].includes(provider.id) ? ServerIcon : CloudIcon)
+		) ?? (['ollama', 'lmstudio', 'm365copilot'].includes(provider.id) ? ServerIcon : CloudIcon)
 	return (
 		<span className="model-provider-mark" aria-hidden="true">
 			<Icon />

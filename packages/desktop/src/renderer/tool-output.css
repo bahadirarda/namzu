@@ -211,6 +211,16 @@
 .tool-tail {
 	color: var(--muted-foreground);
 }
+.tool-meta {
+	flex: 0 1 auto;
+	min-width: 0;
+	margin-left: 0.5em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-family: var(--font-mono, ui-monospace, monospace);
+	color: var(--muted-foreground);
+}
 .tool-tail.failed {
 	color: var(--error-foreground);
 }
@@ -241,4 +251,9 @@
 .tool-label-split > .tool-stats {
 	flex: none;
 	white-space: pre;
+}
+
+/* A command beside a plain verb gives way first; the verb stays whole. */
+.tool-label-meta > .tool-main {
+	flex: none;
 }

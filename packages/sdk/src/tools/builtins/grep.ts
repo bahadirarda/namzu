@@ -111,6 +111,7 @@ function createLocalReader(root: string, signal: AbortSignal | undefined) {
 	return {
 		async read(
 			filePath: string,
+			cap: number = MAX_FILE_SIZE,
 		): Promise<{ buffer: Buffer | 'too-large' | 'gone'; contained: string }> {
 			if (performance.now() - sliceStart > READ_SLICE_MS) {
 				await new Promise<void>((done) => setImmediate(done))
@@ -130,22 +131,11 @@ function createLocalReader(root: string, signal: AbortSignal | undefined) {
 			}
 			signal?.throwIfAborted()
 			try {
-				const read = readBoundedFileSync(
-					contained,
-					MAX_FILE_SIZE,
-					scratch,
-					LOCAL_SYNC_READ_MAX_BYTES,
-				)
+				const read = readBoundedFileSync(contained, cap, scratch, LOCAL_SYNC_READ_MAX_BYTES)
 				if (read !== 'large') return { buffer: read, contained }
 				// The handle that measured the file is closed; the asynchronous read opens it
 				// again with the same flags (links refused) and repeats every check.
-				const large = await readBoundedFile(
-					contained,
-					MAX_FILE_SIZE,
-					signal,
-					undefined,
-					REFUSE_LINK_FLAG,
-				)
+				const large = await readBoundedFile(contained, cap, signal, undefined, REFUSE_LINK_FLAG)
 				sliceStart = performance.now()
 				return { buffer: large, contained }
 			} catch (error) {
@@ -340,6 +330,12 @@ const inputSchema = z.object({
 })
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5 MB — skip binaries/large files
+/**
+ * What the reader takes of a file that ripgrep already said holds a match. The in-process walk reads
+ * every file it meets and keeps the small cap; ripgrep names only the files that matter, so a match
+ * in a large log or a bundled script is found and shown (long lines are clipped as always).
+ */
+const RIPGREP_MAX_FILE_SIZE = 64 * 1024 * 1024
 const BINARY_CHECK_BYTES = 512
 
 function isBinaryContent(buffer: Buffer): boolean {
@@ -534,10 +530,11 @@ export const GrepTool = defineTool({
 
 				let content: string
 				let contained: string | undefined
+				const readCap = rgBinary !== undefined ? RIPGREP_MAX_FILE_SIZE : MAX_FILE_SIZE
 				try {
 					let buffer: Buffer
 					if (localReader) {
-						const read = await localReader.read(filePath)
+						const read = await localReader.read(filePath, readCap)
 						contained = read.contained
 						// Over the cap by the size on the open handle: skipped, not unreadable.
 						if (read.buffer === 'too-large') continue
@@ -564,7 +561,7 @@ export const GrepTool = defineTool({
 							signal,
 						)
 					signal?.throwIfAborted()
-					if (buffer.length > MAX_FILE_SIZE || isBinaryContent(buffer)) continue
+					if (buffer.length > readCap || isBinaryContent(buffer)) continue
 					content = buffer.toString('utf-8')
 				} catch (error) {
 					if (signal?.aborted) throw error

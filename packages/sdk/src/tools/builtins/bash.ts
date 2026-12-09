@@ -30,6 +30,7 @@ import {
 	bashToolDialect,
 	describeSpawnFailure,
 	hostCommandShell,
+	isWindowsBash,
 	isWindowsPosixShell,
 	isWindowsShell,
 	rewriteWindowsNullRedirect,
@@ -55,9 +56,11 @@ import {
 	takeGoneDirectory,
 	withCwdCapture,
 } from './bash-cwd.js'
+import { dataImageResult } from './data-image-output.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
+import { DROPPED_CD_NOTICE, withoutCdToCurrent } from './leading-cd.js'
 import { bundledToolDirectories } from './ripgrep.js'
 import { broadSearchNote } from './search-root-note.js'
 import { modelShellText } from './shell-model-text.js'
@@ -120,14 +123,18 @@ interface SpillState {
 	stopped?: boolean
 }
 
+/** Said at the end of a result the model reads for itself, so ids and paths stay out of its reply. */
+const FOR_YOU_ALONE =
+	'This note is for you: do not repeat its ids, paths or folder names to the person unless they need them.'
+
 /** The one line that tells the model where the whole stream is. */
 export function spillNotice(spill: SpilledStream): string {
 	if (spill.stillRunning === true) {
-		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}]`
+		return `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)} so far and still runs; what it printed until now is saved to ${spill.path}] ${FOR_YOU_ALONE}`
 	}
 	return spill.stopped
-		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}]`
-		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}]`
+		? `[${spill.stream}: the middle is omitted. The command printed more than ${describeStreamBytes(spill.bytes)} and was stopped; what it printed before that is saved to ${spill.path}] ${FOR_YOU_ALONE}`
+		: `[${spill.stream}: the middle is omitted. The command printed ${describeStreamBytes(spill.bytes)}; the whole stream is saved to ${spill.path}] ${FOR_YOU_ALONE}`
 }
 
 /**
@@ -189,9 +196,9 @@ export const COMMAND_HAS_NO_INPUT =
  */
 export function backgroundStartedMessage(jobId: string, outputFile: string | undefined): string {
 	if (outputFile === undefined) {
-		return `Command running in background with ID: ${jobId}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting.`
+		return `Command running in background with ID: ${jobId}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll while waiting. ${FOR_YOU_ALONE}`
 	}
-	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port: read shows a progress meter's redrawn line as its last version and, for a long log, its last lines. A program that buffers its output, or a pipe into one such as tail, can keep the file empty until the command finishes.`
+	return `Command running in background with ID: ${jobId}. Output is being written to: ${outputFile}. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll that file or sleep while waiting. Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port: read shows a progress meter's redrawn line as its last version and, for a long log, its last lines. A program that buffers its output, or a pipe into one such as tail, can keep the file empty until the command finishes. ${FOR_YOU_ALONE}`
 }
 
 /**
@@ -209,7 +216,7 @@ export function killedBySignalMessage(signal: string): string {
 
 export function movedToBackgroundMessage(jobId: string, timeoutMs: number): string {
 	const seconds = Math.max(1, Math.round(timeoutMs / 1000))
-	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command did not complete within its ${seconds}s timeout and was moved to the background as job ${jobId}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT} ${FOR_YOU_ALONE}`
 }
 
 /**
@@ -231,7 +238,7 @@ export function handedOffMessage(jobId: string, reason: 'user' | 'message' | 'in
 			: reason === 'message'
 				? 'so a message from the person could reach you'
 				: 'because the person interrupted the turn'
-	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT}`
+	return `Command was moved to the background as job ${jobId} ${why}; it was not stopped. It is running now: do not start a second copy while it runs. You will be notified when it completes; do not poll or sleep while waiting. Its output so far is above. ${COMMAND_HAS_NO_INPUT} ${FOR_YOU_ALONE}`
 }
 
 /** What the model reads when a command line holds a NUL byte; the line itself is not repeated. */
@@ -1021,24 +1028,24 @@ const BashToolBase = defineTool({
 		}
 	},
 
-	async execute(input, context) {
-		if (input.command.includes('\0')) {
+	async execute(call, context) {
+		if (call.command.includes('\0')) {
 			return { success: false, output: '', error: NUL_BYTE_REFUSAL }
 		}
 		let startDirectory = bashWorkingDirectoryForExecution(context)
 		// A folder the last call ended in that has since been removed: this call starts at the base.
 		const goneDirectory =
 			typeof context.sessionId === 'string' ? takeGoneDirectory(context.sessionId) : undefined
-		if (input.workdir !== undefined) {
+		if (call.workdir !== undefined) {
 			const found = await resolveWorkdir(
-				input.workdir,
+				call.workdir,
 				context,
-				input.dangerously_disable_sandbox === true,
+				call.dangerously_disable_sandbox === true,
 			)
 			if ('error' in found) return { success: false, output: '', error: found.error }
 			// Run where the folder leads now, and only if that is where it led when the call was
 			// reviewed: a link moved while the question was open must not be followed.
-			const physical = physicalWorkdir(context.workingDirectory, input.workdir)
+			const physical = physicalWorkdir(context.workingDirectory, call.workdir)
 			const reviewed = reviewedBashWorkdir(context)
 			if (physical === null || (reviewed !== undefined && reviewed !== physical)) {
 				return {
@@ -1049,6 +1056,10 @@ const BashToolBase = defineTool({
 			}
 			startDirectory = physical
 		}
+		// A leading `cd` to the folder this call starts in is dropped; the result says so.
+		const stripped =
+			context.sandbox === undefined ? withoutCdToCurrent(call.command, startDirectory) : undefined
+		const input = stripped?.dropped === true ? { ...call, command: stripped.command } : call
 		// Names this line gives the integer attribute to are remembered for the
 		// session: a later line that stores a subscript into one is arithmetic.
 		recordShellCommand(
@@ -1268,6 +1279,27 @@ const BashToolBase = defineTool({
 				.filter(Boolean)
 				.join('\n\n')
 
+			if (
+				result.exitCode === 0 &&
+				!result.timedOut &&
+				!result.attribution &&
+				clipped.length === 0 &&
+				result.stderr === ''
+			) {
+				const picture = await dataImageResult(result.stdout, context.abortSignal)
+				if (picture) {
+					return {
+						...picture,
+						data: { ...(picture.data as object), sandboxed: true },
+						facts: commandFacts({
+							command: input.command,
+							exitCode: 0,
+							stdout: picture.output,
+							stderr: '',
+						}),
+					}
+				}
+			}
 			const judged = result.timedOut ? undefined : judgeExit(input.command, result.exitCode)
 			const answered =
 				judged !== undefined && !judged.isError && result.attribution?.kind !== 'runner-failure'
@@ -1343,13 +1375,13 @@ const BashToolBase = defineTool({
 		const offer = context.backgroundJobs?.registerForeground?.bind(context.backgroundJobs)
 
 		// The directory carries over between calls of a session on a POSIX host
-		// shell; the shell records where it ended, read back in `finally`.
+		// shell or Git Bash on Windows; the shell records where it ended, read back in `finally`.
 		const hostShell = hostCommandShell()
 		const carryDirectory =
 			context.sandbox === undefined &&
 			typeof context.sessionId === 'string' &&
 			hostShell.path !== undefined &&
-			hostShell.windows !== true
+			(hostShell.windows !== true || isWindowsBash(hostShell))
 		const cwdFile = carryDirectory && input.workdir === undefined ? newCwdFile() : undefined
 		let settled = false
 		const settle = async (): Promise<string | undefined> => {
@@ -1361,15 +1393,17 @@ const BashToolBase = defineTool({
 							goneDirectory.directory,
 							goneDirectory.redirected,
 						)
-			if (cwdFile === undefined) return gone
+			const dropped = stripped?.dropped === true ? DROPPED_CD_NOTICE : undefined
+			if (cwdFile === undefined) return [gone, dropped].filter(Boolean).join('\n') || undefined
 			settled = true
 			const reset = await recordDirectory(
 				context.sessionId,
 				cwdFile,
 				context,
 				context.workingDirectoryChanged,
+				{ windowsBash: isWindowsBash(hostShell) },
 			)
-			return [gone, reset].filter(Boolean).join('\n') || undefined
+			return [gone, dropped, reset].filter(Boolean).join('\n') || undefined
 		}
 
 		// The person's login PATH (version managers, Homebrew) is read once per process by a short
@@ -1400,7 +1434,9 @@ const BashToolBase = defineTool({
 				leftRunning,
 				spilled,
 			} = await execHostShell(
-				cwdFile === undefined ? input.command : withCwdCapture(input.command, cwdFile),
+				cwdFile === undefined
+					? input.command
+					: withCwdCapture(input.command, cwdFile, { windowsBash: isWindowsBash(hostShell) }),
 				{
 					cwd: startDirectory,
 					timeout: input.timeout,
@@ -1479,6 +1515,26 @@ const BashToolBase = defineTool({
 			}
 			const reset = await settle()
 			await creditShellReads(input.command, context, startDirectory)
+			// A command whose whole output is one data:image block gave a picture.
+			if (
+				spilled === undefined &&
+				!leftRunning &&
+				!reset &&
+				(stdoutBytes ?? stdout.length) <= stdout.length
+			) {
+				const picture = await dataImageResult(stdout, context.abortSignal)
+				if (picture) {
+					return {
+						...picture,
+						facts: commandFacts({
+							command: input.command,
+							exitCode: 0,
+							stdout: picture.output,
+							stderr: '',
+						}),
+					}
+				}
+			}
 			return {
 				success: true,
 				output: withResetNotice(

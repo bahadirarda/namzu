@@ -178,6 +178,16 @@ describe.each(REPO_FILES)('sandbox in the %s file', (where) => {
 		})
 	})
 
+	it('cannot choose which commands run outside the sandbox, and says so', () => {
+		const sandbox = sandboxOf({
+			user: { sandbox: { excludedCommands: ['git fetch'] } },
+			[where]: { sandbox: { excludedCommands: ['curl'] } },
+		})
+
+		expect(sandbox?.excludedCommands).toEqual(['git fetch'])
+		expect(takeConfigWarnings().join('\n')).toMatch(/sandbox\.excludedCommands.*ignored/)
+	})
+
 	it('says nothing for a loosening that would change nothing', () => {
 		sandboxOf({
 			user: { sandbox: { allowUnattendedEscape: true } },
@@ -304,5 +314,23 @@ describe('sandbox in the user and managed files', () => {
 		})
 
 		expect(sandbox?.enabled).toBe(false)
+	})
+})
+
+describe('sandbox.excludedCommands in the user file', () => {
+	it('is read as a list of command starts', () => {
+		const sandbox = sandboxOf({
+			user: { sandbox: { excludedCommands: ['git fetch', 'npm install *'] } },
+		})
+
+		expect(sandbox?.excludedCommands).toEqual(['git fetch', 'npm install *'])
+	})
+
+	it('refuses a value that is not a list of non-empty strings', () => {
+		for (const bad of ['git fetch', [1], ['  ']]) {
+			expect(() => sandboxOf({ user: { sandbox: { excludedCommands: bad } } })).toThrow(
+				/excludedCommands/,
+			)
+		}
 	})
 })

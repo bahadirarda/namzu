@@ -36,7 +36,7 @@ export function SelectedModelIcon({ model, provider }: { model: string; provider
 				? 'anthropic'
 				: provider
 	const providerIcon = providerId ? ProviderIcons.get(providerId) : undefined
-	const local = providerId === 'ollama' || providerId === 'lmstudio'
+	const local = providerId === 'ollama' || providerId === 'lmstudio' || providerId === 'm365copilot'
 	const Icon =
 		(brand ? ProviderIcons.get(brand) : undefined) ??
 		providerIcon ??

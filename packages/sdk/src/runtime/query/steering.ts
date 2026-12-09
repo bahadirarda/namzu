@@ -153,7 +153,7 @@ export function formatJobExitNotice(
 		Partial<
 			Pick<
 				BackgroundJob,
-				'exitedAt' | 'startedAt' | 'outputFile' | 'description' | 'stoppedBecause'
+				'exitedAt' | 'startedAt' | 'outputFile' | 'description' | 'stoppedBecause' | 'outputNotKept'
 			>
 		>,
 	_output?: unknown,
@@ -164,6 +164,7 @@ export function formatJobExitNotice(
 				? `was stopped: ${job.stoppedBecause}`
 				: 'was stopped'
 			: `exited with code ${job.exitCode ?? 'unknown'}${job.signal ? ` (${job.signal})` : ''}`
+	const kept = job.outputNotKept ? `; ${job.outputNotKept}` : ''
 	const ran =
 		job.exitedAt !== undefined && job.startedAt !== undefined
 			? ` after ${formatMonitorDuration(Math.max(0, job.exitedAt - job.startedAt))}`
@@ -179,8 +180,8 @@ export function formatJobExitNotice(
 		// only otherwise the command, bounded. The whole command stays in the
 		// job's own record.
 		summary: title
-			? `${title} (background job ${job.id}) ${outcome}${ran}.`
-			: `Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${ran}.`,
+			? `${title} (background job ${job.id}) ${outcome}${ran}${kept}.`
+			: `Background job ${job.id} (${boundJobNoticeCommand(job.command)}) ${outcome}${ran}${kept}.`,
 		source: `job ${job.id}`,
 		more: job.outputFile === undefined ? 'none' : `output file: ${job.outputFile}`,
 		...(job.exitedAt !== undefined ? { at: job.exitedAt } : {}),

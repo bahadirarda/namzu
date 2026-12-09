@@ -108,7 +108,7 @@ export function powershellToolDescription(
 	withBash: boolean,
 ): string {
 	const head =
-		'Runs a PowerShell command and returns its output. The working directory persists between calls; variables, functions and aliases do not. Use it for Windows work the file tools cannot do: services, the registry (`HKLM:\\`), processes, .NET, `.ps1` scripts, winget. Read and search with `read`, `grep` and `glob`, not `Get-Content`, `Select-String` or `Get-ChildItem -Recurse`; write with `write` and `edit`, not `Set-Content` or `Out-File`.'
+		'Runs a PowerShell command and returns its output. The working directory persists between calls; variables, functions and aliases do not. Keep it by using absolute paths, not `Set-Location`; use that only when the user asks. Use it for Windows work the file tools cannot do: services, the registry (`HKLM:\\`), processes, .NET, `.ps1` scripts, winget. Read and search with `read`, `grep` and `glob`, not `Get-Content`, `Select-String` or `Get-ChildItem -Recurse`; write with `write` and `edit`, not `Set-Content` or `Out-File`.'
 	const tools = withBash
 		? 'Use `bash` for git, npm and POSIX tooling; use `powershell` for Windows-native work. A command is written for the tool it is sent to.'
 		: 'This tool is the better shell on this computer: prefer it to `bash`.'

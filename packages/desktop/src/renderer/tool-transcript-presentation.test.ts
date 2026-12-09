@@ -294,21 +294,44 @@ describe('actual tool lifecycle', () => {
 		expect(toolTranscriptPresentation(failed, key)?.detailView).toBeUndefined()
 	})
 
+	it('heads a command that starts by moving into a folder with what it runs, the folder beside it', () => {
+		const typed = 'cd packages/b && npm test 2>&1 | tail -40'
+		const running = start({ kind: 'terminal', command: typed, output: '' })
+		const row = toolTranscriptPresentation(running, key)
+		expect(row?.label).toBe('Running a command')
+		expect(row?.meta).toBe('npm test 2>&1 | tail -40 · in packages/b')
+		// The whole line stays where a person inspects it.
+		expect(row?.tooltip).toBe(typed)
+		const failed = result(running, { kind: 'terminal', command: typed, output: 'x' }, 'failed')
+		expect(toolTranscriptPresentation(failed, key)?.label).toBe('Ran a command · failed')
+		expect(toolTranscriptPresentation(failed, key)?.meta).toBe(
+			'npm test 2>&1 | tail -40 · in packages/b',
+		)
+	})
+
+	it('leaves a line alone when the move is not at its start or has nothing after it', () => {
+		for (const command of ['cd packages/b', 'cd -', 'echo hi && cd a && ls']) {
+			const row = toolTranscriptPresentation(start({ kind: 'terminal', command, output: '' }), key)
+			expect(row?.label, command).toBe('Running a command')
+			expect(row?.meta, command).toBe(command)
+		}
+	})
+
 	it('labels failed commands truthfully but does not call a plain result a command execution', () => {
 		const terminal = start({ kind: 'terminal', command: 'pwd', output: '' })
-		expect(toolTranscriptPresentation(terminal, key)?.label).toBe('Running pwd')
+		expect(toolTranscriptPresentation(terminal, key)?.label).toBe('Running a command')
 		expect(
 			toolTranscriptPresentation(
 				result(terminal, { kind: 'terminal', command: 'pwd', output: 'Actual failure' }, 'failed'),
 				key,
 			)?.label,
-		).toBe('Ran pwd · failed')
+		).toBe('Ran a command · failed')
 		expect(
 			toolTranscriptPresentation(
 				result(terminal, { kind: 'terminal', output: 'workspace' }, 'completed'),
 				key,
 			)?.label,
-		).toBe('Ran pwd')
+		).toBe('Ran a command')
 		const read = start({
 			kind: 'generic',
 			label: 'Read the project guide',
@@ -381,7 +404,7 @@ describe('a call the person declined', () => {
 		})
 		expect(toolTranscriptPresentation(declined('fetch_page', 'https://x.test'), key)).toMatchObject(
 			{
-				label: 'Declined fetch page',
+				label: 'Declined that action',
 				state: 'declined',
 			},
 		)
@@ -641,4 +664,67 @@ it('takes a call that started an agent as a row of its own, and no other call', 
 	expect(isDelegateTool({ title: 'x', status: 'completed', childSessionId: 'c' })).toBe(true)
 	expect(isDelegateTool({ title: 'read', status: 'completed' })).toBe(false)
 	expect(isDelegateTool(undefined)).toBe(false)
+})
+
+describe('plain row titles', () => {
+	const done = (title: string, label?: string) =>
+		result(
+			start({ kind: 'generic', label: label ?? '' }, title),
+			{ kind: 'generic', label: label ?? '' },
+			'completed',
+			title,
+		)
+
+	it('never shows a raw tool id as the headline', () => {
+		for (const [id, shown] of [
+			['stop_task', 'Stopped a background task'],
+			['present_file', 'Showed a file'],
+			['wait_for_job', 'Waited for a background task'],
+			['mcp__notes__add_row', 'Used a tool'],
+		] as const) {
+			const row = toolTranscriptPresentation(done(id), key)
+			expect(row?.label).toBe(shown)
+			expect(row?.label).not.toContain('_')
+		}
+	})
+
+	it('names a declined call with a plain noun, not its id', () => {
+		const declined = result(
+			start({ kind: 'generic', label: 'x' }, 'present_file'),
+			{ kind: 'generic', label: 'x', declined: {} },
+			'failed',
+			'present_file',
+		)
+		expect(toolTranscriptPresentation(declined, key)?.label).toBe('Declined showing a file')
+		const unknown = result(
+			start({ kind: 'generic', label: 'x' }, 'mcp__a__b'),
+			{ kind: 'generic', label: 'x', declined: {} },
+			'failed',
+			'mcp__a__b',
+		)
+		expect(toolTranscriptPresentation(unknown, key)?.label).toBe('Declined that action')
+	})
+
+	it('titles a command the model did not describe with a plain verb and keeps the command for the opened step', () => {
+		const thread = result(
+			start(
+				{
+					kind: 'terminal',
+					command: 'git status --porcelain && pnpm -r build',
+					output: '',
+				} as ToolCallView,
+				'bash',
+			),
+			{
+				kind: 'terminal',
+				command: 'git status --porcelain && pnpm -r build',
+				output: '',
+			} as ToolCallView,
+			'completed',
+			'bash',
+		)
+		const row = toolTranscriptPresentation(thread, key)
+		expect(row?.label).toBe('Ran a command')
+		expect(row?.tooltip).toContain('git status --porcelain')
+	})
 })

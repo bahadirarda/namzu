@@ -144,6 +144,7 @@ import type { ProjectInstructionContext } from './project-instructions.js'
 import type { PromptCache } from './prompt-cache.js'
 import { PromptBuilder } from './prompt.js'
 import type { PromptSegments } from './prompt.js'
+import { pruneCompletedTurn } from './prune-completed-turn.js'
 import { PendingAnswers, QuestionParkBinding } from './question-park.js'
 import { releaseTurnResources } from './release-turn.js'
 import { RepeatCallTracker } from './repeat-call.js'
@@ -394,6 +395,14 @@ export interface QueryParams {
 
 	/** Max concurrently-executing concurrency-safe tools in one batch. */
 	maxToolConcurrency?: number
+	/**
+	 * Start read-only tool calls that need no question while the model's reply is
+	 * still streaming, so a reply of several reads does not wait for its last
+	 * word before the first read begins. Results reach the model in the order
+	 * the calls were written, exactly as when nothing starts early. Default
+	 * `true`; `false` runs every call after the reply ends.
+	 */
+	streamingToolStart?: boolean
 	/** Per-turn cumulative tool attempt limit, including nested calls and retries. Unset is unlimited. Re-supply on resume; durable reservations are never refunded. */
 	maxToolCalls?: number
 	/**
@@ -670,6 +679,16 @@ export interface QueryParams {
 	 * written to the audit trail.
 	 */
 	sandboxEscape?: 'refuse' | 'review'
+	/**
+	 * Command prefixes that always run on the host (`sandbox.excludedCommands`).
+	 *
+	 * Only meaningful with `sandboxEscape: 'review'` and a sandbox. A bash call
+	 * whose whole line is covered (see `isExcludedCommandLine`) is treated as if
+	 * it had asked to leave the sandbox: the same review, the same confirmation
+	 * of its id, the same audit record. It never runs unasked. Under
+	 * `'refuse'` the setting does nothing and the call runs in the sandbox.
+	 */
+	sandboxExcludedCommands?: readonly string[]
 	pricing?: ModelPricing
 	enableActivityTracking?: boolean
 	messages: Message[]
@@ -1753,6 +1772,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 				...(params.outsideRootAccess ? { outsideRootAccess: params.outsideRootAccess } : {}),
 				...(params.outsideRootRefusal ? { outsideRootRefusal: params.outsideRootRefusal } : {}),
 				...(params.sandboxEscape ? { sandboxEscape: params.sandboxEscape } : {}),
+				...(params.sandboxExcludedCommands?.length
+					? { sandboxExcludedCommands: params.sandboxExcludedCommands }
+					: {}),
 				permissionMode: () => ctx.permissionMode.current,
 				env: {
 					// A short path for the scratch folder, so a command need not type the long one.
@@ -1798,6 +1820,9 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 					: {}),
 				...(params.maxToolConcurrency !== undefined
 					? { maxToolConcurrency: params.maxToolConcurrency }
+					: {}),
+				...(params.streamingToolStart !== undefined
+					? { streamingToolStart: params.streamingToolStart }
 					: {}),
 				...(params.maxToolOutputChars !== undefined
 					? { maxToolOutputChars: params.maxToolOutputChars }
@@ -3200,7 +3225,15 @@ export async function* query(params: QueryParams): AsyncGenerator<SessionEvent, 
 			// than after, because a store that throws on the way out must not send
 			// the abandonment path over the same broken ground.
 			settled = true
-			return await resultAssembler.finalize()
+			const finished = await resultAssembler.finalize()
+			await pruneCompletedTurn({
+				recorder: ctx.recorder,
+				checkpoints: checkpointMgr,
+				tokenBudget: ctx.storage.tokenBudget,
+				keepLast: turnConfig.pruneKeepLastWhenCompleted,
+				log: ctx.log,
+			})
+			return finished
 		})()
 
 		try {

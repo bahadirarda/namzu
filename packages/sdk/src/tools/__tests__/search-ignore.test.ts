@@ -13,7 +13,7 @@ import type {
 import type { ToolContext } from '../../types/tool/index.js'
 import { GlobTool } from '../builtins/glob.js'
 import { GrepTool } from '../builtins/grep.js'
-import { hostDisplayPath } from '../builtins/search-support.js'
+import { SEARCH_BUDGET_MS, hostDisplayPath } from '../builtins/search-support.js'
 
 const dirs: string[] = []
 const saved = { home: process.env.HOME, xdg: process.env.XDG_CONFIG_HOME }
@@ -271,11 +271,11 @@ describe('the walk reaches its bound or its time budget', () => {
 		})
 		const running = GrepTool.execute(grepArgs({ pattern: 'needle' }), sandboxContext(sandbox))
 		await vi.waitFor(() => expect(sandbox.readFile).toHaveBeenCalled())
-		await vi.advanceTimersByTimeAsync(12_000)
+		await vi.advanceTimersByTimeAsync(SEARCH_BUDGET_MS)
 		const result = await running
 		expect(result.success).toBe(true)
 		expect(result.output).toContain('a.ts')
-		expect(result.output).toContain('Search stopped early after 12 seconds')
+		expect(result.output).toContain(`Search stopped early after ${SEARCH_BUDGET_MS / 1000} seconds`)
 	})
 
 	it('stays an error when the time budget runs out with nothing found', async () => {
@@ -291,10 +291,10 @@ describe('the walk reaches its bound or its time budget', () => {
 			() => GlobTool.execute({ pattern: '**/*' }, sandboxContext(sandbox)),
 		]) {
 			const running = run()
-			await vi.advanceTimersByTimeAsync(12_000)
+			await vi.advanceTimersByTimeAsync(SEARCH_BUDGET_MS)
 			const result = await running
 			expect(result.success).toBe(false)
-			expect(result.error).toContain('timed out after 12 seconds')
+			expect(result.error).toContain(`timed out after ${SEARCH_BUDGET_MS / 1000} seconds`)
 		}
 	})
 })

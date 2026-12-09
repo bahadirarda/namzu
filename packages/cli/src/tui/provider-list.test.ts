@@ -135,6 +135,7 @@ describe('the rows a picker draws', () => {
 		//  - `ollama` needs a local server rather than a secret, and a running
 		//    server is how discovery finds it.
 		//  - `lmstudio` is not constructible in this build at all.
+		//  - `m365copilot` is a proxy the person runs on this computer; it is listed only when found.
 		//  - `bedrock` needs an AWS credential chain (key, secret, region, or a
 		//    role the SDK assumes), which one field cannot express.
 		//  - `http` is an endpoint whose base URL is half the credential; a key
@@ -150,6 +151,7 @@ describe('the rows a picker draws', () => {
 		expect(ALL_PROVIDER_IDS.filter((id) => !listed.has(id))).toEqual([
 			'ollama',
 			'lmstudio',
+			'm365copilot',
 			'bedrock',
 			'http',
 		])

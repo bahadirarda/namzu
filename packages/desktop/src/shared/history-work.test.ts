@@ -318,7 +318,7 @@ it('lets a genuine resumed call replace its saved receipt rather than duplicatin
 	)
 	expect(toolTranscriptPresentation(thread, '2:same')).toMatchObject({
 		state: 'running',
-		label: 'Running actual resumed command',
+		label: 'Running a command',
 		tooltip: 'actual resumed command',
 	})
 	expect(thread.tools['2:same']?.historicalStatus).toBeUndefined()
@@ -481,7 +481,7 @@ it('restores what a call did as fields, drops extra fields, and never keeps a co
 	})
 	expect(restored.tools['2:bad']?.facts).toBeUndefined()
 	expect(toolTranscriptPresentation(restored, '1:run')).toMatchObject({
-		label: 'Ran npm test',
+		label: 'Ran a command',
 		state: 'failed',
 	})
 })

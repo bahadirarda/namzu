@@ -163,7 +163,7 @@ describe('the shell says where it moved', () => {
 			const notice = await shellEndedIn(context, wt)
 			expect(notice).toBe(cwdResetNotice(main, wt))
 			expect(notice).toBe(
-				`Shell cwd was reset to ${main}: ${wt} is not one of the folders this session works in, so every call starts in ${main}. Ask the person to add that folder to work there.`,
+				`Shell cwd was reset to ${main}: ${wt} is not one of the folders this session works in, so every call starts in ${main}. Ask the person to add that folder to work there. This note is for you: say it in plain words, not as a shell setting.`,
 			)
 			expect(notice?.startsWith(cwdResetNotice(main))).toBe(true)
 		} finally {

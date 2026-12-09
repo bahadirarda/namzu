@@ -473,6 +473,15 @@ export interface ToolCallEscalation {
 	 */
 	sandboxEscape?: true
 	/**
+	 * The escape is the offer to run, outside the sandbox, a call that just
+	 * failed inside it for a sandbox reason: `network-cut` (the sandbox has no
+	 * network) or `denial` (a path or action it refuses). Set with
+	 * `sandboxEscape`, never alone. A host words the question as "Run outside
+	 * the sandbox" and may say what failed; answering it is the same
+	 * confirmation by id as for any escape, and the call runs once.
+	 */
+	afterSandboxFailure?: 'network-cut' | 'denial'
+	/**
 	 * Why a command's own program name — where `programPositions` (the SDK's
 	 * shared resolver for where a command line actually execs a program;
 	 * `packages/sdk/src/authorization/program.ts`) says one is actually

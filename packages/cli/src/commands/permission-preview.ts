@@ -9,6 +9,7 @@ import {
 	previewSedEdit,
 	resolveWithinAnyReal,
 } from '@namzu/sdk'
+import { sandboxRetryNote } from '../permissions/sandbox-retry-note.js'
 
 /** Bigger than this and the card says nothing about the change, rather than shipping a megabyte per approval. */
 export const PREVIEW_MAX_BYTES = 1024 * 1024
@@ -18,6 +19,13 @@ interface CallLike extends MustAskCall {
 	readonly name: string
 	readonly input: unknown
 	readonly isDestructive: boolean
+}
+
+/** The sandbox failure a call is being re-offered outside the sandbox after, when it is one. */
+function retryKind(call: CallLike): 'network-cut' | 'denial' | undefined {
+	const kind = (call.escalation as { afterSandboxFailure?: unknown } | undefined)
+		?.afterSandboxFailure
+	return kind === 'network-cut' || kind === 'denial' ? kind : undefined
 }
 
 /**
@@ -190,11 +198,13 @@ export async function withPreviews(
 					? { alwaysAsk: true as const }
 					: {}),
 				...(call.authorization?.personOnly !== undefined ? { personOnly: true as const } : {}),
-				...(typeof call.authorization?.askReason === 'string' && call.authorization.askReason !== ''
-					? { askReason: call.authorization.askReason }
-					: options.reason
-						? { askReason: options.reason }
-						: {}),
+				...(retryKind(call) !== undefined
+					? { askReason: sandboxRetryNote(retryKind(call) as 'network-cut' | 'denial') }
+					: typeof call.authorization?.askReason === 'string' && call.authorization.askReason !== ''
+						? { askReason: call.authorization.askReason }
+						: options.reason
+							? { askReason: options.reason }
+							: {}),
 			}
 		}),
 	)

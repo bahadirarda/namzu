@@ -15,6 +15,7 @@ import { ProbeVetoError } from '../../probe/errors.js'
 import { probe as defaultProbeRegistry } from '../../probe/registry.js'
 import type { ProbeEnforcement } from '../../probe/registry.js'
 import { ToolResultHalted } from '../../registry/tool/screen.js'
+import { isExcludedCommandLine } from '../../sandbox/excluded-commands.js'
 import type { ActivityStore } from '../../store/activity/memory.js'
 import {
 	effectiveBashWorkingDirectory,
@@ -25,6 +26,7 @@ import {
 import { BashTool } from '../../tools/builtins/bash.js'
 import { fingerprintContent } from '../../tools/builtins/content-fingerprint.js'
 import { EditTool } from '../../tools/builtins/edit.js'
+import { withoutCdToCurrent } from '../../tools/builtins/leading-cd.js'
 import { PowerShellTool } from '../../tools/builtins/powershell.js'
 import { ReadFileTool } from '../../tools/builtins/read-file.js'
 import { WriteFileTool } from '../../tools/builtins/write-file.js'
@@ -140,6 +142,11 @@ import {
 import type { ToolResultObservation } from './project-instructions.js'
 import { CLASSIFY_NESTED_REFUSAL, allowedCallTooWide } from './review-policy.js'
 import { savedPresentation } from './saved-presentation.js'
+import {
+	type StreamingAdmit,
+	type StreamingStarts,
+	startsBeforeReplyEnds,
+} from './streaming-starts.js'
 import { ToolCallBudget, assertMaxToolCalls } from './tool-call-budget.js'
 import {
 	DEFAULT_MAX_TOOL_OUTPUT_CHARS,
@@ -444,6 +451,8 @@ export interface ToolExecutorConfig {
 	outsideRootAccess?: 'refuse' | 'review'
 	/** See `QueryParams.sandboxEscape`. Default `'refuse'`. */
 	sandboxEscape?: 'refuse' | 'review'
+	/** See `QueryParams.sandboxExcludedCommands`. */
+	sandboxExcludedCommands?: readonly string[]
 	/** See `QueryParams.outsideRootRefusal`. */
 	outsideRootRefusal?: string
 	/**
@@ -536,6 +545,11 @@ export interface ToolExecutorConfig {
 	toolRetryBackoff?: Partial<BackoffPolicy>
 	/** Max concurrently-executing concurrency-safe tools. */
 	maxToolConcurrency?: number
+	/**
+	 * Start read-only calls while the reply is still streaming. On unless
+	 * `false`; see `QueryParams.streamingToolStart`.
+	 */
+	streamingToolStart?: boolean
 	/** Per-turn cumulative attempt admission limit; unset is unlimited. */
 	maxToolCalls?: number
 	/** Complete strict session-log read for restoring a configured call budget. */
@@ -781,6 +795,50 @@ export type PriorToolResult = Pick<
 	'result' | 'isError' | 'inputFailure' | 'skipped' | 'structuredResultJson'
 >
 export type PriorToolResults = ReadonlyMap<string, PriorToolResult>
+
+/** One call, prepared: what the review reads and what runs. */
+interface EarlyPrepared {
+	readonly toolCall: ToolCall
+	readonly call: PreparedDirectCall
+	readonly escalation?: ToolCallEscalation
+	readonly scratchpadWrite: boolean
+}
+
+/** What a call started while the reply streamed came to. */
+interface EarlySettled {
+	readonly outcome: ToolCallOutcome | undefined
+	readonly observations: readonly ToolResultObservation[]
+}
+
+/** A call started while its reply streamed: the run, its own stop, and what it was started with. */
+interface EarlyRun {
+	readonly run: Promise<EarlySettled>
+	/** Settles once the budget has answered the run's admission: true when it holds a slot. */
+	readonly admission: Promise<boolean>
+	readonly abort: AbortController
+	readonly name: string
+	readonly arguments: string
+}
+
+/** Marks a run that belongs to a reply still streaming. */
+interface EarlyOrigin {
+	/** Told once, with whether the budget admitted the call. */
+	readonly admitted: (paid: boolean) => void
+	readonly signal: AbortSignal
+	readonly firstCallId: string
+}
+
+interface StreamingState {
+	readonly abort: AbortController
+	readonly admit: StreamingAdmit
+	readonly ids: Set<string>
+	readonly earlierPaths: string[]
+	/** Where the next closed block must sit for the calls so far to be a prefix. */
+	expected: number
+	firstId?: string
+	closed: boolean
+	chain: Promise<void>
+}
 
 /**
  * Model-visible text for a tool call that was never executed.
@@ -1336,6 +1394,17 @@ export class ToolExecutor {
 	 * a batch where the first write is refused and the second succeeds.
 	 */
 	private batchMode?: PermissionMode
+	/** Batches (the early calls of a reply included) running now; the mode is sampled by the first and released by the last. */
+	private batchModeDepth = 0
+	/** The calls a reply started before it ended; see {@link beginStreamingStarts}. */
+	private streaming?: StreamingState
+	private readonly earlyPrepared = new Map<string, EarlyPrepared>()
+	private readonly earlyRuns = new Map<string, EarlyRun>()
+	/** Calls whose early run was admitted by the budget: the batch does not charge them a second time. */
+	private readonly earlyPaid = new Set<string>()
+	/** Calls started while their reply streamed: each already has its own start and finish on the log. */
+	private readonly earlyStarted = new Set<string>()
+	private toolGate?: Semaphore
 
 	/**
 	 * The step's list where it has one; the turn's is the default.
@@ -1472,6 +1541,233 @@ export class ToolExecutor {
 		)
 	}
 
+	/**
+	 * Start the calls of a reply that need no question while it is still
+	 * streaming. Returns undefined when the turn switched this off.
+	 *
+	 * A call starts only when every call before it in the reply has started
+	 * too, so a later read never overtakes an earlier write or a shell line
+	 * that changes where later lines run. A call that does not qualify closes
+	 * the gate: it and everything after it waits for the end of the reply and
+	 * goes through the review as before. `admit` is asked after the tool's own
+	 * facts hold, and answers for the turn's rules and mode.
+	 */
+	beginStreamingStarts(admit: StreamingAdmit): StreamingStarts | undefined {
+		this.discardStreamingStarts()
+		if (this.config.streamingToolStart === false) return undefined
+		const state: StreamingState = {
+			abort: new AbortController(),
+			admit,
+			ids: new Set(),
+			earlierPaths: [],
+			expected: 0,
+			closed: false,
+			chain: Promise.resolve(),
+		}
+		this.streaming = state
+		return {
+			offer: (call) => {
+				if (this.streaming !== state || state.closed) return
+				if (call.index !== state.expected || call.id === '' || state.ids.has(call.id)) {
+					state.closed = true
+					return
+				}
+				state.expected++
+				state.ids.add(call.id)
+				state.firstId ??= call.id
+				const toolCall: ToolCall = {
+					id: call.id,
+					type: 'function',
+					function: { name: call.name, arguments: call.arguments },
+				}
+				state.chain = state.chain
+					.then(() =>
+						withShellSession(
+							this.config.sessionId,
+							() => this.considerStartingEarly(state, toolCall),
+							this.shellDirectory(),
+						),
+					)
+					.catch((error: unknown) => {
+						state.closed = true
+						this.log.debug('A call was not started while the reply streamed', {
+							'exception.message': error instanceof Error ? error.message : String(error),
+						})
+					})
+			},
+			discard: () => {
+				if (this.streaming === state) this.discardStreamingStarts()
+			},
+		}
+	}
+
+	/**
+	 * Drop what the last reply started: stop the calls still running and forget
+	 * the rest. Their records stay in the log; nothing answers the model with
+	 * them.
+	 */
+	discardStreamingStarts(): void {
+		const state = this.streaming
+		this.streaming = undefined
+		this.earlyPrepared.clear()
+		this.earlyPaid.clear()
+		this.earlyStarted.clear()
+		this.abandonStreamingStarts()
+		if (state === undefined) return
+		state.closed = true
+		state.abort.abort(
+			new DOMException('The reply that started this call was dropped.', 'AbortError'),
+		)
+	}
+
+	/**
+	 * Stop the calls this reply started that no batch claimed. A claimed call
+	 * has left the table and is not touched, so a call handed back as still
+	 * running keeps going.
+	 */
+	abandonStreamingStarts(): void {
+		const reason = new DOMException('The reply that started this call was dropped.', 'AbortError')
+		for (const early of this.earlyRuns.values()) early.abort.abort(reason)
+		this.earlyRuns.clear()
+		this.earlyPrepared.clear()
+		if (this.streaming) this.streaming.closed = true
+	}
+
+	/**
+	 * Keep, of the calls started early, only those the arriving batch answers
+	 * with what they were started with: same name, same arguments, no denial.
+	 * Any other early run is stopped, and its call goes through the batch as if
+	 * it had not started.
+	 */
+	private reconcileEarlyRuns(
+		toolCalls: readonly ToolCall[],
+		denials: ToolCallDenials | undefined,
+	): readonly EarlyRun[] {
+		const reason = new DOMException('The reply that started this call was changed.', 'AbortError')
+		const mine = new Map(toolCalls.map((call) => [call.id, call]))
+		const dropped: EarlyRun[] = []
+		for (const [id, early] of [...this.earlyRuns]) {
+			const call = mine.get(id)
+			const keep =
+				call !== undefined &&
+				call.function.name === early.name &&
+				call.function.arguments === early.arguments &&
+				!denials?.has(id)
+			if (keep) continue
+			early.abort.abort(reason)
+			this.earlyRuns.delete(id)
+			dropped.push(early)
+		}
+		return dropped
+	}
+
+	private async considerStartingEarly(state: StreamingState, toolCall: ToolCall): Promise<void> {
+		if (state.closed || this.streaming !== state || state.abort.signal.aborted) return
+		const name = toolCall.function.name
+		const tool = this.config.tools.get(name)
+		if (!tool) {
+			state.closed = true
+			return
+		}
+		// Asked before anything runs for the call, hooks included: a call that
+		// cannot start early waits for the end of the reply with nothing done
+		// on its behalf, so a reply that is retried or refused leaves no trace.
+		let raw: unknown
+		try {
+			raw = JSON.parse(toolCall.function.arguments)
+		} catch {
+			state.closed = true
+			return
+		}
+		// Only the tool's own facts are read here: validation, hooks and the
+		// gate still see the call in their usual order, after this.
+		if (!this.allowedNow(name) || !startsBeforeReplyEnds(name, tool, raw, this.toolSource(name))) {
+			state.closed = true
+			return
+		}
+		await this.awaitSandbox()
+		const prepared = await this.prepareOne(toolCall, state.earlierPaths, true)
+		if (state.closed || this.streaming !== state) return
+		this.earlyPrepared.set(toolCall.id, prepared)
+		const call = prepared.call
+		const ready =
+			call.kind === 'ready' &&
+			prepared.escalation === undefined &&
+			!prepared.scratchpadWrite &&
+			call.hook?.permission === undefined &&
+			this.allowedNow(call.toolName) &&
+			startsBeforeReplyEnds(
+				call.toolName,
+				this.config.tools.get(call.toolName),
+				call.input,
+				this.toolSource(call.toolName),
+			)
+		if (
+			!ready ||
+			!(await state.admit({ id: toolCall.id, name: call.toolName, input: call.input }))
+		) {
+			state.closed = true
+			return
+		}
+		if (state.closed || this.streaming !== state) return
+		const single = this.publishPreparedBatch(new Map([[toolCall.id, call]]), new Map(), new Set())
+		const response = {
+			message: { role: 'assistant', content: '', toolCalls: [toolCall] },
+		} as unknown as ChatCompletionResponse
+		const own = new AbortController()
+		const stopWithReply = () => own.abort(state.abort.signal.reason)
+		if (state.abort.signal.aborted) stopWithReply()
+		else state.abort.signal.addEventListener('abort', stopWithReply, { once: true })
+		let settleAdmission!: (paid: boolean) => void
+		const admission = new Promise<boolean>((resolve) => {
+			settleAdmission = resolve
+		})
+		let admissionReported = false
+		const origin: EarlyOrigin = {
+			admitted: (paid) => {
+				if (admissionReported) return
+				admissionReported = true
+				if (paid) this.earlyPaid.add(toolCall.id)
+				settleAdmission(paid)
+			},
+			signal: own.signal,
+			firstCallId: state.firstId ?? toolCall.id,
+		}
+		const run = this.executeBatch(
+			response,
+			undefined,
+			undefined,
+			single,
+			undefined,
+			undefined,
+			undefined,
+			origin,
+		).then(
+			(batch): EarlySettled => {
+				origin.admitted(false)
+				return { outcome: batch.results[0], observations: batch.observations }
+			},
+			(): EarlySettled => {
+				origin.admitted(false)
+				return { outcome: undefined, observations: [] }
+			},
+		)
+		this.earlyStarted.add(toolCall.id)
+		this.earlyRuns.set(toolCall.id, {
+			run,
+			admission,
+			abort: own,
+			name: toolCall.function.name,
+			arguments: toolCall.function.arguments,
+		})
+	}
+
+	/** Whether the step may call this tool now (the step's own list, else the turn's). */
+	private allowedNow(toolName: string): boolean {
+		const list = this.effectiveAllowedTools()
+		return list === undefined || list.includes(toolName)
+	}
+
 	/** The review mode the turn is decided under, for the gate to read; empty when the turn names none. */
 	private reviewModeFor(): { readonly reviewMode?: string } {
 		const mode = this.config.reviewMode?.()
@@ -1490,13 +1786,25 @@ export class ToolExecutor {
 			toolName !== 'bash' ||
 			asRecord === null ||
 			typeof asRecord !== 'object' ||
-			typeof asRecord.workdir !== 'string' ||
 			typeof asRecord.command !== 'string'
 		) {
 			return input
 		}
-		const folder = resolve(this.config.workingDirectory, asRecord.workdir).replace(/'/g, `'\\''`)
-		return { ...asRecord, command: `cd -- '${folder}' && ${asRecord.command}` }
+		// A leading `cd` to the folder the call runs in is dropped when it runs, so it is read
+		// without it here too: the compound it would make is not one.
+		const named =
+			typeof asRecord.workdir === 'string'
+				? resolve(this.config.workingDirectory, asRecord.workdir)
+				: undefined
+		const bare = withoutCdToCurrent(
+			asRecord.command,
+			this.sandboxed ? undefined : (named ?? this.shellDirectory()),
+		)
+		if (named === undefined) return bare.dropped ? { ...asRecord, command: bare.command } : input
+		return {
+			...asRecord,
+			command: `cd -- '${named.replace(/'/g, `'\\''`)}' && ${bare.command}`,
+		}
 	}
 
 	/** Evaluate the turn's operator policy against one already-prepared value. */
@@ -1552,19 +1860,49 @@ export class ToolExecutor {
 		const scratchpadWrites = new Set<string>()
 		const earlierPaths: string[] = []
 		for (const toolCall of response.message.toolCalls ?? []) {
-			const prepared = await this.prepareCall(toolCall, !hostModifiedCallIds?.has(toolCall.id))
-			const beforeReview = await this.refusedBeforeReview(prepared, earlierPaths)
-			const path = inputPathOf(prepared)
-			if (path !== undefined) earlierPaths.push(path)
-			this.admitScratchpad(beforeReview)
-			const call = await this.refusedOutsideRoot(beforeReview)
-			calls.set(toolCall.id, call)
-			const escalation = await this.escalationOrUnfinished(call)
-			if (escalation) escalations.set(toolCall.id, escalation)
-			if (await this.writesScratchpad(call, escalation)) scratchpadWrites.add(toolCall.id)
+			// A call the reply already prepared is not prepared again: its
+			// `pre_tool_use` hooks have run once and run no second time.
+			const early = this.earlyPrepared.get(toolCall.id)
+			this.earlyPrepared.delete(toolCall.id)
+			const same =
+				early !== undefined &&
+				early.toolCall.function.name === toolCall.function.name &&
+				early.toolCall.function.arguments === toolCall.function.arguments &&
+				!hostModifiedCallIds?.has(toolCall.id)
+			const one = same
+				? early
+				: await this.prepareOne(toolCall, earlierPaths, !hostModifiedCallIds?.has(toolCall.id))
+			if (same) {
+				const path = inputPathOf(one.call)
+				if (path !== undefined) earlierPaths.push(path)
+			}
+			calls.set(toolCall.id, one.call)
+			if (one.escalation) escalations.set(toolCall.id, one.escalation)
+			if (one.scratchpadWrite) scratchpadWrites.add(toolCall.id)
 		}
 		this.config.abortSignal.throwIfAborted()
 		return this.publishPreparedBatch(calls, escalations, scratchpadWrites)
+	}
+
+	/**
+	 * One call, from what the model wrote to what the review reads. Shared by
+	 * the batch and by a call started while the reply streams, so both see the
+	 * same answer and the hooks run once.
+	 */
+	private async prepareOne(
+		toolCall: ToolCall,
+		earlierPaths: string[],
+		repair: boolean,
+	): Promise<EarlyPrepared> {
+		const prepared = await this.prepareCall(this.withExcludedEscape(toolCall), repair)
+		const beforeReview = await this.refusedBeforeReview(prepared, earlierPaths)
+		const path = inputPathOf(prepared)
+		if (path !== undefined) earlierPaths.push(path)
+		this.admitScratchpad(beforeReview)
+		const call = await this.refusedOutsideRoot(beforeReview)
+		const escalation = this.withRetryOffer(toolCall, await this.escalationOrUnfinished(call))
+		const scratchpadWrite = await this.writesScratchpad(call, escalation)
+		return { toolCall, call, ...(escalation ? { escalation } : {}), scratchpadWrite }
 	}
 
 	private isAllowedToolFile(tool: ToolDefinition, path: string): boolean {
@@ -1626,6 +1964,128 @@ export class ToolExecutor {
 			}
 		}
 		return prepared
+	}
+
+	/**
+	 * The offer's wording belongs to the one call it was made for: the same id
+	 * AND the same arguments. A later call that borrows the id (the model picks
+	 * ids) is an ordinary request and is worded as one.
+	 */
+	private withRetryOffer(
+		toolCall: ToolCall,
+		escalation: ToolCallEscalation | undefined,
+	): ToolCallEscalation | undefined {
+		const offer = this.retryOffers.get(toolCall.id)
+		if (
+			offer === undefined ||
+			offer.arguments !== toolCall.function.arguments ||
+			escalation?.sandboxEscape !== true
+		) {
+			return escalation
+		}
+		return { ...escalation, afterSandboxFailure: offer.kind }
+	}
+
+	/** Calls that failed inside the sandbox for a sandbox reason, by call id, with the arguments that failed. */
+	private readonly sandboxViolations = new Map<
+		string,
+		{ kind: 'network-cut' | 'denial'; arguments: string }
+	>()
+	/** Calls being re-offered outside the sandbox after such a failure, by the new call id. */
+	private readonly retryOffers = new Map<
+		string,
+		{ kind: 'network-cut' | 'denial'; arguments: string }
+	>()
+
+	private noteSandboxViolation(
+		id: string,
+		toolName: string,
+		input: unknown,
+		data: unknown,
+		sent: string,
+	): void {
+		if (this.config.sandboxEscape !== 'review' || !this.sandboxed) return
+		const argument = this.config.tools.get(toolName)?.sandboxEscapeArgument
+		if (argument === undefined || input === null || typeof input !== 'object') return
+		const given = input as Record<string, unknown>
+		if (given[argument] === true || given.run_in_background === true) return
+		const kind = (data as { sandboxAttribution?: unknown } | null | undefined)?.sandboxAttribution
+		if (kind === 'network-cut' || kind === 'denial') {
+			this.sandboxViolations.set(id, { kind, arguments: sent })
+		}
+	}
+
+	/**
+	 * The call that failed on a sandbox boundary, as the same call asking to run
+	 * outside it. `undefined` when the failure was not the sandbox's, or the call
+	 * already asked. Reading it forgets it: one offer per failed call.
+	 */
+	takeSandboxRetry(
+		toolCall: ToolCall,
+	): { toolCall: ToolCall; kind: 'network-cut' | 'denial' } | undefined {
+		const failed = this.sandboxViolations.get(toolCall.id)
+		if (failed === undefined) return undefined
+		this.sandboxViolations.delete(toolCall.id)
+		// Only the call that failed is offered: a different call under the same
+		// id is not what the failure was about.
+		if (failed.arguments !== toolCall.function.arguments) return undefined
+		const kind = failed.kind
+		const argument = this.config.tools.get(toolCall.function.name)?.sandboxEscapeArgument
+		if (argument === undefined) return undefined
+		let input: unknown
+		try {
+			input = JSON.parse(toolCall.function.arguments || '{}')
+		} catch {
+			return undefined
+		}
+		if (input === null || typeof input !== 'object' || Array.isArray(input)) return undefined
+		const id = `${toolCall.id}-outside`
+		const asked = JSON.stringify({ ...(input as Record<string, unknown>), [argument]: true })
+		this.retryOffers.set(id, { kind, arguments: asked })
+		return {
+			kind,
+			toolCall: {
+				...toolCall,
+				id,
+				function: { ...toolCall.function, arguments: asked },
+			},
+		}
+	}
+
+	/**
+	 * A sandboxed shell call whose whole line is named in
+	 * `sandbox.excludedCommands`, as the same call asking to leave the sandbox:
+	 * its arguments carry the tool's escape argument before the call is
+	 * prepared, so the preparation, the review, the confirmation by id and the
+	 * audit record are the ones an explicit request gets. The setting only
+	 * chooses where an approved call runs; it approves nothing.
+	 */
+	private withExcludedEscape(toolCall: ToolCall): ToolCall {
+		const entries = this.config.sandboxExcludedCommands
+		if (!entries?.length) return toolCall
+		if (this.config.sandboxEscape !== 'review' || !this.sandboxed) return toolCall
+		const tool = this.config.tools.get(toolCall.function.name)
+		const argument = tool?.sandboxEscapeArgument
+		if (tool === undefined || argument === undefined || tool.name !== 'bash') return toolCall
+		let input: unknown
+		try {
+			input = JSON.parse(toolCall.function.arguments || '{}')
+		} catch {
+			return toolCall
+		}
+		if (input === null || typeof input !== 'object' || Array.isArray(input)) return toolCall
+		const given = input as Record<string, unknown>
+		if (given[argument] === true || given.run_in_background === true) return toolCall
+		if (typeof given.command !== 'string' || !isExcludedCommandLine(given.command, entries)) {
+			return toolCall
+		}
+		return {
+			...toolCall,
+			function: {
+				...toolCall.function,
+				arguments: JSON.stringify({ ...given, [argument]: true }),
+			},
+		}
 	}
 
 	private async refusedOutsideRoot(call: PreparedDirectCall): Promise<PreparedDirectCall> {
@@ -1941,7 +2401,7 @@ export class ToolExecutor {
 		for (const toolCall of response.message.toolCalls ?? []) {
 			if (changedCallIds.has(toolCall.id)) {
 				const beforeReview = await this.refusedBeforeReview(
-					await this.prepareCall(toolCall, false),
+					await this.prepareCall(this.withExcludedEscape(toolCall), false),
 					earlierPaths,
 				)
 				this.admitScratchpad(beforeReview)
@@ -2001,6 +2461,7 @@ export class ToolExecutor {
 		declines?: ToolCallDeclines,
 		review?: ReviewedExecution,
 		detach?: BatchDetach,
+		origin?: EarlyOrigin,
 	): Promise<ToolExecutionBatch> {
 		const toolCalls = response.message.toolCalls
 		if (!toolCalls) {
@@ -2011,29 +2472,54 @@ export class ToolExecutor {
 
 		// Sampled here, once, and held for every call below. See the note on
 		// `permissionMode` in the config type.
-		this.batchMode = this.resolvePermissionMode()
+		if (this.batchModeDepth++ === 0) this.batchMode = this.resolvePermissionMode()
 		try {
+			if (origin === undefined) {
+				// A dropped run's call is charged once: by the slot the run took, if
+				// the budget gave it one, else here. So its admission is awaited.
+				const dropped = this.reconcileEarlyRuns(toolCalls, denials)
+				if (dropped.length > 0) await Promise.all(dropped.map((early) => early.admission))
+			}
 			const owned = preparedBatch as OwnedPreparedToolBatch | undefined
 			if (owned && !this.preparedBatches.has(owned)) {
 				throw new Error('Prepared tool batch is not owned by this executor.')
 			}
 			const refusal = this.toolCallBudget
 				? await this.toolCallBudget.admit(
-						toolCalls.filter((call) => prior?.get(call.id) === undefined).length,
+						toolCalls.filter(
+							(call) =>
+								prior?.get(call.id) === undefined &&
+								!(
+									origin === undefined &&
+									(this.earlyRuns.has(call.id) || this.earlyPaid.delete(call.id))
+								),
+						).length,
 						'batch',
 						this.config.abortSignal,
 					)
 				: undefined
+			origin?.admitted(refusal === undefined)
 			if (refusal) {
 				const refused = new Map(denials)
 				for (const call of toolCalls) if (!refused.has(call.id)) refused.set(call.id, refusal)
-				return await this.runBatch(toolCalls, refused, prior, owned, declines, review, detach)
+				return await this.runBatch(
+					toolCalls,
+					refused,
+					prior,
+					owned,
+					declines,
+					review,
+					detach,
+					origin,
+				)
 			}
-			return await this.runBatch(toolCalls, denials, prior, owned, declines, review, detach)
+			return await this.runBatch(toolCalls, denials, prior, owned, declines, review, detach, origin)
 		} finally {
 			// Cleared so a later single execution outside a batch resolves
 			// live rather than inheriting the last batch's sample.
-			this.batchMode = undefined
+			if (--this.batchModeDepth === 0) this.batchMode = undefined
+			// A run that never reached the budget holds no slot.
+			origin?.admitted(false)
 		}
 	}
 
@@ -2045,6 +2531,7 @@ export class ToolExecutor {
 		declines?: ToolCallDeclines,
 		review?: ReviewedExecution,
 		detach?: BatchDetach,
+		origin?: EarlyOrigin,
 	): Promise<ToolExecutionBatch> {
 		this.log.debug('Executing tool batch', {
 			[NAMZU.TURN_ID]: this.config.turnId,
@@ -2057,7 +2544,12 @@ export class ToolExecutor {
 		// One context per call so each execution can see its own
 		// `toolUseId`. The base context is built once; we spread + add
 		// per-call to keep allocations cheap.
-		for (const call of toolCalls) this.recordedObservations.delete(call.id)
+		// A call this reply already ran keeps the record its own run made.
+		for (const call of toolCalls) {
+			if (origin !== undefined || !this.earlyRuns.has(call.id)) {
+				this.recordedObservations.delete(call.id)
+			}
+		}
 		const observations: ToolResultObservation[] = []
 		const recordObservation = (observation: ToolResultObservation): void => {
 			observations.push(observation)
@@ -2067,7 +2559,7 @@ export class ToolExecutor {
 		// Scope the first call id to its durable turn: custom providers are not
 		// required to make call ids globally unique, so the raw id alone could
 		// collide with a later turn retained by a host-side activity monitor.
-		const firstToolUseId = toolCalls[0]?.id
+		const firstToolUseId = origin?.firstCallId ?? toolCalls[0]?.id
 		const toolBatchId = firstToolUseId
 			? JSON.stringify([String(baseContext.turnId), firstToolUseId])
 			: undefined
@@ -2115,7 +2607,8 @@ export class ToolExecutor {
 		// fifty file handles and fifty activity records simultaneously; the
 		// gate keeps that at a working-set size while preserving completion
 		// order independence.
-		const gate = new Semaphore(this.config.maxToolConcurrency ?? DEFAULT_TOOL_CONCURRENCY)
+		this.toolGate ??= new Semaphore(this.config.maxToolConcurrency ?? DEFAULT_TOOL_CONCURRENCY)
+		const gate = this.toolGate
 		// Under a per-call review the calls to run are collected here and walked
 		// afterwards; refusals that were settled before the review need no walk.
 		const reviewUnits: ReviewUnit[] = []
@@ -2123,6 +2616,28 @@ export class ToolExecutor {
 			const preparedCall = preparedBatch?.calls.get(toolCall.id)
 			const tool = this.config.tools.get(preparedCall?.toolName ?? toolCall.function.name)
 			const isBarrier = tool?.executionBarrier === true
+			const earlyRun = origin === undefined ? this.earlyRuns.get(toolCall.id) : undefined
+			if (earlyRun !== undefined) {
+				// This call already started while the reply streamed. Its real
+				// answer is awaited here and lands in the call's own place, so the
+				// results stay in the model's order whatever finished first.
+				this.earlyRuns.delete(toolCall.id)
+				started.add(toolCall.id)
+				parallel.push(
+					earlyRun.run.then((settled) => {
+						const outcome: ToolCallOutcome = settled.outcome ?? {
+							toolCallId: toolCall.id,
+							toolName: toolCall.function.name,
+							output: `Error: Tool "${toolCall.function.name}" did not complete — it was stopped before it produced a result.`,
+							isError: true,
+						}
+						for (const observation of settled.observations) recordObservation(observation)
+						if (handedBack.has(toolCall.id)) reportLate(outcome)
+						else results[i] = outcome
+					}),
+				)
+				return
+			}
 			const recovered = prior?.get(toolCall.id)
 			if (recovered !== undefined) {
 				// This call already ran, in a process that died before the
@@ -2189,7 +2704,9 @@ export class ToolExecutor {
 					? {
 							abortSignal: AbortSignal.any([baseContext.abortSignal, review.ended]),
 						}
-					: {}),
+					: origin
+						? { abortSignal: AbortSignal.any([baseContext.abortSignal, origin.signal]) }
+						: {}),
 				// Overridden per call, so a nested dispatch can name the call
 				// that made it. The base context has no `toolUseId`, and a
 				// closure built there would report every nested call as
@@ -3523,6 +4040,14 @@ export class ToolExecutor {
 			})
 		}
 
+		this.noteSandboxViolation(
+			toolCall.id,
+			toolName,
+			input,
+			result.data,
+			toolCall.function.arguments,
+		)
+
 		if (activity) {
 			if (effectiveIsError) {
 				this.activityStore.fail(activity.id, output)
@@ -4154,27 +4679,31 @@ export class ToolExecutor {
 			this.activityStore.fail(activity.id, output)
 		}
 
-		await this.emitEvent({
-			type: 'tool_executing',
-			turnId: this.config.turnId,
-			toolUseId: toolCall.id,
-			toolName,
-			input,
-		})
-		await this.emitEvent({
-			type: 'tool_completed',
-			turnId: this.config.turnId,
-			toolUseId: toolCall.id,
-			toolName,
-			result: output,
-			// Recorded only for a person's No. Every other refusal keeps the
-			// shape it always had: no presentation at all.
-			...(declined ? { presentation: this.declinedPresentation(toolName, input, declined) } : {}),
-			// A refusal by policy says what kind it was; the person's own No is
-			// already carried by the presentation above.
-			...(declined ? {} : { facts: refusalFacts(toolName, input, reason) }),
-			isError: true,
-		})
+		// A call that started while its reply streamed already has its start and
+		// its finish on the log; one pair per call id, so the refusal adds none.
+		if (!this.earlyStarted.has(toolCall.id)) {
+			await this.emitEvent({
+				type: 'tool_executing',
+				turnId: this.config.turnId,
+				toolUseId: toolCall.id,
+				toolName,
+				input,
+			})
+			await this.emitEvent({
+				type: 'tool_completed',
+				turnId: this.config.turnId,
+				toolUseId: toolCall.id,
+				toolName,
+				result: output,
+				// Recorded only for a person's No. Every other refusal keeps the
+				// shape it always had: no presentation at all.
+				...(declined ? { presentation: this.declinedPresentation(toolName, input, declined) } : {}),
+				// A refusal by policy says what kind it was; the person's own No is
+				// already carried by the presentation above.
+				...(declined ? {} : { facts: refusalFacts(toolName, input, reason) }),
+				isError: true,
+			})
+		}
 
 		return {
 			toolCallId: toolCall.id,

@@ -186,3 +186,19 @@ describe('the quiet-stretch nudge', () => {
 		expect(stretch.remind(history)).toHaveLength(1)
 	})
 })
+
+describe('what the nudge asks for', () => {
+	it('asks for one plain sentence about the goal, with no tool, command or file named', () => {
+		const { stretch, advance } = harness()
+		const history: Message[] = [createUserMessage('do the thing'), ...steps(QUIET_STRETCH_CALLS)]
+		stretch.turnStarted()
+		stretch.remind(history)
+		advance(QUIET_STRETCH_MS)
+		const said = stretch.remind(history)[0] as string
+		expect(said).toContain(
+			'one plain sentence, in the language the person writes in, about what the person wants',
+		)
+		expect(said).toContain('without naming a tool, command or file')
+		expect(said).toContain('It is for you alone.')
+	})
+})

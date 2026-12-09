@@ -24,14 +24,22 @@ export async function missingSearchRoot(path: string): Promise<boolean> {
  * overflows and fires at once.
  */
 const MAX_SEARCH_SECONDS = 600
-const configuredSeconds = readPositiveIntEnv('NAMZU_SEARCH_TIMEOUT_SECONDS', 12)
+
+/** Seconds a search runs by default: 20, and 60 under WSL, where the Windows file system is slow to walk. */
+export function defaultSearchSeconds(env: Readonly<Record<string, string | undefined>>): number {
+	const underWsl = Boolean(env.WSL_DISTRO_NAME) || Boolean(env.WSL_INTEROP)
+	return underWsl ? 60 : 20
+}
+
+const defaultSeconds = defaultSearchSeconds(process.env)
+const configuredSeconds = readPositiveIntEnv('NAMZU_SEARCH_TIMEOUT_SECONDS', defaultSeconds)
 export const SEARCH_BUDGET_MS =
-	(configuredSeconds > MAX_SEARCH_SECONDS ? 12 : configuredSeconds) * 1000
+	(configuredSeconds > MAX_SEARCH_SECONDS ? defaultSeconds : configuredSeconds) * 1000
 
 /**
  * The deadline glob and grep declare to the executor: always a few seconds
  * past the budget, so a search that ends itself can still return its matches.
- * `NAMZU_SEARCH_TIMEOUT_SECONDS` sets the budget (default 12); both are read
+ * `NAMZU_SEARCH_TIMEOUT_SECONDS` sets the budget (default 20, 60 under WSL); both are read
  * once, when the module loads.
  */
 export const SEARCH_TOOL_TIMEOUT_MS = SEARCH_BUDGET_MS + 3_000

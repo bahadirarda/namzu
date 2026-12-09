@@ -182,6 +182,21 @@ candidate and consumes no schema correction. Existing turn limits, including
 `maxIterations`, still bound repeated skips. See
 [structured output review](structured-output-review.md#tool-mode-schema-corrections).
 
+## Starting reads while the reply streams
+
+A reply of several reads does not wait for its last word before the first read begins. When a tool call's block closes, the executor may start it at once, under rules that keep the outcome the same as when nothing starts early:
+
+- Only a prefix of the reply starts early. A call starts only when every call before it has started, so a later read never overtakes an earlier write or a shell line that changes where later lines run (`cd`, `export`, `source`, an assignment). The first call that does not qualify closes the prefix, and it and everything after it wait for the end of the reply and go through the review as before. A repeated or empty call id, or a block that is not the next one written, closes it too.
+- A call qualifies only when the tool says it is read-only, safe beside others and not destructive, and needs no approval or screen capture; network tools and tools that start, wait for or hand work to another party (`agent`, `skill`, `monitor`, `browser`, `computer_use`, the wait and task tools) never start early, and neither do tools that read what the session has recorded (`session_cost`, the conversation and thread readers), because the reply that asks for them is recorded only when it ends.
+- The turn's own rules run first: validation, the `pre_tool_use` hooks (once; the batch reuses their answer), the path floors and the authorization gate must all say a call needs no question. A turn with no gate, `plan` or `strict` mode, a mode that reviews allowed calls, a step that hands the task back, a call the repeat-call tracker would refuse and a call whose hook asked for a person all leave the call to the batch.
+- Results reach the model in the order the calls were written, whatever finished first. A call is answered with its early run only when the reply that arrived holds the same id, name and arguments and no refusal or denial was recorded for it; otherwise the run is stopped and the call goes through the batch as if it had not started. A run no batch claims is stopped when the step ends, and a restarted or failed stream drops every early start. A call handed back as still running keeps going.
+
+`QueryParams.streamingToolStart` is on unless set to `false`.
+
+In the session log an early call's `tool_executing` and `tool_completed` land before the assistant `message` record of the reply that asked for it; the tool-result messages are written only after it. A restart at any record boundary of such a turn finds a log that reads strictly and a next request in which every call is answered once. A call that ran early and is then denied keeps its one start and one finish (the denial adds none), and a call re-run because its arguments changed is charged to `maxToolCalls` once: the slot its early run took stays with the call. A call whose early run the budget refused is charged by the batch as any other. A reply that is dropped after its reads ran leaves their records and their slots spent, since they did run.
+
+A provider closes a call's block with `toolCallEnd`. Anthropic, the OpenAI Responses and subscription routes, Google, Zen and Bedrock do so per block. The OpenAI Chat Completions driver and the OpenRouter, DeepSeek and HTTP (OpenAI dialect) drivers send calls one after another with no close of their own, so each closes a call once the next has begun, and the last when the reply finishes by naming its calls; a reply that ran out of room does not close its last call, and a call whose fragments come back after a later one began stops all early closes for that reply. A provider with no `toolCallEnd` keeps today's behaviour. Proof: `streaming-starts-attack.test.ts`, `streaming-starts-design.test.ts`, `streaming-starts-log.test.ts`, `streaming-starts-budget.test.ts` and each driver's `tool-call-ends.test.ts`.
+
 ## Ordering a batch
 
 `ToolDefinition.executionBarrier` and `defineTool({ executionBarrier: true, ... })`

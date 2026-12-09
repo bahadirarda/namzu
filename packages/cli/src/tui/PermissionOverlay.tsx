@@ -13,6 +13,7 @@
  */
 
 import { basename } from 'node:path'
+import { sandboxRetryNote } from '../permissions/sandbox-retry-note.js'
 
 import { Box, type DOMElement, Text } from 'ink'
 import { useRef } from 'react'
@@ -392,7 +393,10 @@ export function permissionQuestion(toolCalls: readonly PermissionToolCall[]): st
  */
 export function permissionEscalationNotes(toolCalls: readonly PermissionToolCall[]): string[] {
 	const notes: string[] = []
-	if (toolCalls.some((call) => call.escalation?.sandboxEscape === true)) {
+	const retried = toolCalls.find((call) => call.escalation?.afterSandboxFailure !== undefined)
+	if (retried?.escalation?.afterSandboxFailure !== undefined) {
+		notes.push(sandboxRetryNote(retried.escalation.afterSandboxFailure))
+	} else if (toolCalls.some((call) => call.escalation?.sandboxEscape === true)) {
 		notes.push(
 			'Runs OUTSIDE the sandbox, on this machine. Asked every time; no earlier answer covers it.',
 		)

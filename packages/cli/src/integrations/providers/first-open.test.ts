@@ -114,9 +114,10 @@ describe('local server probes stay quick', () => {
 			})
 		})
 		const pending = discoverProviders({ ...HERMETIC, home: home(), fetch: fetchMock })
-		// Both servers were asked before any deadline passed.
+		// Every server (the two local ones and the two Microsoft 365 proxy ports) was asked
+		// before any deadline passed.
 		await vi.advanceTimersByTimeAsync(0)
-		expect(fetchMock).toHaveBeenCalledTimes(2)
+		expect(fetchMock).toHaveBeenCalledTimes(4)
 		await vi.advanceTimersByTimeAsync(299)
 		expect(signals.some((signal) => signal.aborted)).toBe(false)
 		await vi.advanceTimersByTimeAsync(1)
@@ -127,7 +128,7 @@ describe('local server probes stay quick', () => {
 		expect(list).toEqual([])
 	})
 
-	it('asks only the two local server addresses, whatever else was found', async () => {
+	it('asks only the local server addresses, whatever else was found', async () => {
 		const fetchMock = serversUp()
 		await discoverProviders({
 			...HERMETIC,
@@ -136,6 +137,8 @@ describe('local server probes stay quick', () => {
 			fetch: fetchMock,
 		})
 		expect(fetchMock.mock.calls.map(([url]) => String(url)).sort()).toEqual([
+			'http://127.0.0.1:4141/health',
+			'http://127.0.0.1:4143/health',
 			'http://localhost:11434/api/tags',
 			'http://localhost:1234/v1/models',
 		])

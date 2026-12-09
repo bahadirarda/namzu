@@ -39,6 +39,7 @@ import { resolveNamzuHome } from '../../session/home.js'
 import { canonicalize, expandHomePath, pathOutsideRoots } from '../../tools/paths.js'
 import { hostPowerShell } from '../../tools/powershell-shell.js'
 import {
+	hiddenWindowsOperand,
 	isWithinWindows,
 	usesWindowsPaths,
 	windowsRelativeWithin,
@@ -71,6 +72,8 @@ export interface PathEscalationContext {
 	 * it is read as that path instead of as one decided at run time.
 	 */
 	readonly scratchpadDirectory?: string
+	/** The system the line runs on, for the Windows spellings that hide a path; this host's unless a test says otherwise. */
+	readonly platform?: NodeJS.Platform
 }
 
 /**
@@ -729,6 +732,15 @@ export async function shellEscalations(
 						continue
 					}
 				}
+				// A Windows spelling that hides what it names (device form, short name, data stream,
+				// device name) is not passed as inside: deny rules read text, so a person is asked.
+				if (
+					(context.platform ?? process.platform) === 'win32' &&
+					hiddenWindowsOperand(beforeGlob(base), context.roots) !== undefined
+				) {
+					outside.add(base)
+					continue
+				}
 				for (const candidate of absolutes) {
 					if (
 						madeHere.some((link) => candidate === link || candidate.startsWith(`${link}${sep}`))
@@ -841,6 +853,11 @@ export async function powershellEscalations(
 		const parts = written.split(/[\\/]/u)
 		const wild = parts.findIndex((part) => /[*?[]/u.test(part))
 		if (wild >= 0 && parts.slice(wild + 1).includes('..')) {
+			outside.add(operand)
+			continue
+		}
+		// The same for a path that hides what it names under Windows rules.
+		if (windows && hiddenWindowsOperand(beforeGlob(written), context.roots) !== undefined) {
 			outside.add(operand)
 			continue
 		}

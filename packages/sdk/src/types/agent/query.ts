@@ -80,6 +80,8 @@ export interface QueryAgentConfig extends BaseAgentConfig {
 	outsideRootRefusal?: string
 	/** See {@link QueryParams.sandboxEscape}. Default `'refuse'`. */
 	sandboxEscape?: 'refuse' | 'review'
+	/** See {@link QueryParams.sandboxExcludedCommands}. */
+	sandboxExcludedCommands?: readonly string[]
 
 	/**
 	 * Optional structured-compaction config. Omitted ⇒ byte-identical run path

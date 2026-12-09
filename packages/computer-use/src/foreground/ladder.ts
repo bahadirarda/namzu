@@ -577,6 +577,8 @@ export class ForegroundLadder {
 			let failure: { readonly error: unknown } | undefined
 			try {
 				value = await burst({
+					front: async () =>
+						(await monitor.monitor.state().catch(() => undefined))?.foreground?.hwnd,
 					checkpoint: async () => {
 						if (!this.lease.heartbeat(token)) throw new BurstInterrupted()
 						const now = await monitor.monitor.state().catch((error: unknown) => {

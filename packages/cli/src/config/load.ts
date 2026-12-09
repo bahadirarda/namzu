@@ -51,6 +51,7 @@ import { compilePermissions } from '../permissions/rules.js'
 import { parsePrefix } from '../workspaces/prefix.js'
 
 import { parse as yamlParse } from 'yaml'
+import { normalizeProxyUrl } from '../integrations/providers/m365-url.js'
 import { parseCustomEndpoints } from './custom-endpoints.js'
 import { configFilePolicy } from './file-policy.js'
 
@@ -1237,6 +1238,43 @@ function proseSetting(v: unknown, context: ConfigReaderContext): string {
 }
 
 const CONFIG_READERS: ConfigReaders = {
+	providers: (v, context) => {
+		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
+		const raw = v as Record<string, unknown>
+		for (const key of Object.keys(raw))
+			if (key !== 'm365copilot')
+				return invalidConfigValue(context, [key], 'is not a provider with settings (m365copilot)')
+		if (raw.m365copilot === undefined) return {}
+		if (!isConfigMapping(raw.m365copilot))
+			return invalidConfigValue(context, ['m365copilot'], 'must be a mapping')
+		const m = raw.m365copilot as Record<string, unknown>
+		for (const key of Object.keys(m))
+			if (key !== 'baseUrl' && key !== 'leanTools')
+				return invalidConfigValue(
+					context,
+					['m365copilot', key],
+					'is not a setting of this provider (baseUrl, leanTools)',
+				)
+		if (m.leanTools === 'true') m.leanTools = true
+		else if (m.leanTools === 'false') m.leanTools = false
+		if (m.leanTools !== undefined && typeof m.leanTools !== 'boolean')
+			return invalidConfigValue(context, ['m365copilot', 'leanTools'], 'must be true or false')
+		if (m.baseUrl !== undefined) {
+			const url = typeof m.baseUrl === 'string' ? normalizeProxyUrl(m.baseUrl) : null
+			if (url === null)
+				return invalidConfigValue(
+					context,
+					['m365copilot', 'baseUrl'],
+					'must be an http address on this computer (127.0.0.1, ::1 or localhost)',
+				)
+		}
+		return {
+			m365copilot: {
+				...(m.baseUrl !== undefined ? { baseUrl: m.baseUrl as string } : {}),
+				...(m.leanTools !== undefined ? { leanTools: m.leanTools as boolean } : {}),
+			},
+		}
+	},
 	customEndpoints: (value, context) => {
 		try {
 			return parseCustomEndpoints(value)
@@ -2840,6 +2878,7 @@ const CONFIG_READERS: ConfigReaders = {
 			'enabled',
 			'allowEscape',
 			'allowUnattendedEscape',
+			'excludedCommands',
 			'requireIsolation',
 			'workspace',
 			'teardownTimeoutMs',
@@ -2848,6 +2887,7 @@ const CONFIG_READERS: ConfigReaders = {
 			enabled?: unknown
 			allowEscape?: unknown
 			allowUnattendedEscape?: unknown
+			excludedCommands?: unknown
 			requireIsolation?: unknown
 			workspace?: unknown
 			teardownTimeoutMs?: unknown
@@ -2855,6 +2895,21 @@ const CONFIG_READERS: ConfigReaders = {
 		for (const key of ['enabled', 'allowEscape', 'allowUnattendedEscape'] as const) {
 			if (raw[key] !== undefined && typeof raw[key] !== 'boolean') {
 				return invalidConfigValue(context, [key], 'must be a boolean')
+			}
+		}
+		if (raw.excludedCommands !== undefined) {
+			if (!Array.isArray(raw.excludedCommands)) {
+				return invalidConfigValue(context, ['excludedCommands'], 'must be a list')
+			}
+			const badEntry = raw.excludedCommands.findIndex(
+				(value) => typeof value !== 'string' || value.trim().length === 0,
+			)
+			if (badEntry >= 0) {
+				return invalidConfigValue(
+					context,
+					['excludedCommands', badEntry],
+					'must be a non-empty command start such as "git fetch"',
+				)
 			}
 		}
 		if (raw.requireIsolation !== undefined && !Array.isArray(raw.requireIsolation)) {
@@ -2899,6 +2954,9 @@ const CONFIG_READERS: ConfigReaders = {
 			...(raw.allowEscape !== undefined ? { allowEscape: raw.allowEscape as boolean } : {}),
 			...(raw.allowUnattendedEscape !== undefined
 				? { allowUnattendedEscape: raw.allowUnattendedEscape as boolean }
+				: {}),
+			...(raw.excludedCommands !== undefined
+				? { excludedCommands: raw.excludedCommands as readonly string[] }
 				: {}),
 			...(requireIsolation !== undefined
 				? {
@@ -3539,6 +3597,8 @@ type EnvVariableNames = {
 
 export const ENV_VARIABLE_NAMES: EnvVariableNames = {
 	customEndpoints: undefined,
+	// The proxy address has its own variable, `NAMZU_M365_PROXY_URL`, read by the provider's resolver.
+	providers: undefined,
 	format: 'NAMZU_FORMAT',
 	quiet: 'NAMZU_QUIET',
 	permissions: undefined,
@@ -4619,6 +4679,7 @@ function mergeConfigs(
 				continue
 			}
 			if (key === 'customEndpoints' && isProjectSource(layer.sourceFor(key))) continue
+			if (key === 'providers' && isProjectSource(layer.sourceFor(key))) continue
 			// Same widened-view assignment as `sanitize`: a cast on the target,
 			// not the value, is what lets a generic key write onto a
 			// heterogeneous mapped type without silently dropping a field this
@@ -4892,6 +4953,7 @@ export function projectLayerHolds(path: string, value: unknown): boolean {
 	const [head, tail] = path.split('.')
 	switch (head) {
 		case 'customEndpoints':
+		case 'providers':
 			return false
 		case 'tui':
 			return tail === undefined || !PROJECT_DROPPED_TUI_KEYS.includes(tail)
@@ -4933,6 +4995,8 @@ export function projectLayerHolds(path: string, value: unknown): boolean {
 				case 'allowEscape':
 				case 'allowUnattendedEscape':
 					return value === false
+				case 'excludedCommands':
+					return false
 				case 'requireIsolation':
 					return Array.isArray(value) && value.length > 0
 				case 'workspace':
@@ -5010,6 +5074,8 @@ export function mergeSandboxConfig(
 	if (layer.allowUnattendedEscape === false) out.allowUnattendedEscape = false
 	else if (layer.allowUnattendedEscape === true && below?.allowUnattendedEscape !== true)
 		note('allowUnattendedEscape', 'true', 'leaving the sandbox without asking')
+	if (layer.excludedCommands !== undefined && layer.excludedCommands.length > 0)
+		note('excludedCommands', 'a list', 'which commands run outside the sandbox')
 	if (layer.requireIsolation !== undefined) {
 		out.requireIsolation = [
 			...new Set([...(below?.requireIsolation ?? []), ...layer.requireIsolation]),

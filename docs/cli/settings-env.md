@@ -75,6 +75,13 @@ The variables are set on the process, so a host that keeps several projects open
 its own settings (a `NAMZU_*` switch) is read before the block is exported, so setting one here does
 not change that load.
 
+## Microsoft 365 Copilot proxy
+
+`NAMZU_M365_PROXY_URL` names the address of a Microsoft 365 Copilot proxy on this computer and
+`NAMZU_M365_PROXY_KEY` the key it was started with. `providers.m365copilot.baseUrl` and
+`providers.m365copilot.leanTools` are the matching settings; project settings cannot set them. See
+[Microsoft 365 Copilot through a local proxy](m365-copilot-proxy.md).
+
 ## Custom model endpoint scope
 
 The `customEndpoints` list belongs to the user configuration. An active user

@@ -27,6 +27,7 @@ import { openAIEventStream, providerStreamError } from './event-stream.js'
 import { assertFastModeAccepted, isFirstPartyOpenAIEndpoint, servedSpeed } from './fast-mode.js'
 import { chatModelsOnly } from './listed-chat-models.js'
 import { declaredContextWindow, firstCount } from './model-limits.js'
+import { ToolCallEnds } from './tool-call-ends.js'
 import type { OpenAIConfig } from './types.js'
 
 /**
@@ -784,6 +785,7 @@ export class OpenAIProvider implements LLMProvider {
 		// cut by the connection, and what it carried is not a whole response.
 		let finished = false
 		let refusalText = ''
+		const toolEnds = new ToolCallEnds()
 		// The tier the service says served the call, from whichever chunk carries it.
 		let servedTier: unknown
 		try {
@@ -860,6 +862,11 @@ export class OpenAIProvider implements LLMProvider {
 							? { refusal: refusalText ? { explanation: refusalText } : {} }
 							: {}),
 						usage,
+					}
+					// A call is complete once the next one has begun: close it now, so
+					// the consumer can act on it while the reply goes on.
+					for (const end of toolEnds.after(toolCalls, finishReason)) {
+						yield { id: chunk.id, delta: { toolCallEnd: end } }
 					}
 				} catch (parseErr) {
 					if (isProviderRequestError(parseErr)) throw parseErr

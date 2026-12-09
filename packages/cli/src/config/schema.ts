@@ -277,6 +277,17 @@ export interface UpdatesConfig {
 	readonly check?: boolean
 }
 
+/** See `NamzuCliConfig.providers`. */
+export interface ProvidersConfig {
+	/** The Microsoft 365 proxy on this computer. */
+	readonly m365copilot?: {
+		/** Address of the proxy, on this computer only. Absent means Namzu looks for it. */
+		readonly baseUrl?: string
+		/** Offer at most eight tools to this provider. Absent means on. */
+		readonly leanTools?: boolean
+	}
+}
+
 /** Where the CLI may discover executable plugin bundles. */
 export type PluginScope = 'project' | 'user'
 
@@ -825,6 +836,11 @@ export interface PluginConfig {
 export interface NamzuCliConfig {
 	/** Named endpoints from operator-owned or managed settings. */
 	readonly customEndpoints?: readonly import('./custom-endpoints.js').CustomEndpoint[]
+	/**
+	 * Settings of one built-in provider. Today only `m365copilot` (`baseUrl`,
+	 * `leanTools`). Your own files only: a project file cannot point Namzu at a proxy.
+	 */
+	readonly providers?: ProvidersConfig
 	/** Default output format when not overridden by --format. */
 	readonly format?: FormatName
 	/** Default quiet mode. */
@@ -1658,6 +1674,18 @@ export interface SandboxConfig {
 	 * set it only for a host where leaving the sandbox is already decided.
 	 */
 	readonly allowUnattendedEscape?: boolean
+	/**
+	 * Command prefixes that always run on this computer instead of in the
+	 * sandbox (`git fetch`, `npm install`). A line is covered only when every
+	 * command in it starts with one of them, read by the shell lexer: no
+	 * substitutions, no leading assignments, and no wrapper (`env`, `xargs`,
+	 * `sudo`, `sh -c`) in front. A covered call is never run unasked: it goes
+	 * through the same approval as a call that asks to leave the sandbox (a
+	 * person's yes in the default mode, the reviewer in auto mode, a refusal
+	 * where escapes are refused or nobody can be asked). Only your own config
+	 * file sets it; a project's file is ignored.
+	 */
+	readonly excludedCommands?: readonly string[]
 	/**
 	 * Controls this machine must actually enforce, or the CLI refuses to
 	 * start.

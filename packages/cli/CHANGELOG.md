@@ -1,5 +1,39 @@
 # @namzu/cli
 
+## 68.12.0
+
+### Minor Changes
+
+- 1f30fde: Adds a provider row, "Microsoft 365 Copilot (local proxy)", for a proxy you run on your own computer. Namzu finds it from `NAMZU_M365_PROXY_URL`, the new `providers.m365copilot.baseUrl` setting, or a check of `127.0.0.1` ports 4141 and 4143, and only ever talks to an address on this computer. It offers at most eight tools (`providers.m365copilot.leanTools`, default on), caps a reply, and shows the proxy's four error codes as plain sentences without retrying. Nothing changes for existing setups; a custom endpoint that already points at the proxy keeps working. A project settings file cannot set the new key.
+- c3eecaf: New setting `sandbox.excludedCommands` (a list of command starts such as `git fetch` or `npm install`) and a one-time offer to run a failed command outside the sandbox. A sandboxed shell line whose every command starts with a listed entry runs on the host instead of failing without a network; it is asked about exactly like a call that sets `dangerously_disable_sandbox` (a person's yes, the reviewer in auto mode, never unasked). A command that fails inside the sandbox because it has no network or was refused a path is offered once as "Run outside the sandbox"; a yes runs the same call on the host and its result replaces the failure. Nothing changes for existing configs. The SDK adds `QueryParams.sandboxExcludedCommands` and `ToolCallEscalation.afterSandboxFailure`; only your own config file or the managed file may set the list.
+
+### Patch Changes
+
+- 14d8d31: A command the model starts with `cd <folder> &&` (or `;`, or PowerShell `Set-Location X;`) is drawn in the terminal rows as the rest of the line with the folder named beside it, `npm test · in packages/b`. The line as written stays in the expanded view and in the permission box, and what runs does not change; nothing a caller does has to change.
+- 94e8652: The Microsoft 365 Copilot (local proxy) row now reads every error the proxy sends (too long, model gone, invalid request, wrong or missing key, sign-in ran out, held turn) as a plain sentence and never retries them. Its model list is asked with the proxy key, a conversation starts fresh upstream before the service's 600-message limit, and a reply cut at the length cap is continued once. Nothing to change on your side.
+- 3e03698: The model now writes for a person who sees its messages and, apart from them, a list of its steps. A reply no longer names tools, ids, flags, error codes, background jobs or scratch folders unless the person needs them, progress notes are one short sentence about the goal, and Desktop adds that the person may not be a developer. The quiet-stretch nudge, the working rules' progress and leave-out lines and the stable environment block say the same. The text of `bash` background messages, the shell folder notices and the unread-file edit refusal changed (the facts are the same, and each says it is for the model); a caller that matches those sentences exactly needs the new wording. A `--system-prompt` override is unaffected.
+- 65429ac: Add `turnConfig.pruneKeepLastWhenCompleted` (and the same field on `BaseAgentConfig`): when a turn ends completed, its checkpoints are cut to the newest N, and at 0 its token ledger is removed too (`SessionTokenBudgetStore.remove`, optional). Absent keeps today's behaviour, so nothing changes for a host that does not set it. The session writer lease now keeps one holding below the current fence instead of eight. The CLI sets 0, so a long conversation no longer leaves a few checkpoint and ledger files per turn.
+- Updated dependencies [69b0e59]
+- Updated dependencies [80a079a]
+- Updated dependencies [23d189d]
+- Updated dependencies [3e03698]
+- Updated dependencies [c3eecaf]
+- Updated dependencies [65429ac]
+- Updated dependencies [1c02e1d]
+- Updated dependencies [12dd364]
+- Updated dependencies [1ab01ee]
+- Updated dependencies [9d2ee9b]
+  - @namzu/computer-use@4.13.1
+  - @namzu/sdk@87.0.0
+  - @namzu/openai@5.0.3
+  - @namzu/openrouter@4.0.3
+  - @namzu/deepseek@2.5.6
+  - @namzu/http@6.3.1
+  - @namzu/browser@3.5.0
+  - @namzu/anthropic@7.4.0
+  - @namzu/ollama@2.4.1
+  - @namzu/sandbox@62.0.0
+
 ## 68.11.0
 
 ### Minor Changes

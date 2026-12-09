@@ -13,8 +13,19 @@ import { createImageAccess } from '../integrations/images/image-access.js'
 import { type LimitsKind, rememberLimitsSource } from '../integrations/limits/sources.js'
 import { changeDetectorFor } from '../integrations/outcome/change-detector.js'
 import { createCurrentCredentialReader } from '../integrations/providers/current-credential.js'
-import { endpointDriverConfig } from '../integrations/providers/custom-endpoints.js'
+import {
+	endpointDriverConfig,
+	readEndpointSettings,
+} from '../integrations/providers/custom-endpoints.js'
 import { TextOnlyModels } from '../integrations/providers/image-input.js'
+import {
+	M365_CONTEXT_WINDOW_TOKENS,
+	M365_DEFAULT_BASE_URL,
+	M365_KEY_TEXT,
+	M365_SIGNIN_TEXT,
+	listProxyModels,
+	withM365Profile,
+} from '../integrations/providers/m365-proxy.js'
 import { promptCacheTtl, setPromptCacheTtl } from '../integrations/providers/prompt-cache-ttl.js'
 import { createOpenUrlTool } from '../integrations/web/open-url.js'
 import {
@@ -44,7 +55,7 @@ import { withoutJobFooter } from './job-result-footer.js'
 import { createLiveModelStep } from './live-model-step.js'
 import { homePath } from './person-terms.js'
 import { explainFailure, workingDirectoryProblem } from './plain-failure.js'
-import { withoutCdToCwd } from './shell-display.js'
+import { leadingMove, withFolderBeside, withoutCdToCwd } from './shell-display.js'
 import { shortenPathMiddle } from './shorten-path.js'
 import { scriptText } from './terminal-display.js'
 import {
@@ -270,6 +281,7 @@ import {
 import { browserWindowApprover, screenApprover } from './computer-use-screen-approval.js'
 
 import { appendFile, mkdir, realpath, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join, parse, resolve, sep } from 'node:path'
 import {
 	type BrowserControl,
@@ -529,7 +541,10 @@ import {
 	excludeProjectLegacy,
 } from '../integrations/state/project-legacy.js'
 import { cliProjectRoot } from '../integrations/state/project.js'
-import { CLI_CHECKPOINT_RETENTION } from '../integrations/state/retention.js'
+import {
+	CLI_CHECKPOINT_RETENTION,
+	CLI_COMPLETED_TURN_CHECKPOINTS,
+} from '../integrations/state/retention.js'
 import type {
 	SubagentActivity,
 	SubagentActivitySource,
@@ -4328,17 +4343,25 @@ export async function createAgentSession(
 	// `permissions.outsideRoot: refuse` turns the first question into a refusal
 	// that names the setting; no permission mode lifts it.
 	const outsideRootRefused = options.permissionSettings?.outsideRoot === 'refuse'
+	// Command starts the operator named as always running on the host. They
+	// only choose where an approved call runs; each is still asked about.
+	const excludedCommands =
+		sandboxEscape === 'review' && (options.sandbox?.excludedCommands?.length ?? 0) > 0
+			? { sandboxExcludedCommands: options.sandbox?.excludedCommands }
+			: {}
 	const escalation: {
 		readonly outsideRootAccess: 'refuse' | 'review'
 		readonly outsideRootRefusal?: string
 		readonly sandboxEscape: 'refuse' | 'review'
+		readonly sandboxExcludedCommands?: readonly string[]
 	} = outsideRootRefused
 		? {
 				outsideRootAccess: 'refuse',
 				outsideRootRefusal: OUTSIDE_ROOT_REFUSAL,
 				sandboxEscape,
+				...excludedCommands,
 			}
-		: { outsideRootAccess: 'review', sandboxEscape }
+		: { outsideRootAccess: 'review', sandboxEscape, ...excludedCommands }
 	const unattendedSandboxEscape: 'refuse' | 'allow' =
 		options.sandbox?.allowUnattendedEscape === true ? 'allow' : 'refuse'
 	// Read once: whether this is WSL does not change inside a session.
@@ -7491,6 +7514,7 @@ export async function createAgentSession(
 						maxResponseTokens: resumedLimits.maxResponseTokens ?? 8192,
 						permissionMode: 'auto',
 						pruneKeepLast: CLI_CHECKPOINT_RETENTION,
+						pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 					},
 					agentId: 'namzu',
 					agentName: 'namzu',
@@ -9645,7 +9669,7 @@ export function constructProvider(
 /** How the credential behind a provider was obtained, or undefined where nothing about limits can be said. */
 function limitsKindOf(id: ProviderId, det: DetectedProvider | null): LimitsKind | undefined {
 	if (det?.customEndpoint) return undefined
-	if (id === 'ollama' || id === 'lmstudio') return 'local'
+	if (id === 'ollama' || id === 'lmstudio' || id === 'm365copilot') return 'local'
 	if (id === 'codex') return 'sign-in'
 	if (id === 'anthropic') {
 		const endpoint = resolveAnthropicEndpoint().endpoint
@@ -9780,6 +9804,23 @@ function constructBareProvider(
 				...(context.sessionId ? { sessionId: context.sessionId } : {}),
 			})
 			return provider
+		}
+		case 'm365copilot': {
+			// The proxy is on this computer and the person's own: its error details may be
+			// read, because the codes name what to do (the service's limits, the key).
+			const { provider } = ProviderRegistry.create({
+				type: 'http',
+				baseURL: det?.baseUrl ?? M365_DEFAULT_BASE_URL,
+				dialect: 'openai',
+				allowRedirects: false,
+				streamUsage: false,
+				contextWindow: M365_CONTEXT_WINDOW_TOKENS,
+				...(det?.apiKey ? { apiKey: det.apiKey } : {}),
+				model,
+			})
+			return withM365Profile(provider, {
+				leanTools: readEndpointSettings().config.providers?.m365copilot?.leanTools !== false,
+			})
 		}
 		case 'ollama': {
 			const { provider } = ProviderRegistry.create({
@@ -9978,6 +10019,21 @@ export async function describeProviderModels(
 		signal?.throwIfAborted()
 		if (det.customEndpoint)
 			return { kind: 'ok', models: det.customEndpoint.models.map((id) => ({ id, name: id })) }
+		if (id === 'm365copilot') {
+			// The proxy lists its own models. Its key rides along when one is set, and a
+			// 401 says what to do instead of showing an empty list.
+			const listed = await listProxyModels(det.baseUrl ?? M365_DEFAULT_BASE_URL, {
+				...(det.apiKey ? { key: det.apiKey } : {}),
+			})
+			signal?.throwIfAborted()
+			if (listed.problem !== undefined)
+				return {
+					kind: 'failed',
+					reason: listed.problem === 'sign-in' ? M365_SIGNIN_TEXT : M365_KEY_TEXT,
+					cause: 'rejected',
+				}
+			return { kind: 'ok', models: listed.models.map((model) => ({ id: model, name: model })) }
+		}
 		// constructProvider calls ProviderRegistry.create, which throws
 		// "Unsupported provider type" until the vendor package has registered
 		// itself. The turn path registers lazily via ensureRegistered; the
@@ -10081,6 +10137,19 @@ export async function verifyCredential(
 > {
 	try {
 		signal?.throwIfAborted()
+		if (id === 'm365copilot') {
+			// The proxy has no probe of its own; its model list answers 401 without the right key.
+			const listed = await listProxyModels(det.baseUrl ?? M365_DEFAULT_BASE_URL, {
+				...(det.apiKey ? { key: det.apiKey } : {}),
+			})
+			signal?.throwIfAborted()
+			if (listed.problem !== undefined)
+				return {
+					kind: 'rejected',
+					reason: listed.problem === 'sign-in' ? M365_SIGNIN_TEXT : M365_KEY_TEXT,
+				}
+			return listed.listed ? { kind: 'verified' } : { kind: 'unverifiable', cause: 'no-answer' }
+		}
 		await ensureRegistered(id)
 		signal?.throwIfAborted()
 		const provider = constructProvider(id, det, det.entry.defaultModel)
@@ -10432,6 +10501,8 @@ interface TurnParams {
 		/** See `QueryParams.outsideRootRefusal`. */
 		readonly outsideRootRefusal?: string
 		readonly sandboxEscape: 'refuse' | 'review'
+		/** See `QueryParams.sandboxExcludedCommands`. */
+		readonly sandboxExcludedCommands?: readonly string[]
 	}
 	/** See `NamzuCliConfig.limits`. */
 	readonly limits?: TurnLimitsConfig
@@ -10678,6 +10749,7 @@ async function* runTurn({
 				permissionMode: 'auto',
 				// The kernel keeps every checkpoint unless told otherwise.
 				pruneKeepLast: CLI_CHECKPOINT_RETENTION,
+				pruneKeepLastWhenCompleted: CLI_COMPLETED_TURN_CHECKPOINTS,
 			},
 			// The operator's gate, if they set one. Omitted rather than passed
 			// as undefined so a turn with no gate is byte-identical to the one
@@ -11276,12 +11348,19 @@ export function toAgentEvent(
 							: undefined
 					const bare = typed !== undefined ? withoutCdToCwd(typed, cwd) : undefined
 					const cut = bare !== undefined && bare !== typed
+					// A move into another folder at the start of the line: the row shows the rest, with the
+					// folder beside it; the command itself is kept whole.
+					const found =
+						typed !== undefined && !cut ? leadingMove(typed, { cwd, home: homedir() }) : undefined
+					const moved = found?.folder !== undefined ? found : undefined
 					return {
 						summary: event.toolName.startsWith('mcp__')
 							? connectorCallSummary(event.input)
 							: cut
 								? truncate(bare, 120)
-								: pathSummary(viewToSummary(view), event.input, cwd),
+								: moved
+									? truncate(withFolderBeside(moved.rest, moved.folder), 120)
+									: pathSummary(viewToSummary(view), event.input, cwd),
 						...(() => {
 							const command = cut
 								? bare

@@ -39,6 +39,9 @@ import type { ProviderChoice } from './preferences.js'
 import { PROVIDER_REGISTRY, type ProviderId, unsupportedProviderMessage } from './registry.js'
 
 const registered = new Set<ProviderId>()
+// The shared `http` driver, kept apart from `registered` so that asking for the id `http` itself
+// is still refused after a custom endpoint or the Microsoft 365 row registered the driver.
+let httpDriverRegistered = false
 
 /**
  * Import and register the driver for `id`, unless it is already registered.
@@ -55,12 +58,12 @@ const registered = new Set<ProviderId>()
  * reason, and the picker declines to offer the row at all.
  */
 export async function ensureRegistered(id: ProviderId): Promise<void> {
-	if (id.startsWith('custom:')) {
-		if (!registered.has('http')) {
+	if (id.startsWith('custom:') || id === 'm365copilot') {
+		if (!httpDriverRegistered) {
 			const mod = await import('@namzu/http')
-			if (!registered.has('http')) {
+			if (!httpDriverRegistered) {
 				mod.registerHttp()
-				registered.add('http')
+				httpDriverRegistered = true
 			}
 		}
 		return
@@ -126,7 +129,9 @@ export async function ensureRegistered(id: ProviderId): Promise<void> {
  * different words.
  */
 export function isRegistered(id: ProviderId): boolean {
-	return registered.has(id.startsWith('custom:') ? 'http' : id)
+	return id.startsWith('custom:') || id === 'm365copilot'
+		? httpDriverRegistered
+		: registered.has(id)
 }
 
 /**
@@ -159,7 +164,7 @@ export async function resolveChainCapabilities(
 				kind: 'known',
 				capabilities: resolveProviderCapabilities({
 					capabilities: ProviderRegistry.getCapabilities(
-						member.id.startsWith('custom:') ? 'http' : member.id,
+						member.id.startsWith('custom:') || member.id === 'm365copilot' ? 'http' : member.id,
 					),
 				} as { capabilities: ResolvedProviderCapabilities | undefined }),
 			})

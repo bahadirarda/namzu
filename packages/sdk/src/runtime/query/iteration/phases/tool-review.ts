@@ -16,6 +16,7 @@ import type {
 	ToolCallSummary,
 } from '../../../../types/hitl/index.js'
 import { createRuntimeContextMessage } from '../../../../types/message/index.js'
+import type { ToolCall } from '../../../../types/message/index.js'
 import type { ChatCompletionResponse } from '../../../../types/provider/index.js'
 import type { SessionEvent } from '../../../../types/session/index.js'
 import type { ShellDialect } from '../../../../types/tool/index.js'
@@ -164,10 +165,18 @@ export interface ToolReviewOutcome {
  *    the ones it refused. Gate denials are threaded into every downstream
  *    execution so no path can widen them.
  */
-export async function* runToolReview(
+async function* reviewToolBatch(
 	ctx: VerificationAwareContext,
 	response: ChatCompletionResponse,
 	iterationNum: number,
+	/**
+	 * Set for the offer to run a failed call outside the sandbox. The failed
+	 * call's own result is already in the transcript, so this batch's tool
+	 * result is not a `tool_result` of its own (its id answers no `tool_use`):
+	 * what the person approved and ran reaches the model as one message after
+	 * it, and a refusal or a No adds nothing.
+	 */
+	retryOf?: string,
 ): AsyncGenerator<SessionEvent, ToolReviewOutcome> {
 	let executed: readonly import('../../executor.js').ToolCallOutcome[] = []
 	let toolMs = 0
@@ -453,8 +462,20 @@ export async function* runToolReview(
 		// output, and a `tool_use` block still gets its `tool_result` first.
 		let jobNoticeDelivered = false
 		let monitorNoticeDelivered = false
-		for (const msg of attachRepeatNotice(batch.messages, notices)) {
-			ctx.recorder.pushMessage(msg)
+		if (retryOf !== undefined) {
+			const ran = batch.results.filter((each) => each.notRun !== true)
+			if (ran.length > 0) {
+				ctx.recorder.pushMessage(
+					createRuntimeContextMessage(
+						`The person approved running the previous command outside the sandbox, and it ran there once. Its result replaces the failed one above:\n\n${ran.map((each) => each.output).join('\n')}`,
+						'host-observation',
+					),
+				)
+			}
+		} else {
+			for (const msg of attachRepeatNotice(batch.messages, notices)) {
+				ctx.recorder.pushMessage(msg)
+			}
 		}
 		const steering = takeSteeringMessage(batch.messages, ctx.steering, ctx.onSteeringDelivered)
 		if (steering) ctx.recorder.pushMessage(steering)
@@ -1378,4 +1399,51 @@ export async function* runToolReview(
 			)
 		}
 	}
+}
+
+/**
+ * {@link reviewToolBatch}, then the offer to run outside the sandbox for each
+ * call that failed inside it on a sandbox boundary.
+ *
+ * The offer is the same call with the tool's escape argument set, put through
+ * the same preparation and review as any call that asks to leave the sandbox:
+ * a person's yes by id in the default mode, the auto reviewer in auto mode,
+ * a refusal where the turn refuses escapes. It never runs on its own. When it
+ * runs, its result reaches the model right after the failed one; when it is declined or
+ * refused, the failed result stands as it was.
+ */
+export async function* runToolReview(
+	ctx: VerificationAwareContext,
+	response: ChatCompletionResponse,
+	iterationNum: number,
+): AsyncGenerator<SessionEvent, ToolReviewOutcome> {
+	const outcome = yield* reviewToolBatch(ctx, response, iterationNum)
+	const executor = ctx.toolExecutor as {
+		takeSandboxRetry?: (
+			call: ToolCall,
+		) => { toolCall: ToolCall; kind: 'network-cut' | 'denial' } | undefined
+	}
+	if (typeof executor.takeSandboxRetry !== 'function') return outcome
+	if (outcome.decision !== 'executed') return outcome
+	let results = outcome.results
+	let durationMs = outcome.durationMs
+	for (const toolCall of response.message.toolCalls ?? []) {
+		const offer = executor.takeSandboxRetry(toolCall)
+		if (offer === undefined) continue
+		const failed = results.find((each) => each.toolCallId === toolCall.id)
+		if (failed === undefined || ctx.abortController.signal.aborted) continue
+		const retry = yield* reviewToolBatch(
+			ctx,
+			{ ...response, message: { ...response.message, toolCalls: [offer.toolCall] } },
+			iterationNum,
+			toolCall.id,
+		)
+		durationMs += retry.durationMs
+		const ran = retry.results.find((each) => each.toolCallId === offer.toolCall.id)
+		if (ran === undefined || ran.notRun === true || retry.decision !== 'executed') continue
+		results = results.map((each) =>
+			each.toolCallId === toolCall.id ? { ...ran, toolCallId: toolCall.id } : each,
+		)
+	}
+	return { decision: outcome.decision, results, durationMs }
 }

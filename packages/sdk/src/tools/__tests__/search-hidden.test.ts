@@ -11,7 +11,7 @@ import type {
 import type { ToolContext } from '../../types/tool/index.js'
 import { GlobTool } from '../builtins/glob.js'
 import { GrepTool } from '../builtins/grep.js'
-import { isReadDenied } from '../builtins/search-support.js'
+import { SEARCH_BUDGET_MS, isReadDenied } from '../builtins/search-support.js'
 
 const dirs: string[] = []
 const saved = { home: process.env.HOME, xdg: process.env.XDG_CONFIG_HOME }
@@ -215,11 +215,11 @@ describe('a home directory full of hidden caches', () => {
 		} as ToolContext
 		const running = GrepTool.execute(grepArgs(), context)
 		await vi.waitFor(() => expect(sandbox.readFile).toHaveBeenCalled())
-		await vi.advanceTimersByTimeAsync(12_000)
+		await vi.advanceTimersByTimeAsync(SEARCH_BUDGET_MS)
 		const result = await running
 		expect(result.success).toBe(true)
 		expect(result.output).toContain('doc.txt')
-		expect(result.output).toContain('Search stopped early after 12 seconds')
+		expect(result.output).toContain(`Search stopped early after ${SEARCH_BUDGET_MS / 1000} seconds`)
 		expect(result.facts).toMatchObject({ incomplete: true })
 	})
 })

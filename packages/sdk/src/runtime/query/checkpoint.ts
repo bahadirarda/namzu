@@ -744,14 +744,16 @@ export class CheckpointManager {
 	/**
 	 * Collect old checkpoints until `keepLast` newer ones remain, never one an
 	 * open decision references; a `checkpoint_pruned` record names what went.
+	 * `afterClose` is for a turn whose terminal record is already written: a
+	 * record never names a closed turn, so the record is written without one.
 	 */
-	async prune(keepLast: number): Promise<void> {
+	async prune(keepLast: number, options: { readonly afterClose?: boolean } = {}): Promise<void> {
 		await this.recorder.flush()
 		const pruned = await this.store.prune(this.scope, keepLast)
 		if (pruned.length > 0) {
 			await this.recorder.appendRecord({
 				type: 'checkpoint_pruned',
-				turnId: this.scope.turnId,
+				...(options.afterClose ? {} : { turnId: this.scope.turnId }),
 				checkpointIds: pruned,
 			})
 		}

@@ -103,6 +103,11 @@ const statusLabels: Record<PalContextProps['status'], string> = {
 	offline: 'Unavailable',
 }
 
+/** What the Pal is doing, in the words its profile card uses. */
+export function palStatusLabel(status: PalContextProps['status']): string {
+	return statusLabels[status]
+}
+
 function computerStatusLabel(status: PalContextProps['computer']['status']) {
 	return status === 'ready' ? 'Connected' : status === 'connecting' ? 'Starting…' : 'Offline'
 }

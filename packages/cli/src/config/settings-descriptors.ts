@@ -601,6 +601,26 @@ function d(
 const DECLARED: readonly SettingDescriptor[] = [
 	// Models
 	d(
+		'providers.m365copilot.baseUrl',
+		'models',
+		'Microsoft 365 Copilot proxy address',
+		'Where the proxy you run yourself listens, on this computer only. Leave empty and Namzu looks for it on the usual ports.',
+		{ kind: 'text', placeholder: 'http://127.0.0.1:4141' },
+		{ group: 'choosing-models', keywords: ['microsoft', 'm365', 'copilot', 'proxy'] },
+	),
+	d(
+		'providers.m365copilot.leanTools',
+		'models',
+		'Short toolset for Microsoft 365 Copilot',
+		'Offer at most eight tools to Microsoft 365 Copilot. Longer toolsets often make it end a reply with nothing. Turn off only if you accept that.',
+		on,
+		{
+			default: true,
+			group: 'choosing-models',
+			keywords: ['microsoft', 'm365', 'copilot', 'tools'],
+		},
+	),
+	d(
 		'customEndpoints',
 		'models',
 		'Custom model endpoints',
@@ -1313,6 +1333,18 @@ const DECLARED: readonly SettingDescriptor[] = [
 			],
 		),
 		{ group: 'sandbox', keywords: ['workspace', 'throwaway copy'], default: 'working-directory' },
+	),
+	d(
+		'sandbox.excludedCommands',
+		'projects',
+		'Commands that always run outside the sandbox',
+		'Command starts such as git fetch or npm install that run on this computer, where the network works, instead of in the sandbox. Each one is still asked about like any other command, and it only applies when every command in the line starts with one of these.',
+		{ kind: 'list', itemLabel: 'command start', placeholder: 'git fetch' },
+		{
+			group: 'sandbox',
+			keywords: ['excluded commands', 'run outside the sandbox', 'network', 'git', 'npm'],
+			default: [],
+		},
 	),
 	d(
 		'sandbox.teardownTimeoutMs',

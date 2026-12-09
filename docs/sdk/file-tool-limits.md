@@ -111,8 +111,8 @@ session, so this edit was not applied. It has now been read for you; its current
 against them, without reading the file again. Nothing was written.`, followed by the numbered contents. The file is already in hand when the refusal is
 made, so showing it and crediting the read that showing amounts to keeps the turn: the repeat is one call and is
 admitted. A file too large to hand over (more than 600 lines or 24,000 characters, or not text) is refused with the
-remedy in one line, `<path> has not been read in this session, so the edit was not applied. Read it with the read tool
-(one call, no range), then repeat the edit.`, and is not credited. A file that was read and then changed on disk is
+remedy in one line, `<path> has not been read in this session, so the edit was not applied. Read the whole file first
+(one call, no range), then repeat the edit; this is for you, not the person.`, and is not credited. A file that was read and then changed on disk is
 still refused as stale. `write` still refuses an existing file it had not read. Both consult
 the turn's `fileReadTracker`; a host that supplies none is not refused, because it has nothing to ask. A windowed
 read counts as a read here (the ledger records the whole body); an edit after a partial view is not refused.
@@ -283,17 +283,19 @@ that found nothing and holds such a pattern adds a sentence naming the pattern a
 This is the kernel's own walker, not an external search program, because the same search must run inside sandbox guests where a
 host binary does not exist: files over 5 MB, binaries and symlinks are skipped, files that `.gitignore`,
 `.ignore` and `.git/info/exclude` exclude are skipped (`include_ignored: true` searches them), and at most
-500,000 entries are examined or 12 seconds spent, after which the search returns what it found with a note
+500,000 entries are examined or the time budget (20 seconds, 60 under WSL) spent, after which the search returns what it found with a note
 (see [Bounded file discovery](file-discovery.md#ignore-files-and-the-entry-bound)). A sandbox reports no
 modification times, so its file list is in path order. Host file-list results are sorted newest first before offset/limit are applied; ties use path order. File reads use the same bounded IO as `read` with a 5 MiB ceiling even if a file grows after discovery. A read that cannot complete within that ceiling marks the search incomplete rather than claiming an exhaustive no-match result.
 
 `glob` keeps its independent 500-path cap and reports it as a note on a successful result. On the host it collects every match (up to 10,000 matches), sorts newest modification first (ties by path) and then caps, so the 500 shown are the newest; the note says how many matched (`data.total` carries the count). A sandbox reports no modification times, so its `glob` keeps the walk's order and stops at 500.
 
-The search time budget is 12 seconds and the tool deadline 3 seconds past it. `NAMZU_SEARCH_TIMEOUT_SECONDS` (a positive whole number of seconds, read once when the SDK loads) sets the budget for `glob` and `grep`; a bad value, or one above 600, falls back to 12.
+The search time budget is 20 seconds (60 under WSL) and the tool deadline 3 seconds past it. `NAMZU_SEARCH_TIMEOUT_SECONDS` (a positive whole number of seconds, read once when the SDK loads) sets the budget for `glob` and `grep`; a bad value, or one above 600, falls back to that default.
 
 ## One Windows folder, several spellings
 
 On Windows a folder can be named more than one way: a profile folder with a long name, a space or a non-ASCII letter also has an 8.3 alias (`C:\Users\RUNNER~1`), case does not matter, and both slash kinds separate folders. The session folder may come from one spelling (the temp folder lookup) and the shell may report another. Every check of a path against the session folders (the shell's carried folder, the file tools, the outside-folder review of a PowerShell line, the protected-folder scope and the removal guard) therefore brings both sides to one form first: the system's own `realpath` for the part that exists, the longest existing parent plus the rest as written for the part that does not, then compares without case. The helper is `packages/sdk/src/tools/windows-path.ts`; its rules are tested with `path.win32` and an injected `realpath`, and `powershell-real.test.ts` is the check on a real Windows runner. Other systems take the same code path as before.
+
+A Windows path that hides what it names is not passed as inside the folders, even when its real spelling would be: the person is asked. The spellings are NT device and `\\?\`, `\\.\` forms, a network (UNC) path, a `:` after the drive (an alternate data stream), an 8.3 short-name segment (`~` followed by a digit), a segment that ends in a dot or a space, a DOS device name (`CON`, `NUL`, `AUX`, `PRN`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension) and a segment of three or more dots. Deny rules match text, so a short name can spell a denied folder differently. Inside a folder only the part below it is read, so a session folder that itself has a short alias is not asked about on every file. The rule (`hiddenWindowsPathReason`, `hiddenWindowsOperand`) is applied by the file tools (`resolveWithin`), the `bash` path reader and the `powershell` path reader on Windows hosts; a POSIX host is unchanged. Proof: `windows-hidden-path.test.ts`.
 
 ## The combined result budget
 

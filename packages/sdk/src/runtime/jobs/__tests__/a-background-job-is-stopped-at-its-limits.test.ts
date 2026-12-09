@@ -13,10 +13,10 @@ import {
 } from '../registry.js'
 
 /**
- * A background command that prints without end, or that never ends, used to
- * run on: the output file stopped growing and the job kept going. Both limits
- * stop the whole process tree and the exit notice names the limit, so the
- * model does not read a plain "stopped" as its own doing.
+ * A background command that prints more than the output file holds keeps
+ * running; the file stops growing and says so, and so does the exit notice. A
+ * command that outlives its wall-clock limit is stopped, and the notice names
+ * the limit, so the model does not read a plain "stopped" as its own doing.
  */
 
 const skip = process.platform === 'win32'
@@ -35,21 +35,23 @@ afterEach(async () => {
 })
 
 describe.skipIf(skip)('a background job that prints without end', () => {
-	it('is stopped when its output file reaches the cap, and the notice says why', async () => {
+	it('keeps running past the output file cap, stops writing, and the notice says so', async () => {
 		const registry = new BackgroundJobRegistry({ maxOutputFileBytesPerJob: 4096 })
 		const job = registry.start({
 			owner: 'o',
-			command: 'yes',
+			command: 'head -c 20000 /dev/zero | tr "\\0" x; echo done',
 			workingDirectory: base,
 			outputDirectory: join(base, 'jobs'),
 		})
 		await registry.waitForExit(job.id)
 		const ended = registry.get(job.id)
-		expect(ended.status).toBe('killed')
-		expect(ended.stoppedBecause).toBe('it printed more than 4096 bytes')
-		expect(formatJobExitNotice(ended)).toContain('was stopped: it printed more than 4096 bytes')
+		expect(ended.status).toBe('exited')
+		expect(ended.exitCode).toBe(0)
+		expect(ended.outputNotKept).toBe('output past 4096 bytes was not kept')
+		expect(formatJobExitNotice(ended)).toContain('; output past 4096 bytes was not kept.')
 		const file = await readFile(job.outputFile as string, 'utf8')
-		expect(file).toContain('[stopped: it printed more than 4096 bytes]')
+		expect(file.endsWith('\n[output past 4096 bytes was not kept]\n')).toBe(true)
+		expect(file.length).toBeLessThan(4096 + 100)
 	})
 })
 

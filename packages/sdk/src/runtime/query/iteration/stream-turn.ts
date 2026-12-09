@@ -49,6 +49,7 @@ import { generateMessageId, generateToolCallId } from '../../../utils/id.js'
 import type { Logger } from '../../../utils/logger.js'
 import type { EmitEvent } from '../events.js'
 import type { RequestImageIdentity } from '../request-rich-content.js'
+import type { StreamingStarts } from '../streaming-starts.js'
 import {
 	type TextOnlyModelRecovery,
 	streamWithProviderRejectedImageRecovery,
@@ -265,6 +266,8 @@ export async function* streamProviderTurn(
 	 * a {@link StepStopped} reason) and the step ends with what it produced so far.
 	 */
 	reasoningCapChars?: number,
+	/** Starts the calls that need no question as their blocks close; see `ToolExecutor.beginStreamingStarts`. */
+	starts?: StreamingStarts,
 ): AsyncGenerator<SessionEvent, StreamingTurnResult> {
 	assertNativeStructuredOutputSupported(provider, params)
 	assertHostedWebSearchSupported(provider, params)
@@ -436,6 +439,7 @@ export async function* streamProviderTurn(
 	 * response settles, so a half-written call never reaches the model.
 	 */
 	const discardAttempt = () => {
+		starts?.discard('restart')
 		toolBuckets.clear()
 		toolIndexer = new ToolCallIndexer()
 		framingViolated = false
@@ -805,6 +809,17 @@ export async function* streamProviderTurn(
 							toolUseId: bucket.id as ToolUseId,
 							input: parsed.value,
 						})
+						// The block is closed and its input read: the one point where a
+						// call that needs no question may start while the reply goes on.
+						if (starts) {
+							// Its place among the calls, in the order they opened.
+							starts.offer({
+								index: [...toolBuckets.values()].indexOf(bucket),
+								id: bucket.id,
+								name: bucket.name,
+								arguments: bucket.argsBuf,
+							})
+						}
 						yield* drainPending()
 					} else {
 						// Whether this call was cut off or malformed is decided by
@@ -1062,6 +1077,7 @@ export async function* streamProviderTurn(
 	yield* drainPending()
 
 	if (streamError && !recoveredToolInputFromStreamError) {
+		starts?.discard('stream_error')
 		chatSpan.setAttributes(errorTypeAttributes(genAiErrorType(streamCause)))
 		chatSpan.setStatus({ code: SpanStatusCode.ERROR, message: streamError })
 		chatSpan.end()

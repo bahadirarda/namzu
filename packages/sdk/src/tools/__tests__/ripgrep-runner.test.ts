@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { contentSearchArgs, listArgs, ripgrepNameGlobFor } from '../builtins/ripgrep-search.js'
 import {
 	type ChildLike,
+	RIPGREP_KILL_GRACE_MS,
 	RipgrepRejectedError,
 	RipgrepUnavailableError,
 	type SpawnLike,
@@ -17,14 +18,16 @@ interface Script {
 	readonly startError?: Error
 	/** Never ends on its own: only a kill closes it. */
 	readonly hang?: boolean
+	/** SIGTERM does nothing; only SIGKILL closes it. */
+	readonly ignoreTerm?: boolean
 }
 
 /** A process that plays a script. Killing it closes its output and ends it with a signal. */
 function fakeSpawn(scripts: Script[]) {
-	const launches: { args: readonly string[]; killed: boolean }[] = []
+	const launches: { args: readonly string[]; killed: boolean; signals: string[] }[] = []
 	const spawn: SpawnLike = (_command, args) => {
 		const script = scripts.shift() as Script
-		const launch = { args, killed: false }
+		const launch = { args, killed: false, signals: [] as string[] }
 		launches.push(launch)
 		const events = new EventEmitter()
 		const stdout = new Readable({ read() {} })
@@ -49,7 +52,9 @@ function fakeSpawn(scripts: Script[]) {
 			stderr,
 			once: (event: string, listener: (...values: unknown[]) => void) =>
 				events.once(event, listener),
-			kill: () => {
+			kill: (signal?: string) => {
+				launch.signals.push(signal ?? 'SIGTERM')
+				if (script.ignoreTerm && signal === 'SIGTERM') return true
 				launch.killed = true
 				end(null)
 				return true
@@ -144,6 +149,53 @@ describe('reading ripgrep output', () => {
 		).rejects.toBe(reason)
 		expect(records).toEqual(['a'])
 		expect(launches[0]?.killed).toBe(true)
+		expect(launches[0]?.signals).toEqual(['SIGTERM'])
+	})
+
+	it('forces a process that ignores SIGTERM once the grace period passes, on the fake clock', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		try {
+			const { spawn, launches } = fakeSpawn([{ out: ['a\0'], hang: true, ignoreTerm: true }])
+			const controller = new AbortController()
+			const reason = new Error('search budget spent')
+			const records: string[] = []
+			const outcome = (async () => {
+				for await (const record of run(spawn, { signal: controller.signal })) {
+					records.push(record)
+					controller.abort(reason)
+				}
+			})().then(
+				() => undefined,
+				(error: unknown) => error,
+			)
+			await vi.advanceTimersByTimeAsync(RIPGREP_KILL_GRACE_MS - 1)
+			expect(launches[0]?.signals).toEqual(['SIGTERM'])
+			await vi.advanceTimersByTimeAsync(1)
+			expect(launches[0]?.signals).toEqual(['SIGTERM', 'SIGKILL'])
+			expect(await outcome).toBe(reason)
+			expect(records).toEqual(['a'])
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('does not force a process that exited on SIGTERM', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+		try {
+			const { spawn, launches } = fakeSpawn([{ out: ['a\0'], hang: true }])
+			const controller = new AbortController()
+			const outcome = (async () => {
+				for await (const _ of run(spawn, { signal: controller.signal })) controller.abort()
+			})().then(
+				() => undefined,
+				(error: unknown) => error,
+			)
+			await outcome
+			await vi.advanceTimersByTimeAsync(RIPGREP_KILL_GRACE_MS * 2)
+			expect(launches[0]?.signals).toEqual(['SIGTERM'])
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	it('stops and says so when the output passes its byte cap', async () => {
@@ -170,7 +222,7 @@ describe('the arguments of a search', () => {
 	const scope = { pattern: '**/*.ts', includeHidden: true, includeIgnored: false }
 	const content = { ...scope, regexp: 'needle', caseSensitive: true, multiline: false }
 
-	it('lists files, reads no config, honours the size cap and the ignore files', () => {
+	it('lists files, reads no config, sets no file size cap and honours the ignore files', () => {
 		const args = contentSearchArgs(content)
 		expect(args).toEqual(
 			expect.arrayContaining([
@@ -180,12 +232,12 @@ describe('the arguments of a search', () => {
 				'--no-messages',
 				'--files-with-matches',
 				'--engine=auto',
-				'--max-filesize=5M',
 				'--case-sensitive',
 				'--hidden',
 			]),
 		)
 		expect(args).not.toContain('--no-ignore')
+		expect(args.some((arg) => arg.startsWith('--max-filesize'))).toBe(false)
 		expect(args.slice(-4)).toEqual(['-e', 'needle', '--', '.'])
 	})
 

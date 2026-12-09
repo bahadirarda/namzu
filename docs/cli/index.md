@@ -1,7 +1,7 @@
 # CLI
 
 * [Process-local model profiles](model-profiles.md) - Export main, side and delegated model choices, effort, output allowance and automatic-summary window for one process.
-
+* [Microsoft 365 Copilot through a local proxy](m365-copilot-proxy.md) - Use a Microsoft 365 Copilot proxy you run on this computer: how it is found, the settings, the limits and the error sentences.
 * [Pals in the CLI](pals.md) - Saved identities, local guest computers, terminal chat and exact conversation ownership.
 * [Command words and help](command-words.md) - How commands are spelled, `namzu help`, help before the Namzu home exists, and the retired spellings with what to type instead.
 * [Shell completion](completion.md) - Enable tab completion for Namzu commands, actions, and flags.
@@ -28,6 +28,7 @@
 
 * [Conversation evidence](conversation-evidence.md) - Bounded recovery of retained original tool and assistant output after compaction.
 * [Project instructions](project-instructions.md) - Your own file, each directory's AGENTS.md, rule files and the private AGENTS.local.md, the order they apply in, @path includes, conditional rules and what is refused.
+* [Plain replies](plain-replies.md) - What the model is told about who reads its messages, the Desktop step titles that never show a tool id or a raw command, and the tool results that are for the model alone.
 * [Notes the model reads as a turn goes](turn-notes.md) - The quiet-stretch nudge and its `progressNudge` key, the time line on a message, and the clauses some tool results carry.
 * [Plan mode](plan-mode.md) - The plan file, the exit_plan_mode tool and its approval box, the mode the approval switches to, and the hidden reminders (plan mode's and the task-list nudge).
 * [Subagents and teammates](subagents.md) - What a subagent and a teammate are, how they differ, and where each is described, with what an unattended run can do with them.

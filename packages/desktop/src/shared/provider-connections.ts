@@ -58,6 +58,9 @@ export function readProviderConnections(value: unknown): ProviderConnectionView[
 			canSaveKey: item.canSaveKey,
 			hasSavedKey: item.hasSavedKey,
 			...(typeof item.help === 'string' && item.help.length <= 400 ? { help: item.help } : {}),
+			...(item.proxy === 'needs-key' || item.proxy === 'needs-sign-in'
+				? { proxy: item.proxy }
+				: {}),
 			...(typeof item.fromWsl === 'string' && item.fromWsl.length <= 64
 				? { fromWsl: item.fromWsl }
 				: {}),

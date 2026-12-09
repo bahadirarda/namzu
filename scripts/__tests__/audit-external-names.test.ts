@@ -284,3 +284,22 @@ test('service entry points and provider-boundary fixtures have exact-path wire e
 		}
 	}
 })
+
+test('only the Microsoft 365 service name passes; another copilot is refused', () => {
+	const root = repository()
+	writeFileSync(
+		join(root, 'packages/sdk/ok.md'),
+		'# The Microsoft 365 Copilot row, an M365 Copilot proxy, id m365copilot.\n',
+		'utf8',
+	)
+	execFileSync('git', ['add', 'packages/sdk/ok.md'], { cwd: root })
+	const allowed = runAudit(root)
+	assert.equal(allowed.status, 0, allowed.stderr)
+
+	writeFileSync(join(root, 'packages/sdk/bad.md'), '# We copied GitHub Copilot to shape this.\n', 'utf8')
+	execFileSync('git', ['add', 'packages/sdk/bad.md'], { cwd: root })
+	const refused = runAudit(root)
+	assert.equal(refused.status, 1, refused.stderr)
+	assert.match(refused.stderr, /packages\/sdk\/bad\.md/)
+	assert.doesNotMatch(refused.stderr, /packages\/sdk\/ok\.md/)
+})

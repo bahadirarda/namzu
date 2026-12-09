@@ -27,6 +27,7 @@ import {
 import { attributionHeaders } from '@namzu/sdk'
 import { createParser } from 'eventsource-parser'
 import { eventStreamResponse } from './event-stream-check.js'
+import { ToolCallEnds } from './tool-call-ends.js'
 import { DialectMismatchError, type HttpConfig, type HttpDialect } from './types.js'
 
 const DEFAULT_TIMEOUT_MS = 60_000
@@ -848,6 +849,7 @@ export class HttpProvider implements LLMProvider {
 		// A choice reported why it stopped. Without one, `[DONE]` or a plain close
 		// means the connection cut the response.
 		let finished = false
+		const toolEnds = new ToolCallEnds()
 
 		try {
 			while (true) {
@@ -927,19 +929,23 @@ export class HttpProvider implements LLMProvider {
 					}
 					if (choice.finish_reason) finished = true
 
+					const toolCalls = choice.delta.tool_calls?.map((tc) => ({
+						index: tc.index,
+						id: tc.id,
+						type: tc.type as 'function' | undefined,
+						function: tc.function,
+					}))
+					const mapped = mapOpenAIFinish(choice.finish_reason)
 					yield {
 						id: obj.id ?? '',
-						delta: {
-							content: choice.delta.content,
-							toolCalls: choice.delta.tool_calls?.map((tc) => ({
-								index: tc.index,
-								id: tc.id,
-								type: tc.type as 'function' | undefined,
-								function: tc.function,
-							})),
-						},
-						...mapOpenAIFinish(choice.finish_reason),
+						delta: { content: choice.delta.content, toolCalls },
+						...mapped,
 						usage,
+					}
+					// A call is complete once the next one has begun: close it now, so
+					// the consumer can act on it while the reply goes on.
+					for (const end of toolEnds.after(toolCalls, mapped.finishReason)) {
+						yield { id: obj.id ?? '', delta: { toolCallEnd: end } }
 					}
 				}
 			}

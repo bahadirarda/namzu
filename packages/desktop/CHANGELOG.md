@@ -1,5 +1,26 @@
 # @namzu/desktop
 
+## 0.8.89
+
+### Patch Changes
+
+- 14d8d31: A command the model starts with `cd <folder> &&` is headed in the step rows with what it runs and the folder beside it, `Ran npm test · in packages/b`. The opened step, the tooltip, Copy and the approval card keep the whole line.
+- 1f30fde: Names the new Microsoft 365 Copilot (local proxy) provider in model lists and error messages and draws it as a local server. Settings > Models shows the row as Found on this computer, Not found or Needs its key, with a Check again button.
+- 5ea38af: The Pal screen no longer brings back the strip of conversation tabs when tabs are switched off. A Pal now gets the same slim bar as every conversation, with its face, name and state, an actions menu (Rename, Pause, Reboot computer, Delete), a profile button and a computer button that opens the live view in the conversation area. Nothing to do on upgrade; turn on View > Show conversation tabs to keep the strip with the Pal's own tabs.
+- 3e03698: A step the model did not describe is titled with a plain verb ("Ran a command", "Stopped a background task", "Used a tool"), not the tool's id or the raw command. The command is in the opened step and in the tooltip. A declined or unusable tool no longer shows its id.
+- c3eecaf: The approval card for a command that failed inside the sandbox now says "Run outside the sandbox" and why it failed, and a command listed under `sandbox.excludedCommands` is asked about as a run outside the sandbox.
+- Updated dependencies [69b0e59]
+- Updated dependencies [23d189d]
+- Updated dependencies [3e03698]
+- Updated dependencies [c3eecaf]
+- Updated dependencies [65429ac]
+- Updated dependencies [1c02e1d]
+- Updated dependencies [12dd364]
+- Updated dependencies [1ab01ee]
+- Updated dependencies [9d2ee9b]
+  - @namzu/computer-use@4.13.1
+  - @namzu/sdk@87.0.0
+
 ## 0.8.88
 
 ### Patch Changes

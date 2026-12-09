@@ -32,6 +32,7 @@ import type {
 } from 'openai/resources/chat/completions'
 import { eventStreamResponse } from './event-stream-check.js'
 import { parseBalance } from './limits.js'
+import { ToolCallEnds } from './tool-call-ends.js'
 import type { DeepSeekConfig } from './types.js'
 
 /**
@@ -935,6 +936,7 @@ export class DeepSeekProvider implements LLMProvider {
 		// A choice reported why it stopped; a stream that closes without one was
 		// cut by the connection.
 		let finished = false
+		const toolEnds = new ToolCallEnds()
 
 		try {
 			for await (const chunk of stream) {
@@ -1025,6 +1027,11 @@ export class DeepSeekProvider implements LLMProvider {
 						finishReason,
 						...(finishReason === 'content_filter' ? { refusal: {} } : {}),
 						usage,
+					}
+					// A call is complete once the next one has begun: close it now, so
+					// the consumer can act on it while the reply goes on.
+					for (const end of toolEnds.after(toolCalls, finishReason)) {
+						yield { id: chunk.id, delta: { toolCallEnd: end } }
 					}
 				} catch (parseErr) {
 					if (isProviderRequestError(parseErr)) throw parseErr
