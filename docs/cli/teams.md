@@ -58,6 +58,8 @@ A teammate that wants a plan approved before it changes anything calls `exit_pla
 
 A teammate's question outlives the lead's turn. If the lead finishes its turn while a teammate is waiting on you, the question stays on screen until you answer it; only the questions of the lead's own conversation are closed when its turn ends. (Ctrl+C at a question still rejects every open one.)
 
+A teammate's answer reaches the lead without the lead waiting for it. `send_message` to a teammate returns at once; the answer arrives by itself, as a message from that teammate (not from you), at the lead's next request when the lead is in a turn, or as a new turn when it is idle, and the lead then tells you what it said. Esc while the lead waits for a teammate with `wait_for_task` ends the wait only; the teammate keeps working and its answer still comes. An answer that arrives after the conversation it was written for was cleared shows as a row, `Message from @name (for an earlier conversation)`, and is not given to the new conversation's model. Proof: `a-teammate-wait-ended-keeps-the-teammate.test.ts`, `agent-explorer-reaches-app.test.tsx`.
+
 ## Hook events
 
 Three hook events are fired for the lead's team, on the lead's session, and the task events carry the member that caused them. All are described in [Hook events](../sdk/hooks.md#teammates).

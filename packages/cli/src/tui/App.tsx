@@ -5139,14 +5139,37 @@ function AppBody({
 	// A running agent can say something to the conversation with its own
 	// `send_message`. The person sees a collapsed `› Message from @name` row; the
 	// model gets the text with its next turn, or an idle session wakes for it.
+	// What was waiting belongs to one conversation: it is dropped when the conversation changes,
+	// never when this effect only runs again for the same one (a reply held back by an open
+	// question would be lost).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the session is the trigger, not a value read
 	useEffect(() => {
 		wakeLedgerRef.current.resetChildMessages()
+	}, [session])
+	useEffect(() => {
 		return session?.onSubagentMessage?.((message) => {
 			if (
 				previousSessionRef.current !== session ||
 				scopeRef.current?.sessionId !== message.parentSessionId
-			)
+			) {
+				// A teammate outlives a cleared conversation, and its mail is already marked read: say
+				// so on screen instead of letting the answer vanish. The model of this conversation
+				// does not get it, because it was written for another one.
+				if (message.teammate && previousSessionRef.current === session) {
+					const row = childMessageRow(message)
+					pushMessage(
+						'tool',
+						`${row.content} (for an earlier conversation)`,
+						false,
+						'›',
+						row.detail,
+						tokenColor('text.muted'),
+						row.hint,
+						'agent-result',
+					)
+				}
 				return
+			}
 			// A teammate's message is a row of the team's own mail (folded, in its colour); the model
 			// still hears it here.
 			if (!message.teammate || !session?.team?.onMail) {
