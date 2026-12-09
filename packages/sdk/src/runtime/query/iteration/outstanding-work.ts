@@ -227,7 +227,10 @@ export async function* holdForOutstandingWork(
 	if (arrived.length > 0) {
 		ctx.recorder.pushMessage(
 			createRuntimeContextMessage(
-				formatCompletionNotification(arrived, { titleOf: ctx.completionInbox?.titleOf }),
+				formatCompletionNotification(arrived, {
+					titleOf: ctx.completionInbox?.titleOf,
+					noticeOf: ctx.completionInbox?.noticeOf,
+				}),
 				'task-completion',
 			),
 		)
@@ -461,7 +464,10 @@ export function deliverArrivedCompletions(ctx: IterationContext): void {
 	})
 	ctx.recorder.pushMessage(
 		createRuntimeContextMessage(
-			formatCompletionNotification(unheard, { titleOf: ctx.completionInbox?.titleOf }),
+			formatCompletionNotification(unheard, {
+				titleOf: ctx.completionInbox?.titleOf,
+				noticeOf: ctx.completionInbox?.noticeOf,
+			}),
 			'task-completion',
 		),
 	)

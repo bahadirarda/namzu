@@ -106,7 +106,17 @@ export interface CompletionInboxOptions {
  * has, so a host gateway needs no change to take part — a host that was
  * firing completions into a listener set with no listeners now has one.
  */
+/**
+ * What a host says about one completion when it is about to be delivered: the sentence the model
+ * reads in place of the stock "has finished" block, or that the model was already told in full.
+ */
+export type CompletionShape = { readonly notice: string } | { readonly told: true }
+
 export class CompletionInbox {
+	/** Hosts that know better than "finished" what an ending means (a teammate that only went idle). */
+	private readonly shapers = new Map<TaskId, (handle: TaskHandle) => CompletionShape | undefined>()
+	/** The sentence a shaper chose, by task id, read back when the notification is written. */
+	private readonly notices = new Map<TaskId, string>()
 	private readonly unheard = new Map<TaskId, TaskHandle>()
 	private readonly claimed = new Set<TaskId>()
 	/** The title the person sees for a launched task, by task id. */
@@ -398,6 +408,22 @@ export class CompletionInbox {
 	/** The visible title recorded when the task was launched, if any. */
 	titleOf = (taskId: TaskId): string | undefined => this.titles.get(taskId)
 
+	/**
+	 * Let the host decide what this task's ending is told as, when it is delivered.
+	 *
+	 * Some workers end a turn without finishing anything: a teammate that has only said it is ready
+	 * has gone idle, and "a task you launched has finished" would be false. The shaper runs once, at
+	 * the moment the completion is taken, with the settled handle; it answers `{ notice }` to tell
+	 * the model that sentence instead, `{ told: true }` to tell it nothing (its answer already
+	 * reached it another way), or nothing to leave the stock block.
+	 */
+	shapeNotice(taskId: TaskId, shaper: (handle: TaskHandle) => CompletionShape | undefined): void {
+		this.shapers.set(taskId, shaper)
+	}
+
+	/** The host's own sentence for a delivered completion, if it gave one. */
+	noticeOf = (taskId: TaskId): string | undefined => this.notices.get(taskId)
+
 	/** Whether anything is either waiting to be told or still running. */
 	get hasPendingWork(): boolean {
 		return this.unheard.size > 0 || this.outstanding.size > 0
@@ -581,10 +607,16 @@ export class CompletionInbox {
 		const handles = [...this.unheard.values()].filter(
 			(handle) => this.deliveryGates.get(handle.taskId)?.state !== 'pending',
 		)
+		const delivered: TaskHandle[] = []
 		for (const handle of handles) {
 			this.unheard.delete(handle.taskId)
 			this.deliveryGates.delete(handle.taskId)
 			this.claimed.add(handle.taskId)
+			const shaper = this.shapers.get(handle.taskId)
+			this.shapers.delete(handle.taskId)
+			const shape = shaper?.(handle)
+			if (shape && 'notice' in shape) this.notices.set(handle.taskId, shape.notice)
+			if (!(shape && 'told' in shape)) delivered.push(handle)
 			// A delivered result is not pending WORK, and `outstanding` can
 			// still be holding this id — the listener clears it, but only if
 			// the announcement came AFTER the launching tool said `expect`.
@@ -599,7 +631,7 @@ export class CompletionInbox {
 			// Symmetric with `claim`, which clears it for the same reason.
 			this.outstanding.delete(handle.taskId)
 		}
-		return handles
+		return delivered
 	}
 
 	private checkDeliveryFailures(): void {
@@ -755,12 +787,17 @@ function workspaceLines(handle: TaskHandle): string[] {
  * listing takes only a state filter and could not have been followed.
  */
 export function formatCompletionNotification(
-	handles: readonly TaskHandle[],
+	all: readonly TaskHandle[],
 	options: {
 		/** The title the person sees for a task, when one is known. */
 		readonly titleOf?: (taskId: TaskId) => string | undefined
+		/** A sentence the host chose for a completion; it is told as that, not as a finished task. */
+		readonly noticeOf?: (taskId: TaskId) => string | undefined
 	} = {},
 ): string {
+	const notes = all.flatMap((handle) => options.noticeOf?.(handle.taskId) ?? [])
+	const handles = all.filter((handle) => options.noticeOf?.(handle.taskId) === undefined)
+	if (handles.length === 0) return notes.join('\n\n')
 	const blocks = handles.map((handle) => {
 		const durationMs = handle.completedAt ? handle.completedAt - handle.createdAt : undefined
 		const turn = handle.result
@@ -841,5 +878,5 @@ export function formatCompletionNotification(
 			? 'A task you launched has finished. This is its result — you were not waiting on it, so it arrives here rather than as a tool result. The user has not seen it; tell them what it found in your next message. Name it by its title as the person sees it, never by order or id.'
 			: `${handles.length} tasks you launched have finished. These are their results — you were not waiting on them, so they arrive here rather than as tool results. The user has not seen them; tell them what each found in your next message. Name each by its title as the person sees it, never by order or id, and say which finished.`
 
-	return `${preamble}\n\n${blocks.join('\n\n')}`
+	return `${[...notes, `${preamble}\n\n${blocks.join('\n\n')}`].join('\n\n')}`
 }

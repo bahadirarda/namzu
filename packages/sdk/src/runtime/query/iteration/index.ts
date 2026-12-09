@@ -2515,6 +2515,7 @@ export class IterationOrchestrator {
 							createRuntimeContextMessage(
 								formatCompletionNotification(unheard, {
 									titleOf: this.ctx.completionInbox?.titleOf,
+									noticeOf: this.ctx.completionInbox?.noticeOf,
 								}),
 								'task-completion',
 							),

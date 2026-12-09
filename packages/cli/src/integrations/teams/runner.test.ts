@@ -239,6 +239,48 @@ describe('what a teammate last said to the lead', () => {
 	})
 })
 
+describe('what the turn of a teammate amounted to', () => {
+	it('is waiting when the first turn ends with one reply and nothing said, answered once it has worked', async () => {
+		const t = setup()
+		await t.spawn('alice')
+		const ready = { state: 'completed', text: 'ready', rounds: 1 } as const
+		expect(t.runner.verdict(t.team, 'alice', ready)).toBe('waiting')
+		expect(t.runner.verdict(t.team, 'alice', { state: 'completed', rounds: 1 })).toBe('waiting')
+		t.runner.turnEnded(t.team, 'alice', ready)
+		expect(JSON.parse(t.mailTo('lead')[0]?.text ?? '{}').awaiting).toBe(true)
+		// The task arrives: a turn someone started, with one reply, is an answer.
+		t.runner.turnStarted(t.team, 'alice')
+		const answer = { state: 'completed', text: '23 lines', rounds: 1 } as const
+		expect(t.runner.verdict(t.team, 'alice', answer)).toBe('answered')
+		t.runner.turnEnded(t.team, 'alice', answer)
+		expect(JSON.parse(t.mailTo('lead')[1]?.text ?? '{}').awaiting).toBeUndefined()
+	})
+
+	it('is delivered when the turn sent the lead the same words, answered when it said more', async () => {
+		const t = setup()
+		await t.spawn('alice')
+		await t.runner.send({ leadSessionId: LEAD, from: 'alice', to: 'lead', text: 'the count is 23' })
+		expect(
+			t.runner.verdict(t.team, 'alice', { state: 'completed', text: 'the  count is 23' }),
+		).toBe('delivered')
+		expect(
+			t.runner.verdict(t.team, 'alice', { state: 'completed', text: 'a different closing remark' }),
+		).toBe('answered')
+		// A new turn starts clean.
+		t.runner.turnStarted(t.team, 'alice')
+		expect(t.runner.verdict(t.team, 'alice', { state: 'completed', text: 'the count is 23' })).toBe(
+			'answered',
+		)
+	})
+
+	it('is interrupted or failed whatever it said', async () => {
+		const t = setup()
+		await t.spawn('alice')
+		expect(t.runner.verdict(t.team, 'alice', { state: 'cancelled', text: 'x' })).toBe('interrupted')
+		expect(t.runner.verdict(t.team, 'alice', { state: 'failed', text: 'x' })).toBe('failed')
+	})
+})
+
 describe('team name', () => {
 	it('uses the end of the session id, which is the random part of a time-ordered id', () => {
 		expect(teamNameFor(LEAD)).toBe('team-2e3f4a5b')
