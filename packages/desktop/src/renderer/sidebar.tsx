@@ -295,7 +295,10 @@ export function Sidebar({
 		)
 	}
 	const marksOn = useStatusMarks()
-	const overviewOn = useOverviewOn() && onOpenOverview !== undefined
+	const settingOn = useOverviewOn()
+	const overviewOn = settingOn && onOpenOverview !== undefined
+	// The chat of a project has no row of its own while the Overview is on; with it off the chat stays in the list.
+	const hideProjectChat = settingOn
 	const order = compareConversationBy(view)
 	const projectsByView =
 		view.sortBy === 'name'
@@ -578,7 +581,7 @@ export function Sidebar({
 						/>
 					)}
 					<ThreadList
-						rows={overviewOn ? rows.filter((item) => item.overview !== true) : rows}
+						rows={hideProjectChat ? rows.filter((item) => item.overview !== true) : rows}
 						project={project}
 						threads={threads}
 						backgroundWork={backgroundWork}

@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import type { ProjectView } from '../shared/protocol.js'
+import { setOverviewOn } from './overview-setting.js'
 import { Sidebar } from './sidebar.js'
 
 const view = (id: string, name: string, kind?: 'project' | 'folder'): ProjectView => ({
@@ -78,6 +79,7 @@ it('says so when there is no project yet', () => {
 })
 
 it('keeps the chat of a project in its list while the Overview is off, so it stays reachable', () => {
+	setOverviewOn(false)
 	const html = markup([view('a', 'Trip', 'project')], {
 		conversations: [
 			{
@@ -92,4 +94,21 @@ it('keeps the chat of a project in its list while the Overview is off, so it sta
 	})
 	expect(section(html, 'Projects')).toContain('Trip')
 	expect(section(html, 'Projects')).toContain('data-thread-item')
+})
+
+it('keeps the chat of a project out of its list while the Overview is on', () => {
+	setOverviewOn(true)
+	const html = markup([view('a', 'Trip', 'project')], {
+		conversations: [
+			{
+				id: 's1',
+				projectId: 'a',
+				title: 'Trip',
+				updatedAt: '2026-01-01T00:00:00.000Z',
+				overview: true,
+			},
+		],
+		initialExpandedProjects: ['a'],
+	})
+	expect(section(html, 'Projects')).not.toContain('data-thread-item')
 })
