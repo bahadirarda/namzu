@@ -110,6 +110,8 @@ async function audit(w, label) {
 		const br = bottom.getBoundingClientRect();
 		const sr = scroller.getBoundingClientRect();
 		if (br.bottom > pr.bottom + 1) out.push("the storage line is below the panel");
+		const card = scroller.querySelector(".context-card");
+		if (card && Math.abs(card.getBoundingClientRect().right - br.right) > 1.5) out.push(`the storage line ends at ${Math.round(br.right)} but the cards at ${Math.round(card.getBoundingClientRect().right)}`);
 		if (br.top < sr.bottom - 1) out.push(`the storage line (${Math.round(br.top)}) overlaps the content (to ${Math.round(sr.bottom)})`);
 		for (const el of shown) {
 			if (el === bottom) continue;

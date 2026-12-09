@@ -17,6 +17,8 @@
 	min-height: 0;
 	padding-top: 8px;
 	overflow-y: auto;
+	/* The scrollbar's room is always reserved, so cards keep one width whether or not it shows, and the footer lines up with them. */
+	scrollbar-gutter: stable;
 }
 /* The panel body does not scroll for this tab: its content does, so the footer stays in view. */
 .session-panel-body.project-threads-body:has(> .pf-context) {
@@ -262,6 +264,7 @@ h3.context-card-title {
 	align-items: center;
 	gap: 4px 10px;
 	flex: none;
+	margin-right: var(--app-scrollbar-width);
 	padding: 10px 12px;
 	border: 1px solid var(--border);
 	border-radius: var(--radius-lg);
