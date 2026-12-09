@@ -79,7 +79,7 @@ export class SignInAttempts {
 	start(
 		provider: string,
 		transport: SignInTransport,
-		open: (url: string) => Promise<void>,
+		open: (url: string, attemptId: string) => Promise<void>,
 	): Promise<SignInStart> {
 		if (this.closed) throw new ExpectedHostAnswer('Namzu is closing.')
 		const starting = this.starting.get(provider)
@@ -97,7 +97,7 @@ export class SignInAttempts {
 	private async begin(
 		provider: string,
 		transport: SignInTransport,
-		open: (url: string) => Promise<void>,
+		open: (url: string, attemptId: string) => Promise<void>,
 	): Promise<SignInStart> {
 		const reply = await transport.start(provider)
 		let start: SignInStart
@@ -121,7 +121,7 @@ export class SignInAttempts {
 		this.poll(attempt)
 		// The URL stays available to copy if the system browser could not be opened.
 		if (start.expiresAt > this.scheduler.now()) {
-			void open(start.url).catch(() => {
+			void open(start.url, start.attemptId).catch(() => {
 				if (transport.browserRequired)
 					return this.end(attempt, {
 						state: 'failed',

@@ -13,12 +13,18 @@ export interface ProviderConnectionsControls {
 	/** Resolves true when the key was saved. The key is not kept anywhere after this call. */
 	save: (provider: string, apiKey: string) => Promise<boolean>
 	remove: (provider: string) => Promise<boolean>
+	/** Resolves true when Namzu's own sign-in for the provider was removed. */
+	signOut: (provider: string) => Promise<boolean>
 	test: (provider: string) => Promise<ProviderTestResult | undefined>
 }
 
 type Bridge = Pick<
 	DesktopApi,
-	'providerConnections' | 'saveProviderKey' | 'removeProviderKey' | 'testProvider'
+	| 'providerConnections'
+	| 'saveProviderKey'
+	| 'removeProviderKey'
+	| 'testProvider'
+	| 'signOutProvider'
 >
 
 /** The sentence a failure carries, without Electron's wrapper around it. */
@@ -95,6 +101,11 @@ export function useProviderConnections(
 		},
 		remove: async (provider) => {
 			const left = await run(provider, () => api?.removeProviderKey?.(provider) ?? unavailable())
+			if (left && live.current) setRows(left)
+			return Boolean(left)
+		},
+		signOut: async (provider) => {
+			const left = await run(provider, () => api?.signOutProvider?.(provider) ?? unavailable())
 			if (left && live.current) setRows(left)
 			return Boolean(left)
 		},

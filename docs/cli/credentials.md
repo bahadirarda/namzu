@@ -255,6 +255,10 @@ instructions and status, and the stored credentials stay on the host. Unfinished
 attempts expire after five minutes. See [Connecting a provider](desktop.md#connecting-a-provider)
 for the steps in the window.
 
+Microsoft 365 Copilot signs in from the same place: the row's **Sign in with Microsoft** opens a
+sign-in window of Namzu's own and needs no paste, and **Sign out** removes it. Its tokens live in
+their own file, `m365-credential.json`; see [Microsoft 365 Copilot sign-in](m365-copilot.md).
+
 ## A sign-in made in Namzu Desktop on Windows
 
 Namzu Desktop on Windows and a terminal inside WSL are two Namzu homes on one
@@ -306,6 +310,9 @@ Namzu-owned sign-ins live in `credentials.json` under the application home
 (`~/.namzu`, or `NAMZU_HOME`). Generated CLI state partitions use the same
 privacy check before session startup. See [project and session state](project-state.md)
 for the directory layout.
+
+A Microsoft 365 Copilot sign-in lives in the separate `m365-credential.json`, written the same way,
+so an older Namzu that rewrites `credentials.json` cannot erase it.
 
 A Google API key pasted into the provider picker lives in the separate
 `gemini-api-key.json` in that application home. It is created through the same

@@ -118,3 +118,57 @@ it('does not relay a provider error that includes credential data', async () => 
 		reason: 'The provider could not complete sign-in. Try again.',
 	})
 })
+
+it('shows a refusal in the provider’s own words only when its flow declares them safe', async () => {
+	const refusal =
+		'That is a personal Microsoft account. Microsoft 365 Copilot needs a work or school account.'
+	const make = (plainReasons: boolean) =>
+		createProviderSignInMethods({
+			browser: async () => ({
+				kind: 'url',
+				url: 'https://example.test/browser',
+				complete: async () => ({ ok: false, reason: refusal }),
+				...(plainReasons ? { plainReasons: true as const } : {}),
+			}),
+		})
+	for (const [plain, expected] of [
+		[true, refusal],
+		[false, 'The provider could not complete sign-in. Try again.'],
+	] as const) {
+		const host = make(plain)
+		const { attemptId } = await host['namzu/providers/signin/start']({ providerId: 'browser' })
+		host['namzu/providers/signin/complete']({ attemptId, code: 'x' })
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(host['namzu/providers/signin/status']({ attemptId })).toEqual({
+			state: 'failed',
+			reason: expected,
+		})
+	}
+})
+
+it('signs a provider out only where a sign-out exists', () => {
+	const gone = vi.fn()
+	const host = createProviderSignInMethods({}, { m365copilot: gone })
+	expect(host['namzu/providers/signin/signout']({ providerId: 'm365copilot' })).toEqual({
+		signedOut: true,
+	})
+	expect(gone).toHaveBeenCalledOnce()
+	expect(() => host['namzu/providers/signin/signout']({ providerId: 'anthropic' })).toThrow(
+		expect.objectContaining({ data: { code: 'unsupported-provider-signout' } }),
+	)
+	expect(() => host['namzu/providers/signin/signout']({ providerId: 'toString' })).toThrow(
+		expect.objectContaining({ data: { code: 'unsupported-provider-signout' } }),
+	)
+	expect(() =>
+		host['namzu/providers/signin/signout']({ providerId: 'm365copilot', extra: 1 }),
+	).toThrow('Invalid sign-in request.')
+})
+
+it('offers the Microsoft 365 Copilot sign-in with the others', async () => {
+	const { providerSignInDrivers, providerSignOutDrivers } = await import('../login.js')
+	expect(Object.keys(providerSignInDrivers)).toEqual(
+		expect.arrayContaining(['anthropic', 'codex', 'm365copilot']),
+	)
+	expect(Object.keys(providerSignOutDrivers)).toEqual(['m365copilot'])
+})

@@ -23,6 +23,7 @@ const controls = (
 	reload: vi.fn(),
 	save: vi.fn(async () => true),
 	remove: vi.fn(async () => true),
+	signOut: vi.fn(async () => true),
 	test: vi.fn(async () => 'ok' as const),
 	...over,
 })
@@ -153,5 +154,50 @@ describe('Settings ▸ Models', () => {
 		})
 		expect(html).toContain('Namzu needs one connected provider')
 		expect(html).not.toMatch(/free/i)
+	})
+
+	describe('the Microsoft 365 Copilot row', () => {
+		const microsoft = (over: Partial<ProviderConnectionView> = {}) =>
+			row({
+				id: 'm365copilot',
+				label: 'Microsoft 365 Copilot',
+				canSignIn: true,
+				canSaveKey: true,
+				...over,
+			})
+		const bridge = {
+			startProviderSignIn: vi.fn(),
+			providerSignInStatus: vi.fn(),
+			cancelProviderSignIn: vi.fn(),
+			completeProviderSignIn: vi.fn(),
+		}
+
+		it('offers Sign in with Microsoft, with the honest note, before anyone is signed in', () => {
+			vi.stubGlobal('window', { namzu: bridge })
+			try {
+				const html = render({ rows: [microsoft()] })
+				expect(html).toContain('Sign in with Microsoft')
+				expect(html).toContain('aria-label="Sign in to Microsoft 365 Copilot"')
+				expect(html).toContain('Microsoft has not approved this route')
+				expect(html).not.toContain('Sign out of')
+			} finally {
+				vi.unstubAllGlobals()
+			}
+		})
+
+		it('says who is signed in, offers Sign out, and no second Sign in', () => {
+			vi.stubGlobal('window', { namzu: bridge })
+			try {
+				const html = render({
+					rows: [microsoft({ account: 'Ada Lovelace (ada@contoso.example)' })],
+				})
+				expect(html).toContain('Signed in as Ada Lovelace (ada@contoso.example)')
+				expect(html).toContain('aria-label="Sign out of Microsoft 365 Copilot"')
+				expect(html).not.toContain('Sign in with Microsoft')
+				expect(html).not.toContain('Microsoft has not approved this route')
+			} finally {
+				vi.unstubAllGlobals()
+			}
+		})
 	})
 })

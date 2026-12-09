@@ -122,6 +122,13 @@ export function describeProviderLogout(
 		: `There was no Namzu-owned ${label} subscription credential to remove. Credentials from the environment or another tool on this machine were not changed.`
 }
 
+/** What the person reads after signing out of Microsoft 365 Copilot. */
+export function describeM365Logout(path: string, removed: boolean): string {
+	return removed
+		? `Removed Namzu’s Microsoft 365 Copilot sign-in at ${path}. A reply that is running is not interrupted; a later reply may ask you to sign in again.\n\nSigning out here does not sign you out of Microsoft in your browser.`
+		: `There was no Namzu-owned Microsoft 365 Copilot sign-in to remove at ${path}. A Microsoft 365 proxy on this computer was not changed.`
+}
+
 /** What the person reads after removing one provider's saved API key. */
 export function describeApiKeyLogout(label: string, path: string, removed: boolean): string {
 	return removed

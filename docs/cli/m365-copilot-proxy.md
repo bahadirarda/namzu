@@ -9,8 +9,10 @@ status: stable
 
 # Microsoft 365 Copilot through a local proxy
 
-Microsoft 365 Copilot has no direct route into Namzu. You can run a separate proxy tool that you set up
+The provider row is called "Microsoft 365 Copilot". Namzu can also [sign in itself](m365-copilot.md); this
+page is the other way in, and it is unchanged. You can run a separate proxy tool that you set up
 and sign in to yourself, with your own work account. Namzu then talks to it on this computer only.
+An address you name (`NAMZU_M365_PROXY_URL` or `providers.m365copilot.baseUrl`) always means the proxy.
 
 The proxy is your own tool and your own account. Namzu does not make, run, ship or support it. It signs
 in to Microsoft the way Microsoft 365 Copilot's own web app does and speaks a chat protocol Microsoft has not
@@ -18,8 +20,8 @@ documented; it turns that into an OpenAI-style server on `127.0.0.1`. Microsoft 
 route, it can stop working or limit your account, and your organisation's rules still apply. Check them
 first.
 
-Namzu never sees or stores your Microsoft sign-in, never starts the proxy and never reads its files. It
-never talks to a Microsoft address itself.
+Through the proxy, Namzu never sees or stores your Microsoft sign-in, never starts the proxy and never reads its
+files, and never talks to a Microsoft address itself. (Its own sign-in, on the other page, is separate.)
 
 ## How Namzu finds the proxy
 

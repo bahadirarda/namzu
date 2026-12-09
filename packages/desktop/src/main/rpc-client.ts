@@ -315,6 +315,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsProviderSignIn(): boolean {
 		return this.providerSignIn
 	}
+	private providerSignOut = false
+	supportsProviderSignOut(): boolean {
+		return this.providerSignOut
+	}
 	private providerSetup = false
 	supportsProviderSetup(): boolean {
 		return this.providerSetup
@@ -604,6 +608,7 @@ export class RuntimeClient extends EventEmitter {
 		this.providerSetup = offers('providerSetup')
 		this.customEndpoints = offers('customEndpoints')
 		this.providerSignIn = offers('providerSignIn')
+		this.providerSignOut = offers('providerSignOut')
 		this.projectFolders = offers('projectFolders')
 		this.projectContext = offers('projectContext')
 		this.sessionFolder = offers('sessionFolder')

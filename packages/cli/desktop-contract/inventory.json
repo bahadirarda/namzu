@@ -115,6 +115,9 @@
       "namzu/providers/signin/cancel",
       "namzu/providers/signin/complete"
     ],
+    "providerSignOut": [
+      "namzu/providers/signin/signout"
+    ],
     "projectGit": [
       "namzu/project/git"
     ],

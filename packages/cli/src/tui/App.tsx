@@ -263,17 +263,20 @@ import {
 	clearStoredApiKey,
 	clearStoredCodexCredential,
 	clearStoredGeminiApiKey as clearStoredGoogleApiKey,
+	clearStoredM365Credential,
 	clearStoredSubscriptionCredential,
 	credentialsPath,
 	describeAutomaticChoice,
 	googleApiKeyPath,
 	isApiKeyLogoutTarget,
 	listStoredApiKeyProviders,
+	m365CredentialPath,
 	parsePastedInput,
 	primaryProvider,
 	readStoredApiKey,
 	readStoredCodexCredential,
 	readStoredGeminiApiKey as readStoredGoogleApiKey,
+	readStoredM365Credential,
 	readStoredSubscriptionCredential,
 	signedInSubscriptionProviders,
 	writePreferences,
@@ -700,6 +703,7 @@ import {
 	describeCodexDeviceLoginStart,
 	describeLoginOutcome,
 	describeLoginStart,
+	describeM365Logout,
 	describeProviderLogout,
 } from './login-prompt.js'
 import { memoryCuratedRow } from './memory-curated-row.js'
@@ -6405,6 +6409,20 @@ function AppBody({
 				)
 				return
 			}
+			if (target === 'm365copilot') {
+				let had = false
+				try {
+					had = clearStoredM365Credential()
+				} catch (error) {
+					pushSystem(
+						'error',
+						explainFailure(error, `Could not remove ${homePath(m365CredentialPath())}.`),
+					)
+					return
+				}
+				pushMessage('system', describeM365Logout(homePath(m365CredentialPath()), had))
+				return
+			}
 			const path = target === 'google' ? googleApiKeyPath() : credentialsPath()
 			const hadClaude = readStoredSubscriptionCredential() !== null
 			const hadCodex = readStoredCodexCredential() !== null
@@ -6421,6 +6439,12 @@ function AppBody({
 					clearAllStoredCredentials()
 				} catch (error) {
 					failures.push(explainFailure(error, `${credentialsPath()}.`))
+				}
+				let hadM365 = false
+				try {
+					hadM365 = clearStoredM365Credential()
+				} catch (error) {
+					failures.push(explainFailure(error, `${m365CredentialPath()}.`))
 				}
 				try {
 					clearStoredGoogleApiKey()
@@ -6439,7 +6463,7 @@ function AppBody({
 					describeAllCredentialsLogout(
 						path,
 						googleApiKeyPath(),
-						hadClaude || hadCodex || hadGoogleKey || hadKeys,
+						hadClaude || hadCodex || hadGoogleKey || hadKeys || hadM365,
 						apiKeysPath(),
 					),
 				)
@@ -16685,6 +16709,7 @@ function AppBody({
 							...(readStoredSubscriptionCredential() ? (['anthropic'] as const) : []),
 							...(readStoredCodexCredential() ? (['codex'] as const) : []),
 							...(readStoredGoogleApiKey() ? (['google'] as const) : []),
+							...(readStoredM365Credential() ? (['m365copilot'] as const) : []),
 							...listStoredApiKeyProviders().map((id) => `key:${id}` as ApiKeyLogoutTarget),
 						]
 						if (choices.length === 0) {
@@ -16710,7 +16735,9 @@ function AppBody({
 											? 'Codex'
 											: choice === 'google'
 												? 'Gemini API key'
-												: `${PROVIDER_REGISTRY[choice.slice(4) as ProviderId].label} API key`,
+												: choice === 'm365copilot'
+													? 'Microsoft 365 Copilot'
+													: `${PROVIDER_REGISTRY[choice.slice(4) as ProviderId].label} API key`,
 								description:
 									choice === 'anthropic'
 										? 'Remove only Namzu’s Claude subscription.'
@@ -16718,7 +16745,9 @@ function AppBody({
 											? 'Remove only Namzu’s Codex subscription.'
 											: choice === 'google'
 												? 'Remove only Namzu’s saved Gemini API key.'
-												: 'Remove only the API key Namzu saved for this provider.',
+												: choice === 'm365copilot'
+													? 'Remove only Namzu’s Microsoft 365 Copilot sign-in.'
+													: 'Remove only the API key Namzu saved for this provider.',
 							})),
 						})
 						return

@@ -185,6 +185,7 @@ import { applyLoginItem, loginItemAvailable, readLoginItem } from './login-item.
 import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
+import { openMicrosoftSignInWindow } from './microsoft-sign-in-electron.js'
 import { nativeFailureBody } from './native-failure.js'
 import { withPackedNativeHelper } from './native-helper.js'
 import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
@@ -2329,6 +2330,7 @@ function register(): void {
 		'startProviderSignIn',
 		'cancelProviderSignIn',
 		'completeProviderSignIn',
+		'signOutProvider',
 		'setSettings',
 		'scheduleAction',
 		'scheduleServiceSet',
@@ -3396,8 +3398,23 @@ function register(): void {
 			operator.disablePalSubscription(sessionId, palId, input),
 	)
 	handle('palProviders', () => operator.palProviders())
-	handle('startProviderSignIn', (provider: unknown) =>
-		operator.startProviderSignIn(provider, openExternal),
+	handleWindow('startProviderSignIn', ({ window }, provider: unknown) =>
+		operator.startProviderSignIn(
+			provider,
+			typeof provider === 'string' && provider.trim() === 'm365copilot'
+				? // Microsoft's sign-in ends on a page only an app that owns the window can see.
+					async (url, attemptId) => {
+						openMicrosoftSignInWindow(window, url, attemptId, {
+							onAddress: (address) => {
+								void operator.completeProviderSignIn(attemptId, address).catch(() => {})
+							},
+							onClosed: () => {
+								void operator.cancelProviderSignIn(attemptId).catch(() => {})
+							},
+						})
+					}
+				: openExternal,
+		),
 	)
 	handle('providerSignInStatus', (attemptId: unknown) => operator.providerSignInStatus(attemptId))
 	handle('cancelProviderSignIn', (attemptId: unknown) => operator.cancelProviderSignIn(attemptId))
@@ -3413,6 +3430,7 @@ function register(): void {
 		operator.saveProviderKey(provider, apiKey),
 	)
 	handle('removeProviderKey', (provider: unknown) => operator.removeProviderKey(provider))
+	handle('signOutProvider', (provider: unknown) => operator.signOutProvider(provider))
 	handle('testProvider', (provider: unknown) => operator.testProvider(provider))
 	handle('palModels', (provider: string) => operator.palModels(provider))
 	handle('createPal', (input: PalCreateInput) => operator.createPal(input))

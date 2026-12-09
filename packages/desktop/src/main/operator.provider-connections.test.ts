@@ -70,6 +70,8 @@ it('refuses malformed provider and key input before it reaches the host', async 
 	await expect(owner.saveProviderKey('openai', 'x'.repeat(4097))).rejects.toThrow('too long')
 	await expect(owner.removeProviderKey('')).rejects.toThrow('Choose a provider')
 	await expect(owner.testProvider({})).rejects.toThrow('Choose a provider')
+	await expect(owner.signOutProvider('')).rejects.toThrow('Choose a provider')
+	await expect(owner.signOutProvider(7)).rejects.toThrow('Choose a provider')
 })
 
 it('asks every open project to forget its cached providers when a key changes', async () => {

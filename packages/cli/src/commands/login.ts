@@ -64,25 +64,34 @@ import {
 	readStoredGeminiApiKey as readStoredGoogleApiKey,
 } from '../integrations/providers/index.js'
 import {
+	type M365Login,
+	type M365LoginOutcome,
+	beginM365Login,
+	clearStoredM365Credential,
+	completePendingM365Login,
+	m365CredentialPath,
+} from '../integrations/providers/m365/index.js'
+import {
 	describeAllCredentialsLogout,
 	describeApiKeyLogout,
 	describeCodexDeviceLoginStart,
 	describeLoginOutcome,
 	describeLoginStart,
+	describeM365Logout,
 	describeProviderLogout,
 } from '../tui/login-prompt.js'
 import { openInBrowser } from '../tui/open-browser.js'
 import type { CommandDef } from './types.js'
 
 const LOGIN_HELP = [
-	'Usage: namzu auth login <claude|codex> [options]',
+	'Usage: namzu auth login <claude|codex|m365> [options]',
 	'',
 	'Sign in with a provider subscription and store the credential on this machine.',
 	'',
 	'Options:',
 	'  --no-browser        Do not try to launch a browser; just print the address.',
-	'  --code <value>      Finish a Claude sign-in that is waiting for its code: the code,',
-	'                      code#state, or the finished address (within 10 minutes).',
+	'  --code <value>      Finish a Claude or Microsoft 365 sign-in that is waiting for its code:',
+	'                      the code, code#state, or the finished address (within 10 minutes).',
 	'  --timeout <seconds> Give up waiting after this long (default: 300).',
 	'  -h, --help          Show this help.',
 	'',
@@ -91,6 +100,12 @@ const LOGIN_HELP = [
 	'(standard input closed), the sign-in is kept for 10 minutes, the address is',
 	'printed, and you finish with: namzu auth login claude --code <code>.',
 	'Codex sign-in prints a device code and polls while you approve it in the browser.',
+	'Microsoft 365 Copilot (m365, microsoft or copilot) needs a work or school account. On a',
+	'computer with Namzu Desktop, sign in there: Desktop captures the finished address itself,',
+	'and this terminal uses the same sign-in. Here, the browser ends on a page that says',
+	"'This is not the right page'; that is expected. Copy the newest browser-history address",
+	'that starts with https://login.microsoftonline.com/common/oauth2/nativeclient?code= and',
+	'paste it into this terminal (or pass it with --code). Namzu never reads your browser history.',
 	'',
 	'Exit status: 0 signed in, or waiting for the code (the sign-in is kept; run',
 	'--code to finish); 1 the sign-in failed; 2 the command was used wrongly.',
@@ -112,6 +127,7 @@ const LOGOUT_HELP = [
 	'',
 	'Remove a credential created by Namzu on this machine.',
 	'With no target, all Namzu-owned credentials are removed.',
+	'The target m365 (or microsoft) removes the Microsoft 365 Copilot sign-in.',
 	'Credentials borrowed from another tool or supplied through the environment are untouched.',
 ].join('\n')
 
@@ -124,6 +140,8 @@ export function parseLogoutTarget(argv: readonly string[]): LogoutTarget | null 
 	if (value === 'claude' || value === 'anthropic') return 'anthropic'
 	if (value === 'codex' || value === 'chatgpt') return 'codex'
 	if (value === 'gemini' || value === 'google') return 'google'
+	if (value === 'm365' || value === 'microsoft' || value === 'copilot' || value === 'm365copilot')
+		return 'm365copilot'
 	if (value === 'all') return 'all'
 	return value ? apiKeyLogoutTarget(value) : null
 }
@@ -180,6 +198,11 @@ export function parseLoginFlags(argv: readonly string[]): LoginFlags {
 		if (arg === 'codex' || arg === 'chatgpt') {
 			if (provider) unknown.push(arg)
 			else provider = 'codex'
+			continue
+		}
+		if (arg === 'm365' || arg === 'microsoft' || arg === 'copilot' || arg === 'm365copilot') {
+			if (provider) unknown.push(arg)
+			else provider = 'm365copilot'
 			continue
 		}
 		if (arg !== undefined) unknown.push(arg)
@@ -248,16 +271,24 @@ export const loginCommand: CommandDef = {
 		}
 		if (!flags.provider) {
 			ctx.formatter.print({
-				text: `Choose which subscription Namzu should own:\n  namzu auth login claude\n  namzu auth login codex\n\nAPI keys remain optional alternatives.\n\n${LOGIN_HELP}`,
+				text: `Choose which subscription Namzu should own:\n  namzu auth login claude\n  namzu auth login codex\n  namzu auth login m365\n\nAPI keys remain optional alternatives.\n\n${LOGIN_HELP}`,
 			})
 			return EXIT_USAGE
 		}
 
-		if (flags.code !== undefined && flags.provider !== 'anthropic') {
+		if (flags.code !== undefined && flags.provider === 'codex') {
 			ctx.formatter.print({
-				text: `--code finishes a Claude sign-in; the Codex sign-in needs no code.\n\n${LOGIN_HELP}`,
+				text: `--code finishes a Claude or Microsoft 365 sign-in; the Codex sign-in needs no code.\n\n${LOGIN_HELP}`,
 			})
 			return EXIT_USAGE
+		}
+
+		if (flags.provider === 'm365copilot') {
+			return runM365Login({
+				print: (text) => ctx.formatter.print({ text }),
+				flags,
+				input: process.stdin,
+			})
 		}
 
 		if (flags.provider === 'codex') {
@@ -394,6 +425,107 @@ export async function runBrowserCodeLogin(deps: BrowserCodeLoginDeps): Promise<n
 	return outcome.ok ? EXIT_OK : EXIT_FAIL
 }
 
+export interface M365LoginDeps {
+	readonly print: (text: string) => void
+	readonly flags: LoginFlags
+	readonly input: NodeJS.ReadableStream
+	readonly home?: string
+	readonly fetch?: typeof fetch
+	readonly openBrowser?: (url: string) => boolean
+	/** Tests only: a loopback origin standing in for Microsoft's sign-in. */
+	readonly origin?: string
+}
+
+const M365_WAITING_LINE =
+	'Finish with `namzu auth login m365 --code <the address>` within 10 minutes.'
+
+const M365_ADDRESS_HELP = [
+	'Sign in with your work or school account. When Microsoft shows "This is not the right page",',
+	'that is expected. Open your browser\u2019s history (Ctrl+H), find the newest address that starts with',
+	'  https://login.microsoftonline.com/common/oauth2/nativeclient?code=',
+	'copy it and paste it here. (Namzu Desktop does this for you without pasting.)',
+].join('\n')
+
+/** `namzu auth login m365`: the browser, then the finished address pasted back. */
+export async function runM365Login(deps: M365LoginDeps): Promise<number> {
+	const { print, flags } = deps
+	const options = {
+		...(deps.home === undefined ? {} : { home: deps.home }),
+		...(deps.fetch ? { fetch: deps.fetch } : {}),
+		...(deps.origin === undefined ? {} : { origin: deps.origin }),
+	}
+	const retry = { retry: 'namzu auth login m365', remove: 'namzu auth logout m365' }
+	const done = (outcome: M365LoginOutcome): number => {
+		print(
+			outcome.ok
+				? [
+						`Signed in to Microsoft 365 Copilot as ${outcome.credential.account}. The sign-in is stored on this machine, readable only by your account:`,
+						`  ${outcome.storedAt}`,
+						'',
+						'Namzu renews it as it expires. Run namzu auth logout m365 to remove it.',
+					].join('\n')
+				: `${outcome.reason}\n\nRun ${retry.retry} to try again.`,
+		)
+		return outcome.ok ? EXIT_OK : EXIT_FAIL
+	}
+
+	if (flags.code !== undefined) return done(await completePendingM365Login(flags.code, options))
+
+	let login: M365Login
+	try {
+		login = beginM365Login(options)
+	} catch (err) {
+		print(`Could not start a sign-in: ${err instanceof Error ? err.message : String(err)}`)
+		return EXIT_FAIL
+	}
+	const open = deps.openBrowser ?? openInBrowser
+	print(
+		[
+			(flags.noBrowser ? false : open(login.url))
+				? 'Opening your browser to sign in. If nothing opened, use this address:'
+				: 'Open this address to sign in, on this machine or any machine you can reach it from:',
+			'',
+			login.url,
+			'',
+			M365_ADDRESS_HELP,
+		].join('\n'),
+	)
+
+	const stop = new AbortController()
+	const timeout = new Promise<M365LoginOutcome | 'closed'>((resolve) =>
+		setTimeout(
+			() =>
+				resolve({
+					ok: false,
+					reason: 'Timed out waiting for the sign-in to finish. Nothing was stored.',
+				}),
+			flags.timeoutMs,
+		).unref(),
+	)
+	const pasted = firstStdinLine(stop.signal, deps.input).then(
+		(line): Promise<M365LoginOutcome> | M365LoginOutcome | 'closed' =>
+			line === null ? 'closed' : login.completeWithAddress(line),
+	)
+	const outcome = await Promise.race([pasted, timeout])
+	stop.abort()
+	if (outcome === 'closed') {
+		// No paste can reach this process, so keep the attempt for `--code`.
+		try {
+			login.savePending()
+		} catch (err) {
+			login.cancel()
+			print(
+				`Could not keep the sign-in for a later address: ${err instanceof Error ? err.message : String(err)}\n\nRun namzu auth login m365 in a terminal that can take a paste.`,
+			)
+			return EXIT_FAIL
+		}
+		print(M365_WAITING_LINE)
+		return EXIT_OK
+	}
+	login.cancel()
+	return done(outcome)
+}
+
 export const logoutCommand: CommandDef = {
 	name: 'logout',
 	description: 'Remove a credential namzu stored on this machine.',
@@ -419,6 +551,19 @@ export const logoutCommand: CommandDef = {
 			ctx.formatter.print({
 				text: describeApiKeyLogout(PROVIDER_REGISTRY[id].label, apiKeysPath(), had),
 			})
+			return EXIT_OK
+		}
+		if (target === 'm365copilot') {
+			let had = false
+			try {
+				had = clearStoredM365Credential()
+			} catch (err) {
+				ctx.formatter.print({
+					text: `Could not remove ${m365CredentialPath()}: ${err instanceof Error ? err.message : String(err)}`,
+				})
+				return EXIT_FAIL
+			}
+			ctx.formatter.print({ text: describeM365Logout(m365CredentialPath(), had) })
 			return EXIT_OK
 		}
 		const path = target === 'google' ? googleApiKeyPath() : credentialsPath()
@@ -454,6 +599,14 @@ export const logoutCommand: CommandDef = {
 					`${credentialsPath()}: ${error instanceof Error ? error.message : String(error)}`,
 				)
 			}
+			let hadM365 = false
+			try {
+				hadM365 = clearStoredM365Credential()
+			} catch (error) {
+				failures.push(
+					`${m365CredentialPath()}: ${error instanceof Error ? error.message : String(error)}`,
+				)
+			}
 			try {
 				clearStoredGoogleApiKey()
 			} catch (error) {
@@ -468,7 +621,7 @@ export const logoutCommand: CommandDef = {
 						: `${describeAllCredentialsLogout(
 								path,
 								googleApiKeyPath(),
-								hadSubscription || hadCodex || hadGoogleKey || hadKeys,
+								hadSubscription || hadCodex || hadGoogleKey || hadKeys || hadM365,
 								apiKeysPath(),
 							)}${desktopNote()}`,
 			})
@@ -496,7 +649,16 @@ export const logoutCommand: CommandDef = {
 }
 
 export type ProviderSignInFlow =
-	| { kind: 'url'; url: string; complete: (code: string) => Promise<Pick<LoginOutcome, 'ok'>> }
+	| {
+			kind: 'url'
+			url: string
+			complete: (code: string) => Promise<{ ok: boolean; reason?: string }>
+			/**
+			 * The reasons `complete` returns are fixed sentences that carry no credential, so the
+			 * host may show them. Without this, a failure is reported in the host's own words.
+			 */
+			plainReasons?: true
+	  }
 	| {
 			kind: 'device-code'
 			url: string
@@ -506,12 +668,22 @@ export type ProviderSignInFlow =
 
 const SUBSCRIPTION_ID = 'anthropic'
 const DEVICE_ID = 'codex'
+const M365_ID = 'm365copilot'
 
 /** Account flows usable by a surface that owns browser launch and cancellation. */
 export const providerSignInDrivers = {
 	[SUBSCRIPTION_ID]: async (signal: AbortSignal): Promise<ProviderSignInFlow> => {
 		const login = await beginSubscriptionLogin({ signal })
 		return { kind: 'url', url: login.url, complete: login.completeWithPastedCode }
+	},
+	[M365_ID]: async (signal: AbortSignal): Promise<ProviderSignInFlow> => {
+		const login = beginM365Login({ signal })
+		return {
+			kind: 'url',
+			url: login.url,
+			complete: login.completeWithAddress,
+			plainReasons: true,
+		}
 	},
 	[DEVICE_ID]: async (signal: AbortSignal): Promise<ProviderSignInFlow> => {
 		const login = await beginCodexDeviceLogin({ signal })
@@ -521,5 +693,12 @@ export const providerSignInDrivers = {
 			code: login.userCode,
 			wait: login.waitForCompletion,
 		}
+	},
+}
+
+/** Providers whose own sign-in can be removed from a surface that owns no terminal. */
+export const providerSignOutDrivers: Readonly<Record<string, () => void>> = {
+	[M365_ID]: () => {
+		clearStoredM365Credential()
 	},
 }

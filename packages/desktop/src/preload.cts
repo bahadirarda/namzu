@@ -265,6 +265,7 @@ const api: DesktopApi = {
 	providerConnections: () => invoke('providerConnections'),
 	saveProviderKey: (provider, apiKey) => invoke('saveProviderKey', provider, apiKey),
 	removeProviderKey: (provider) => invoke('removeProviderKey', provider),
+	signOutProvider: (provider) => invoke('signOutProvider', provider),
 	testProvider: (provider) => invoke('testProvider', provider),
 	palModels: (provider) => invoke('palModels', provider),
 	createPal: (input) => invoke('createPal', input),

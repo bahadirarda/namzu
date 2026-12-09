@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type ProviderSignInFlow, providerSignInDrivers } from './login.js'
+import { type ProviderSignInFlow, providerSignInDrivers, providerSignOutDrivers } from './login.js'
 
 type Status =
 	| { state: 'pending' | 'connected' }
@@ -13,6 +13,8 @@ interface Attempt {
 	status: Status
 	flow?: ProviderSignInFlow
 	completing?: boolean
+	/** The provider's own words for a refusal, when its flow declared them safe to show. */
+	reason?: string
 }
 
 class SignInError extends Error {
@@ -44,6 +46,7 @@ export function createProviderSignInMethods(
 	drivers: Readonly<
 		Record<string, (signal: AbortSignal) => Promise<ProviderSignInFlow>>
 	> = providerSignInDrivers,
+	signOuts: Readonly<Record<string, () => void>> = providerSignOutDrivers,
 ) {
 	// Only the most recent attempt for each supported provider is retained by this host.
 	const attempts = new Map<string, Attempt>()
@@ -66,11 +69,20 @@ export function createProviderSignInMethods(
 		if (Date.now() >= attempt.expiresAt) expire(attempt)
 		return attempt
 	}
-	const finish = async (attempt: Attempt, exchange: () => Promise<{ ok: boolean }>) => {
+	const finish = async (
+		attempt: Attempt,
+		exchange: () => Promise<{ ok: boolean; reason?: string }>,
+		plainReasons = false,
+	) => {
 		attempt.completing = true
 		try {
-			if ((await exchange()).ok) {
+			const result = await exchange()
+			if (result.ok) {
 				settle(attempt, { state: 'connected' })
+				return
+			}
+			if (plainReasons && typeof result.reason === 'string' && result.reason.length <= 400) {
+				settle(attempt, { state: 'failed', reason: result.reason })
 				return
 			}
 		} catch {
@@ -131,6 +143,21 @@ export function createProviderSignInMethods(
 		},
 		'namzu/providers/signin/status': (params: Record<string, unknown>) =>
 			owned(fields(params, 'attemptId')[0]).status,
+		'namzu/providers/signin/signout': (params: Record<string, unknown>) => {
+			const [provider] = fields(params, 'providerId')
+			const signOut = provider && Object.hasOwn(signOuts, provider) ? signOuts[provider] : undefined
+			if (!provider || !signOut)
+				throw new SignInError(
+					'unsupported-provider-signout',
+					'This provider has no sign-in to remove here.',
+				)
+			try {
+				signOut()
+			} catch {
+				throw new SignInError('signout-failed', 'Could not sign out. Try again.')
+			}
+			return { signedOut: true }
+		},
 		'namzu/providers/signin/cancel': (params: Record<string, unknown>) => {
 			const attempt = owned(fields(params, 'attemptId')[0])
 			settle(attempt, { state: 'cancelled', reason: 'Sign-in was cancelled.' })
@@ -145,7 +172,7 @@ export function createProviderSignInMethods(
 					'signin-code-unavailable',
 					'This sign-in is no longer waiting for a code.',
 				)
-			void finish(attempt, () => flow.complete(code))
+			void finish(attempt, () => flow.complete(code), flow.plainReasons === true)
 			return attempt.status
 		},
 	}

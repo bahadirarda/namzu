@@ -127,7 +127,7 @@ export function googleApiKeyPath(home?: string): string {
  * asks about several files that usually do not exist. A file that exists is
  * still proved, directory first, before it is opened.
  */
-function credentialEntryAbsent(path: string): boolean {
+export function credentialEntryAbsent(path: string): boolean {
 	try {
 		lstatSync(path)
 		return false
@@ -712,7 +712,7 @@ function writeCredentialDocumentUnlocked(
  * would refuse every write; the file's protection is the Windows profile's access list,
  * which the temp file inherits from the directory the Windows side made private.
  */
-function writeCredentialBodyUnlocked(
+export function writeCredentialBodyUnlocked(
 	body: string,
 	path: string,
 	pairedWindowsStore = false,
@@ -864,7 +864,7 @@ export function sameCodexCredential(
  * owner's lock and admit two writers. A present lock is a refusal until an
  * operator proves no process owns the store and removes it.
  */
-function withCredentialStoreLock<T>(path: string, operation: () => T): T {
+export function withCredentialStoreLock<T>(path: string, operation: () => T): T {
 	protectCredentialParentOnWindows(path)
 	const lockPath = `${path}.lock`
 	const token = `${process.pid}:${Date.now()}:${randomBytes(12).toString('hex')}`
@@ -890,7 +890,7 @@ function withCredentialStoreLock<T>(path: string, operation: () => T): T {
 }
 
 /** Protect the directory before opening any child of it on Windows. */
-function protectCredentialParentOnWindows(path: string): void {
+export function protectCredentialParentOnWindows(path: string): void {
 	if (platform() !== 'win32') return
 	// Windows grants access when a handle is opened. Tightening an empty temp
 	// later cannot revoke another account's already-open handle. The parent
