@@ -80,9 +80,9 @@ describe('a run in the registry, with a spawn the test controls', () => {
 		await until(registry, () => waiting.length === 3)
 		const running = registry.get('wtest0001')
 		expect(running?.agents.map((a) => [a.label, a.status, a.viewId])).toEqual([
-			['scan:1', 'running', 'row-1'],
-			['scan:2', 'running', 'row-2'],
-			['scan:3', 'running', 'row-3'],
+			['scan:a', 'running', 'row-1'],
+			['scan:b', 'running', 'row-2'],
+			['scan:c', 'running', 'row-3'],
 		])
 		await until(registry, () => registry.get('wtest0001')?.agents[0]?.lastTool === 'Read(a.ts)')
 		expect(registry.agentOf('row-2')).toEqual({ runId: 'wtest0001', index: 2 })

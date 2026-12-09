@@ -154,6 +154,7 @@ describe('the wording rules the model reads', () => {
 			'at most 80 characters',
 			'one plain line',
 			'no method words',
+			'under 90 characters',
 			'at most 500',
 			'one entry per stage',
 			'one or two capitalised words',
@@ -161,7 +162,7 @@ describe('the wording rules the model reads', () => {
 			'case is ignored when matching',
 			'at most 300',
 			'kind:target under 40 characters',
-			'first 60 characters of the prompt',
+			"the prompt's first words",
 			'short facts with counts',
 			'left out whenever the script capped something',
 		]) {

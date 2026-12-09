@@ -92,4 +92,30 @@ describe('the row of a workflow call that waits for its yes', () => {
 			await session.close()
 		}
 	})
+
+	it('cuts a long summary at a word', async () => {
+		const session = await open()
+		try {
+			const long =
+				'Run three parallel helpers (one per file) to read and return a one-line review for each provided file in the project'
+			const row = queuedToolRow(
+				{
+					id: 'w1',
+					name: 'workflow',
+					input: { script: SCRIPT, description: long },
+					isDestructive: false,
+				} as never,
+				undefined,
+				session.presenter,
+				cwd,
+				0,
+			)
+			const label = row?.label ?? ''
+			expect(label.length).toBeLessThanOrEqual('Workflow()'.length + 100)
+			expect(label.endsWith('…)')).toBe(true)
+			expect(label).not.toMatch(/\s…\)$/u)
+		} finally {
+			await session.close()
+		}
+	})
 })

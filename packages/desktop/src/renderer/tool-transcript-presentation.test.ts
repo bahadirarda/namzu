@@ -601,6 +601,31 @@ describe('a generated image', () => {
 	})
 })
 
+it('keeps the task name on a running subagent row after the engine reports progress under the tool name', () => {
+	let thread = start({ kind: 'generic', label: 'Review a.ts' }, 'Agent')
+	for (const message of ['Starting delegated work', 'Running read', 'Writing a reply']) {
+		thread = applyEvent(thread, {
+			kind: 'update',
+			sessionId: 'session',
+			projectId: 'project',
+			update: {
+				kind: 'tool_call',
+				toolCallId: 'call',
+				title: 'Agent',
+				status: 'pending',
+				view: { kind: 'generic', label: 'Agent' },
+				childSessionId: 'child',
+				childStatus: 'running',
+				progress: { message },
+			},
+		})
+		expect(toolTranscriptPresentation(thread, key)).toMatchObject({
+			kind: 'delegate',
+			label: 'Running subagent Review a.ts',
+		})
+	}
+})
+
 it('labels a delegated child while waiting and after it stops', () => {
 	const view = { kind: 'generic', label: 'Çalışma 🧪 東京' } as const
 	const thread = start(view, 'Agent')
