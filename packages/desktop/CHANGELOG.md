@@ -1,5 +1,12 @@
 # @namzu/desktop
 
+## 0.8.92
+
+### Patch Changes
+
+- Updated dependencies [ff740b8]
+  - @namzu/sdk@88.1.1
+
 ## 0.8.91
 
 ### Patch Changes
