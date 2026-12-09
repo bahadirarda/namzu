@@ -5,9 +5,34 @@ import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
  * The environment a Pal computer needs from Desktop. On Windows the computer runs on the Linux
  * container support Windows ships, unless the person already chose an engine; when the installer
  * carried the Pal computer's manifest, the runtime is told where it is (the archive it names is
- * downloaded on first use, or lies beside it in an older installer). Off Windows nothing is set, so Docker
+ * downloaded on first use, or lies beside it in an older installer). A folder inherited from another
+ * version of this install (an update hand-over passed it on) is replaced by this version's own; a
+ * person's own value, outside this install, stays. Off Windows nothing is set, so Docker
  * stays the default and today's help stays as it is.
  */
+/** `<install>\\app-<version>` of a path, split into the install folder and the version folder. */
+function appFolderOf(path: string): { install: string; app: string } | undefined {
+	const match = /^(.*?)[\\/](app-[^\\/]+)(?:[\\/]|$)/i.exec(path)
+	if (!match) return undefined
+	return { install: (match[1] ?? '').toLowerCase(), app: (match[2] ?? '').toLowerCase() }
+}
+
+/**
+ * Whether `inherited` points into another version's folder of the install this app runs from. An
+ * app started by an update hand-over inherits its parent's environment, and the parent's image
+ * folder (and the image the release then dropped) is not this version's.
+ */
+export function isOtherVersionFolder(inherited: string, resourcesPath: string): boolean {
+	const own = appFolderOf(resourcesPath)
+	const theirs = appFolderOf(inherited)
+	return (
+		own !== undefined &&
+		theirs !== undefined &&
+		own.install === theirs.install &&
+		own.app !== theirs.app
+	)
+}
+
 export function palComputerEnvironment(options: {
 	platform: NodeJS.Platform
 	env: NodeJS.ProcessEnv
@@ -21,7 +46,8 @@ export function palComputerEnvironment(options: {
 	const folder = join(options.resourcesPath, 'pal-computer')
 	if (
 		engine === 'wslc' &&
-		options.env.NAMZU_PAL_COMPUTER_BUNDLE === undefined &&
+		(options.env.NAMZU_PAL_COMPUTER_BUNDLE === undefined ||
+			isOtherVersionFolder(options.env.NAMZU_PAL_COMPUTER_BUNDLE, options.resourcesPath)) &&
 		options.exists(join(folder, 'manifest.json'))
 	)
 		added.NAMZU_PAL_COMPUTER_BUNDLE = folder

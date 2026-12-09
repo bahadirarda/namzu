@@ -233,6 +233,7 @@ export type WslcSetupFailureCode =
 	| 'wsl-install-failed'
 	| 'image-download-failed'
 	| 'image-download-corrupt'
+	| 'image-download-gone'
 	| 'image-corrupt'
 	| 'image-load-failed'
 	| 'image-mismatch'
@@ -424,7 +425,7 @@ export type DownloadPalImage = (options: {
 	| { readonly outcome: 'ok'; readonly path: string }
 	| {
 			readonly outcome: 'failed'
-			readonly code: 'image-download-failed' | 'image-download-corrupt'
+			readonly code: 'image-download-failed' | 'image-download-corrupt' | 'image-download-gone'
 			readonly detail?: string
 	  }
 >

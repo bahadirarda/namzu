@@ -314,6 +314,37 @@ try {
 	if ($entry.Count -ne 1) { throw ('expected one per-user uninstall entry named Namzu, found {0}' -f $entry.Count) }
 	Log ('installed to {0}' -f $installDir)
 
+	# The Pal computer image the installed app names must still be downloadable from the update feed:
+	# an app a few versions behind sets its Pal computer up from this archive, so a release that
+	# dropped it leaves that app with a 404. The installer of this run may carry no manifest (the
+	# stage job leaves it out); then there is nothing to check and the log says so. No WSL is needed:
+	# one byte is requested with a Range header.
+	$palManifest = Join-Path $appDir 'resources\pal-computer\manifest.json'
+	if (Test-Path -LiteralPath $palManifest) {
+		$palFile = [string](Get-Content -Raw -LiteralPath $palManifest | ConvertFrom-Json).file
+		if ($palFile -notmatch '^namzu-local-computer-[A-Za-z0-9._-]+\.tar\.zst$') { throw ('the Pal computer manifest names an unexpected archive: ' + $palFile) }
+		$palUrl = 'https://github.com/bahadirarda/namzu/releases/download/desktop-latest/' + $palFile
+		$palStatus = 0
+		for ($try = 1; $try -le 3 -and $palStatus -ne 200 -and $palStatus -ne 206; $try++) {
+			try {
+				$palRequest = [Net.HttpWebRequest]::Create($palUrl)
+				$palRequest.Method = 'GET'
+				$palRequest.AddRange(0, 0)
+				$palResponse = $palRequest.GetResponse()
+				$palStatus = [int]$palResponse.StatusCode
+				$palResponse.Close()
+			} catch [Net.WebException] {
+				$palStatus = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+				if ($palStatus -eq 404) { break }
+				Start-Sleep -Seconds (5 * $try)
+			}
+		}
+		if ($palStatus -ne 200 -and $palStatus -ne 206) { throw ('the Pal computer archive {0} the installed app names is not downloadable from the update feed (status {1})' -f $palFile, $palStatus) }
+		Log ('Pal computer archive {0} is downloadable (status {1})' -f $palFile, $palStatus)
+	} else {
+		Log 'the installer carries no Pal computer manifest; the archive check is skipped'
+	}
+
 	# The document runtime the installer packs runs on a machine that has nothing else: the installed
 	# interpreter, started with an empty environment (no PATH, no Python of the machine's own), imports
 	# every document library, and a pip install into it is refused with the plain message.
