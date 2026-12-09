@@ -117,7 +117,7 @@ export function powershellToolDescription(
 		powershellEditionBlock(edition),
 		COMMON_RULES,
 		tools,
-		`Fill in \`description\` on every call. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground wait of ${LONG_SLEEP_SECONDS} seconds or more is blocked. ${COMMAND_HAS_NO_INPUT}`,
+		`Fill in \`description\` on every call of this tool only. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground wait of ${LONG_SLEEP_SECONDS} seconds or more is blocked. ${COMMAND_HAS_NO_INPUT}`,
 	].join(' ')
 }
 
