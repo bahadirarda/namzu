@@ -151,6 +151,7 @@ describe('the typed setting description', () => {
 			'telemetry.otlp.endpoint': 'next-start',
 			modelCatalogueRefresh: 'next-start',
 			shareDesktopSignIn: 'next-start',
+			credentialStore: 'next-start',
 			routing: 'next-start',
 			format: 'next-start',
 			model: 'next-start',

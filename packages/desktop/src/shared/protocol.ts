@@ -679,6 +679,12 @@ export interface ProviderConnectionView {
 	route?: 'sign-in' | 'proxy'
 	/** The WSL distribution whose sign-in is in use (Windows only). */
 	fromWsl?: string
+	/**
+	 * Only a sign-in or key Namzu keeps itself: where it lives, in words ("plain file, owner-only
+	 * (<path>)"). Absent from an older engine, and for an environment variable or a session another
+	 * program keeps; the row then has no line. Never a secret.
+	 */
+	storedIn?: string
 	/** Stopped WSL distributions that may hold a sign-in (Windows only); not started or read. */
 	wslStopped?: string[]
 }

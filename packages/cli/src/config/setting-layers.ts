@@ -18,6 +18,10 @@ import { resolveAutoCompactWindowSetting } from '@namzu/sdk'
 import { parseAutoCompactPercent } from '../integrations/compaction/auto-compact-switch.js'
 
 import { readSwitch } from '../integrations/auto-update/policy.js'
+import {
+	CREDENTIAL_STORE_ENV,
+	parseCredentialStoreChoice,
+} from '../integrations/credentials/mode.js'
 import { fullscreenFromEnv } from '../tui/fullscreen/mode.js'
 import { MANAGED_CONFIG_PATH, projectLayerHolds } from './load.js'
 import { positiveTokenCount } from './model-environment.js'
@@ -93,6 +97,10 @@ export const ENVIRONMENT_BINDINGS: Readonly<Record<string, EnvBinding>> = {
 	shareDesktopSignIn: {
 		variable: 'NAMZU_SHARE_DESKTOP_SIGNIN',
 		read: loaderSwitch,
+	},
+	credentialStore: {
+		variable: CREDENTIAL_STORE_ENV,
+		read: (raw) => parseCredentialStoreChoice(raw),
 	},
 	'updates.auto': {
 		variable: 'NAMZU_AUTO_UPDATE',

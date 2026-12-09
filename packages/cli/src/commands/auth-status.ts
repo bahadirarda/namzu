@@ -8,6 +8,11 @@
  * says where the credential comes from in words, never what it contains.
  */
 
+import {
+	PLAIN_FILE_NOTE,
+	STORAGE_OFF_NOTE,
+	storedInForSource,
+} from '../integrations/credentials/index.js'
 import { hasApiCredential } from '../integrations/providers/access.js'
 import type { DetectedProvider, DetectionSource } from '../integrations/providers/discover.js'
 import { EXPIRED_GOOGLE_SESSION_HINT } from '../integrations/providers/gemini-credentials.js'
@@ -23,6 +28,11 @@ export interface AuthStatusRow {
 	readonly account: string
 	readonly kind: AuthKind
 	readonly state: AuthState
+	/**
+	 * Only a sign-in or key Namzu itself stores: where it lives, in words ("plain file, owner-only
+	 * (<path>)"). Absent for an environment variable or a session another program keeps. Never a secret.
+	 */
+	readonly storedIn?: string
 }
 
 const KIND_TEXT: Record<AuthKind, string> = {
@@ -84,12 +94,14 @@ export function authStatusRows(
 					expiresAt !== undefined &&
 					expiresAt <= now &&
 					!refreshes
+		const storedIn = storedInForSource(d.source)
 		rows.push({
 			provider: d.entry.id,
 			label: d.entry.label,
 			account: primary.account,
 			kind: primary.kind,
 			state: expired ? 'expired' : 'usable',
+			...(storedIn !== undefined ? { storedIn } : {}),
 		})
 		// Discovery records the health of borrowed Google sessions even when an
 		// API key takes precedence. Other alternate sign-ins have no expiry data.
@@ -97,24 +109,41 @@ export function authStatusRows(
 			const described = describeSource(alt)
 			if (described === null || (described.kind === 'subscription' && alt.kind !== 'gemini-file'))
 				continue
+			const altStoredIn = storedInForSource(alt)
 			rows.push({
 				provider: d.entry.id,
 				label: d.entry.label,
 				account: described.account,
 				kind: described.kind,
 				state: alt.kind === 'gemini-file' && alt.expired ? 'expired' : 'usable',
+				...(altStoredIn !== undefined ? { storedIn: altStoredIn } : {}),
 			})
 		}
 	}
 	return rows
 }
 
-export function renderAuthStatus(rows: readonly AuthStatusRow[], columns = 84): string {
+export interface RenderAuthStatusOptions {
+	/** Credential storage is off (`NAMZU_CREDENTIAL_STORE=none`): say so, and that nothing is read from disk. */
+	readonly storageOff?: boolean
+}
+
+export function renderAuthStatus(
+	rows: readonly AuthStatusRow[],
+	columns = 84,
+	options: RenderAuthStatusOptions = {},
+): string {
+	const storageNote = options.storageOff
+		? wrapChoiceText(`Note: ${STORAGE_OFF_NOTE}`, columns)
+		: undefined
 	if (rows.length === 0) {
-		return wrapChoiceText(
-			'No credentials found. Sign in with `namzu auth login claude` or `namzu auth login codex`, or set an API key such as ANTHROPIC_API_KEY.',
-			columns,
-		).join('\n')
+		return [
+			...wrapChoiceText(
+				'No credentials found. Sign in with `namzu auth login claude` or `namzu auth login codex`, or set an API key such as ANTHROPIC_API_KEY.',
+				columns,
+			),
+			...(storageNote ? ['', ...storageNote] : []),
+		].join('\n')
 	}
 	const lines = ['Credentials:']
 	const providerWidth = Math.min(12, Math.max(1, Math.floor((columns - 12) / 4)))
@@ -122,6 +151,15 @@ export function renderAuthStatus(rows: readonly AuthStatusRow[], columns = 84): 
 	const accountWidth = Math.min(38, Math.max(1, columns - 12 - providerWidth - kindWidth))
 	const pad = (value: string, width: number) =>
 		value + ' '.repeat(width - choiceDisplayWidth(value))
+	const pushStoredIn = (row: AuthStatusRow) => {
+		if (row.storedIn === undefined) return
+		const indent = columns < 20 ? '' : '    '
+		for (const [index, text] of wrapChoiceText(
+			`stored in: ${row.storedIn}`,
+			Math.max(1, columns - indent.length),
+		).entries())
+			lines.push(`${index === 0 ? indent : `${indent}  `}${text}`.trimEnd())
+	}
 	for (const row of rows) {
 		if (columns < 20) {
 			lines.push(
@@ -130,6 +168,7 @@ export function renderAuthStatus(rows: readonly AuthStatusRow[], columns = 84): 
 					columns,
 				),
 			)
+			pushStoredIn(row)
 			continue
 		}
 		const providers = wrapChoiceText(row.provider, providerWidth)
@@ -141,7 +180,12 @@ export function renderAuthStatus(rows: readonly AuthStatusRow[], columns = 84): 
 				`  ${pad(providers[line] ?? '', providerWidth)} ${pad(kinds[line] ?? '', kindWidth)} ${pad(accounts[line] ?? '', accountWidth)} ${line === 0 ? row.state : ''}`.trimEnd(),
 			)
 		}
+		pushStoredIn(row)
 	}
+	if (rows.some((row) => row.storedIn !== undefined)) {
+		lines.push('', ...wrapChoiceText(PLAIN_FILE_NOTE, columns))
+	}
+	if (storageNote) lines.push('', ...storageNote)
 	if (rows.some((row) => row.provider === 'google' && row.state === 'expired')) {
 		lines.push(
 			'',

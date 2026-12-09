@@ -204,6 +204,16 @@ export const customEndpointOutcome: Record<CustomEndpointCheck, string> = {
 }
 
 /**
+ * "Stored in: plain file, owner-only (<path>)" for a sign-in or key Namzu keeps itself. An engine
+ * that does not send the field, and a connection that is an environment variable or another
+ * program's session, have no such line.
+ */
+export function storedInLine(row: ProviderConnectionView): string | undefined {
+	const where = row.storedIn?.trim()
+	return where ? `Stored in: ${where}` : undefined
+}
+
+/**
  * Said for a provider with no sign-in when a stopped WSL distribution might hold one. Namzu does
  * not start a distribution to look, so this only points at it.
  */

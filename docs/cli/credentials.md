@@ -304,6 +304,51 @@ meanwhile is taken as it stands and never overwritten.
 Not covered: the reverse direction (Desktop reading the WSL home) and a Windows
 `NAMZU_HOME` that differs from `%USERPROFILE%\.namzu`.
 
+## Where sign-ins are stored
+
+Every sign-in and key Namzu stores itself goes through one small interface, the credential vault
+(`packages/cli/src/integrations/credentials/`). The vault holds entries of six kinds: the Claude and
+Codex subscription sign-ins, the Microsoft 365 Copilot sign-in, a typed API key (by provider), the
+Google key, and one tool server's sign-in (by address). A caller asks the vault to get, put,
+remove, swap or list an entry and to say where it lives; it never opens a file for that itself, and a test
+(`credentials/entry-points.test.ts`) fails when a caller reads one of the stores behind the vault directly.
+
+This build has one place to keep them, the plain owner-only file, and one way to keep nothing:
+
+| Choice | What it does |
+|---|---|
+| `auto` (the default) | Namzu picks. In this build that is the plain file. |
+| `file` | The plain file, chosen on purpose. |
+| `none` | Nothing is stored and nothing stored is read. |
+
+Set it with the `NAMZU_CREDENTIAL_STORE` variable or the `credentialStore` setting (Desktop: **Settings,
+Models, Where sign-ins are kept**). The variable wins over the setting. A value that is not one of the three
+words is refused at start-up with a plain message. The setting is read before any project is trusted, so a
+project file does not decide where your sign-ins go.
+
+**The plain file.** Each entry is the same file as before, at the same path, under the same lock and
+proved private the same way: `credentials.json` (the Claude and Codex sign-ins), `secrets/m365-credential.json`,
+`api-keys.json`, `gemini-api-key.json` and `mcp-oauth/<hash>.json`, in the Namzu home. Older builds read the
+same files. The file is plain text: it is not encrypted, and only your account can open it (mode `0600` in a
+`0700` folder, or an access list that names only your account on Windows). Nothing here protects a sign-in
+from other programs that run as you.
+
+**Storage off (`none`).** Reads find nothing, so a credential can only come from an environment variable
+such as `ANTHROPIC_API_KEY`: a CI job or a shared machine leaves nothing behind. A sign-in that finishes says so in plain
+words ("Signed in, but it was not stored because credential storage is turned off ...") and keeps nothing. A
+refresh stores nothing, and signing out does not touch files an earlier run left on disk: they are neither
+read nor deleted. This covers what the vault holds, listed above. It does not cover keys added with `/auth`
+(those are accounts in `accounts.json`, and are not read when storage is off), nor sessions other programs
+keep (Claude Code, Codex, Google's own sign-in tool, OpenCode): those are not Namzu's store, and Namzu still finds them.
+
+**Saying where a sign-in lives.** `namzu auth status` prints a `stored in:` line under each sign-in or key Namzu
+stores, such as `stored in: plain file, owner-only (/home/ada/.namzu/credentials.json)`, and ends with one note that this
+build keeps sign-ins in a plain file only your account can open. A sign-in read in place from Namzu
+Desktop's file on Windows says so. An environment variable or another program's session has no line, since
+Namzu does not store it. With storage off the status ends with a note that says so. In Desktop, Settings,
+Models shows the same words as a **Stored in:** line under a connected row. An older engine does not send it,
+and the row then has no line.
+
 ## Private local storage
 
 Namzu-owned sign-ins live in `credentials.json` under the application home
