@@ -199,7 +199,11 @@ export function writeStoredM365Credential(credential: StoredM365Credential, home
 		writeCredentialBodyUnlocked(body(credential), path),
 	)
 	// The new sign-in replaces any old one; the file an earlier build left in the home goes.
-	rmSync(legacyM365CredentialPath(home), { force: true })
+	try {
+		rmSync(legacyM365CredentialPath(home), { force: true })
+	} catch {
+		// The new sign-in is stored; a leftover that cannot be removed now is dropped on a later read.
+	}
 	return stored
 }
 

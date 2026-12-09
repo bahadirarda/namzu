@@ -316,8 +316,8 @@ so an older Namzu that rewrites `credentials.json` cannot erase it. The `secrets
 purpose: on Windows, proving a folder private changes its access list and Windows pushes that change
 through everything below it, which on a home with many sessions can outlast the ten seconds each helper
 is given. That proof therefore never runs over the whole home for this sign-in. The other stores in
-the home itself (`credentials.json`, `api-keys.json`, `gemini-api-key.json`, `accounts.json`) still prove
-the home, because an older Namzu reads them there.
+the home itself (`credentials.json`, `api-keys.json`, `gemini-api-key.json`) still prove the home,
+because an older Namzu reads them there.
 
 A Google API key pasted into the provider picker lives in the separate
 `gemini-api-key.json` in that application home. It is created through the same
