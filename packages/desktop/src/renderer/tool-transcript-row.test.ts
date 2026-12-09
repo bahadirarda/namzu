@@ -102,7 +102,7 @@ it('opens a failed command as the command, its exit code in red, then its output
 		},
 		'Create text and Word files',
 	)
-	expect(html.replace(/<[^>]+>/g, '')).toContain('Create text and Word files')
+	expect(html.replace(/<[^>]+>/g, '')).toContain('Created text and Word files')
 	expect(html).toContain('data-command-input')
 	expect(html).toContain('data-exit-code="1"')
 	expect(html).toContain('UnicodeEncodeError')

@@ -4,6 +4,7 @@ import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type { ProjectedToolCall, ThreadState } from '../shared/projection.js'
 import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
+import { inflectCommandTitle } from './command-title.js'
 import type { ShellCellData } from './shell-cell.js'
 import { humanBytes } from './tool-output.js'
 import { baseName } from './turn-changes.js'
@@ -581,7 +582,14 @@ function commandRow(
 	// the command, because that is what the person is deciding on.
 	const named =
 		finished || state === 'running' || stopped
-			? clip(description?.replace(/\s+/g, ' ').trim() ?? '', 120)
+			? clip(
+					inflectCommandTitle(
+						description?.replace(/\s+/g, ' ').trim() ?? '',
+						// A stopped step is neither: the order stays as written.
+						stopped ? 'infinitive' : finished ? 'done' : 'running',
+					),
+					120,
+				)
 			: ''
 	// Without a name from the model the headline is a plain verb; the command itself is in the opened
 	// step and the tooltip. Only a request waiting for an answer shows it, because that is what is decided on.
