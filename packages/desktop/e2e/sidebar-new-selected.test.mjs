@@ -5,7 +5,6 @@
 // Scripted model, no paid call, no owner data.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/sidebar-new-selected.test.mjs
 // Pictures: SIDEBAR_NEW_SHOTS=<folder> writes the sidebar crops and the window per step.
-import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
@@ -43,9 +42,13 @@ const marked = (w) =>
 
 async function expectMarked(w, label, step, tag) {
 	await reachSidebar(w);
-	await expect.poll(() => marked(w), { timeout: T, message: step }).toHaveLength(1);
-	const rows = await marked(w);
-	assert.match(rows[0], label, `${step}: the marked row`);
+	// The old row stays marked for a moment after a click, so wait for the right row, not just one row.
+	await expect
+		.poll(async () => {
+			const rows = await marked(w);
+			return rows.length === 1 && label.test(rows[0]) ? "ok" : `marked rows: ${JSON.stringify(rows)}`;
+		}, { timeout: T, message: `${step}: exactly one marked row matching ${label}` })
+		.toBe("ok");
 	if (SHOTS) {
 		// A drawer has finished sliding in before it is photographed.
 		await w.page.evaluate(() =>
