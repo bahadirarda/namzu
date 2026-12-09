@@ -133,6 +133,11 @@ export interface AutoReviewRequest {
 	 * this review only.
 	 */
 	readonly gitStatus?: string
+	/**
+	 * Why the call reached review when the kernel knows (`ToolCallSummary.authorization.askReason`),
+	 * shown to the judge as a hint about what to look at, never as a verdict.
+	 */
+	readonly askReason?: string
 	readonly signal?: AbortSignal
 }
 
@@ -463,6 +468,7 @@ export function createAutoReviewClassifier(
 		})
 		const launched = renderLaunchedScripts(request.scripts ?? [])
 		const workingTree =
+			renderAskReason(request.askReason) +
 			renderGitStatus(request.gitStatus) +
 			(projected.text.startsWith('[powershell ') ? POWERSHELL_HAZARDS : '')
 		if (renderedLength(lines) + action.length + launched.length + workingTree.length > maxChars) {
@@ -586,4 +592,11 @@ export function createAutoReviewClassifier(
 			noVerdict = 0
 		},
 	}
+}
+
+/** The kernel's own note on why a call reached review, as a block after the action. */
+function renderAskReason(reason: string | undefined): string {
+	if (reason === undefined || reason.trim() === '') return ''
+	const flat = reason.replace(/\s+/g, ' ').replace(/<(?=[/A-Za-z!?])/g, '\\u003c')
+	return `\n\nWhy this call was sent for review (the kernel's note, not a verdict):\n${flat.slice(0, 400)}\n`
 }

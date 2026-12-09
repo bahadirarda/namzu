@@ -2406,7 +2406,8 @@ export async function createSubagentRuntime(
 			properties: {
 				description: {
 					type: 'string',
-					description: 'A short (3-5 word) description of the task.',
+					description:
+						'A short (3-5 word) description of the task, verb first, in the language the person writes in: "Review auth tests". It is the row title; no ids, paths or prompt text.',
 				},
 				prompt: {
 					type: 'string',
@@ -2417,7 +2418,7 @@ export async function createSubagentRuntime(
 					type: 'string',
 					maxLength: 64,
 					description:
-						'Name for the agent. Makes it addressable by send_message, wait_for_task and stop_task in place of its task ID. Letters, digits, underscores and hyphens; not "main", "user" or "system". A later agent given the same name takes it over.',
+						'Name for the agent, a short role such as "reviewer" or "docs-check". Makes it addressable by send_message, wait_for_task and stop_task in place of its task ID. Letters, digits, underscores and hyphens; not "main", "user" or "system". A later agent given the same name takes it over.',
 				},
 				run_in_background: {
 					type: 'boolean',
@@ -2492,13 +2493,13 @@ export async function createSubagentRuntime(
 					type: 'string',
 					maxLength: MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS,
 					description:
-						'Optional short workflow label shared by related delegated tasks (for example, "Release audit").',
+						'Optional short workflow label shared by related delegated tasks: two or three words, in the person\'s language (for example, "Release audit").',
 				},
 				phase: {
 					type: 'string',
 					maxLength: MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS,
 					description:
-						'Optional workflow phase shown in the agent cockpit (for example, "Research" or "Verify").',
+						'Optional workflow phase shown in the agent cockpit: one or two words for what its agents do (for example, "Research" or "Verify"); the same word for the same job each time.',
 				},
 				phase_order: {
 					type: 'integer',

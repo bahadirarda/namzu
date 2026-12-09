@@ -60,7 +60,7 @@ import { dataImageResult } from './data-image-output.js'
 import { bareRepositoryHint, commandNotFoundHint, judgeExit } from './exit-semantics.js'
 import { interactiveGitNote } from './git-interactive.js'
 import { jsonStringEscapes } from './json-string-hint.js'
-import { DROPPED_CD_NOTICE, withoutCdToCurrent } from './leading-cd.js'
+import { CD_ELSEWHERE_NOTICE, DROPPED_CD_NOTICE, usesCd, withoutCdToCurrent } from './leading-cd.js'
 import { bundledToolDirectories } from './ripgrep.js'
 import { broadSearchNote } from './search-root-note.js'
 import { modelShellText } from './shell-model-text.js'
@@ -935,10 +935,10 @@ export const HELD_OUTPUT_GRACE_MS = 1500
 // path in its own spelling, and turning that back into a Windows one is not done), so the
 // description does not promise it there: each call starts in the session folder.
 const CWD_CARRIED =
-	'The working directory persists between calls, but shell state does not. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. A call starts where the last `cd` left the shell, so never `cd` to the folder you are in, and never put `cd <folder> &&` before git: the compound asks for approval.'
+	'The working directory persists between calls, but shell state does not. Keep it by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks, and never `cd` to the folder you are in. A `cd <folder> &&` before git, a write or a build makes the call need approval.'
 
 const CWD_NOT_CARRIED =
-	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. Never put `cd <folder> &&` before git: the compound asks for approval."
+	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. A `cd <folder> &&` before git, a write or a build makes the call need approval."
 
 const WAIT_POSIX = 'use monitor with an until-loop (`until <check>; do sleep 2; done`)'
 const WAIT_CMD =
@@ -1393,7 +1393,14 @@ const BashToolBase = defineTool({
 							goneDirectory.directory,
 							goneDirectory.redirected,
 						)
-			const dropped = stripped?.dropped === true ? DROPPED_CD_NOTICE : undefined
+			// A `cd` that stays is the model's own move: the result points at `workdir` and absolute
+			// paths. Nothing is asked or refused because of it.
+			const dropped =
+				stripped?.dropped === true
+					? DROPPED_CD_NOTICE
+					: context.sandbox === undefined && usesCd(input.command)
+						? CD_ELSEWHERE_NOTICE
+						: undefined
 			if (cwdFile === undefined) return [gone, dropped].filter(Boolean).join('\n') || undefined
 			settled = true
 			const reset = await recordDirectory(

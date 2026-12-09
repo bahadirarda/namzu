@@ -182,14 +182,25 @@ function toolName(label: string | undefined): {
 	return open > 0 ? { name: label.slice(0, open), summary: label } : { name: label, summary: label }
 }
 
+/** The longest summary a call row shows; a longer one is cut at a word. */
+const CALL_SUMMARY_MAX_CHARS = 100
+
+function shortLine(text: string): string {
+	const line = text.trim().replace(/\s+/g, ' ')
+	if (line.length <= CALL_SUMMARY_MAX_CHARS) return line
+	const cut = line.slice(0, CALL_SUMMARY_MAX_CHARS - 1)
+	const space = cut.lastIndexOf(' ')
+	return `${(space > 40 ? cut.slice(0, space) : cut).replace(/[\s.,;:]+$/u, '')}…`
+}
+
 /** What a call to the tool is for, in one line: the model's own summary, else the script's `meta.description`. */
 export function describeWorkflowCall(input: Partial<WorkflowToolInput>): string {
 	if (typeof input.description === 'string' && input.description.trim().length > 0) {
-		return input.description.trim().replace(/\s+/g, ' ')
+		return shortLine(input.description)
 	}
 	if (typeof input.script === 'string') {
 		try {
-			return parseWorkflowMeta(input.script).description.replace(/\s+/g, ' ')
+			return shortLine(parseWorkflowMeta(input.script).description)
 		} catch {
 			const first = input.script.split('\n').find((line) => line.trim().length > 0)
 			if (first) return first.trim().slice(0, 80)

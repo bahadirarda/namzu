@@ -47,3 +47,14 @@ export function withoutCdToCurrent(
 
 export const DROPPED_CD_NOTICE =
 	'The leading `cd` was dropped: the command already runs in that folder. Leave it off.'
+
+// A `cd` in command position: at the start of the line, or after `;`, `&`, `|`, `(` or a newline.
+const CD_IN_COMMAND = /(?:^|[;&|(\n])\s*cd\s+\S/
+
+/** Whether the line runs a `cd` of its own (one that was not dropped as redundant). */
+export function usesCd(command: string): boolean {
+	return CD_IN_COMMAND.test(command)
+}
+
+export const CD_ELSEWHERE_NOTICE =
+	'Note: this line used `cd` to reach another folder, and a `cd` in a compound command can need approval. Next time pass `workdir` or an absolute path instead of `cd`.'

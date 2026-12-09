@@ -3,6 +3,7 @@ import { matchesSourceIdGlob } from '../toolsets/source-glob.js'
 import type { ToolSourceRef } from '../toolsets/types.js'
 import type { AuthorizationRule, GateDecision } from '../types/authorization/index.js'
 import type { ToolDefinition } from '../types/tool/index.js'
+import { cdCompoundWrite } from './cd-compound.js'
 import { decodedCommands, decomposeCommandLine, writesThroughRedirection } from './command-line.js'
 import { type DangerousFinding, findDangerousCommand } from './dangerous-commands.js'
 import { isReadOnlyCommandLine } from './readonly-commands.js'
@@ -261,6 +262,15 @@ export function evaluateRule(
 			if (opaque) return null
 			if (toolDef?.commandArgument !== rule.argument) {
 				return segments.every((segment) => compiledPattern.test(segment)) ? 'allow' : null
+			}
+			// A `cd` to another folder followed by something that is not a read: a
+			// rule for one command in the line does not say where it ran, so only
+			// a pattern that matches the whole line allows it.
+			if (cdCompoundWrite(subject, dialect) !== undefined) {
+				const match = compiledPattern.exec(subject.trim())
+				return match !== null && match.index === 0 && match[0].length === subject.trim().length
+					? 'allow'
+					: null
 			}
 			return coversCommandLine(segments, subject, dialect, (segment) =>
 				compiledPattern.test(segment),

@@ -28,6 +28,7 @@ describe('/add dir', () => {
 		})
 		expect(prompt).toContain('`/srv/shared`')
 		expect(prompt).toContain("Relative paths resolve against the shell's current directory")
+		expect(prompt).not.toContain('until a `cd`')
 		expect(
 			composeEnvironmentPrompt({ today: '2026-09-02', branch: 'main', isRepository: true }),
 		).not.toContain('Besides the working directory')

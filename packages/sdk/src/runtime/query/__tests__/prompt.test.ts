@@ -116,6 +116,7 @@ describe.each(['flat', 'segmented'] as const)('%s prompt file discovery', (forma
 
 		expect(prompt).toContain('Working directory: /workspace/project')
 		expect(prompt).toContain('Resolve relative paths against the working directory')
+		expect(prompt).toContain('for another folder use its absolute path, not `cd`')
 		expect(prompt).toContain('use supplied absolute paths as given')
 		expect(prompt).toContain('read known file paths directly')
 		expect(prompt).toContain('targeted directories and patterns')

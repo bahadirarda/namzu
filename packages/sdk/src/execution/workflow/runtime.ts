@@ -48,10 +48,68 @@ const AGENT_CALL_KEYS = new Set([
 	'effort',
 ])
 
-/** The row title of an agent the script did not label: the first 60 characters of its prompt, whitespace squeezed. */
+/** The longest row title made from a prompt. */
+const FALLBACK_LABEL_MAX_CHARS = 40
+/** The most words a row title made from a prompt keeps. */
+const FALLBACK_LABEL_MAX_WORDS = 5
+
+/** Words a row title is not left ending on. */
+const DANGLING_WORDS = new Set([
+	'a',
+	'an',
+	'and',
+	'at',
+	'by',
+	'for',
+	'from',
+	'in',
+	'of',
+	'on',
+	'or',
+	'the',
+	'then',
+	'to',
+	'with',
+])
+
+/**
+ * The row title of an agent the script did not label: the first words of its prompt's first
+ * sentence, at most five and 40 characters, never cut inside a word and with no trailing
+ * punctuation, else `Agent <index>`.
+ */
 export function defaultAgentLabel(prompt: string, index: number): string {
-	const label = prompt.slice(0, 60).replace(/\s+/g, ' ').trim()
+	// Control characters (terminal escapes among them) never reach a row title.
+	const squeezed = prompt
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
+		.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+	const sentence = squeezed.split(/(?<=[.!?])\s/u)[0] ?? ''
+	const words: string[] = []
+	for (const word of sentence.split(' ').slice(0, FALLBACK_LABEL_MAX_WORDS)) {
+		if ([...words, word].join(' ').length > FALLBACK_LABEL_MAX_CHARS) break
+		words.push(word)
+	}
+	// A row never ends on a word that needs the next one (`Write one summary line for`).
+	while (words.length > 1 && DANGLING_WORDS.has((words[words.length - 1] ?? '').toLowerCase()))
+		words.pop()
+	const label = words
+		.join(' ')
+		.replace(/[\s.,;:!?\-–—"'`(\[{]+$/u, '')
+		.replace(/^["'`(\[{]+/u, '')
 	return label.length > 0 ? label : `Agent ${index}`
+}
+
+/** A label that is a kind and a bare number (`research:3`, `angle:2`) says nothing; the prompt's first words do. */
+const NUMBERED_LABEL = /^[\w-]+:\s*[a-z-]*\d+$/iu
+
+/** The label a script gave, or the prompt's first words when it gave none or only a numbered one. */
+export function readableAgentLabel(
+	label: string | undefined,
+	prompt: string,
+	index: number,
+): string {
+	return label && !NUMBERED_LABEL.test(label) ? label : defaultAgentLabel(prompt, index)
 }
 
 function integer(name: string, value: number, min: number, max: number): number {
@@ -300,6 +358,8 @@ export class WorkflowRuntime {
 		const resume = options.resume
 		let latch = false
 		const seenContent = new Map<string, number>()
+		// Row titles made from prompts, so two agents whose prompts open alike are told apart.
+		const madeLabels = new Map<string, number>()
 		const phases = new PhaseRegistry()
 		const agents = new Map<number, AgentRecord>()
 		const inFlight = new Set<Promise<unknown>>()
@@ -590,7 +650,13 @@ export class WorkflowRuntime {
 			const queuedAt = now()
 			const agent: AgentRecord = {
 				index,
-				label: call.label || defaultAgentLabel(call.prompt, index),
+				label: (() => {
+					const given = readableAgentLabel(call.label, call.prompt, index)
+					if (given === call.label) return given
+					const seen = (madeLabels.get(given) ?? 0) + 1
+					madeLabels.set(given, seen)
+					return seen === 1 ? given : `${given} ${seen}`
+				})(),
 				prompt: call.prompt,
 				...(phase ? { phaseIndex: phase.index, phaseTitle: phase.title } : {}),
 				...(call.agentType !== undefined ? { agentType: call.agentType } : {}),

@@ -21,7 +21,7 @@ import type { ReviewedScripts } from '../resume.js'
 
 export const TWO_PHASE_SCRIPT = `export const meta = { name: 'audit', description: 'Scan, then fix', phases: [{ title: 'Scan' }, { title: 'Fix', detail: 'safe fixes only' }] }
 phase('Scan')
-const found = await parallel([1, 2, 3].map((n) => () => agent('scan ' + n, { label: 'scan:' + n })))
+const found = await parallel([1, 2, 3].map((n) => () => agent('scan ' + n, { label: 'scan:' + 'abc'[n - 1] })))
 phase('Fix')
 const fixed = await parallel(found.map((f, i) => () => agent('fix ' + f, { label: 'fix:' + i })))
 return { found, fixed }`

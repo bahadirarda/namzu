@@ -198,18 +198,18 @@ did not run.`
 
 ## How a script words what the person reads
 
-The tool's text tells the model these conventions (about 800 characters, in the
+The tool's text tells the model these conventions (about 900 characters, in the
 tool's description), and its own example follows them. They are advice the
 runtime does not enforce; the limits it does enforce are in brackets.
 
 | Part | Convention | Enforced |
 | --- | --- | --- |
-| `name` | Short, lower-case words joined by hyphens, a verb first, saying what the run does: `check-stale-settings`. | 1 to 80 characters |
-| `description` | One plain line for the person who must approve it: what will happen and to what, no method words. | up to 500 |
+| `name` | Short, lower-case words joined by hyphens, a verb first, saying what the run does, in the language the person writes in where it is shown to them: `check-stale-settings`. | 1 to 80 characters |
+| `description` | One plain line under 90 characters for the person who must approve it: what will happen and to what, no method words, no code or ids. | up to 500 |
 | `phases` | One entry per stage of the script. | up to 50 |
-| a phase `title` | One or two capitalised words, used letter for letter in `phase()` and `opts.phase`. A title matches a declared one exactly first; only without an exact match does it match ignoring case (the first declared one wins and its spelling is shown). Two declared titles that differ only by case are two phases. | up to 120 |
+| a phase `title` | One or two capitalised words naming what the stage's agents do (`Review`, `Verify`), the same word for the same job each time, used letter for letter in `phase()` and `opts.phase`. A title matches a declared one exactly first; only without an exact match does it match ignoring case (the first declared one wins and its spelling is shown). Two declared titles that differ only by case are two phases. | up to 120 |
 | a phase `detail` | What the stage does and how it fans out: `one read-only agent per package, side by side`. | up to 300 |
-| an agent's `label` | Always given, as `kind:target`, under 40 characters, never the prompt: `scan:core`. Without one the row shows the first 60 characters of the prompt. | up to 120 |
+| an agent's `label` | Always given, as `kind:target`, under 40 characters, never the prompt and never a number (`angle1`): `scan:core`. Without one the row shows the first words of the prompt's first sentence (at most five words and 40 characters, no trailing punctuation, never ending on a word like `for` or `the`), or `Agent <n>` when the prompt has none. Rows that would read alike get ` 2`, ` 3` after the words. A label that is only a kind and a number (`research:3`) is replaced the same way. The call row cuts a longer summary at a word near 100 characters. | up to 120 |
 | `log()` lines | Short facts with counts; when the script capped something, say what was left out. | up to 2000 |
 
 A title from `phase()` or `opts.phase` that matches nothing declared is an
