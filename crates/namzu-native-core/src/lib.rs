@@ -10,7 +10,8 @@
 //! ([`foreground`]), the hashes and base64 the pictures need ([`bytes`]), what the monitor
 //! tells about a person's input and the window in front ([`monitor`]) and the
 //! presence overlay's motion and drawing ([`presence`]) and the controls a person
-//! uses, watched without an input hook ([`watch`]).
+//! uses, watched without an input hook ([`watch`]) and the Windows data protection a
+//! stored secret goes through ([`dpapi`]).
 //! The Windows calls themselves live in the `namzu-native` crate and use these.
 //!
 //! The TypeScript side implements the same codec; `conformance/namzu-native/`
@@ -19,6 +20,7 @@
 pub mod act;
 pub mod bytes;
 pub mod capture;
+pub mod dpapi;
 pub mod dpi;
 pub mod events;
 pub mod fingerprint;

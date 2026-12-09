@@ -8,6 +8,7 @@
 
 use crate::act::{ActReply, ActRequest};
 use crate::capture::{CaptureReply, CaptureRequest};
+use crate::dpapi::{DataReply, ProtectRequest, UnprotectRequest};
 use crate::foreground::{
     ForegroundGetRequest, ForegroundSetReply, ForegroundSetRequest, ForegroundState,
     LeaseBeginReply, LeaseBeginRequest, LeaseEndReply, LeaseEndRequest,
@@ -38,7 +39,7 @@ pub const LEGACY_PROTOCOL: &str = "namzu-win/1";
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// Every `op` a request may carry, in the order the design lists them.
-pub const OPS: [&str; 29] = [
+pub const OPS: [&str; 31] = [
     "hello",
     "windows",
     "displays",
@@ -66,6 +67,8 @@ pub const OPS: [&str; 29] = [
     "presence.glow_on",
     "presence.glow_off",
     "presence.heartbeat",
+    "protect",
+    "unprotect",
     "cancel",
     "quit",
 ];
@@ -101,10 +104,14 @@ pub enum ErrorCode {
     LeaseExpired,
     /// The system took the input and did not deliver it (another program holds the input desktop).
     InputBlocked,
+    /// The system would not protect the data (`protect`).
+    ProtectFailed,
+    /// The system would not open the blob: another account, another machine, a different entropy or a damaged blob (`unprotect`).
+    UnprotectFailed,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 18] = [
+    pub const ALL: [ErrorCode; 20] = [
         ErrorCode::BadRequest,
         ErrorCode::UnknownOp,
         ErrorCode::ProtocolMismatch,
@@ -123,6 +130,8 @@ impl ErrorCode {
         ErrorCode::LeaseBusy,
         ErrorCode::LeaseExpired,
         ErrorCode::InputBlocked,
+        ErrorCode::ProtectFailed,
+        ErrorCode::UnprotectFailed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -145,6 +154,8 @@ impl ErrorCode {
             ErrorCode::LeaseBusy => "lease_busy",
             ErrorCode::LeaseExpired => "lease_expired",
             ErrorCode::InputBlocked => "input_blocked",
+            ErrorCode::ProtectFailed => "protect_failed",
+            ErrorCode::UnprotectFailed => "unprotect_failed",
         }
     }
 
@@ -503,6 +514,8 @@ pub enum Request {
     PresenceGlowOff,
     #[serde(rename = "presence.heartbeat")]
     PresenceHeartbeat,
+    Protect(ProtectRequest),
+    Unprotect(UnprotectRequest),
     Cancel(CancelRequest),
     Quit,
 }
@@ -537,6 +550,8 @@ pub enum Op {
     PresenceGlowOn,
     PresenceGlowOff,
     PresenceHeartbeat,
+    Protect,
+    Unprotect,
     Cancel,
     Quit,
 }
@@ -571,6 +586,8 @@ impl Op {
             Op::PresenceGlowOn => "presence.glow_on",
             Op::PresenceGlowOff => "presence.glow_off",
             Op::PresenceHeartbeat => "presence.heartbeat",
+            Op::Protect => "protect",
+            Op::Unprotect => "unprotect",
             Op::Cancel => "cancel",
             Op::Quit => "quit",
         }
@@ -605,6 +622,8 @@ impl Op {
             "presence.glow_on" => Op::PresenceGlowOn,
             "presence.glow_off" => Op::PresenceGlowOff,
             "presence.heartbeat" => Op::PresenceHeartbeat,
+            "protect" => Op::Protect,
+            "unprotect" => Op::Unprotect,
             "cancel" => Op::Cancel,
             "quit" => Op::Quit,
             _ => return None,
@@ -642,6 +661,8 @@ impl Request {
             Request::PresenceGlowOn(_) => Op::PresenceGlowOn,
             Request::PresenceGlowOff => Op::PresenceGlowOff,
             Request::PresenceHeartbeat => Op::PresenceHeartbeat,
+            Request::Protect(_) => Op::Protect,
+            Request::Unprotect(_) => Op::Unprotect,
             Request::Cancel(_) => Op::Cancel,
             Request::Quit => Op::Quit,
         }
@@ -942,6 +963,8 @@ pub enum ReplyBody {
     WatchPoll(WatchPollReply),
     PresenceAct(PresenceActReply),
     PresenceGlowOn(PresenceGlowReply),
+    Protect(DataReply),
+    Unprotect(DataReply),
     /// `monitor.stop`, `watch.stop`, `presence.hide`, `presence.glow_off`, `presence.heartbeat`, `cancel` and `quit`: nothing but `ok`.
     Ack,
 }
@@ -1061,6 +1084,8 @@ pub fn encode_reply(id: u64, reply: &Result<ReplyBody, WireError>) -> String {
                 ReplyBody::WatchPoll(b) => serde_json::to_value(b),
                 ReplyBody::PresenceAct(b) => serde_json::to_value(b),
                 ReplyBody::PresenceGlowOn(b) => serde_json::to_value(b),
+                ReplyBody::Protect(b) => serde_json::to_value(b),
+                ReplyBody::Unprotect(b) => serde_json::to_value(b),
                 ReplyBody::Ack => Ok(Value::Object(Map::new())),
             };
             if let Ok(Value::Object(fields)) = payload {
@@ -1117,6 +1142,8 @@ pub fn decode_reply(
         Op::WatchPoll => serde_json::from_value(payload).map(ReplyBody::WatchPoll),
         Op::PresenceAct => serde_json::from_value(payload).map(ReplyBody::PresenceAct),
         Op::PresenceGlowOn => serde_json::from_value(payload).map(ReplyBody::PresenceGlowOn),
+        Op::Protect => serde_json::from_value(payload).map(ReplyBody::Protect),
+        Op::Unprotect => serde_json::from_value(payload).map(ReplyBody::Unprotect),
         Op::MonitorStop
         | Op::WatchStop
         | Op::PresenceHide

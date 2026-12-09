@@ -100,9 +100,65 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
+/// Reads standard base64 with padding, strictly: only the 64 alphabet
+/// characters and `=`, a length that is a multiple of four, and the one
+/// spelling [`base64`] writes (no stray bits before the padding). `None` for
+/// anything else, so a framing mistake is never read as data.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let value = |c: u8| B64.iter().position(|b| *b == c).map(|p| p as u32);
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let groups = bytes.len() / 4;
+    for (i, quad) in bytes.chunks_exact(4).enumerate() {
+        let last = i + 1 == groups;
+        let pad = quad.iter().rev().take_while(|c| **c == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let mut n = 0u32;
+        for (j, c) in quad.iter().enumerate() {
+            let v = if j >= 4 - pad { 0 } else { value(*c)? };
+            n = (n << 6) | v;
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    (base64(&out) == text).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_decode_reads_what_base64_writes_and_nothing_else() {
+        for len in 0..40usize {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 5) as u8).collect();
+            assert_eq!(base64_decode(&base64(&data)), Some(data));
+        }
+        for bad in [
+            "A",
+            "AAA",
+            "AA=A",
+            "A===",
+            "====",
+            "AAAA AAAA",
+            "AB==",
+            "AAA=\n",
+            "AAAA=AAA",
+            "AA-A",
+        ] {
+            assert_eq!(base64_decode(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn sha256_known_answers() {

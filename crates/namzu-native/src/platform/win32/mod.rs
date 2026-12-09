@@ -17,6 +17,7 @@
 
 mod act;
 mod capture;
+mod dpapi;
 mod enumerate;
 mod foreground;
 mod glow;
@@ -1253,6 +1254,7 @@ impl Backend for WinBackend {
             "sendinput",
             "wgc",
             "printwindow",
+            "dpapi",
         ]
         .iter()
         .map(|c| (*c).to_owned())
@@ -1518,6 +1520,19 @@ impl Backend for WinBackend {
                         Ok(ReplyBody::Ack)
                     },
                 );
+            }
+            // Quick, no window and no UI: answered here, not queued behind a slow read.
+            Request::Protect(r) => {
+                responder.send(namzu_native_core::dpapi::handle_protect(
+                    &r,
+                    &dpapi::CurrentUser,
+                ));
+            }
+            Request::Unprotect(r) => {
+                responder.send(namzu_native_core::dpapi::handle_unprotect(
+                    &r,
+                    &dpapi::CurrentUser,
+                ));
             }
             // Answered by the loop before they get here.
             Request::Hello(_) | Request::Cancel(_) | Request::Quit => {
