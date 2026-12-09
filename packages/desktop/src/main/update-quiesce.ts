@@ -1,6 +1,7 @@
 import { execFile, spawn as nodeSpawn } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
+import { handOverEnvironment } from './derived-environment.js'
 
 /**
  * Before the versioned layout hands over to its launcher, the app ends what it owns that would
@@ -289,9 +290,11 @@ export function clearHandoverNote(root: string): void {
 
 type DetachedSpawn = (program: string, args: string[], cwd: string) => void
 
-const detached: DetachedSpawn = (program, args, cwd) => {
+export const detached: DetachedSpawn = (program, args, cwd) => {
 	const child = nodeSpawn(program, args, {
 		cwd,
+		// The service outlives this version: it carries nothing this app derived for itself.
+		env: handOverEnvironment(process.env),
 		detached: true,
 		stdio: 'ignore',
 		windowsHide: true,

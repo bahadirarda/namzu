@@ -52,7 +52,7 @@ describe('releaseDerivedEnvironment', () => {
 
 describe('the helper and launcher spawns', () => {
 	it('start the next app without what this app derived', async () => {
-		const spawn = vi.fn(() => ({ unref() {} }))
+		const spawn = vi.fn(() => ({ unref() {}, once() {} }))
 		vi.resetModules()
 		vi.doMock('node:child_process', async (original) => ({
 			...(await original<typeof import('node:child_process')>()),
@@ -64,9 +64,11 @@ describe('the helper and launcher spawns', () => {
 		try {
 			const handover = await import('./update-handover.js')
 			const tools = await import('./update-layout-tools.js')
+			const quiesce = await import('./update-quiesce.js')
+			quiesce.detached('Namzu.exe', ['--schedule-daemon'], 'C:\\N')
 			handover.realSpawn('helper.exe', [])
 			tools.realSpawn('Namzu.exe', [], 'C:\\N')
-			expect(spawn).toHaveBeenCalledTimes(2)
+			expect(spawn).toHaveBeenCalledTimes(3)
 			for (const call of spawn.mock.calls as unknown as [
 				string,
 				string[],
