@@ -48,6 +48,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 		'namzu/providers/signin/cancel',
 		'namzu/providers/signin/complete',
 	],
+	providerSignOut: ['namzu/providers/signin/signout'],
 	projectFolders: ['namzu/project/folders'],
 	projectContext: ['namzu/project/context'],
 	sessionFolder: ['namzu/project/session-folder'],

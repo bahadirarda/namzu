@@ -61,6 +61,10 @@ export function readProviderConnections(value: unknown): ProviderConnectionView[
 			...(item.proxy === 'needs-key' || item.proxy === 'needs-sign-in'
 				? { proxy: item.proxy }
 				: {}),
+			...(typeof item.account === 'string' && item.account.length <= 300
+				? { account: item.account }
+				: {}),
+			...(item.route === 'sign-in' || item.route === 'proxy' ? { route: item.route } : {}),
 			...(typeof item.fromWsl === 'string' && item.fromWsl.length <= 64
 				? { fromWsl: item.fromWsl }
 				: {}),

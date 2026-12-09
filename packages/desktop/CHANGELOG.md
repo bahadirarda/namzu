@@ -1,5 +1,14 @@
 # @namzu/desktop
 
+## 0.8.94
+
+### Patch Changes
+
+- 51e4b5d: The Microsoft 365 Copilot row now says where messages go (over your sign-in, or through the proxy you named), its models appear in the model menu with tags for premium, limited and chat-only models, and a new setting (Settings > Models) controls the follow-up Namzu sends when a reply says it cannot use the tools.
+- dda3f07: Settings > Models has a "Sign in with Microsoft" button on the Microsoft 365 Copilot row. It opens a sign-in window of Namzu's own, takes Microsoft's answer without a paste, and shows "Signed in as <account>" with a Sign out button. A personal account, a missing Copilot licence and a cancelled sign-in each show one plain sentence.
+- Updated dependencies [56584c1]
+  - @namzu/sdk@88.2.0
+
 ## 0.8.93
 
 ### Patch Changes

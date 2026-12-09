@@ -88,6 +88,8 @@ export type IdleReason = 'available' | 'interrupted' | 'failed'
 
 export interface IdleNote {
 	readonly reason: IdleReason
+	/** It went idle with no answer to give: it said it is ready, or nothing. */
+	readonly awaiting?: boolean
 	readonly result?: string
 	/** What the teammate last told the lead in this turn. */
 	readonly lastMessage?: string
@@ -98,6 +100,7 @@ export function parseIdle(text: string): IdleNote {
 	try {
 		const value = JSON.parse(text) as {
 			idleReason?: unknown
+			awaiting?: unknown
 			result?: unknown
 			lastMessage?: unknown
 		}
@@ -107,6 +110,7 @@ export function parseIdle(text: string): IdleNote {
 				: 'available'
 		return {
 			reason,
+			...(value.awaiting === true && reason === 'available' ? { awaiting: true } : {}),
 			...(typeof value.result === 'string' && value.result.trim() !== ''
 				? { result: value.result }
 				: {}),
@@ -146,7 +150,7 @@ export function idleRows(
 	const spans: DisplaySpan[] = [
 		{ text: 'Teammate ', tone },
 		nameSpan(name, color),
-		{ text: ` ${IDLE_WORD[note.reason]}`, tone },
+		{ text: ` ${note.awaiting ? 'is waiting' : IDLE_WORD[note.reason]}`, tone },
 	]
 	const rows: ToolRow[] = [
 		{ role: 'tool', content: plain(spans), spans, glyph: '●', glyphColor: tone },

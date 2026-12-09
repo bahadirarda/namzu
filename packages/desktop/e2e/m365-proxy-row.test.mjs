@@ -1,4 +1,4 @@
-// The Microsoft 365 Copilot (local proxy) row in Settings > Models: Found, Not found, Needs its key,
+// The Microsoft 365 Copilot row in Settings > Models: Found, Not found, Needs its key,
 // and Check again. A stand-in proxy on a loopback port answers; nothing leaves this computer.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, openProject } from "./harness.mjs";
 
-const NAME = "Microsoft 365 Copilot (local proxy)";
+const NAME = "Microsoft 365 Copilot";
 const shots = process.env.M365_ROW_SHOTS;
 
 function startProxy(key) {

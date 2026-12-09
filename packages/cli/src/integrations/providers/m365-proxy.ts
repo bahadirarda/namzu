@@ -22,7 +22,7 @@ import type {
 import { M365_NOT_LOOPBACK_MESSAGE, normalizeProxyUrl } from './m365-url.js'
 
 export const M365_PROVIDER_ID = 'm365copilot'
-export const M365_LABEL = 'Microsoft 365 Copilot (local proxy)'
+export const M365_LABEL = 'Microsoft 365 Copilot'
 
 /** The ports the proxy documents: its library default and its README example. */
 export const M365_PROXY_PORTS: readonly number[] = [4141, 4143]

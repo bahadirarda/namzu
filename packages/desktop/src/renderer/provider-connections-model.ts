@@ -13,8 +13,28 @@ export function keyNoun(row: Pick<ProviderConnectionView, 'id'>): string {
 	return isProxyRow(row) ? 'proxy key' : 'API key'
 }
 
+/** The row is Namzu's own Microsoft sign-in as well as (or instead of) a proxy. */
+export function isSignedInToMicrosoft(
+	row: Pick<ProviderConnectionView, 'id' | 'account'>,
+): row is Pick<ProviderConnectionView, 'id'> & { account: string } {
+	return row.id === PROXY_ROW_ID && typeof row.account === 'string' && row.account.length > 0
+}
+
+/** What a person reads under the row before they sign in. */
+export const MICROSOFT_SIGN_IN_NOTE =
+	'For a work or school account with Microsoft 365 Copilot. Namzu signs in the way Microsoft’s own web app does; Microsoft has not approved this route and your organisation’s rules still apply.'
+
+/** Said under a signed-in row whose messages go straight to Microsoft. */
+export const MICROSOFT_SIGNED_IN_NOTE =
+	'Messages go to Microsoft 365 Copilot over this sign-in. Pick a model in the model menu.'
+
+/** Said while Namzu holds the sign-in but a proxy the person named answers the messages. */
+export const MICROSOFT_PROXY_NOTE =
+	'Namzu stays signed in for you. Messages go through the Microsoft 365 proxy you named. Remove its address to use this sign-in.'
+
 /** Found, Not found or Needs its key: the proxy row's whole status, in plain words. */
 function proxyStatus(row: ProviderConnectionView): string {
+	if (isSignedInToMicrosoft(row)) return `Signed in as ${row.account}`
 	if (row.state === 'unknown') return 'Status not known'
 	if (row.proxy === 'needs-key') return 'Needs its key'
 	if (row.proxy === 'needs-sign-in') return 'Needs you to sign in again'
@@ -24,6 +44,8 @@ function proxyStatus(row: ProviderConnectionView): string {
 /** What the proxy row tells the person to do, or nothing when it is found and ready. */
 export function proxyHint(row: ProviderConnectionView): string | undefined {
 	if (!isProxyRow(row)) return undefined
+	if (isSignedInToMicrosoft(row))
+		return row.route === 'proxy' ? MICROSOFT_PROXY_NOTE : MICROSOFT_SIGNED_IN_NOTE
 	if (row.proxy === 'needs-key')
 		return 'The proxy asked for its key. Add the key you started it with, then press Check again.'
 	if (row.proxy === 'needs-sign-in')

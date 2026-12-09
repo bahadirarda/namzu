@@ -1799,7 +1799,10 @@ export class Operator {
 			? rows.map((row) => (supported.includes(row.id) ? { ...row, canSignIn: true } : row))
 			: rows
 	}
-	async startProviderSignIn(provider: unknown, open: (url: string) => Promise<void>) {
+	async startProviderSignIn(
+		provider: unknown,
+		open: (url: string, attemptId: string) => Promise<void>,
+	) {
 		if (typeof provider !== 'string' || !provider.trim() || provider.length > 100)
 			throw new ExpectedHostAnswer('Choose a provider.')
 		const client = await this.providerHost()
@@ -1824,9 +1827,25 @@ export class Operator {
 					await client.request('namzu/providers/refresh')
 					await this.providersChanged(client)
 				},
+				// The Microsoft sign-in lives in a window of Namzu's own; with no window there is no sign-in.
+				...(provider.trim() === 'm365copilot' ? { browserRequired: true } : {}),
 			},
 			open,
 		)
+	}
+	/** Remove Namzu's own sign-in for a provider that has one to remove, then list the rows again. */
+	async signOutProvider(provider: unknown): Promise<ProviderConnectionView[]> {
+		if (typeof provider !== 'string' || !provider.trim() || provider.length > 100)
+			throw new ExpectedHostAnswer('Choose a provider.')
+		const client = await this.providerHost()
+		if (!client.supportsProviderSignOut())
+			throw new ExpectedHostAnswer('This engine cannot sign out here. Update Namzu.')
+		try {
+			await client.request('namzu/providers/signin/signout', { providerId: provider.trim() })
+		} catch {
+			throw new ExpectedHostAnswer('Could not sign out. Try again.')
+		}
+		return this.providersChanged(client)
 	}
 	providerSignInStatus(attemptId: unknown) {
 		return this.signInAttempts.status(attemptId)

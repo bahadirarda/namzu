@@ -21,6 +21,12 @@ export const ALLOWED = [
 	},
 	{
 		source: "main",
+		pattern: /ERROR:third_party\/crashpad\/crashpad\/snapshot\/elf\/elf_dynamic_array_reader\.h:\d+\] tag not found/,
+		reason:
+			"Electron's crash reporter reads the ELF dynamic section of a module while the app starts; under the virtual display (Xvfb) it can fail to find a tag and logs it. It is the crash reporter of the runner environment and unrelated to the app.",
+	},
+	{
+		source: "main",
 		pattern: /ERROR:dbus\/(bus|object_proxy)\.cc/,
 		reason:
 			"Chromium looks for a desktop session bus; the e2e run (a bare Xvfb, no session) has none, so it logs the failed connection. Environment noise, not the app.",

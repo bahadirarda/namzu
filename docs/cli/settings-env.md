@@ -79,7 +79,7 @@ not change that load.
 
 `NAMZU_M365_PROXY_URL` names the address of a Microsoft 365 Copilot proxy on this computer and
 `NAMZU_M365_PROXY_KEY` the key it was started with. `providers.m365copilot.baseUrl` and
-`providers.m365copilot.leanTools` are the matching settings; project settings cannot set them. See
+`providers.m365copilot.leanTools` (and `providers.m365copilot.nudge`, for Namzu's own sign-in) are the matching settings; project settings cannot set them. See
 [Microsoft 365 Copilot through a local proxy](m365-copilot-proxy.md).
 
 ## Custom model endpoint scope

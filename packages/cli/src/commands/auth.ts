@@ -7,7 +7,7 @@ import type { CommandDef } from './types.js'
 
 const HELP = [
 	'Usage:',
-	'  namzu auth login <claude|codex> [--no-browser] [--code <value>] [--timeout <seconds>]',
+	'  namzu auth login <claude|codex|m365> [--no-browser] [--code <value>] [--timeout <seconds>]',
 	'  namzu auth logout [claude|codex|gemini|<provider>|all]',
 	'  namzu auth status [--json]',
 	'',
@@ -25,6 +25,7 @@ const HELP = [
 	'(standard input closed), the sign-in is kept for 10 minutes, the address is',
 	'printed, and you finish with: namzu auth login claude --code <code>.',
 	'Codex sign-in prints a device code and polls while you approve it in the browser.',
+	'Microsoft 365 Copilot sign-in (m365) needs a work or school account; run `namzu auth login --help` for the steps.',
 	'Exit status: 0 signed in, or waiting for the code; 1 the sign-in failed; 2 the',
 	'command was used wrongly.',
 	'',

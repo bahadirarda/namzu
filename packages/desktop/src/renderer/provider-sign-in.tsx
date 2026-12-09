@@ -44,12 +44,18 @@ export function ProviderSignIn({
 	disabled,
 	connected,
 	autoStart = false,
+	signInLabel,
+	windowed = false,
 	openUrl,
 	onConnected,
 	onEnded,
 }: {
 	/** Called once with the reason when an attempt ends without signing in (cancelled, failed, expired). */
 	onEnded?: (reason: string) => void
+	/** What the button says when it is not plain "Sign in" (the Microsoft row). */
+	signInLabel?: string
+	/** Namzu's own window finishes the sign-in: no address to copy and no code to paste. */
+	windowed?: boolean
 	/** Start the sign-in as soon as this shows, instead of waiting for the button. */
 	autoStart?: boolean
 	/** Called with the sign-in address when an attempt starts, so the browser can open at once. */
@@ -172,7 +178,26 @@ export function ProviderSignIn({
 	return (
 		<div className="models-key-form">
 			{row.action === 'retry' && <output className="models-key-problem">{row.reason}</output>}
-			{row.action === 'cancel' && attempt ? (
+			{row.action === 'cancel' && attempt && windowed ? (
+				<>
+					<output className="models-row-help">
+						{submitted || status?.state !== 'pending'
+							? 'Finishing sign-in…'
+							: 'Finish signing in in the window that opened. Close it to cancel.'}
+					</output>
+					<div className="models-key-controls">
+						<span className="models-key-hint">Expires in {row.seconds}s</span>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={busy}
+							onClick={() => void cancel(attempt.attemptId)}
+						>
+							Cancel
+						</Button>
+					</div>
+				</>
+			) : row.action === 'cancel' && attempt ? (
 				<>
 					<output className="models-row-help">
 						{attempt.kind === 'device-code'
@@ -243,7 +268,11 @@ export function ProviderSignIn({
 						}
 						onClick={() => void start()}
 					>
-						{busy ? 'Starting sign-in…' : row.action === 'retry' ? 'Retry' : 'Sign in'}
+						{busy
+							? 'Starting sign-in…'
+							: row.action === 'retry'
+								? 'Retry'
+								: (signInLabel ?? 'Sign in')}
 					</Button>
 				</div>
 			)}

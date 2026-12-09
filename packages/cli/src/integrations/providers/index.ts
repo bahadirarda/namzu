@@ -139,3 +139,4 @@ export {
 	apiKeyLogoutWord,
 	isApiKeyLogoutTarget,
 } from './connections.js'
+export * from './m365/index.js'

@@ -670,6 +670,13 @@ export interface ProviderConnectionView {
 	 * Microsoft sign-in ran out.
 	 */
 	proxy?: 'needs-key' | 'needs-sign-in'
+	/**
+	 * The Microsoft 365 Copilot row only: the account Namzu is signed in as,
+	 * "Ada Lovelace (ada@contoso.com)". Never a token.
+	 */
+	account?: string
+	/** The Microsoft 365 Copilot row only, when connected: messages go over Namzu's own sign-in or through a proxy. */
+	route?: 'sign-in' | 'proxy'
 	/** The WSL distribution whose sign-in is in use (Windows only). */
 	fromWsl?: string
 	/** Stopped WSL distributions that may hold a sign-in (Windows only); not started or read. */
@@ -1849,6 +1856,8 @@ export interface DesktopApi {
 	/** Saves a pasted key in the CLI's private store. The key is never returned or logged. */
 	saveProviderKey?(provider: string, apiKey: string): Promise<ProviderConnectionView[]>
 	removeProviderKey?(provider: string): Promise<ProviderConnectionView[]>
+	/** Removes Namzu's own sign-in for a provider that has one (Microsoft 365 Copilot). */
+	signOutProvider?(provider: string): Promise<ProviderConnectionView[]>
 	/** A cheap authenticated check; never a model turn. */
 	testProvider?(provider: string): Promise<ProviderTestResult>
 	palModels(provider: string): Promise<ModelCatalogueView>

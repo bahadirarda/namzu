@@ -382,7 +382,7 @@ describe('the conversation window', () => {
 describe('registry and discovery', () => {
 	it('is a built-in row in its own vendor, built by the http driver', () => {
 		const entry = PROVIDER_REGISTRY.m365copilot
-		expect(VENDOR_NAMES.m365copilot).toBe('Microsoft 365 Copilot (local proxy)')
+		expect(VENDOR_NAMES.m365copilot).toBe('Microsoft 365 Copilot')
 		expect(entry).toMatchObject({
 			vendor: 'm365copilot',
 			constructible: true,

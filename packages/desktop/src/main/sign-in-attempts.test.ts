@@ -39,7 +39,7 @@ it('shares a live attempt, opens the validated link, polls and refreshes before 
 	const [first, same] = await Promise.all([start(), start()])
 	expect(first).toEqual(same)
 	expect(transport.start).toHaveBeenCalledTimes(1)
-	expect(open).toHaveBeenCalledExactlyOnceWith('https://example.test/device')
+	expect(open).toHaveBeenCalledExactlyOnceWith('https://example.test/device', first.attemptId)
 	await vi.advanceTimersByTimeAsync(1_000)
 	expect(attempts.status(first.attemptId)).toEqual({ state: 'pending' })
 	let finishRefresh: () => void = () => {}
@@ -132,10 +132,33 @@ it('opens a callback-only tool server flow and expires it on the shared clock', 
 		expiresAt: Date.now() + 3_000,
 	})
 	const { attemptId } = await attempts.start('tool-server', callbackTransport, open)
-	expect(open).toHaveBeenCalledExactlyOnceWith(url)
+	expect(open).toHaveBeenCalledExactlyOnceWith(url, attemptId)
 	await expect(attempts.complete(attemptId, 'code')).rejects.toThrow('no longer waiting')
 	await vi.advanceTimersByTimeAsync(3_000)
 	expect(attempts.status(attemptId).state).toBe('expired')
 	expect(callbackTransport.cancel).toHaveBeenCalledExactlyOnceWith(attemptId)
 	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('gives the window opener the attempt it belongs to', async () => {
+	const { attempts, transport, open } = fixture()
+	const started = await attempts.start('m365copilot', { ...transport, browserRequired: true }, open)
+	expect(open).toHaveBeenCalledExactlyOnceWith(started.url, started.attemptId)
+})
+
+it('ends the attempt with a plain failure when the sign-in window cannot open', async () => {
+	const { attempts, transport } = fixture()
+	const open = vi.fn(async () => {
+		throw new Error('no window')
+	})
+	const { attemptId } = await attempts.start(
+		'm365copilot',
+		{ ...transport, browserRequired: true },
+		open,
+	)
+	await vi.advanceTimersByTimeAsync(0)
+	expect(attempts.status(attemptId)).toEqual({
+		state: 'failed',
+		reason: 'Could not open your browser. Try again.',
+	})
 })

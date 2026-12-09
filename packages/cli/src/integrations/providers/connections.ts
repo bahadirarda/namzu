@@ -20,6 +20,7 @@ import {
 } from './credential-store.js'
 import { type DetectedProvider, type DiscoverOptions, discoverProviders } from './discover.js'
 import { M365_PROVIDER_ID, listProxyModels } from './m365-proxy.js'
+import { readStoredM365Credential } from './m365/credential.js'
 import { ALL_PROVIDER_IDS, PROVIDER_REGISTRY, type ProviderId } from './registry.js'
 import { sharedWslHomes, wslDistroOfPath } from './wsl-credentials.js'
 
@@ -53,6 +54,16 @@ export interface ProviderConnection {
 	 * 401, so it wants its key, or its own Microsoft sign-in ran out.
 	 */
 	proxy?: 'needs-key' | 'needs-sign-in'
+	/**
+	 * Only the Microsoft 365 Copilot row, and only when Namzu holds its own Microsoft sign-in:
+	 * the account it is signed in as ("Ada Lovelace (ada@contoso.com)"). Never a token.
+	 */
+	account?: string
+	/**
+	 * Only the Microsoft 365 Copilot row, and only when it is connected: which way messages go,
+	 * Namzu's own sign-in or a proxy on this computer.
+	 */
+	route?: 'sign-in' | 'proxy'
 	/** Windows only: stopped WSL distributions that may hold a sign-in; they were not started or read. */
 	wslStopped?: string[]
 }
@@ -116,7 +127,7 @@ function helpFor(id: ProviderId): string | undefined {
 		case 'codex':
 			return 'Sign in with Codex and Namzu will use that sign-in.'
 		case 'm365copilot':
-			return 'No Microsoft 365 proxy is running on this computer. Start it, then press Check again.'
+			return 'Sign in with your work or school account, or start a Microsoft 365 proxy on this computer and press Check again.'
 		default:
 			return undefined
 	}
@@ -136,6 +147,7 @@ export function connectionsFrom(
 			(id === 'google' ? readStoredGeminiApiKey(home) : readStoredApiKey(id, home)) !== null
 		const how = found ? howOf(found) : undefined
 		const help = helpFor(id)
+		const account = id === M365_PROVIDER_ID ? readStoredM365Credential(home)?.account : undefined
 		const fromWsl =
 			found && (found.source.kind === 'claude-file' || found.source.kind === 'codex-file')
 				? wslDistroOfPath(found.source.path)
@@ -149,6 +161,8 @@ export function connectionsFrom(
 			hasSavedKey,
 			...(help ? { help } : {}),
 			...(fromWsl ? { fromWsl } : {}),
+			...(account ? { account } : {}),
+			...(found?.m365 ? { route: found.m365.mode } : {}),
 		})
 	}
 	// Connected first, then the rest in registry order.

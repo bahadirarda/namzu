@@ -26,7 +26,7 @@ export type ProviderId = BuiltinProviderId | `custom:${string}`
 /** SDK type passed to `ProviderRegistry.create({type, ...})`. */
 export type SdkProviderType = BuiltinProviderId
 
-export type SubscriptionProviderId = 'anthropic' | 'codex'
+export type SubscriptionProviderId = 'anthropic' | 'codex' | 'm365copilot'
 
 /**
  * What each vendor's row in the provider picker is called, keyed by the vendor
@@ -70,7 +70,7 @@ export const VENDOR_NAMES = Object.freeze({
 	'zen-go': 'Zen Go',
 	ollama: 'Ollama (local)',
 	lmstudio: 'LM Studio (local)',
-	m365copilot: 'Microsoft 365 Copilot (local proxy)',
+	m365copilot: 'Microsoft 365 Copilot',
 	bedrock: 'AWS Bedrock',
 	http: 'Custom HTTP (OpenAI-compatible)',
 } as const)
@@ -294,7 +294,7 @@ const BUILTIN_PROVIDERS: Readonly<Record<BuiltinProviderId, ProviderRegistryEntr
 		},
 		m365copilot: {
 			id: 'm365copilot',
-			label: 'Microsoft 365 Copilot (local proxy)',
+			label: 'Microsoft 365 Copilot',
 			// Its own vendor: the optional proxy key is not a credential for any other row.
 			vendor: 'm365copilot',
 			// The proxy key is read by the m365 block in discovery, not as a generic

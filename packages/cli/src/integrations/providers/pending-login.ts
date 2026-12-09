@@ -26,12 +26,17 @@ export interface PendingLogin {
 	readonly createdAt: number
 }
 
-export function pendingLoginPath(home?: string): string {
-	return join(namzuHomePath(home), 'login-pending', 'anthropic.json')
+/** `anthropic` unless another provider keeps its own waiting sign-in beside it. */
+export function pendingLoginPath(home?: string, provider = 'anthropic'): string {
+	return join(namzuHomePath(home), 'login-pending', `${provider}.json`)
 }
 
-export function writePendingLogin(pending: PendingLogin, home?: string): string {
-	const path = pendingLoginPath(home)
+export function writePendingLogin(
+	pending: PendingLogin,
+	home?: string,
+	provider = 'anthropic',
+): string {
+	const path = pendingLoginPath(home, provider)
 	const dir = dirname(path)
 	mkdirSync(dir, { recursive: true, mode: 0o700 })
 	if (process.platform !== 'win32') chmodSync(dir, 0o700)
@@ -44,8 +49,12 @@ export type PendingLoginRead =
 	| { readonly kind: 'missing' }
 	| { readonly kind: 'expired' }
 
-export function readPendingLogin(home?: string, now: number = Date.now()): PendingLoginRead {
-	const path = pendingLoginPath(home)
+export function readPendingLogin(
+	home?: string,
+	now: number = Date.now(),
+	provider = 'anthropic',
+): PendingLoginRead {
+	const path = pendingLoginPath(home, provider)
 	try {
 		const entry = lstatSync(path)
 		if (!entry.isFile() || entry.isSymbolicLink()) return { kind: 'missing' }
@@ -76,9 +85,9 @@ export function readPendingLogin(home?: string, now: number = Date.now()): Pendi
 	}
 }
 
-export function clearPendingLogin(home?: string): void {
+export function clearPendingLogin(home?: string, provider = 'anthropic'): void {
 	try {
-		rmSync(pendingLoginPath(home), { force: true })
+		rmSync(pendingLoginPath(home, provider), { force: true })
 	} catch {
 		// Nothing useful to do; the file expires on its own.
 	}

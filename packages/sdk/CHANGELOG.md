@@ -1,5 +1,11 @@
 # Changelog
 
+## 88.2.0
+
+### Minor Changes
+
+- 56584c1: `CompletionInbox` has a new `shapeNotice(taskId, shaper)` and `noticeOf`, and `formatCompletionNotification` takes a `noticeOf` option. A host can tell the model a completion as its own sentence instead of "a task you launched has finished", or tell it nothing when the result already arrived another way. Tasks with no shaper are told exactly as before.
+
 ## 88.1.1
 
 ### Patch Changes

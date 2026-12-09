@@ -3,6 +3,7 @@ import type { ProviderConnectionView } from '../shared/protocol.js'
 import {
 	connectedCount,
 	connectionStatus,
+	isSignedInToMicrosoft,
 	keyNoun,
 	keyProblem,
 	proxyCheckOutcome,
@@ -100,7 +101,7 @@ describe('a sign-in borrowed from WSL', () => {
 
 describe('the Microsoft 365 proxy row', () => {
 	const proxy = (over: Partial<ProviderConnectionView> = {}) =>
-		row({ id: 'm365copilot', label: 'Microsoft 365 Copilot (local proxy)', how: 'local', ...over })
+		row({ id: 'm365copilot', label: 'Microsoft 365 Copilot', how: 'local', ...over })
 	it('says Found, Not found or Needs its key', () => {
 		expect(connectionStatus(proxy())).toBe('Found on this computer')
 		expect(connectionStatus(proxy({ state: 'not-connected', how: undefined }))).toBe('Not found')
@@ -113,6 +114,18 @@ describe('the Microsoft 365 proxy row', () => {
 		expect(proxyHint(proxy({ proxy: 'needs-key' }))).toContain('key you started it with')
 		expect(proxyHint(proxy({ proxy: 'needs-sign-in' }))).toContain('not in Namzu')
 		expect(proxyHint(row({}))).toBeUndefined()
+	})
+	it('names the account Namzu is signed in as, ahead of the proxy words', () => {
+		const account = 'Ada Lovelace (ada@contoso.example)'
+		expect(isSignedInToMicrosoft(proxy({ account }))).toBe(true)
+		expect(isSignedInToMicrosoft(proxy())).toBe(false)
+		expect(isSignedInToMicrosoft(row({ id: 'openai', account }))).toBe(false)
+		expect(connectionStatus(proxy({ account }))).toBe(`Signed in as ${account}`)
+		expect(connectionStatus(proxy({ account, state: 'not-connected', how: undefined }))).toBe(
+			`Signed in as ${account}`,
+		)
+		expect(proxyHint(proxy({ account, route: 'sign-in' }))).toContain('over this sign-in')
+		expect(proxyHint(proxy({ account, route: 'proxy' }))).toContain('proxy you named')
 	})
 	it('calls a pasted key a proxy key, and reads a check in plain words', () => {
 		expect(keyNoun(proxy())).toBe('proxy key')

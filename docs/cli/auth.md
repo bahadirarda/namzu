@@ -11,7 +11,7 @@ generated: { by: process:agent, at: 2026-11-23T00:00:00Z }
 # namzu auth
 
 ```text
-namzu auth login <claude|codex> [--no-browser] [--code <value>] [--timeout <seconds>]
+namzu auth login <claude|codex|m365> [--no-browser] [--code <value>] [--timeout <seconds>]
 namzu auth logout [claude|codex|gemini|<provider>|all]
 namzu auth status [--json]
 ```
@@ -20,6 +20,10 @@ namzu auth status [--json]
 were; the options are the same. How a sign-in is kept, and how to finish one from a
 shell that cannot paste, are on [Provider credentials and private state](credentials.md).
 Typing the old names prints one line naming the new form and exits 64.
+
+`namzu auth login m365` signs in to Microsoft 365 Copilot with a work or school account by pasting
+back the address Microsoft's sign-in ends on; `namzu auth logout m365` removes it. The steps are on
+[Microsoft 365 Copilot sign-in](m365-copilot.md).
 
 ## namzu auth status
 

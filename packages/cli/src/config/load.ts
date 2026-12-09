@@ -1249,16 +1249,20 @@ const CONFIG_READERS: ConfigReaders = {
 			return invalidConfigValue(context, ['m365copilot'], 'must be a mapping')
 		const m = raw.m365copilot as Record<string, unknown>
 		for (const key of Object.keys(m))
-			if (key !== 'baseUrl' && key !== 'leanTools')
+			if (key !== 'baseUrl' && key !== 'leanTools' && key !== 'nudge')
 				return invalidConfigValue(
 					context,
 					['m365copilot', key],
-					'is not a setting of this provider (baseUrl, leanTools)',
+					'is not a setting of this provider (baseUrl, leanTools, nudge)',
 				)
 		if (m.leanTools === 'true') m.leanTools = true
 		else if (m.leanTools === 'false') m.leanTools = false
 		if (m.leanTools !== undefined && typeof m.leanTools !== 'boolean')
 			return invalidConfigValue(context, ['m365copilot', 'leanTools'], 'must be true or false')
+		if (m.nudge === 'true') m.nudge = true
+		else if (m.nudge === 'false') m.nudge = false
+		if (m.nudge !== undefined && typeof m.nudge !== 'boolean')
+			return invalidConfigValue(context, ['m365copilot', 'nudge'], 'must be true or false')
 		if (m.baseUrl !== undefined) {
 			const url = typeof m.baseUrl === 'string' ? normalizeProxyUrl(m.baseUrl) : null
 			if (url === null)
@@ -1272,6 +1276,7 @@ const CONFIG_READERS: ConfigReaders = {
 			m365copilot: {
 				...(m.baseUrl !== undefined ? { baseUrl: m.baseUrl as string } : {}),
 				...(m.leanTools !== undefined ? { leanTools: m.leanTools as boolean } : {}),
+				...(m.nudge !== undefined ? { nudge: m.nudge as boolean } : {}),
 			},
 		}
 	},

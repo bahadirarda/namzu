@@ -37,6 +37,10 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	// <home>/model-listings.json: the last good model list of each provider and account. New with the
 	// slow-listing fix; an older command line never reads it, and a version it does not know is ignored.
 	'integrations/providers/model-listing-cache.ts#VERSION': { version: 1, onDisk: true },
+	// <home>/m365-credential.json: the Microsoft 365 Copilot sign-in, a file of its own on purpose. An older
+	// command line never reads it and never rewrites it (credentials.json is the file it rewrites), and
+	// a version this one does not know is read as no sign-in.
+	'integrations/providers/m365/credential.ts#M365_CREDENTIAL_VERSION': { version: 1, onDisk: true },
 	'integrations/mcp/project-approval.ts#FILE_VERSION': { version: 1, onDisk: true },
 	// <home>/plugins/.install-manifests/<id>.json: new with plugin installs. An older command line
 	// does not know the file and never reads it; a version it does not know stops only that plugin.

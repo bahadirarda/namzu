@@ -3,11 +3,13 @@ import { useId, useRef, useState } from 'react'
 import type { ProviderConnectionView } from '../shared/protocol.js'
 import { AddEndpointButton, CustomEndpoints, useCustomEndpoints } from './custom-endpoints.js'
 import {
+	MICROSOFT_SIGN_IN_NOTE,
 	REJECTED_KEY_STATUS,
 	connectedCount,
 	connectionSource,
 	connectionStatus,
 	isProxyRow,
+	isSignedInToMicrosoft,
 	keyNoun,
 	keyProblem,
 	proxyCheckOutcome,
@@ -94,7 +96,9 @@ function ProviderRow({
 	const busy = connections.busy === row.id
 	const anyBusy = connections.busy !== undefined
 	const connected = row.state === 'connected'
-	const signedIn = connected && row.canSignIn && row.how?.endsWith('-sign-in')
+	const microsoft = isSignedInToMicrosoft(row)
+	const signedIn =
+		(connected && row.canSignIn && row.how?.endsWith('-sign-in')) || (microsoft && row.canSignIn)
 	const proxy = isProxyRow(row)
 	const noun = keyNoun(row)
 	const article = proxy ? 'a' : 'an'
@@ -151,12 +155,18 @@ function ProviderRow({
 					>
 						{rejected
 							? REJECTED_KEY_STATUS
-							: signedIn && !row.fromWsl
+							: signedIn && !row.fromWsl && !proxy
 								? 'Connected via sign-in'
 								: connectionStatus(row)}
 					</p>
 					{(!row.canSignIn || wslStoppedHint(row)) && unconnectedHint(row) && (
 						<p className="models-row-help">{unconnectedHint(row)}</p>
+					)}
+					{microsoft && unconnectedHint(row) && (
+						<p className="models-row-help">{unconnectedHint(row)}</p>
+					)}
+					{proxy && row.canSignIn && !microsoft && (
+						<p className="models-row-help">{MICROSOFT_SIGN_IN_NOTE}</p>
 					)}
 					{savedKeyIgnoredNote(row) && (
 						<p className="models-row-help">{savedKeyIgnoredNote(row)}</p>
@@ -198,6 +208,22 @@ function ProviderRow({
 								/>
 							) : null}
 							Check
+						</Button>
+					)}
+					{microsoft && (
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={anyBusy}
+							aria-label={`Sign out of ${row.label}`}
+							onClick={() =>
+								void connections.signOut(row.id).then((done) => {
+									if (done)
+										setOutcome({ text: 'Signed out of Microsoft 365 Copilot.', tone: 'quiet' })
+								})
+							}
+						>
+							Sign out
 						</Button>
 					)}
 					{row.canSaveKey && (
@@ -253,6 +279,7 @@ function ProviderRow({
 						reload={connections.reload}
 						disabled={anyBusy}
 						connected={Boolean(signedIn)}
+						{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
 					/>
 				)}
 			{editing && (

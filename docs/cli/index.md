@@ -1,6 +1,7 @@
 # CLI
 
 * [Process-local model profiles](model-profiles.md) - Export main, side and delegated model choices, effort, output allowance and automatic-summary window for one process.
+* [Microsoft 365 Copilot sign-in](m365-copilot.md) - Sign in to Microsoft 365 Copilot with a work or school account, on Desktop or in a terminal: how it is kept, renewed and removed, and what each refusal says.
 * [Microsoft 365 Copilot through a local proxy](m365-copilot-proxy.md) - Use a Microsoft 365 Copilot proxy you run on this computer: how it is found, the settings, the limits and the error sentences.
 * [Pals in the CLI](pals.md) - Saved identities, local guest computers, terminal chat and exact conversation ownership.
 * [Command words and help](command-words.md) - How commands are spelled, `namzu help`, help before the Namzu home exists, and the retired spellings with what to type instead.
