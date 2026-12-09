@@ -141,6 +141,7 @@ export function Sidebar({
 	onOpenProject,
 	onCreateProject,
 	onNewConversation,
+	newActive,
 	onProject,
 	onConversation,
 	rowActions,
@@ -201,6 +202,8 @@ export function Sidebar({
 	onOpenProject: () => void
 	onCreateProject?: () => void
 	onNewConversation: () => void
+	/** The new conversation screen is the one in the main area. */
+	newActive?: boolean
 	onProject: (id: string) => void
 	onConversation: (view: ConversationView, collection: ConversationCollection) => void
 	rowActions?: ThreadRowActions
@@ -509,6 +512,7 @@ export function Sidebar({
 				<button
 					type="button"
 					className="sidebar-new-conversation"
+					aria-current={newActive ? 'page' : undefined}
 					onClick={onNewConversation}
 					disabled={newConversationDisabled}
 				>

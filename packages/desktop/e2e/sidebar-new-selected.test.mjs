@@ -1,0 +1,111 @@
+// The sidebar marks the row whose screen is in the main area, and only one row at a time: New
+// conversation while the new conversation screen is open (also first thing after the project opens),
+// the conversation while it is open, Scheduled while its page is open. Search opens an overlay and
+// is never marked. Walked at 1280 and, with the drawer, at 760.
+// Scripted model, no paid call, no owner data.
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/sidebar-new-selected.test.mjs
+// Pictures: SIDEBAR_NEW_SHOTS=<folder> writes the sidebar crops and the window per step.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
+
+const T = 60000;
+const SHOTS = process.env.SIDEBAR_NEW_SHOTS ? pictureDir(process.env.SIDEBAR_NEW_SHOTS) : undefined;
+const RULES = [{ match: /hello/, steps: [{ text: "Hello there." }] }];
+
+async function resize(w, width, height) {
+	await w.app.evaluate(
+		({ BrowserWindow }, size) => {
+			for (const win of BrowserWindow.getAllWindows()) win.setSize(size.width, size.height);
+		},
+		{ width, height },
+	);
+	await expect.poll(() => w.page.evaluate(() => window.innerWidth), { timeout: T }).toBe(width);
+}
+
+/** Opens the sidebar when it is a drawer, so its rows can be read and pressed. */
+async function reachSidebar(w) {
+	// Below 768 px the sidebar is a drawer, reachable only while it carries "open".
+	const drawer = await w.page.evaluate(() => window.innerWidth < 768);
+	if (drawer ? await w.page.locator("#namzu-sidebar.open").count() : true) return;
+	await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
+	await expect(w.page.locator("#namzu-sidebar.open")).toBeVisible({ timeout: T });
+}
+
+/** The words of every sidebar row that is marked as the current page. */
+const marked = (w) =>
+	w.page.evaluate(() =>
+		[...document.querySelectorAll("#namzu-sidebar [aria-current]")]
+			.filter((el) => el.getBoundingClientRect().width > 0)
+			.map((el) => (el.getAttribute("aria-label") ?? el.textContent).trim()),
+	);
+
+async function expectMarked(w, label, step, tag) {
+	await reachSidebar(w);
+	await expect.poll(() => marked(w), { timeout: T, message: step }).toHaveLength(1);
+	const rows = await marked(w);
+	assert.match(rows[0], label, `${step}: the marked row`);
+	if (SHOTS) {
+		// A drawer has finished sliding in before it is photographed.
+		await w.page.evaluate(() =>
+			Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))),
+		);
+		const name = `${tag}-${step.replace(/\W+/g, "-")}`;
+		await picture(w.page, { path: join(SHOTS, `${name}-window.png`) });
+		const box = await w.page.locator("#namzu-sidebar").boundingBox();
+		await picture(w.page, { path: join(SHOTS, `${name}-top.png`), clip: { x: box.x, y: box.y, width: box.width, height: 260 } });
+	}
+}
+
+for (const width of [1280, 760]) {
+	test(`only the row of the open screen is marked at ${width}`, { timeout: 600000 }, async () => {
+		const w = await createWorld({ rules: RULES, env: { SHELL: "/bin/sh" } });
+		let failed = true;
+		try {
+			await launch(w);
+			await resize(w, width, 800);
+			await openProject(w);
+			const tag = String(width);
+			await expectMarked(w, /^New conversation$/, "new on first screen", tag);
+			// Search opens an overlay: it is never the marked row.
+			await reachSidebar(w);
+			await w.page.locator("#namzu-sidebar").getByRole("button", { name: "Search" }).click();
+			await expect(w.page.getByRole("dialog")).toBeVisible({ timeout: T });
+			await w.page.keyboard.press("Escape");
+			await expectMarked(w, /^New conversation$/, "new after search", tag);
+
+			// A drawer covers the composer until it is closed.
+			if (await w.page.locator("#namzu-sidebar.open").count()) {
+				await w.page.locator("#namzu-sidebar").getByRole("button", { name: "Close sidebar" }).click();
+				await expect(w.page.locator("#namzu-sidebar.open")).toHaveCount(0, { timeout: T });
+			}
+			await send(w, "hello");
+			await expect(w.page.getByText("Hello there.", { exact: true }).first()).toBeVisible({ timeout: T });
+			await expectMarked(w, /^(?!New conversation$).+/, "a conversation is open", tag);
+
+			await reachSidebar(w);
+			await w.page.locator("#namzu-sidebar .sidebar-new-conversation").click();
+			await expectMarked(w, /^New conversation$/, "new again", tag);
+
+			await reachSidebar(w);
+			await w.page.locator("#namzu-sidebar li[data-thread-item] .sidebar-conversation-button").first().click();
+			await expectMarked(w, /^(?!New conversation$).+/, "back to the conversation", tag);
+
+			await reachSidebar(w);
+			await w.page.locator("#namzu-sidebar .sidebar-new-conversation").click();
+			await expectMarked(w, /^New conversation$/, "new third time", tag);
+
+			await reachSidebar(w);
+			await w.page.locator("#namzu-sidebar [data-control=scheduled]").click();
+			await expectMarked(w, /^Scheduled/, "scheduled", tag);
+
+			await reachSidebar(w);
+			await w.page.locator("#namzu-sidebar .sidebar-new-conversation").click();
+			await expectMarked(w, /^New conversation$/, "new after scheduled", tag);
+			failed = false;
+		} finally {
+			await dispose(w, { failed });
+		}
+	});
+}
