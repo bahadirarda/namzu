@@ -1,5 +1,11 @@
 # @namzu/desktop
 
+## 0.8.95
+
+### Patch Changes
+
+- ef687be: Desktop now tells the engine at start that it owns the Microsoft sign-in window (`namzu/microsoft-sign-in`), so an engine that gates the Microsoft 365 Copilot sign-in on it still offers it here.
+
 ## 0.8.94
 
 ### Patch Changes
