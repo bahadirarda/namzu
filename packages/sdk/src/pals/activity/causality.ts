@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { SessionLogChain, type SessionLogEntry } from '../../store/session-log/chain.js'
+import { resolveTurnSystemPrompt } from '../../store/session-log/system-prompt.js'
 import { stableDigest } from '../../utils/hash.js'
 import {
 	activityFactSchema,
@@ -148,6 +149,7 @@ export function createPalActivityCausalityResolver(options: PalActivityCausality
 		)
 			unavailable()
 		const turnId = fact.turnId
+		if (turnId === undefined) return unavailable()
 		const firstRequest = entries.find(
 			(e) => e.record.type === 'request_envelope' && e.record.turnId === turnId,
 		)
@@ -156,13 +158,12 @@ export function createPalActivityCausalityResolver(options: PalActivityCausality
 		if (!marker.success) return unavailable()
 		// A pointer is only as good as the record it points at.
 		if (marker.data.systemPromptFrom === 'turn_started') {
-			const started = entries.find(
-				(e) =>
-					e.record.type === 'turn_started' &&
-					e.record.turnId === turnId &&
-					typeof e.record.systemPrompt === 'string',
+			// The turn's own text, or the earlier text its reference names.
+			const prompt = resolveTurnSystemPrompt(
+				entries.map((e) => e.record),
+				turnId,
 			)
-			if (!started) return unavailable()
+			if (typeof prompt !== 'string') return unavailable()
 		}
 		// Initial inbox delivery follows turn_started; include that intake before classifying early facts.
 		const through = Math.max(fact.seq, firstRequest.record.seq)

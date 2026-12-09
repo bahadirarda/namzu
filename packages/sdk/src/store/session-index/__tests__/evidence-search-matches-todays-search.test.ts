@@ -201,14 +201,18 @@ describe('evidence rules', () => {
 	})
 
 	it('narrows with FTS only where narrowing cannot drop a hit', () => {
-		expect(ftsMatchExpression({ query: 'needle' })).toBe('"needle"')
-		expect(ftsMatchExpression({ terms: ['say "hi"', 'abc'] })).toBe('"say ""hi""" OR "abc"')
+		expect(ftsMatchExpression({ query: 'needle' })).toBe('("nee" AND "eed" AND "edl" AND "dle")')
+		expect(ftsMatchExpression({ terms: ['say "hi"', 'abc'] })).toBe(
+			'("say" AND "ay " AND "y """ AND " ""h" AND """hi" AND "hi""") OR ("abc")',
+		)
 		expect(ftsMatchExpression({ query: 'ab' })).toBeUndefined()
 		expect(ftsMatchExpression({ query: '' })).toBeUndefined()
 		expect(ftsMatchExpression({ query: 'Straße' })).toBeUndefined()
 		expect(ftsMatchExpression({ query: 'tab\there' })).toBeUndefined()
 		expect(ftsMatchExpression({ query: 'kelvin', caseSensitive: false })).toBeUndefined()
-		expect(ftsMatchExpression({ query: 'kelvin' })).toBe('"kelvin"')
-		expect(ftsMatchExpression({ query: 'needle', caseSensitive: false })).toBe('"needle"')
+		expect(ftsMatchExpression({ query: 'kelvin' })).toBe('("kel" AND "elv" AND "lvi" AND "vin")')
+		expect(ftsMatchExpression({ query: 'Needle', caseSensitive: false })).toBe(
+			'("nee" AND "eed" AND "edl" AND "dle")',
+		)
 	})
 })
