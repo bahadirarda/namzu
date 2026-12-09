@@ -4483,7 +4483,7 @@ export class Operator {
 			)
 			.map((row) => ({
 				id: this.runtimeSession(project, row.id)?.view.id ?? row.id,
-				title: row.title,
+				...this.projectChatMark(project, row),
 				updatedAt: row.updatedAt,
 				projectId: id,
 				...(this.runtimeSession(project, row.id)?.view.pinned ||
@@ -4537,6 +4537,28 @@ export class Operator {
 			if (session && view.harness && view.harness !== 'namzu') session.view.title = view.title
 		}
 		return views.map((view) => this.displayConversation(view))
+	}
+	/**
+	 * A listed row's title, and the project chat's own mark. The engine's index knows only the first
+	 * message, so a row of the project's chat (kept in this window's own record, open or saved) takes the
+	 * record's title and carries `overview` and `greeted`, or the list would hand the window an ordinary
+	 * conversation named after the first message and the chat would lose its panel and its name.
+	 */
+	private projectChatMark(
+		project: Project,
+		row: { id: string; title: string },
+	): Pick<ConversationView, 'title' | 'overview' | 'greeted'> {
+		if (project.view.palId) return { title: row.title }
+		const known =
+			this.runtimeSession(project, row.id)?.view ??
+			this.savedDesktop?.conversations.find((item) => item.view.id === row.id)?.view ??
+			project.conversationCatalogue?.get(row.id)
+		if (known?.overview !== true) return { title: row.title }
+		return {
+			title: known.title,
+			overview: true,
+			...(known.greeted === true ? { greeted: true as const } : {}),
+		}
 	}
 	/** Archives the project's conversations one by one through `removeConversation`; Pal conversations stay. */
 	async archiveProjectChats(
