@@ -51,8 +51,10 @@ export function overviewFirstTurnPrompt(project: ProjectRef): string {
 		`This is the opening of the Overview of the project "${project.name}". The person has not typed anything yet: write the first message yourself.`,
 		...(goal ? [`What they wrote about this project: ${goal}`] : []),
 		'First look at the project folder with the tools you have: list the top level, read the README if there is one, and read at most a few small files that tell you what this is. Never open a .env file, a key, a token, a credentials file or anything else that looks like a secret. If the folder is empty, there is nothing to look at.',
+		'Describe only what you actually read or listed. A file you did not open is a name and nothing more: never say what it holds, or that it is empty, from its name. Read it first, or leave it out.',
 		'Then write one or two short paragraphs in the language of the person’s settings. Say in a sentence what you found. Say plainly that you can take one piece of work or a whole list and run them as threads side by side, and report back as each one finishes or needs them. Mention that they can give you instructions for this project and set up scheduled tasks.',
-		'Suggest up to three concrete starting points for this folder as a short list, then ask what to start with. If the folder is empty, do not suggest: ask what they want to build.',
+		'Suggest up to three concrete starting points for this folder as a short list, then ask what to start with.',
+		'If the folder is empty, give no starting points and no list: ask only what they want to build.',
 		'In this message you have no way to start a thread, change a file or run a command, so do not offer to do any of that right now and never say you did. If you learned something lasting about the project (what it is, how it is built or run), you may save one short memory note with save_memory; skip it when there is nothing lasting.',
 	].join('\n\n')
 }
