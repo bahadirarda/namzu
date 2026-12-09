@@ -46,14 +46,34 @@ export function isHiddenName(name: string, atRoot: boolean): boolean {
 	return name.startsWith('.') || (atRoot && name === PROJECT_INSTRUCTIONS_FILE)
 }
 
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i
+
+/**
+ * Whether Windows would treat `name` as something other than a plain file name: a device name
+ * (`CON`, `NUL.txt`), a stream (`a:b`), a reserved character, or a trailing dot or space. These
+ * are refused where Windows is the host, and by `checkName` when `windows` says so.
+ */
+export function windowsNameProblem(name: string): boolean {
+	return (
+		/[<>:"|?*]/.test(name) ||
+		Array.from(name).some((ch) => (ch.codePointAt(0) as number) < 32) ||
+		/[. ]$/.test(name) ||
+		WINDOWS_DEVICE.test(name)
+	)
+}
+
+const onWindows = () => process.platform === 'win32'
+
 /** Throws in words when `name` cannot be one name inside the files folder. */
-export function checkName(name: unknown): string {
+export function checkName(name: unknown, windows: boolean = onWindows()): string {
 	if (typeof name !== 'string') throw new ExpectedHostAnswer('That name cannot be used.')
 	const trimmed = name.trim()
 	if (trimmed === '') throw new ExpectedHostAnswer('Give it a name first.')
 	if (trimmed === '.' || trimmed === '..' || /[\\/\0]/.test(trimmed))
 		throw new ExpectedHostAnswer('A name cannot hold slashes or be “.” or “..”.')
 	if (Array.from(trimmed).length > NAME_MAX) throw new ExpectedHostAnswer('That name is too long.')
+	if (windows && windowsNameProblem(trimmed))
+		throw new ExpectedHostAnswer('Windows cannot use that name. Try another.')
 	return trimmed
 }
 
@@ -66,12 +86,22 @@ function insideRoot(root: string, target: string): boolean {
  * and the folder it sits in really is inside the files folder (a link in the middle that points
  * out is refused). `''` is the files folder itself.
  */
-export async function resolveInside(root: string, relative: unknown): Promise<string> {
+export async function resolveInside(
+	root: string,
+	relative: unknown,
+	windows: boolean = onWindows(),
+): Promise<string> {
 	if (typeof relative !== 'string' || relative.includes('\0') || isAbsolute(relative))
 		throw new ExpectedHostAnswer('That place is not in this project.')
 	const parts = relative === '' ? [] : relative.split('/')
 	for (const part of parts) {
-		if (part === '' || part === '.' || part === '..' || part.includes('\\'))
+		if (
+			part === '' ||
+			part === '.' ||
+			part === '..' ||
+			part.includes('\\') ||
+			(windows && windowsNameProblem(part))
+		)
 			throw new ExpectedHostAnswer('That place is not in this project.')
 	}
 	const target = join(root, ...parts)
@@ -261,9 +291,10 @@ async function planCopy(
 			}
 			let count = 0
 			let tooMany = false
-			const stack = [source]
-			while (stack.length > 0 && !tooMany) {
-				const dir = stack.pop() as string
+			let tooDeep = false
+			const stack: { path: string; depth: number }[] = [{ path: source, depth: 0 }]
+			while (stack.length > 0 && !tooMany && !tooDeep) {
+				const { path: dir, depth } = stack.pop() as { path: string; depth: number }
 				let names: string[]
 				try {
 					names = await readdir(dir)
@@ -273,8 +304,13 @@ async function planCopy(
 				for (const child of names) {
 					const childInfo = await lstat(join(dir, child)).catch(() => undefined)
 					if (!childInfo || childInfo.isSymbolicLink()) continue
-					if (childInfo.isDirectory()) stack.push(join(dir, child))
-					else if (childInfo.isFile()) {
+					if (childInfo.isDirectory()) {
+						if (depth + 1 > DEPTH_MAX) {
+							tooDeep = true
+							break
+						}
+						stack.push({ path: join(dir, child), depth: depth + 1 })
+					} else if (childInfo.isFile()) {
 						count++
 						if (childInfo.size > largeBytes)
 							plan.large.push({ name: join(name, child), bytes: childInfo.size })
@@ -284,6 +320,13 @@ async function planCopy(
 						}
 					}
 				}
+			}
+			if (tooDeep) {
+				plan.refused.push({
+					name,
+					reason: `“${name}” has folders nested more than ${DEPTH_MAX} deep. Copy a shallower folder.`,
+				})
+				continue
 			}
 			if (tooMany) {
 				plan.refused.push({

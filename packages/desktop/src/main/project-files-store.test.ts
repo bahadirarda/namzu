@@ -37,6 +37,15 @@ describe('names and paths', () => {
 			expect(() => checkName(bad)).toThrow()
 		expect(checkName('  notes.txt ')).toBe('notes.txt')
 	})
+	it('on Windows refuses device names, streams, reserved characters and a trailing dot or space', async () => {
+		for (const bad of ['CON', 'nul.txt', 'Com1', 'LPT9.log', 'a:b', 'a?.txt', 'a.'])
+			expect(() => checkName(bad, true), bad).toThrow('Windows cannot use')
+		expect(checkName('console.txt', true)).toBe('console.txt')
+		expect(checkName('CON', false)).toBe('CON')
+		const w = world()
+		await expect(resolveInside(w.root, 'ok/aux', true)).rejects.toThrow('not in this project')
+		await expect(resolveInside(w.root, 'ok/a:stream', true)).rejects.toThrow('not in this project')
+	})
 	it('refuses a place outside the files folder', async () => {
 		const w = world()
 		for (const bad of ['..', '../outside', 'a/../../outside', '/etc', 'a//b', 'a\\b'])
@@ -49,6 +58,25 @@ describe('names and paths', () => {
 		symlinkSync(w.outside, join(w.root, 'door'))
 		await expect(resolveInside(w.root, 'door/secret.txt')).rejects.toThrow('not in this project')
 		await expect(resolveInside(w.root, 'door')).resolves.toBe(join(w.root, 'door'))
+	})
+})
+
+describe('a very deep folder', () => {
+	it('is refused in words before anything is copied, and a path that deep inside is not found', async () => {
+		const w = world()
+		let deep = join(w.source, 'deep')
+		for (let i = 0; i < 20; i++) deep = join(deep, `d${i}`)
+		mkdirSync(deep, { recursive: true })
+		text(join(deep, 'leaf.txt'))
+		const result = await copyIntoProject({
+			root: w.root,
+			into: '',
+			paths: [join(w.source, 'deep')],
+			allowLarge: false,
+		})
+		expect(result.added).toEqual([])
+		expect(result.refused[0]?.reason).toContain('nested more than')
+		expect(existsSync(join(w.root, 'deep'))).toBe(false)
 	})
 })
 
