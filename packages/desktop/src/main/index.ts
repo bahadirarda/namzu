@@ -251,6 +251,7 @@ import { selectRendererPage } from './renderer-page.js'
 import {
 	DESKTOP_BROWSER_PANE_CAPABILITY,
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
+	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
 } from './required-extensions.js'
@@ -990,6 +991,8 @@ const command: RuntimeCommand = {
 		DESKTOP_SCHEDULE_CARD_CAPABILITY,
 		// This app draws a workflow's review, run card, task row and end line.
 		DESKTOP_WORKFLOWS_CAPABILITY,
+		// This app owns the window Microsoft's sign-in ends in.
+		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 		PLAN_APPROVAL_CAPABILITY,
 	],
 	...(engineDelivery ? { launcher: engineDelivery.launcher() } : {}),

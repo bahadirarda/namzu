@@ -1,6 +1,8 @@
 export {
 	type ConditionalM365Write,
 	clearStoredM365Credential,
+	legacyM365CredentialPath,
+	m365CredentialFolder,
 	m365CredentialPath,
 	readStoredM365Credential,
 	replaceStoredM365Credential,

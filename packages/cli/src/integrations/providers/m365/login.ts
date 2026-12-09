@@ -13,10 +13,12 @@
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 
+import { cliLogger } from '../../../logging.js'
+import { type CredentialFailureReason, CredentialStoreError } from '../credential-store.js'
 import { clearPendingLogin, readPendingLogin, writePendingLogin } from '../pending-login.js'
 import {
 	type StoredM365Credential,
-	m365CredentialPath,
+	m365CredentialFolder,
 	writeStoredM365Credential,
 } from './credential.js'
 import { M365_CANCELLED_TEXT, plainRefusal } from './errors.js'
@@ -127,11 +129,53 @@ async function finish(
 	try {
 		const storedAt = writeStoredM365Credential(credential, options.home)
 		return { ok: true, credential, storedAt }
-	} catch {
+	} catch (error) {
+		const reason = error instanceof CredentialStoreError ? error.reason : 'other'
+		// The full cause goes to the engine's own log (the Desktop app keeps warnings and errors of
+		// the engine). A store error never carries a secret; any other error is named by its class
+		// and code only.
+		cliLogger().warn(
+			`m365 sign-in was not stored (reason=${reason}): ${
+				error instanceof CredentialStoreError
+					? error.message
+					: `${error instanceof Error ? error.name : 'error'}${
+							typeof (error as NodeJS.ErrnoException | undefined)?.code === 'string'
+								? ` ${(error as NodeJS.ErrnoException).code}`
+								: ''
+						}`
+			}`,
+		)
 		return {
 			ok: false,
-			reason: `Signed in, but the sign-in could not be stored privately (${m365CredentialPath(options.home)}). Nothing was kept.`,
+			reason: storeFailureSentence(reason, m365CredentialFolder(options.home)),
 		}
+	}
+}
+
+/** One plain, secret-free sentence naming the class of cause. Nothing was kept in every case. */
+export function storeFailureSentence(reason: CredentialFailureReason, folder: string): string {
+	const tail = 'Nothing was kept.'
+	switch (reason) {
+		case 'acl-timeout':
+			return `Signed in, but Windows did not finish securing the sign-in folder (${folder}) in time. ${tail} Try the sign-in again.`
+		case 'acl-failed':
+		case 'acl-unreadable':
+		case 'account-unknown':
+			return `Signed in, but Windows would not confirm that the sign-in folder (${folder}) is private. ${tail} Try the sign-in again.`
+		case 'foreign-grant':
+			return `Signed in, but another account can open the sign-in folder (${folder}). ${tail} Remove that account from the folder's Security tab and sign in again.`
+		case 'inherits':
+		case 'no-access':
+			return `Signed in, but the access list of the sign-in folder (${folder}) is not one Namzu can keep a sign-in in. ${tail}`
+		case 'lock-held':
+		case 'lock-failed':
+			return `Signed in, but a sign-in is already being saved (or an earlier save did not finish). ${tail} Try again in a moment.`
+		case 'not-a-directory':
+			return `Signed in, but ${folder} is not a plain folder. ${tail}`
+		case 'write-failed':
+			return `Signed in, but the sign-in file could not be written in ${folder}. ${tail}`
+		default:
+			return `Signed in, but the sign-in could not be stored privately (${folder}). ${tail}`
 	}
 }
 

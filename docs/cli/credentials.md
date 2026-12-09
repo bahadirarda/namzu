@@ -257,7 +257,7 @@ for the steps in the window.
 
 Microsoft 365 Copilot signs in from the same place: the row's **Sign in with Microsoft** opens a
 sign-in window of Namzu's own and needs no paste, and **Sign out** removes it. Its tokens live in
-their own file, `m365-credential.json`; see [Microsoft 365 Copilot sign-in](m365-copilot.md).
+their own file, `secrets/m365-credential.json`; see [Microsoft 365 Copilot sign-in](m365-copilot.md).
 
 ## A sign-in made in Namzu Desktop on Windows
 
@@ -311,8 +311,13 @@ Namzu-owned sign-ins live in `credentials.json` under the application home
 privacy check before session startup. See [project and session state](project-state.md)
 for the directory layout.
 
-A Microsoft 365 Copilot sign-in lives in the separate `m365-credential.json`, written the same way,
-so an older Namzu that rewrites `credentials.json` cannot erase it.
+A Microsoft 365 Copilot sign-in lives in the separate `secrets/m365-credential.json`, written the same way,
+so an older Namzu that rewrites `credentials.json` cannot erase it. The `secrets` folder is small on
+purpose: on Windows, proving a folder private changes its access list and Windows pushes that change
+through everything below it, which on a home with many sessions can outlast the ten seconds each helper
+is given. That proof therefore never runs over the whole home for this sign-in. The other stores in
+the home itself (`credentials.json`, `api-keys.json`, `gemini-api-key.json`) still prove the home,
+because an older Namzu reads them there.
 
 A Google API key pasted into the provider picker lives in the separate
 `gemini-api-key.json` in that application home. It is created through the same

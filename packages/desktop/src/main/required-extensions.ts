@@ -46,6 +46,13 @@ export const DESKTOP_SCHEDULE_CARD_CAPABILITY = 'namzu/schedule-card'
  */
 export const DESKTOP_WORKFLOWS_CAPABILITY = 'namzu/workflows'
 
+/**
+ * Named at `initialize` by every app that owns the Microsoft sign-in window, which reads the address
+ * Microsoft's sign-in ends on. An engine that does not see it never offers the Microsoft 365 Copilot
+ * sign-in, so an older app is never sent to a browser page it cannot finish.
+ */
+export const DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY = 'namzu/microsoft-sign-in'
+
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {
 		protocolVersion: 1,

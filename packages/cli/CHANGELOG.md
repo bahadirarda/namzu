@@ -1,5 +1,15 @@
 # @namzu/cli
 
+## 68.15.0
+
+### Minor Changes
+
+- 099da54: The Microsoft 365 Copilot sign-in is now kept in `~/.namzu/secrets/m365-credential.json` (under `NAMZU_HOME` if set) instead of `m365-credential.json` in the home itself. On Windows, proving the home private pushed an access-list change through every session and cache below it and could outlast the ten seconds each helper is given, so a finished Microsoft sign-in was refused with "could not be stored privately" and nothing was kept; the proof now covers only the small folder, as strict as before. A sign-in that 68.14 left in the old place is read once, moved into the folder and removed (when the folder cannot be proved private at that moment, the old file keeps working until the next try); signing out removes both. Nothing for you to do; an older Namzu never read either file. A sign-in that still cannot be stored now says why (Windows did not finish securing the folder in time, another account can open the folder, a sign-in is already being saved) and the engine logs a fixed reason code. Other credential files in the home (`credentials.json`, `api-keys.json`) still prove the home, because an older Namzu reads them there.
+
+### Patch Changes
+
+- ef687be: An older Namzu Desktop is no longer offered the Microsoft 365 Copilot sign-in it cannot finish. The engine now lists `m365copilot` as a Desktop sign-in only when the app names `namzu/microsoft-sign-in` at `initialize`, refuses to start it otherwise, and writes "Update Namzu Desktop to sign in to Microsoft 365 Copilot" into the provider row. The Claude and ChatGPT sign-ins and `namzu auth login m365` in a terminal are unchanged; if you use an older Desktop, update it or sign in from a terminal.
+
 ## 68.14.0
 
 ### Minor Changes

@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createProviderSignInMethods } from '../desktop-host-signin.js'
+import {
+	MICROSOFT_SIGN_IN_CAPABILITY,
+	PROVIDER_SIGN_IN_CAPABILITIES,
+	createProviderSignInMethods,
+} from '../desktop-host-signin.js'
+import { providerSignInDrivers } from '../login.js'
 
 const secret = 'private-test-credential'
 function fixture() {
@@ -171,4 +176,42 @@ it('offers the Microsoft 365 Copilot sign-in with the others', async () => {
 		expect.arrayContaining(['anthropic', 'codex', 'm365copilot']),
 	)
 	expect(Object.keys(providerSignOutDrivers)).toEqual(['m365copilot'])
+})
+
+const microsoftDriver = async () => ({
+	kind: 'url' as const,
+	url: 'https://example.test/microsoft',
+	complete: async () => ({ ok: true }),
+})
+
+it('offers the Microsoft 365 Copilot sign-in only to an app that owns the sign-in window', async () => {
+	const drivers = { m365copilot: microsoftDriver, browser: microsoftDriver }
+	const older = createProviderSignInMethods(drivers, {}, () => false)
+	expect(older['namzu/providers/signin/available']({})).toEqual(['browser'])
+	await expect(
+		older['namzu/providers/signin/start']({ providerId: 'm365copilot' }),
+	).rejects.toMatchObject({ data: { code: 'unsupported-provider-signin' } })
+	// No attempt exists, so nothing was started for an app that could not finish it.
+	expect(() => older['namzu/providers/signin/status']({ attemptId: 'none' })).toThrow(
+		expect.objectContaining({ data: { code: 'unknown-signin-attempt' } }),
+	)
+
+	const named: string[] = []
+	const current = createProviderSignInMethods(drivers, {}, (capability) => {
+		named.push(capability)
+		return capability === MICROSOFT_SIGN_IN_CAPABILITY
+	})
+	expect(current['namzu/providers/signin/available']({})).toEqual(['m365copilot', 'browser'])
+	await expect(
+		current['namzu/providers/signin/start']({ providerId: 'm365copilot' }),
+	).resolves.toMatchObject({ kind: 'url' })
+	expect(named).toContain(MICROSOFT_SIGN_IN_CAPABILITY)
+})
+
+it('an app that named nothing is offered no Microsoft sign-in, and the other subscriptions stay', () => {
+	const methods = createProviderSignInMethods()
+	expect(methods['namzu/providers/signin/available']({})).toEqual(['anthropic', 'codex'])
+	expect(Object.keys(PROVIDER_SIGN_IN_CAPABILITIES)).toEqual(['m365copilot'])
+	// Every shipped driver is either gated or part of what an app that named nothing is offered.
+	expect(Object.keys(providerSignInDrivers).sort()).toEqual(['anthropic', 'codex', 'm365copilot'])
 })
