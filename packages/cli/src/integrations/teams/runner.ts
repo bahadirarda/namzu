@@ -529,15 +529,10 @@ export class TeamRunner {
 	private verdictOf(tracked: Tracked | undefined, outcome: TurnOutcome): TurnVerdict {
 		if (outcome.state === 'failed') return 'failed'
 		if (outcome.state === 'cancelled') return 'interrupted'
-		const text = squash(outcome.text ?? '')
-		if (text === '') return 'waiting'
-		if (
-			tracked?.sentToLead.some(
-				(sent) =>
-					sent !== '' && (sent.includes(text) || (sent.length >= 20 && text.includes(sent))),
-			)
-		)
-			return 'delivered'
+		// It spoke to the lead in this turn: the answer is already there, and what is left in the turn's
+		// last words is a wrap-up of it ("I sent that to the lead"), which the lead would repeat.
+		if (tracked && tracked.sentToLead.length > 0) return 'delivered'
+		if (squash(outcome.text ?? '') === '') return 'waiting'
 		// The turn the start itself began, ended after one reply with no tool call and no message: the
 		// member said it is ready, and nobody has given it anything to answer yet.
 		if (tracked && tracked.resumes === 0 && tracked.sentToLead.length === 0 && outcome.rounds === 1)

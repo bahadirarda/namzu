@@ -256,7 +256,7 @@ describe('what the turn of a teammate amounted to', () => {
 		expect(JSON.parse(t.mailTo('lead')[1]?.text ?? '{}').awaiting).toBeUndefined()
 	})
 
-	it('is delivered when the turn sent the lead the same words, answered when it said more', async () => {
+	it('is delivered when the turn already sent the lead a message, whatever its last words are', async () => {
 		const t = setup()
 		await t.spawn('alice')
 		await t.runner.send({ leadSessionId: LEAD, from: 'alice', to: 'lead', text: 'the count is 23' })
@@ -264,8 +264,9 @@ describe('what the turn of a teammate amounted to', () => {
 			t.runner.verdict(t.team, 'alice', { state: 'completed', text: 'the  count is 23' }),
 		).toBe('delivered')
 		expect(
-			t.runner.verdict(t.team, 'alice', { state: 'completed', text: 'a different closing remark' }),
-		).toBe('answered')
+			t.runner.verdict(t.team, 'alice', { state: 'completed', text: 'sent that to the lead' }),
+		).toBe('delivered')
+		expect(t.runner.verdict(t.team, 'alice', { state: 'completed' })).toBe('delivered')
 		// A new turn starts clean.
 		t.runner.turnStarted(t.team, 'alice')
 		expect(t.runner.verdict(t.team, 'alice', { state: 'completed', text: 'the count is 23' })).toBe(

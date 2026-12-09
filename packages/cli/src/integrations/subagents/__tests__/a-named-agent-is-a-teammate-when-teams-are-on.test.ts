@@ -428,14 +428,13 @@ it('a message from the lead to a teammate by name resumes it', async () => {
 		const first = t.nextCompletion()
 		await t.runtime.agentTool.execute(spawnCall('bob', 'Work B'), t.context)
 		await first
-		const second = t.nextCompletion()
 		const sent = await t.runtime.sendMessageTool.execute(
 			{ task_id: 'bob', message: 'the answer is 42' },
 			t.context,
 		)
 		expect(sent.success).toBe(true)
 		expect(sent.output).toContain('Message sent to teammate bob')
-		await second
+		// Its answer comes as a message; its turn then ends without a second notice of the same answer.
 		await t.nextMessage()
 		expect(t.messages[0]?.text).toBe('bob has 42')
 	} finally {
