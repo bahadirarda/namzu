@@ -160,7 +160,8 @@
 .pal-context-status {
 	display: flex;
 	align-items: center;
-	gap: 5px;
+	/* The sidebar rows put 10px between their icon and label; the smaller status text takes 8px. */
+	gap: var(--pal-status-gap);
 	color: var(--muted-foreground);
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
@@ -168,6 +169,45 @@
 .pal-context-status svg {
 	width: 13px;
 	height: 13px;
+}
+/* One slot the height of the line, so the spinner is centred on the text and the text keeps its place. */
+.pal-status-mark {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 13px;
+	height: var(--leading-small);
+}
+/* The dot that fills the slot when the Pal is not working, coloured by state with the app's status tokens. */
+.pal-status-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--muted-foreground);
+}
+.pal-status-dot[data-status="idle"] {
+	background: var(--update);
+}
+.pal-status-dot[data-status="approval"] {
+	background: var(--warning);
+}
+.pal-status-dot[data-status="paused"] {
+	background: var(--muted-foreground);
+}
+.pal-status-dot[data-status="offline"] {
+	background: var(--error);
+}
+.pal-status-dot[data-status="operator"] {
+	background: var(--accent-foreground);
+}
+.pal-status-dot[data-status="hover"] {
+	background: var(--foreground);
+}
+.pal-context-status,
+.pal-status-rest,
+.pal-status-hover {
+	--pal-status-gap: 8px;
 }
 .pal-context-section + .pal-context-section {
 	margin-top: 22px;
@@ -451,6 +491,7 @@
 	grid-area: 1 / 1;
 	display: flex;
 	align-items: center;
+	gap: var(--pal-status-gap);
 	min-width: 0;
 	pointer-events: none;
 	transition: opacity 120ms var(--motion-ease);
