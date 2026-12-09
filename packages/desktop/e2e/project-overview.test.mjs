@@ -65,7 +65,7 @@ function teams(w) {
 }
 
 /** What the Overview's own first turn is answered with, and the tools it may be offered (never one that starts, edits or runs). */
-const FIRST_TURN = /opening of the Overview of the project/;
+const FIRST_TURN = /opening of the project chat of the project/;
 const FIRST_REPLY =
 	"Welcome to Garden. It is an empty folder, so there is nothing to read yet. I can take one piece of work or a whole list and run them as threads side by side, and report back. You can also give me instructions for the project or set up scheduled tasks. What do you want to build?";
 const LOOKING_TOOLS = ["glob", "grep", "ls", "read", "save_memory"];
