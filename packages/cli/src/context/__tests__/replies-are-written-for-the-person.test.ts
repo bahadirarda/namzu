@@ -24,6 +24,15 @@ describe('the audience of a reply', () => {
 		}
 	})
 
+	it('asks for a closing message with no headings, no list of what was run and no signature', () => {
+		for (const hostName of [undefined, 'Namzu Desktop']) {
+			const prompt = compose({ hostName })
+			expect(prompt).toContain('with no headings or labels')
+			expect(prompt).toContain('no sign-off or signature with your name')
+			expect(prompt).toContain('contains only the calls')
+		}
+	})
+
 	it('keeps asking for a command in a code block when the person asks for one', () => {
 		expect(compose()).toContain('give it in a code block')
 	})
