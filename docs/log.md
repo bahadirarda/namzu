@@ -2,6 +2,7 @@
 
 ## 2026-12-09
 
+- **Update** [Plain replies](cli/plain-replies.md): the closing message is asked to have no headings or labels, no list of what was read or run, no quoted output and no signature; between tool calls a response holds only the calls; a diagnosis names the cause in words; the working rules ask for `path:line` and failing output only when the person asks about code or a check.
 - **Update** [The bash tool](sdk/bash-tool.md#a-cd-to-another-folder-then-a-change-in-one-line): a `cd` to another folder followed by a write, a build or a redirect in one line is no longer let through by a rule for one of its parts; it is asked about with a plain reason, goes to the judge in the auto mode with that reason, and the description says so. Proof: `cd-compound.test.ts`, `bypass-and-classify-modes.test.ts`. `.changeset/sdk-cd-compound-ask.md`.
 - **Update** [The bash tool](sdk/bash-tool.md): a line whose `cd` stays gets a result note pointing at `workdir` and absolute paths (text only, no change to what asks); the environment block says another folder is reached by absolute path, not `cd`; the description is a little shorter.
 - **Update** [The bash tool](sdk/bash-tool.md#the-working-directory-between-calls): a leading `cd` to the folder the call already runs in is dropped before the line is reviewed and run, and the result says so; the powershell tool description steers away from `Set-Location`. Proof: `bash-leading-cd.test.ts`. `.changeset/sdk-drop-redundant-cd.md`.
