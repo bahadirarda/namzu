@@ -1,6 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { type ProviderSignInFlow, providerSignInDrivers, providerSignOutDrivers } from './login.js'
 
+/**
+ * Named at `initialize` by a Desktop that owns the Microsoft sign-in window (Desktop 0.8.94 and
+ * later). Microsoft's sign-in ends on a blank page only such an app can read the address from, so an
+ * app that did not name it is never offered the Microsoft 365 Copilot sign-in: its generic flow
+ * would open the system browser and could not finish.
+ */
+export const MICROSOFT_SIGN_IN_CAPABILITY = 'namzu/microsoft-sign-in'
+
+/** The providers whose sign-in needs an app capability, and the capability each needs. */
+export const PROVIDER_SIGN_IN_CAPABILITIES: Readonly<Record<string, string>> = {
+	m365copilot: MICROSOFT_SIGN_IN_CAPABILITY,
+}
+
+/** What the Settings row of Microsoft 365 Copilot says to an app that cannot finish its sign-in. */
+export const UPDATE_DESKTOP_FOR_M365 =
+	'Update Namzu Desktop to sign in to Microsoft 365 Copilot. Until then, start a Microsoft 365 proxy on this computer or run namzu auth login m365 in a terminal.'
+
 type Status =
 	| { state: 'pending' | 'connected' }
 	| { state: 'expired' | 'cancelled' | 'failed'; reason: string }
@@ -47,7 +64,14 @@ export function createProviderSignInMethods(
 		Record<string, (signal: AbortSignal) => Promise<ProviderSignInFlow>>
 	> = providerSignInDrivers,
 	signOuts: Readonly<Record<string, () => void>> = providerSignOutDrivers,
+	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
+	offers: (capability: string) => boolean = () => false,
+	needs: Readonly<Record<string, string>> = PROVIDER_SIGN_IN_CAPABILITIES,
 ) {
+	const usable = (provider: string) => {
+		const capability = Object.hasOwn(needs, provider) ? needs[provider] : undefined
+		return capability === undefined || offers(capability)
+	}
 	// Only the most recent attempt for each supported provider is retained by this host.
 	const attempts = new Map<string, Attempt>()
 	const settle = (attempt: Attempt, status: Status) => {
@@ -96,12 +120,12 @@ export function createProviderSignInMethods(
 	return {
 		'namzu/providers/signin/available': (params: Record<string, unknown>) => {
 			fields(params)
-			return Object.keys(drivers)
+			return Object.keys(drivers).filter(usable)
 		},
 		'namzu/providers/signin/start': async (params: Record<string, unknown>) => {
 			const [provider] = fields(params, 'providerId')
 			const driver = provider && Object.hasOwn(drivers, provider) ? drivers[provider] : undefined
-			if (!provider || !driver)
+			if (!provider || !driver || !usable(provider))
 				throw new SignInError(
 					'unsupported-provider-signin',
 					'This provider does not offer sign-in here.',

@@ -42,6 +42,7 @@ import {
 	COMPUTER_FRAME_NOTIFICATION,
 } from './commands/desktop-computer-feed.js'
 import { EXTENSIONS_METHODS, EXTENSIONS_STATE_NOTIFICATION } from './commands/desktop-extensions.js'
+import { MICROSOFT_SIGN_IN_CAPABILITY } from './commands/desktop-host-signin.js'
 import { LIMITS_NOTIFICATION } from './commands/desktop-limits-feed.js'
 import { OUTCOME_NOTIFICATION } from './commands/desktop-outcome-feed.js'
 import { TITLE_NOTIFICATION } from './commands/desktop-title-feed.js'
@@ -338,6 +339,7 @@ describe('every recorded name still exists in what the host offers', () => {
 			BROWSER_PANE_NEW_TAB_CAPABILITY,
 			SCHEDULE_CARD_CAPABILITY,
 			WORKFLOW_CAPABILITY,
+			MICROSOFT_SIGN_IN_CAPABILITY,
 		])
 		expect(inventory.optionalGroups.agentBrowserPane?.sort()).toEqual(
 			[BROWSER_PANE_METHODS.event, BROWSER_PANE_METHODS.state].sort(),

@@ -147,7 +147,11 @@ import { projectPr } from './desktop-host-pr.js'
 import { createDesktopScheduleActions } from './desktop-host-schedule-actions.js'
 import { migrateLegacyScheduleTask } from './desktop-host-schedule-service.js'
 import { createDesktopScheduleMethods } from './desktop-host-schedule.js'
-import { createProviderSignInMethods } from './desktop-host-signin.js'
+import {
+	MICROSOFT_SIGN_IN_CAPABILITY,
+	UPDATE_DESKTOP_FOR_M365,
+	createProviderSignInMethods,
+} from './desktop-host-signin.js'
 import { createDesktopSkillActions } from './desktop-host-skills.js'
 import { LIMITS_REFRESH_METHOD, type LimitsFeed } from './desktop-limits-feed.js'
 import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.js'
@@ -1060,6 +1064,8 @@ export function createDesktopHostExtensions(
 		id: string,
 		options: AcpSessionPromptParams['options'],
 	) => Promise<AcpSessionPromptResult>,
+	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
+	clientOffers: (capability: string) => boolean = () => false,
 ) {
 	const cwd = canonicalProjectPath(directory)
 	const pal = () => palAtWorkspace(cwd)
@@ -2821,10 +2827,23 @@ export function createDesktopHostExtensions(
 		...(pal()
 			? {}
 			: {
-					...createProviderSignInMethods(),
+					...createProviderSignInMethods(undefined, undefined, clientOffers),
 					...createCustomEndpointMethods(() => runtime.refreshProviders()),
 				}),
-		'namzu/providers/connections': () => runtime.providerConnections(),
+		'namzu/providers/connections': async () => {
+			const answer = await runtime.providerConnections()
+			// An app that cannot finish Microsoft's sign-in is told so in the row, not left to a sign-in
+			// it would start and never complete.
+			if (pal() || clientOffers(MICROSOFT_SIGN_IN_CAPABILITY)) return answer
+			return {
+				...answer,
+				providers: answer.providers.map((row) =>
+					row.id === 'm365copilot' && row.state !== 'connected'
+						? { ...row, help: UPDATE_DESKTOP_FOR_M365 }
+						: row,
+				),
+			}
+		},
 		'namzu/providers/save_key': async (params: Record<string, unknown>) => {
 			if (Object.keys(params).some((key) => !['provider', 'apiKey'].includes(key)))
 				throw new Error('Saving a key accepts only the provider and the key.')
