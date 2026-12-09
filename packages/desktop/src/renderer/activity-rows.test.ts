@@ -454,7 +454,11 @@ describe('rendered activity', () => {
 		expect(html).toContain('Ran 6 commands')
 		expect(html).toContain('1 command failed')
 		expect(html).not.toContain('Ran 6 commands, 1 failed')
-		expect(plain(html)).toContain('Ran a command falseFailed')
+		// The verb and the command are separate elements: the command sits beside the verb as code.
+		expect(html).toContain('<code class="tool-meta">false</code>')
+		const text = plain(html)
+		expect(text).toContain('Ran a command')
+		expect(text).toContain('Failed')
 		expect(html).toContain('aria-description="false. Received at')
 	})
 	it('gives a path row its full path as a description', () => {
