@@ -27,7 +27,8 @@ param(
 	[int]$ReadyTimeoutSec = 240,
 	[int]$QuitTimeoutSec = 10,
 	[int]$UninstallTimeoutSec = 300,
-	[switch]$RequireScreenshot
+	[switch]$RequireScreenshot,
+	[switch]$CheckPalImageOnFeed
 )
 
 $ErrorActionPreference = 'Stop'
@@ -260,6 +261,7 @@ $receipt = [ordered]@{
 $app = $null
 $installDir = ''
 $userData = ''
+$userDataCreated = $false
 
 try {
 	$localAppData = Get-Folder 'LocalApplicationData' 'LOCALAPPDATA'
@@ -314,13 +316,18 @@ try {
 	if ($entry.Count -ne 1) { throw ('expected one per-user uninstall entry named Namzu, found {0}' -f $entry.Count) }
 	Log ('installed to {0}' -f $installDir)
 
-	# The Pal computer image the installed app names must still be downloadable from the update feed:
-	# an app a few versions behind sets its Pal computer up from this archive, so a release that
-	# dropped it leaves that app with a 404. The installer of this run may carry no manifest (the
-	# stage job leaves it out); then there is nothing to check and the log says so. No WSL is needed:
-	# one byte is requested with a Range header.
+	# The Pal computer image the installed app names must be downloadable from the update feed: an app
+	# a few versions behind sets its Pal computer up from this archive, so a release that dropped it
+	# leaves that app with a 404. The check is opt-in (-CheckPalImageOnFeed), for an installer that is
+	# already released. In desktop-release.yml this smoke runs before the publish job, when the new
+	# archive is not on the feed yet, so the publish job's own step ("The image this release names can
+	# be downloaded") does the check there. The installer may also carry no manifest (the stage job
+	# leaves it out); then there is nothing to check and the log says so. No WSL is needed: one byte
+	# is requested with a Range header.
 	$palManifest = Join-Path $appDir 'resources\pal-computer\manifest.json'
-	if (Test-Path -LiteralPath $palManifest) {
+	if (-not $CheckPalImageOnFeed) {
+		Log 'the Pal computer archive feed check is left to the publish step (-CheckPalImageOnFeed runs it here)'
+	} elseif (Test-Path -LiteralPath $palManifest) {
 		$palFile = [string](Get-Content -Raw -LiteralPath $palManifest | ConvertFrom-Json).file
 		if ($palFile -notmatch '^namzu-local-computer-[A-Za-z0-9._-]+\.tar\.zst$') { throw ('the Pal computer manifest names an unexpected archive: ' + $palFile) }
 		$palUrl = 'https://github.com/bahadirarda/namzu/releases/download/desktop-latest/' + $palFile
@@ -516,6 +523,7 @@ child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', 
 	$namzuHome = Join-Path $Work 'namzu-home'
 	$project = Join-Path $Work 'project'
 	New-Item -ItemType Directory -Force -Path $namzuHome, $project, $userData | Out-Null
+	$userDataCreated = $true
 	# One saved folder, so the app starts its engine at launch with no click and no key.
 	[IO.File]::WriteAllText((Join-Path $userData 'projects.json'), (ConvertTo-Json -InputObject @($project) -Compress), (New-Object Text.UTF8Encoding($false)))
 	$env:NAMZU_HOME = $namzuHome
@@ -630,7 +638,8 @@ if ($installDir -and (Test-Path -LiteralPath (Join-Path $installDir 'Uninstall N
 		$left = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
 			Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath).DisplayName -eq 'Namzu' })
 		if ($left.Count -gt 0) { throw 'the per-user uninstall entry is still registered after the uninstall' }
-		if (-not (Test-Path -LiteralPath $userData)) { throw 'the uninstall removed the app data folder; it should keep a person''s profile' }
+		# Judge only a run that started the app: a smoke that failed earlier never created the folder.
+		if ($userDataCreated -and -not (Test-Path -LiteralPath $userData)) { throw 'the uninstall removed the app data folder; it should keep a person''s profile' }
 		$receipt.uninstall = 'removed the app and its uninstall entry, kept the app data folder'
 		Log $receipt.uninstall
 	} catch {
