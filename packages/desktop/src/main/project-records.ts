@@ -57,9 +57,20 @@ export interface ProjectFolderGrant {
 export const CONVERSATION_FOLDERS_KEPT = 500
 export const MAX_GRANTED_FOLDERS = PROJECT_FOLDERS_LIMIT
 
+/**
+ * What a record is. `folder`: work in a folder of the person's, plain folder work. `project`: a
+ * named container (files, instructions, threads) that is not a folder; folders are attached to it.
+ */
+export type ProjectKind = 'folder' | 'project'
+
 export interface ProjectRecord {
 	id: string
 	name: string
+	/**
+	 * Written only by a new project made without a folder. Records from earlier versions have none
+	 * and read through `projectKindOf`; reading never writes it into the file.
+	 */
+	kind?: ProjectKind
 	folders: ProjectFolderGrant[]
 	/** Set for a project with no folder of its own: where its conversations work and its files live. */
 	filesFolder?: string
@@ -84,6 +95,15 @@ export interface RecordsFile {
 
 export function isFolderless(record: ProjectRecord): boolean {
 	return record.filesFolder !== undefined
+}
+
+/**
+ * The kind of a record. A stored kind wins; without one, a record with a files folder (made
+ * without a folder since 0.8.97) is a project and a record with folders is folder work.
+ */
+export function projectKindOf(record: Pick<ProjectRecord, 'kind' | 'filesFolder'>): ProjectKind {
+	if (record.kind === 'folder' || record.kind === 'project') return record.kind
+	return record.filesFolder !== undefined ? 'project' : 'folder'
 }
 
 /** The folder a folder project is: where its engine runs. Undefined for a project with no folder. */
@@ -322,6 +342,7 @@ export class ProjectRecords {
 		const record: ProjectRecord = {
 			id,
 			name: options.name,
+			kind: 'project',
 			folders: [],
 			filesFolder: filesFolderFor(options.home, options.name, id),
 			createdAt: (options.now ?? new Date()).toISOString(),
@@ -582,6 +603,7 @@ function readRecord(value: unknown): ProjectRecord | undefined {
 	const record: ProjectRecord = {
 		id: raw.id,
 		name: raw.name,
+		...(raw.kind === 'folder' || raw.kind === 'project' ? { kind: raw.kind } : {}),
 		folders,
 		...(filesFolder ? { filesFolder } : {}),
 		...(raw.computer === false ? { computer: false as const } : {}),

@@ -396,6 +396,13 @@ import { isWorkflowRunId, workflowJobRows } from './workflow-rows.js'
 const ENGINE_ALREADY_OPEN = 'is already open or being loaded on this connection'
 
 /** The ranges of `prompt` a renderer says were pasted, or none when they do not fit it. */
+/** The `kind` field of a project row, from its record; nothing when no record says. */
+function projectKindField(
+	record: { kind?: 'folder' | 'project' } | undefined,
+): { kind: 'folder' | 'project' } | Record<string, never> {
+	return record?.kind ? { kind: record.kind } : {}
+}
+
 function readPastedRanges(value: unknown, prompt: string): { start: number; end: number }[] {
 	if (!Array.isArray(value) || value.length > 64) return []
 	const ranges: { start: number; end: number }[] = []
@@ -951,7 +958,9 @@ export class Operator {
 			 * The project records: a project with no folder of its own is the one whose work folder
 			 * is the files area the record names, and its id is the record's, so it keeps it.
 			 */
-			projectRecords?: { folderlessAt(path: string): { id: string } | undefined }
+			projectRecords?: {
+				folderlessAt(path: string): { id: string; kind?: 'folder' | 'project' } | undefined
+			}
 			/**
 			 * Lets renaming a project rename its folder too, for a folder Namzu made. Absent: a
 			 * rename changes the shown name only.
@@ -3499,6 +3508,7 @@ export class Operator {
 				name: scratch ? 'Chat' : (this.options.projectNames?.get(path) ?? basename(path)),
 				...(scratch ? { isChat: true as const, scratch: true as const } : {}),
 				...(this.options.projectRecords?.folderlessAt(path) ? { folderless: true as const } : {}),
+				...projectKindField(this.options.projectRecords?.folderlessAt(path)),
 				trusted: false,
 				status: 'connecting',
 				...(palId ? { palId } : {}),
@@ -3917,6 +3927,7 @@ export class Operator {
 			...(isChat ? { isChat: true } : {}),
 			...(isScratch ? { scratch: true } : {}),
 			...(this.options.projectRecords?.folderlessAt(cwd) ? { folderless: true as const } : {}),
+			...projectKindField(this.options.projectRecords?.folderlessAt(cwd)),
 			...(emptyFolder ? { emptyFolder: true as const } : {}),
 			...(!isChat && this.options.projectFolders?.owns(cwd)
 				? { folderIsNamzus: true as const }

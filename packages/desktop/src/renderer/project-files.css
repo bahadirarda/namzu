@@ -1,0 +1,318 @@
+/* The Context tab of a project that is not a folder: its files, the instructions card, the storage line. */
+.pf-context {
+	/* A column: the content scrolls in .pf-scroll above, the storage line sits below it and never over it. */
+	position: relative;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+	padding-top: 0;
+}
+.pf-scroll {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+	padding-top: 8px;
+	overflow-y: auto;
+	/* The scrollbar's room is always reserved, so cards keep one width whether or not it shows, and the footer lines up with them. */
+	scrollbar-gutter: stable;
+}
+/* The panel body does not scroll for this tab: its content does, so the footer stays in view. */
+.session-panel-body.project-threads-body:has(> .pf-context) {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	padding-bottom: 12px;
+}
+.pf-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-top: 6px;
+}
+.pf-head .pf-title {
+	margin: 0 4px;
+}
+.pf-instructions {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	cursor: default;
+}
+.pf-instructions:hover {
+	background: var(--background);
+}
+h3.context-card-title {
+	margin: 0;
+	font-size: inherit;
+	line-height: inherit;
+}
+.pf-preview {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-line-clamp: 4;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.pf-textarea {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 7rem;
+	padding: 8px 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	background: var(--background);
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	resize: vertical;
+}
+.pf-textarea:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring);
+}
+.pf-count {
+	align-self: flex-end;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-variant-numeric: tabular-nums;
+}
+.pf-actions {
+	display: flex;
+	gap: 6px;
+}
+.pf-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 32px;
+	padding: 0 10px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-control);
+	color: var(--muted-foreground);
+}
+.pf-search svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+.pf-search:focus-within {
+	box-shadow: var(--focus-ring);
+}
+.pf-search input {
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+}
+.pf-reading {
+	margin: 4px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.pf-note {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0 4px;
+	font-size: var(--text-small);
+	color: var(--muted-foreground);
+}
+.pf-note output,
+.pf-note p {
+	margin: 0;
+}
+.pf-problem {
+	color: var(--warning-foreground);
+}
+.pf-drop {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 28px 16px;
+	border: 1px dashed var(--border);
+	border-radius: var(--radius-lg);
+	text-align: center;
+}
+.pf-drop-title {
+	margin: 0;
+	font-weight: var(--weight-control);
+}
+.pf-drop-text {
+	margin: 0 0 6px;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+}
+.pf-list {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.pf-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 30px;
+	padding-right: 2px;
+	border-radius: var(--radius-md);
+}
+.pf-row:hover,
+.pf-row:focus-within {
+	background: var(--accent);
+}
+.pf-row-main {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	height: 30px;
+	padding: 0 4px;
+	border: 0;
+	border-radius: var(--radius-md);
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	text-align: left;
+	cursor: pointer;
+}
+.pf-row-main:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring-inset, var(--focus-ring));
+}
+.pf-chevron,
+.pf-chevron-gap {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--muted-foreground);
+	transition: transform 120ms var(--motion-ease);
+}
+.pf-chevron[data-open] {
+	transform: rotate(90deg);
+}
+.pf-icon {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted-foreground);
+}
+.pf-name {
+	display: flex;
+	flex: 1;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+.pf-name-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pf-where {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pf-size {
+	flex: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	font-variant-numeric: tabular-nums;
+}
+.pf-row-menu {
+	flex: none;
+	opacity: 0.6;
+}
+.pf-row:hover .pf-row-menu,
+.pf-row:focus-within .pf-row-menu,
+.pf-row-menu[data-popup-open] {
+	opacity: 1;
+}
+.pf-name-input {
+	flex: 1;
+	min-width: 0;
+	height: 26px;
+	padding: 0 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--background);
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+}
+.pf-name-input:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: var(--focus-ring);
+}
+.pf-storage {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	align-items: center;
+	gap: 4px 10px;
+	flex: none;
+	margin-right: var(--app-scrollbar-width);
+	padding: 10px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--background);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+}
+.pf-storage-title {
+	font-weight: var(--weight-control);
+}
+.pf-storage-text {
+	min-width: 0;
+	color: var(--muted-foreground);
+	text-align: right;
+}
+.pf-storage-bar {
+	grid-column: 1 / -1;
+	height: 3px;
+	overflow: hidden;
+	border-radius: var(--radius-pill);
+	background: var(--border);
+}
+.pf-storage-bar > span {
+	display: block;
+	height: 100%;
+	border-radius: var(--radius-pill);
+	background: var(--muted-foreground);
+}
+.pf-context[data-dragging] {
+	outline: 1px dashed var(--ring, var(--muted-foreground));
+	outline-offset: -2px;
+	border-radius: var(--radius-lg);
+}
+.pf-dropping {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	border-radius: var(--radius-lg);
+	background: color-mix(in srgb, var(--background) 82%, transparent);
+	color: var(--foreground);
+	font-size: var(--text-small);
+	pointer-events: none;
+}
+.pf-dropping svg {
+	width: 20px;
+	height: 20px;
+}
