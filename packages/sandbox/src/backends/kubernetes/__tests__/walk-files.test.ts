@@ -483,7 +483,19 @@ describe.skipIf(IS_WINDOWS)('the glob and grep builtins over a kubernetes sandbo
 		expect(grepSandbox.success).toBe(true)
 		expect(grepLocal.success).toBe(true)
 		expect(grepSandbox.output).toContain('f42.txt:1:7:42')
-		expect(grepSandbox.output.split('\n').sort()).toEqual(grepLocal.output.split('\n').sort())
+		// One line differs by design: "(N files searched)". A sandbox has no ripgrep, so
+		// it reads every file the walk returns (the 100 under d7); the local provider
+		// reads only the files the bundled ripgrep named as holding a match (1). The
+		// matches, files and lines are the same, so everything else must be identical.
+		const countOf = (output: string) => /\((\d+) files searched\)/.exec(output)?.[1]
+		expect(countOf(grepSandbox.output)).toBe(String(BIG_FIXTURE_FILES_PER_DIR))
+		expect(['1', String(BIG_FIXTURE_FILES_PER_DIR)]).toContain(countOf(grepLocal.output))
+		const withoutCount = (output: string) =>
+			output
+				.replace(/\(\d+ files searched\)/, '(N files searched)')
+				.split('\n')
+				.sort()
+		expect(withoutCount(grepSandbox.output)).toEqual(withoutCount(grepLocal.output))
 		await sandbox.destroy()
 	}, 60_000)
 
