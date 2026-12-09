@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, picture, repoRoot, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = resolve(repoRoot, "research/sidebar-row-geometry-20261009");
@@ -146,7 +146,7 @@ test("a row's hover glyph, its status dot and its title share one centre", {
 		);
 
 		const kinds = [
-			["conversation", "li[data-thread-item]:visible", false],
+			["conversation", `${CONVERSATION_ITEM}:visible`, false],
 			["running terminal", "li[data-terminal-row]:not([data-ended])", false],
 			["ended terminal", "li[data-terminal-row][data-ended]", true],
 		];
@@ -286,7 +286,7 @@ test("on hover no action button covers the title, the project chip or the state 
 		const measureRows = async (list, tag) => {
 			for (const appearance of ["dark", "light"]) {
 				await setAppearance(w, appearance);
-				const selector = `${list} li[data-thread-item]`;
+				const selector = `${list} ${CONVERSATION_ITEM}`;
 				const rows = w.page.locator(`${selector}:visible`);
 				const count = await rows.count();
 				assert.ok(count > 0, `${tag}: rows exist`);

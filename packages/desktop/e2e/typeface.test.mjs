@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renameSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, send } from "./harness.mjs";
 
 const T = 60000;
 
@@ -78,7 +78,7 @@ const SELECTORS = {
 	paragraph: ".chat-markdown p:last-of-type",
 	code: ".chat-markdown pre code",
 	inlineCode: ".chat-markdown p code",
-	sidebarRow: "li[data-thread-item] .conversation-row-title",
+	sidebarRow: `${CONVERSATION_ITEM} .conversation-row-title`,
 };
 
 async function replyOnScreen(w) {
@@ -240,7 +240,7 @@ flow(
 
 		// Back to the conversation: the same nodes are now drawn in the platform's fonts.
 		await w.page.getByRole("button", { name: "Close settings" }).click();
-		await w.page.locator("li[data-thread-item]").first().click();
+		await w.page.locator(CONVERSATION_ITEM).first().click();
 		await expect(w.page.locator(SELECTORS.paragraph).first()).toBeVisible({ timeout: T });
 		for (const label of ["paragraph", "code", "sidebarRow"]) {
 			const used = await usedFonts(w, SELECTORS[label]);

@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, openProject, picture, pictureDir, send } from "./harness.mjs";
 
 const T = 60000;
 const SHOTS = process.env.SIDEBAR_NEW_SHOTS ? pictureDir(process.env.SIDEBAR_NEW_SHOTS) : undefined;
@@ -89,7 +89,7 @@ for (const width of [1280, 760]) {
 			await expectMarked(w, /^New conversation$/, "new again", tag);
 
 			await reachSidebar(w);
-			await w.page.locator("#namzu-sidebar li[data-thread-item] .sidebar-conversation-button").first().click();
+			await w.page.locator(`#namzu-sidebar ${CONVERSATION_ITEM} .sidebar-conversation-button`).first().click();
 			await expectMarked(w, /^(?!New conversation$).+/, "back to the conversation", tag);
 
 			await reachSidebar(w);

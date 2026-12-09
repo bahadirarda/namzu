@@ -120,7 +120,9 @@ flow("a folder the person adds is used as it is and keeps its name on disk", {},
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false, "no folder was made in Documents");
 	// The rename dialog says the folder keeps its name; the project is renamed, the folder is not.
 	const group = w.page.locator("[data-project-group]").first();
-	await group.hover();
+	// The "..." shows while the project's own name line is hovered, not the group's middle (the pinned Overview row
+	// is part of the group now).
+	await group.locator(".sidebar-project-heading").hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const rename = w.page.getByRole("dialog", { name: "Edit project" });
