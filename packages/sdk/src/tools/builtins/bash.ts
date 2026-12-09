@@ -275,7 +275,7 @@ const inputSchema = z.object({
 		.max(200)
 		.optional()
 		.describe(
-			'A short plain-words label for what this command does, such as "Run the full test suite". The person sees it as the title of the step, and for a background job instead of the command line. When the command runs a script you wrote, say what it creates or changes and name the file, such as "Create budget.xlsx from the CSV", because that is all the person has to go on when asked to approve it.',
+			'Clear, short description of what this command does, in active voice, in the person\'s language: "Run the tests", "Show working tree status", "Delete all .tmp files recursively". Do not repeat the command, its flags or file paths. It titles the step and a background job. For a script you wrote, say what it creates or changes.',
 		),
 	workdir: z
 		.string()
@@ -945,7 +945,7 @@ const WAIT_CMD =
 	'use monitor with a command that checks it and exits when it holds (cmd has no `until` or `sleep`)'
 
 const bashDescription = (cwd: string, wait: string = WAIT_POSIX): string =>
-	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
+	`Runs a command line in the execution shell named in the system context and returns its output, stderr merged in order. ${cwd} read over cat/head/tail/sed -n, edit over sed -i/awk, write over echo >/heredocs, grep/glob over grep/rg/find: reviewable. Shell: programs, builds, tests, git. In \`find -regex\`, put the longest alternative first (\`tsx|ts\`). Run a check on its own, not piped: its output is already trimmed, and a pipe hides the exit status. Output too long for the result and the output of a background job are saved to a file whose path you are given: do not redirect output into files of your own. run_in_background keeps the command running across turns and wakes you when it exits; do not poll its output file. Fill in \`description\` on every call. A foreground sleep of 25 seconds or more is blocked; to wait for a condition, ${wait}. To run a script, write it with the \`write\` tool and then run it as its own command: a line that writes a script and runs it is one Namzu cannot read, so it needs a person's yes. ${COMMAND_HAS_NO_INPUT}`
 
 const BASH_DESCRIPTION = bashDescription(CWD_CARRIED)
 

@@ -93,7 +93,25 @@ function focusVisible(target: HTMLElement): boolean {
 }
 
 /** The verb of a row's words stands apart so the open block can mute it: "Read" in "Read notes.txt". */
-function VerbAndObject({ text }: { text: string }) {
+function VerbAndObject({
+	text,
+	verb,
+}: {
+	text: string
+	/** Where the verb is; `null` mutes nothing; absent mutes the first word. */
+	verb?: { start: number; end: number } | null
+}) {
+	if (verb === null) return <>{text}</>
+	if (verb) {
+		if (verb.end <= verb.start || verb.end > text.length) return <>{text}</>
+		return (
+			<>
+				{text.slice(0, verb.start)}
+				<span className="tool-verb">{text.slice(verb.start, verb.end)}</span>
+				{text.slice(verb.end)}
+			</>
+		)
+	}
 	const space = text.indexOf(' ')
 	if (space <= 0 || space === text.length - 1) return <>{text}</>
 	return (
@@ -182,6 +200,7 @@ export function ToolTranscriptRow({
 		main,
 		tail,
 		meta,
+		verb,
 		stats,
 		body,
 		shell,
@@ -270,7 +289,7 @@ export function ToolTranscriptRow({
 						text={withTook(presentation.tooltip, took)}
 						focused={focused}
 					>
-						<VerbAndObject text={main ?? label} />
+						<VerbAndObject text={main ?? label} verb={verb} />
 					</Tip>
 				</span>
 				{metaText}
@@ -279,7 +298,7 @@ export function ToolTranscriptRow({
 		) : (
 			<span className={`tool-label${split}`}>
 				<span className="tool-main">
-					<VerbAndObject text={main ?? label} />
+					<VerbAndObject text={main ?? label} verb={verb} />
 				</span>
 				{metaText}
 				{tailText}
