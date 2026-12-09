@@ -177,9 +177,16 @@ describe('a cursor answer that comes after the redraw gave up on it', () => {
 		screen.start()
 		await screen.until(() => screen.visible().some((row) => row.includes('❯')))
 		screen.resize(NARROW)
+		// The redraw is the block the painter writes after the question, once it has given up on the answer. The
+		// rows the terminal itself made of the old frame at the new width can look like it before that, so the
+		// screen alone does not say the question was given up on.
+		const redrawn = (): boolean => {
+			const asked = screen.raw.indexOf(`${ESC}[6n`)
+			return asked !== -1 && screen.raw.indexOf(`${ESC}[?2026h`, asked) !== -1
+		}
 		await screen.until(
 			() =>
-				screen.raw.includes(`${ESC}[6n`) &&
+				redrawn() &&
 				screen
 					.visible()
 					.filter(

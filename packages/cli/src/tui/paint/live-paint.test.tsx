@@ -137,12 +137,13 @@ function inkFrame(
 	out.write(ESU)
 }
 
-function rig(columns = 40, rows = 12) {
+function rig(columns = 40, rows = 12, startRow?: number) {
 	const tty = new Tty(columns, rows)
 	const clock = fakeClock()
 	const paint = createLivePaint(tty as unknown as NodeJS.WriteStream, {
 		timers: { now: clock.now, set: clock.set, clear: clock.clear },
 		process: null,
+		...(startRow !== undefined ? { startRow } : {}),
 	})
 	return { tty, clock, paint, out: paint.stream }
 }
@@ -209,13 +210,12 @@ describe('a frame writes only what changed', () => {
 	})
 })
 
-describe('with NAMZU_BOX_AT_BOTTOM=1 the input box stays on the last rows when rows above it leave', () => {
+describe('the input box stays on the last rows when rows above it leave', () => {
 	const working = 'working\n\n'
 	const box = '----------\ncomposer\n----------\nstatus\n'
 	const printed = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}\n`).join('')
 
 	beforeEach(() => {
-		vi.stubEnv('NAMZU_BOX_AT_BOTTOM', '1')
 		noteTurnStarted()
 	})
 	afterEach(() => {
@@ -280,7 +280,7 @@ describe('with NAMZU_BOX_AT_BOTTOM=1 the input box stays on the last rows when r
 		expect(await viewport(tty)).toEqual(first)
 	})
 
-	it('rows printed while it is pinned go above it, and the box keeps its row', async () => {
+	it('rows printed while it is pinned fill the blank rows first, and the box keeps its row', async () => {
 		const { tty, clock, out } = rig(40, 12)
 		inkFrame(out, working + box, 0, printed(10))
 		clock.advance(FRAME_MS)
@@ -289,18 +289,16 @@ describe('with NAMZU_BOX_AT_BOTTOM=1 the input box stays on the last rows when r
 		clock.advance(FRAME_MS)
 		inkFrame(out, box, 4, 'reply 1\nreply 2\n')
 		clock.advance(FRAME_MS)
-		expect((await viewport(tty)).slice(-9)).toEqual([
+		expect((await viewport(tty)).slice(-7)).toEqual([
 			'reply 1',
 			'reply 2',
-			'',
-			'',
 			'----------',
 			'composer',
 			'----------',
 			'status',
 			'',
 		])
-		expect((await tty.screen()).filter((r) => r === '').length).toBe(2)
+		expect((await tty.screen()).filter((r) => r === '').length).toBe(0)
 	})
 
 	it('the live end of a reply that leaves with the working line does not stop the box from keeping its row', async () => {
@@ -331,8 +329,8 @@ describe('with NAMZU_BOX_AT_BOTTOM=1 the input box stays on the last rows when r
 		inkFrame(out, box, 8, 'reply b\n')
 		clock.advance(FRAME_MS)
 		expect((await viewport(tty)).slice(-10)).toEqual([
+			'line 10',
 			'reply b',
-			'',
 			'',
 			'',
 			'',
@@ -345,9 +343,9 @@ describe('with NAMZU_BOX_AT_BOTTOM=1 the input box stays on the last rows when r
 		inkFrame(out, `working\n${box}`, 4)
 		clock.advance(FRAME_MS)
 		expect((await viewport(tty)).slice(-10)).toEqual([
+			'line 10',
 			'reply b',
 			'working',
-			'',
 			'',
 			'',
 			'----------',
@@ -381,11 +379,11 @@ describe('with NAMZU_BOX_AT_BOTTOM=1 the input box stays on the last rows when r
 		expect(rows.at(-5)).toBe('status')
 	})
 
-	it('without NAMZU_BOX_AT_BOTTOM=1, the default, the box rests where the shorter region ends', async () => {
+	it('with NAMZU_BOX_AT_BOTTOM=0 the box rests where the shorter region ends', async () => {
 		const { tty, clock, out } = rig(40, 12)
 		inkFrame(out, working + box, 0, printed(10))
 		clock.advance(FRAME_MS)
-		vi.unstubAllEnvs()
+		vi.stubEnv('NAMZU_BOX_AT_BOTTOM', '0')
 		noteTurnEnded()
 		inkFrame(out, box, 6)
 		clock.advance(FRAME_MS)
@@ -461,6 +459,214 @@ describe('with NAMZU_BOX_AT_BOTTOM=1 the input box stays on the last rows when r
 			'composer',
 			'----------',
 			'status',
+		])
+	})
+})
+
+describe('a region on the bottom row never leaves empty rows under the status line', () => {
+	const rule = '─'.repeat(10)
+	const box = `${rule}\ncomposer\n${rule}\nstatus\n`
+	const printed = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}\n`).join('')
+	/** The box with a menu open inside it, between the prompt and the lower rule. */
+	const withMenu = (n: number) =>
+		`${rule}\ncomposer\n\n${Array.from({ length: n }, (_, i) => `menu ${i + 1}\n`).join('')}${rule}\nstatus\n`
+
+	/** The screen's own rows, top to bottom, as the terminal holds them now. */
+	async function viewport(tty: Tty): Promise<string[]> {
+		await tty.drain()
+		const buffer = tty.term.buffer.active
+		return Array.from(
+			{ length: tty.rows },
+			(_, i) => buffer.getLine(buffer.baseY + i)?.translateToString(true) ?? '',
+		)
+	}
+	/** Rows between the status line and the end of the screen, not counting the row the cursor rests on. */
+	const under = (rows: readonly string[]): number => {
+		const at = rows.lastIndexOf('status')
+		return rows.length - 2 - at
+	}
+
+	it('a menu under the box that closes leaves the status line on the last row', async () => {
+		const { tty, clock, out } = rig(40, 12, 0)
+		out.write('')
+		inkFrame(out, box, 0, printed(14))
+		clock.advance(FRAME_MS)
+		inkFrame(out, withMenu(3), 4)
+		clock.advance(FRAME_MS)
+		expect(under(await viewport(tty))).toBe(0)
+		inkFrame(out, box, 9)
+		clock.advance(FRAME_MS)
+		const rows = await viewport(tty)
+		expect(under(rows)).toBe(0)
+		// The rows the menu had are blank above the box; nothing of the menu is left on screen.
+		expect(rows).toEqual([
+			'line 12',
+			'line 13',
+			'line 14',
+			'',
+			'',
+			'',
+			'',
+			rule,
+			'composer',
+			rule,
+			'status',
+			'',
+		])
+	})
+
+	it('a notice row above the box that comes and goes leaves no stale row and no gap', async () => {
+		const { tty, clock, out } = rig(40, 12, 0)
+		inkFrame(out, box, 0, printed(14))
+		clock.advance(FRAME_MS)
+		for (let i = 0; i < 3; i++) {
+			inkFrame(out, `notice\n${box}`, 4)
+			clock.advance(FRAME_MS)
+			expect(under(await viewport(tty))).toBe(0)
+			inkFrame(out, box, 5)
+			clock.advance(FRAME_MS)
+			const rows = await viewport(tty)
+			expect(under(rows)).toBe(0)
+			// The row the notice used is blank above the box, and the notice text is gone from the screen.
+			expect(rows).not.toContain('notice')
+			expect(rows.at(-6)).toBe('')
+		}
+	})
+
+	it('a screen cleared for the first frame starts with the box on the bottom row, and a menu closing keeps it there', async () => {
+		const { tty, clock, out } = rig(40, 30, 0)
+		inkFrame(out, box, 0, printed(3))
+		clock.advance(FRAME_MS)
+		const first = await viewport(tty)
+		expect(under(first)).toBe(0)
+		expect(first.slice(0, 3)).toEqual(['line 1', 'line 2', 'line 3'])
+		expect(first.slice(3, 25).every((row) => row === '')).toBe(true)
+		inkFrame(out, withMenu(2), 4)
+		clock.advance(FRAME_MS)
+		expect(under(await viewport(tty))).toBe(0)
+		inkFrame(out, box, 8)
+		clock.advance(FRAME_MS)
+		expect(await viewport(tty)).toEqual(first)
+		// What is printed above fills the blank rows and the box stays on its row.
+		inkFrame(out, box, 4, 'reply 1\nreply 2\n')
+		clock.advance(FRAME_MS)
+		const rows = await viewport(tty)
+		expect(under(rows)).toBe(0)
+		expect(rows.slice(0, 5)).toEqual(['line 1', 'line 2', 'line 3', 'reply 1', 'reply 2'])
+	})
+
+	it('without the start row, or with NAMZU_BOX_AT_BOTTOM=0, a short conversation leaves the box under its last row', async () => {
+		const { tty, clock, out } = rig(40, 30)
+		inkFrame(out, box, 0, printed(3))
+		clock.advance(FRAME_MS)
+		expect(await tty.screen()).toEqual([
+			'line 1',
+			'line 2',
+			'line 3',
+			rule,
+			'composer',
+			rule,
+			'status',
+		])
+		vi.stubEnv('NAMZU_BOX_AT_BOTTOM', '0')
+		try {
+			const other = rig(40, 30, 0)
+			inkFrame(other.out, box, 0, printed(3))
+			other.clock.advance(FRAME_MS)
+			expect(await other.tty.screen()).toEqual([
+				'line 1',
+				'line 2',
+				'line 3',
+				rule,
+				'composer',
+				rule,
+				'status',
+			])
+		} finally {
+			vi.unstubAllEnvs()
+		}
+	})
+
+	it('a menu closing while a turn is idle keeps the status line on the last row at every height', async () => {
+		for (const rows of [24, 30, 40]) {
+			const { tty, clock, out } = rig(40, rows, 0)
+			inkFrame(out, box, 0, printed(rows + 5))
+			clock.advance(FRAME_MS)
+			inkFrame(out, withMenu(2), 4)
+			clock.advance(FRAME_MS)
+			inkFrame(out, box, 6)
+			clock.advance(FRAME_MS)
+			expect(under(await viewport(tty))).toBe(0)
+		}
+	})
+
+	it('when the cursor row is not known a closing menu is drawn as it is', async () => {
+		const { tty, clock, out } = rig(40, 12)
+		inkFrame(out, box, 0, printed(14))
+		clock.advance(FRAME_MS)
+		inkFrame(out, withMenu(3), 4)
+		clock.advance(FRAME_MS)
+		inkFrame(out, box, 8)
+		clock.advance(FRAME_MS)
+		expect((await viewport(tty)).at(-2)).not.toBe('status')
+	})
+
+	it('after a resize the region is still on the bottom row, and a menu closing keeps the status line there', async () => {
+		const { tty, clock, out } = rig(40, 12, 0)
+		inkFrame(out, box, 0, printed(14))
+		clock.advance(FRAME_MS)
+		out.on('resize', () => inkFrame(out, box, 4))
+		tty.resize(30, 10)
+		clock.advance(RESIZE_SETTLE_MS + RESIZE_HOLD_MS)
+		inkFrame(out, withMenu(2), 4)
+		clock.advance(FRAME_MS)
+		inkFrame(out, box, 7)
+		clock.advance(FRAME_MS)
+		expect(under(await viewport(tty))).toBe(0)
+	})
+
+	it('a resize that lays the region out in fewer rows keeps the status line on the bottom row', async () => {
+		const { tty, clock, out } = rig(40, 12, 0)
+		inkFrame(out, `reply a\nreply b\nreply c\n\n${box}`, 0, printed(14))
+		clock.advance(FRAME_MS)
+		out.on('resize', () => inkFrame(out, box, 8))
+		tty.resize(36, 12)
+		clock.advance(RESIZE_SETTLE_MS + RESIZE_HOLD_MS)
+		expect(under(await viewport(tty))).toBe(0)
+	})
+
+	it('a resize that prints some rows and lays the rest out in fewer keeps the status line on the bottom row', async () => {
+		const { tty, clock, out } = rig(40, 12, 0)
+		inkFrame(out, `reply a\nreply b\nreply c\n\n${box}`, 0, printed(14))
+		clock.advance(FRAME_MS)
+		out.on('resize', () => inkFrame(out, box, 8, 'reply a\n'))
+		tty.resize(36, 12)
+		clock.advance(RESIZE_SETTLE_MS + RESIZE_HOLD_MS)
+		expect(under(await viewport(tty))).toBe(0)
+	})
+
+	it('what is printed above while the blank rows are there fills them first and the status line stays on its row', async () => {
+		const { tty, clock, out } = rig(40, 12, 0)
+		inkFrame(out, box, 0, printed(14))
+		clock.advance(FRAME_MS)
+		inkFrame(out, withMenu(3), 4)
+		clock.advance(FRAME_MS)
+		inkFrame(out, box, 9)
+		clock.advance(FRAME_MS)
+		inkFrame(out, box, 4, 'reply 1\nreply 2\n')
+		clock.advance(FRAME_MS)
+		const rows = await viewport(tty)
+		expect(under(rows)).toBe(0)
+		expect(rows.slice(3)).toEqual([
+			'reply 1',
+			'reply 2',
+			'',
+			'',
+			rule,
+			'composer',
+			rule,
+			'status',
+			'',
 		])
 	})
 })

@@ -299,6 +299,8 @@ export async function launchTui(
 		process.env.NAMZU_LEGACY_PAINT !== '1' &&
 		liveRenderOption(process.stdout, inputStream, consoleInput !== undefined).interactive === true
 			? createLivePaint(inkOut, {
+					// The screen was cleared for the first frame, so the cursor starts on its first row.
+					...(!hostedByHost(process.env, process.ppid) ? { startRow: 0 } : {}),
 					bypass: () => proxy?.mode === 'zoomed',
 					// After a resize the terminal is asked which row its cursor is on, so rows it pushed into
 					// scrollback while it reflowed the region are not written again.
