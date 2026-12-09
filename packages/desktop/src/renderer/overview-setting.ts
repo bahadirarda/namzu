@@ -7,7 +7,7 @@ export const OVERVIEW_PATH = 'coordinator.enabled'
 
 /**
  * Whether projects have an Overview: on unless the setting says off. Until the settings have been read
- * nothing is known, and the row stays out rather than appearing and going.
+ * the window uses what it last read (on, the first time), so the row neither appears late nor goes.
  */
 export function overviewFrom(view: ConfigSettingsView | undefined): boolean {
 	if (view === undefined) return false
@@ -16,8 +16,23 @@ export function overviewFrom(view: ConfigSettingsView | undefined): boolean {
 	return !(value === false || value === 'false')
 }
 
+const STORED_KEY = 'namzu.overview.on'
+
+/**
+ * What the window last read, kept across launches: the Overview is on unless the person turned it
+ * off, so the first frame already draws the pinned row (or leaves it out) the way the settled sidebar
+ * does, and nothing is inserted above the conversations once the settings arrive.
+ */
+function storedOn(): boolean {
+	try {
+		return globalThis.localStorage?.getItem(STORED_KEY) !== 'false'
+	} catch {
+		return true
+	}
+}
+
 // One value for the window, like the status marks: every project row reads it.
-let on = false
+let on = storedOn()
 let known = false
 const listeners = new Set<() => void>()
 
@@ -26,8 +41,18 @@ export function overviewKnown(): boolean {
 	return known
 }
 
+/** The value now, for code outside a component and for tests. */
+export function overviewIsOn(): boolean {
+	return on
+}
+
 export function setOverviewOn(next: boolean): void {
 	known = true
+	try {
+		globalThis.localStorage?.setItem(STORED_KEY, String(next))
+	} catch {
+		// Not remembered: the next start assumes the default.
+	}
 	if (on === next) return
 	on = next
 	for (const listener of listeners) listener()
