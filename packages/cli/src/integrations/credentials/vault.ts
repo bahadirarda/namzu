@@ -9,6 +9,8 @@
  * Backends in this build:
  *  - `file`: today's owner-only files, unchanged (same paths, locks, proofs and errors).
  *  - `memory`: entries in this process only (tests, and a way to hold a sign-in that must not reach disk).
+ *  - `os`: the macOS Keychain or the Linux Secret Service, chosen on purpose (on Windows the choice
+ *    selects `dpapi`).
  *  - `none`: storage is off; nothing is kept and nothing is read.
  *  - `dpapi`: Windows only. Each entry is protected with Windows data protection (current user) by the
  *    Windows helper and kept as a file in the private secrets folder.
@@ -45,21 +47,28 @@ export type NamedVaultKind = 'api-key' | 'mcp-oauth'
 /** Kinds that hold a rotating token a refresher replaces by compare-and-swap. */
 export type SwappableVaultKind = 'claude-sign-in' | 'chatgpt-sign-in' | 'm365-sign-in'
 
-export type VaultBackendId = 'file' | 'memory' | 'none' | 'dpapi'
+export type VaultBackendId = 'file' | 'memory' | 'os' | 'none' | 'dpapi'
 
 /**
  * How an entry is protected where it lives, in the words `namzu auth status` uses.
  *  - `owner-only-file`: a plain file only this account can open (mode 0600, or an access list on Windows)
  *  - `process-memory`: held in this process only
  *  - `windows-dpapi`: encrypted with Windows data protection for this account, kept as a file
+ *  - `os-keychain`: the macOS Keychain (a large value is in an encrypted file, its key in the Keychain)
+ *  - `os-secret-service`: the Linux Secret Service (the same overflow arrangement)
  */
-export type VaultProtection = 'owner-only-file' | 'process-memory' | 'windows-dpapi'
+export type VaultProtection =
+	| 'owner-only-file'
+	| 'process-memory'
+	| 'windows-dpapi'
+	| 'os-keychain'
+	| 'os-secret-service'
 
 /** Where one entry lives. Never carries a secret. */
 export interface VaultLocation {
 	readonly backend: Exclude<VaultBackendId, 'none'>
 	readonly protection: VaultProtection
-	/** The file, or `null` for memory. */
+	/** The file, or `null` for memory. For an OS store, the encrypted file when the value is too large to keep inline. */
 	readonly path: string | null
 	/** `desktop` when the entry is Namzu Desktop's, read in place from Windows. */
 	readonly shared: 'desktop' | null
@@ -120,6 +129,12 @@ export function storedInSentence(where: VaultLocation): string {
 	if (where.protection === 'windows-dpapi') {
 		return `Windows credential protection (DPAPI), file ${where.path}`
 	}
+	if (where.protection === 'os-keychain' || where.protection === 'os-secret-service') {
+		const store = where.protection === 'os-keychain' ? 'macOS Keychain' : 'Secret Service'
+		return where.path === null
+			? store
+			: `${store}, with the larger part encrypted in ${where.path} and its key in the ${store}`
+	}
 	const place =
 		where.shared === 'desktop' ? `${where.path} (Namzu Desktop's file on Windows)` : where.path
 	return `plain file, owner-only (${place})`
@@ -128,3 +143,7 @@ export function storedInSentence(where: VaultLocation): string {
 /** The one line `namzu auth status` ends with, so the plain-file fact is never hidden. */
 export const PLAIN_FILE_NOTE =
 	'This build keeps sign-ins in a plain file only your account can open. They are not encrypted.'
+
+/** What `namzu auth status` ends with when the operating system's store is the one chosen. */
+export const OS_STORE_NOTE =
+	"This build keeps sign-ins in your operating system's own store, as you chose (NAMZU_CREDENTIAL_STORE=os), and writes no plain file for them. On macOS and Linux a value too large for the store is kept encrypted in a file, with its key in the store."

@@ -21,11 +21,10 @@ import type {
 } from '../providers/credential-store.js'
 import type { AgentOAuthCredential } from '../providers/keychain.js'
 import type { ConditionalM365Write, StoredM365Credential } from '../providers/m365/credential.js'
-import { createDpapiFileVault } from './dpapi-file-backend.js'
 import { createFileVault } from './file-backend.js'
 import { credentialBackendId } from './mode.js'
 import { createNoStorageVault } from './none-backend.js'
-import { createUnavailableOsVault } from './os-unavailable-backend.js'
+import { openOsVault } from './os-select.js'
 import type { CredentialVault, VaultInspection } from './vault.js'
 
 export { createDpapiFileVault } from './dpapi-file-backend.js'
@@ -33,6 +32,9 @@ export { createFileVault } from './file-backend.js'
 export { createUnavailableOsVault } from './os-unavailable-backend.js'
 export { createMemoryVault } from './memory-backend.js'
 export { createNoStorageVault } from './none-backend.js'
+export { createOsVault } from './os-backend.js'
+export type { OsVault } from './os-backend.js'
+export { openOsVault, osStoreLabel } from './os-select.js'
 export {
 	CREDENTIAL_STORE_CHOICES,
 	CREDENTIAL_STORE_ENV,
@@ -43,7 +45,7 @@ export {
 	parseCredentialStoreChoice,
 } from './mode.js'
 export type { CredentialStoreChoice, CredentialStoreSelection } from './mode.js'
-export { PLAIN_FILE_NOTE, storedInSentence } from './vault.js'
+export { OS_STORE_NOTE, PLAIN_FILE_NOTE, storedInSentence } from './vault.js'
 export { storedInForSource } from './stored-in.js'
 export type * from './vault.js'
 
@@ -65,17 +67,6 @@ export function openCredentialVault(home?: string): CredentialVault {
 		default:
 			return createFileVault(home)
 	}
-}
-
-/**
- * The vault for `NAMZU_CREDENTIAL_STORE=os`: the operating system's store, or a vault that says plainly
- * it is not available and keeps nothing. Never the plain file.
- */
-function openOsVault(home?: string): CredentialVault {
-	if (process.platform === 'win32') return createDpapiFileVault(home)
-	return createUnavailableOsVault(
-		'the operating system store is not available on this platform in this build, so nothing was stored. Set NAMZU_CREDENTIAL_STORE=file for a plain file only your account can open.',
-	)
 }
 
 /** Whether stored sign-ins and keys are read at all. False when storage is off. */

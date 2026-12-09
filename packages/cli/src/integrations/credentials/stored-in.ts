@@ -7,6 +7,8 @@
 
 import { basename } from 'node:path'
 
+import { credentialBackendId } from './mode.js'
+import { osStoreLabel } from './os-select.js'
 import { type VaultLocation, storedInSentence } from './vault.js'
 
 /** The slice of a discovery source this reads, so it needs no import of discovery. */
@@ -32,6 +34,11 @@ export function storedInForSource(source: StoredSourceShape): string | undefined
 			path: held.path,
 			shared: null,
 		})
+	}
+	if (credentialBackendId() === 'os') {
+		// The store chosen on purpose holds it, whatever file the discovery named as a stand-in.
+		const store = osStoreLabel()
+		return store === null ? 'the operating system store (not available here)' : store
 	}
 	const where: VaultLocation = {
 		backend: 'file',

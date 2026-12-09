@@ -33,6 +33,10 @@ const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	// The answer to "what runs by itself in a folder" (`namzu hooks --json`, the Desktop app's
 	// `namzu/hooks/list`): printed or sent, never stored.
 	'config/hooks-report.ts#HOOKS_REPORT_VERSION': { version: 1, onDisk: false },
+	// <home>/secrets/os-vault.enc and the operating system store's item (NAMZU_CREDENTIAL_STORE=os): new with
+	// the OS backend, which only runs when chosen. An older command line never reads either; a version this one
+	// does not know is read as no sign-in, and the document is never overwritten.
+	'integrations/credentials/os-backend.ts#DOCUMENT_VERSION': { version: 1, onDisk: true },
 	'integrations/harness/model-cache.ts#VERSION': { version: 1, onDisk: true },
 	// <home>/model-listings.json: the last good model list of each provider and account. New with the
 	// slow-listing fix; an older command line never reads it, and a version it does not know is ignored.

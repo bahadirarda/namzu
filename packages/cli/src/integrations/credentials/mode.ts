@@ -5,8 +5,9 @@
  *
  *  - `auto`: Namzu picks. In this build that is the plain owner-only file.
  *  - `file`: the plain owner-only file, by choice.
- *  - `os`: the operating system's own store. On Windows, Windows data protection through the Windows
- *    helper. It never falls back: with no store to use, Namzu says so and keeps nothing (no plain file).
+ *  - `os`: the operating system's store: Windows data protection through the Windows helper, the macOS
+ *    Keychain, or the Linux Secret Service. It never falls back to a plain file: with no store to use,
+ *    Namzu says so and keeps nothing.
  *  - `none`: nothing is stored and nothing stored is read. Credentials come only from environment
  *    variables, so a CI job or a shared machine leaves nothing behind.
  *
@@ -19,7 +20,7 @@ export const CREDENTIAL_STORE_ENV = 'NAMZU_CREDENTIAL_STORE'
 export const CREDENTIAL_STORE_CHOICES = ['auto', 'file', 'os', 'none'] as const
 export type CredentialStoreChoice = (typeof CREDENTIAL_STORE_CHOICES)[number]
 
-/** The backend a choice resolves to in this build. `auto` is the file. */
+/** The backend a choice resolves to in this build. `auto` is the file; `os` is chosen only on purpose. */
 export type CredentialBackendId = 'file' | 'os' | 'none'
 
 /** A choice as written, or `undefined` for anything else. Case and surrounding spaces do not matter. */

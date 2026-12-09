@@ -8,14 +8,15 @@
  */
 
 import { CredentialStoreError } from '../providers/credential-store.js'
-import type { CredentialVault } from './vault.js'
+import type { OsVault } from './os-backend.js'
 
-export function createUnavailableOsVault(message: string): CredentialVault {
+export function createUnavailableOsVault(message: string): OsVault {
 	const refuse = (): never => {
 		throw new CredentialStoreError(message, { reason: 'os-store-unavailable' })
 	}
 	return {
 		backend: 'none',
+		problem: () => message,
 		get: () => null,
 		put: refuse,
 		remove: () => false,

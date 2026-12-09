@@ -1325,9 +1325,9 @@ export interface NamzuCliConfig {
 	readonly shareDesktopSignIn?: boolean
 	/**
 	 * Where Namzu keeps the sign-ins and keys it stores itself: `auto` (the default; in this build the
-	 * plain owner-only file), `file` (that file, by choice), `os` (the operating system's store; on
-	 * Windows, Windows data protection through the Windows helper; with none to use, nothing is stored
-	 * and no plain file is written) or `none` (nothing is stored and nothing
+	 * plain owner-only file), `file` (that file, by choice), `os` (the operating system's store: Windows
+	 * data protection through the Windows helper, the macOS Keychain or the Linux Secret Service; it never
+	 * falls back to a plain file, and with none to use nothing is stored) or `none` (nothing is stored and nothing
 	 * stored is read, so credentials come only from environment variables, and a sign-in says it was
 	 * not stored). Read before a project is trusted, so a project file does not affect it.
 	 * `NAMZU_CREDENTIAL_STORE` overrides it.
