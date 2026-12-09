@@ -1755,9 +1755,23 @@ export function snapshotTurnConfig(config: TurnRecorderConfig['turnConfig']): Tu
  * Whether a request's joined system messages are the turn's prompt, up to its one separator.
  * "Same" means same up to that swap: a reader rebuilds the request text from `turn_started`
  * with the rule, not the blank line, so the pointer does not say which join the request used.
+ * The static part can hold rules of its own (a hand-back segment comes first), so the rule
+ * that was swapped is not the first one: each is tried in turn.
  */
 export function requestPromptMatchesTurn(requestPrompt: string, turnPrompt: string): boolean {
-	return requestPrompt === turnPrompt || requestPrompt === turnPrompt.replace('\n\n---\n\n', '\n\n')
+	if (requestPrompt === turnPrompt) return true
+	const rule = '\n\n---\n\n'
+	const blank = '\n\n'
+	// The swap shortens the text by a fixed amount; a request of another length cannot match.
+	if (requestPrompt.length !== turnPrompt.length - (rule.length - blank.length)) return false
+	for (let at = turnPrompt.indexOf(rule); at !== -1; at = turnPrompt.indexOf(rule, at + 1)) {
+		if (
+			requestPrompt.startsWith(turnPrompt.slice(0, at) + blank) &&
+			requestPrompt.endsWith(blank + turnPrompt.slice(at + rule.length))
+		)
+			return true
+	}
+	return false
 }
 
 /** A live event as a record draft: the payload minus the live-only fields. */

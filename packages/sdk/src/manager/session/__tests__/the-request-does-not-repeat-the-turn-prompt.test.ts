@@ -82,6 +82,19 @@ describe('a request does not repeat the turn prompt', () => {
 		expect(requestPromptMatchesTurn(`${REQUEST_PROMPT}\n\nmore`, TURN_PROMPT)).toBe(false)
 	})
 
+	it('matches when the static part holds a rule of its own, such as a hand-back segment first', () => {
+		const segment = 'If you cannot go on, hand the task back.'
+		const turn = `${segment}\n\n---\n\n${STATIC}\n\n---\n\n${DYNAMIC}`
+		const request = `${segment}\n\n---\n\n${STATIC}\n\n${DYNAMIC}`
+		expect(requestPromptMatchesTurn(request, turn)).toBe(true)
+		// Swapping any other rule, or none, is not the same text.
+		expect(requestPromptMatchesTurn(`${segment}\n\n${STATIC}\n\n---\n\n${DYNAMIC}`, turn)).toBe(
+			true,
+		)
+		expect(requestPromptMatchesTurn(`${segment}\n\n${STATIC}\n\n${DYNAMIC}`, turn)).toBe(false)
+		expect(requestPromptMatchesTurn(`${request}!`, turn)).toBe(false)
+	})
+
 	it('records a pointer, not the text, when the request prompt is the turn prompt', async () => {
 		const log = new InMemorySessionLog({ sessionId: SESSION })
 		const recorder = await turn(log, TURN_PROMPT)
@@ -108,5 +121,18 @@ describe('a request does not repeat the turn prompt', () => {
 		const recorder = await turn(log, undefined)
 		const record = await envelopeRecord(log, recorder, REQUEST_PROMPT)
 		expect(record?.systemPrompt).toBe(REQUEST_PROMPT)
+	})
+
+	it('records a pointer when a hand-back segment comes first in the turn prompt', async () => {
+		const segment = 'If you cannot go on, hand the task back.'
+		const log = new InMemorySessionLog({ sessionId: SESSION })
+		const recorder = await turn(log, `${segment}\n\n---\n\n${STATIC}\n\n---\n\n${DYNAMIC}`)
+		const record = await envelopeRecord(
+			log,
+			recorder,
+			`${segment}\n\n---\n\n${STATIC}\n\n${DYNAMIC}`,
+		)
+		expect(record?.systemPrompt).toBeUndefined()
+		expect(record?.systemPromptFrom).toBe('turn_started')
 	})
 })
