@@ -7739,9 +7739,32 @@ export function App({
 		})
 		if (action.kind === 'wait') return
 		setNoticeConversation(null)
-		if (action.kind === 'open') openConversationRef.current(action.view)
-		else if (!loading) void act(newConversation)
-	}, [noticeConversation, conversations, projectsLoaded, frozen, loading, act, newConversation])
+		if (action.kind === 'open') {
+			openConversationRef.current(action.view)
+			return
+		}
+		if (loading) return
+		// Not in the loaded lists: a run of a task made in a conversation with no project lives in
+		// that conversation's own folder. Main finds it by the run's id; anything else goes Home.
+		const home = () => void act(newConversation)
+		if (!api.openScheduledRun) return home()
+		void api.openScheduledRun(noticeConversation).then((opening) => {
+			if (opening.kind !== 'opened') return home()
+			updateProject(opening.project)
+			setRailSection(null)
+			openConversationRef.current(opening.conversation)
+		}, home)
+	}, [
+		noticeConversation,
+		conversations,
+		projectsLoaded,
+		frozen,
+		loading,
+		act,
+		newConversation,
+		api,
+		updateProject,
+	])
 
 	const runPaneFocus = useCallback(
 		(action: PaneFocusAction, from: Element | null) => {

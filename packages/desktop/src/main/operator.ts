@@ -3727,9 +3727,9 @@ export class Operator {
 	 * away. Throws when the schedule cannot be read: the caller then leaves everything in place.
 	 */
 	async scheduledFolders(): Promise<string[]> {
-		return ((await this.scheduleJobs())?.jobs ?? []).flatMap((job) =>
-			job.folder ? [job.folder] : [],
-		)
+		const view = await this.scheduleJobs()
+		if (!view) throw new Error('The schedule cannot be read by this engine.')
+		return view.jobs.flatMap((job) => (job.folder ? [job.folder] : []))
 	}
 	/** True when any conversation, open or saved, belongs to this project. */
 	projectHasConversations(projectId: string): boolean {
