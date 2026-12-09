@@ -15,8 +15,21 @@ describe('collapsedSectionsFrom', () => {
 	})
 })
 
-it('recognises only the two foldable sections; Recents no longer folds', () => {
-	expect(['pals', 'projects'].every(isSidebarSection)).toBe(true)
+describe('the Projects and Folders sections', () => {
+	it('keeps a fold saved before the Projects section existed', () => {
+		expect(collapsedSectionsFrom(['pals', 'projects'])).toEqual(['pals', 'projects'])
+	})
+	it('reads the new id and keeps the sidebar order', () => {
+		expect(collapsedSectionsFrom(['projects', 'projectsKind'])).toEqual([
+			'projectsKind',
+			'projects',
+		])
+		expect(isSidebarSection('projectsKind')).toBe(true)
+	})
+})
+
+it('recognises only the three foldable sections; Recents no longer folds', () => {
+	expect(['pals', 'projects', 'projectsKind'].every(isSidebarSection)).toBe(true)
 	expect(isSidebarSection('recents')).toBe(false)
 	expect(collapsedSectionsFrom(['recents'])).toEqual([])
 	expect(isSidebarSection('archive')).toBe(false)
