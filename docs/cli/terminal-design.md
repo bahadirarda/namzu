@@ -2031,24 +2031,25 @@ writer of Namzu's own (`packages/cli/src/tui/paint/`) that sits between the rend
   erases the scrollback is never written); the height of the frame it ends with is taken from the next frame's
   erase, and painting by what changed goes on from there. (Before this, such a block left the screen empty.) A
   compaction is not one of these on the default screen: it keeps the rows and adds one.
-- **Where the input box rests when a turn ends.** The working line, the plan, the calls and the live end of the
-  reply leave the region when a turn ends, so it is shorter. By default the box rests where the shorter region
-  ends: right under the last reply, with the rows the working area had left empty under the status line until
-  the next turn starts (3 rows after a short reply at 80x24). `NAMZU_BOX_AT_BOTTOM=1` in the environment keeps
-  the box on its row instead. With it the renderer is told the turn has ended (before the
-  frame that drops those rows is drawn) and for that one shrink, when the rows that went were above the box (the
-  rows left are the old frame's last rows, the status line aside), the region keeps its height: the freed rows
-  become blank rows just above the box and the box and the status line stay on the rows they had while the turn ran.
-  So a reply that ends with the screen full leaves the box on the last rows, 120x40 and 80x24, for a short reply, a
-  folded group, an interrupted turn, a plan and a long reply alike. Frames of the same height change their rows in
-  place; the next turn's working line and calls fill the blank rows first, so nothing scrolls for them and no blank
-  row reaches the scrollback; rows printed meanwhile go above the region. A frame that is taller than the kept
-  height, a different shape (a menu opening or closing under the box), a resize, a clear or a screen that is not the
-  default one lets the height go. While a reply streams, its live rows leaving the region as they are printed
-  never pin it (no turn has ended). The cost is the blank rows themselves: between the last row of a short reply
-  and the box there are as many blank rows as the working area had (3 after a short reply at 80x24, up to 5
-  after a plan), until the next turn starts, which is why it is not the default. `NAMZU_LEGACY_PAINT=1`, which
-  hands the writing back to Ink, never keeps the height.
+- **The input box rests on the bottom row.** The status line is the last row of the screen, with at most the
+  one row the cursor rests on under it, whatever the region has just shown or dropped. Three things hold it there.
+  (1) A screen the program cleared for its first frame puts the box on the bottom row at once: the region is drawn
+  with blank rows above the box, so a short conversation leaves its blank rows between the text and the box and not
+  under the status line; rows printed above fill those blank rows first, and a taller region uses them up and
+  scrolls as before. (2) When the turn ends, the working line, the plan, the calls and the live end of the reply
+  leave the region; the region keeps its height, the freed rows become blank rows just above the box, and the box
+  and the status line stay on the rows they had while the turn ran. (3) Once the region sits on the bottom row, any
+  frame that is shorter while its input box is whole (a slash menu or file suggestions closing, a notice row going,
+  an input line deleted, a resize that lays the rows out in fewer) keeps the height the same way: the freed rows lie
+  above the box, never under the status line. Frames of the same height change their rows in place; a frame that
+  is taller than the kept height, or has no input box (a dialog, a picker), lets the height go, and so does a
+  clear or a screen that is not the default one. The program knows whether the region is on the bottom row from the
+  cursor row it started on (the first row after the clear), the rows it has printed since, and the answer to the
+  cursor query after a resize; where it does not know (a host that owns the screen, a process continued after a
+  stop) only (2) applies. `NAMZU_BOX_AT_BOTTOM=0` in the environment turns all three off: the box then rests where
+  the shorter region ends, right under the last reply. `NAMZU_LEGACY_PAINT=1`, which hands the writing back to Ink,
+  never keeps the height. The full-screen view fills the window with its own view and leaves one row under the status
+  line, the row Ink needs to stay on its in-place path.
 - **Leaving gives the terminal back.** The last frame is painted, the cursor is shown and left at the start of a
   line under the last frame, also after a signal (Ctrl+C twice, `SIGTERM`, `SIGHUP`) and when the process ends
   without unmounting (an uncaught error). A process continued after a stop draws a fresh frame on a new line
