@@ -10,6 +10,8 @@
  *  - `file`: today's owner-only files, unchanged (same paths, locks, proofs and errors).
  *  - `memory`: entries in this process only (tests, and a way to hold a sign-in that must not reach disk).
  *  - `none`: storage is off; nothing is kept and nothing is read.
+ *  - `dpapi`: Windows only. Each entry is protected with Windows data protection (current user) by the
+ *    Windows helper and kept as a file in the private secrets folder.
  *
  * Nothing in this module carries a secret except the values handed to and from `get` and `put`.
  */
@@ -43,14 +45,15 @@ export type NamedVaultKind = 'api-key' | 'mcp-oauth'
 /** Kinds that hold a rotating token a refresher replaces by compare-and-swap. */
 export type SwappableVaultKind = 'claude-sign-in' | 'chatgpt-sign-in' | 'm365-sign-in'
 
-export type VaultBackendId = 'file' | 'memory' | 'none'
+export type VaultBackendId = 'file' | 'memory' | 'none' | 'dpapi'
 
 /**
  * How an entry is protected where it lives, in the words `namzu auth status` uses.
  *  - `owner-only-file`: a plain file only this account can open (mode 0600, or an access list on Windows)
  *  - `process-memory`: held in this process only
+ *  - `windows-dpapi`: encrypted with Windows data protection for this account, kept as a file
  */
-export type VaultProtection = 'owner-only-file' | 'process-memory'
+export type VaultProtection = 'owner-only-file' | 'process-memory' | 'windows-dpapi'
 
 /** Where one entry lives. Never carries a secret. */
 export interface VaultLocation {
@@ -114,6 +117,9 @@ export interface CredentialVault {
  */
 export function storedInSentence(where: VaultLocation): string {
 	if (where.protection === 'process-memory') return 'in memory only (not saved to disk)'
+	if (where.protection === 'windows-dpapi') {
+		return `Windows credential protection (DPAPI), file ${where.path}`
+	}
 	const place =
 		where.shared === 'desktop' ? `${where.path} (Namzu Desktop's file on Windows)` : where.path
 	return `plain file, owner-only (${place})`

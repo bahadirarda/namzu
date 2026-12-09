@@ -313,16 +313,17 @@ Google key, and one tool server's sign-in (by address). A caller asks the vault 
 remove, swap or list an entry and to say where it lives; it never opens a file for that itself, and a test
 (`credentials/entry-points.test.ts`) fails when a caller reads one of the stores behind the vault directly.
 
-This build has one place to keep them, the plain owner-only file, and one way to keep nothing:
+This build keeps them in the plain owner-only file by default, can protect them with the operating system on Windows, and has one way to keep nothing:
 
 | Choice | What it does |
 |---|---|
 | `auto` (the default) | Namzu picks. In this build that is the plain file. |
 | `file` | The plain file, chosen on purpose. |
+| `os` | The operating system's store. On Windows, Windows data protection through the Windows helper (see below). It never falls back to a plain file. Elsewhere this build has no store, and `os` says so and keeps nothing. |
 | `none` | Nothing is stored and nothing stored is read. |
 
 Set it with the `NAMZU_CREDENTIAL_STORE` variable or the `credentialStore` setting (Desktop: **Settings,
-Models, Where sign-ins are kept**). The variable wins over the setting. A value that is not one of the three
+Models, Where sign-ins are kept**). The variable wins over the setting. A value that is not one of the four
 words is refused at start-up with a plain message. The setting is read before any project is trusted, so a
 project file does not decide where your sign-ins go.
 
@@ -333,6 +334,30 @@ same files. The file is plain text: it is not encrypted, and only your account c
 `0700` folder, or an access list that names only your account on Windows). Nothing here protects a sign-in
 from other programs that run as you.
 
+**Windows credential protection (`os` on Windows).** Each entry is encrypted with Windows data protection
+(DPAPI) for the current Windows account by the Windows helper (`namzu-native.exe`, built from
+`crates/namzu-native`), and the encrypted blob is kept as one small file in the private `secrets` folder of the
+Namzu home: `secrets/dpapi-<kind>.json`, and `secrets/dpapi-api-key-<hash>.json` or `dpapi-mcp-oauth-<hash>.json`
+for an entry told apart by a name (the provider id or server address is readable in the file; the sign-in
+or key never is). A blob opens only for the same Windows account on the same machine and only with the fixed
+value Namzu adds (`namzu-credential-vault/1`), so a copy of the file is useless elsewhere. No prompt is ever
+shown. The files are written like the plain ones (a work folder, the store lock, a temporary file moved into place by one
+rename, a compare-and-swap for the rotating tokens). Because the protection is the encryption, a failed
+access-list proof of the folder or the file is a logged warning and the write goes on; a plain file still refuses.
+Older builds do not know these files: they find no sign-in and ask to sign in again.
+
+MCP server sign-ins are not held by this store yet: with `os` chosen, saving one is refused ("nothing was kept, no plain file was written") rather than written as a plain file. Choose `file` to keep it.
+
+The helper is found through `NAMZU_NATIVE_HELPER` (the older name `NAMZU_WIN_HELPER` is read when it is blank),
+which Namzu Desktop sets to the copy it installs at `<resources>\native\namzu-native.exe`. The npm package
+does not carry the helper and does not download one for this. With no helper (the terminal on Windows without
+Desktop, or `NAMZU_NATIVE_HELPER=off`), `os` says plainly "the Windows helper (namzu-native.exe) that protects
+sign-ins is missing, so nothing was stored", reads find nothing, and no plain file is written; choose `file` to
+keep a plain one. A helper from before this was added reports no `dpapi` capability and is called too old. The
+adapter is `integrations/credentials/dpapi-helper.ts`; the wire lines are in
+[the native helper](../sdk/native-helper.md#protect-and-unprotect). `auto` is still the plain file: making the
+system store the default, and moving files already stored, is a later change.
+
 **Storage off (`none`).** Reads find nothing, so a credential can only come from an environment variable
 such as `ANTHROPIC_API_KEY`: a CI job or a shared machine leaves nothing behind. A sign-in that finishes says so in plain
 words ("Signed in, but it was not stored because credential storage is turned off ...") and keeps nothing. A
@@ -342,8 +367,9 @@ read nor deleted. This covers what the vault holds, listed above. It does not co
 keep (Claude Code, Codex, Google's own sign-in tool, OpenCode): those are not Namzu's store, and Namzu still finds them.
 
 **Saying where a sign-in lives.** `namzu auth status` prints a `stored in:` line under each sign-in or key Namzu
-stores, such as `stored in: plain file, owner-only (/home/ada/.namzu/credentials.json)`, and ends with one note that this
-build keeps sign-ins in a plain file only your account can open. A sign-in read in place from Namzu
+stores, such as `stored in: plain file, owner-only (/home/ada/.namzu/credentials.json)` or
+`stored in: Windows credential protection (DPAPI), file C:\Users\ada\.namzu\secrets\dpapi-claude-sign-in.json`, and ends
+with one note that this build keeps sign-ins in a plain file only your account can open (only when a row is a plain file). A sign-in read in place from Namzu
 Desktop's file on Windows says so. An environment variable or another program's session has no line, since
 Namzu does not store it. With storage off the status ends with a note that says so. In Desktop, Settings,
 Models shows the same words as a **Stored in:** line under a connected row. An older engine does not send it,

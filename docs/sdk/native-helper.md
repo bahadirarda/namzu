@@ -130,6 +130,8 @@ the same shapes as the accessibility interfaces in
 | `watch.start` | `kinds?` (`invoke`, `focus`, `selection`, `menu`, `window`, `value`, `app`; default all), `coalesceMs?` (250, at most 5000), `maxQueue?` (2000), `maxValue?` (200), `maxName?` (80) | `controls` (UI Automation subscriptions are in place), `foreground`, `kinds`. Starting twice answers what is running. |
 | `watch.poll` | | `events` queued since the last poll, oldest first (see [The watch](#the-watch)), and `dropped`, the events not kept since the last poll. `bad_request` when no watch is running. |
 | `watch.stop` | | `ok`; every subscription is removed. Stopping twice is fine. |
+| `protect` | `data` (base64, 1 byte to 1 MiB), `entropy?` (base64, at most 1024 bytes) | `data`: the Windows data protection blob, base64. See [Protect and unprotect](#protect-and-unprotect). |
+| `unprotect` | `data` (a blob `protect` returned, base64), `entropy?` | `data`: the secret, base64. |
 | `cancel` | `target` (the id of the request to stop) | `ok`. |
 | `quit` | | `ok`, then the helper ends. |
 
@@ -137,7 +139,7 @@ The failure codes are `bad_request`, `unknown_op`, `protocol_mismatch`,
 `stale_snapshot`, `chromium_not_activated`, `not_found`, `ambiguous`,
 `background_unavailable`, `elevated_target`, `timeout`, `unsupported`,
 `cancelled`, `internal`, `disabled`, `foreground_lost`, `lease_busy`,
-`lease_expired` and `input_blocked`. A reader keeps a code it does not know as
+`lease_expired`, `input_blocked`, `protect_failed` and `unprotect_failed`. A reader keeps a code it does not know as
 text.
 
 A window id is `w:<handle as 16 hex digits>:<process id>`, as `windows` lists it.
@@ -639,10 +641,31 @@ point just outside the desktop is scaled by the nearest monitor, and an input
 aimed outside every display is refused. `SendInput`'s absolute space is 0 to
 65535 across the whole virtual desktop.
 
+## Protect and unprotect
+
+`protect` and `unprotect` give the CLI's credential vault Windows data protection (DPAPI) without a PowerShell
+script. `data` and `entropy` are standard base64 with padding, read strictly (a framing mistake is
+`bad_request`, never read as data). The scope is the current user, so a blob opens only for the account that made
+it, on the machine that made it, with the same `entropy`; no prompt is ever shown (`CRYPTPROTECT_UI_FORBIDDEN`).
+The CLI passes the fixed entropy `namzu-credential-vault/1` on every call. Empty `data`, data over 1 MiB and
+`entropy` over 1024 bytes are `bad_request`. When the system refuses, the codes are `protect_failed` and
+`unprotect_failed`; the latter has one message for a blob made by another account, on another machine, with a
+different entropy, or damaged, because the system does not say which. The output buffer is cleared before it is
+handed back to the system. A Windows build lists `dpapi` in `hello`'s `caps`; any other build answers the two ops
+`unsupported`.
+
+The checking, the framing and the failure shapes are `crates/namzu-native-core/src/dpapi.rs`, plain Rust that
+tests on Linux against a reversible stand-in; the system calls are `crates/namzu-native/src/platform/win32/dpapi.rs`
+and run only in CI, in the `windows-helper` job (`tests/windows_dpapi.rs`: round trips at 100 B, 1 KB, 8 KB and
+64 KB, a different entropy, a damaged blob). The TypeScript side is the CLI's adapter
+(`packages/cli/src/integrations/credentials/dpapi-helper.ts`), which writes `hello`, the op and `quit` in one run
+of the helper and hands the secret over its input, never in an argument. See
+[Where sign-ins are stored](../cli/credentials.md#where-sign-ins-are-stored).
+
 ## Conformance vectors
 
 `conformance/namzu-native/` holds `protocol.json`, `refs.json`, `fingerprint.json`,
-`keys.json` and `dpi.json`. Unlike the SDK's vector sets they are written by
+`keys.json`, `dpi.json` and `dpapi.json`. Unlike the SDK's vector sets they are written by
 hand, because the Rust crate is the reference for this protocol; the point of
 the files is that two implementations are held to the same lines.
 
@@ -652,6 +675,7 @@ the files is that two implementations are held to the same lines.
 | `refs.json` | both: the one spelling of a ref |
 | `fingerprint.json` | Rust: assignment and resolution; both: the name hash |
 | `keys.json`, `dpi.json` | Rust |
+| `dpapi.json` | Rust (`tests/conformance.rs`) and TypeScript (the CLI's `dpapi-helper.test.ts`): the `protect` and `unprotect` lines and replies, the failure shapes and messages, the refused requests, and secrets from 100 B to 64 KB with the SHA-256 of their base64 framing |
 
 A change to the wire format changes the vectors in the same commit, and a
 reader that fails after it is told what changed by the diff.
