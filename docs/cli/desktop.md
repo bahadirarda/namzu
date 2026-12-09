@@ -1327,12 +1327,22 @@ files folder stays on disk.
 
 ### The project Overview
 
-With **Project overview and threads** on (Settings, Experimental; the engine setting `coordinator.enabled`, off by
-default) each project's list starts with a pinned **Overview** row. The first click makes the project's one Overview
-conversation (`openOverview` in the bridge, `ConversationView.overview`), later clicks and a restart find it again,
-and the engine is told which conversation it is through `overview` on `namzu/project/context` before the
-conversation takes a message. The row shows no age and the conversation keeps its name; it is not repeated in the
-ordinary list. With the setting off there is no row and the conversation, if one was made, is an ordinary one. What
+**Project overview and threads** is on unless it is turned off (Settings, Projects; the engine setting
+`coordinator.enabled`, on by default; an explicit `false` in the config stays off), so each project's list starts with
+a pinned **Overview** row. The first click makes the project's one Overview conversation (`openOverview` in the
+bridge, `ConversationView.overview`), later clicks and a restart find it again, and the engine is told which
+conversation it is through `overview` on `namzu/project/context` before the conversation takes a message. A click
+before the project's engine is connected waits for the connection and opens the Overview then (a project that cannot
+connect says so in one line). A project made in the app opens on its Overview. The row shows no age and the
+conversation keeps its name; it is not repeated in the ordinary list. With the setting off there is no row and the
+conversation, if one was made, is an ordinary one.
+
+A new Overview greets before anyone types: the bridge's `overviewFirstTurn(sessionId)` starts one short turn of the
+engine's own (see [the first message](project-overview.md#the-first-message)) in an Overview nobody has spoken in,
+once (`ConversationView.greeted`), with the working row showing while it runs and the reply drawn like any other.
+**Overview greets you first** (`coordinator.firstTurn`, on by default, Settings, Projects) turns it off. If there is
+no sign-in or the turn fails, nothing is said and the written greeting and starters stay; once the Overview has its
+first message the three starters stay as a row above the box and only fill it. What
 the Overview does is described in [Project Overview and threads](project-overview.md); the Threads tab and the
 cards are a later step.
 
