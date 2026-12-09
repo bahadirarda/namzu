@@ -1,5 +1,16 @@
 # Changelog
 
+## 88.0.0
+
+### Major Changes
+
+- 3a0c09b: `agent()` in a workflow script, called without a `label`, now returns a row title made of the first words of the prompt's first sentence (at most five words and 40 characters, no trailing punctuation, `Agent <n>` when there are none). A label that is only a kind and a number (`research:3`) is replaced the same way. It used to be the first 60 characters of the prompt cut anywhere. A caller that reads the label back, for example a test that expects the 60-character form, should read the new form or pass its own `label`.
+- c99a5e3: A shell line that moves to another folder and then writes, builds or redirects (`cd packages/b && npm test`, `cd out; rm -r tmp`, `cd docs && echo x > f`) is no longer allowed by a rule for one command in it: an allow rule such as `npm test*` used to cover `cd packages/b && npm test` and now the line is asked about, with the reason shown on the prompt, and in the auto mode it goes to the judge, which is shown the same reason (`AutoReviewRequest.askReason`). To keep the old behaviour, write a rule whose pattern matches the whole line (`^cd packages/b && npm test$`), use the `workdir` option or an absolute path, or run in bypass mode. A read after the `cd` (`cd src && ls`) and a `cd` to the folder the call already runs in are unchanged, as is every line without a `cd`.
+
+### Patch Changes
+
+- 7072768: A shell command that runs its own `cd` to another folder now gets a short note at the end of its result saying to pass `workdir` or an absolute path next time. Nothing asks or is refused because of it, and a line without a `cd` is unchanged. The environment text in the system prompt says another folder is reached by absolute path, not `cd`. Nothing a caller does has to change.
+
 ## 87.0.0
 
 ### Major Changes

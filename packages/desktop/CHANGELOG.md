@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.90
+
+### Patch Changes
+
+- 3a0c09b: Names the model gives workflows, agents and conversations read better. The `workflow` and `Agent` tool texts ask for a short verb-first description in the person's language, labels that are not numbered, and phase titles that name the work (`Review`, `Verify`). A conversation title no longer capitalises a file name or identifier at its start (`a.ts review`) and never carries the word `hypermode`. Desktop has a test that a running subagent row keeps its task name while the engine reports progress.
+- Updated dependencies [3a0c09b]
+- Updated dependencies [c99a5e3]
+- Updated dependencies [7072768]
+  - @namzu/sdk@88.0.0
+  - @namzu/computer-use@4.13.1
+
 ## 0.8.89
 
 ### Patch Changes
