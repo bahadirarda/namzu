@@ -46,6 +46,8 @@ lives in a throwaway session, so no Microsoft cookie stays in Namzu, and it gran
 opens no pop-up and stays on https. Its title shows the address it is on, because a company
 sign-in may send it to your organisation's own identity page. Close it, or **Cancel**, to stop.
 
+The window is Desktop's own, so the engine offers this sign-in only to a Desktop that names `namzu/microsoft-sign-in` at `initialize` (Desktop 0.8.94 and later). An older Desktop would open the system browser, which ends on a blank Microsoft page the app cannot read, so it is never sent there: the row stays without a sign-in button and says "Update Namzu Desktop to sign in to Microsoft 365 Copilot", and the proxy route and `namzu auth login m365` in a terminal stay open.
+
 Signed in, the row reads "Signed in as Ada Lovelace (ada@contoso.com)" with **Sign out**.
 An attempt that is not finished in five minutes ends.
 

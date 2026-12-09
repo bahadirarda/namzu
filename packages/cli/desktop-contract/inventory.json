@@ -21,7 +21,8 @@
         "namzu/browser-pane",
         "namzu/browser-pane/new-tab",
         "namzu/schedule-card",
-        "namzu/workflows"
+        "namzu/workflows",
+        "namzu/microsoft-sign-in"
       ],
       "clientInfoName": "namzu-desktop"
     },

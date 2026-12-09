@@ -3787,7 +3787,7 @@ export function desktopServerExtensions(
 	runtime: CliAcpRuntime,
 	cwd: string,
 	server: Pick<ACPServer, 'getSessionCwd' | 'retrySession'> &
-		Partial<Pick<ACPServer, 'runHostPrompt'>>,
+		Partial<Pick<ACPServer, 'runHostPrompt' | 'clientOffers'>>,
 	palInboxStart?: CliPalInboxStarter,
 	terminals?: Pick<TerminalHost, 'extensions'>,
 	limits?: Pick<LimitsFeed, 'refresh'>,
@@ -3813,6 +3813,7 @@ export function desktopServerExtensions(
 			runHostPrompt && repeatFailedPrompt
 				? (id, options) => runHostPrompt(id, options, repeatFailedPrompt)
 				: undefined,
+			(capability) => server.clientOffers?.(capability) ?? false,
 		),
 		...terminals?.extensions,
 		...(projectContext ?? createProjectContextHolder()).extensions,
@@ -4029,6 +4030,7 @@ export async function runAcpCommand(
 							runHostPrompt: (id, options, run) => server.runHostPrompt(id, options, run),
 							retrySession: (id, turnId, checkpointId, options) =>
 								server.retrySession(id, turnId, checkpointId, options),
+							clientOffers: (capability) => server.clientOffers(capability),
 						},
 						palInboxStart,
 						terminals,
