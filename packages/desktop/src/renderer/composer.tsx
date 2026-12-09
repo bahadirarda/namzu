@@ -193,6 +193,7 @@ export function Composer({
 	onStop,
 	projectName,
 	starters = DEFAULT_STARTERS,
+	startersAfterGreeting = false,
 	projectId,
 	sessionId,
 	projectPath,
@@ -327,6 +328,11 @@ export function Composer({
 	projectName: string
 	/** The ideas under an empty conversation; a chat without a project gets ones that need no files. */
 	starters?: readonly [string, string, string]
+	/**
+	 * The conversation holds only Namzu's own opening message (an Overview that has greeted and not been
+	 * answered yet): the starters stay as a strip above the box, and a click fills the box, never sends.
+	 */
+	startersAfterGreeting?: boolean
 	projectId: string
 	sessionId?: string
 	projectPath: string
@@ -1070,6 +1076,24 @@ export function Composer({
 	const startersShown = empty && !compact && !noProvider && providers.available.length > 0
 	// Once something is typed the starters step out of sight but keep their room, so the heading stays put.
 	const startersQuiet = storedDraft.length > 0 || attachments.length > 0
+	const startersStrip =
+		startersAfterGreeting && !empty && !compact && !noProvider && providers.available.length > 0
+	const starterButtons = [SearchIcon, FileDiffIcon, ListTodoIcon].map((Icon, index) => {
+		const label = starters[index]
+		return (
+			<button
+				type="button"
+				key={label}
+				onClick={() => {
+					onDraftChange(`${label}. `)
+					inputRef.current?.focus()
+				}}
+			>
+				<Icon aria-hidden="true" />
+				<span>{label}</span>
+			</button>
+		)
+	})
 	return (
 		<div
 			ref={overlay}
@@ -1101,22 +1125,7 @@ export function Composer({
 								aria-label="Ideas to get started"
 								data-quiet={startersQuiet || undefined}
 							>
-								{[SearchIcon, FileDiffIcon, ListTodoIcon].map((Icon, index) => {
-									const label = starters[index]
-									return (
-										<button
-											type="button"
-											key={label}
-											onClick={() => {
-												onDraftChange(`${label}. `)
-												inputRef.current?.focus()
-											}}
-										>
-											<Icon aria-hidden="true" />
-											<span>{label}</span>
-										</button>
-									)
-								})}
+								{starterButtons}
 							</div>
 						)}
 						{automaticNote && (
@@ -1128,6 +1137,15 @@ export function Composer({
 				</div>
 			)}
 			<div ref={dock} data-composer-dock className="w-full shrink-0">
+				{startersStrip && (
+					<div
+						className="starter-actions starter-actions-strip composer-column"
+						aria-label="Ideas to get started"
+						data-quiet={startersQuiet || undefined}
+					>
+						{starterButtons}
+					</div>
+				)}
 				<div
 					data-chat-composer-stack
 					className="composer-column group/composer-stack pointer-events-auto relative z-10"

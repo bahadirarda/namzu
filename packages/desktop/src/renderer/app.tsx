@@ -41,7 +41,12 @@ import {
 	archiveProjectChatsCopy,
 	archiveProjectChatsNotice,
 } from '../shared/project-archive-chats-protocol.js'
-import { overviewGreeting, overviewStarters } from '../shared/project-threads.js'
+import {
+	overviewClick,
+	overviewGreeting,
+	overviewNotReadyText,
+	overviewStarters,
+} from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, restoreMessages } from '../shared/projection.js'
 import type {
 	ChatMessage,
@@ -4179,7 +4184,44 @@ export function App({
 			return
 		}
 	}, [projects, folderAccess])
-	const landedConnecting = useRef<{ id: string; generation: number } | undefined>(undefined)
+	// A project made in the app opens on its Overview, which greets the person at once, when the
+	// Overview is on; every other way of landing on a project opens its draft conversation.
+	const overviewLanded = useRef<ConversationView | undefined>(undefined)
+	const landOpenConversationRef = useRef<
+		(view: ConversationView, collection?: ConversationCollection) => Promise<void>
+	>(async () => {})
+	const landingTarget = useCallback(
+		async (item: ProjectView, overview: boolean): Promise<string> => {
+			if (overview && overviewOnRef.current && api.openOverview && item.trusted) {
+				try {
+					const view = await makeOverviewRef.current(item.id)
+					overviewLanded.current = view
+					return view.id
+				} catch {
+					// The Overview could not be made now: the project opens on its ordinary conversation.
+				}
+			}
+			return createProjectDraft(item)
+		},
+		[api, createProjectDraft],
+	)
+	// The Overview a project landed on opens like any conversation (its tab, its history), and then greets.
+	const arriveOverview = useCallback(
+		(target: string): boolean => {
+			const view = overviewLanded.current
+			if (!view || view.id !== target) return false
+			overviewLanded.current = undefined
+			void landOpenConversationRef.current(view, 'projects').then(
+				() => api.overviewFirstTurn?.(view.id).catch(() => undefined),
+				() => undefined,
+			)
+			return true
+		},
+		[api],
+	)
+	const landedConnecting = useRef<
+		{ id: string; generation: number; overview?: boolean } | undefined
+	>(undefined)
 	// A new project opens at once, while its engine starts; when it is ready its first conversation
 	// is made and the screen moves onto it, unless the person went somewhere else meanwhile.
 	useEffect(() => {
@@ -4197,19 +4239,21 @@ export function App({
 		const generation = landed.generation
 		if (generation !== navigation.current) return
 		void (async () => {
-			const target = await createProjectDraft(item)
+			const target = await landingTarget(item, landed.overview === true)
 			if (!target || generation !== navigation.current) return
+			if (arriveOverview(target)) return
 			carryPendingDraft(item.id, target)
 			setSessionId(target)
 		})().catch((failure) => showError(failure, 'open the new project'))
-	}, [projects, createProjectDraft, carryPendingDraft, showError])
+	}, [projects, landingTarget, arriveOverview, carryPendingDraft, showError])
 	// A project that was just added lands on its home with the composer focused; there is no
 	// step in between for a trusted one.
 	const landOnProject = useCallback(
-		async (item: ProjectView, generation: number) => {
+		async (item: ProjectView, generation: number, options: { overview?: boolean } = {}) => {
 			updateProject(item)
 			// A project whose engine is still starting (a new one) gets its draft when it is ready.
-			if (item.status === 'connecting') landedConnecting.current = { id: item.id, generation }
+			if (item.status === 'connecting')
+				landedConnecting.current = { id: item.id, generation, overview: options.overview }
 			// Main trusted an ordinary pick itself; a broad folder or one with settings that run
 			// code waits for the dialog.
 			if (item.broadFolder) setFolderAccess({ projectId: item.id, broad: item.broadFolder })
@@ -4221,8 +4265,9 @@ export function App({
 			await landWithSendHeld({
 				hold: setLoading,
 				current: () => generation === navigation.current,
-				make: () => createProjectDraft(item),
+				make: () => landingTarget(item, options.overview === true),
 				arrive: (target) => {
+					if (arriveOverview(target)) return
 					carryPendingDraft(item.id, target)
 					setProjectId(item.id)
 					setSessionId(target)
@@ -4241,7 +4286,7 @@ export function App({
 			composerFocusFor.current = generation
 			if (context.current.focused && !context.current.frozen) input.current?.focus()
 		},
-		[updateProject, createProjectDraft, carryPendingDraft],
+		[updateProject, landingTarget, arriveOverview, carryPendingDraft],
 	)
 	// What a pick (or an add-back) answered: a folder that still needs an answer waits in the
 	// dialog and is not in the app yet; any other lands on its home.
@@ -4330,7 +4375,7 @@ export function App({
 					return
 				}
 				setNewProjectOpen(false)
-				await landOnProject(item, generation)
+				await landOnProject(item, generation, { overview: !item.alreadyAdded })
 				if (item.alreadyAdded) {
 					notify(`“${item.name}” is already in your projects, so it was opened.`)
 					return
@@ -4626,6 +4671,7 @@ export function App({
 			retireTabsHeld,
 		],
 	)
+	landOpenConversationRef.current = openConversation
 	useEffect(() => {
 		let current = true
 		void tabRestoreAttempt
@@ -6031,13 +6077,46 @@ export function App({
 		}
 	}
 	// The project's Overview row: the conversation is made on the first click and found again after that.
-	const openOverview = async (id: string) => {
-		if (!api.openOverview) return
-		const view = await api.openOverview(id)
+	// A click before the project's engine is connected waits for the connection instead of doing nothing:
+	// the Overview opens as soon as the project is ready, and a project that cannot connect says so.
+	const overviewWaiting = useRef<string | undefined>(undefined)
+	const openOverviewRef = useRef<(id: string) => Promise<void>>(async () => {})
+	const makeOverviewRef = useRef<(id: string) => Promise<ConversationView>>(
+		async () => undefined as never,
+	)
+	const overviewOnRef = useRef(false)
+	overviewOnRef.current = overviewOn
+	const makeOverview = async (id: string): Promise<ConversationView> => {
+		const view = await (api.openOverview as NonNullable<typeof api.openOverview>)(id)
 		setConversations((all) => (all.some((item) => item.id === view.id) ? all : [view, ...all]))
 		setThreads((all) => (all[view.id] ? all : { ...all, [view.id]: emptyThread() }))
-		await openConversation(view, 'projects')
+		return view
 	}
+	const openOverview = async (id: string) => {
+		if (!api.openOverview) return
+		const item = projects.find((candidate) => candidate.id === id)
+		const click = overviewClick(item?.status)
+		if (click !== 'open') {
+			if (click === 'wait') overviewWaiting.current = id
+			else announce(overviewNotReadyText())
+			return
+		}
+		const view = await makeOverview(id)
+		await openConversation(view, 'projects')
+		// An Overview nobody has spoken in greets the person before they type; the app decides whether it may.
+		void api.overviewFirstTurn?.(view.id).catch(() => undefined)
+	}
+	openOverviewRef.current = openOverview
+	makeOverviewRef.current = makeOverview
+	useEffect(() => {
+		const id = overviewWaiting.current
+		if (!id) return
+		const item = projects.find((candidate) => candidate.id === id)
+		if (item?.status === 'connecting') return
+		overviewWaiting.current = undefined
+		if (item?.status === 'ready') void act(() => openOverviewRef.current(id))
+		else announce(overviewNotReadyText())
+	}, [projects, act, announce])
 	const openPalScreen = (value: PalView) => {
 		if (palScreen?.palId === value.id && palScreen.activeTab === 'computer') return
 		invalidateComputerInput()
@@ -10774,6 +10853,11 @@ export function App({
 									overviewHere
 										? overviewStarters(project.folderless === true)
 										: homeStarters(project)
+								}
+								startersAfterGreeting={
+									overviewHere &&
+									thread.messages.length > 0 &&
+									!thread.messages.some((message) => message.role === 'user')
 								}
 								emptyHeading={
 									overviewHere ? `Welcome to ${project.name}` : projectHomeHeading(project)

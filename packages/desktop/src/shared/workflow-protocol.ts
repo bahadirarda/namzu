@@ -10,6 +10,12 @@ export const WORKFLOW_WAKE_PREFIX = '\u0001workflow-ended:'
 export const WORK_ENDED_NOTIFICATION = 'namzu/work/ended'
 export const WORK_WAKE_PREFIX = '\u0001work-ended'
 
+/**
+ * A new Overview's first turn: the app starts it with this as the prompt, the engine writes the words the
+ * model reads, and no message of the person's is drawn for it. Pinned equal to the engine's own constant.
+ */
+export const OVERVIEW_FIRST_TURN_PREFIX = '\u0001overview-first-turn'
+
 /** A notice that reads: only the conversation it is about. */
 export function readWorkEnded(value: unknown): { sessionId: string } | undefined {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined

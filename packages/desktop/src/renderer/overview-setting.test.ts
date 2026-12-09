@@ -22,10 +22,12 @@ const row = (
 })
 
 describe('the project overview setting as the window reads it', () => {
-	it('is off until the setting says on', () => {
+	it('is on unless the setting says off, once the settings have been read', () => {
 		expect(overviewFrom(undefined)).toBe(false)
-		expect(overviewFrom(view([]))).toBe(false)
+		expect(overviewFrom(view([]))).toBe(true)
+		expect(overviewFrom(view([{ path: OVERVIEW_PATH, set: false }]))).toBe(true)
 		expect(overviewFrom(view([{ path: OVERVIEW_PATH, set: true, value: false }]))).toBe(false)
+		expect(overviewFrom(view([{ path: OVERVIEW_PATH, set: true, value: 'false' }]))).toBe(false)
 		expect(overviewFrom(view([{ path: OVERVIEW_PATH, set: true, value: true }]))).toBe(true)
 		expect(overviewFrom(view([{ path: OVERVIEW_PATH, set: true, value: 'true' }]))).toBe(true)
 	})
@@ -34,6 +36,9 @@ describe('the project overview setting as the window reads it', () => {
 		expect(
 			overviewFrom(view([{ path: OVERVIEW_PATH, set: true, value: true, effective: false }])),
 		).toBe(false)
+		expect(
+			overviewFrom(view([{ path: OVERVIEW_PATH, set: true, value: false, effective: true }])),
+		).toBe(true)
 	})
 
 	it('reads the engine setting by its own name', () => {

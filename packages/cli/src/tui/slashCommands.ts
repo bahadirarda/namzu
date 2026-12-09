@@ -1251,7 +1251,7 @@ export const CLI_LOCAL_COMMANDS: readonly SlashCommand[] = [
 		unavailable: (ctx) =>
 			ctx.coordinatorOn?.() === true
 				? undefined
-				: 'The project overview is off. Turn on "Project overview and threads" in Settings, under Experimental, or run: namzu config set coordinator.enabled true',
+				: 'The project overview is off. Turn on "Project overview and threads" in Settings, under Projects, or run: namzu config set coordinator.enabled true',
 		action: (_ctx, args) => ({ kind: 'overview', args }),
 	},
 	{

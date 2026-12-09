@@ -1,7 +1,10 @@
 // The project Overview and its threads, in the real Electron app, the real CLI host and the scripted model.
-// With "Project overview and threads" on, a project has a pinned Overview row; opening it makes the
-// project's one Overview conversation, which starts two threads through the scripted model. Both are
-// teammates of the Overview and carry the project's id. With the setting off the row is not there.
+// "Project overview and threads" is on unless the config says otherwise, so a project has a pinned Overview
+// row; opening it makes the project's one Overview conversation, which starts two threads through the
+// scripted model. Both are teammates of the Overview and carry the project's id. A project made in the app
+// opens on its Overview, which writes its own first message (looking at the folder with a short tool list and
+// starting nothing); when that turn fails or is off the written greeting and the starters stay.
+// With the setting off the row is not there.
 // Pictures (opt in): OVERVIEW_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-overview.test.mjs
 import assert from "node:assert/strict";
@@ -61,7 +64,14 @@ function teams(w) {
 		.map((file) => JSON.parse(readFileSync(file, "utf8")));
 }
 
+/** What the Overview's own first turn is answered with, and the tools it may be offered (never one that starts, edits or runs). */
+const FIRST_TURN = /opening of the Overview of the project/;
+const FIRST_REPLY =
+	"Welcome to Garden. It is an empty folder, so there is nothing to read yet. I can take one piece of work or a whole list and run them as threads side by side, and report back. You can also give me instructions for the project or set up scheduled tasks. What do you want to build?";
+const LOOKING_TOOLS = ["glob", "grep", "ls", "read", "save_memory"];
+
 const rules = [
+	{ match: FIRST_TURN, steps: [{ text: FIRST_REPLY }] },
 	{
 		match: /two threads for the garden/i,
 		steps: [
@@ -75,24 +85,82 @@ const rules = [
 	{ match: /Watering thread brief/, steps: [{ text: "The herbs are watered." }] },
 ];
 
-const seedOn = (w) => {
+const seed = (yaml) => (w) => {
 	mkdirSync(w.home, { recursive: true });
-	writeFileSync(join(w.home, "config.yaml"), "coordinator:\n  enabled: true\n");
+	writeFileSync(join(w.home, "config.yaml"), yaml);
 };
+const seedOff = seed("coordinator:\n  enabled: false\n");
+const seedNoFirstTurn = seed("coordinator:\n  firstTurn: false\n");
 
-test("with the setting on, the Overview starts two threads that are teammates carrying the project id", { timeout: 400_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOn, env: { NAMZU_NETWORK: "off" } });
+/** The requests the scripted model got for the Overview's first turn: the ones that carry its prompt before the conversation has any reply of its own. */
+const textOf = (content) => (typeof content === "string" ? content : JSON.stringify(content));
+const firstTurnRequests = (w) =>
+	w.model.requests.filter((request) => {
+		const messages = request.messages ?? [];
+		return (
+			messages.some((message) => message.role === "user" && FIRST_TURN.test(textOf(message.content))) &&
+			!messages.some((message) => message.role === "assistant")
+		);
+	});
+
+/** A layout audit of what is on screen now: nothing scrolls sideways, nothing sticks out of the window, no two boxes of the screen overlap, no label is cut. */
+async function audit(w, label, { sidebar = true } = {}) {
+	const problems = await w.page.evaluate((withSidebar) => {
+		const out = [];
+		const wide = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+		if (wide > 0) out.push(`page scrolls sideways by ${wide}px`);
+		const named = ["[data-project-threads-panel]", "[data-composer-dock]", "[data-overview-greeting]", ...(withSidebar ? [".sidebar-overview-list"] : [])];
+		const boxes = [];
+		for (const selector of named) {
+			for (const el of document.querySelectorAll(selector)) {
+				const r = el.getBoundingClientRect();
+				if (r.width === 0 || r.height === 0) continue;
+				if (r.left < -1 || r.right > window.innerWidth + 1) out.push(`${selector} leaves the window (${Math.round(r.left)}..${Math.round(r.right)} of ${window.innerWidth})`);
+				boxes.push({ selector, r });
+			}
+		}
+		for (let i = 0; i < boxes.length; i++)
+			for (let j = i + 1; j < boxes.length; j++) {
+				const a = boxes[i].r;
+				const b = boxes[j].r;
+				const across = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+				const down = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+				const nested = (x, y) => x.left >= y.left - 1 && x.right <= y.right + 1 && x.top >= y.top - 1 && x.bottom <= y.bottom + 1;
+				if (across > 2 && down > 2 && !nested(a, b) && !nested(b, a)) out.push(`${boxes[i].selector} overlaps ${boxes[j].selector}`);
+			}
+		for (const el of document.querySelectorAll(".starter-actions button, [data-thread-id], .sidebar-overview-list button, [role=tab]")) {
+			const r = el.getBoundingClientRect();
+			if (r.width === 0 || r.height === 0) continue;
+			if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === "hidden" && !el.querySelector("span, p")) out.push(`${(el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 30)} is cut off`);
+		}
+		return out;
+	}, sidebar);
+	assert.deepEqual(problems, [], `layout audit ${label}`);
+}
+
+test("by default the Overview starts two threads that are teammates carrying the project id", { timeout: 400_000 }, async () => {
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, env: { NAMZU_NETWORK: "off" } });
 	let failed = true;
 	try {
 		await launch(w);
+		await resize(w, 1280, 800);
 		await createFolderless(w, "Garden");
 		const project = records(w).projects[0];
-		// Open the project; its pinned Overview row is the first row in its list.
-		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 		const group = w.page.locator("[data-project-group]").first();
 		const overviewRow = group.getByRole("button", { name: "Overview", exact: true });
+		// A project made in the app opens on its Overview, which greets before anyone types.
 		await expect(overviewRow).toBeVisible({ timeout: T });
-		await shot(w, "overview-row");
+		await expect(w.page.getByText(FIRST_REPLY, { exact: true })).toBeVisible({ timeout: T });
+		const panel = w.page.locator("[data-project-threads-panel]");
+		await expect(panel.locator("[data-threads-empty]")).toContainText("No threads yet", { timeout: T });
+		await shot(w, "overview-row-1280");
+		await audit(w, "first reply 1280");
+		// The first turn looked at the folder with its short tool list and started nothing.
+		const first = firstTurnRequests(w);
+		assert.equal(first.length, 1, "the first turn asked the model once");
+		const offered = (first[0].tools ?? []).map((tool) => tool.function?.name);
+		assert.ok(offered.length > 0 && offered.every((name) => LOOKING_TOOLS.includes(name)), `only looking tools: ${offered}`);
+		assert.equal(teams(w).length, 0, "no thread was started");
 		await overviewRow.click();
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 		await settled(w);
@@ -118,20 +186,41 @@ test("with the setting on, the Overview starts two threads that are teammates ca
 		assert.equal(team.project, project.id);
 		// The Overview is one conversation of the project and has its own row, not a second one in the list.
 		assert.equal(await group.getByRole("button", { name: "Overview", exact: true }).count(), 1);
-		await shot(w, "overview-two-threads");
-		for (const width of [1280, 900]) {
-			await resize(w, width, 820);
+		assert.equal(firstTurnRequests(w).length, 1, "the first turn was not asked for again");
+		await expect(panel.locator("[data-thread-id]")).toHaveCount(2, { timeout: T });
+		for (const width of [1280, 760]) {
+			await resize(w, width, 800);
 			for (const scheme of ["dark", "light"]) {
 				await setAppearance(w, scheme);
 				await settled(w);
-				const fit = await w.page.evaluate(() => ({
-					scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-				}));
-				assert.ok(fit.scroll <= 0, `nothing scrolls sideways at ${width}px`);
+				// A narrow window keeps the sidebar behind its button; it is looked at open, below.
+				await audit(w, `two threads ${width} ${scheme}`, { sidebar: width >= 900 });
 				await shot(w, `overview-${width}-${scheme}`);
+				if (await panel.isVisible()) {
+					await panel.getByRole("tab", { name: "Threads" }).click();
+					await expect(panel.locator("[data-thread-id]")).toHaveCount(2);
+					await settled(w);
+					await audit(w, `threads tab ${width} ${scheme}`, { sidebar: width >= 900 });
+					await shot(w, `threads-${width}-${scheme}`);
+					await panel.getByRole("tab", { name: "Context" }).click();
+					await settled(w);
+					await audit(w, `context tab ${width} ${scheme}`, { sidebar: width >= 900 });
+					await shot(w, `context-${width}-${scheme}`);
+					await panel.getByRole("tab", { name: "Threads" }).click();
+				}
 			}
 		}
-		await resize(w, 1280, 820);
+		// The sidebar with the Overview row, at the narrow width where it opens over the page.
+		await resize(w, 760, 800);
+		await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
+		await expect
+			.poll(() => group.getByRole("button", { name: "Overview", exact: true }).evaluate((el) => el.getBoundingClientRect().left), { timeout: T })
+			.toBeGreaterThanOrEqual(0);
+		await settled(w);
+		await audit(w, "sidebar open 760");
+		await shot(w, "sidebar-760");
+		await w.page.getByRole("button", { name: "Close sidebar" }).first().click();
+		await resize(w, 1280, 800);
 		await setAppearance(w, "dark");
 		// After a restart the same Overview is found: a project never has two.
 		await relaunch(w);
@@ -144,8 +233,78 @@ test("with the setting on, the Overview starts two threads that are teammates ca
 	}
 });
 
-test("with the setting off there is no Overview row and the list is the ordinary one", { timeout: 300_000 }, async () => {
+test("a project made in the app opens on its Overview, which greets first and keeps the starters", { timeout: 300_000 }, async () => {
 	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, env: { NAMZU_NETWORK: "off" } });
+	let failed = true;
+	try {
+		await launch(w);
+		await createFolderless(w, "Garden");
+		await expect(w.page.getByText(FIRST_REPLY, { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-project-threads-panel] [data-threads-empty]")).toContainText("No threads yet", { timeout: T });
+		// The starters stay as a strip above the box and only fill it.
+		const starter = w.page.getByRole("button", { name: "Research a topic" });
+		await expect(starter).toBeVisible({ timeout: T });
+		await starter.click();
+		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toHaveValue("Research a topic. ");
+		assert.equal(w.model.requests.length, firstTurnRequests(w).length, "a starter sends nothing");
+		await shot(w, "first-reply-starters");
+		assert.deepEqual(w.faults, []);
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("when the first turn fails the written greeting and the starters stay and nothing else is said", { timeout: 300_000 }, async () => {
+	const failing = [{ match: FIRST_TURN, steps: [{ status: 400, body: '{"error":{"message":"Synthetic refusal","type":"invalid_request_error"}}' }] }];
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules: failing, env: { NAMZU_NETWORK: "off" } });
+	let failed = true;
+	try {
+		await launch(w);
+		await createFolderless(w, "Garden");
+		await expect.poll(() => firstTurnRequests(w).length, { timeout: T }).toBeGreaterThan(0);
+		await expect(w.page.locator("[data-overview-greeting]")).toContainText("Give me one thing or a whole list", { timeout: T });
+		await expect(w.page.getByRole("button", { name: "Research a topic" })).toBeVisible({ timeout: T });
+		await settled(w);
+		assert.equal(await w.page.getByText(/couldn.t finish|Synthetic refusal/i).count(), 0, "no error is shown");
+		assert.equal(await w.page.getByRole("alert").count(), 0, "no alert is shown");
+		await shot(w, "first-turn-failed");
+		await audit(w, "failed first turn");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("with the first turn off the Overview opens on the written greeting and the model is not asked", { timeout: 300_000 }, async () => {
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedNoFirstTurn, env: { NAMZU_NETWORK: "off" } });
+	let failed = true;
+	try {
+		await launch(w);
+		await createFolderless(w, "Garden");
+		await expect(w.page.locator("[data-overview-greeting]")).toContainText("Give me one thing or a whole list", { timeout: T });
+		const box = w.page.getByRole("textbox", { name: "Message Namzu" });
+		await expect(box).toBeEnabled({ timeout: T });
+		await expect
+			.poll(
+				async () => {
+					await box.fill("Hello there");
+					return await w.page.getByRole("button", { name: "Send message" }).count();
+				},
+				{ timeout: T },
+			)
+			.toBeGreaterThan(0);
+		await w.page.getByRole("button", { name: "Send message" }).click();
+		await expect(w.page.getByText("Scripted default reply.", { exact: true }).first()).toBeVisible({ timeout: T });
+		assert.equal(firstTurnRequests(w).length, 0, "the first turn never asked the model");
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("with the setting off there is no Overview row and the list is the ordinary one", { timeout: 300_000 }, async () => {
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOff, env: { NAMZU_NETWORK: "off" } });
 	let failed = true;
 	try {
 		await launch(w);
@@ -155,6 +314,7 @@ test("with the setting off there is no Overview row and the list is the ordinary
 		await settled(w);
 		assert.equal(await w.page.locator("[data-project-group]").first().getByRole("button", { name: "Overview", exact: true }).count(), 0);
 		assert.equal(await w.page.locator(".sidebar-overview-list").count(), 0);
+		assert.equal(firstTurnRequests(w).length, 0);
 		await shot(w, "setting-off");
 		assert.deepEqual(w.faults, []);
 		failed = false;

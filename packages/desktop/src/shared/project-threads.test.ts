@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
 	elapsedWords,
 	limitWords,
+	overviewClick,
+	overviewNotReadyText,
 	runningThreads,
 	threadRows,
 	threadsIn,
@@ -101,5 +103,15 @@ describe('step', () => {
 	it('keeps a real line about the work and drops a bare status word', () => {
 		expect(threadRows([row({ activity: 'Adding an index' })])[0]?.step).toBe('Adding an index')
 		expect(threadRows([row({ activity: 'Completed' })])[0]?.step).toBeUndefined()
+	})
+})
+
+describe('a click on the Overview row before the engine is connected', () => {
+	it('waits for a project that is still connecting instead of doing nothing, opens a ready one, and says when it cannot', () => {
+		expect(overviewClick('ready')).toBe('open')
+		expect(overviewClick(undefined)).toBe('open')
+		expect(overviewClick('connecting')).toBe('wait')
+		expect(overviewClick('error')).toBe('refuse')
+		expect(overviewNotReadyText()).toMatch(/not connected/u)
 	})
 })

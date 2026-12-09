@@ -1098,6 +1098,13 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			record.sessionId = String(event.sessionId)
 			record.status = 'working'
 			record.latestActivity = 'Working'
+			// The model the turn really runs on, when the launch did not name one: a row that shows
+			// its model at one moment and not the next would flicker.
+			if (!record.model) {
+				const turnModel = (event as { config?: { model?: unknown } }).config?.model
+				if (typeof turnModel === 'string' && turnModel.trim())
+					record.model = bounded(turnModel.trim(), MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS)
+			}
 			// A new turn is a new life: an earlier cut-short turn must not hide how this one ends.
 			delete record.interrupted
 			return
@@ -1199,7 +1206,9 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 			}
 			// A tool round ended: the next request takes in what was queued.
 			record.queued = 0
-			record.latestActivity = event.isError ? `${event.toolName} failed` : `${event.toolName} done`
+			// The step line is the engine's own words about the work. A finished call is not one: it
+			// goes back to the plain status, which a row leaves out, instead of "task_list failed".
+			record.latestActivity = 'Working'
 			return
 		}
 		case 'provider_retry':

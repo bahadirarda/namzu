@@ -1,12 +1,13 @@
 // The Overview's Threads and Context tabs, in the real Electron app, the real CLI host and the scripted model.
-// An empty Overview greets and offers starters, with an empty Threads tab. Asked for three pieces of work it
+// The Overview's own first turn is off here (its own test is project-overview.test.mjs), so an empty Overview
+// shows the written greeting and offers starters, with an empty Threads tab. Asked for three pieces of work it
 // starts three threads; the tab lists them by state with their step, time and actions; one opens in the
 // side panel, one is stopped; the project's row says how many run; the Context tab shows the project with
 // no folder, then with one given from the tab. Pictures at 1280 and 900, light and dark.
 // Pictures (opt in): THREADS_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-threads.test.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { createWorld, dispose, expect, launch, picture, pictureDir, relaunch, repoRoot, send } from "./harness.mjs";
@@ -80,9 +81,10 @@ const rules = [
 	{ match: /Compost thread brief/, steps: [{ hold: "compost", text: "The heap is turned." }] },
 ];
 
+// The Overview is on by default; this flow looks at the written greeting, so the first turn is switched off.
 const seedOn = (w) => {
 	mkdirSync(w.home, { recursive: true });
-	writeFileSync(join(w.home, "config.yaml"), "coordinator:\n  enabled: true\n");
+	writeFileSync(join(w.home, "config.yaml"), "coordinator:\n  firstTurn: false\n");
 };
 
 const wide = (w) => w.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -97,18 +99,10 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await createFolderless(w, "Garden");
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 		const group = w.page.locator("[data-project-group]").first();
-		// A new project connects its engine after its row appears; the Overview opens only once it is
-		// ready, and a click before that is answered with "not connected" and opens nothing. Click again
-		// until the Overview is the page (the same retry a person makes).
-		await expect
-			.poll(
-				async () => {
-					await group.getByRole("button", { name: "Overview", exact: true }).click();
-					return await w.page.locator("[data-overview-greeting]").count();
-				},
-				{ timeout: T },
-			)
-			.toBeGreaterThan(0);
+		// A new project connects its engine after its row appears; one click on the Overview row waits for the
+		// connection and opens it.
+		await group.getByRole("button", { name: "Overview", exact: true }).click();
+		await expect(w.page.locator("[data-overview-greeting]")).toBeVisible({ timeout: T });
 		const panel = w.page.locator("[data-project-threads-panel]");
 		const composer = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(composer).toBeEnabled({ timeout: T });
@@ -203,7 +197,11 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 });
 
 test("with the setting off there is no panel, no greeting and no folder chip in the header", { timeout: 300_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, env: { NAMZU_NETWORK: "off" } });
+	const off = (world) => {
+		mkdirSync(world.home, { recursive: true });
+		writeFileSync(join(world.home, "config.yaml"), "coordinator:\n  enabled: false\n");
+	};
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: off, env: { NAMZU_NETWORK: "off" } });
 	let failed = true;
 	try {
 		await launch(w);

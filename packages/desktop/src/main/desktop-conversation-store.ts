@@ -190,6 +190,7 @@ function conversation(input: unknown): SavedDesktopConversation {
 		'pinned',
 		'closedWhileRunning',
 		'overview',
+		'greeted',
 		'replied',
 		'promptSuggestion',
 	])
@@ -222,6 +223,9 @@ function conversation(input: unknown): SavedDesktopConversation {
 			...(view.pinned === true ? { pinned: true as const } : {}),
 			...(view.closedWhileRunning === true ? { closedWhileRunning: true as const } : {}),
 			...(view.overview === true && view.palId === undefined ? { overview: true as const } : {}),
+			...(view.greeted === true && view.overview === true && view.palId === undefined
+				? { greeted: true as const }
+				: {}),
 			...(view.replied === true ? { replied: true as const } : {}),
 			...(view.promptSuggestion === undefined
 				? {}

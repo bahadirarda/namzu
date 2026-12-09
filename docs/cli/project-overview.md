@@ -1,9 +1,9 @@
 ---
 type: Guide
 title: Project Overview and threads
-description: The experimental coordinator for a project (the coordinator.enabled setting, shown in Settings under Experimental as "Project overview and threads"): an Overview conversation that starts threads, the five thread tools and when each refuses, the rules the Overview is told, how a thread is a teammate with the project's id, how threads are scheduled (inputs, same files, the provider's limit), saved, paused, resumed and counted, the Desktop row and the terminal's /overview, and what is still left out.
+description: The coordinator for a project, on by default (the coordinator.enabled setting, shown in Settings under Projects as "Project overview and threads"): an Overview conversation that starts threads, its first message (the coordinator.firstTurn setting and the short tool list that turn is held to), the five thread tools and when each refuses, the rules the Overview is told, how a thread is a teammate with the project's id, how threads are scheduled (inputs, same files, the provider's limit), saved, paused, resumed and counted, the Desktop row and the terminal's /overview, and what is still left out.
 resource: packages/cli/src/integrations/threads/
-tags: [cli, desktop, teams, projects, experimental, settings]
+tags: [cli, desktop, teams, projects, settings]
 status: draft
 generated: { by: "claude-sonnet-5", at: "2026-12-07" }
 ---
@@ -12,11 +12,11 @@ generated: { by: "claude-sonnet-5", at: "2026-12-07" }
 
 A project can have an **Overview**: one long-lived conversation that coordinates the project. You hand it one thing or a list; it answers quick questions itself and starts a **thread** for each independent piece of work, runs them side by side, and tells you as each one finishes, fails or needs you. A thread is an ordinary conversation attached to the project. This page covers the engine: the setting, the Overview, the thread tools and their refusals, the prompt, scheduling, saved records, pause and resume, usage, and the two places it shows (the Desktop row and the terminal's `/overview`). The Threads tab, the Context tab and the cards are the app's side.
 
-## Turning it on
+## Turning it off
 
-Experimental, off by default. The setting is `coordinator.enabled` (Settings, Experimental, **Project overview and threads**; or `namzu config set coordinator.enabled true`). It is your own config file's and the managed file's: a repository's `.namzu/config.yaml` cannot turn it on, because a project must not start helpers that spend your limit. The setting is read again at every tool call and every turn, so turning it off stops the thread tools at the next call, takes the Overview prompt out of the next request, and **stops every thread that has not ended** (within two seconds, whether or not a tool is called): each row says "The project overview was turned off, so this thread was stopped" and the Overview is told once. Stopped threads stay stopped when it is turned on again.
+On by default. The setting is `coordinator.enabled` (Settings, Projects, **Project overview and threads**; or `namzu config set coordinator.enabled false` to keep projects to ordinary conversations). An explicit `false` in your config stays `false`; nothing turns it back on. It is your own config file's and the managed file's: a repository's `.namzu/config.yaml` cannot change it, because a project must not start helpers that spend your limit. Every thread uses your provider's limit, so several at once spend it faster; that is the one cost of the default, and the setting's description says so. The setting is read again at every tool call and every turn, so turning it off stops the thread tools at the next call, takes the Overview prompt out of the next request, and **stops every thread that has not ended** (within two seconds, whether or not a tool is called): each row says "The project overview was turned off, so this thread was stopped" and the Overview is told once. Stopped threads stay stopped when it is turned on again.
 
-With it off nothing of this shows: no row in Desktop, no `/overview` in the terminal's menu, no thread tools and no Overview prompt.
+With it off nothing of this shows: no row in Desktop, no `/overview` in the terminal's menu, no thread tools, no Overview prompt and no first message.
 
 ## The Overview
 
@@ -24,6 +24,19 @@ With it off nothing of this shows: no row in Desktop, no `/overview` in the term
 - **Terminal.** `/overview` (listed only while the setting is on) turns the current conversation into the Overview of the folder it runs in; the folder's path gives the project id, so a thread carries the same id in every conversation of that folder. `/overview threads` lists the threads (and only threads: another teammate of the same team is neither listed nor stopped here) with their state, what a waiting one waits for and what each has used; `/overview stop <name>`, `pause <name>`, `resume <name>` and `restart <name>` act on one. The words are keywords, never flags. With no conversation running yet, the list is read from the saved records. The thread tools are mounted at the start of a terminal conversation while the setting is on; if you turn it on later, start a new conversation.
 
 The Overview works with the same tools as any conversation and may do work itself when it is small. It is told what it is and how to coordinate in a short block added to every request (request-only context, never a message in the history).
+
+## The first message
+
+When a project's Overview is made, the engine runs **one short turn of its own** before anyone types, so the Overview opens on a real message instead of an empty page. Desktop starts it twice over: when a project is made in the app (which now opens on its Overview) and at the first click on a project's Overview row. The app asks with the prompt `\u0001overview-first-turn` (`OVERVIEW_FIRST_TURN_PREFIX`), the way it asks for a turn when background work ends: no message of the person's is drawn, and the words the model reads are written by the engine (`overviewFirstTurnPrompt`, a `turn-context` message).
+
+The turn looks at the project folder (the top level, the README, a few small files; never a `.env`, key, token or credentials file), then writes one or two short paragraphs in the language of your settings: what it found, that it can take one piece of work or a list and run them as threads side by side and report back, that you can give it instructions and set up scheduled tasks, up to three concrete places to start, and a question about what to start with. For an empty folder it asks what you want to build. It may save one short memory note about the project with `save_memory` when it learned something lasting.
+
+- **It starts nothing.** The turn is held to a short tool list (`OVERVIEW_FIRST_TURN_TOOLS`: `read`, `glob`, `grep`, `ls`, `save_memory`) by the turn's own tool list, `SendOptions.onlyTools`; the session's list is untouched for the next turn. No tool that starts a thread, edits a file or runs a command is offered or callable in that turn, whatever the model tries.
+- **It is cheap.** It asks for the small model when one is set aside (`smallModel`, or the cheapest model of the provider; otherwise the conversation's own model) and runs at low effort when the model has that level.
+- **It runs once, and fails quietly.** Only the conversation the app named as the Overview may run it, only while both `coordinator.enabled` and `coordinator.firstTurn` are on, and only before anyone has spoken in it. With no sign-in, or when the turn fails, nothing is said: the written greeting and the starters of the empty Overview stay. It is not tried again.
+- **Turn it off** with **Overview greets you first** (Settings, Projects) or `namzu config set coordinator.firstTurn false`. On by default; shown while the Overview is on.
+
+The starters stay under the first message as a row above the box and still only fill it.
 
 ## What the Overview is told
 
@@ -101,10 +114,10 @@ Each thread keeps its tokens, cost and turns (`usage` on every row; `namzu/proje
 
 ## The Desktop panel
 
-With the setting on, an open Overview has a side panel in the session pane's place (it opens with the conversation, and closing it is remembered), with two tabs. With the setting off none of this shows.
+With the setting on (the default), an open Overview has a side panel in the session pane's place (it opens with the conversation, and closing it is remembered), with two tabs. With the setting off none of this shows.
 
 - **Header.** Beside the Overview's name a folder chip says what the project can reach: `2 folders`, the folder's name, or a dashed `No folder yet`. Clicking it opens the Context tab.
-- **Empty Overview.** A heading (`Welcome to <project>`), what the Overview does, three starters (a project with no folder offers Plan a task, Research a topic and What can you do?, one with a folder offers Explore this project, Review a change and Plan a task), and an empty Threads tab (`No threads yet. Ask for some work and it will show up here.`).
+- **Empty Overview.** A heading (`Welcome to <project>`), what the Overview does, three starters (these stay as a row above the box once the first message is there; a project with no folder offers Plan a task, Research a topic and What can you do?, one with a folder offers Explore this project, Review a change and Plan a task), and an empty Threads tab (`No threads yet. Ask for some work and it will show up here.`).
 - **Threads tab.** Cards grouped **Needs you**, **Working** and **Done**, each with a state dot, title, time since it started (it stops counting when it ends), the step it is on (the engine's own line about the work, never a bare status word), a state tag (`Working`, `Waiting for your answer`, `Paused`, `Waiting for the limit` or `Continues Wed 2:00 PM`, `Done`, `Failed`, `Stopped`), tags for its worktree and declared files, its model and effort and its tokens. Failed threads sit under Needs you. The foot says how many run (`1 running`), never a quota. Clicking a card opens that thread's transcript in the side panel, with a box to write to it and a way back; **Stop** ends a working thread; **Pause**, **Resume** (and **Continue** for a thread stopped on a limit with no known time) show only for a thread whose row carries a `paused` state; a thread the engine lists with `unopened: true` (waiting to start, or from before a restart) has a card with nothing to open. The project's **Overview** row in the sidebar says `N running` while threads work.
 - **Context tab.** The **Instructions** card (`AGENTS.md`, first lines, opens Project settings, Memory), the **Memory** card (how many notes, read by every thread), and **Folders Namzu can use**: each folder with its path, **Default** or **Project folder**, **Allow** for one that needs approval again and **Remove** (with the same confirmation as the Environment page); **Give access to a folder** runs the same folder dialog and consent as the chip and the Environment page. A project with no folder shows the dashed **No folder yet** card instead of a list.
 
@@ -114,6 +127,6 @@ The tab reads the Overview's live agents every two seconds through `namzu/agents
 
 - Cards inside the Overview's transcript for starting and finishing threads, thread rows under the project in the sidebar, a thread as a conversation tab of its own, the Context tab's list of files used in every thread and its drop zone, and search and filter on the Threads tab (the app's side).
 - The app does not call `namzu/project/threads/pause`, `stop-all`, `update-models` or `list` yet: a Pause project button, the "Update running threads too?" question and the Usage page's thread totals are still to wire.
-- A coordinator model and effort of its own, the first-turn suggestions, the project Context folder (phase 4).
+- A coordinator model and effort of its own, the schedule tool, continuing by itself after a limit resets from the Overview's own turn, and the project Context folder with drop and drag (phase 4). The first message is done (see above).
 - A turn already running does not change model in the middle: "Update running threads too?" takes effect at each thread's next start.
 - A thread in a worktree is one piece of work: when it ends its conversation is gone, and a later message starts it again with a note, not with its earlier transcript.

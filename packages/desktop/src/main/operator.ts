@@ -246,6 +246,7 @@ import {
 	readQuestionNoticeIds,
 	readQuestionResponse,
 } from '../shared/question-protocol.js'
+import { quietFirstTurnEvent } from '../shared/quiet-first-turn.js'
 import { ReconnectRetries } from '../shared/reconnect-retry.js'
 import { lastReplyText } from '../shared/reply.js'
 import { isReviewModeId } from '../shared/review-modes.js'
@@ -293,6 +294,7 @@ import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-
 import type { UpdateBlocker } from '../shared/update-protocol.js'
 import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js'
 import {
+	OVERVIEW_FIRST_TURN_PREFIX,
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
 	WORK_ENDED_NOTIFICATION,
@@ -481,6 +483,8 @@ interface ConversationRecord {
 	connectionLost?: boolean
 	selectionRevision?: number
 	selectionPending?: boolean
+	/** The Overview's first turn is running: a failure of it is not shown (see `quietFirstTurnEvent`). */
+	quietFirstTurn?: boolean
 	/** Settles when the selection in flight does; a read it overtook waits on it, then reads again. */
 	selectionSettled?: Promise<void>
 	client: RuntimeClient
@@ -3350,7 +3354,17 @@ export class Operator {
 			},
 		}
 	}
-	private emit(event: DesktopEvent): void {
+	private emit(incoming: DesktopEvent): void {
+		let event = incoming
+		const quietKey =
+			'sessionId' in event && typeof event.sessionId === 'string' ? event.sessionId : undefined
+		const quiet =
+			quietKey === undefined ? undefined : this.conversations.get(quietKey)?.quietFirstTurn
+		if (quiet) {
+			const kept = quietFirstTurnEvent(event)
+			if (kept === null) return
+			event = kept
+		}
 		if (
 			event.kind !== 'connection' &&
 			event.kind !== 'project-request-timeout' &&
@@ -6757,6 +6771,62 @@ export class Operator {
 			return { ...existing.view }
 		}
 		return this.newConversation(projectId, { overview: true })
+	}
+	/**
+	 * A new Overview's first turn: the engine looks at the folder and writes a short greeting before the person
+	 * types. It runs once, only in an Overview nobody has spoken in, only while the Overview and the first turn
+	 * are on, and says nothing at all when it cannot (no sign-in, a failed turn): the written greeting and the
+	 * starters on the empty Overview stay as they are.
+	 */
+	async overviewFirstTurn(sessionId: unknown): Promise<void> {
+		if (typeof sessionId !== 'string' || this.closing) return
+		const session = this.conversations.get(sessionId)
+		if (
+			!session ||
+			session.view.overview !== true ||
+			session.view.greeted ||
+			session.view.palId ||
+			session.hasPrompted ||
+			session.running ||
+			session.queue.length > 0 ||
+			session.projection.messages.length > 0
+		)
+			return
+		const projectId = session.view.projectId
+		let on = true
+		try {
+			const settings = (await this.configSettings(projectId)).settings
+			const read = (path: string) => {
+				const state = settings.find((entry) => entry.path === path)
+				const value = state?.effective !== undefined ? state.effective : state?.value
+				return !(value === false || value === 'false')
+			}
+			on = read('coordinator.enabled') && read('coordinator.firstTurn')
+		} catch {
+			// Settings that cannot be read leave the Overview as it is: no greeting is better than a wrong one.
+			return
+		}
+		if (!on || session.view.greeted || session.hasPrompted || session.running) return
+		session.view.greeted = true
+		session.quietFirstTurn = true
+		this.persistDesktop()
+		try {
+			const project = this.project(projectId)
+			// The engine must know which conversation is the Overview before it takes the turn.
+			await this.sendProjectContext(project.client, projectId, session.runtimeSessionId)
+		} catch {
+			session.quietFirstTurn = false
+			return
+		}
+		this.startRun(session, {
+			id: randomUUID(),
+			createdAt: Date.now(),
+			prompt: OVERVIEW_FIRST_TURN_PREFIX,
+			files: [],
+			draftRevision: session.draftRevision ?? 0,
+			wake: true,
+			firstTurn: true,
+		})
 	}
 	async newConversation(
 		projectId: string,
@@ -10198,7 +10268,10 @@ export class Operator {
 					result.reason !== 'pause_turn' &&
 					result.reason !== 'abandoned')
 			failed = result.stopReason === 'error' || unasked
-			if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
+			// The first turn of an Overview that fails says nothing: the written greeting stays.
+			if (item.firstTurn) {
+				if (failed) session.hasPrompted = false
+			} else if (unasked && !session.projection.error) this.state(session, STOPPED_BY_ITSELF_TEXT)
 			else if (result.stopReason === 'error' && !session.projection.error)
 				this.state(
 					session,
@@ -10206,6 +10279,7 @@ export class Operator {
 				)
 		} catch (error) {
 			failed = true
+			if (item.firstTurn) session.hasPrompted = false
 			if (!session.projection.stopReason)
 				this.emit({
 					kind: 'update',
@@ -10223,6 +10297,7 @@ export class Operator {
 				this.state(session, notSentText(error))
 			} else this.state(session, engineFailureText(error))
 		} finally {
+			if (item.firstTurn) session.quietFirstTurn = false
 			if (
 				notSent &&
 				!this.closing &&
@@ -10235,6 +10310,7 @@ export class Operator {
 			if (
 				!repeatFailed &&
 				!hadPrompted &&
+				!wake &&
 				failed &&
 				!this.closing &&
 				promptedRuntime &&

@@ -1276,6 +1276,17 @@ export interface SendOptions {
 	readonly durableInbound?: import('@namzu/sdk').DurableInboundSource
 	/** Current host consent for an explicitly dispatched Pal turn; ordinary sessions do not mount it. */
 	readonly assertExecutionAllowed?: () => void | Promise<void>
+	/**
+	 * The only tools this one turn offers, by name; an empty list offers none. A removal from this
+	 * turn's tool list (the session's own list is untouched): a call to any other tool is refused as an
+	 * unknown tool. For a short turn that must not edit, run or start anything.
+	 */
+	readonly onlyTools?: readonly string[]
+	/**
+	 * Run this one turn on the small model when one is set aside (see `smallModel` and the side-model
+	 * route); on the conversation's own model when none is or no sign-in reaches it.
+	 */
+	readonly smallModel?: boolean
 	/** Overrides for this new turn and its built-in children; does not change a parked turn. */
 	readonly limits?: TurnLimitsConfig
 	readonly signal?: AbortSignal
@@ -8672,6 +8683,18 @@ export async function createAgentSession(
 							messages: () => [],
 						})
 					}
+					// A turn with its own short tool list sees only those tools, none of them behind a search.
+					const turnOnlyTools = opts?.onlyTools
+					if (turnOnlyTools !== undefined) {
+						runToolsets = toolsets.map((ts) =>
+							filtered(ts, (tool) => toolOnOffer(turnOnlyTools, tool.name)),
+						)
+						runManager = new ToolManager({
+							toolsets: runToolsets,
+							...(screensConfig !== undefined ? { resultGuardrails: screensConfig } : {}),
+							messages: () => [],
+						})
+					}
 					lastSendInteractive = opts?.onPermission !== undefined
 					const turnScope = { ...scope }
 					// The plan file, when this session has a plan mode: the one write
@@ -8782,7 +8805,12 @@ export async function createAgentSession(
 						// runs — midnight passes, and the agent checks out a branch itself.
 						// Its text only changes when a fact changes, so it costs a prompt-cache
 						// miss exactly when a hit would have been a stale claim.
-						const autoRoute = await autoRouteFor(messages, turnScope.sessionId, signal)
+						const smallTurn = opts?.smallModel
+							? await sideModel?.smallProvider(turnScope.sessionId, signal)
+							: undefined
+						const autoRoute = smallTurn
+							? { provider: smallTurn.provider, model: smallTurn.model }
+							: await autoRouteFor(messages, turnScope.sessionId, signal)
 						const turnWebSearch = autoRoute ? routedWebSearch(autoRoute) : nativeWebSearch
 						// The `workflow` tool is listed on every turn of a host that can run
 						// one, and the model is gated by wording: its description says when
@@ -8795,7 +8823,8 @@ export async function createAgentSession(
 							workflowHost !== undefined &&
 							opts?.workflowReview !== undefined &&
 							options.workflow?.enabled !== false &&
-							toolOnOffer(options.onlyTools, 'workflow')
+							toolOnOffer(options.onlyTools, 'workflow') &&
+							toolOnOffer(opts?.onlyTools, 'workflow')
 						// The skills that need the `workflow` tool are offered only on a turn that lists it.
 						const turnSkills = await turnSkillsFor(
 							autoRoute?.model ?? model,
@@ -8952,7 +8981,7 @@ export async function createAgentSession(
 									palBlock: palPromptBlock(),
 									environment: environmentPrompt,
 									withheldTools: options.withheldTools,
-									onlyTools: options.onlyTools,
+									onlyTools: opts?.onlyTools ?? options.onlyTools,
 									systemOverride: options.replaceSystem,
 									memoryGuidance,
 									shellEscapeGuidance,
@@ -9370,8 +9399,8 @@ export async function createAgentSession(
 								// Tasks join this turn's registry inside query, after the fork.
 								// Keep the existing eager path unless deferral was requested.
 								runtimeToolOverrides: runtimeToolOverridesFor(
-									options.onlyTools,
-									toolLoadingDeferred ? 'deferred' : 'active',
+									opts?.onlyTools ?? options.onlyTools,
+									toolLoadingDeferred && opts?.onlyTools === undefined ? 'deferred' : 'active',
 									runToolsets,
 								),
 								onSessionEvent: (event) => {
