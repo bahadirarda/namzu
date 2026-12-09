@@ -1,0 +1,5 @@
+---
+'@namzu/cli': minor
+---
+
+The Microsoft 365 Copilot sign-in is now kept in `~/.namzu/secrets/m365-credential.json` (under `NAMZU_HOME` if set) instead of `m365-credential.json` in the home itself. On Windows, proving the home private pushed an access-list change through every session and cache below it and could outlast the ten seconds each helper is given, so a finished Microsoft sign-in was refused with "could not be stored privately" and nothing was kept; the proof now covers only the small folder, as strict as before. A sign-in that 68.14 left in the old place is read once, moved into the folder and removed (when the folder cannot be proved private at that moment, the old file keeps working until the next try); signing out removes both. Nothing for you to do; an older Namzu never read either file. A sign-in that still cannot be stored now says why (Windows did not finish securing the folder in time, another account can open the folder, a sign-in is already being saved) and the engine logs a fixed reason code. Other credential files in the home (`credentials.json`, `api-keys.json`) still prove the home, because an older Namzu reads them there.

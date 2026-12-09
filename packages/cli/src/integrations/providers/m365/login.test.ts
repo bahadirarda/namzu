@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
+import { __resetCliLoggerForTests, installCliLogging } from '../../../logging.js'
 import {
 	CONSUMER_TENANT,
 	FAKE_CLIENT_ID,
@@ -13,10 +14,10 @@ import {
 	startFakeLoginServer,
 } from '../__tests__/m365-fake-login-server.js'
 import { pendingLoginPath } from '../pending-login.js'
-import { m365CredentialPath, readStoredM365Credential } from './credential.js'
+import { m365CredentialFolder, m365CredentialPath, readStoredM365Credential } from './credential.js'
 import { M365_CANCELLED_TEXT, M365_NO_LICENCE_TEXT, M365_PERSONAL_ACCOUNT_TEXT } from './errors.js'
 import { m365Endpoints } from './identity.js'
-import { beginM365Login, completePendingM365Login } from './login.js'
+import { beginM365Login, completePendingM365Login, storeFailureSentence } from './login.js'
 
 let home: string
 let authority: FakeLoginServer
@@ -313,5 +314,58 @@ describe('a sign-in kept for a later address', () => {
 	it('does not mix with the Claude sign-in that waits beside it', () => {
 		expect(pendingLoginPath(home, 'm365copilot')).not.toBe(pendingLoginPath(home))
 		expect(pendingLoginPath(home)).toMatch(/anthropic\.json$/)
+	})
+})
+
+describe('a sign-in that could not be stored says why, and logs the reason', () => {
+	afterEach(() => __resetCliLoggerForTests())
+
+	it('names the cause class to the person and writes the reason code to the engine log', async () => {
+		const logged: { severity: string; body: string }[] = []
+		installCliLogging(
+			{ emit: (record) => logged.push({ severity: record.severityText, body: record.body }) },
+			'warn',
+		)
+		// The folder is a link: the store refuses it as "not a real folder" before a byte is written.
+		const elsewhere = mkdtempSync(join(tmpdir(), 'namzu-m365-elsewhere-'))
+		try {
+			mkdirSync(dirname(m365CredentialFolder(home)), { recursive: true })
+			symlinkSync(elsewhere, m365CredentialFolder(home), 'dir')
+			const login = open()
+			const address = await authority.browse(login.url)
+			const outcome = await login.completeWithAddress(address)
+			expect(outcome.ok).toBe(false)
+			if (outcome.ok) return
+			expect(outcome.reason).toMatch(/Signed in, but .* is not a plain folder\. Nothing was kept\./)
+			expectNoSecrets(outcome.reason)
+			const entry = logged.find((line) => line.body.includes('reason=not-a-directory'))
+			expect(entry?.severity).toBe('warn')
+			for (const line of logged) expectNoSecrets(line.body)
+		} finally {
+			removeTempDir(elsewhere)
+		}
+	})
+
+	it('has one plain sentence per cause class, each saying nothing was kept', () => {
+		const sentences = (
+			[
+				'acl-timeout',
+				'acl-failed',
+				'acl-unreadable',
+				'account-unknown',
+				'foreign-grant',
+				'inherits',
+				'no-access',
+				'lock-held',
+				'lock-failed',
+				'not-a-directory',
+				'write-failed',
+				'other',
+			] as const
+		).map((reason) => storeFailureSentence(reason, 'C:\\Users\\a\\.namzu\\secrets'))
+		for (const sentence of sentences) expect(sentence).toMatch(/Nothing was kept\./)
+		expect(storeFailureSentence('acl-timeout', 'F')).toMatch(/did not finish securing .* in time/)
+		expect(storeFailureSentence('foreign-grant', 'F')).toMatch(/another account can open/)
+		expect(storeFailureSentence('lock-held', 'F')).toMatch(/already being saved/)
 	})
 })

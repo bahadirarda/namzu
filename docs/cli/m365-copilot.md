@@ -74,7 +74,13 @@ In the terminal interface, `/logout m365` signs out.
 
 ## How it is kept
 
-One private file, `m365-credential.json`, in Namzu's home (`~/.namzu`, or `NAMZU_HOME`). It is apart
+One private file, `m365-credential.json`, in the `secrets` folder of Namzu's home (`~/.namzu/secrets`,
+or under `NAMZU_HOME`). The folder holds only this file, so on Windows the proof that it is private
+(an access-list change that Windows pushes through everything below the folder) covers a handful of
+files, never the home with its sessions and caches. A sign-in that an earlier release (68.14) left at
+`m365-credential.json` in the home is read once (that file proved private on its own), written into the
+folder and removed; when the folder cannot be proved private at that moment the old file keeps working
+and stays for the next try. Signing out removes both. The file is apart
 from `credentials.json` on purpose: an older Namzu rewrites that file from a fixed list of keys and
 would erase one it does not know. It is written the way the other sign-ins are: proved private
 before a byte goes in, published by a rename, under the store lock, never followed through a link.
@@ -87,6 +93,14 @@ Namzu takes what that process stored instead of spending the old refresh token t
 Microsoft will no longer renew is kept, so the row can say "Your Microsoft sign-in ran out. Sign in
 again." with the account still shown. A lost connection or an outage is never reported as a
 withdrawn sign-in.
+
+When the sign-in comes back from Microsoft but cannot be stored, the sentence names the class of
+cause and says nothing was kept: Windows did not finish securing the folder in time, Windows would not
+confirm the folder is private, another account can open the folder, a sign-in is already being saved,
+or the folder is not a plain folder. The engine writes one warning to its log with a fixed reason code
+(`acl-timeout`, `acl-failed`, `acl-unreadable`, `account-unknown`, `foreign-grant`, `inherits`,
+`no-access`, `lock-held`, `lock-failed`, `not-a-directory`, `write-failed`, `other`) and the store's
+message, never a token; the Desktop app keeps it in its log as the engine's warning.
 
 ## Plain sentences
 

@@ -75,18 +75,55 @@ const DIR_MODE = 0o700
 
 export const CREDENTIALS_FILE_VERSION = 1 as const
 
+/**
+ * Why a credential could not be stored privately, as a fixed code a log line and a plain sentence can
+ * share. Never free text, never anything derived from a secret.
+ *
+ *  - `acl-timeout`: a Windows helper (icacls) did not finish in time
+ *  - `acl-failed`: a Windows helper failed outright
+ *  - `acl-unreadable`: the access list could not be read back, so privacy is unestablished
+ *  - `account-unknown`: the current account's identifier could not be determined
+ *  - `foreign-grant`: another account can open the folder or file
+ *  - `inherits`: the folder or file still inherits permissions from its parent
+ *  - `no-access`: the access list grants this account nothing
+ *  - `lock-held`: another writer, or a leftover lock, holds the store
+ *  - `lock-failed`: the store lock could not be prepared
+ *  - `not-a-directory`: the folder is not a real folder (a link, a file)
+ *  - `write-failed`: the file could not be written or put in place
+ *  - `other`: anything else
+ */
+export type CredentialFailureReason =
+	| 'acl-timeout'
+	| 'acl-failed'
+	| 'acl-unreadable'
+	| 'account-unknown'
+	| 'foreign-grant'
+	| 'inherits'
+	| 'no-access'
+	| 'lock-held'
+	| 'lock-failed'
+	| 'not-a-directory'
+	| 'write-failed'
+	| 'other'
+
 /** Thrown when a credential could not be stored *privately*. Never carries a secret. */
 export class CredentialStoreError extends Error {
 	override readonly name = 'CredentialStoreError'
+	/** The cause class; `other` when the thrower did not name one. */
+	readonly reason: CredentialFailureReason
 	/**
 	 * True when Windows did not answer (a helper timed out, an answer could not be read back) as
 	 * opposed to answering that another account has access. The first is worth asking again; the
 	 * second is not.
 	 */
 	readonly transient: boolean
-	constructor(message: string, options: { readonly transient?: boolean } = {}) {
+	constructor(
+		message: string,
+		options: { readonly transient?: boolean; readonly reason?: CredentialFailureReason } = {},
+	) {
 		super(message)
 		this.transient = options.transient === true
+		this.reason = options.reason ?? 'other'
 	}
 }
 
@@ -761,6 +798,7 @@ export function writeCredentialBodyUnlocked(
 		}
 		throw new CredentialStoreError(
 			`could not ${placing ? 'place' : 'write'} ${path}: ${err instanceof Error ? err.message : String(err)}${cleanupError ? `; temporary file ${tmp} could not be removed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}` : ''}`,
+			{ reason: 'write-failed' },
 		)
 	}
 }
@@ -872,6 +910,7 @@ export function withCredentialStoreLock<T>(path: string, operation: () => T): T 
 	if (!published.acquired) {
 		throw new CredentialStoreError(
 			`could not acquire the credential-store lock for ${path}: another owner or an unrecovered process lock is present (${published.error instanceof Error ? published.error.message : String(published.error)}). Refusing concurrent mutation; after proving no Namzu process is using this credential store, remove ${lockPath} and retry.`,
+			{ reason: 'lock-held' },
 		)
 	}
 
@@ -898,7 +937,9 @@ export function protectCredentialParentOnWindows(path: string): void {
 	const parent = dirname(path)
 	const entry = lstatSync(parent)
 	if (entry.isSymbolicLink() || !entry.isDirectory()) {
-		throw new CredentialStoreError(`credential directory must be a real directory: ${parent}`)
+		throw new CredentialStoreError(`credential directory must be a real directory: ${parent}`, {
+			reason: 'not-a-directory',
+		})
 	}
 	restrictToOwner(parent)
 }
@@ -945,6 +986,7 @@ function publishLockAtomically(
 		rmSync(candidatePath, { force: true })
 		throw new CredentialStoreError(
 			`could not prepare the credential-store lock: ${error instanceof Error ? error.message : String(error)}`,
+			{ reason: 'lock-failed' },
 		)
 	}
 
@@ -1068,7 +1110,7 @@ function restrictToOwnerWindows(path: string, once: boolean, processTimeoutMs: n
 	if (!sid) {
 		throw new CredentialStoreError(
 			`could not determine the current account’s security identifier, so the protection of ${path} cannot be established.`,
-			{ transient: true },
+			{ transient: true, reason: 'account-unknown' },
 		)
 	}
 	const stat = statSync(path, { bigint: true })
@@ -1088,7 +1130,13 @@ function restrictToOwnerWindows(path: string, once: boolean, processTimeoutMs: n
 			} catch (err) {
 				throw new CredentialStoreError(
 					`icacls.exe could not secure ${path} (${err instanceof Error ? err.message : String(err)}). namzu will not keep a credential in a file it cannot prove is private.`,
-					{ transient: true },
+					{
+						transient: true,
+						reason:
+							(err as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
+								? 'acl-timeout'
+								: 'acl-failed',
+					},
 				)
 			}
 		},
@@ -1138,7 +1186,7 @@ export function restrictToOwnerWindowsWith(path: string, once: boolean, io: Wind
 	if (saved === null) {
 		throw new CredentialStoreError(
 			`could not read back the access-control list of ${path}, so its privacy is unestablished.`,
-			{ transient: true },
+			{ transient: true, reason: 'acl-unreadable' },
 		)
 	}
 	if (!directory) {
@@ -1151,7 +1199,7 @@ export function restrictToOwnerWindowsWith(path: string, once: boolean, io: Wind
 			if (saved === null) {
 				throw new CredentialStoreError(
 					`could not read back the access-control list of ${path}, so its privacy is unestablished.`,
-					{ transient: true },
+					{ transient: true, reason: 'acl-unreadable' },
 				)
 			}
 		}
@@ -1365,17 +1413,20 @@ export function assertSoleOwnerSddl(
 	if (!dacl || !/^(?:\([^()]*\))+$/u.test(body)) {
 		throw new CredentialStoreError(
 			`the access-control list of ${path} could not be read back, so its privacy is unestablished.`,
+			{ reason: 'acl-unreadable' },
 		)
 	}
 	if (!flags.includes('P')) {
 		throw new CredentialStoreError(
 			`${path} still inherits permissions from its parent folder, so accounts other than yours may read it.`,
+			{ reason: 'inherits' },
 		)
 	}
 	const aces = [...body.matchAll(/\(([^)]*)\)/g)].map((m) => (m[1] ?? '').split(';'))
 	if (aces.length === 0) {
 		throw new CredentialStoreError(
 			`the access-control list of ${path} could not be read back, so its privacy is unestablished.`,
+			{ reason: 'acl-unreadable' },
 		)
 	}
 	let grantsCurrentAccount = false
@@ -1401,6 +1452,7 @@ export function assertSoleOwnerSddl(
 		if (ace.length !== 6 || (type !== 'A' && type !== 'D') || ace[3] || ace[4]) {
 			throw new CredentialStoreError(
 				`the access-control list of ${path} contains an unsupported entry, so its privacy is unestablished.`,
+				{ reason: 'acl-unreadable' },
 			)
 		}
 		if (type === 'D') continue
@@ -1419,6 +1471,7 @@ export function assertSoleOwnerSddl(
 		if (!currentAccount && normalized !== 'S-1-5-18') {
 			throw new CredentialStoreError(
 				`${path} grants access to an account other than yours (${describeTrustee(trustee)}) — refusing to keep a credential there. Remove that account from the Security tab of the file or folder, or run namzu as an account that owns its home folder (set NAMZU_HOME to a folder only you can reach).`,
+				{ reason: 'foreign-grant' },
 			)
 		}
 		// An inherit-only grant applies to descendants, not this path. A
@@ -1430,6 +1483,7 @@ export function assertSoleOwnerSddl(
 	if (!grantsCurrentAccount) {
 		throw new CredentialStoreError(
 			`${path} ended with no access granted to your account, which is not a credential store — refusing.`,
+			{ reason: 'no-access' },
 		)
 	}
 	return { administratorsAccepted, administratorName }
