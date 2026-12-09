@@ -1354,14 +1354,33 @@ files folder stays on disk.
 ### The project Overview
 
 **Project overview and threads** is on unless it is turned off (Settings, Projects; the engine setting
-`coordinator.enabled`, on by default; an explicit `false` in the config stays off), so each project's list starts with
-a pinned **Overview** row. The first click makes the project's one Overview conversation (`openOverview` in the
-bridge, `ConversationView.overview`), later clicks and a restart find it again, and the engine is told which
-conversation it is through `overview` on `namzu/project/context` before the conversation takes a message. A click
-before the project's engine is connected waits for the connection and opens the Overview then (a project that cannot
-connect says so in one line). A project made in the app opens on its Overview. The row shows no age and the
-conversation keeps its name; it is not repeated in the ordinary list. With the setting off there is no row and the
-conversation, if one was made, is an ordinary one.
+`coordinator.enabled`, on by default; an explicit `false` in the config stays off).
+
+**A project is one chat.** A project made in the app (a record with its own files folder, `ProjectView.kind` is
+`project`) has no list of conversations. Clicking its row opens its one chat, which is the project's Overview
+conversation (`openOverview` in the bridge, `ConversationView.overview`; the stored mark stays internal so the
+engine's thread tools are unchanged). The chat is named after the project (the tab and the title say the project
+name; a chat made before the change and still called *Overview* is renamed the next time the project opens), has no
+row of its own in the sidebar and is found again after a restart. The row says how many threads run
+(`N running`) when any do. The project's Threads and Context panel sits beside the chat without a click, and a
+thread opened from it fills the main area with a **Back to the project chat** button, so the chat and its panel come
+back as they were; threads never appear in the sidebar. A project whose engine is not connected yet waits for the
+connection and opens then; one that cannot connect says "Namzu is not connected to this project. Reconnect it, then
+open it again." Until the setting has been read, a project made in the app assumes the default (on). With the setting
+off a project opens on its ordinary conversation, and there is no panel.
+
+A folder (kind `folder`) keeps the older shape: its list starts with a pinned **Overview** row when the setting is on,
+the first click makes the folder's one Overview conversation, later clicks and a restart find it again, and it is
+not repeated in the ordinary list. Conversations of a project made before this change stay reachable in its row's
+conversation list.
+
+The sidebar has a **Projects** section (the **+** opens the new-project form) and a **Folders** section (the folder
+button opens an existing folder); a project's row shows its icon from its settings. Fold state of the Folders
+section is the old `projects` section id, the Projects section is `projectsKind`. The **Projects** page (the rail's
+Projects button, the sidebar's Projects row) shows a count, a name search, a sort menu (last activity or name), a
+**New project** button and a card for every project (icon, name, goal, last activity), each with a pin toggle and
+the project's own "..." menu (the actions the sidebar row already has); an empty page says so and offers
+**New project**, and a search with no match says so. The new-project form takes a name, a **Goal** and an icon.
 
 A new Overview greets before anyone types: the bridge's `overviewFirstTurn(sessionId)` starts one short turn of the
 engine's own (see [the first message](project-overview.md#the-first-message)) in an Overview nobody has spoken in,
@@ -1370,7 +1389,7 @@ once (`ConversationView.greeted`), with the working row showing while it runs an
 no sign-in or the turn fails, nothing is said and the written greeting and starters stay; once the Overview has its
 first message the three starters stay as a row above the box and only fill it. What
 the Overview does is described in [Project Overview and threads](project-overview.md); the Threads tab and the
-cards are a later step.
+Context tab are the project's panel.
 
 ### Opening a folder
 
@@ -1446,8 +1465,7 @@ again on its next connect; see
 
 **New project** (the **+** on the sidebar's Projects heading, the File menu, the
 composer's project chooser, the welcome screen's **Add new project** menu and the
-command palette) opens the new-project screen in the main area; there is no
-Projects page. The view that was open stays under it: **Cancel** and Escape give it back
+command palette) opens the new-project screen in the main area. The view that was open stays under it: **Cancel** and Escape give it back
 unchanged, and any other move (a project, a conversation, a page) leaves the screen.
 **Use an existing folder** is the folder-open button beside the **+**, the folder picker
 above, and Ctrl/⌘+O still opens it.

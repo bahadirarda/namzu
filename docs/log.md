@@ -1,5 +1,8 @@
 # Documentation update log
 
+## 2026-12-10
+
+- **Update** [Desktop](cli/desktop.md#the-project-overview) and [Project overview](cli/project-overview.md): a project made in the app is one chat. The sidebar has a Projects section and a Folders section; a Projects page lists projects as cards with search, sort, pin and the "..." menu; the new-project form takes a goal and an icon; clicking a project opens its chat (the Overview conversation, named after the project, no Overview row) with the Threads and Context panel beside it, a thread opens in the main area with a **Back to the project chat** button, and the panel has a thread search and a wider view. Also corrected [Desktop project settings](cli/desktop-project-settings.md). Proof: `project-kind-model.test.ts`, `projects-page.test.ts`, `project-chat.test.ts`, `e2e/projects-page.test.mjs`, `e2e/project-overview.test.mjs`, `e2e/project-threads.test.mjs`. `.changeset/desktop-projects-one-chat.md`.
 ## 2026-12-09
 
 - **Update** [Desktop](cli/desktop.md): reading a conversation's context usage right after a restart attaches the conversation to the engine first, so a never-started conversation restored from the last session no longer raises "This conversation does not belong to this project" in the app's log. The end-to-end flows that count or measure conversation rows leave out the pinned Overview row (`CONVERSATION_ITEM` in `e2e/harness.mjs`), the project-home flows open the home from the project's row because a project made in the app now opens on its Overview, and command steps are found by their command line. Proof: `e2e/project-without-folder.test.mjs`. `.changeset/desktop-context-after-restart.md`.

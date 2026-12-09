@@ -146,6 +146,12 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		const main = w.page.locator("[data-project-thread-main]");
 		await expect(main.getByText("Weeding thread brief", { exact: false }).first()).toBeVisible({ timeout: T });
 		await expect(panel).toBeVisible();
+		// The thread fills the space left of the panel and does not run under it.
+		const edges = await w.page.evaluate(() => ({
+			main: document.querySelector("[data-project-thread-main]").getBoundingClientRect().right,
+			panel: document.querySelector("[data-project-threads-panel]").getBoundingClientRect().left,
+		}));
+		assert.ok(edges.main <= edges.panel + 1, `the thread (right ${edges.main}) stays left of the panel (left ${edges.panel})`);
 		// Threads never enter the sidebar.
 		await expect(w.page.locator("aside.sidebar").getByText("Weed the beds")).toHaveCount(0);
 		await shot(w, "3-thread-open");
