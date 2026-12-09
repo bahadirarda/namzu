@@ -30,6 +30,7 @@ import type {
 } from '@modelcontextprotocol/client'
 
 import { renameResilientSync } from '@namzu/sdk'
+import { STORAGE_OFF_NOTE, credentialBackendId } from '../credentials/mode.js'
 import { restrictToOwner } from '../providers/credential-store.js'
 import { namzuHomePath } from '../state/home.js'
 
@@ -60,7 +61,7 @@ interface PendingAuthorization {
 	readonly baseClient: string | null
 }
 
-interface OAuthRecord {
+export interface OAuthRecord {
 	readonly version: 1
 	readonly endpoint: string
 	readonly redirectUrl?: string
@@ -168,6 +169,8 @@ function checkPrivateDirectoryForRead(file: string, home?: string): boolean {
 }
 
 function readRecord(endpoint: string, home?: string): OAuthRecord | null {
+	// Storage turned off (`NAMZU_CREDENTIAL_STORE=none`): nothing is read from disk.
+	if (credentialBackendId() === 'none') return null
 	const exact = normalizedEndpoint(endpoint)
 	const file = mcpOAuthPath(exact, home)
 	if (!checkPrivateDirectoryForRead(file, home)) return null
@@ -299,6 +302,9 @@ function withRecordLock<T>(
 	work: (record: OAuthRecord) => T,
 	options: { readonly skipRead?: boolean } = {},
 ): T {
+	if (credentialBackendId() === 'none') {
+		throw new McpOAuthStoreError(`MCP sign-in was not stored: ${STORAGE_OFF_NOTE}`)
+	}
 	const exact = normalizedEndpoint(endpoint)
 	const file = mcpOAuthPath(exact, home)
 	ensurePrivateDirectory(file, home)
@@ -374,6 +380,52 @@ function fingerprint(value: unknown): string | null {
 	return value === undefined
 		? null
 		: createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+/** The whole stored record for one server, checked as it is read; `null` when there is none. */
+export function readMcpOAuthRecord(endpoint: string, home?: string): OAuthRecord | null {
+	return readRecord(endpoint, home)
+}
+
+/** Replace one server's whole record, under its lock, privately. */
+export function writeMcpOAuthRecord(endpoint: string, record: OAuthRecord, home?: string): string {
+	withRecordLock(
+		endpoint,
+		home,
+		() => {
+			writeRecord(mcpOAuthPath(endpoint, home), {
+				...record,
+				endpoint: normalizedEndpoint(endpoint),
+			})
+		},
+		{ skipRead: true },
+	)
+	return mcpOAuthPath(endpoint, home)
+}
+
+/** The servers that have a record, by address. Never a token. Unreadable files are skipped. */
+export function listMcpOAuthEndpoints(home?: string): string[] {
+	if (credentialBackendId() === 'none') return []
+	const probe = mcpOAuthPath('https://example.invalid/', home)
+	const dir = dirname(probe)
+	let names: string[]
+	try {
+		if (!checkPrivateDirectoryForRead(probe, home)) return []
+		names = readdirSync(dir)
+	} catch {
+		return []
+	}
+	const found: string[] = []
+	for (const name of names) {
+		if (!/^[0-9a-f]{64}\.json$/u.test(name)) continue
+		try {
+			const parsed: unknown = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+			if (isRecord(parsed) && nonempty(parsed.endpoint)) found.push(parsed.endpoint)
+		} catch {
+			// A file that cannot be read now is simply not listed.
+		}
+	}
+	return found.sort()
 }
 
 /** True only for a private, issuer-stamped token belonging to this exact URL. */

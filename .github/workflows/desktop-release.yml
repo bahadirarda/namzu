@@ -639,14 +639,37 @@ jobs:
                 gh release delete-asset "$FEED_TAG" "SHA256SUMS-$old" --yes || true
               done
 
-      # An installer on the feed names one image archive. The previous installer is kept, so the two
-      # newest archives are kept with it; older ones (and their manifests) are removed.
-      - name: Remove Pal computer images no kept installer names
+      # An installer on the feed names one image archive, and an app a few versions behind still sets
+      # its Pal computer up from the archive ITS manifest names. So the six newest archives are kept
+      # (with their manifests), and the one this release's manifest names is never removed, however old
+      # its file is (an archive that was already on the feed keeps its original date).
+      - name: Remove Pal computer images no recent installer names
+        working-directory: pal-computer
         run: |
+          keep="$(jq -r .file manifest.json)"
           gh release view "$FEED_TAG" --json assets \
-            --jq '[.assets[] | select(.name | test("^namzu-local-computer-.*\\.tar\\.zst$"))] | sort_by(.createdAt) | reverse | .[2:][] | .name' \
+            | jq -r --arg keep "$keep" '[.assets[] | select(.name | test("^namzu-local-computer-.*\\.tar\\.zst$"))] | sort_by(.createdAt) | reverse | .[6:][] | select(.name != $keep) | .name' \
             | while read -r old; do
                 echo "Removing $old"
                 gh release delete-asset "$FEED_TAG" "$old" --yes
                 gh release delete-asset "$FEED_TAG" "${old%.tar.zst}.manifest.json" --yes || true
               done
+
+      # What the installer names must be downloadable from the feed: one byte, asked for with a Range
+      # header the way the app asks. A 404 here fails the job instead of the first person to update.
+      - name: The image this release names can be downloaded
+        working-directory: pal-computer
+        run: |
+          archive="$(jq -r .file manifest.json)"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${FEED_TAG}/${archive}"
+          for attempt in 1 2 3 4 5 6; do
+            status="$(curl -sS -L -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-0' "$url" || true)"
+            if [ "$status" = "206" ] || [ "$status" = "200" ]; then
+              echo "$archive answers $status."
+              exit 0
+            fi
+            echo "$archive answered $status (attempt $attempt)." >&2
+            sleep 10
+          done
+          echo "$archive, named by this release's manifest, cannot be downloaded from $FEED_TAG." >&2
+          exit 1

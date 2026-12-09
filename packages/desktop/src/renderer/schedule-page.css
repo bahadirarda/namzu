@@ -132,8 +132,7 @@
 	box-shadow: var(--focus-ring);
 }
 
-/* The service line and the notes under the control row */
-.schedule-service,
+/* The notes under the control row */
 .schedule-problem {
 	display: flex;
 	align-items: flex-start;
@@ -142,18 +141,6 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
 	line-height: 16px;
-}
-.schedule-dot {
-	flex: none;
-	margin-top: 5px;
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--warning);
-}
-.schedule-service[data-tone="plain"] .schedule-dot,
-.schedule-service[data-tone="good"] .schedule-dot {
-	background: var(--update);
 }
 .schedule-problem {
 	color: var(--error-foreground);
@@ -764,23 +751,6 @@
 		justify-content: flex-start;
 	}
 }
-/* The background-runs line: the text, then one button, then a quiet Turn off. */
-.schedule-service {
-	flex-wrap: wrap;
-	align-items: center;
-}
-.schedule-service .schedule-dot {
-	margin-top: 0;
-}
-.schedule-service-text {
-	flex: 1 1 280px;
-	min-width: 0;
-}
-.schedule-service .schedule-link:disabled {
-	opacity: 0.5;
-	cursor: default;
-}
-
 /* The Set up manually dialog */
 .dialog-popup.schedule-create {
 	width: min(520px, 100%);

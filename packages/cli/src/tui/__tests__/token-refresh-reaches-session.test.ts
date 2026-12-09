@@ -632,6 +632,8 @@ describe('one session publishes refresh state in order', () => {
 				scopes: ['account:read'],
 			}),
 			expect.objectContaining({ accessToken: 'cc-derived-from-old' }),
+			// The vault passes the home it was opened for; the default home is `undefined`.
+			undefined,
 		)
 		expect(writeStored).not.toHaveBeenCalled()
 		expect(stored.current?.accessToken).toBe('cc-external-winner')

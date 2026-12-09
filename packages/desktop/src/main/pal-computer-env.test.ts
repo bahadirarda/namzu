@@ -29,6 +29,49 @@ describe('palComputerEnvironment', () => {
 		})
 	})
 
+	const appResources = (version: string) => `C:\\Users\\p\\Namzu\\app-${version}\\resources`
+
+	it("replaces a folder inherited from another version of this install with this version's own", () => {
+		const own = appResources('0.8.95')
+		const added = palComputerEnvironment({
+			platform: 'win32',
+			env: {
+				NAMZU_PAL_COMPUTER_ENGINE: 'wslc',
+				NAMZU_PAL_COMPUTER_BUNDLE: `${appResources('0.8.83')}\\pal-computer`,
+			},
+			resourcesPath: own,
+			exists: () => true,
+		})
+		expect(added.NAMZU_PAL_COMPUTER_BUNDLE).toBe(join(own, 'pal-computer'))
+	})
+
+	it("keeps a person's own folder, also one inside another install", () => {
+		for (const own of ['D:\\images\\pal', 'C:\\Other\\app-1.0.0\\resources\\pal-computer'])
+			expect(
+				palComputerEnvironment({
+					platform: 'win32',
+					env: { NAMZU_PAL_COMPUTER_ENGINE: 'wslc', NAMZU_PAL_COMPUTER_BUNDLE: own },
+					resourcesPath: appResources('0.8.95'),
+					exists: () => true,
+				}),
+			).toEqual({})
+	})
+
+	it("leaves this version's own folder alone when it is already set", () => {
+		const own = appResources('0.8.95')
+		expect(
+			palComputerEnvironment({
+				platform: 'win32',
+				env: {
+					NAMZU_PAL_COMPUTER_ENGINE: 'wslc',
+					NAMZU_PAL_COMPUTER_BUNDLE: join(own, 'pal-computer'),
+				},
+				resourcesPath: own,
+				exists: () => true,
+			}),
+		).toEqual({})
+	})
+
 	it('sets nothing off Windows', () => {
 		for (const platform of ['linux', 'darwin'] as const)
 			expect(

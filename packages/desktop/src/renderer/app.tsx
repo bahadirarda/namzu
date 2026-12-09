@@ -269,6 +269,7 @@ import {
 	SidebarFoot,
 } from './navigation-rail.js'
 import { NewProjectScreen } from './new-project-screen.js'
+import { newScreenOpen } from './new-screen.js'
 import {
 	type NewTabActionId,
 	type NewTabPlacement,
@@ -1037,6 +1038,8 @@ export function App({
 		>(),
 	)
 	const navigation = useRef(0)
+	/** The draft a project row opened and the navigation that did it; New is not the screen then. */
+	const projectLanding = useRef<{ session: string; generation: number } | null>(null)
 	const snapshotRead = useRef<{
 		generation: number
 		sessionId: string
@@ -4373,6 +4376,7 @@ export function App({
 			const target = await createProjectDraft(item)
 			if (generation !== navigation.current) return
 			carryPendingDraft(id, target)
+			projectLanding.current = { session: target, generation }
 			setProjectId(id)
 			setSessionId(target)
 			setConversationSelection(null)
@@ -8919,6 +8923,20 @@ export function App({
 		sidebarSettled.current = true
 		quietSidebarMotion.current = true
 	}
+	const newScreenIsOpen = newScreenOpen({
+		railSection,
+		palsPage,
+		newProjectOpen,
+		settingsOpen,
+		computerPage,
+		project,
+		sessionId,
+		conversation,
+		thread: historyPending ? undefined : threads[sessionId],
+		openedFromProject:
+			projectLanding.current?.session === sessionId &&
+			projectLanding.current.generation === navigation.current,
+	})
 	const rememberedRows = sidebarStart?.snapshot?.conversations
 	const shownRows = useRef<ConversationView[]>([])
 	const sidebarRows = stableConversationRows(
@@ -9636,6 +9654,7 @@ export function App({
 									onOpenUpdates={() => openSettings('desktop', 'version')}
 								/>
 							}
+							newActive={newScreenIsOpen}
 							scheduled={
 								<>
 									<ScheduledSidebarRow

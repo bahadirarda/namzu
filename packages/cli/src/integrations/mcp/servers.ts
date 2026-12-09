@@ -74,11 +74,11 @@ import {
 import { type McpPromptListing, promptsOf } from './prompts.js'
 import { hiddenArgValuesOf, hiddenValuesOf, toolServerLogger } from './server-log.js'
 
+import { hasMcpOAuthTokens } from '../credentials/index.js'
 import {
 	McpOAuthLoginRequiredError,
 	McpOAuthStoreError,
 	createMcpOAuthProvider,
-	hasMcpOAuthTokens,
 	isSecureMcpOAuthUrl,
 	mcpOAuthPath,
 } from './oauth-store.js'

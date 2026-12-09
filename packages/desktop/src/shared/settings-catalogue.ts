@@ -666,11 +666,10 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'scheduleBackground',
 		owner: 'desktop',
 		label: 'Run scheduled tasks in the background',
-		description: 'Tasks run in the background, even when Namzu is closed.',
+		description: 'Tasks keep running when Namzu is closed.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
-		hidden: true,
 		keywords: ['scheduled tasks', 'background', 'service', 'closed'],
 	},
 

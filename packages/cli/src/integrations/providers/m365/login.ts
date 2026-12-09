@@ -12,13 +12,10 @@
  */
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { writeStoredM365Credential } from '../../credentials/index.js'
 import { clearPendingLogin, readPendingLogin, writePendingLogin } from '../pending-login.js'
 import { reportStoreFailure, storeFailureSentence } from '../store-failure.js'
-import {
-	type StoredM365Credential,
-	m365CredentialFolder,
-	writeStoredM365Credential,
-} from './credential.js'
+import { type StoredM365Credential, m365CredentialFolder } from './credential.js'
 import { M365_CANCELLED_TEXT, plainRefusal } from './errors.js'
 import {
 	type M365Endpoints,

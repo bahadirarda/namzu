@@ -78,6 +78,12 @@ export interface LivePaintOptions {
 	 * up. None, or no answer, and a resize is drawn as if the cursor were on the bottom row.
 	 */
 	readonly locateCursor?: (done: (row: number) => void) => () => void
+	/**
+	 * The screen row the cursor starts on (from 0), when the caller knows it: 0 after the screen was
+	 * cleared for the first frame. Without it the painter does not know whether the region sits on the
+	 * bottom row until a resize says where the cursor is, and it keeps the box on its row only after a turn.
+	 */
+	readonly startRow?: number
 }
 
 export interface LivePaint {
@@ -196,14 +202,14 @@ let turnJustEnded = false
 
 /**
  * The turn ended: the working line, the plan and the calls are about to leave the live region.
- * With `NAMZU_BOX_AT_BOTTOM=1` in the environment, the next time the region gets shorter by rows
- * above its bottom it keeps its height, so the input box stays where it was while the turn ran.
- * Without it (the default) the box rests where the shorter region ends, right under the last
+ * The next time the region gets shorter by rows above its bottom it keeps its height, so the
+ * input box stays where it was while the turn ran. `NAMZU_BOX_AT_BOTTOM=0` in the environment
+ * turns that off, and the box then rests where the shorter region ends, right under the last
  * reply. Called from the render that shows the idle state, so it is known before the frame that
  * shrinks is painted.
  */
 export function noteTurnEnded(): void {
-	turnJustEnded = process.env.NAMZU_BOX_AT_BOTTOM === '1'
+	turnJustEnded = process.env.NAMZU_BOX_AT_BOTTOM !== '0'
 }
 
 /** A turn began: nothing is waiting to be pinned. */
@@ -211,11 +217,22 @@ export function noteTurnStarted(): void {
 	turnJustEnded = false
 }
 
+/** The rows of `rows` that stay under the blank rows of a pin: the input box and what hangs under it. */
+function pinSuffix(rows: readonly string[]): number {
+	const start = inputBoxStart(rows)
+	return start === null ? Math.min(rows.length, 4) : rows.length - start
+}
+
 /**
  * What the pin is after a frame. A region that loses rows above its bottom right after a turn
- * ended (`start`) starts one, at the height it had; while it lasts, frames of the same height change the rows in place and a frame
- * that is taller or shorter with the same last rows keeps the height; any other frame (a menu
- * opening, a taller region than the pinned height) lets it go, and so does a resize or a clear.
+ * ended (`start`) starts one, at the height it had; so does any region that sits on the bottom row
+ * of the screen (`bottomed`) and gets shorter with its input box intact (a menu or a notice
+ * closing, an input line deleted): the screen never shows empty rows under the status line. While
+ * a pin lasts, frames of the same height change the rows in place and a frame that is shorter
+ * keeps the height (the blank rows lie above the input box); a frame that is taller than the
+ * pinned height lets it go, and so does a resize or a clear. Where the region does not sit on the
+ * bottom row, only the first rule (the turn ended, rows left above the box) applies and the
+ * older continuation rules.
  */
 export function nextPin(
 	pin: Pin | null,
@@ -223,16 +240,27 @@ export function nextPin(
 	rows: readonly string[],
 	screenRows: number,
 	start: boolean,
+	bottomed = false,
+	printedRows = 0,
 ): Pin | null {
 	if (screenRows <= 0) return null
 	if (pin !== null) {
-		if (rows.length === pin.ink.length) return { ...pin, ink: rows }
+		if (rows.length === pin.ink.length) return { ...pin, ink: rows, suffix: pinSuffix(rows) }
+		if (bottomed && rows.length <= pin.height && inputBoxStart(rows) !== null)
+			return { height: pin.height, ink: rows, suffix: pinSuffix(rows) }
 		if (rows.length < pin.height && (lostRowsAbove(pin.ink, rows) || lostRowsAbove(rows, pin.ink)))
 			return { height: pin.height, ink: rows, suffix: Math.min(rows.length, pin.suffix) }
 		return null
 	}
 	if (start && shown.length < screenRows - 1 && lostRowsAbove(shown, rows))
 		return { height: shown.length, ink: rows, suffix: Math.min(rows.length, 4) }
+	if (
+		bottomed &&
+		rows.length + printedRows < shown.length &&
+		inputBoxStart(rows) !== null &&
+		inputBoxStart(shown) !== null
+	)
+		return { height: shown.length, ink: rows, suffix: pinSuffix(rows) }
 	return null
 }
 
@@ -478,6 +506,10 @@ export function createLivePaint(
 	let fresh = false
 	/** Set while the region keeps its height after losing rows above its bottom, so the input box stays put. */
 	let pin: Pin | null = null
+	/** The screen row (from 0) of the line under the region, where the cursor rests; null when it is not known. */
+	let cursorRow: number | null = options.startRow ?? null
+	/** The box is held on the bottom row from the first frame, which needs the cursor's row from the start. */
+	const anchored = options.startRow !== undefined && process.env.NAMZU_BOX_AT_BOTTOM !== '0'
 	/** Ink cleared the terminal and wrote everything again: the next frame's erase count says how tall its last frame was. */
 	let adopt = false
 	let disposed = false
@@ -499,20 +531,70 @@ export function createLivePaint(
 		pending = null
 		const rows = job?.rows ?? (reflow !== null || fresh ? lastFrame : null)
 		if (rows === null) {
-			if (job?.statics) out(BSU + crlf(job.statics) + ESU)
+			if (job?.statics) {
+				if (cursorRow !== null) {
+					const text = crlf(job.statics)
+					const written = reflowedRows(lines(text), target.columns ?? 80)
+					cursorRow = Math.min(Math.max(0, (target.rows ?? 0) - 1), cursorRow + written)
+				}
+				out(BSU + crlf(job.statics) + ESU)
+			}
 			return
 		}
 		const statics = job?.statics ?? ''
 		const screenRows = target.rows ?? 0
 		const settled = reflow === null && !fresh
-		pin = settled ? nextPin(pin, shown, rows, screenRows, turnJustEnded) : null
+		const columns = target.columns ?? 80
+		// Rows the terminal makes of what is printed above the region in this paint.
+		const printedRows =
+			statics === ''
+				? 0
+				: reflowedRows(lines(statics.endsWith('\n') ? statics : `${statics}\n`), columns)
+		// Where the cursor was before this paint: asked of the terminal after a resize, else the bottom row.
+		const cursorBefore = fresh
+			? null
+			: reflow !== null
+				? (reflow.cursor ?? screenRows - 1)
+				: cursorRow
+		const bottomed = cursorBefore !== null && screenRows > 0 && cursorBefore >= screenRows - 1
+		pin = settled
+			? nextPin(pin, shown, rows, screenRows, turnJustEnded, bottomed, printedRows)
+			: null
+		// A screen that was cleared for the first frame holds the region at its top: the rows under the status
+		// line are blank rows above the input box instead, so the box starts on the bottom row (a short
+		// conversation leaves its blank rows between the text and the box, as a full one leaves none).
+		if (
+			pin === null &&
+			settled &&
+			anchored &&
+			cursorBefore !== null &&
+			!bottomed &&
+			screenRows > 0 &&
+			inputBoxStart(rows) !== null
+		) {
+			const top = Math.max(0, cursorBefore - shown.length)
+			if (screenRows - 1 - top > rows.length + printedRows)
+				pin = { height: screenRows - 1 - top, ink: rows, suffix: pinSuffix(rows) }
+		}
+		// A region laid out again at a new size that comes out shorter than the rows it had (its older
+		// rows no longer belong to it) keeps the rows it had, so the status line stays on the bottom row.
+		if (
+			reflow !== null &&
+			!fresh &&
+			bottomed &&
+			rows.length + printedRows < Math.min(reflow.rows, screenRows - 1) &&
+			inputBoxStart(rows) !== null
+		)
+			pin = { height: Math.min(reflow.rows, screenRows - 1), ink: rows, suffix: pinSuffix(rows) }
 		// The hint is for the first change of height after the turn.
 		if (settled && rows.length !== shown.length) turnJustEnded = false
+		// Rows printed above fill the blank rows first: the box stays on its row and nothing scrolls.
+		if (pin !== null && printedRows > 0)
+			pin = { ...pin, height: Math.max(rows.length, pin.height - printedRows) }
 		const drawn = pinnedRows(rows, pin)
 		let data: string
 		if (reflow !== null || fresh || statics !== '') {
 			const up = reflow !== null ? reflow.rows : fresh ? 0 : shown.length
-			const columns = target.columns ?? 80
 			const oldRows = shown
 			const regionRows = up
 			// Rows on screen over the cursor: where it said it was, else the bottom row.
@@ -531,7 +613,20 @@ export function createLivePaint(
 						? (all) => linesAlreadyScrolled(oldRows, all, regionRows, above, columns)
 						: null,
 				)
-		} else data = paintChange(shown, drawn)
+			cursorRow =
+				cursorBefore === null
+					? null
+					: Math.min(
+							Math.max(0, screenRows - 1),
+							Math.max(0, cursorBefore - up) + printedRows + drawn.length,
+						)
+		} else {
+			data = paintChange(shown, drawn)
+			cursorRow =
+				cursorBefore === null
+					? null
+					: Math.min(Math.max(0, screenRows - 1), cursorBefore - shown.length + drawn.length)
+		}
 		reflow = null
 		fresh = false
 		shown = [...drawn]
@@ -565,6 +660,7 @@ export function createLivePaint(
 		flush()
 		shown = []
 		pin = null
+		cursorRow = null
 		lastFrame = null
 		out(BSU + parts.join('') + ESU)
 	}
@@ -749,6 +845,7 @@ export function createLivePaint(
 			if (SCREEN_CHANGE.test(chunk)) {
 				shown = []
 				pin = null
+				cursorRow = null
 				reflow = null
 			}
 		}
@@ -789,6 +886,7 @@ export function createLivePaint(
 		if (disposed || bypass()) return
 		shown = []
 		pin = null
+		cursorRow = null
 		fresh = true
 		reflow = null
 		hidden = false

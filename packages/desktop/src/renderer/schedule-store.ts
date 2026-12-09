@@ -240,7 +240,7 @@ const OPEN_MS = 5_000
  * coming back into focus reads again.
  */
 export function useSchedule(bridge: Partial<Bridge> | undefined, open = false): ScheduleSnapshot {
-	const value = useSyncExternalStore(subscribe, read)
+	const value = useSyncExternalStore(subscribe, read, read)
 	useEffect(() => {
 		void refreshSchedule(bridge)
 		const timer = setInterval(() => void refreshSchedule(bridge), open ? OPEN_MS : IDLE_MS)

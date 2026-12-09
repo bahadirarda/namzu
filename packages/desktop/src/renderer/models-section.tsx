@@ -14,6 +14,7 @@ import {
 	keyProblem,
 	proxyCheckOutcome,
 	savedKeyIgnoredNote,
+	storedInLine,
 	testOutcome,
 	unconnectedHint,
 	wslStoppedHint,
@@ -167,6 +168,11 @@ function ProviderRow({
 					)}
 					{proxy && row.canSignIn && !microsoft && (
 						<p className="models-row-help">{MICROSOFT_SIGN_IN_NOTE}</p>
+					)}
+					{storedInLine(row) && (
+						<p className="models-row-help" data-testid="models-row-stored-in">
+							{storedInLine(row)}
+						</p>
 					)}
 					{savedKeyIgnoredNote(row) && (
 						<p className="models-row-help">{savedKeyIgnoredNote(row)}</p>

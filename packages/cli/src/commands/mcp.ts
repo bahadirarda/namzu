@@ -13,8 +13,9 @@ import {
 	EXIT_UNTRUSTED,
 	EXIT_USAGE,
 } from '../exit-codes.js'
+import { clearMcpOAuthCredentials } from '../integrations/credentials/index.js'
 import { listAllMcpServers } from '../integrations/mcp/all-servers.js'
-import { clearMcpOAuthCredentials, isSecureMcpOAuthUrl } from '../integrations/mcp/oauth-store.js'
+import { isSecureMcpOAuthUrl } from '../integrations/mcp/oauth-store.js'
 import {
 	type PluginRemoteServer,
 	headerVariablesOf,

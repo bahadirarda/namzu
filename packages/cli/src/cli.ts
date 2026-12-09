@@ -827,6 +827,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 		// Before any project is trusted, so a project file cannot decide where a
 		// sign-in is read from.
 		runtime().configureDesktopSignInSharing(bootstrap.config.shareDesktopSignIn)
+		runtime().configureCredentialStore(bootstrap.config.credentialStore)
 		// Claim stderr before any handler can log. A later TUI launch replaces
 		// this with its ring sink; trusted project activation deliberately does
 		// not replace that owner.

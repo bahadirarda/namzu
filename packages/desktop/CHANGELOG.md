@@ -1,5 +1,16 @@
 # @namzu/desktop
 
+## 0.8.96
+
+### Patch Changes
+
+- 59d4622: The Pal computer sets up after several updates in a row. An app started by an update inherited the first version's image folder and asked for a download the release had since removed ("The server answered 404"). Desktop now starts the update helper, the launcher and the installer without the settings it derived for itself, and ignores an inherited image folder that belongs to another version of the same install. A download that is gone says to restart Namzu to use the current one.
+- 525e998: The status under a Pal's name keeps a gap between the spinner and the word "Working", and the words stay where they are in every state: a small dot coloured by the state (green ready, amber waiting for you, grey paused, red unavailable) sits where the spinner goes while the Pal is not working.
+- c53e5ce: The Scheduled tasks page no longer carries a line about background runs with a Turn off button. The switch lives in Settings, System, as "Run scheduled tasks in the background" ("Tasks keep running when Namzu is closed."), and a background service that could not start is named there with a Repair button. A refused Run now points at that Settings row. Nothing to change on your side; a choice you made before is kept.
+- de77790: The New conversation row in the sidebar now shows the selected highlight while the new conversation screen is open, as Scheduled and Plugins already did for their pages. Only one row is selected at a time, and opening a conversation, a project, Settings or another page clears it.
+- a30eacb: The sidebar's rows no longer touch: Search, Scheduled and Plugins leave a 2 px gap between their highlights, and the conversation rows are 2 px apart instead of 1 px, so a selected row next to a hovered one reads as two rows.
+- 4f58adb: Settings, Models shows a "Stored in:" line under a sign-in or key Namzu keeps itself (plain file, owner-only, the path), and a "Where sign-ins are kept" choice (automatic, plain file, do not store). With an older engine the line is simply not there.
+
 ## 0.8.95
 
 ### Patch Changes

@@ -87,9 +87,11 @@ test("a task created in Scheduled runs with only the tray open", { timeout: 1800
 		await expect(page.getByRole("region", { name: "Scheduled task is-raporlari" })).toBeVisible();
 		await expect(page.getByText("Report scheduled.", { exact: true })).toBeVisible();
 		assert.equal((await page.evaluate(() => window.namzu.osState())).tray.shown, true);
-		// With a task switched on, the Scheduled page says when tasks run.
+		// With a task switched on, the page still says nothing about background runs: that switch is in Settings.
 		await scheduled(page).click();
-		await expect(page.getByText(/Tasks run while Namzu is open, including in the tray/)).toBeVisible({ timeout: 60000 });
+		await expect(page.locator("li.schedule-card").filter({ hasText: "is-raporlari" })).toBeVisible({ timeout: 60000 });
+		await expect(page.getByText(/Tasks run while Namzu is open, including in the tray/)).toHaveCount(0);
+		await expect(page.locator("[data-schedule-service]")).toHaveCount(0);
 
 		const root = join(world.home, "schedule");
 		const [jobFile] = readdirSync(join(root, "jobs")).filter((name) => name.endsWith(".json"));

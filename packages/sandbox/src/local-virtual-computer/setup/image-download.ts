@@ -39,6 +39,15 @@ export const downloadPalImage: DownloadPalImage = async (options) => {
 		...(signal ? { signal } : {}),
 	})
 	if (result.outcome === 'ok') return result
+	if (result.reason === 'gone') {
+		// The release no longer carries this archive (an app a few versions behind). The archive name
+		// and revision go into the detail, which the setup log keeps.
+		return {
+			outcome: 'failed',
+			code: 'image-download-gone',
+			detail: `The release no longer has ${manifest.file} (${manifest.imageRef}). ${result.detail}`,
+		}
+	}
 	return {
 		outcome: 'failed',
 		code: result.reason === 'corrupt' ? 'image-download-corrupt' : 'image-download-failed',

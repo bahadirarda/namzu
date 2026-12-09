@@ -168,6 +168,8 @@ const FAILURE_SENTENCE: Record<WslcSetupFailureCode, string> = {
 	'image-download-failed':
 		'Could not download the Pal computer. Check the internet connection and try again.',
 	'image-download-corrupt': 'The downloaded Pal computer did not check out. Try again.',
+	'image-download-gone':
+		'This Pal computer download is no longer offered. Restart Namzu to use the current one.',
 	'image-corrupt': 'The Pal computer files are damaged. Try again, or reinstall Namzu.',
 	'image-load-failed': 'Could not add the Pal computer.',
 	'image-mismatch':
@@ -184,6 +186,7 @@ const FAILURE_DETAIL: Record<WslcSetupFailureCode, string> = {
 	'wsl-install-failed': 'Windows reported a problem while installing Linux support.',
 	'image-download-failed': 'The download of the Pal computer did not finish.',
 	'image-download-corrupt': 'The downloaded file is not the one Namzu expects.',
+	'image-download-gone': 'The release no longer carries the file this version names.',
 	'image-corrupt': 'The Pal computer file is missing or damaged.',
 	'image-load-failed': 'Windows could not load the Pal computer file.',
 	'image-mismatch': 'The Pal computer that loaded is not the one this version of Namzu expects.',

@@ -31,6 +31,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			paths: [
 				'customEndpoints',
 				'shareDesktopSignIn',
+				'credentialStore',
 				'providers.m365copilot.baseUrl',
 				'providers.m365copilot.leanTools',
 				'providers.m365copilot.nudge',

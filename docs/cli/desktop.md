@@ -86,7 +86,7 @@ A normal turn gets a plan without plan mode or delegation: the engine offers a `
 
 ## The schedule service switch
 
-The Scheduled tasks page never shows a terminal command. While a task is switched on, one line under the title says that tasks run while Namzu is open, including in the tray, with a switch **Also run tasks when Namzu is closed** at its right end. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
+The Scheduled tasks page never shows a terminal command and carries no line about background runs. The switch is in Settings, System, as **Run scheduled tasks in the background**. The switch is on when the optional schedule service is installed and turns it on or off through the engine (`scheduleServiceSet` on the bridge, `namzu/schedule/service/set` on the host, group `scheduleService`). The host runs the terminal command's own install and remove code for its Namzu home, with the engine's bundled entry point (never a global `namzu`), so the supervisor rules and refusals are the same; turning it off keeps jobs and history. The answer is one plain line, shown as a notice; an engine without the method leaves the switch refusing with a plain line.
 
 ## Local Turkish speech
 
@@ -336,8 +336,10 @@ The installed app is self-contained under `resources/`:
     log shows the real layout.
   - The `publish` job uploads the archive, and a copy of the manifest beside it, to `desktop-latest` before the
     installer, so the feed never holds an installer that names an archive that is not there. An asset with the
-    same name must have the same size or the job stops; an asset is never replaced. It keeps the two newest
-    archives, one for each installer the feed keeps, and removes older ones.
+    same name must have the same size or the job stops; an asset is never replaced. It keeps the six newest
+    archives (an app a few versions behind sets its Pal computer up from the archive its own manifest names) and
+    never removes the one this release's manifest names; older ones go. After the cleanup a ranged GET (one
+    byte) of the archive the manifest names must answer 200 or 206, or the job fails.
     A dispatch with `dry_run` builds and checks everything, keeps the installer as a seven-day artifact and skips
     `publish`. Dispatch a dry run first and install that installer on a Windows PC before the first real release.
   - Each release rebuilds the image from the moving `node:22-bookworm-slim` tag and unpinned `apt` packages, so its
@@ -688,7 +690,7 @@ test and still stop at start on a clean PC: Desktop 0.8.14 did, with `ERR_MODULE
 from `app.asar`, since nothing installed the installer or started the packed app.
 
 `stage` (Linux) and `package` (`windows-latest`) repeat the release workflow's steps and build the same
-unsigned NSIS installer, without the Pal computer image manifest (the installer carries no archive, and the smoke never reaches the first-use download). Then `install-smoke` runs on one fresh
+unsigned NSIS installer, without the Pal computer image manifest (the installer carries no archive, and the smoke never reaches the first-use download; when an installer does carry the manifest, the install check also asks the feed for one byte of the archive it names and fails on a 404). Then `install-smoke` runs on one fresh
 `windows-latest` machine per account, with `packages/desktop/scripts/install-smoke.ps1`:
 
 1. installs with `Namzu-Setup-<version>.exe /S` for the account, waits for the installer process to exit
@@ -2990,7 +2992,7 @@ rail and the menu row, and the conversation). The icon rail is the collapsed sid
 is open the rail is not drawn and its controls are the foot of the sidebar, a row at the bottom with
 only the Settings gear (same tooltip with its shortcut) and, when there is something to install, a small dot on it
 with the announcement. Plugins is a row under Scheduled in the sidebar's top rows (an icon in the collapsed rail's
-upper stack), not a foot button. Home is not repeated there, because it leads to the same
+upper stack), not a foot button. The top rows show the selected look (`aria-current="page"`) exactly while their screen is the one in the main area, and only one sidebar row at a time: New conversation while the new conversation screen is open (an empty draft nobody wrote in, or the first screen; `newScreenOpen` in `src/renderer/new-screen.ts`), Scheduled and Plugins while their pages are open. Search opens an overlay, so it only shows hover. A conversation, a project opened from its row, Settings, Pals and the other pages clear New. Home is not repeated there, because it leads to the same
 screen as the New conversation row; on the Settings and Customize pages, whose own sidebars have no such
 row, the foot also carries Home, so the way back is never lost. While the sidebar is collapsed
 (by the header's panel control, Ctrl/Cmd+B, a narrow window, or the Changes pane at 1280 px and
@@ -5363,10 +5365,10 @@ by 820. The sidebar is 288 px wide including its 1 px edge line; x positions bel
   the band, 4 px from the end of the row box.
 - **The Recents list is one compact list.** A day heading is a 22 px band (not 28), 8 px under the last row of
   the group above and 2 px above its first row; the first one is 4 px under the Recents title. A conversation
-  row, in Recents and in a project's own list alike, is 28 px high with 1 px between rows (a project's first
-  row is 1 px under the project row). Before this the heading was 28 high with 22 above and 4 below and rows
+  row, in Recents and in a project's own list alike, is 28 px high with 2 px between rows (a project's first
+  row is 2 px under the project row). Before this the heading was 28 high with 22 above and 4 below and rows
   were 32 high 2 apart, which read as airy. The numbers are the tokens `--frame-thread-height`,
-  `--frame-thread-space`, `--frame-day-band`, `--frame-day-before` and `--frame-day-after` in `theme.css`; 28
+  `--frame-thread-space` (since 2026-12-09 2 px, so two highlights never touch), `--frame-day-band`, `--frame-day-before` and `--frame-day-after` in `theme.css`; 28
   keeps the row easy to hit, and the project name beside a Recents title stays at most 38 percent of the row.
   `e2e/ux-recents-spacing.test.mjs` measures it with five day groups in both themes at 1280 and 900 wide.
 - **The foot is 45 px high**: a 1 px line, 8, a 28 px button, 8. The first button is placed so that its icon's
@@ -7112,3 +7114,5 @@ How it works: a journal cannot be re-pointed at another folder (it is hash-chain
 A small button on the **Recents** heading (**Group and sort**) opens a menu. **Group by**: **Date** (the day headings, the default), **Folder** (one heading per project, titled with its name and listed A to Z; a plain chat is "No project") or **None** (one flat list with no headings). **Sort by**: **Last updated** (the default), **Date created** or **Name**, with **Ascending** and **Descending**. Choosing **Name** sets A to Z and choosing a date sets newest first; the direction can then be changed. **Show** has **Empty folders**, on by default: turned off, a project with no conversations leaves the Projects list (the open project stays). **Reset to defaults** is off, with "Grouping and sorting are already at their defaults.", while everything is at its default. Pinned conversations lead under every choice. The sort orders the Recents rows and each project's own list, and **Name** also orders the Projects list; which ten conversations Recents holds is still decided by recency. Date headings follow the sort: under **Date created** a conversation sits under the day it was started, and an ascending date sort lists the oldest day first.
 
 **Needs you** and **Running** keep their own order (attention first) and ignore the sort; the menu says "Sorting applies to All." while one is on. The choice is kept by the app across restarts (`sidebarView` in `desktop-conversations.json`, absent at the defaults; `setSidebarView` in the bridge, `shared/sidebar-sections.ts` for the shape and `sidebarViewFrom`). **Date created** reads the start time out of the conversation id (a time-ordered UUID, `conversationCreatedTime`); an id of another shape counts as the oldest. Code: `renderer/sidebar-group-sort.tsx`, `renderer/conversation-order.ts` (`compareConversationBy`), `renderer/sidebar-date-groups.ts` (`recentSections`). Proof: `src/renderer/sidebar-view.test.ts`, `src/main/desktop-conversation-store.test.ts`, `e2e/ux-sidebar-group-sort.test.mjs`.
+
+- **Rows never touch.** In the open sidebar, Search, Scheduled and Plugins sit one row space (2 px, `--frame-row-space`) under the row above, like the rows of the Projects list, so a selected row beside a hovered one shows a gap between the two highlights. Proof: `e2e/ux-frame-measures.test.mjs` (gaps between New conversation, Search, Scheduled, Plugins and a project's first conversation), `frame-tokens.test.ts`.

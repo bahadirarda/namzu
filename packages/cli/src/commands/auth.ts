@@ -1,4 +1,5 @@
 import { EXIT_FAIL, EXIT_OK, EXIT_USAGE } from '../exit-codes.js'
+import { credentialBackendId } from '../integrations/credentials/mode.js'
 import { discoverProviders } from '../integrations/providers/discover.js'
 import { AUTH_ACTIONS } from './actions/auth.js'
 import { authStatusRows, renderAuthStatus } from './auth-status.js'
@@ -76,7 +77,9 @@ export function createAuthCommand(deps: AuthCommandDeps): CommandDef {
 				} else {
 					ctx.formatter.print({
 						credentials: rows,
-						text: renderAuthStatus(rows, process.stdout.columns),
+						text: renderAuthStatus(rows, process.stdout.columns, {
+							storageOff: credentialBackendId() === 'none',
+						}),
 					})
 				}
 				// 1: nothing usable. The list above says why (none found, or all expired).

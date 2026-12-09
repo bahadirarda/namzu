@@ -1,5 +1,5 @@
 // The Recents list is one compact list: a day heading is a 22 high band, 8 under the last row of the
-// group above and 2 above its first row; a conversation row is 28 high with 1 between rows, in Recents
+// group above and 2 above its first row; a conversation row is 28 high with 2 between rows, in Recents
 // and in a project's own list alike; the project label sits at the row's right and never takes the
 // title's room. Measured in the real app with five days of conversations (today, yesterday, two dated
 // days and Older), in both themes, at 1280 and 900 wide.
@@ -157,7 +157,7 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 				for (const d of days) assert.equal(d.h, 22, `${tag}: a day heading is 22 high`);
 				for (const r of rows) assert.equal(r.h, 28, `${tag}: a conversation row is 28 high`);
 				for (const g of m.gaps) {
-					if (g.from === "row" && g.to === "row") assert.equal(g.gap, 1, `${tag}: rows are 1 apart`);
+					if (g.from === "row" && g.to === "row") assert.equal(g.gap, 2, `${tag}: rows are 2 apart`);
 					if (g.from === "row" && g.to === "day") assert.equal(g.gap, 8, `${tag}: a heading is 8 under the group above`);
 					if (g.from === "day" && g.to === "row") assert.equal(g.gap, 2, `${tag}: a heading is 2 above its first row`);
 				}
@@ -165,8 +165,8 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 				assert.equal(days[0].top - m.head.bottom, 4, `${tag}: the first heading is 4 under the Recents title`);
 				assert.equal(m.projectRows.length, OPEN_ROWS, `${tag}: the open project lists its conversations`);
 				for (const r of m.projectRows) assert.equal(r.h, 28, `${tag}: a conversation row of a project is 28 high too`);
-				for (const g of m.projectRowGaps) assert.equal(g, 1, `${tag}: a project's rows are 1 apart too`);
-				assert.equal(m.projectToFirst, 1, `${tag}: a project's first row is 1 under the project row`);
+				for (const g of m.projectRowGaps) assert.equal(g, 2, `${tag}: a project's rows are 2 apart too`);
+				assert.equal(m.projectToFirst, 2, `${tag}: a project's first row is 2 under the project row`);
 				for (const r of rows) {
 					assert.ok(r.labelLeft === null || r.titleRight <= r.labelLeft, `${tag}: the project label never overlaps the title`);
 				}

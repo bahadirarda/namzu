@@ -115,7 +115,7 @@ export function withoutCommands(message: string): string {
 		)
 		.replace(
 			/ Run it from a terminal: namzu schedule run .*$/s,
-			' Use “Also run tasks when Namzu is closed” on this page, then try again.',
+			' Turn on “Run scheduled tasks in the background” in Settings, then try again.',
 		)
 		.replace(
 			/; pass --model <provider>\/<model> or pick one in namzu first/g,

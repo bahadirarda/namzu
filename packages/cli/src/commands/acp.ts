@@ -73,6 +73,10 @@ import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
 import { activeProductName } from '../integrations/brand/active.js'
+import {
+	inspectStoredCodexCredential,
+	inspectStoredSubscriptionCredential,
+} from '../integrations/credentials/index.js'
 import { watchProjectMcpApprovals } from '../integrations/mcp/live-project-approval.js'
 import { type PluginInventoryView, readPluginInventory } from '../integrations/plugins/inventory.js'
 import { canSelectModel } from '../integrations/providers/access.js'
@@ -87,10 +91,6 @@ import {
 	saveProviderKey,
 	typedKeyProvider,
 } from '../integrations/providers/connections.js'
-import {
-	inspectStoredCodexCredential,
-	inspectStoredSubscriptionCredential,
-} from '../integrations/providers/credential-store.js'
 import { automaticKind, discoverProviders } from '../integrations/providers/discover.js'
 import { ownerSignInFileIsBlank } from '../integrations/providers/harness-credentials.js'
 import type { DetectedProvider, Preferences } from '../integrations/providers/index.js'

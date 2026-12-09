@@ -3,10 +3,10 @@ import { NamzuError } from '@namzu/sdk'
 
 import {
 	clearStoredSubscriptionCredential,
-	credentialsPath,
 	readStoredSubscriptionCredential,
 	writeStoredSubscriptionCredential,
-} from './credential-store.js'
+} from '../credentials/index.js'
+import { credentialsPath } from './credential-store.js'
 
 /**
  * The CLI's hardened credential file, as a writable `CredentialProvider`.

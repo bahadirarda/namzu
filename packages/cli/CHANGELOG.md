@@ -1,5 +1,19 @@
 # @namzu/cli
 
+## 68.16.0
+
+### Minor Changes
+
+- 4f58adb: New: `NAMZU_CREDENTIAL_STORE=auto|file|none` and the matching `credentialStore` setting (the variable wins). `auto`, the default, is the plain owner-only file Namzu has always used, in the same places, so nothing you have today changes. `none` stores nothing and reads nothing from disk: credentials come only from environment variables, and a sign-in says plainly that it was not stored because credential storage is off. `namzu auth status` now prints a `stored in:` line under each sign-in or key Namzu stores (plain file, owner-only, the path), with one note that this build keeps sign-ins in a plain file, and its `--json` rows gain an optional `storedIn` field. Sign-ins and keys are now reached through one credential vault inside the CLI; there is no new public export.
+
+### Patch Changes
+
+- ba58509: The input box and its status line now stay on the last row of the terminal in the default (non-fullscreen) screen. Before, a short conversation at the start, a closed slash menu or file list, a notice that went away, a resized window and a turn that ended each left empty rows under the status line (up to 15 on a tall window). Now those rows are blank rows above the box, and what is printed above fills them first. Nothing to change; `NAMZU_BOX_AT_BOTTOM=0` in the environment keeps the box where the shorter region ends, as before (it was an opt-in `=1` until now).
+- 59d4622: `namzu computer setup` says "This Pal computer download is no longer offered. Restart Namzu to use the current one." when the image archive answers 404 or 410, instead of only the status.
+- c53e5ce: The Scheduled tasks page no longer carries a line about background runs with a Turn off button. The switch lives in Settings, System, as "Run scheduled tasks in the background" ("Tasks keep running when Namzu is closed."), and a background service that could not start is named there with a Repair button. A refused Run now points at that Settings row. Nothing to change on your side; a choice you made before is kept.
+- Updated dependencies [59d4622]
+  - @namzu/sandbox@63.1.0
+
 ## 68.15.1
 
 ### Patch Changes

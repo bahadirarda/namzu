@@ -1,7 +1,7 @@
 // The frame obeys one rhythm, measured in the real app at 1280 by 820: both header bands are 36 high and
 // end on one y (with the strip of tabs and with the conversation bar, in Settings and on the collapsed
 // rail), a tab is 28 high and 4 from the top, every sidebar row is 32 high with 2 between rows (a
-// conversation row in the lists is 28 high with 1 between rows) and its box from x 8 to x 277, every label starts at x 44 (navigation, project, conversation and Settings
+// conversation row in the lists is 28 high with 2 between rows) and its box from x 8 to x 277, every label starts at x 44 (navigation, project, conversation and Settings
 // section rows), the state mark's slot is 16 wide at x 18, a section title's text starts at x 18 in a
 // 28 band with 22 above and 4 below, the end controls of a row are 24 by 24 and 4 from its end, the foot
 // is 45 high with 28 buttons, and the selected row is 16 percent of the text colour in both themes. The
@@ -163,7 +163,7 @@ for (const tabs of ["shown", "hidden"]) {
 			assert.ok(m.brand.y >= m.chrome.y && m.brand.bottom <= m.chrome.bottom, `${tag}: the word Namzu is inside the header band`);
 			assert.equal(m.brandInk, 18, `${tag}: the word starts on the rows' icon slot's left edge`);
 			assert.equal(m.search.x, m.newConversation.x, `${tag}: Search lines up with New conversation`);
-			assert.equal(m.search.y, m.newConversation.y + m.newConversation.h, `${tag}: Search is directly under New conversation`);
+			assert.equal(m.search.y, m.newConversation.y + m.newConversation.h + 2, `${tag}: Search is one row space under New conversation`);
 			assert.equal(m.gone, 0, `${tag}: no Beta pill, dither band, workspace menu or pixel wordmark in the sidebar`);
 			// C. The title (the bar's own; the strip has its tabs) starts after the left cluster: 12 in, four
 			// 28 controls 4 apart, 12 after.
@@ -171,7 +171,7 @@ for (const tabs of ["shown", "hidden"]) {
 			if (tabs === "hidden") assert.equal(m.titleX - m.workspace.x, afterCluster, `${tag}: the title starts 12 after the left cluster`);
 			else assert.equal(m.tab.x - m.workspace.x, afterCluster, `${tag}: the first tab starts 12 after the left cluster`);
 
-			// D. Rows: 32 high (a conversation row 28), 2 apart (conversations 1), the box from x 8 to x 277, every label at x 44, the slot at x 18.
+			// D. Rows: 32 high (a conversation row 28), 2 apart (conversations 2), the box from x 8 to x 277, every label at x 44, the slot at x 18.
 			const rowRight = m.sidebar.right - 1 - 10;
 			assert.equal(rowRight, 277, `${tag}: the sidebar is 288 wide with its 1px line`);
 			for (const [name, r] of [["New conversation", m.newConversation], ["a project", m.project], ["a conversation", m.conversation]]) {
@@ -185,16 +185,20 @@ for (const tabs of ["shown", "hidden"]) {
 				assert.equal(r.radius, "10px", `${tag}: ${name} row's corners are 10`);
 			}
 			assert.equal(m.newConversation.y - m.chrome.bottom, 8, `${tag}: the first row starts 8 under the header band`);
-			// Search is the second row of the top group and Scheduled the third: the rows of that group touch (32 apart),
+			// Search is the second row of the top group and Scheduled the third: each row is 32 high and the next starts 2 below it (34 apart), so two highlights never touch,
 			// and the list under them starts 2 further down.
 			assert.ok(m.scheduled, `${tag}: the Scheduled row is under New conversation`);
-			assert.equal(m.scheduled.y - m.search.y, 32, `${tag}: the navigation rows' tops are 32 apart`);
-			assert.equal(m.search.y - m.newConversation.y, 32, `${tag}: Search is the second row, 32 under New conversation`);
+			assert.equal(m.scheduled.y - m.search.y, 34, `${tag}: the navigation rows' tops are 34 apart`);
+			assert.equal(m.search.y - m.newConversation.y, 34, `${tag}: Search is the second row, 34 under New conversation`);
 			// Plugins is the fourth row of the group (docs/cli/desktop.md: "Plugins is a row under Scheduled"), in the same look.
 			assert.ok(m.plugins, `${tag}: the Plugins row is under Scheduled`);
-			assert.equal(m.plugins.y - m.scheduled.y, 32, `${tag}: Plugins is 32 under Scheduled`);
+			assert.equal(m.plugins.y - m.scheduled.y, 34, `${tag}: Plugins is 34 under Scheduled`);
+			// The highlight boxes of two neighbouring rows leave a visible gap between them.
+			for (const [above, below, name] of [[m.newConversation, m.search, "New conversation and Search"], [m.search, m.scheduled, "Search and Scheduled"], [m.scheduled, m.plugins, "Scheduled and Plugins"], [m.project, m.conversation, "a project and its first conversation"]]) {
+				assert.ok(below.y - (above.y + above.h) >= 2, `${tag}: ${name} leave a gap of at least 2px between their highlights`);
+			}
 			assert.equal(m.pal.y - m.plugins.y, 34, `${tag}: and the first Pal row is 34 under Plugins`);
-			assert.equal(m.conversation.y - m.project.y, 33, `${tag}: a conversation's top is 33 under its project's top (32 high and 1 apart)`);
+			assert.equal(m.conversation.y - m.project.y, 34, `${tag}: a conversation's top is 34 under its project's top (32 high and 2 apart)`);
 			assert.equal(m.pal.label, 44, `${tag}: a Pal row's label starts at x 44`);
 			assert.equal(m.mark.x, 39, `${tag}: the state mark's slot starts at x 39, 10 in from its inset row`);
 			assert.equal(m.mark.w, 16, `${tag}: and is 16 wide`);
