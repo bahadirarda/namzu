@@ -15,7 +15,7 @@ import {
 import type { ProjectAccessFolder, ProjectAccessView } from '../shared/project-usage-protocol.js'
 import type { DesktopApi, LiveAgentActivity, ProjectView } from '../shared/protocol.js'
 import { useGiveFolderAccess } from './give-folder-access.js'
-import { FolderIcon, FolderPlusIcon, XIcon } from './icons.js'
+import { FolderIcon, FolderPlusIcon, Maximize2Icon, SearchIcon, XIcon } from './icons.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
 import { publishProjectAccess, useProjectAccess } from './project-access-store.js'
@@ -40,6 +40,8 @@ export function ProjectThreadsPanel({
 	onOpenThread,
 	onClose,
 	initialTab = 'threads',
+	expanded,
+	onToggleExpanded,
 }: {
 	api: DesktopApi
 	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
@@ -48,6 +50,9 @@ export function ProjectThreadsPanel({
 	onOpenThread: (id: string, title: string) => void
 	onClose: () => void
 	initialTab?: Tab
+	/** Whether the panel is wide now, and how to switch; absent hides the button. */
+	expanded?: boolean
+	onToggleExpanded?: () => void
 }) {
 	const [tab, setTab] = useState<Tab>(initialTab)
 	const [live, setLive] = useState<readonly LiveAgentActivity[]>()
@@ -123,6 +128,20 @@ export function ProjectThreadsPanel({
 						</button>
 					))}
 				</div>
+				{onToggleExpanded && (
+					<Button
+						variant="ghost-muted"
+						size="icon-xs"
+						className="pane-control"
+						aria-label={
+							expanded ? 'Make the project panel narrower' : 'Make the project panel wider'
+						}
+						aria-pressed={expanded}
+						onClick={onToggleExpanded}
+					>
+						<Maximize2Icon aria-hidden="true" />
+					</Button>
+				)}
 				<Button
 					variant="ghost-muted"
 					size="icon-xs"
@@ -185,6 +204,7 @@ function ThreadsTab({
 	onStop: (row: ThreadRow) => void
 	onPause: (row: ThreadRow, paused: boolean) => void
 }) {
+	const [query, setQuery] = useState('')
 	if (rows.length === 0)
 		return (
 			<p className="project-threads-empty" data-threads-empty>
@@ -192,10 +212,27 @@ function ThreadsTab({
 			</p>
 		)
 	const running = runningThreads(rows)
+	const needle = query.trim().toLocaleLowerCase()
+	const shown = needle ? rows.filter((row) => row.title.toLocaleLowerCase().includes(needle)) : rows
 	return (
 		<div className="project-threads-list">
+			<div className="project-threads-search">
+				<SearchIcon aria-hidden="true" />
+				<input
+					type="search"
+					aria-label="Find a thread"
+					placeholder="Find a thread"
+					value={query}
+					onChange={(event) => setQuery(event.target.value)}
+				/>
+			</div>
+			{shown.length === 0 && (
+				<p className="project-threads-empty" data-threads-no-match>
+					No thread matches “{query.trim()}”.
+				</p>
+			)}
 			{GROUP_ORDER.map((group) => {
-				const inGroup = threadsIn(rows, group)
+				const inGroup = threadsIn(shown, group)
 				if (inGroup.length === 0) return null
 				return (
 					<section key={group} aria-label={GROUP_WORDS[group]} data-thread-group={group}>
