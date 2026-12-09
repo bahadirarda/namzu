@@ -83,7 +83,7 @@ flow("the sidebar plus opens the screen, Create waits for a name, Escape goes ba
 flow("a project without a folder has no folder and keeps its instructions in its own files", {}, async (w) => {
 	await openScreen(w);
 	await w.page.getByLabel("Project name").fill("Trip: Copenhagen/Malmö");
-	await w.page.getByLabel("What do you want to work on?").fill("Plan a week in Copenhagen.");
+	await w.page.getByLabel("Goal", { exact: true }).fill("Plan a week in Copenhagen.");
 	await shot(w, "new-project-filled");
 	await create(w).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText("Trip: Copenhagen/Malmö", {

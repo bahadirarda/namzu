@@ -54,7 +54,7 @@ const MEASURE = () => {
 	const visible = (el) => el.getBoundingClientRect().width > 0;
 	const heading = q(".sidebar-project-heading");
 	const foot = [...document.querySelectorAll(".sidebar-foot")].find(visible);
-	const conv = q("li[data-thread-item] .sidebar-conversation-button");
+	const conv = q("li[data-thread-item]:not(.sidebar-overview-list *) .sidebar-conversation-button");
 	const pal = q(".sidebar-pal-row");
 	const title = (band) => {
 		const previous = band.previousElementSibling ?? band.parentElement.previousElementSibling;
@@ -92,11 +92,13 @@ const MEASURE = () => {
 		newConversation: row(q(".sidebar-new-conversation"), q(".sidebar-new-conversation")),
 		scheduled: q('.sidebar-scheduled-row[data-control="scheduled"]') ? row(q('.sidebar-scheduled-row[data-control="scheduled"]'), q(".sidebar-scheduled-name")) : null,
 		plugins: q('.sidebar-scheduled-row[data-control="customize"]') ? row(q('.sidebar-scheduled-row[data-control="customize"]'), q('.sidebar-scheduled-row[data-control="customize"] .sidebar-scheduled-name')) : null,
+		projects: q('.sidebar-scheduled-row[data-control="projects"]') ? row(q('.sidebar-scheduled-row[data-control="projects"]'), q('.sidebar-scheduled-row[data-control="projects"] .sidebar-scheduled-name')) : null,
 		pal: pal ? row(pal, pal.querySelector("span:not(.pal-character):not(.pal-avatar)")) : null,
 		project: heading ? { ...row(heading, heading.querySelector(".sidebar-project-name")), icon: rect(heading.querySelector(".sidebar-project-folder")) } : null,
+		overview: q(".sidebar-overview-list li") ? rect(q(".sidebar-overview-list li")) : null,
 		conversation: conv ? row(conv, conv.querySelector(".conversation-row-title")) : null,
 		conversationBackground: conv ? getComputedStyle(conv).backgroundColor : null,
-		mark: rect(q("li[data-thread-item] .conversation-row-mark")),
+		mark: rect(q("li[data-thread-item]:not(.sidebar-overview-list *) .conversation-row-mark")),
 		projectsTitle: projects ? title(projects) : null,
 		settingsRows: [...document.querySelectorAll(".settings-sidebar-navigation button")].map((b) => row(b, b.querySelector("span"))),
 		foot: rect(foot),
@@ -197,8 +199,11 @@ for (const tabs of ["shown", "hidden"]) {
 			for (const [above, below, name] of [[m.newConversation, m.search, "New conversation and Search"], [m.search, m.scheduled, "Search and Scheduled"], [m.scheduled, m.plugins, "Scheduled and Plugins"], [m.project, m.conversation, "a project and its first conversation"]]) {
 				assert.ok(below.y - (above.y + above.h) >= 2, `${tag}: ${name} leave a gap of at least 2px between their highlights`);
 			}
-			assert.equal(m.pal.y - m.plugins.y, 34, `${tag}: and the first Pal row is 34 under Plugins`);
-			assert.equal(m.conversation.y - m.project.y, 34, `${tag}: a conversation's top is 34 under its project's top (32 high and 2 apart)`);
+			assert.equal(m.projects.y - m.plugins.y, 34, `${tag}: the Projects page row is 34 under Plugins`);
+			assert.equal(m.pal.y - m.projects.y, 34, `${tag}: and the first Pal row is 34 under it`);
+			// A folder's Overview row sits between the project and its first conversation; with none, the first conversation is 34 under it.
+			const first = m.overview ?? m.conversation;
+			assert.equal(first.y - m.project.y, 34, `${tag}: the first row is 34 under its project's top (32 high and 2 apart): ${JSON.stringify([m.project.y, m.overview?.y, m.conversation.y])}`);
 			assert.equal(m.pal.label, 44, `${tag}: a Pal row's label starts at x 44`);
 			assert.equal(m.mark.x, 39, `${tag}: the state mark's slot starts at x 39, 10 in from its inset row`);
 			assert.equal(m.mark.w, 16, `${tag}: and is 16 wide`);
@@ -218,10 +223,10 @@ for (const tabs of ["shown", "hidden"]) {
 			assert.equal(277 - t.action.right, 4, `${tag}: and 4 from the end of the row box`);
 
 			// The end controls of a row appear with the pointer: 24 by 24, 4 from the row's end.
-			await w.page.locator("li[data-thread-item]").first().hover();
+			await w.page.locator("li[data-thread-item]:not(.sidebar-overview-list *)").first().hover();
 			const hover = await w.page.evaluate(() => {
 				const r = (el) => { const b = el.getBoundingClientRect(); return { w: b.width, h: b.height, right: b.right }; };
-				const li = document.querySelector("li[data-thread-item]");
+				const li = document.querySelector("li[data-thread-item]:not(.sidebar-overview-list *)");
 				return { row: r(li.querySelector(".sidebar-conversation-button")), actions: [...li.querySelectorAll(".sidebar-thread-action")].map(r) };
 			});
 			assert.ok(hover.actions.length > 0, `${tag}: a conversation row has an end control`);

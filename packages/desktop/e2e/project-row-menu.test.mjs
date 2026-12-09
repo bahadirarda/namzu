@@ -125,12 +125,12 @@ flow("Archive chats asks first, then moves every chat of the project to the arch
 	// Cancel leaves everything as it was.
 	await dialog.getByRole("button", { name: "Cancel" }).click();
 	await expect(dialog).toHaveCount(0, { timeout: T });
-	await expect(w.page.locator("nav.conversations li[data-thread-item]")).toHaveCount(2);
+	await expect(w.page.locator("nav.conversations li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(2);
 	await openMenu(w);
 	await w.page.keyboard.press("a");
 	await expect(dialog).toBeVisible({ timeout: T });
 	await dialog.getByRole("button", { name: "Archive all" }).click();
-	await expect(w.page.locator("nav.conversations li[data-thread-item]")).toHaveCount(0, { timeout: T });
+	await expect(w.page.locator("nav.conversations li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(0, { timeout: T });
 	await expect(w.page.getByText(/Archived 2 chats in project\./)).toBeVisible({ timeout: T });
 	await snap(w, "203-archived");
 	// With nothing left, the menu item is unavailable.

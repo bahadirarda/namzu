@@ -171,7 +171,7 @@ test("Pals have no group up to three, a foldable one at four, and Recents never 
 		await expect(section(w, "Pals").locator("[data-attention]")).toHaveCount(1, { timeout: T });
 		assert.deepEqual(await w.page.evaluate(() => window.namzu.sidebarCollapsed()), [
 			"pals",
-			"projects",
+			"projectsKind",
 		]);
 		await shoot(w, "4-pals-folded-after-restart");
 

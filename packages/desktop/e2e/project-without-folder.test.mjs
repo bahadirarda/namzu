@@ -48,7 +48,7 @@ async function createFolderless(w, name, brief) {
 	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
 	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
 	await w.page.getByLabel("Project name").fill(name);
-	if (brief) await w.page.getByLabel("What do you want to work on?").fill(brief);
+	if (brief) await w.page.getByLabel("Goal", { exact: true }).fill(brief);
 	await w.page.getByRole("button", { name: "Create project" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
 	// A project made in the app opens on its Overview (on by default). This flow is about the project's home, so

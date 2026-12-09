@@ -270,6 +270,7 @@ import { placeName } from './move-to-project-model.js'
 import {
 	NavigationRail,
 	PluginsSidebarRow,
+	ProjectsSidebarRow,
 	ScheduledSidebarRow,
 	SidebarFoot,
 } from './navigation-rail.js'
@@ -363,6 +364,7 @@ import {
 	projectHomeHeading,
 	projectHomeHeadingParts,
 } from './project-home.js'
+import { splitByKind } from './project-kind-model.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
@@ -370,6 +372,7 @@ import { projectStage } from './project-stage.js'
 import { usePollThreadCounts } from './project-thread-counts.js'
 import { ProjectThreadsPanel } from './project-threads-panel.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
+import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
@@ -977,7 +980,9 @@ export function App({
 	} | null>(null)
 	const conversationCollection =
 		conversationSelection?.sessionId === sessionId ? conversationSelection.collection : 'projects'
-	const [railSection, setRailSection] = useState<'spaces' | 'customize' | 'scheduled' | null>(null)
+	const [railSection, setRailSection] = useState<
+		'spaces' | 'customize' | 'scheduled' | 'projects' | null
+	>(null)
 	const [navigationHistory, setNavigationHistory] = useState<{
 		entries: (
 			| { view: 'conversation'; projectId: string; sessionId: string }
@@ -1199,7 +1204,8 @@ export function App({
 	/** The control that had the focus when Settings opened, so closing puts it back. */
 	const settingsOpener = useRef<HTMLElement | null>(null)
 	/** Customize replaces the conversation with a page of its own. */
-	const pageOpen = railSection === 'customize' || railSection === 'scheduled'
+	const pageOpen =
+		railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
 	/** The chip the Plugins page opens on: the one left last, for as long as the window lives. */
 	const [pluginFilter, setPluginFilter] = useState<PluginFilter>('all')
 	// Read at all times: it decides whether the strip of tabs or the bar stands above the conversation.
@@ -1222,7 +1228,10 @@ export function App({
 	useEffect(() => {
 		const previous = previousRailSection.current
 		previousRailSection.current = railSection
-		if ((previous === 'customize' || previous === 'scheduled') && railSection === null)
+		if (
+			(previous === 'customize' || previous === 'scheduled' || previous === 'projects') &&
+			railSection === null
+		)
 			input.current?.focus({ preventScroll: true })
 	}, [railSection])
 	// The panes beside the conversation are showing. What they hold is the layout below; this flag is
@@ -6191,7 +6200,7 @@ export function App({
 		if (focused)
 			onShellState({
 				page:
-					railSection === 'customize' || railSection === 'scheduled'
+					railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
 						? railSection
 						: palsPage
 							? 'pals'
@@ -6776,6 +6785,17 @@ export function App({
 		setPalScreen(undefined)
 		setPalsPage(false)
 		setRailSection('scheduled')
+		setSettingsOpen(false)
+		setSideOpen(false)
+	}
+	/** The Projects page replaces the conversation the way Scheduled does. */
+	const openProjectsPage = () => {
+		abandonTabRestore()
+		navigation.current += 1
+		setPalScreen(undefined)
+		setPalsPage(false)
+		setNewProjectOpen(false)
+		setRailSection('projects')
 		setSettingsOpen(false)
 		setSideOpen(false)
 	}
@@ -9721,6 +9741,7 @@ export function App({
 									setScheduledFocus(undefined)
 									openScheduled()
 								}}
+								onProjects={openProjectsPage}
 								onSettings={() => openSettings()}
 								update={update}
 								onOpenUpdates={() => openSettings('desktop', 'version')}
@@ -9748,6 +9769,10 @@ export function App({
 									<PluginsSidebarRow
 										active={railSection === 'customize'}
 										onClick={() => openCustomize()}
+									/>
+									<ProjectsSidebarRow
+										active={railSection === 'projects'}
+										onClick={openProjectsPage}
 									/>
 								</>
 							}
@@ -9896,7 +9921,9 @@ export function App({
 				data-page={
 					newProjectOpen
 						? 'new-project'
-						: railSection === 'customize' || railSection === 'scheduled'
+						: railSection === 'customize' ||
+								railSection === 'scheduled' ||
+								railSection === 'projects'
 							? railSection
 							: palsPage
 								? 'pals'
@@ -10181,6 +10208,31 @@ export function App({
 							openSettings('plugins')
 						}}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}
+					/>
+				)}
+				{railSection === 'projects' && !newProjectOpen && (
+					<ProjectsPage
+						projects={splitByKind(projects.filter((item) => !item.palId && !item.isChat)).projects}
+						conversations={conversations}
+						icons={projectIcons}
+						pinned={pinnedFolders}
+						now={Date.now()}
+						onOpen={(id) => void act(() => selectProject(id))}
+						onCreate={openNewProject}
+						onPin={api.setProjectPinned ? requestProjectPin : undefined}
+						menuActions={(item) =>
+							api.removeProject
+								? {
+										pinned: pinnedFolders.has(item.path),
+										...(api.setProjectPinned
+											? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
+											: {}),
+										onEdit: () => requestProjectEdit(item, null),
+										onSettings: () => openProjectSettings(item.id),
+										onRemove: () => requestProjectRemoval(item, null),
+									}
+								: undefined
+						}
 					/>
 				)}
 				{railSection === 'scheduled' && (

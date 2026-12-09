@@ -4,6 +4,7 @@ import {
 	NEW_PROJECT_NAME_LIMIT,
 	canCreateProject,
 	newProjectBriefProblem,
+	newProjectIconFrom,
 	newProjectNameProblem,
 } from './new-project-form.js'
 
@@ -27,5 +28,26 @@ describe('new project form rules', () => {
 	it('limits the instructions text', () => {
 		expect(newProjectBriefProblem('x'.repeat(NEW_PROJECT_BRIEF_LIMIT))).toBeUndefined()
 		expect(newProjectBriefProblem('x'.repeat(NEW_PROJECT_BRIEF_LIMIT + 1))).toMatch(/2000/)
+	})
+})
+
+describe('newProjectIconFrom', () => {
+	it('keeps a known icon and colour, and reads nothing as no choice', () => {
+		expect(newProjectIconFrom({ name: 'rocket', color: 'teal' })).toEqual({
+			name: 'rocket',
+			color: 'teal',
+		})
+		expect(newProjectIconFrom(undefined)).toBeUndefined()
+		expect(newProjectIconFrom(null)).toBeUndefined()
+	})
+	it('refuses anything else', () => {
+		for (const bad of [
+			'bolt',
+			[],
+			{ name: 'bolt' },
+			{ name: 'bolt', color: 'beige' },
+			{ color: 'red' },
+		])
+			expect(() => newProjectIconFrom(bad)).toThrow('Invalid project.')
 	})
 })

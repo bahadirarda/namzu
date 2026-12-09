@@ -9,10 +9,12 @@ import {
 	newProjectBriefProblem,
 	newProjectNameProblem,
 } from '../shared/new-project-form.js'
+import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 import cardArt from './assets/new-project-card.webp'
 import { FolderIcon, FolderPlusIcon, InfoIcon, PlusIcon, XIcon } from './icons.js'
 import './new-project-screen.css'
 import { plainErrorText } from './plain-error.js'
+import { DEFAULT_PROJECT_ICON, ProjectIconPicker } from './project-icon-picker.js'
 import { Button } from './ui/button.js'
 
 export const NEW_PROJECT_TIP =
@@ -46,6 +48,7 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 	const [name, setName] = useState('')
 	const [brief, setBrief] = useState('')
 	const [folder, setFolder] = useState<ProjectFolderChoice | undefined>()
+	const [icon, setIcon] = useState<ProjectIcon | undefined>()
 	const [touched, setTouched] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const [failure, setFailure] = useState('')
@@ -85,6 +88,7 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 				name: name.trim(),
 				brief: brief.trim() || undefined,
 				folders: folder ? [folder.path] : undefined,
+				icon,
 			})
 		} catch (error) {
 			if (mounted.current) setFailure(plainErrorText(error, 'create the project'))
@@ -135,7 +139,7 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 					<div className="new-project-field">
 						<label htmlFor="new-project-name">Project name</label>
 						<div className="new-project-input" data-invalid={nameProblem ? '' : undefined}>
-							<FolderIcon aria-hidden="true" />
+							<ProjectIconPicker icon={icon ?? DEFAULT_PROJECT_ICON} onChange={setIcon} />
 							<input
 								id="new-project-name"
 								ref={field}
@@ -159,7 +163,7 @@ export function NewProjectScreen({ onCreate, onCancel, pickFolder }: NewProjectS
 					</div>
 
 					<div className="new-project-field">
-						<label htmlFor="new-project-brief">What do you want to work on?</label>
+						<label htmlFor="new-project-brief">Goal</label>
 						<textarea
 							id="new-project-brief"
 							className="new-project-brief"

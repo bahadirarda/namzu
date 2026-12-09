@@ -65,7 +65,7 @@ const CHATS = [
 ];
 
 const sidebar = (w) => w.page.locator("aside.sidebar");
-const rows = (w) => w.page.locator("li[data-thread-item]:visible");
+const rows = (w) => w.page.locator("li[data-thread-item]:not(.sidebar-overview-list *):visible");
 const tabs = (w) => w.page.locator(".conversation-tab");
 const terminalTabs = (w) => w.page.locator("[data-terminal-tab-id]");
 const activeTab = (w) => w.page.locator('.conversation-tab[data-active="true"]');
@@ -124,7 +124,7 @@ flow(
 					await row.hover();
 					const offsets = await centreOffsets(
 						w,
-						"li[data-thread-item]:hover",
+						"li[data-thread-item]:not(.sidebar-overview-list *):hover",
 						".sidebar-thread-action, .conversation-row-state > *",
 					);
 					assert.ok(offsets.length >= 2, "the pin and archive buttons were measured");
@@ -254,7 +254,7 @@ flow(
 		});
 		await expect(sidebar(w).locator(".conversation-row-project").first()).toHaveText("project");
 		// Wait for the project's own list to finish closing before counting what is left.
-		await expect(sidebar(w).locator(".sidebar-project-list li[data-thread-item]:visible")).toHaveCount(
+		await expect(sidebar(w).locator(".sidebar-project-list li[data-thread-item]:not(.sidebar-overview-list *):visible")).toHaveCount(
 			0,
 			{ timeout: T },
 		);
@@ -610,7 +610,7 @@ flow(
 			return context.measureText(`${args.kept}, ${next}…`).width <= element.clientWidth;
 		}, { title, kept });
 		assert.equal(nextFits, false, `the tab left room for another word: ${shown}`);
-		const row = sidebar(w).locator("li[data-thread-item] .conversation-row-title").first();
+		const row = sidebar(w).locator("li[data-thread-item]:not(.sidebar-overview-list *) .conversation-row-title").first();
 		assert.equal(await row.getAttribute("title"), title);
 		await shot(w, "long-title");
 	},

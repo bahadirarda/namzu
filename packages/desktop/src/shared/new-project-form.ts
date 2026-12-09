@@ -1,3 +1,9 @@
+import {
+	PROJECT_ICON_COLORS,
+	PROJECT_ICON_NAMES,
+	type ProjectIcon,
+} from './project-settings-protocol.js'
+
 /**
  * The new-project form's rules, in one place so the screen and the main process say the same
  * sentence. Pure: no file system and no window.
@@ -13,6 +19,21 @@ export interface NewProjectInput {
 	brief?: string
 	/** Folders the person chose, each from `pickProjectFolder`. Only the first is used today. */
 	folders?: string[]
+	/** The icon and colour the person picked; absent keeps the default. */
+	icon?: ProjectIcon
+}
+
+/** The icon the form sent, or undefined when there is none; a value that is not one of ours is refused. */
+export function newProjectIconFrom(value: unknown): ProjectIcon | undefined {
+	if (value === undefined || value === null) return undefined
+	if (typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid project.')
+	const { name, color } = value as Record<string, unknown>
+	if (
+		!PROJECT_ICON_NAMES.includes(name as ProjectIcon['name']) ||
+		!PROJECT_ICON_COLORS.includes(color as ProjectIcon['color'])
+	)
+		throw new Error('Invalid project.')
+	return { name, color } as ProjectIcon
 }
 
 /** A folder `pickProjectFolder` answered with. */

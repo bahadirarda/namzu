@@ -50,6 +50,16 @@ describe('readNewProjectInput', () => {
 			folders: [],
 		})
 	})
+	it('carries a picked icon and colour, and refuses one that is not ours', () => {
+		expect(
+			readNewProjectInput({ name: 'Trip', icon: { name: 'bolt', color: 'orange' } }).icon,
+		).toEqual({ name: 'bolt', color: 'orange' })
+		expect(readNewProjectInput({ name: 'Trip' })).not.toHaveProperty('icon')
+		expect(() =>
+			readNewProjectInput({ name: 'Trip', icon: { name: 'x', color: 'orange' } }),
+		).toThrow('Invalid project.')
+		expect(() => readNewProjectInput({ name: 'Trip', icon: 'bolt' })).toThrow('Invalid project.')
+	})
 	it('says in plain words what is wrong with the name', () => {
 		expect(() => readNewProjectInput({ name: '   ' })).toThrow('Give the project a name.')
 		expect(() => readNewProjectInput({ name: 'x'.repeat(81) })).toThrow(/80 characters/)

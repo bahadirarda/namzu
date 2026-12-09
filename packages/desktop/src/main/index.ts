@@ -4055,6 +4055,7 @@ function register(): void {
 				}
 				if (project.alreadyAdded) return project
 				saveProjects()
+				saveIcon(project.id)
 				await saveInstructions(project.path)
 				return nameNewProject(project)
 			}
@@ -4077,6 +4078,7 @@ function register(): void {
 					() => saveProjects(),
 					() => undefined,
 				)
+				saveIcon(opened.row.id)
 				await saveInstructions(filesFolder)
 				return opened.row.name === form.name
 					? opened.row
@@ -4089,6 +4091,15 @@ function register(): void {
 			}
 		} finally {
 			newProjectFolders.forget(windowId, chosen)
+		}
+		function saveIcon(projectId: string): void {
+			if (!form.icon) return
+			try {
+				projectSettingsStore.patch(projectId, { icon: form.icon })
+			} catch (failure) {
+				// The project is made; it keeps the default icon, and the person can change it in its settings.
+				diagnostics.record('ipc_failed', { operation: 'createProject', error: failure })
+			}
 		}
 		async function saveInstructions(folder: string): Promise<void> {
 			if (!form.brief) return

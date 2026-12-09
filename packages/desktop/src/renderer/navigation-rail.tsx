@@ -10,6 +10,7 @@ import {
 	ClockIcon,
 	CustomizeIcon,
 	HomeIcon,
+	ProjectsIcon,
 	SearchIcon,
 	SettingsIcon,
 	SquarePenIcon,
@@ -31,11 +32,12 @@ export function NavigationRail({
 	onSearch,
 	onCustomize,
 	onScheduled,
+	onProjects,
 	onSettings,
 	update,
 	onOpenUpdates,
 }: {
-	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'settings'
+	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
 	onHome: () => void
 	/** Opens the search the sidebar's magnifier opens; the collapsed rail keeps it one click away. */
 	onSearch?: () => void
@@ -43,6 +45,8 @@ export function NavigationRail({
 	onCustomize?: () => void
 	/** Opens the Scheduled page; drawn only where the engine answers the schedule reads. */
 	onScheduled?: () => void
+	/** Opens the Projects page. */
+	onProjects?: () => void
 	onSettings: () => void
 	/** Absent in a window that has no updater. */
 	update?: { state: UpdateState; onOpen: () => void; onCheck: () => void }
@@ -58,7 +62,7 @@ export function NavigationRail({
 					<SquarePenIcon />
 				</RailButton>
 			</div>
-			{/* The same order as the open sidebar: New conversation, Search, Scheduled, Plugins. */}
+			{/* The same order as the open sidebar: New conversation, Search, Scheduled, Plugins, Projects. */}
 			<div className="rail-stack rail-stack-top">
 				{onSearch && (
 					<RailButton
@@ -81,6 +85,16 @@ export function NavigationRail({
 						onClick={onCustomize}
 					>
 						<CustomizeIcon />
+					</RailButton>
+				)}
+				{onProjects && (
+					<RailButton
+						control="projects"
+						label="Projects"
+						active={section === 'projects'}
+						onClick={onProjects}
+					>
+						<ProjectsIcon />
 					</RailButton>
 				)}
 			</div>
@@ -233,7 +247,7 @@ export function SidebarFoot({
 	update,
 	onOpenUpdates,
 }: {
-	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'settings'
+	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
 	onHome?: () => void
 	onCustomize?: () => void
 	onSettings: () => void
@@ -352,7 +366,14 @@ function RailButton({
 	children,
 }: {
 	/** Names the control for the hand-over of focus when the rail and the foot swap places. */
-	control: 'home' | 'search' | 'settings' | 'extension-page' | 'customize' | 'scheduled'
+	control:
+		| 'home'
+		| 'search'
+		| 'settings'
+		| 'extension-page'
+		| 'customize'
+		| 'scheduled'
+		| 'projects'
 	label: string
 	tooltip?: ReactNode
 	side?: 'right' | 'top'
@@ -384,5 +405,22 @@ function RailButton({
 			</TooltipTrigger>
 			<TooltipPopup side={side}>{tooltip}</TooltipPopup>
 		</Tooltip>
+	)
+}
+
+/** The Projects entry of the open sidebar: the page that lists every project, in the same look as Scheduled. */
+export function ProjectsSidebarRow({ active, onClick }: { active: boolean; onClick: () => void }) {
+	return (
+		<button
+			type="button"
+			className="sidebar-scheduled-row"
+			data-control="projects"
+			aria-label="Projects page"
+			aria-current={active ? 'page' : undefined}
+			onClick={onClick}
+		>
+			<ProjectsIcon aria-hidden="true" />
+			<span className="sidebar-scheduled-name">Projects</span>
+		</button>
 	)
 }

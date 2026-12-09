@@ -1,0 +1,198 @@
+// The Projects section, the Projects page and the new-project form, in the real Electron app with the
+// scripted model: the page is empty at first, a project made from the page and one made from the
+// sidebar "+" both show up as cards and as rows under Projects (not under Folders), search and sort
+// work, a pin moves a project to the front and survives a restart, and the layout holds at 1280 and
+// 760 px wide.
+// Pictures (opt in): PROJECTS_SHOTS=<folder>.
+// Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/projects-page.test.mjs
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createWorld, dispose, expect, launch, picture, pictureDir, relaunch, repoRoot } from "./harness.mjs";
+
+const T = 90_000;
+const SHOTS = pictureDir(process.env.PROJECTS_SHOTS, resolve(repoRoot, "research/projects-page"));
+
+const settled = (w) =>
+	w.page.evaluate(async () => {
+		const ending = document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity);
+		await Promise.all(ending.map((a) => a.finished.catch(() => undefined)));
+		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+	});
+const shot = async (w, name) => {
+	await settled(w);
+	await picture(w.page, { path: join(SHOTS, `${name}.png`) });
+};
+async function resize(w, width, height) {
+	await w.app.evaluate(
+		({ BrowserWindow }, size) => {
+			for (const win of BrowserWindow.getAllWindows()) win.setSize(size.width, size.height);
+		},
+		{ width, height },
+	);
+	await expect.poll(() => w.page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(width);
+}
+
+const navRow = (w) => w.page.locator('aside.sidebar [data-control="projects"], [data-control="projects"]').first();
+const cards = (w) => w.page.locator("[data-project-card]");
+const cardNames = (w) => cards(w).locator(".projects-card-name").allTextContents();
+const section = (w, label) => w.page.locator(`[data-sidebar-section="${label}"]`);
+
+async function openPage(w) {
+	await navRow(w).click();
+	await expect(w.page.locator(".projects-page")).toBeVisible({ timeout: T });
+}
+/** Fills the form on screen and creates; waits for the project to be listed under Projects. */
+async function create(w, name, { icon, color, goal } = {}) {
+	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+	await w.page.getByLabel("Project name").fill(name);
+	if (goal) await w.page.getByLabel("Goal", { exact: true }).fill(goal);
+	if (icon || color) {
+		await w.page.getByRole("button", { name: "Project icon" }).click();
+		// The popup is still settling when it opens; the buttons answer a click event directly.
+		if (icon) await w.page.getByRole("button", { name: icon, exact: true }).dispatchEvent("click");
+		if (color) await w.page.getByRole("button", { name: color, exact: true }).dispatchEvent("click");
+		await w.page.keyboard.press("Escape");
+	}
+	await w.page.getByRole("button", { name: "Create project" }).click();
+	await expect(section(w, "Projects").locator("[data-project-group]", { hasText: name })).toBeVisible({ timeout: T });
+}
+async function audit(w, tag) {
+	const fit = await w.page.evaluate(() => {
+		const box = (el) => el?.getBoundingClientRect().toJSON();
+		const page = document.querySelector(".projects-page");
+		const grid = document.querySelector(".projects-grid");
+		const content = document.querySelector(".projects-content");
+		const tools = document.querySelector(".projects-tools");
+		const count = document.querySelector("[data-projects-count]");
+		return {
+			scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+			page: box(page),
+			content: box(content),
+			grid: box(grid),
+			tools: box(tools),
+			count: box(count),
+			cards: [...document.querySelectorAll("[data-project-card]")].map((n) => box(n)),
+			over: [...document.querySelectorAll(".projects-card-name")].some((n) => n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).textOverflow !== "ellipsis"),
+			viewport: window.innerWidth,
+		};
+	});
+	assert.ok(fit.scroll <= 0, `${tag}: nothing scrolls sideways`);
+	assert.ok(fit.content.left >= fit.page.left && fit.content.right <= fit.page.right + 1, `${tag}: content inside the page`);
+	for (const c of fit.cards) assert.ok(c.left >= fit.content.left - 1 && c.right <= fit.content.right + 1, `${tag}: a card inside the content`);
+	for (let i = 0; i < fit.cards.length; i++)
+		for (let j = i + 1; j < fit.cards.length; j++) {
+			const a = fit.cards[i];
+			const b = fit.cards[j];
+			const apart = a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+			assert.ok(apart, `${tag}: cards ${i} and ${j} do not overlap`);
+		}
+	if (fit.cards.length > 1) assert.ok(fit.grid.width / fit.cards[0].width < 4, `${tag}: cards use the width`);
+	// The count and the tools never overlap on a row.
+	const sameRow = fit.count.top < fit.tools.bottom && fit.tools.top < fit.count.bottom;
+	if (sameRow) assert.ok(fit.count.right <= fit.tools.left + 1, `${tag}: count and tools do not overlap`);
+	assert.equal(fit.over, false, `${tag}: names are cut with an ellipsis, not clipped`);
+}
+
+test("Projects page: empty, create from the page and from the sidebar, search, sort, pin, restart", { timeout: 600_000 }, async () => {
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules: [] });
+	let failed = true;
+	try {
+		await launch(w);
+		// The sidebar has both sections; the new one is above Folders and has its own "+".
+		await expect(section(w, "Projects")).toBeVisible({ timeout: T });
+		await expect(section(w, "Folders")).toBeVisible();
+		const order = await w.page.evaluate(() => {
+			const y = (label) => document.querySelector(`[data-sidebar-section="${label}"]`)?.getBoundingClientRect().top;
+			return { projects: y("Projects"), folders: y("Folders") };
+		});
+		assert.ok(order.projects < order.folders, JSON.stringify(order));
+		await expect(section(w, "Projects").locator("[data-sidebar-projects-empty]")).toBeVisible();
+		await shot(w, "sidebar-empty-1280");
+
+		// The page is empty: one line, and the New project button.
+		await openPage(w);
+		await expect(w.page.locator("[data-projects-empty]")).toBeVisible({ timeout: T });
+		await expect(w.page.locator('main[data-page="projects"]')).toBeVisible();
+		await shot(w, "page-empty-1280");
+		await resize(w, 760, 820);
+		await shot(w, "page-empty-760");
+		await resize(w, 1280, 820);
+
+		// From the page: the form opens over it and Cancel returns to the page.
+		await w.page.locator("[data-projects-new]").click();
+		await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+		await shot(w, "create-dialog-1280");
+		await w.page.getByRole("button", { name: "Cancel" }).click();
+		await expect(w.page.locator(".projects-page")).toBeVisible();
+		await w.page.locator("[data-projects-new]").click();
+		await create(w, "Garden", { icon: "leaf", color: "green", goal: "Keep notes about the garden." });
+		// A project made in the app is a Projects row, never a Folders row.
+		await expect(section(w, "Folders").locator("[data-project-group]", { hasText: "Garden" })).toHaveCount(0);
+
+		// From the sidebar "+": the same form.
+		await section(w, "Projects").locator(".sidebar-add-project").click();
+		await create(w, "Orchard", { icon: "bolt", color: "orange" });
+		await section(w, "Projects").locator(".sidebar-add-project").click();
+		await create(w, "Harbor", { icon: "rocket", color: "blue" });
+
+		await openPage(w);
+		await expect(cards(w)).toHaveCount(3, { timeout: T });
+		await expect(w.page.locator("[data-project-card]").first()).toBeVisible();
+		await expect(w.page.locator("[data-projects-count]")).toHaveText("3 projects");
+		await shot(w, "page-three-1280");
+		await audit(w, "three at 1280");
+		await resize(w, 760, 820);
+		await shot(w, "page-three-760");
+		await audit(w, "three at 760");
+		await resize(w, 1280, 820);
+
+		// Search narrows the cards and says so when nothing matches.
+		await w.page.getByRole("button", { name: "Search projects" }).click();
+		await w.page.getByRole("searchbox", { name: "Search projects" }).fill("ORCH");
+		await expect(cards(w)).toHaveCount(1);
+		assert.deepEqual(await cardNames(w), ["Orchard"]);
+		await w.page.getByRole("searchbox", { name: "Search projects" }).fill("zzz");
+		await expect(w.page.locator("[data-projects-no-match]")).toBeVisible();
+		await w.page.getByRole("button", { name: "Close search" }).click();
+		await expect(cards(w)).toHaveCount(3);
+
+		// Sort A to Z.
+		await w.page.getByRole("button", { name: "Sort projects" }).click();
+		await w.page.getByRole("menuitemcheckbox", { name: "A to Z" }).click();
+		await expect.poll(() => cardNames(w)).toEqual(["Garden", "Harbor", "Orchard"]);
+
+		// Pin: Harbor goes first and the button says so; the sidebar lists it first as well.
+		const harbor = w.page.locator('[data-project-card] .projects-pin[aria-label="Pin Harbor"]');
+		await harbor.click();
+		await expect(w.page.locator('.projects-pin[aria-label="Unpin Harbor"]')).toHaveAttribute("aria-pressed", "true");
+		await expect.poll(() => cardNames(w)).toEqual(["Harbor", "Garden", "Orchard"]);
+		await shot(w, "page-pinned-1280");
+		const sidebarOrder = await section(w, "Projects").locator(".sidebar-project-name").allTextContents();
+		assert.equal(sidebarOrder[0], "Harbor");
+
+		// The card menu offers the project's own actions.
+		await w.page.locator('[data-project-card="' + (await cards(w).first().getAttribute("data-project-card")) + '"]').hover();
+		await w.page.getByRole("button", { name: "Actions for Harbor" }).click();
+		await expect(w.page.getByRole("menuitem", { name: /Project settings/ })).toBeVisible();
+		await w.page.keyboard.press("Escape");
+
+		// A card opens the project.
+		await cards(w).filter({ hasText: "Garden" }).locator(".projects-card-main").click();
+		await expect(w.page.locator(".projects-page")).toHaveCount(0);
+
+		// Restart: the same cards, the pin and the icons are still there.
+		await relaunch(w);
+		await expect(section(w, "Projects").locator("[data-project-group]")).toHaveCount(3, { timeout: T });
+		await expect(section(w, "Projects").locator("[data-sidebar-project-tile]")).toHaveCount(3);
+		await openPage(w);
+		await expect.poll(() => cardNames(w)).toEqual(["Harbor", "Garden", "Orchard"]);
+		await expect(w.page.locator('.projects-pin[aria-label="Unpin Harbor"]')).toHaveAttribute("aria-pressed", "true");
+		await shot(w, "page-after-restart-1280");
+		assert.deepEqual(w.faults, []);
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});

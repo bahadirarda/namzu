@@ -719,7 +719,7 @@ export function Sidebar({
 						<nav className="conversations sidebar-project-navigation" aria-label="Projects">
 							{projectGroups.map(renderGroup)}
 							{projectGroups.length === 0 &&
-								(projectsLoaded ? (
+								(projectsLoaded || projects.length > 0 ? (
 									<p className="sidebar-empty-note" data-sidebar-projects-empty>
 										Use + to add a project.
 									</p>
@@ -759,7 +759,7 @@ export function Sidebar({
 							aria-label="Folders and conversations"
 						>
 							{folderGroups.map(renderGroup)}
-							{folderGroups.length === 0 && projectsLoaded && (
+							{groups.length === 0 && projects.length > 0 && (
 								<AddProjectMenu
 									disabled={opening}
 									onCreate={onCreateProject}
