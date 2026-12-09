@@ -1,5 +1,18 @@
 # @namzu/cli
 
+## 68.14.0
+
+### Minor Changes
+
+- 51e4b5d: Messages now go to Microsoft 365 Copilot over Namzu's own sign-in (a work or school account with a Copilot licence), with a model menu (Auto, GPT-5.5 and 5.6, Claude, GPT-6), streamed replies, tools for the Claude and GPT-6 models, and plain sentences for throttles, daily allowances and licence refusals that are never retried. Adds the setting `providers.m365copilot.nudge` (default on): one gentle follow-up when a reply says it cannot use the tools. A proxy you named, or one found on the usual ports before you sign in, keeps working as before; once you sign in, a proxy that was only found by probing gives way to the sign-in. Nothing to do. Microsoft has not approved this route and can change or stop it.
+- dda3f07: Adds a Microsoft 365 Copilot sign-in beside the Claude and ChatGPT ones: `namzu auth login m365` (words `m365`, `microsoft`, `copilot`; `--code` finishes a sign-in that could not take a paste) and `namzu auth logout m365`, for a work or school account. The sign-in is stored in its own private file, `m365-credential.json`, renewed before it expires, and removed by logout. Every refusal (personal account, no Copilot licence, cancelled, blocked by your organisation) is one plain sentence. The provider row is renamed from "Microsoft 365 Copilot (local proxy)" to "Microsoft 365 Copilot"; nothing a proxy user set (`NAMZU_M365_PROXY_URL`, `NAMZU_M365_PROXY_KEY`, `providers.m365copilot.*`, a custom endpoint) changes, so there is nothing to do.
+
+### Patch Changes
+
+- 56584c1: The lead is no longer told "a task you launched has finished" when a teammate has only said it is ready. The notice now says what happened: idle and waiting for work (nothing is done yet), finished with an answer (carried once), interrupted, or failed; a teammate whose answer already reached the lead as a message sends no second notice with the same words. The terminal row reads "Teammate @name is waiting" for a teammate with no answer. Nothing to change on your side.
+- Updated dependencies [56584c1]
+  - @namzu/sdk@88.2.0
+
 ## 68.13.2
 
 ### Patch Changes
