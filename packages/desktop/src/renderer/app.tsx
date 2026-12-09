@@ -364,8 +364,10 @@ import {
 	projectHomeHeading,
 	projectHomeHeadingParts,
 } from './project-home.js'
+import { ProjectIconGlyph } from './project-icon-picker.js'
 import { splitByKind } from './project-kind-model.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
+import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
@@ -2193,6 +2195,8 @@ export function App({
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
 	// In a project made in the app a thread opens in the main area, with a way back to the chat, and the
 	// panel stays where it is; everywhere else a thread opens in the side area as before.
+	// A project made in the app reads as itself in the header: its tile and name, not a folder chip.
+	const projectHeader = overviewHere && project?.kind === 'project'
 	const threadInMain = Boolean(openedAgent) && overviewHere && chatProject?.kind === 'project'
 	// The session panel reads the project's tool servers only while it is open.
 	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
@@ -5209,6 +5213,19 @@ export function App({
 			setPinnedFolders(new Set(await api.setProjectPinned?.(value.id, pinned)))
 		})
 	}
+	/** The project actions the Projects page and an open project's header share. */
+	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined =>
+		api.removeProject
+			? {
+					pinned: pinnedFolders.has(item.path),
+					...(api.setProjectPinned
+						? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
+						: {}),
+					onEdit: () => requestProjectEdit(item, null),
+					onSettings: () => openProjectSettings(item.id),
+					onRemove: () => requestProjectRemoval(item, null),
+				}
+			: undefined
 	const requestArchiveChats = (
 		value: ProjectView,
 		trigger: HTMLElement | null,
@@ -9963,13 +9980,24 @@ export function App({
 						/>
 					) : barVisible ? (
 						<ConversationBar
-							title={barTitle}
-							project={project?.isChat ? undefined : project?.name}
+							title={projectHeader && project ? project.name : barTitle}
+							leading={
+								projectHeader && project ? (
+									<span className="project-header-tile" data-project-header-tile aria-hidden="true">
+										<ProjectIconGlyph
+											icon={projectIcons.get(project.id)}
+											kind="project"
+											size={16}
+										/>
+									</span>
+								) : undefined
+							}
+							project={project?.isChat || projectHeader ? undefined : project?.name}
 							disabled={loading || harnessBusy || frozen}
 							drafts={keptDrafts}
 							onSelectDraft={showTab}
 							onRename={
-								conversation && !activeTerminal && api.renameConversation
+								conversation && !activeTerminal && !projectHeader && api.renameConversation
 									? async (name) => {
 											try {
 												upsertConversation(
@@ -9983,36 +10011,47 @@ export function App({
 							}
 							actions={
 								conversation && !activeTerminal ? (
-									<>
-										{overviewHere && project && (
-											<OverviewHeaderChip
-												project={project}
-												onOpen={() => {
-													setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
-													setSessionPanelOpen(true)
-												}}
+									projectHeader && project ? (
+										projectMenuActions(project) ? (
+											<ProjectMoreMenu
+												label={`${project.name} actions`}
+												triggerLabel={`Actions for ${project.name}`}
+												restoreFocus={() => null}
+												actions={projectMenuActions(project) as ProjectRowActions}
 											/>
-										)}
-										<ConversationActionsMenu
-											input={conversationActionInput(conversation)}
-											mac={macPlatform}
-											busy={loading || harnessBusy || frozen}
-											label={`More options for ${barTitle}`}
-											align="start"
-											trigger={
-												<Button
-													type="button"
-													variant="ghost-muted"
-													size="icon-xs"
-													className="conversation-bar-chevron"
-													aria-label={`More options for ${barTitle}`}
-												>
-													<ChevronDownIcon className="size-4" aria-hidden="true" />
-												</Button>
-											}
-											onAction={(id, trigger) => runConversationAction(id, conversation, trigger)}
-										/>
-									</>
+										) : undefined
+									) : (
+										<>
+											{overviewHere && project && (
+												<OverviewHeaderChip
+													project={project}
+													onOpen={() => {
+														setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
+														setSessionPanelOpen(true)
+													}}
+												/>
+											)}
+											<ConversationActionsMenu
+												input={conversationActionInput(conversation)}
+												mac={macPlatform}
+												busy={loading || harnessBusy || frozen}
+												label={`More options for ${barTitle}`}
+												align="start"
+												trigger={
+													<Button
+														type="button"
+														variant="ghost-muted"
+														size="icon-xs"
+														className="conversation-bar-chevron"
+														aria-label={`More options for ${barTitle}`}
+													>
+														<ChevronDownIcon className="size-4" aria-hidden="true" />
+													</Button>
+												}
+												onAction={(id, trigger) => runConversationAction(id, conversation, trigger)}
+											/>
+										</>
+									)
 								) : undefined
 							}
 						>
@@ -10237,19 +10276,7 @@ export function App({
 						onOpen={(id) => void act(() => selectProject(id))}
 						onCreate={openNewProject}
 						onPin={api.setProjectPinned ? requestProjectPin : undefined}
-						menuActions={(item) =>
-							api.removeProject
-								? {
-										pinned: pinnedFolders.has(item.path),
-										...(api.setProjectPinned
-											? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
-											: {}),
-										onEdit: () => requestProjectEdit(item, null),
-										onSettings: () => openProjectSettings(item.id),
-										onRemove: () => requestProjectRemoval(item, null),
-									}
-								: undefined
-						}
+						menuActions={projectMenuActions}
 					/>
 				)}
 				{railSection === 'scheduled' && (
