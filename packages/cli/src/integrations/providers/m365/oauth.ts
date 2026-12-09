@@ -131,10 +131,9 @@ function text(value: unknown): string | undefined {
 
 /** A name from a token, with terminal control characters removed: the row prints it as written. */
 function label(value: unknown): string | undefined {
+	if (typeof value !== 'string') return text(value)
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the point
-	return text(
-		typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '') : value,
-	)
+	return text(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''))
 }
 
 /** "Ada Lovelace (ada@contoso.com)", the name alone, the address alone, or a plain fallback. */
