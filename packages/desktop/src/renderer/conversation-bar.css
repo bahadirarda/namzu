@@ -198,7 +198,7 @@
 	flex: none;
 	width: 24px;
 	height: 24px;
-	border-radius: 6px;
+	border-radius: var(--radius-chip);
 	background: var(--accent);
 }
 .project-header-tile + .conversation-bar-title {
