@@ -67,7 +67,7 @@ describe('/overview', () => {
 		expect(names(true)).toContain('overview')
 		expect(names(false)).not.toContain('overview')
 		const command = CLI_LOCAL_COMMANDS.find((c) => c.name === 'overview')
-		expect(command?.unavailable?.(ctx(false))).toContain('Experimental')
+		expect(command?.unavailable?.(ctx(false))).toContain('under Projects')
 		expect(command?.unavailable?.(ctx(true))).toBeUndefined()
 	})
 })

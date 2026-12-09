@@ -1473,15 +1473,24 @@ const CONFIG_READERS: ConfigReaders = {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')
 		const raw = v as Record<string, unknown>
 		for (const key of Object.keys(raw)) {
-			if (key !== 'enabled')
-				return invalidConfigValue(context, [key], 'is not a coordinator setting (enabled)')
+			if (key !== 'enabled' && key !== 'firstTurn')
+				return invalidConfigValue(
+					context,
+					[key],
+					'is not a coordinator setting (enabled, firstTurn)',
+				)
 		}
 		// The Settings screen saves its choice as text, so "true" and "false" read as the booleans.
-		if (raw.enabled === 'true') raw.enabled = true
-		else if (raw.enabled === 'false') raw.enabled = false
-		if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
-			return invalidConfigValue(context, ['enabled'], 'must be true or false')
-		return raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}
+		for (const key of ['enabled', 'firstTurn']) {
+			if (raw[key] === 'true') raw[key] = true
+			else if (raw[key] === 'false') raw[key] = false
+			if (raw[key] !== undefined && typeof raw[key] !== 'boolean')
+				return invalidConfigValue(context, [key], 'must be true or false')
+		}
+		return {
+			...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}),
+			...(raw.firstTurn !== undefined ? { firstTurn: raw.firstTurn as boolean } : {}),
+		}
 	},
 	updates: (v, context) => {
 		if (!isConfigMapping(v)) return invalidConfigValue(context, [], 'must be a mapping')

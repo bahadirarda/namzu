@@ -330,6 +330,7 @@ const api: DesktopApi = {
 	conversations: (id) => invoke('conversations', id),
 	newConversation: (id) => invoke('newConversation', id),
 	openOverview: (id) => invoke('openOverview', id),
+	overviewFirstTurn: (id) => invoke('overviewFirstTurn', id),
 	harnesses: (id, sessionId) => invoke('harnesses', id, sessionId),
 	selectHarness: (id, engine) => invoke('selectHarness', id, engine),
 	openConversation: (project, id) => invoke('openConversation', project, id),

@@ -471,6 +471,8 @@ export interface ConversationView {
 	 * listed on its own row at the top of the project, not among the ordinary conversations.
 	 */
 	overview?: true
+	/** The Overview has had its first turn (or was never to have one); it is not asked for again. */
+	greeted?: true
 	/** Desktop-local: the window was closed while a reply was running, so that reply never finished. */
 	closedWhileRunning?: true
 	/**
@@ -1999,6 +2001,8 @@ export interface DesktopApi {
 	newConversation(projectId: string): Promise<ConversationView>
 	/** The project's Overview conversation, made on first use; one per project. */
 	openOverview?(projectId: string): Promise<ConversationView>
+	/** Asks a new Overview to greet the person with one short turn of its own; a no-op unless it may. */
+	overviewFirstTurn?(sessionId: string): Promise<void>
 	harnesses?(projectId: string, sessionId?: string): Promise<HarnessView>
 	selectHarness?(sessionId: string, engine: HarnessView['selected']): Promise<HarnessView>
 	openConversation(

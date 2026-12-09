@@ -11,6 +11,8 @@ export interface PendingMessage {
 	repeatFailed?: true
 	/** A turn the app starts for a workflow run that ended: no message of the person's is drawn for it. */
 	wake?: true
+	/** The Overview's own first turn: a wake that says nothing when it fails and is never tried again. */
+	firstTurn?: true
 	createdAt: number
 	id: string
 	prompt: string

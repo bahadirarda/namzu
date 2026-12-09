@@ -80,6 +80,7 @@ import { debugRequested } from './debug-requested.js'
 import { EXIT_BAD_CONFIG, EXIT_FAIL, EXIT_INTERNAL_ERROR } from './exit-codes.js'
 import type { PullRequestFilter } from './integrations/github/pull-request.js'
 import type { ZenCatalogueRefresh } from './integrations/providers/zen-catalogue.js'
+import { coordinatorOn } from './integrations/threads/overview.js'
 import type { ResolvedLogging } from './logging.js'
 import { type FormatName, createFormatter, isFormatName } from './output/index.js'
 import { PERMISSION_MODE_WORDS } from './permissions/mode-names.js'
@@ -1453,7 +1454,7 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						: {}),
 					readTeams: () => refreshTrustedProjectContext(commandCtx, cwd).config.teams,
 					readCoordinator: () =>
-						refreshTrustedProjectContext(commandCtx, cwd).config.coordinator?.enabled === true,
+						coordinatorOn(refreshTrustedProjectContext(commandCtx, cwd).config),
 					readImageGenerationEnabled: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.imageGeneration?.enabled !== false,
 					...(resolvedCtx.config.computerUse

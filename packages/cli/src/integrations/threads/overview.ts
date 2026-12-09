@@ -8,6 +8,13 @@
  * person's limit).
  */
 
+/** Whether a project may have an Overview: on unless the person's own config says `false`. */
+export function coordinatorOn(
+	config: { readonly coordinator?: { readonly enabled?: boolean } } | undefined,
+): boolean {
+	return config?.coordinator?.enabled !== false
+}
+
 /** The project an Overview belongs to. */
 export interface ProjectRef {
 	/** The app's id for the project; a thread carries it. */
@@ -30,7 +37,7 @@ export type OverviewGate =
 	| { readonly ok: false; readonly reason: string }
 
 export const OVERVIEW_OFF_TEXT =
-	'The project overview is off. Turn on "Project overview and threads" in Settings, under Experimental, to use threads.'
+	'The project overview is off. Turn on "Project overview and threads" in Settings, under Projects, to use threads.'
 export const NOT_AN_OVERVIEW_TEXT =
 	'Threads are started and managed from a project’s Overview conversation, and this conversation is not one. Do the work yourself, or ask the person to open the Overview.'
 export const UNKNOWN_PROJECT_TEXT =

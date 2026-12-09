@@ -226,8 +226,6 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'network.machineName',
 			],
 		},
-		// Features that are built and still being proven. Each is off until its whole path has been checked.
-		{ heading: 'Experimental', paths: ['coordinator.enabled'] },
 	],
 	notifications: [
 		{
@@ -288,6 +286,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			heading: 'Your projects',
 			ids: ['projects', 'projects-folder', 'retrust', 'trusted-folders'],
 		},
+		{ heading: 'Project overview', paths: ['coordinator.enabled', 'coordinator.firstTurn'] },
 		{
 			heading: 'Permissions',
 			paths: [

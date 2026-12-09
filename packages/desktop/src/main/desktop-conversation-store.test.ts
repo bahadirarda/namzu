@@ -670,3 +670,22 @@ describe('a suggested next message', () => {
 		).toBe(false)
 	})
 })
+
+describe('an Overview that has greeted', () => {
+	it('is saved as greeted and read back, so the first turn is never asked for twice', () => {
+		const saved = snapshot()
+		const first = saved.conversations[0]
+		if (!first) throw new Error('fixture has no conversation')
+		first.view.overview = true
+		first.view.greeted = true
+		const read = parseDesktopConversationSnapshot(JSON.parse(JSON.stringify(saved)))
+		expect(read?.conversations[0]?.view).toMatchObject({ overview: true, greeted: true })
+	})
+
+	it('is not kept for a conversation that is not an Overview', () => {
+		const saved = JSON.parse(JSON.stringify(snapshot()))
+		saved.conversations[0].view.greeted = true
+		const read = parseDesktopConversationSnapshot(saved)
+		expect(read?.conversations[0]?.view.greeted).toBeUndefined()
+	})
+})

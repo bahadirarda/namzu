@@ -309,6 +309,7 @@ const OPERATIONS = new Set([
 	'conversations',
 	'newConversation',
 	'openOverview',
+	'overviewFirstTurn',
 	'openConversation',
 	'providers',
 	'models',

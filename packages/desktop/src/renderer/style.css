@@ -486,6 +486,20 @@ pre {
 .starter-actions[data-quiet] {
 	visibility: hidden;
 }
+/* The same three starters once the Overview has said its own first message: a row above the box that wraps. */
+.starter-actions.starter-actions-strip {
+	flex-direction: row;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+	margin: 0 auto 8px;
+}
+.starter-actions.starter-actions-strip button {
+	width: auto;
+	max-width: 100%;
+	height: 32px;
+	padding: 0 12px 0 10px;
+}
 .starter-actions button {
 	display: flex;
 	align-items: center;
