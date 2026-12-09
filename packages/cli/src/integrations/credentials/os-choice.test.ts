@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { renderAuthStatus } from '../../commands/auth-status.js'
+import { McpOAuthStoreError, mcpOAuthPath, writeMcpOAuthRecord } from '../mcp/oauth-store.js'
 import { CredentialStoreError, credentialsPath } from '../providers/credential-store.js'
 import { reportStoreFailure } from '../providers/store-failure.js'
 import {
@@ -126,5 +127,16 @@ describe('auth status', () => {
 		expect(
 			renderAuthStatus([row('plain file, owner-only (/home/a/.namzu/credentials.json)')], 120),
 		).toContain('not encrypted')
+	})
+})
+
+describe('the os choice and MCP sign-ins', () => {
+	it('refuses to write an MCP sign-in rather than leave a plain file', () => {
+		vi.stubEnv(CREDENTIAL_STORE_ENV, 'os')
+		const endpoint = 'https://mcp.example.test/mcp'
+		expect(() => writeMcpOAuthRecord(endpoint, { version: 1, endpoint }, home)).toThrow(
+			McpOAuthStoreError,
+		)
+		expect(existsSync(mcpOAuthPath(endpoint, home))).toBe(false)
 	})
 })

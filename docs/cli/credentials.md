@@ -346,6 +346,8 @@ rename, a compare-and-swap for the rotating tokens). Because the protection is t
 access-list proof of the folder or the file is a logged warning and the write goes on; a plain file still refuses.
 Older builds do not know these files: they find no sign-in and ask to sign in again.
 
+MCP server sign-ins are not held by this store yet: with `os` chosen, saving one is refused ("nothing was kept, no plain file was written") rather than written as a plain file. Choose `file` to keep it.
+
 The helper is found through `NAMZU_NATIVE_HELPER` (the older name `NAMZU_WIN_HELPER` is read when it is blank),
 which Namzu Desktop sets to the copy it installs at `<resources>\native\namzu-native.exe`. The npm package
 does not carry the helper and does not download one for this. With no helper (the terminal on Windows without

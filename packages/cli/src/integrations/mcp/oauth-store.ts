@@ -305,6 +305,12 @@ function withRecordLock<T>(
 	if (credentialBackendId() === 'none') {
 		throw new McpOAuthStoreError(`MCP sign-in was not stored: ${STORAGE_OFF_NOTE}`)
 	}
+	// MCP sign-ins are still kept as plain files; `os` promises no plain file, so it refuses.
+	if (credentialBackendId() === 'os') {
+		throw new McpOAuthStoreError(
+			'MCP sign-in was not stored: the operating system store (NAMZU_CREDENTIAL_STORE=os) does not hold MCP sign-ins yet, and no plain file was written. Set NAMZU_CREDENTIAL_STORE=file to keep a plain file instead.',
+		)
+	}
 	const exact = normalizedEndpoint(endpoint)
 	const file = mcpOAuthPath(exact, home)
 	ensurePrivateDirectory(file, home)
