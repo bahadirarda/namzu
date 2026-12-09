@@ -1,24 +1,25 @@
 ---
 type: Reference
-title: Microsoft 365 Copilot sign-in
-description: Sign in to Microsoft 365 Copilot from Namzu with a work or school account, how the sign-in is kept and renewed, how to sign out, and what each refusal means.
+title: Microsoft 365 Copilot
+description: Use Microsoft 365 Copilot in Namzu with a work or school account - what the route is and is not, the sign-in, the models and which of them run tools, the limits, and what each refusal means.
 resource: packages/cli/src/integrations/providers/m365/index.ts
 tags: [cli, desktop, providers, microsoft, credentials]
 status: draft
 generated: { by: process:agent, at: 2026-12-09T00:00:00Z }
 ---
 
-# Microsoft 365 Copilot sign-in
+# Microsoft 365 Copilot
 
 Namzu can sign in to Microsoft 365 Copilot itself, beside its other subscription sign-ins. It is
 one provider row, `m365copilot`, "Microsoft 365 Copilot", with two ways in: Namzu's own sign-in
 (this page) and a [proxy you run on this computer](m365-copilot-proxy.md). Nothing a proxy user
 set stops working.
 
-**What is built so far.** The sign-in itself: Desktop's sign-in window, the terminal sign-in,
-the private file, renewal, sign-out and the plain error sentences. Messages are not yet sent over
-this sign-in; the row says so, and a Microsoft 365 proxy still answers them until the chat part
-ships.
+Once you are signed in, messages go straight to Microsoft 365 Copilot over that sign-in. You need
+a work or school account with a Microsoft 365 Copilot licence; which models you can use depends on
+the licence (see [Models](#models)). Which way in is used, first hit wins: a proxy address you named
+(`NAMZU_M365_PROXY_URL`, `providers.m365copilot.baseUrl`), then Namzu's own sign-in, then a proxy
+found on the usual ports. Signing in never takes over from a proxy you set up on purpose.
 
 ## What this route is, and is not
 
@@ -106,10 +107,90 @@ and shows nothing else, because the description can carry account names.
 No refusal repeats a token, a code, an address or a response body, and a failed sign-in leaves no
 file behind.
 
+## Chat
+
+Namzu speaks to Microsoft 365 Copilot's chat service the way Microsoft's own web app does: one
+connection per message, in the same chat protocol, presenting the web app's origin and a browser
+`User-Agent`. That is a disguise the service requires, and it is as unapproved as the sign-in.
+Every message is a temporary chat: it does not appear in your Microsoft 365 Copilot history. Namzu sends no
+search plugin and no code interpreter, and never reaches your mail or files on purpose.
+
+The service keeps the conversation, so Namzu sends only what is new. A request whose earlier
+history matches what was already sent continues the same conversation; a compacted or edited
+history, or a restart, starts a new one and sends the history once (a very long one in several
+messages of at most 400,000 bytes each, which the model acknowledges). Before a conversation
+reaches 550 of the service's 600 messages, Namzu starts a new one from the newest part of the
+history. Your Namzu session keeps every message.
+
+### Models
+
+The menu is a fixed list kept in `m365/models.ts`; Microsoft changes names often and the service's
+answers correct the list (a model it no longer offers is hidden for the rest of the session).
+There is no live check of your licence: the first message tells.
+
+| Group | Examples | Seat | Tools |
+| --- | --- | --- | --- |
+| Auto and the GPT-5 chat models | Auto, GPT-5.5 Quick, GPT-5.5 and 5.6 Think Deeper | any | chat only |
+| `Claude` models | `Claude Sonnet`, `Sonnet 5`, `Opus` | premium | yes |
+| GPT-6 | GPT-6 Sol, Think Deeper, Astra | premium | yes |
+
+Some premium models are metered (a daily or weekly allowance of their own) or charged to credits of your
+Microsoft 365 Copilot plan; the menu says "Limited" and "Credits". "Chat only" means Namzu offers no
+tools to that model: it answers, but cannot read or change your project.
+
+### Tools
+
+Microsoft 365 Copilot has no tool calls. For a model that runs tools, Namzu asks for a call as a
+fenced block named after the tool and reads the first such block back as the call. Only the first
+block in a reply runs (the rest were written against results the model had only guessed), so one
+tool runs at a time. Namzu offers at most six tools (four after an empty reply); the shell, reading,
+searching and editing tools come first, because longer toolsets often make the service end a reply
+with nothing. `providers.m365copilot.leanTools: false` lifts the cap. A reply that is a document
+with several code samples is shown, not run. If a reply says the model cannot reach your files, Namzu
+sends one gentle follow-up in the same conversation; that costs one message of your allowance, and
+`providers.m365copilot.nudge: false` turns it off.
+
+Namzu also shortens its own instructions for this model: the system text is cut at 12,000
+characters and tool descriptions to their first sentence. Images and documents are not sent.
+
+### Limits
+
+Microsoft limits an account: roughly 100 messages with a refill of about two a minute, then about
+an hour of refusal; a daily allowance (50 on some accounts, far more on others); and a budget for
+each premium model. A conversation holds 600 messages. Namzu never retries a refused message, because
+a retry is another counted message, and while a lull lasts it sends nothing at all: an hour after a
+throttle, until midnight UTC after a daily allowance, and five minutes after two empty replies in a
+row. Settings shows the conversation count and the daily messages left once a reply has reported them.
+
+| Cause | What you read |
+| --- | --- |
+| Throttle | Microsoft is slowing this account down. Wait about an hour before sending more. Namzu will not retry on its own. |
+| Daily allowance | You have used today's chat allowance on this Microsoft account. It resets at midnight UTC. |
+| A model's own allowance | The daily (weekly) allowance for this model is used up. It resets at midnight UTC (Monday for weekly). Pick another model until then. |
+| No licence for the model | This model needs a premium Microsoft 365 Copilot licence, which this account does not have. A refused model family is named, with a model that works on a basic seat. |
+| An empty reply | Microsoft ended the reply without an answer. This often happens when too many tools are offered. Namzu will use fewer in a new conversation. |
+| A model the service cannot serve | Microsoft could not serve this model for this account. Pick another model. |
+| A model that is gone | Microsoft does not offer this model any more. Pick another model from the list. |
+| A conversation too long | This conversation is too long for this model. Namzu will start a new one; compact it if this repeats. |
+| No connection | Could not reach Microsoft 365 Copilot. The service is not reachable from here, or it went quiet. |
+
+Only the last one is ever retried, and only before the connection finished its handshake, when
+no message was sent. A message never carries an address, a token, a code or a response body.
+
+## What only you can check
+
+Namzu was built and tested against stand-ins for Microsoft's services. Never against Microsoft's own.
+These need a real work account with a Microsoft 365 Copilot licence: that your organisation allows this app;
+that the sign-in window is accepted on your device (some conditional access policies refuse an
+embedded window); that the connection headers are accepted by the service; which models run tools
+reliably on a basic seat; and how many messages your account allows. Your organisation's acceptable
+use rules decide whether using it is allowed at all.
+
 ## Tests
 
-Everything runs against a stand-in for Microsoft's sign-in on a loopback port (`m365-fake-login-server.ts`),
+Everything runs against two stand-ins on loopback ports. The first is Microsoft's sign-in (`m365-fake-login-server.ts`),
 which checks the client, the S256 challenge, the state, the redirect, the scopes and the PKCE
-verifier like the real authority, and hands out tokens shaped like the real ones. The authority
-address is a constant a test can swap, but only for `127.0.0.1`, `localhost` or `::1`; any other
-host throws. No test contacts Microsoft.
+verifier like the real authority, and hands out tokens shaped like the real ones. The second is the chat service (`m365-fake-hub.ts`), a WebSocket
+server that plays scripted turns: a streamed reply, a tool block, a throttle, a licence refusal, an empty
+reply, a dropped connection. The addresses of both are constants a test can swap, but only for
+`127.0.0.1`, `localhost` or `::1`; any other host throws. No test contacts Microsoft.

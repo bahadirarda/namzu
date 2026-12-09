@@ -665,6 +665,8 @@ export interface ProviderConnectionView {
 	 * "Ada Lovelace (ada@contoso.com)". Never a token.
 	 */
 	account?: string
+	/** The Microsoft 365 Copilot row only, when connected: messages go over Namzu's own sign-in or through a proxy. */
+	route?: 'sign-in' | 'proxy'
 	/** The WSL distribution whose sign-in is in use (Windows only). */
 	fromWsl?: string
 	/** Stopped WSL distributions that may hold a sign-in (Windows only); not started or read. */

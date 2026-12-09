@@ -26,6 +26,7 @@ import {
 	listProxyModels,
 	withM365Profile,
 } from '../integrations/providers/m365-proxy.js'
+import { M365Provider } from '../integrations/providers/m365/provider.js'
 import { promptCacheTtl, setPromptCacheTtl } from '../integrations/providers/prompt-cache-ttl.js'
 import { createOpenUrlTool } from '../integrations/web/open-url.js'
 import {
@@ -9669,7 +9670,8 @@ export function constructProvider(
 /** How the credential behind a provider was obtained, or undefined where nothing about limits can be said. */
 function limitsKindOf(id: ProviderId, det: DetectedProvider | null): LimitsKind | undefined {
 	if (det?.customEndpoint) return undefined
-	if (id === 'ollama' || id === 'lmstudio' || id === 'm365copilot') return 'local'
+	if (id === 'm365copilot') return det?.m365?.mode === 'sign-in' ? 'sign-in' : 'local'
+	if (id === 'ollama' || id === 'lmstudio') return 'local'
 	if (id === 'codex') return 'sign-in'
 	if (id === 'anthropic') {
 		const endpoint = resolveAnthropicEndpoint().endpoint
@@ -9806,6 +9808,14 @@ function constructBareProvider(
 			return provider
 		}
 		case 'm365copilot': {
+			if (det?.m365?.mode === 'sign-in') {
+				// Namzu's own Microsoft sign-in: the driver talks to the chat service itself.
+				const settings = readEndpointSettings().config.providers?.m365copilot
+				return new M365Provider({
+					leanTools: settings?.leanTools !== false,
+					nudge: settings?.nudge !== false,
+				})
+			}
 			// The proxy is on this computer and the person's own: its error details may be
 			// read, because the codes name what to do (the service's limits, the key).
 			const { provider } = ProviderRegistry.create({
@@ -10019,6 +10029,10 @@ export async function describeProviderModels(
 		signal?.throwIfAborted()
 		if (det.customEndpoint)
 			return { kind: 'ok', models: det.customEndpoint.models.map((id) => ({ id, name: id })) }
+		if (id === 'm365copilot' && det.m365?.mode === 'sign-in') {
+			const models = await new M365Provider().listModels()
+			return { kind: 'ok', models: models.map((model) => ({ id: model.id, name: model.name })) }
+		}
 		if (id === 'm365copilot') {
 			// The proxy lists its own models. Its key rides along when one is set, and a
 			// 401 says what to do instead of showing an empty list.
@@ -10137,6 +10151,10 @@ export async function verifyCredential(
 > {
 	try {
 		signal?.throwIfAborted()
+		if (id === 'm365copilot' && det.m365?.mode === 'sign-in') {
+			// A sign-in is checked by the first message; nothing is sent to find out sooner.
+			return { kind: 'unverifiable' }
+		}
 		if (id === 'm365copilot') {
 			// The proxy has no probe of its own; its model list answers 401 without the right key.
 			const listed = await listProxyModels(det.baseUrl ?? M365_DEFAULT_BASE_URL, {

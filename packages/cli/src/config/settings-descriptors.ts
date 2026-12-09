@@ -612,12 +612,24 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'providers.m365copilot.leanTools',
 		'models',
 		'Short toolset for Microsoft 365 Copilot',
-		'Offer at most eight tools to Microsoft 365 Copilot. Longer toolsets often make it end a reply with nothing. Turn off only if you accept that.',
+		'Offer a short toolset to Microsoft 365 Copilot. Longer toolsets often make it end a reply with nothing. Turn off only if you accept that.',
 		on,
 		{
 			default: true,
 			group: 'choosing-models',
 			keywords: ['microsoft', 'm365', 'copilot', 'tools'],
+		},
+	),
+	d(
+		'providers.m365copilot.nudge',
+		'models',
+		'Ask Microsoft 365 Copilot to try again with its tools',
+		'When a Microsoft 365 Copilot reply says it cannot use the tools, send one gentle follow-up in the same conversation. It counts as one message against your Microsoft allowance. Applies when you sign in to Microsoft inside Namzu.',
+		on,
+		{
+			default: true,
+			group: 'choosing-models',
+			keywords: ['microsoft', 'm365', 'copilot', 'tools', 'retry'],
 		},
 	),
 	d(

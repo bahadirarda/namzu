@@ -42,6 +42,7 @@ import {
 } from './harness-credentials.js'
 import { KEYCHAIN_SERVICE, readAgentKeychainCredential } from './keychain.js'
 import { M365_KEY_ENV, type ProxyResolution, proxyAnswers, resolveProxy } from './m365-proxy.js'
+import { m365CredentialPath, readStoredM365Credential } from './m365/credential.js'
 import type { CredentialOrigin } from './oauth.js'
 import {
 	PROVIDER_REGISTRY,
@@ -127,6 +128,12 @@ export interface DetectedProvider {
 	readonly gemini?: {
 		readonly sourcePath: string
 		readonly projectId?: string
+	}
+	/** Microsoft 365 Copilot only: which way in was found. */
+	readonly m365?: {
+		readonly mode: 'sign-in' | 'proxy'
+		readonly account?: string
+		readonly expiresAt?: number
 	}
 	/** Other sources that also satisfy this provider — informational. */
 	readonly alternatives: readonly DetectionSource[]
@@ -480,10 +487,22 @@ export async function discoverProviders(
 			}
 		}
 		if (id === 'm365copilot') {
-			// Found means a proxy answered on this computer, never that anyone is signed in.
-			// The optional proxy key only rides along; on its own it finds nothing.
+			// Which way in, first hit wins: an address the person named, then Namzu's own
+			// Microsoft sign-in, then a proxy found by the port probe. Signing in never takes over
+			// from a proxy somebody configured on purpose; it does win over one that was only found.
 			const proxy = await m365
-			if (proxy.kind === 'found') {
+			const named = proxy.kind === 'found' && proxy.via !== 'probe'
+			const signedIn = opts.skipStored ? null : readStoredM365Credential(opts.home)
+			if (signedIn && !named) {
+				detected.push({
+					entry,
+					source: { kind: 'stored', path: m365CredentialPath(opts.home) },
+					apiKey: undefined,
+					alternatives: [],
+					m365: { mode: 'sign-in', account: signedIn.account, expiresAt: signedIn.expiresAt },
+				})
+			} else if (proxy.kind === 'found') {
+				// The optional proxy key only rides along; on its own it finds nothing.
 				const key =
 					env[M365_KEY_ENV]?.trim() ||
 					(!opts.skipStored && Object.hasOwn(storedApiKeys, id) ? storedApiKeys[id] : undefined)
@@ -495,6 +514,7 @@ export async function discoverProviders(
 					apiKey,
 					baseUrl: proxy.baseUrl,
 					alternatives: [],
+					m365: { mode: 'proxy' },
 				})
 			}
 			continue

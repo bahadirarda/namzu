@@ -17,6 +17,10 @@ export {
 export {
 	M365_CLIENT_ID,
 	M365_ENDPOINTS,
+	M365_HUB_ORIGIN,
+	M365_TEST_ENDPOINTS_ENV,
+	m365HubOrigin,
+	testEndpointsFromEnv,
 	M365_REDIRECT_URI,
 	type M365Endpoints,
 	m365Endpoints,

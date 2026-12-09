@@ -59,6 +59,11 @@ export interface ProviderConnection {
 	 * the account it is signed in as ("Ada Lovelace (ada@contoso.com)"). Never a token.
 	 */
 	account?: string
+	/**
+	 * Only the Microsoft 365 Copilot row, and only when it is connected: which way messages go,
+	 * Namzu's own sign-in or a proxy on this computer.
+	 */
+	route?: 'sign-in' | 'proxy'
 	/** Windows only: stopped WSL distributions that may hold a sign-in; they were not started or read. */
 	wslStopped?: string[]
 }
@@ -122,7 +127,7 @@ function helpFor(id: ProviderId): string | undefined {
 		case 'codex':
 			return 'Sign in with Codex and Namzu will use that sign-in.'
 		case 'm365copilot':
-			return 'No Microsoft 365 proxy is running on this computer. Start it, then press Check again.'
+			return 'Sign in with your work or school account, or start a Microsoft 365 proxy on this computer and press Check again.'
 		default:
 			return undefined
 	}
@@ -157,6 +162,7 @@ export function connectionsFrom(
 			...(help ? { help } : {}),
 			...(fromWsl ? { fromWsl } : {}),
 			...(account ? { account } : {}),
+			...(found?.m365 ? { route: found.m365.mode } : {}),
 		})
 	}
 	// Connected first, then the rest in registry order.

@@ -18,6 +18,26 @@
 /** The registered redirect of Microsoft's own web client for this chat service. */
 export const MICROSOFT_REDIRECT_URI = 'https://login.microsoftonline.com/common/oauth2/nativeclient'
 
+/**
+ * The redirect a test names through `NAMZU_M365_TEST_ENDPOINTS` (the same variable the engine
+ * reads), when it points at this computer over http. Anything else is ignored, so the variable
+ * can never make the window accept a redirect on a host that is not Microsoft's.
+ */
+export function microsoftRedirectFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	const raw = env.NAMZU_M365_TEST_ENDPOINTS
+	if (!raw) return undefined
+	try {
+		const parsed = JSON.parse(raw) as { login?: unknown }
+		if (typeof parsed.login !== 'string') return undefined
+		const url = new URL(parsed.login)
+		return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+			? `${url.origin}/common/oauth2/nativeclient`
+			: undefined
+	} catch {
+		return undefined
+	}
+}
+
 /** How long the window may stay open: the engine's own attempt lifetime. */
 export const MICROSOFT_WINDOW_LIFETIME_MS = 5 * 60_000
 
@@ -113,7 +133,7 @@ export interface MicrosoftSignInOptions {
 
 /** Open the window and start watching. Throws when the address is not Microsoft's. */
 export function openMicrosoftSignIn(options: MicrosoftSignInOptions): { close(): void } {
-	const redirectUri = options.redirectUri ?? MICROSOFT_REDIRECT_URI
+	const redirectUri = options.redirectUri ?? microsoftRedirectFromEnv() ?? MICROSOFT_REDIRECT_URI
 	if (!mayStartAt(options.url, redirectUri)) {
 		throw new Error('The sign-in address is not Microsoft’s.')
 	}

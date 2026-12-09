@@ -6,6 +6,7 @@ import {
 	type SignInWindow,
 	isMicrosoftRedirect,
 	mayStartAt,
+	microsoftRedirectFromEnv,
 	openMicrosoftSignIn,
 } from './microsoft-sign-in-window.js'
 
@@ -232,5 +233,27 @@ describe('the sign-in window', () => {
 		const { page } = start()
 		page.request(FINISHED)
 		expect(vi.getTimerCount()).toBe(0)
+	})
+})
+
+describe('the test redirect', () => {
+	const named = (login: string) => ({
+		NAMZU_M365_TEST_ENDPOINTS: JSON.stringify({ login, hub: 'ws://127.0.0.1:1' }),
+	})
+
+	it('is taken only when it names this computer over http', () => {
+		expect(microsoftRedirectFromEnv(named('http://127.0.0.1:5000'))).toBe(
+			'http://127.0.0.1:5000/common/oauth2/nativeclient',
+		)
+		expect(microsoftRedirectFromEnv(named('http://localhost:5000'))).toBe(
+			'http://localhost:5000/common/oauth2/nativeclient',
+		)
+	})
+
+	it('is ignored for any other host, scheme or shape', () => {
+		expect(microsoftRedirectFromEnv(named('https://127.0.0.1:5000'))).toBeUndefined()
+		expect(microsoftRedirectFromEnv(named('http://login.example.com'))).toBeUndefined()
+		expect(microsoftRedirectFromEnv({ NAMZU_M365_TEST_ENDPOINTS: 'not json' })).toBeUndefined()
+		expect(microsoftRedirectFromEnv({})).toBeUndefined()
 	})
 })

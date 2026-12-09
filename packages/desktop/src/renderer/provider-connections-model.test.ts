@@ -124,7 +124,8 @@ describe('the Microsoft 365 proxy row', () => {
 		expect(connectionStatus(proxy({ account, state: 'not-connected', how: undefined }))).toBe(
 			`Signed in as ${account}`,
 		)
-		expect(proxyHint(proxy({ account }))).toContain('proxy')
+		expect(proxyHint(proxy({ account, route: 'sign-in' }))).toContain('over this sign-in')
+		expect(proxyHint(proxy({ account, route: 'proxy' }))).toContain('proxy you named')
 	})
 	it('calls a pasted key a proxy key, and reads a check in plain words', () => {
 		expect(keyNoun(proxy())).toBe('proxy key')

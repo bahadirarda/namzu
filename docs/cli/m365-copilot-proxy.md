@@ -12,7 +12,7 @@ status: stable
 The provider row is called "Microsoft 365 Copilot". Namzu can also [sign in itself](m365-copilot.md); this
 page is the other way in, and it is unchanged. You can run a separate proxy tool that you set up
 and sign in to yourself, with your own work account. Namzu then talks to it on this computer only.
-An address you name (`NAMZU_M365_PROXY_URL` or `providers.m365copilot.baseUrl`) always means the proxy.
+An address you name (`NAMZU_M365_PROXY_URL` or `providers.m365copilot.baseUrl`) always means the proxy. A proxy that was only found on the usual ports gives way to Namzu's own sign-in once you have signed in.
 
 The proxy is your own tool and your own account. Namzu does not make, run, ship or support it. It signs
 in to Microsoft the way Microsoft 365 Copilot's own web app does and speaks a chat protocol Microsoft has not
@@ -47,7 +47,8 @@ A custom endpoint that already points at the proxy keeps working unchanged.
 | Setting | Meaning |
 | --- | --- |
 | `providers.m365copilot.baseUrl` | Address of the proxy, on this computer only. Default: look for it. |
-| `providers.m365copilot.leanTools` | Offer at most eight tools. Default on. Turn it off only if you accept that long toolsets often make Microsoft end a reply with nothing. |
+| `providers.m365copilot.leanTools` | Offer a short toolset: at most eight tools through a proxy, six over Namzu's own sign-in. Default on. Turn it off only if you accept that long toolsets often make Microsoft end a reply with nothing. |
+| `providers.m365copilot.nudge` | Over Namzu's own sign-in only: one gentle follow-up when a reply says it cannot use the tools. Default on. See [Microsoft 365 Copilot](m365-copilot.md#tools). |
 
 ## What the row does
 

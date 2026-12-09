@@ -77,7 +77,7 @@ export interface M365Endpoints {
  * server) is accepted; anything else throws, so a setting or a test can never aim the sign-in at
  * a host that is not Microsoft's.
  */
-export function m365Endpoints(origin: string = M365_LOGIN_ORIGIN): M365Endpoints {
+export function m365Endpoints(origin: string = testEndpointsFromEnv().login): M365Endpoints {
 	let base: URL
 	try {
 		base = new URL(origin)
@@ -102,7 +102,67 @@ export function m365Endpoints(origin: string = M365_LOGIN_ORIGIN): M365Endpoints
 }
 
 /** The production addresses. */
-export const M365_ENDPOINTS: M365Endpoints = m365Endpoints()
+export const M365_ENDPOINTS: M365Endpoints = m365Endpoints(M365_LOGIN_ORIGIN)
 
 /** The path the sign-in ends on; the Desktop window watches for it. */
 export const M365_REDIRECT_URI = M365_ENDPOINTS.redirectUri
+
+/** Where the chat service is, in production. */
+export const M365_HUB_ORIGIN = 'wss://substrate.office.com'
+
+/** The one environment variable the end-to-end tests use to aim both services at loopback fakes. */
+export const M365_TEST_ENDPOINTS_ENV = 'NAMZU_M365_TEST_ENDPOINTS'
+
+function isLoopbackHost(hostname: string): boolean {
+	return ['127.0.0.1', 'localhost', '[::1]'].includes(hostname)
+}
+
+/**
+ * The chat service origin. Production, or a `ws://` loopback address a test names. Anything else
+ * throws, for the same reason the sign-in origin does: no setting may aim a real token at a host
+ * that is not Microsoft's.
+ */
+export function m365HubOrigin(origin: string = testEndpointsFromEnv().hub): string {
+	let base: URL
+	try {
+		base = new URL(origin)
+	} catch {
+		throw new Error('The chat address is not a valid address.')
+	}
+	if (base.origin === M365_HUB_ORIGIN) return base.origin
+	if (base.protocol === 'ws:' && isLoopbackHost(base.hostname)) return base.origin
+	throw new Error(
+		'Microsoft 365 Copilot chat only talks to Microsoft, or to a test server on this computer.',
+	)
+}
+
+/**
+ * Loopback addresses named by `NAMZU_M365_TEST_ENDPOINTS` (`{"login":"http://127.0.0.1:1","hub":"ws://127.0.0.1:2"}`).
+ * A value that is not both loopback is ignored whole, so the variable can never redirect a real
+ * sign-in. Not a documented setting.
+ */
+export function testEndpointsFromEnv(env: NodeJS.ProcessEnv = process.env): {
+	login: string
+	hub: string
+} {
+	const none = { login: M365_LOGIN_ORIGIN, hub: M365_HUB_ORIGIN }
+	const raw = env[M365_TEST_ENDPOINTS_ENV]
+	if (!raw) return none
+	try {
+		const parsed = JSON.parse(raw) as { login?: unknown; hub?: unknown }
+		const login = typeof parsed.login === 'string' ? new URL(parsed.login) : null
+		const hub = typeof parsed.hub === 'string' ? new URL(parsed.hub) : null
+		if (
+			login &&
+			hub &&
+			login.protocol === 'http:' &&
+			hub.protocol === 'ws:' &&
+			isLoopbackHost(login.hostname) &&
+			isLoopbackHost(hub.hostname)
+		)
+			return { login: login.origin, hub: hub.origin }
+	} catch {
+		// ignored whole
+	}
+	return none
+}

@@ -283,8 +283,10 @@ export interface ProvidersConfig {
 	readonly m365copilot?: {
 		/** Address of the proxy, on this computer only. Absent means Namzu looks for it. */
 		readonly baseUrl?: string
-		/** Offer at most eight tools to this provider. Absent means on. */
+		/** Offer a short toolset to this provider. Absent means on. */
 		readonly leanTools?: boolean
+		/** One soft follow-up when a reply gives up on the tools (Namzu's own sign-in only). Absent means on. */
+		readonly nudge?: boolean
 	}
 }
 

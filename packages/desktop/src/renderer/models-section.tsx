@@ -162,6 +162,9 @@ function ProviderRow({
 					{(!row.canSignIn || wslStoppedHint(row)) && unconnectedHint(row) && (
 						<p className="models-row-help">{unconnectedHint(row)}</p>
 					)}
+					{microsoft && unconnectedHint(row) && (
+						<p className="models-row-help">{unconnectedHint(row)}</p>
+					)}
 					{proxy && row.canSignIn && !microsoft && (
 						<p className="models-row-help">{MICROSOFT_SIGN_IN_NOTE}</p>
 					)}

@@ -24,9 +24,13 @@ export function isSignedInToMicrosoft(
 export const MICROSOFT_SIGN_IN_NOTE =
 	'For a work or school account with Microsoft 365 Copilot. Namzu signs in the way Microsoft’s own web app does; Microsoft has not approved this route and your organisation’s rules still apply.'
 
-/** Said while Namzu holds the sign-in but a proxy still answers the messages. */
+/** Said under a signed-in row whose messages go straight to Microsoft. */
 export const MICROSOFT_SIGNED_IN_NOTE =
-	'Namzu stays signed in for you. Messages still go through your Microsoft 365 proxy until chat over this sign-in is switched on.'
+	'Messages go to Microsoft 365 Copilot over this sign-in. Pick a model in the model menu.'
+
+/** Said while Namzu holds the sign-in but a proxy the person named answers the messages. */
+export const MICROSOFT_PROXY_NOTE =
+	'Namzu stays signed in for you. Messages go through the Microsoft 365 proxy you named. Remove its address to use this sign-in.'
 
 /** Found, Not found or Needs its key: the proxy row's whole status, in plain words. */
 function proxyStatus(row: ProviderConnectionView): string {
@@ -40,7 +44,8 @@ function proxyStatus(row: ProviderConnectionView): string {
 /** What the proxy row tells the person to do, or nothing when it is found and ready. */
 export function proxyHint(row: ProviderConnectionView): string | undefined {
 	if (!isProxyRow(row)) return undefined
-	if (isSignedInToMicrosoft(row)) return MICROSOFT_SIGNED_IN_NOTE
+	if (isSignedInToMicrosoft(row))
+		return row.route === 'proxy' ? MICROSOFT_PROXY_NOTE : MICROSOFT_SIGNED_IN_NOTE
 	if (row.proxy === 'needs-key')
 		return 'The proxy asked for its key. Add the key you started it with, then press Check again.'
 	if (row.proxy === 'needs-sign-in')
