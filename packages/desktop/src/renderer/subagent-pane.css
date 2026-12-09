@@ -172,3 +172,21 @@
 	gap: 0.25rem;
 	padding-inline-start: 0.25rem;
 }
+.subagent-pane-task-label {
+	margin: 0 0 0.25rem;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+}
+.subagent-pane-brief-toggle {
+	margin: 0 0 0.75rem;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	text-decoration: underline;
+	cursor: pointer;
+}
+.subagent-pane-brief-toggle:hover {
+	color: var(--foreground);
+}

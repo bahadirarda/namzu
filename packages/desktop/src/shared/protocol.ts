@@ -2484,6 +2484,11 @@ export interface AgentTranscriptPage {
 	nextCursor?: number
 	/** What the agent was asked to do: its first message, on the first page only. */
 	task?: string
+	/**
+	 * A thread's task alone: the part of its first message the project chat wrote, without Namzu's
+	 * framing and team notes. Absent for any other agent.
+	 */
+	threadTask?: string
 	title?: string
 	model?: string
 	status?: string

@@ -85,6 +85,7 @@ import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
+import { threadTaskOf } from '../integrations/threads/prompt.js'
 import {
 	isTrusted,
 	isTrustedAtStateRoot,
@@ -3017,12 +3018,19 @@ export function createDesktopHostExtensions(
 				const first = messages.find((message) => message.role === 'user' && !message.source)
 				const task =
 					first && typeof first.content === 'string' ? first.content.slice(0, 16_000) : undefined
+				// A thread's first message holds Namzu's framing around what the project chat wrote: the
+				// marked task is sent on its own, from the whole message, so a long goal cannot cut it off.
+				const threadTask =
+					first && typeof first.content === 'string'
+						? threadTaskOf(first.content)?.slice(0, 16_000)
+						: undefined
 				return {
 					messages: rows,
 					work: historyWork(records, rows),
 					running: live !== undefined && live.completedAt === undefined,
 					...(end < display.length ? { nextCursor: end } : {}),
 					...(start === 0 && task ? { task } : {}),
+					...(start === 0 && threadTask ? { threadTask } : {}),
 					...(live
 						? {
 								status: live.status,

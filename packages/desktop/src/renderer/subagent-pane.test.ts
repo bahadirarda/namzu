@@ -97,3 +97,21 @@ it('puts the chip text above the composer, one open or a list of several', () =>
 	expect(two).toContain('aria-haspopup="true"')
 	expect(renderToStaticMarkup(createElement(SubagentChip, { agents: [], open: () => {} }))).toBe('')
 })
+
+it('shows a thread’s task alone under a plain label, with a control for the full brief', () => {
+	const whole =
+		'You are a thread of the project "Garden". The project chat started you.\n\n<thread-task>\nWater the beds.\n</thread-task>\n\nUse send_message and task_list.'
+	const html = render(page({ task: whole, threadTask: 'Water the beds.' }))
+	expect(html).toContain('Task from the project chat')
+	expect(html).toContain('Water the beds.')
+	expect(html).toContain('Show the full brief')
+	expect(html).not.toContain('send_message')
+	expect(html).not.toContain('The project chat started you')
+})
+
+it('draws an ordinary agent’s task as it is, with no label or control', () => {
+	const html = render(page())
+	expect(html).toContain('Summarise the working folder')
+	expect(html).not.toContain('Task from the project chat')
+	expect(html).not.toContain('Show the full brief')
+})

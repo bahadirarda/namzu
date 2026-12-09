@@ -4584,10 +4584,12 @@ export async function createSubagentRuntime(
 		const project: ProjectRef = leadProject ?? { id: entry.projectId, name: entry.projectId }
 		const own =
 			entry.paths.length > 0
-				? `\n\nThe files and folders that are yours to change: ${entry.paths.map((path) => (path === '' ? 'the whole project folder' : path)).join(', ')}. Leave everything else as it is.`
-				: ''
-		const brief = threadBrief(project, entry.title, entry.prompt)
-		const prompt = how.resume ? `${brief}${own}\n\n${how.text ?? ''}`.trim() : `${brief}${own}`
+				? `The files and folders that are yours to change: ${entry.paths.map((path) => (path === '' ? 'the whole project folder' : path)).join(', ')}. Leave everything else as it is.`
+				: undefined
+		const prompt = threadBrief(project, entry.title, entry.prompt, {
+			...(own ? { own } : {}),
+			...(how.resume && how.text ? { resumeText: how.text } : {}),
+		})
 		const model = entry.model ?? undefined
 		const effort = entry.effort
 		const { name } = entry
