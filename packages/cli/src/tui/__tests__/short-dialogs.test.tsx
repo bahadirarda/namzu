@@ -125,7 +125,11 @@ it.each([40, 80])(
 			{ cols, rows: 12 },
 		)
 		try {
-			await screen.waitForRender()
+			// The models arrive through an async prop: wait for the count they add to the header.
+			await vi.waitFor(async () => {
+				await screen.waitForRender()
+				expect(screen.viewport().join('\n')).toMatch(/Choose a model.*1\/1\d/)
+			})
 			const lines = screen.viewport()
 			expect(lines.find((line) => line.includes('Choose a model')) ?? lines.join('\n')).toMatch(
 				/Choose a model.*1\/1\d/,
