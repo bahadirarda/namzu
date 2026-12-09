@@ -83,10 +83,10 @@ describe('the frame tokens', () => {
 			'--frame-title-band': '28px',
 			'--frame-title-before': '22px',
 			'--frame-title-after': '4px',
-			// A conversation row in the Recents and Projects lists: 28 high, 1 apart; a day heading inside
+			// A conversation row in the Recents and Projects lists: 28 high, 2 apart; a day heading inside
 			// Recents: a band 22 high, 8 under the group above and 2 above its first row.
 			'--frame-thread-height': '28px',
-			'--frame-thread-space': '1px',
+			'--frame-thread-space': '2px',
 			'--frame-day-band': '22px',
 			'--frame-day-before': '8px',
 			'--frame-day-after': '2px',
@@ -315,6 +315,9 @@ const READS: ReadonlyArray<readonly [string, string, string, string]> = [
 	['style.css', '.project-row, .sidebar-new-conversation', 'border-radius', '--frame-row-radius'],
 	['style.css', '.project-row, .sidebar-new-conversation', 'margin', '--frame-row-inset-end'],
 	['style.css', '.sidebar-new-conversation', 'margin-top', '--frame-row-first'],
+	// The rows right under New conversation (Search, Scheduled, Plugins) start one row space below the row above.
+	['sidebar-navigation.css', '.sidebar-search-row', 'margin', '--frame-row-space'],
+	['schedule-mark.css', '.sidebar-scheduled-row', 'margin', '--frame-row-space'],
 	['style.css', '.conversation-row', 'height', '--frame-row-height'],
 	['style.css', '.conversation-row', 'gap', '--frame-row-gap'],
 	['style.css', '.conversation-row-mark', 'width', '--frame-icon-slot'],
