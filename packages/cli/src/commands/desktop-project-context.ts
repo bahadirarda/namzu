@@ -21,6 +21,8 @@ export interface ProjectOverviewChoice {
 	readonly sessionId: string
 	readonly projectId: string
 	readonly projectName: string
+	/** The project has no folder yet: it works in the app's own files area for it. */
+	readonly folderless?: true
 }
 
 export interface ProjectContext {
@@ -160,6 +162,7 @@ function readOverview(value: unknown): ProjectOverviewChoice | undefined {
 		sessionId: text(row.sessionId, 300),
 		projectId: text(row.projectId, 300),
 		projectName: text(row.projectName, 300),
+		...(row.folderless === true ? { folderless: true as const } : {}),
 	}
 }
 

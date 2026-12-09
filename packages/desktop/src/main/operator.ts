@@ -4243,7 +4243,12 @@ export class Operator {
 		const project = this.projects.get(projectId)
 		const overview =
 			overviewId && project
-				? { sessionId: overviewId, projectId, projectName: project.view.name }
+				? {
+						sessionId: overviewId,
+						projectId,
+						projectName: project.view.name,
+						...(project.view.folderless ? { folderless: true as const } : {}),
+					}
 				: undefined
 		const held = autoContinue === false
 		if (!brief && !helper && !overview && !held && !this.contextSent.has(projectId)) return

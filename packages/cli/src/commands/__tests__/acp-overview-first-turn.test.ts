@@ -4,6 +4,9 @@
  * written by the engine (never the sentinel), the tool list is cut to the looking tools, the effort is
  * low, and it asks for the small model.
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { type Message, asSessionId } from '@namzu/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { fixtureUuid } from '../../../../sdk/src/test-support/ids.js'
@@ -11,11 +14,19 @@ import type { Preferences } from '../../integrations/providers/index.js'
 import {
 	OVERVIEW_FIRST_TURN_PREFIX,
 	OVERVIEW_FIRST_TURN_TOOLS,
+	OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER,
 } from '../../integrations/threads/first-turn.js'
 import type { SendOptions } from '../../tui/agent.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 
-function fixture(opts: { coordinator?: Record<string, boolean>; overviewOf?: string } = {}) {
+function fixture(
+	opts: {
+		coordinator?: Record<string, boolean>
+		overviewOf?: string
+		folderless?: boolean
+		cwd?: string
+	} = {},
+) {
 	const sessionId = asSessionId(fixtureUuid('first-turn-owner'))
 	const preferences: Preferences = {
 		version: 3,
@@ -71,6 +82,7 @@ function fixture(opts: { coordinator?: Record<string, boolean>; overviewOf?: str
 					sessionId: opts.overviewOf ?? sessionId,
 					projectId: 'p1',
 					projectName: 'Garden',
+					...(opts.folderless ? { folderless: true as const } : {}),
 				},
 			}),
 		},
@@ -79,7 +91,7 @@ function fixture(opts: { coordinator?: Record<string, boolean>; overviewOf?: str
 		runtime.gateway.prompt({
 			sessionId,
 			prompt: text,
-			cwd: '/project',
+			cwd: opts.cwd ?? '/project',
 			history: [],
 			filesystem: undefined,
 			signal: new AbortController().signal,
@@ -100,7 +112,7 @@ describe('the Overview first turn at the engine', () => {
 			await f.prompt(OVERVIEW_FIRST_TURN_PREFIX)
 			const turn = f.sent.at(-1)
 			const last = turn?.messages.at(-1)
-			expect(text(last)).toContain('opening of the Overview of the project "Garden"')
+			expect(text(last)).toContain('opening of the project chat of the project "Garden"')
 			expect(text(last)).toContain('A garden planner.')
 			expect(text(last)).not.toContain(OVERVIEW_FIRST_TURN_PREFIX)
 			expect((last as { source?: unknown } | undefined)?.source).toMatchObject({
@@ -138,6 +150,43 @@ describe('the Overview first turn at the engine', () => {
 			expect(turn?.options.onlyTools).toBeUndefined()
 			expect(turn?.options.smallModel).toBeUndefined()
 			expect(turn?.options.effort).toBe('high')
+		} finally {
+			await f.runtime.close()
+		}
+	})
+
+	it('gives a project with no folder no file tool, and the names of the files already in its files area', async () => {
+		const files = mkdtempSync(join(tmpdir(), 'namzu-first-turn-files-'))
+		try {
+			writeFileSync(join(files, 'plan.md'), 'x')
+			writeFileSync(join(files, '.hidden'), 'x')
+			mkdirSync(join(files, 'photos'))
+			const f = fixture({ folderless: true, cwd: files })
+			try {
+				await f.prompt(OVERVIEW_FIRST_TURN_PREFIX)
+				const turn = f.sent.at(-1)
+				const said = text(turn?.messages.at(-1))
+				expect(turn?.options.onlyTools).toEqual(OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER)
+				expect(turn?.options.onlyTools).toEqual(['save_memory'])
+				expect(said).toContain('plan.md')
+				expect(said).toContain('photos/')
+				expect(said).not.toContain('.hidden')
+				expect(said).toContain('A garden planner.')
+				expect(said).toContain('no folder yet')
+				expect(turn?.options.smallModel).toBe(true)
+			} finally {
+				await f.runtime.close()
+			}
+		} finally {
+			rmSync(files, { recursive: true })
+		}
+	})
+
+	it('keeps the looking tools for a project that has a folder', async () => {
+		const f = fixture()
+		try {
+			await f.prompt(OVERVIEW_FIRST_TURN_PREFIX)
+			expect(f.sent.at(-1)?.options.onlyTools).toEqual(OVERVIEW_FIRST_TURN_TOOLS)
 		} finally {
 			await f.runtime.close()
 		}

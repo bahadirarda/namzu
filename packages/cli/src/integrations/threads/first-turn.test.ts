@@ -1,8 +1,13 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
 	OVERVIEW_FIRST_TURN_PREFIX,
 	OVERVIEW_FIRST_TURN_TOOLS,
+	OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER,
+	filesInProjectFolder,
 	overviewFirstTurnGate,
 	overviewFirstTurnPrompt,
 } from './first-turn.js'
@@ -70,5 +75,48 @@ describe('what the first turn is told', () => {
 	it('offers no tool that starts, edits or runs', () => {
 		for (const name of ['start_thread', 'bash', 'write', 'edit', 'agent', 'workflow'])
 			expect(OVERVIEW_FIRST_TURN_TOOLS).not.toContain(name)
+	})
+})
+
+describe('the first turn of a project with no folder', () => {
+	const text = overviewFirstTurnPrompt(
+		{ ...project, goal: 'A garden planner.' },
+		{ files: ['beds.md', 'photos/'] },
+	)
+
+	it('lists the file names as data, says it has no tool and calls the person’s words the project chat’s', () => {
+		expect(text).toContain('project chat of the project "Website"')
+		expect(text).toContain('A garden planner.')
+		expect(text).toContain('["beds.md","photos/"]')
+		expect(text).toMatch(/no tool in this message/u)
+		expect(text).toMatch(/give the project a folder/u)
+		expect(text).not.toMatch(/First look at the project folder/u)
+	})
+
+	it('says there are no files when there are none', () => {
+		expect(overviewFirstTurnPrompt(project, { files: [] })).toContain(
+			'There are no files in the project yet.',
+		)
+	})
+
+	it('offers only the one memory note', () => {
+		expect(OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER).toEqual(['save_memory'])
+	})
+
+	it('names at most 20 files, folders marked, hidden ones left out, in name order', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'namzu-first-turn-names-'))
+		try {
+			for (let index = 0; index < 25; index++)
+				writeFileSync(join(dir, `f${String(index).padStart(2, '0')}.txt`), 'x')
+			writeFileSync(join(dir, '.secret'), 'x')
+			mkdirSync(join(dir, 'a-folder'))
+			const names = await filesInProjectFolder(dir)
+			expect(names).toHaveLength(20)
+			expect(names[0]).toBe('a-folder/')
+			expect(names).not.toContain('.secret')
+			expect(await filesInProjectFolder(join(dir, 'missing'))).toEqual([])
+		} finally {
+			rmSync(dir, { recursive: true })
+		}
 	})
 })

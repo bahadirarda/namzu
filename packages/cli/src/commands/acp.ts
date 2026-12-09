@@ -37,7 +37,9 @@ import {
 	OVERVIEW_FIRST_TURN_EFFORT,
 	OVERVIEW_FIRST_TURN_PREFIX,
 	OVERVIEW_FIRST_TURN_TOOLS,
+	OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER,
 	type OverviewFirstTurnGate,
+	filesInProjectFolder,
 	overviewFirstTurnGate,
 	overviewFirstTurnPrompt,
 } from '../integrations/threads/first-turn.js'
@@ -1654,6 +1656,7 @@ export function createCliAcpRuntime(
 						id: chosen.projectId,
 						name: chosen.projectName,
 						...(context?.brief ? { goal: context.brief } : {}),
+						...(chosen.folderless ? { folderless: true } : {}),
 					}
 				}
 				// A conversation in the app's chats folder has no project: it gets its own empty working
@@ -2094,10 +2097,18 @@ export function createCliAcpRuntime(
 			// that is the Overview of a project, with the setting on, may run it.
 			const overviewFirst = !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
 			let overviewFirstText: string | undefined
+			let overviewNoFolders = false
 			if (overviewFirst) {
 				const gate = record.overviewFirstTurn?.()
 				if (!gate?.ok) throw new Error(gate?.reason ?? 'This conversation is not an Overview.')
-				overviewFirstText = overviewFirstTurnPrompt(gate.project)
+				// A project with no folder has nothing to look at but its own files area: the turn gets no
+				// file tools and is told the names in it, so it greets without visible steps.
+				overviewNoFolders =
+					gate.project.folderless === true && projectFoldersFor(record.cwd).length === 0
+				overviewFirstText = overviewFirstTurnPrompt(
+					gate.project,
+					overviewNoFolders ? { files: await filesInProjectFolder(record.cwd) } : undefined,
+				)
 			}
 			let repeatedMessageId: string | undefined
 			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
@@ -2420,7 +2431,12 @@ export function createCliAcpRuntime(
 					// The first turn offers a short list of tools, so it cannot start a thread, edit a file
 					// or run a command, and runs on the small model when one is set aside.
 					...(overviewFirst
-						? { onlyTools: OVERVIEW_FIRST_TURN_TOOLS, smallModel: true as const }
+						? {
+								onlyTools: overviewNoFolders
+									? OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER
+									: OVERVIEW_FIRST_TURN_TOOLS,
+								smallModel: true as const,
+							}
 						: {}),
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
