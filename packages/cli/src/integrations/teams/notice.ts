@@ -33,7 +33,7 @@ export function teammateNotice(
 	const give = `send_message (to ${JSON.stringify(name)})`
 	if (verdict === 'waiting')
 		return {
-			notice: `Teammate ${JSON.stringify(name)} is idle and waiting for work. Its turn ended without an answer for you, so nothing it was asked is done yet: do not tell the person a result yet. Give it work with ${give}; its answer reaches you by itself.${quoted}`,
+			notice: `Teammate ${JSON.stringify(name)} is idle and waiting for work. Its turn ended with one reply and no work. Unless the words below plainly answer what you asked it, nothing it was asked is done yet: do not tell the person a result. Give it work with ${give}; its answer reaches you by itself.${quoted}`,
 		}
 	if (verdict === 'interrupted')
 		return {
