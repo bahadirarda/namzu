@@ -50,6 +50,14 @@ describe('what the first turn is told', () => {
 		expect(text).toMatch(/empty/u)
 	})
 
+	it('describes only what it read, and asks instead of suggesting in an empty folder', () => {
+		expect(text).toContain('Describe only what you actually read or listed')
+		expect(text).toMatch(/never say what it holds, or that it is empty, from its name/u)
+		expect(text).toContain(
+			'If the folder is empty, give no starting points and no list: ask only what they want to build.',
+		)
+	})
+
 	it('says it cannot start a thread, change a file or run a command, and allows one memory note', () => {
 		expect(text).toMatch(/no way to start a thread, change a file or run a command/u)
 		expect(text).toContain('save_memory')
