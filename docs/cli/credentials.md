@@ -357,6 +357,17 @@ sign-in that finishes while the store is unavailable says it was not kept. To us
 them into the store and removing the files is a separate, later step, so with `os` set an existing plain sign-in is
 not found until you sign in again. Windows has no store of this kind in this build and says so.
 
+What `os` does not cover. Keys added with `/auth` are accounts in `accounts.json`; they stay in that plain file, and
+a key found there is still read when `os` is set. MCP server sign-ins keep their own files. Reads that cannot reach
+the store find nothing rather than falling back, so a locked store looks like "signed out" until it is unlocked.
+
+What is proved where. Every test runs against a fake store and a fake command runner, so CI proves the vault
+contract, the overflow encryption (round-trip, key reuse, a tampered file, a read-back mismatch) and how each
+store answer is classed. It cannot prove what the real `security` and `secret-tool` commands print: the exact
+error text and exit codes that sort an answer into locked, denied, no bus or too large, the length `security`'s command
+mode accepts, and whether a prompt appears are checked only on a real Mac and a real Linux desktop session.
+Until that is done on both, treat an unexpected answer as "gave an answer Namzu does not know (exit code N)".
+
 **Storage off (`none`).** Reads find nothing, so a credential can only come from an environment variable
 such as `ANTHROPIC_API_KEY`: a CI job or a shared machine leaves nothing behind. A sign-in that finishes says so in plain
 words ("Signed in, but it was not stored because credential storage is turned off ...") and keeps nothing. A
