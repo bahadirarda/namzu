@@ -2465,13 +2465,13 @@ export class WorkspacesHost {
 		}
 		if (key.kind === 'backspace') {
 			prompt.value = prompt.value.slice(0, -1)
-			delete prompt.error
+			prompt.error = undefined
 			return
 		}
 		if (key.kind === 'char') {
 			if (key.char === CLEAR) prompt.value = ''
 			else prompt.value += key.char
-			delete prompt.error
+			prompt.error = undefined
 			return
 		}
 		if (key.kind !== 'enter') return
