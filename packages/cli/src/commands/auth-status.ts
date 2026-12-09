@@ -182,7 +182,7 @@ export function renderAuthStatus(
 		}
 		pushStoredIn(row)
 	}
-	if (rows.some((row) => row.storedIn !== undefined)) {
+	if (rows.some((row) => row.storedIn?.startsWith('plain file') === true)) {
 		lines.push('', ...wrapChoiceText(PLAIN_FILE_NOTE, columns))
 	}
 	if (storageNote) lines.push('', ...storageNote)

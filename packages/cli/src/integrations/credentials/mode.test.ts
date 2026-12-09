@@ -33,9 +33,21 @@ describe('credential storage choice', () => {
 		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'auto' })).toBe('file')
 	})
 
-	it('ignores a variable that is not one of the three words and falls back to the setting', () => {
+	it('chooses the operating system store, and never falls back from it', () => {
+		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'os' })).toBe('os')
+		expect(credentialStoreSelection({ [CREDENTIAL_STORE_ENV]: ' OS ' })).toEqual({
+			choice: 'os',
+			source: 'environment',
+		})
+		configureCredentialStore('os')
+		expect(credentialBackendId({})).toBe('os')
+		configureCredentialStore('file')
+		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'os' })).toBe('os')
+	})
+
+	it('ignores a variable that is not one of the four words and falls back to the setting', () => {
 		configureCredentialStore('none')
-		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'os' })).toBe('none')
+		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: 'keychain' })).toBe('none')
 		expect(credentialBackendId({ [CREDENTIAL_STORE_ENV]: '' })).toBe('none')
 	})
 
@@ -43,6 +55,7 @@ describe('credential storage choice', () => {
 		expect(parseCredentialStoreChoice(' NONE ')).toBe('none')
 		expect(parseCredentialStoreChoice('Auto')).toBe('auto')
 		expect(parseCredentialStoreChoice('dpapi')).toBeUndefined()
+		expect(parseCredentialStoreChoice('OS')).toBe('os')
 		expect(parseCredentialStoreChoice(undefined)).toBeUndefined()
 	})
 })

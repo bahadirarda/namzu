@@ -96,6 +96,8 @@ export const CREDENTIALS_FILE_VERSION = 1 as const
  *  - `not-a-directory`: the folder is not a real folder (a link, a file)
  *  - `write-failed`: the file could not be written or put in place
  *  - `storage-off`: credential storage is turned off (`NAMZU_CREDENTIAL_STORE=none`), so nothing was kept
+ *  - `os-store-unavailable`: `NAMZU_CREDENTIAL_STORE=os` is set and the operating system's store cannot be
+ *    used (on Windows, the helper that calls it is missing), so nothing was kept and no plain file was written
  *  - `other`: anything else
  */
 export type CredentialFailureReason =
@@ -112,6 +114,7 @@ export type CredentialFailureReason =
 	| 'not-a-directory'
 	| 'write-failed'
 	| 'storage-off'
+	| 'os-store-unavailable'
 	| 'other'
 
 /** Thrown when a credential could not be stored *privately*. Never carries a secret. */
@@ -1140,10 +1143,27 @@ export function sameCodexCredential(
 export function withCredentialStoreLock<T>(
 	path: string,
 	operation: () => T,
-	options: { readonly inPlace?: boolean } = {},
+	options: {
+		readonly inPlace?: boolean
+		/**
+		 * For a store whose secrets are already bound to the account by encryption (Windows data
+		 * protection): a failed privacy proof of the work folder is handed here and the work goes on,
+		 * instead of refusing. Absent, a failed proof refuses, as it always did.
+		 */
+		readonly onFolderProofFailure?: (error: CredentialStoreError) => void
+	} = {},
 ): T {
 	const folder = credentialWorkFolder(path, options.inPlace === true)
-	prepareCredentialWorkFolder(path, folder)
+	try {
+		prepareCredentialWorkFolder(path, folder)
+	} catch (error) {
+		if (!(error instanceof CredentialStoreError) || options.onFolderProofFailure === undefined) {
+			throw error
+		}
+		// Only a failed proof is tolerated: a folder that is not a real folder still refuses.
+		if (error.reason === 'not-a-directory') throw error
+		options.onFolderProofFailure(error)
+	}
 	const token = `${process.pid}:${Date.now()}:${randomBytes(12).toString('hex')}`
 	// Two locks when the work folder is not the file's own folder. A build before the private
 	// folder existed locks `<path>.lock` in the home and does not know the new lock; if this build
