@@ -110,7 +110,10 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await expect(w.page.locator("[data-overview-greeting]")).toContainText("Give me one thing or a whole list");
 		await expect(w.page.getByRole("heading", { name: "Welcome to Garden" })).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Research a topic" })).toBeVisible();
-		await expect(w.page.locator("[data-overview-folder-chip]")).toContainText("No folder yet");
+		assert.equal(await w.page.locator("[data-overview-folder-chip]").count(), 0, "a project's header has no folder chip");
+		await w.page.getByRole("tab", { name: "Context" }).click();
+		await expect(w.page.locator("[data-context-no-folder]")).toContainText("No folder yet", { timeout: T });
+		await w.page.getByRole("tab", { name: "Threads" }).click();
 		await expect(panel.locator("[data-threads-empty]")).toContainText("No threads yet. Ask for some work and it will show up here.", { timeout: T });
 		await shot(w, "1-empty-overview");
 

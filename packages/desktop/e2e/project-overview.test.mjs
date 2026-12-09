@@ -68,7 +68,6 @@ function teams(w) {
 const FIRST_TURN = /opening of the project chat of the project/;
 const FIRST_REPLY =
 	"Welcome to Garden. It is an empty folder, so there is nothing to read yet. I can take one piece of work or a whole list and run them as threads side by side, and report back. You can also give me instructions for the project or set up scheduled tasks. What do you want to build?";
-const LOOKING_TOOLS = ["glob", "grep", "ls", "read", "save_memory"];
 
 const rules = [
 	{ match: FIRST_TURN, steps: [{ text: FIRST_REPLY }] },
@@ -149,7 +148,16 @@ test("by default the Overview starts two threads that are teammates carrying the
 		const group = w.page.locator("[data-project-group]").first();
 		// A project made in the app opens on its own chat, which greets before anyone types. The chat is not a
 		// row of the sidebar: nothing in the project's group is called Overview, and the tab carries its name.
-		await expect(w.page.getByRole("button", { name: "More options for Garden" })).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Actions for Garden" })).toBeVisible({ timeout: T });
+		// The header of a project is its icon tile, its name, the project actions and the settings gear: no
+		// folder chip, no second name, no conversation menu.
+		const bar = w.page.locator(".conversation-bar");
+		await expect(bar.locator("[data-project-header-tile]")).toBeVisible();
+		await expect(bar.locator("[data-conversation-title]")).toHaveText("Garden");
+		assert.equal(await bar.locator("[data-project-label]").count(), 0, "the project name is not said twice");
+		assert.equal(await bar.locator("[data-overview-folder-chip]").count(), 0, "no folder chip in a project's header");
+		assert.equal(await bar.getByRole("button", { name: "More options for Garden" }).count(), 0);
+		await expect(bar.getByRole("button", { name: "Project settings" })).toBeVisible();
 		await expect(group.getByRole("button", { name: "Overview", exact: true })).toHaveCount(0);
 		assert.equal(await w.page.locator(".sidebar-overview-list").count(), 0);
 		await expect(w.page.getByText(FIRST_REPLY, { exact: true })).toBeVisible({ timeout: T });
@@ -161,7 +169,8 @@ test("by default the Overview starts two threads that are teammates carrying the
 		const first = firstTurnRequests(w);
 		assert.equal(first.length, 1, "the first turn asked the model once");
 		const offered = (first[0].tools ?? []).map((tool) => tool.function?.name);
-		assert.ok(offered.length > 0 && offered.every((name) => LOOKING_TOOLS.includes(name)), `only looking tools: ${offered}`);
+		// A project with no folder has nothing to look at: its first turn has no file tool, only the memory note.
+		assert.ok(offered.every((name) => name === "save_memory"), `no file tool in a folderless first turn: ${offered}`);
 		assert.equal(teams(w).length, 0, "no thread was started");
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 		await settled(w);
