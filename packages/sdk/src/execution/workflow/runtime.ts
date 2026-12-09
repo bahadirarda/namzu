@@ -78,7 +78,12 @@ const DANGLING_WORDS = new Set([
  * punctuation, else `Agent <index>`.
  */
 export function defaultAgentLabel(prompt: string, index: number): string {
-	const squeezed = prompt.replace(/\s+/g, ' ').trim()
+	// Control characters (terminal escapes among them) never reach a row title.
+	const squeezed = prompt
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is removed
+		.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
 	const sentence = squeezed.split(/(?<=[.!?])\s/u)[0] ?? ''
 	const words: string[] = []
 	for (const word of sentence.split(' ').slice(0, FALLBACK_LABEL_MAX_WORDS)) {

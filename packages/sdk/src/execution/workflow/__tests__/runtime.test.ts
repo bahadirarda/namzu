@@ -269,6 +269,15 @@ describe('parallel and pipeline', () => {
 		expect(defaultAgentLabel(`${'x'.repeat(50)} tail`, 3)).toBe('Agent 3')
 	})
 
+	it('keeps terminal escapes out of a fallback label', () => {
+		const label = defaultAgentLabel('\u001b[31mRead\u001b]0;x\u0007 the file\u009b', 0)
+		expect(
+			[...label].every(
+				(ch) => ch.charCodeAt(0) > 0x9f || (ch.charCodeAt(0) > 0x1f && ch.charCodeAt(0) < 0x7f),
+			),
+		).toBe(true)
+	})
+
 	it('parallel never rejects: a throwing thunk resolves to null and says why through log()', async () => {
 		const host = makeHost()
 		const { result, events } = await runScript(
