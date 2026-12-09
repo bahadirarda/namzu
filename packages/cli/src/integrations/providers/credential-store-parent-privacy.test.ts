@@ -1,4 +1,8 @@
-/** Windows must secure the credential directory before creating a secret temp file. */
+/**
+ * Windows must secure the folder that holds the lock and the temporary file (the small `secrets` folder
+ * beside the credential file, never the Namzu home) before creating a secret temp file, and a read
+ * proves the file itself.
+ */
 
 import { existsSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,7 +29,11 @@ vi.mock('node:child_process', async (importOriginal) => {
 			if (!file.endsWith('icacls.exe')) throw new Error(`unexpected executable: ${file}`)
 			const target = String(args[0] ?? '')
 			if (args[1] === '/save') {
-				const extraGrant = acl.rejectParent && target.endsWith('/.namzu') ? '(A;;FA;;;WD)' : ''
+				const extraGrant =
+					acl.rejectParent &&
+					(target.endsWith('/.namzu/secrets') || target.endsWith('/gemini-api-key.json'))
+						? '(A;;FA;;;WD)'
+						: ''
 				writeFileSync(String(args[2]), `D:P(A;;FA;;;S-1-5-21-123)${extraGrant}`, 'utf16le')
 				return ''
 			}
@@ -75,16 +83,18 @@ afterEach(() => {
 	for (const home of homes.splice(0)) removeTempDir(home)
 })
 
-it('protects the Windows parent before the temp is created and written', () => {
+it('protects the Windows work folder before the temp is created and written', () => {
 	const home = mkdtempSync(join(tmpdir(), 'namzu-parent-privacy-'))
 	homes.push(home)
 	const path = googleApiKeyPath(home)
 	writeStoredGeminiApiKey('fixture-secret', home)
 
-	const parentProof = acl.events.indexOf(`secure:${dirname(path)}`)
+	const parentProof = acl.events.indexOf(`secure:${join(dirname(path), 'secrets')}`)
 	const lockOpen = acl.events.indexOf('open:lock-candidate')
 	const tempOpen = acl.events.indexOf('open:secret-temp')
-	const tempProof = acl.events.findIndex((event) => event.startsWith(`secure:${path}.tmp.`))
+	const tempProof = acl.events.findIndex((event) =>
+		event.startsWith(`secure:${join(dirname(path), 'secrets', 'gemini-api-key.json.tmp.')}`),
+	)
 	const secretWrite = acl.events.indexOf('write:secret')
 	expect(parentProof).toBeGreaterThanOrEqual(0)
 	expect(lockOpen).toBeGreaterThan(parentProof)
@@ -93,21 +103,21 @@ it('protects the Windows parent before the temp is created and written', () => {
 	expect(secretWrite).toBeGreaterThan(tempProof)
 })
 
-it('refuses a parent with another explicit reader before creating a secret temp', () => {
+it('refuses a work folder with another explicit reader before creating a secret temp', () => {
 	const home = mkdtempSync(join(tmpdir(), 'namzu-parent-privacy-'))
 	homes.push(home)
 	const path = googleApiKeyPath(home)
 	acl.rejectParent = true
 
 	expect(() => writeStoredGeminiApiKey('fixture-secret', home)).toThrow(CredentialStoreError)
-	expect(acl.events).toContain(`secure:${dirname(path)}`)
-	expect(acl.events).not.toContain('open:lock-candidate')
+	expect(acl.events).toContain(`secure:${join(dirname(path), 'secrets')}`)
+	expect(acl.events).not.toContain(`secure:${dirname(path)}`)
 	expect(acl.events).not.toContain('open:secret-temp')
 	expect(acl.events).not.toContain('write:secret')
 	expect(existsSync(path)).toBe(false)
 })
 
-it('refuses to read a saved key when its parent cannot be proven private', () => {
+it('refuses to read a saved key when the file itself cannot be proven private, never asking about the home', () => {
 	const home = mkdtempSync(join(tmpdir(), 'namzu-parent-privacy-'))
 	homes.push(home)
 	const path = googleApiKeyPath(home)
@@ -116,8 +126,8 @@ it('refuses to read a saved key when its parent cannot be proven private', () =>
 	acl.rejectParent = true
 
 	expect(readStoredGeminiApiKey(home)).toBeNull()
-	expect(acl.events).toContain(`secure:${dirname(path)}`)
-	expect(acl.events).not.toContain(`secure:${path}`)
+	expect(acl.events).toContain(`secure:${path}`)
+	expect(acl.events).not.toContain(`secure:${dirname(path)}`)
 })
 
 it('answers a credential file that does not exist without starting a Windows process', () => {
@@ -131,13 +141,13 @@ it('answers a credential file that does not exist without starting a Windows pro
 	expect(acl.events).toEqual([])
 })
 
-it('still proves the directory, then the file, before reading a key that exists', () => {
+it('proves the file itself, never its folder, before reading a key that exists', () => {
 	const home = mkdtempSync(join(tmpdir(), 'namzu-parent-privacy-'))
 	homes.push(home)
 	writeStoredApiKey('openai', 'fixture-secret', home)
 	acl.events.length = 0
 
 	expect(readStoredApiKeys(home)).toEqual({ openai: 'fixture-secret' })
-	expect(acl.events[0]).toBe(`secure:${dirname(googleApiKeyPath(home))}`)
-	expect(acl.events.some((event) => event.endsWith('api-keys.json'))).toBe(true)
+	expect(acl.events[0]?.endsWith('api-keys.json')).toBe(true)
+	expect(acl.events).not.toContain(`secure:${dirname(googleApiKeyPath(home))}`)
 })

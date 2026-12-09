@@ -321,9 +321,16 @@ describe('a sign-in that could not be stored says why, and logs the reason', () 
 	afterEach(() => __resetCliLoggerForTests())
 
 	it('names the cause class to the person and writes the reason code to the engine log', async () => {
-		const logged: { severity: string; body: string }[] = []
+		const logged: { severity: string; body: string; attributes: string }[] = []
 		installCliLogging(
-			{ emit: (record) => logged.push({ severity: record.severityText, body: record.body }) },
+			{
+				emit: (record) =>
+					logged.push({
+						severity: record.severityText,
+						body: record.body,
+						attributes: JSON.stringify(record.attributes),
+					}),
+			},
 			'warn',
 		)
 		// The folder is a link: the store refuses it as "not a real folder" before a byte is written.
@@ -338,9 +345,14 @@ describe('a sign-in that could not be stored says why, and logs the reason', () 
 			if (outcome.ok) return
 			expect(outcome.reason).toMatch(/Signed in, but .* is not a plain folder\. Nothing was kept\./)
 			expectNoSecrets(outcome.reason)
-			const entry = logged.find((line) => line.body.includes('reason=not-a-directory'))
+			const entry = logged.find((line) =>
+				line.attributes.includes('"namzu.credential.store.reason":"not-a-directory"'),
+			)
 			expect(entry?.severity).toBe('warn')
-			for (const line of logged) expectNoSecrets(line.body)
+			for (const line of logged) {
+				expectNoSecrets(line.body)
+				expectNoSecrets(line.attributes)
+			}
 		} finally {
 			removeTempDir(elsewhere)
 		}

@@ -18,7 +18,6 @@ import {
 	writeSync,
 } from 'node:fs'
 import type { Stats } from 'node:fs'
-import { platform } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
 import type {
@@ -136,7 +135,6 @@ function ensurePrivateDirectory(file: string, home?: string): void {
 	const storeDir = dirname(file)
 	mkdirSync(appHome, { recursive: true, mode: DIR_MODE })
 	assertRealDirectory(appHome)
-	if (platform() === 'win32') restrictToOwner(appHome)
 	mkdirSync(storeDir, { recursive: true, mode: DIR_MODE })
 	assertRealDirectory(storeDir)
 	restrictToOwner(storeDir)
@@ -163,7 +161,6 @@ function checkPrivateDirectoryForRead(file: string, home?: string): boolean {
 	const storeDir = dirname(file)
 	if (!existingEntry(appHome)) return false
 	assertRealDirectory(appHome)
-	if (platform() === 'win32') restrictToOwner(appHome)
 	if (!existingEntry(storeDir)) return false
 	assertRealDirectory(storeDir)
 	restrictToOwner(storeDir)

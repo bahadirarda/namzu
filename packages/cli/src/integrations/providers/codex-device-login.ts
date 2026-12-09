@@ -1,7 +1,12 @@
 /** Namzu-owned ChatGPT/Codex device authorization for machines without Codex installed. */
 
-import { writeStoredCodexCredential } from './credential-store.js'
+import {
+	credentialWorkFolder,
+	credentialsPath,
+	writeStoredCodexCredential,
+} from './credential-store.js'
 import { type CodexOAuthCredential, codexCredentialFromTokens } from './harness-credentials.js'
+import { reportStoreFailure } from './store-failure.js'
 
 export const CODEX_OAUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 export const CODEX_AUTH_ORIGIN = 'https://auth.openai.com'
@@ -223,7 +228,11 @@ async function complete(
 	} catch (error) {
 		return {
 			ok: false,
-			reason: `Signed in to Codex, but the credential could not be stored privately: ${error instanceof Error ? error.message : String(error)}`,
+			reason: reportStoreFailure(error, {
+				sign: 'chatgpt',
+				folder: credentialWorkFolder(credentialsPath(options.home)),
+				lead: 'Signed in to Codex',
+			}),
 		}
 	}
 }

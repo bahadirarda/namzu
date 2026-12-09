@@ -193,7 +193,8 @@ describe('refreshing a shared sign-in', () => {
 		expect(readStoredSubscriptionCredential(windowsHome)).toEqual(rotated)
 		expect(existsSync(credentialsPath())).toBe(false)
 		// Nothing is left behind in the Windows directory: no lock, no temp file.
-		expect(readdirSync(join(windowsHome, '.namzu'))).toEqual(['credentials.json'])
+		expect(readdirSync(join(windowsHome, '.namzu')).sort()).toEqual(['credentials.json', 'secrets'])
+		expect(readdirSync(join(windowsHome, '.namzu', 'secrets'))).toEqual([])
 	})
 
 	it('writes the Codex rotation back the same way', () => {

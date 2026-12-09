@@ -41,7 +41,11 @@ function io(over: Partial<UserConfigWriteIo> = {}): UserConfigWriteIo & { pauses
 	}
 }
 const errno = (code: string) => Object.assign(new Error(code), { code })
-const leftovers = (dir: string) => readdirSync(dir).filter((name) => name.endsWith('.tmp'))
+const leftovers = (dir: string) =>
+	[
+		...readdirSync(dir),
+		...readdirSync(join(dir, 'secrets')).map((name) => `secrets/${name}`),
+	].filter((name) => name.endsWith('.tmp'))
 
 describe('the user config write on Windows', () => {
 	it('writes when every step answers', () => {
@@ -50,9 +54,11 @@ describe('the user config write on Windows', () => {
 		const seen: string[] = []
 		writePrivateUserConfigWith(file, doc(), io({ restrict: (path) => void seen.push(path) }))
 		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
-		expect(seen[0]).toBe(dir)
-		// The folder once, then the finished file once.
-		expect(seen).toHaveLength(2)
+		// The small secrets folder, never the home; then the finished temp, then the file in place.
+		expect(seen[0]).toBe(join(dir, 'secrets'))
+		expect(seen).not.toContain(dir)
+		expect(seen).toHaveLength(3)
+		expect(seen[2]).toBe(file)
 	})
 
 	it('asks again when Windows does not answer once, and writes', () => {
@@ -279,9 +285,9 @@ describe('the user config write on Windows', () => {
 			},
 		})
 		writePrivateUserConfigWith(file, doc(), counting)
-		expect(calls).toBe(2)
+		expect(calls).toBe(3)
 		for (let i = 0; i < 9; i += 1) writePrivateUserConfigWith(file, doc(), counting)
-		expect(calls).toBe(2)
+		expect(calls).toBe(3)
 		expect(readFileSync(file, 'utf8')).toMatch(/enabled: true/)
 	})
 
