@@ -227,6 +227,7 @@ import {
 	activeDirectories,
 	isFolderless,
 	ownFolderOf,
+	projectKindOf,
 	readLegacyAccess,
 	startFolderOf,
 	workFolderOf,
@@ -1497,7 +1498,12 @@ const operator = new Operator(
 		},
 		projectNames: projectNameStore,
 		namzuHome: () => namzuHome(),
-		projectRecords: { folderlessAt: (path) => projectRecords.byFilesFolder(path) },
+		projectRecords: {
+			folderlessAt: (path) => {
+				const record = projectRecords.byFilesFolder(path)
+				return record ? { id: record.id, kind: projectKindOf(record) } : undefined
+			},
+		},
 		extraFolders: (path) => {
 			const record = projectRecords.byRoot(path)
 			return record ? activeDirectories(record) : projectFolderStore.extra(path)

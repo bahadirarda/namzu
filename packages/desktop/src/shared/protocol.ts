@@ -381,6 +381,11 @@ export interface ProjectView {
 	 * person gives it folders later. `path` is that files area, not a folder of the person's.
 	 */
 	folderless?: true
+	/**
+	 * `project`: a named container with its own files, instructions and threads, not a folder.
+	 * Absent or `folder`: plain work in a folder. Set from the project record.
+	 */
+	kind?: 'folder' | 'project'
 	/** Said once, on the answer to a rename: why the folder kept its name. */
 	folderNote?: string
 	/**
