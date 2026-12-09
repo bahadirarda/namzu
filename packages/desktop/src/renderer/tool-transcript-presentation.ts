@@ -80,6 +80,8 @@ export interface ToolTranscriptPresentation {
 	main?: string
 	/** Drawn after the headline, with its own punctuation: ": file not found", " · failed (exit 3)". */
 	tail?: string
+	/** A command shown as code beside the plain verb when the model gave no description. */
+	meta?: string
 	/** Lines added and removed by an edit or a created file. */
 	stats?: { added: number; removed: number }
 	/** What the row opens to, instead of `detailView`, when the tool reported typed facts. */
@@ -541,6 +543,8 @@ export interface FactsRow {
 	file?: ActionFile
 	main?: string
 	tail?: string
+	/** The command beside a plain verb when the model gave no description; drawn as code. */
+	meta?: string
 	tooltip?: string
 	body?: ToolBody
 	stats?: { added: number; removed: number }
@@ -581,11 +585,14 @@ function commandRow(
 			: ''
 	// Without a name from the model the headline is a plain verb; the command itself is in the opened
 	// step and the tooltip. Only a request waiting for an answer shows it, because that is what is decided on.
+	const waitingOn = shown && state === 'waiting'
 	const main =
 		named ||
-		(shown && state === 'waiting'
+		(waitingOn
 			? `${commandVerb(state)} ${shown}`
 			: commandLabel(state === 'failed' ? 'completed' : state))
+	// With no description the command (its folded form) sits beside the plain verb, as code.
+	const meta = !named && !waitingOn && shown ? shown : undefined
 	// A command that ran and failed says so beside its name; a refused or stopped one is its own state.
 	// With typed facts the cell under the row says how it ended, once; the headline does not repeat it.
 	const tail = state === 'failed' && !facts ? ' · failed' : ''
@@ -599,6 +606,7 @@ function commandRow(
 		label: `${main}${tail}`,
 		main,
 		kind: 'command',
+		...(meta ? { meta } : {}),
 		...(tail ? { tail } : {}),
 		...(command?.trim() ? { tooltip: clip(command.trim(), 1000) } : {}),
 		...(body ? { body } : {}),
@@ -1123,6 +1131,7 @@ export function toolTranscriptPresentation(
 	let subagent: { verb: string; title?: string } | undefined
 	let main: string | undefined
 	let tail: string | undefined
+	let meta: string | undefined
 	let body: ToolBody | undefined
 	let shell: ShellCellData | undefined
 	let stats: { added: number; removed: number } | undefined
@@ -1232,6 +1241,7 @@ export function toolTranscriptPresentation(
 		file = typed.file
 		main = typed.main
 		tail = typed.tail
+		meta = typed.meta
 		tooltip = typed.tooltip
 		body = typed.body
 		shell = typed.shell
@@ -1283,6 +1293,8 @@ export function toolTranscriptPresentation(
 				tool.stoppedWhileRunning === true && tool.status === 'failed',
 			)
 			label = row.label
+			main = row.main
+			meta = row.meta
 			tooltip = row.tooltip
 			reason = row.reason
 		}
@@ -1317,7 +1329,8 @@ export function toolTranscriptPresentation(
 		...(skill ? { skill } : {}),
 		...(lead ? { lead } : {}),
 		...(file ? { file } : {}),
-		...(main !== undefined && tail ? { main } : {}),
+		...(main !== undefined && (tail || meta) ? { main } : {}),
+		...(meta ? { meta } : {}),
 		...(tail ? { tail } : {}),
 		...(stats ? { stats } : {}),
 		...(body ? { body } : {}),

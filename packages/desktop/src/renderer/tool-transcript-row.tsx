@@ -181,6 +181,7 @@ export function ToolTranscriptRow({
 		file,
 		main,
 		tail,
+		meta,
 		stats,
 		body,
 		shell,
@@ -241,6 +242,7 @@ export function ToolTranscriptRow({
 		</Tip>
 	) : null
 	const tailText = tail ? <span className={`tool-tail ${state}`}>{tail}</span> : null
+	const metaText = meta ? <code className="tool-meta">{meta}</code> : null
 	const changed =
 		stats && (stats.added > 0 || stats.removed > 0) ? (
 			<span className="tool-stats">
@@ -250,7 +252,7 @@ export function ToolTranscriptRow({
 		) : null
 	// What follows the headline (how it ended, how much changed) never shrinks: only the words
 	// before it are cut with an ellipsis when the row is narrow.
-	const split = tailText || changed ? ' tool-label-split' : ''
+	const split = `${tailText || changed || meta ? ' tool-label-split' : ''}${meta ? ' tool-label-meta' : ''}`
 	const text =
 		lead && file ? (
 			<span className={`tool-label${split}`}>
@@ -271,6 +273,7 @@ export function ToolTranscriptRow({
 						<VerbAndObject text={main ?? label} />
 					</Tip>
 				</span>
+				{metaText}
 				{tailText}
 			</span>
 		) : (
@@ -278,6 +281,7 @@ export function ToolTranscriptRow({
 				<span className="tool-main">
 					<VerbAndObject text={main ?? label} />
 				</span>
+				{metaText}
 				{tailText}
 			</span>
 		)

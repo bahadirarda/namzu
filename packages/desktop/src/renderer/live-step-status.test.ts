@@ -330,9 +330,11 @@ describe('the last two steps', () => {
 		expect(html).toContain('data-live-steps=""')
 		expect(html).toContain('2 more steps')
 		const live = html.slice(html.indexOf('data-live-steps'))
-		// Two finished steps are listed, each by its plain title; the commands stay in the opened step.
+		// Two finished steps are listed, each by its plain title with the command beside it.
 		expect(plain(live).match(/Ran a command/g)).toHaveLength(2)
-		expect(plain(live)).not.toContain('run s')
+		expect(plain(live)).toContain('run s3')
+		expect(plain(live)).toContain('run s4')
+		expect(plain(live)).not.toContain('run s2')
 	})
 	it('draws no tail when the only action is the running one', () => {
 		const thread = run(1)

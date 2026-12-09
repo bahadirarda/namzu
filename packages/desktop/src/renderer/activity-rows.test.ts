@@ -454,7 +454,7 @@ describe('rendered activity', () => {
 		expect(html).toContain('Ran 6 commands')
 		expect(html).toContain('1 command failed')
 		expect(html).not.toContain('Ran 6 commands, 1 failed')
-		expect(plain(html)).toContain('Ran a command · failed')
+		expect(plain(html)).toContain('Ran a command falseFailed')
 		expect(html).toContain('aria-description="false. Received at')
 	})
 	it('gives a path row its full path as a description', () => {

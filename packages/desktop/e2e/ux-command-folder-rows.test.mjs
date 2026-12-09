@@ -97,7 +97,8 @@ test("a command that starts by moving into a folder names the folder beside it a
 			await size(w, width, height);
 			// The folder is named beside what ran; the move itself is not read first.
 			const inside = row(w, "suite-passed");
-			await expect(inside.locator(".tool-trigger").first()).toContainText("echo suite-passed 2>&1 | tail -40");
+			await expect(inside.locator(".tool-trigger").first()).toContainText("Ran a command");
+			await expect(inside.locator(".tool-trigger .tool-meta").first()).toContainText("echo suite-passed 2>&1 | tail -40");
 			await expect(inside.locator(".tool-trigger").first()).toContainText("in packages/b");
 			assert.ok(!(await inside.locator(".tool-trigger").first().innerText()).includes("cd packages/b"), "the step does not start with the move");
 			const outside = row(w, "outside-folder");
