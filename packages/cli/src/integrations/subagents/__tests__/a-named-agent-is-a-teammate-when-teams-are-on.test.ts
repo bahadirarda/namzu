@@ -75,6 +75,27 @@ function script(requests: ChatCompletionParams[]): (params: ChatCompletionParams
 				}
 			return { text: 'claimed and done' }
 		}
+		if (everything.includes('Work Q') || everything.includes('Work D')) {
+			// One tool call, then the answer; Work D also tells the lead the same answer by message first.
+			const results = params.messages.filter((m) => m.role === 'tool').length
+			if (results === 0)
+				return everything.includes('Work D')
+					? {
+							toolCalls: [
+								{
+									id: 'tell',
+									name: 'send_message',
+									args: { to: 'lead', message: 'the line count is 23', summary: 'count' },
+								},
+							],
+						}
+					: {
+							toolCalls: [
+								{ id: 'ld', name: 'search_tools', args: { query: 'select:task_update' } },
+							],
+						}
+			return { text: 'the line count is 23' }
+		}
 		if (last?.role === 'tool') {
 			return { text: 'sent' }
 		}
@@ -239,6 +260,73 @@ it('starts a teammate for a named call: reserved in the team, working in the bac
 	}
 })
 
+it('tells the lead a teammate that only said it is ready is idle and waiting, not finished', async () => {
+	const t = await setup({ enabled: true })
+	try {
+		const done = t.nextCompletion()
+		await t.runtime.agentTool.execute(spawnCall('bob', 'Work B'), t.context)
+		await done
+		const text = t.completions.at(-1)?.text ?? ''
+		expect(text).toContain('idle and waiting for work')
+		expect(text).toContain('do not tell the person a result yet')
+		expect(text).not.toContain('has finished')
+		expect(text).not.toContain('<task-notification>')
+		const idle = JSON.parse(t.store.readMail(t.team, 'lead')[0]?.text ?? '{}')
+		expect(idle).toMatchObject({ idleReason: 'available', awaiting: true })
+	} finally {
+		await t.close()
+	}
+})
+
+it('carries the answer of a teammate that did the work once, as a finished task', async () => {
+	const t = await setup({ enabled: true })
+	try {
+		const done = t.nextCompletion()
+		await t.runtime.agentTool.execute(spawnCall('bob', 'Work Q'), t.context)
+		await done
+		const text = t.completions.at(-1)?.text ?? ''
+		expect(text).toContain('A task you launched has finished')
+		expect(text.split('the line count is 23')).toHaveLength(2)
+		expect(JSON.parse(t.store.readMail(t.team, 'lead')[0]?.text ?? '{}').awaiting).toBeUndefined()
+	} finally {
+		await t.close()
+	}
+})
+
+it('sends no second notice with an answer the lead already got by message', async () => {
+	const t = await setup({ enabled: true })
+	try {
+		const idled = new Promise<void>((resolve) => {
+			t.runtime.team?.onMail?.((event) => {
+				if (event.kind === 'idle') resolve()
+			})
+		})
+		await t.runtime.agentTool.execute(spawnCall('bob', 'Work D'), t.context)
+		await t.nextMessage()
+		await idled
+		// Let what follows the turn's end run: it is all microtasks, so one macrotask covers it.
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		expect(t.messages.map((m) => m.text)).toEqual(['the line count is 23'])
+		expect(t.completions).toEqual([])
+		expect(
+			JSON.parse(t.store.readMail(t.team, 'lead').at(-1)?.text ?? '{}').awaiting,
+		).toBeUndefined()
+	} finally {
+		await t.close()
+	}
+})
+
+it('says a teammate was interrupted, or failed, without calling it finished', async () => {
+	const { teammateNotice } = await import('../../teams/notice.js')
+	const interrupted = teammateNotice('bob', 'interrupted', { state: 'cancelled' })
+	expect(interrupted).toMatchObject({ notice: expect.stringContaining('interrupted') })
+	expect(JSON.stringify(interrupted)).not.toContain('has finished')
+	const failed = teammateNotice('bob', 'failed', { state: 'failed', text: 'provider down' })
+	expect(failed).toMatchObject({ notice: expect.stringContaining('failed') })
+	expect(JSON.stringify(failed)).toContain('provider down')
+	expect(JSON.stringify(failed)).not.toContain('has finished')
+})
+
 it('hands work between two teammates, and the lead hears the result as another session', async () => {
 	const t = await setup({ enabled: true })
 	try {
@@ -340,14 +428,13 @@ it('a message from the lead to a teammate by name resumes it', async () => {
 		const first = t.nextCompletion()
 		await t.runtime.agentTool.execute(spawnCall('bob', 'Work B'), t.context)
 		await first
-		const second = t.nextCompletion()
 		const sent = await t.runtime.sendMessageTool.execute(
 			{ task_id: 'bob', message: 'the answer is 42' },
 			t.context,
 		)
 		expect(sent.success).toBe(true)
 		expect(sent.output).toContain('Message sent to teammate bob')
-		await second
+		// Its answer comes as a message; its turn then ends without a second notice of the same answer.
 		await t.nextMessage()
 		expect(t.messages[0]?.text).toBe('bob has 42')
 	} finally {

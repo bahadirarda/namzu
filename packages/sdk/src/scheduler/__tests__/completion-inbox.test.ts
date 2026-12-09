@@ -1049,3 +1049,51 @@ describe('an inbox hears only about the tasks its own turn launched', () => {
 		expect(inbox.hasPendingWork).toBe(false)
 	})
 })
+
+describe('a host shapes what an ending is told as', () => {
+	it('tells the host sentence instead of "has finished" when the host gave one', () => {
+		const f = fakeGateway()
+		const inbox = new CompletionInbox()
+		inbox.attach(f.gateway)
+		inbox.launched('mate' as TaskId)
+		inbox.shapeNotice('mate' as TaskId, () => ({
+			notice: 'Teammate "mate" is idle and waiting for work.',
+		}))
+		f.settle(handleFor('mate', 'ready'))
+
+		const taken = inbox.drain()
+		expect(taken).toHaveLength(1)
+		const text = formatCompletionNotification(taken, { noticeOf: inbox.noticeOf })
+		expect(text).toBe('Teammate "mate" is idle and waiting for work.')
+		expect(text).not.toContain('has finished')
+		expect(text).not.toContain('ready')
+	})
+
+	it('delivers nothing for a completion the host says was already told, and not again', () => {
+		const f = fakeGateway()
+		const inbox = new CompletionInbox()
+		inbox.attach(f.gateway)
+		inbox.launched('mate' as TaskId)
+		inbox.shapeNotice('mate' as TaskId, () => ({ told: true }))
+		f.settle(handleFor('mate', 'the answer'))
+
+		expect(inbox.drain()).toEqual([])
+		expect(inbox.drain()).toEqual([])
+		expect(inbox.hasUnheard).toBe(false)
+	})
+
+	it('keeps the stock block for a task nobody shaped, beside a shaped one', () => {
+		const f = fakeGateway()
+		const inbox = new CompletionInbox()
+		inbox.attach(f.gateway)
+		for (const id of ['mate', 'plain']) inbox.launched(id as TaskId)
+		inbox.shapeNotice('mate' as TaskId, () => ({ notice: 'Teammate "mate" is idle.' }))
+		f.settle(handleFor('mate', 'ready'))
+		f.settle(handleFor('plain', 'RESULT plain'))
+
+		const text = formatCompletionNotification(inbox.drain(), { noticeOf: inbox.noticeOf })
+		expect(text).toContain('Teammate "mate" is idle.')
+		expect(text).toContain('A task you launched has finished')
+		expect(text).toContain('RESULT plain')
+	})
+})

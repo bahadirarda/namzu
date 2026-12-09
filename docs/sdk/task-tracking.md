@@ -199,7 +199,7 @@ worker's actual result and evidence.
 - Turn selection: `packages/sdk/src/store/task/context.ts`.
 - Generated task tools: `packages/sdk/src/tools/task/` and `runtime/query/index.ts`.
 - Delegation and planning correlation: `packages/sdk/src/tools/coordinator/`.
-- Worker result delivery: `packages/sdk/src/scheduler/completion-inbox.ts`.
+- Worker result delivery: `packages/sdk/src/scheduler/completion-inbox.ts`. A host that knows a worker only went idle (a teammate that said it is ready) registers `shapeNotice` so the model is told that, or nothing when the result already arrived by message, instead of "has finished".
 - CLI context and Pal composition: `packages/cli/src/integrations/sessions/task-context.ts` and `pals/agent-session.ts`.
 - Desktop authorized reads: `packages/cli/src/commands/desktop-host.ts`.
 

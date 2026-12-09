@@ -431,3 +431,20 @@ describe('the rows of one moment', () => {
 		expect(span?.tone).toBe(fallbackTeamColor('ghost'))
 	})
 })
+
+describe('a teammate that went idle with no answer', () => {
+	it('reads "is waiting", not "finished", and keeps finished for one that answered', () => {
+		const waiting = parseIdle(
+			JSON.stringify({ idleReason: 'available', awaiting: true, result: 'ready' }),
+		)
+		expect(waiting.awaiting).toBe(true)
+		expect(idleRows('one', colorOf('one'), waiting)[0]?.content).toBe('Teammate @one is waiting')
+		const done = parseIdle(JSON.stringify({ idleReason: 'available', result: '23 lines' }))
+		expect(done.awaiting).toBeUndefined()
+		expect(idleRows('one', colorOf('one'), done)[0]?.content).toBe('Teammate @one finished')
+		// A failure is never "waiting", whatever the record says.
+		expect(
+			parseIdle(JSON.stringify({ idleReason: 'failed', awaiting: true })).awaiting,
+		).toBeUndefined()
+	})
+})

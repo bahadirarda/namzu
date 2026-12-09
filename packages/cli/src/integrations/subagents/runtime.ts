@@ -117,7 +117,7 @@ import {
 	toolset,
 	wrapUntrusted,
 } from '@namzu/sdk'
-import type { TaskStore, TeammateStartSpec, WorktreeHookHost } from '@namzu/sdk'
+import type { CompletionShape, TaskStore, TeammateStartSpec, WorktreeHookHost } from '@namzu/sdk'
 
 import type { TurnLimitsConfig } from '../../config/schema.js'
 import {
@@ -136,6 +136,7 @@ import { teammateIdle, teammateStart, teammateStop } from '../plugins/lifecycle-
 import type { SideLedger } from '../small-model/side-model.js'
 import { CLI_CHECKPOINT_RETENTION, CLI_COMPLETED_TURN_CHECKPOINTS } from '../state/retention.js'
 import { TeamColors, fallbackTeamColor } from '../teams/colors.js'
+import { teammateNotice } from '../teams/notice.js'
 import {
 	TeamError,
 	type TeamHookPoints,
@@ -1582,10 +1583,13 @@ export async function createSubagentRuntime(
 		turnId: TurnId,
 		runtime: ParentRuntime,
 		handle: TaskHandle,
+		shape?: CompletionShape,
 	): void => {
 		if (closed || backgroundCompletionListeners.size === 0) return
 		if (!isTerminalAgentTaskState(handle.state)) return
 		runtime.completionInbox.claim(handle.taskId)
+		// The answer already reached the lead as a message: a second notice would say it twice.
+		if (shape && 'told' in shape) return
 		const shown = activity.getSnapshot().find((entry) => entry.taskId === String(handle.taskId))
 		const completion: SubagentCompletion = {
 			parentSessionId: runtime.parentSessionId,
@@ -1600,10 +1604,13 @@ export async function createSubagentRuntime(
 						? 'cancelled'
 						: 'failed',
 			...(shown?.stoppedBy ? { stoppedBy: shown.stoppedBy } : {}),
-			text: formatCompletionNotification(
-				[{ ...handle, taskId: publicTaskId(handle.taskId) as TaskId }],
-				{ titleOf: () => shown?.description },
-			),
+			text:
+				shape && 'notice' in shape
+					? shape.notice
+					: formatCompletionNotification(
+							[{ ...handle, taskId: publicTaskId(handle.taskId) as TaskId }],
+							{ titleOf: () => shown?.description },
+						),
 		}
 		for (const listener of [...backgroundCompletionListeners]) listener(completion)
 	}
@@ -2134,6 +2141,11 @@ export async function createSubagentRuntime(
 				completionInbox,
 				onCreated: (task) => {
 					taskOwnsCleanup = true
+					// What the lead's model reads when this turn ends in its own request, not only through the host.
+					if (hooks.teammate)
+						completionInbox.shapeNotice(task.taskId, (settled) =>
+							retained ? teammateShape(retained, settled) : undefined,
+						)
 					retained = {
 						parentKey,
 						agentId,
@@ -3999,7 +4011,7 @@ export async function createSubagentRuntime(
 
 	const teammateOutcome = (
 		handle: TaskHandle,
-	): { state: 'completed' | 'failed' | 'cancelled'; text?: string } => {
+	): { state: 'completed' | 'failed' | 'cancelled'; text?: string; rounds?: number } => {
 		const state =
 			handle.state === 'completed'
 				? 'completed'
@@ -4015,7 +4027,23 @@ export async function createSubagentRuntime(
 						? plainChildFailure(handle.result.lastError)
 						: undefined
 					: JSON.stringify(value)
-		return { state, ...(text ? { text } : {}) }
+		const rounds = handle.result?.iterations
+		return { state, ...(text ? { text } : {}), ...(rounds !== undefined ? { rounds } : {}) }
+	}
+
+	/** What the lead hears of a teammate's ended turn, decided from what the turn left behind. */
+	const teammateShape = (
+		owned: OwnedConversation,
+		handle: TaskHandle,
+	): CompletionShape | undefined => {
+		const target = owned.teammate
+		if (!target || !teamRunner) return undefined
+		const outcome = teammateOutcome(handle)
+		return teammateNotice(
+			target.name,
+			teamRunner.verdict(target.team, target.name, outcome),
+			outcome,
+		)
 	}
 
 	/** A teammate's turn ended: the runner decides what it does next, and the lead is told like for any background agent. */
@@ -4029,6 +4057,8 @@ export async function createSubagentRuntime(
 			: undefined
 		if (shown?.stoppedBy !== undefined) teamRunner?.noteStopped(target.team, target.name)
 		const outcome = teammateOutcome(handle)
+		// Before the runner counts the turn, so the verdict reads the turn as it ended.
+		const shape = teammateShape(owned, handle)
 		threadBook.settle(target.name, outcome)
 		void threadScheduler?.settled(target.name, {
 			...outcome,
@@ -4041,7 +4071,7 @@ export async function createSubagentRuntime(
 		void (async () => {
 			const pending = parents.get(target.turnId)
 			const runtime = pending ? await pending.catch(() => undefined) : undefined
-			if (runtime) reportBackgroundCompletion(target.turnId, runtime, handle)
+			if (runtime) reportBackgroundCompletion(target.turnId, runtime, handle, shape)
 		})()
 	}
 	const teammateFailed = (owned: OwnedConversation, error: unknown): void => {

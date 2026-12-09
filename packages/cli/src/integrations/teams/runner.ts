@@ -101,7 +101,20 @@ export interface TurnOutcome {
 	readonly state: 'completed' | 'failed' | 'cancelled'
 	/** What the teammate said at the end of the turn, or why it failed. */
 	readonly text?: string
+	/** How many times the model answered in the turn: 1 is a reply with no tool call at all. */
+	readonly rounds?: number
 }
+
+/**
+ * What a teammate's turn amounted to, for the lead:
+ * - `answered`: it has an answer the lead has not been given yet.
+ * - `delivered`: its answer already reached the lead as a message, so nothing more is owed.
+ * - `waiting`: it only said it is ready (or nothing); it is idle with no answer to give.
+ * - `interrupted` / `failed`: the turn was cut short or broke.
+ */
+export type TurnVerdict = 'answered' | 'delivered' | 'waiting' | 'interrupted' | 'failed'
+
+const squash = (text: string): string => text.replace(/\s+/gu, ' ').trim()
 
 interface Tracked {
 	readonly lead: string
@@ -124,6 +137,10 @@ interface Tracked {
 	stopFired: boolean
 	/** What the member last told the lead in this turn (its summary, else the first words), or undefined. */
 	lastMessage: string | undefined
+	/** Everything the member sent the lead in this turn, whitespace squashed: what the lead already has. */
+	sentToLead: string[]
+	/** How many turns were started by someone (a resume); the first turn is the one the start itself began. */
+	resumes: number
 	/**
 	 * Does one piece of work and leaves the team when its turn ends: it works in a checkout of its own
 	 * that is kept or removed when the work ends, so it cannot be woken for more. Its name is given back.
@@ -446,6 +463,8 @@ export class TeamRunner {
 			hookKept: 0,
 			stopFired: false,
 			lastMessage: undefined,
+			sentToLead: [],
+			resumes: 0,
 			oneShot: false,
 		}
 		let byName = this.members.get(team)
@@ -494,7 +513,31 @@ export class TeamRunner {
 		tracked.timer = undefined
 		tracked.state = 'busy'
 		tracked.lastMessage = undefined
+		tracked.sentToLead = []
+		tracked.resumes += 1
 		this.changed()
+	}
+
+	/**
+	 * What the turn that just ended amounted to. It reads only what the turn left behind, so it gives the
+	 * same answer before and after {@link turnEnded}.
+	 */
+	verdict(team: string, name: string, outcome: TurnOutcome): TurnVerdict {
+		return this.verdictOf(this.find(team, name), outcome)
+	}
+
+	private verdictOf(tracked: Tracked | undefined, outcome: TurnOutcome): TurnVerdict {
+		if (outcome.state === 'failed') return 'failed'
+		if (outcome.state === 'cancelled') return 'interrupted'
+		// It spoke to the lead in this turn: the answer is already there, and what is left in the turn's
+		// last words is a wrap-up of it ("I sent that to the lead"), which the lead would repeat.
+		if (tracked && tracked.sentToLead.length > 0) return 'delivered'
+		if (squash(outcome.text ?? '') === '') return 'waiting'
+		// The turn the start itself began, ended after one reply with no tool call and no message: the
+		// member said it is ready, and nobody has given it anything to answer yet.
+		if (tracked && tracked.resumes === 0 && tracked.sentToLead.length === 0 && outcome.rounds === 1)
+			return 'waiting'
+		return 'answered'
 	}
 
 	/** Someone stopped this teammate's work for good: its turn end is a stop, not an idle. */
@@ -602,6 +645,7 @@ export class TeamRunner {
 		tracked.idleSince = this.now()
 		this.changed()
 		tracked.failedLast = outcome.state === 'failed'
+		const awaiting = this.verdictOf(tracked, outcome) === 'waiting'
 		const idleReason =
 			outcome.state === 'failed'
 				? 'failed'
@@ -615,6 +659,7 @@ export class TeamRunner {
 				kind: 'idle',
 				text: JSON.stringify({
 					idleReason,
+					...(awaiting ? { awaiting: true } : {}),
 					...(outcome.text ? { result: outcome.text.slice(0, IDLE_RESULT_CHARS) } : {}),
 					...(tracked.lastMessage ? { lastMessage: tracked.lastMessage } : {}),
 				}),
@@ -959,6 +1004,7 @@ export class TeamRunner {
 			if (from) {
 				const said = (input.summary ?? input.text).replace(/\s+/gu, ' ').trim()
 				from.lastMessage = said.length > 200 ? `${said.slice(0, 199)}…` : said
+				from.sentToLead.push(squash(input.text))
 			}
 			// Delivered by the host to the conversation as it is shown; the file keeps the record.
 			this.markRead(team, TEAM_LEAD_NAME, entry)
