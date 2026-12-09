@@ -935,10 +935,10 @@ export const HELD_OUTPUT_GRACE_MS = 1500
 // path in its own spelling, and turning that back into a Windows one is not done), so the
 // description does not promise it there: each call starts in the session folder.
 const CWD_CARRIED =
-	'The working directory persists between calls, but shell state does not. Keep it by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks, and never `cd` to the folder you are in. Never put `cd <folder> &&` before git: the compound asks for approval.'
+	'The working directory persists between calls, but shell state does not. Keep it by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks, and never `cd` to the folder you are in. A `cd <folder> &&` before git, a write or a build makes the call need approval.'
 
 const CWD_NOT_CARRIED =
-	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. Never put `cd <folder> &&` before git: the compound asks for approval."
+	"Each call starts in the session's working directory, so a `cd` lasts only within its own call, and shell state does not persist. Keep your working directory by using absolute paths, `workdir` or a folder flag (`git -C`, `--filter`), not `cd`; use `cd` only when the user asks. A `cd <folder> &&` before git, a write or a build makes the call need approval."
 
 const WAIT_POSIX = 'use monitor with an until-loop (`until <check>; do sleep 2; done`)'
 const WAIT_CMD =

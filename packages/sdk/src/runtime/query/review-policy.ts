@@ -25,6 +25,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { homedir } from 'node:os'
 import { dirname, parse } from 'node:path'
 
+import { cdCompoundWrite } from '../../authorization/cd-compound.js'
 import { allowRuleScope } from '../../authorization/gate.js'
 import { unknownProgramInLine } from '../../authorization/program.js'
 import { isPersonOnlyProtectedPath } from '../../authorization/protected-paths.js'
@@ -1393,6 +1394,16 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		)
 	}
 
+	/** Whether a shell call moves to another folder and then does more than read, in one line. */
+	const callIsCdCompound = (tc: ToolCallSummary): boolean => {
+		const tool = toolOf(tc.name)
+		const argument = tool?.commandArgument
+		if (tool === undefined || argument === undefined) return false
+		const line = (tc.input as Record<string, unknown> | null)?.[argument]
+		if (typeof line !== 'string') return false
+		return cdCompoundWrite(line, tool.commandDialect?.({ sandboxed: false }) ?? 'sh') !== undefined
+	}
+
 	/** What `accept-edits` approves without asking: edits, exempt reads and file commands inside the roots. */
 	const acceptEditsAllows = async (tc: ToolCallSummary, sessionId?: string): Promise<boolean> =>
 		!tc.authorization?.explicitReview &&
@@ -1458,6 +1469,10 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 		// scripts, a CI workflow) is read by the judge: nothing reads it again when the
 		// command that runs it comes.
 		if (writesToolingTrigger(tc)) return false
+		// A `cd` to another folder and then a change in one line: where the rest runs is
+		// decided by the move, so the judge reads the line even where `accept-edits`
+		// would approve its parts.
+		if (callIsCdCompound(tc)) return false
 		return acceptEditsAllows(isFileWrite(tc.name) ? { ...tc, isDestructive: false } : tc, sessionId)
 	}
 
@@ -1661,6 +1676,9 @@ export function createReviewHandler(options: ReviewPolicyOptions = {}): ResumeHa
 						transcript,
 						...(scripts.length > 0 ? { scripts } : {}),
 						...(gitStatus !== undefined ? { gitStatus } : {}),
+						...(tc.authorization?.askReason !== undefined
+							? { askReason: tc.authorization.askReason }
+							: {}),
 						...(registry ? { tools: registry } : {}),
 						...(context?.signal ? { signal: context.signal } : {}),
 					})

@@ -1228,7 +1228,7 @@ export function isReadOnlyCommandLine(
  * `CDPATH`, link or `..` is read; a `cd` that cannot be shown to stay is a
  * change of folder, as before.
  */
-function staysInFolder(
+export function staysInFolder(
 	argv: readonly string[],
 	start: string | undefined,
 	alreadyMoved: boolean,

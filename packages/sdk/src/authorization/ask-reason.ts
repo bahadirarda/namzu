@@ -14,6 +14,7 @@
 import type { ToolCallEscalation } from '../types/hitl/index.js'
 import type { ToolDefinition } from '../types/tool/index.js'
 
+import { cdCompoundReason, cdCompoundWrite } from './cd-compound.js'
 import { findDangerousCommand } from './dangerous-commands.js'
 import { executedText } from './rules.js'
 import { type ShellDialect, lexShellCommandLine } from './shell-lexer.js'
@@ -124,6 +125,10 @@ function commandShapeReason(
 		if (redirected !== undefined) return redirected
 		if ((foldedCd || heads.includes('cd')) && (heads.includes('git') || heads.includes('gh'))) {
 			return 'It changes folder and runs git in one line, so git is not read as read-only.'
+		}
+		if (!foldedCd) {
+			const found = cdCompoundWrite(line, dialect)
+			if (found !== undefined) return cdCompoundReason(found)
 		}
 	} catch {
 		return undefined

@@ -439,7 +439,7 @@ describe('classify routing', () => {
 			// what accept-edits approves: an edit, and file commands inside the roots
 			call('edit', { path: 'a.ts', old_string: 'a', new_string: 'b' }),
 			bash('mkdir -p out && touch out/a.txt'),
-			bash('cd src && cp a.ts b.ts'),
+			bash('cd src && ls'),
 			bash("sed -i 's/a/b/g' notes.txt"),
 		]
 		for (const c of never) {
@@ -459,6 +459,10 @@ describe('classify routing', () => {
 			bash('sed -f script.sed notes.txt'),
 			bash('npm install lodash'),
 			bash('mkdir a && git push'),
+			// a move to another folder, then a change, in one line
+			bash('cd src && cp a.ts b.ts'),
+			bash('cd src; touch a.ts'),
+			bash('cd src && echo x > a.ts'),
 			call(
 				'write',
 				{ path: 'a.ts', content: 'x' },
@@ -935,6 +939,20 @@ describe('the working tree before a destructive git command', () => {
 		await handler(review(bash('npm run build')), context)
 		expect(seen).toHaveLength(2)
 		expect(seen[1]).not.toHaveProperty('gitStatus')
+	})
+
+	it('hands the classifier the reason the call was sent for review', async () => {
+		const { handler, seen } = decide()
+		await handler(
+			review(
+				bash('cd packages/b && npm test', {
+					authorization: { decision: 'review', askReason: 'It moves to `packages/b` first.' },
+				}),
+			),
+		)
+		expect(seen[0]?.askReason).toBe('It moves to `packages/b` first.')
+		await handler(review(bash('npm run build')))
+		expect(seen[1]).not.toHaveProperty('askReason')
 	})
 
 	it('reviews as before when the status cannot be read', async () => {
