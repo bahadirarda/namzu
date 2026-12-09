@@ -118,7 +118,7 @@ describe('namzu auth status with the operating system store chosen', () => {
 		expect(storedIn).toMatch(/^(macOS Keychain|Secret Service|the operating system store)/u)
 		expect(storedIn).not.toContain(PATH)
 		const text = renderAuthStatus(rows, 100, { osStore: { problem: null } })
-		expect(text).toContain("operating system's secret store, as you chose")
+		expect(text).toContain("operating system's own store, as you chose")
 		expect(text).not.toContain('not encrypted')
 	})
 

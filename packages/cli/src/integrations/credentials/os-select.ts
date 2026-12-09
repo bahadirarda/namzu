@@ -14,8 +14,8 @@ import { createDpapiFileVault } from './dpapi-file-backend.js'
 import { createMacKeychainDriver } from './macos-keychain-driver.js'
 import { createOsVault } from './os-backend.js'
 import type { OsKeyDriver } from './os-store.js'
-import { createSecretServiceDriver } from './secret-service-driver.js'
 import { createUnavailableOsVault } from './os-unavailable-backend.js'
+import { createSecretServiceDriver } from './secret-service-driver.js'
 import type { CredentialVault } from './vault.js'
 
 /** The driver for a platform, or `null` when the platform has none in this build. */

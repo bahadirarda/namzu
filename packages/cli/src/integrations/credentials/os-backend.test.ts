@@ -14,7 +14,7 @@ import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { CredentialStoreError } from '../providers/credential-store.js'
 import { createMemoryVault } from './memory-backend.js'
 import { OS_VAULT_ACCOUNT, createOsVault, osVaultFilePath, osVaultService } from './os-backend.js'
-import { createUnsupportedOsVault, osDriverFor } from './os-select.js'
+import { openOsVault, osDriverFor } from './os-select.js'
 import type { OsStoreProblem } from './os-store.js'
 import { storedInSentence } from './vault.js'
 
@@ -305,11 +305,11 @@ describe('a platform with no OS store in this build', () => {
 	})
 
 	it('says so plainly, finds nothing and keeps nothing', () => {
-		const vault = createUnsupportedOsVault(createMemoryVault(), 'win32')
+		const vault = openOsVault(home, 'freebsd') as ReturnType<typeof open>
 		expect(vault.get('claude-sign-in')).toBeNull()
-		expect(vault.problem()).toMatch(/not available on this system \(win32\)/u)
+		expect(vault.problem()).toMatch(/not available on this platform \(freebsd\)/u)
 		expect(() => vault.put('claude-sign-in', claude('x'))).toThrow(
-			/did not fall back to a plain file/u,
+			/no plain file|Set NAMZU_CREDENTIAL_STORE=file/u,
 		)
 	})
 })

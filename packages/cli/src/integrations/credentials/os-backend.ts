@@ -13,7 +13,8 @@
  * finds nothing (the reason is kept for `problem()`), and a write throws `CredentialStoreError` in
  * plain words. Every write is read back and compared before it is reported kept.
  *
- * MCP server sign-ins keep their own files in this build; `mcp` is the vault that holds them.
+ * MCP server sign-ins are not held by the store: `mcp` is the vault that takes them. Production passes one
+ * that refuses, so `os` never leaves a plain file (the MCP sign-in store refuses first); tests pass a memory vault.
  */
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'

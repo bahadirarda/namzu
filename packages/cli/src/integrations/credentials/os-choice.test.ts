@@ -22,6 +22,7 @@ import {
 	readStoredSubscriptionCredential,
 	writeStoredSubscriptionCredential,
 } from './index.js'
+import { forgetOpenedOsVaults, openOsVault } from './os-select.js'
 
 const credential = { accessToken: 'a', refreshToken: 'r', expiresAt: 9_000, scopes: ['x'] }
 
@@ -42,9 +43,9 @@ const onPlatform = (name: NodeJS.Platform): (() => void) => {
 }
 
 describe('the os choice', () => {
-	it('off Windows says there is no store, writes nothing, and never a plain file', () => {
+	it('on another platform says there is no store, writes nothing, and never a plain file', () => {
 		vi.stubEnv(CREDENTIAL_STORE_ENV, 'os')
-		const restore = onPlatform('linux')
+		const restore = onPlatform('freebsd')
 		try {
 			expect(() => writeStoredSubscriptionCredential(credential, home)).toThrow(
 				CredentialStoreError,
@@ -138,5 +139,65 @@ describe('the os choice and MCP sign-ins', () => {
 			McpOAuthStoreError,
 		)
 		expect(existsSync(mcpOAuthPath(endpoint, home))).toBe(false)
+	})
+})
+
+describe('one os choice, one vault per platform', () => {
+	afterEach(() => forgetOpenedOsVaults())
+
+	it('selects Windows data protection on win32', () => {
+		expect(openOsVault(home, 'win32').backend).toBe('dpapi')
+	})
+
+	it('selects the operating system store on darwin and linux', () => {
+		expect(openOsVault(home, 'darwin').backend).toBe('os')
+		expect(openOsVault(home, 'linux').backend).toBe('os')
+		expect(openOsVault(home, 'darwin')).not.toBe(openOsVault(home, 'linux'))
+	})
+
+	it.each(['freebsd', 'sunos', 'aix'] as const)(
+		'refuses plainly on %s, with the one reason, and writes nothing',
+		(platform) => {
+			const vault = openOsVault(home, platform)
+			expect(vault.get('claude-sign-in')).toBeNull()
+			let reason: string | undefined
+			try {
+				vault.put('claude-sign-in', credential)
+			} catch (error) {
+				reason = (error as CredentialStoreError).reason
+				expect((error as Error).message).toContain(platform)
+			}
+			expect(reason).toBe('os-store-unavailable')
+			expect(existsSync(credentialsPath(home))).toBe(false)
+			expect(readdirSync(home)).toEqual([])
+		},
+	)
+
+	it.each(['darwin', 'linux'] as const)(
+		'refuses an MCP sign-in on %s through the vault, without a plain file',
+		(platform) => {
+			const vault = openOsVault(home, platform)
+			let reason: string | undefined
+			try {
+				vault.put(
+					'mcp-oauth',
+					{ version: 1, endpoint: 'https://mcp.example.test/mcp' },
+					'https://mcp.example.test/mcp',
+				)
+			} catch (error) {
+				reason = (error as CredentialStoreError).reason
+			}
+			expect(reason).toBe('os-store-unavailable')
+			expect(readdirSync(home)).toEqual([])
+		},
+	)
+
+	it('tells a person, in one sentence for every system, that nothing was kept', () => {
+		const sentence = reportStoreFailure(
+			new CredentialStoreError('x', { reason: 'os-store-unavailable' }),
+			{ sign: 'claude', folder: home },
+		)
+		expect(sentence).toMatch(/macOS and Linux/)
+		expect(sentence).toMatch(/Windows helper/)
 	})
 })
