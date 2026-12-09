@@ -4099,6 +4099,101 @@ describe('a running agent that messages the conversation', () => {
 	})
 })
 
+// A teammate's answer to the lead is the one message that must never vanish: the person sent a task and
+// is waiting to be told. An idle lead wakes for it; a lead in a turn gets it at the next request
+// boundary; and one that arrives for a conversation the person has since left is still shown.
+describe('a teammate that answers the lead', () => {
+	const answered = (parentSessionId: string) => ({
+		parentSessionId,
+		viewId: 'v1',
+		agentId: 'counter',
+		description: 'Count README lines',
+		taskId: 'task-1',
+		text: 'README.md has 23 lines.',
+		teammate: { team: 'team-test', name: 'counter' },
+	})
+
+	it('wakes an idle lead with the answer as a message from the teammate, not the person', async () => {
+		childMessageBridge.current = vi.fn()
+		activity.set([agent({ viewId: 'v1', agentId: 'counter', background: true })])
+		const turns: Message[][] = []
+		sendOverride.current = async function* (messages) {
+			turns.push([...messages])
+			yield { kind: 'delta', text: 'It has 23 lines.\n\n' }
+			yield { kind: 'done', stopReason: 'end_turn' }
+		}
+		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 110, rows: 28 })
+		mounted = screen
+		await waitUntil(screen, () => painted(screen).includes('model'), 'not ready')
+		childMessageBridge.onMessage?.(answered(childMessageBridge.scope!.sessionId))
+		await waitUntil(screen, () => turns.length === 1, 'the idle lead did not wake')
+		const last = turns[0]?.at(-1)
+		expect(last).toMatchObject({ role: 'user', source: { type: 'runtime-context' } })
+		const sent = JSON.stringify(last?.content)
+		expect(sent).toContain('Teammate counter')
+		expect(sent).toContain('not the person')
+		expect(sent).toContain('README.md has 23 lines.')
+		await waitUntil(screen, () => painted(screen).includes('It has 23 lines.'), 'lead told no one')
+	})
+
+	it('hands the answer to a lead that is in a turn at its next request boundary', async () => {
+		childMessageBridge.current = vi.fn()
+		activity.set([agent({ viewId: 'v1', agentId: 'counter', background: true })])
+		let advance!: () => void
+		const boundary = new Promise<void>((resolve) => {
+			advance = resolve
+		})
+		let started!: () => void
+		const running = new Promise<void>((resolve) => {
+			started = resolve
+		})
+		let drained!: () => void
+		const delivered = new Promise<void>((resolve) => {
+			drained = resolve
+		})
+		let context: readonly Message[] = []
+		sendOverride.current = async function* (_messages, opts) {
+			started()
+			yield { kind: 'delta', text: 'Waiting.' }
+			await boundary
+			context = opts?.inboundMessages?.() ?? []
+			drained()
+			yield { kind: 'done', stopReason: 'end_turn' }
+		}
+		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 110, rows: 28 })
+		mounted = screen
+		await waitUntil(screen, () => painted(screen).includes('model'), 'not ready')
+		await submit(screen, 'start')
+		await running
+		childMessageBridge.onMessage?.(answered(childMessageBridge.scope!.sessionId))
+		advance()
+		await delivered
+		expect(context).toHaveLength(1)
+		expect(JSON.stringify(context[0]?.content)).toContain('README.md has 23 lines.')
+	})
+
+	it('still shows the answer when the conversation it was for has been left, and does not hand it to the new one', async () => {
+		childMessageBridge.current = vi.fn()
+		activity.set([agent({ viewId: 'v1', agentId: 'counter', background: true })])
+		const turns: Message[][] = []
+		sendOverride.current = async function* (messages) {
+			turns.push([...messages])
+			yield { kind: 'done', stopReason: 'end_turn' }
+		}
+		const screen = await renderToScreen(<App ctx={ctx} />, { cols: 110, rows: 28 })
+		mounted = screen
+		await waitUntil(screen, () => painted(screen).includes('model'), 'not ready')
+		childMessageBridge.onMessage?.(answered('an-earlier-conversation'))
+		await waitUntil(
+			screen,
+			() => /› Message from @counter \(for an earlier conversation\)/u.test(painted(screen)),
+			'the answer left no row',
+		)
+		await screen.waitForRender()
+		expect(turns).toHaveLength(0)
+	})
+})
+
 describe('viewing an agent', () => {
 	/** A host that takes messages for children, the way the real session does. */
 	function allowMessages(

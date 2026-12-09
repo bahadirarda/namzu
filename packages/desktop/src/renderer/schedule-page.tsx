@@ -2,7 +2,7 @@ import { Dialog } from '@base-ui/react/dialog'
 import { Menu } from '@base-ui/react/menu'
 import { Tabs } from '@base-ui/react/tabs'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import type { DesktopApi } from '../shared/protocol.js'
+import type { DesktopApi, ScheduledRunOpening } from '../shared/protocol.js'
 import type {
 	ScheduleHistoryAnswer,
 	ScheduleJobDetailAnswer,
@@ -65,6 +65,7 @@ import {
 	NO_PROJECT_LABEL,
 	type ProjectScope,
 	jobsInScope,
+	runOpeningNotice,
 	scopeLabel,
 	validScope,
 } from './schedule-project.js'
@@ -146,7 +147,7 @@ export function SchedulePage({
 	/** Starts a conversation with the request already in the box, unsent. */
 	onCreateWithNamzu: (request?: string) => void
 	/** Opens a run's conversation; false when it is not one this window can open. */
-	onOpenSession: (sessionId: string, folder: string | undefined) => Promise<boolean>
+	onOpenSession: (sessionId: string, folder: string | undefined) => Promise<ScheduledRunOpening>
 }) {
 	const schedule = useSchedule(api, true)
 	const [openId, setOpenId] = useState<string>()
@@ -236,12 +237,9 @@ export function SchedulePage({
 		setConfirming(job)
 	}
 	const openRun = async (sessionId: string, folder: string | undefined) => {
-		const opened = await onOpenSession(sessionId, folder).catch(() => false)
-		if (opened) return
-		notify(
-			'This run’s conversation is kept with the task’s folder, which is not a project in this window. Add that folder as a project to open it.',
-			{ tone: 'warning' },
-		)
+		const opening = await onOpenSession(sessionId, folder).catch(() => undefined)
+		const said = runOpeningNotice(opening)
+		if (said) notify(said, { tone: 'warning' })
 	}
 
 	const scopedJobs = jobsInScope(jobs, projectRefs, activeScope)

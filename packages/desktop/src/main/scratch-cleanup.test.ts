@@ -16,6 +16,7 @@ import {
 	EMPTY_AFTER_MS,
 	NOTICE_AFTER_MS,
 	type ScratchDisk,
+	folderIn,
 	realScratchDisk,
 	sweepScratchFolders,
 } from './scratch-cleanup.js'
@@ -152,4 +153,25 @@ it('has no recursive removal in it at all', async () => {
 		'removeFile',
 		'writeMarker',
 	])
+})
+
+it('keeps an old empty folder a scheduled task works in, however its path is spelled', async () => {
+	const userData = await directory()
+	const now = Date.now()
+	const folder = await createScratchWorkspace(userData, new Date(now))
+	await aged(folder, now, EMPTY_AFTER_MS + DAY)
+	const spelled = `${folder.replace(/\\/g, '/')}/`
+	const kept = await sweepScratchFolders({
+		userData,
+		now,
+		inUse: folderIn([spelled], false),
+	})
+	expect(kept.removed).toEqual([])
+	expect(await exists(folder)).toBe(true)
+	// Without the task it is an ordinary old empty folder and goes.
+	const swept = await sweepScratchFolders({ userData, now, inUse: folderIn([], false) })
+	expect(swept.removed).toEqual([folder])
+	// Windows folds case.
+	expect(folderIn(['C:\\Users\\Ada\\Scratch'], true)('c:/users/ada/scratch/')).toBe(true)
+	expect(folderIn(['/Work/A'], false)('/work/a')).toBe(false)
 })

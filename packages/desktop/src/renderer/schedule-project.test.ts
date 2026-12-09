@@ -4,6 +4,7 @@ import {
 	jobsInScope,
 	normalizeFolder,
 	projectIdForFolder,
+	runOpeningNotice,
 	scopeLabel,
 	validScope,
 } from './schedule-project.js'
@@ -58,4 +59,18 @@ it('falls back to every project when the chosen one is gone, and names each scop
 	expect(scopeLabel('all', projects)).toBe('All projects')
 	expect(scopeLabel('none', projects)).toBe('No project')
 	expect(scopeLabel({ projectId: 'b' }, projects)).toBe('Beta')
+})
+
+it('tells nothing when a run opened, and says why plainly when it did not', () => {
+	const opened = { kind: 'opened' as const } as unknown as Parameters<typeof runOpeningNotice>[0]
+	expect(runOpeningNotice(opened)).toBeUndefined()
+	expect(runOpeningNotice({ kind: 'not-a-project', folder: '/work/a' })).toContain(
+		'Add that folder as a project',
+	)
+	for (const kind of ['folder-gone', 'not-found'] as const) {
+		const said = runOpeningNotice(kind === 'not-found' ? { kind } : { kind, folder: '/gone' })
+		expect(said).toContain('still shown with the task')
+		expect(said).not.toContain('Add that folder')
+	}
+	expect(runOpeningNotice(undefined)).toContain('still shown with the task')
 })

@@ -1,4 +1,8 @@
+import type { ScheduledRunOpening } from '../shared/protocol.js'
+import { normalizeFolder } from '../shared/schedule-folder.js'
 import type { ScheduleJobSummaryAnswer } from '../shared/schedule-protocol.js'
+
+export { normalizeFolder }
 
 /** A project as far as matching a task's folder goes. */
 export interface ScheduleProjectRef {
@@ -12,17 +16,6 @@ export type ProjectScope = 'all' | 'none' | { projectId: string }
 
 export const NO_PROJECT_LABEL = 'No project'
 export const ALL_PROJECTS_LABEL = 'All projects'
-
-/**
- * A folder written so two spellings of one place compare equal: forward slashes, no trailing
- * slash, and on a Windows path (a drive letter or a share) no difference in case.
- */
-export function normalizeFolder(path: string): string {
-	let text = path.trim().replace(/\\/g, '/')
-	while (text.length > 1 && text.endsWith('/') && !/^[a-z]:\/$/i.test(text))
-		text = text.slice(0, -1)
-	return /^([a-z]:\/|\/\/)/i.test(text) ? text.toLowerCase() : text
-}
 
 /** The project whose folder is this task's folder; a task with no folder has none. */
 export function projectIdForFolder(
@@ -69,4 +62,14 @@ export function scopeLabel(scope: ProjectScope, projects: readonly ScheduleProje
 	if (scope === 'all') return ALL_PROJECTS_LABEL
 	if (scope === 'none') return NO_PROJECT_LABEL
 	return projects.find((project) => project.id === scope.projectId)?.name ?? ALL_PROJECTS_LABEL
+}
+
+/** What to tell the person when a run's conversation did not open; `undefined` when it did. */
+export function runOpeningNotice(opening: ScheduledRunOpening | undefined): string | undefined {
+	if (opening?.kind === 'opened') return undefined
+	if (opening?.kind === 'not-a-project')
+		return 'This run’s conversation is kept with the task’s folder, which is not a project in this window. Add that folder as a project to open it.'
+	if (opening?.kind === 'folder-gone')
+		return 'The folder this task works in is not on this computer any more, so the run’s conversation can’t be opened. What the run answered is still shown with the task.'
+	return 'This run’s conversation is not kept any more. What the run answered is still shown with the task.'
 }

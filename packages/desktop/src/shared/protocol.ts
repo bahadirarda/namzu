@@ -444,6 +444,16 @@ export interface ConversationUnreadView {
 	ids: string[]
 	sequence: number
 }
+/** What opening a scheduled task's run came to. */
+export type ScheduledRunOpening =
+	| { kind: 'opened'; conversation: ConversationView; project: ProjectView }
+	/** The task works in a real folder that is not a project in this window. */
+	| { kind: 'not-a-project'; folder: string }
+	/** The task's folder is not on this computer any more. */
+	| { kind: 'folder-gone'; folder: string }
+	/** The folder is open but holds no conversation with that id, or no task has that run. */
+	| { kind: 'not-found' }
+
 export interface ConversationView {
 	canDeleteArchived?: boolean
 	id: string
@@ -1944,6 +1954,13 @@ export interface DesktopApi {
 	/** Adds a just-removed folder back (`token` came from the removal); a risky or broad one still asks. */
 	restoreProject?(token: string): Promise<ProjectView>
 	openChat?(): Promise<ProjectView>
+	/**
+	 * Opens the conversation of a scheduled task's run. A task made in a conversation that has no
+	 * project works in that conversation's own folder; this opens that folder as a chat, not as a
+	 * project. `folder` is the task's folder when the caller has it; only a folder a task of the
+	 * schedule really works in is opened.
+	 */
+	openScheduledRun?(sessionId: string, folder?: string): Promise<ScheduledRunOpening>
 	/**
 	 * Creates a project from the new-project form. Without a folder, Namzu makes one in
 	 * the default projects folder (`Documents/Namzu` unless Settings or `NAMZU_PROJECTS_DIR` say otherwise) named after the project; with one from `pickProjectFolder`, that folder is

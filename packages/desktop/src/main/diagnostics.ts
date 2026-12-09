@@ -293,6 +293,7 @@ const OPERATIONS = new Set([
 	'locateProject',
 	'restoreProject',
 	'openChat',
+	'openScheduledRun',
 	'createProject',
 	'pickProjectFolder',
 	'newProjectLocation',
