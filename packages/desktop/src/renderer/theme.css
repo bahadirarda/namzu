@@ -172,7 +172,7 @@
 	--sidebar-nest-inset: 2px;
 	--sidebar-nest-row-padding: 6px;
 	--sidebar-nest-line: color-mix(in srgb, var(--sidebar-border) 70%, transparent);
-	--frame-thread-space: 1px;
+	--frame-thread-space: 2px;
 	--frame-day-band: 22px;
 	--frame-day-before: 8px;
 	--frame-day-after: 2px;
