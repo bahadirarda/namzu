@@ -507,9 +507,12 @@ describe('no token is ever printed, logged, or put in a message', () => {
 		const state = new URL(login.url).searchParams.get('state') as string
 		await login.completeWithPastedCode(`${CODE}#${state}`)
 		const dir = dirname(credentialsPath(home))
-		const holders = readdirSync(dir).filter((name) =>
-			readFileSync(join(dir, name), 'utf8').includes(ACCESS),
-		)
+		const holders = readdirSync(dir, { withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => entry.name)
+			.filter((name) => readFileSync(join(dir, name), 'utf8').includes(ACCESS))
+		// The secrets folder (lock and temporary file) holds nothing once the write is done.
+		expect(readdirSync(join(dir, 'secrets'))).toEqual([])
 		expect(holders).toEqual(['credentials.json'])
 	})
 })

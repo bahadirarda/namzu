@@ -27,7 +27,11 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
-import { writeStoredSubscriptionCredential } from './credential-store.js'
+import {
+	credentialWorkFolder,
+	credentialsPath,
+	writeStoredSubscriptionCredential,
+} from './credential-store.js'
 import type { DetectedProvider } from './discover.js'
 import {
 	AUTHORIZE_URL,
@@ -39,6 +43,7 @@ import {
 import type { AgentOAuthCredential } from './keychain.js'
 import { clearPendingLogin, readPendingLogin, writePendingLogin } from './pending-login.js'
 import { PROVIDER_REGISTRY } from './registry.js'
+import { reportStoreFailure } from './store-failure.js'
 
 /** What a completed attempt produced. Never carries a secret in `reason`. */
 export type LoginOutcome =
@@ -380,7 +385,10 @@ async function exchange(
 		// what happened; the credential is dropped with the process.
 		return {
 			ok: false,
-			reason: `Signed in, but the credential could not be stored privately: ${err instanceof Error ? err.message : String(err)}`,
+			reason: reportStoreFailure(err, {
+				sign: 'claude',
+				folder: credentialWorkFolder(credentialsPath(options.home)),
+			}),
 		}
 	}
 	return { ok: true, credential, storedAt }

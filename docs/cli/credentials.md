@@ -312,12 +312,28 @@ privacy check before session startup. See [project and session state](project-st
 for the directory layout.
 
 A Microsoft 365 Copilot sign-in lives in the separate `secrets/m365-credential.json`, written the same way,
-so an older Namzu that rewrites `credentials.json` cannot erase it. The `secrets` folder is small on
-purpose: on Windows, proving a folder private changes its access list and Windows pushes that change
-through everything below it, which on a home with many sessions can outlast the ten seconds each helper
-is given. That proof therefore never runs over the whole home for this sign-in. The other stores in
-the home itself (`credentials.json`, `api-keys.json`, `gemini-api-key.json`) still prove the home,
-because an older Namzu reads them there.
+so an older Namzu that rewrites `credentials.json` cannot erase it.
+
+No credential store proves the Namzu home private on Windows. Proving a folder private changes its
+access list and Windows pushes that change through everything below it, which on a home with many
+sessions can outlast the ten seconds each helper is given. So every store works in the small `secrets`
+folder beside its file: the store lock and the temporary file are made there (the folder is proved
+private before anything opens in it), the temporary file is proved private empty and again once
+written, and the finished file is renamed to its old path (`credentials.json`, `api-keys.json`,
+`gemini-api-key.json`, `identity.json`, `user.json` stay where an older Namzu reads them). A rename on one
+volume keeps the file's own protected access list, and the file at its old path is proved private again
+on the file itself; if that proof fails the file is removed and the sign-in or key reports that it was not kept.
+A read proves the file itself, never its folder, so a file an older Namzu wrote (which inherits the home's
+list) is tightened in place the first time it is read. Because an older Namzu still locks
+`<file>.lock` in the home, a write takes that old lock first and the new one in `secrets` second, so an
+old and a new build never write the same file at once. The tool-server sign-ins (`mcp-oauth/`) are proved in
+their own folder, and the settings save narrows its own small folder; neither proves the home. On POSIX
+nothing else changes: the same `0600` files and a `0700` `secrets` folder.
+
+A sign-in (a subscription sign-in or Microsoft 365 Copilot) that was obtained but could not be stored says which
+kind of cause stopped it, in the terminal and in Desktop: Windows did not finish securing the folder in
+time, Windows would not confirm it is private, another account can open it, a sign-in is already being
+saved, or the file could not be written. The engine log keeps a fixed reason code beside it.
 
 A Google API key pasted into the provider picker lives in the separate
 `gemini-api-key.json` in that application home. It is created through the same
@@ -399,8 +415,8 @@ refers to the file or folder. The folder that holds the installation identity is
 identity file is created.
 Unsupported or malformed ACL entries cause refusal.
 
-The settings file `config.yaml` is not a credential file. On Windows Namzu narrows its folder and
-the new file to your account and proves it, but a folder that lists other accounts Namzu cannot
+The settings file `config.yaml` is not a credential file. On Windows Namzu narrows its small `secrets`
+folder, writes the new file there and renames it into place, and proves it, but a folder that lists other accounts Namzu cannot
 remove (a backup agent, a policy, a deny rule on changing permissions) no longer stops a setting
 from saving: the setting is written and the narrowing is skipped. When the file holds a literal key
 (a setting named like `apiKey`, `token`, `secret` or `password`, not a `${VAR}` reference) and the

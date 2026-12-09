@@ -9,9 +9,9 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { platform } from 'node:os'
-import { dirname } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
-import { restrictToOwner } from '../providers/credential-store.js'
+import { credentialWorkFolder, restrictToOwner } from '../providers/credential-store.js'
 
 /**
  * Publish a complete private JSON record only if its canonical name is absent.
@@ -24,10 +24,17 @@ import { restrictToOwner } from '../providers/credential-store.js'
 export function publishPrivateJsonIfAbsent(path: string, value: unknown): void {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
 	// Windows hands a new file the creator token's default list, which can name the
-	// Administrators group, when its folder has nothing to inherit. Make the folder
-	// private first, as the credential writers do, so the file inherits the current account only.
-	if (platform() === 'win32') restrictToOwner(dirname(path))
-	const candidate = `${path}.candidate.${randomUUID()}`
+	// Administrators group, when its folder has nothing to inherit. So the candidate is made in the
+	// small private `secrets` folder, which is proved, and linked to its name in the home: the
+	// file keeps its own private list. Never prove the home itself: Windows would rewrite the
+	// access list of everything below it, which can outlast the time the proof is given.
+	let workFolder = dirname(path)
+	if (platform() === 'win32') {
+		workFolder = credentialWorkFolder(path)
+		mkdirSync(workFolder, { recursive: true, mode: 0o700 })
+		restrictToOwner(workFolder)
+	}
+	const candidate = join(workFolder, `${basename(path)}.candidate.${randomUUID()}`)
 	const descriptor = openSync(candidate, 'wx', 0o600)
 	try {
 		try {

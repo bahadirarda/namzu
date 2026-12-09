@@ -53,7 +53,7 @@ describe('immutable JSON publication', () => {
 		expect(fs.readdirSync(home)).toEqual(['identity.json'])
 	})
 
-	it('makes the folder private before it creates the candidate file, on Windows', async () => {
+	it('makes the small secrets folder private, never the home, before it creates the candidate file, on Windows', async () => {
 		home = fs.mkdtempSync(join(tmpdir(), 'namzu-immutable-json-'))
 		const dir = join(home, 'state')
 		const path = join(dir, 'identity.json')
@@ -61,8 +61,8 @@ describe('immutable JSON publication', () => {
 		vi.mocked(os.platform).mockReturnValue('win32')
 		const order: string[] = []
 		vi.mocked(store.restrictToOwner).mockImplementation((target) => {
-			order.push(target === dir ? 'folder' : 'file')
-			if (target === dir) expect(fs.readdirSync(dir)).toEqual([])
+			order.push(target === join(dir, 'secrets') ? 'folder' : target === dir ? 'home' : 'file')
+			if (target === join(dir, 'secrets')) expect(fs.readdirSync(join(dir, 'secrets'))).toEqual([])
 		})
 
 		publishPrivateJsonIfAbsent(path, { id: 'x' })

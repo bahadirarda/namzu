@@ -28,7 +28,7 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { platform } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { backupStateFile } from '@namzu/sdk'
 import { Document, isMap, isScalar, parseDocument } from 'yaml'
 
@@ -383,19 +383,28 @@ export function writePrivateUserConfigWith(
 			throw new Error(`User config directory must be a real directory: ${parent}`)
 		}
 	}
-	// POSIX 0600 has no ACL meaning on Windows. Narrow the folder and the file where the machine
-	// lets us; where it does not, the setting is still saved (see restrictBestEffort).
+	// POSIX 0600 has no ACL meaning on Windows. On Windows the temporary file is made in the small
+	// `secrets` folder beside the settings (never in the Namzu home, which is large: making it
+	// private makes Windows rewrite the access list of everything below it, which outlasts this
+	// save's budget), and that folder is narrowed where the machine lets us; where it does not, the
+	// setting is still saved (see restrictBestEffort). A rename on one volume keeps the file's own list.
 	const deadline = Date.now() + ACL_SAVE_BUDGET_MS
+	const work = windows ? join(parent, 'secrets') : parent
+	if (windows) {
+		mkdirSync(work, { recursive: true, mode: 0o700 })
+		const entry = lstatSync(work)
+		if (entry.isSymbolicLink() || !entry.isDirectory()) {
+			throw new Error(`User config directory must be a real directory: ${work}`)
+		}
+	}
 	// A folder proved private earlier in this process, and still the same folder, needs no proof:
 	// that is every save after the first, and it starts no process.
-	const identity = windows ? folderIdentity(parent) : ''
-	const proven = windows && provenFolders.get(parent) === identity
-	let narrowed = windows
-		? proven || restrictBestEffort(io, parent, deadline, { key: parent })
-		: true
+	const identity = windows ? folderIdentity(work) : ''
+	const proven = windows && provenFolders.get(work) === identity
+	let narrowed = windows ? proven || restrictBestEffort(io, work, deadline, { key: work }) : true
 	// The settings as they were, kept in backups/ before they are replaced.
 	backupStateFile(file, { home: parent })
-	const temp = temporaryNameFor(file)
+	const temp = windows ? join(work, basename(temporaryNameFor(file))) : temporaryNameFor(file)
 	let fd: number | undefined
 	try {
 		fd = openSync(temp, 'wx', 0o600)
@@ -403,16 +412,19 @@ export function writePrivateUserConfigWith(
 		// proved once, when it is complete, the first time that folder is saved to. In any other
 		// folder (refused, or not proved) it is proved before and after it holds the settings.
 		if (!windows) io.restrict(temp)
-		else if (!narrowed)
-			narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
+		else if (!narrowed) narrowed = restrictBestEffort(io, temp, deadline, { key: work }) && narrowed
 		writeFileSync(fd, doc.toString())
 		fsyncSync(fd)
 		closeSync(fd)
 		fd = undefined
 		if (!windows) io.restrict(temp)
-		else if (!proven) narrowed = restrictBestEffort(io, temp, deadline, { key: parent }) && narrowed
-		if (windows && narrowed && !proven) provenFolders.set(parent, identity)
+		else if (!proven) narrowed = restrictBestEffort(io, temp, deadline, { key: work }) && narrowed
+		if (windows && narrowed && !proven) provenFolders.set(work, identity)
 		renameIntoPlace(io, temp, file)
+		// The first time a folder is saved to, the settings file itself is proved once it is in place
+		// (its own list, never the home's). Later saves into a folder proved already start no process.
+		if (windows && !proven && narrowed)
+			narrowed = restrictBestEffort(io, file, deadline, { key: work })
 		if (!narrowed) noteUnprotected(file, doc)
 	} catch (error) {
 		if (fd !== undefined) {
