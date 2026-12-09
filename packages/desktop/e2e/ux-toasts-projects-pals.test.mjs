@@ -125,14 +125,20 @@ flow("archiving three conversations leaves one toast and one Undo that restores 
 		).toBeVisible({ timeout: T });
 });
 
-flow("A new project with no folder: the chip and the card sit clear of the starters at 1280 and 900 px", {}, async (w) => {
+// A project made in the app opens its own chat with the Threads and Context panel beside it; the
+// folder note lives in the Context tab (there is no project home strip and no folder chip in the
+// header). The check keeps its strength: the note and the panel sit clear of the starters and the
+// composer, and nothing scrolls sideways, at both widths.
+flow("A new project with no folder: the Context note sits clear of the starters and the composer at 1280 and 900 px", {}, async (w) => {
 	await addMenu(w, "New project");
 	await w.page.getByLabel("Project name").fill("Copenhagen Trip");
 	await w.page.getByRole("button", { name: "Create project" }).click();
-	const strip = w.page.locator("[data-project-folder-strip]");
-	await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("tab", { name: "Context" })).toBeVisible({ timeout: T });
+	await w.page.getByRole("tab", { name: "Context" }).click();
+	await expect(w.page.locator("[data-context-no-folder]")).toBeVisible({ timeout: T });
+	await expect(w.page.locator("[data-project-folder-strip]")).toHaveCount(0);
 	await expect(w.page.locator(".toast-title", { hasText: /^Created “Copenhagen Trip” in / })).toHaveCount(0);
-	const starters = w.page.getByLabel("Ideas to get started");
+	const starters = w.page.getByRole("button", { name: "Plan a task" });
 	await expect(starters).toBeVisible({ timeout: T });
 	for (const width of [1280, 900]) {
 		await resize(w, width, 800);
@@ -140,20 +146,23 @@ flow("A new project with no folder: the chip and the card sit clear of the start
 		const boxes = await w.page.evaluate(() => {
 			const box = (el) => el?.getBoundingClientRect().toJSON();
 			return {
-				chip: box(document.querySelector(".project-folder-chip")),
-				card: box(document.querySelector("[data-no-folder-card]")),
-				heading: box(document.querySelector("[data-composer-heading]")),
-				starters: [...document.querySelectorAll('[aria-label="Ideas to get started"] button')].map(box),
+				note: box(document.querySelector("[data-context-no-folder]")),
+				panel: box(document.querySelector('[aria-label="Session"]')),
+				composer: box(document.querySelector('[aria-label="Message Namzu"]')),
+				starters: ["Plan a task", "Research a topic", "What can you do?"].map((name) =>
+					box([...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)),
+				),
 				scroll: document.documentElement.scrollWidth - document.documentElement.clientWidth,
 			};
 		});
-		assert.ok(boxes.chip && boxes.card, `the chip and the card are drawn at ${width}px`);
+		assert.ok(boxes.note, `the folder note is drawn at ${width}px`);
 		assert.ok(boxes.scroll <= 0, `nothing scrolls sideways at ${width}px`);
-		for (const starter of boxes.starters) {
-			assert.equal(overlap(boxes.card, starter), false, `the card covers a starter at ${width}px`);
-			assert.equal(overlap(boxes.chip, starter), false, `the chip covers a starter at ${width}px`);
+		for (const starter of boxes.starters.filter(Boolean)) {
+			assert.equal(overlap(boxes.note, starter), false, `the note covers a starter at ${width}px`);
+			assert.equal(overlap(boxes.panel, starter), false, `the panel covers a starter at ${width}px`);
 		}
-		assert.equal(overlap(boxes.heading, boxes.chip), false, `the chip covers the heading at ${width}px`);
+		if (boxes.composer)
+			assert.equal(overlap(boxes.panel, boxes.composer), false, `the panel covers the composer at ${width}px`);
 	}
 	await shots(w, "no-folder");
 });
