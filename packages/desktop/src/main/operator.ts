@@ -11385,6 +11385,9 @@ export class Operator {
 			return null
 		if (detail !== undefined && detail !== 'summary' && detail !== 'full')
 			throw new Error('Invalid context request.')
+		// After a restart a conversation is shown before the engine holds it again; its old engine id is not
+		// known to this connection, so it is attached first, as every other read of a conversation does.
+		if (session.needsLoad) await this.reattach(session)
 		const client = session.client
 		const runtimeSessionId = session.runtimeSessionId
 		const result = await client.request(

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_MOVE_SHOTS, "research/move-to-project");
@@ -41,7 +41,7 @@ async function audit(w, tag) {
 	assert.deepEqual(found, [], tag);
 }
 
-const rowIn = (scope, title) => scope.locator("li[data-thread-item]").filter({ hasText: title });
+const rowIn = (scope, title) => scope.locator(CONVERSATION_ITEM).filter({ hasText: title });
 
 test("Move to project: one, several, a running reply, and a restart", { timeout: 900000 }, async () => {
 	const w = await createWorld({ rules: RULES, tabs: "hidden", env: { SHELL: "/bin/sh" } });
@@ -55,7 +55,7 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		for (const [i, name] of ["alpha chat", "beta chat", "gamma chat"].entries()) {
 			if (i > 0) await page.getByRole("button", { name: "New conversation" }).first().click();
 			await send(w, name);
-			await expect(page.locator("li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
+			await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(i + 1, { timeout: T });
 		}
 		const other = join(w.root, "second-folder");
 		mkdirSync(join(other, ".git"), { recursive: true });
@@ -63,9 +63,9 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		const second = page.locator("[data-project-group]").filter({ hasText: "second-folder" });
 		await expect(second).toHaveCount(1, { timeout: T });
 		await send(w, "delta chat");
-		await expect(second.locator("li[data-thread-item]")).toHaveCount(1, { timeout: T });
+		await expect(second.locator(CONVERSATION_ITEM)).toHaveCount(1, { timeout: T });
 		const mine = page.locator("[data-project-group]").filter({ hasNotText: "second-folder" }).first();
-		await expect(mine.locator("li[data-thread-item]")).toHaveCount(3, { timeout: T });
+		await expect(mine.locator(CONVERSATION_ITEM)).toHaveCount(3, { timeout: T });
 
 		// One conversation, from its menu. The picker names where it is now and leaves that place out.
 		await rowIn(mine, "alpha chat").locator(".sidebar-conversation-button").click({ button: "right" });
@@ -91,9 +91,9 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await dialog.getByRole("button", { name: "Move", exact: true }).click();
 		await expect(page.getByText("Moved to second-folder.")).toBeVisible({ timeout: T });
 		await picture(page, { path: join(shots, "4-moved-notice-1280.png") });
-		await expect(second.locator("li[data-thread-item]")).toHaveCount(2, { timeout: T });
+		await expect(second.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
 		await expect(rowIn(second, "alpha chat")).toHaveCount(1);
-		await expect(mine.locator("li[data-thread-item]")).toHaveCount(2, { timeout: T });
+		await expect(mine.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
 
 		// The moved conversation still reads: its history came along.
 		await rowIn(second, "alpha chat").locator(".sidebar-conversation-button").click();
@@ -113,14 +113,14 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await dialog.getByRole("button", { name: "second-folder" }).click();
 		await expect(page.getByText("2 conversations moved to second-folder.")).toBeVisible({ timeout: T });
 		await expect(dialog).toHaveCount(0);
-		await expect(second.locator("li[data-thread-item]")).toHaveCount(4, { timeout: T });
+		await expect(second.locator(CONVERSATION_ITEM)).toHaveCount(4, { timeout: T });
 		await picture(page, { path: join(shots, "7-moved-several-1280.png") });
 
 		// A reply that is still running stays where it is: the menu says to wait, and a batch names it.
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await send(w, "slow reply chat");
 		await expect(page.getByRole("button", { name: "Stop" }).first()).toBeVisible({ timeout: T });
-		const running = page.locator("li[data-thread-item]").filter({ hasText: "slow reply chat" });
+		const running = page.locator(CONVERSATION_ITEM).filter({ hasText: "slow reply chat" });
 		await running.locator(".sidebar-conversation-button").click({ button: "right" });
 		const blocked = page.getByRole("menuitem", { name: "Move to project…" });
 		await expect(blocked).toHaveAttribute("aria-disabled", "true");

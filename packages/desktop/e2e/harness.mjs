@@ -241,6 +241,13 @@ export async function relaunch(world) {
  * or the file's own folder variable (for example ENGINE_SHOTS) is set, which turns them on for that run.
  * A picture a test reads or asserts on, or the failure picture, never goes through here.
  */
+/**
+ * A conversation's row in the sidebar. The project's pinned Overview row (on by default) is also an
+ * `li[data-thread-item]`, but it has no age, no hover actions and is not a conversation, so a flow that
+ * counts or measures conversations leaves it out.
+ */
+export const CONVERSATION_ITEM = "li[data-thread-item]:not(.sidebar-overview-list *)";
+
 export const picturesOn = () => process.env.NAMZU_E2E_PICTURES === "1";
 
 /** The folder a file's pictures go to: its own variable when set (which also turns pictures on), else the default. */
