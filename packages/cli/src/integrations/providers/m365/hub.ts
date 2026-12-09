@@ -210,19 +210,19 @@ export async function* runHubTurn(
 				}
 				return
 			}
-			if (signalled.kind === 'idle') throw networkError()
+			if (signalled.kind === 'idle') throw networkError(!sent)
 			if (signalled.kind === 'closed') {
 				if (stopping) return
 				if (!handshaken) {
 					throw signalled.refused && !opened ? connectionRefusedError() : networkError()
 				}
-				if (!ended) throw networkError()
+				if (!ended) throw networkError(!sent)
 				return
 			}
 			if (!handshaken) {
 				// The first frame is the handshake answer, whatever it looks like; an error in it ends the turn.
 				const answer = recordOf(signalled.frame)
-				if (answer && typeof answer.error === 'string') throw networkError()
+				if (answer && typeof answer.error === 'string') throw networkError(!sent)
 				handshaken = true
 				socket.send(turnPayload(buildTurnFrames(turn, options.client)))
 				sent = true
@@ -269,10 +269,10 @@ export async function* runHubTurn(
 						}
 						return
 					}
-					if (!ended) throw networkError()
+					if (!ended) throw networkError(!sent)
 					return
 				case 7:
-					if (!ended) throw networkError()
+					if (!ended) throw networkError(!sent)
 					return
 				default:
 					break

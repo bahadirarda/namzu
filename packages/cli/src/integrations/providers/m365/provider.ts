@@ -313,7 +313,7 @@ export class M365Provider implements LLMProvider {
 				else if (event.type === 'delta' && streamLive) yield emit(event.text, false)
 				else if (event.type === 'end') end = event.end
 			}
-			if (!end) throw networkError()
+			if (!end) throw networkError(false)
 			return end
 		}
 

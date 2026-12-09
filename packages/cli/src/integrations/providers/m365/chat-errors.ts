@@ -128,13 +128,14 @@ export function lullError(code: string, text: string): ProviderRequestError {
 }
 
 /** The one failure the kernel may retry: nothing was sent. */
-export function networkError(): ProviderRequestError {
+export function networkError(retryable = true): ProviderRequestError {
 	return new ProviderRequestError({
 		kind: 'network',
 		providerId: M365_PROVIDER_ID,
 		providerCode: 'm365_unreachable',
 		detail: UNREACHABLE_TEXT,
-		shouldRetry: true,
+		// Once the message went out, a retry would send it again and spend a counted message.
+		shouldRetry: retryable,
 	})
 }
 

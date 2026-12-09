@@ -198,8 +198,10 @@ describe('one turn on one socket', () => {
 			kind: 'network',
 		})
 		hub.script({ frames: [f.update(f.snapshot('m1', 'half'))] })
+		// The message went out, so a retry would send it again and spend a counted message.
 		await expect(collect(runHubTurn(turnOf(), { origin: hub.origin }))).rejects.toMatchObject({
 			kind: 'network',
+			shouldRetry: false,
 		})
 	})
 
@@ -272,13 +274,13 @@ describe('the quiet socket', () => {
 		)
 		const settled = run.then(
 			() => 'resolved',
-			(error: { kind?: string }) => error.kind,
+			(error: { kind?: string; shouldRetry?: boolean }) => `${error.kind}:${error.shouldRetry}`,
 		)
 		onOpen()
 		onMessage('{}\u001e')
 		await vi.advanceTimersByTimeAsync(999)
 		expect(sent.length).toBe(2)
 		await vi.advanceTimersByTimeAsync(2)
-		await expect(settled).resolves.toBe('network')
+		await expect(settled).resolves.toBe('network:false')
 	})
 })
