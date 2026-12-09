@@ -162,11 +162,12 @@
 .project-icon-button {
 	display: inline-grid;
 	place-items: center;
+	flex: none;
 	width: 1.75rem;
 	height: 1.75rem;
-	border: 0;
+	border: 1px solid var(--border);
 	border-radius: var(--dialog-button-radius);
-	background: none;
+	background: var(--surface);
 	cursor: pointer;
 }
 .project-icon-button:hover {

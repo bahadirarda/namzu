@@ -28,9 +28,13 @@
 	gap: 18px;
 }
 .new-project-mark {
-	width: 28px;
-	height: 28px;
-	color: var(--muted-foreground);
+	display: inline-grid;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-card);
+	background: var(--surface);
 }
 .new-project-heading {
 	margin: 0;

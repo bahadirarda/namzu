@@ -5,6 +5,7 @@ import {
 	Folder,
 	Globe,
 	Heart,
+	Layers,
 	Leaf,
 	type LucideIcon,
 	Rocket,
@@ -20,6 +21,7 @@ import {
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 
 const GLYPHS: Record<ProjectIcon['name'], LucideIcon> = {
+	project: Layers,
 	folder: Folder,
 	code: Code,
 	book: BookOpen,
@@ -42,11 +44,26 @@ export const PROJECT_ICON_CSS: Record<ProjectIcon['color'], string> = {
 	purple: '#8e4ec6',
 	pink: '#d6409f',
 }
-export const DEFAULT_PROJECT_ICON: ProjectIcon = { name: 'folder', color: 'gray' }
+/** What a folder's own row and a project without a chosen icon fall back to, by kind. */
+export const DEFAULT_FOLDER_ICON: ProjectIcon = { name: 'folder', color: 'gray' }
+export const DEFAULT_PROJECT_ICON: ProjectIcon = { name: 'project', color: 'blue' }
 
-/** A project's icon, drawn in its colour; the default is the plain grey folder. */
-export function ProjectIconGlyph({ icon, size = 18 }: { icon?: ProjectIcon; size?: number }) {
-	const value = icon ?? DEFAULT_PROJECT_ICON
+/** The icon a record shows when it chose none: a project is not a folder, so it gets its own. */
+export function defaultIconFor(kind: 'project' | 'folder' | undefined): ProjectIcon {
+	return kind === 'project' ? DEFAULT_PROJECT_ICON : DEFAULT_FOLDER_ICON
+}
+
+/** A project's icon, drawn in its colour; with none chosen, the default for its kind. */
+export function ProjectIconGlyph({
+	icon,
+	kind = 'project',
+	size = 18,
+}: {
+	icon?: ProjectIcon
+	kind?: 'project' | 'folder'
+	size?: number
+}) {
+	const value = icon ?? defaultIconFor(kind)
 	const Glyph = GLYPHS[value.name]
 	return <Glyph aria-hidden="true" size={size} color={PROJECT_ICON_CSS[value.color]} />
 }
@@ -54,17 +71,26 @@ export function ProjectIconGlyph({ icon, size = 18 }: { icon?: ProjectIcon; size
 /** The icon button beside the project's name: a popup of icons and colours, saved on each pick. */
 export function ProjectIconPicker({
 	icon,
+	kind = 'project',
 	onChange,
 }: {
 	icon?: ProjectIcon
+	kind?: 'project' | 'folder'
 	onChange(icon: ProjectIcon): void
 }) {
 	const [open, setOpen] = useState(false)
-	const value = icon ?? DEFAULT_PROJECT_ICON
+	const value = icon ?? defaultIconFor(kind)
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
 			<PopoverTrigger
-				render={<button type="button" className="project-icon-button" aria-label="Project icon" />}
+				render={
+					<button
+						type="button"
+						className="project-icon-button"
+						aria-label="Project icon"
+						title="Choose an icon and colour"
+					/>
+				}
 			>
 				<ProjectIconGlyph icon={value} />
 			</PopoverTrigger>

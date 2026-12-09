@@ -515,7 +515,11 @@ export function Sidebar({
 										data-sidebar-project-tile
 										aria-hidden="true"
 									>
-										<ProjectIconGlyph icon={projectIcons?.get(project.id)} size={16} />
+										<ProjectIconGlyph
+											icon={projectIcons?.get(project.id)}
+											kind="project"
+											size={16}
+										/>
 									</span>
 								) : (
 									<span className="sidebar-project-folder" aria-hidden="true">
