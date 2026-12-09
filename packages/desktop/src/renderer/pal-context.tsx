@@ -103,6 +103,18 @@ const statusLabels: Record<PalContextProps['status'], string> = {
 	offline: 'Unavailable',
 }
 
+/**
+ * The leading slot of the status line. It is always there, with the spinner in it only while the
+ * Pal works, so the words stay put when the spinner comes and goes and never touch it.
+ */
+function StatusMark({ working }: { working: boolean }) {
+	return (
+		<span className="pal-status-mark" aria-hidden="true">
+			{working && <LoaderCircleIcon className="pal-context-loading" />}
+		</span>
+	)
+}
+
 /** What the Pal is doing, in the words its profile card uses. */
 export function palStatusLabel(status: PalContextProps['status']): string {
 	return statusLabels[status]
@@ -216,18 +228,19 @@ function PalContextBody({
 								onClick={onPause}
 							>
 								<span className="pal-status-rest" aria-hidden="true">
-									{status === 'working' && <LoaderCircleIcon className="pal-context-loading" />}
+									<StatusMark working={status === 'working'} />
 									<span>{statusLabels[status]}</span>
 								</span>
 								<span className="pal-status-hover" aria-hidden="true">
+									<StatusMark working={false} />
 									<span>{pauseLabel}</span>
 								</span>
 							</Button>
 						</>
 					) : (
 						<output className="pal-context-status" aria-live="polite">
-							{status === 'working' && <LoaderCircleIcon className="pal-context-loading" />}
-							{statusLabels[status]}
+							<StatusMark working={status === 'working'} />
+							<span>{statusLabels[status]}</span>
 						</output>
 					)}
 				</div>

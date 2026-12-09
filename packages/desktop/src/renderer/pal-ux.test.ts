@@ -47,8 +47,12 @@ it('makes the computer status the quiet action: status at rest, action on hover'
 	expect(html).toMatch(
 		/<button\b[^>]*class="[^"]*pal-status-action[^"]*"[^>]*aria-label="Start Işık"[^>]*>/,
 	)
-	expect(html).toMatch(/pal-status-rest[^>]*><span>Offline<\/span>/)
-	expect(html).toMatch(/pal-status-hover[^>]*><span>Start Işık<\/span>/)
+	expect(html).toMatch(
+		/pal-status-rest[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Offline<\/span>/,
+	)
+	expect(html).toMatch(
+		/pal-status-hover[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Start Işık<\/span>/,
+	)
 	expect(html).toMatch(/<output[^>]*sr-only[^>]*>Offline<\/output>/)
 	// No visible outline button.
 	expect(html).not.toMatch(/<button\b[^>]*variant="outline"/)
@@ -61,8 +65,12 @@ it('reads Stop computer on hover for a connected computer', () => {
 		computer: { ...base.computer, status: 'ready' },
 		onStopComputer: () => {},
 	})
-	expect(html).toMatch(/pal-status-rest[^>]*><span>Connected<\/span>/)
-	expect(html).toMatch(/pal-status-hover[^>]*><span>Stop computer<\/span>/)
+	expect(html).toMatch(
+		/pal-status-rest[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Connected<\/span>/,
+	)
+	expect(html).toMatch(
+		/pal-status-hover[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Stop computer<\/span>/,
+	)
 })
 
 it('says Starting while the computer starts and offers no second Start', () => {
@@ -75,14 +83,22 @@ it('shows Paused at rest and Resume in the same place for a paused Pal', () => {
 	const html = card({ pal: { ...pal, paused: true }, status: 'paused' })
 	expect(html).toMatch(/<output[^>]*sr-only[^>]*>Paused<\/output>/)
 	expect(html).toMatch(/<button\b[^>]*aria-label="Resume Işık"/)
-	expect(html).toMatch(/pal-status-rest[^>]*><span>Paused<\/span>/)
-	expect(html).toMatch(/pal-status-hover[^>]*><span>Resume Işık<\/span>/)
+	expect(html).toMatch(
+		/pal-status-rest[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Paused<\/span>/,
+	)
+	expect(html).toMatch(
+		/pal-status-hover[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Resume Işık<\/span>/,
+	)
 })
 
 it('shows the status at rest and Pause on hover, with no visible Pause button', () => {
 	const html = card({})
-	expect(html).toMatch(/pal-status-rest[^>]*><span>Ready to chat<\/span>/)
-	expect(html).toMatch(/pal-status-hover[^>]*><span>Pause Işık<\/span>/)
+	expect(html).toMatch(
+		/pal-status-rest[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Ready to chat<\/span>/,
+	)
+	expect(html).toMatch(
+		/pal-status-hover[^>]*>(?:<span class="pal-status-mark"[^>]*>(?:<svg[\s\S]*?<\/svg>)?<\/span>)?<span>Pause Işık<\/span>/,
+	)
 	expect(html).not.toContain('pal-pause-action')
 	expect(html).not.toMatch(/>Pause<\/button>/)
 })
@@ -99,7 +115,9 @@ it('disables the status action while the Pal is busy and keeps the hover swap of
 
 it('is a plain status with no action when the Pal cannot be paused', () => {
 	const html = card({ onPause: undefined })
-	expect(html).toMatch(/<output[^>]*pal-context-status[^>]*>Ready to chat<\/output>/)
+	expect(html).toMatch(
+		/<output[^>]*pal-context-status[^>]*><span class="pal-status-mark"[^>]*><\/span><span>Ready to chat<\/span><\/output>/,
+	)
 	expect(html).not.toContain('Pause Işık')
 })
 
@@ -280,4 +298,17 @@ it('keeps a quoted name together so its number never wraps away', () => {
 	expect(keepQuotedTogether('You already have a Pal called “Işık”. Try “Işık 2”.')).toBe(
 		'You already have a Pal called “Işık”. Try “Işık\u00a02”.',
 	)
+})
+
+it('keeps a gap between the spinner and the status words, in a slot that is always there', () => {
+	const working = card({ status: 'working' })
+	const idle = card({ status: 'idle' })
+	// The slot is in the markup whether or not the Pal works, so the words do not move.
+	expect(working).toMatch(/pal-status-mark[^>]*><svg[^>]*pal-context-loading/)
+	expect(idle).toMatch(/pal-status-mark[^>]*><\/span>/)
+	expect(idle).not.toContain('pal-context-loading')
+	const css = readFileSync(new URL('./pal-context.css', import.meta.url), 'utf8')
+	expect(css).toMatch(/--pal-status-gap: 8px/)
+	expect(css).toMatch(/\.pal-status-rest,\s*\.pal-status-hover \{[^}]*gap: var\(--pal-status-gap\)/)
+	expect(css).toMatch(/\.pal-status-mark \{[^}]*align-items: center/)
 })
