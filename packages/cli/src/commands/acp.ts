@@ -2311,7 +2311,10 @@ export function createCliAcpRuntime(
 				// A turn the app starts because background commands ended carries their end notices, as
 				// the same words the terminal's model reads, and nothing the person typed.
 				const jobWake = prompt === WORK_WAKE_PREFIX
-				const wakeMail = (record.leadNews ?? []).map((entry) => entry.text).join('\n\n')
+				// The reports this wake carries are fixed here; one that arrives while the turn is being
+				// prepared is not marked as told, so it waits for the next turn.
+				const wakeMailEntries = jobWake ? [...(record.leadNews ?? [])] : []
+				const wakeMail = wakeMailEntries.map((entry) => entry.text).join('\n\n')
 				const jobWoken = jobWake
 					? [record.session.monitors?.peek().text, wakeMail].filter(Boolean).join('\n\n') ||
 						undefined
@@ -2428,7 +2431,9 @@ export function createCliAcpRuntime(
 					...[...(record.workflowNews?.values() ?? [])],
 				]
 				const toldRuns = [...(record.workflowNews?.keys() ?? [])]
-				const toldMail = new Set((record.leadNews ?? []).map((entry) => entry.id))
+				const toldMail = new Set(
+					(jobWake ? wakeMailEntries : (record.leadNews ?? [])).map((entry) => entry.id),
+				)
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
 				if (record.conversations)
