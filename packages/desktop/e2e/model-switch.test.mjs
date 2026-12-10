@@ -148,7 +148,12 @@ flow(
 		assert.equal(luna.model, "gpt-6-luna");
 		assert.equal(lastUser(luna), "now continue on luna");
 		assert.match(history(luna), /user.*assistant\+calls,tool.*assistant.*user/, "the whole history went along, calls paired");
-		assert.doesNotMatch(JSON.stringify(luna.messages), /signature|thinking|redacted/, "Claude's signed reasoning stayed behind");
+		// The host's own system prompt may say the word "thinking" in prose; what must not travel is the history.
+		assert.doesNotMatch(
+			JSON.stringify(luna.messages.filter((m) => m.role !== "system")),
+			/signature|thinking|redacted/,
+			"Claude's signed reasoning stayed behind",
+		);
 		await shot(w, "a-2-luna-answered");
 
 		await chooseModel(w, "Anthropic (Claude)", "claude-sonnet-5-5");
