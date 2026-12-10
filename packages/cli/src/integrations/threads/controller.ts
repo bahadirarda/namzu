@@ -126,7 +126,9 @@ export function savedThreadViews(
 		.map((entry) =>
 			viewOf(
 				entry,
-				entry.status === 'running' || entry.status === 'waiting-limit'
+				entry.status === 'running' ||
+					entry.status === 'waiting-limit' ||
+					(entry.status === 'queued' && entry.waitReason === 'overview')
 					? 'interrupted'
 					: entry.status === 'queued'
 						? 'queued'

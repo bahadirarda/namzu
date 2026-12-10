@@ -1190,6 +1190,25 @@ export function createCliAcpRuntime(
 			]
 		})
 	}
+	/** Whether the conversation's project has a thread at work or waiting to go on: closing the engine cuts it short. */
+	const workingThreadsOf = (session: {
+		subagents?: { getSnapshot(): readonly { viewId: string; status: string; replayed?: boolean }[] }
+		threadFields?(viewId: string): ThreadRowFields | undefined
+		threadsWithoutConversation?(): readonly { status: string; threadFields: ThreadRowFields }[]
+	}): boolean =>
+		(session.subagents?.getSnapshot() ?? []).some(
+			(child) =>
+				!child.replayed &&
+				child.status === 'running' &&
+				session.threadFields?.(child.viewId) !== undefined,
+		) ||
+		(session.threadsWithoutConversation?.() ?? []).some(
+			(row) =>
+				row.status !== 'completed' &&
+				row.status !== 'failed' &&
+				row.status !== 'cancelled' &&
+				!row.threadFields.paused,
+		)
 	const contextTracker = createContextTracker()
 	// What was read from disk for the context panel, until the next turn or shortening ends.
 	const contextReads = new Map<
@@ -3654,6 +3673,10 @@ export function createCliAcpRuntime(
 				const existing = records.get(sessionId)
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
+				if (existing && workingThreadsOf(existing.session))
+					throw new Error(
+						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+					)
 				if (existing) {
 					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
 					records.delete(sessionId)
@@ -3710,6 +3733,10 @@ export function createCliAcpRuntime(
 				if (autoIsActive(sessionId, bootstrapCtx.config, false)) return
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
+				if (existing && workingThreadsOf(existing.session))
+					throw new Error(
+						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+					)
 				if (existing) {
 					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
 					records.delete(sessionId)

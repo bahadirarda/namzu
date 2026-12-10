@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { THREAD_ONLY_PREFIX, threadOnlyRow, threadRowFields, viewOf } from './controller.js'
+import {
+	THREAD_ONLY_PREFIX,
+	savedThreadViews,
+	threadOnlyRow,
+	threadRowFields,
+	viewOf,
+} from './controller.js'
 import type { ThreadEntry } from './scheduler.js'
 
 const entry = (patch: Partial<ThreadEntry> = {}): ThreadEntry => ({
@@ -79,5 +85,25 @@ describe('a thread with no conversation in this process', () => {
 		const row = threadOnlyRow(queued, viewOf(queued, 'queued', 'Waiting for a to finish'))
 		expect(row.status).toBe('queued')
 		expect(row.completedAt).toBeUndefined()
+	})
+})
+
+describe('the saved threads read before the engine is open', () => {
+	it('read a thread that was running, waiting for a limit or held for the Overview as interrupted, as a reload does', () => {
+		const views = savedThreadViews(
+			[
+				entry({ name: 'a', status: 'running' }),
+				entry({ name: 'b', status: 'waiting-limit' }),
+				entry({ name: 'c', status: 'queued', waitReason: 'overview' }),
+				entry({ name: 'd', status: 'queued', waitReason: 'limit' }),
+			],
+			'p1',
+		)
+		expect(views.map((view) => `${view.name}:${view.state}`)).toEqual([
+			'a:interrupted',
+			'b:interrupted',
+			'c:interrupted',
+			'd:queued',
+		])
 	})
 })
