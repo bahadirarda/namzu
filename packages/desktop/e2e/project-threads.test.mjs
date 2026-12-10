@@ -178,14 +178,15 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await expect(context.locator("[data-context-no-folder]")).toContainText("Give access to a folder when threads should change code");
 		await shot(w, "4-context-no-folder");
 
-		// Mockup 3: a folder given from the tab, with the same consent, shows in the list and in the header chip.
+		// Mockup 3: a folder given from the tab, with the same consent, shows in the list.
 		await pick(w, field);
 		await context.getByRole("button", { name: "Give access to a folder" }).click();
 		const consent = w.page.getByRole("dialog", { name: "Give this project access to a folder?" });
 		await expect(consent).toBeVisible({ timeout: T });
 		await consent.getByRole("button", { name: "Give access" }).click();
 		await expect(context.locator(".context-folders")).toContainText("field", { timeout: T });
-		await expect(w.page.locator("[data-overview-folder-chip]")).toContainText("field", { timeout: T });
+		// The header of a project has no folder chip: the folder shows in this tab's list alone.
+		assert.equal(await w.page.locator("[data-overview-folder-chip]").count(), 0);
 		await expect(context.locator("[data-context-no-folder]")).toHaveCount(0);
 		await shot(w, "5-context-folder");
 
