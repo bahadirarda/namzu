@@ -10,6 +10,12 @@ import { CONVERSATION_ITEM, createWorld, dispose, expect, launch, relaunch, send
 
 const T = 60000;
 const RULES = [{ match: /chat/, steps: [{ text: "Noted." }] }];
+// A conversation is only saved once its reply is: the test waits for each reply to finish, so a restart
+// never lands inside a first turn.
+const replied = async (w) => {
+	await expect(w.page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
+	await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
+};
 const config = (w, text) => {
 	mkdirSync(w.home, { recursive: true });
 	writeFileSync(join(w.home, "config.yaml"), text);
@@ -34,9 +40,11 @@ test("a project's older conversations stay reachable next to its chat, also afte
 		await expect(group).toContainText("Garden", { timeout: T });
 		await expect(page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 		await send(w, "alpha chat");
+		await replied(w);
 		await expect(group.locator(CONVERSATION_ITEM)).toHaveCount(1, { timeout: T });
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await send(w, "beta chat");
+		await replied(w);
 		await expect(group.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
 
 		// The Overview is turned on: the project now opens on its chat, and both conversations remain.

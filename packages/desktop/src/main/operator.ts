@@ -523,6 +523,12 @@ interface ConversationRecord {
 	}
 	needsLoad?: boolean
 	needsHistory?: boolean
+	/**
+	 * The app holds this conversation as sent, but the engine wrote nothing for it: the window was
+	 * closed before the first turn reached the log. It reopens as an empty conversation of the same
+	 * project instead of failing to open.
+	 */
+	unjournaled?: boolean
 	historyRead?: {
 		client: RuntimeClient
 		runtimeId: string
@@ -7217,13 +7223,31 @@ export class Operator {
 		)
 			return await pending.promise
 		const promise = (async () => {
-			const history = (await client.request('namzu/conversations/history', {
-				sessionId: runtimeId,
-			})) as {
+			let history: {
 				messages: ChatMessage[]
 				partial: boolean
 				work?: HistoryWorkSnapshot
 				usage?: unknown
+			}
+			try {
+				history = (await client.request('namzu/conversations/history', {
+					sessionId: runtimeId,
+				})) as typeof history
+			} catch (error) {
+				// A first turn cut off before the engine wrote anything leaves no log to read. What the
+				// app already shows stays, and the conversation continues in a fresh engine session.
+				if (
+					!(
+						session.hasPrompted &&
+						error instanceof Error &&
+						error.message.includes('does not belong to this project')
+					)
+				)
+					throw error
+				assertCurrent()
+				session.unjournaled = true
+				session.needsHistory = false
+				return
 			}
 			assertCurrent()
 			if (
@@ -7371,8 +7395,8 @@ export class Operator {
 				throw new ExpectedHostAnswer('The connection changed while reopening this conversation.')
 		}
 		const operation = (async () => {
-			if (session.hasPrompted) {
-				await this.restoreConversationHistory(session)
+			if (session.hasPrompted) await this.restoreConversationHistory(session)
+			if (session.hasPrompted && !session.unjournaled) {
 				stillOwned()
 				try {
 					await client.request('session/load', {
@@ -7400,6 +7424,7 @@ export class Operator {
 					session.runtimeSessionId = result.sessionId
 					this.backgroundWork.invalidate(session.view.id)
 					session.replacement = { client, id: result.sessionId }
+					session.unjournaled = undefined
 				}
 				if (session.view.palId)
 					await client.request('namzu/pals/conversations/claim', {

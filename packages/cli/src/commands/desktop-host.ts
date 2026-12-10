@@ -881,6 +881,9 @@ function historyWork(
 		}
 		let status: HistoryToolView['status'] = 'interrupted'
 		let presentation: ToolCallView | undefined
+		// A finished call that never had a label saved (a tool with no readable field) is still shown
+		// by its name: that is how the call was made, not a loss, so it does not mark the snapshot partial.
+		let neverLabelled = false
 		let facts: ToolFacts | undefined
 		let durationMs: number | undefined
 		if (
@@ -890,12 +893,14 @@ function historyWork(
 		) {
 			status = latest.skipped === true ? 'skipped' : latest.isError ? 'failed' : 'completed'
 			// A truncated output blocks the result view only; the saved label never held output.
-			if (latest.skipped === undefined)
-				presentation = historyPresentation(
+			if (latest.skipped === undefined) {
+				const kept =
 					latest.outputTruncated === true
 						? latest.savedPresentation
-						: (latest.presentation ?? latest.savedPresentation),
-				)
+						: (latest.presentation ?? latest.savedPresentation)
+				presentation = historyPresentation(kept)
+				neverLabelled = kept === undefined
+			}
 			if (presentation?.kind === 'generic' && presentation.outcome === 'cancelled') {
 				if (latest.isError) status = 'cancelled'
 				else presentation = undefined
@@ -928,7 +933,7 @@ function historyWork(
 				})
 			}
 		}
-		if (!presentation) partial = true
+		if (!presentation && !neverLabelled) partial = true
 		tools.push({
 			turnId: latest.turnId,
 			toolUseId: latest.toolUseId,

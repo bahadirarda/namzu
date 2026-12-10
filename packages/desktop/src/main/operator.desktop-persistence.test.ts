@@ -12,6 +12,7 @@ const owners: Operator[] = []
 const directories: string[] = []
 afterEach(async () => {
 	vi.restoreAllMocks()
+	vi.unstubAllEnvs()
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
@@ -134,6 +135,43 @@ it('loads a saved durable runtime directly even when the recent catalogue no lon
 		calls.filter((item) => item.method === 'session/new' || item.method === 'session/prompt'),
 	).toEqual([])
 	expect(owner.draft(view.id)).toBe('Future unsent message')
+})
+
+it('reopens a conversation whose first turn the engine never wrote, as a fresh engine session with no error', async () => {
+	vi.stubEnv('FIXTURE_HISTORY_MODE', 'unjournaled')
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'cut-off-project'
+	const view = {
+		id: 'cut-off-ui-session',
+		projectId,
+		title: 'beta chat',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [
+			{
+				view,
+				runtimeSessionId: 'never-written-runtime',
+				hasPrompted: true,
+				draft: 'Unsent follow-up',
+			},
+		],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = operator(root, log)
+	await owner.openProject(process.cwd())
+	await owner.openConversation(projectId, view.id)
+	await owner.readyConversation(projectId, view.id)
+	const calls = await requests(log)
+	// The history read found nothing to read; the engine is given a session of its own instead of a load.
+	expect(calls.some((item) => item.method === 'namzu/conversations/history')).toBe(true)
+	expect(calls.some((item) => item.method === 'session/load')).toBe(false)
+	expect(calls.some((item) => item.method === 'session/new')).toBe(true)
+	expect((await owner.listConversations(projectId)).map((row) => row.id)).toContain(view.id)
 })
 
 it('restores two independent blank pane drafts and their attachment identities under the same stable project', async () => {
@@ -388,7 +426,9 @@ it('seeds the context ring of a reopened conversation from the figure the log ho
 	new DesktopConversationStore(root).write({
 		version: 1,
 		projects: [{ id: projectId, path: process.cwd() }],
-		conversations: [{ view, runtimeSessionId: 'usage-runtime', hasPrompted: true, draft: '' }],
+		conversations: [
+			{ view, runtimeSessionId: 'usage-runtime', hasPrompted: true, draft: 'Unsent follow-up' },
+		],
 		projectDrafts: [],
 		attachments: [],
 	})

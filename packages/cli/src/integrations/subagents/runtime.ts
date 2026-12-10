@@ -950,6 +950,10 @@ export async function createSubagentRuntime(
 		throw new Error('Ephemeral delegation cannot use persistent session paths.')
 	}
 	const childMessageListeners = new Set<(message: SubagentMessage) => void>()
+	// What a teammate or thread said to the lead while nothing was attached to hear it. The lead is a
+	// live session whatever a window shows, so the message waits here for the next listener instead of
+	// being refused or lost.
+	const unheardChildMessages: SubagentMessage[] = []
 	const backgroundCompletionListeners = new Set<(completion: SubagentCompletion) => void>()
 	// A team's members run under a turn of their own, so that a wake that nobody asked for (mail from
 	// another teammate, a task that became ready) is not tied to a lead turn that has long ended. It
@@ -3621,6 +3625,11 @@ export async function createSubagentRuntime(
 		readOnly: true,
 		destructive: false,
 		concurrencySafe: true,
+		presentCall: () => ({
+			kind: 'generic',
+			presentation: 'activity',
+			label: 'Message to the main conversation',
+		}),
 		async execute(input, context) {
 			context.abortSignal.throwIfAborted()
 			const { to, message } = input as { to: string; message: string }
@@ -4097,17 +4106,23 @@ export async function createSubagentRuntime(
 		const target = found?.owned.teammate
 		if (!found || !target) return
 		const shown = activity.getSnapshot().find((entry) => entry.viewId === found.viewId)
+		const message: SubagentMessage = {
+			parentSessionId: target.lead,
+			viewId: found.viewId,
+			agentId: from,
+			description: summary,
+			...(shown?.taskId ? { taskId: shown.taskId } : {}),
+			text,
+			teammate: { team, name: from },
+		}
+		if (childMessageListeners.size === 0) {
+			unheardChildMessages.push(message)
+			if (unheardChildMessages.length > 500) unheardChildMessages.shift()
+			return
+		}
 		for (const listener of [...childMessageListeners]) {
 			try {
-				listener({
-					parentSessionId: target.lead,
-					viewId: found.viewId,
-					agentId: from,
-					description: summary,
-					...(shown?.taskId ? { taskId: shown.taskId } : {}),
-					text,
-					teammate: { team, name: from },
-				})
+				listener(message)
 			} catch {
 				// One listener failing must not hide the message from the rest.
 			}
@@ -4964,6 +4979,19 @@ export async function createSubagentRuntime(
 		readOnly: true,
 		destructive: false,
 		concurrencySafe: true,
+		// The arguments are names and prose: the saved label says who it went to.
+		presentCall: (input) => {
+			const to =
+				typeof (input as { to?: unknown })?.to === 'string'
+					? (input as { to: string }).to.trim()
+					: ''
+			const toLead = ['lead', 'main', 'team-lead'].includes(to.toLowerCase())
+			return {
+				kind: 'generic',
+				presentation: 'activity',
+				label: toLead ? 'Message to the lead' : to ? `Message to ${to.slice(0, 80)}` : 'Message',
+			}
+		},
 		async execute(args, context) {
 			context.abortSignal.throwIfAborted()
 			const { to, message, summary } = args as { to: string; message: string; summary?: string }
@@ -4979,10 +5007,6 @@ export async function createSubagentRuntime(
 					'Not sent. You cannot use send_message here: you are not a teammate of a running team, or you were stopped.',
 				)
 			const toLead = ['lead', 'main', 'team-lead'].includes(to.trim().toLowerCase())
-			if (toLead && childMessageListeners.size === 0)
-				return refuse(
-					"Not sent. Nothing is showing the lead's conversation, so a message to it would not arrive.",
-				)
 			try {
 				await teamRunner.send({
 					leadSessionId: self.lead,
@@ -5179,6 +5203,14 @@ export async function createSubagentRuntime(
 	return {
 		onChildMessage(listener) {
 			childMessageListeners.add(listener)
+			// What was said while nothing listened goes to the first one that attaches, once.
+			for (const message of unheardChildMessages.splice(0)) {
+				try {
+					listener(message)
+				} catch {
+					// A listener failing must not lose the rest.
+				}
+			}
 			return () => {
 				childMessageListeners.delete(listener)
 			}

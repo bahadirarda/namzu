@@ -162,6 +162,7 @@ import { readRunModel } from '../schedule/store/run-model.js'
 import { SKILLS_HOST_COMMAND } from '../skills/save-card.js'
 import { buildSaveSkillTool } from '../skills/save.js'
 import { type TerminalHost, createTerminalHost } from '../terminal/host.js'
+import { childMessageNotice } from '../tui/agent-transcript-rows.js'
 import {
 	type AgentSession,
 	type SendOptions,
@@ -409,6 +410,7 @@ type AcpLiveSession = Pick<
 	| 'stopThreadNamed'
 	| 'setThreadPaused'
 	| 'messageSubagent'
+	| 'onSubagentMessage'
 	| 'subagents'
 	| 'workflows'
 	| 'monitors'
@@ -559,6 +561,10 @@ interface AcpRuntimeRecord {
 	workflowRecovery?: Promise<void>
 	/** Stops the listener that tells the app about background commands that ended. */
 	stopJobNews?: () => void
+	/** What threads and teammates said to this conversation, kept until a turn has had it. */
+	leadNews?: Array<{ readonly id: number; readonly text: string }>
+	/** Stops the listener that collects them. */
+	stopLeadNews?: () => void
 	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
@@ -1986,6 +1992,22 @@ export function createCliAcpRuntime(
 						if (jobNews.wakes() && !closed && records.get(sessionId) === record)
 							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
 					})
+				// A thread's or teammate's message to the lead belongs to this conversation, whatever the
+				// window shows: kept for the next turn, and an idle conversation is told to start one.
+				if (record.session.onSubagentMessage) {
+					const mail: NonNullable<AcpRuntimeRecord['leadNews']> = []
+					let mailNumber = 0
+					record.leadNews = mail
+					record.stopLeadNews = record.session.onSubagentMessage((message) => {
+						mail.push({ id: ++mailNumber, text: childMessageNotice(message) })
+						if (
+							!closed &&
+							records.get(sessionId) === record &&
+							runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
+						)
+							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+					})
+				}
 				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
 					record.workflowRecovery = recoverable
 						.recoverUnfinished()
@@ -2289,7 +2311,11 @@ export function createCliAcpRuntime(
 				// A turn the app starts because background commands ended carries their end notices, as
 				// the same words the terminal's model reads, and nothing the person typed.
 				const jobWake = prompt === WORK_WAKE_PREFIX
-				const jobWoken = jobWake ? record.session.monitors?.peek().text : undefined
+				const wakeMail = (record.leadNews ?? []).map((entry) => entry.text).join('\n\n')
+				const jobWoken = jobWake
+					? [record.session.monitors?.peek().text, wakeMail].filter(Boolean).join('\n\n') ||
+						undefined
+					: undefined
 				if (jobWake && !jobWoken) throw new Error('Nothing new to report.')
 				const woken =
 					jobWoken ??
@@ -2395,11 +2421,14 @@ export function createCliAcpRuntime(
 				const hostNotes = [
 					// The text a wake turn carries as its message is not said twice.
 					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
+					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
+					...(jobWake ? [] : (record.leadNews ?? []).map((entry) => entry.text)),
 					...orphans.map((notice) => notice.text),
 					// A run that ended while the model was busy, told with this turn.
 					...[...(record.workflowNews?.values() ?? [])],
 				]
 				const toldRuns = [...(record.workflowNews?.keys() ?? [])]
+				const toldMail = new Set((record.leadNews ?? []).map((entry) => entry.id))
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
 				if (record.conversations)
@@ -2512,6 +2541,9 @@ export function createCliAcpRuntime(
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
 				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
+				if (stopReason === 'end_turn' && record.leadNews)
+					for (let at = record.leadNews.length - 1; at >= 0; at--)
+						if (toldMail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
 				if (stopReason === 'end_turn' && orphans.length > 0 && record.orphanNotices === orphans) {
 					record.orphanNotices = undefined
 					void record.session.workflows
@@ -2539,6 +2571,14 @@ export function createCliAcpRuntime(
 						jobWakeSettled &&
 						!signal.aborted &&
 						record.session.monitors?.wakes()
+					)
+						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+					// A thread's message that arrived in the tail of this turn, which it did not carry.
+					else if (
+						record.leadNews?.length &&
+						jobWakeSettled &&
+						!signal.aborted &&
+						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
 					)
 						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
 				}
@@ -3551,6 +3591,7 @@ export function createCliAcpRuntime(
 					try {
 						existing.stopProjectMcpReview?.()
 						existing.stopJobNews?.()
+						existing.stopLeadNews?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -3606,6 +3647,7 @@ export function createCliAcpRuntime(
 					try {
 						existing.stopProjectMcpReview?.()
 						existing.stopJobNews?.()
+						existing.stopLeadNews?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -3781,6 +3823,7 @@ export function createCliAcpRuntime(
 					try {
 						record.stopProjectMcpReview?.()
 						record.stopJobNews?.()
+						record.stopLeadNews?.()
 						await record.session.close()
 					} finally {
 						if (record.conversations) closeSessions(record.conversations)
