@@ -135,8 +135,9 @@ test("a project with no folder: created by name, chat in it, still there after a
 		await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden", { timeout: T });
 		assert.equal(records(w).projects.length, 1);
 		assert.equal(records(w).projects[0].id, made[0].id, "the project kept its id");
-		// Its conversation is listed under it and opens with its history.
-		await w.page.getByRole("button", { name: /^hello garden/ }).first().click();
+		// Its conversation is listed under it, named after the project (the project's own chat keeps the
+		// project's name), and opens with its history.
+		await w.page.locator("[data-project-group]").first().locator("li[data-thread-item]").first().getByRole("button").click();
 		await expect(w.page.getByText("Hello from the garden.", { exact: true })).toBeVisible({ timeout: T });
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 		await expect(w.page.locator("[data-project-folder-strip]").getByRole("button", { name: "No folder yet" })).toBeVisible({
