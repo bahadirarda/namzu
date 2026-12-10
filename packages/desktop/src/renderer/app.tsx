@@ -1437,12 +1437,13 @@ export function App({
 	)
 	usePollThreadCounts(api, overviews, overviewOn)
 	// An Overview opens with its panel showing, once for each conversation; closing it is remembered.
-	// A window too narrow for a column would draw the panel over the chat, so there it stays closed
-	// until the person opens it.
+	// A workspace too narrow for a docked column (a window with the sidebar open counts only what is left
+	// of it) would draw the panel as a card over the chat, so there it stays closed until the person opens it.
 	const panelShownFor = useRef(new Set<string>())
 	useEffect(() => {
 		if (!overviewHere || !sessionId || panelShownFor.current.has(sessionId)) return
-		if (!overviewPanelFits(window.innerWidth)) return
+		const workspace = document.querySelector('.workspace')?.clientWidth
+		if (!overviewPanelFits(workspace || window.innerWidth)) return
 		panelShownFor.current.add(sessionId)
 		setSessionPanelOpen(true)
 	}, [overviewHere, sessionId, setSessionPanelOpen])
