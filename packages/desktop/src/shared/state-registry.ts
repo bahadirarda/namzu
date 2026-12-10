@@ -65,6 +65,13 @@ export const STATE_KEYS: readonly StateKeyDef[] = [
 		restore: 'always',
 	},
 	{
+		id: 'ui.overview.on',
+		scope: 'app',
+		match: { exact: 'namzu.overview.on' },
+		maxBytes: 8,
+		restore: 'always',
+	},
+	{
 		id: 'ui.surface',
 		scope: 'app',
 		match: { exact: 'namzu.surface' },

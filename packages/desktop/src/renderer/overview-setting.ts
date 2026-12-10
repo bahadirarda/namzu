@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { ConfigSettingsView } from '../shared/config-settings-protocol.js'
 import type { ConversationView, DesktopApi } from '../shared/protocol.js'
+import { viewState } from './view-state.js'
 
 /** The setting's path in the engine's config file: "Project overview and threads" under Projects. */
 export const OVERVIEW_PATH = 'coordinator.enabled'
@@ -25,7 +26,7 @@ const STORED_KEY = 'namzu.overview.on'
  */
 function storedOn(): boolean {
 	try {
-		return globalThis.localStorage?.getItem(STORED_KEY) !== 'false'
+		return viewState.getItem(STORED_KEY) !== 'false'
 	} catch {
 		return true
 	}
@@ -56,7 +57,7 @@ export function setOverviewOn(next: boolean): void {
 	const knownBefore = known
 	known = true
 	try {
-		globalThis.localStorage?.setItem(STORED_KEY, String(next))
+		viewState.setItem(STORED_KEY, String(next))
 	} catch {
 		// Not remembered: the next start assumes the default.
 	}

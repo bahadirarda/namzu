@@ -68,17 +68,19 @@ describe('the Overview row of a project', () => {
 
 describe('what the window assumes before the settings are read', () => {
 	afterEach(() => {
-		vi.unstubAllGlobals()
+		vi.doUnmock('./view-state.js')
 		vi.resetModules()
 	})
 	const fresh = async (stored: Record<string, string>) => {
 		vi.resetModules()
-		vi.stubGlobal('localStorage', {
-			getItem: (key: string) => stored[key] ?? null,
-			setItem: (key: string, value: string) => {
-				stored[key] = value
+		vi.doMock('./view-state.js', () => ({
+			viewState: {
+				getItem: (key: string) => stored[key] ?? null,
+				setItem: (key: string, value: string) => {
+					stored[key] = value
+				},
 			},
-		})
+		}))
 		return await import('./overview-setting.js')
 	}
 
