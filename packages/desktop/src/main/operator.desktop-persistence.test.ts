@@ -174,6 +174,37 @@ it('reopens a conversation whose first turn the engine never wrote, as a fresh e
 	expect((await owner.listConversations(projectId)).map((row) => row.id)).toContain(view.id)
 })
 
+it('does not reopen a conversation that had a reply and lost its journal as a fresh session', async () => {
+	vi.stubEnv('FIXTURE_HISTORY_MODE', 'unjournaled')
+	const root = await directory()
+	const log = join(root, 'requests.ndjson')
+	const projectId = 'gone-project'
+	const view = {
+		id: 'gone-ui-session',
+		projectId,
+		title: 'alpha chat',
+		updatedAt: '2026-10-04T00:00:00.000Z',
+		replied: true as const,
+	}
+	new DesktopConversationStore(root).write({
+		version: 1,
+		projects: [{ id: projectId, path: process.cwd() }],
+		conversations: [{ view, runtimeSessionId: 'deleted-runtime', hasPrompted: true, draft: '' }],
+		projectDrafts: [],
+		attachments: [],
+	})
+	const owner = operator(root, log)
+	await owner.openProject(process.cwd())
+	await expect(
+		(async () => {
+			await owner.openConversation(projectId, view.id)
+			await owner.readyConversation(projectId, view.id)
+		})(),
+	).rejects.toThrow('does not belong to this project')
+	const calls = await requests(log)
+	expect(calls.some((item) => item.method === 'session/new')).toBe(false)
+})
+
 it('restores two independent blank pane drafts and their attachment identities under the same stable project', async () => {
 	const root = await directory()
 	const log = join(root, 'requests.ndjson')

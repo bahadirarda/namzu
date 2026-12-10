@@ -7235,10 +7235,13 @@ export class Operator {
 				})) as typeof history
 			} catch (error) {
 				// A first turn cut off before the engine wrote anything leaves no log to read. What the
-				// app already shows stays, and the conversation continues in a fresh engine session.
+				// app already shows stays, and the conversation continues in a fresh engine session. A
+				// conversation that already had a reply and has lost its journal is gone, not cut off: the
+				// error reaches the window, which closes the tab.
 				if (
 					!(
 						session.hasPrompted &&
+						!session.view.replied &&
 						error instanceof Error &&
 						error.message.includes('does not belong to this project')
 					)
