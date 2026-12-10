@@ -351,6 +351,7 @@ import type { PendingActions } from './pending-tail.js'
 import { plainError, plainErrorText } from './plain-error.js'
 import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT } from './plugin-create.js'
 import type { PluginFilter } from './plugins-view-model.js'
+import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
 	emptyProjectConversation,
@@ -1436,9 +1437,12 @@ export function App({
 	)
 	usePollThreadCounts(api, overviews, overviewOn)
 	// An Overview opens with its panel showing, once for each conversation; closing it is remembered.
+	// A window too narrow for a column would draw the panel over the chat, so there it stays closed
+	// until the person opens it.
 	const panelShownFor = useRef(new Set<string>())
 	useEffect(() => {
 		if (!overviewHere || !sessionId || panelShownFor.current.has(sessionId)) return
+		if (!overviewPanelFits(window.innerWidth)) return
 		panelShownFor.current.add(sessionId)
 		setSessionPanelOpen(true)
 	}, [overviewHere, sessionId, setSessionPanelOpen])
