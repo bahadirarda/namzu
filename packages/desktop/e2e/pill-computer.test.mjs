@@ -190,7 +190,7 @@ flow(
 		await appCard(w).getByRole("button", { name: "Deny" }).click();
 		await expect.poll(() => pill.evaluate(() => window.__withoutQuestion), { timeout: T }).toBeGreaterThan(0);
 		// The refusal is the person's: the call row says it was declined, not that it failed.
-		await expect(w.page.getByText("Declined computer use").first()).toBeVisible({ timeout: T });
+		await expect(w.page.getByText("Declined using the screen").first()).toBeVisible({ timeout: T });
 	},
 );
 

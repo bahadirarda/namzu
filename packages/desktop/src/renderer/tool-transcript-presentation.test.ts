@@ -721,6 +721,13 @@ describe('plain row titles', () => {
 			'present_file',
 		)
 		expect(toolTranscriptPresentation(declined, key)?.label).toBe('Declined showing a file')
+		const screen = result(
+			start({ kind: 'generic', label: 'x' }, 'computer_use'),
+			{ kind: 'generic', label: 'x', declined: {} },
+			'failed',
+			'computer_use',
+		)
+		expect(toolTranscriptPresentation(screen, key)?.label).toBe('Declined using the screen')
 		const unknown = result(
 			start({ kind: 'generic', label: 'x' }, 'mcp__a__b'),
 			{ kind: 'generic', label: 'x', declined: {} },

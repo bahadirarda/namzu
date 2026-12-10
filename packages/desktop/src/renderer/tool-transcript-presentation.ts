@@ -1004,6 +1004,7 @@ const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
 		'Read earlier messages',
 	],
 	browser: ['using the browser', 'Using the browser', 'Used the browser'],
+	computer_use: ['using the screen', 'Using the screen', 'Used the screen'],
 	browser_act: ['using the browser', 'Using the browser', 'Used the browser'],
 }
 
