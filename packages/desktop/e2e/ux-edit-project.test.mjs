@@ -41,7 +41,8 @@ const shot = async (w, name) => {
 
 async function openEdit(w) {
 	const group = w.page.locator("[data-project-group]").first();
-	await group.hover();
+	// The actions button shows while the pointer is on the heading row; the group also holds the Overview and conversation rows below it.
+	await group.locator(".sidebar-project-heading").hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const dialog = w.page.getByRole("dialog", { name: "Edit project" });

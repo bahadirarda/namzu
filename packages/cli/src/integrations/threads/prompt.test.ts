@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { OVERVIEW_RULES, overviewPrompt, threadBrief } from './prompt.js'
+import {
+	OVERVIEW_RULES,
+	THREAD_TASK_CLOSE,
+	THREAD_TASK_OPEN,
+	overviewPrompt,
+	threadBrief,
+	threadTaskOf,
+} from './prompt.js'
 
 const prompt = overviewPrompt({ name: 'Website' })
 const rule = (id: string) => OVERVIEW_RULES.find((item) => item.id === id)?.text ?? ''
@@ -9,7 +16,7 @@ const rule = (id: string) => OVERVIEW_RULES.find((item) => item.id === id)?.text
 // rewrite that drops or inverts one fails here by name.
 describe('the Overview prompt', () => {
 	it('names the project and says the conversation coordinates', () => {
-		expect(prompt).toContain('Overview of the project "Website"')
+		expect(prompt).toContain('project chat of the project "Website"')
 		expect(prompt).toContain('You coordinate')
 	})
 
@@ -87,10 +94,39 @@ describe('the brief a thread gets', () => {
 		expect(text).toContain('a thread of the project "Website"')
 		expect(text).toContain('"Speed up search"')
 		expect(text).toContain('Launch in May')
-		expect(text.endsWith('Profile it.')).toBe(true)
+		expect(text).toContain('Profile it.')
+		expect(text).toContain('The project chat started you')
+		expect(text).not.toMatch(/Overview/u)
 	})
 
 	it('leaves the goal out when there is none', () => {
 		expect(threadBrief({ id: 'p', name: 'Website' }, 'T', 'Do it.')).not.toContain('project goal')
+	})
+})
+
+describe('the task inside a thread’s brief', () => {
+	const project = { id: 'p', name: 'Website', goal: 'Launch in May' }
+
+	it('sits between the two marks, with the files that are its own and later words', () => {
+		const text = threadBrief(project, 'Speed up search', 'Profile it.', {
+			own: 'The files that are yours: src/search.',
+			resumeText: 'Carry on.',
+		})
+		expect(text.indexOf(THREAD_TASK_OPEN)).toBeGreaterThan(text.indexOf('Launch in May'))
+		expect(threadTaskOf(text)).toBe(
+			'Profile it.\n\nThe files that are yours: src/search.\n\nCarry on.',
+		)
+	})
+
+	it('is cut out of the whole first message, team notes and all, without the framing', () => {
+		const message = `${threadBrief(project, 'T', 'Profile it.')}\n\nYou are "a", a teammate. send_message, task_list.`
+		expect(threadTaskOf(message)).toBe('Profile it.')
+	})
+
+	it('keeps a task that mentions a mark itself whole, and is absent without marks', () => {
+		const task = `Write ${THREAD_TASK_CLOSE} and ${THREAD_TASK_OPEN} in the notes.`
+		expect(threadTaskOf(threadBrief(project, 'T', task))).toBe(task)
+		expect(threadTaskOf('An ordinary agent’s task.')).toBeUndefined()
+		expect(threadTaskOf(`${THREAD_TASK_OPEN} never closed`)).toBeUndefined()
 	})
 })

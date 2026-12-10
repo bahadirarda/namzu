@@ -191,3 +191,16 @@
 		min-width: min(100%, 48px);
 	}
 }
+/* The tile that stands before an open project's name: the project's own icon, not a folder. */
+.project-header-tile {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 24px;
+	height: 24px;
+	border-radius: var(--radius-chip);
+	background: var(--accent);
+}
+.project-header-tile + .conversation-bar-title {
+	margin-left: -2px;
+}

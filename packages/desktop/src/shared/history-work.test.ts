@@ -557,3 +557,68 @@ it('restores a retried answer as a new turn sharing the original user row', () =
 	])
 	expect(restored.stopReason).toBe('end_turn')
 })
+
+describe('a turn the person did not open', () => {
+	const rows: ChatMessage[] = [
+		{ role: 'user', text: '', hidden: true },
+		{ role: 'assistant', text: 'Hello, what shall we do?' },
+		{ role: 'user', text: 'Write two threads.' },
+		{ role: 'assistant', text: 'Started both.' },
+		{ role: 'user', text: '', hidden: true },
+		{ role: 'assistant', text: "I'll verify the note.", phase: 'commentary' },
+		{ role: 'assistant', text: 'Twelve words.' },
+	]
+	const work = (): HistoryWorkSnapshot => ({
+		v: 1,
+		partial: false,
+		messages: [
+			{ index: 0, messageId: 'h1', turnId: 't1', order: 2 },
+			{ index: 1, messageId: 'a1', turnId: 't1', order: 3 },
+			{ index: 2, messageId: 'u2', turnId: 't2', order: 6 },
+			{ index: 3, messageId: 'a2', turnId: 't2', order: 7 },
+			{ index: 4, messageId: 'h2', turnId: 't3', order: 10 },
+			{ index: 5, messageId: 'a3', turnId: 't3', order: 11 },
+			{ index: 6, messageId: 'a4', turnId: 't3', order: 15 },
+		],
+		turns: [
+			{ turnId: 't1', userMessageId: 'h1', order: 1, status: 'completed', durationMs: 3000 },
+			{ turnId: 't2', userMessageId: 'u2', order: 5, status: 'completed', durationMs: 1000 },
+			{ turnId: 't3', userMessageId: 'h2', order: 9, status: 'completed', durationMs: 2000 },
+		],
+		tools: [{ turnId: 't3', toolUseId: 'c1', name: 'bash', order: 12, status: 'completed' }],
+	})
+
+	it('keeps its work and duration but neither shows nor stores the hidden message', () => {
+		const restored = restoreHistoryWork(emptyThread(), rows, work())
+		expect(restored.messages.map((message) => message.text)).toEqual([
+			'Hello, what shall we do?',
+			'Write two threads.',
+			'Started both.',
+			"I'll verify the note.",
+			'Twelve words.',
+		])
+		expect(restored.messages.some((message) => message.hidden)).toBe(false)
+		expect(restored.timeline).toEqual([
+			{ kind: 'message', index: 0, turn: 1 },
+			{ kind: 'message', index: 1, turn: 2 },
+			{ kind: 'message', index: 2, turn: 2 },
+			{ kind: 'message', index: 3, turn: 3 },
+			{ kind: 'tool', id: '3:c1', turn: 3 },
+			{ kind: 'message', index: 4, turn: 3 },
+		])
+		expect(restored.turns[1]).toMatchObject({ recordedDurationMs: 3000, wake: true })
+		expect(restored.turns[2]?.wake).toBeUndefined()
+		expect(restored.turns[3]).toMatchObject({ recordedDurationMs: 2000, wake: true })
+		expect(restored.tools['3:c1']).toBeDefined()
+	})
+
+	it('shows no hidden message and no work when the snapshot cannot be trusted', () => {
+		const broken = work()
+		// The turn's first own row is not its starter: the order is ambiguous, so no work is restored.
+		broken.messages[0] = { index: 0, messageId: 'h1', turnId: 't9', order: 2 }
+		const restored = restoreHistoryWork(emptyThread(), rows, broken)
+		expect(restored.messages.some((message) => message.hidden)).toBe(false)
+		expect(restored.messages).toHaveLength(5)
+		expect(restored.tools).toEqual({})
+	})
+})

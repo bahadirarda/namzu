@@ -721,6 +721,13 @@ describe('plain row titles', () => {
 			'present_file',
 		)
 		expect(toolTranscriptPresentation(declined, key)?.label).toBe('Declined showing a file')
+		const screen = result(
+			start({ kind: 'generic', label: 'x' }, 'computer_use'),
+			{ kind: 'generic', label: 'x', declined: {} },
+			'failed',
+			'computer_use',
+		)
+		expect(toolTranscriptPresentation(screen, key)?.label).toBe('Declined using the screen')
 		const unknown = result(
 			start({ kind: 'generic', label: 'x' }, 'mcp__a__b'),
 			{ kind: 'generic', label: 'x', declined: {} },
@@ -779,5 +786,47 @@ describe('where a command title puts its verb', () => {
 		expect(unknown?.verb).toBeNull()
 		expect(unknown?.main).toBe('Syntax-check the package a source file')
 		expect(muted(shellRow('Run the tests', 'failed'))).toBe('Run')
+	})
+})
+
+describe('a project chat’s thread tools', () => {
+	const words = (title: string, status: 'pending' | 'completed' | 'failed') => {
+		const thread = result(
+			start({ kind: 'terminal', output: 'Thread "a" started.' }, title),
+			{ kind: 'terminal', output: 'Thread "a" started.' },
+			status,
+			title,
+		)
+		return toolTranscriptPresentation(thread, key)
+	}
+	it('says what each tool did to a thread, never "Ran a command"', () => {
+		expect(words('start_thread', 'completed')?.label).toBe('Started a thread')
+		expect(words('message_thread', 'completed')?.label).toBe('Asked a thread')
+		expect(words('list_threads', 'completed')?.label).toBe('Listed threads')
+		expect(words('read_thread', 'completed')?.label).toBe('Read a thread')
+		expect(words('stop_thread', 'completed')?.label).toBe('Stopped a thread')
+		expect(words('start_thread', 'pending')?.label).toBe('Starting a thread')
+		expect(words('start_thread', 'failed')?.label).toBe('Couldn’t start a thread')
+		expect(words('start_thread', 'completed')?.kind).toBe('thread')
+	})
+	it('gives any other thread tool its own row too', () => {
+		expect(words('pause_thread', 'completed')).toMatchObject({
+			kind: 'thread',
+			label: 'Used a thread tool',
+		})
+	})
+	it('counts each step in its own words, apart from commands', () => {
+		const step = (title: string) => runActionOf(words(title, 'completed')!)
+		const run = (...titles: string[]) => actionRunLabel(titles.map(step), false)
+		expect(run('start_thread', 'start_thread')).toBe('Started 2 threads')
+		expect(run('start_thread', 'start_thread', 'message_thread')).toBe(
+			'Started 2 threads, asked a thread',
+		)
+		expect(run('read_thread', 'stop_thread')).toBe('Read a thread, stopped a thread')
+		expect(run('list_threads')).toBe('Listed threads')
+		expect(run('start_thread')).not.toMatch(/command/i)
+		expect(actionRunLabel(['start_thread', 'start_thread'].map(step), true)).toBe(
+			'Starting 2 threads',
+		)
 	})
 })

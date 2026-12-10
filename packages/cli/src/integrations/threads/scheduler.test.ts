@@ -1,3 +1,4 @@
+import { generateSessionId } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 import {
 	NEEDS_OVERVIEW,
@@ -6,6 +7,7 @@ import {
 	type ThreadEntry,
 	ThreadScheduler,
 	type ThreadSubmission,
+	turnEndState,
 } from './scheduler.js'
 
 interface Harness {
@@ -484,6 +486,25 @@ describe('attacks on the limit pause, interrupts, stops and paused starts', () =
 		expect(h.scheduler.get('a')?.status).toBe('done')
 	})
 
+	it('reads a completed task whose turn was cancelled as cut short, never as done', async () => {
+		expect(turnEndState('completed', { stopReason: 'cancelled', status: 'cancelled' })).toBe(
+			'cancelled',
+		)
+		expect(turnEndState('completed', { status: 'cancelled' })).toBe('cancelled')
+		expect(turnEndState('completed', { stopReason: 'end_turn', status: 'completed' })).toBe(
+			'completed',
+		)
+		expect(turnEndState('canceled', undefined)).toBe('cancelled')
+		expect(turnEndState('failed', undefined)).toBe('failed')
+		const h = harness()
+		await submitOk(h, spec('a'))
+		await h.scheduler.settled('a', {
+			state: turnEndState('completed', { stopReason: 'cancelled', status: 'cancelled' }),
+			text: '',
+		})
+		expect(h.scheduler.get('a')?.status).toBe('interrupted')
+	})
+
 	it('does not swallow a later cut-short turn that nobody asked for', async () => {
 		const h = harness()
 		await submitOk(h, spec('a'))
@@ -527,5 +548,22 @@ describe('attacks on the limit pause, interrupts, stops and paused starts', () =
 		await h.scheduler.resume('b')
 		expect(h.scheduler.get('b')?.status).toBe('queued')
 		expect(h.launches.map((l) => l.name)).toEqual(['a'])
+	})
+})
+
+describe('a thread remembers its conversation', () => {
+	const session = generateSessionId()
+	it('saves the link once and keeps it across a reload', async () => {
+		const h = harness()
+		await submitOk(h, spec('a'))
+		h.scheduler.linked('a', session)
+		expect(h.saved.find((entry) => entry.name === 'a')?.sessionId).toBe(session)
+		const saves = h.saved
+		h.scheduler.linked('a', session)
+		expect(h.saved).toBe(saves)
+		h.scheduler.linked('unknown', session)
+		const again = harness(h.saved)
+		again.scheduler.reload()
+		expect(again.scheduler.get('a')?.sessionId).toBe(session)
 	})
 })

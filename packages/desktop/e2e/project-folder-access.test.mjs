@@ -60,15 +60,19 @@ const pick = (w, folder) =>
 		globalThis.__e2eDialog.open = [path];
 	}, folder);
 
+const seedOverviewOff = (w) => {
+	mkdirSync(w.home, { recursive: true });
+	writeFileSync(join(w.home, "config.yaml"), "coordinator:\n  enabled: false\n");
+};
+
 async function createFolderless(w, name) {
 	await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
 	await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
 	await w.page.getByLabel("Project name").fill(name);
 	await w.page.getByRole("button", { name: "Create project" }).click();
 	await expect(w.page.locator("[data-project-group]").first()).toContainText(name, { timeout: T });
-	// A project made in the app opens on its Overview (on by default). This flow is about the project's home, so
-	// it waits for that landing and then opens the home from the project's row, the way a person does.
-	await expect(w.page.getByRole("heading", { level: 2, name: "Overview", exact: true })).toBeVisible({ timeout: T });
+	// This flow is about the project's home (its draft conversation and folder strip), which the project's own
+	// chat replaces while the Overview is on; the chat has its own flows, so the Overview is off here.
 	await w.page.getByRole("button", { name: new RegExp(`^Open ${name}`) }).first().click();
 }
 
@@ -80,7 +84,7 @@ const rules = [
 ];
 
 test("give access to a folder: consent, default, ask every time, covered folders, revoke, restart", { timeout: 800_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules });
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOverviewOff });
 	const field = join(w.root, "field");
 	const barn = join(w.root, "barn");
 	mkdirSync(join(field, "inner"), { recursive: true });
@@ -150,7 +154,8 @@ test("give access to a folder: consent, default, ask every time, covered folders
 		await shot(w, "3-after-grant-home-dark");
 
 		// The conversation that already had a message stays in the files; a new one works in the folder.
-		await page.getByRole("button", { name: /^hello garden/ }).first().click();
+		// (A project's own chat is listed under the project's name, not the first message.)
+		await page.locator("[data-project-group]").first().locator("li[data-thread-item]").first().getByRole("button").click();
 		await expect(page.getByText("Hello from the garden.", { exact: true })).toBeVisible({ timeout: T });
 		await send(w, "more garden");
 		await expect(page.getByText("More from the garden.", { exact: true })).toBeVisible({ timeout: T });
@@ -306,7 +311,7 @@ test("give access to a folder: consent, default, ask every time, covered folders
 });
 
 test("a folder project: its own folder, a folder given besides it, the chip counts both", { timeout: 400_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules });
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedOverviewOff });
 	const extra = join(w.root, "extra-folder");
 	mkdirSync(extra, { recursive: true });
 	let failed = true;

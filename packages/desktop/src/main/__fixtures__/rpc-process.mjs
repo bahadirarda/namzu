@@ -141,6 +141,7 @@ lines.on('line', (line) => {
 		else if (params.archived === false) reply(id, { messages: [{ role: 'assistant', text: 'Older reply' }], partial: false, conversation: { title: 'Older conversation', updatedAt: '2026-10-01T00:00:00.000Z' } })
 		else if (process.env.FIXTURE_HISTORY_MODE === 'missing') send({ id, error: { code: -32603, message: `Conversation ${params.sessionId} was not found — load conversation history rejected` } })
 		else if (process.env.FIXTURE_HISTORY_MODE === 'foreign') send({ id, error: { code: -32603, message: `Conversation ${params.sessionId} does not belong to this workspace — load conversation history rejected` } })
+		else if (process.env.FIXTURE_HISTORY_MODE === 'unjournaled') send({ id, error: { code: -32603, message: 'This conversation does not belong to this project.' } })
 		else if (process.env.FIXTURE_HISTORY_MODE === 'unreadable') send({ id, error: { code: -32603, message: 'The fixture journal could not be read.' } })
 		else if (process.env.FIXTURE_HISTORY_MODE === 'wrong-session') send({ id, error: { code: -32603, message: 'Conversation other-session was not found — load conversation history rejected' } })
 		else if (process.env.FIXTURE_HISTORY_ROWS) reply(id, { messages: JSON.parse(process.env.FIXTURE_HISTORY_ROWS), partial: false })

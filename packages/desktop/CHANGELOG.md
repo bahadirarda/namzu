@@ -1,5 +1,20 @@
 # @namzu/desktop
 
+## 0.8.99
+
+### Patch Changes
+
+- fc70467: A restored conversation that already had a reply and whose saved history was deleted closes its tab again and shows the project's home, instead of staying open as an empty chat. Only a first turn that was cut off before anything was saved reopens as a fresh conversation. Nothing needs changing on your side.
+- 4878dae: A thread's report to the project chat now arrives however the window is set: opening a thread in the main area no longer loses it, and an idle project chat starts a turn to read it. A finished thread no longer shows "Some saved work details are unavailable.", and a conversation whose first turn was cut off by closing the window reopens instead of failing to open. Nothing needs changing on your side.
+- 928bd57: A project made in the app now has its own icon and colour instead of a folder, an open project's header is its icon, its name, the project actions and the settings gear, the lead's thread tools read as thread steps ("Started 2 threads"), and a thread opened in the main area shows the task from the project chat with the full brief behind a toggle. The sidebar no longer shifts when a folder's Overview row arrives, and a project chat keeps its name and panel after a restart. Nothing needs changing on your side.
+- 2ca0712: Projects made in the app now work as one chat. The sidebar has a Projects section and a Folders section, and there is a Projects page with search, sort and pin. Clicking a project opens its chat, named after the project, with the Threads and Context panel beside it; a thread opens in the main area with a button back to the chat. Folders you open keep working as before. Nothing needs changing on your side; a project's older conversations stay in its row.
+- dbb6a9c: The Microsoft 365 Copilot proxy row in Settings shows its hint again when the proxy wants its key and the row also offers a sign-in button, so you can tell what to do next. A computer-use step you decline now reads "Declined using the screen" instead of "Declined that action". Nothing needs changing on your side.
+- ab5422e: After a relaunch the project chat shows the same messages, steps and "Worked for" lines it showed before, and an opened thread shows its steps, task heading and totals again instead of "0 tool calls". Nothing needs changing on your side.
+- 7b2510f: A project thread cut off by closing Namzu reads Stopped (with Resume) after the next launch instead of Done. A thread waiting for your answer shows under Needs you, the project's row in the sidebar carries a small needs-you mark, and clicking the thread brings up the project chat where the approval card is answered.
+- ae5cbbf: The Threads tab of a project chat lists the project's earlier threads after the app is reopened, with finished ones openable to read their result, and shows an error line instead of "No threads yet" when the list cannot be read. Nothing needs changing on your side.
+- Updated dependencies [4878dae]
+  - @namzu/sdk@88.2.1
+
 ## 0.8.98
 
 ### Patch Changes

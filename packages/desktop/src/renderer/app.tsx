@@ -270,6 +270,7 @@ import { placeName } from './move-to-project-model.js'
 import {
 	NavigationRail,
 	PluginsSidebarRow,
+	ProjectsSidebarRow,
 	ScheduledSidebarRow,
 	SidebarFoot,
 } from './navigation-rail.js'
@@ -293,7 +294,7 @@ import {
 	outputToOpen,
 } from './outputs-model.js'
 import { OverviewHeaderChip } from './overview-header-chip.js'
-import { useOverviewOn, useOverviewSetting } from './overview-setting.js'
+import { overviewKnown, useOverviewOn, useOverviewSetting } from './overview-setting.js'
 import { PalBar } from './pal-bar.js'
 import { PalChatTranscript } from './pal-chat-transcript.js'
 import { PalCommunicationDialog, type PalSettingsTab } from './pal-communication-dialog.js'
@@ -350,6 +351,7 @@ import type { PendingActions } from './pending-tail.js'
 import { plainError, plainErrorText } from './plain-error.js'
 import { NEW_PLUGIN_EVENT, NEW_PLUGIN_PROMPT } from './plugin-create.js'
 import type { PluginFilter } from './plugins-view-model.js'
+import { overviewPanelFits } from './project-chat-layout.js'
 import {
 	EMPTY_CONVERSATION_TITLE,
 	emptyProjectConversation,
@@ -363,13 +365,17 @@ import {
 	projectHomeHeading,
 	projectHomeHeadingParts,
 } from './project-home.js'
+import { ProjectIconGlyph } from './project-icon-picker.js'
+import { splitByKind } from './project-kind-model.js'
 import { refreshAllFiles, refreshChangedFiles } from './project-refresh.js'
+import { ProjectMoreMenu, type ProjectRowActions } from './project-row-actions.js'
 import { ProjectSettingsHost } from './project-settings-dialog.js'
 import { openProjectSettings } from './project-settings-open.js'
 import { projectStage } from './project-stage.js'
 import { usePollThreadCounts } from './project-thread-counts.js'
 import { ProjectThreadsPanel } from './project-threads-panel.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
+import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
 import { quickEntryReadyToSend } from './quick-entry-ready.js'
@@ -464,6 +470,7 @@ import { useOnline } from './use-online.js'
 import { usePalComputerSetup } from './use-pal-computer-setup.js'
 import { usePalOperatorMessages } from './use-pal-operator-messages.js'
 import { usePalStarts } from './use-pal-starts.js'
+import { useProjectIcons } from './use-project-icons.js'
 import { usePullRequest } from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
@@ -849,6 +856,7 @@ export function App({
 			),
 		[projectRecords, removedCatalogue],
 	)
+	const projectIcons = useProjectIcons(api, projects)
 	// The project in front is known before the first render, so its panel is open on the first frame.
 	const [projectId, setProjectId] = useState(() => {
 		const listed = (sidebarStart?.projects ?? []).filter((item) => !item.palId)
@@ -975,7 +983,9 @@ export function App({
 	} | null>(null)
 	const conversationCollection =
 		conversationSelection?.sessionId === sessionId ? conversationSelection.collection : 'projects'
-	const [railSection, setRailSection] = useState<'spaces' | 'customize' | 'scheduled' | null>(null)
+	const [railSection, setRailSection] = useState<
+		'spaces' | 'customize' | 'scheduled' | 'projects' | null
+	>(null)
 	const [navigationHistory, setNavigationHistory] = useState<{
 		entries: (
 			| { view: 'conversation'; projectId: string; sessionId: string }
@@ -1197,7 +1207,8 @@ export function App({
 	/** The control that had the focus when Settings opened, so closing puts it back. */
 	const settingsOpener = useRef<HTMLElement | null>(null)
 	/** Customize replaces the conversation with a page of its own. */
-	const pageOpen = railSection === 'customize' || railSection === 'scheduled'
+	const pageOpen =
+		railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
 	/** The chip the Plugins page opens on: the one left last, for as long as the window lives. */
 	const [pluginFilter, setPluginFilter] = useState<PluginFilter>('all')
 	// Read at all times: it decides whether the strip of tabs or the bar stands above the conversation.
@@ -1220,7 +1231,10 @@ export function App({
 	useEffect(() => {
 		const previous = previousRailSection.current
 		previousRailSection.current = railSection
-		if ((previous === 'customize' || previous === 'scheduled') && railSection === null)
+		if (
+			(previous === 'customize' || previous === 'scheduled' || previous === 'projects') &&
+			railSection === null
+		)
 			input.current?.focus({ preventScroll: true })
 	}, [railSection])
 	// The panes beside the conversation are showing. What they hold is the layout below; this flag is
@@ -1408,6 +1422,7 @@ export function App({
 	const conversation = conversations.find((item) => item.id === sessionId)
 	// The Overview of a project: with the setting on it gets the Threads and Context panel.
 	const overviewOn = useOverviewOn()
+	const chatProject = projects.find((item) => item.id === conversation?.projectId)
 	const overviewHere = overviewOn && conversation?.overview === true && Boolean(api.listAgents)
 	const [overviewTab, setOverviewTab] = useState<{ tab: 'threads' | 'context'; nonce: number }>({
 		tab: 'threads',
@@ -1422,9 +1437,13 @@ export function App({
 	)
 	usePollThreadCounts(api, overviews, overviewOn)
 	// An Overview opens with its panel showing, once for each conversation; closing it is remembered.
+	// A workspace too narrow for a docked column (a window with the sidebar open counts only what is left
+	// of it) would draw the panel as a card over the chat, so there it stays closed until the person opens it.
 	const panelShownFor = useRef(new Set<string>())
 	useEffect(() => {
 		if (!overviewHere || !sessionId || panelShownFor.current.has(sessionId)) return
+		const workspace = document.querySelector('.workspace')?.clientWidth
+		if (!overviewPanelFits(workspace || window.innerWidth)) return
 		panelShownFor.current.add(sessionId)
 		setSessionPanelOpen(true)
 	}, [overviewHere, sessionId, setSessionPanelOpen])
@@ -2179,6 +2198,11 @@ export function App({
 			: undefined
 	const openedAgent =
 		agentPane?.owner === sessionId && agentEngine === sessionId ? agentPane : undefined
+	// In a project made in the app a thread opens in the main area, with a way back to the chat, and the
+	// panel stays where it is; everywhere else a thread opens in the side area as before.
+	// A project made in the app reads as itself in the header: its tile and name, not a folder chip.
+	const projectHeader = overviewHere && project?.kind === 'project'
+	const threadInMain = Boolean(openedAgent) && overviewHere && chatProject?.kind === 'project'
 	// The session panel reads the project's tool servers only while it is open.
 	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
 	// stay closed there (a Terminal or Browser pane stays), and come back with the conversation's own
@@ -4192,7 +4216,11 @@ export function App({
 	>(async () => {})
 	const landingTarget = useCallback(
 		async (item: ProjectView, overview: boolean): Promise<string> => {
-			if (overview && overviewOnRef.current && api.openOverview && item.trusted) {
+			// A project made in the app opens on its own chat, and a new folder on its Overview, while the Overview is on.
+			const chat =
+				(overview && overviewOnRef.current) ||
+				(item.kind === 'project' && (overviewOnRef.current || !overviewKnown()))
+			if (chat && api.openOverview && item.trusted) {
 				try {
 					const view = await makeOverviewRef.current(item.id)
 					overviewLanded.current = view
@@ -4414,6 +4442,15 @@ export function App({
 	const selectProject = async (id: string) => {
 		const item = projects.find((item) => item.id === id)
 		if (!item || context.current.frozen) return
+		// A project made in the app opens on its own chat, with its panel beside it.
+		if (
+			item.kind === 'project' &&
+			api.openOverview &&
+			(overviewOnRef.current || !overviewKnown())
+		) {
+			await openOverview(id)
+			return
+		}
 		abandonTabRestore()
 		const generation = ++navigation.current
 		setLoading(true)
@@ -5181,6 +5218,19 @@ export function App({
 			setPinnedFolders(new Set(await api.setProjectPinned?.(value.id, pinned)))
 		})
 	}
+	/** The project actions the Projects page and an open project's header share. */
+	const projectMenuActions = (item: ProjectView): ProjectRowActions | undefined =>
+		api.removeProject
+			? {
+					pinned: pinnedFolders.has(item.path),
+					...(api.setProjectPinned
+						? { onPin: () => requestProjectPin(item, !pinnedFolders.has(item.path)) }
+						: {}),
+					onEdit: () => requestProjectEdit(item, null),
+					onSettings: () => openProjectSettings(item.id),
+					onRemove: () => requestProjectRemoval(item, null),
+				}
+			: undefined
 	const requestArchiveChats = (
 		value: ProjectView,
 		trigger: HTMLElement | null,
@@ -6189,7 +6239,7 @@ export function App({
 		if (focused)
 			onShellState({
 				page:
-					railSection === 'customize' || railSection === 'scheduled'
+					railSection === 'customize' || railSection === 'scheduled' || railSection === 'projects'
 						? railSection
 						: palsPage
 							? 'pals'
@@ -6774,6 +6824,17 @@ export function App({
 		setPalScreen(undefined)
 		setPalsPage(false)
 		setRailSection('scheduled')
+		setSettingsOpen(false)
+		setSideOpen(false)
+	}
+	/** The Projects page replaces the conversation the way Scheduled does. */
+	const openProjectsPage = () => {
+		abandonTabRestore()
+		navigation.current += 1
+		setPalScreen(undefined)
+		setPalsPage(false)
+		setNewProjectOpen(false)
+		setRailSection('projects')
 		setSettingsOpen(false)
 		setSideOpen(false)
 	}
@@ -9719,6 +9780,7 @@ export function App({
 									setScheduledFocus(undefined)
 									openScheduled()
 								}}
+								onProjects={openProjectsPage}
 								onSettings={() => openSettings()}
 								update={update}
 								onOpenUpdates={() => openSettings('desktop', 'version')}
@@ -9746,6 +9808,10 @@ export function App({
 									<PluginsSidebarRow
 										active={railSection === 'customize'}
 										onClick={() => openCustomize()}
+									/>
+									<ProjectsSidebarRow
+										active={railSection === 'projects'}
+										onClick={openProjectsPage}
 									/>
 								</>
 							}
@@ -9800,6 +9866,7 @@ export function App({
 							onEditProject={requestProjectEdit}
 							onPinProject={api.setProjectPinned ? requestProjectPin : undefined}
 							pinnedFolders={pinnedFolders}
+							projectIcons={projectIcons}
 							onArchiveProjectChats={api.archiveProjectChats ? requestArchiveChats : undefined}
 							onRestartProject={restartProject}
 							onLocateProject={
@@ -9893,7 +9960,9 @@ export function App({
 				data-page={
 					newProjectOpen
 						? 'new-project'
-						: railSection === 'customize' || railSection === 'scheduled'
+						: railSection === 'customize' ||
+								railSection === 'scheduled' ||
+								railSection === 'projects'
 							? railSection
 							: palsPage
 								? 'pals'
@@ -9916,13 +9985,24 @@ export function App({
 						/>
 					) : barVisible ? (
 						<ConversationBar
-							title={barTitle}
-							project={project?.isChat ? undefined : project?.name}
+							title={projectHeader && project ? project.name : barTitle}
+							leading={
+								projectHeader && project ? (
+									<span className="project-header-tile" data-project-header-tile aria-hidden="true">
+										<ProjectIconGlyph
+											icon={projectIcons.get(project.id)}
+											kind="project"
+											size={16}
+										/>
+									</span>
+								) : undefined
+							}
+							project={project?.isChat || projectHeader ? undefined : project?.name}
 							disabled={loading || harnessBusy || frozen}
 							drafts={keptDrafts}
 							onSelectDraft={showTab}
 							onRename={
-								conversation && !activeTerminal && api.renameConversation
+								conversation && !activeTerminal && !projectHeader && api.renameConversation
 									? async (name) => {
 											try {
 												upsertConversation(
@@ -9936,36 +10016,47 @@ export function App({
 							}
 							actions={
 								conversation && !activeTerminal ? (
-									<>
-										{overviewHere && project && (
-											<OverviewHeaderChip
-												project={project}
-												onOpen={() => {
-													setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
-													setSessionPanelOpen(true)
-												}}
+									projectHeader && project ? (
+										projectMenuActions(project) ? (
+											<ProjectMoreMenu
+												label={`${project.name} actions`}
+												triggerLabel={`Actions for ${project.name}`}
+												restoreFocus={() => null}
+												actions={projectMenuActions(project) as ProjectRowActions}
 											/>
-										)}
-										<ConversationActionsMenu
-											input={conversationActionInput(conversation)}
-											mac={macPlatform}
-											busy={loading || harnessBusy || frozen}
-											label={`More options for ${barTitle}`}
-											align="start"
-											trigger={
-												<Button
-													type="button"
-													variant="ghost-muted"
-													size="icon-xs"
-													className="conversation-bar-chevron"
-													aria-label={`More options for ${barTitle}`}
-												>
-													<ChevronDownIcon className="size-4" aria-hidden="true" />
-												</Button>
-											}
-											onAction={(id, trigger) => runConversationAction(id, conversation, trigger)}
-										/>
-									</>
+										) : undefined
+									) : (
+										<>
+											{overviewHere && project && (
+												<OverviewHeaderChip
+													project={project}
+													onOpen={() => {
+														setOverviewTab((value) => ({ tab: 'context', nonce: value.nonce + 1 }))
+														setSessionPanelOpen(true)
+													}}
+												/>
+											)}
+											<ConversationActionsMenu
+												input={conversationActionInput(conversation)}
+												mac={macPlatform}
+												busy={loading || harnessBusy || frozen}
+												label={`More options for ${barTitle}`}
+												align="start"
+												trigger={
+													<Button
+														type="button"
+														variant="ghost-muted"
+														size="icon-xs"
+														className="conversation-bar-chevron"
+														aria-label={`More options for ${barTitle}`}
+													>
+														<ChevronDownIcon className="size-4" aria-hidden="true" />
+													</Button>
+												}
+												onAction={(id, trigger) => runConversationAction(id, conversation, trigger)}
+											/>
+										</>
+									)
 								) : undefined
 							}
 						>
@@ -10178,6 +10269,19 @@ export function App({
 							openSettings('plugins')
 						}}
 						onRecordScreen={recording.available ? () => void act(startRecording) : undefined}
+					/>
+				)}
+				{railSection === 'projects' && !newProjectOpen && (
+					<ProjectsPage
+						projects={splitByKind(projects.filter((item) => !item.palId && !item.isChat)).projects}
+						conversations={conversations}
+						icons={projectIcons}
+						pinned={pinnedFolders}
+						now={Date.now()}
+						onOpen={(id) => void act(() => selectProject(id))}
+						onCreate={openNewProject}
+						onPin={api.setProjectPinned ? requestProjectPin : undefined}
+						menuActions={projectMenuActions}
 					/>
 				)}
 				{railSection === 'scheduled' && (
@@ -10490,6 +10594,7 @@ export function App({
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
 						data-empty={!pal && !historyPending && thread.messages.length === 0}
+						data-thread-open={threadInMain || undefined}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
 						{palContextProps && !computerPage && palProfileOpen && (
@@ -11098,6 +11203,25 @@ export function App({
 						</div>
 					</div>
 				)}
+				{threadInMain && openedAgent && (
+					<section className="project-thread-main" aria-label="Thread" data-project-thread-main>
+						<SubagentPane
+							key={openedAgent.child}
+							title={openedAgent.label}
+							read={readDelegation}
+							send={sendToAgent}
+							close={() => setAgentPane(undefined)}
+							back={() => setAgentPane(undefined)}
+							backLabel="Back to the project chat"
+							choices={agentChoices}
+							activeChild={openedAgent.child}
+							onChoose={(child) => {
+								const row = agentChoices.find((choice) => choice.child === child)
+								setAgentPane({ owner: sessionId, child, label: row?.title ?? 'Thread' })
+							}}
+						/>
+					</section>
+				)}
 				{commitFor && commitFor.sessionId === sessionId && api.commitPreview && api.commit && (
 					<CommitDialog
 						load={() =>
@@ -11125,10 +11249,10 @@ export function App({
 						onHide={closeDetails}
 						onClosed={focusPaneButton}
 						onCloseSession={() =>
-							openedAgent ? setAgentPane(undefined) : setSessionPanelOpen(false)
+							openedAgent && !threadInMain ? setAgentPane(undefined) : setSessionPanelOpen(false)
 						}
 						session={
-							openedAgent ? (
+							openedAgent && !threadInMain ? (
 								<SubagentPane
 									key={openedAgent.child}
 									title={openedAgent.label}
@@ -11152,8 +11276,19 @@ export function App({
 									project={project}
 									overviewId={sessionId}
 									initialTab={overviewTab.tab}
+									expanded={(paneLayout.sessionWidth ?? 0) >= SESSION_WIDE}
+									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									onClose={() => setSessionPanelOpen(false)}
 									onOpenThread={(child, label) => setAgentPane({ owner: sessionId, child, label })}
+									onAnswerThread={() => {
+										setAgentPane(undefined)
+										// The card is in the chat; bring it into view once the chat is back on screen.
+										requestAnimationFrame(() =>
+											document
+												.querySelector('[data-chat-composer-body][data-approval="true"]')
+												?.scrollIntoView?.({ block: 'center' }),
+										)
+									}}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel

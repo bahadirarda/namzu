@@ -56,6 +56,9 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		// window before it is pressed, or the press finds the old binding and does nothing.
 		await palette.fill("Rename conversation");
 		await expect(page.locator('[data-command-id="rename-conversation"] .command-palette-shortcut')).toHaveText("Ctrl+F10");
+		// The conversation actions are enabled once the window has the conversation in its list and has finished reading and restoring it:
+		// that is the window's own statement that a conversation chord will run, so wait for it before any chord or focus below.
+		await expect(page.locator('[data-command-id="rename-conversation"]')).not.toHaveAttribute("data-disabled");
 		await page.keyboard.press("Escape");
 		const files = page.locator('[data-pane-button="files"]');
 		const filesTile = page.locator('.pane-tile[data-pane="files"]');

@@ -255,6 +255,13 @@ flow("safe restart skips an enabled extension for one launch", {
 	w.electronArgs = args.filter((arg) => arg === "--safe-start");
 	const audit = join(w.home, "extensions", "com.example.stub-recorder", "audit.log");
 	const starts = () => readFileSync(audit, "utf8").match(/"event":"host-start"/g)?.length ?? 0;
+	// The first launch (the one whose page never loads) already starts the engine and, with it, this extension; its stub exits at once, so
+	// the extension is left marked failed and would not be started again by any later launch. Clear that mark: this test is about the
+	// safe launch skipping an extension that would otherwise start, not about how the stub ended.
+	const stateFile = join(w.home, "extensions", "com.example.stub-recorder", "state.json");
+	const saved = JSON.parse(readFileSync(stateFile, "utf8"));
+	delete saved.failed;
+	writeFileSync(stateFile, JSON.stringify(saved, null, 2));
 	const priorStarts = starts();
 	await launch(w);
 	await expect(w.page.getByText("Namzu started without extensions.", { exact: true })).toBeVisible();
@@ -266,7 +273,8 @@ flow("safe restart skips an enabled extension for one launch", {
 	await appIsBack(w);
 	const answer = await evalIn(w, 'window.namzu.extensionsCall("namzu/extensions/list")');
 	assert.ok(answer.extensions.some((extension) => extension.id === "com.example.stub-recorder"));
-	assert.ok(starts() > priorStarts);
+	// The host starts the enabled extension after the engine answers, so wait for the audit line rather than read it at once.
+	await expect.poll(starts, { timeout: T }).toBeGreaterThan(priorStarts);
 	await expect(w.page.getByText("Namzu started without extensions.", { exact: true })).toHaveCount(0);
 	makeWritable(join(w.home, "extensions"));
 });

@@ -22,6 +22,8 @@ export function buildTaskGetTool(taskStore: ClaimableTaskStore): ToolDefinition 
 		readOnly: true,
 		destructive: false,
 		concurrencySafe: true,
+		// The argument is an id: a person reads the action.
+		presentCall: () => ({ kind: 'generic', presentation: 'activity', label: 'Read a task' }),
 		async execute({ id }) {
 			const task = await taskStore.get(asTaskId(id))
 			if (!task) return { success: false, output: `Task ${id} not found` }

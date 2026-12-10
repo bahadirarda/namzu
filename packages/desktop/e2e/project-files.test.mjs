@@ -156,8 +156,8 @@ async function lastControlClear(w, label) {
 
 const contextTab = async (w) => {
 	const panel = w.page.locator("[data-project-threads-panel]");
-	// The panel belongs to the project's Overview conversation: open it from its row.
-	await w.page.locator("[data-project-group]").first().getByRole("button", { name: "Overview", exact: true }).click();
+	// The panel stays beside the project's own chat: opening the project from its row shows both.
+	await w.page.locator("[data-project-group]").first().getByRole("button", { name: /^Open / }).first().click();
 	await expect(panel).toBeVisible({ timeout: T });
 	await panel.getByRole("tab", { name: "Context" }).click();
 	await expect(panel.locator("[data-project-files]")).toBeVisible({ timeout: T });
@@ -165,7 +165,7 @@ const contextTab = async (w) => {
 };
 
 test("a project without a folder keeps its own files: upload, drop, search, rename, delete, instructions, storage, restart", { timeout: 600_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", seed: seedUploads, rules: [{ match: /opening of the Overview of the project/, steps: [{ text: "Welcome to Atlas. Nothing here yet. What do you want to do?" }] }] });
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", seed: seedUploads, rules: [{ match: /opening of the project chat of the project/, steps: [{ text: "Welcome to Atlas. Nothing here yet. What do you want to do?" }] }] });
 	let failed = true;
 	try {
 		await launch(w);

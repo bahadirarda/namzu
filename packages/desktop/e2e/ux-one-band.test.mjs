@@ -127,7 +127,10 @@ test("one band: both headers start at the top and are 36 high, with the left clu
 			const brand = await area(w, ".sidebar-wordmark");
 			assert.equal(await w.page.locator(".sidebar-chrome .sidebar-search").count(), 0, `${screen}: the band holds no search button`);
 			assert.equal(search.x, newRow.x, `${screen}: Search lines up with New conversation`);
-			assert.equal(search.y, newRow.bottom, `${screen}: Search sits directly under New conversation`);
+			// The sidebar's rows are one row-gap apart (2px, the frame's row space), so Search sits that far under New conversation, with nothing between.
+			const rowSpace = await w.page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--frame-row-space")));
+			assert.equal(rowSpace, 2, `${screen}: the frame's row space is 2px`);
+			assert.equal(search.y, newRow.bottom + rowSpace, `${screen}: Search sits directly under New conversation, one row space below`);
 			assert.ok(brand.y >= sidebar.y && brand.bottom <= sidebar.bottom, `${screen}: the word is inside the sidebar's band`);
 			const word = await w.page.evaluate(() => {
 				const el = document.querySelector(".sidebar-wordmark");

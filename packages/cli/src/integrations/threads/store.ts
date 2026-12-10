@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { resolveNamzuHome, slugForCwd } from '@namzu/sdk'
+import { isEntityId, resolveNamzuHome, slugForCwd } from '@namzu/sdk'
 import { atomicWrite } from '../extensions/store.js'
 import type { ThreadEntry, ThreadStatus, ThreadStorePort } from './scheduler.js'
 
@@ -48,6 +48,8 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 	const model = text(row.model, 300)
 	const effort = text(row.effort, 40)
 	const result = text(row.result, 100_000)
+	// A damaged value is dropped: the transcript is then found by the saved match, never by a guess.
+	const sessionId = isEntityId(row.sessionId, 'session') ? (row.sessionId as string) : undefined
 	return {
 		name,
 		title,
@@ -61,6 +63,7 @@ export function readThreadEntry(raw: unknown): ThreadEntry | undefined {
 		paths: names(row.paths),
 		worktree: row.worktree === true,
 		...(text(row.helperKey, 500) ? { helperKey: text(row.helperKey, 500) as string } : {}),
+		...(sessionId ? { sessionId } : {}),
 		...(row.launched === true ? { launched: true } : {}),
 		status: row.status as ThreadStatus,
 		waitingOn: names(row.waitingOn),

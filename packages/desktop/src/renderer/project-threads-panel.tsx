@@ -15,7 +15,7 @@ import {
 import type { ProjectAccessFolder, ProjectAccessView } from '../shared/project-usage-protocol.js'
 import type { DesktopApi, LiveAgentActivity, ProjectView } from '../shared/protocol.js'
 import { useGiveFolderAccess } from './give-folder-access.js'
-import { FolderIcon, FolderPlusIcon, XIcon } from './icons.js'
+import { FolderIcon, FolderPlusIcon, Maximize2Icon, SearchIcon, XIcon } from './icons.js'
 import { middleEllipsis, tildePath } from './path-display.js'
 import { plainErrorText } from './plain-error.js'
 import { publishProjectAccess, useProjectAccess } from './project-access-store.js'
@@ -38,16 +38,24 @@ export function ProjectThreadsPanel({
 	project,
 	overviewId,
 	onOpenThread,
+	onAnswerThread,
 	onClose,
 	initialTab = 'threads',
+	expanded,
+	onToggleExpanded,
 }: {
 	api: DesktopApi
 	project: Pick<ProjectView, 'id' | 'name' | 'path' | 'folderless' | 'kind'>
 	/** The Overview conversation: its live agents are the project's threads. */
 	overviewId: string
 	onOpenThread: (id: string, title: string) => void
+	/** A thread waits for the person: its approval card is in the project chat, which this brings up. */
+	onAnswerThread?: () => void
 	onClose: () => void
 	initialTab?: Tab
+	/** Whether the panel is wide now, and how to switch; absent hides the button. */
+	expanded?: boolean
+	onToggleExpanded?: () => void
 }) {
 	const [tab, setTab] = useState<Tab>(initialTab)
 	const [live, setLive] = useState<readonly LiveAgentActivity[]>()
@@ -66,8 +74,12 @@ export function ProjectThreadsPanel({
 				if (closed) return
 				setLive(result?.live ?? [])
 				setNow(Date.now())
-			} catch {
-				if (!closed) setLive((current) => current ?? [])
+				setError(undefined)
+			} catch (failure) {
+				if (!closed) {
+					setLive((current) => current ?? [])
+					setError(plainErrorText(failure, 'read the threads'))
+				}
 			}
 			if (!closed) timer = setTimeout(() => void read(), 2000)
 		}
@@ -123,6 +135,20 @@ export function ProjectThreadsPanel({
 						</button>
 					))}
 				</div>
+				{onToggleExpanded && (
+					<Button
+						variant="ghost-muted"
+						size="icon-xs"
+						className="pane-control"
+						aria-label={
+							expanded ? 'Make the project panel narrower' : 'Make the project panel wider'
+						}
+						aria-pressed={expanded}
+						onClick={onToggleExpanded}
+					>
+						<Maximize2Icon aria-hidden="true" />
+					</Button>
+				)}
 				<Button
 					variant="ghost-muted"
 					size="icon-xs"
@@ -150,9 +176,14 @@ export function ProjectThreadsPanel({
 						api={api}
 						rows={rows}
 						known={live !== undefined}
+						failed={error !== undefined}
 						now={now}
 						busy={busy}
-						onOpen={(row) => onOpenThread(row.id, row.title)}
+						onOpen={(row) =>
+							row.status === 'needs-you' && onAnswerThread
+								? onAnswerThread()
+								: onOpenThread(row.id, row.title)
+						}
 						onStop={(row) => void act(row.id, () => api.stopAgent?.(overviewId, row.id))}
 						onPause={(row, paused) =>
 							void act(row.id, () => api.setThreadPaused?.(overviewId, row.id, paused))
@@ -170,6 +201,7 @@ function ThreadsTab({
 	api,
 	rows,
 	known,
+	failed,
 	now,
 	busy,
 	onOpen,
@@ -179,12 +211,16 @@ function ThreadsTab({
 	api: DesktopApi
 	rows: readonly ThreadRow[]
 	known: boolean
+	failed: boolean
 	now: number
 	busy: string | undefined
 	onOpen: (row: ThreadRow) => void
 	onStop: (row: ThreadRow) => void
 	onPause: (row: ThreadRow, paused: boolean) => void
 }) {
+	const [query, setQuery] = useState('')
+	// When the list could not be read the alert above says so; the empty note would claim there are none.
+	if (rows.length === 0 && failed) return null
 	if (rows.length === 0)
 		return (
 			<p className="project-threads-empty" data-threads-empty>
@@ -192,10 +228,27 @@ function ThreadsTab({
 			</p>
 		)
 	const running = runningThreads(rows)
+	const needle = query.trim().toLocaleLowerCase()
+	const shown = needle ? rows.filter((row) => row.title.toLocaleLowerCase().includes(needle)) : rows
 	return (
 		<div className="project-threads-list">
+			<div className="project-threads-search">
+				<SearchIcon aria-hidden="true" />
+				<input
+					type="search"
+					aria-label="Find a thread"
+					placeholder="Find a thread"
+					value={query}
+					onChange={(event) => setQuery(event.target.value)}
+				/>
+			</div>
+			{shown.length === 0 && (
+				<p className="project-threads-empty" data-threads-no-match>
+					No thread matches “{query.trim()}”.
+				</p>
+			)}
 			{GROUP_ORDER.map((group) => {
-				const inGroup = threadsIn(rows, group)
+				const inGroup = threadsIn(shown, group)
 				if (inGroup.length === 0) return null
 				return (
 					<section key={group} aria-label={GROUP_WORDS[group]} data-thread-group={group}>
@@ -311,7 +364,7 @@ function ThreadCard({
 						Continue
 					</Button>
 				)}
-				{canPause && row.status === 'paused' && (
+				{canPause && (row.status === 'paused' || row.interrupted) && (
 					<Button
 						type="button"
 						variant="outline"

@@ -24,7 +24,7 @@ describe('new project screen', () => {
 			'New project',
 			'Project name',
 			'placeholder="Copenhagen Trip"',
-			'What do you want to work on?',
+			'Goal',
 			'Source folders',
 			'Add',
 			NEW_PROJECT_TIP,

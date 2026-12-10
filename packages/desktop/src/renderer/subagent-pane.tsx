@@ -29,6 +29,7 @@ export function SubagentPane({
 	send,
 	close,
 	back,
+	backLabel,
 	expanded,
 	onToggleExpanded,
 	choices,
@@ -41,6 +42,8 @@ export function SubagentPane({
 	send?: (message: string) => Promise<unknown>
 	close: () => void
 	back?: () => void
+	/** Words for the way back; with them the button reads as text, not as an arrow. */
+	backLabel?: string
 	expanded?: boolean
 	onToggleExpanded?: () => void
 	choices?: readonly SubagentChoice[]
@@ -129,6 +132,7 @@ export function SubagentPane({
 			submit={submit}
 			close={close}
 			back={back}
+			backLabel={backLabel}
 			expanded={expanded}
 			onToggleExpanded={onToggleExpanded}
 			choices={choices}
@@ -148,7 +152,8 @@ function samePageReading(
 		a.working === b.working &&
 		a.page.messages === b.page.messages &&
 		a.page.work === b.page.work &&
-		a.page.task === b.page.task
+		a.page.task === b.page.task &&
+		a.page.threadTask === b.page.threadTask
 	)
 }
 
@@ -180,6 +185,40 @@ function withoutTaskText(page: AgentTranscriptPage, offset: number) {
 		: page.messages
 }
 
+/**
+ * The task at the top. A thread's first message holds Namzu's framing and team notes around what the
+ * project chat wrote; only that task shows, named for what it is, and a small control shows the whole
+ * brief. Any other agent's task is drawn as it is.
+ */
+function TaskBubble({ task, threadTask }: { task: string; threadTask?: string | undefined }) {
+	const [full, setFull] = useState(false)
+	const own = threadTask
+	if (own === undefined)
+		return (
+			<Message from="user" className="subagent-pane-task">
+				<MessageContent text={task} />
+			</Message>
+		)
+	return (
+		<>
+			<p className="subagent-pane-task-label" data-thread-task-label>
+				Task from the project chat
+			</p>
+			<Message from="user" className="subagent-pane-task" data-thread-task>
+				<MessageContent text={full ? task : own} />
+			</Message>
+			<button
+				type="button"
+				className="subagent-pane-brief-toggle"
+				aria-expanded={full}
+				onClick={() => setFull((value) => !value)}
+			>
+				{full ? 'Show the task only' : 'Show the full brief'}
+			</button>
+		</>
+	)
+}
+
 /** What the panel draws from what was read; no reading and no timers, so it can be drawn on its own. */
 export function SubagentPaneView({
 	title,
@@ -192,6 +231,7 @@ export function SubagentPaneView({
 	submit,
 	close,
 	back,
+	backLabel,
 	expanded,
 	onToggleExpanded,
 	choices,
@@ -208,6 +248,7 @@ export function SubagentPaneView({
 	submit: (text: string) => Promise<void>
 	close: () => void
 	back?: () => void
+	backLabel?: string
 	expanded?: boolean
 	onToggleExpanded?: () => void
 	choices?: readonly SubagentChoice[]
@@ -228,11 +269,24 @@ export function SubagentPaneView({
 	return (
 		<section className="subagent-pane" aria-label="Subagent" data-expanded={expanded || undefined}>
 			<header className="subagent-pane-header">
-				{back && (
-					<Button type="button" size="icon-xs" variant="ghost" aria-label="Back" onClick={back}>
-						<ChevronLeftIcon aria-hidden="true" />
-					</Button>
-				)}
+				{back &&
+					(backLabel ? (
+						<Button
+							type="button"
+							size="xs"
+							variant="ghost"
+							className="subagent-pane-back"
+							data-thread-back
+							onClick={back}
+						>
+							<ChevronLeftIcon aria-hidden="true" />
+							{backLabel}
+						</Button>
+					) : (
+						<Button type="button" size="icon-xs" variant="ghost" aria-label="Back" onClick={back}>
+							<ChevronLeftIcon aria-hidden="true" />
+						</Button>
+					))}
 				{others ? (
 					<div className="subagent-pane-switcher">
 						<Button
@@ -293,11 +347,7 @@ export function SubagentPaneView({
 			<div className="subagent-pane-body">
 				{error && <p role="alert">Could not read this subagent’s work.</p>}
 				{pages.size === 0 && !error && <p>Loading…</p>}
-				{first?.task && (
-					<Message from="user" className="subagent-pane-task">
-						<MessageContent text={first.task} />
-					</Message>
-				)}
+				{first?.task && <TaskBubble task={first.task} threadTask={first.threadTask} />}
 				{first?.model && (
 					<p className="subagent-pane-model">
 						<span>Model</span> {first.model}

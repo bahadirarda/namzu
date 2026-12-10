@@ -151,12 +151,14 @@
 }
 /* The conversation gives up the width the panes and a docked Session pane take, and is hidden, not removed,
    while a pane fills the workspace. */
-.workspace[data-pane-mode] > :is(.connection-error, .welcome, .chat-stage) {
+.workspace[data-pane-mode] > :is(.connection-error, .welcome, .chat-stage, .project-thread-main) {
 	width: calc(100% - var(--pane-reserved, 0px));
 	transition: width var(--dur-base) var(--ease-out);
 }
-.workspace[data-pane-mode="overlay"] > :is(.connection-error, .welcome, .chat-stage),
-.workspace[data-pane-mode="maximised"] > :is(.connection-error, .welcome, .chat-stage) {
+.workspace[data-pane-mode="overlay"]
+	> :is(.connection-error, .welcome, .chat-stage, .project-thread-main),
+.workspace[data-pane-mode="maximised"]
+	> :is(.connection-error, .welcome, .chat-stage, .project-thread-main) {
 	visibility: hidden;
 }
 :root[data-pane-dragging] .workspace > * {

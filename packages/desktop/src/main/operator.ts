@@ -175,6 +175,7 @@ import type {
 	ArchiveProjectChatsOptions,
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
+import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
@@ -522,6 +523,12 @@ interface ConversationRecord {
 	}
 	needsLoad?: boolean
 	needsHistory?: boolean
+	/**
+	 * The app holds this conversation as sent, but the engine wrote nothing for it: the window was
+	 * closed before the first turn reached the log. It reopens as an empty conversation of the same
+	 * project instead of failing to open.
+	 */
+	unjournaled?: boolean
 	historyRead?: {
 		client: RuntimeClient
 		runtimeId: string
@@ -4242,7 +4249,12 @@ export class Operator {
 		const project = this.projects.get(projectId)
 		const overview =
 			overviewId && project
-				? { sessionId: overviewId, projectId, projectName: project.view.name }
+				? {
+						sessionId: overviewId,
+						projectId,
+						projectName: project.view.name,
+						...(project.view.folderless ? { folderless: true as const } : {}),
+					}
 				: undefined
 		const held = autoContinue === false
 		if (!brief && !helper && !overview && !held && !this.contextSent.has(projectId)) return
@@ -4477,7 +4489,7 @@ export class Operator {
 			)
 			.map((row) => ({
 				id: this.runtimeSession(project, row.id)?.view.id ?? row.id,
-				title: row.title,
+				...this.projectChatMark(project, row),
 				updatedAt: row.updatedAt,
 				projectId: id,
 				...(this.runtimeSession(project, row.id)?.view.pinned ||
@@ -4531,6 +4543,28 @@ export class Operator {
 			if (session && view.harness && view.harness !== 'namzu') session.view.title = view.title
 		}
 		return views.map((view) => this.displayConversation(view))
+	}
+	/**
+	 * A listed row's title, and the project chat's own mark. The engine's index knows only the first
+	 * message, so a row of the project's chat (kept in this window's own record, open or saved) takes the
+	 * record's title and carries `overview` and `greeted`, or the list would hand the window an ordinary
+	 * conversation named after the first message and the chat would lose its panel and its name.
+	 */
+	private projectChatMark(
+		project: Project,
+		row: { id: string; title: string },
+	): Pick<ConversationView, 'title' | 'overview' | 'greeted'> {
+		if (project.view.palId) return { title: row.title }
+		const known =
+			this.runtimeSession(project, row.id)?.view ??
+			this.savedDesktop?.conversations.find((item) => item.view.id === row.id)?.view ??
+			project.conversationCatalogue?.get(row.id)
+		if (known?.overview !== true) return { title: row.title }
+		return {
+			title: known.title,
+			overview: true,
+			...(known.greeted === true ? { greeted: true as const } : {}),
+		}
 	}
 	/** Archives the project's conversations one by one through `removeConversation`; Pal conversations stay. */
 	async archiveProjectChats(
@@ -5454,7 +5488,9 @@ export class Operator {
 		)
 			throw changed()
 
-		const durable = history.messages.filter((message) => message.role === 'user')
+		const durable = history.messages.filter(
+			(message) => message.role === 'user' && message.hidden !== true,
+		)
 		const matchesText = (prompt: ChatMessage, row: ChatMessage | undefined) =>
 			row !== undefined &&
 			(prompt.text === row.text ||
@@ -6779,6 +6815,14 @@ export class Operator {
 		if (existing) {
 			const project = this.project(projectId)
 			if (!project.view.palId) await this.sendProjectContext(project.client, projectId)
+			// A project's chat that still carries the old fixed title takes the project's name, once.
+			if (projectChatNeedsName(project.view, existing.view)) {
+				try {
+					return await this.renameConversation(existing.view.id, project.view.name)
+				} catch {
+					// The chat opens with its old title; the name is tried again the next time.
+				}
+			}
 			return { ...existing.view }
 		}
 		return this.newConversation(projectId, { overview: true })
@@ -6872,7 +6916,7 @@ export class Operator {
 			this.assertPalAdmission(palId)
 			const view: ConversationView = {
 				id: result.sessionId,
-				title: options.overview ? 'Overview' : 'New conversation',
+				title: options.overview ? projectChatTitle(project.view) : 'New conversation',
 				projectId,
 				updatedAt: new Date().toISOString(),
 				...(options.overview && !project.view.palId ? { overview: true as const } : {}),
@@ -7181,13 +7225,34 @@ export class Operator {
 		)
 			return await pending.promise
 		const promise = (async () => {
-			const history = (await client.request('namzu/conversations/history', {
-				sessionId: runtimeId,
-			})) as {
+			let history: {
 				messages: ChatMessage[]
 				partial: boolean
 				work?: HistoryWorkSnapshot
 				usage?: unknown
+			}
+			try {
+				history = (await client.request('namzu/conversations/history', {
+					sessionId: runtimeId,
+				})) as typeof history
+			} catch (error) {
+				// A first turn cut off before the engine wrote anything leaves no log to read. What the
+				// app already shows stays, and the conversation continues in a fresh engine session. A
+				// conversation that already had a reply and has lost its journal is gone, not cut off: the
+				// error reaches the window, which closes the tab.
+				if (
+					!(
+						session.hasPrompted &&
+						!session.view.replied &&
+						error instanceof Error &&
+						error.message.includes('does not belong to this project')
+					)
+				)
+					throw error
+				assertCurrent()
+				session.unjournaled = true
+				session.needsHistory = false
+				return
 			}
 			assertCurrent()
 			if (
@@ -7335,8 +7400,8 @@ export class Operator {
 				throw new ExpectedHostAnswer('The connection changed while reopening this conversation.')
 		}
 		const operation = (async () => {
-			if (session.hasPrompted) {
-				await this.restoreConversationHistory(session)
+			if (session.hasPrompted) await this.restoreConversationHistory(session)
+			if (session.hasPrompted && !session.unjournaled) {
 				stillOwned()
 				try {
 					await client.request('session/load', {
@@ -7364,6 +7429,7 @@ export class Operator {
 					session.runtimeSessionId = result.sessionId
 					this.backgroundWork.invalidate(session.view.id)
 					session.replacement = { client, id: result.sessionId }
+					session.unjournaled = undefined
 				}
 				if (session.view.palId)
 					await client.request('namzu/pals/conversations/claim', {
@@ -10333,9 +10399,10 @@ export class Operator {
 					const history = (await promptedRuntime.client.request('namzu/conversations/history', {
 						sessionId: promptedRuntime.id,
 					})) as { messages: ChatMessage[]; partial: boolean }
+					// A hidden starter (a turn the app opened) is not something the person sent.
 					unstarted =
 						Array.isArray(history.messages) &&
-						history.messages.length === 0 &&
+						history.messages.every((message) => message.hidden === true) &&
 						history.partial === false
 				} catch (error) {
 					// This exact CLI error follows its ownedSession project/published
@@ -11421,9 +11488,22 @@ export class Operator {
 	async listAgents(sessionId: string) {
 		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')
 		const session = this.session(sessionId)
-		return await session.client.request('namzu/agents/list', {
-			sessionId: session.runtimeSessionId,
-		})
+		try {
+			return await session.client.request('namzu/agents/list', {
+				sessionId: session.runtimeSessionId,
+			})
+		} catch (error) {
+			// A chat nobody has written in yet has no journal, so the engine cannot place it in the project
+			// and refuses; it has no threads either. Any other conversation's refusal is a real fault.
+			if (
+				session.hasPrompted === false &&
+				session.projection.messages.length === 0 &&
+				error instanceof Error &&
+				/does not belong to this project/.test(error.message)
+			)
+				return { live: [] }
+			throw error
+		}
 	}
 	async readAgent(sessionId: string, childSessionId: string, cursor?: number) {
 		if (!this.agentSupport(sessionId)) throw new Error('Delegated work is unavailable.')

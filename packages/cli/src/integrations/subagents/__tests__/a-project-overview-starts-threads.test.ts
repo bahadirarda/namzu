@@ -44,7 +44,7 @@ function script(requests: ChatCompletionParams[]): (params: ChatCompletionParams
 
 async function setup(
 	project: ProjectRef | null = { id: 'proj-1', name: 'Website', goal: 'Launch in May' },
-	options: { hold?: boolean } = {},
+	options: { hold?: boolean; unattended?: boolean } = {},
 ) {
 	let release: () => void = () => {}
 	const gate = new Promise<void>((resolve) => {
@@ -68,7 +68,7 @@ async function setup(
 		model: 'mock',
 		resolveParent: parent.resolveParent,
 		buildTools: () => [],
-		backgroundByDefault: true,
+		...(options.unattended ? { unattendedTeams: true } : { backgroundByDefault: true }),
 		ephemeral: true,
 		resolveResumeHandler: () => async () => ({ action: 'approve_tools' }),
 		overview,
@@ -123,6 +123,7 @@ async function setup(
 		completions,
 		state,
 		tool,
+		turnId: parent.scope.turnId,
 		team: teamNameFor(String(parent.scope.sessionId)),
 		nextCompletion: () => new Promise<void>((resolve) => waiters.push(resolve)),
 		release: () => release(),
@@ -432,5 +433,60 @@ it('holds every thread of a paused project and refuses new ones', async () => {
 		expect((await controller?.resume('one'))?.ok).toBe(true)
 	} finally {
 		await t.close()
+	}
+})
+
+it('keeps a thread running when the turn that started it ends, in a host with nobody at the keyboard', async () => {
+	const t = await setup(null, { hold: true, unattended: true })
+	t.state.project = { id: 'proj-1', name: 'Website' }
+	try {
+		await t.tool('start_thread')({ title: 'Long job', prompt: 'Take your time.' })
+		await t.tool('start_thread')({ title: 'Other job', prompt: 'Take your time too.' })
+		await t.runtime.releaseTurn(t.turnId)
+		const rows = (await t.tool('list_threads')({})).data?.threads as { state: string }[]
+		expect(rows.map((row) => row.state)).toEqual(['working', 'working'])
+		// The threads still finish and report after the turn that started them is gone.
+		const reported = t.nextCompletion()
+		t.release()
+		await reported
+		const read = await t.tool('read_thread')({ thread: 'long-job' })
+		expect(read.data).not.toMatchObject({ state: 'stopped' })
+	} finally {
+		await t.close()
+	}
+})
+
+it('lists the saved threads of a project that became known after the engine started', async () => {
+	const first = await setup()
+	const done = first.nextCompletion()
+	await first.tool('start_thread')({ title: 'Speed up search', prompt: 'Profile the search.' })
+	await done
+	const file = threadsFileFor(roots[0] as string)
+	await first.close()
+	const cwd = mkdtempSync(join(tmpdir(), 'namzu-overview-late-'))
+	roots.push(cwd)
+	const { copyFileSync, mkdirSync } = await import('node:fs')
+	const { dirname } = await import('node:path')
+	const late = threadsFileFor(cwd)
+	mkdirSync(dirname(late), { recursive: true })
+	copyFileSync(file, late)
+	const parent = await subagentParentFixture(cwd)
+	const state: { project?: ProjectRef } = {}
+	const runtime = await createSubagentRuntime({
+		cwd,
+		model: 'mock',
+		resolveParent: parent.resolveParent,
+		buildTools: () => [],
+		ephemeral: true,
+		overview: { enabled: () => true, of: () => state.project },
+		buildProvider: () => new MockLLMProvider({ nextTurn: () => ({ text: 'x' }) }),
+	})
+	try {
+		expect(runtime.threadsWithoutConversation?.()).toEqual([])
+		state.project = { id: 'proj-1', name: 'Website' }
+		const rows = runtime.threadsWithoutConversation?.() ?? []
+		expect(rows).toMatchObject([{ sessionId: 'thread:speed-up-search', status: 'completed' }])
+	} finally {
+		await runtime.close()
 	}
 })

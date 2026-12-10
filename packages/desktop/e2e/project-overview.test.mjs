@@ -65,10 +65,9 @@ function teams(w) {
 }
 
 /** What the Overview's own first turn is answered with, and the tools it may be offered (never one that starts, edits or runs). */
-const FIRST_TURN = /opening of the Overview of the project/;
+const FIRST_TURN = /opening of the project chat of the project/;
 const FIRST_REPLY =
 	"Welcome to Garden. It is an empty folder, so there is nothing to read yet. I can take one piece of work or a whole list and run them as threads side by side, and report back. You can also give me instructions for the project or set up scheduled tasks. What do you want to build?";
-const LOOKING_TOOLS = ["glob", "grep", "ls", "read", "save_memory"];
 
 const rules = [
 	{ match: FIRST_TURN, steps: [{ text: FIRST_REPLY }] },
@@ -109,7 +108,7 @@ async function audit(w, label, { sidebar = true } = {}) {
 		const out = [];
 		const wide = document.documentElement.scrollWidth - document.documentElement.clientWidth;
 		if (wide > 0) out.push(`page scrolls sideways by ${wide}px`);
-		const named = ["[data-project-threads-panel]", "[data-composer-dock]", "[data-overview-greeting]", ...(withSidebar ? [".sidebar-overview-list"] : [])];
+		const named = ["[data-project-threads-panel]", "[data-composer-dock]", "[data-overview-greeting]", ...(withSidebar ? [".sidebar-project-heading"] : [])];
 		const boxes = [];
 		for (const selector of named) {
 			for (const el of document.querySelectorAll(selector)) {
@@ -128,7 +127,7 @@ async function audit(w, label, { sidebar = true } = {}) {
 				const nested = (x, y) => x.left >= y.left - 1 && x.right <= y.right + 1 && x.top >= y.top - 1 && x.bottom <= y.bottom + 1;
 				if (across > 2 && down > 2 && !nested(a, b) && !nested(b, a)) out.push(`${boxes[i].selector} overlaps ${boxes[j].selector}`);
 			}
-		for (const el of document.querySelectorAll(".starter-actions button, [data-thread-id], .sidebar-overview-list button, [role=tab]")) {
+		for (const el of document.querySelectorAll(".starter-actions button, [data-thread-id], .sidebar-project-heading button, [role=tab]")) {
 			const r = el.getBoundingClientRect();
 			if (r.width === 0 || r.height === 0) continue;
 			if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX === "hidden" && !el.querySelector("span, p")) out.push(`${(el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 30)} is cut off`);
@@ -147,21 +146,32 @@ test("by default the Overview starts two threads that are teammates carrying the
 		await createFolderless(w, "Garden");
 		const project = records(w).projects[0];
 		const group = w.page.locator("[data-project-group]").first();
-		const overviewRow = group.getByRole("button", { name: "Overview", exact: true });
-		// A project made in the app opens on its Overview, which greets before anyone types.
-		await expect(overviewRow).toBeVisible({ timeout: T });
+		// A project made in the app opens on its own chat, which greets before anyone types. The chat is not a
+		// row of the sidebar: nothing in the project's group is called Overview, and the tab carries its name.
+		await expect(w.page.getByRole("button", { name: "Actions for Garden" })).toBeVisible({ timeout: T });
+		// The header of a project is its icon tile, its name, the project actions and the settings gear: no
+		// folder chip, no second name, no conversation menu.
+		const bar = w.page.locator(".conversation-bar");
+		await expect(bar.locator("[data-project-header-tile]")).toBeVisible();
+		await expect(bar.locator("[data-conversation-title]")).toHaveText("Garden");
+		assert.equal(await bar.locator("[data-project-label]").count(), 0, "the project name is not said twice");
+		assert.equal(await bar.locator("[data-overview-folder-chip]").count(), 0, "no folder chip in a project's header");
+		assert.equal(await bar.getByRole("button", { name: "More options for Garden" }).count(), 0);
+		await expect(bar.getByRole("button", { name: "Project settings" })).toBeVisible();
+		await expect(group.getByRole("button", { name: "Overview", exact: true })).toHaveCount(0);
+		assert.equal(await w.page.locator(".sidebar-overview-list").count(), 0);
 		await expect(w.page.getByText(FIRST_REPLY, { exact: true })).toBeVisible({ timeout: T });
 		const panel = w.page.locator("[data-project-threads-panel]");
 		await expect(panel.locator("[data-threads-empty]")).toContainText("No threads yet", { timeout: T });
-		await shot(w, "overview-row-1280");
+		await shot(w, "project-chat-1280");
 		await audit(w, "first reply 1280");
 		// The first turn looked at the folder with its short tool list and started nothing.
 		const first = firstTurnRequests(w);
 		assert.equal(first.length, 1, "the first turn asked the model once");
 		const offered = (first[0].tools ?? []).map((tool) => tool.function?.name);
-		assert.ok(offered.length > 0 && offered.every((name) => LOOKING_TOOLS.includes(name)), `only looking tools: ${offered}`);
+		// A project with no folder has nothing to look at: its first turn has no file tool, only the memory note.
+		assert.ok(offered.every((name) => name === "save_memory"), `no file tool in a folderless first turn: ${offered}`);
 		assert.equal(teams(w).length, 0, "no thread was started");
-		await overviewRow.click();
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 		await settled(w);
 		// The box may be redrawn once as the new conversation takes over: type again until the send button is there.
@@ -184,8 +194,8 @@ test("by default the Overview starts two threads that are teammates carrying the
 			.toEqual(["water-the-herbs", "weed-the-beds"]);
 		const [team] = teams(w);
 		assert.equal(team.project, project.id);
-		// The Overview is one conversation of the project and has its own row, not a second one in the list.
-		assert.equal(await group.getByRole("button", { name: "Overview", exact: true }).count(), 1);
+		// The chat is one conversation of the project and has no row of its own, and no second one appears.
+		assert.equal(await group.getByRole("button", { name: "Overview", exact: true }).count(), 0);
 		assert.equal(firstTurnRequests(w).length, 1, "the first turn was not asked for again");
 		await expect(panel.locator("[data-thread-id]")).toHaveCount(2, { timeout: T });
 		for (const width of [1280, 760]) {
@@ -210,11 +220,11 @@ test("by default the Overview starts two threads that are teammates carrying the
 				}
 			}
 		}
-		// The sidebar with the Overview row, at the narrow width where it opens over the page.
+		// The sidebar with the project row, at the narrow width where it opens over the page.
 		await resize(w, 760, 800);
 		await w.page.getByRole("button", { name: "Toggle sidebar" }).click();
 		await expect
-			.poll(() => group.getByRole("button", { name: "Overview", exact: true }).evaluate((el) => el.getBoundingClientRect().left), { timeout: T })
+			.poll(() => group.locator(".sidebar-project-name").evaluate((el) => el.getBoundingClientRect().left), { timeout: T })
 			.toBeGreaterThanOrEqual(0);
 		await settled(w);
 		await audit(w, "sidebar open 760");
@@ -222,10 +232,12 @@ test("by default the Overview starts two threads that are teammates carrying the
 		await w.page.getByRole("button", { name: "Close sidebar" }).first().click();
 		await resize(w, 1280, 800);
 		await setAppearance(w, "dark");
-		// After a restart the same Overview is found: a project never has two.
+		// After a restart the same chat is found, with its panel and its threads: a project never has two.
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
-		await expect(w.page.locator("[data-project-group]").first().getByRole("button", { name: "Overview", exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-project-threads-panel]")).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-project-group]").first().getByRole("button", { name: "Overview", exact: true })).toHaveCount(0);
+		assert.equal(records(w).projects.length, 1);
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {

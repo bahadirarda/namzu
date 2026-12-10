@@ -143,6 +143,9 @@ pre {
 .workspace[data-page="scheduled"] > :not(.schedule-page, .toast-viewport) {
 	display: none;
 }
+.workspace[data-page="projects"] > :not(.projects-page, .toast-viewport) {
+	display: none;
+}
 /* The header's left cluster sits over the main header's left end, one cluster inset from the sidebar's
    edge (or the rail's), and is only as wide as its controls: the rest of the band is the header's own. */
 .window-titlebar {
@@ -626,7 +629,7 @@ pre {
 /* The same expression the pane grid's rule uses, so the pane grid appearing (it sets data-pane-mode as it
    mounts) changes nothing here: a different value would start a width transition from the width the
    conversation had a moment ago, and a window shrinking at that moment drew the old width for frames. */
-.workspace > :is(.connection-error, .welcome, .chat-stage) {
+.workspace > :is(.connection-error, .welcome, .chat-stage, .project-thread-main) {
 	width: calc(100% - var(--pane-reserved, 0px));
 	transition: width var(--dur-base) var(--ease-out);
 }
@@ -649,6 +652,7 @@ pre {
 .workspace:is(
 		[data-page="customize"],
 		[data-page="scheduled"],
+		[data-page="projects"],
 		[data-page="pals"],
 		[data-page="new-project"]
 	)::before {
@@ -664,11 +668,11 @@ pre {
    below the band instead of under it: a title that scrolls stops at the line and is never drawn over the
    window's own caption. --page-title-space is the gap from the line to the title, 56px from the pane's top
    as before. */
-.workspace:is([data-page="customize"], [data-page="scheduled"]) {
+.workspace:is([data-page="customize"], [data-page="scheduled"], [data-page="projects"]) {
 	--page-title-space: calc(56px - var(--frame-header-height));
 }
-.workspace:is([data-page="customize"], [data-page="scheduled"])
-	> :is(.customize-page, .schedule-page) {
+.workspace:is([data-page="customize"], [data-page="scheduled"], [data-page="projects"])
+	> :is(.customize-page, .schedule-page, .projects-page) {
 	margin-top: var(--frame-header-height);
 }
 .breadcrumb {

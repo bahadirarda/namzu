@@ -3,7 +3,7 @@ import { EMPTY_CONVERSATION_TITLE } from './project-draft-reuse.js'
 /** What decides whether the new conversation screen is the one in the main area. */
 export interface NewScreenState {
 	/** Scheduled or Plugins take the main area. */
-	railSection: 'spaces' | 'customize' | 'scheduled' | null
+	railSection: 'spaces' | 'customize' | 'scheduled' | 'projects' | null
 	palsPage: boolean
 	newProjectOpen: boolean
 	settingsOpen: boolean

@@ -325,8 +325,8 @@ test("Recents filters three projects and a guarded archive batch uses one Undo",
 		const recents = () => page.locator(".sidebar-recents");
 		const filter = (name) => recents().getByRole("button", { name: `Recents filter: ${name}` });
 		const list = () => recents().locator("[data-thread-item]");
-		const projects = page.locator('[data-sidebar-section="Projects"]');
-		await projects.getByRole("button", { name: /^Projects/ }).click();
+		const projects = page.locator('[data-sidebar-section="Folders"]');
+		await projects.getByRole("button", { name: /^Folders/ }).click();
 		await projects.getByRole("button", { name: "Show conversations that need you" }).click();
 		await expect(filter("Needs you")).toBeVisible({ timeout: T });
 		await expect(list().first().locator(".sidebar-conversation-button")).toHaveAttribute("aria-label", approval, { timeout: T });

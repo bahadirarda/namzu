@@ -805,6 +805,37 @@ it('restores the label-only view a call saved, never its output', async () => {
 	}
 })
 
+it('does not call the snapshot partial for a finished call that never had a label saved', async () => {
+	const f = await fixture()
+	try {
+		const { turnId } = await begin(f.log, f.lease)
+		const toolUseId = generateMessageId()
+		await f.log.append(f.lease, {
+			type: 'tool_executing',
+			turnId,
+			toolUseId,
+			toolName: 'send_message',
+			input: { to: 'lead', message: 'done' },
+		})
+		await f.log.append(f.lease, {
+			type: 'tool_completed',
+			turnId,
+			toolUseId,
+			toolName: 'send_message',
+			result: 'Sent to the lead',
+			isError: false,
+		})
+		await answer(f.log, f.lease, turnId)
+		await finish(f.log, f.lease, turnId)
+		const result = await f.history()
+		expect(result.work?.tools).toHaveLength(1)
+		expect(result.work?.tools[0]?.name).toBe('send_message')
+		expect(result.work?.partial).toBe(false)
+	} finally {
+		await f.close()
+	}
+})
+
 it('keeps the saved label of a call whose output was truncated', async () => {
 	const f = await fixture()
 	try {

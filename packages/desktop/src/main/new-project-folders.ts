@@ -4,8 +4,10 @@ import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import {
 	NEW_PROJECT_BRIEF_LIMIT,
 	type ProjectFolderChoice,
+	newProjectIconFrom,
 	newProjectNameProblem,
 } from '../shared/new-project-form.js'
+import type { ProjectIcon } from '../shared/project-settings-protocol.js'
 
 const KEPT_PER_WINDOW = 8
 
@@ -65,10 +67,11 @@ export function readNewProjectInput(input: unknown): {
 	name: string
 	brief: string
 	folders: unknown[]
+	icon?: ProjectIcon
 } {
 	if (!input || typeof input !== 'object' || Array.isArray(input))
 		throw new Error('Invalid project.')
-	const { name, brief, folders } = input as Record<string, unknown>
+	const { name, brief, folders, icon } = input as Record<string, unknown>
 	if (typeof name !== 'string') throw new ExpectedHostAnswer('Give the project a name.')
 	const problem = newProjectNameProblem(name)
 	if (problem) throw new ExpectedHostAnswer(problem)
@@ -77,5 +80,11 @@ export function readNewProjectInput(input: unknown): {
 		throw new ExpectedHostAnswer(`Use ${NEW_PROJECT_BRIEF_LIMIT} characters or fewer.`)
 	if (folders !== undefined && (!Array.isArray(folders) || folders.length > 1))
 		throw new Error('Invalid project.')
-	return { name: name.trim(), brief: (brief ?? '').trim(), folders: folders ?? [] }
+	const chosenIcon = newProjectIconFrom(icon)
+	return {
+		name: name.trim(),
+		brief: (brief ?? '').trim(),
+		folders: folders ?? [],
+		...(chosenIcon ? { icon: chosenIcon } : {}),
+	}
 }

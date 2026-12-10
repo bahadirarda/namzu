@@ -50,6 +50,11 @@ export interface ThreadEntry {
 	worktree: boolean
 	/** What the project's helper setting was when this thread (which follows it) last started. */
 	helperKey?: string | undefined
+	/**
+	 * The conversation the thread works in, once it started one: how a thread opened after the app
+	 * was relaunched reads its own transcript. Absent on a record saved before this was kept.
+	 */
+	sessionId?: string
 	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
 	launched?: boolean
 	status: ThreadStatus
@@ -120,6 +125,25 @@ const HOLDING: ReadonlySet<ThreadStatus> = new Set([
 
 export const isActive = (status: ThreadStatus): boolean => ACTIVE.has(status)
 
+/**
+ * How a teammate's task ended, as the scheduler reads it. A turn the app's closing cut short (the approval
+ * it waited on is refused as the connection goes) settles as a completed task whose stop reason or status
+ * says cancelled: that is no finished work, and it must not be recorded as done.
+ */
+export function turnEndState(
+	taskState: string,
+	result: { readonly stopReason?: string; readonly status?: string } | undefined,
+): TurnEnd['state'] {
+	if (taskState === 'completed')
+		return result?.stopReason === 'cancelled' || result?.status === 'cancelled'
+			? 'cancelled'
+			: 'completed'
+	return taskState === 'canceled' ? 'cancelled' : 'failed'
+}
+
+/** What a thread cut off by the app closing says it left: shown when its saved record is opened. */
+export const CUT_OFF_RESULT = 'Stopped when Namzu closed. Resume carries on from where it was.'
+
 export interface TurnEnd {
 	readonly state: 'completed' | 'failed' | 'cancelled'
 	readonly text?: string
@@ -144,7 +168,7 @@ export interface ThreadSubmission {
 }
 
 /** What `launch` answers while no Overview turn has run yet in this process: there is no conversation to start under. */
-export const NEEDS_OVERVIEW = 'The Overview has not been opened in this run yet.'
+export const NEEDS_OVERVIEW = 'The project chat has not been opened in this run yet.'
 
 const RESUME_TEXT =
 	'You were stopped before you finished: by a limit, a pause or a restart. Carry on from where you were. Look at what is already done in the files before you redo anything.'
@@ -189,8 +213,7 @@ export class ThreadScheduler {
 				entry.resumeAt = undefined
 				entry.waitReason = undefined
 				entry.waitingOn = []
-				entry.result =
-					'It was running when the engine restarted. Resume carries on from where it was.'
+				entry.result = CUT_OFF_RESULT
 				entry.updatedAt = this.ports.now()
 				restored.push(entry)
 			}
@@ -466,7 +489,7 @@ export class ThreadScheduler {
 				entry.result = `It failed${end.text ? `: ${end.text}` : '.'}`
 			} else {
 				entry.status = 'interrupted'
-				entry.result = 'Its work was cut short. Resume carries on.'
+				entry.result = CUT_OFF_RESULT
 			}
 			this.persist()
 			await this.pump()
@@ -782,6 +805,14 @@ export class ThreadScheduler {
 		})
 	}
 
+	/** Remember the conversation a thread works in, so its transcript can be read after a relaunch. */
+	linked(name: string, sessionId: string): void {
+		const entry = this.entries.get(name)
+		if (!entry || entry.sessionId === sessionId) return
+		entry.sessionId = sessionId
+		this.persist()
+	}
+
 	/** Remember which helper setting a thread that follows it started under. */
 	setHelperKey(name: string, key: string | undefined): void {
 		const entry = this.entries.get(name)
@@ -800,7 +831,7 @@ export class ThreadScheduler {
 		if (entry.status === 'queued') {
 			if (entry.waitReason === 'files')
 				return `Waiting for ${waitingWords(entry.waitingOn)}: the same files`
-			if (entry.waitReason === 'overview') return 'Waiting for the Overview to be opened'
+			if (entry.waitReason === 'overview') return 'Waiting for the project chat to be opened'
 			if (entry.waitReason === 'limit')
 				return entry.resumeAt !== undefined && this.autoContinues()
 					? `Waiting for the limit, continues at ${clockText(entry.resumeAt)}`
@@ -812,7 +843,7 @@ export class ThreadScheduler {
 				? `Waiting for the limit, continues at ${clockText(entry.resumeAt)}`
 				: 'Stopped on a usage limit. Continue carries on'
 		if (entry.status === 'paused') return 'Paused. Resume carries on'
-		if (entry.status === 'interrupted') return 'Interrupted. Resume carries on'
+		if (entry.status === 'interrupted') return 'Stopped when Namzu closed. Resume carries on'
 		return undefined
 	}
 

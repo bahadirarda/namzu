@@ -89,6 +89,7 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 	const { settings } = controls
 	const [name, setName] = useState('')
 	const [savedName, setSavedName] = useState('')
+	const [kind, setKind] = useState<'project' | 'folder'>()
 	const [brief, setBrief] = useState<string>()
 	const [problem, setProblem] = useState<string>()
 	useEffect(() => {
@@ -99,6 +100,7 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 			if (current && found) {
 				setName(found.name)
 				setSavedName(found.name)
+				setKind(found.kind === 'project' ? 'project' : 'folder')
 			}
 		})
 		return () => {
@@ -134,6 +136,7 @@ export function ProjectSettingsGeneral({ projectId, close }: ProjectSectionProps
 				<div className="project-settings-name-row">
 					<ProjectIconPicker
 						icon={settings.icon}
+						kind={kind ?? 'folder'}
 						onChange={(icon) => void controls.update({ icon })}
 					/>
 					<input

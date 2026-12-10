@@ -2,6 +2,7 @@ import type { ThreadState, TimelineEntry } from '../shared/projection.js'
 import type { ChatMessage } from '../shared/protocol.js'
 import { scheduleCreatedOfTool } from './schedule-review-card-model.js'
 import { savedSkillOfTool } from './skill-save-card-model.js'
+import { type ThreadStep, threadPhrase } from './thread-tool-words.js'
 import { daySeparatorLabel } from './time-format.js'
 import {
 	type ActionKind,
@@ -77,6 +78,8 @@ export function toolGroupLabel(
 /** One action of a run, as far as its summary row needs to know. */
 export interface RunAction {
 	kind: ActionKind
+	/** The thread step of a thread row, so "started 2 threads" and "asked a thread" count apart. */
+	thread?: ThreadStep
 	/** What it acted on, so two edits of one file count once. */
 	subject?: string
 	state: ToolTranscriptState
@@ -91,10 +94,20 @@ export interface RunAction {
 	finished?: 'command' | 'subagent'
 }
 
-type RunCategory = ActionKind | 'create' | 'write' | 'finishedCommand' | 'finishedAgent'
+type RunCategory =
+	| ActionKind
+	| 'create'
+	| 'write'
+	| 'finishedCommand'
+	| 'finishedAgent'
+	| `thread:${ThreadStep}`
 
 function counted(count: number, one: string, many: (count: number) => string): string {
 	return count === 1 ? one : many(count)
+}
+
+function isThreadCategory(category: RunCategory): category is `thread:${ThreadStep}` {
+	return category.startsWith('thread:')
 }
 
 function categoryPhrase(
@@ -103,13 +116,16 @@ function categoryPhrase(
 	live: boolean,
 	skills?: ReadonlySet<string>,
 ): string {
+	if (category === 'thread') return threadPhrase('other', count, live)
+	if (isThreadCategory(category))
+		return threadPhrase(category.slice('thread:'.length) as ThreadStep, count, live)
 	// One skill is named; a few are counted.
 	if (category === 'skill' && skills?.size === 1) {
 		const [name] = skills
 		return live ? `using the ${name} skill` : `used the ${name} skill`
 	}
 	const phrase: Record<
-		RunCategory,
+		Exclude<RunCategory, 'thread' | `thread:${ThreadStep}`>,
 		[string, string, (count: number) => string, (count: number) => string]
 	> = {
 		delegate: [
@@ -225,13 +241,15 @@ export function actionRunLabel(
 			? action.finished === 'command'
 				? 'finishedCommand'
 				: 'finishedAgent'
-			: action.kind === 'edit'
-				? withSkill
-					? 'write'
-					: action.created
-						? 'create'
-						: 'edit'
-				: action.kind
+			: action.kind === 'thread'
+				? (`thread:${action.thread ?? 'other'}` as const)
+				: action.kind === 'edit'
+					? withSkill
+						? 'write'
+						: action.created
+							? 'create'
+							: 'edit'
+					: action.kind
 		if (category === 'skill' && action.skill) {
 			const names = skillNames
 			names.add(action.skill)
@@ -670,12 +688,14 @@ export function runActionOf(presentation: {
 	kind: ActionKind
 	file?: { path: string }
 	skill?: string
+	thread?: ThreadStep
 	state: ToolTranscriptState
 	operation?: string
 	shell?: { background?: boolean }
 }): RunAction {
 	return {
 		kind: presentation.kind,
+		...(presentation.thread ? { thread: presentation.thread } : {}),
 		...(presentation.kind === 'delegation' ? { delegationLabel: presentation.label } : {}),
 		subject: presentation.file?.path,
 		...(presentation.skill ? { skill: presentation.skill } : {}),

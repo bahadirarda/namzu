@@ -22,6 +22,11 @@ export interface ProjectRef {
 	readonly name: string
 	/** What the person wrote under "What do you want to work on?", when anything. */
 	readonly goal?: string
+	/**
+	 * The project has no folder of its own: it works in Namzu's files area for it. The first turn is
+	 * then held to no file tools, and told the names of what the files area already holds.
+	 */
+	readonly folderless?: boolean
 }
 
 /** Where a conversation stands: what the host knows about it right now, read at every call. */
@@ -39,9 +44,9 @@ export type OverviewGate =
 export const OVERVIEW_OFF_TEXT =
 	'The project overview is off. Turn on "Project overview and threads" in Settings, under Projects, to use threads.'
 export const NOT_AN_OVERVIEW_TEXT =
-	'Threads are started and managed from a project’s Overview conversation, and this conversation is not one. Do the work yourself, or ask the person to open the Overview.'
+	'Threads are started and managed from a project’s chat, and this conversation is not one. Do the work yourself, or ask the person to open the project chat.'
 export const UNKNOWN_PROJECT_TEXT =
-	'This Overview does not belong to a project Namzu knows, so a thread has nowhere to belong. Ask the person to open the Overview from the project again.'
+	'This project chat does not belong to a project Namzu knows, so a thread has nowhere to belong. Ask the person to open the project chat from the project again.'
 
 /** The one question every thread tool asks before it does anything. */
 export function overviewGate(source: OverviewSource): OverviewGate {

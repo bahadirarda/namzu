@@ -6,6 +6,7 @@ import { leadingMove, withFolderBeside } from '../shared/shell-folder-label.js'
 import { receiptCounts, receiptOf } from './changes-totals.js'
 import { commandTitle } from './command-title.js'
 import type { ShellCellData } from './shell-cell.js'
+import { type ThreadStep, threadRowLabel, threadStepOf } from './thread-tool-words.js'
 import { humanBytes } from './tool-output.js'
 import { baseName } from './turn-changes.js'
 import { workflowLaunchOf, workflowRowParts } from './workflow-launch.js'
@@ -34,6 +35,7 @@ export type ActionKind =
 	| 'workflow'
 	| 'image'
 	| 'memory'
+	| 'thread'
 	| 'other'
 
 export interface ActionFile {
@@ -72,6 +74,8 @@ export type ToolBody =
 export interface ToolTranscriptPresentation {
 	label: string
 	kind: ActionKind
+	/** The thread step a thread row is: the step line counts each step in its own words. */
+	thread?: ThreadStep
 	/** The skill a skill row is about, as a person reads its name. */
 	skill?: string
 	/** Text before the file name; the row draws `lead` and then the name, so `label` is both. */
@@ -1000,6 +1004,7 @@ const PLAIN_TOOLS: Readonly<Record<string, PlainTool>> = {
 		'Read earlier messages',
 	],
 	browser: ['using the browser', 'Using the browser', 'Used the browser'],
+	computer_use: ['using the screen', 'Using the screen', 'Used the screen'],
 	browser_act: ['using the browser', 'Using the browser', 'Used the browser'],
 }
 
@@ -1173,7 +1178,13 @@ export function toolTranscriptPresentation(
 		!palName && !skill && !asked && !observed && view.kind !== 'diff' && facts
 			? factsRow(tool, state, facts, call)
 			: undefined
-	if (MEMORY_WRITES.has(tool.title)) {
+	const threadStep = threadStepOf(tool.title)
+	if (threadStep) {
+		// A project chat's thread tools are never "Ran a command": each says what it did to a thread.
+		kind = 'thread'
+		label = threadRowLabel(threadStep, state)
+		detailView = undefined
+	} else if (MEMORY_WRITES.has(tool.title)) {
 		// A note kept for later is its own row, never "Ran a command": it says what was kept, and opens the notes.
 		kind = 'memory'
 		label = memoryRowLabel(tool.title, state, memoryNoteTitle(tool))
@@ -1348,6 +1359,7 @@ export function toolTranscriptPresentation(
 	return {
 		label,
 		kind,
+		...(threadStep ? { thread: threadStep } : {}),
 		...(skill ? { skill } : {}),
 		...(lead ? { lead } : {}),
 		...(file ? { file } : {}),

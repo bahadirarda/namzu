@@ -52,7 +52,7 @@
 }
 .project-threads-empty {
 	margin: 0;
-	padding: 48px 24px;
+	padding: 18vh 24px 0;
 	text-align: center;
 	color: var(--muted-foreground);
 }
@@ -105,6 +105,9 @@
 }
 .thread-row-main:hover {
 	background: var(--accent);
+}
+.thread-row-main:hover .thread-row-tag {
+	background: var(--background);
 }
 .thread-row-main[aria-disabled="true"],
 .thread-row-main[aria-disabled="true"]:hover {
@@ -362,4 +365,36 @@
 	.overview-header-chip .project-folder-chip-label {
 		display: none;
 	}
+}
+
+.project-threads-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 30px;
+	margin-bottom: 8px;
+	padding: 0 10px;
+	box-sizing: border-box;
+	border-radius: var(--radius-control);
+	background: var(--sidebar-row-hover);
+	color: var(--muted-foreground);
+}
+.project-threads-search > svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}
+.project-threads-search input {
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	outline: none;
+}
+.project-threads-search input::placeholder {
+	color: var(--muted-foreground);
 }

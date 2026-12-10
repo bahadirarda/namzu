@@ -7,6 +7,7 @@
 export const PROJECT_BRIEF_LIMIT = 8000
 export const PROJECT_INSTRUCTIONS_LIMIT = 16_000
 export const PROJECT_ICON_NAMES = [
+	'project',
 	'folder',
 	'code',
 	'book',

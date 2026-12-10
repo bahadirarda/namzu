@@ -181,20 +181,23 @@ flow("A new project has no folder yet, says so, and keeps its name across a rest
 	// Nothing is made in Documents and nothing announces a path: the project has no folder.
 	assert.equal(existsSync(join(w.osHome, "Namzu")), false);
 	await expect(w.page.getByText(/Created “Copenhagen Trip” in /)).toHaveCount(0);
-	const strip = w.page.locator("[data-project-folder-strip]");
-	await expect(strip.getByRole("button", { name: "No folder yet" })).toBeVisible({ timeout: T });
+	// A project made in the app opens on its own chat; the folder note is in the Context tab (there is no
+	// project home strip any more), and it says the project has no folder yet.
+	await w.page.getByRole("tab", { name: "Context" }).click({ timeout: T });
+	await expect(w.page.locator("[data-context-no-folder]")).toBeVisible({ timeout: T });
+	await expect(w.page.locator("[data-project-folder-strip]")).toHaveCount(0);
 	// A project with no folder has no code to explore or review: the starters fit it.
 	const starters = w.page.getByLabel("Ideas to get started");
 	await expect(starters).toBeVisible({ timeout: T });
 	await expect(starters).toContainText("Research a topic");
-	await expect(starters).toContainText("Draft a document");
+	await expect(starters).toContainText("What can you do?");
 	await expect(starters).toContainText("Plan a task");
 	await expect(starters).not.toContainText("Explore this project");
 	await expect(starters).not.toContainText("Review a change");
 	await shot(w, "new-project-made");
 	// Renaming it changes the name shown, and the name survives a restart.
 	const group = w.page.locator("[data-project-group]").first();
-	await group.hover();
+	await group.locator(".project-row").hover();
 	await group.getByRole("button", { name: /^Actions for / }).click();
 	await w.page.getByRole("menuitem", { name: "Edit", exact: true }).click();
 	const rename = w.page.getByRole("dialog", { name: "Edit project" });
@@ -255,7 +258,8 @@ flow(
 			timeout: T,
 		});
 		const group = w.page.locator("[data-project-group]").first();
-		await group.hover();
+		// Hover the project's own row: the group also holds the Overview row, which is not where the menu shows.
+		await group.locator(".project-row").hover();
 		await group.getByRole("button", { name: /^Actions for / }).click();
 		await w.page.getByRole("menuitem", { name: "Remove project…" }).click();
 		const dialog = w.page.getByRole("alertdialog");

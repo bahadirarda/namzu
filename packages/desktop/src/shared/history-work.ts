@@ -236,7 +236,9 @@ export function restoreHistoryWork(
 			? { ...rest, status: 'completed', stopReason }
 			: rest
 	})
-	const restored = restoreMessages(thread, messages)
+	// A hidden starter holds a place for its turn's work; it is neither shown nor kept as a message.
+	const visible = messages.filter((message) => message.hidden !== true)
+	const restored = restoreMessages(thread, visible)
 	if (
 		!work ||
 		work.v !== 1 ||
@@ -335,7 +337,11 @@ export function restoreHistoryWork(
 	let nextTurn = 0
 	let currentTurn = 0
 	const numbered = new Map<string, number>()
-	const timeline: TimelineEntry[] = messages.map((message, index) => {
+	const shownAt = new Map<number, number>()
+	for (const [index, message] of messages.entries())
+		if (message.hidden !== true) shownAt.set(index, shownAt.size)
+	const wakeTurns = new Set<string>()
+	const timeline: (TimelineEntry | undefined)[] = messages.map((message, index) => {
 		const anchor = anchors.get(index)
 		if (anchor) {
 			let turn = numbered.get(anchor.turnId)
@@ -344,8 +350,10 @@ export function restoreHistoryWork(
 				numbered.set(anchor.turnId, turn)
 			}
 			currentTurn = turn
+			if (message.hidden === true) wakeTurns.add(anchor.turnId)
 		} else if (message.role === 'user') currentTurn = ++nextTurn
-		return { kind: 'message', index, turn: currentTurn }
+		const shown = shownAt.get(index)
+		return shown === undefined ? undefined : { kind: 'message', index: shown, turn: currentTurn }
 	})
 	const toolEntries = new Map<number, TimelineEntry[]>()
 	const tools: ThreadState['tools'] = {}
@@ -462,6 +470,7 @@ export function restoreHistoryWork(
 			...(reason ? { stopReason: reason, reason } : {}),
 			...(error || saved.status === 'failed' ? { error: error || unfinishedReply } : {}),
 			...(outcome ? { outcome } : {}),
+			...(wakeTurns.has(turnId) ? { wake: true as const } : {}),
 			...(count(saved.durationMs) ? { recordedDurationMs: saved.durationMs } : {}),
 			...(journalTime(saved.startedAt) ? { startedTime: journalTime(saved.startedAt) } : {}),
 			...(journalTime(saved.endedAt) ? { endedTime: journalTime(saved.endedAt) } : {}),

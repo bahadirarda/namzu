@@ -32,16 +32,25 @@ import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
-import { THREAD_ONLY_PREFIX, type ThreadRowFields } from '../integrations/threads/controller.js'
+import {
+	THREAD_ONLY_PREFIX,
+	type ThreadRowFields,
+	savedThreadViews,
+	threadOnlyRow,
+} from '../integrations/threads/controller.js'
 import {
 	OVERVIEW_FIRST_TURN_EFFORT,
 	OVERVIEW_FIRST_TURN_PREFIX,
 	OVERVIEW_FIRST_TURN_TOOLS,
+	OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER,
 	type OverviewFirstTurnGate,
+	filesInProjectFolder,
 	overviewFirstTurnGate,
 	overviewFirstTurnPrompt,
 } from '../integrations/threads/first-turn.js'
 import { coordinatorOn } from '../integrations/threads/overview.js'
+import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
+import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -160,6 +169,7 @@ import { readRunModel } from '../schedule/store/run-model.js'
 import { SKILLS_HOST_COMMAND } from '../skills/save-card.js'
 import { buildSaveSkillTool } from '../skills/save.js'
 import { type TerminalHost, createTerminalHost } from '../terminal/host.js'
+import { childMessageNotice } from '../tui/agent-transcript-rows.js'
 import {
 	type AgentSession,
 	type SendOptions,
@@ -407,6 +417,7 @@ type AcpLiveSession = Pick<
 	| 'stopThreadNamed'
 	| 'setThreadPaused'
 	| 'messageSubagent'
+	| 'onSubagentMessage'
 	| 'subagents'
 	| 'workflows'
 	| 'monitors'
@@ -557,6 +568,10 @@ interface AcpRuntimeRecord {
 	workflowRecovery?: Promise<void>
 	/** Stops the listener that tells the app about background commands that ended. */
 	stopJobNews?: () => void
+	/** What threads and teammates said to this conversation, kept until a turn has had it. */
+	leadNews?: Array<{ readonly id: number; readonly text: string }>
+	/** Stops the listener that collects them. */
+	stopLeadNews?: () => void
 	lastTurnId?: TurnId
 	retrySettings?: {
 		turnId: string
@@ -864,6 +879,24 @@ export interface CliAcpRuntime {
 	 * revoked it in the desktop, so the engine asks again. Returns whether it was held.
 	 */
 	revokeBrowserGrant?(sessionId: string, app: string): boolean
+	/** One saved thread of a project's Overview, for a thread that has no conversation of its own. */
+	savedThread?(
+		sessionId: string,
+		name: string,
+	):
+		| {
+				title: string
+				prompt: string
+				/** The thread's own conversation, when its record kept it. */
+				sessionId?: string
+				result?: string
+				status: string
+				model?: string
+				startedAt: number
+				updatedAt: number
+				tokens: number
+		  }
+		| undefined
 	liveAgents?(sessionId: string): readonly {
 		sessionId?: string
 		status: string
@@ -1116,6 +1149,69 @@ export function createCliAcpRuntime(
 	runtimeOptions: CliAcpRuntimeOptions = {},
 ): CliAcpRuntime {
 	const records = new Map<string, AcpRuntimeRecord>()
+	/**
+	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
+	 * its threads: they are read from the saved records, and nothing is started. A thread that was
+	 * working when the app closed reads as interrupted.
+	 */
+	const savedThreadEntriesOf = (sessionId: string) => {
+		const chosen = runtimeOptions.projectContext?.().overview
+		if (!chosen || chosen.sessionId !== sessionId) return undefined
+		const folder =
+			runtimeOptions.sessionFolder?.(sessionId) ?? bootstrapCtx.launchCwd ?? process.cwd()
+		const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+			bootstrapCtx,
+			folder,
+		).config
+		if (!coordinatorOn(config)) return undefined
+		return {
+			projectId: chosen.projectId,
+			entries: fileThreadStore(threadsFileFor(folder)).load(),
+		}
+	}
+	const savedThreadRowsOf = (sessionId: string) => {
+		const saved = savedThreadEntriesOf(sessionId)
+		if (!saved) return []
+		const { entries } = saved
+		const views = new Map(savedThreadViews(entries, saved.projectId).map((v) => [v.name, v]))
+		return entries.flatMap((entry) => {
+			const view = views.get(entry.name)
+			if (!view) return []
+			const row = threadOnlyRow(entry, view)
+			return [
+				{
+					sessionId: row.sessionId,
+					status: row.status,
+					startedAt: row.startedAt,
+					...(row.completedAt !== undefined ? { completedAt: row.completedAt } : {}),
+					...(row.latestActivity !== undefined ? { latestActivity: row.latestActivity } : {}),
+					description: row.description,
+					tokens: row.tokens,
+					threadFields: row.threadFields,
+					unopened: true as const,
+				},
+			]
+		})
+	}
+	/** Whether the conversation's project has a thread at work or waiting to go on: closing the engine cuts it short. */
+	const workingThreadsOf = (session: {
+		subagents?: { getSnapshot(): readonly { viewId: string; status: string; replayed?: boolean }[] }
+		threadFields?(viewId: string): ThreadRowFields | undefined
+		threadsWithoutConversation?(): readonly { status: string; threadFields: ThreadRowFields }[]
+	}): boolean =>
+		(session.subagents?.getSnapshot() ?? []).some(
+			(child) =>
+				!child.replayed &&
+				child.status === 'running' &&
+				session.threadFields?.(child.viewId) !== undefined,
+		) ||
+		(session.threadsWithoutConversation?.() ?? []).some(
+			(row) =>
+				row.status !== 'completed' &&
+				row.status !== 'failed' &&
+				row.status !== 'cancelled' &&
+				!row.threadFields.paused,
+		)
 	const contextTracker = createContextTracker()
 	// What was read from disk for the context panel, until the next turn or shortening ends.
 	const contextReads = new Map<
@@ -1654,6 +1750,7 @@ export function createCliAcpRuntime(
 						id: chosen.projectId,
 						name: chosen.projectName,
 						...(context?.brief ? { goal: context.brief } : {}),
+						...(chosen.folderless ? { folderless: true } : {}),
 					}
 				}
 				// A conversation in the app's chats folder has no project: it gets its own empty working
@@ -1983,6 +2080,22 @@ export function createCliAcpRuntime(
 						if (jobNews.wakes() && !closed && records.get(sessionId) === record)
 							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
 					})
+				// A thread's or teammate's message to the lead belongs to this conversation, whatever the
+				// window shows: kept for the next turn, and an idle conversation is told to start one.
+				if (record.session.onSubagentMessage) {
+					const mail: NonNullable<AcpRuntimeRecord['leadNews']> = []
+					let mailNumber = 0
+					record.leadNews = mail
+					record.stopLeadNews = record.session.onSubagentMessage((message) => {
+						mail.push({ id: ++mailNumber, text: childMessageNotice(message) })
+						if (
+							!closed &&
+							records.get(sessionId) === record &&
+							runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
+						)
+							runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+					})
+				}
 				if (recoverable && runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY))
 					record.workflowRecovery = recoverable
 						.recoverUnfinished()
@@ -2094,10 +2207,18 @@ export function createCliAcpRuntime(
 			// that is the Overview of a project, with the setting on, may run it.
 			const overviewFirst = !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
 			let overviewFirstText: string | undefined
+			let overviewNoFolders = false
 			if (overviewFirst) {
 				const gate = record.overviewFirstTurn?.()
 				if (!gate?.ok) throw new Error(gate?.reason ?? 'This conversation is not an Overview.')
-				overviewFirstText = overviewFirstTurnPrompt(gate.project)
+				// A project with no folder has nothing to look at but its own files area: the turn gets no
+				// file tools and is told the names in it, so it greets without visible steps.
+				overviewNoFolders =
+					gate.project.folderless === true && projectFoldersFor(record.cwd).length === 0
+				overviewFirstText = overviewFirstTurnPrompt(
+					gate.project,
+					overviewNoFolders ? { files: await filesInProjectFolder(record.cwd) } : undefined,
+				)
 			}
 			let repeatedMessageId: string | undefined
 			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
@@ -2278,7 +2399,14 @@ export function createCliAcpRuntime(
 				// A turn the app starts because background commands ended carries their end notices, as
 				// the same words the terminal's model reads, and nothing the person typed.
 				const jobWake = prompt === WORK_WAKE_PREFIX
-				const jobWoken = jobWake ? record.session.monitors?.peek().text : undefined
+				// The reports this wake carries are fixed here; one that arrives while the turn is being
+				// prepared is not marked as told, so it waits for the next turn.
+				const wakeMailEntries = jobWake ? [...(record.leadNews ?? [])] : []
+				const wakeMail = wakeMailEntries.map((entry) => entry.text).join('\n\n')
+				const jobWoken = jobWake
+					? [record.session.monitors?.peek().text, wakeMail].filter(Boolean).join('\n\n') ||
+						undefined
+					: undefined
 				if (jobWake && !jobWoken) throw new Error('Nothing new to report.')
 				const woken =
 					jobWoken ??
@@ -2384,11 +2512,16 @@ export function createCliAcpRuntime(
 				const hostNotes = [
 					// The text a wake turn carries as its message is not said twice.
 					...(monitorSnapshot.text && !jobWake ? [monitorSnapshot.text] : []),
+					// What a thread or teammate said to this conversation, unless the wake carries it as its message.
+					...(jobWake ? [] : (record.leadNews ?? []).map((entry) => entry.text)),
 					...orphans.map((notice) => notice.text),
 					// A run that ended while the model was busy, told with this turn.
 					...[...(record.workflowNews?.values() ?? [])],
 				]
 				const toldRuns = [...(record.workflowNews?.keys() ?? [])]
+				const toldMail = new Set(
+					(jobWake ? wakeMailEntries : (record.leadNews ?? [])).map((entry) => entry.id),
+				)
 				// A turn the host before this one left with nobody running it is closed, not waited for;
 				// the same rule the status applies, so a message and the status never disagree.
 				if (record.conversations)
@@ -2420,7 +2553,12 @@ export function createCliAcpRuntime(
 					// The first turn offers a short list of tools, so it cannot start a thread, edit a file
 					// or run a command, and runs on the small model when one is set aside.
 					...(overviewFirst
-						? { onlyTools: OVERVIEW_FIRST_TURN_TOOLS, smallModel: true as const }
+						? {
+								onlyTools: overviewNoFolders
+									? OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER
+									: OVERVIEW_FIRST_TURN_TOOLS,
+								smallModel: true as const,
+							}
 						: {}),
 					...(repeatedMessageId
 						? { origin: { protocol: 'desktop', externalTurnId: `retry:${repeatedMessageId}` } }
@@ -2496,6 +2634,9 @@ export function createCliAcpRuntime(
 				if (stopReason === 'end_turn' && monitorSnapshot.ids.length > 0)
 					record.session.monitors?.acknowledge(monitorSnapshot.ids)
 				if (stopReason === 'end_turn') for (const run of toldRuns) record.workflowNews?.delete(run)
+				if (stopReason === 'end_turn' && record.leadNews)
+					for (let at = record.leadNews.length - 1; at >= 0; at--)
+						if (toldMail.has(record.leadNews[at]?.id ?? -1)) record.leadNews.splice(at, 1)
 				if (stopReason === 'end_turn' && orphans.length > 0 && record.orphanNotices === orphans) {
 					record.orphanNotices = undefined
 					void record.session.workflows
@@ -2523,6 +2664,14 @@ export function createCliAcpRuntime(
 						jobWakeSettled &&
 						!signal.aborted &&
 						record.session.monitors?.wakes()
+					)
+						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
+					// A thread's message that arrived in the tail of this turn, which it did not carry.
+					else if (
+						record.leadNews?.length &&
+						jobWakeSettled &&
+						!signal.aborted &&
+						runtimeOptions.clientOffers?.(WORKFLOW_CAPABILITY)
 					)
 						runtimeOptions.announce?.(WORK_ENDED_NOTIFICATION, { sessionId })
 				}
@@ -3527,6 +3676,10 @@ export function createCliAcpRuntime(
 				const existing = records.get(sessionId)
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
+				if (existing && workingThreadsOf(existing.session))
+					throw new Error(
+						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+					)
 				if (existing) {
 					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
 					records.delete(sessionId)
@@ -3535,6 +3688,7 @@ export function createCliAcpRuntime(
 					try {
 						existing.stopProjectMcpReview?.()
 						existing.stopJobNews?.()
+						existing.stopLeadNews?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -3582,6 +3736,10 @@ export function createCliAcpRuntime(
 				if (autoIsActive(sessionId, bootstrapCtx.config, false)) return
 				if (existing?.route || existing?.session.jobs?.().some((job) => job.status === 'running'))
 					throw new Error('Stop this conversation’s active work before changing its model.')
+				if (existing && workingThreadsOf(existing.session))
+					throw new Error(
+						'This project has threads at work. Pause or stop them before changing the model: closing the engine would cut them short.',
+					)
 				if (existing) {
 					if (existing.retrySettings) retryCarry.set(sessionId, existing.retrySettings)
 					records.delete(sessionId)
@@ -3590,6 +3748,7 @@ export function createCliAcpRuntime(
 					try {
 						existing.stopProjectMcpReview?.()
 						existing.stopJobNews?.()
+						existing.stopLeadNews?.()
 						await existing.session.close()
 					} finally {
 						if (existing.conversations) closeSessions(existing.conversations)
@@ -3654,8 +3813,43 @@ export function createCliAcpRuntime(
 				gathering,
 			})
 		},
+		savedThread: (sessionId, name) => {
+			const saved = savedThreadEntriesOf(sessionId)
+			const entry = saved?.entries.find(
+				(item) => item.name === name && item.projectId === saved.projectId,
+			)
+			// A thread the app's closing cut off was saved as running: it reads as interrupted, with what it left.
+			const cutOff = entry
+				? savedThreadViews([entry], entry.projectId)[0]?.state === 'interrupted'
+				: false
+			return entry
+				? {
+						title: entry.title,
+						prompt: entry.prompt,
+						...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+						...(entry.result !== undefined
+							? { result: entry.result }
+							: cutOff
+								? { result: CUT_OFF_RESULT }
+								: {}),
+						status:
+							entry.status === 'done'
+								? 'completed'
+								: entry.status === 'failed'
+									? 'failed'
+									: entry.status === 'stopped'
+										? 'cancelled'
+										: 'running',
+						...(entry.model ? { model: entry.model } : {}),
+						startedAt: entry.startedAt,
+						updatedAt: entry.updatedAt,
+						tokens: entry.usage.tokens,
+					}
+				: undefined
+		},
 		liveAgents: (sessionId) => {
 			const session = records.get(sessionId)?.session
+			if (!session) return savedThreadRowsOf(sessionId)
 			const children =
 				session?.subagents
 					?.getSnapshot()
@@ -3765,6 +3959,7 @@ export function createCliAcpRuntime(
 					try {
 						record.stopProjectMcpReview?.()
 						record.stopJobNews?.()
+						record.stopLeadNews?.()
 						await record.session.close()
 					} finally {
 						if (record.conversations) closeSessions(record.conversations)

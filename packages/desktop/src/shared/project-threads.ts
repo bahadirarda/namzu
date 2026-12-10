@@ -36,6 +36,8 @@ export interface ThreadRow {
 	/** False for a thread that has no conversation to show yet: its card has nothing to open. */
 	openable: boolean
 	running: boolean
+	/** Cut off by the app closing: stopped, not done, and it carries on with Resume. */
+	interrupted?: boolean
 }
 
 export const STATUS_WORDS: Record<ThreadStatus, string> = {
@@ -59,6 +61,7 @@ export const GROUP_ORDER: readonly ThreadGroup[] = ['needs-you', 'working', 'don
 
 function statusOf(row: LiveAgentActivity): ThreadStatus {
 	if (row.needsYou) return 'needs-you'
+	if (row.interrupted) return 'stopped'
 	if (row.waitingForLimit) return 'waiting-limit'
 	if (row.paused) return 'paused'
 	if (row.status === 'completed') return 'done'
@@ -85,7 +88,7 @@ function groupOf(status: ThreadStatus): ThreadGroup {
 /**
  * The Overview's threads, from the live rows of its conversation. When the engine marks rows as
  * threads only those count; an engine that does not mark any shows every row it lists, which for an
- * Overview is its threads. A row with no session yet cannot be opened and waits for one.
+ * Overview is its threads. A row that has not started cannot be opened and waits.
  */
 export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 	const seen = new Set<string>()
@@ -99,9 +102,11 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 		const step =
 			status === 'needs-you' && row.ask
 				? row.ask
-				: status === 'stopped'
-					? 'Stopped before it finished.'
-					: plainActivity(row.activity)
+				: row.interrupted
+					? (plainActivity(row.activity) ?? 'Stopped when Namzu closed.')
+					: status === 'stopped'
+						? 'Stopped before it finished.'
+						: plainActivity(row.activity)
 		rows.push({
 			id: row.sessionId,
 			title: row.title?.trim() || 'Thread',
@@ -117,8 +122,10 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 			paths: row.paths ?? [],
 			...(row.resumesAt !== undefined ? { resumesAt: row.resumesAt } : {}),
 			pausable: row.paused !== undefined,
-			openable: row.unopened !== true,
+			// A saved thread with no conversation opens once it has ended: its brief and its result are read from its record.
+			openable: row.unopened !== true || row.completedAt !== undefined,
 			running: row.running,
+			...(row.interrupted ? { interrupted: true } : {}),
 		})
 	}
 	return rows
@@ -136,6 +143,11 @@ export function runningThreads(rows: readonly ThreadRow[]): number {
 	return rows.filter(
 		(row) => row.running && (row.status === 'working' || row.status === 'needs-you'),
 	).length
+}
+
+/** How many threads wait for the person (an approval or a question): the mark a project's sidebar row carries. */
+export function needsYouThreads(rows: readonly ThreadRow[]): number {
+	return rows.filter((row) => row.status === 'needs-you').length
 }
 
 /** Time a thread has been at it, as the card shows it: "42s", "6 min", "1 h 5 min". */
@@ -197,7 +209,7 @@ export function overviewStarters(folderless: boolean): readonly [string, string,
 
 /** What a click on the Overview row says when the project's engine will not connect. */
 export function overviewNotReadyText(): string {
-	return 'Namzu is not connected to this project. Reconnect it, then open the Overview again.'
+	return 'Namzu is not connected to this project. Reconnect it, then open it again.'
 }
 
 /**

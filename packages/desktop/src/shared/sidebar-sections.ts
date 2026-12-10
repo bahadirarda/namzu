@@ -1,5 +1,9 @@
 /** The sidebar groups the person can fold away. Recents never folds; an old saved value is dropped. */
-export const SIDEBAR_SECTIONS = ['pals', 'projects'] as const
+/**
+ * `projects` is the stored id of the Folders list (it kept its id so an old saved fold still
+ * applies); `projectsKind` is the list of projects made in the app.
+ */
+export const SIDEBAR_SECTIONS = ['pals', 'projectsKind', 'projects'] as const
 export type SidebarSectionId = (typeof SIDEBAR_SECTIONS)[number]
 
 export type SidebarFilter = 'all' | 'needs-you' | 'running'

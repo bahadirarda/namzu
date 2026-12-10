@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { THREAD_ONLY_PREFIX, threadOnlyRow, threadRowFields, viewOf } from './controller.js'
+import {
+	THREAD_ONLY_PREFIX,
+	savedThreadViews,
+	threadOnlyRow,
+	threadRowFields,
+	viewOf,
+} from './controller.js'
 import type { ThreadEntry } from './scheduler.js'
 
 const entry = (patch: Partial<ThreadEntry> = {}): ThreadEntry => ({
@@ -50,6 +56,17 @@ describe('the fields a thread adds to its row in the app', () => {
 		).toBeUndefined()
 	})
 
+	it('marks a thread that was cut off as interrupted, and no other', () => {
+		const cut = entry({ status: 'interrupted' })
+		expect(threadRowFields(cut, viewOf(cut, 'interrupted', undefined)).interrupted).toBe(true)
+		const working = entry()
+		expect(
+			threadRowFields(working, viewOf(working, 'working', undefined)).interrupted,
+		).toBeUndefined()
+		const done = entry({ status: 'done' })
+		expect(threadRowFields(done, viewOf(done, 'done', undefined)).interrupted).toBeUndefined()
+	})
+
 	it('marks a thread that waits for the person', () => {
 		const e = entry()
 		expect(threadRowFields(e, viewOf(e, 'needs-you', undefined)).needsYou).toBe(true)
@@ -79,5 +96,25 @@ describe('a thread with no conversation in this process', () => {
 		const row = threadOnlyRow(queued, viewOf(queued, 'queued', 'Waiting for a to finish'))
 		expect(row.status).toBe('queued')
 		expect(row.completedAt).toBeUndefined()
+	})
+})
+
+describe('the saved threads read before the engine is open', () => {
+	it('read a thread that was running, waiting for a limit or held for the Overview as interrupted, as a reload does', () => {
+		const views = savedThreadViews(
+			[
+				entry({ name: 'a', status: 'running' }),
+				entry({ name: 'b', status: 'waiting-limit' }),
+				entry({ name: 'c', status: 'queued', waitReason: 'overview' }),
+				entry({ name: 'd', status: 'queued', waitReason: 'limit' }),
+			],
+			'p1',
+		)
+		expect(views.map((view) => `${view.name}:${view.state}`)).toEqual([
+			'a:interrupted',
+			'b:interrupted',
+			'c:interrupted',
+			'd:queued',
+		])
 	})
 })

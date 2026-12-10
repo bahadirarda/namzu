@@ -82,7 +82,7 @@ test("Pals have no group up to three, a foldable one at four, and Recents never 
 
 		// The + belongs to the Projects heading but is its own button: it opens the new-project screen, and the folder
 		// button beside it chooses an existing folder (docs/cli/desktop.md, "New project").
-		await expect(section(w, "Projects").getByRole("button", { name: "Use an existing folder", exact: true })).toBeVisible();
+		await expect(section(w, "Folders").getByRole("button", { name: "Use an existing folder", exact: true })).toBeVisible();
 		await section(w, "Projects").locator(".sidebar-add-project").click();
 		await expect(page.locator("#new-project-heading")).toBeVisible();
 		await page.keyboard.press("Escape");
@@ -171,7 +171,7 @@ test("Pals have no group up to three, a foldable one at four, and Recents never 
 		await expect(section(w, "Pals").locator("[data-attention]")).toHaveCount(1, { timeout: T });
 		assert.deepEqual(await w.page.evaluate(() => window.namzu.sidebarCollapsed()), [
 			"pals",
-			"projects",
+			"projectsKind",
 		]);
 		await shoot(w, "4-pals-folded-after-restart");
 

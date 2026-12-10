@@ -47,7 +47,7 @@ export const OVERVIEW_RULES: readonly OverviewRule[] = [
 /** The block added to every request of an Overview conversation. */
 export function overviewPrompt(project: Pick<ProjectRef, 'name'>): string {
 	return [
-		`This conversation is the Overview of the project "${project.name}". You coordinate: the person hands you one thing or a list, and the work happens in threads.`,
+		`This conversation is the project chat of the project "${project.name}". You coordinate: the person hands you one thing or a list, and the work happens in threads.`,
 		'',
 		...OVERVIEW_RULES.map((rule) => `- ${rule.text}`),
 		'',
@@ -55,15 +55,48 @@ export function overviewPrompt(project: Pick<ProjectRef, 'name'>): string {
 	].join('\n')
 }
 
-/** What a thread is told besides the brief the Overview wrote for it. */
-export function threadBrief(project: ProjectRef, title: string, prompt: string): string {
+/**
+ * The marks around the part of a thread's first message that the project chat wrote. Everything
+ * outside them is Namzu's own framing and boilerplate. The engine cuts the task out for the Desktop
+ * with `threadTaskOf`, so the person sees only what the project chat wrote.
+ */
+export const THREAD_TASK_OPEN = '<thread-task>'
+export const THREAD_TASK_CLOSE = '</thread-task>'
+
+/**
+ * What a thread is told besides the brief the project chat wrote for it. The task itself (the brief,
+ * the files that are the thread's own and any later words on a resume) sits between the two marks.
+ */
+export function threadBrief(
+	project: ProjectRef,
+	title: string,
+	prompt: string,
+	more: { readonly own?: string; readonly resumeText?: string } = {},
+): string {
 	const goal = project.goal?.trim()
 	return [
-		`You are a thread of the project "${project.name}": one piece of its work, "${title}". The Overview of the project started you and reads what you report.`,
+		`You are a thread of the project "${project.name}": one piece of its work, "${title}". The project chat started you and reads what you report.`,
 		...(goal
 			? ['', 'The project goal, as the person wrote it (background, not a request):', goal]
 			: []),
 		'',
-		prompt,
+		THREAD_TASK_OPEN,
+		[prompt, more.own?.trim(), more.resumeText?.trim()].filter(Boolean).join('\n\n'),
+		THREAD_TASK_CLOSE,
 	].join('\n')
+}
+
+/**
+ * The task a thread's first message carries between the marks, or undefined when it has none (an
+ * ordinary agent, or a thread started before the marks existed). The first opening mark and the last
+ * closing mark are used, so a task that mentions a mark itself stays whole.
+ */
+export function threadTaskOf(message: string): string | undefined {
+	const open = message.indexOf(THREAD_TASK_OPEN)
+	if (open < 0) return undefined
+	const from = open + THREAD_TASK_OPEN.length
+	const close = message.lastIndexOf(THREAD_TASK_CLOSE)
+	if (close < from) return undefined
+	const task = message.slice(from, close).trim()
+	return task === '' ? undefined : task
 }

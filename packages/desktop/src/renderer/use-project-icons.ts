@@ -1,0 +1,56 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { ProjectIcon } from '../shared/project-settings-protocol.js'
+import type { DesktopApi, ProjectView } from '../shared/protocol.js'
+
+/**
+ * The icon each project made in the app chose, by project id. Read once per project when it
+ * first shows up and kept current by the settings change event; a project that chose none is
+ * simply absent, and the row draws the default.
+ */
+export function useProjectIcons(
+	api: Pick<DesktopApi, 'projectSettings' | 'onEvent'> | undefined,
+	projects: readonly Pick<ProjectView, 'id' | 'kind'>[],
+): ReadonlyMap<string, ProjectIcon> {
+	const [icons, setIcons] = useState<ReadonlyMap<string, ProjectIcon>>(() => new Map())
+	const [asked, setAsked] = useState<ReadonlySet<string>>(() => new Set())
+	const wanted = useMemo(
+		() =>
+			projects
+				.filter((item) => item.kind === 'project')
+				.map((item) => item.id)
+				.sort()
+				.join('\n'),
+		[projects],
+	)
+	useEffect(() => {
+		if (!api?.projectSettings) return
+		const read = api.projectSettings
+		const fresh = wanted === '' ? [] : wanted.split('\n').filter((id) => !asked.has(id))
+		if (fresh.length === 0) return
+		setAsked((current) => new Set([...current, ...fresh]))
+		for (const id of fresh)
+			void read(id).then(
+				(settings) =>
+					setIcons((current) => {
+						const next = new Map(current)
+						if (settings.icon) next.set(id, settings.icon)
+						else next.delete(id)
+						return next
+					}),
+				() => undefined,
+			)
+	}, [api, wanted, asked])
+	useEffect(() => {
+		if (!api) return
+		return api.onEvent((event) => {
+			if (event.kind !== 'project-settings') return
+			setIcons((current) => {
+				const next = new Map(current)
+				if (event.settings.icon) next.set(event.projectId, event.settings.icon)
+				else next.delete(event.projectId)
+				return next
+			})
+		})
+	}, [api])
+	return icons
+}

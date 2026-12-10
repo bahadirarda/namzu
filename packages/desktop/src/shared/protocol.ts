@@ -599,6 +599,12 @@ export interface ChatMessage {
 	time?: { at: number; source: 'host' | 'journal' }
 	role: 'user' | 'assistant'
 	text: string
+	/**
+	 * Only on a saved history row: the context that opened a turn which has no message of the
+	 * person's (the project chat's opening, a thread's report). It anchors the turn's work and is
+	 * never drawn or kept as a message.
+	 */
+	hidden?: true
 	messageId?: string
 	textPartId?: string
 	phase?: 'commentary' | 'final_answer'
@@ -2484,6 +2490,11 @@ export interface AgentTranscriptPage {
 	nextCursor?: number
 	/** What the agent was asked to do: its first message, on the first page only. */
 	task?: string
+	/**
+	 * A thread's task alone: the part of its first message the project chat wrote, without Namzu's
+	 * framing and team notes. Absent for any other agent.
+	 */
+	threadTask?: string
 	title?: string
 	model?: string
 	status?: string
@@ -2525,6 +2536,8 @@ export interface LiveAgentActivity {
 	/** The thread stopped on the provider's limit and continues by itself at `resumesAt` (ms since the epoch), when that is known. */
 	waitingForLimit?: boolean
 	resumesAt?: number
+	/** The thread was cut off before it finished (Namzu closed); it is not done and Resume carries it on. */
+	interrupted?: boolean
 	/** The thread has no conversation to open yet (it waits to start, or it is from before the engine restarted). */
 	unopened?: boolean
 	/** The folder copy or branch the thread works in, and the files it said it would change. */

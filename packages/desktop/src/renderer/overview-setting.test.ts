@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConfigSettingsView } from '../shared/config-settings-protocol.js'
 import type { ConversationView } from '../shared/protocol.js'
@@ -63,5 +63,49 @@ describe('the Overview row of a project', () => {
 		expect(found.exists).toBe(false)
 		expect(found.view.title).toBe('Overview')
 		expect(found.view.projectId).toBe('p1')
+	})
+})
+
+describe('what the window assumes before the settings are read', () => {
+	afterEach(() => {
+		vi.doUnmock('./view-state.js')
+		vi.resetModules()
+	})
+	const fresh = async (stored: Record<string, string>) => {
+		vi.resetModules()
+		vi.doMock('./view-state.js', () => ({
+			viewState: {
+				getItem: (key: string) => stored[key] ?? null,
+				setItem: (key: string, value: string) => {
+					stored[key] = value
+				},
+			},
+		}))
+		return await import('./overview-setting.js')
+	}
+
+	it('is on the first time, so the first frame already has the row the settled sidebar has', async () => {
+		const mod = await fresh({})
+		expect(mod.overviewKnown()).toBe(false)
+		expect(mod.overviewRowIsOn()).toBe(true)
+		// Everything else still waits for the settings to be read.
+		expect(mod.overviewIsOn()).toBe(false)
+	})
+
+	it('starts off when the last read said off, so nothing appears and goes', async () => {
+		const mod = await fresh({ 'namzu.overview.on': 'false' })
+		expect(mod.overviewRowIsOn()).toBe(false)
+	})
+
+	it('remembers an off setting for the next start and an on one too', async () => {
+		const stored: Record<string, string> = {}
+		const mod = await fresh(stored)
+		mod.setOverviewOn(false)
+		expect(stored['namzu.overview.on']).toBe('false')
+		const next = await fresh(stored)
+		expect(next.overviewKnown()).toBe(false)
+		next.setOverviewOn(true)
+		expect(stored['namzu.overview.on']).toBe('true')
+		expect(next.overviewRowIsOn()).toBe(true)
 	})
 })

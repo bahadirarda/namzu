@@ -1,5 +1,18 @@
 # @namzu/cli
 
+## 69.1.1
+
+### Patch Changes
+
+- 4878dae: A thread's or teammate's `send_message` to the lead is no longer refused when no terminal screen is attached (Desktop, `exec`, scheduled runs): the message is kept and handed to the first listener once, and the Desktop engine delivers it with the lead's next turn or starts one. The teammate and sub-agent `send_message` tools now save a readable label, and a finished call with no saved label no longer marks the whole saved history of a conversation as partial. Nothing needs changing on your side.
+- 4a3c28b: Changing a project conversation's model while a thread is at work is refused with a message to pause or stop the threads first, instead of closing the engine and cutting them short. A queued thread held for the Overview also reads as interrupted before the engine is open, as it does after it opens.
+- 53efda5: A project made in the app with no folder now opens with a first message that shows no search steps: that turn has no file tools, only the memory note, and is told the names of up to 20 files already in the project and the project's instructions. A thread's first message now marks the task the project chat wrote, so the Desktop can show it alone; the wording a thread and the project chat's prompts use now says "the project chat" where it said "the Overview". Nothing needs changing on your side.
+- ab5422e: A project chat reopened after a relaunch keeps the work of every turn, including the opening and the turns that report a thread or a finished command: the saved history carries a hidden row for such a turn (`hidden: true`, no text) so its steps and duration come back, and a message said before a tool ran is read as commentary. A thread opened after a relaunch shows its own transcript instead of only its brief, because its record now keeps the id of its conversation; older records are matched by title when exactly one saved agent fits. A client that reads `namzu/conversations/history` should skip a row with `hidden: true` when it lists messages.
+- 7b2510f: A project thread that was waiting for an approval (or working) when the app closed is no longer recorded as done with no result: the refused approval ended its turn as cancelled, which was read as completed. It now comes back interrupted, says "Stopped when Namzu closed", and Resume carries it on. Thread rows carry a new `interrupted` field. Nothing needs changing on your side.
+- ae5cbbf: A project thread keeps running when the chat turn that started it ends (a wake turn that finishes, a Stop on the chat's reply) in hosts with nobody at a terminal, such as Desktop; before, it was cut off and read "Stopped before it finished". The engine also lists a project's saved threads, and reads a finished one's brief and result, before any conversation is open after a restart. Nothing needs changing on your side.
+- Updated dependencies [4878dae]
+  - @namzu/sdk@88.2.1
+
 ## 69.1.0
 
 ### Minor Changes
