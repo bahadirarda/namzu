@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-10
+
+- **Update** [Scheduled tasks in Desktop](cli/desktop-scheduled.md#the-actions): the task page no longer prints "Run now is off: ..." under its header; the switch and the status chip already say a task is off. **Run now** stays disabled for a paused, held, unconfirmed or finished task and says why in its native tooltip ("Turn the task on to run it." for a paused one). Proof: `schedule-model.test.ts`, `e2e/scheduled-view.test.mjs`. `.changeset/desktop-no-run-off-line.md`.
+
 ## 2026-12-09
 
 - **Update** [Desktop](cli/desktop.md): reading a conversation's context usage right after a restart attaches the conversation to the engine first, so a never-started conversation restored from the last session no longer raises "This conversation does not belong to this project" in the app's log. The end-to-end flows that count or measure conversation rows leave out the pinned Overview row (`CONVERSATION_ITEM` in `e2e/harness.mjs`), the project-home flows open the home from the project's row because a project made in the app now opens on its Overview, and command steps are found by their command line. Proof: `e2e/project-without-folder.test.mjs`. `.changeset/desktop-context-after-restart.md`.

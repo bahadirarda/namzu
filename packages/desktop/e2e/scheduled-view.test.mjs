@@ -274,6 +274,7 @@ test("the detail page: runs, history, instructions and the details column", { sk
 		await expect(detail.getByText("Paused after 3 failures in a row")).toBeVisible();
 		await clean(world, "detail 1440");
 		await shoot(world, "detail", 1440, 960);
+		await shoot(world, "detail-active", 1280, 800);
 		await size(world, 900, 900);
 		await clean(world, "detail 900");
 		await shoot(world, "detail", 900, 900);
@@ -282,7 +283,8 @@ test("the detail page: runs, history, instructions and the details column", { sk
 		await page.getByRole("button", { name: "Open quarterly-invoice-sweep" }).click();
 		await expect(page.getByRole("button", { name: "Review and confirm" })).toBeVisible({ timeout: T });
 		await expect(page.getByText("namzu schedule confirm")).toHaveCount(0);
-		await expect(page.locator("[data-schedule-run-why]")).toContainText("Confirm this task first.");
+		await expect(page.locator("[data-schedule-run-why]")).toHaveCount(0);
+		await expect(page.getByText(/Run now is off/)).toHaveCount(0);
 		await expect(page.locator("[data-schedule-page] .schedule-run-label")).toBeVisible();
 		await shoot(world, "detail-held", 1440, 960);
 		failed = false;
@@ -304,6 +306,17 @@ test("pause, resume and delete go through the engine's own rules", { skip: PHASE
 		await digest.getByRole("switch").click();
 		await expect(digest.getByText("Paused by you")).toBeVisible({ timeout: T });
 		await expect(digest.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+		// The paused task's page says nothing extra under the header: the greyed Run now explains itself in its tooltip.
+		await page.getByRole("button", { name: "Open morning-pr-digest" }).click();
+		const paused = page.getByRole("region", { name: "morning-pr-digest details" });
+		await expect(paused.getByRole("heading", { name: "morning-pr-digest" })).toBeVisible({ timeout: T });
+		await expect(page.getByText(/Run now is off/)).toHaveCount(0);
+		await expect(page.locator("[data-schedule-run-why]")).toHaveCount(0);
+		const runNow = paused.getByRole("button", { name: /^Run .* now$/ });
+		await expect(runNow).toBeDisabled();
+		await expect(runNow).toHaveAttribute("title", "Turn the task on to run it.");
+		await shoot(world, "detail-paused", 1280, 800);
+		await page.getByRole("button", { name: "Scheduled tasks", exact: true }).click();
 		await digest.getByRole("switch").click();
 		await expect(digest.getByText("Active", { exact: true })).toBeVisible({ timeout: T });
 		// Safe Start leaves the scheduler offline. Its own notice holds the toast slot until it is dismissed.

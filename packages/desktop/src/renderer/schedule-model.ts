@@ -392,7 +392,7 @@ export function controlsFor(job: ScheduleJobSummaryAnswer): Controls {
 					: finished
 						? { why: 'This task has finished.' }
 						: !canRun
-							? { why: 'Resume the task to run it.' }
+							? { why: 'Turn the task on to run it.' }
 							: {}),
 		},
 		toggle:
