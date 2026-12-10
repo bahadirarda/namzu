@@ -85,12 +85,14 @@ describe('what the window assumes before the settings are read', () => {
 	it('is on the first time, so the first frame already has the row the settled sidebar has', async () => {
 		const mod = await fresh({})
 		expect(mod.overviewKnown()).toBe(false)
-		expect(mod.overviewIsOn()).toBe(true)
+		expect(mod.overviewRowIsOn()).toBe(true)
+		// Everything else still waits for the settings to be read.
+		expect(mod.overviewIsOn()).toBe(false)
 	})
 
 	it('starts off when the last read said off, so nothing appears and goes', async () => {
 		const mod = await fresh({ 'namzu.overview.on': 'false' })
-		expect(mod.overviewIsOn()).toBe(false)
+		expect(mod.overviewRowIsOn()).toBe(false)
 	})
 
 	it('remembers an off setting for the next start and an on one too', async () => {
@@ -102,5 +104,6 @@ describe('what the window assumes before the settings are read', () => {
 		expect(next.overviewKnown()).toBe(false)
 		next.setOverviewOn(true)
 		expect(stored['namzu.overview.on']).toBe('true')
+		expect(next.overviewRowIsOn()).toBe(true)
 	})
 })

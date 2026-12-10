@@ -38,7 +38,7 @@ import {
 	SquarePenIcon,
 	XIcon,
 } from './icons.js'
-import { overviewRowFor, useOverviewOn } from './overview-setting.js'
+import { overviewRowFor, useOverviewOn, useOverviewRowOn } from './overview-setting.js'
 import { ProjectIconGlyph } from './project-icon-picker.js'
 import { ProjectContextMenu, ProjectMoreMenu } from './project-row-actions.js'
 import {
@@ -296,7 +296,9 @@ export function Sidebar({
 	}
 	const marksOn = useStatusMarks()
 	const settingOn = useOverviewOn()
-	const overviewOn = settingOn && onOpenOverview !== undefined
+	// The folder's pinned Overview row is there on the first frame when it was there last time, so it is
+	// never inserted above the conversations once the settings have been read.
+	const overviewOn = useOverviewRowOn() && onOpenOverview !== undefined
 	// The chat of a project has no row of its own while the Overview is on; with it off the chat stays in the list.
 	const hideProjectChat = settingOn
 	const order = compareConversationBy(view)
