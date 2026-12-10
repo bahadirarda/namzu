@@ -11279,6 +11279,15 @@ export function App({
 									onToggleExpanded={() => updatePaneLayout(toggleSessionWide)}
 									onClose={() => setSessionPanelOpen(false)}
 									onOpenThread={(child, label) => setAgentPane({ owner: sessionId, child, label })}
+									onAnswerThread={() => {
+										setAgentPane(undefined)
+										// The card is in the chat; bring it into view once the chat is back on screen.
+										requestAnimationFrame(() =>
+											document
+												.querySelector('[data-chat-composer-body][data-approval="true"]')
+												?.scrollIntoView?.({ block: 'center' }),
+										)
+									}}
 								/>
 							) : sessionPanelActive && sessionPanelSummary ? (
 								<SessionPanel

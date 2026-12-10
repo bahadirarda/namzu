@@ -150,6 +150,8 @@ export interface ThreadRowFields {
 	/** The person paused it (or the project is paused); present on every thread so the app offers Pause and Resume. */
 	readonly paused: boolean
 	readonly waitingForLimit?: boolean
+	/** Cut off before it finished (the app closed, the engine restarted): it waits for Resume and is not done. */
+	readonly interrupted?: boolean
 	/** When a thread waiting for the limit continues by itself (ms since the epoch). */
 	readonly resumesAt?: number
 	/** Present when the thread works in a Git worktree of its own. */
@@ -216,6 +218,7 @@ export function threadRowFields(entry: ThreadEntry, view: ThreadView): ThreadRow
 		// An interrupted thread waits for the same Resume a held one does.
 		paused: view.state === 'paused' || view.state === 'interrupted',
 		...(limited ? { waitingForLimit: true } : {}),
+		...(view.state === 'interrupted' ? { interrupted: true } : {}),
 		...(limited && entry.resumeAt !== undefined ? { resumesAt: entry.resumeAt } : {}),
 		...(entry.worktree ? { worktree: 'its own worktree' } : {}),
 		paths: entry.paths.filter((path) => path !== ''),

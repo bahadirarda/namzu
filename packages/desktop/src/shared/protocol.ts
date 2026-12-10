@@ -2530,6 +2530,8 @@ export interface LiveAgentActivity {
 	/** The thread stopped on the provider's limit and continues by itself at `resumesAt` (ms since the epoch), when that is known. */
 	waitingForLimit?: boolean
 	resumesAt?: number
+	/** The thread was cut off before it finished (Namzu closed); it is not done and Resume carries it on. */
+	interrupted?: boolean
 	/** The thread has no conversation to open yet (it waits to start, or it is from before the engine restarted). */
 	unopened?: boolean
 	/** The folder copy or branch the thread works in, and the files it said it would change. */

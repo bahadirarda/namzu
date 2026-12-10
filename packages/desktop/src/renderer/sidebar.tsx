@@ -51,7 +51,7 @@ import {
 	projectCardModel,
 } from './project-row-model.js'
 import { openProjectSettings } from './project-settings-open.js'
-import { useRunningThreads } from './project-thread-counts.js'
+import { useNeedsYouThreads, useRunningThreads } from './project-thread-counts.js'
 import { searchShortcutLabel } from './search-shortcut.js'
 import {
 	type ArchiveLoad,
@@ -1199,10 +1199,20 @@ function OverviewRow({
 /** On a project made in the app: how many of its threads run now, said at the end of its row. Nothing when none does. */
 function ProjectThreadMark({ projectId }: { projectId: string }) {
 	const words = runningLabel(useRunningThreads(projectId))
-	if (!words) return null
+	const waiting = useNeedsYouThreads(projectId)
+	if (!words && waiting === 0) return null
 	return (
-		<span className="sidebar-project-threads" data-project-running>
-			{words}
+		<span className="sidebar-project-threads">
+			{words && <span data-project-running>{words}</span>}
+			{waiting > 0 && (
+				<span
+					className="sidebar-project-needs-you"
+					data-project-needs-you
+					role="img"
+					aria-label={waiting === 1 ? 'A thread needs you' : `${waiting} threads need you`}
+					title={waiting === 1 ? 'A thread needs you' : `${waiting} threads need you`}
+				/>
+			)}
 		</span>
 	)
 }

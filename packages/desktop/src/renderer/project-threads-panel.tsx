@@ -38,6 +38,7 @@ export function ProjectThreadsPanel({
 	project,
 	overviewId,
 	onOpenThread,
+	onAnswerThread,
 	onClose,
 	initialTab = 'threads',
 	expanded,
@@ -48,6 +49,8 @@ export function ProjectThreadsPanel({
 	/** The Overview conversation: its live agents are the project's threads. */
 	overviewId: string
 	onOpenThread: (id: string, title: string) => void
+	/** A thread waits for the person: its approval card is in the project chat, which this brings up. */
+	onAnswerThread?: () => void
 	onClose: () => void
 	initialTab?: Tab
 	/** Whether the panel is wide now, and how to switch; absent hides the button. */
@@ -176,7 +179,11 @@ export function ProjectThreadsPanel({
 						failed={error !== undefined}
 						now={now}
 						busy={busy}
-						onOpen={(row) => onOpenThread(row.id, row.title)}
+						onOpen={(row) =>
+							row.status === 'needs-you' && onAnswerThread
+								? onAnswerThread()
+								: onOpenThread(row.id, row.title)
+						}
 						onStop={(row) => void act(row.id, () => api.stopAgent?.(overviewId, row.id))}
 						onPause={(row, paused) =>
 							void act(row.id, () => api.setThreadPaused?.(overviewId, row.id, paused))
@@ -357,7 +364,7 @@ function ThreadCard({
 						Continue
 					</Button>
 				)}
-				{canPause && row.status === 'paused' && (
+				{canPause && (row.status === 'paused' || row.interrupted) && (
 					<Button
 						type="button"
 						variant="outline"

@@ -19,6 +19,18 @@ const rules = [
 	},
 	{ match: /Weeding thread brief/, steps: [{ text: "The beds are weeded." }] },
 	{ match: /Watering thread brief/, steps: [{ text: "The herbs are watered." }] },
+	// The thread's own turn carries the lead's words too, so its rule comes first.
+	{
+		match: /Notes thread brief/,
+		steps: [{ tool: "bash", args: { command: "echo $(printf mulch) > garden-notes.txt" } }, { text: "The notes are written." }],
+	},
+	{
+		match: /one thread that writes notes/i,
+		steps: [
+			{ tool: "start_thread", args: { title: "Write the notes", prompt: "Notes thread brief: write the notes file." } },
+			{ text: "Started one thread: the notes." },
+		],
+	},
 ];
 const seed = (w) => {
 	mkdirSync(w.home, { recursive: true });
@@ -59,6 +71,66 @@ test("the Threads tab lists a project's finished threads after a restart, and on
 		await expect(panel().locator("[data-threads-empty]")).toHaveCount(0);
 		await panel().locator("[data-thread-id]").filter({ hasText: "Weed the beds" }).getByRole("button", { name: "Open thread Weed the beds" }).click();
 		await expect(w.page.locator("[data-project-thread-main]").getByText("The beds are weeded.", { exact: false }).first()).toBeVisible({ timeout: T });
+		assert.deepEqual(w.faults, []);
+		failed = false;
+	} finally {
+		await dispose(w, { failed });
+	}
+});
+
+test("a thread waiting on an approval shows under Needs you and marks the project, and reads as stopped, not done, after a quit", { timeout: 600_000 }, async () => {
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed, env: { NAMZU_NETWORK: "off" } });
+	let failed = true;
+	try {
+		await launch(w);
+		await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
+		await w.page.getByLabel("Project name").fill("Garden");
+		await w.page.getByRole("button", { name: "Create project" }).click();
+		await expect(w.page.locator("[data-project-group]").first()).toContainText("Garden", { timeout: T });
+		const panel = () => w.page.locator("[data-project-threads-panel]");
+		await expect(panel()).toBeVisible({ timeout: T });
+		const composer = w.page.getByRole("textbox", { name: "Message Namzu" });
+		await expect(composer).toBeEnabled({ timeout: T });
+		await expect
+			.poll(
+				async () => {
+					await composer.fill("Please run one thread that writes notes.");
+					return await w.page.getByRole("button", { name: "Send message" }).count();
+				},
+				{ timeout: T },
+			)
+			.toBeGreaterThan(0);
+		await w.page.getByRole("button", { name: "Send message" }).click();
+		// Accept the start only: the thread's own command must still ask.
+		await w.page.getByRole("button", { name: /^Accept/ }).first().click({ timeout: T });
+
+		// The thread asks to write a file: it waits for the person, under "Needs you" at the top of the panel.
+		const waiting = panel().locator('[data-thread-group="needs-you"] [data-thread-id]');
+		await expect(waiting).toHaveCount(1, { timeout: T });
+		await expect(waiting).toHaveAttribute("data-thread-status", "needs-you");
+		await expect(waiting).toContainText("Write the notes");
+		const groups = await panel().locator("[data-thread-group]").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-thread-group")));
+		assert.equal(groups[0], "needs-you", "Needs you is the first group");
+		// The project's row in the sidebar carries a small needs-you mark.
+		await expect(w.page.locator("[data-project-group]").first().locator("[data-project-needs-you]")).toBeVisible({ timeout: T });
+		// Clicking the row brings up the chat, where the approval card can be answered.
+		await waiting.getByRole("button", { name: "Open thread Write the notes" }).click();
+		await expect(w.page.locator("[data-project-thread-main]")).toHaveCount(0);
+		await expect(w.page.locator('[data-chat-composer-body][data-approval="true"]')).toBeVisible({ timeout: T });
+
+		// Quit while it waits, and open the project again: the thread was cut off, it is not done.
+		await relaunch(w);
+		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
+		await expect(panel()).toBeVisible({ timeout: T });
+		const cut = panel().locator("[data-thread-id]").filter({ hasText: "Write the notes" });
+		await expect(cut).toHaveAttribute("data-thread-status", "stopped", { timeout: T });
+		await expect(cut).toContainText("Stopped when Namzu closed");
+		await expect(panel().locator('[data-thread-status="done"]')).toHaveCount(0);
+		await expect(cut.getByRole("button", { name: "Resume Write the notes" })).toBeVisible();
+		await expect(panel().locator('[data-thread-group="needs-you"]')).toHaveCount(0);
+		// It opens to its brief and what it left, and the project chat says the same: stopped.
+		await cut.getByRole("button", { name: "Open thread Write the notes" }).click();
+		await expect(w.page.locator("[data-project-thread-main]").getByText("Stopped when Namzu closed", { exact: false }).first()).toBeVisible({ timeout: T });
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {

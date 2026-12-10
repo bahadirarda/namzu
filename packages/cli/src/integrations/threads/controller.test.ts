@@ -56,6 +56,17 @@ describe('the fields a thread adds to its row in the app', () => {
 		).toBeUndefined()
 	})
 
+	it('marks a thread that was cut off as interrupted, and no other', () => {
+		const cut = entry({ status: 'interrupted' })
+		expect(threadRowFields(cut, viewOf(cut, 'interrupted', undefined)).interrupted).toBe(true)
+		const working = entry()
+		expect(
+			threadRowFields(working, viewOf(working, 'working', undefined)).interrupted,
+		).toBeUndefined()
+		const done = entry({ status: 'done' })
+		expect(threadRowFields(done, viewOf(done, 'done', undefined)).interrupted).toBeUndefined()
+	})
+
 	it('marks a thread that waits for the person', () => {
 		const e = entry()
 		expect(threadRowFields(e, viewOf(e, 'needs-you', undefined)).needsYou).toBe(true)

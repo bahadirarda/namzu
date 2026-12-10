@@ -6,6 +6,7 @@ import {
 	type ThreadEntry,
 	ThreadScheduler,
 	type ThreadSubmission,
+	turnEndState,
 } from './scheduler.js'
 
 interface Harness {
@@ -482,6 +483,25 @@ describe('attacks on the limit pause, interrupts, stops and paused starts', () =
 		expect(h.scheduler.get('a')?.status).toBe('running')
 		await h.scheduler.settled('a', { state: 'completed', text: 'done again' })
 		expect(h.scheduler.get('a')?.status).toBe('done')
+	})
+
+	it('reads a completed task whose turn was cancelled as cut short, never as done', async () => {
+		expect(turnEndState('completed', { stopReason: 'cancelled', status: 'cancelled' })).toBe(
+			'cancelled',
+		)
+		expect(turnEndState('completed', { status: 'cancelled' })).toBe('cancelled')
+		expect(turnEndState('completed', { stopReason: 'end_turn', status: 'completed' })).toBe(
+			'completed',
+		)
+		expect(turnEndState('canceled', undefined)).toBe('cancelled')
+		expect(turnEndState('failed', undefined)).toBe('failed')
+		const h = harness()
+		await submitOk(h, spec('a'))
+		await h.scheduler.settled('a', {
+			state: turnEndState('completed', { stopReason: 'cancelled', status: 'cancelled' }),
+			text: '',
+		})
+		expect(h.scheduler.get('a')?.status).toBe('interrupted')
 	})
 
 	it('does not swallow a later cut-short turn that nobody asked for', async () => {

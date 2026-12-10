@@ -49,6 +49,7 @@ import {
 	overviewFirstTurnPrompt,
 } from '../integrations/threads/first-turn.js'
 import { coordinatorOn } from '../integrations/threads/overview.js'
+import { CUT_OFF_RESULT } from '../integrations/threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
@@ -3815,11 +3816,19 @@ export function createCliAcpRuntime(
 			const entry = saved?.entries.find(
 				(item) => item.name === name && item.projectId === saved.projectId,
 			)
+			// A thread the app's closing cut off was saved as running: it reads as interrupted, with what it left.
+			const cutOff = entry
+				? savedThreadViews([entry], entry.projectId)[0]?.state === 'interrupted'
+				: false
 			return entry
 				? {
 						title: entry.title,
 						prompt: entry.prompt,
-						...(entry.result !== undefined ? { result: entry.result } : {}),
+						...(entry.result !== undefined
+							? { result: entry.result }
+							: cutOff
+								? { result: CUT_OFF_RESULT }
+								: {}),
 						status:
 							entry.status === 'done'
 								? 'completed'

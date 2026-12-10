@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
 	elapsedWords,
 	limitWords,
+	needsYouThreads,
 	overviewClick,
 	overviewNotReadyText,
 	runningThreads,
@@ -77,6 +78,50 @@ describe('threadRows', () => {
 		])
 		expect(runningThreads(rows)).toBe(1)
 		expect(threadsIn(rows, 'done').map((r) => r.id)).toEqual(['c'])
+	})
+})
+
+describe('a thread cut off by the app closing', () => {
+	it('reads as stopped, never as done, with plain words and a way to resume', () => {
+		const [cut] = threadRows([
+			row({
+				status: 'running',
+				running: false,
+				completedAt: 9,
+				paused: true,
+				interrupted: true,
+				unopened: true,
+			}),
+		])
+		expect(cut?.status).toBe('stopped')
+		expect(cut?.interrupted).toBe(true)
+		expect(cut?.pausable).toBe(true)
+		expect(cut?.step).toBe('Stopped when Namzu closed.')
+		expect(cut?.openable).toBe(true)
+	})
+	it('says what the engine says when it has a line of its own', () => {
+		const [cut] = threadRows([
+			row({
+				interrupted: true,
+				running: false,
+				activity: 'Stopped when Namzu closed. Resume carries on',
+			}),
+		])
+		expect(cut?.step).toBe('Stopped when Namzu closed. Resume carries on')
+	})
+	it('counts the threads that wait for the person, and only those', () => {
+		const rows = threadRows([
+			row({ sessionId: 'a', needsYou: true, ask: 'Run this command?' }),
+			row({ sessionId: 'b' }),
+			row({ sessionId: 'c', status: 'failed', running: false }),
+			row({ sessionId: 'd', interrupted: true, running: false }),
+		])
+		expect(needsYouThreads(rows)).toBe(1)
+		expect(
+			threadsIn(rows, 'needs-you')
+				.map((r) => r.id)
+				.sort(),
+		).toEqual(['a', 'c'])
 	})
 })
 

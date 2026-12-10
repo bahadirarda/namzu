@@ -686,6 +686,17 @@
 
 .sidebar-project-threads {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
 	color: var(--muted-foreground);
 	font-size: var(--text-caption);
+}
+
+.sidebar-project-needs-you {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--warning-foreground, currentColor);
 }

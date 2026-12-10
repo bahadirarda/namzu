@@ -167,6 +167,7 @@ import {
 	type ThreadEntry,
 	ThreadScheduler,
 	isActive,
+	turnEndState,
 } from '../threads/scheduler.js'
 import { fileThreadStore, threadsFileFor } from '../threads/store.js'
 import { type ThreadRow, type ThreadsHost, buildThreadTools } from '../threads/tools.js'
@@ -4028,12 +4029,7 @@ export async function createSubagentRuntime(
 	const teammateOutcome = (
 		handle: TaskHandle,
 	): { state: 'completed' | 'failed' | 'cancelled'; text?: string; rounds?: number } => {
-		const state =
-			handle.state === 'completed'
-				? 'completed'
-				: handle.state === 'canceled'
-					? 'cancelled'
-					: 'failed'
+		const state = turnEndState(handle.state, handle.result)
 		const value = handle.result?.structuredOutput ?? handle.result?.result
 		const text =
 			typeof value === 'string'

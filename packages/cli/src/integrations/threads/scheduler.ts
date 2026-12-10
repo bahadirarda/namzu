@@ -120,6 +120,25 @@ const HOLDING: ReadonlySet<ThreadStatus> = new Set([
 
 export const isActive = (status: ThreadStatus): boolean => ACTIVE.has(status)
 
+/**
+ * How a teammate's task ended, as the scheduler reads it. A turn the app's closing cut short (the approval
+ * it waited on is refused as the connection goes) settles as a completed task whose stop reason or status
+ * says cancelled: that is no finished work, and it must not be recorded as done.
+ */
+export function turnEndState(
+	taskState: string,
+	result: { readonly stopReason?: string; readonly status?: string } | undefined,
+): TurnEnd['state'] {
+	if (taskState === 'completed')
+		return result?.stopReason === 'cancelled' || result?.status === 'cancelled'
+			? 'cancelled'
+			: 'completed'
+	return taskState === 'canceled' ? 'cancelled' : 'failed'
+}
+
+/** What a thread cut off by the app closing says it left: shown when its saved record is opened. */
+export const CUT_OFF_RESULT = 'Stopped when Namzu closed. Resume carries on from where it was.'
+
 export interface TurnEnd {
 	readonly state: 'completed' | 'failed' | 'cancelled'
 	readonly text?: string
@@ -189,8 +208,7 @@ export class ThreadScheduler {
 				entry.resumeAt = undefined
 				entry.waitReason = undefined
 				entry.waitingOn = []
-				entry.result =
-					'It was running when the engine restarted. Resume carries on from where it was.'
+				entry.result = CUT_OFF_RESULT
 				entry.updatedAt = this.ports.now()
 				restored.push(entry)
 			}
@@ -466,7 +484,7 @@ export class ThreadScheduler {
 				entry.result = `It failed${end.text ? `: ${end.text}` : '.'}`
 			} else {
 				entry.status = 'interrupted'
-				entry.result = 'Its work was cut short. Resume carries on.'
+				entry.result = CUT_OFF_RESULT
 			}
 			this.persist()
 			await this.pump()
@@ -812,7 +830,7 @@ export class ThreadScheduler {
 				? `Waiting for the limit, continues at ${clockText(entry.resumeAt)}`
 				: 'Stopped on a usage limit. Continue carries on'
 		if (entry.status === 'paused') return 'Paused. Resume carries on'
-		if (entry.status === 'interrupted') return 'Interrupted. Resume carries on'
+		if (entry.status === 'interrupted') return 'Stopped when Namzu closed. Resume carries on'
 		return undefined
 	}
 
