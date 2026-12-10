@@ -74,7 +74,8 @@ const MEASURE = () => {
 	});
 	const gaps = [];
 	for (let i = 1; i < kinds.length; i++) gaps.push({ from: kinds[i - 1].kind, to: kinds[i].kind, gap: kinds[i].top - kinds[i - 1].bottom });
-	const projectRows = [...document.querySelectorAll(".sidebar-project-list .conversation-row")].map(rect);
+	// A folder's pinned Overview row sits above its conversations in the same list; these are the conversations.
+	const projectRows = [...document.querySelectorAll(".sidebar-project-list:not(.sidebar-overview-list) .conversation-row")].map(rect);
 	// The heading of the project whose rows these are (the open one; the folded project has none).
 	const projectHeading = document.querySelector(".sidebar-project-list .conversation-row")?.closest("[data-project-group]")?.querySelector(".sidebar-project-heading");
 	return {
@@ -83,7 +84,7 @@ const MEASURE = () => {
 		gaps,
 		projectRows,
 		projectRowGaps: projectRows.slice(1).map((r, i) => r.top - projectRows[i].bottom),
-		projectToFirst: projectRows.length && projectHeading ? projectRows[0].top - projectHeading.getBoundingClientRect().bottom : null,
+		projectToFirst: projectRows.length && projectHeading ? rect(projectHeading.closest("[data-project-group]").querySelector(".conversation-row")).top - projectHeading.getBoundingClientRect().bottom : null,
 	};
 };
 
@@ -107,7 +108,7 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 			made += 1;
 			await send(w, `chat number ${made}`);
 			await expect(w.page.getByText("Noted.", { exact: true }).first()).toBeVisible({ timeout: T });
-			await expect(w.page.locator("li[data-thread-item]")).toHaveCount(made, { timeout: T });
+			await expect(w.page.locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(made, { timeout: T });
 		}
 		// A second project, added the way a person adds one, becomes the open one; it keeps three conversations.
 		const open = join(w.root, "open");
@@ -125,13 +126,13 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 		for (let i = 0; i < OPEN_ROWS; i++) {
 			if (i > 0) await w.page.getByRole("button", { name: "New conversation" }).first().click();
 			await send(w, `chat number ${made + i + 1}`);
-			await expect(group.locator("li[data-thread-item]")).toHaveCount(i + 1, { timeout: T });
+			await expect(group.locator("li[data-thread-item]:not(.sidebar-overview-list *)")).toHaveCount(i + 1, { timeout: T });
 		}
 		// Fold the first project: its conversations are all Recents, each with its project's name.
 		const folded = w.page.locator("[data-project-group]").first().locator(".sidebar-project-toggle");
 		await folded.click();
 		await expect(folded).toHaveAttribute("aria-expanded", "false", { timeout: T });
-		await expect(w.page.locator(".sidebar-project-list li[data-thread-item]:visible")).toHaveCount(OPEN_ROWS, { timeout: T });
+		await expect(w.page.locator(".sidebar-project-list:not(.sidebar-overview-list) li[data-thread-item]:visible")).toHaveCount(OPEN_ROWS, { timeout: T });
 		const recents = w.page.locator(".sidebar-recents");
 		await expect(recents.locator("li[data-thread-item]")).toHaveCount(RECENTS, { timeout: T });
 		await expect(recents.locator(".sidebar-day-heading")).toHaveCount(5, { timeout: T });
@@ -166,7 +167,7 @@ test("the Recents list is compact: day headings close to their rows, rows 28 hig
 				assert.equal(m.projectRows.length, OPEN_ROWS, `${tag}: the open project lists its conversations`);
 				for (const r of m.projectRows) assert.equal(r.h, 28, `${tag}: a conversation row of a project is 28 high too`);
 				for (const g of m.projectRowGaps) assert.equal(g, 2, `${tag}: a project's rows are 2 apart too`);
-				assert.equal(m.projectToFirst, 2, `${tag}: a project's first row is 2 under the project row`);
+				assert.equal(m.projectToFirst, 2, `${tag}: a project's first row (its Overview) is 2 under the project row`);
 				for (const r of rows) {
 					assert.ok(r.labelLeft === null || r.titleRight <= r.labelLeft, `${tag}: the project label never overlaps the title`);
 				}
