@@ -882,8 +882,9 @@ function historyWork(
 		}
 		let status: HistoryToolView['status'] = 'interrupted'
 		let presentation: ToolCallView | undefined
-		// A finished call that never had a label saved (a tool with no readable field) is still shown
-		// by its name: that is how the call was made, not a loss, so it does not mark the snapshot partial.
+		// A call that succeeded without ever having a label saved (a tool with no readable field) is
+		// still shown by its name: that is how the call was made, not a loss, so it does not mark the
+		// snapshot partial. A failed or refused call with no label still does, as it always did.
 		let neverLabelled = false
 		let facts: ToolFacts | undefined
 		let durationMs: number | undefined
@@ -900,7 +901,7 @@ function historyWork(
 						? latest.savedPresentation
 						: (latest.presentation ?? latest.savedPresentation)
 				presentation = historyPresentation(kept)
-				neverLabelled = kept === undefined
+				neverLabelled = kept === undefined && status === 'completed'
 			}
 			if (presentation?.kind === 'generic' && presentation.outcome === 'cancelled') {
 				if (latest.isError) status = 'cancelled'
