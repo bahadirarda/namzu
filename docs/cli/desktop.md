@@ -1366,7 +1366,7 @@ row of its own in the sidebar and is found again after a restart. The row says h
 thread opened from it fills the main area with a **Back to the project chat** button, so the chat and its panel come
 back as they were; threads never appear in the sidebar. A project whose engine is not connected yet waits for the
 connection and opens then; one that cannot connect says "Namzu is not connected to this project. Reconnect it, then
-open it again." Until the setting has been read, a project made in the app assumes the default (on). With the setting
+open it again." Until the setting has been read, the window uses the value it last read (on the first time), so the row of a folder's Overview never appears late and shifts the list. With the setting
 off a project opens on its ordinary conversation, and there is no panel.
 
 A folder (kind `folder`) keeps the older shape: its list starts with a pinned **Overview** row when the setting is on,
@@ -1381,6 +1381,10 @@ Projects button, the sidebar's Projects row) shows a count, a name search, a sor
 **New project** button and a card for every project (icon, name, goal, last activity), each with a pin toggle and
 the project's own "..." menu (the actions the sidebar row already has); an empty page says so and offers
 **New project**, and a search with no match says so. The new-project form takes a name, a **Goal** and an icon.
+
+**The header of an open project** (kind `project`) is its icon tile, its name, a "..." button (**Actions for <name>**: the project actions the sidebar row has, shared with the Projects page) and, at the right, the gear for project settings. There is no folder chip and no second name; the folder note lives in the Context tab ("No folder yet"). Folder work keeps its header. A project that chose no icon shows the project icon in blue (a layered-squares glyph, `ProjectIcon.name` `project`), not a folder, in the sidebar row, the Projects page card, the header and the create form; the folder glyph stays for folders. In the create form the tile in the name field opens the icon and colour picker (hover text "Choose an icon and colour") and the mark above the heading shows the current choice.
+
+**In the project chat**, the lead's thread tools read as thread steps, never as commands: "Started a thread", "Asked a thread", "Listed threads", "Read a thread", "Stopped a thread", and a run of them counts in the same words ("Started 2 threads, asked a thread"). A thread opened in the main area shows its task from the project chat under the label **Task from the project chat**, not the whole generated brief: the engine marks the task in the thread's first message and sends it as `AgentTranscriptPage.threadTask`, and **Show the full brief** shows the whole message. The first turn of a project with no folder has no file tools and shows no steps (see [the first message](project-overview.md#the-first-message)).
 
 A new Overview greets before anyone types: the bridge's `overviewFirstTurn(sessionId)` starts one short turn of the
 engine's own (see [the first message](project-overview.md#the-first-message)) in an Overview nobody has spoken in,
