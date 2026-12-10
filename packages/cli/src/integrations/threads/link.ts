@@ -15,14 +15,17 @@ const START_SLACK_MS = 60_000
 
 export function linkedThreadSession(
 	agents: readonly SavedChildLike[],
-	thread: { readonly title: string; readonly startedAt: number },
+	thread: { readonly title: string; readonly startedAt: number; readonly updatedAt?: number },
 ): string | undefined {
 	const named = agents.filter((agent) => {
 		const at = Date.parse(agent.spawnedAt)
 		return (
 			(agent.description === thread.title ||
 				agent.description.includes(`one piece of its work, "${thread.title}"`)) &&
-			(!Number.isFinite(at) || at >= thread.startedAt - START_SLACK_MS)
+			(!Number.isFinite(at) ||
+				(at >= thread.startedAt - START_SLACK_MS &&
+					// A conversation begun after the record last changed is another thread's.
+					(thread.updatedAt === undefined || at <= thread.updatedAt + START_SLACK_MS)))
 		)
 	})
 	return named.length === 1 ? named[0]?.sessionId : undefined

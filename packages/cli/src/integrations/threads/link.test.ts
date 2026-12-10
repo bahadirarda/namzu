@@ -44,4 +44,13 @@ describe('finding the conversation of an older thread record', () => {
 			),
 		).toBeUndefined()
 	})
+
+	it('ignores an agent that began after the thread record last changed', () => {
+		expect(
+			linkedThreadSession([agent('later', 'Rain poem', '2026-12-10T12:00:00.000Z')], {
+				...thread,
+				updatedAt: Date.parse('2026-12-10T10:30:00.000Z'),
+			}),
+		).toBeUndefined()
+	})
 })

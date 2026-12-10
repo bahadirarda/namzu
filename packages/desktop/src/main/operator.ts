@@ -10399,9 +10399,10 @@ export class Operator {
 					const history = (await promptedRuntime.client.request('namzu/conversations/history', {
 						sessionId: promptedRuntime.id,
 					})) as { messages: ChatMessage[]; partial: boolean }
+					// A hidden starter (a turn the app opened) is not something the person sent.
 					unstarted =
 						Array.isArray(history.messages) &&
-						history.messages.length === 0 &&
+						history.messages.every((message) => message.hidden === true) &&
 						history.partial === false
 				} catch (error) {
 					// This exact CLI error follows its ownedSession project/published

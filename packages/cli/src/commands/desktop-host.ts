@@ -3126,7 +3126,7 @@ export function createDesktopHostExtensions(
 				// What a thread's record says it left (a cut-off thread's stop, a failure) closes the
 				// transcript when the thread's own last words do not already say it.
 				const left = savedThread?.result?.slice(0, 4_000)
-				if (left && display.at(-1)?.text.trim() !== left.trim())
+				if (left && !(display.at(-1)?.text.trim() ?? '').startsWith(left.trim()))
 					display.push({
 						role: 'assistant',
 						text: left,

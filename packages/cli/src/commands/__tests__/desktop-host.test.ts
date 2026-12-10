@@ -2855,7 +2855,7 @@ const savedRecord = (extra: Record<string, unknown> = {}) => ({
 	result: 'Rain taps the glass.',
 	status: 'completed',
 	startedAt: 0,
-	updatedAt: 9,
+	updatedAt: 4_102_444_800_000,
 	tokens: 7,
 	...extra,
 })
