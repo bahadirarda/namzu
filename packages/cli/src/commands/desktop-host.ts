@@ -85,6 +85,7 @@ import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
+import { THREAD_ONLY_PREFIX } from '../integrations/threads/controller.js'
 import { threadTaskOf } from '../integrations/threads/prompt.js'
 import {
 	isTrusted,
@@ -1240,7 +1241,13 @@ export function createDesktopHostExtensions(
 		if (
 			!isEntityId(params.sessionId, 'session') ||
 			Object.keys(params).some((field) => !fields.includes(field)) ||
-			(method !== 'list' && !isEntityId(params.childSessionId, 'session')) ||
+			(method !== 'list' &&
+				!isEntityId(params.childSessionId, 'session') &&
+				!(
+					typeof params.childSessionId === 'string' &&
+					params.childSessionId.startsWith(THREAD_ONLY_PREFIX) &&
+					params.childSessionId.length <= 260
+				)) ||
 			(params.cursor !== undefined &&
 				(typeof params.cursor !== 'number' ||
 					!Number.isSafeInteger(params.cursor) ||
@@ -2987,7 +2994,42 @@ export function createDesktopHostExtensions(
 			}),
 		'namzu/agents/read': (params: Record<string, unknown>) =>
 			withAgents(params, 'read', async (id, history) => {
-				const child = asSessionId(text(params, 'childSessionId'))
+				const childText = text(params, 'childSessionId')
+				// A thread with no conversation of its own (it ran before the app was reopened) is read
+				// from its saved record: the brief it was given and the result it left.
+				if (childText.startsWith(THREAD_ONLY_PREFIX)) {
+					const saved = runtime.savedThread?.(id, childText.slice(THREAD_ONLY_PREFIX.length))
+					if (!saved) throw new Error('This thread is not part of the open project.')
+					return {
+						messages: [
+							{
+								role: 'user' as const,
+								text: saved.prompt.slice(0, 4_000),
+								messageId: 'thread-brief',
+							},
+							...(saved.result
+								? [
+										{
+											role: 'assistant' as const,
+											text: saved.result.slice(0, 4_000),
+											messageId: 'thread-result',
+										},
+									]
+								: []),
+						],
+						work: historyWork([], []),
+						running: false,
+						task: saved.prompt.slice(0, 16_000),
+						status: saved.status,
+						title: saved.title.slice(0, 200),
+						...(saved.model ? { model: saved.model } : {}),
+						startedAt: saved.startedAt,
+						completedAt: saved.updatedAt,
+						stats: { toolCalls: 0, tokens: saved.tokens, durationMs: 0 },
+						replayed: true,
+					}
+				}
+				const child = asSessionId(childText)
 				const { messages, records } = await history.transcript(child)
 				const messageTime = recordedMessageTimes(records)
 				const display = messages.flatMap((message) => {

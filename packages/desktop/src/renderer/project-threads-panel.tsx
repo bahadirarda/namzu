@@ -71,8 +71,12 @@ export function ProjectThreadsPanel({
 				if (closed) return
 				setLive(result?.live ?? [])
 				setNow(Date.now())
-			} catch {
-				if (!closed) setLive((current) => current ?? [])
+				setError(undefined)
+			} catch (failure) {
+				if (!closed) {
+					setLive((current) => current ?? [])
+					setError(plainErrorText(failure, 'read the threads'))
+				}
 			}
 			if (!closed) timer = setTimeout(() => void read(), 2000)
 		}
@@ -169,6 +173,7 @@ export function ProjectThreadsPanel({
 						api={api}
 						rows={rows}
 						known={live !== undefined}
+						failed={error !== undefined}
 						now={now}
 						busy={busy}
 						onOpen={(row) => onOpenThread(row.id, row.title)}
@@ -189,6 +194,7 @@ function ThreadsTab({
 	api,
 	rows,
 	known,
+	failed,
 	now,
 	busy,
 	onOpen,
@@ -198,6 +204,7 @@ function ThreadsTab({
 	api: DesktopApi
 	rows: readonly ThreadRow[]
 	known: boolean
+	failed: boolean
 	now: number
 	busy: string | undefined
 	onOpen: (row: ThreadRow) => void
@@ -205,6 +212,8 @@ function ThreadsTab({
 	onPause: (row: ThreadRow, paused: boolean) => void
 }) {
 	const [query, setQuery] = useState('')
+	// When the list could not be read the alert above says so; the empty note would claim there are none.
+	if (rows.length === 0 && failed) return null
 	if (rows.length === 0)
 		return (
 			<p className="project-threads-empty" data-threads-empty>

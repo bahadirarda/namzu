@@ -1519,7 +1519,14 @@ export async function createSubagentRuntime(
 			parents.set(turnId, pending)
 			return
 		}
-		if (!closed && opts.backgroundByDefault === true && retireWithRunningTasks(turnId, runtime)) {
+		// A project's threads outlive the turn that started them whatever host runs it: a wake turn that
+		// ends, or a turn the person stops, leaves a running thread running. Only an explicit stop
+		// (the person, stop_thread) or the app closing ends one.
+		if (
+			!closed &&
+			(opts.backgroundByDefault === true || opts.overview !== undefined) &&
+			retireWithRunningTasks(turnId, runtime)
+		) {
 			parents.set(turnId, pending)
 			return
 		}
@@ -5264,6 +5271,8 @@ export async function createSubagentRuntime(
 			return entry ? threadRowFields(entry, threadViewOf(entry)) : undefined
 		},
 		threadsWithoutConversation: () => {
+			// Saved threads are listed from the file even when no thread tool has run yet (after a relaunch).
+			if (!threadScheduler && opts.overview?.enabled() && opts.overview.of()) ensureThreads()
 			const named = new Set<string>()
 			for (const owned of conversations.values())
 				if (owned.teammate) named.add(normalizeAgentName(owned.teammate.name))

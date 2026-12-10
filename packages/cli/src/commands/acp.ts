@@ -32,7 +32,12 @@ import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
-import { THREAD_ONLY_PREFIX, type ThreadRowFields } from '../integrations/threads/controller.js'
+import {
+	THREAD_ONLY_PREFIX,
+	type ThreadRowFields,
+	savedThreadViews,
+	threadOnlyRow,
+} from '../integrations/threads/controller.js'
 import {
 	OVERVIEW_FIRST_TURN_EFFORT,
 	OVERVIEW_FIRST_TURN_PREFIX,
@@ -44,6 +49,7 @@ import {
 	overviewFirstTurnPrompt,
 } from '../integrations/threads/first-turn.js'
 import { coordinatorOn } from '../integrations/threads/overview.js'
+import { fileThreadStore, threadsFileFor } from '../integrations/threads/store.js'
 import { runWithAutoResume } from './acp-auto-resume.js'
 import { type LimitsFeed, createLimitsFeed } from './desktop-limits-feed.js'
 import { localSpendEstimate } from './desktop-limits-spend.js'
@@ -872,6 +878,22 @@ export interface CliAcpRuntime {
 	 * revoked it in the desktop, so the engine asks again. Returns whether it was held.
 	 */
 	revokeBrowserGrant?(sessionId: string, app: string): boolean
+	/** One saved thread of a project's Overview, for a thread that has no conversation of its own. */
+	savedThread?(
+		sessionId: string,
+		name: string,
+	):
+		| {
+				title: string
+				prompt: string
+				result?: string
+				status: string
+				model?: string
+				startedAt: number
+				updatedAt: number
+				tokens: number
+		  }
+		| undefined
 	liveAgents?(sessionId: string): readonly {
 		sessionId?: string
 		status: string
@@ -1124,6 +1146,50 @@ export function createCliAcpRuntime(
 	runtimeOptions: CliAcpRuntimeOptions = {},
 ): CliAcpRuntime {
 	const records = new Map<string, AcpRuntimeRecord>()
+	/**
+	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
+	 * its threads: they are read from the saved records, and nothing is started. A thread that was
+	 * working when the app closed reads as interrupted.
+	 */
+	const savedThreadEntriesOf = (sessionId: string) => {
+		const chosen = runtimeOptions.projectContext?.().overview
+		if (!chosen || chosen.sessionId !== sessionId) return undefined
+		const folder =
+			runtimeOptions.sessionFolder?.(sessionId) ?? bootstrapCtx.launchCwd ?? process.cwd()
+		const config = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+			bootstrapCtx,
+			folder,
+		).config
+		if (!coordinatorOn(config)) return undefined
+		return {
+			projectId: chosen.projectId,
+			entries: fileThreadStore(threadsFileFor(folder)).load(),
+		}
+	}
+	const savedThreadRowsOf = (sessionId: string) => {
+		const saved = savedThreadEntriesOf(sessionId)
+		if (!saved) return []
+		const { entries } = saved
+		const views = new Map(savedThreadViews(entries, saved.projectId).map((v) => [v.name, v]))
+		return entries.flatMap((entry) => {
+			const view = views.get(entry.name)
+			if (!view) return []
+			const row = threadOnlyRow(entry, view)
+			return [
+				{
+					sessionId: row.sessionId,
+					status: row.status,
+					startedAt: row.startedAt,
+					...(row.completedAt !== undefined ? { completedAt: row.completedAt } : {}),
+					...(row.latestActivity !== undefined ? { latestActivity: row.latestActivity } : {}),
+					description: row.description,
+					tokens: row.tokens,
+					threadFields: row.threadFields,
+					unopened: true as const,
+				},
+			]
+		})
+	}
 	const contextTracker = createContextTracker()
 	// What was read from disk for the context panel, until the next turn or shortening ends.
 	const contextReads = new Map<
@@ -3717,8 +3783,34 @@ export function createCliAcpRuntime(
 				gathering,
 			})
 		},
+		savedThread: (sessionId, name) => {
+			const saved = savedThreadEntriesOf(sessionId)
+			const entry = saved?.entries.find(
+				(item) => item.name === name && item.projectId === saved.projectId,
+			)
+			return entry
+				? {
+						title: entry.title,
+						prompt: entry.prompt,
+						...(entry.result !== undefined ? { result: entry.result } : {}),
+						status:
+							entry.status === 'done'
+								? 'completed'
+								: entry.status === 'failed'
+									? 'failed'
+									: entry.status === 'stopped'
+										? 'cancelled'
+										: 'running',
+						...(entry.model ? { model: entry.model } : {}),
+						startedAt: entry.startedAt,
+						updatedAt: entry.updatedAt,
+						tokens: entry.usage.tokens,
+					}
+				: undefined
+		},
 		liveAgents: (sessionId) => {
 			const session = records.get(sessionId)?.session
+			if (!session) return savedThreadRowsOf(sessionId)
 			const children =
 				session?.subagents
 					?.getSnapshot()

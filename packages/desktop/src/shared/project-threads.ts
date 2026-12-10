@@ -85,7 +85,7 @@ function groupOf(status: ThreadStatus): ThreadGroup {
 /**
  * The Overview's threads, from the live rows of its conversation. When the engine marks rows as
  * threads only those count; an engine that does not mark any shows every row it lists, which for an
- * Overview is its threads. A row with no session yet cannot be opened and waits for one.
+ * Overview is its threads. A row that has not started cannot be opened and waits.
  */
 export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 	const seen = new Set<string>()
@@ -117,7 +117,8 @@ export function threadRows(live: readonly LiveAgentActivity[]): ThreadRow[] {
 			paths: row.paths ?? [],
 			...(row.resumesAt !== undefined ? { resumesAt: row.resumesAt } : {}),
 			pausable: row.paused !== undefined,
-			openable: row.unopened !== true,
+			// A saved thread with no conversation opens once it has ended: its brief and its result are read from its record.
+			openable: row.unopened !== true || row.completedAt !== undefined,
 			running: row.running,
 		})
 	}

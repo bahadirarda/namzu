@@ -64,9 +64,10 @@ describe('threadRows', () => {
 			row({ sessionId: 'a' }),
 			row({ sessionId: 'b', waitingForLimit: true }),
 			row({ sessionId: 'c', status: 'queued', unopened: true }),
+			row({ sessionId: 'd', status: 'completed', completedAt: 5, unopened: true }),
 		])
 		expect(runningThreads(rows)).toBe(1)
-		expect(rows.map((r) => r.openable)).toEqual([true, true, false])
+		expect(rows.map((r) => r.openable)).toEqual([true, true, false, true])
 	})
 	it('counts what runs, not what is paused or done', () => {
 		const rows = threadRows([

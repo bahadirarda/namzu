@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type Message, asSessionId } from '@namzu/sdk'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fixtureUuid } from '../../../../sdk/src/test-support/ids.js'
 import type { Preferences } from '../../integrations/providers/index.js'
 import {
@@ -16,6 +16,7 @@ import {
 	OVERVIEW_FIRST_TURN_TOOLS,
 	OVERVIEW_FIRST_TURN_TOOLS_NO_FOLDER,
 } from '../../integrations/threads/first-turn.js'
+import { fileThreadStore, threadsFileFor } from '../../integrations/threads/store.js'
 import type { SendOptions } from '../../tui/agent.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 
@@ -76,6 +77,7 @@ function fixture(
 			resolveSession: async (wire: string) => ({ sessionId: asSessionId(wire) }),
 		} as unknown as AcpRuntimeDependencies,
 		{
+			sessionFolder: () => opts.cwd ?? '/project',
 			projectContext: () => ({
 				brief: 'A garden planner.',
 				overview: {
@@ -189,6 +191,48 @@ describe('the Overview first turn at the engine', () => {
 			expect(f.sent.at(-1)?.options.onlyTools).toEqual(OVERVIEW_FIRST_TURN_TOOLS)
 		} finally {
 			await f.runtime.close()
+		}
+	})
+})
+
+describe('the threads of a project Overview after the app was relaunched', () => {
+	afterEach(() => vi.unstubAllEnvs())
+
+	it('are listed from the saved records before any conversation is open, and nothing is started', () => {
+		const home = mkdtempSync(join(tmpdir(), 'namzu-acp-threads-'))
+		try {
+			vi.stubEnv('NAMZU_HOME', home)
+			const folder = '/project'
+			const base = {
+				title: 'Speed up search',
+				projectId: 'p1',
+				startedAt: 1,
+				prompt: 'Profile it.',
+				followsHelper: false,
+				after: [],
+				paths: [],
+				worktree: false,
+				waitingOn: [],
+				usage: { tokens: 5, costUsd: 0, turns: 1 },
+				updatedAt: 2,
+			}
+			fileThreadStore(threadsFileFor(folder)).save([
+				{ ...base, name: 'speed-up-search', status: 'done', result: 'It is faster.' },
+				{ ...base, name: 'fix-footer', title: 'Fix footer', status: 'running' },
+				{ ...base, name: 'other', title: 'Other', projectId: 'p2', status: 'done' },
+			] as never)
+			const f = fixture()
+			const rows = f.runtime.liveAgents?.(fixtureUuid('first-turn-owner')) ?? []
+			expect(rows.map((row) => `${row.sessionId}:${row.status}`).sort()).toEqual([
+				'thread:fix-footer:running',
+				'thread:speed-up-search:completed',
+			])
+			expect(rows.find((row) => row.sessionId === 'thread:fix-footer')?.threadFields?.paused).toBe(
+				true,
+			)
+			expect(f.sent).toEqual([])
+		} finally {
+			rmSync(home, { recursive: true, force: true })
 		}
 	})
 })
