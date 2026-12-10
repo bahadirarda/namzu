@@ -69,12 +69,12 @@ flow("the navigation controls offer only places that exist, open and collapsed",
 	for (const gone of ["Spaces", "Extensions"])
 		assert.equal(await nav.getByRole("button", { name: gone }).count(), 0, `${gone} is not offered`);
 	// Scheduled is a page of its own now (Scheduled page, run now, pause, resume, delete), so the rail offers it.
-	// Everything the rail offers is a place that exists: search, Scheduled, Plugins and Settings.
+	// Everything the rail offers is a place that exists: search, Scheduled, Plugins, Projects (the Projects page) and Settings.
 	const offered = await nav.getByRole("button").evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()));
 	assert.deepEqual(
 		offered.sort(),
-		["Plugins", "New conversation", "Scheduled", "Search", "Settings"].sort(),
-		"the rail offers New conversation, search, Scheduled, Plugins and Settings only",
+		["Plugins", "New conversation", "Projects", "Scheduled", "Search", "Settings"].sort(),
+		"the rail offers New conversation, search, Scheduled, Plugins, Projects and Settings only",
 	);
 	await shot(w, "rail");
 });
