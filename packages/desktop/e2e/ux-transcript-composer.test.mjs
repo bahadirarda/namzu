@@ -547,15 +547,16 @@ flow(
 			toolRow(w, "Couldn’t read missing.txt: file not found"),
 		).toBeVisible();
 		await expect(
-			toolRow(w, "Namzu couldn’t use that tool (ls)"),
+			toolRow(w, "Namzu couldn’t use that tool"),
 		).toBeVisible();
 		await expect(toolRow(w, "Edited a.ts")).toBeVisible();
 		await expect(toolRow(w, "Edited a.ts")).toContainText("+2");
 		await expect(toolRow(w, "Created n.txt")).toBeVisible();
-		await expect(toolRow(w, "Ran printf")).toBeVisible();
-		await expect(toolRow(w, "Ran head -c 3000 /dev/urandom")).toBeVisible();
-		await expect(toolRow(w, "Ran seq 1 600")).toBeVisible();
-		await expect(toolRow(w, `Ran ${FAILING}`)).toContainText("Failed");
+		// A command nobody described is titled "Ran a command" and carries its own text beside the title.
+		for (const command of ["printf", "head -c 3000 /dev/urandom", "seq 1 600", FAILING]) {
+			await expect(toolRow(w, command)).toContainText("Ran a command");
+		}
+		await expect(toolRow(w, FAILING)).toContainText("Failed");
 		const transcript = await page.locator(".normal-transcript").innerText();
 		for (const forbidden of [
 			"STDOUT",
@@ -587,7 +588,7 @@ flow(
 		await shootTool(w, "tour-collapsed", work);
 
 		// Output sits under its row: colour drawn, bytes never dumped, a long one folded, an error in the error tone.
-		const printf = await openStep(toolRow(w, "Ran printf"));
+		const printf = await openStep(toolRow(w, "printf"));
 		await expect(printf.locator(".ansi-red")).toHaveText("red");
 		await expect(printf.locator(".ansi-green.ansi-bold")).toHaveText("green");
 		await expect(printf.locator(".ansi-underline")).toHaveText("und");
@@ -596,15 +597,15 @@ flow(
 			"red green und",
 			"the output is the words, with no escape text left",
 		);
-		await expect(toolRow(w, "Ran head -c 3000")).toContainText("Not text, 3 KB. Not shown.");
+		await expect(toolRow(w, "head -c 3000")).toContainText("Not text, 3 KB. Not shown.");
 		// A long output is one scrolling block: its head and tail with the middle said to be left out, its height bounded.
-		const seq = await openStep(toolRow(w, "Ran seq 1 600"));
+		const seq = await openStep(toolRow(w, "seq 1 600"));
 		await expect(seq.locator("[data-command-input]")).toContainText("seq 1 600");
 		const block = seq.locator(".shell-cell-output");
 		await expect(block).toContainText("lines not shown");
 		await expect(block).toContainText("600");
 		await expect.poll(() => block.evaluate((node) => node.clientHeight)).toBeLessThanOrEqual(400);
-		const failing = toolRow(w, `Ran ${FAILING}`);
+		const failing = toolRow(w, FAILING);
 		// The command, then how it ended once in red, then what it printed in one colour.
 		await expect(failing.locator(".command-exit")).toHaveText("Exit code 3");
 		await expect(failing).toContainText("partial");
