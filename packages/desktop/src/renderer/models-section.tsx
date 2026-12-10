@@ -160,9 +160,8 @@ function ProviderRow({
 								? 'Connected via sign-in'
 								: connectionStatus(row)}
 					</p>
-					{(!row.canSignIn || wslStoppedHint(row)) && unconnectedHint(row) && (
-						<p className="models-row-help">{unconnectedHint(row)}</p>
-					)}
+					{(!row.canSignIn || wslStoppedHint(row) || (proxy && !microsoft)) &&
+						unconnectedHint(row) && <p className="models-row-help">{unconnectedHint(row)}</p>}
 					{microsoft && unconnectedHint(row) && (
 						<p className="models-row-help">{unconnectedHint(row)}</p>
 					)}
