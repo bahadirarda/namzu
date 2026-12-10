@@ -25,6 +25,8 @@ test("closed conversation tabs reopen in order and in their pane across restarts
 			// A narrow pane folds its tab strip into a count menu, so the tab is chosen from the sidebar.
 			await world.page.locator("nav.conversations li[data-thread-item]", { hasText: `${name} chat` }).locator(".sidebar-conversation-button").click();
 			await expect(title(index, name)).toHaveAttribute("aria-selected", "true");
+			// A tab chord is dropped while the window is still reading the conversation just chosen; its box accepts typing once that is done.
+			await expect(pane(index).getByRole("textbox", { name: "Message Namzu" })).toBeEnabled();
 			await world.page.keyboard.press("ControlOrMeta+w");
 			await expect(title(index, name)).toHaveCount(0);
 		};
