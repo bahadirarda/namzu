@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { generateSessionId } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import type { ThreadEntry } from './scheduler.js'
@@ -56,6 +57,20 @@ describe('thread records on disk', () => {
 		expect(fileThreadStore(file, (to) => moved.push(to)).load()).toEqual([])
 		expect(moved).toEqual([`${file}.bad`])
 		expect(readFileSync(`${file}.bad`, 'utf8')).toBe('{ not json')
+	})
+
+	it('keep the conversation a thread works in, and read an older record that has none', () => {
+		const sessionId = generateSessionId()
+		const store = fileThreadStore(join(root, 'p', 'threads.json'))
+		store.save([entry('a', { sessionId }), entry('b')])
+		const [a, b] = store.load()
+		expect(a?.sessionId).toBe(sessionId)
+		expect(b).not.toHaveProperty('sessionId')
+		// A value that is not a conversation id is dropped, never trusted.
+		expect(readThreadEntry({ ...entry('c'), sessionId: '../../etc' })).not.toHaveProperty(
+			'sessionId',
+		)
+		expect(readThreadEntry({ ...entry('d'), sessionId: 7 })).not.toHaveProperty('sessionId')
 	})
 
 	it('skip a record that is not one', () => {

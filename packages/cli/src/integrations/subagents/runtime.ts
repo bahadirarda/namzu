@@ -2285,6 +2285,10 @@ export async function createSubagentRuntime(
 					onEvent: (event) => {
 						tracker.onEvent(event)
 						hooks.onEvent?.(event)
+						// A thread remembers its conversation as soon as it has one, so it can be read again
+						// after the app is relaunched, even when it was cut off before it finished.
+						if (hooks.teammate && event.type === 'turn_started')
+							threadScheduler?.linked(hooks.teammate.name, String(event.sessionId))
 						const message =
 							event.type === 'tool_executing'
 								? `Running ${event.toolName}`

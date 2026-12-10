@@ -17,7 +17,7 @@ const rules = [
 			{ text: "Started two threads: weeding and watering." },
 		],
 	},
-	{ match: /Weeding thread brief/, steps: [{ text: "The beds are weeded." }] },
+	{ match: /Weeding thread brief/, steps: [{ tool: "read", args: { path: "beds.txt" } }, { text: "The beds are weeded." }] },
 	{ match: /Watering thread brief/, steps: [{ text: "The herbs are watered." }] },
 	// The thread's own turn carries the lead's words too, so its rule comes first.
 	{
@@ -32,6 +32,15 @@ const rules = [
 		],
 	},
 ];
+// The opened thread as the person reads it, with the figures that depend on the clock left out.
+const threadText = async (page) =>
+	(await page.locator("[data-project-thread-main]").innerText())
+		.replace(/\b\d+(?:h|m|s)\b/g, "#")
+		.replace(/Just now|\b\d+ (?:minutes?|hours?|days?) ago/g, "#")
+		.replace(/[ \t]+/g, " ")
+		.replace(/\n+/g, "\n")
+		.trim();
+
 const seed = (w) => {
 	mkdirSync(w.home, { recursive: true });
 	writeFileSync(join(w.home, "config.yaml"), "coordinator:\n  firstTurn: false\n");
@@ -64,13 +73,25 @@ test("the Threads tab lists a project's finished threads after a restart, and on
 		await expect(panel().locator('[data-thread-status="done"]')).toHaveCount(2, { timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
 
+		// Read the weeding thread while it is live, to compare with the same thread after a relaunch.
+		await panel().locator("[data-thread-id]").filter({ hasText: "Weed the beds" }).getByRole("button", { name: "Open thread Weed the beds" }).click();
+		const main = () => w.page.locator("[data-project-thread-main]");
+		await expect(main().getByText("The beds are weeded.", { exact: false }).first()).toBeVisible({ timeout: T });
+		await expect(main().locator("[data-thread-task-label]")).toBeVisible({ timeout: T });
+		await expect(main().locator(".subagent-pane-footer")).toContainText("1 tool call", { timeout: T });
+		const live = await threadText(w.page);
+
 		await relaunch(w);
 		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
 		await expect(panel()).toBeVisible({ timeout: T });
 		await expect(panel().locator('[data-thread-status="done"]')).toHaveCount(2, { timeout: T });
 		await expect(panel().locator("[data-threads-empty]")).toHaveCount(0);
 		await panel().locator("[data-thread-id]").filter({ hasText: "Weed the beds" }).getByRole("button", { name: "Open thread Weed the beds" }).click();
-		await expect(w.page.locator("[data-project-thread-main]").getByText("The beds are weeded.", { exact: false }).first()).toBeVisible({ timeout: T });
+		await expect(main().getByText("The beds are weeded.", { exact: false }).first()).toBeVisible({ timeout: T });
+		// It replays its own transcript: the task heading and fold, the step and the totals, as they were live.
+		await expect(main().locator("[data-thread-task-label]")).toBeVisible({ timeout: T });
+		await expect(main().locator(".subagent-pane-footer")).toContainText("1 tool call", { timeout: T });
+		assert.equal(await threadText(w.page), live);
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {

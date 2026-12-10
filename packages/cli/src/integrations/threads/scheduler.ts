@@ -50,6 +50,11 @@ export interface ThreadEntry {
 	worktree: boolean
 	/** What the project's helper setting was when this thread (which follows it) last started. */
 	helperKey?: string | undefined
+	/**
+	 * The conversation the thread works in, once it started one: how a thread opened after the app
+	 * was relaunched reads its own transcript. Absent on a record saved before this was kept.
+	 */
+	sessionId?: string
 	/** True once its conversation was started: a thread held before that goes back in line, not straight to work. */
 	launched?: boolean
 	status: ThreadStatus
@@ -798,6 +803,14 @@ export class ThreadScheduler {
 			this.armLimitTimer()
 			return stopped
 		})
+	}
+
+	/** Remember the conversation a thread works in, so its transcript can be read after a relaunch. */
+	linked(name: string, sessionId: string): void {
+		const entry = this.entries.get(name)
+		if (!entry || entry.sessionId === sessionId) return
+		entry.sessionId = sessionId
+		this.persist()
 	}
 
 	/** Remember which helper setting a thread that follows it started under. */

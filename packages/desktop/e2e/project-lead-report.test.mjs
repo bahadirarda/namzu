@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, dispose, expect, launch } from "./harness.mjs";
+import { createWorld, dispose, expect, launch, relaunch } from "./harness.mjs";
 
 const T = 90_000;
 const rules = [
@@ -28,6 +28,17 @@ const rules = [
 	{ match: /Vegetable brief/, steps: [{ text: "The list is written." }] },
 	{ match: /REPORT-HERB-READY/, steps: [{ text: "Herb report received." }] },
 ];
+
+// What the chat shows, turn by turn, with the figures that depend on the clock left out: a replay after a
+// relaunch reads the recorded durations, so only those may differ.
+const chatText = async (page) =>
+	(await page.locator("[data-transcript-turn]").evaluateAll((nodes) => nodes.map((node) => node.innerText)))
+		.join("\n")
+		.replace(/\b\d+(?:h|m|s)\b/g, "#")
+		.replace(/\b\d{1,2}:\d{2}(?:\s?[AP]M)?\b/gi, "#")
+		.replace(/[ \t]+/g, " ")
+		.replace(/\n+/g, "\n")
+		.trim();
 
 const seed = (w) => {
 	mkdirSync(w.home, { recursive: true });
@@ -77,6 +88,18 @@ test("a thread's report reaches the project chat while another thread is open in
 		await expect(main).toHaveCount(0);
 		await expect(w.page.getByText("Herb report received.", { exact: true }).first()).toBeVisible({ timeout: T });
 		await expect(w.page.getByText("Nothing is showing", { exact: false })).toHaveCount(0);
+		await expect(w.page.getByRole("button", { name: "Stop reply" })).toHaveCount(0, { timeout: T });
+		const live = await chatText(w.page);
+		assert.match(live, /Herb report received\./);
+
+		// After a relaunch the project chat replays the same messages and replies, with nothing missing and
+		// no message of the person's that they did not send.
+		await relaunch(w);
+		await w.page.getByRole("button", { name: /^Open Garden/ }).first().click();
+		await expect(w.page.getByText("Herb report received.", { exact: true }).first()).toBeVisible({ timeout: T });
+		const replayed = await chatText(w.page);
+		assert.equal(replayed, live);
+		assert.doesNotMatch(replayed, /REPORT-HERB-READY|thread reported/i);
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {

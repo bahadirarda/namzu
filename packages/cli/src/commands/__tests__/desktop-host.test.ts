@@ -24,6 +24,7 @@ import {
 	type Message,
 	MockLLMProvider,
 	PalRuntime,
+	type SessionRecordDraft,
 	ToolManager,
 	asSessionId,
 	createAssistantMessage,
@@ -53,6 +54,8 @@ import {
 	startConversation,
 } from '../../integrations/sessions/store.js'
 import * as sessionStorage from '../../integrations/sessions/store.js'
+import { LogWriter } from '../../integrations/subagents/__fixtures__/session-logs.js'
+import { threadBrief } from '../../integrations/threads/prompt.js'
 import { claimPalConversation } from '../../pals/conversations.js'
 import * as palConversations from '../../pals/conversations.js'
 import * as palEnvironment from '../../pals/environment.js'
@@ -763,6 +766,97 @@ it('renames a conversation at once, and keeps the name for the end of a running 
 		expect(await host['namzu/conversations/rename']({ sessionId, title: '' })).toEqual({
 			title: 'Written now',
 		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('keeps the work of turns the person did not open: a hidden starter anchors each one and no message of theirs is invented', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const state = await openSessions(cwd)
+	const sessionId = await startConversation(state)
+	const calls = [
+		{
+			id: fixtureUuid('wake-bash-call'),
+			type: 'function' as const,
+			function: { name: 'bash', arguments: '{"command":"wc -w note.txt"}' },
+		},
+	]
+	const wake = (text: string) =>
+		createUserMessage(text, undefined, { type: 'runtime-context', kind: 'task-completion' })
+	const toolRecords = [
+		{ type: 'tool_executing', toolUseId: calls[0]!.id, toolName: 'bash', input: {} },
+		{
+			type: 'tool_completed',
+			toolUseId: calls[0]!.id,
+			toolName: 'bash',
+			result: 'ok',
+			isError: false,
+			durationMs: 5,
+		},
+	]
+	try {
+		const opening = await recordTurn(state, sessionId, [
+			createUserMessage('Opening the project chat.', undefined, {
+				type: 'runtime-context',
+				kind: 'turn-context',
+			}),
+			createAssistantMessage('Hello, what shall we do?'),
+		])
+		const typed = await recordTurn(state, sessionId, [
+			createUserMessage('Write two threads.'),
+			createAssistantMessage('Started both.'),
+		])
+		const reportOne = await recordTurn(state, sessionId, [
+			wake('A thread reported: the poem is done.'),
+			createAssistantMessage('The poem is ready.'),
+		])
+		const reportTwo = await recordTurn(
+			state,
+			sessionId,
+			[
+				wake('A thread reported: the note is done.'),
+				createAssistantMessage("I'll verify the note.", calls),
+				createToolMessage('12', calls[0]!.id),
+				createAssistantMessage('The note has twelve words.'),
+			],
+			{ records: toolRecords },
+		)
+		const history = await host['namzu/conversations/history']({ sessionId })
+		// Only the typed message is the person's; the other starters are hidden rows with no text.
+		expect(
+			history.messages.map((row: { role: string; text: string; hidden?: true }) => [
+				row.role,
+				row.hidden === true ? '(hidden)' : row.text,
+			]),
+		).toEqual([
+			['user', '(hidden)'],
+			['assistant', 'Hello, what shall we do?'],
+			['user', 'Write two threads.'],
+			['assistant', 'Started both.'],
+			['user', '(hidden)'],
+			['assistant', 'The poem is ready.'],
+			['user', '(hidden)'],
+			['assistant', "I'll verify the note."],
+			['assistant', 'The note has twelve words.'],
+		])
+		expect(JSON.stringify(history.messages)).not.toContain('A thread reported')
+		// A hidden starter carries no fork position and the narration before a tool is commentary.
+		expect(history.messages[0]).not.toHaveProperty('userOrdinal')
+		expect(history.messages[7]).toMatchObject({ phase: 'commentary' })
+		expect(history.messages[8]?.phase).toBeUndefined()
+		// Every turn has work, the wake turn its tool row, none was dropped for lacking a shown prompt.
+		expect(history.work!.turns.map((turn: { turnId: string }) => turn.turnId)).toEqual([
+			opening,
+			typed,
+			reportOne,
+			reportTwo,
+		])
+		expect(history.work!.tools).toMatchObject([{ turnId: reportTwo, name: 'bash' }])
+		expect(history.work!.messages).toHaveLength(9)
 	} finally {
 		closeSessions(state)
 		await owner.close()
@@ -2674,6 +2768,164 @@ it('lists a project thread with the fields the Threads tab reads and pauses it t
 	} finally {
 		closeSessions(state)
 		await owner.close()
+	}
+})
+
+/** A project chat that started one thread, with the thread's own journal, as a relaunched app finds them. */
+async function leadWithThread(title: string) {
+	const state = await openSessions(cwd)
+	const sessionId = await startConversation(state)
+	const child = generateSessionId()
+	const toolCallId = 'toolu_thread_one'
+	const brief = threadBrief(
+		{ id: 'p1', name: 'Garden' },
+		title,
+		'Write a two-line poem about rain.',
+	)
+	await recordTurn(
+		state,
+		sessionId,
+		[createUserMessage('Start a thread.'), createAssistantMessage('Started it.')],
+		{
+			records: [
+				{
+					type: 'child_session_spawned',
+					childSessionId: child,
+					toolCallId,
+					kind: 'agent_spawn',
+					description: brief.split('\n')[0],
+					path: `subagents/${child}.jsonl`,
+				},
+			],
+		},
+	)
+	const writer = await LogWriter.open(state.paths, { sessionId: child, ancestors: [sessionId] })
+	await writer.append({
+		type: 'session_started',
+		projectId: state.projectId,
+		cwd,
+		agent: { id: 'namzu', name: 'namzu' },
+		parent: {
+			sessionId,
+			turnId: generateTurnId(),
+			toolCallId,
+			rootSessionId: sessionId,
+			depth: 1,
+			kind: 'agent_spawn',
+		},
+	} as SessionRecordDraft)
+	const turnId = generateTurnId()
+	await writer.beginTurn(turnId, brief)
+	const callId = fixtureUuid('thread-bash-call')
+	await writer.append({
+		type: 'tool_executing',
+		turnId,
+		toolUseId: callId,
+		toolName: 'bash',
+		input: {},
+	} as SessionRecordDraft)
+	await writer.append({
+		type: 'tool_completed',
+		turnId,
+		toolUseId: callId,
+		toolName: 'bash',
+		result: 'ok',
+		isError: false,
+		durationMs: 5,
+	} as SessionRecordDraft)
+	await writer.append({
+		type: 'message',
+		turnId,
+		messageId: generateMessageId(),
+		role: 'assistant',
+		content: { role: 'assistant', content: 'Rain taps the glass.' },
+	} as SessionRecordDraft)
+	await writer.completeTurn(turnId, 'Rain taps the glass.', 7)
+	await refreshIndexOf(state, sessionId)
+	return { state, sessionId, child }
+}
+const refreshIndexOf = (
+	state: Awaited<ReturnType<typeof openSessions>>,
+	sessionId: ReturnType<typeof generateSessionId>,
+) => sessionStorage.refreshIndex(state, sessionId)
+
+const savedRecord = (extra: Record<string, unknown> = {}) => ({
+	title: 'Rain poem',
+	prompt: 'Write a two-line poem about rain.',
+	result: 'Rain taps the glass.',
+	status: 'completed',
+	startedAt: 0,
+	updatedAt: 9,
+	tokens: 7,
+	...extra,
+})
+
+it('reads a thread opened after a relaunch from the conversation its record names', async () => {
+	const { state, sessionId, child } = await leadWithThread('Rain poem')
+	const owner = Object.assign(runtime(), { savedThread: () => savedRecord({ sessionId: child }) })
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	try {
+		const page = await host['namzu/agents/read']!({
+			sessionId,
+			childSessionId: 'thread:rain-poem',
+		})
+		expect(page).toMatchObject({
+			replayed: true,
+			running: false,
+			status: 'completed',
+			title: 'Rain poem',
+			task: expect.stringContaining('Write a two-line poem about rain.'),
+			threadTask: 'Write a two-line poem about rain.',
+			stats: { toolCalls: 1, tokens: 7, durationMs: 10 },
+		})
+		expect((page as { work: { tools: unknown[] } }).work.tools).toMatchObject([{ name: 'bash' }])
+		expect((page as { messages: unknown[] }).messages.at(-1)).toMatchObject({
+			role: 'assistant',
+			text: 'Rain taps the glass.',
+		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('finds the conversation of an older thread record by its title, and only when it is the one match', async () => {
+	const { state, sessionId } = await leadWithThread('Rain poem')
+	const owner = Object.assign(runtime(), { savedThread: () => savedRecord() })
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	try {
+		const page = await host['namzu/agents/read']!({
+			sessionId,
+			childSessionId: 'thread:rain-poem',
+		})
+		expect(page).toMatchObject({
+			stats: { toolCalls: 1 },
+			threadTask: 'Write a two-line poem about rain.',
+		})
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+	// A thread whose title no saved agent carries reads from what its record saved.
+	const other = await leadWithThread('Rain poem')
+	const unmatched = Object.assign(runtime(), {
+		savedThread: () => savedRecord({ title: 'Garden note' }),
+	})
+	const hostOther = createDesktopHostExtensions(unmatched, cwd)
+	try {
+		const page = await hostOther['namzu/agents/read']!({
+			sessionId: other.sessionId,
+			childSessionId: 'thread:garden-note',
+		})
+		expect(page).toMatchObject({ replayed: true, stats: { toolCalls: 0 } })
+		expect((page as { messages: unknown[] }).messages[0]).toMatchObject({
+			messageId: 'thread-brief',
+		})
+	} finally {
+		closeSessions(other.state)
+		await unmatched.close()
 	}
 })
 

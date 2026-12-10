@@ -1,3 +1,4 @@
+import { generateSessionId } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
 import {
 	NEEDS_OVERVIEW,
@@ -547,5 +548,22 @@ describe('attacks on the limit pause, interrupts, stops and paused starts', () =
 		await h.scheduler.resume('b')
 		expect(h.scheduler.get('b')?.status).toBe('queued')
 		expect(h.launches.map((l) => l.name)).toEqual(['a'])
+	})
+})
+
+describe('a thread remembers its conversation', () => {
+	const session = generateSessionId()
+	it('saves the link once and keeps it across a reload', async () => {
+		const h = harness()
+		await submitOk(h, spec('a'))
+		h.scheduler.linked('a', session)
+		expect(h.saved.find((entry) => entry.name === 'a')?.sessionId).toBe(session)
+		const saves = h.saved
+		h.scheduler.linked('a', session)
+		expect(h.saved).toBe(saves)
+		h.scheduler.linked('unknown', session)
+		const again = harness(h.saved)
+		again.scheduler.reload()
+		expect(again.scheduler.get('a')?.sessionId).toBe(session)
 	})
 })

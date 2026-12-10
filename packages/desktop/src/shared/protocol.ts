@@ -599,6 +599,12 @@ export interface ChatMessage {
 	time?: { at: number; source: 'host' | 'journal' }
 	role: 'user' | 'assistant'
 	text: string
+	/**
+	 * Only on a saved history row: the context that opened a turn which has no message of the
+	 * person's (the project chat's opening, a thread's report). It anchors the turn's work and is
+	 * never drawn or kept as a message.
+	 */
+	hidden?: true
 	messageId?: string
 	textPartId?: string
 	phase?: 'commentary' | 'final_answer'

@@ -887,6 +887,8 @@ export interface CliAcpRuntime {
 		| {
 				title: string
 				prompt: string
+				/** The thread's own conversation, when its record kept it. */
+				sessionId?: string
 				result?: string
 				status: string
 				model?: string
@@ -3824,6 +3826,7 @@ export function createCliAcpRuntime(
 				? {
 						title: entry.title,
 						prompt: entry.prompt,
+						...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
 						...(entry.result !== undefined
 							? { result: entry.result }
 							: cutOff

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { restoreHistoryWork } from '../shared/history-work.js'
 import { applyEvent, emptyThread } from '../shared/projection.js'
 import {
 	dateSeparatorFlags,
@@ -433,6 +434,51 @@ describe('a turn the app started for ended background work', () => {
 		const state = thread()
 		state.turns = { 1: {}, 2: {} }
 		expect(transcriptTurns(state)).toHaveLength(2)
+	})
+})
+
+describe('a saved turn the person did not open', () => {
+	it('draws its work and steps without a message of the person, as it was drawn live', () => {
+		const thread = restoreHistoryWork(
+			emptyThread(),
+			[
+				{ role: 'user', text: 'Start a thread.', messageId: 'u1' },
+				{ role: 'assistant', text: 'Started it.', messageId: 'a1' },
+				{ role: 'user', text: '', hidden: true, messageId: 'h1' },
+				{ role: 'assistant', text: "I'll verify the note.", phase: 'commentary', messageId: 'a2' },
+				{ role: 'assistant', text: 'Twelve words.', messageId: 'a3' },
+			],
+			{
+				v: 1,
+				partial: false,
+				messages: [
+					{ index: 0, messageId: 'u1', turnId: 't1', order: 2 },
+					{ index: 1, messageId: 'a1', turnId: 't1', order: 3 },
+					{ index: 2, messageId: 'h1', turnId: 't2', order: 6 },
+					{ index: 3, messageId: 'a2', turnId: 't2', order: 7 },
+					{ index: 4, messageId: 'a3', turnId: 't2', order: 11 },
+				],
+				turns: [
+					{ turnId: 't1', userMessageId: 'u1', order: 1, status: 'completed', durationMs: 1000 },
+					{ turnId: 't2', userMessageId: 'h1', order: 5, status: 'completed', durationMs: 3000 },
+				],
+				tools: [{ turnId: 't2', toolUseId: 'c1', name: 'bash', order: 8, status: 'completed' }],
+			},
+		)
+		const groups = transcriptTurns(thread)
+		// The report turn joins the reply before it, draws one person's message and the folded steps.
+		expect(groups).toHaveLength(1)
+		expect(groups[0]?.user).toHaveLength(1)
+		const named = (entries: readonly (typeof thread.timeline)[number][] | undefined) =>
+			(entries ?? []).map((entry) =>
+				entry.kind === 'message' ? thread.messages[entry.index]?.text : entry.kind,
+			)
+		expect(named(groups[0]?.activity)).toEqual(["I'll verify the note.", 'tool'])
+		expect(named(groups[0]?.answer)).toEqual(['Started it.', 'Twelve words.'])
+		expect(thread.messages.some((message) => message.role === 'user' && !message.text.trim())).toBe(
+			false,
+		)
+		expect(turnDurationMs(thread, 2)).toBe(3000)
 	})
 })
 

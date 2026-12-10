@@ -5488,7 +5488,9 @@ export class Operator {
 		)
 			throw changed()
 
-		const durable = history.messages.filter((message) => message.role === 'user')
+		const durable = history.messages.filter(
+			(message) => message.role === 'user' && message.hidden !== true,
+		)
 		const matchesText = (prompt: ChatMessage, row: ChatMessage | undefined) =>
 			row !== undefined &&
 			(prompt.text === row.text ||

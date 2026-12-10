@@ -8,6 +8,7 @@ import {
 	type Citation,
 	DiskTaskStore,
 	MESSAGES_WITHDRAWN_DETAIL,
+	type MessageId,
 	type PalComputerInput,
 	SessionEvidenceOffsetError,
 	type SessionRecord,
@@ -86,6 +87,7 @@ import { namzuHomePath } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
 import { createSavedAgentHistory } from '../integrations/subagents/saved-agents.js'
 import { THREAD_ONLY_PREFIX } from '../integrations/threads/controller.js'
+import { linkedThreadSession } from '../integrations/threads/link.js'
 import { threadTaskOf } from '../integrations/threads/prompt.js'
 import {
 	isTrusted,
@@ -642,6 +644,28 @@ function historyPresentation(value: unknown): ToolCallView | undefined {
 		}
 	} else return undefined
 	return Buffer.byteLength(JSON.stringify(view)) <= 32 * 1024 ? view : undefined
+}
+
+/** The model a thread's own log says its first turn ran on. */
+function threadModelOf(records: readonly SessionRecord[]): string | undefined {
+	for (const record of records) {
+		if (record.type !== 'turn_started') continue
+		const model = (record.config as { model?: unknown } | undefined)?.model
+		return typeof model === 'string' && model.trim() ? model.trim().slice(0, 200) : undefined
+	}
+	return undefined
+}
+
+/** The totals a finished thread shows, read from its own log: steps taken and time spent working. */
+function threadStatsOf(records: readonly SessionRecord[], tokens: number) {
+	const calls = new Set<string>()
+	let durationMs = 0
+	for (const record of records) {
+		if (record.type === 'tool_completed') calls.add(`${record.turnId}:${record.toolUseId}`)
+		else if (record.type === 'turn_completed' || record.type === 'turn_failed')
+			durationMs += Math.max(0, record.settlement.durationMs ?? 0)
+	}
+	return { toolCalls: calls.size, tokens, durationMs }
 }
 
 function historyWork(
@@ -2075,10 +2099,19 @@ export function createDesktopHostExtensions(
 				const messageTime = recordedMessageTimes(snapshot.records)
 				const includeForkPositions = !ownedPal && params.includeForkPositions === true
 				let userOrdinal = -1
+				// A turn the app or the engine opened with context of its own (the project chat's
+				// opening, a report from a thread or a finished background command) has no message of
+				// the person's. Its starter is kept as a hidden row so the turn's work has an anchor.
+				const startedByMessage = new Set(
+					snapshot.records.flatMap((record) =>
+						record.type === 'turn_started' && record.userMessageId ? [record.userMessageId] : [],
+					),
+				)
 				const shown = messages.flatMap<{
 					displayId?: string
 					userOrdinal?: number
 					messageId?: string
+					hidden?: true
 					role: 'user' | 'assistant'
 					content: string | null
 					phase?: 'commentary' | 'final_answer'
@@ -2093,7 +2126,11 @@ export function createDesktopHostExtensions(
 						if (!ownedPal) {
 							// A tool-only assistant has no public message body or media.
 							if (message.content === null && message.toolCalls?.length) return []
-							const phase = storedAssistantPhase(message)
+							// Words said before a tool ran are narration of the work, folded with it as they
+							// were live; a message that stored no phase of its own is read that way.
+							const phase =
+								storedAssistantPhase(message) ??
+								(message.toolCalls?.length && message.content?.trim() ? 'commentary' : undefined)
 							return [
 								{
 									messageId: message.id,
@@ -2123,6 +2160,15 @@ export function createDesktopHostExtensions(
 								]
 					}
 					if (message.role === 'user') userOrdinal += 1
+					if (
+						!ownedPal &&
+						message.role === 'user' &&
+						message.id &&
+						message.source?.type === 'runtime-context' &&
+						(message.source.kind === 'turn-context' || message.source.kind === 'task-completion') &&
+						startedByMessage.has(message.id)
+					)
+						return [{ messageId: message.id, role: message.role, content: '', hidden: true }]
 					const attachmentRefs = ownedPal ? [] : historyAttachmentRefs(message)
 					return message.role === 'user' &&
 						(!message.source ||
@@ -2184,6 +2230,7 @@ export function createDesktopHostExtensions(
 				const rows: {
 					userOrdinal?: number
 					messageId?: string
+					hidden?: true
 					role: 'user' | 'assistant'
 					text: string
 					phase?: 'commentary' | 'final_answer'
@@ -2208,6 +2255,7 @@ export function createDesktopHostExtensions(
 							: {}),
 						role: message.role as 'user' | 'assistant',
 						text: value,
+						...(message.hidden ? { hidden: true as const } : {}),
 						...(message.userOrdinal !== undefined ? { userOrdinal: message.userOrdinal } : {}),
 						...(message.phase ? { phase: message.phase } : {}),
 						...(message.time ? { time: message.time } : {}),
@@ -2996,11 +3044,28 @@ export function createDesktopHostExtensions(
 		'namzu/agents/read': (params: Record<string, unknown>) =>
 			withAgents(params, 'read', async (id, history) => {
 				const childText = text(params, 'childSessionId')
-				// A thread with no conversation of its own (it ran before the app was reopened) is read
-				// from its saved record: the brief it was given and the result it left.
-				if (childText.startsWith(THREAD_ONLY_PREFIX)) {
-					const saved = runtime.savedThread?.(id, childText.slice(THREAD_ONLY_PREFIX.length))
-					if (!saved) throw new Error('This thread is not part of the open project.')
+				// A thread the app was relaunched under has no live conversation: its record names the
+				// one it worked in (or, for an older record, the saved agent that matches it), and that
+				// transcript is read like any other agent's. A record with no conversation to read is
+				// shown from what it saved: the brief it was given and the result it left.
+				const savedThread = childText.startsWith(THREAD_ONLY_PREFIX)
+					? runtime.savedThread?.(id, childText.slice(THREAD_ONLY_PREFIX.length))
+					: undefined
+				if (childText.startsWith(THREAD_ONLY_PREFIX) && !savedThread)
+					throw new Error('This thread is not part of the open project.')
+				const linkedId = savedThread
+					? (savedThread.sessionId ??
+						linkedThreadSession(
+							(await history.list().catch(() => ({ agents: [] }))).agents,
+							savedThread,
+						))
+					: undefined
+				const linkedTranscript =
+					savedThread && linkedId && isEntityId(linkedId, 'session')
+						? await history.transcript(asSessionId(linkedId)).catch(() => undefined)
+						: undefined
+				if (savedThread && !linkedTranscript) {
+					const saved = savedThread
 					return {
 						messages: [
 							{
@@ -3030,8 +3095,8 @@ export function createDesktopHostExtensions(
 						replayed: true,
 					}
 				}
-				const child = asSessionId(childText)
-				const { messages, records } = await history.transcript(child)
+				const child = asSessionId(linkedId ?? childText)
+				const { messages, records } = linkedTranscript ?? (await history.transcript(child))
 				const messageTime = recordedMessageTimes(records)
 				const display = messages.flatMap((message) => {
 					if (
@@ -3058,6 +3123,15 @@ export function createDesktopHostExtensions(
 						},
 					]
 				})
+				// What a thread's record says it left (a cut-off thread's stop, a failure) closes the
+				// transcript when the thread's own last words do not already say it.
+				const left = savedThread?.result?.slice(0, 4_000)
+				if (left && display.at(-1)?.text.trim() !== left.trim())
+					display.push({
+						role: 'assistant',
+						text: left,
+						messageId: 'thread-result' as MessageId,
+					})
 				const start = (params.cursor as number | undefined) ?? 0
 				const rows = display.slice(start, start + 50)
 				const end = start + rows.length
@@ -3103,7 +3177,22 @@ export function createDesktopHostExtensions(
 										),
 								},
 							}
-						: { replayed: true }),
+						: {
+								replayed: true,
+								// A thread read after a relaunch carries what its record and its own log hold.
+								...(savedThread
+									? {
+											status: savedThread.status,
+											title: savedThread.title.slice(0, 200),
+											...(savedThread.model || threadModelOf(records)
+												? { model: savedThread.model ?? threadModelOf(records) }
+												: {}),
+											startedAt: savedThread.startedAt,
+											completedAt: savedThread.updatedAt,
+											stats: threadStatsOf(records, savedThread.tokens),
+										}
+									: {}),
+							}),
 				}
 			}),
 		'namzu/agents/send': (params: Record<string, unknown>) =>
