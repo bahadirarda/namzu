@@ -79,7 +79,9 @@ test("the drop overlay covers the conversation area and says what a drop does; t
 		}
 		const gap = await world.app.evaluate(() => globalThis.__gap);
 		console.log(`longest main-process pause during the drops: ${gap} ms`);
-		if (gap > 250) throw new Error(`the main process was held for ${gap} ms`);
+		// What this guards held the main process for seconds (a callback per byte over the files). A shared runner pauses
+		// the process for a few hundred ms on its own, so the bar sits well above that and well below a real hold.
+		if (gap > 1500) throw new Error(`the main process was held for ${gap} ms`);
 		const log = readFileSync(join(world.userData, "logs", "desktop.ndjson"), "utf8");
 		if (/ui_stalled/.test(log)) throw new Error("the log records a stalled window");
 		failed = false;
