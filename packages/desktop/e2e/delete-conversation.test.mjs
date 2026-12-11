@@ -1,6 +1,6 @@
 // Delete a conversation: the row menu entry under Archive, the question that names it, Cancel that keeps
 // it, Delete that removes its journal (and only its journal), a fork of it that stays, a reply in progress
-// that is stopped first, a restart that does not bring it back, and the same from the archived list.
+// that is refused until it is stopped, a restart that does not bring it back, and the same from the archived list.
 // Scripted model, no paid call, no owner data. Pictures go to NAMZU_DELETE_SHOTS (outside the repository).
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/delete-conversation.test.mjs
 import assert from "node:assert/strict";
@@ -49,8 +49,8 @@ async function showRow(page, id) {
 	await expect(row).toBeVisible({ timeout: T });
 }
 async function openSidebar(page) {
-	if (!(await page.locator("nav.conversations").isVisible())) await page.getByRole("button", { name: "Toggle sidebar" }).click();
-	await expect(page.locator("nav.conversations")).toBeVisible({ timeout: T });
+	if (!(await page.locator("nav.conversations").first().isVisible())) await page.getByRole("button", { name: "Toggle sidebar" }).click();
+	await expect(page.locator("nav.conversations").first()).toBeVisible({ timeout: T });
 }
 const rowIn = (scope, title) => scope.locator(CONVERSATION_ITEM).filter({ hasText: title });
 const rowOf = (scope, id) => scope.locator(`${CONVERSATION_ITEM}[data-session-id="${id}"] .sidebar-conversation-button`);
@@ -146,7 +146,7 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		await expect(dialog).toHaveCount(0);
 
-		// A reply in progress is stopped first, and the question says so.
+		// A reply in progress is never deleted mid-turn: the question offers Stop, and Delete follows.
 		await size(w, 1280);
 		await page.getByRole("button", { name: "New conversation" }).first().click();
 		await send(w, "slow reply chat");
@@ -159,8 +159,17 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const running = page.getByRole("menuitem", { name: "Delete", exact: true });
 		await expect(running).toBeEnabled();
 		await running.click();
-		await expect(dialog.getByText("The reply in progress will be stopped.")).toBeVisible();
+		await expect(dialog.getByText(/is still working\. Stop it first, then delete it\./)).toBeVisible();
+		await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
 		await picture(page, { path: join(shots, "6-question-running-1280.png") });
+		await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+		await expect(dialog).toHaveCount(0, { timeout: T });
+		assert.ok(hasJournal(w, slowId), "stopping alone deletes nothing");
+		await expect(rowIn(page, "slow reply chat")).toHaveCount(1);
+		await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
+		await rowButton(page, "slow reply chat").click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+		await expect(dialog.getByText(/will be deleted from this computer for good/)).toBeVisible();
 		await dialog.getByRole("button", { name: "Delete", exact: true }).click();
 		await expect(dialog).toHaveCount(0, { timeout: T });
 		await expect(rowIn(page, "slow reply chat")).toHaveCount(0, { timeout: T });

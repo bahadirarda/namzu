@@ -841,8 +841,8 @@ export async function unarchiveConversation(s: CliSessions, sessionId: SessionId
 	await setConversationArchived(s, sessionId, false)
 }
 
-/** Remove an archived root journal and its private session data under the writer lease. */
-export async function deleteArchivedConversation(
+/** Remove an idle root conversation's journal and its private session data under the writer lease. */
+export async function deleteIdleConversation(
 	s: CliSessions,
 	sessionId: SessionId,
 	assertJobsIdle: (id: SessionId) => void,
@@ -863,8 +863,8 @@ export async function deleteArchivedConversation(
 	const childLeases: { log: SessionLog; lease: SessionLease }[] = []
 	try {
 		const facts = await requireConversationInScope(s, sessionId, op)
-		if (facts.started.parent || !facts.archived || facts.activeTurn)
-			throw new Error('Only idle archived root conversations can be deleted.')
+		if (facts.started.parent || facts.activeTurn)
+			throw new Error('Only idle root conversations can be deleted.')
 		const children = (await s.index.listSessions({ slug: s.slug })).filter(
 			(row) => row.rootId === sessionId && row.id !== sessionId,
 		)

@@ -57,7 +57,7 @@ import {
 	archiveConversation,
 	closeSessions,
 	conversationLogPath,
-	deleteArchivedConversation,
+	deleteIdleConversation,
 	discardConversation,
 	displayTitleOf,
 	forkConversation,
@@ -1906,8 +1906,9 @@ export function createDesktopHostExtensions(
 				const facts = await readConversationFacts(state, id)
 				if (facts?.started.projectId !== state.projectId)
 					throw new Error('This conversation does not belong to this project.')
-				if (!facts.archived || facts.activeTurn)
-					throw new Error('Only idle archived conversations can be deleted.')
+				if (facts.started.parent) throw new Error('Only a conversation of its own can be deleted.')
+				if (facts.activeTurn)
+					throw new Error('This conversation is still working. Stop it first, then delete it.')
 				// A scheduled task that returns its results here would be left with nowhere to put them.
 				if (scheduleBoundSessions(namzuHomePath()).has(id))
 					throw new Error(
@@ -1919,12 +1920,12 @@ export function createDesktopHostExtensions(
 						!Array.isArray(jobs) ||
 						jobs.some((job) => job.status === 'running' || job.recoveryRequired)
 					)
-						throw new Error('Stop this conversation’s background work before deleting it.')
+						throw new Error('Stop this conversation’s background work first, then delete it.')
 				}
 				const remove = async () => {
 					if (!isTrustedAtStateRoot(cwd, state.root))
 						throw new Error('Trust this folder before deleting its conversations.')
-					await deleteArchivedConversation(state, id, assertJobsIdle)
+					await deleteIdleConversation(state, id, assertJobsIdle)
 					return { sessionId: id, deleted: true as const }
 				}
 				const harness = runtime as Partial<CliHarnessRuntime>

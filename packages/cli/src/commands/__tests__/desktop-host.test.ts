@@ -2127,7 +2127,7 @@ it('searches beyond recents by evidence and title, and pages only owned matching
 	}
 }, 30_000) // Writes and indexes 150 real journals.
 
-it('permanently deletes only an idle archived conversation and its private files', async () => {
+it('permanently deletes an archived conversation and its private files', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)
 	host['namzu/project/trust']({ confirmed: true, cwd })
@@ -2164,7 +2164,6 @@ it('permanently deletes only an idle archived conversation and its private files
 		writeFileSync(workspaceFile, 'workspace file')
 		const remove = (id: string, confirmed = true) =>
 			host['namzu/conversations/delete']({ sessionId: id, confirmed })
-		await expect(remove(sessionId)).rejects.toThrow('archived')
 		const foreign = await startConversation({ ...state, tenantId: generateTenantId() })
 		await expect(remove(foreign)).rejects.toThrow('does not belong')
 		await archiveConversation(state, sessionId)
@@ -2201,6 +2200,100 @@ it('permanently deletes only an idle archived conversation and its private files
 	} finally {
 		closeSessions(state)
 		await owner.close()
+	}
+})
+
+it('deletes an idle conversation that is not archived, and only its own files', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		const other = await seeded('Another request')
+		const remove = (id: string) =>
+			host['namzu/conversations/delete']({ sessionId: id, confirmed: true })
+		// A path-shaped id never names a file.
+		await expect(remove('../../etc/passwd')).rejects.toThrow()
+		await expect(remove(`${sessionId}/../${other.sessionId}`)).rejects.toThrow()
+		const log = state.paths.sessionLog({ sessionId })
+		const siblingLog = state.paths.sessionLog({ sessionId: other.sessionId })
+		const dir = state.paths.sessionDir({ sessionId })
+		mkdirSync(join(dir, 'subagents'), { recursive: true })
+		writeFileSync(join(dir, 'subagents', 'note.txt'), 'own sub-agent file')
+		expect(existsSync(log)).toBe(true)
+		expect(await remove(sessionId)).toEqual({ sessionId, deleted: true })
+		expect(existsSync(log)).toBe(false)
+		expect(existsSync(dir)).toBe(false)
+		expect(existsSync(siblingLog)).toBe(true)
+		expect(await host['namzu/conversations/list']()).toHaveLength(1)
+		closeSessions(other.state)
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
+it('refuses to delete a conversation that is still working, a sub-agent conversation or a Pal conversation', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		const remove = (id: string) =>
+			host['namzu/conversations/delete']({ sessionId: id, confirmed: true })
+		const log = DiskSessionLog.at(state.paths, { sessionId })
+		const lease = await log.claim({ holder: 'fixture turn', ttlMs: 60_000 })
+		if (!lease) throw new Error('Could not open the fixture journal.')
+		await log.beginTurn(lease, {
+			turnId: generateTurnId(),
+			userMessageId: generateMessageId(),
+			config: { model: 'mock', tokenBudget: 1000, timeoutMs: 1000 },
+		})
+		await log.release(lease)
+		await state.index.sync(state.root)
+		await expect(remove(sessionId)).rejects.toThrow('still working')
+		expect(existsSync(state.paths.sessionLog({ sessionId }))).toBe(true)
+
+		const childId = generateSessionId()
+		const child = DiskSessionLog.at(state.paths, { sessionId: childId, ancestors: [sessionId] })
+		const childLease = await child.claim({ holder: 'fixture child', ttlMs: 60_000 })
+		if (!childLease) throw new Error('Could not open the fixture child journal.')
+		await child.append(childLease, {
+			type: 'session_started',
+			projectId: state.projectId,
+			tenantId: state.tenantId,
+			cwd,
+			agent: { id: 'fixture-child', name: 'Fixture child' },
+			parent: {
+				sessionId,
+				turnId: generateTurnId(),
+				toolCallId: 'fixture tool call',
+				rootSessionId: sessionId,
+				depth: 1,
+				kind: 'agent_spawn',
+			},
+		})
+		await child.release(childLease)
+		await state.index.sync(state.root)
+		await expect(remove(childId)).rejects.toThrow()
+		expect(existsSync(state.paths.subagentLog({ sessionId }, childId))).toBe(true)
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+
+	const pal = createPal({ name: 'Delete boundary fixture' })
+	const palOwner = runtime()
+	const palSession = generateSessionId()
+	await claimPalConversation(pal.workspace, pal.id, palSession)
+	const palHost = createDesktopHostExtensions(palOwner, pal.workspace)
+	palHost['namzu/project/trust']({ confirmed: true, cwd: pal.workspace })
+	try {
+		await expect(
+			palHost['namzu/conversations/delete']({ sessionId: palSession, confirmed: true }),
+		).rejects.toThrow('Pal')
+	} finally {
+		await palOwner.close()
 	}
 })
 

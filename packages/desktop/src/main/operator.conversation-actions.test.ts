@@ -582,30 +582,18 @@ it.each(['yes', 'refuse'])(
 	},
 )
 
-it('deletes a conversation that is still in the list: stops its reply, archives, deletes, forgets it', async () => {
-	// The fixture's reply waits for an approval, so the turn is running when the approval card arrives.
-	let running: () => void = () => {}
-	const asked = new Promise<void>((resolve) => {
-		running = resolve
+it('deletes an idle conversation that is still in the list, without archiving it, and forgets it', async () => {
+	const { owner, project, root, events, requests } = await setup({
+		FIXTURE_DELETE: 'yes',
+		FIXTURE_ARCHIVE: '1',
 	})
-	const { owner, project, root, events, requests } = await setup(
-		{ FIXTURE_DELETE: 'yes', FIXTURE_ARCHIVE: '1' },
-		(event) => {
-			if (event.kind === 'permission') running()
-		},
-	)
 	await owner.listConversations(project.id)
 	await owner.openConversation(project.id, 'saved')
 	owner.saveDraft('saved', 'unsent draft')
-	void owner.send('saved', 'Keep going')
-	await asked
 	await owner.deleteConversation('saved')
 	const methods = (await requests()).map((call) => call.method)
-	const order = ['session/cancel', 'namzu/conversations/archive', 'namzu/conversations/delete']
-	expect(order.map((name) => methods.lastIndexOf(name))).toEqual(
-		[...order.map((name) => methods.lastIndexOf(name))].sort((a, b) => a - b),
-	)
-	for (const name of order) expect(methods).toContain(name)
+	expect(methods).toContain('namzu/conversations/delete')
+	expect(methods).not.toContain('namzu/conversations/archive')
 	expect(
 		(await requests()).find((call) => call.method === 'namzu/conversations/delete')?.params,
 	).toEqual({ sessionId: 'saved', confirmed: true })
@@ -617,8 +605,31 @@ it('deletes a conversation that is still in the list: stops its reply, archives,
 	const store = new DesktopConversationStore(root).read()
 	expect(store?.conversations.some((item) => item.view.id === 'saved')).toBe(false)
 	expect(store?.archivedDrafts ?? []).toEqual([])
+	expect(store?.conversationTitles?.saved).toBeUndefined()
 	// Nothing is left to delete twice.
 	await expect(owner.deleteConversation('saved')).rejects.toThrow()
+})
+
+it('refuses to delete a conversation while its reply is running, and stops nothing itself', async () => {
+	// The fixture's reply waits for an approval, so the turn is running when the approval card arrives.
+	let running: () => void = () => {}
+	const asked = new Promise<void>((resolve) => {
+		running = resolve
+	})
+	const { owner, project, requests } = await setup(
+		{ FIXTURE_DELETE: 'yes', FIXTURE_ARCHIVE: '1' },
+		(event) => {
+			if (event.kind === 'permission') running()
+		},
+	)
+	await owner.listConversations(project.id)
+	await owner.openConversation(project.id, 'saved')
+	void owner.send('saved', 'Keep going')
+	await asked
+	await expect(owner.deleteConversation('saved')).rejects.toThrow('Stop it first')
+	const methods = (await requests()).map((call) => call.method)
+	expect(methods).not.toContain('session/cancel')
+	expect(methods).not.toContain('namzu/conversations/delete')
 })
 
 it('does not delete a project’s Overview or a conversation it does not know', async () => {

@@ -9664,22 +9664,26 @@ export function App({
 
 						{deletingConversation && (
 							<ConfirmRemovalDialog
-								key={`delete-conversation:${deletingConversation.view.id}`}
+								key={`delete-conversation:${deletingConversation.view.id}:${deletingConversation.running}`}
 								title="Delete this conversation?"
-								description={`“${deletingConversation.view.title || 'Untitled'}” will be deleted from this computer for good. This cannot be undone.`}
-								details={
+								description={
 									deletingConversation.running
-										? ['The reply in progress will be stopped.']
-										: undefined
+										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Stop it first, then delete it.`
+										: `“${deletingConversation.view.title || 'Untitled'}” will be deleted from this computer for good. This cannot be undone.`
 								}
-								actionLabel="Delete"
-								pendingLabel="Deleting…"
-								failureAction="delete it"
+								actionLabel={deletingConversation.running ? 'Stop' : 'Delete'}
+								pendingLabel={deletingConversation.running ? 'Stopping…' : 'Deleting…'}
+								failureAction={deletingConversation.running ? 'stop it' : 'delete it'}
+								tone={deletingConversation.running ? 'default' : 'destructive'}
 								onClose={() => setDeletingConversation(undefined)}
 								returnFocus={removalReturnFocus}
 								onConfirm={() =>
 									confirmedRemoval(async () => {
 										const id = deletingConversation.view.id
+										if (deletingConversation.running) {
+											await api.cancel(id)
+											return
+										}
 										if (!api.deleteConversation)
 											throw new Error('Deleting a conversation is unavailable.')
 										await api.deleteConversation(id)

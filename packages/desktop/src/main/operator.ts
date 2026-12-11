@@ -6712,41 +6712,60 @@ export class Operator {
 	}
 
 	/**
-	 * Deletes one conversation for good: its journal and its own sub-agent journals (by the engine,
-	 * under the writer lease), then every Desktop record of it. A conversation still in the sidebar
-	 * has any reply in progress stopped, and is archived by the engine first, because the engine
-	 * deletes only what is archived and idle; if the delete then fails, it stays in the archived list.
+	 * Deletes one idle conversation for good, archived or not: its journal and its own sub-agent
+	 * journals (by the engine, under the writer lease), then every Desktop record of it. A
+	 * conversation that is still working is refused, not stopped: the person stops it first.
 	 */
 	async deleteConversation(sessionId: string): Promise<void> {
 		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
 			throw new Error('Invalid conversation.')
-		if (!this.archivedOwners.has(sessionId) && !this.removedConversations.has(sessionId)) {
-			const live = this.conversations.get(sessionId)
-			const known =
-				live?.view ??
-				[...this.projects.values()]
-					.flatMap((project) => [...(project.conversationCatalogue?.values() ?? [])])
-					.find((item) => item.id === sessionId) ??
-				this.savedDesktop?.conversations.find((item) => item.view.id === sessionId)?.view
-			if (!known) throw new ExpectedHostAnswer('Open the archived list first.')
-			if (known.palId || this.project(known.projectId).view.palId)
-				throw new ExpectedHostAnswer('Permanent deletion is unavailable for this conversation.')
-			if (known.overview)
+		const live = this.conversations.get(sessionId)
+		const view =
+			live?.view ??
+			[...this.projects.values()]
+				.flatMap((project) => [...(project.conversationCatalogue?.values() ?? [])])
+				.find((item) => item.id === sessionId) ??
+			this.savedDesktop?.conversations.find((item) => item.view.id === sessionId)?.view
+		const archivedOwner = this.archivedOwners.get(sessionId)
+		const projectId = archivedOwner ?? view?.projectId
+		if (!projectId) throw new ExpectedHostAnswer('This conversation is no longer in the list.')
+		if (archivedOwner === undefined) {
+			if (view?.palId || this.project(projectId).view.palId)
+				throw new ExpectedHostAnswer('A Pal’s conversation cannot be deleted.')
+			if (view?.overview)
 				throw new ExpectedHostAnswer('A project’s Overview is deleted with the project.')
-			if (live?.running) {
-				await this.cancel(sessionId)
-				await live.runSettled
-			}
-			const removed = await this.removeConversation(sessionId)
-			// A conversation that was never written has no journal; removing the row was the delete.
-			if (!removed.archived) return
 		}
-		const projectId = this.archivedOwners.get(sessionId)
-		if (!projectId) throw new ExpectedHostAnswer('Open the archived list first.')
+		if (this.archivingConversations.has(sessionId))
+			throw new ExpectedHostAnswer('Wait for this conversation’s removal to finish.')
+		if (
+			live &&
+			(live.running ||
+				live.admitting ||
+				live.queue.length ||
+				live.permissions.size ||
+				live.reattaching ||
+				live.selectionPending)
+		)
+			throw new ExpectedHostAnswer(
+				'This conversation is still working. Stop it first, then delete it.',
+			)
 		const project = this.project(projectId)
 		const client = this.archivedClient(project)
 		if (project.view.palId || !client.supportsArchiveManagement())
 			throw new ExpectedHostAnswer('Permanent deletion is unavailable for this conversation.')
+		this.archivingConversations.add(sessionId)
+		try {
+			await this.deleteOnEngine(project, client, sessionId)
+		} finally {
+			this.archivingConversations.delete(sessionId)
+		}
+	}
+	private async deleteOnEngine(
+		project: Project,
+		client: RuntimeClient,
+		sessionId: string,
+	): Promise<void> {
+		const projectId = project.view.id
 		const result = (await client.request('namzu/conversations/delete', {
 			sessionId,
 			confirmed: true,
@@ -6754,6 +6773,10 @@ export class Operator {
 		if (result?.sessionId !== sessionId || result.deleted !== true)
 			throw new Error('Permanent deletion was not confirmed.')
 		this.removedConversations.set(sessionId, false)
+		this.archivedOwners.delete(sessionId)
+		this.conversationTitles.delete(sessionId)
+		for (const [attachmentId, file] of this.attachmentFiles)
+			if (file.ownerId === sessionId) this.attachmentFiles.delete(attachmentId)
 		this.recentSearchRows.delete(sessionId)
 		this.pendingConversationRemovals.delete(sessionId)
 		this.backgroundWork.invalidate(sessionId)
