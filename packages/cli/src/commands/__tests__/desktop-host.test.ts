@@ -2233,6 +2233,64 @@ it('deletes an idle conversation that is not archived, and only its own files', 
 	}
 })
 
+it('leaves a fork alone when its source is deleted, and follows no link out of the conversation folder', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	const outside = mkdtempSync(join(tmpdir(), 'namzu-delete-outside-'))
+	try {
+		const remove = (id: string) =>
+			host['namzu/conversations/delete']({ sessionId: id, confirmed: true })
+		const fork = await sessionStorage.forkConversation(state, sessionId)
+		const kept = join(outside, 'keep.txt')
+		writeFileSync(kept, 'outside the conversation')
+		const dir = state.paths.sessionDir({ sessionId })
+		mkdirSync(join(dir, 'tool-results'), { recursive: true })
+		symlinkSync(outside, join(dir, 'tool-results', 'link'))
+		expect(await remove(sessionId)).toEqual({ sessionId, deleted: true })
+		expect(existsSync(dir)).toBe(false)
+		// The link went with the folder; what it pointed at did not.
+		expect(readFileSync(kept, 'utf8')).toBe('outside the conversation')
+		expect(existsSync(state.paths.sessionLog({ sessionId: fork.id }))).toBe(true)
+		expect(await remove(fork.id)).toEqual({ sessionId: fork.id, deleted: true })
+
+		// A conversation folder that is itself a link is refused and nothing behind it is touched.
+		const linked = await seeded('Linked request')
+		const linkedDir = linked.state.paths.sessionDir({ sessionId: linked.sessionId })
+		rmSync(linkedDir, { recursive: true, force: true })
+		symlinkSync(outside, linkedDir)
+		await expect(remove(linked.sessionId)).rejects.toThrow('regular journal')
+		expect(readFileSync(kept, 'utf8')).toBe('outside the conversation')
+		expect(existsSync(linked.state.paths.sessionLog({ sessionId: linked.sessionId }))).toBe(true)
+		unlinkSync(linkedDir)
+		closeSessions(linked.state)
+	} finally {
+		closeSessions(state)
+		await owner.close()
+		rmSync(outside, { recursive: true, force: true })
+	}
+})
+
+it('refuses to delete an unarchived conversation that has background work, and keeps its journal', async () => {
+	const owner = runtime()
+	const host = createDesktopHostExtensions(owner, cwd)
+	host['namzu/project/trust']({ confirmed: true, cwd })
+	const { state, sessionId } = await seeded()
+	try {
+		const jobs = vi.spyOn(owner, 'jobs').mockReturnValue([{ status: 'running' }] as never)
+		await expect(
+			host['namzu/conversations/delete']({ sessionId, confirmed: true }),
+		).rejects.toThrow('background work')
+		jobs.mockRestore()
+		await expect(host['namzu/conversations/delete']({ sessionId })).rejects.toThrow('Confirm')
+		expect(existsSync(state.paths.sessionLog({ sessionId }))).toBe(true)
+	} finally {
+		closeSessions(state)
+		await owner.close()
+	}
+})
+
 it('refuses to delete a conversation that is still working, a sub-agent conversation or a Pal conversation', async () => {
 	const owner = runtime()
 	const host = createDesktopHostExtensions(owner, cwd)

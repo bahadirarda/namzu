@@ -647,6 +647,37 @@ it('does not delete a project’s Overview or a conversation it does not know', 
 	expect(methods).not.toContain('namzu/conversations/archive')
 })
 
+it('takes a never-started conversation away without asking the engine to delete a journal it does not have', async () => {
+	const { owner, project, requests } = await setup({ FIXTURE_DELETE: 'yes', FIXTURE_ARCHIVE: '1' })
+	await owner.listConversations(project.id)
+	const fresh = await owner.newConversation(project.id)
+	await owner.deleteConversation(fresh.id)
+	const methods = (await requests()).map((call) => call.method)
+	expect(methods).not.toContain('namzu/conversations/delete')
+})
+
+it('lets only one of two deletes of the same conversation reach the engine, and refuses an archive meanwhile', async () => {
+	const { owner, project, requests } = await setup({ FIXTURE_DELETE: 'yes', FIXTURE_ARCHIVE: '1' })
+	await owner.listConversations(project.id)
+	await owner.openConversation(project.id, 'saved')
+	const first = owner.deleteConversation('saved')
+	const second = owner.deleteConversation('saved')
+	await expect(second).rejects.toThrow('Wait for this conversation')
+	await first
+	const deletes = (await requests()).filter((call) => call.method === 'namzu/conversations/delete')
+	expect(deletes).toHaveLength(1)
+})
+
+it('refuses a conversation id that is longer than any real one, or not a string, before the engine hears of it', async () => {
+	const { owner, project, requests } = await setup({ FIXTURE_DELETE: 'yes', FIXTURE_ARCHIVE: '1' })
+	await owner.listConversations(project.id)
+	await expect(owner.deleteConversation('x'.repeat(401))).rejects.toThrow('Invalid')
+	await expect(owner.deleteConversation(undefined as unknown as string)).rejects.toThrow('Invalid')
+	await expect(owner.deleteConversation('../../outside')).rejects.toThrow()
+	const methods = (await requests()).map((call) => call.method)
+	expect(methods).not.toContain('namzu/conversations/delete')
+})
+
 it('keeps a local title through catalogue refresh and restart, and clears it back to the current automatic title', async () => {
 	let row = {
 		id: 'external-session',

@@ -6749,7 +6749,18 @@ export class Operator {
 			throw new ExpectedHostAnswer(
 				'This conversation is still working. Stop it first, then delete it.',
 			)
+		if (live && !live.hasPrompted && !live.needsHistory) {
+			// Never started: there is no journal to delete, only the row to take away.
+			await this.removeConversation(sessionId)
+			return
+		}
+		if (this.changingPlugins.has(sessionId))
+			throw new ExpectedHostAnswer(
+				'This conversation is still working. Stop it first, then delete it.',
+			)
 		const project = this.project(projectId)
+		if (project.view.status !== 'ready')
+			throw new ExpectedHostAnswer('Wait for this project to finish connecting, then delete it.')
 		const client = this.archivedClient(project)
 		if (project.view.palId || !client.supportsArchiveManagement())
 			throw new ExpectedHostAnswer('Permanent deletion is unavailable for this conversation.')
@@ -6788,6 +6799,8 @@ export class Operator {
 		if (this.unreadConversations.forget([sessionId])) this.unreadChanged()
 		this.dropArchivedDraft(sessionId)
 		project.conversationCatalogue?.delete(sessionId)
+		// The engine may have been reconnected while the call ran: the project now listed is cleared too.
+		this.projects.get(projectId)?.conversationCatalogue?.delete(sessionId)
 		if (this.savedDesktop)
 			this.savedDesktop = {
 				...this.savedDesktop,
