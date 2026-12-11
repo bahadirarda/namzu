@@ -386,7 +386,8 @@ export function transcriptTurns(thread: ThreadState): TranscriptTurn[] {
 				continue
 			}
 			if (entry.kind === 'reasoning') {
-				if (thread.reasoning[entry.id]?.text.trim()) work.push(entry)
+				if (thread.reasoning[entry.id]?.text.trim() || thread.reasoning[entry.id]?.kept)
+					work.push(entry)
 				continue
 			}
 			const message = thread.messages[entry.index]

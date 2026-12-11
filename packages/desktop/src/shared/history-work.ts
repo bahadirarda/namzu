@@ -33,6 +33,8 @@ export interface HistoryTurn {
 	durationMs?: number
 	startedAt?: number
 	endedAt?: number
+	/** The model thought before it answered: its text is not kept, but the turn's work line is. */
+	thought?: true
 	/** What the turn changed and what checked it, from the kernel's record of it. */
 	outcome?: TurnOutcomeSummary
 }
@@ -258,6 +260,7 @@ export function restoreHistoryWork(
 			!id(turn.turnId) ||
 			!id(turn.userMessageId) ||
 			(turn.repeated !== undefined && turn.repeated !== true) ||
+			(turn.thought !== undefined && turn.thought !== true) ||
 			!count(turn.order) ||
 			!['completed', 'failed', 'cancelled', 'paused', 'interrupted'].includes(turn.status) ||
 			turns.has(turn.turnId)
@@ -436,6 +439,23 @@ export function restoreHistoryWork(
 		entries.push({ kind: 'tool', id: key, turn })
 		toolEntries.set(position, entries)
 	}
+	// A turn that thought keeps its work line after a relaunch: a thought with no text stands where
+	// the turn's first row is, so the line it had live is drawn for it too.
+	const reasoning: ThreadState['reasoning'] = {}
+	for (const [turnId, turn] of numbered) {
+		const saved = turns.get(turnId)
+		if (!saved?.thought) continue
+		const own = [...anchors.values()]
+			.filter((anchor) => anchor.turnId === turnId)
+			.sort((a, b) => a.index - b.index)
+		const first = own[0]
+		if (!first) continue
+		const key = `${turn}:thought`
+		reasoning[key] = { text: '', status: 'completed', turn, kept: true }
+		const entries = toolEntries.get(first.index + 1) ?? []
+		entries.unshift({ kind: 'reasoning', id: key, turn })
+		toolEntries.set(first.index + 1, entries)
+	}
 	const ordered: TimelineEntry[] = []
 	for (let index = 0; index <= timeline.length; index++) {
 		ordered.push(...(toolEntries.get(index) ?? []))
@@ -482,6 +502,7 @@ export function restoreHistoryWork(
 		timeline: ordered,
 		turn: currentTurn,
 		turns: turnStates,
+		reasoning,
 		tools,
 		permissions: [],
 		stopReason: last?.stopReason,
