@@ -745,6 +745,11 @@ export function App({
 	}>()
 	const moveResolver = useRef<((moved: boolean) => void) | null>(null)
 	const [deletingArchived, setDeletingArchived] = useState<ConversationView>()
+	// A conversation that is still in the sidebar, asked to be deleted from its menu.
+	const [deletingConversation, setDeletingConversation] = useState<{
+		view: ConversationView
+		running: boolean
+	}>()
 	const [archivedPreview, setArchivedPreview] = useState<{
 		view: ConversationView
 		thread: ThreadState
@@ -5081,6 +5086,12 @@ export function App({
 		removalTrigger.current = trigger
 		setRemovingConversation(value)
 	}
+	const requestConversationDeletion = (value: ConversationView, trigger: HTMLElement | null) => {
+		if (context.current.frozen || value.palId || value.overview || !api.deleteConversation) return
+		removalTrigger.current = trigger
+		const live = threadsRef.current[value.id]
+		setDeletingConversation({ view: value, running: Boolean(live?.running) })
+	}
 	// Archives and offers Undo through the same host path whether a menu, a shortcut or a row button asked.
 	const archiveBatch = useRef<ArchiveBatch | undefined>(undefined)
 	const archiveNoticeId = useRef('')
@@ -5346,6 +5357,7 @@ export function App({
 				markdown: Boolean(api.conversationMarkdown),
 				copy: Boolean(window.namzu?.copyText),
 				archive: Boolean(api.removeConversation),
+				delete: Boolean(api.deleteConversation),
 				moveRight: true,
 				moveWindow: true,
 				openIn: Boolean(api.openProjectPath),
@@ -5619,6 +5631,9 @@ export function App({
 				return
 			case 'archive':
 				requestConversationRemoval(view, trigger)
+				return
+			case 'delete':
+				requestConversationDeletion(view, trigger)
 				return
 		}
 	}
@@ -7937,7 +7952,8 @@ export function App({
 				creatingPal ||
 				editingPal ||
 				renamingConversation ||
-				removingConversation
+				removingConversation ||
+				deletingConversation
 			)
 				return
 			const action = PANE_FOCUS_ACTIONS.find(({ id }) => id === (event as CustomEvent).detail)
@@ -7952,6 +7968,7 @@ export function App({
 		editingPal,
 		renamingConversation,
 		removingConversation,
+		deletingConversation,
 		runPaneFocus,
 	])
 
@@ -7988,6 +8005,7 @@ export function App({
 				paneFocus &&
 				!renamingConversation &&
 				!removingConversation &&
+				!deletingConversation &&
 				runPaneFocus(paneFocus, document.activeElement)
 			) {
 				event.preventDefault()
@@ -8034,7 +8052,7 @@ export function App({
 			}
 			// Dialogs own the keyboard, and a chord only means an action when it is not AltGr or IME input.
 			const shortcut =
-				sessionId && !renamingConversation && !removingConversation
+				sessionId && !renamingConversation && !removingConversation && !deletingConversation
 					? conversationShortcut(event, macPlatform, commandShortcuts, Boolean(typing))
 					: null
 			if (shortcut && shortcutRunner.current(shortcut)) {
@@ -8085,6 +8103,7 @@ export function App({
 		api,
 		renamingConversation,
 		removingConversation,
+		deletingConversation,
 		macPlatform,
 		runPaneFocus,
 		commandShortcuts,
@@ -9643,6 +9662,32 @@ export function App({
 							/>
 						)}
 
+						{deletingConversation && (
+							<ConfirmRemovalDialog
+								key={`delete-conversation:${deletingConversation.view.id}`}
+								title="Delete this conversation?"
+								description={`“${deletingConversation.view.title || 'Untitled'}” will be deleted from this computer for good. This cannot be undone.`}
+								details={
+									deletingConversation.running
+										? ['The reply in progress will be stopped.']
+										: undefined
+								}
+								actionLabel="Delete"
+								pendingLabel="Deleting…"
+								failureAction="delete it"
+								onClose={() => setDeletingConversation(undefined)}
+								returnFocus={removalReturnFocus}
+								onConfirm={() =>
+									confirmedRemoval(async () => {
+										const id = deletingConversation.view.id
+										if (!api.deleteConversation)
+											throw new Error('Deleting a conversation is unavailable.')
+										await api.deleteConversation(id)
+										withdrawFromArchiveNotice(id)
+									})
+								}
+							/>
+						)}
 						{deletingArchived && (
 							<ConfirmRemovalDialog
 								title="Permanently delete this conversation?"

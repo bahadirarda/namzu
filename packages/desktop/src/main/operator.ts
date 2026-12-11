@@ -6711,7 +6711,36 @@ export class Operator {
 		}
 	}
 
+	/**
+	 * Deletes one conversation for good: its journal and its own sub-agent journals (by the engine,
+	 * under the writer lease), then every Desktop record of it. A conversation still in the sidebar
+	 * has any reply in progress stopped, and is archived by the engine first, because the engine
+	 * deletes only what is archived and idle; if the delete then fails, it stays in the archived list.
+	 */
 	async deleteConversation(sessionId: string): Promise<void> {
+		if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 400)
+			throw new Error('Invalid conversation.')
+		if (!this.archivedOwners.has(sessionId) && !this.removedConversations.has(sessionId)) {
+			const live = this.conversations.get(sessionId)
+			const known =
+				live?.view ??
+				[...this.projects.values()]
+					.flatMap((project) => [...(project.conversationCatalogue?.values() ?? [])])
+					.find((item) => item.id === sessionId) ??
+				this.savedDesktop?.conversations.find((item) => item.view.id === sessionId)?.view
+			if (!known) throw new ExpectedHostAnswer('Open the archived list first.')
+			if (known.palId || this.project(known.projectId).view.palId)
+				throw new ExpectedHostAnswer('Permanent deletion is unavailable for this conversation.')
+			if (known.overview)
+				throw new ExpectedHostAnswer('A project’s Overview is deleted with the project.')
+			if (live?.running) {
+				await this.cancel(sessionId)
+				await live.runSettled
+			}
+			const removed = await this.removeConversation(sessionId)
+			// A conversation that was never written has no journal; removing the row was the delete.
+			if (!removed.archived) return
+		}
 		const projectId = this.archivedOwners.get(sessionId)
 		if (!projectId) throw new ExpectedHostAnswer('Open the archived list first.')
 		const project = this.project(projectId)

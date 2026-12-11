@@ -68,6 +68,31 @@ describe('the actions matrix', () => {
 		expect(ids(input())).toContain('copy-markdown')
 		expect(ids(input())).toContain('copy-path')
 	})
+	it('puts Delete under Archive, in red, only where the host can delete, with no shortcut', () => {
+	const deletable = { ...can, delete: true }
+	const groups = conversationActionGroups(input({ can: deletable }))
+	expect(groups.at(-1)?.map((entry) => entry.id)).toEqual(['archive', 'delete'])
+	expect(find(input({ can: deletable }), 'delete')).toMatchObject({
+		label: 'Delete',
+		icon: 'delete',
+		destructive: true,
+	})
+	expect(shortcutLabel('delete', false)).toBeUndefined()
+	expect(ids(input())).not.toContain('delete')
+	expect(ids(input({ can: deletable, isPal: true }))).not.toContain('delete')
+	expect(ids(input({ can: deletable, view: { ...view, overview: true } }))).not.toContain('delete')
+	// A reply in progress does not block it (deleting stops it); other pending work does.
+	expect(find(input({ can: deletable, running: true }), 'delete')?.reason).toBeUndefined()
+	expect(find(input({ can: deletable, permissions: 1 }), 'delete')?.reason).toMatch(/approval/)
+	expect(find(input({ can: deletable, queued: 1 }), 'delete')?.reason).toMatch(/queued/)
+	expect(find(input({ can: deletable, backgroundRunning: 1 }), 'delete')?.reason).toMatch(
+		/background/,
+	)
+	// Delete stands on its own when archiving is not offered.
+	expect(
+		conversationActionGroups(input({ can: { ...deletable, archive: false } })).at(-1),
+	).toMatchObject([{ id: 'delete' }])
+})
 	it('offers to mark unread or read only where the host keeps the markers', () => {
 		const withMarkers = { ...can, unread: true }
 		expect(find(input({ can: withMarkers }), 'mark-unread')).toMatchObject({

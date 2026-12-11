@@ -40,6 +40,7 @@ import {
 	SideChatIcon,
 	SplitRightIcon,
 	TerminalIcon,
+	TrashIcon,
 } from './icons.js'
 import './conversation-actions-menu.css'
 import { MENU_OFFSET } from './menu-metrics.js'
@@ -66,12 +67,14 @@ const ICONS: Record<ConversationIconId, IconComponent> = {
 	'move-right': SplitRightIcon,
 	'move-window': AppWindowIcon,
 	archive: ArchiveIcon,
+	delete: TrashIcon,
 }
 
 // These open a dialog or change which pane shows the conversation, and so own focus afterwards.
 const TAKES_FOCUS = new Set<ConversationActionId>([
 	'rename',
 	'archive',
+	'delete',
 	'side-chat',
 	'fork',
 	'move-project',

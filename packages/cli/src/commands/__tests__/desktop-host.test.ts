@@ -8,6 +8,7 @@ import {
 	readdirSync,
 	rmSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -54,6 +55,7 @@ import {
 	startConversation,
 } from '../../integrations/sessions/store.js'
 import * as sessionStorage from '../../integrations/sessions/store.js'
+import { namzuHomePath } from '../../integrations/state/home.js'
 import { LogWriter } from '../../integrations/subagents/__fixtures__/session-logs.js'
 import { threadBrief } from '../../integrations/threads/prompt.js'
 import { claimPalConversation } from '../../pals/conversations.js'
@@ -61,6 +63,7 @@ import * as palConversations from '../../pals/conversations.js'
 import * as palEnvironment from '../../pals/environment.js'
 import { createPal, getCliPalStore, getPal, getPalRevision, listPals } from '../../pals/store.js'
 import { decideHeadlessTrust } from '../../permissions/headless-trust.js'
+import { schedulePaths } from '../../schedule/paths.js'
 import { withCliHarnesses } from '../acp-harness.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
@@ -2171,6 +2174,12 @@ it('permanently deletes only an idle archived conversation and its private files
 		const jobs = vi.spyOn(owner, 'jobs').mockReturnValue([{ status: 'running' }] as never)
 		await expect(remove(sessionId)).rejects.toThrow('background work')
 		jobs.mockRestore()
+		const jobFile = join(schedulePaths(namzuHomePath()).jobs, 'fixture-job.json')
+		mkdirSync(dirname(jobFile), { recursive: true })
+		writeFileSync(jobFile, JSON.stringify({ delivery: { sessionId } }))
+		await expect(remove(sessionId)).rejects.toThrow('scheduled task')
+		expect(existsSync(log)).toBe(true)
+		unlinkSync(jobFile)
 		expect(
 			await host['namzu/conversations/search']({ query: 'Stored answer', archived: true }),
 		).toMatchObject({

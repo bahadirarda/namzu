@@ -44,6 +44,7 @@ import {
 	archiveIdleConversations,
 	readArchiveInactive,
 } from '../integrations/sessions/archive-inactive.js'
+import { scheduleBoundSessions } from '../integrations/sessions/cleanup.js'
 import type { RecapTurn } from '../integrations/sessions/recap.js'
 import { searchExcerpt, searchHitExcerpt } from '../integrations/sessions/search-excerpt.js'
 import {
@@ -1907,6 +1908,11 @@ export function createDesktopHostExtensions(
 					throw new Error('This conversation does not belong to this project.')
 				if (!facts.archived || facts.activeTurn)
 					throw new Error('Only idle archived conversations can be deleted.')
+				// A scheduled task that returns its results here would be left with nowhere to put them.
+				if (scheduleBoundSessions(namzuHomePath()).has(id))
+					throw new Error(
+						'A scheduled task returns its results to this conversation. Change or remove the task first.',
+					)
 				const assertJobsIdle = (sessionId: string) => {
 					const jobs = runtime.jobs(sessionId)
 					if (

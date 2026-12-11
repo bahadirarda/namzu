@@ -582,6 +582,60 @@ it.each(['yes', 'refuse'])(
 	},
 )
 
+it('deletes a conversation that is still in the list: stops its reply, archives, deletes, forgets it', async () => {
+	// The fixture's reply waits for an approval, so the turn is running when the approval card arrives.
+	let running: () => void = () => {}
+	const asked = new Promise<void>((resolve) => {
+		running = resolve
+	})
+	const { owner, project, root, events, requests } = await setup(
+		{ FIXTURE_DELETE: 'yes', FIXTURE_ARCHIVE: '1' },
+		(event) => {
+			if (event.kind === 'permission') running()
+		},
+	)
+	await owner.listConversations(project.id)
+	await owner.openConversation(project.id, 'saved')
+	owner.saveDraft('saved', 'unsent draft')
+	void owner.send('saved', 'Keep going')
+	await asked
+	await owner.deleteConversation('saved')
+	const methods = (await requests()).map((call) => call.method)
+	const order = ['session/cancel', 'namzu/conversations/archive', 'namzu/conversations/delete']
+	expect(order.map((name) => methods.lastIndexOf(name))).toEqual(
+		[...order.map((name) => methods.lastIndexOf(name))].sort((a, b) => a - b),
+	)
+	for (const name of order) expect(methods).toContain(name)
+	expect(
+		(await requests()).find((call) => call.method === 'namzu/conversations/delete')?.params,
+	).toEqual({ sessionId: 'saved', confirmed: true })
+	expect(events.at(-1)).toMatchObject({
+		kind: 'conversation-removed',
+		sessionId: 'saved',
+		archived: false,
+	})
+	const store = new DesktopConversationStore(root).read()
+	expect(store?.conversations.some((item) => item.view.id === 'saved')).toBe(false)
+	expect(store?.archivedDrafts ?? []).toEqual([])
+	// Nothing is left to delete twice.
+	await expect(owner.deleteConversation('saved')).rejects.toThrow()
+})
+
+it('does not delete a project’s Overview or a conversation it does not know', async () => {
+	const { owner, project, requests } = await setup({
+		FIXTURE_DELETE: 'yes',
+		FIXTURE_ARCHIVE: '1',
+	})
+	await owner.listConversations(project.id)
+	const overview = await owner.openOverview(project.id)
+	await expect(owner.deleteConversation(overview.id)).rejects.toThrow('Overview')
+	await expect(owner.deleteConversation('nobody')).rejects.toThrow()
+	await expect(owner.deleteConversation('')).rejects.toThrow('Invalid')
+	const methods = (await requests()).map((call) => call.method)
+	expect(methods).not.toContain('namzu/conversations/delete')
+	expect(methods).not.toContain('namzu/conversations/archive')
+})
+
 it('keeps a local title through catalogue refresh and restart, and clears it back to the current automatic title', async () => {
 	let row = {
 		id: 'external-session',
