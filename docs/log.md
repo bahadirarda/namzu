@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-12
+
+- **Update** [Desktop](cli/desktop.md#the-project-overview) and [Project overview](cli/project-overview.md#the-first-message): a project made in the app opens its chat on a written welcome card that Desktop shows itself (the first item of the chat, always, also after messages and a relaunch; the project's name, its goal on one line, how threads, the Context tab and the gear work) instead of a model-written first message; nothing is asked of the engine when such a project is made, so no step row and no model turn appear. A folder keeps its first turn. Proof: `project-threads.test.ts`, `e2e/project-overview.test.mjs`, `e2e/project-threads.test.mjs`. `.changeset/desktop-project-welcome-card.md`.
+
 ## 2026-12-10
 
 - **Update** [Desktop](cli/desktop.md) and [Project overview](cli/project-overview.md#saved-records-restart-pause): after a relaunch the project chat replays the same messages, steps and "Worked for" lines it showed live: a turn the person did not open is kept as a hidden history row (`hidden: true`, no bubble) that anchors its work, and a narration before a tool is commentary. A thread opened after a relaunch replays its own transcript (task heading and fold, steps, totals, model, result) because its record keeps the conversation id (`ThreadEntry.sessionId`; older records are matched by title and start time when exactly one saved agent fits). Proof: `desktop-host.test.ts`, `store.test.ts`, `scheduler.test.ts`, `link.test.ts`, `history-work.test.ts`, `transcript-layout.test.ts`, `e2e/project-lead-report.test.mjs`, `e2e/project-threads-relaunch.test.mjs`. `.changeset/cli-replay-turns-without-a-prompt.md`, `.changeset/desktop-replay-turns-without-a-prompt.md`.

@@ -176,6 +176,7 @@ import type {
 	ArchiveProjectChatsResult,
 } from '../shared/project-archive-chats-protocol.js'
 import { projectChatNeedsName, projectChatTitle } from '../shared/project-chat.js'
+import { overviewOpensWithTurn } from '../shared/project-threads.js'
 import { type ThreadState, applyEvent, emptyThread, threadPhase } from '../shared/projection.js'
 import {
 	PROMPT_SUGGESTION_EXCERPT_CHARS,
@@ -6848,6 +6849,8 @@ export class Operator {
 		)
 			return
 		const projectId = session.view.projectId
+		// A project made in the app opens on a written welcome card the app shows itself: no model turn.
+		if (!overviewOpensWithTurn(this.project(projectId).view.kind)) return
 		let on = true
 		try {
 			const settings = (await this.configSettings(projectId)).settings

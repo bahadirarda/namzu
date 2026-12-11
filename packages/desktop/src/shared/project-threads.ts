@@ -200,6 +200,46 @@ export function overviewGreeting(): readonly string[] {
 	]
 }
 
+/** The welcome card's words: the project's chat, for a project made in the app. A folder project has none. */
+export interface ProjectWelcome {
+	/** Said first, with the project's name in it. */
+	heading: string
+	/** The goal the project was made with, on one line; absent when it was left empty. */
+	goal?: string
+	/** What follows, one short paragraph each. */
+	lines: readonly string[]
+}
+
+/**
+ * The card at the top of a project's chat. It is written here, shown by the app and never sent to the model
+ * or saved as a message, so it reads the same every time and costs nothing to open.
+ */
+export function projectWelcome(
+	kind: 'folder' | 'project' | undefined,
+	name: string,
+	goal?: string,
+): ProjectWelcome | undefined {
+	if (kind !== 'project') return undefined
+	// The first line that says something: the goal reads as one line, however much the instructions hold.
+	const oneLine = goal
+		?.split(/\r?\n/)
+		.map((line) => line.replace(/\s+/g, ' ').trim())
+		.find((line) => line.length > 0)
+	return {
+		heading: `Welcome to ${name}. Describe what you need, one task or a whole list.`,
+		...(oneLine ? { goal: oneLine } : {}),
+		lines: [
+			'Tasks that do not depend on each other run in parallel as threads in the right panel. Results come back to this chat.',
+			'Files and instructions you add in the Context tab are used by every thread. More options are behind the gear.',
+		],
+	}
+}
+
+/** Whether Namzu asks the engine for a first message when the project's chat opens: only for a folder. */
+export function overviewOpensWithTurn(kind: 'folder' | 'project' | undefined): boolean {
+	return kind !== 'project'
+}
+
 /** Starters of an empty Overview: a folderless project has no code to explore yet. */
 export function overviewStarters(folderless: boolean): readonly [string, string, string] {
 	return folderless

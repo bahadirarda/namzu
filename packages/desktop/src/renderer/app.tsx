@@ -375,6 +375,7 @@ import { projectStage } from './project-stage.js'
 import { usePollThreadCounts } from './project-thread-counts.js'
 import { ProjectThreadsPanel } from './project-threads-panel.js'
 import { ProjectConnecting, ProjectFolderMissing, ProjectOpenError } from './project-views.js'
+import { ProjectWelcomeCard } from './project-welcome-card.js'
 import { ProjectsPage } from './projects-page.js'
 import { wslStoppedHint } from './provider-connections-model.js'
 import { ProviderNameContext } from './provider-name-context.js'
@@ -2202,6 +2203,8 @@ export function App({
 	// panel stays where it is; everywhere else a thread opens in the side area as before.
 	// A project made in the app reads as itself in the header: its tile and name, not a folder chip.
 	const projectHeader = overviewHere && project?.kind === 'project'
+	// The same chat opens on a written welcome card, always at the top, instead of the empty-screen greeting.
+	const welcomeCard = projectHeader
 	const threadInMain = Boolean(openedAgent) && overviewHere && chatProject?.kind === 'project'
 	// The session panel reads the project's tool servers only while it is open.
 	// A conversation with nothing in it has no session yet: Session, Changes, Files and Background tasks
@@ -2657,7 +2660,8 @@ export function App({
 		}
 	})
 	const surfaceEngine = permissionEngine ?? harnessView?.selected ?? 'namzu'
-	const startedConversation = thread.messages.length > 0 || thread.running
+	// The welcome card counts as the first item: a project chat has its pane buttons from the start, as it did with a written first message.
+	const startedConversation = thread.messages.length > 0 || thread.running || welcomeCard
 	const surfaceReason = project?.palId
 		? 'This Pal runs in Desktop.'
 		: !terminalReady
@@ -10593,7 +10597,7 @@ export function App({
 						id={palWorkspace ? computerIds.chatPanel : undefined}
 						role={palWorkspace && stripVisible ? 'tabpanel' : undefined}
 						aria-labelledby={palWorkspace && stripVisible ? computerIds.chatTab : undefined}
-						data-empty={!pal && !historyPending && thread.messages.length === 0}
+						data-empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
 						data-thread-open={threadInMain || undefined}
 						data-pal-context={Boolean(palContextProps) && !computerPage && palProfileOpen}
 					>
@@ -10697,116 +10701,123 @@ export function App({
 											)}
 										/>
 									) : (
-										<ProviderNameContext.Provider
-											value={providerName(choice.provider, failedProviderLabel)}
-										>
-											<ProjectFilesContext.Provider value={projectFiles}>
-												<OpenMemoryContext.Provider
-													value={
-														projectIdForEdits
-															? () => openProjectSettings(projectIdForEdits, 'memory')
-															: null
-													}
-												>
-													<BackgroundWorkContext.Provider value={openBackgroundWork}>
-														<BackgroundJobsContext.Provider value={backgroundJobs}>
-															<WorkflowActionsContext.Provider value={workflowActions}>
-																<PalStartContext.Provider value={palStartControls}>
-																	<OutputCardsContext.Provider value={outputCardsValue}>
-																		<Transcript
-																			key={sessionId || 'blank'}
-																			thread={thread}
-																			delegation={delegationActions}
-																			sessionId={sessionId || undefined}
-																			pending={pendingMessages(thread)}
-																			pendingActions={pendingActions}
-																			pendingEditing={
-																				pendingEditing?.sessionId === sessionId
-																					? pendingEditing.id
-																					: null
-																			}
-																			onPendingEditingChange={onPendingEditingChange}
-																			animate={!historyPending && !restoringTabs}
-																			workDisclosures={
-																				workDisclosureView.sessionId === sessionId
-																					? workDisclosureView.choices
-																					: undefined
-																			}
-																			onWorkDisclosureChange={(key, open) =>
-																				onWorkDisclosureChange(sessionId, key, open)
-																			}
-																			onOpenTurnChanges={(path, turn) => {
-																				focusChangesFile(path, turn)
-																				openPane('changes')
-																			}}
-																			onOpenChangedFile={projectFiles ? openChangedFile : undefined}
-																			onOpenPalInbox={openPalInbox}
-																			onCopySummary={(text) =>
-																				void copyToClipboard(text, 'Summary copied.').catch(() =>
-																					notify('Copy is unavailable.', { tone: 'error' }),
-																				)
-																			}
-																			onOpenTasks={() => {
-																				openSessionPane()
-																			}}
-																			onUndoTurn={
-																				api.undoPreview && api.undoTurn
-																					? (turnId) => setUndoingTurn({ sessionId, turnId })
-																					: undefined
-																			}
-																			onRedoTurn={
-																				canRedo && api.undoPreview && api.undoTurn
-																					? (turnId) =>
-																							setUndoingTurn({ sessionId, turnId, redo: true })
-																					: undefined
-																			}
-																			undoKept={undoKept}
-																			projectRoot={project?.path}
-																			closedWhileRunning={conversation?.closedWhileRunning === true}
-																			onContinueStopped={
-																				conversation?.closedWhileRunning === true &&
-																				!thread.running &&
-																				!loading &&
-																				!restoringTabs &&
-																				!frozen &&
-																				project?.trusted &&
-																				project.status === 'ready' &&
-																				choice.provider &&
-																				providerReady
-																					? () =>
-																							void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
-																					: undefined
-																			}
-																			stopShownBelow={stopShownBelow}
-																			renderPromptAction={renderPromptAction}
-																			renderUnsentAction={renderUnsentAction}
-																			renderMessageAction={(message, key) => (
-																				<MessageActions
-																					text={message.text}
-																					citations={message.citations}
-																					onRetry={
-																						retryable && retryable.reply === message
-																							? () => void act(() => retryReply(retryable.prompt))
-																							: undefined
-																					}
-																				>
-																					{renderReplyBranch?.(message)}
-																					<LocalSpeechReadAloud
-																						speech={speech}
-																						messageId={key}
+										<>
+											{welcomeCard && project && <ProjectWelcomeCard project={project} />}
+											<ProviderNameContext.Provider
+												value={providerName(choice.provider, failedProviderLabel)}
+											>
+												<ProjectFilesContext.Provider value={projectFiles}>
+													<OpenMemoryContext.Provider
+														value={
+															projectIdForEdits
+																? () => openProjectSettings(projectIdForEdits, 'memory')
+																: null
+														}
+													>
+														<BackgroundWorkContext.Provider value={openBackgroundWork}>
+															<BackgroundJobsContext.Provider value={backgroundJobs}>
+																<WorkflowActionsContext.Provider value={workflowActions}>
+																	<PalStartContext.Provider value={palStartControls}>
+																		<OutputCardsContext.Provider value={outputCardsValue}>
+																			<Transcript
+																				key={sessionId || 'blank'}
+																				thread={thread}
+																				delegation={delegationActions}
+																				sessionId={sessionId || undefined}
+																				pending={pendingMessages(thread)}
+																				pendingActions={pendingActions}
+																				pendingEditing={
+																					pendingEditing?.sessionId === sessionId
+																						? pendingEditing.id
+																						: null
+																				}
+																				onPendingEditingChange={onPendingEditingChange}
+																				animate={!historyPending && !restoringTabs}
+																				workDisclosures={
+																					workDisclosureView.sessionId === sessionId
+																						? workDisclosureView.choices
+																						: undefined
+																				}
+																				onWorkDisclosureChange={(key, open) =>
+																					onWorkDisclosureChange(sessionId, key, open)
+																				}
+																				onOpenTurnChanges={(path, turn) => {
+																					focusChangesFile(path, turn)
+																					openPane('changes')
+																				}}
+																				onOpenChangedFile={
+																					projectFiles ? openChangedFile : undefined
+																				}
+																				onOpenPalInbox={openPalInbox}
+																				onCopySummary={(text) =>
+																					void copyToClipboard(text, 'Summary copied.').catch(() =>
+																						notify('Copy is unavailable.', { tone: 'error' }),
+																					)
+																				}
+																				onOpenTasks={() => {
+																					openSessionPane()
+																				}}
+																				onUndoTurn={
+																					api.undoPreview && api.undoTurn
+																						? (turnId) => setUndoingTurn({ sessionId, turnId })
+																						: undefined
+																				}
+																				onRedoTurn={
+																					canRedo && api.undoPreview && api.undoTurn
+																						? (turnId) =>
+																								setUndoingTurn({ sessionId, turnId, redo: true })
+																						: undefined
+																				}
+																				undoKept={undoKept}
+																				projectRoot={project?.path}
+																				closedWhileRunning={
+																					conversation?.closedWhileRunning === true
+																				}
+																				onContinueStopped={
+																					conversation?.closedWhileRunning === true &&
+																					!thread.running &&
+																					!loading &&
+																					!restoringTabs &&
+																					!frozen &&
+																					project?.trusted &&
+																					project.status === 'ready' &&
+																					choice.provider &&
+																					providerReady
+																						? () =>
+																								void act(() => retryReply(CONTINUE_STOPPED_PROMPT))
+																						: undefined
+																				}
+																				stopShownBelow={stopShownBelow}
+																				renderPromptAction={renderPromptAction}
+																				renderUnsentAction={renderUnsentAction}
+																				renderMessageAction={(message, key) => (
+																					<MessageActions
 																						text={message.text}
-																					/>
-																				</MessageActions>
-																			)}
-																		/>
-																	</OutputCardsContext.Provider>
-																</PalStartContext.Provider>
-															</WorkflowActionsContext.Provider>
-														</BackgroundJobsContext.Provider>
-													</BackgroundWorkContext.Provider>
-												</OpenMemoryContext.Provider>
-											</ProjectFilesContext.Provider>
-										</ProviderNameContext.Provider>
+																						citations={message.citations}
+																						onRetry={
+																							retryable && retryable.reply === message
+																								? () => void act(() => retryReply(retryable.prompt))
+																								: undefined
+																						}
+																					>
+																						{renderReplyBranch?.(message)}
+																						<LocalSpeechReadAloud
+																							speech={speech}
+																							messageId={key}
+																							text={message.text}
+																						/>
+																					</MessageActions>
+																				)}
+																			/>
+																		</OutputCardsContext.Provider>
+																	</PalStartContext.Provider>
+																</WorkflowActionsContext.Provider>
+															</BackgroundJobsContext.Provider>
+														</BackgroundWorkContext.Provider>
+													</OpenMemoryContext.Provider>
+												</ProjectFilesContext.Provider>
+											</ProviderNameContext.Provider>
+										</>
 									)}
 									<TurnRecovery
 										key={recoveryKey(sessionId, replyFailures)}
@@ -10961,7 +10972,7 @@ export function App({
 								}
 								startersAfterGreeting={
 									overviewHere &&
-									thread.messages.length > 0 &&
+									(welcomeCard || thread.messages.length > 0) &&
 									!thread.messages.some((message) => message.role === 'user')
 								}
 								emptyHeading={
@@ -11002,7 +11013,7 @@ export function App({
 								onSelectProject={(item) => selectProject(item.id)}
 								onOpenProject={() => void act(openProject)}
 								onCreateProject={openNewProject}
-								empty={!pal && !historyPending && thread.messages.length === 0}
+								empty={!pal && !historyPending && thread.messages.length === 0 && !welcomeCard}
 								draft={draft}
 								onOpenReference={openReference}
 								onDraftChange={(value) => changeDraft(draftOwner, value)}

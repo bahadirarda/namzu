@@ -1,0 +1,23 @@
+/* The written welcome at the top of a project's chat: the chat's own text, with its goal on one line. */
+.project-welcome {
+	margin-bottom: 8px;
+}
+.project-welcome .message-body p {
+	margin: 0 0 8px;
+}
+.project-welcome .message-body p:last-child {
+	margin-bottom: 0;
+}
+.project-welcome .project-welcome-goal {
+	overflow: hidden;
+	color: var(--muted-foreground);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.project-welcome .project-welcome-goal span {
+	color: var(--foreground);
+}
+
+.project-welcome [data-project-welcome-heading] {
+	font-weight: 600;
+}
