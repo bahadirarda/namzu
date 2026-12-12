@@ -41,6 +41,7 @@
 	color: var(--muted-foreground);
 	font-size: var(--text-interface);
 	line-height: var(--leading-interface);
+	text-wrap: pretty;
 }
 .dialog-actions,
 .update-dialog-actions {

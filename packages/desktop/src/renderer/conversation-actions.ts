@@ -27,6 +27,7 @@ export type ConversationActionId =
 	| 'move-right'
 	| 'move-window'
 	| 'archive'
+	| 'delete'
 
 export type ConversationIconId =
 	| 'rename'
@@ -49,6 +50,7 @@ export type ConversationIconId =
 	| 'move-right'
 	| 'move-window'
 	| 'archive'
+	| 'delete'
 
 export interface ConversationActionEntry {
 	id: ConversationActionId
@@ -72,6 +74,8 @@ export interface ConversationActionCapabilities {
 	markdown: boolean
 	copy: boolean
 	archive: boolean
+	/** The host can delete a conversation for good. */
+	delete?: boolean
 	moveRight: boolean
 	moveWindow: boolean
 	/** The host can open a project folder in an editor, the file manager or a terminal. */
@@ -111,6 +115,19 @@ export function archiveBlockedReason(
 	input: Pick<ConversationActionInput, 'running' | 'queued' | 'permissions' | 'backgroundRunning'>,
 ): string | undefined {
 	if (input.running) return 'Stop the reply before archiving.'
+	if (input.permissions > 0) return 'Answer the pending approval first.'
+	if (input.queued > 0) return 'Clear the queued messages first.'
+	if (input.backgroundRunning > 0) return 'Stop the background work first.'
+	return undefined
+}
+
+/**
+ * Why a conversation cannot be deleted right now. A reply in progress is not a reason: deleting
+ * stops it first.
+ */
+export function deleteBlockedReason(
+	input: Pick<ConversationActionInput, 'permissions' | 'queued' | 'backgroundRunning'>,
+): string | undefined {
 	if (input.permissions > 0) return 'Answer the pending approval first.'
 	if (input.queued > 0) return 'Clear the queued messages first.'
 	if (input.backgroundRunning > 0) return 'Stop the background work first.'
@@ -246,16 +263,27 @@ export function conversationActionGroups(
 	if (input.can.moveWindow)
 		move.push({ id: 'move-window', label: 'Move to new window', icon: 'move-window' })
 	groups.push(move)
+	// Archive and Delete are separate groups, so Delete stands alone at the bottom behind a rule.
+	const archiving: ConversationActionEntry[] = []
+	const removal: ConversationActionEntry[] = []
 	if (!input.isPal && input.can.archive)
-		groups.push([
-			{
-				id: 'archive',
-				label: 'Archive',
-				icon: 'archive',
-				reason: archiveBlockedReason(input),
-				destructive: true,
-			},
-		])
+		archiving.push({
+			id: 'archive',
+			label: 'Archive',
+			icon: 'archive',
+			reason: archiveBlockedReason(input),
+			destructive: true,
+		})
+	// A project's Overview is the project's own conversation; it goes with the project.
+	if (!input.isPal && input.can.delete && !input.view.overview)
+		removal.push({
+			id: 'delete',
+			label: 'Delete',
+			icon: 'delete',
+			reason: deleteBlockedReason(input),
+			destructive: true,
+		})
+	groups.push(archiving, removal)
 	return groups.filter((group) => group.length > 0)
 }
 

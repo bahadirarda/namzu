@@ -314,22 +314,15 @@ flow(
 );
 
 flow(
-	"there is no delete: archiving is the way a conversation leaves the list",
+	"a row's menu offers Archive and, under it, Delete",
 	{ rules: CHATS },
 	async (w) => {
 		await twoChats(w);
 		await rowActions(w, "alpha chat").click({ button: "right" });
-		const items = await w.page.getByRole("menuitem").allTextContents();
+		const items = (await w.page.getByRole("menuitem").allTextContents()).map((t) => t.trim());
 		await w.page.keyboard.press("Escape");
-		assert.equal(
-			items.some((t) => /delete/i.test(t)),
-			false,
-			`menu: ${items.join(" | ")}`,
-		);
-		assert.equal(
-			items.some((t) => /^Archive/.test(t)),
-			true,
-		);
+		assert.equal(items.at(-1), "Delete", `menu: ${items.join(" | ")}`);
+		assert.equal(items.at(-2)?.startsWith("Archive"), true, `menu: ${items.join(" | ")}`);
 	},
 );
 

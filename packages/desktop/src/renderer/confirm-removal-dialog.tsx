@@ -38,7 +38,7 @@ export function ConfirmRemovalDialog({
 	 */
 	sideAction?: SideAction | readonly SideAction[]
 	/** A reversible change reads as a plain action, not a red one. */
-	tone?: 'destructive' | 'default'
+	tone?: 'destructive' | 'default' | 'neutral'
 }) {
 	const sideActions =
 		sideAction === undefined ? [] : 'label' in sideAction ? [sideAction] : sideAction
@@ -122,7 +122,7 @@ export function ConfirmRemovalDialog({
 							))}
 							<Button
 								ref={cancel}
-								className="focus-visible:[box-shadow:var(--focus-ring)]!"
+								className="focus:[box-shadow:var(--focus-ring)]! focus-visible:[box-shadow:var(--focus-ring)]!"
 								variant="outline"
 								disabled={pending}
 								onClick={onClose}
@@ -130,7 +130,9 @@ export function ConfirmRemovalDialog({
 								Cancel
 							</Button>
 							<Button
-								variant={tone === 'default' ? 'default' : 'destructive'}
+								variant={
+									tone === 'default' ? 'default' : tone === 'neutral' ? 'secondary' : 'destructive'
+								}
 								disabled={pending}
 								onClick={() => void confirm()}
 							>

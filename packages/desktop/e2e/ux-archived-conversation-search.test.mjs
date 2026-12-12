@@ -97,7 +97,7 @@ test("finds an old reply and restores, cancels, and deletes an archived search h
 		const askToDelete = async () => {
 			await row.hover();
 			await row.getByRole("button", { name: "Delete Saved conversation" }).click();
-			return page.getByRole("alertdialog", { name: "Permanently delete this conversation?" });
+			return page.getByRole("alertdialog", { name: "Delete this conversation?" });
 		};
 		let confirm = await askToDelete();
 		await confirm.getByRole("button", { name: "Cancel" }).click();
@@ -105,7 +105,7 @@ test("finds an old reply and restores, cancels, and deletes an archived search h
 		assert.equal(existsSync(archivedLog), true);
 
 		confirm = await askToDelete();
-		await confirm.getByRole("button", { name: "Delete permanently" }).click();
+		await confirm.getByRole("button", { name: "Delete", exact: true }).click();
 		await expect(row).toHaveCount(0);
 		assert.equal(existsSync(archivedLog), false);
 		assert.equal(readFileSync(join(world.project, "keep.txt"), "utf8"), "Project file stays intact.");

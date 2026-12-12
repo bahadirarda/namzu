@@ -746,6 +746,11 @@ export function App({
 	}>()
 	const moveResolver = useRef<((moved: boolean) => void) | null>(null)
 	const [deletingArchived, setDeletingArchived] = useState<ConversationView>()
+	// A conversation that is still in the sidebar, asked to be deleted from its menu.
+	const [deletingConversation, setDeletingConversation] = useState<{
+		view: ConversationView
+		running: boolean
+	}>()
 	const [archivedPreview, setArchivedPreview] = useState<{
 		view: ConversationView
 		thread: ThreadState
@@ -5085,6 +5090,22 @@ export function App({
 		removalTrigger.current = trigger
 		setRemovingConversation(value)
 	}
+	const requestConversationDeletion = (value: ConversationView, trigger: HTMLElement | null) => {
+		if (context.current.frozen || value.palId || value.overview || !api.deleteConversation) return
+		removalTrigger.current = trigger
+		const live = threadsRef.current[value.id]
+		setDeletingConversation({ view: value, running: Boolean(live?.running) })
+	}
+	// What deleting says it takes: a conversation with no project of its own keeps files in a folder Namzu made for it.
+	const deleteConversationBody = (value: ConversationView) => {
+		const owner = projectRecords.find((item) => item.id === value.projectId)
+		const own = !owner || owner.isChat || owner.scratch
+		return `“${value.title || 'Untitled'}” will be deleted from this computer for good. This cannot be undone. ${
+			own
+				? 'Its own working files, which Namzu made, are deleted too.'
+				: 'Files in the project are not touched.'
+		}`
+	}
 	// Archives and offers Undo through the same host path whether a menu, a shortcut or a row button asked.
 	const archiveBatch = useRef<ArchiveBatch | undefined>(undefined)
 	const archiveNoticeId = useRef('')
@@ -5350,6 +5371,7 @@ export function App({
 				markdown: Boolean(api.conversationMarkdown),
 				copy: Boolean(window.namzu?.copyText),
 				archive: Boolean(api.removeConversation),
+				delete: Boolean(api.deleteConversation),
 				moveRight: true,
 				moveWindow: true,
 				openIn: Boolean(api.openProjectPath),
@@ -5623,6 +5645,9 @@ export function App({
 				return
 			case 'archive':
 				requestConversationRemoval(view, trigger)
+				return
+			case 'delete':
+				requestConversationDeletion(view, trigger)
 				return
 		}
 	}
@@ -7941,7 +7966,8 @@ export function App({
 				creatingPal ||
 				editingPal ||
 				renamingConversation ||
-				removingConversation
+				removingConversation ||
+				deletingConversation
 			)
 				return
 			const action = PANE_FOCUS_ACTIONS.find(({ id }) => id === (event as CustomEvent).detail)
@@ -7956,6 +7982,7 @@ export function App({
 		editingPal,
 		renamingConversation,
 		removingConversation,
+		deletingConversation,
 		runPaneFocus,
 	])
 
@@ -7992,6 +8019,7 @@ export function App({
 				paneFocus &&
 				!renamingConversation &&
 				!removingConversation &&
+				!deletingConversation &&
 				runPaneFocus(paneFocus, document.activeElement)
 			) {
 				event.preventDefault()
@@ -8038,7 +8066,7 @@ export function App({
 			}
 			// Dialogs own the keyboard, and a chord only means an action when it is not AltGr or IME input.
 			const shortcut =
-				sessionId && !renamingConversation && !removingConversation
+				sessionId && !renamingConversation && !removingConversation && !deletingConversation
 					? conversationShortcut(event, macPlatform, commandShortcuts, Boolean(typing))
 					: null
 			if (shortcut && shortcutRunner.current(shortcut)) {
@@ -8089,6 +8117,7 @@ export function App({
 		api,
 		renamingConversation,
 		removingConversation,
+		deletingConversation,
 		macPlatform,
 		runPaneFocus,
 		commandShortcuts,
@@ -9647,19 +9676,57 @@ export function App({
 							/>
 						)}
 
+						{deletingConversation && (
+							<ConfirmRemovalDialog
+								key={`delete-conversation:${deletingConversation.view.id}:${deletingConversation.running}`}
+								title={
+									deletingConversation.running
+										? 'This conversation is still working'
+										: 'Delete this conversation?'
+								}
+								description={
+									deletingConversation.running
+										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Stop it, then delete it.`
+										: deleteConversationBody(deletingConversation.view)
+								}
+								actionLabel={deletingConversation.running ? 'Stop' : 'Delete'}
+								pendingLabel={deletingConversation.running ? 'Stopping…' : 'Deleting…'}
+								failureAction={deletingConversation.running ? 'stop it' : 'delete it'}
+								tone={deletingConversation.running ? 'neutral' : 'destructive'}
+								onClose={() => setDeletingConversation(undefined)}
+								returnFocus={removalReturnFocus}
+								onConfirm={() =>
+									confirmedRemoval(async () => {
+										const id = deletingConversation.view.id
+										if (deletingConversation.running) {
+											await api.cancel(id)
+											return
+										}
+										if (!api.deleteConversation)
+											throw new Error('Deleting a conversation is unavailable.')
+										await api.deleteConversation(id)
+										withdrawFromArchiveNotice(id)
+										notify('Conversation deleted', { tone: 'success' })
+									})
+								}
+							/>
+						)}
 						{deletingArchived && (
 							<ConfirmRemovalDialog
-								title="Permanently delete this conversation?"
-								description="This cannot be undone. Project files and worktrees are untouched."
-								actionLabel="Delete permanently"
+								title="Delete this conversation?"
+								description={deleteConversationBody(deletingArchived)}
+								actionLabel="Delete"
 								pendingLabel="Deleting…"
+								failureAction="delete it"
 								onClose={() => setDeletingArchived(undefined)}
 								returnFocus={removalReturnFocus}
 								onConfirm={async () => {
 									const id = deletingArchived.id
-									if (!api.deleteConversation) throw new Error('Permanent deletion is unavailable.')
+									if (!api.deleteConversation)
+										throw new Error('Deleting a conversation is unavailable.')
 									await api.deleteConversation(id)
 									withdrawFromArchiveNotice(id)
+									notify('Conversation deleted', { tone: 'success' })
 								}}
 							/>
 						)}
