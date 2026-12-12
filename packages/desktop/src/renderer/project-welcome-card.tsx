@@ -1,0 +1,52 @@
+import { useEffect, useState } from 'react'
+import { projectWelcome } from '../shared/project-threads.js'
+import type { ProjectView } from '../shared/protocol.js'
+import { Message } from './message.js'
+import './project-welcome-card.css'
+
+/**
+ * The first item of a project's chat: a written welcome that reads like a message from Namzu. It belongs to
+ * the screen, not to the conversation: it is never sent to the model and never saved as a message, so it
+ * stays at the top however long the chat grows and reads the same every time.
+ */
+export function ProjectWelcomeCard({
+	project,
+}: { project: Pick<ProjectView, 'id' | 'name' | 'kind'> }) {
+	const goal = useProjectGoal(project.id)
+	const welcome = projectWelcome(project.kind, project.name, goal)
+	if (!welcome) return null
+	return (
+		<Message from="assistant" className="message assistant project-welcome" data-project-welcome>
+			<div className="message-part">
+				<div className="message-body">
+					<p data-project-welcome-heading>{welcome.heading}</p>
+					{welcome.goal && (
+						<p className="project-welcome-goal" data-project-welcome-goal title={welcome.goal}>
+							<span>Goal</span> {welcome.goal}
+						</p>
+					)}
+					{welcome.lines.map((line) => (
+						<p key={line}>{line}</p>
+					))}
+				</div>
+			</div>
+		</Message>
+	)
+}
+
+/** The text the project was made with (its instructions), read once when the chat opens; none when unreadable. */
+function useProjectGoal(projectId: string): string | undefined {
+	const [goal, setGoal] = useState<{ projectId: string; text: string }>()
+	useEffect(() => {
+		let current = true
+		const api = typeof window === 'undefined' ? undefined : window.namzu
+		void api?.projectInstructions?.(projectId).then(
+			(view) => current && setGoal({ projectId, text: view.text }),
+			() => undefined,
+		)
+		return () => {
+			current = false
+		}
+	}, [projectId])
+	return goal?.projectId === projectId ? goal.text : undefined
+}

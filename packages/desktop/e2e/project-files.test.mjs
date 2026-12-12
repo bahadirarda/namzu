@@ -165,7 +165,7 @@ const contextTab = async (w) => {
 };
 
 test("a project without a folder keeps its own files: upload, drop, search, rename, delete, instructions, storage, restart", { timeout: 600_000 }, async () => {
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", seed: seedUploads, rules: [{ match: /opening of the project chat of the project/, steps: [{ text: "Welcome to Atlas. Nothing here yet. What do you want to do?" }] }] });
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", seed: seedUploads, rules: [] });
 	let failed = true;
 	try {
 		await launch(w);

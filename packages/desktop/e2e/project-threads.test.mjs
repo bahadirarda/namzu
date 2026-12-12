@@ -100,15 +100,15 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		const group = w.page.locator("[data-project-group]").first();
 		// A project made in the app opens on its own chat, with its panel beside it: no Overview row, no click.
 		await expect(group.getByRole("button", { name: "Overview", exact: true })).toHaveCount(0);
-		await expect(w.page.locator("[data-overview-greeting]")).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-project-welcome]")).toBeVisible({ timeout: T });
 		await expect(w.page.locator("[data-project-threads-panel]")).toBeVisible({ timeout: T });
 		const panel = w.page.locator("[data-project-threads-panel]");
 		const composer = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(composer).toBeEnabled({ timeout: T });
 
 		// Mockup 1: a greeting, starters, a folder chip that says there is none, and an empty Threads tab.
-		await expect(w.page.locator("[data-overview-greeting]")).toContainText("Give me one thing or a whole list");
-		await expect(w.page.getByRole("heading", { name: "Welcome to Garden" })).toBeVisible({ timeout: T });
+		await expect(w.page.locator("[data-project-welcome]")).toContainText("Welcome to Garden");
+		await expect(w.page.locator("[data-project-welcome]")).toContainText("run in parallel as threads");
 		await expect(w.page.getByRole("button", { name: "Research a topic" })).toBeVisible();
 		assert.equal(await w.page.locator("[data-overview-folder-chip]").count(), 0, "a project's header has no folder chip");
 		await w.page.getByRole("tab", { name: "Context" }).click();
@@ -225,7 +225,7 @@ test("with the setting off there is no panel, no greeting and no folder chip in 
 		await expect(w.page.getByRole("heading", { name: "What should we work on in Garden?" })).toBeVisible({ timeout: T });
 		await settled(w);
 		assert.equal(await w.page.locator("[data-project-threads-panel]").count(), 0);
-		assert.equal(await w.page.locator("[data-overview-greeting]").count(), 0);
+		assert.equal(await w.page.locator("[data-project-welcome]").count(), 0);
 		assert.equal(await w.page.locator("[data-overview-folder-chip]").count(), 0);
 		assert.deepEqual(w.faults, []);
 		failed = false;

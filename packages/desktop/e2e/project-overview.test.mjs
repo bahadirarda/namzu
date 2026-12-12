@@ -2,8 +2,8 @@
 // "Project overview and threads" is on unless the config says otherwise, so a project has a pinned Overview
 // row; opening it makes the project's one Overview conversation, which starts two threads through the
 // scripted model. Both are teammates of the Overview and carry the project's id. A project made in the app
-// opens on its Overview, which writes its own first message (looking at the folder with a short tool list and
-// starting nothing); when that turn fails or is off the written greeting and the starters stay.
+// opens on its chat, which starts with a written welcome card the app shows itself (no model turn, no step
+// rows, nothing saved as a message) and keeps the starters under it.
 // With the setting off the row is not there.
 // Pictures (opt in): OVERVIEW_SHOTS=<folder>.
 // Run: pnpm --filter @namzu/desktop build && xvfb-run -a node --test --test-concurrency=1 e2e/project-overview.test.mjs
@@ -66,11 +66,9 @@ function teams(w) {
 
 /** What the Overview's own first turn is answered with, and the tools it may be offered (never one that starts, edits or runs). */
 const FIRST_TURN = /opening of the project chat of the project/;
-const FIRST_REPLY =
-	"Welcome to Garden. It is an empty folder, so there is nothing to read yet. I can take one piece of work or a whole list and run them as threads side by side, and report back. You can also give me instructions for the project or set up scheduled tasks. What do you want to build?";
+const WELCOME = "[data-project-welcome]";
 
 const rules = [
-	{ match: FIRST_TURN, steps: [{ text: FIRST_REPLY }] },
 	{
 		match: /two threads for the garden/i,
 		steps: [
@@ -108,9 +106,13 @@ async function audit(w, label, { sidebar = true } = {}) {
 		const out = [];
 		const wide = document.documentElement.scrollWidth - document.documentElement.clientWidth;
 		if (wide > 0) out.push(`page scrolls sideways by ${wide}px`);
-		const named = ["[data-project-threads-panel]", "[data-composer-dock]", "[data-overview-greeting]", ...(withSidebar ? [".sidebar-project-heading"] : [])];
+		const named = ["[data-project-threads-panel]", "[data-composer-dock]", "[data-project-welcome]", ...(withSidebar ? [".sidebar-project-heading"] : [])];
 		const boxes = [];
+		// With no room to dock, the project panel is a card over the chat that the person closes: by design it
+		// covers what is under it, so it is not held against the chat's own text.
+		const floating = document.querySelector('.pane-session[data-mode="card"]');
 		for (const selector of named) {
+			if (floating && selector === "[data-project-threads-panel]") continue;
 			for (const el of document.querySelectorAll(selector)) {
 				const r = el.getBoundingClientRect();
 				if (r.width === 0 || r.height === 0) continue;
@@ -160,17 +162,15 @@ test("by default the Overview starts two threads that are teammates carrying the
 		await expect(bar.getByRole("button", { name: "Project settings" })).toBeVisible();
 		await expect(group.getByRole("button", { name: "Overview", exact: true })).toHaveCount(0);
 		assert.equal(await w.page.locator(".sidebar-overview-list").count(), 0);
-		await expect(w.page.getByText(FIRST_REPLY, { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.locator(WELCOME)).toContainText("Welcome to Garden", { timeout: T });
+		assert.equal(await w.page.locator(WELCOME).count(), 1, "one welcome card");
 		const panel = w.page.locator("[data-project-threads-panel]");
 		await expect(panel.locator("[data-threads-empty]")).toContainText("No threads yet", { timeout: T });
 		await shot(w, "project-chat-1280");
 		await audit(w, "first reply 1280");
-		// The first turn looked at the folder with its short tool list and started nothing.
-		const first = firstTurnRequests(w);
-		assert.equal(first.length, 1, "the first turn asked the model once");
-		const offered = (first[0].tools ?? []).map((tool) => tool.function?.name);
-		// A project with no folder has nothing to look at: its first turn has no file tool, only the memory note.
-		assert.ok(offered.every((name) => name === "save_memory"), `no file tool in a folderless first turn: ${offered}`);
+		// The welcome is written by the app: the model was not asked for anything, and no step row is shown.
+		assert.equal(w.model.requests.length, 0, "no model turn at creation");
+		assert.equal(await w.page.locator(".tool-list, [data-tool-row], .turn-activity").count(), 0, "no step rows");
 		assert.equal(teams(w).length, 0, "no thread was started");
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toBeEnabled({ timeout: T });
 		await settled(w);
@@ -196,7 +196,8 @@ test("by default the Overview starts two threads that are teammates carrying the
 		assert.equal(team.project, project.id);
 		// The chat is one conversation of the project and has no row of its own, and no second one appears.
 		assert.equal(await group.getByRole("button", { name: "Overview", exact: true }).count(), 0);
-		assert.equal(firstTurnRequests(w).length, 1, "the first turn was not asked for again");
+		assert.equal(firstTurnRequests(w).length, 0, "the model was never asked for a first message");
+		await expect(w.page.locator(WELCOME)).toBeVisible();
 		await expect(panel.locator("[data-thread-id]")).toHaveCount(2, { timeout: T });
 		for (const width of [1280, 760]) {
 			await resize(w, width, 800);
@@ -245,21 +246,23 @@ test("by default the Overview starts two threads that are teammates carrying the
 	}
 });
 
-test("a project made in the app opens on its Overview, which greets first and keeps the starters", { timeout: 300_000 }, async () => {
+test("a project made in the app opens on a written welcome card and keeps the starters under it", { timeout: 300_000 }, async () => {
 	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, env: { NAMZU_NETWORK: "off" } });
 	let failed = true;
 	try {
 		await launch(w);
 		await createFolderless(w, "Garden");
-		await expect(w.page.getByText(FIRST_REPLY, { exact: true })).toBeVisible({ timeout: T });
+		await expect(w.page.locator(WELCOME)).toContainText("Welcome to Garden", { timeout: T });
+		await expect(w.page.locator(WELCOME)).toContainText("Context tab");
+		assert.equal(await w.page.locator("[data-project-welcome-goal]").count(), 0, "no goal, no goal line");
 		await expect(w.page.locator("[data-project-threads-panel] [data-threads-empty]")).toContainText("No threads yet", { timeout: T });
 		// The starters stay as a strip above the box and only fill it.
 		const starter = w.page.getByRole("button", { name: "Research a topic" });
 		await expect(starter).toBeVisible({ timeout: T });
 		await starter.click();
 		await expect(w.page.getByRole("textbox", { name: "Message Namzu" })).toHaveValue("Research a topic. ");
-		assert.equal(w.model.requests.length, firstTurnRequests(w).length, "a starter sends nothing");
-		await shot(w, "first-reply-starters");
+		assert.equal(w.model.requests.length, 0, "a starter sends nothing, and nothing was sent before it");
+		await shot(w, "welcome-starters");
 		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {
@@ -267,34 +270,88 @@ test("a project made in the app opens on its Overview, which greets first and ke
 	}
 });
 
-test("when the first turn fails the written greeting and the starters stay and nothing else is said", { timeout: 300_000 }, async () => {
-	const failing = [{ match: FIRST_TURN, steps: [{ status: 400, body: '{"error":{"message":"Synthetic refusal","type":"invalid_request_error"}}' }] }];
-	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules: failing, env: { NAMZU_NETWORK: "off" } });
+test("the welcome card shows the goal on one line, stays at the top after a message and a relaunch, and is not the transcript", { timeout: 400_000 }, async () => {
+	const GOAL = "Cut the p95 latency of the public API in half before the end of the quarter, without raising the bill.";
+	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, env: { NAMZU_NETWORK: "off" } });
 	let failed = true;
 	try {
 		await launch(w);
-		await createFolderless(w, "Garden");
-		await expect.poll(() => firstTurnRequests(w).length, { timeout: T }).toBeGreaterThan(0);
-		await expect(w.page.locator("[data-overview-greeting]")).toContainText("Give me one thing or a whole list", { timeout: T });
-		await expect(w.page.getByRole("button", { name: "Research a topic" })).toBeVisible({ timeout: T });
+		await resize(w, 1280, 800);
+		await w.page.getByRole("button", { name: "New project", exact: true }).first().click();
+		await expect(w.page.locator(".new-project-page")).toBeVisible({ timeout: T });
+		await w.page.getByLabel("Project name").fill("API Performance");
+		await w.page.locator("#new-project-brief").fill(GOAL);
+		await w.page.getByRole("button", { name: "Create project" }).click();
+		await expect(w.page.locator(WELCOME)).toContainText("Welcome to API Performance", { timeout: T });
+		await expect(w.page.locator("[data-project-welcome-goal]")).toContainText(GOAL, { timeout: T });
+		assert.equal(w.model.requests.length, 0, "no model turn at creation");
 		await settled(w);
-		assert.equal(await w.page.getByText(/couldn.t finish|Synthetic refusal/i).count(), 0, "no error is shown");
-		assert.equal(await w.page.getByRole("alert").count(), 0, "no alert is shown");
-		await shot(w, "first-turn-failed");
-		await audit(w, "failed first turn");
+		await shot(w, "welcome-1280");
+		await audit(w, "welcome 1280");
+		await resize(w, 760, 800);
+		await settled(w);
+		await shot(w, "welcome-760");
+		await audit(w, "welcome 760", { sidebar: false });
+		await resize(w, 1280, 800);
+		const box = w.page.getByRole("textbox", { name: "Message Namzu" });
+		await expect(box).toBeEnabled({ timeout: T });
+		await expect
+			.poll(
+				async () => {
+					await box.fill("Hello there");
+					return await w.page.getByRole("button", { name: "Send message" }).count();
+				},
+				{ timeout: T },
+			)
+			.toBeGreaterThan(0);
+		await w.page.getByRole("button", { name: "Send message" }).click();
+		await expect(w.page.getByText("Scripted default reply.", { exact: true }).first()).toBeVisible({ timeout: T });
+		// The card is not a message the model was given.
+		for (const request of w.model.requests) assert.ok(!/Welcome to API Performance/.test(JSON.stringify(request.messages ?? [])), "the card is not sent to the model");
+		const transcript = () => w.page.locator(".conversation-body").innerText();
+		const cardFirst = () =>
+			w.page.evaluate(() => {
+				const card = document.querySelector("[data-project-welcome]");
+				const reply = [...document.querySelectorAll("[data-message-role]")].find((el) => !el.matches("[data-project-welcome]"));
+				return Boolean(card && reply && card.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING);
+			});
+		assert.equal(await cardFirst(), true, "the card is above the messages");
+		await settled(w);
+		await shot(w, "welcome-after-message-1280");
+		await audit(w, "welcome after a message 1280");
+		await resize(w, 760, 800);
+		await settled(w);
+		await shot(w, "welcome-after-message-760");
+		await audit(w, "welcome after a message 760", { sidebar: false });
+		// With the panel closed the whole chat is in view.
+		await w.page.getByRole("button", { name: "Close the project panel" }).click();
+		await expect(w.page.locator("[data-project-threads-panel]")).toHaveCount(0);
+		await settled(w);
+		await shot(w, "welcome-after-message-760-panel-closed");
+		await audit(w, "welcome after a message 760, panel closed", { sidebar: false });
+		await resize(w, 1280, 800);
+		const before = (await transcript()).replace(/\s+/g, " ");
+		await relaunch(w);
+		await w.page.getByRole("button", { name: /^Open API Performance/ }).first().click();
+		await expect(w.page.locator(WELCOME)).toContainText("Welcome to API Performance", { timeout: T });
+		await expect(w.page.getByText("Scripted default reply.", { exact: true }).first()).toBeVisible({ timeout: T });
+		assert.equal(await w.page.locator(WELCOME).count(), 1, "one card after the relaunch");
+		assert.equal(await cardFirst(), true, "the card is still above the messages");
+		assert.equal((await transcript()).replace(/\s+/g, " "), before, "the transcript is the same after the relaunch");
+		assert.deepEqual(w.faults, []);
 		failed = false;
 	} finally {
 		await dispose(w, { failed });
 	}
 });
 
-test("with the first turn off the Overview opens on the written greeting and the model is not asked", { timeout: 300_000 }, async () => {
+test("with the first turn off the chat still opens on the welcome card and the model is not asked", { timeout: 300_000 }, async () => {
 	const w = await createWorld({ answerHistory: true, tabs: "hidden", rules, seed: seedNoFirstTurn, env: { NAMZU_NETWORK: "off" } });
 	let failed = true;
 	try {
 		await launch(w);
 		await createFolderless(w, "Garden");
-		await expect(w.page.locator("[data-overview-greeting]")).toContainText("Give me one thing or a whole list", { timeout: T });
+		await expect(w.page.locator(WELCOME)).toContainText("Welcome to Garden", { timeout: T });
 		const box = w.page.getByRole("textbox", { name: "Message Namzu" });
 		await expect(box).toBeEnabled({ timeout: T });
 		await expect

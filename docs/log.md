@@ -3,6 +3,7 @@
 ## 2026-12-12
 
 - **Update** [Desktop](cli/desktop.md) and [Project overview](cli/project-overview.md#saved-records-restart-pause): a thread's tool-call total counts each call once (an execute event the engine announces twice no longer adds a second call), so the live number equals the one read from the saved log after a relaunch; a turn that began from a hidden row and in which the model thought keeps its "Worked for" line after a relaunch (saved turns carry `thought`, restored as a text-less reasoning entry with `kept`). Proof: `activity.test.ts`, `thread-stats.test.ts`, `history-work.test.ts`, `e2e/project-threads-relaunch.test.mjs`. `.changeset/cli-thread-tool-calls-count-once.md`, `.changeset/desktop-replay-worked-for-line.md`.
+- **Update** [Desktop](cli/desktop.md#the-project-overview) and [Project overview](cli/project-overview.md#the-first-message): a project made in the app opens its chat on a written welcome card that Desktop shows itself (the first item of the chat, always, also after messages and a relaunch; the project's name, its goal on one line, how threads, the Context tab and the gear work) instead of a model-written first message; nothing is asked of the engine when such a project is made, so no step row and no model turn appear. A folder keeps its first turn. Proof: `project-threads.test.ts`, `e2e/project-overview.test.mjs`, `e2e/project-threads.test.mjs`. `.changeset/desktop-project-welcome-card.md`.
 
 ## 2026-12-10
 

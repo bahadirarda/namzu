@@ -5,6 +5,8 @@ import {
 	needsYouThreads,
 	overviewClick,
 	overviewNotReadyText,
+	overviewOpensWithTurn,
+	projectWelcome,
 	runningThreads,
 	threadRows,
 	threadsIn,
@@ -159,5 +161,41 @@ describe('a click on the Overview row before the engine is connected', () => {
 		expect(overviewClick('connecting')).toBe('wait')
 		expect(overviewClick('error')).toBe('refuse')
 		expect(overviewNotReadyText()).toMatch(/not connected/u)
+	})
+})
+
+describe('the welcome card of a project chat', () => {
+	it('is there for a project made in the app and for nothing else', () => {
+		expect(projectWelcome('project', 'API Performance')).toBeDefined()
+		expect(projectWelcome('folder', 'api')).toBeUndefined()
+		expect(projectWelcome(undefined, 'api')).toBeUndefined()
+	})
+
+	it('names the project and says how the chat works', () => {
+		const welcome = projectWelcome('project', 'API Performance')
+		expect(welcome?.heading).toContain('API Performance')
+		expect(welcome?.lines.join(' ')).toContain('threads')
+		expect(welcome?.lines.join(' ')).toContain('Context tab')
+		expect(welcome?.lines.join(' ')).toContain('gear')
+	})
+
+	it('shows the goal on one line, and none when it was left empty', () => {
+		expect(
+			projectWelcome('project', 'A', '\n  Cut p95   latency by half \nMore on it\n')?.goal,
+		).toBe('Cut p95 latency by half')
+		expect(projectWelcome('project', 'A', '   ')?.goal).toBeUndefined()
+		expect(projectWelcome('project', 'A')?.goal).toBeUndefined()
+	})
+
+	it('reads the same every time', () => {
+		expect(projectWelcome('project', 'A', 'g')).toEqual(projectWelcome('project', 'A', 'g'))
+	})
+})
+
+describe('the first message of a project chat', () => {
+	it('is not asked of the engine for a project made in the app, only for a folder', () => {
+		expect(overviewOpensWithTurn('project')).toBe(false)
+		expect(overviewOpensWithTurn('folder')).toBe(true)
+		expect(overviewOpensWithTurn(undefined)).toBe(true)
 	})
 })
