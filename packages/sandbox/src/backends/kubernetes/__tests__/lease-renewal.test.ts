@@ -54,6 +54,7 @@ afterEach(async () => {
 
 describe('the renewal loop', () => {
 	it('pushes the expiry a full TTL forward on every tick', async () => {
+		vi.useFakeTimers()
 		const stamps: string[] = []
 		lease = new KubernetesLeaseRenewal({
 			ttlSeconds: 600,
@@ -65,7 +66,9 @@ describe('the renewal loop', () => {
 		})
 		lease.start()
 
-		await vi.waitFor(() => expect(stamps.length).toBeGreaterThanOrEqual(2))
+		// The clock is the test's own: 5 ms ticks (within their ±10% jitter), so a slow machine changes nothing.
+		await vi.advanceTimersByTimeAsync(30)
+		expect(stamps.length).toBeGreaterThanOrEqual(2)
 		for (const stamp of stamps) {
 			const at = Date.parse(stamp)
 			expect(Number.isNaN(at)).toBe(false)
@@ -78,6 +81,7 @@ describe('the renewal loop', () => {
 	})
 
 	it('stops when told to, and stays stopped', async () => {
+		vi.useFakeTimers()
 		let calls = 0
 		lease = new KubernetesLeaseRenewal({
 			ttlSeconds: 600,
@@ -88,17 +92,18 @@ describe('the renewal loop', () => {
 			onGone: () => {},
 		})
 		lease.start()
-		await vi.waitFor(() => expect(calls).toBeGreaterThan(0))
+		await vi.advanceTimersByTimeAsync(10)
+		expect(calls).toBeGreaterThan(0)
 
 		lease.stop()
 		const observed = calls
-		await new Promise((resolve) => setTimeout(resolve, 60))
+		await vi.advanceTimersByTimeAsync(60)
 		expect(calls).toBe(observed)
 		expect(lease.active).toBe(false)
 		// A start() after stop() does not resurrect it: the handle that
 		// stopped it is done with it.
 		lease.start()
-		await new Promise((resolve) => setTimeout(resolve, 40))
+		await vi.advanceTimersByTimeAsync(40)
 		expect(calls).toBe(observed)
 	})
 

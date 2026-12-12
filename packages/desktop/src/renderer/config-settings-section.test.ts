@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
 	type ConfigSettingDescriptor,
 	type ConfigSettingsView,
@@ -403,8 +403,14 @@ const CLI_SETTINGS = fileURLToPath(
 	new URL('../../../cli/src/config/desktop-settings.ts', import.meta.url),
 )
 
-// The first import loads the engine's config loader through its source, which is slow on a loaded runner.
+// The first import loads the engine's config loader through its source, which is slow I/O on a loaded runner
+// (about 20 s when the whole suite runs at once). It is paid once, here, so whichever test would have run first
+// does not carry it inside its own limit; every later import is the cached module.
 const SLOW_IMPORT_MS = 30_000
+beforeAll(async () => {
+	await import(/* @vite-ignore */ CLI_DESCRIPTORS)
+	await import(/* @vite-ignore */ CLI_SETTINGS)
+}, 120_000)
 
 describe('the real engine list, section by section', () => {
 	const real = async (): Promise<ConfigSettingsView> => {

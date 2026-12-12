@@ -29,7 +29,8 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		await launch(world);
 		await openProject(world);
 		await send(world, "shortcut exercise");
-		await expect(world.page.getByText("Ready for shortcut exercise.")).toBeVisible();
+		// The first turn starts the engine, which takes as long as the machine needs: wait for the reply itself.
+		await expect(world.page.getByText("Ready for shortcut exercise.")).toBeVisible({ timeout: 60000 });
 		const page = world.page;
 		await keyboard(page);
 		await bind(page, "Toggle Files pane", "Control+F9", "Ctrl+F9");
@@ -80,8 +81,22 @@ test("pane and conversation shortcuts update their dispatch, hints and saved set
 		// Focus is placed only after that, since the window may move it while it settles.
 		await expect(page.getByRole("button", { name: "New conversation" }).first()).toBeEnabled();
 		await expect(composer).toBeEnabled();
-		await filesTile.locator("[data-pane-close]").focus();
-		await expect(filesTile.locator("[data-pane-close]")).toBeFocused();
+		// The window may still move focus (a pane that finishes opening, a menu handing focus back) after one
+		// focus() call; ask again until the button has kept it through two frames, then press the chord.
+		const close = filesTile.locator("[data-pane-close]");
+		await expect
+			.poll(async () => {
+				await close.focus();
+				return close.evaluate(
+					(node) =>
+						new Promise((done) =>
+							requestAnimationFrame(() =>
+								requestAnimationFrame(() => done(document.activeElement === node)),
+							),
+						),
+				);
+			})
+			.toBe(true);
 		await page.keyboard.press("Control+F10");
 		await expect(rename).toBeVisible();
 		await page.keyboard.press("Escape");
