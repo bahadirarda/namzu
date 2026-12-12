@@ -486,6 +486,8 @@ interface HistoryTurnView {
 	durationMs?: number
 	startedAt?: number
 	endedAt?: number
+	/** The model thought before it answered: the text is not kept, but its work line is. */
+	thought?: true
 	/** What the turn changed and what checked it, from the kernel's record of it. */
 	outcome?: SavedTurnOutcome | undefined
 }
@@ -657,7 +659,7 @@ function threadModelOf(records: readonly SessionRecord[]): string | undefined {
 }
 
 /** The totals a finished thread shows, read from its own log: steps taken and time spent working. */
-function threadStatsOf(records: readonly SessionRecord[], tokens: number) {
+export function threadStatsOf(records: readonly SessionRecord[], tokens: number) {
 	const calls = new Set<string>()
 	let durationMs = 0
 	for (const record of records) {
@@ -726,6 +728,8 @@ function historyWork(
 			if (record.type === 'turn_outcome_recorded') {
 				// A body that does not read leaves the turn with no outcome, never a guess.
 				turn.outcome = savedTurnOutcome(record.outcome)
+			} else if (record.type === 'reasoning_completed') {
+				if (record.text?.trim()) turn.thought = true
 			} else if (record.type === 'turn_paused') {
 				turn.status = 'paused'
 				turn.reason = 'paused'

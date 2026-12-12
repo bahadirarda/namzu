@@ -29,6 +29,8 @@ export type TimelineEntry =
 	| { kind: 'reasoning'; id: string; turn: number }
 export interface ReasoningSegment {
 	text: string
+	/** A thought a relaunch restored without its text: it keeps the turn's work line, and shows nothing itself. */
+	kept?: true
 	status: 'pending' | 'completed'
 	turn: number
 	messageId?: string

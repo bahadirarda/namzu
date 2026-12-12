@@ -17,7 +17,7 @@ const rules = [
 			{ text: "Started two threads: weeding and watering." },
 		],
 	},
-	{ match: /Weeding thread brief/, steps: [{ tool: "read", args: { path: "beds.txt" } }, { text: "The beds are weeded." }] },
+	{ match: /Weeding thread brief/, steps: [{ tool: "read", args: { path: "beds.txt" } }, { tool: "glob", args: { pattern: "*.txt" } }, { text: "The beds are weeded." }] },
 	{ match: /Watering thread brief/, steps: [{ text: "The herbs are watered." }] },
 	// The thread's own turn carries the lead's words too, so its rule comes first.
 	{
@@ -78,7 +78,8 @@ test("the Threads tab lists a project's finished threads after a restart, and on
 		const main = () => w.page.locator("[data-project-thread-main]");
 		await expect(main().getByText("The beds are weeded.", { exact: false }).first()).toBeVisible({ timeout: T });
 		await expect(main().locator("[data-thread-task-label]")).toBeVisible({ timeout: T });
-		await expect(main().locator(".subagent-pane-footer")).toContainText("1 tool call", { timeout: T });
+		await expect(main().locator(".subagent-pane-footer")).toContainText("2 tool calls", { timeout: T });
+		const liveCalls = (await main().locator(".subagent-pane-footer").innerText()).match(/\d+ tool calls?/)?.[0];
 		const live = await threadText(w.page);
 
 		await relaunch(w);
@@ -90,7 +91,9 @@ test("the Threads tab lists a project's finished threads after a restart, and on
 		await expect(main().getByText("The beds are weeded.", { exact: false }).first()).toBeVisible({ timeout: T });
 		// It replays its own transcript: the task heading and fold, the step and the totals, as they were live.
 		await expect(main().locator("[data-thread-task-label]")).toBeVisible({ timeout: T });
-		await expect(main().locator(".subagent-pane-footer")).toContainText("1 tool call", { timeout: T });
+		await expect(main().locator(".subagent-pane-footer")).toContainText("2 tool calls", { timeout: T });
+		// The count read from the saved log is the one the live view showed.
+		assert.equal((await main().locator(".subagent-pane-footer").innerText()).match(/\d+ tool calls?/)?.[0], liveCalls);
 		assert.equal(await threadText(w.page), live);
 		assert.deepEqual(w.faults, []);
 		failed = false;

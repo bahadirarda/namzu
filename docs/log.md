@@ -1,5 +1,9 @@
 # Documentation update log
 
+## 2026-12-12
+
+- **Update** [Desktop](cli/desktop.md) and [Project overview](cli/project-overview.md#saved-records-restart-pause): a thread's tool-call total counts each call once (an execute event the engine announces twice no longer adds a second call), so the live number equals the one read from the saved log after a relaunch; a turn that began from a hidden row and in which the model thought keeps its "Worked for" line after a relaunch (saved turns carry `thought`, restored as a text-less reasoning entry with `kept`). Proof: `activity.test.ts`, `thread-stats.test.ts`, `history-work.test.ts`, `e2e/project-threads-relaunch.test.mjs`. `.changeset/cli-thread-tool-calls-count-once.md`, `.changeset/desktop-replay-worked-for-line.md`.
+
 ## 2026-12-10
 
 - **Update** [Desktop](cli/desktop.md) and [Project overview](cli/project-overview.md#saved-records-restart-pause): after a relaunch the project chat replays the same messages, steps and "Worked for" lines it showed live: a turn the person did not open is kept as a hidden history row (`hidden: true`, no bubble) that anchors its work, and a narration before a tool is commentary. A thread opened after a relaunch replays its own transcript (task heading and fold, steps, totals, model, result) because its record keeps the conversation id (`ThreadEntry.sessionId`; older records are matched by title and start time when exactly one saved agent fits). Proof: `desktop-host.test.ts`, `store.test.ts`, `scheduler.test.ts`, `link.test.ts`, `history-work.test.ts`, `transcript-layout.test.ts`, `e2e/project-lead-report.test.mjs`, `e2e/project-threads-relaunch.test.mjs`. `.changeset/cli-replay-turns-without-a-prompt.md`, `.changeset/desktop-replay-turns-without-a-prompt.md`.

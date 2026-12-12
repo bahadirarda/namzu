@@ -383,6 +383,8 @@ interface MutableActivity {
 	sentTokens?: number
 	cachedTokens?: number
 	toolCalls?: number
+	/** The tool calls already counted, so an execute event the log repeats counts once. */
+	countedCalls?: Set<string>
 	description: string
 	summary?: string
 	queued?: number
@@ -1156,12 +1158,22 @@ function projectEvent(record: MutableActivity, event: SessionEvent): void {
 		}
 		case 'tool_executing': {
 			record.status = 'working'
-			record.toolCalls = (record.toolCalls ?? 0) + 1
+			// A call is counted once however many times its execute event arrives: the saved log
+			// holds one call per id, and the live total has to match it.
+			const counted = record.countedCalls ?? new Set<string>()
+			record.countedCalls = counted
+			const repeated = counted.has(event.toolUseId)
+			if (!repeated) {
+				counted.add(event.toolUseId)
+				record.toolCalls = (record.toolCalls ?? 0) + 1
+			}
 			const said = genericLabel(event.input)
 			const label = said ? `${event.toolName}(${said})` : event.toolName
 			record.latestActivity = bounded(label, MAX_AGENT_ACTIVITY_LABEL_CODE_UNITS)
+			const rowId = `${record.viewId}:tool:${event.toolUseId}`
+			if (repeated && record.rows.some((row) => row.id === rowId)) return
 			pushRow(record, {
-				id: `${record.viewId}:tool:${event.toolUseId}`,
+				id: rowId,
 				kind: 'tool',
 				text: bounded(label, MAX_ROW_CODE_UNITS),
 				status: 'working',

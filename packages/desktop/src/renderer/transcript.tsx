@@ -479,7 +479,8 @@ function hasPublicActivity(entries: TimelineEntry[], thread: ThreadState): boole
 	return entries.some((entry) => {
 		if (entry.kind === 'tool')
 			return Boolean(thread.tools[entry.id]) && !isToolLoadEntry(thread, entry)
-		if (entry.kind === 'reasoning') return Boolean(thread.reasoning[entry.id]?.text.trim())
+		if (entry.kind === 'reasoning')
+			return Boolean(thread.reasoning[entry.id]?.text.trim() || thread.reasoning[entry.id]?.kept)
 		const message = thread.messages[entry.index]
 		return Boolean(message?.text.trim() || message?.attachments?.length)
 	})

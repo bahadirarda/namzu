@@ -1078,3 +1078,47 @@ describe('a teammate task receipt', () => {
 		expect(shown).not.toContain(id)
 	})
 })
+
+describe('a tool call the log repeats', () => {
+	it('counts once and keeps one row, as the saved log counts it', async () => {
+		const monitor = new SubagentActivityMonitor()
+		const tracker = monitor.begin({ agentId: 'worker', description: 'work', prompt: 'do it' })
+		const run = (toolUseId: string, toolName: string) =>
+			tracker.onEvent({
+				type: 'tool_executing',
+				sessionId,
+				turnId,
+				iteration: 1,
+				toolUseId,
+				toolName,
+				input: {},
+				isDestructive: false,
+			} as SessionEvent)
+		const done = (toolUseId: string, toolName: string) =>
+			tracker.onEvent({
+				type: 'tool_completed',
+				sessionId,
+				turnId,
+				iteration: 1,
+				toolUseId,
+				toolName,
+				isError: false,
+				result: 'ok',
+			} as SessionEvent)
+		run('a', 'glob')
+		run('b', 'search_tools')
+		// The engine announced these two a second time before they finished.
+		run('a', 'glob')
+		run('b', 'search_tools')
+		done('b', 'search_tools')
+		done('a', 'glob')
+		run('c', 'write')
+		done('c', 'write')
+		const snapshot = monitor.getSnapshot()[0]
+		expect(snapshot?.toolCalls).toBe(3)
+		if (!snapshot) throw new Error('no activity')
+		const { agentTranscriptRows } = await import('../../../tui/AgentExplorer.js')
+		const shown = agentTranscriptRows(snapshot, 100, { name: 'one' }).map((row) => row.text)
+		expect(shown.filter((text) => text.includes('glob'))).toHaveLength(1)
+	})
+})

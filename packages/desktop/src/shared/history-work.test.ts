@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { toolTranscriptPresentation } from '../renderer/tool-transcript-presentation.js'
+import { transcriptTurns } from '../renderer/transcript-layout.js'
+import { turnActivityLabel } from '../renderer/transcript-motion.js'
 import {
 	type HistoryWorkSnapshot,
 	knownActionLabel,
@@ -610,6 +612,20 @@ describe('a turn the person did not open', () => {
 		expect(restored.turns[2]?.wake).toBeUndefined()
 		expect(restored.turns[3]).toMatchObject({ recordedDurationMs: 2000, wake: true })
 		expect(restored.tools['3:c1']).toBeDefined()
+	})
+
+	it('keeps the work line of a turn that began from a hidden row, as it had live', () => {
+		const saved = work()
+		saved.turns[0] = { ...saved.turns[0]!, durationMs: 7000, reason: 'end_turn', thought: true }
+		const restored = restoreHistoryWork(emptyThread(), rows, saved)
+		const first = transcriptTurns(restored)[0]
+		expect(first?.turn).toBe(1)
+		expect(first?.activity).toEqual([{ kind: 'reasoning', id: '1:thought', turn: 1 }])
+		expect(turnActivityLabel(restored, 1)).toBe('Worked for 7s')
+		// The thought has no text to show: only the line stands for it.
+		expect(restored.reasoning['1:thought']?.text).toBe('')
+		// A turn that did not think keeps no line, the same as live.
+		expect(Object.keys(restored.reasoning)).toEqual(['1:thought'])
 	})
 
 	it('shows no hidden message and no work when the snapshot cannot be trusted', () => {
