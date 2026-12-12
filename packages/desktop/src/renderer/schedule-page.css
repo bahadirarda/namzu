@@ -428,12 +428,6 @@
 	max-width: 600px;
 	margin: 0 auto;
 }
-.schedule-run-why {
-	margin: 0 0 12px;
-	color: var(--muted-foreground);
-	font-size: var(--text-small);
-	line-height: 20px;
-}
 .schedule-empty {
 	display: flex;
 	flex-direction: column;

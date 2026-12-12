@@ -255,6 +255,7 @@ describe('controls', () => {
 		const paused = controlsFor(job({ state: 'paused', pausedBy: 'operator' }))
 		expect(paused.toggle).toMatchObject({ on: false, disabled: false, action: 'resume' })
 		expect(paused.runNow.disabled).toBe(true)
+		expect(paused.runNow.why).toBe('Turn the task on to run it.')
 	})
 
 	it('cannot switch on or run a task nobody confirmed or that changed since', () => {

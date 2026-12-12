@@ -1288,14 +1288,6 @@ function DetailPage({
 					onDelete={() => onDelete(job)}
 				/>
 			</header>
-			{(() => {
-				const run = controlsFor(job).runNow
-				return run.disabled && run.why ? (
-					<p className="schedule-run-why" data-schedule-run-why>
-						Run now is off: {run.why}
-					</p>
-				) : null
-			})()}
 			{(heldBanner || job.state === 'pending-confirmation') && (
 				<output className="schedule-banner">
 					<TriangleAlertIcon aria-hidden="true" />

@@ -144,7 +144,7 @@ so the rules are the terminal's:
 
 - The **switch** pauses an active task and resumes a paused one. It is off and says why for a task that is held,
   waiting for its first confirmation or finished: confirm it first with **Review and confirm**.
-- **Run now** asks a running scheduler to start the task. It is hidden for a held or unconfirmed task and off while
+- **Run now** asks a running scheduler to start the task. It is off, with the reason in its tooltip and no line of text under the header, for a paused, held, unconfirmed or finished task, and while
   a run goes or waits. Desktop normally handles the request. If neither scheduler is answering, a notice says so and points at **Run scheduled tasks in the background** in Settings.
 - **Delete** asks first ("Delete “name”?"; its run history stays in Sessions). A task with a run going or waiting,
   or a result still being delivered, is refused until that has finished.
