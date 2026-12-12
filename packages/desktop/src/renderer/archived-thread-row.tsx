@@ -101,7 +101,7 @@ export function ArchivedThreadRow({
 								<TrashIcon aria-hidden="true" />
 							</TooltipTrigger>
 							<TooltipPopup side="right" sideOffset={8}>
-								Delete permanently
+								Delete
 							</TooltipPopup>
 						</Tooltip>
 					)}

@@ -24,6 +24,25 @@ async function size(w, width, height = 820) {
 	await w.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
+/**
+ * Waits for every finite animation (the menu fading, the dialog opening) to end, so a picture shows the settled
+ * state. Endless ones (a spinner, a pulsing dot) never finish and are left out; waiting on their `finished`
+ * promise is what once hung this file.
+ */
+async function settle(page) {
+	await expect
+		.poll(
+			() =>
+				page.evaluate(
+					() =>
+						document.getAnimations().filter((animation) => animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime ?? 0)).length,
+				),
+			{ timeout: T, message: "animations did not settle within 60 s" },
+		)
+		.toBe(0);
+	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
 /** The dialog fits the window, nothing in it leaves it sideways, and no line is cut off. */
 async function audit(w, tag) {
 	const found = await w.page.evaluate(() => {
@@ -61,7 +80,7 @@ const journals = (w) => readdirSync(w.home, { recursive: true }).filter((name) =
 const hasJournal = (w, id) => journals(w).some((name) => name.endsWith(`${id}.jsonl`));
 const hasFolder = (w, id) => readdirSync(w.home, { recursive: true }).some((name) => String(name).split("/").at(-1) === id);
 
-test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only it, a fork stays, a restart keeps it gone", { timeout: 900000 }, async () => {
+test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only it, a fork stays, a restart keeps it gone", { timeout: 300000 }, async () => {
 	const w = await createWorld({ rules: RULES, tabs: "hidden", env: { SHELL: "/bin/sh" } });
 	let failed = true;
 	try {
@@ -104,6 +123,14 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const deleteItem = page.getByRole("menuitem", { name: "Delete", exact: true });
 		await expect(deleteItem).toBeEnabled();
 		assert.equal(await deleteItem.getAttribute("aria-keyshortcuts"), null);
+		// Delete stands alone: a rule sits right above it, below Archive.
+		const ruled = await page.evaluate(() => {
+			const items = [...document.querySelectorAll('[role="menu"] > *')];
+			const at = items.findIndex((el) => el.textContent?.trim() === "Delete");
+			return items[at - 1]?.getAttribute("role") === "separator" && items[at - 2]?.textContent?.trim().startsWith("Archive");
+		});
+		assert.equal(ruled, true, "a separator between Archive and Delete");
+		await settle(page);
 		await picture(page, { path: join(shots, "1-menu-with-delete-1280.png") });
 
 		// The question names the conversation. Cancel keeps everything.
@@ -111,6 +138,11 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const dialog = page.getByRole("alertdialog", { name: "Delete this conversation?" });
 		await expect(dialog).toBeVisible();
 		await expect(dialog.getByText(/“alpha chat” will be deleted from this computer for good\. This cannot be undone\./)).toBeVisible();
+		// The menu is gone before the question shows, and Cancel holds the focus, drawn with the focus ring.
+		await expect(page.getByRole("menu")).toHaveCount(0);
+		await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+		assert.notEqual(await dialog.getByRole("button", { name: "Cancel" }).evaluate((el) => getComputedStyle(el).boxShadow), "none");
+		await settle(page);
 		await audit(w, "question at 1280");
 		await picture(page, { path: join(shots, "2-question-1280.png") });
 		await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -125,6 +157,10 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const otherJournals = journals(w).filter((name) => !name.endsWith(`${alphaId}.jsonl`)).sort();
 		await dialog.getByRole("button", { name: "Delete", exact: true }).click();
 		await expect(dialog).toHaveCount(0, { timeout: T });
+		await expect(page.getByText("Conversation deleted")).toBeVisible({ timeout: T });
+		await expect(page.getByRole("button", { name: /^Undo/ })).toHaveCount(0);
+		await settle(page);
+		await picture(page, { path: join(shots, "3-toast-after-delete-1280.png") });
 		await expect(page.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
 		assert.equal((await ids(page)).includes(alphaId), false);
 		assert.equal(hasJournal(w, alphaId), false, "alpha's journal is gone");
@@ -138,9 +174,11 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		await showRow(page, betaId);
 		await rowOf(page, betaId).click({ button: "right" });
 		await expect(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeVisible();
+		await settle(page);
 		await picture(page, { path: join(shots, "4-menu-with-delete-760.png") });
 		await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
 		await expect(dialog).toBeVisible();
+		await settle(page);
 		await audit(w, "question at 760");
 		await picture(page, { path: join(shots, "5-question-760.png") });
 		await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -159,11 +197,20 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const running = page.getByRole("menuitem", { name: "Delete", exact: true });
 		await expect(running).toBeEnabled();
 		await running.click();
-		await expect(dialog.getByText(/is still working\. Stop it first, then delete it\./)).toBeVisible();
-		await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+		const working = page.getByRole("alertdialog", { name: "This conversation is still working" });
+		await expect(working.getByText("“slow reply chat” is still working. Stop it, then delete it.")).toBeVisible();
+		await expect(working.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+		await settle(page);
+		await audit(w, "running question at 1280");
 		await picture(page, { path: join(shots, "6-question-running-1280.png") });
-		await dialog.getByRole("button", { name: "Stop", exact: true }).click();
-		await expect(dialog).toHaveCount(0, { timeout: T });
+		await size(w, 760);
+		await settle(page);
+		await audit(w, "running question at 760");
+		await picture(page, { path: join(shots, "6-question-running-760.png") });
+		await size(w, 1280);
+		await settle(page);
+		await working.getByRole("button", { name: "Stop", exact: true }).click();
+		await expect(working).toHaveCount(0, { timeout: T });
 		assert.ok(hasJournal(w, slowId), "stopping alone deletes nothing");
 		await expect(rowIn(page, "slow reply chat")).toHaveCount(1);
 		await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
@@ -190,7 +237,7 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 	}
 });
 
-test("Delete from the archived list: asks first, removes the journal, and a restart keeps it gone", { timeout: 900000 }, async () => {
+test("Delete from the archived list: asks first, removes the journal, and a restart keeps it gone", { timeout: 300000 }, async () => {
 	const w = await createWorld({ rules: RULES, tabs: "hidden", env: { SHELL: "/bin/sh" } });
 	let failed = true;
 	try {
@@ -210,16 +257,28 @@ test("Delete from the archived list: asks first, removes the journal, and a rest
 		const list = page.locator("[data-archive-list]");
 		await expect(list.getByText("alpha chat")).toBeVisible({ timeout: T });
 		await list.getByText("alpha chat").hover();
+		await list.getByRole("button", { name: "Delete alpha chat" }).hover();
+		await expect(page.locator(`[data-slot="tooltip-popup"]`)).toHaveText("Delete");
+		await settle(page);
 		await picture(page, { path: join(shots, "7-archived-row-1280.png") });
 		await list.getByRole("button", { name: "Delete alpha chat" }).click();
-		const dialog = page.getByRole("alertdialog", { name: "Permanently delete this conversation?" });
+		const dialog = page.getByRole("alertdialog", { name: "Delete this conversation?" });
 		await expect(dialog).toBeVisible();
+		await expect(dialog.getByText(/“alpha chat” will be deleted from this computer for good\. This cannot be undone\. (Files in the project are not touched|Its own working files, which Namzu made, are deleted too)\./)).toBeVisible();
+		await settle(page);
 		await audit(w, "archived question at 1280");
+		await picture(page, { path: join(shots, "8-archived-question-1280.png") });
+		await size(w, 760);
+		await settle(page);
+		await audit(w, "archived question at 760");
+		await picture(page, { path: join(shots, "8-archived-question-760.png") });
+		await size(w, 1280);
 		await dialog.getByRole("button", { name: "Cancel" }).click();
 		assert.ok(hasJournal(w, id), "Cancel keeps the journal");
 		await list.getByText("alpha chat").hover();
 		await list.getByRole("button", { name: "Delete alpha chat" }).click();
-		await dialog.getByRole("button", { name: "Delete permanently" }).click();
+		await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+		await expect(page.getByText("Conversation deleted")).toBeVisible({ timeout: T });
 		await expect(dialog).toHaveCount(0, { timeout: T });
 		await expect(list.getByText("alpha chat")).toHaveCount(0, { timeout: T });
 		assert.equal(hasJournal(w, id), false, "the journal is gone");

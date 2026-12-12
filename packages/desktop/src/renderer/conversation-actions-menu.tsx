@@ -82,6 +82,17 @@ const TAKES_FOCUS = new Set<ConversationActionId>([
 	'move-window',
 ])
 
+// A dialog that dims the window opens once the menu has finished closing, so no half-faded menu
+// shows under the scrim.
+const OPENS_AFTER_CLOSE = new Set<ConversationActionId>(['delete'])
+
+function runAfterClose(open: boolean, later: MutableRefObject<(() => void) | null>) {
+	if (open) return
+	const run = later.current
+	later.current = null
+	run?.()
+}
+
 function EntryItem({
 	entry,
 	mac,
@@ -202,12 +213,14 @@ export function ConversationContextMenu({
 	onAction: (id: ConversationActionId) => void
 }) {
 	const accepted = useRef(false)
+	const later = useRef<(() => void) | null>(null)
 	return (
 		<ContextMenu.Root
 			onOpenChange={(open) => {
 				if (open) accepted.current = false
 				onOpenChange?.(open)
 			}}
+			onOpenChangeComplete={(open) => runAfterClose(open, later)}
 		>
 			<ContextMenu.Trigger render={render}>{children}</ContextMenu.Trigger>
 			<ContextMenu.Portal>
@@ -227,7 +240,8 @@ export function ConversationContextMenu({
 							busy={busy}
 							onSelect={(id) => {
 								if (TAKES_FOCUS.has(id)) accepted.current = true
-								onAction(id)
+								if (OPENS_AFTER_CLOSE.has(id)) later.current = () => onAction(id)
+								else onAction(id)
 							}}
 						/>
 					</ContextMenu.Popup>
@@ -276,12 +290,14 @@ export function ConversationActionsMenu({
 	const ownAccepted = useRef(false)
 	const accepted = acceptedRef ?? ownAccepted
 	const opener = useRef<HTMLElement | null>(null)
+	const later = useRef<(() => void) | null>(null)
 	const groups = conversationActionGroups(input)
 	return (
 		<Menu.Root
 			onOpenChange={(open) => {
 				if (open) accepted.current = false
 			}}
+			onOpenChangeComplete={(open) => runAfterClose(open, later)}
 		>
 			<Menu.Trigger
 				render={trigger}
@@ -316,7 +332,9 @@ export function ConversationActionsMenu({
 							afterMove={afterMove}
 							onSelect={(id) => {
 								if (TAKES_FOCUS.has(id)) accepted.current = true
-								onAction(id, opener.current)
+								const trigger = opener.current
+								if (OPENS_AFTER_CLOSE.has(id)) later.current = () => onAction(id, trigger)
+								else onAction(id, trigger)
 							}}
 						/>
 						{trailing && (

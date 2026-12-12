@@ -5092,6 +5092,16 @@ export function App({
 		const live = threadsRef.current[value.id]
 		setDeletingConversation({ view: value, running: Boolean(live?.running) })
 	}
+	// What deleting says it takes: a conversation with no project of its own keeps files in a folder Namzu made for it.
+	const deleteConversationBody = (value: ConversationView) => {
+		const owner = projectRecords.find((item) => item.id === value.projectId)
+		const own = !owner || owner.isChat || owner.scratch
+		return `“${value.title || 'Untitled'}” will be deleted from this computer for good. This cannot be undone. ${
+			own
+				? 'Its own working files, which Namzu made, are deleted too.'
+				: 'Files in the project are not touched.'
+		}`
+	}
 	// Archives and offers Undo through the same host path whether a menu, a shortcut or a row button asked.
 	const archiveBatch = useRef<ArchiveBatch | undefined>(undefined)
 	const archiveNoticeId = useRef('')
@@ -9665,16 +9675,20 @@ export function App({
 						{deletingConversation && (
 							<ConfirmRemovalDialog
 								key={`delete-conversation:${deletingConversation.view.id}:${deletingConversation.running}`}
-								title="Delete this conversation?"
+								title={
+									deletingConversation.running
+										? 'This conversation is still working'
+										: 'Delete this conversation?'
+								}
 								description={
 									deletingConversation.running
-										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Stop it first, then delete it.`
-										: `“${deletingConversation.view.title || 'Untitled'}” will be deleted from this computer for good. This cannot be undone.`
+										? `“${deletingConversation.view.title || 'Untitled'}” is still working. Stop it, then delete it.`
+										: deleteConversationBody(deletingConversation.view)
 								}
 								actionLabel={deletingConversation.running ? 'Stop' : 'Delete'}
 								pendingLabel={deletingConversation.running ? 'Stopping…' : 'Deleting…'}
 								failureAction={deletingConversation.running ? 'stop it' : 'delete it'}
-								tone={deletingConversation.running ? 'default' : 'destructive'}
+								tone={deletingConversation.running ? 'neutral' : 'destructive'}
 								onClose={() => setDeletingConversation(undefined)}
 								returnFocus={removalReturnFocus}
 								onConfirm={() =>
@@ -9688,23 +9702,27 @@ export function App({
 											throw new Error('Deleting a conversation is unavailable.')
 										await api.deleteConversation(id)
 										withdrawFromArchiveNotice(id)
+										notify('Conversation deleted', { tone: 'success' })
 									})
 								}
 							/>
 						)}
 						{deletingArchived && (
 							<ConfirmRemovalDialog
-								title="Permanently delete this conversation?"
-								description="This cannot be undone. Project files and worktrees are untouched."
-								actionLabel="Delete permanently"
+								title="Delete this conversation?"
+								description={deleteConversationBody(deletingArchived)}
+								actionLabel="Delete"
 								pendingLabel="Deleting…"
+								failureAction="delete it"
 								onClose={() => setDeletingArchived(undefined)}
 								returnFocus={removalReturnFocus}
 								onConfirm={async () => {
 									const id = deletingArchived.id
-									if (!api.deleteConversation) throw new Error('Permanent deletion is unavailable.')
+									if (!api.deleteConversation)
+										throw new Error('Deleting a conversation is unavailable.')
 									await api.deleteConversation(id)
 									withdrawFromArchiveNotice(id)
+									notify('Conversation deleted', { tone: 'success' })
 								}}
 							/>
 						)}

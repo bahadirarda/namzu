@@ -263,9 +263,11 @@ export function conversationActionGroups(
 	if (input.can.moveWindow)
 		move.push({ id: 'move-window', label: 'Move to new window', icon: 'move-window' })
 	groups.push(move)
+	// Archive and Delete are separate groups, so Delete stands alone at the bottom behind a rule.
+	const archiving: ConversationActionEntry[] = []
 	const removal: ConversationActionEntry[] = []
 	if (!input.isPal && input.can.archive)
-		removal.push({
+		archiving.push({
 			id: 'archive',
 			label: 'Archive',
 			icon: 'archive',
@@ -281,7 +283,7 @@ export function conversationActionGroups(
 			reason: deleteBlockedReason(input),
 			destructive: true,
 		})
-	groups.push(removal)
+	groups.push(archiving, removal)
 	return groups.filter((group) => group.length > 0)
 }
 
