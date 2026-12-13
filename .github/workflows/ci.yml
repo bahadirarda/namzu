@@ -233,7 +233,7 @@ jobs:
       # `pnpm -r test` never reaches them.
       - name: The two paths onto main run the same gates
         run: |
-          node --test scripts/__tests__/check-workflow-gate-parity.test.mjs scripts/__tests__/find-validated-tree.test.mjs scripts/__tests__/pending-changesets.test.mjs scripts/__tests__/prune-stale-tsc-outputs.test.mjs scripts/__tests__/release.test.mjs
+          node --test scripts/__tests__/check-workflow-gate-parity.test.mjs scripts/__tests__/find-validated-tree.test.mjs scripts/__tests__/pending-changesets.test.mjs scripts/__tests__/prune-stale-tsc-outputs.test.mjs scripts/__tests__/release.test.mjs scripts/__tests__/prune-desktop-feed.test.mjs
           node .github/scripts/check-workflow-gate-parity.mjs
 
       - name: Project references match workspace dependencies

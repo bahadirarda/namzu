@@ -360,6 +360,9 @@ jobs:
       - name: Fetch the published 0.8.100 installer
         if: matrix.account == 'upgrade'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $dir = "$env:RUNNER_TEMP\previous"
           New-Item -ItemType Directory -Path $dir | Out-Null
@@ -367,9 +370,21 @@ jobs:
           $name = 'Namzu-Setup-0.8.100.exe'
           # The feed holds only the newest installer. If 0.8.100 has been replaced there, the newest one stands in
           # (checked against latest.yml); the upgrade is still from an installer that is older than the one under test.
+          $got = $false
           try {
             Invoke-WebRequest -Uri "$feed/$name" -OutFile "$dir\$name"
-          } catch {
+            $got = $true
+          } catch {}
+          # Next the newest versioned release (desktop-v<version>), which holds its installer for good.
+          if (-not $got) {
+            $newest = (gh release list --repo $env:GH_REPO --limit 100 --json tagName --jq '[.[].tagName | select(startswith("desktop-v"))][0]')
+            if ($newest) {
+              gh release download $newest --repo $env:GH_REPO --pattern 'Namzu-Setup-*.exe' --dir $dir
+              $file = Get-ChildItem -LiteralPath $dir -Filter 'Namzu-Setup-*.exe' | Select-Object -First 1
+              if ($file) { $name = $file.Name; $got = $true; Write-Host "::warning::Namzu-Setup-0.8.100.exe is no longer on the feed; upgrading from $name ($newest) instead" }
+            }
+          }
+          if (-not $got) {
             Invoke-WebRequest -Uri "$feed/latest.yml" -OutFile "$dir\latest.yml"
             $yml = Get-Content -Raw -Encoding utf8 "$dir\latest.yml"
             $name = [regex]::Match($yml, '(?m)^path:\s*(\S+)').Groups[1].Value

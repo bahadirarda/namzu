@@ -61,6 +61,7 @@ function world(over = {}) {
 		exists: (p) => w.files.has(p),
 		readDir: (p) => w.dirs?.[p] ?? [],
 		sha512: () => 'SUM',
+		sha256: () => 'SUM256',
 		openUrl: (url) => {
 			if (!w.opener) return { opened: false }
 			w.opened.push(url)
@@ -560,9 +561,18 @@ test('desktop publish uploads installer, then latest.yml, then edits, then prune
 	assert.equal(g[0], `gh release upload desktop-latest ${IMG}`)
 	assert.match(g[1], /release upload desktop-latest \/inst\/Namzu-Setup-0\.9\.0\.exe .*blockmap/)
 	assert.match(g[2], /release upload desktop-latest --clobber \/inst\/latest\.yml/)
-	assert.match(g[3], /release edit desktop-latest --title Namzu Desktop 0\.9\.0 --notes-file/)
-	assert.match(g[4], /delete-asset desktop-latest Namzu-Setup-0\.8\.3\.exe --yes/)
-	assert.equal(g.length, 6)
+	assert.match(g[3], /release edit desktop-latest --title Desktop update feed --prerelease --latest=false/)
+	assert.match(g[4], /release edit desktop-v0\.9\.0 .*--latest$/)
+	assert.match(g[5], /release upload desktop-v0\.9\.0 --clobber/)
+	// The feed keeps only this version: both older installers and their blockmaps go, after every upload.
+	const dels = g.slice(6).sort()
+	assert.deepEqual(dels, [
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.3.exe --yes',
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.3.exe.blockmap --yes',
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.4.exe --yes',
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.4.exe.blockmap --yes',
+	])
+	assert.equal(g.length, 10)
 })
 test('desktop publish leaves an archive that is already on the feed alone, and needs one named for the release', async () => {
 	const w = desktopWorld({ feed: ['Namzu-Setup-0.8.4.exe', 'namzu-local-computer-2-abababababab.tar.zst', 'latest.yml'] })
@@ -632,4 +642,14 @@ test('a tag push that fails after publishing says every package is published and
 		assert.ok(!/refused|pushing tags failed/.test(e.message))
 		return true
 	})
+})
+test('desktop publish keeps the feed a pre-release and publishes desktop-v<version> as Latest', async () => {
+	const w = desktopWorld()
+	const feedGh = w.gh
+	w.gh = (cmd, args, o, k) => (k === 'gh release view desktop-v0.9.0' ? bad('release not found') : feedGh(cmd, args, o, k))
+	await run(['desktop', 'publish', '--installer', '/inst', '--pal-computer-image', IMG], w)
+	const g = ghCalls(w)
+	assert.ok(g.some((c) => c === 'gh release edit desktop-latest --title Desktop update feed --prerelease --latest=false'))
+	assert.ok(g.some((c) => c.startsWith('gh release create desktop-v0.9.0 --target') && c.includes('--title Namzu Desktop v0.9.0') && c.endsWith('--latest')))
+	assert.ok(g.some((c) => c.startsWith('gh release upload desktop-v0.9.0 --clobber /inst/Namzu-Setup-0.9.0.exe')))
 })

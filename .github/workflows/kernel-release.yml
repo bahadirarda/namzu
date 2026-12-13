@@ -343,7 +343,7 @@ jobs:
         run: |
           gh release view "$FEED_TAG" >/dev/null 2>&1 || gh release create "$FEED_TAG" \
             --prerelease --latest=false \
-            --title "Namzu engine" \
+            --title "Engine update feed" \
             --notes "Update feed read by the installed Namzu Desktop app: the newest engine archive and the one before it, and the signed description of the newest. Do not edit or delete this release by hand."
 
       # An archive a published manifest names is never replaced: bytes under a name people may already have

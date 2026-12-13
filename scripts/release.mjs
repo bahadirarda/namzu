@@ -24,6 +24,7 @@ import { userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decidePending } from '../.github/scripts/pending-changesets.mjs'
+import { pruneList } from '../.github/scripts/prune-desktop-feed.mjs'
 
 export const FEED_TAG = 'desktop-latest'
 export const ELECTRON_BUILDER_VERSION = '26.17.0'
@@ -534,7 +535,7 @@ export async function releaseLocal(flags, deps) {
 		].join('\n'),
 	)
 	deps.log(`release note: ${notePath}`)
-	deps.log('GitHub Releases are not created by this command; fill them with `node .github/scripts/backfill-github-releases.mjs` when gh can write.')
+	deps.log('GitHub Releases are not created by this command; the Release workflow makes cli-v<version> when it publishes.')
 	return { published: toPublish, tags, notePath }
 }
 
@@ -673,9 +674,9 @@ export function desktopPublish(flags, deps) {
 					'--prerelease',
 					'--latest=false',
 					'--title',
-					'Namzu Desktop',
+					'Desktop update feed',
 					'--notes',
-					'Update feed read by the installed Namzu Desktop app. It holds the newest installer and the one before it; do not delete this release.',
+					'Update feed read by the installed Namzu Desktop app, not for manual download. To install Namzu Desktop, get the newest installer from https://github.com/bahadirarda/namzu/releases/latest. Do not delete this release.',
 				],
 				'creating the release',
 				{ env },
@@ -710,20 +711,35 @@ export function desktopPublish(flags, deps) {
 		...(imageOnFeed ? [] : [['upload', FEED_TAG, imageFile]]),
 		['upload', FEED_TAG, join(dir, exe), join(dir, `${exe}.blockmap`)],
 		['upload', FEED_TAG, '--clobber', join(dir, 'latest.yml')],
-		['edit', FEED_TAG, '--title', `Namzu Desktop ${version}`, '--notes-file', notes],
+		['edit', FEED_TAG, '--title', 'Desktop update feed', '--prerelease', '--latest=false'],
 	]
-	const olds = installerVersions([...assets, exe]).slice(2)
+	// The feed keeps only this version: what the new release does not use goes, and only after the
+	// uploads above. The list is what the feed holds once they are done.
+	const olds = pruneList([...assets, exe, `${exe}.blockmap`, 'latest.yml', imageName], version, imageName)
 	if (dry) {
 		deps.log('dry run: would run')
 		for (const s of steps) deps.log(`  gh release ${s.join(' ')}`)
-		for (const o of olds) deps.log(`  gh release delete-asset ${FEED_TAG} Namzu-Setup-${o}.exe --yes (and its blockmap)`)
+		for (const o of olds) deps.log(`  gh release delete-asset ${FEED_TAG} ${o} --yes`)
 		return { dryRun: true, previous, steps, olds }
 	}
 	for (const s of steps) must(deps, 'gh', ['release', ...s], `gh release ${s[0]}`, { env })
-	for (const o of olds) {
-		must(deps, 'gh', ['release', 'delete-asset', FEED_TAG, `Namzu-Setup-${o}.exe`, '--yes'], `removing ${o}`, { env })
-		deps.run('gh', ['release', 'delete-asset', FEED_TAG, `Namzu-Setup-${o}.exe.blockmap`, '--yes'], { env })
-	}
+	// The release people download from: desktop-v<version>, Latest, the setup file and its checksum only.
+	const tag = `desktop-v${version}`
+	const sums = join(deps.root, '.release', `SHA256SUMS-${version}`)
+	deps.writeFile(sums, `${deps.sha256(join(dir, exe))}  ${exe}\n`)
+	const title = `Namzu Desktop v${version}`
+	if (deps.run('gh', ['release', 'view', tag], { env }).status === 0)
+		must(deps, 'gh', ['release', 'edit', tag, '--title', title, '--notes-file', notes, '--latest'], `gh release edit ${tag}`, { env })
+	else
+		must(
+			deps,
+			'gh',
+			['release', 'create', tag, '--target', must(deps, 'git', ['rev-parse', 'HEAD'], 'reading HEAD').trim(), '--title', title, '--notes-file', notes, '--latest'],
+			`gh release create ${tag}`,
+			{ env },
+		)
+	must(deps, 'gh', ['release', 'upload', tag, '--clobber', join(dir, exe), sums], `gh release upload ${tag}`, { env })
+	for (const o of olds) must(deps, 'gh', ['release', 'delete-asset', FEED_TAG, o, '--yes'], `removing ${o}`, { env })
 	deps.log(`published Namzu Desktop ${version} to ${FEED_TAG}`)
 	return { published: version, previous, olds }
 }
@@ -844,6 +860,7 @@ export function realDeps(root) {
 		exists: (p) => existsSync(p),
 		readDir: (p) => readdirSync(p),
 		sha512: (p) => createHash('sha512').update(readFileSync(p)).digest('base64'),
+		sha256: (p) => createHash('sha256').update(readFileSync(p)).digest('hex'),
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => new Date(),
 		log: (m) => console.log(m),
