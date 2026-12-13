@@ -548,8 +548,19 @@ jobs:
       - name: This version is not on the feed yet
         run: |
           if gh release view "$FEED_TAG" --json assets --jq '.assets[].name' | grep -Fxq "Namzu-Setup-$VERSION.exe"; then
-            echo "Namzu-Setup-$VERSION.exe is already on $FEED_TAG; bump the version instead." >&2
-            exit 1
+            # A re-run after the feed was completed (its latest.yml is uploaded last) but a later step failed
+            # may carry on, because the feed already names these very bytes. Anything else is a reused number.
+            mkdir -p onfeed
+            gh release download "$FEED_TAG" --pattern latest.yml --dir onfeed --clobber
+            field() { sed -n "s/^$1:[[:space:]]*//p" "$2" | head -n 1 | tr -d '\r'; }
+            if [ "$(field sha512 onfeed/latest.yml)" = "$(field sha512 installer/latest.yml)" ] \
+              && [ "$(field path onfeed/latest.yml)" = "Namzu-Setup-$VERSION.exe" ]; then
+              echo "This version is already on $FEED_TAG with the same bytes; carrying on to finish the release."
+              echo "RESUME=1" >> "$GITHUB_ENV"
+            else
+              echo "Namzu-Setup-$VERSION.exe is already on $FEED_TAG; bump the version instead." >&2
+              exit 1
+            fi
           fi
 
       # The page people open to download the app must describe the version it carries. The previous
@@ -558,6 +569,7 @@ jobs:
       - name: Find the previous installer on the feed
         run: |
           previous="$(gh release view "$FEED_TAG" --json assets --jq '.assets[].name' \
+            | { grep -Fxv "Namzu-Setup-$VERSION.exe" || true; } \
             | sed -n 's/^Namzu-Setup-\(.*\)\.exe$/\1/p' | sort -V -r | head -n 1)"
           if ! printf '%s' "$previous" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.]+)?$'; then
             previous=""
@@ -603,8 +615,8 @@ jobs:
           # `file#label` only sets a display label: the asset keeps the file's name, so each release
           # would collide with the one before. The copy carries the version in its real name.
           cp layout/SHA256SUMS "layout/SHA256SUMS-$VERSION"
-          gh release upload "$FEED_TAG" "layout/Namzu-app-$VERSION.zip" "layout/SHA256SUMS-$VERSION"
-          gh release upload "$FEED_TAG" "installer/Namzu-Setup-$VERSION.exe" "installer/Namzu-Setup-$VERSION.exe.blockmap"
+          gh release upload "$FEED_TAG" ${RESUME:+--clobber} "layout/Namzu-app-$VERSION.zip" "layout/SHA256SUMS-$VERSION"
+          gh release upload "$FEED_TAG" ${RESUME:+--clobber} "installer/Namzu-Setup-$VERSION.exe" "installer/Namzu-Setup-$VERSION.exe.blockmap"
           # Both feed files last, so neither names a file that is not there yet: latest.json is read by
           # installs in the versioned layout, latest.yml by installs that still update the old way.
           gh release upload "$FEED_TAG" --clobber layout/latest.json

@@ -7,9 +7,9 @@ const yml = readFileSync(new URL('../../.github/workflows/desktop-release.yml', 
 // Every file latest.yml or latest.json names is uploaded before either feed file, and the feed
 // files are replaced last, so an updater never reads a feed that names a file not yet there.
 test('the rolling feed gets the archive, installer and blockmap before latest.json and latest.yml, which are replaced last', () => {
-	const archive = yml.indexOf('gh release upload "$FEED_TAG" "layout/Namzu-app-$VERSION.zip"')
+	const archive = yml.indexOf('gh release upload "$FEED_TAG" ${RESUME:+--clobber} "layout/Namzu-app-$VERSION.zip"')
 	const installer = yml.indexOf(
-		'gh release upload "$FEED_TAG" "installer/Namzu-Setup-$VERSION.exe" "installer/Namzu-Setup-$VERSION.exe.blockmap"',
+		'gh release upload "$FEED_TAG" ${RESUME:+--clobber} "installer/Namzu-Setup-$VERSION.exe" "installer/Namzu-Setup-$VERSION.exe.blockmap"',
 	)
 	const feedJson = yml.indexOf('gh release upload "$FEED_TAG" --clobber layout/latest.json')
 	const feedYml = yml.indexOf('gh release upload "$FEED_TAG" --clobber installer/latest.yml')
