@@ -24,6 +24,7 @@ import { userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { decidePending } from '../.github/scripts/pending-changesets.mjs'
+import { pruneList } from '../.github/scripts/prune-desktop-feed.mjs'
 
 export const FEED_TAG = 'desktop-latest'
 export const ELECTRON_BUILDER_VERSION = '26.17.0'
@@ -712,11 +713,13 @@ export function desktopPublish(flags, deps) {
 		['upload', FEED_TAG, '--clobber', join(dir, 'latest.yml')],
 		['edit', FEED_TAG, '--title', 'Desktop update feed', '--prerelease', '--latest=false'],
 	]
-	const olds = installerVersions([...assets, exe]).slice(2)
+	// The feed keeps only this version: what the new release does not use goes, and only after the
+	// uploads above. The list is what the feed holds once they are done.
+	const olds = pruneList([...assets, exe, `${exe}.blockmap`, 'latest.yml', imageName], version, imageName)
 	if (dry) {
 		deps.log('dry run: would run')
 		for (const s of steps) deps.log(`  gh release ${s.join(' ')}`)
-		for (const o of olds) deps.log(`  gh release delete-asset ${FEED_TAG} Namzu-Setup-${o}.exe --yes (and its blockmap)`)
+		for (const o of olds) deps.log(`  gh release delete-asset ${FEED_TAG} ${o} --yes`)
 		return { dryRun: true, previous, steps, olds }
 	}
 	for (const s of steps) must(deps, 'gh', ['release', ...s], `gh release ${s[0]}`, { env })
@@ -736,10 +739,7 @@ export function desktopPublish(flags, deps) {
 			{ env },
 		)
 	must(deps, 'gh', ['release', 'upload', tag, '--clobber', join(dir, exe), sums], `gh release upload ${tag}`, { env })
-	for (const o of olds) {
-		must(deps, 'gh', ['release', 'delete-asset', FEED_TAG, `Namzu-Setup-${o}.exe`, '--yes'], `removing ${o}`, { env })
-		deps.run('gh', ['release', 'delete-asset', FEED_TAG, `Namzu-Setup-${o}.exe.blockmap`, '--yes'], { env })
-	}
+	for (const o of olds) must(deps, 'gh', ['release', 'delete-asset', FEED_TAG, o, '--yes'], `removing ${o}`, { env })
 	deps.log(`published Namzu Desktop ${version} to ${FEED_TAG}`)
 	return { published: version, previous, olds }
 }

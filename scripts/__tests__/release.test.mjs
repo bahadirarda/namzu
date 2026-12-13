@@ -564,8 +564,15 @@ test('desktop publish uploads installer, then latest.yml, then edits, then prune
 	assert.match(g[3], /release edit desktop-latest --title Desktop update feed --prerelease --latest=false/)
 	assert.match(g[4], /release edit desktop-v0\.9\.0 .*--latest$/)
 	assert.match(g[5], /release upload desktop-v0\.9\.0 --clobber/)
-	assert.match(g[6], /delete-asset desktop-latest Namzu-Setup-0\.8\.3\.exe --yes/)
-	assert.equal(g.length, 8)
+	// The feed keeps only this version: both older installers and their blockmaps go, after every upload.
+	const dels = g.slice(6).sort()
+	assert.deepEqual(dels, [
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.3.exe --yes',
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.3.exe.blockmap --yes',
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.4.exe --yes',
+		'gh release delete-asset desktop-latest Namzu-Setup-0.8.4.exe.blockmap --yes',
+	])
+	assert.equal(g.length, 10)
 })
 test('desktop publish leaves an archive that is already on the feed alone, and needs one named for the release', async () => {
 	const w = desktopWorld({ feed: ['Namzu-Setup-0.8.4.exe', 'namzu-local-computer-2-abababababab.tar.zst', 'latest.yml'] })

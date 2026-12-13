@@ -645,45 +645,21 @@ jobs:
           fi
           gh release upload "$tag" --clobber "installer/Namzu-Setup-$VERSION.exe" versioned/SHA256SUMS
 
-      # Keep this version and the one before it (their blockmaps give the next update a small
-      # download); remove older ones so the release does not grow without bound.
-      - name: Remove installers older than the previous one
+      # The feed keeps only this version. Every new file and both feed files (latest.yml, latest.json)
+      # are uploaded above, so this is the first step that may delete: a failed upload stops the job
+      # before it and leaves the old files in place. The script names what this release does not use
+      # (older installers and blockmaps, older app archives and sums, Pal computer images other than the
+      # one this manifest names) and prints nothing if this version's files are not on the feed. The
+      # engine feed (kernel-latest) is not touched; it keeps its previous engine on purpose.
+      - name: Remove everything on the feed that this version does not use
         run: |
-          gh release view "$FEED_TAG" --json assets --jq '.assets[].name' \
-            | sed -n 's/^Namzu-Setup-\(.*\)\.exe$/\1/p' | sort -V -r | tail -n +3 \
-            | while read -r old; do
-                echo "Removing $old"
-                gh release delete-asset "$FEED_TAG" "Namzu-Setup-$old.exe" --yes
-                gh release delete-asset "$FEED_TAG" "Namzu-Setup-$old.exe.blockmap" --yes || true
-              done
-
-      # The layout's archives follow the installers: this version and the one before it stay (a client
-      # one version behind downloads the newest only, but a download in progress names the older).
-      - name: Remove app archives older than the previous one
-        run: |
-          gh release view "$FEED_TAG" --json assets --jq '.assets[].name' \
-            | sed -n 's/^Namzu-app-\(.*\)\.zip$/\1/p' | sort -V -r | tail -n +3 \
-            | while read -r old; do
-                echo "Removing archive $old"
-                gh release delete-asset "$FEED_TAG" "Namzu-app-$old.zip" --yes
-                gh release delete-asset "$FEED_TAG" "SHA256SUMS-$old" --yes || true
-              done
-
-      # An installer on the feed names one image archive, and an app a few versions behind still sets
-      # its Pal computer up from the archive ITS manifest names. So the six newest archives are kept
-      # (with their manifests), and the one this release's manifest names is never removed, however old
-      # its file is (an archive that was already on the feed keeps its original date).
-      - name: Remove Pal computer images no recent installer names
-        working-directory: pal-computer
-        run: |
-          keep="$(jq -r .file manifest.json)"
-          gh release view "$FEED_TAG" --json assets \
-            | jq -r --arg keep "$keep" '[.assets[] | select(.name | test("^namzu-local-computer-.*\\.tar\\.zst$"))] | sort_by(.createdAt) | reverse | .[6:][] | select(.name != $keep) | .name' \
-            | while read -r old; do
-                echo "Removing $old"
-                gh release delete-asset "$FEED_TAG" "$old" --yes
-                gh release delete-asset "$FEED_TAG" "${old%.tar.zst}.manifest.json" --yes || true
-              done
+          image="$(jq -r .file pal-computer/manifest.json)"
+          gh release view "$FEED_TAG" --json assets > "$RUNNER_TEMP/feed-assets.json"
+          node .github/scripts/prune-desktop-feed.mjs --assets "$RUNNER_TEMP/feed-assets.json" --version "$VERSION" --image "$image" > "$RUNNER_TEMP/feed-prune.txt"
+          while read -r old; do
+            echo "Removing $old"
+            gh release delete-asset "$FEED_TAG" "$old" --yes
+          done < "$RUNNER_TEMP/feed-prune.txt"
 
       # What the installer names must be downloadable from the feed: one byte, asked for with a Range
       # header the way the app asks. A 404 here fails the job instead of the first person to update.
