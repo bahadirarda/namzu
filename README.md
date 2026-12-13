@@ -1,18 +1,18 @@
 # Namzu
 
-**The all-in-one agent engine.**
+**The all-in-one agent engine: define the goal, not the plumbing.**
 
-**Define the goal, not the plumbing.**
+Apps, SDK and infrastructure in one, for running AI agents end to end.
 
-Apps, SDK and infrastructure in one: what a team needs to run AI agents, from the app to the sandbox.
+Namzu is an engine you embed in your code or run as an app, not a service you rent. Agents get their abilities from where they run, work until the job is done and pick up where they stopped.
 
-Namzu is an engine you embed in your code or run as an app, not a service you rent: agents get their abilities from where they run, work until the job is done and pick up where they stopped.
+A team lead can give each teammate a Pal with its own computer, split a project into parallel threads, schedule recurring work, and keep credentials in the system vault with every action behind a permission boundary.
 
 ![The Namzu terminal app fixes a failing test: it reads the file, edits it, runs npm test and reports that it passes.](.github/assets/terminal.png)
 
 ## Quickstart
 
-Terminal app (Node.js 22.13 or newer), two commands to the screen above:
+Try the terminal app (Node.js 22.13 or newer). Two commands get you the screen above:
 
 ```sh
 npm i -g @namzu/cli
