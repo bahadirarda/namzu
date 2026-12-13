@@ -309,11 +309,12 @@ export class WorkingPill {
 			.filter(([, entry]) => entry.computing)
 			.sort((a, b) => b[1].order - a[1].order)
 			.map(([sessionId]) => ({ sessionId, app: this.appFor(sessionId) }))
+			.filter((run) => run.app === YOUR_COMPUTER || !this.host.own(run.app))
 	}
 
 	/** Stops one conversation's computer use, the way the pill's Stop does. */
 	stopRun(sessionId: string): void {
-		if (this.active.get(sessionId)?.computing) this.stop(sessionId)
+		if (this.runs().some((run) => run.sessionId === sessionId)) this.stop(sessionId)
 	}
 
 	private tellRuns(): void {

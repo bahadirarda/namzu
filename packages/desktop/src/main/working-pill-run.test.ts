@@ -5,7 +5,7 @@ import type { ComputerRun } from './computer-stop-menu.js'
 import { type PillHost, RUN_GRACE_MS, WorkingPill } from './working-pill.js'
 
 /** A pill with a clock the test turns by hand. */
-function setup() {
+function setup(own: (app: string) => boolean = () => false) {
 	const runs: GlowRun[] = []
 	const lists: ComputerRun[][] = []
 	const stopped: string[] = []
@@ -18,7 +18,7 @@ function setup() {
 			stopped.push(id)
 		},
 		answer: () => undefined,
-		own: () => false,
+		own,
 		run: (state) => runs.push(state),
 		runs: (list) => lists.push(list),
 		setTimer: (fn, ms) => {
@@ -114,6 +114,19 @@ describe('the working pill lists the runs for the Stop entries', () => {
 		// A conversation that is not using the computer is not stopped from the menu.
 		pill.stopRun('s1')
 		expect(stopped).toEqual(['s1'])
+	})
+
+	it('does not list work inside Namzu itself, which has no pill either', () => {
+		const { pill, lists, stopped } = setup((app) => app === 'Namzu')
+		pill.observe(step('a'))
+		pill.observe({
+			kind: 'computer-frame',
+			sessionId: 's1',
+			frame: { app: 'Namzu' },
+		} as DesktopEvent)
+		expect(lists.at(-1)).toEqual([])
+		pill.stopRun('s1')
+		expect(stopped).toEqual([])
 	})
 
 	it('lists several conversations, the newest first', () => {
