@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util'
 import { resolveCapabilities } from '../capabilities/index.js'
 import type { AgentCapability } from '../capabilities/index.js'
+import type { CompactionConfig } from '../config/runtime.js'
 import type { PluginLifecycleManager } from '../plugin/lifecycle.js'
 import { PromptContributionRegistry } from '../prompt/contributions.js'
+import type { BackgroundJobRegistry } from '../runtime/jobs/registry.js'
 import { type QueryParams, drainQuery } from '../runtime/query/index.js'
 import type { ProjectInstructionContext } from '../runtime/query/project-instructions.js'
 import { resolveNamzuHome } from '../session/home.js'
@@ -11,6 +13,7 @@ import { InMemorySessionLog } from '../store/session-log/index.js'
 import type { Toolset } from '../toolsets/types.js'
 import type { AuthorizationGateConfig } from '../types/authorization/index.js'
 import type { InputGuardrailSpec, OutputGuardrailSpec } from '../types/guardrail/index.js'
+import type { ResumeHandler } from '../types/hitl/index.js'
 import type { ProjectId, SessionId, TenantId, TopicId } from '../types/ids/index.js'
 import type { Message } from '../types/message/index.js'
 import type {
@@ -162,12 +165,39 @@ export interface RunAgentOptions extends AgentIdentity {
 	/** Optional checkpoint store; omitted uses the resolved disk layout. */
 	checkpointStore?: QueryParams['checkpointStore']
 
-	/** Default 16 main-loop iterations; 0 disables the iteration guard. */
+	/**
+	 * Main-loop iterations before the turn stops with `max_iterations`.
+	 * Default: no cap (`0`), so a turn goes on until the model answers without
+	 * a tool call. Pass a number to bound it (the old default was 16).
+	 */
 	maxIterations?: number
-	/** Default 200,000 cumulative tokens; 0 is unlimited and still metered. */
+	/**
+	 * Cumulative tokens (prompt plus completion, summed over every model call)
+	 * before the turn stops with `token_budget`. Default 5,000,000; `0` is
+	 * unlimited and still metered.
+	 */
 	tokenBudget?: number
-	/** Default five minutes; 0 disables the turn deadline. */
+	/**
+	 * Wall-clock deadline for the turn. Default: none (`0`). Pass milliseconds
+	 * to bound it (the old default was 300,000).
+	 */
 	timeoutMs?: number
+	/**
+	 * Registry that backs `job`, `wait_for_job` and `bash run_in_background`.
+	 * Without one those tools refuse. Wins over a registry a capability supplies.
+	 */
+	backgroundJobs?: BackgroundJobRegistry
+	/** Owner of the turn's background jobs; see `QueryParams.backgroundJobOwner`. */
+	backgroundJobOwner?: string
+	/** Context compaction for the turn. Absent: none, unless a capability supplies it. */
+	compactionConfig?: CompactionConfig
+	/**
+	 * Who answers when a call goes to review. Absent: every review is approved,
+	 * unless a capability supplies a handler.
+	 */
+	resumeHandler?: ResumeHandler
+	/** Folders besides the working directory the file tools may reach. */
+	additionalDirectories?: readonly string[]
 	/** Maximum provider-stream silence; defaults to five minutes. `0` disables. */
 	streamIdleTimeoutMs?: number
 	/** Accumulated inline image/document bytes per provider request. `0` disables. */
@@ -294,6 +324,11 @@ const RUN_AGENT_OPTION_ROUTES = {
 	maxIterations: 'special',
 	tokenBudget: 'special',
 	timeoutMs: 'special',
+	backgroundJobs: 'special',
+	backgroundJobOwner: 'special',
+	compactionConfig: 'special',
+	resumeHandler: 'special',
+	additionalDirectories: 'special',
 	streamIdleTimeoutMs: 'turn',
 	maxRequestRichContentBytes: 'turn',
 	attachmentResolveTimeoutMs: 'query',
@@ -310,17 +345,25 @@ const RUN_AGENT_OPTION_ROUTES = {
 } as const satisfies RunAgentOptionRoutes
 
 /**
- * Defaults chosen to be safe rather than generous.
+ * Defaults for a turn that is meant to finish its work.
  *
- * A front door exists so a first turn works without a decision, and the cost of
- * that convenience is that nobody reads these numbers before their first
- * runaway loop. So: a budget that ends a stuck turn in seconds rather than
- * dollars, and an iteration cap that stops a tool-calling loop well before a
- * context window does. Every one is overridable and named on the option.
+ * An agent that stops after sixteen rounds or five minutes stops in the middle
+ * of the job, so neither an iteration cap nor a wall clock is applied unless the
+ * caller names one (`0` is how the kernel spells "no limit"). What does stay on
+ * is a token ceiling, because a loop that never converges costs money while
+ * nobody watches. The count is cumulative over every model call, each of which
+ * re-reads the context, so a ceiling in the low hundreds of thousands ends an
+ * ordinary tool-using job after a dozen rounds; five million leaves room for a
+ * long job with compaction on and still ends a runaway. The repeated-invalid-call
+ * guard and the budget nudges are part of the kernel and stay on.
+ *
+ * Before this default the numbers were 16 iterations, 200,000 tokens and 300,000
+ * ms. A caller that wants them back passes `maxIterations: 16`,
+ * `tokenBudget: 200_000`, `timeoutMs: 300_000`.
  */
-export const DEFAULT_MAX_ITERATIONS = 16
-export const DEFAULT_TOKEN_BUDGET = 200_000
-export const DEFAULT_TIMEOUT_MS = 300_000
+export const DEFAULT_MAX_ITERATIONS = 0
+export const DEFAULT_TOKEN_BUDGET = 5_000_000
+export const DEFAULT_TIMEOUT_MS = 0
 
 /**
  * Run an agent, without assembling a kernel by hand.
@@ -371,7 +414,7 @@ export async function runAgent(options: RunAgentOptions): Promise<RunAgentResult
 	) {
 		throw new Error('runAgent: verificationGate and authorizationGate must name the same policy.')
 	}
-	const authorizationGate = options.authorizationGate ?? options.verificationGate
+	const explicitGate = options.authorizationGate ?? options.verificationGate
 	const workingDirectory = options.workingDirectory ?? process.cwd()
 	const layout = await resolveLayout(options, workingDirectory)
 	const identity: Required<AgentIdentity> = {
@@ -392,6 +435,15 @@ export async function runAgent(options: RunAgentOptions): Promise<RunAgentResult
 			})
 		: undefined
 	const capabilitySettings = resolvedCapabilities?.modelSettings
+	const authorizationGate = explicitGate ?? resolvedCapabilities?.runtime.authorizationGate
+	const backgroundJobs = options.backgroundJobs ?? resolvedCapabilities?.runtime.backgroundJobs
+	const backgroundJobOwner =
+		options.backgroundJobOwner ?? resolvedCapabilities?.runtime.backgroundJobOwner
+	const compactionConfig =
+		options.compactionConfig ?? resolvedCapabilities?.runtime.compactionConfig
+	const resumeHandler = options.resumeHandler ?? resolvedCapabilities?.runtime.resumeHandler
+	const additionalDirectories =
+		options.additionalDirectories ?? resolvedCapabilities?.runtime.additionalDirectories
 	const promptContributions =
 		options.pluginManager || resolvedCapabilities ? new PromptContributionRegistry() : undefined
 	for (const contribution of options.pluginManager?.promptContributions ?? []) {
@@ -417,6 +469,11 @@ export async function runAgent(options: RunAgentOptions): Promise<RunAgentResult
 			provider: options.provider,
 			...pickRoutedOptions(options, RUN_AGENT_OPTION_ROUTES, 'query'),
 			...(authorizationGate ? { authorizationGate } : {}),
+			...(backgroundJobs ? { backgroundJobs } : {}),
+			...(backgroundJobOwner !== undefined ? { backgroundJobOwner } : {}),
+			...(compactionConfig ? { compactionConfig } : {}),
+			...(resumeHandler ? { resumeHandler } : {}),
+			...(additionalDirectories?.length ? { additionalDirectories } : {}),
 			...(layout.paths ? { paths: layout.paths } : {}),
 			toolsets: [
 				...(options.toolsets ?? []),

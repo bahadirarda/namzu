@@ -56,19 +56,19 @@ describe('a derived supervisor always has a budget and a clock', () => {
 		expect(config.timeoutMs).toBeGreaterThan(0)
 	})
 
-	it('uses the same defaults the SDK front door uses', async () => {
-		// Imported from the module that owns them rather than through the
-		// package entry: this file now lives inside that package, and a
-		// self-import resolves to the built `dist`, not to the source under
-		// test — which is how a stale build reads as a passing test.
-		const { DEFAULT_TIMEOUT_MS, DEFAULT_TOKEN_BUDGET } = await import('../../agents/runAgent.js')
+	it('keeps the bounded supervisor defaults, apart from the front door', async () => {
+		// `runAgent` lifted its time cap for one long turn; a supervisor that a
+		// manifest gives no budget keeps the five minutes and 200,000 tokens it
+		// always had, so deriving one is not a change of behaviour.
+		const { SUPERVISOR_DEFAULT_TIMEOUT_MS: timeout, SUPERVISOR_DEFAULT_TOKEN_BUDGET: tokens } =
+			await import('../derive-supervisor.js')
 		const { manifest } = await loadDirectory(tree(MINIMAL))
 		const { config } = deriveSupervisorOptions(manifest, { provider, agentManager })
 
-		// Two front doors that default differently is a difference nobody would
-		// find until a turn behaved unlike its sibling.
-		expect(config.tokenBudget).toBe(DEFAULT_TOKEN_BUDGET)
-		expect(config.timeoutMs).toBe(DEFAULT_TIMEOUT_MS)
+		expect(config.tokenBudget).toBe(tokens)
+		expect(config.timeoutMs).toBe(timeout)
+		expect(tokens).toBe(200_000)
+		expect(timeout).toBe(300_000)
 	})
 
 	it('still honours what agent.ts declares', async () => {

@@ -72,8 +72,14 @@ export type {
 	Capability,
 	CapabilityModelSettings,
 	CapabilityRunContext,
+	CapabilityRuntime,
 	DynamicCapability,
 } from './capabilities/index.js'
+export type {
+	LocalMachineCapability,
+	LocalMachineOptions,
+	LocalMachineQuestion,
+} from './capabilities/local-machine.js'
 export type * from './types/permission/index.js'
 export type * from './types/errors/index.js'
 export type * from './types/provider/index.js'

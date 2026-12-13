@@ -1,7 +1,11 @@
+import type { CompactionConfig } from '../config/runtime.js'
 import { PromptContributionRegistry } from '../prompt/contributions.js'
 import type { PromptContribution } from '../prompt/contributions.js'
+import type { BackgroundJobRegistry } from '../runtime/jobs/registry.js'
 import type { Toolset } from '../toolsets/types.js'
+import type { AuthorizationGateConfig } from '../types/authorization/index.js'
 import type { InputGuardrailSpec, OutputGuardrailSpec } from '../types/guardrail/index.js'
+import type { ResumeHandler } from '../types/hitl/index.js'
 import type { ProjectId, SessionId, TenantId, TopicId } from '../types/ids/index.js'
 import type { Message } from '../types/message/index.js'
 import type { ReasoningEffort, ThinkingConfig } from '../types/provider/index.js'
@@ -10,6 +14,27 @@ export interface CapabilityModelSettings {
 	readonly temperature?: number
 	readonly thinking?: ThinkingConfig
 	readonly effort?: ReasoningEffort
+}
+
+/**
+ * What a capability can set on the turn itself rather than on the model's
+ * view of it. At most one capability may supply each field (a second is
+ * refused, since two registries or two gates cannot both be the turn's), and a
+ * `runAgent` option of the same name wins over it.
+ */
+export interface CapabilityRuntime {
+	/** Backs `job`, `wait_for_job` and `bash run_in_background`. */
+	readonly backgroundJobs?: BackgroundJobRegistry
+	/** Whose jobs they are; a session id keeps them alive across turns. */
+	readonly backgroundJobOwner?: string
+	/** Context compaction for the turn. */
+	readonly compactionConfig?: CompactionConfig
+	/** Operator policy for tool calls. */
+	readonly authorizationGate?: AuthorizationGateConfig
+	/** Who answers a call that goes to review. */
+	readonly resumeHandler?: ResumeHandler
+	/** Folders besides the working directory the file tools may reach. */
+	readonly additionalDirectories?: readonly string[]
 }
 
 /** Host-authored behavior assembled for one agent invocation. */
@@ -23,6 +48,8 @@ export interface Capability {
 	readonly outputGuardrails?: readonly OutputGuardrailSpec[]
 	/** Later capabilities override earlier ones; explicit run options win. */
 	readonly modelSettings?: CapabilityModelSettings
+	/** Turn-level wiring: jobs, compaction, the permission gate. */
+	readonly runtime?: CapabilityRuntime
 }
 
 export interface CapabilityRunContext {
@@ -66,6 +93,7 @@ export function defineCapability(value: Capability): Capability {
 			? { outputGuardrails: Object.freeze([...value.outputGuardrails]) }
 			: {}),
 		...(value.modelSettings ? { modelSettings: Object.freeze({ ...value.modelSettings }) } : {}),
+		...(value.runtime ? { runtime: Object.freeze({ ...value.runtime }) } : {}),
 	})
 }
 
@@ -84,6 +112,7 @@ export interface ResolvedCapabilities {
 	readonly modelSettings: CapabilityModelSettings
 	readonly inputGuardrails: readonly InputGuardrailSpec[]
 	readonly outputGuardrails: readonly OutputGuardrailSpec[]
+	readonly runtime: CapabilityRuntime
 }
 
 async function resolveForRun(
@@ -120,6 +149,7 @@ export async function resolveCapabilities(
 	const inputGuardrails: InputGuardrailSpec[] = []
 	const outputGuardrails: OutputGuardrailSpec[] = []
 	let modelSettings: CapabilityModelSettings = {}
+	const runtime: { -readonly [K in keyof CapabilityRuntime]: CapabilityRuntime[K] } = {}
 
 	for (const entry of capabilities) {
 		context.signal?.throwIfAborted()
@@ -152,6 +182,23 @@ export async function resolveCapabilities(
 		inputGuardrails.push(...(capability.inputGuardrails ?? []))
 		outputGuardrails.push(...(capability.outputGuardrails ?? []))
 		modelSettings = { ...modelSettings, ...capability.modelSettings }
+		for (const key of Object.keys(capability.runtime ?? {}) as (keyof CapabilityRuntime)[]) {
+			const value = capability.runtime?.[key]
+			if (value === undefined) continue
+			if (runtime[key] !== undefined) {
+				throw new Error(
+					`Capability "${capability.id}" sets runtime.${key}, which an earlier capability already set.`,
+				)
+			}
+			;(runtime as Record<string, unknown>)[key] = value
+		}
 	}
-	return { toolsets, promptContributions, modelSettings, inputGuardrails, outputGuardrails }
+	return {
+		toolsets,
+		promptContributions,
+		modelSettings,
+		inputGuardrails,
+		outputGuardrails,
+		runtime,
+	}
 }
