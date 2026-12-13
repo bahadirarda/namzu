@@ -12,9 +12,7 @@ Namzu is the whole agent stack in one repository: the engine, the infrastructure
 
 ## Quickstart
 
-Terminal app (Node.js 22.13 or newer):
-
-Two commands to the screen above:
+Terminal app (Node.js 22.13 or newer), two commands to the screen above:
 
 ```sh
 npm i -g @namzu/cli

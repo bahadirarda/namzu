@@ -1,6 +1,6 @@
 # Conformance vectors
 
-A vector set records what one module of the kernel answers for a fixed list of inputs, in a form that does not depend on TypeScript. A second implementation of the module, in any language, is held to the same answers by running its own code over the same file. The TypeScript implementation is the source of truth: the file is generated from it, never written by hand.
+A vector set records what one module of the engine answers for a fixed list of inputs, in a form that does not depend on TypeScript. A second implementation of the module, in any language, is held to the same answers by running its own code over the same file. The TypeScript implementation is the source of truth: the file is generated from it, never written by hand.
 
 This folder is not a workspace package. It holds data and this page; the generator is a script and the drift test is in the SDK suite.
 
