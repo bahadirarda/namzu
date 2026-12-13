@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@10.33.0",
-  "description": "The Namzu agent engine: the whole agent stack in one repository, with a TypeScript SDK, a terminal app and optional capability packages.",
+  "description": "The all-in-one agent engine: apps, SDK and infrastructure to run AI agents end to end.",
   "keywords": [
     "agent",
     "ai-agent",
