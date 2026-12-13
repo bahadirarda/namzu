@@ -17,7 +17,7 @@ Or with the install script:
 curl -fsSL https://raw.githubusercontent.com/bahadirarda/namzu/main/install.sh | sh
 ```
 
-Desktop app (Windows): download the installer from the [releases page](https://github.com/bahadirarda/namzu/releases/tag/desktop-latest).
+Desktop app (Windows): download the installer from the [releases page](https://github.com/bahadirarda/namzu/releases/latest).
 
 SDK:
 

@@ -459,7 +459,7 @@ jobs:
           if-no-files-found: warn
 
   publish:
-    name: Publish to the rolling release
+    name: Publish the feed and the versioned release
     needs: [image, stage, package, install-smoke]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
@@ -540,8 +540,8 @@ jobs:
         run: |
           gh release view "$FEED_TAG" >/dev/null 2>&1 || gh release create "$FEED_TAG" \
             --prerelease --latest=false \
-            --title "Namzu Desktop" \
-            --notes "Update feed read by the installed Namzu Desktop app. It holds the newest installer and the one before it; do not delete this release."
+            --title "Desktop update feed" \
+            --notes "Update feed read by the installed Namzu Desktop app, not for manual download. To install Namzu Desktop, get the newest installer from https://github.com/${GITHUB_REPOSITORY}/releases/latest. Do not delete this release."
 
       # A version is never reused: replacing the bytes under a number people already run would make
       # their sha512 check fail, so a second upload of the same version stops here.
@@ -610,10 +610,28 @@ jobs:
           gh release upload "$FEED_TAG" --clobber layout/latest.json
           gh release upload "$FEED_TAG" --clobber installer/latest.yml
 
-      - name: Name the release and set its notes
+      # The feed stays a pre-release and is never Latest: the page people open is the versioned release
+      # below. Its body only says what the feed is.
+      - name: Name the feed and say what it is
         run: |
-          gh release edit "$FEED_TAG" --title "Namzu Desktop $VERSION" \
-            --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release edit "$FEED_TAG" --title "Desktop update feed" --prerelease --latest=false \
+            --notes "Update feed read by the installed Namzu Desktop app, not for manual download. To install Namzu Desktop, get the newest installer from https://github.com/${GITHUB_REPOSITORY}/releases/latest. Do not delete this release."
+
+      # The release people download from: tag desktop-v<version> on the commit being released, titled
+      # for the version, marked Latest, holding the setup file and its checksum only. A re-run edits
+      # the release and replaces the two assets.
+      - name: Publish the versioned release
+        run: |
+          tag="desktop-v$VERSION"
+          mkdir -p versioned
+          (cd installer && sha256sum "Namzu-Setup-$VERSION.exe") > versioned/SHA256SUMS
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "Namzu Desktop v$VERSION" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Namzu Desktop v$VERSION" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+          fi
+          gh release upload "$tag" --clobber "installer/Namzu-Setup-$VERSION.exe" versioned/SHA256SUMS
 
       # Keep this version and the one before it (their blockmaps give the next update a small
       # download); remove older ones so the release does not grow without bound.

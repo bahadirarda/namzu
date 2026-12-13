@@ -534,7 +534,7 @@ export async function releaseLocal(flags, deps) {
 		].join('\n'),
 	)
 	deps.log(`release note: ${notePath}`)
-	deps.log('GitHub Releases are not created by this command; fill them with `node .github/scripts/backfill-github-releases.mjs` when gh can write.')
+	deps.log('GitHub Releases are not created by this command; the Release workflow makes cli-v<version> when it publishes.')
 	return { published: toPublish, tags, notePath }
 }
 
@@ -673,9 +673,9 @@ export function desktopPublish(flags, deps) {
 					'--prerelease',
 					'--latest=false',
 					'--title',
-					'Namzu Desktop',
+					'Desktop update feed',
 					'--notes',
-					'Update feed read by the installed Namzu Desktop app. It holds the newest installer and the one before it; do not delete this release.',
+					'Update feed read by the installed Namzu Desktop app, not for manual download. To install Namzu Desktop, get the newest installer from https://github.com/bahadirarda/namzu/releases/latest. Do not delete this release.',
 				],
 				'creating the release',
 				{ env },
@@ -710,7 +710,7 @@ export function desktopPublish(flags, deps) {
 		...(imageOnFeed ? [] : [['upload', FEED_TAG, imageFile]]),
 		['upload', FEED_TAG, join(dir, exe), join(dir, `${exe}.blockmap`)],
 		['upload', FEED_TAG, '--clobber', join(dir, 'latest.yml')],
-		['edit', FEED_TAG, '--title', `Namzu Desktop ${version}`, '--notes-file', notes],
+		['edit', FEED_TAG, '--title', 'Desktop update feed', '--prerelease', '--latest=false'],
 	]
 	const olds = installerVersions([...assets, exe]).slice(2)
 	if (dry) {
@@ -720,6 +720,22 @@ export function desktopPublish(flags, deps) {
 		return { dryRun: true, previous, steps, olds }
 	}
 	for (const s of steps) must(deps, 'gh', ['release', ...s], `gh release ${s[0]}`, { env })
+	// The release people download from: desktop-v<version>, Latest, the setup file and its checksum only.
+	const tag = `desktop-v${version}`
+	const sums = join(deps.root, '.release', `SHA256SUMS-${version}`)
+	deps.writeFile(sums, `${deps.sha256(join(dir, exe))}  ${exe}\n`)
+	const title = `Namzu Desktop v${version}`
+	if (deps.run('gh', ['release', 'view', tag], { env }).status === 0)
+		must(deps, 'gh', ['release', 'edit', tag, '--title', title, '--notes-file', notes, '--latest'], `gh release edit ${tag}`, { env })
+	else
+		must(
+			deps,
+			'gh',
+			['release', 'create', tag, '--target', must(deps, 'git', ['rev-parse', 'HEAD'], 'reading HEAD').trim(), '--title', title, '--notes-file', notes, '--latest'],
+			`gh release create ${tag}`,
+			{ env },
+		)
+	must(deps, 'gh', ['release', 'upload', tag, '--clobber', join(dir, exe), sums], `gh release upload ${tag}`, { env })
 	for (const o of olds) {
 		must(deps, 'gh', ['release', 'delete-asset', FEED_TAG, `Namzu-Setup-${o}.exe`, '--yes'], `removing ${o}`, { env })
 		deps.run('gh', ['release', 'delete-asset', FEED_TAG, `Namzu-Setup-${o}.exe.blockmap`, '--yes'], { env })
@@ -844,6 +860,7 @@ export function realDeps(root) {
 		exists: (p) => existsSync(p),
 		readDir: (p) => readdirSync(p),
 		sha512: (p) => createHash('sha512').update(readFileSync(p)).digest('base64'),
+		sha256: (p) => createHash('sha256').update(readFileSync(p)).digest('hex'),
 		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 		now: () => new Date(),
 		log: (m) => console.log(m),
