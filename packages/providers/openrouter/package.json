@@ -1,7 +1,17 @@
 {
   "name": "@namzu/openrouter",
   "version": "4.0.3",
-  "description": "OpenRouter LLM provider for @namzu/sdk. Access to 200+ models (Claude, GPT-4, Llama, Mixtral) via OpenRouter's unified API.",
+  "description": "OpenRouter model driver for the Namzu agent engine. Access to 200+ models (Claude, GPT-4, Llama, Mixtral) via OpenRouter's unified API.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "openrouter"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

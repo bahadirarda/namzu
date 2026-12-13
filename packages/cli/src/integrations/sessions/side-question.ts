@@ -31,7 +31,7 @@ export const SIDE_QUESTION_TIMEOUT_MS = 45_000
 
 /** The instruction for each side-chat request. */
 export const SIDE_QUESTION_INSTRUCTION = [
-	'A person working with Namzu, an AI kernel, asks a question in a temporary side chat while the main conversation goes on. Answer it in a few plain sentences.',
+	'A person working with Namzu, an agent engine, asks a question in a temporary side chat while the main conversation goes on. Answer it in a few plain sentences.',
 	'The main conversation excerpt is inside <conversation> tags, earlier side-chat messages are inside <side-chat> tags, and the latest question is inside <question> tags. Use both excerpts and general knowledge.',
 	'You have no tools here, so nothing can be read, run or searched. When the answer needs that, say it cannot be checked from a side question and suggest asking in the main conversation.',
 	'Answer the latest question and offer no actions. When you do not know, say so.',

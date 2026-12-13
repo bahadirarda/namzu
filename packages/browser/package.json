@@ -1,7 +1,18 @@
 {
   "name": "@namzu/browser",
   "version": "3.5.0",
-  "description": "Playwright-based browser host for @namzu/sdk: accessibility snapshots with element refs, a host-side site policy checked after every navigation, sign-in and CAPTCHA detection that hands the page to a person, and persistent profiles.",
+  "description": "Playwright-based browser host for the Namzu agent engine: accessibility snapshots with element refs, a host-side site policy checked after every navigation, sign-in and CAPTCHA detection that hands the page to a person, and persistent profiles.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "browser",
+    "playwright",
+    "browser-automation"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

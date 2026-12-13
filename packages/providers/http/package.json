@@ -1,7 +1,18 @@
 {
   "name": "@namzu/http",
   "version": "6.3.1",
-  "description": "LLM provider for HTTP endpoints that implement the Chat Completions or Messages dialect.",
+  "description": "Model driver for the Namzu agent engine over HTTP endpoints that implement the Chat Completions or Messages dialect.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "http",
+    "openai-compatible"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

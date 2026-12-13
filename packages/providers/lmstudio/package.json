@@ -1,7 +1,18 @@
 {
   "name": "@namzu/lmstudio",
   "version": "2.3.2",
-  "description": "LM Studio LLM provider for @namzu/sdk via the official @lmstudio/sdk. Local GUI-based model management, chat and streaming (no tool use).",
+  "description": "LM Studio model driver for the Namzu agent engine via the official @lmstudio/sdk. Local GUI-based model management, chat and streaming (no tool use).",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "lmstudio",
+    "local-models"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

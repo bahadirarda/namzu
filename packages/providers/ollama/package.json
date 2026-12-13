@@ -1,7 +1,18 @@
 {
   "name": "@namzu/ollama",
   "version": "2.4.1",
-  "description": "Ollama LLM provider for @namzu/sdk. Local-first LLM support — run Llama, Mistral, Phi, and 100+ open models on your own hardware.",
+  "description": "Ollama model driver for the Namzu agent engine. Local-first: run Llama, Mistral, Phi and 100+ open models on your own hardware.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "ollama",
+    "local-models"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

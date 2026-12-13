@@ -22,7 +22,7 @@ const GRADE_TOKENS = 300
 
 const ANSWER_SYSTEM = (guidance: string | null) =>
 	[
-		'You are Namzu, an AI kernel, working in a software project. Answer the request the way you would in a real conversation, briefly and directly.',
+		'You are Namzu, an agent engine, working in a software project. Answer the request the way you would in a real conversation, briefly and directly.',
 		...(guidance
 			? [
 					'The project has this guidance, learned from earlier conversations. Apply it where it fits.',

@@ -1,6 +1,6 @@
 # @namzu/sdk
 
-The Namzu SDK is an AI agent kernel for TypeScript. It runs an agent as supervised turns of a session, with an identity, a token budget, a permission gate, scheduled tool calls and a durable session log. It renders no UI, hosts no service and has no preferred model vendor.
+The Namzu SDK is the agent engine for TypeScript. It runs an agent as supervised turns of a session, with an identity, a token budget, a permission gate, scheduled tool calls and a durable session log. It renders no UI, hosts no service and has no preferred model vendor.
 
 ## Install
 

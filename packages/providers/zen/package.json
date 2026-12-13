@@ -1,7 +1,17 @@
 {
   "name": "@namzu/zen",
   "version": "6.0.0",
-  "description": "Zen and Go model provider for the Namzu agent kernel, with native protocol routing and conversation attribution.",
+  "description": "Zen and Go model driver for the Namzu agent engine, with native protocol routing and conversation attribution.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "zen"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

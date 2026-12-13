@@ -1,7 +1,17 @@
 {
   "name": "@namzu/evals",
   "version": "1.3.1",
-  "description": "Namzu's own behaviour and security suites, runnable with `namzu eval` against an installed kernel.",
+  "description": "Namzu's own behaviour and security suites, runnable with `namzu eval` against an installed agent engine.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "evals",
+    "benchmarks"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

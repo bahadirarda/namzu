@@ -1,7 +1,17 @@
 {
   "name": "@namzu/openai",
   "version": "5.0.3",
-  "description": "OpenAI API-key and ChatGPT subscription providers for @namzu/sdk, with streaming and tool use.",
+  "description": "OpenAI API-key and ChatGPT subscription model drivers for the Namzu agent engine, with streaming and tool use.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "openai"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

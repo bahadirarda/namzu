@@ -1,7 +1,17 @@
 {
 	"name": "@namzu/analysis",
 	"version": "0.2.3",
-	"description": "Native, paged semantic index of JavaScript and TypeScript for @namzu/sdk. Answers \"which function holds this string, what is its source, who calls it\" with cited, evidence-carrying results, built on oxc-parser and node:sqlite.",
+	"description": "Native, paged semantic index of JavaScript and TypeScript for the Namzu agent engine. Answers \"which function holds this string, what is its source, who calls it\" with cited, evidence-carrying results, built on oxc-parser and node:sqlite.",
+	"keywords": [
+		"agent",
+		"ai-agent",
+		"agent-engine",
+		"llm",
+		"typescript",
+		"namzu",
+		"code-index",
+		"code-search"
+	],
 	"license": "FSL-1.1-MIT",
 	"engines": {
 		"node": ">=22.13.0"
