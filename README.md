@@ -2,15 +2,19 @@
 
 An operating system for AI agents.
 
-**Define the goal, not the plumbing: an agent gets its abilities from where it runs, works until the job is done, and picks up where it stopped.**
+**Define the goal, not the plumbing.**
 
-Namzu is three layers in one repository: a TypeScript kernel that runs agents, the infrastructure around it (model drivers, sandboxes, browser and screen control, evals, traces), and two apps built on top. Like an operating system, the kernel gives a program what its host declares: the host attaches the tools, instructions and guardrails, and the agent runs its own loop (model call, tool calls, repeat) inside budgets for iterations, tokens and time. Each run writes a checkpoint, so a stopped run resumes instead of starting over.
+Agents get their abilities from where they run, work until the job is done, and pick up where they stopped.
 
-![The Namzu terminal app fixing a failing test: it reads the file, edits it, runs the tests and reports](.github/assets/terminal.png)
+Namzu is a TypeScript kernel that runs agents, the infrastructure around it (model drivers, sandboxes, browser and screen control, evals, traces) and two apps built on top. Everything is released from this one repository.
+
+![The Namzu terminal app fixes a failing test: it reads the file, edits it, runs npm test and reports that it passes.](.github/assets/terminal.png)
 
 ## Quickstart
 
 Terminal app (Node.js 22.13 or newer):
+
+Two commands to the screen above:
 
 ```sh
 npm i -g @namzu/cli
@@ -46,7 +50,7 @@ console.log(output) // Done.
 await machine.close() // stops any background jobs
 ```
 
-The mock provider replays the text you give it, so this shows the wiring, not a real task. A bare `runAgent` offers the model no tools; a capability is how the host attaches them. `localMachineCapability` refuses file changes outside the working directory, refuses destructive shell commands, and sends installs, network tools (`curl`, `ssh`, `git push`), inline code (`python -c`, `node -e`) and other commands it cannot classify to an `ask` callback (refused when there is none). It reads command lines; a script the agent runs can still do what its code does, so it is not an OS sandbox.
+The mock provider replays the text you give it, so this shows the wiring, not a real task. A bare `runAgent` offers the model no tools; a capability is how the host attaches them.
 
 ## What's inside
 
@@ -65,14 +69,15 @@ The mock provider replays the text you give it, so this shows the wiring, not a 
 - **Until the work is done.** The loop continues until the model answers without a tool call or a limit stops it. Making the same invalid tool call repeatedly ends the turn with a plain error.
 - **Inside budgets.** `runAgent` has no iteration cap and no deadline unless you set `maxIterations` or `timeoutMs`, and a ceiling of 5,000,000 tokens across all model calls (`tokenBudget`, `0` removes it). Near a limit the model is told how much is left. The terminal app has no such cap by default; set `limits.*` in its config, or `--max-budget-usd` on `namzu exec`.
 - **Picks up where it stopped.** Every `runAgent` run writes a checkpoint, a lease and a session log under your Namzu home, and `resumeSession` reloads them with elapsed time carried over. In the terminal app, `-c` continues the latest conversation in a folder and `-r` picks one.
-- **Hosts decide the abilities.** Tools, instructions and guardrails come from capabilities the host attaches. The terminal app ships with file, shell, search, web, memory and sub-agent tools already on; `localMachineCapability` is the SDK's equivalent for your own host.
+- **Hosts decide the abilities.** Like an operating system, the kernel gives a program what its host declares: tools, instructions and guardrails come from capabilities the host attaches. The terminal app ships with file, shell, search, web, memory and sub-agent tools already on; `localMachineCapability` is the SDK's equivalent for your own host.
+- **Permissions.** `localMachineCapability` refuses file changes outside the working directory, refuses destructive shell commands, and sends installs, network tools (`curl`, `ssh`, `git push`), inline code (`python -c`, `node -e`) and other commands it cannot classify to an `ask` callback (refused when there is none). It reads command lines; a script the agent runs can still do what its code does, so it is not an OS sandbox.
 - **Long sessions stay in the window.** The terminal app and `localMachineCapability` compact context as a conversation nears the model's window; background jobs are owned by the session, so they outlive a turn.
 
 ## Apps
 
 **Terminal.** `namzu` opens an interactive session; `namzu exec` runs one task and exits; `namzu acp` serves editors over ACP; `namzu schedule` runs jobs while the terminal is closed. Windows, macOS and Linux.
 
-**Desktop.** A windowed app on the same kernel, with sessions, a browser pane and computer use. Windows (x64): get the installer from the [releases page](https://github.com/bahadirarda/namzu/releases/tag/desktop-latest).
+**Desktop.** A windowed app on the same kernel, with sessions, a browser pane and computer use. Windows (x64): get the installer from the [releases page](https://github.com/bahadirarda/namzu/releases/latest).
 
 ## Packages
 
