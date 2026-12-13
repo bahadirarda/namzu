@@ -396,6 +396,34 @@ export function historySeenBy(request, text) {
 }
 
 /**
+ * Starts watching the page for text that matches `pattern` and returns a function that resolves once it has
+ * been on screen. A notice (a toast) lives a few seconds; a check that looks for it on a poll can miss it on
+ * a slow machine, so the page itself reports the moment it shows up. Call it before the action that causes it.
+ */
+export async function watchText(page, pattern) {
+	const key = `watch${Math.random().toString(36).slice(2)}`;
+	await page.evaluate(
+		([name, source, flags]) => {
+			const re = new RegExp(source, flags);
+			window.__watched ??= {};
+			window.__watched[name] = new Promise((done) => {
+				const look = () => {
+					if (re.test(document.body.innerText)) {
+						observer.disconnect();
+						done(true);
+					}
+				};
+				const observer = new MutationObserver(look);
+				observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+				look();
+			});
+		},
+		[key, pattern.source, pattern.flags],
+	);
+	return () => page.evaluate((name) => window.__watched[name], key);
+}
+
+/**
  * The model popup keeps the engine, where it runs and the provider filter behind its "More" row.
  * Opens that view (the popup must already be open on its model list).
  */

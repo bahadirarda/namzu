@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONVERSATION_ITEM, addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send } from "./harness.mjs";
+import { CONVERSATION_ITEM, addExistingFolder, createWorld, dispose, expect, launch, openProject, picture, pictureDir, relaunch, send, watchText } from "./harness.mjs";
 
 const T = 60000;
 const shots = pictureDir(process.env.NAMZU_MOVE_SHOTS, "e2e-pictures/move-to-project");
@@ -88,8 +88,9 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await audit(w, "confirmation at 1280");
 		await picture(page, { path: join(shots, "3-confirmation-1280.png") });
 		await dialog.getByRole("checkbox", { name: "Don’t ask again" }).check();
+		const movedOne = await watchText(page, /Moved to second-folder\./);
 		await dialog.getByRole("button", { name: "Move", exact: true }).click();
-		await expect(page.getByText("Moved to second-folder.")).toBeVisible({ timeout: T });
+		await movedOne();
 		await picture(page, { path: join(shots, "4-moved-notice-1280.png") });
 		await expect(second.locator(CONVERSATION_ITEM)).toHaveCount(2, { timeout: T });
 		await expect(rowIn(second, "alpha chat")).toHaveCount(1);
@@ -110,8 +111,9 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await expect(dialog).toBeVisible();
 		await expect(dialog.getByText("Choose one project for all of them.")).toBeVisible();
 		await picture(page, { path: join(shots, "6-picker-several-1280.png") });
+		const movedTwo = await watchText(page, /2 conversations moved to second-folder\./);
 		await dialog.getByRole("button", { name: "second-folder" }).click();
-		await expect(page.getByText("2 conversations moved to second-folder.")).toBeVisible({ timeout: T });
+		await movedTwo();
 		await expect(dialog).toHaveCount(0);
 		await expect(second.locator(CONVERSATION_ITEM)).toHaveCount(4, { timeout: T });
 		await picture(page, { path: join(shots, "7-moved-several-1280.png") });
@@ -133,8 +135,9 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		await expect(dialog).toBeVisible();
 		const targets = dialog.getByRole("list", { name: "Available projects" });
 		await picture(page, { path: join(shots, "9-picker-mixed-1280.png") });
+		const partial = await watchText(page, /Moved to .+\. 1 conversation could not be moved\. You can try again\./);
 		await targets.getByRole("button").filter({ hasNotText: "second-folder" }).first().click();
-		await expect(page.getByText(/Moved to .+\. 1 conversation could not be moved\. You can try again\./)).toBeVisible({ timeout: T });
+		await partial();
 		await picture(page, { path: join(shots, "10-partial-notice-1280.png") });
 		await expect(running).toHaveCount(1);
 		w.model.release("slow");
@@ -153,8 +156,9 @@ test("Move to project: one, several, a running reply, and a restart", { timeout:
 		// "Don’t work in a project" moves it to a chat of its own.
 		await rowIn(page, "gamma chat").locator(".sidebar-conversation-button").click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Move to project…" }).click();
+		const movedOut = await watchText(page, /Moved to No project\./);
 		await dialog.getByRole("button", { name: "Don’t work in a project" }).click();
-		await expect(page.getByText("Moved to No project.", { exact: true })).toBeVisible({ timeout: T });
+		await movedOut();
 		await expect(dialog).toHaveCount(0);
 		await expect(rowIn(page.locator("[data-project-group]").filter({ hasText: "second-folder" }), "gamma chat")).toHaveCount(0, { timeout: T });
 		await picture(page, { path: join(shots, "12-moved-no-project-900.png") });

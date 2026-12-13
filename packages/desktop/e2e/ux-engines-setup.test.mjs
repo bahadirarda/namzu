@@ -82,7 +82,9 @@ const install = (dir, name, source) => {
 
 const picker = (w) => w.page.getByRole("button", { name: /gpt-e2e-1|gpt-e2e-0/ }).first();
 const popup = (w) => w.page.locator(".model-picker-popup");
-const width = async (w) => Math.round((await popup(w).boundingBox()).width);
+// The layout width, not the painted one: the popup eases in with a small scale, and a box measured on the
+// way (a slow machine shows that for longer) is a few pixels narrower than the popup is.
+const width = (w) => popup(w).evaluate((node) => node.offsetWidth);
 // The popup resizes with a short transition when its step changes, so its width is read until it holds.
 const sameWidth = (w, expected, message) =>
 	expect.poll(async () => Math.abs((await width(w)) - expected), { message }).toBeLessThanOrEqual(4);
