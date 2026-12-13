@@ -247,6 +247,15 @@ export function overviewStarters(folderless: boolean): readonly [string, string,
 		: ['Explore this project', 'Review a change', 'Plan a task']
 }
 
+/**
+ * The text a starter puts in the composer. A starter that is already a question goes in as it is, so
+ * the engine receives the plain question and nothing else; a task starter ends its sentence and leaves
+ * room for the person to say what it is about.
+ */
+export function starterDraft(label: string): string {
+	return label.endsWith('?') ? label : `${label}. `
+}
+
 /** What a click on the Overview row says when the project's engine will not connect. */
 export function overviewNotReadyText(): string {
 	return 'Namzu is not connected to this project. Reconnect it, then open it again.'

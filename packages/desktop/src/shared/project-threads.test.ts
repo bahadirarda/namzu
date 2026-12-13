@@ -8,6 +8,7 @@ import {
 	overviewOpensWithTurn,
 	projectWelcome,
 	runningThreads,
+	starterDraft,
 	threadRows,
 	threadsIn,
 	tokenWords,
@@ -197,5 +198,15 @@ describe('the first message of a project chat', () => {
 		expect(overviewOpensWithTurn('project')).toBe(false)
 		expect(overviewOpensWithTurn('folder')).toBe(true)
 		expect(overviewOpensWithTurn(undefined)).toBe(true)
+	})
+})
+
+describe('starterDraft', () => {
+	it('sends a question starter as the plain question, with no text added', () => {
+		expect(starterDraft('What can you do?')).toBe('What can you do?')
+	})
+
+	it('ends a task starter with a full stop and a space for what comes next', () => {
+		expect(starterDraft('Plan a task')).toBe('Plan a task. ')
 	})
 })

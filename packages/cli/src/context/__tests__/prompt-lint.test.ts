@@ -31,6 +31,7 @@ import {
 	NAMZU_DELEGATION_DOCTRINE,
 	NAMZU_PLAN_FILE_DOCTRINE,
 	NAMZU_PLAN_MODE_DOCTRINE,
+	NAMZU_TALKING_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE,
 } from '../doctrine.js'
 import { type EnvironmentFacts, composeEnvironmentPrompt } from '../environment.js'
@@ -120,13 +121,15 @@ function environments(): readonly string[] {
 // 16,050: the rule to load a listed tool as the next step when it matches added about 150 to the earlier 15,900 (which the rule to wait for an event and never cap a wait for a person had raised by about 360 from 15,500).
 // 16,700: the three git habits (hooks and signing, files staged by name, multi-line text on standard input) added about 610 to the earlier 16,050.
 // 16,750: the reporting rules asking for the failing line and `path:line` only when the person asks about code added about 50.
-const MAIN_CEILING = 16_750
+// 17,650: the identity naming what the person gets and the talking block added about 850.
+const MAIN_CEILING = 17_650
 
 const join = (parts: readonly string[]): string => parts.join('\n\n')
 
 function assembled(): ReadonlyArray<readonly [string, string]> {
 	const common = [
 		NAMZU_IDENTITY,
+		NAMZU_TALKING_DOCTRINE,
 		NAMZU_WORKING_DOCTRINE,
 		NAMZU_DELEGATION_DOCTRINE,
 		CONVERSATION_EVIDENCE_GUIDANCE,
@@ -298,17 +301,18 @@ describe('the assembled prompts', () => {
 		// A lean main prompt is part of how many requests a task costs. The pieces a
 		// default interactive session sends before the environment block (identity,
 		// working rules, delegation, where files go, memory, deferred-tool
-		// guidance) stay under about 13,650 characters (the reporting rules now ask for the failing line and `path:line` only when the person asks about code, which added about 50; the file-name rule in the person's language added about 25; the standing safety text added about 730: data-not-instructions, least destructive route and purchase confirmation, one question before a large fan-out, `gh`, and the memory limits; the stop-work line added about 270; the no-documentation-files, project naming, file list and real-output rules added about 400; the line that a question about your own answer is answered from it added about 130; the placement rule for files that are not the work added about 450 to the earlier 9,600, and the rule to answer about the work and not recite the setting about 350 more; the rule to wait for an event and never cap a wait for a person added about 360; the remember and forget in the same turn rules added about 180; the rule to load a listed tool as the next step when it matches added about 150; the three git habits (hooks and signing, files staged by name, multi-line text on standard input) added about 640); the environment block is measured
+		// guidance) stay under about 14,700 characters (the reporting rules now ask for the failing line and `path:line` only when the person asks about code, which added about 50; the file-name rule in the person's language added about 25; the standing safety text added about 730: data-not-instructions, least destructive route and purchase confirmation, one question before a large fan-out, `gh`, and the memory limits; the stop-work line added about 270; the no-documentation-files, project naming, file list and real-output rules added about 400; the line that a question about your own answer is answered from it added about 130; the placement rule for files that are not the work added about 450 to the earlier 9,600, and the rule to answer about the work and not recite the setting about 350 more; the rule to wait for an event and never cap a wait for a person added about 360; the remember and forget in the same turn rules added about 180; the rule to load a listed tool as the next step when it matches added about 150; the three git habits (hooks and signing, files staged by name, multi-line text on standard input) added about 640; the identity naming what the person gets and the talking block added about 1,000); the environment block is measured
 		// separately so the bound does not move with the host.
 		const pieces = [
 			NAMZU_IDENTITY,
+			NAMZU_TALKING_DOCTRINE,
 			NAMZU_WORKING_DOCTRINE,
 			NAMZU_DELEGATION_DOCTRINE,
 			composeFilePlacementGuidance(),
 			composeMemoryGuidance({ taskList: true }),
 			DEFERRED_TOOL_GUIDANCE,
 		]
-		expect(pieces.join('\n\n').length).toBeLessThan(13_650)
+		expect(pieces.join('\n\n').length).toBeLessThan(14_700)
 		expect(composeMemoryGuidance({ taskList: true }).length).toBeGreaterThan(600)
 		expect(composeMemoryGuidance({ taskList: true }).length).toBeLessThan(1_150)
 		for (const [name, text] of assembled()) {
