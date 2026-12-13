@@ -1,18 +1,30 @@
-# Namzu
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.png">
+    <img src=".github/assets/banner.png" alt="Namzu: the all-in-one agent engine. Desktop app and CLI, one kernel, your agents working in parallel." width="1280">
+  </picture>
+</p>
 
 **The all-in-one agent engine: define the goal, not the plumbing.**
 
-Apps, SDK and infrastructure in one, for running AI agents end to end.
+Namzu is an engine you embed in your code or run as an app. Agents get their abilities from where they run, work until the job is done and pick up where they stopped.
 
-Namzu is an engine you embed in your code or run as an app, not a service you rent. Agents get their abilities from where they run, work until the job is done and pick up where they stopped.
+<p align="center">
+  <img src=".github/assets/hero.png" alt="The Namzu Desktop app showing a project chat with three parallel threads, with the terminal app fixing a failing test in front of it." width="1200">
+</p>
 
-A team lead can give each teammate a Pal with its own computer, split a project into parallel threads, schedule recurring work, and keep credentials in the system vault with every action behind a permission boundary.
+## What you get
 
-![The Namzu terminal app fixes a failing test: it reads the file, edits it, runs npm test and reports that it passes.](.github/assets/terminal.png)
+| Desktop app | Terminal app | SDK |
+|---|---|---|
+| Projects, parallel threads, Pals and scheduled tasks in one window. | The same engine in your terminal, for chat, one-off tasks and scripts. | A TypeScript library to build your own agents. |
+| Windows. [Download the installer](https://github.com/bahadirarda/namzu/releases) | `npm i -g @namzu/cli` | `npm i @namzu/sdk zod` |
 
 ## Quickstart
 
-Try the terminal app (Node.js 22.13 or newer). Two commands get you the screen above:
+**Desktop app (Windows).** Download the installer from the [releases page](https://github.com/bahadirarda/namzu/releases), run it and connect a model on the welcome page.
+
+**Terminal app** (Node.js 22.13 or newer):
 
 ```sh
 npm i -g @namzu/cli
@@ -21,7 +33,9 @@ namzu
 
 On first run `namzu` asks whether you trust the folder, then asks you to connect a model: press `l` to sign in with a subscription, `k` to paste an API key, or set a provider key in your environment and restart. Then type a task. For one task without a screen: `namzu exec "Fix the failing tests"`.
 
-SDK:
+![The Namzu terminal app fixes a failing test: it reads the file, edits it, runs npm test and reports that it passes.](.github/assets/terminal.png)
+
+**SDK:**
 
 ```sh
 npm i @namzu/sdk zod
@@ -50,21 +64,33 @@ await machine.close() // stops any background jobs
 
 The mock provider replays the text you give it, so this shows the wiring, not a real task. A bare `runAgent` offers the model no tools; a capability is how the host attaches them.
 
-## For people and teams
+## Projects and threads
 
-**Desktop app** (Windows)
-- Projects, each with a project chat that coordinates parallel threads: see which need you, which are working, which are done.
-- Pals: AI teammates you create with a name, a purpose, a model and a look. Each Pal can have its own computer, a private desktop in a Docker or Podman container, kept apart from yours, with a live view you can watch. Chatting with a Pal works without it.
-- Scheduled tasks, with a review card before they are saved.
-- A browser pane the agent can drive, and computer use with a glow overlay while it acts.
-- Conversations you can archive or delete; approval cards that preview what an action will do.
-- A welcome page on first run, document viewing (Word, Excel, PowerPoint, PDF), voice input, recording, and updates delivered from a signed feed.
+Give a project a goal. Its chat splits the work into parallel threads. You see which need you, which are working and which are done.
 
-**Terminal app** (Windows, macOS, Linux)
-- `namzu`: an interactive agent with a full-screen interface, memory, sub-agents and skills.
-- `namzu exec`: one task, no screen, JSON output for scripts and CI.
-- `namzu acp`: serve your editor over ACP.
-- `namzu schedule`: jobs that run with the terminal closed.
+<p align="center">
+  <img src=".github/assets/projects.png" alt="A project chat in the Namzu Desktop app with a Threads panel: two threads are done and one is paused." width="1200">
+</p>
+
+## Pals with their own computer
+
+A Pal is an AI teammate with a name, a purpose, a model and a look. Each Pal can have its own computer: a private desktop in a Docker or Podman container, kept apart from yours. You can watch it live. Chatting with a Pal works without it.
+
+<p align="center">
+  <img src=".github/assets/pals.png" alt="The live view of a Pal's own computer in Namzu Desktop, showing a spreadsheet and a bar chart it made." width="1200">
+</p>
+
+## Scheduled tasks
+
+Set up work that repeats. You review a task before it is saved, and you can run it now whenever you like.
+
+<p align="center">
+  <img src=".github/assets/scheduled.png" alt="The Scheduled tasks page in Namzu Desktop with three active tasks, each with next run time, a Run now button and a switch." width="1200">
+</p>
+
+Desktop also has a browser pane the agent can drive, computer use with a glow overlay while it acts, approval cards that preview what an action will do, document viewing (Word, Excel, PowerPoint, PDF), voice input and recording. Conversations can be archived or deleted. Updates come from a signed feed.
+
+The terminal app runs on Windows, macOS and Linux: `namzu` (full-screen agent with memory, sub-agents and skills), `namzu exec` (one task, JSON output for scripts and CI), `namzu acp` (serve your editor over ACP) and `namzu schedule` (jobs that run with the terminal closed).
 
 ## For developers
 
