@@ -4,7 +4,7 @@
 
 **Define the goal, not the plumbing.**
 
-Apps, SDK and infrastructure in one: everything a team needs to run AI agents, end to end.
+Apps, SDK and infrastructure in one: what a team needs to run AI agents, from the app to the sandbox.
 
 Namzu is an engine you embed in your code or run as an app, not a service you rent: agents get their abilities from where they run, work until the job is done and pick up where they stopped.
 
@@ -68,7 +68,7 @@ The mock provider replays the text you give it, so this shows the wiring, not a 
 
 ## For developers
 
-`@namzu/sdk` is the engine: a TypeScript library, with `zod` and the OpenTelemetry API as its only runtime dependencies.
+`@namzu/sdk` is the engine: a TypeScript library. `zod` and the OpenTelemetry API are peer dependencies, and it carries a small set of its own runtime dependencies (document parsing, search, a script sandbox).
 
 - Agents whose abilities come from the host through capabilities; the loop runs until the model is done or a limit stops it.
 - Budgets (iterations, time, tokens), checkpoints and `resumeSession`, compaction for long conversations.
@@ -95,7 +95,7 @@ The mock provider replays the text you give it, so this shows the wiring, not a 
 
 ## Packages
 
-Released from this repository, each with its own version. Everything except the desktop app is on npm.
+Released from this repository, each with its own version. Everything except the desktop app and the private `@namzu/decision` is on npm.
 
 | Package | What it is |
 |---|---|
