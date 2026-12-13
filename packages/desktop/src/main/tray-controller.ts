@@ -1,4 +1,5 @@
 import { brandName } from './brand.js'
+import type { StopMenuItem } from './computer-stop-menu.js'
 
 /** The part of Electron's tray the controller drives. */
 export interface TrayLike {
@@ -15,7 +16,7 @@ export interface TrayHost {
 	/** The icon to draw, or nothing when none could be found. Asked once until `refreshIcon`. */
 	loadIcon(): Promise<unknown | undefined>
 	makeTray(icon: unknown): TrayLike
-	menu(template: { label?: string; type?: 'separator'; click?: () => void }[]): unknown
+	menu(template: StopMenuItem[]): unknown
 	/** Brings a window forward, making one when none is open. */
 	open(): void
 	/** Quits the way the application menu does. */
@@ -35,6 +36,8 @@ export class TrayController {
 	private failure: string | undefined
 	private chain: Promise<void> = Promise.resolve()
 	private icon: Promise<unknown | undefined> | undefined
+	private stops: StopMenuItem[] = []
+	private menu: unknown
 
 	constructor(private readonly host: TrayHost) {}
 
@@ -71,6 +74,15 @@ export class TrayController {
 		return this.chain
 	}
 
+	/**
+	 * The "Stop computer use" entries to show above Open and Quit; none hides them. The menu is made
+	 * again when they change, and the tray keeps them for an icon drawn later.
+	 */
+	setStops(items: StopMenuItem[]): void {
+		this.stops = items
+		if (this.tray) this.applyMenu(this.tray)
+	}
+
 	/** Resolves once every `sync` asked so far is done. */
 	settled(): Promise<void> {
 		return this.chain
@@ -79,6 +91,16 @@ export class TrayController {
 	dispose(): void {
 		this.tray?.destroy()
 		this.tray = undefined
+	}
+
+	private applyMenu(tray: TrayLike): void {
+		this.menu = this.host.menu([
+			...(this.stops.length > 0 ? [...this.stops, { type: 'separator' as const }] : []),
+			{ label: `Open ${brandName()}`, click: () => this.host.open() },
+			{ type: 'separator' },
+			{ label: `Quit ${brandName()}`, click: () => this.host.quit() },
+		])
+		if (this.host.platform !== 'darwin') tray.setContextMenu(this.menu)
 	}
 
 	private async apply(wanted: boolean, name: string): Promise<void> {
@@ -98,14 +120,10 @@ export class TrayController {
 			}
 			const tray = this.host.makeTray(icon)
 			tray.setToolTip(this.host.title ?? brandName())
-			const menu = this.host.menu([
-				{ label: `Open ${brandName()}`, click: () => this.host.open() },
-				{ type: 'separator' },
-				{ label: `Quit ${brandName()}`, click: () => this.host.quit() },
-			])
-			// A context menu set on the macOS icon consumes its click events.
-			if (this.host.platform === 'darwin') tray.on('right-click', () => tray.popUpContextMenu(menu))
-			else tray.setContextMenu(menu)
+			// A context menu set on the macOS icon consumes its click events, so there it is popped up.
+			if (this.host.platform === 'darwin')
+				tray.on('right-click', () => tray.popUpContextMenu(this.menu))
+			this.applyMenu(tray)
 			tray.on('click', () => this.host.open())
 			tray.on('double-click', () => this.host.open())
 			this.tray = tray

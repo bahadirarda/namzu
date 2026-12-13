@@ -1,20 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
+import type { ComputerRun } from './computer-stop-menu.js'
 import { type PillHost, RUN_GRACE_MS, WorkingPill } from './working-pill.js'
 
 /** A pill with a clock the test turns by hand. */
 function setup() {
 	const runs: GlowRun[] = []
+	const lists: ComputerRun[][] = []
+	const stopped: string[] = []
 	const timers = new Map<number, { at: number; fn: () => void }>()
 	let now = 0
 	let next = 1
 	const host: PillHost = {
 		create: () => ({ show: () => undefined, destroy: () => undefined }),
-		stop: () => undefined,
+		stop: (id) => {
+			stopped.push(id)
+		},
 		answer: () => undefined,
 		own: () => false,
 		run: (state) => runs.push(state),
+		runs: (list) => lists.push(list),
 		setTimer: (fn, ms) => {
 			const id = next++
 			timers.set(id, { at: now + ms, fn })
@@ -27,6 +33,8 @@ function setup() {
 	return {
 		pill: new WorkingPill(host),
 		runs,
+		lists,
+		stopped,
 		advance(ms: number) {
 			now += ms
 			for (const [id, t] of [...timers])
@@ -38,10 +46,10 @@ function setup() {
 	}
 }
 
-const step = (label: string): DesktopEvent => ({
+const step = (label: string, sessionId = 's1'): DesktopEvent => ({
 	kind: 'update',
 	projectId: 'p',
-	sessionId: 's1',
+	sessionId,
 	update: {
 		kind: 'tool_call',
 		toolCallId: `t-${label}`,
@@ -90,5 +98,28 @@ describe('the working pill follows the run', () => {
 		pill.observe(step('a'))
 		pill.close()
 		expect(runs).toEqual(['active', 'idle'])
+	})
+})
+
+describe('the working pill lists the runs for the Stop entries', () => {
+	it('lists a conversation from its first computer step until the turn ends, and stops it', () => {
+		const { pill, lists, stopped } = setup()
+		pill.observe(step('Click'))
+		pill.observe(step('Type'))
+		expect(lists).toEqual([[{ sessionId: 's1', app: 'your computer' }]])
+		pill.stopRun('s1')
+		expect(stopped).toEqual(['s1'])
+		pill.observe(turnEnded)
+		expect(lists.at(-1)).toEqual([])
+		// A conversation that is not using the computer is not stopped from the menu.
+		pill.stopRun('s1')
+		expect(stopped).toEqual(['s1'])
+	})
+
+	it('lists several conversations, the newest first', () => {
+		const { pill, lists } = setup()
+		pill.observe(step('a'))
+		pill.observe(step('b', 's2'))
+		expect(lists.at(-1)?.map((run) => run.sessionId)).toEqual(['s2', 's1'])
 	})
 })
