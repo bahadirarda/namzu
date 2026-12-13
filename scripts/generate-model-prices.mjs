@@ -112,6 +112,9 @@ function validate(source) {
 			problems.push(`${where} appears twice; a lookup would silently take one of them.`)
 		}
 		seenVendors.add(vendor.providerId)
+		if (typeof vendor.verified !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(vendor.verified)) {
+			problems.push(`${where} must carry a \`verified\` date (YYYY-MM-DD): a price with no read date cannot be shown as of one.`)
+		}
 		if (typeof vendor.unmetered !== 'boolean') {
 			problems.push(`${where} must declare \`unmetered\` explicitly — absent is not a default.`)
 		}
@@ -301,6 +304,7 @@ function render(source) {
 				`\t{`,
 				`\t\tproviderId: '${vendor.providerId}',`,
 				`\t\tunmetered: ${vendor.unmetered},`,
+				`\t\tverified: '${vendor.verified}',`,
 				`\t\tmodels: new Map([`,
 				models.replace(/\n$/, ""),
 				`\t\t]),`,
@@ -334,6 +338,8 @@ export interface VendorRates {
 	 * distinct from a model nobody has a rate for.
 	 */
 	readonly unmetered: boolean
+	/** The day (YYYY-MM-DD) a person last read this vendor's own price page. */
+	readonly verified: string
 	/** Keyed by normalised model id. Empty when \`unmetered\`. */
 	readonly models: ReadonlyMap<string, ModelPricing>
 }
@@ -363,6 +369,11 @@ const VALIDATOR_CASES = [
 	[
 		'the same vendor twice',
 		{ vendors: [vendorFixture(), vendorFixture()] },
+		1,
+	],
+	[
+		'a vendor with no read date',
+		{ vendors: [{ ...vendorFixture(), verified: undefined }] },
 		1,
 	],
 	[
@@ -466,6 +477,7 @@ function vendorFixture(over = {}) {
 	return {
 		providerId: 'v',
 		unmetered: false,
+		verified: '2026-01-02',
 		promptIncludesCacheReads: true,
 		reportsCacheWrites: false,
 		models: [modelFixture()],

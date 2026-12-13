@@ -5,7 +5,7 @@
 // CI re-runs the generator and fails on any difference, so a hand edit here is
 // reverted by the next run at best and reported as drift at worst.
 //
-// 4 vendors, 52 priced models.
+// 7 vendors, 94 priced models.
 
 import type { ModelPricing } from '../utils/cost.js'
 
@@ -18,6 +18,8 @@ export interface VendorRates {
 	 * distinct from a model nobody has a rate for.
 	 */
 	readonly unmetered: boolean
+	/** The day (YYYY-MM-DD) a person last read this vendor's own price page. */
+	readonly verified: string
 	/** Keyed by normalised model id. Empty when `unmetered`. */
 	readonly models: ReadonlyMap<string, ModelPricing>
 }
@@ -26,6 +28,7 @@ export const VENDOR_RATES: readonly VendorRates[] = [
 	{
 		providerId: 'anthropic',
 		unmetered: false,
+		verified: '2026-11-10',
 		models: new Map([
 			[
 				'claude-fable-5',
@@ -337,8 +340,117 @@ export const VENDOR_RATES: readonly VendorRates[] = [
 		]),
 	},
 	{
+		providerId: 'deepseek',
+		unmetered: false,
+		verified: '2026-12-14',
+		models: new Map([
+			[
+				'deepseek-flash',
+				{
+					inputCostPer1M: 0.3,
+					outputCostPer1M: 1.2,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.006 },
+				},
+			],
+			[
+				'deepseek-v4-flash',
+				{
+					inputCostPer1M: 0.3,
+					outputCostPer1M: 1.2,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.006 },
+				},
+			],
+			[
+				'deepseek-v4-pro',
+				{
+					inputCostPer1M: 1.32,
+					outputCostPer1M: 3.96,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.044 },
+				},
+			],
+		]),
+	},
+	{
+		providerId: 'google',
+		unmetered: false,
+		verified: '2026-12-14',
+		models: new Map([
+			[
+				'gemini-2.5-flash-lite',
+				{
+					inputCostPer1M: 0.1,
+					outputCostPer1M: 0.4,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.01 },
+				},
+			],
+			[
+				'gemini-3-flash-preview',
+				{
+					inputCostPer1M: 0.5,
+					outputCostPer1M: 3,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.05 },
+				},
+			],
+			[
+				'gemini-3.1-flash-lite',
+				{
+					inputCostPer1M: 0.25,
+					outputCostPer1M: 1.5,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.025 },
+				},
+			],
+			[
+				'gemini-3.1-pro-preview',
+				{
+					inputCostPer1M: 2,
+					outputCostPer1M: 12,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.2 },
+					longContext: {
+						aboveInputTokens: 200000,
+						inputCostPer1M: 4,
+						outputCostPer1M: 18,
+						cacheReadCostPer1M: 0.4,
+					},
+				},
+			],
+			[
+				'gemini-3.5-flash-lite',
+				{
+					inputCostPer1M: 0.3,
+					outputCostPer1M: 2.5,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.03 },
+				},
+			],
+			[
+				'gemini-4-carbon',
+				{
+					inputCostPer1M: 4,
+					outputCostPer1M: 20,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.2 },
+				},
+			],
+			[
+				'gemini-4-hydrogen',
+				{
+					inputCostPer1M: 1.5,
+					outputCostPer1M: 7.5,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.075 },
+				},
+			],
+			[
+				'gemini-4-neon',
+				{
+					inputCostPer1M: 3,
+					outputCostPer1M: 15,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.15 },
+				},
+			],
+		]),
+	},
+	{
 		providerId: 'lmstudio',
 		unmetered: true,
+		verified: '2026-08-10',
 		models: new Map([
 			// none — see `unmetered`.
 		]),
@@ -346,6 +458,7 @@ export const VENDOR_RATES: readonly VendorRates[] = [
 	{
 		providerId: 'ollama',
 		unmetered: true,
+		verified: '2026-08-10',
 		models: new Map([
 			// none — see `unmetered`.
 		]),
@@ -353,6 +466,7 @@ export const VENDOR_RATES: readonly VendorRates[] = [
 	{
 		providerId: 'openai',
 		unmetered: false,
+		verified: '2026-08-10',
 		models: new Map([
 			[
 				'gpt-4.1',
@@ -727,6 +841,261 @@ export const VENDOR_RATES: readonly VendorRates[] = [
 					inputCostPer1M: 1.1,
 					outputCostPer1M: 4.4,
 					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.275 },
+				},
+			],
+		]),
+	},
+	{
+		providerId: 'zen',
+		unmetered: false,
+		verified: '2026-12-14',
+		models: new Map([
+			[
+				'amazon-ergo-1.0',
+				{
+					inputCostPer1M: 1.1,
+					outputCostPer1M: 3.3,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.033 },
+				},
+			],
+			[
+				'big-pickle',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'deepseek-v4-pro',
+				{
+					inputCostPer1M: 1.74,
+					outputCostPer1M: 3.48,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.145 },
+				},
+			],
+			[
+				'deepseek-v4.1-flash-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'deepseek-v4.1-flash-ultra-fast',
+				{
+					inputCostPer1M: 1.2,
+					outputCostPer1M: 4.8,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.024 },
+				},
+			],
+			[
+				'flint-v1.1-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'glm-5.3-flash',
+				{
+					inputCostPer1M: 0.15,
+					outputCostPer1M: 0.5,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.03 },
+				},
+			],
+			[
+				'grok-build-0.1',
+				{
+					inputCostPer1M: 1,
+					outputCostPer1M: 2,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.2 },
+				},
+			],
+			[
+				'hy4-flash-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'iceman-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'kimi-k2.5',
+				{
+					inputCostPer1M: 0.6,
+					outputCostPer1M: 3,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.1 },
+				},
+			],
+			[
+				'kimi-k2.6',
+				{
+					inputCostPer1M: 0.95,
+					outputCostPer1M: 4,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.16 },
+				},
+			],
+			[
+				'kimi-k3',
+				{
+					inputCostPer1M: 3,
+					outputCostPer1M: 15,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.3 },
+				},
+			],
+			[
+				'kimi-k3.1-pro',
+				{
+					inputCostPer1M: 2,
+					outputCostPer1M: 10,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.2 },
+				},
+			],
+			[
+				'mimo-v2.6-flash-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'minimax-m2.5',
+				{
+					inputCostPer1M: 0.3,
+					outputCostPer1M: 1.2,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.06 },
+				},
+			],
+			[
+				'minimax-m2.7',
+				{
+					inputCostPer1M: 0.3,
+					outputCostPer1M: 1.2,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.06 },
+				},
+			],
+			[
+				'minimax-m3',
+				{
+					inputCostPer1M: 0.3,
+					outputCostPer1M: 1.2,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.06 },
+				},
+			],
+			[
+				'muse-ember-1.1-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'muse-spark-1.2',
+				{
+					inputCostPer1M: 1.25,
+					outputCostPer1M: 4.25,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.15 },
+				},
+			],
+			[
+				'muse-spark-1.3',
+				{
+					inputCostPer1M: 1.25,
+					outputCostPer1M: 4.25,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.15 },
+				},
+			],
+			[
+				'muse-wonder-1.0',
+				{
+					inputCostPer1M: 4,
+					outputCostPer1M: 20,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.2 },
+				},
+			],
+			[
+				'nemotron-3.5-lightning-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'nemotron-3.5-super-vl-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'qwen3.5-plus',
+				{
+					inputCostPer1M: 0.2,
+					outputCostPer1M: 1.2,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.02 },
+				},
+			],
+			[
+				'qwen3.6-plus',
+				{
+					inputCostPer1M: 0.5,
+					outputCostPer1M: 3,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.05 },
+				},
+			],
+			[
+				'qwen3.8-flash',
+				{
+					inputCostPer1M: 0.15,
+					outputCostPer1M: 0.47,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.016 },
+				},
+			],
+			[
+				'qwen3.8-max',
+				{
+					inputCostPer1M: 2,
+					outputCostPer1M: 6,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.25 },
+				},
+			],
+			[
+				'qwen3.8-omni-flash',
+				{
+					inputCostPer1M: 0.113,
+					outputCostPer1M: 0.382,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0.014 },
+				},
+			],
+			[
+				'subq-savant-1.4-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
+				},
+			],
+			[
+				'tidepool-alpha-free',
+				{
+					inputCostPer1M: 0,
+					outputCostPer1M: 0,
+					cache: { promptIncludesCacheReads: true, readCostPer1M: 0 },
 				},
 			],
 		]),

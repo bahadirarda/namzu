@@ -89,6 +89,7 @@ import {
 	readTerminalOpenRequest,
 } from '../shared/terminal-view.js'
 import { readTranscriptSnapshot } from '../shared/transcript-snapshot.js'
+import type { UsageGroupBy } from '../shared/usage-report-protocol.js'
 import { readVoiceChunk } from '../shared/voice-input-protocol.js'
 import {
 	type WorkspaceWindowBounds,
@@ -3654,6 +3655,9 @@ function register(): void {
 	handle('projectGit', (id: string) => operator.projectGit(id))
 	handle('refreshLimits', (id: string, force?: boolean) =>
 		operator.refreshLimits(id, force === true),
+	)
+	handle('usageReport', (id: string, days: number, groupBy: UsageGroupBy) =>
+		operator.usageReport(id, days, groupBy),
 	)
 	handle('commitPreview', (id: string, paths: string[]) => operator.commitPreview(id, paths))
 	handle('commit', (id: string, request: CommitRequestView) => operator.commit(id, request))

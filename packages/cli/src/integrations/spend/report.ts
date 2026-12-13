@@ -162,6 +162,8 @@ export interface SpendQuery {
 	readonly clock: SpendClock
 	/** Local days to cover, today included. */
 	readonly days?: number
+	/** Conversations to list, largest first; the report lists the top ten by default. */
+	readonly conversationLimit?: number
 }
 
 function kindOf(session: LedgerSession, row: SpendRow): SpendKindName {
@@ -314,7 +316,7 @@ export function buildSpendReport(query: SpendQuery): SpendReport {
 		kinds,
 		topConversations: conversations
 			.sort((a, b) => byCostThenTokens(a, b, (row) => row.id))
-			.slice(0, TOP_CONVERSATIONS),
+			.slice(0, Math.max(0, query.conversationLimit ?? TOP_CONVERSATIONS)),
 		notes,
 	}
 }
