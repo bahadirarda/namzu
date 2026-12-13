@@ -153,6 +153,21 @@ describe('usage chart', () => {
 		const monthly = chartModel(report(365, '2025-12-15', '2026-12-14', rows), 'cost')
 		expect(monthly.bars).toHaveLength(13)
 		expect(monthly.bars.at(-1)?.title).toBe('Dec 2026')
+		expect(monthly.bars.map((b) => b.label)).toEqual([
+			"Dec '25",
+			'Jan',
+			'Feb',
+			'Mar',
+			'Apr',
+			'May',
+			'Jun',
+			'Jul',
+			'Aug',
+			'Sep',
+			'Oct',
+			'Nov',
+			'Dec',
+		])
 		expect(monthly.bars.at(-1)?.total).toBe(2)
 	})
 

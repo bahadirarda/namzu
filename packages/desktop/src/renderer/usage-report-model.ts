@@ -236,7 +236,11 @@ export function chartModel(report: UsageReport, metric: UsageMetric): ChartModel
 		const segments = [...slots.values()].filter((s) => s.value > 0).sort((a, b) => a.slot - b.slot)
 		const total = segments.reduce((sum, s) => sum + s.value, 0)
 		const start = key.length === 7 ? `${key}-01` : key
-		const label = bucket === 'month' ? `${MONTHS[Number(key.slice(5)) - 1]}` : shortDay(start)
+		// A year-long window holds the same month twice (Dec, then Dec a year on), so the older one carries its year.
+		const label =
+			bucket === 'month'
+				? `${MONTHS[Number(key.slice(5)) - 1]}${key.slice(0, 4) === report.window.to.slice(0, 4) ? '' : ` '${key.slice(2, 4)}`}`
+				: shortDay(start)
 		const title =
 			bucket === 'day'
 				? shortDay(start)
