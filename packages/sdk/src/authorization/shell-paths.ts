@@ -1013,6 +1013,10 @@ const EXTRACTORS: Readonly<Record<string, (args: Args) => ShellWord[]>> = {
 	touch: touchOperands,
 	rm: operands,
 	rmdir: operands,
+	unlink: operands,
+	shred: operands,
+	mkfifo: operands,
+	mknod: operands,
 	cat: operands,
 	head: operands,
 	tail: operands,
@@ -1588,7 +1592,17 @@ function outputTargets(program: string, args: Args): ShellWord[] {
 }
 
 /** Commands that create or change what their operands name. `sed` is added per call when it edits in place. */
-const WRITERS = new Set(['mkdir', 'touch', 'rm', 'rmdir', 'tee'])
+const WRITERS = new Set([
+	'mkdir',
+	'touch',
+	'rm',
+	'rmdir',
+	'tee',
+	'unlink',
+	'shred',
+	'mkfifo',
+	'mknod',
+])
 
 const CD_PROGRAMS = new Set(['cd', 'pushd', 'popd', 'chdir'])
 
