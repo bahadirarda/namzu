@@ -42,7 +42,7 @@ export function composeIdentity(
 	const offered = (...names: string[]) => names.some((name) => toolOffered(name))
 	// What the person gets from this agent, said only for what this session offers.
 	const abilities = [
-		offered('read', 'edit', 'write') && 'read and change files',
+		offered('edit', 'write') ? 'read and change files' : offered('read') && 'read files',
 		bashOffered && 'run commands',
 		offered('grep', 'glob') && 'search the work',
 		offered('browser', 'web_fetch', 'web_search') && 'browse the web',

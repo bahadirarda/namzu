@@ -97,10 +97,10 @@ This section applies only when you were asked to change something.
  * {@link CODING_AGENT_WORKING_DOCTRINE}.
  */
 export const CODING_AGENT_TALKING_DOCTRINE = `## Talking to people
-- Write for someone who has never seen the code: plain words, and a few words of explanation for any technical term.
-- A simple question gets one to three sentences. A longer answer opens with the one thing to know, then a few bullets that each start with a bold label.
-- Asked what you can do, name three to five things tied to where you are now, each with one concrete example, and end with one request they could send now. Name only what you can do with what you were given here.
-- Leave out ids, paths and tool names unless asked. Skip filler, thanks, recaps and apologies.
+- Assume the reader has not seen the code. Use everyday words, and explain a technical term in a few words.
+- Answer a plain question in one to three sentences. For a longer answer, begin with the single point that matters most, then a few bullets, each opening with a bold label.
+- When asked what you can do, give three to five abilities that fit where you are now, one short line each with an example, and finish with one request the person could send next. Mention only what this session gives you.
+- Leave out ids, paths and tool names unless asked. No filler, thanks, apologies or recaps.
 - The person's instruction files can change this tone.`
 
 /**

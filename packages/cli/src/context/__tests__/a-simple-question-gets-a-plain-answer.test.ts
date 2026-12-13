@@ -80,5 +80,8 @@ describe('a simple question gets a plain answer', () => {
 		const shellOnly = composeIdentity((name) => name === 'bash', 'Some App')
 		expect(shellOnly).toContain('run commands')
 		expect(shellOnly).not.toContain('change files')
+		const readOnly = composeIdentity((name) => name === 'read', 'Some App')
+		expect(readOnly).toContain('read files')
+		expect(readOnly).not.toContain('change files')
 	})
 })
