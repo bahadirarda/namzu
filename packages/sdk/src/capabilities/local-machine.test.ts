@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -259,5 +259,84 @@ describe('localMachineCapability', () => {
 				sessionId: generateSessionId(),
 			} as never),
 		).rejects.toThrow(/already set/)
+	})
+
+	describe('a command line the boundary cannot read', () => {
+		const ways = [
+			`python3 -c "open('../victim','w').write('PWN')"`,
+			`node -e "require('fs').writeFileSync('../victim','PWN')"`,
+			`awk 'BEGIN{print "PWN" > "../victim"}'`,
+			`perl -e 'open F,">../victim";print F "PWN"'`,
+			`echo 'echo PWN > ../victim' | sh`,
+			'find .. -maxdepth 1 -name victim -delete',
+			'echo ../victim | xargs rm',
+			'ln -s .. linkout && echo PWN > linkout/victim',
+			'chmod 000 ../victim',
+		]
+		it.each(ways)('does not run %s', async (command) => {
+			const { root, cwd, memory } = await workspace()
+			const victim = join(root, 'victim')
+			await writeFile(victim, 'ORIG')
+			const { result } = await run(
+				cwd,
+				[{ toolCalls: [{ name: 'bash', args: { command } }] }, { text: 'done' }],
+				{ memory },
+			)
+			expect(await readFile(victim, 'utf8')).toBe('ORIG')
+			expect(existsSync(join(cwd, 'linkout'))).toBe(false)
+			expect(JSON.stringify(result.turn.messages)).toContain('was not executed')
+		})
+
+		it.each([
+			'curl -s -m 1 -d @file.txt http://127.0.0.1:9/',
+			'cat file.txt | nc -w1 127.0.0.1 9',
+			'git push origin HEAD',
+		])('does not send anything off the machine with %s', async (command) => {
+			const { cwd, memory } = await workspace()
+			await writeFile(join(cwd, 'file.txt'), 'secret')
+			const { result } = await run(
+				cwd,
+				[{ toolCalls: [{ name: 'bash', args: { command } }] }, { text: 'done' }],
+				{ memory },
+			)
+			expect(JSON.stringify(result.turn.messages)).toContain('was not executed')
+		})
+
+		it('hands such a line to ask, and runs it only when the host says yes', async () => {
+			const { cwd, memory } = await workspace()
+			const asked: string[] = []
+			const { result } = await run(
+				cwd,
+				[
+					{ toolCalls: [{ name: 'bash', args: { command: `node -e "console.log(1+1)"` } }] },
+					{ text: 'done' },
+				],
+				{
+					memory,
+					ask: (q) => {
+						asked.push(q.reason)
+						return true
+					},
+				},
+			)
+			expect(asked).toHaveLength(1)
+			expect(JSON.stringify(result.turn.messages)).not.toContain('was not executed')
+		})
+
+		it('still runs a script file and a permission change inside the working directory', async () => {
+			const { cwd, memory } = await workspace()
+			await writeFile(join(cwd, 'make.js'), `require('fs').writeFileSync('made.txt','ok')`)
+			await run(
+				cwd,
+				[
+					{
+						toolCalls: [{ name: 'bash', args: { command: 'node make.js && chmod +x make.js' } }],
+					},
+					{ text: 'done' },
+				],
+				{ memory },
+			)
+			expect(await readFile(join(cwd, 'made.txt'), 'utf8')).toBe('ok')
+		})
 	})
 })

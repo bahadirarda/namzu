@@ -46,7 +46,7 @@ console.log(output) // Done.
 await machine.close() // stops any background jobs
 ```
 
-The mock provider replays the text you give it, so this shows the wiring, not a real task. A bare `runAgent` offers the model no tools; a capability is how the host attaches them. `localMachineCapability` refuses file changes outside the working directory, refuses destructive shell commands, and sends installs and commands it cannot classify to an `ask` callback (refused when there is none). It reads command lines; it is not an OS sandbox.
+The mock provider replays the text you give it, so this shows the wiring, not a real task. A bare `runAgent` offers the model no tools; a capability is how the host attaches them. `localMachineCapability` refuses file changes outside the working directory, refuses destructive shell commands, and sends installs, network tools (`curl`, `ssh`, `git push`), inline code (`python -c`, `node -e`) and other commands it cannot classify to an `ask` callback (refused when there is none). It reads command lines; a script the agent runs can still do what its code does, so it is not an OS sandbox.
 
 ## What's inside
 
@@ -63,7 +63,7 @@ The mock provider replays the text you give it, so this shows the wiring, not a 
 ## How an agent runs
 
 - **Until the work is done.** The loop continues until the model answers without a tool call or a limit stops it. Making the same invalid tool call repeatedly ends the turn with a plain error.
-- **Inside budgets.** `runAgent` defaults to 16 iterations, 200,000 tokens and 300 seconds, each an option. Near a limit the model is told how much is left. The terminal app has no such cap by default; set `limits.*` in its config, or `--max-budget-usd` on `namzu exec`.
+- **Inside budgets.** `runAgent` has no iteration cap and no deadline unless you set `maxIterations` or `timeoutMs`, and a ceiling of 5,000,000 tokens across all model calls (`tokenBudget`, `0` removes it). Near a limit the model is told how much is left. The terminal app has no such cap by default; set `limits.*` in its config, or `--max-budget-usd` on `namzu exec`.
 - **Picks up where it stopped.** Every `runAgent` run writes a checkpoint, a lease and a session log under your Namzu home, and `resumeSession` reloads them with elapsed time carried over. In the terminal app, `-c` continues the latest conversation in a folder and `-r` picks one.
 - **Hosts decide the abilities.** Tools, instructions and guardrails come from capabilities the host attaches. The terminal app ships with file, shell, search, web, memory and sub-agent tools already on; `localMachineCapability` is the SDK's equivalent for your own host.
 - **Long sessions stay in the window.** The terminal app and `localMachineCapability` compact context as a conversation nears the model's window; background jobs are owned by the session, so they outlive a turn.

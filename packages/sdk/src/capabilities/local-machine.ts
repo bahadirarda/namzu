@@ -7,7 +7,7 @@ import {
 } from '../authorization/dangerous-commands.js'
 import { isProtectedPath } from '../authorization/protected-paths.js'
 import { isReadOnlyCommandLine } from '../authorization/readonly-commands.js'
-import { readShellLine, shellPathAccess } from '../authorization/shell-paths.js'
+import { type ShellReading, readShellLine, shellPathAccess } from '../authorization/shell-paths.js'
 import type { CompactionConfig } from '../config/runtime.js'
 import { BackgroundJobRegistry } from '../runtime/jobs/registry.js'
 import { createReviewPolicy } from '../runtime/query/review-policy.js'
@@ -49,7 +49,8 @@ export interface LocalMachineOptions {
 	 *   directory and `roots`; shell commands are read through the
 	 *   authorization engine, so read-only and in-workspace commands run and
 	 *   destructive or out-of-workspace ones are refused with a reason. A call
-	 *   the engine cannot classify is refused too, unless `ask` is given.
+	 *   the engine cannot classify (including network tools and inline code)
+	 *   is refused too, unless `ask` is given.
 	 * - `'allow-all'`: no gate. Every call runs.
 	 */
 	readonly permissions?: 'workspace' | 'allow-all'
@@ -186,6 +187,136 @@ function judgeFileWrite(
 	return { decision: 'allow', reason: `${path} is inside the working folders.` }
 }
 
+/** Programs that send data off the machine; a person has to say yes. */
+const NETWORK_PROGRAMS = new Set([
+	'curl',
+	'wget',
+	'nc',
+	'ncat',
+	'netcat',
+	'socat',
+	'ssh',
+	'scp',
+	'sftp',
+	'rsync',
+	'ftp',
+	'tftp',
+	'telnet',
+])
+/** Programs that run text they are handed as code, whatever that code does. */
+const SHELL_PROGRAMS = new Set([
+	'sh',
+	'bash',
+	'zsh',
+	'dash',
+	'ksh',
+	'fish',
+	'eval',
+	'source',
+	'.',
+	'xargs',
+	'parallel',
+])
+/** Interpreters: running a script file is a build or test; inline code or stdin is not readable. */
+const INTERPRETERS =
+	/^(python[\d.]*|node|nodejs|deno|bun|ruby|perl|php|lua|osascript|awk|gawk|mawk|nawk)$/
+const INLINE_FLAGS = new Set([
+	'-c',
+	'-e',
+	'-E',
+	'-p',
+	'-r',
+	'-x',
+	'-',
+	'--eval',
+	'--print',
+	'--command',
+])
+const PERMISSION_PROGRAMS = new Set(['chmod', 'chown', 'chgrp', 'chattr', 'setfacl'])
+
+/** Why a line that passed the path check still cannot be shown to stay in the working folders. */
+function unreadableRisk(
+	reading: ShellReading,
+	cwd: string,
+	roots: readonly string[],
+	afterReadOnly: boolean,
+): Verdict | null {
+	for (const call of reading.invocations) {
+		const program = call.program
+		if (!afterReadOnly) {
+			if (NETWORK_PROGRAMS.has(program)) {
+				return {
+					decision: 'review',
+					reason: `${program} can send files off this machine; a person has to say yes.`,
+				}
+			}
+			if (SHELL_PROGRAMS.has(program)) {
+				return {
+					decision: 'review',
+					reason: `${program} runs text as commands, which cannot be read in advance; a person has to say yes.`,
+				}
+			}
+			if (
+				program === 'git' &&
+				call.args.some((a) => !a.expands && ['push', 'remote'].includes(a.value))
+			) {
+				return {
+					decision: 'review',
+					reason: 'git push sends the repository off this machine; a person has to say yes.',
+				}
+			}
+			continue
+		}
+		if (INTERPRETERS.test(program)) {
+			const awkLike = /awk$/.test(program)
+			if (
+				awkLike ||
+				call.args.length === 0 ||
+				call.args.some((a) => a.expands || INLINE_FLAGS.has(a.value))
+			) {
+				return {
+					decision: 'review',
+					reason: `${program} with inline code or input from a pipe can write or send anywhere, which cannot be read in advance; a person has to say yes.`,
+				}
+			}
+		}
+		if (
+			program === 'find' &&
+			call.args.some((a) => ['-delete', '-fprint', '-fprintf', '-fls'].includes(a.value))
+		) {
+			return {
+				decision: 'review',
+				reason:
+					'find with -delete or -fprint changes files by a rule that cannot be read in advance; a person has to say yes.',
+			}
+		}
+		if (program === 'ln') {
+			return {
+				decision: 'review',
+				reason:
+					'ln can plant a link that leads out of the working folders; a person has to say yes.',
+			}
+		}
+		if (PERMISSION_PROGRAMS.has(program)) {
+			const targets = call.args.filter((a) => !a.value.startsWith('-'))
+			// The first word is a mode or an owner for all of them but chattr's flags and setfacl's spec.
+			for (const target of targets.slice(1)) {
+				if (target.expands) {
+					return {
+						decision: 'deny',
+						reason: `Refused: ${program} changes a path that is decided when the command runs (${target.value}). Name the path.`,
+					}
+				}
+				const named = expandHome(target.value)
+				const path = canonical(isAbsolute(named) ? named : join(cwd, named))
+				if (!within(path, roots))
+					return { decision: 'deny', reason: `Refused: ${outside(path, roots)}` }
+			}
+		}
+	}
+	return null
+}
+
 function judgeShell(
 	input: unknown,
 	dialect: 'bash' | 'sh' | 'cmd',
@@ -216,6 +347,8 @@ function judgeShell(
 			reason: 'The command line is incomplete or too dynamic to read; a person has to say yes.',
 		}
 	}
+	const early = unreadableRisk(reading, cwd, roots, false)
+	if (early) return early
 	for (const use of shellPathAccess(reading).uses) {
 		if (use.access !== 'write' || HARMLESS_TARGETS.has(use.path)) continue
 		if (use.unresolved || (use.directory !== undefined && 'unknown' in use.directory)) {
@@ -234,6 +367,8 @@ function judgeShell(
 	if (isReadOnlyCommandLine(command, dialect, { directory: cwd })) {
 		return { decision: 'allow', reason: 'The command only reads.' }
 	}
+	const late = unreadableRisk(reading, cwd, roots, true)
+	if (late) return late
 	return { decision: 'allow', reason: 'The command changes nothing outside the working folders.' }
 }
 
@@ -308,10 +443,13 @@ function approvals(ask: LocalMachineOptions['ask']): ResumeHandler {
  *   and `roots`; shell commands read by the authorization engine, refusing
  *   destructive commands and writes outside those folders with a plain reason.
  *
- * The boundary reads what a command line says. It is not an operating system
- * sandbox: a program that writes where it likes (`python -c ...`) is allowed
- * the same as any other in-folder command. Pair it with a `sandboxProvider`
- * when that matters.
+ * The boundary reads what a command line says. Lines it cannot read in
+ * advance go to `ask` (refused when there is none): network tools (`curl`,
+ * `nc`, `ssh`, `git push`), shells and `xargs`, interpreters given inline code
+ * or a pipe (`python -c`, `node -e`, `awk`, `perl -e`), `find -delete` and
+ * `ln`. A script file the agent runs (`node build.js`, `npm test`) is allowed
+ * and may do anything its code does: this is not an operating system sandbox.
+ * Pair it with a `sandboxProvider` when that matters.
  */
 export function localMachineCapability(options: LocalMachineOptions = {}): LocalMachineCapability {
 	const backgroundJobs = new BackgroundJobRegistry()
