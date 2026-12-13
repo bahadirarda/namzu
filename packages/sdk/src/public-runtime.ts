@@ -821,6 +821,10 @@ export type {
 // than through `query()`/the agent classes) builds its own.
 export { combineToolsets, ToolsetConflictError } from './toolsets/combine.js'
 export { defineCapability, dynamicCapability } from './capabilities/index.js'
+export {
+	LOCAL_MACHINE_COMPACTION,
+	localMachineCapability,
+} from './capabilities/local-machine.js'
 export { ToolManager } from './toolsets/manager.js'
 export type {
 	ToolManagerConfig,

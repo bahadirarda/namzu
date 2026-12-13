@@ -2,7 +2,16 @@
 	"name": "@namzu/desktop",
 	"version": "0.8.100",
 	"private": true,
-	"description": "Native Namzu operator application backed by the installed CLI runtime.",
+	"description": "The Namzu desktop app, built on the agent engine.",
+	"keywords": [
+		"agent",
+		"ai-agent",
+		"agent-engine",
+		"llm",
+		"typescript",
+		"namzu",
+		"desktop-app"
+	],
 	"type": "module",
 	"main": "dist/main/index.js",
 	"license": "MIT",

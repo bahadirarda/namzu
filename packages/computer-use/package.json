@@ -1,7 +1,17 @@
 {
   "name": "@namzu/computer-use",
   "version": "4.13.1",
-  "description": "Subprocess-based computer-use host for @namzu/sdk. Screenshot, mouse, and keyboard control via platform-native CLIs (screencapture/osascript on darwin, xdotool/maim on Linux X11, grim/wtype/ydotool on Wayland, PowerShell on Windows).",
+  "description": "Computer-use host for the Namzu agent engine: screenshot, mouse and keyboard control through platform-native tools (screencapture and osascript on macOS, xdotool and maim on Linux X11, grim, wtype and ydotool on Wayland, PowerShell on Windows).",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "computer-use",
+    "screen-control"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

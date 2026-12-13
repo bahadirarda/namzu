@@ -206,12 +206,12 @@ describe('proposeLearningCandidate', () => {
 		}
 		await proposeLearningCandidate(base(watching))
 		const sent = `${system}\n${prompts[0]}`
-		expect(sent).toMatch(/Namzu, an AI kernel/)
+		expect(sent).toMatch(/Namzu, an agent engine/)
 		// Any capitalised word that is not an ordinary sentence opener is a name to review.
 		const names = new Set(
 			[...sent.matchAll(/(?<![.!?:]\s|^|\n|"|<)\b[A-Z][a-zA-Z]+\b/g)].map((m) => m[0]),
 		)
-		expect([...names].sort()).toEqual(['AI', 'JSON', 'Namzu'])
+		expect([...names].sort()).toEqual(['JSON', 'Namzu'])
 		expect(sent).not.toMatch(/start (over|a new)|\/new|\/clear/i)
 	})
 })

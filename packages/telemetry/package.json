@@ -1,7 +1,18 @@
 {
 	"name": "@namzu/telemetry",
 	"version": "3.2.2",
-	"description": "OpenTelemetry exporter pipeline for @namzu/sdk — OTLP traces + metrics, resource attributes, platform metrics. Extracted from @namzu/sdk so consumers who never emit telemetry don't transitively install the OTEL Node SDK.",
+	"description": "OpenTelemetry exporter pipeline for the Namzu agent engine: OTLP traces and metrics, resource attributes, platform metrics. Extracted from @namzu/sdk so consumers who never emit telemetry don't transitively install the OTEL Node SDK.",
+	"keywords": [
+		"agent",
+		"ai-agent",
+		"agent-engine",
+		"llm",
+		"typescript",
+		"namzu",
+		"opentelemetry",
+		"observability",
+		"tracing"
+	],
 	"license": "FSL-1.1-MIT",
 	"engines": {
 		"node": ">=20.0.0"

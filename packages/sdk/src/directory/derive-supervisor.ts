@@ -1,4 +1,3 @@
-import { DEFAULT_TIMEOUT_MS, DEFAULT_TOKEN_BUDGET } from '../agents/runAgent.js'
 import type { AgentIdentity } from '../agents/runAgent.js'
 import { toolset } from '../toolsets/toolset.js'
 import type { Toolset } from '../toolsets/types.js'
@@ -6,6 +5,10 @@ import type { SupervisorAgentConfig } from '../types/agent/supervisor.js'
 import type { LLMProvider } from '../types/provider/index.js'
 
 import type { DirectoryManifest, SubAgentEntry } from './types.js'
+
+/** What a directory supervisor runs with when its manifest names no budget. */
+export const SUPERVISOR_DEFAULT_TOKEN_BUDGET = 200_000
+export const SUPERVISOR_DEFAULT_TIMEOUT_MS = 300_000
 
 export interface DeriveSupervisorInput {
 	readonly provider: LLMProvider
@@ -135,10 +138,11 @@ export function deriveSupervisorOptions(
 		// is false — the guard that exists to refuse an unfunded child let it
 		// through with a NaN budget.
 		//
-		// Defaulted to the same numbers `runAgent` uses rather than to a local
-		// guess, so the two front doors cannot drift.
-		tokenBudget: manifest.config.tokenBudget ?? DEFAULT_TOKEN_BUDGET,
-		timeoutMs: manifest.config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+		// A directory supervisor keeps bounded defaults: `runAgent` lifted its
+		// time and iteration caps for a single long turn, but a supervisor
+		// that a manifest names no budget for still ends on a deadline.
+		tokenBudget: manifest.config.tokenBudget ?? SUPERVISOR_DEFAULT_TOKEN_BUDGET,
+		timeoutMs: manifest.config.timeoutMs ?? SUPERVISOR_DEFAULT_TIMEOUT_MS,
 		...(manifest.config.streamIdleTimeoutMs !== undefined
 			? { streamIdleTimeoutMs: manifest.config.streamIdleTimeoutMs }
 			: {}),

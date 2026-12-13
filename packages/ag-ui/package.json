@@ -1,7 +1,17 @@
 {
 	"name": "@namzu/ag-ui",
 	"version": "6.0.2",
-	"description": "AG-UI protocol adapter for the Namzu agent kernel: typed event streams and Fetch-compatible HTTP handling.",
+	"description": "AG-UI protocol adapter for the Namzu agent engine: typed event streams and Fetch-compatible HTTP handling.",
+	"keywords": [
+		"agent",
+		"ai-agent",
+		"agent-engine",
+		"llm",
+		"typescript",
+		"namzu",
+		"ag-ui",
+		"streaming"
+	],
 	"license": "FSL-1.1-MIT",
 	"engines": {
 		"node": ">=20.0.0"

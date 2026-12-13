@@ -1,7 +1,18 @@
 {
   "name": "@namzu/sandbox",
   "version": "63.1.0",
-  "description": "Pluggable sandbox provider for @namzu/sdk. Process-level isolation (bubblewrap on Linux, Seatbelt on macOS, via @anthropic-ai/sandbox-runtime) for developer dev loops; container-level isolation (HTTP worker + a loopback-bound egress proxy that allows by resolved address and brokers outbound credentials so they never enter the sandbox) for multi-tenant production. Backend selected at construction time; the SDK consumes both through the same SandboxProvider interface.",
+  "description": "Pluggable sandbox provider for the Namzu agent engine. Process-level isolation (bubblewrap on Linux, Seatbelt on macOS, via @anthropic-ai/sandbox-runtime) for developer dev loops; container-level isolation (HTTP worker + a loopback-bound egress proxy that allows by resolved address and brokers outbound credentials so they never enter the sandbox) for multi-tenant production. Backend selected at construction time; the engine consumes both through the same SandboxProvider interface.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "sandbox",
+    "isolation",
+    "containers"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

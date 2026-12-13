@@ -183,9 +183,9 @@ describe('the assembled prompts', () => {
 		)
 	})
 
-	it('calls Namzu an AI kernel', () => {
-		expect(NAMZU_IDENTITY).toContain('Namzu is an AI kernel exposed through a TypeScript SDK')
-		for (const [, text] of assembled()) expect(text).not.toMatch(/agent kernel/i)
+	it('calls Namzu an agent engine', () => {
+		expect(NAMZU_IDENTITY).toContain('Namzu is an agent engine exposed through a TypeScript SDK')
+		for (const [, text] of assembled()) expect(text).not.toMatch(/(agent|AI) kernel/i)
 	})
 
 	it('points at the shell tool by its real name', () => {

@@ -1,7 +1,18 @@
 {
   "name": "@namzu/google",
   "version": "2.0.1",
-  "description": "Native Gemini API and Gemini CLI OAuth provider for the Namzu agent kernel.",
+  "description": "Native Gemini API and Gemini CLI OAuth model driver for the Namzu agent engine.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "gemini",
+    "google"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

@@ -1,7 +1,18 @@
 {
 	"name": "@namzu/sdk",
 	"version": "88.2.1",
-	"description": "Open-source AI kernel for TypeScript: runs an agent the way an operating system runs a process, with an identity and a budget, scheduled tool calls and checkpointed turns.",
+	"description": "The Namzu agent engine for TypeScript: agents that get their abilities from where they run, work until done and resume after a crash.",
+	"keywords": [
+		"agent",
+		"ai-agent",
+		"agent-engine",
+		"llm",
+		"typescript",
+		"namzu",
+		"harness",
+		"mcp",
+		"sessions"
+	],
 	"license": "FSL-1.1-MIT",
 	"engines": {
 		"node": ">=20.0.0"

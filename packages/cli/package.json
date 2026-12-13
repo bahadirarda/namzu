@@ -1,13 +1,18 @@
 {
 	"name": "@namzu/cli",
 	"version": "69.2.0",
-	"description": "Interactive and headless terminal agent for Namzu, with provider discovery, durable sessions, tools and diagnostics.",
+	"description": "The Namzu terminal app, built on the agent engine.",
 	"keywords": [
-		"namzu",
-		"ai",
 		"agent",
+		"ai-agent",
+		"agent-engine",
+		"llm",
+		"typescript",
+		"namzu",
 		"cli",
-		"doctor"
+		"terminal",
+		"harness",
+		"coding-agent"
 	],
 	"license": "MIT",
 	"author": "Namzu Contributors",

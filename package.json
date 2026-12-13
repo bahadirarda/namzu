@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@10.33.0",
-  "description": "Namzu — an agent kernel with a TypeScript SDK, a terminal application, and optional capability packages.",
+  "description": "The all-in-one agent engine: apps, SDK and infrastructure to run AI agents end to end.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "harness"
+  ],
   "scripts": {
     "build": "pnpm -r build",
     "dev": "pnpm -r --parallel dev",

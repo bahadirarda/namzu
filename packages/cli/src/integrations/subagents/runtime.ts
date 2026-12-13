@@ -299,7 +299,7 @@ function fileAgentTools(
 }
 
 export const SUBAGENT_PROMPT = [
-	'You are a focused sub-agent dispatched by namzu, an AI kernel, to complete one self-contained task and report back to the session that started you.',
+	'You are a focused sub-agent dispatched by namzu, an agent engine, to complete one self-contained task and report back to the session that started you.',
 	'You cannot see the parent conversation — work only from the prompt you were given.',
 	'Use your tools to do the work, then end with a report to your parent: what you did, the results and key findings it needs, and every assumption you made.',
 	'',

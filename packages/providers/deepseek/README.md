@@ -1,6 +1,6 @@
 # @namzu/deepseek
 
-The DeepSeek provider for the Namzu SDK. It uses Chat Completions with streaming, tool use and thinking mode mapped onto the kernel's reasoning blocks.
+The DeepSeek provider for the Namzu SDK. It uses Chat Completions with streaming, tool use and thinking mode mapped onto the engine's reasoning blocks.
 
 ## Install
 

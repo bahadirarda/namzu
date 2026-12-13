@@ -1281,7 +1281,7 @@ function renderExecHelp(): string {
 			['--session <id>', 'With --json: bind the turn to the host conversation\nkeyed by this id'],
 			['--gate <command>', 'Verify proposed answers with this command; repeatable'],
 			['--gate-retries <n>', 'Retries after a failed gate (default 3, 0 disables retries)'],
-			['--max-iterations <n>', 'Main-loop iteration limit (default 50; 0 unlimited)'],
+			['--max-iterations <n>', 'Main-loop iteration limit (default unlimited; 0 also unlimited)'],
 			['--token-budget <n>', 'Tree token limit (default unlimited; 0 removes a configured cap)'],
 			[
 				'--max-output-tokens <n> Per-call output allowance, including reasoning; overrides',

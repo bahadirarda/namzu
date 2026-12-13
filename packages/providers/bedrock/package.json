@@ -1,7 +1,18 @@
 {
   "name": "@namzu/bedrock",
   "version": "5.4.1",
-  "description": "AWS Bedrock LLM provider for @namzu/sdk. Provides Converse API (chat + streaming) with full tool-use support.",
+  "description": "AWS Bedrock model driver for the Namzu agent engine. Converse API (chat and streaming) with full tool-use support.",
+  "keywords": [
+    "agent",
+    "ai-agent",
+    "agent-engine",
+    "llm",
+    "typescript",
+    "namzu",
+    "provider",
+    "bedrock",
+    "aws"
+  ],
   "license": "FSL-1.1-MIT",
   "engines": {
     "node": ">=20.0.0"

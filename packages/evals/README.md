@@ -1,6 +1,6 @@
 # @namzu/evals
 
-Namzu's own behaviour and security suites. Run them against an installed kernel with `namzu eval`.
+Namzu's own behaviour and security suites. Run them against an installed agent engine with `namzu eval`.
 
 ## Install
 

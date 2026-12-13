@@ -20,7 +20,7 @@ const { output, turn, identity } = await runAgent({
   provider,
   model: 'glm-5.3-flash',
   sessionId,
-  prompt: 'Explain what an agent kernel does.',
+  prompt: 'Explain what an agent engine does.',
   maxIterations: 4,
 })
 

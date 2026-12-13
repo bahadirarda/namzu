@@ -203,7 +203,7 @@ function describeExperience(entries: readonly LearningExperienceEntry[]): string
 }
 
 const SYSTEM = [
-	'You revise the working guidance Namzu, an AI kernel, reads at the start of every conversation in one project.',
+	'You revise the working guidance Namzu, an agent engine, reads at the start of every conversation in one project.',
 	'The guidance is advice about how to work here. It is read by a model that keeps all of its permissions, so the advice never needs to touch them.',
 	'Write guidance that is specific, short and checkable, because an independent evaluation will compare conversations with and without it.',
 	'Describe what to do instead of what to avoid, and give the reason in one clause.',
