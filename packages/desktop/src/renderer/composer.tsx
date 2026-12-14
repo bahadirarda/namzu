@@ -10,6 +10,7 @@ import {
 	useState,
 } from 'react'
 import { ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
+import { starterDraft } from '../shared/project-threads.js'
 import type {
 	AttachmentView,
 	ComposerModelSettings,
@@ -1081,7 +1082,7 @@ export function Composer({
 				type="button"
 				key={label}
 				onClick={() => {
-					onDraftChange(`${label}. `)
+					onDraftChange(starterDraft(label))
 					inputRef.current?.focus()
 				}}
 			>

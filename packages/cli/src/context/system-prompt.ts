@@ -39,6 +39,7 @@ import {
 	NAMZU_DELEGATION_DOCTRINE,
 	NAMZU_PLAN_FILE_DOCTRINE,
 	NAMZU_PLAN_MODE_DOCTRINE,
+	NAMZU_TALKING_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE,
 	NAMZU_WORKING_DOCTRINE_WITHOUT_CLOSING,
 } from './doctrine.js'
@@ -283,6 +284,7 @@ export function composeSessionSystemPrompt(input: SessionPromptInput): string | 
 			input.hostName,
 			input.agentName ?? activeAgentName(),
 		),
+		NAMZU_TALKING_DOCTRINE,
 		toolOffered ? filterFileToolGuidance(doctrine, toolOffered) : doctrine,
 		PLAIN_REPLY_GUIDANCE,
 		input.hostName?.endsWith(' Desktop') ? PLAIN_REPLY_GUIDANCE_DESKTOP : undefined,

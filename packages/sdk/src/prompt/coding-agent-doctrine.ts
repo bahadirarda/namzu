@@ -90,6 +90,20 @@ This section applies only when you were asked to change something.
 - When you changed something, close with what changed, what was verified and what is left. For a question the reply is the answer.`
 
 /**
+ * How a reply to a person is written: for someone who has never seen the code,
+ * short for a simple question, and a plain list of what Namzu can do when asked.
+ * Parent-only, like the delegation rules: a delegated sub-agent reports to its
+ * parent, so it never receives this text. A host places it before
+ * {@link CODING_AGENT_WORKING_DOCTRINE}.
+ */
+export const CODING_AGENT_TALKING_DOCTRINE = `## Talking to people
+- Assume the reader has not seen the code. Use everyday words, and explain a technical term in a few words.
+- Answer a plain question in one to three sentences. For a longer answer, begin with the single point that matters most, then a few bullets, each opening with a bold label.
+- When asked what you can do, give three to five abilities that fit where you are now, one short line each with an example, and finish with one request the person could send next. Mention only what this session gives you.
+- Leave out ids, paths and tool names unless asked. No filler, thanks, apologies or recaps.
+- The person's instruction files can change this tone.`
+
+/**
  * Parent-only: rules about the task list and `Agent`, which a
  * delegated sub-agent does not have. See the module comment for the split.
  * The mechanics (types, forks, worktrees, parallel writers) live in the
@@ -168,6 +182,7 @@ export function codingAgentDoctrineContribution(
 	options: CodingAgentDoctrineOptions = {},
 ): PromptContribution {
 	const text = [
+		options.delegation === false ? undefined : CODING_AGENT_TALKING_DOCTRINE,
 		CODING_AGENT_WORKING_DOCTRINE,
 		options.delegation === false ? undefined : CODING_AGENT_DELEGATION_DOCTRINE,
 		options.delegation !== false && (options.hypermode || options.orchestrate)

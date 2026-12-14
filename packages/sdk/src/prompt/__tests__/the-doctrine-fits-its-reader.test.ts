@@ -14,11 +14,36 @@ import {
 	CODING_AGENT_DOCTRINE_CONTRIBUTION_ID,
 	CODING_AGENT_HYPERMODE_DOCTRINE,
 	CODING_AGENT_ORCHESTRATE_DOCTRINE,
+	CODING_AGENT_TALKING_DOCTRINE,
 	CODING_AGENT_WORKING_DOCTRINE,
 	PLAN_MODE_DOCTRINE,
 	codingAgentDoctrineContribution,
 } from '../coding-agent-doctrine.js'
 import { PromptContributionRegistry } from '../contributions.js'
+
+describe('the talking rules', () => {
+	const render = (delegation?: boolean): string =>
+		codingAgentDoctrineContribution(delegation === undefined ? {} : { delegation }).render(
+			{} as never,
+		) as string
+
+	it('come once, ahead of the working rules, for a parent', () => {
+		const text = render()
+		expect(text.split(CODING_AGENT_TALKING_DOCTRINE)).toHaveLength(2)
+		expect(text.indexOf(CODING_AGENT_TALKING_DOCTRINE)).toBeLessThan(
+			text.indexOf(CODING_AGENT_WORKING_DOCTRINE),
+		)
+	})
+
+	it('are left out for a delegated sub-agent', () => {
+		expect(render(false)).not.toContain(CODING_AGENT_TALKING_DOCTRINE)
+		expect(CODING_AGENT_WORKING_DOCTRINE).not.toContain('Talking to people')
+	})
+
+	it('name no tool', () => {
+		expect(CODING_AGENT_TALKING_DOCTRINE).not.toMatch(/`[a-z_]+`/)
+	})
+})
 
 describe('the coding-agent doctrine', () => {
 	it('names only builtin tools in the rules every agent receives', () => {
@@ -122,12 +147,12 @@ describe('the coding-agent doctrine', () => {
 	})
 
 	it('strengthens delegation guidance only when hypermode is on', () => {
-		const today = `${CODING_AGENT_WORKING_DOCTRINE}\n\n${CODING_AGENT_DELEGATION_DOCTRINE}`
+		const today = `${CODING_AGENT_TALKING_DOCTRINE}\n\n${CODING_AGENT_WORKING_DOCTRINE}\n\n${CODING_AGENT_DELEGATION_DOCTRINE}`
 		const off = codingAgentDoctrineContribution().render({})
 		const offExplicit = codingAgentDoctrineContribution({ hypermode: false }).render({})
 		const on = codingAgentDoctrineContribution({ hypermode: true }).render({})
 		// Mode-off output must stay byte-identical to what this contribution
-		// rendered before the flag existed — a changed default here would be a
+		// rendered before the flag existed, apart from the talking rules every parent now reads first — a changed default here would be a
 		// `major`, not a `minor`, under this repo's own SemVer rule.
 		expect(off).toBe(today)
 		expect(offExplicit).toBe(today)

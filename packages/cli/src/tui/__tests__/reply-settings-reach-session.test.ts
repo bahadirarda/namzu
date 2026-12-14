@@ -17,7 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
-import { NAMZU_WORKING_DOCTRINE } from '../../context/doctrine.js'
+import { NAMZU_TALKING_DOCTRINE, NAMZU_WORKING_DOCTRINE } from '../../context/doctrine.js'
 import { PLAIN_REPLY_GUIDANCE } from '../../context/system-prompt.js'
 import type { DetectedProvider, Preferences } from '../../integrations/providers/index.js'
 import type { AgentSessionOptions, SendOptions } from '../agent.js'
@@ -164,6 +164,17 @@ describe('closingSummary', () => {
 		const off = await sendWith('go', {}, { closingSummary: false })
 		expect(off.systemPrompt).not.toContain('close with what changed')
 		expect(off.systemPrompt).toBe((on.systemPrompt as string).replace(`\n${RULE}`, ''))
+	})
+})
+
+describe('a plain question', () => {
+	it('reaches the model with the talking block once, ahead of the working rules', async () => {
+		const asked = await sendWith('What can you do?')
+		const prompt = asked.systemPrompt as string
+		expect(prompt.split(NAMZU_TALKING_DOCTRINE)).toHaveLength(2)
+		expect(prompt.indexOf(NAMZU_TALKING_DOCTRINE)).toBeLessThan(
+			prompt.indexOf(NAMZU_WORKING_DOCTRINE),
+		)
 	})
 })
 

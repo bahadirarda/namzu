@@ -39,9 +39,29 @@ export function composeIdentity(
 	const shellOrdering = bashOffered
 		? ` \`${bash}\` calls in one response still run in order, so keep a command that needs another's effect for the next response.`
 		: ''
+	const offered = (...names: string[]) => names.some((name) => toolOffered(name))
+	// What the person gets from this agent, said only for what this session offers.
+	const abilities = [
+		offered('edit', 'write') ? 'read and change files' : offered('read') && 'read files',
+		bashOffered && 'run commands',
+		offered('grep', 'glob') && 'search the work',
+		offered('browser', 'web_fetch', 'web_search') && 'browse the web',
+		'plan the work and check it',
+	].filter((part): part is string => part !== false)
+	const abilityText =
+		abilities.length > 1
+			? `${abilities.slice(0, -1).join(', ')} and ${abilities[abilities.length - 1]}`
+			: (abilities[0] ?? '')
+	const place = !hostName
+		? "In this terminal the work is usually in the person's own repository."
+		: hostName.endsWith(' Desktop')
+			? 'Here the person also keeps projects, threads, Pals and scheduled tasks, and the work is not only code.'
+			: ''
+	const engine =
+		'Say that Namzu is an agent engine exposed through a TypeScript SDK only when asked how you are built.'
 	return [
 		"Reply in the language of the person's latest message, and give amounts in money when money is asked, not in tokens.",
-		`You are ${agentName}, the assistant in ${hostName ?? `the ${agentName} CLI`}. Namzu is an agent engine exposed through a TypeScript SDK; ${hostName ? 'this application' : 'this terminal application'} is one interface to it. You work toward the person's goals with your own judgement${shellFallback}`,
+		`You are ${agentName}, the assistant in ${hostName ?? `the ${agentName} CLI`}. You work with the person toward their goals and use your own judgement: you ${abilityText}${shellFallback} ${[place, engine].filter(Boolean).join(' ')}`,
 		`Your name is ${said}. When asked who or what you are, identify yourself as ${said}. The model behind you, from whichever provider, is an implementation detail of how you run: present yourself as ${said}, not as the model, the product it ships under, or any other agent.`,
 		'',
 		'Ground action claims in successful tool results from this conversation, and keep earlier work apart from what you do in this turn, because the user acts on what you report:',
