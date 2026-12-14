@@ -15,13 +15,15 @@ import {
 } from './window-chrome.js'
 
 describe('native window chrome', () => {
-	it('draws the window buttons in the sidebar fill, one band with the header, in both themes', () => {
+	it('draws the window buttons in the fill of the top bar, one band with the header, in both themes', () => {
 		const css = readFileSync(new URL('../renderer/theme.css', import.meta.url), 'utf8')
 		const fill = (block: RegExp) => css.match(block)?.[1]?.toLowerCase()
-		// `--chrome` must stay the sidebar's fill, and the buttons must match that fill.
-		expect(css.match(/--chrome:\s*var\(--sidebar\)/g)).toHaveLength(2)
-		expect(fill(/:root \{[\s\S]*?--sidebar:\s*(#[0-9a-f]{6})/i)).toBe(WINDOW_CAPTION_FILL.light)
-		expect(fill(/\.dark \{[\s\S]*?--sidebar:\s*(#[0-9a-f]{6})/i)).toBe(WINDOW_CAPTION_FILL.dark)
+		// The top bar is drawn on the workspace (`.workspace` paints `--background`), and the buttons must
+		// match that fill in each theme.
+		const style = readFileSync(new URL('../renderer/style.css', import.meta.url), 'utf8')
+		expect(style).toMatch(/\.workspace \{[^}]*background:\s*var\(--background\)/)
+		expect(fill(/:root \{[\s\S]*?--background:\s*(#[0-9a-f]{6})/i)).toBe(WINDOW_CAPTION_FILL.light)
+		expect(fill(/\.dark \{[\s\S]*?--background:\s*(#[0-9a-f]{6})/i)).toBe(WINDOW_CAPTION_FILL.dark)
 		expect(windowCaptionColors('dark').color).toBe(WINDOW_CAPTION_FILL.dark)
 		expect(windowCaptionColors('light').color).toBe(WINDOW_CAPTION_FILL.light)
 	})
