@@ -207,6 +207,32 @@ flow("Stop in the pill stops the turn like the stop button", { rules: [LOOK_AND_
 	await expect.poll(() => pillVisible(w), { timeout: T }).toBe(false);
 });
 
+/** The labels under the app menu's Computer entry; empty when the entry is not there. */
+const computerMenu = (w) =>
+	w.app.evaluate(
+		({ Menu }) =>
+			Menu.getApplicationMenu()
+				?.getMenuItemById("computer-use")
+				?.submenu?.items.map((item) => item.label) ?? [],
+	);
+
+flow(
+	"Stop computer use in the app menu is there while Namzu works and stops the turn",
+	{ rules: [LOOK_AND_CLICK] },
+	async (w) => {
+		assert.deepEqual(await computerMenu(w), [], "no entry before any computer use");
+		await send(w, "Please use the screen");
+		await expect(screenCard(w)).toBeVisible({ timeout: T });
+		await expect.poll(() => computerMenu(w), { timeout: T }).toEqual(["Stop computer use"]);
+		await w.app.evaluate(({ Menu }) => {
+			Menu.getApplicationMenu().getMenuItemById("computer-use").submenu.items[0].click();
+		});
+		await expect(screenCard(w)).toHaveCount(0, { timeout: T });
+		await expect(w.page.getByText(/Stopped\./).first()).toBeVisible({ timeout: T });
+		await expect.poll(() => computerMenu(w), { timeout: T }).toEqual([]);
+	},
+);
+
 const MANY_CLICKS = {
 	match: /click a lot/i,
 	steps: [

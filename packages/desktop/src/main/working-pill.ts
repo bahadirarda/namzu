@@ -2,6 +2,7 @@ import { WHOLE_SCREEN, appLabel } from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
+import type { ComputerRun } from './computer-stop-menu.js'
 
 /** What the pill draws. Everything in it is text the person can read; nothing in it acts by itself. */
 export interface PillView {
@@ -52,6 +53,8 @@ export interface PillHost {
 	 * when none has come for a moment (the model is thinking), `idle` when the pill goes away.
 	 */
 	run?(state: GlowRun): void
+	/** Told when the list of conversations using the computer changes, for the Stop entries in the menus. */
+	runs?(runs: ComputerRun[]): void
 	/** For tests: how the pause between steps is timed. */
 	setTimer?(fn: () => void, ms: number): unknown
 	clearTimer?(handle: unknown): void
@@ -123,6 +126,7 @@ export class WorkingPill {
 	private grace: unknown
 	/** A computer step was just seen: the run is active again. */
 	private touched = false
+	private runsKey = '[]'
 
 	constructor(private readonly host: PillHost) {}
 
@@ -299,7 +303,31 @@ export class WorkingPill {
 		return { sessionId: newest[0], app, step: newest[1].step }
 	}
 
+	/** The conversations using the computer now, the newest first. */
+	runs(): ComputerRun[] {
+		return [...this.active]
+			.filter(([, entry]) => entry.computing)
+			.sort((a, b) => b[1].order - a[1].order)
+			.map(([sessionId]) => ({ sessionId, app: this.appFor(sessionId) }))
+			.filter((run) => run.app === YOUR_COMPUTER || !this.host.own(run.app))
+	}
+
+	/** Stops one conversation's computer use, the way the pill's Stop does. */
+	stopRun(sessionId: string): void {
+		if (this.runs().some((run) => run.sessionId === sessionId)) this.stop(sessionId)
+	}
+
+	private tellRuns(): void {
+		if (!this.host.runs) return
+		const runs = this.runs()
+		const key = JSON.stringify(runs)
+		if (key === this.runsKey) return
+		this.runsKey = key
+		this.host.runs(runs)
+	}
+
 	private render(): void {
+		this.tellRuns()
 		const view = this.view()
 		if (!view) {
 			this.touched = false
@@ -370,6 +398,8 @@ export class WorkingPill {
 	}
 
 	close(): void {
+		this.active.clear()
+		this.tellRuns()
 		this.clearGrace()
 		this.setRun('idle')
 		this.surface?.destroy()

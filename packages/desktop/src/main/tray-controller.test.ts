@@ -57,6 +57,46 @@ describe('the tray', () => {
 		expect(host.quit).toHaveBeenCalledTimes(1)
 	})
 
+	it('shows Stop computer use above Open while a run is going on, and drops it after', async () => {
+		const { trays, controller } = setup()
+		await controller.sync(true, 'System tray')
+		const stop = vi.fn()
+		controller.setStops([{ label: 'Stop computer use', click: stop }])
+		const items = trays[0]?.menu as { label?: string; click?: () => void }[]
+		expect(items.map((item) => item.label)).toEqual([
+			'Stop computer use',
+			undefined,
+			'Open Namzu',
+			undefined,
+			'Quit Namzu',
+		])
+		items[0]?.click?.()
+		expect(stop).toHaveBeenCalledOnce()
+		controller.setStops([])
+		expect((trays[0]?.menu as { label?: string }[]).map((item) => item.label)).toEqual([
+			'Open Namzu',
+			undefined,
+			'Quit Namzu',
+		])
+	})
+
+	it('keeps the stop entries for an icon drawn after them and pops the newest menu on macOS', async () => {
+		const { trays, controller } = setup({ platform: 'darwin', menu: (t) => t })
+		controller.setStops([{ label: 'Stop computer use' }])
+		await controller.sync(true, 'Menu bar')
+		trays[0]?.clicks.get('right-click')?.()
+		const shown = (trays[0]?.popUpContextMenu as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
+			label?: string
+		}[]
+		expect(shown[0]?.label).toBe('Stop computer use')
+		controller.setStops([])
+		trays[0]?.clicks.get('right-click')?.()
+		const later = (trays[0]?.popUpContextMenu as ReturnType<typeof vi.fn>).mock.calls[1]?.[0] as {
+			label?: string
+		}[]
+		expect(later[0]?.label).toBe('Open Namzu')
+	})
+
 	it('opens on macOS click and shows the menu on right click', async () => {
 		const menu = [{ label: 'Open Namzu' }]
 		const { host, trays, controller } = setup({ platform: 'darwin', menu: () => menu })
