@@ -5,8 +5,6 @@
   </picture>
 </p>
 
-**The all-in-one agent engine: define the goal, not the plumbing.**
-
 Namzu is an engine you embed in your code or run as an app. Agents get their abilities from where they run, work until the job is done and pick up where they stopped.
 
 <p align="center">
@@ -54,16 +52,23 @@ await machine.close() // stops any background jobs
 
 The mock provider replays the text you give it, so this shows the wiring, not a real task. For a real model, install a driver (for example `@namzu/http`) and call its register function once. A bare `runAgent` offers the model no tools; a capability is how the host attaches them.
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src=".github/assets/pals.png" alt="The live view of a Pal's own computer in Namzu Desktop, showing a spreadsheet and a bar chart it made."></td>
-    <td width="50%" valign="top"><img src=".github/assets/scheduled.png" alt="The Scheduled tasks page in Namzu Desktop with six active tasks, each with next run time, a Run now button and a switch."></td>
-  </tr>
-  <tr>
-    <td align="center"><b>Pals</b>: a teammate with its own private computer, watched live.</td>
-    <td align="center"><b>Scheduled tasks</b>: work that repeats, reviewed before it is saved.</td>
-  </tr>
-</table>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/pals-light.png">
+    <img src=".github/assets/pals.png" alt="The live view of a Pal's own computer in Namzu Desktop, showing a spreadsheet and a bar chart it made." width="1200">
+  </picture>
+  <br>
+  <sub><b>Pals</b>: a teammate with its own private computer, watched live.</sub>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/scheduled-light.png">
+    <img src=".github/assets/scheduled.png" alt="The Scheduled tasks page in Namzu Desktop with six active tasks, each with next run time, a Run now button and a switch." width="1200">
+  </picture>
+  <br>
+  <sub><b>Scheduled tasks</b>: work that repeats, reviewed before it is saved.</sub>
+</p>
 
 Give a project a goal and its chat splits the work into parallel threads, so you see which need you, which are working and which are done. A Pal is an AI teammate with a name, a purpose, a model and a look; its own computer is a private desktop in a Docker or Podman container, kept apart from yours, and chatting with a Pal works without it. For scheduled tasks you can run one now whenever you like.
 
