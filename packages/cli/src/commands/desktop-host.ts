@@ -83,6 +83,7 @@ import {
 	storedContext,
 } from '../integrations/sessions/stored-context.js'
 import { conversationMarkdown } from '../integrations/sessions/transcript-export.js'
+import { systemClock } from '../integrations/spend/day.js'
 import { resolveNamzuHome } from '../integrations/state/home.js'
 import { namzuHomePath } from '../integrations/state/home.js'
 import { StateFileUnreadableError } from '../integrations/state/state-file.js'
@@ -163,6 +164,7 @@ import { type SavedTurnOutcome, savedTurnOutcome } from './desktop-outcome-feed.
 import { setProjectFolders } from './desktop-project-folders.js'
 import { storedContextReport } from './desktop-stored-context.js'
 import { readDesktopSavedCost } from './desktop-usage-feed.js'
+import { USAGE_REPORT_METHOD, buildUsageReport, readUsageRequest } from './desktop-usage-report.js'
 import { projectWorkflowRun } from './desktop-workflows.js'
 
 /** What a damaged trusted folders list refusal tells a Desktop user to do. */
@@ -2517,6 +2519,12 @@ export function createDesktopHostExtensions(
 					},
 				}
 			: {}),
+		/** What the conversations on this machine cost, by day and by model, project or conversation; reads the record, writes nothing. */
+		[USAGE_REPORT_METHOD]: async (params?: Record<string, unknown>) => {
+			const request = readUsageRequest(params)
+			if (!request) throw new Error('Invalid usage report request.')
+			return buildUsageReport(request, { home: resolveNamzuHome(), clock: systemClock() })
+		},
 		/** What one conversation's changes would commit, and a suggested message; reads, writes nothing. */
 		[COMMIT_PREVIEW_METHOD]: async (params: Record<string, unknown> = {}) => {
 			const sessionId = params?.sessionId

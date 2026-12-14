@@ -369,6 +369,7 @@ const api: DesktopApi = {
 	conversationMarkdown: (id) => invoke('conversationMarkdown', id),
 	projectGit: (id) => invoke('projectGit', id),
 	refreshLimits: (id, force) => invoke('refreshLimits', id, force),
+	usageReport: (id, days, groupBy) => invoke('usageReport', id, days, groupBy),
 	commitPreview: (id, paths) => invoke('commitPreview', id, paths),
 	commit: (id, request) => invoke('commit', id, request),
 	startMcpSignIn: (id, name) => invoke('startMcpSignIn', id, name),

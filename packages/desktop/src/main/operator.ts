@@ -296,6 +296,14 @@ import { readUndoPreview, readUndoResult, readUndoStatus } from '../shared/undo-
 import type { UpdateBlocker } from '../shared/update-protocol.js'
 import { USAGE_NOTIFICATION, readUsageNotice } from '../shared/usage-protocol.js'
 import {
+	USAGE_GROUPS,
+	USAGE_PERIODS,
+	USAGE_REPORT_METHOD,
+	type UsageGroupBy,
+	type UsageReport,
+	readUsageReport,
+} from '../shared/usage-report-protocol.js'
+import {
 	OVERVIEW_FIRST_TURN_PREFIX,
 	WORKFLOW_ENDED_NOTIFICATION,
 	WORKFLOW_WAKE_PREFIX,
@@ -5815,6 +5823,41 @@ export class Operator {
 		}
 		if (this.projects.get(projectId) !== project || project.client !== client) return null
 		return readLimitsNotice(result) ?? null
+	}
+	/** What the conversations on this machine cost; the host reads its own record and nothing leaves it. */
+	async usageReport(
+		projectId: string,
+		days: number,
+		groupBy: UsageGroupBy,
+	): Promise<UsageReport | null> {
+		const project = this.project(projectId)
+		if (!project.view.trusted || project.view.palId || !project.client.supportsUsageReport())
+			return null
+		if (!USAGE_PERIODS.includes(days) || !USAGE_GROUPS.includes(groupBy))
+			throw new Error('Invalid usage report request.')
+		const client = project.client
+		let result: unknown
+		try {
+			result = await client.request(USAGE_REPORT_METHOD, { days, groupBy })
+		} catch {
+			return null
+		}
+		if (this.projects.get(projectId) !== project || project.client !== client) return null
+		const report = readUsageReport(result)
+		if (!report || report.groupBy !== 'conversation') return report ?? null
+		// A conversation is named by its title when this app knows it, and never by a raw id.
+		const titles = new Map<string, string>()
+		for (const [id, view] of project.conversationCatalogue ?? []) titles.set(id, view.title)
+		for (const record of this.conversations.values()) {
+			if (record.view.title) titles.set(record.runtimeSessionId, record.view.title)
+		}
+		return {
+			...report,
+			groups: report.groups.map((group) => ({
+				...group,
+				label: titles.get(group.key) || `Earlier conversation · ${group.key.slice(-6)}`,
+			})),
+		}
 	}
 	/** What this conversation's changes would commit. Reads only; the host asks the small model once. */
 	async commitPreview(sessionId: string, paths: string[]): Promise<CommitPreviewView | null> {

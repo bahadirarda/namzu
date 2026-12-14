@@ -584,6 +584,294 @@
 			]
 		},
 		{
+			"providerId": "google",
+			"unmetered": false,
+			"verified": "2026-12-14",
+			"promptIncludesCacheReads": true,
+			"reportsCacheWrites": false,
+			"note": "Standard paid-tier list prices for text, image and video input, read on 2026-12-14 at https://ai.google.dev/gemini-api/docs/pricing. Cached input is the vendor's context-caching read rate. Thinking tokens are billed as output on that page and the driver adds them to the completion count, so reasoning is priced as output. gemini-3.1-pro-preview has a higher rate for the whole of a prompt above 200,000 tokens. Audio input is priced higher on the page; a turn that sends audio is under-reported. gemini-3.6-flash and gemini-3.8-flash are left out: the page prices them at a promotional rate until 2027-01-01 and this table has no time dimension. Models not listed report unknown.",
+			"models": [
+				{
+					"id": "gemini-2.5-flash-lite",
+					"inputPer1M": 0.1,
+					"outputPer1M": 0.4,
+					"cacheReadPer1M": 0.01
+				},
+				{
+					"id": "gemini-3-flash-preview",
+					"inputPer1M": 0.5,
+					"outputPer1M": 3,
+					"cacheReadPer1M": 0.05
+				},
+				{
+					"id": "gemini-3.1-flash-lite",
+					"inputPer1M": 0.25,
+					"outputPer1M": 1.5,
+					"cacheReadPer1M": 0.025
+				},
+				{
+					"id": "gemini-3.1-pro-preview",
+					"inputPer1M": 2,
+					"outputPer1M": 12,
+					"cacheReadPer1M": 0.2,
+					"longContext": {
+						"aboveInputTokens": 200000,
+						"inputPer1M": 4,
+						"outputPer1M": 18,
+						"cacheReadPer1M": 0.4
+					}
+				},
+				{
+					"id": "gemini-3.5-flash-lite",
+					"inputPer1M": 0.3,
+					"outputPer1M": 2.5,
+					"cacheReadPer1M": 0.03
+				},
+				{
+					"id": "gemini-4-carbon",
+					"inputPer1M": 4,
+					"outputPer1M": 20,
+					"cacheReadPer1M": 0.2
+				},
+				{
+					"id": "gemini-4-hydrogen",
+					"inputPer1M": 1.5,
+					"outputPer1M": 7.5,
+					"cacheReadPer1M": 0.075
+				},
+				{
+					"id": "gemini-4-neon",
+					"inputPer1M": 3,
+					"outputPer1M": 15,
+					"cacheReadPer1M": 0.15
+				}
+			]
+		},
+		{
+			"providerId": "deepseek",
+			"unmetered": false,
+			"verified": "2026-12-14",
+			"promptIncludesCacheReads": true,
+			"reportsCacheWrites": false,
+			"note": "Read on 2026-12-14 at https://api-docs.deepseek.com/quick_start/pricing. The vendor lists a peak and an off-peak price (peak is 01:00-04:00 and 06:00-10:00 UTC on weekdays, off-peak is exactly half). This table has no clock, so every row carries the PEAK rate: an off-peak turn is over-reported at twice its price, never under-reported. Cache read is the vendor's cache-hit input price; a cache miss is billed as ordinary input and the driver does not report writes. Reasoning tokens are part of the completion count and are priced as output. deepseek-v4-flash is the legacy name, billed as deepseek-flash.",
+			"models": [
+				{
+					"id": "deepseek-flash",
+					"inputPer1M": 0.3,
+					"outputPer1M": 1.2,
+					"cacheReadPer1M": 0.006
+				},
+				{
+					"id": "deepseek-v4-flash",
+					"inputPer1M": 0.3,
+					"outputPer1M": 1.2,
+					"cacheReadPer1M": 0.006
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"inputPer1M": 1.32,
+					"outputPer1M": 3.96,
+					"cacheReadPer1M": 0.044
+				}
+			]
+		},
+		{
+			"providerId": "zen",
+			"unmetered": false,
+			"verified": "2026-12-14",
+			"promptIncludesCacheReads": true,
+			"reportsCacheWrites": false,
+			"note": "Pay-as-you-go list prices read on 2026-12-14 at https://opencode.ai/docs/zen/. The eleven models the page lists as free are entered at zero, which is known-free and not unknown. Models with a length tier, a dated promotion (a percentage off) or a partly free price are left out and report unknown. Reasoning tokens are part of the completion count and are priced as output. zen-go is a plan with its own limits and has no row here.",
+			"models": [
+				{
+					"id": "amazon-ergo-1.0",
+					"inputPer1M": 1.1,
+					"outputPer1M": 3.3,
+					"cacheReadPer1M": 0.033
+				},
+				{
+					"id": "big-pickle",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"inputPer1M": 1.74,
+					"outputPer1M": 3.48,
+					"cacheReadPer1M": 0.145
+				},
+				{
+					"id": "deepseek-v4.1-flash-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "deepseek-v4.1-flash-ultra-fast",
+					"inputPer1M": 1.2,
+					"outputPer1M": 4.8,
+					"cacheReadPer1M": 0.024
+				},
+				{
+					"id": "flint-v1.1-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "glm-5.3-flash",
+					"inputPer1M": 0.15,
+					"outputPer1M": 0.5,
+					"cacheReadPer1M": 0.03
+				},
+				{
+					"id": "grok-build-0.1",
+					"inputPer1M": 1,
+					"outputPer1M": 2,
+					"cacheReadPer1M": 0.2
+				},
+				{
+					"id": "hy4-flash-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "iceman-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "kimi-k2.5",
+					"inputPer1M": 0.6,
+					"outputPer1M": 3,
+					"cacheReadPer1M": 0.1
+				},
+				{
+					"id": "kimi-k2.6",
+					"inputPer1M": 0.95,
+					"outputPer1M": 4,
+					"cacheReadPer1M": 0.16
+				},
+				{
+					"id": "kimi-k3",
+					"inputPer1M": 3,
+					"outputPer1M": 15,
+					"cacheReadPer1M": 0.3
+				},
+				{
+					"id": "kimi-k3.1-pro",
+					"inputPer1M": 2,
+					"outputPer1M": 10,
+					"cacheReadPer1M": 0.2
+				},
+				{
+					"id": "mimo-v2.6-flash-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "minimax-m2.5",
+					"inputPer1M": 0.3,
+					"outputPer1M": 1.2,
+					"cacheReadPer1M": 0.06
+				},
+				{
+					"id": "minimax-m2.7",
+					"inputPer1M": 0.3,
+					"outputPer1M": 1.2,
+					"cacheReadPer1M": 0.06
+				},
+				{
+					"id": "minimax-m3",
+					"inputPer1M": 0.3,
+					"outputPer1M": 1.2,
+					"cacheReadPer1M": 0.06
+				},
+				{
+					"id": "muse-ember-1.1-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "muse-spark-1.2",
+					"inputPer1M": 1.25,
+					"outputPer1M": 4.25,
+					"cacheReadPer1M": 0.15
+				},
+				{
+					"id": "muse-spark-1.3",
+					"inputPer1M": 1.25,
+					"outputPer1M": 4.25,
+					"cacheReadPer1M": 0.15
+				},
+				{
+					"id": "muse-wonder-1.0",
+					"inputPer1M": 4,
+					"outputPer1M": 20,
+					"cacheReadPer1M": 0.2
+				},
+				{
+					"id": "nemotron-3.5-lightning-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "nemotron-3.5-super-vl-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "qwen3.5-plus",
+					"inputPer1M": 0.2,
+					"outputPer1M": 1.2,
+					"cacheReadPer1M": 0.02
+				},
+				{
+					"id": "qwen3.6-plus",
+					"inputPer1M": 0.5,
+					"outputPer1M": 3,
+					"cacheReadPer1M": 0.05
+				},
+				{
+					"id": "qwen3.8-flash",
+					"inputPer1M": 0.15,
+					"outputPer1M": 0.47,
+					"cacheReadPer1M": 0.016
+				},
+				{
+					"id": "qwen3.8-max",
+					"inputPer1M": 2,
+					"outputPer1M": 6,
+					"cacheReadPer1M": 0.25
+				},
+				{
+					"id": "qwen3.8-omni-flash",
+					"inputPer1M": 0.113,
+					"outputPer1M": 0.382,
+					"cacheReadPer1M": 0.014
+				},
+				{
+					"id": "subq-savant-1.4-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				},
+				{
+					"id": "tidepool-alpha-free",
+					"inputPer1M": 0,
+					"outputPer1M": 0,
+					"cacheReadPer1M": 0
+				}
+			]
+		},
+		{
 			"providerId": "ollama",
 			"unmetered": true,
 			"verified": "2026-08-10",
@@ -606,18 +894,13 @@
 		"               models it serves. Entering the vendor's own rates against it",
 		"               would be the exact class of quiet wrongness this file exists to",
 		"               stop.",
-		"  openrouter — routes to arbitrary upstreams and publishes per-model rates from",
-		"               its own catalogue endpoint at run time. That is a live source",
-		"               and a static table cannot be one.",
+		"  openrouter — routes to arbitrary upstreams, and every response states what it",
+		"               charged. The driver records that figure on the call, so a turn through",
+		"               it is priced from the response and needs no row here.",
 		"  http       — a driver for whatever endpoint the host points it at. There is",
 		"               no vendor to have a price.",
 		"",
-		"  deepseek   — publishes two list prices per model and picks between them by the",
-		"               CLOCK: peak (01:00-04:00 and 06:00-10:00 UTC) costs exactly twice",
-		"               off-peak, on both input and output. A static table has no hour, so",
-		"               whichever of the two numbers were entered here would be wrong for",
-		"               half of every day — and wrong in the direction that reads as a",
-		"               correct, verified figure. Read 2026-08-17.",
+		"",
 		"Adding one is a normal change: add the vendor here with the rows and the date",
 		"they were read, run the generator, commit both files."
 	]

@@ -188,6 +188,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsLimits(): boolean {
 		return this.limits
 	}
+	private usageReport = false
+	/** A host that predates the usage report does not list `namzu/usage/report`. */
+	supportsUsageReport(): boolean {
+		return this.usageReport
+	}
 	private projectFolders = false
 	/** The engine takes the extra folders a project carries (`namzu/project/folders`). */
 	supportsProjectFolders(): boolean {
@@ -614,6 +619,7 @@ export class RuntimeClient extends EventEmitter {
 		this.sessionFolder = offers('sessionFolder')
 		this.projectGit = offers('projectGit')
 		this.limits = offers('limits')
+		this.usageReport = offers('usageReport')
 		this.projectCommit = offers('projectCommit')
 		this.projectPr = offers('projectPr')
 		this.mcpActions = offers('mcpActions')

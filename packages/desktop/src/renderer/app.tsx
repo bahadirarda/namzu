@@ -78,6 +78,7 @@ import { dictationPressed } from '../shared/shortcuts.js'
 import type { SidebarSnapshot } from '../shared/sidebar-snapshot.js'
 import { PROMPT_NOT_PASSED, TERMINAL_ENGINE_LABELS } from '../shared/terminal-tabs.js'
 import type { UpdateState } from '../shared/update-protocol.js'
+import type { UsageGroupBy } from '../shared/usage-report-protocol.js'
 import {
 	BackgroundJobsContext,
 	BackgroundWorkContext,
@@ -2312,6 +2313,14 @@ export function App({
 		[api, projectId],
 	)
 	// What Settings, Usage lists. A Pal conversation has no indicator but the account's numbers still exist.
+	const onUsageReport = useMemo(
+		() =>
+			api.usageReport && projectId
+				? (days: number, groupBy: UsageGroupBy) =>
+						api.usageReport?.(projectId, days, groupBy) ?? Promise.resolve(null)
+				: undefined,
+		[api, projectId],
+	)
 	const usageSettings = useMemo<UsageLimitsControl>(
 		() => ({
 			view: limitsView,
@@ -2339,9 +2348,11 @@ export function App({
 				if (view) setLimitsView(view)
 			},
 			onSignIn: () => openSettingsRef.current('models', 'models'),
+			...(onUsageReport ? { onReport: onUsageReport } : {}),
 			now: Date.now,
 		}),
 		[
+			onUsageReport,
 			limitsView,
 			activeProviders.selected?.id,
 			budgets,

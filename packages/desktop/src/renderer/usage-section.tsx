@@ -3,6 +3,7 @@ import type { LimitsUnavailableReason } from '../shared/limits-protocol.js'
 import { Row } from './settings-row.js'
 import { Button } from './ui/button.js'
 import { LimitRowView, type UsageLimitsControl } from './usage-limits-popover.js'
+import { UsageReportView } from './usage-report.js'
 import { parseBudgetDraft, usageSettingsModel } from './usage-settings-model.js'
 import './usage-section.css'
 
@@ -164,6 +165,7 @@ export function UsageSection({ control }: { control: UsageLimitsControl | undefi
 					)}
 				</section>
 			))}
+			{control?.onReport && <UsageReportView request={control.onReport} />}
 		</div>
 	)
 }

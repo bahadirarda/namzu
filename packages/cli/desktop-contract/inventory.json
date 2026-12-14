@@ -307,6 +307,9 @@
     "limits": [
       "namzu/limits/refresh"
     ],
+    "usageReport": [
+      "namzu/usage/report"
+    ],
     "projectCommit": [
       "namzu/project/commit-preview",
       "namzu/project/commit"
@@ -638,6 +641,39 @@
           "SwitchReport",
           "HooksSwitches",
           "HooksReport"
+        ]
+      },
+      "src/commands/desktop-usage-report.ts": {
+        "mirroredBy": "packages/desktop/src/shared/usage-report-protocol.ts",
+        "digests": {
+          "USAGE_REPORT_METHOD": "3383dd05d6e39872",
+          "USAGE_REPORT_VERSION": "6391c7d4a68e0edd",
+          "UsageGroupBy": "3e82c756511f23ae",
+          "USAGE_GROUPS": "36055c9758f9202d",
+          "USAGE_PERIODS": "72027db9ee221194",
+          "USAGE_GROUP_LIMIT": "340b0bb490028033",
+          "UsageFigures": "eec9b6842715785b",
+          "UsageDayProvider": "5378df965bec3008",
+          "UsageDay": "d80555dba9ed68c9",
+          "UsageGroup": "fada7f54767b5cb3",
+          "UsageUnpricedModel": "981255be12d99efc",
+          "UsageReport": "a1d8f69b86302299",
+          "UsageReportDeps": "21001afce7bc94a2"
+        },
+        "names": [
+          "USAGE_REPORT_METHOD",
+          "USAGE_REPORT_VERSION",
+          "UsageGroupBy",
+          "USAGE_GROUPS",
+          "USAGE_PERIODS",
+          "USAGE_GROUP_LIMIT",
+          "UsageFigures",
+          "UsageDayProvider",
+          "UsageDay",
+          "UsageGroup",
+          "UsageUnpricedModel",
+          "UsageReport",
+          "UsageReportDeps"
         ]
       },
       "src/commands/desktop-limits-feed.ts": {

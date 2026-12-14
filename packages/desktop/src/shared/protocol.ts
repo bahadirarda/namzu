@@ -167,6 +167,7 @@ import type {
 	UpdateUiBusy,
 } from './update-protocol.js'
 import type { UsageNotice } from './usage-protocol.js'
+import type { UsageGroupBy, UsageReport } from './usage-report-protocol.js'
 export type { PalComputerInput } from '@namzu/sdk'
 import type {
 	WorkspaceDropPosition,
@@ -2087,6 +2088,11 @@ export interface DesktopApi {
 	 * a minute; null where the engine cannot say. Account data: never stored or logged.
 	 */
 	refreshLimits?(projectId: string, force?: boolean): Promise<LimitsNotification | null>
+	/**
+	 * What the conversations on this machine cost over the last `days` days, by day and by the chosen
+	 * grouping; an estimate at list prices. Null where the engine cannot say. Reads only.
+	 */
+	usageReport?(projectId: string, days: number, groupBy: UsageGroupBy): Promise<UsageReport | null>
 	/**
 	 * Which of the conversation's changed files would be committed, with a suggested message; null
 	 * where the engine cannot say. Reads only. `paths` are the files the conversation changed.

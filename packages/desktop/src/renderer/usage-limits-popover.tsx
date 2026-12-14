@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { LimitsNotification } from '../shared/limits-protocol.js'
 import type { ThreadUsage } from '../shared/projection.js'
+import type { UsageGroupBy, UsageReport } from '../shared/usage-report-protocol.js'
 import { type ContextRingModel, contextRingModel, piePath } from './context-ring.js'
 import { Popover, PopoverPopup, PopoverTrigger } from './ui/popover.js'
 import {
@@ -25,6 +26,8 @@ export interface UsageLimitsControl {
 	onRefresh?: () => Promise<void>
 	/** Settings, Usage: opens where a sign-in is made again; absent when it cannot. */
 	onSignIn?: () => void
+	/** Settings, Usage: what the conversations on this machine cost; absent when the engine cannot say. */
+	onReport?: (days: number, groupBy: UsageGroupBy) => Promise<UsageReport | null>
 	/** The clock the reset words are read against. */
 	now: () => number
 	/** Opens Settings at Usage, where every provider's limits are listed; the link is absent when it cannot. */
