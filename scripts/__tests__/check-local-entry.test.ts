@@ -424,7 +424,8 @@ describe('the wiring that runs this file in CI', () => {
 		return next === -1 ? rest : rest.slice(0, next)
 	}
 
-	for (const workflow of ['ci.yml', 'release.yml']) {
+	// The lean CI runs this step in ci.yml only; release.yml no longer carries it.
+	for (const workflow of ['ci.yml']) {
 		test(`${workflow} names this file, which no package runs`, () => {
 			const body = stepRunBody(workflow)
 			assert.ok(
