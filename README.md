@@ -5,6 +5,8 @@
   </picture>
 </p>
 
+**Define the goal, not the plumbing.** Apps, SDK and infrastructure in one, for running AI agents end to end.
+
 Namzu is an engine you embed in your code or run as an app. Agents get their abilities from where they run, work until the job is done and pick up where they stopped.
 
 <p align="center">
@@ -20,6 +22,8 @@ Namzu is an engine you embed in your code or run as an app. Agents get their abi
 |---|---|---|
 | Projects, parallel threads, Pals and scheduled tasks in one window. | The same engine in your terminal, for chat, one-off tasks and scripts. | A TypeScript library to build your own agents. |
 | [Download the installer](https://github.com/bahadirarda/namzu/releases) (Windows) | `npm i -g @namzu/cli` | `npm i @namzu/sdk zod` |
+
+A team lead can give each teammate a Pal with its own computer, split a project into parallel threads, schedule recurring work, and keep credentials in the system vault with every action behind a permission boundary.
 
 ## Quickstart
 
