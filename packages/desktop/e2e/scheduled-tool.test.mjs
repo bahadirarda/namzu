@@ -133,7 +133,7 @@ const PROPOSE = (name, text) => ({
 	],
 });
 
-test("sidebar and list: Scheduled sits under New conversation, and a card without a time zone has no gap", { timeout: 600000 }, async () => {
+test("sidebar and list: Scheduled sits under Projects, below New conversation and Search, and a card without a time zone has no gap", { timeout: 600000 }, async () => {
 	const world = await createWorld({ seed, electronArgs: ["--safe-start"] });
 	let failed = true;
 	try {
@@ -151,17 +151,20 @@ test("sidebar and list: Scheduled sits under New conversation, and a card withou
 		const box = (locator) => locator.evaluate((n) => n.getBoundingClientRect().toJSON());
 		const newConversation = await box(world.page.locator("aside.sidebar .sidebar-new-conversation"));
 		const scheduled = await box(row);
-		const projects = await box(world.page.getByRole("heading", { name: "Projects" }).first());
+		const projects = await box(world.page.locator('aside.sidebar .sidebar-scheduled-row[data-control="projects"]'));
+		const plugins = await box(world.page.locator('aside.sidebar .sidebar-scheduled-row[data-control="customize"]'));
 		if (PHASE === "after") {
-			assert.ok(scheduled.top >= newConversation.bottom - 1, "Scheduled is under New conversation");
-			assert.ok(scheduled.bottom <= projects.top + 1, "Scheduled is above the Projects section");
-			// Search is the second row of the group, between New conversation and Scheduled; the rows touch.
+			// The order is New conversation, Search, Projects, Scheduled, Plugins; the rows touch.
 			const search = await box(world.page.locator("aside.sidebar .sidebar-search-row"));
-			assert.ok(search.top >= newConversation.bottom - 1 && scheduled.top >= search.bottom - 1, "Search sits between the two rows");
+			assert.ok(search.top >= newConversation.bottom - 1, "Search is under New conversation");
+			assert.ok(projects.top >= search.bottom - 1, "Projects is under Search");
+			assert.ok(scheduled.top >= projects.bottom - 1, "Scheduled is under Projects");
+			assert.ok(plugins.top >= scheduled.bottom - 1, "Plugins is under Scheduled");
 			assert.ok(search.top - newConversation.bottom <= 8, `a small gap between New conversation and Search, got ${search.top - newConversation.bottom}`);
-			assert.ok(scheduled.top - search.bottom <= 8, `a small gap between Search and Scheduled, got ${scheduled.top - search.bottom}`);
+			assert.ok(projects.top - search.bottom <= 8, `a small gap between Search and Projects, got ${projects.top - search.bottom}`);
+			assert.ok(scheduled.top - projects.bottom <= 8, `a small gap between Projects and Scheduled, got ${scheduled.top - projects.bottom}`);
 		} else {
-			assert.ok(scheduled.top >= projects.bottom, "before: Scheduled is below Projects");
+			assert.ok(scheduled.top >= projects.bottom - 1, "before: Scheduled is below Projects");
 		}
 		await row.click();
 		await expect(world.page.getByRole("heading", { name: "Scheduled tasks" })).toBeVisible({ timeout: T });

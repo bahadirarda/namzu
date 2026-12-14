@@ -10,7 +10,6 @@ import { createWorld, dispose, expect, launch, openProject, picture, pictureDir,
 
 const T = 60000;
 const SHOTS = pictureDir(process.env.NAMZU_PICTURES_DIR, resolve(repoRoot, "e2e-pictures/settings-usage-report"));
-const DAY = 86_400_000;
 
 async function theme(w, mode) {
 	await w.page.evaluate((value) => {
@@ -47,13 +46,16 @@ function log({ id, at, provider, model, prompt, completion, cost, unpriced = 0 }
 }
 
 function seed(world) {
-	const now = Date.now();
+	// Midday of a local calendar day, `back` days ago: the page buckets by the person's local day, so each
+	// seeded conversation sits well inside its own day in any zone the suite runs in.
+	const local = new Date();
+	const middayAgo = (back) => new Date(local.getFullYear(), local.getMonth(), local.getDate() - back, 12).toISOString();
 	const dir = join(world.home, "projects", "seeded");
 	mkdirSync(dir, { recursive: true });
 	const files = [
-		{ id: "11111111-aaaa-4aaa-8aaa-000000000001", at: new Date(now - DAY).toISOString(), provider: "google", model: "gemini-4-neon", prompt: 900_000, completion: 100_000, cost: 1.5 },
-		{ id: "11111111-aaaa-4aaa-8aaa-000000000002", at: new Date(now - 2 * 3600_000).toISOString(), provider: "zen", model: "made-up-model", prompt: 300_000, completion: 100_000, cost: 0, unpriced: 400_000 },
-		{ id: "11111111-aaaa-4aaa-8aaa-000000000003", at: new Date(now - 45 * DAY).toISOString(), provider: "google", model: "gemini-4-neon", prompt: 150_000, completion: 50_000, cost: 0.5 },
+		{ id: "11111111-aaaa-4aaa-8aaa-000000000001", at: middayAgo(1), provider: "google", model: "gemini-4-neon", prompt: 900_000, completion: 100_000, cost: 1.5 },
+		{ id: "11111111-aaaa-4aaa-8aaa-000000000002", at: middayAgo(2), provider: "zen", model: "made-up-model", prompt: 300_000, completion: 100_000, cost: 0, unpriced: 400_000 },
+		{ id: "11111111-aaaa-4aaa-8aaa-000000000003", at: middayAgo(45), provider: "google", model: "gemini-4-neon", prompt: 150_000, completion: 50_000, cost: 0.5 },
 	];
 	for (const file of files) writeFileSync(join(dir, `${file.id}.jsonl`), log(file));
 }
