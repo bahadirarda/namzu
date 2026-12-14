@@ -309,8 +309,8 @@ jobs:
           version: pnpm changeset version
           commit: "chore(release): version packages"
           title: "chore(release): version packages"
-          # One release per package buried the ones people look for; the git tags
-          # `changeset publish` creates stay, and the CLI gets its one release below.
+          # The action's own releases are off: the step below makes them, never Latest. The git tags
+          # `changeset publish` creates are what those releases sit on.
           createGithubReleases: false
           # Scoped PAT (Contents + Pull requests: write, this repo only) so the
           # action can OPEN the "Version Packages" PR. The org default GITHUB_TOKEN
@@ -327,26 +327,31 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
 
-      # One GitHub release for the command line app, made only when this run published it. The tag
-      # `@namzu/cli@<version>` that `changeset publish` pushed stays (kernel-release reads it); this
-      # release has its own tag, cli-v<version>, on the pushed commit, and is never Latest: Latest is
-      # the Desktop release. A re-run edits it.
-      - name: Release the command line app
+      # One GitHub release per package this run published, on the tag `<name>@<version>` that
+      # `changeset publish` pushed (kernel-release reads the `@namzu/cli@<version>` one). Each release is
+      # titled with its tag, carries that version's CHANGELOG section and an install line, and is never
+      # Latest: Latest stays on the Desktop release. A re-run edits them. Last, Latest is asserted again on
+      # the newest Desktop release, so a package release can never keep it.
+      - name: Release each published package
         if: steps.changesets.outputs.published == 'true'
         env:
           GH_TOKEN: ${{ secrets.CHANGESETS_TOKEN || secrets.GITHUB_TOKEN }}
           PUBLISHED: ${{ steps.changesets.outputs.publishedPackages }}
         run: |
-          version="$(node -e "const p = JSON.parse(process.env.PUBLISHED || '[]').find((x) => x.name === '@namzu/cli'); if (p) process.stdout.write(p.version)")"
-          if [ -z "$version" ]; then
-            echo "@namzu/cli was not published in this run."
-            exit 0
-          fi
-          node .github/scripts/cli-release-notes.mjs "$version" > "$RUNNER_TEMP/cli-notes.md"
-          tag="cli-v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release edit "$tag" --title "Namzu CLI v$version" --notes-file "$RUNNER_TEMP/cli-notes.md" --latest=false
-          else
-            gh release create "$tag" --target "$GITHUB_SHA" --title "Namzu CLI v$version" \
-              --notes-file "$RUNNER_TEMP/cli-notes.md" --latest=false
+          node .github/scripts/package-release-notes.mjs --list "$PUBLISHED" > "$RUNNER_TEMP/published.tsv"
+          while IFS="$(printf '\t')" read -r name version dir kind; do
+            [ -n "$name" ] || continue
+            tag="$name@$version"
+            node .github/scripts/package-release-notes.mjs "$dir" "$version" > "$RUNNER_TEMP/notes.md"
+            pre=""
+            if [ "$kind" = prerelease ]; then pre="--prerelease"; fi
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release edit "$tag" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --latest=false $pre
+            else
+              gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md" --latest=false $pre
+            fi
+          done < "$RUNNER_TEMP/published.tsv"
+          desktop="$(gh release list --limit 200 --json tagName --jq '.[].tagName' | node .github/scripts/package-release-notes.mjs --newest-desktop)"
+          if [ -n "$desktop" ]; then
+            gh release edit "$desktop" --latest
           fi
