@@ -57,7 +57,7 @@ The mock provider replays the text you give it, so this shows the wiring, not a 
 <table>
   <tr>
     <td width="50%" valign="top"><img src=".github/assets/pals.png" alt="The live view of a Pal's own computer in Namzu Desktop, showing a spreadsheet and a bar chart it made."></td>
-    <td width="50%" valign="top"><img src=".github/assets/scheduled.png" alt="The Scheduled tasks page in Namzu Desktop with three active tasks, each with next run time, a Run now button and a switch."></td>
+    <td width="50%" valign="top"><img src=".github/assets/scheduled.png" alt="The Scheduled tasks page in Namzu Desktop with six active tasks, each with next run time, a Run now button and a switch."></td>
   </tr>
   <tr>
     <td align="center"><b>Pals</b>: a teammate with its own private computer, watched live.</td>
