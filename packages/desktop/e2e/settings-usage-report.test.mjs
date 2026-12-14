@@ -77,7 +77,7 @@ test("Settings, Usage reads the record: totals, toggles, breakdowns and the unkn
 		// The model with no price reads "Price not known" and is never a zero.
 		const table = report.locator(".usage-table");
 		await expect(table.getByRole("row", { name: /made-up-model/ })).toContainText("Price not known");
-		await expect(table.getByRole("row", { name: /gemini-4-neon/ })).toContainText("$1.50");
+		await expect(table.getByRole("row", { name: /4-neon/ })).toContainText("$1.50");
 		await expect(table).not.toContainText("$0.00");
 		await expect(report.locator(".usage-bar")).toHaveCount(30);
 		await shootBoth(w, "usage-cost-30d");

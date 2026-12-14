@@ -25,6 +25,9 @@ const RULE = [
 /** `file#NAME` of a version constant. `onDisk` false: not a file format. */
 const CONSTANTS: Record<string, { version: number; onDisk: boolean }> = {
 	'checkpoints/manifest.ts#MANIFEST_VERSION': { version: 1, onDisk: true },
+	// The answer to "what did conversations cost" (the Desktop app's `namzu/usage/report`): sent, never stored.
+	// New with the Usage tab; an older command line has no such request.
+	'commands/desktop-usage-report.ts#USAGE_REPORT_VERSION': { version: 1, onDisk: false },
 	'computer/run.ts#COMPUTER_JSON_VERSION': { version: 1, onDisk: false },
 	// `namzu computer trail --json`: printed, never stored (the trail files themselves belong to
 	// @namzu/computer-use). New with the step trail list; an older command line has no such command.

@@ -128,7 +128,7 @@ describe('a spend limit stops the turn on the priced ledger', () => {
 		const unpriced = {
 			preferences: {
 				version: 3,
-				providers: [{ id: 'deepseek' }],
+				providers: [{ id: 'deepseek', model: 'unpriced-test-model' }],
 				subagents: { active: [] },
 			} satisfies Preferences,
 			detected: [
