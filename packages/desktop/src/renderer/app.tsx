@@ -9925,6 +9925,12 @@ export function App({
 								/>
 							}
 							newActive={newScreenIsOpen}
+							projectsRow={
+								<ProjectsSidebarRow
+									active={railSection === 'projects'}
+									onClick={openProjectsPage}
+								/>
+							}
 							scheduled={
 								<>
 									<ScheduledSidebarRow
@@ -9937,10 +9943,6 @@ export function App({
 									<PluginsSidebarRow
 										active={railSection === 'customize'}
 										onClick={() => openCustomize()}
-									/>
-									<ProjectsSidebarRow
-										active={railSection === 'projects'}
-										onClick={openProjectsPage}
 									/>
 								</>
 							}
