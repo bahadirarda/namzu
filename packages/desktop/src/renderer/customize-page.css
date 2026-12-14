@@ -93,9 +93,6 @@
 	color: var(--muted-foreground);
 	transition: border-color 150ms var(--motion-ease);
 }
-.customize-search:focus-within {
-	border-color: var(--muted-foreground);
-}
 .customize-search > svg {
 	width: 14px;
 	height: 14px;

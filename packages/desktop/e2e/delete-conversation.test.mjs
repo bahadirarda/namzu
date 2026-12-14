@@ -138,10 +138,15 @@ test("Delete from the row menu: asks first, Cancel keeps it, Delete removes only
 		const dialog = page.getByRole("alertdialog", { name: "Delete this conversation?" });
 		await expect(dialog).toBeVisible();
 		await expect(dialog.getByText(/“alpha chat” will be deleted from this computer for good\. This cannot be undone\./)).toBeVisible();
-		// The menu is gone before the question shows, and Cancel holds the focus, drawn with the focus ring.
+		// The menu is gone before the question shows, and Cancel holds the focus, drawn without a ring or outline.
 		await expect(page.getByRole("menu")).toHaveCount(0);
 		await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-		assert.notEqual(await dialog.getByRole("button", { name: "Cancel" }).evaluate((el) => getComputedStyle(el).boxShadow), "none");
+		{
+			const [shadow, outline] = await dialog.getByRole("button", { name: "Cancel" }).evaluate((el) => [getComputedStyle(el).boxShadow, getComputedStyle(el).outlineStyle]);
+			// A ring is a shadow with a spread; the button's ordinary soft drop shadow has none.
+			assert.equal(/\b-?\d+(\.\d+)?px -?\d+(\.\d+)?px -?\d+(\.\d+)?px [1-9]\d*(\.\d+)?px/.test(shadow), false, shadow);
+			assert.equal(outline, "none");
+		}
 		await settle(page);
 		await audit(w, "question at 1280");
 		await picture(page, { path: join(shots, "2-question-1280.png") });

@@ -179,13 +179,14 @@ test("after the first message the project line is gone from the row, the context
 		assert.ok(m.right <= c.left + 1 && r.right - c.right < 16, "the context is the last thing in the row, after the model");
 		assert.equal(await context.evaluate((el) => getComputedStyle(el).fontSize), "13px");
 		assert.equal((await rect(context)).height, 24);
-		// The keyboard: mode, then model, then context, each with a focus ring.
+		// The keyboard: mode, then model, then context, each with a soft background, never a ring.
 		await permission.focus();
 		await page.keyboard.press("Tab");
 		await expect(model).toBeFocused();
 		await page.keyboard.press("Tab");
 		await expect(context).toBeFocused();
-		assert.notEqual(await context.evaluate((el) => getComputedStyle(el).boxShadow), "none", "the focus ring is drawn");
+		assert.equal(/\b-?\d+(\.\d+)?px -?\d+(\.\d+)?px -?\d+(\.\d+)?px [1-9]\d*(\.\d+)?px/.test(await context.evaluate((el) => getComputedStyle(el).boxShadow)), false, "no focus ring is drawn");
+		assert.equal(await context.evaluate((el) => getComputedStyle(el).outlineStyle), "none", "no focus outline is drawn");
 		await shot(w, "row-idle");
 	});
 });

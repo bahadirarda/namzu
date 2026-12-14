@@ -75,7 +75,6 @@
 	color: var(--foreground);
 }
 .panel-tab[data-active] {
-	border-color: var(--border);
 	background: var(--card);
 	color: var(--foreground);
 }

@@ -161,7 +161,8 @@ flow(
 		await w.page.keyboard.press("Tab");
 		await expect(details).toBeFocused();
 		const ring = await details.evaluate((node) => getComputedStyle(node).boxShadow);
-		assert.notEqual(ring, "none", "a visible focus ring");
+		assert.equal(/\b-?\d+(\.\d+)?px -?\d+(\.\d+)?px -?\d+(\.\d+)?px [1-9]\d*(\.\d+)?px/.test(ring), false, "no focus ring");
+		assert.equal(await details.evaluate((node) => getComputedStyle(node).outlineStyle), "none", "no focus outline");
 		await w.page.keyboard.press("Enter");
 		await expect(details).toHaveAttribute("aria-expanded", "true");
 		const detailText = region.locator(".turn-recovery-details-text");

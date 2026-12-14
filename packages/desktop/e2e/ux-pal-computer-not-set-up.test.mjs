@@ -139,9 +139,9 @@ test(
 			assert.ok(
 				await docker.evaluate((node) => {
 					const style = getComputedStyle(node);
-					return style.boxShadow !== "none" || style.outlineStyle !== "none";
+					return !/\b-?\d+(\.\d+)?px -?\d+(\.\d+)?px -?\d+(\.\d+)?px [1-9]\d*(\.\d+)?px/.test(style.boxShadow) && style.outlineStyle === "none";
 				}),
-				"the focused button shows a focus ring",
+				"the focused button draws no ring or outline",
 			);
 			await shot(world, "computer-page-focus");
 			await page.keyboard.press("Enter");

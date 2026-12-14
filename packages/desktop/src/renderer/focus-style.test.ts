@@ -32,10 +32,12 @@ describe('no coloured border for focus or selection', () => {
 		for (const path of css) {
 			const text = readFileSync(path, 'utf8')
 			for (const rule of text.matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
-				const selector = rule[1] ?? ''
+				const selector = (rule[1] ?? '').split(/;|\*\//).pop() ?? ''
 				const body = rule[2] ?? ''
 				if (!STATE.test(selector)) continue
-				const drawsOutline = /outline(-color)?:\s*(?!none|0\b|transparent)[^;]*[^;\s]/.test(body)
+				const drawsOutline = [...body.matchAll(/outline(?:-color)?:\s*([^;]+)/g)].some(
+					(m) => !/^(none|0|transparent)\b/.test((m[1] ?? '').trim()),
+				)
 				const drawsRing = /box-shadow:[^;]*(--ring|--focus-ring|--field-focus)/.test(body)
 				const drawsBorder = /(^|[\s;])border(-color)?:/.test(body)
 				if (drawsOutline || drawsRing || drawsBorder) offenders.push(`${path}: ${selector.trim()}`)

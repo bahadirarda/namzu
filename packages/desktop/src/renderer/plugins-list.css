@@ -217,9 +217,6 @@
 	border-radius: var(--radius-control);
 	background: var(--surface-raised);
 }
-.plugins-toolbar .plugins-search:focus-within {
-	border-color: var(--muted-foreground);
-}
 .plugins-toolbar .plugins-chips {
 	display: flex;
 	gap: 0;
