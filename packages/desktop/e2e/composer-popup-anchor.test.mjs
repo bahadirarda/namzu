@@ -107,11 +107,27 @@ async function ready(w) {
 	await expect(w.page.locator(POPUP).last()).not.toContainText(/Loading|Checking/, { timeout: T });
 }
 
+/**
+ * Puts keyboard focus on the model trigger and keeps it there for a few painted frames before a key is
+ * pressed. The composer hands focus back to its text box when the screen settles (a first conversation
+ * made, a reply finished), so a key pressed on the frame after focus() can land in the box on a slow
+ * machine and open nothing; Enter opens on keydown, so it is the key that shows it.
+ */
+async function focusTrigger(w) {
+	const trigger = TRIGGER(w.page);
+	await expect(async () => {
+		await expect(trigger).toBeEnabled({ timeout: 1000 });
+		await trigger.focus();
+		await frames(w.page, 10);
+		await expect(trigger).toBeFocused({ timeout: 1000 });
+	}).toPass({ timeout: T });
+}
+
 for (const key of ["Enter", "Space"]) {
 	flow(`the model popup opened from the keyboard (${key}) is beside its trigger on every frame`, async (w) => {
 		await closeAll(w);
 		await w.page.evaluate(startRecording);
-		await TRIGGER(w.page).focus();
+		await focusTrigger(w);
 		await w.page.keyboard.press(key);
 		await ready(w);
 		await frames(w.page, 30);
@@ -121,7 +137,7 @@ for (const key of ["Enter", "Space"]) {
 		await expect(w.page.getByText("Hello there.")).toBeVisible({ timeout: T });
 		await expect(w.page.getByRole("button", { name: "Stop" })).toHaveCount(0, { timeout: T });
 		await w.page.evaluate(startRecording);
-		await TRIGGER(w.page).focus();
+		await focusTrigger(w);
 		await w.page.keyboard.press(key);
 		await ready(w);
 		await frames(w.page, 30);
