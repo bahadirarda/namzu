@@ -91,29 +91,44 @@ Set `MODEL_URL` to your Chat Completions base URL, `MODEL_ID` to a model that su
 
 ```ts
 import { HttpProvider } from '@namzu/http'
-import { localMachineCapability, runAgent } from '@namzu/sdk'
+import {
+  BashTool,
+  EditTool,
+  GlobTool,
+  GrepTool,
+  ReadFileTool,
+  WebFetchTool,
+  WriteFileTool,
+  runAgent,
+  toolset,
+} from '@namzu/sdk'
 
 const provider = new HttpProvider({
   baseURL: process.env.MODEL_URL!,
   apiKey: process.env.MODEL_KEY!,
 })
 const model = process.env.MODEL_ID!
-const machine = localMachineCapability()
 
-try {
-  const { output } = await runAgent({
-    provider,
-    model,
-    prompt: 'Summarize guests.csv',
-    capabilities: [machine],
-  })
-  console.log(output)
-} finally {
-  await machine.close()
-}
+const tools = toolset('my-tools', [
+  ReadFileTool, // read files
+  GlobTool, // find files by name
+  GrepTool, // search inside files
+  WriteFileTool, // create or replace a file
+  EditTool, // change part of a file
+  BashTool, // run shell commands
+  WebFetchTool, // read a web page
+])
+
+const { output } = await runAgent({
+  provider,
+  model,
+  prompt: 'Summarize guests.csv',
+  toolsets: [tools],
+})
+console.log(output)
 ```
 
-`runAgent` starts without tools. `localMachineCapability()` adds file access, search, shell commands and memory with permission checks. Use a sandbox for isolation.
+These tools run unreviewed unless the host adds a permission check. `localMachineCapability()` bundles the same tools with a permission boundary, background jobs, memory and compaction in one line. Use a sandbox for isolation.
 
 <details>
 <summary><b>For developers</b></summary>
