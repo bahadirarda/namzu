@@ -80,7 +80,7 @@ export function SettingsConfirmDialog({
 						<div className="dialog-actions">
 							<Button
 								ref={cancel}
-								className="focus-visible:[box-shadow:var(--focus-ring)]!"
+								className="focus-visible:bg-(--focus-tint)!"
 								variant="outline"
 								disabled={pending}
 								onClick={onCancel}
@@ -89,7 +89,7 @@ export function SettingsConfirmDialog({
 							</Button>
 							<Button
 								variant="destructive"
-								className="focus-visible:[box-shadow:var(--focus-ring)]!"
+								className="focus-visible:bg-(--focus-tint)!"
 								disabled={pending}
 								onClick={() => void confirm()}
 							>

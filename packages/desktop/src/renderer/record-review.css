@@ -47,8 +47,7 @@
 }
 .recording-review-link:focus-visible,
 .recording-review-x:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .recording-review-strip {
 	display: flex;

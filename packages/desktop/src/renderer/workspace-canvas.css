@@ -55,9 +55,6 @@
 .workspace-canvas-divider:is(:hover, :focus-visible) {
 	background: color-mix(in srgb, var(--primary) 70%, var(--background));
 }
-.workspace-canvas-divider:focus-visible {
-	box-shadow: 0 0 0 1px var(--ring);
-}
 .workspace-canvas-drop-preview {
 	position: absolute;
 	z-index: var(--z-sticky);

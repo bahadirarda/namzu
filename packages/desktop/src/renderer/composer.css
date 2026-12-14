@@ -593,9 +593,7 @@
 	background: transparent;
 }
 .composer-project-row:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .composer-project-row > svg,
 .composer-project-selection > svg,
@@ -805,8 +803,7 @@
 	pointer-events: none;
 }
 .composer-send:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 /* Stop is a normal action, not an alarm: no fill, a small square in the text colour, an 8 percent fill under
    the pointer. */
@@ -828,8 +825,7 @@
 	background: var(--box-hover);
 }
 .composer-stop:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .composer-stop:disabled {
 	opacity: 0.5;

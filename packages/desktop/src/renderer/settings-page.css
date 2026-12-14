@@ -185,16 +185,6 @@
 	background: var(--background);
 	transform: translateX(var(--settings-switch-travel));
 }
-.settings-switch:focus-visible,
-.settings-choice input:focus-visible,
-.settings-project .settings-actions button:focus-visible,
-.settings-project button:focus-visible,
-.settings-folders button:focus-visible,
-.settings-update-status button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
-}
 .settings-switch:disabled {
 	opacity: 0.5;
 	cursor: not-allowed;
@@ -282,7 +272,7 @@
 	border-color: var(--border);
 }
 .settings-choice-tile:has(input:checked) {
-	border-color: var(--muted-foreground);
+	background-color: var(--focus-tint);
 }
 .settings-choice-tile input {
 	margin: 0;
@@ -522,9 +512,7 @@
 	background: var(--sidebar-row-hover);
 }
 .settings-results li button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .settings-result-label {
 	font-size: var(--text-small);
@@ -673,8 +661,10 @@
 	color: var(--muted-foreground);
 	transition: border-color 150ms var(--motion-ease);
 }
-.settings-title-search-field:focus-within {
-	box-shadow: inset 0 0 0 1px var(--field-focus-border);
+.settings-project .settings-actions button:focus-visible,
+.settings-project button:focus-visible,
+.settings-folders button:focus-visible {
+	background-color: var(--focus-tint);
 }
 .settings-title-search-field > svg {
 	width: 16px;
@@ -746,9 +736,7 @@
 	background: var(--sidebar-row-active);
 }
 .settings-sidebar-navigation button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .settings-sidebar-navigation svg {
 	width: var(--frame-icon-slot);
@@ -828,7 +816,6 @@
 	.settings-title-search[data-open="true"] .settings-title-search-field {
 		display: flex;
 		background: var(--background);
-		border-color: color-mix(in srgb, var(--foreground) 35%, transparent);
 	}
 }
 @container settings-dialog (max-width: 520px) {
@@ -986,10 +973,6 @@ input.settings-config-number {
 .settings-config-input:disabled {
 	opacity: 0.5;
 	cursor: default;
-}
-.settings-config-input:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
 }
 .settings-config-list {
 	display: flex;
@@ -1366,7 +1349,7 @@ input.settings-config-number {
 	font-weight: var(--weight-control);
 }
 .settings-segment:has(input:focus-visible) {
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .settings-segment input {
 	position: absolute;
@@ -1471,7 +1454,7 @@ input.settings-config-number {
 	font-variant-numeric: tabular-nums;
 }
 .settings-shortcut-box[data-recording] {
-	border-color: var(--ring, currentColor);
+	background-color: var(--focus-tint);
 }
 
 /* The note under the page header (when changes apply) is its own block: the first group heading

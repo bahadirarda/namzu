@@ -83,9 +83,7 @@
 	background: var(--foreground);
 }
 .schedule-tab:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: var(--radius-control);
 }
 .schedule-icon-button {
@@ -127,9 +125,7 @@
 .schedule-back:focus-visible,
 .schedule-link:focus-visible,
 .schedule-foot-note button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 
 /* The notes under the control row */
@@ -533,9 +529,7 @@
 	cursor: default;
 }
 .schedule-primary:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .schedule-banner-text {
 	flex: 1;
@@ -794,12 +788,6 @@
 	resize: vertical;
 	line-height: 20px;
 }
-.schedule-field input:focus-visible,
-.schedule-field textarea:focus-visible,
-.schedule-field select:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
-}
 
 /* The project choice beside search: the name of the project whose tasks the list shows. */
 .schedule-project-filter {
@@ -838,9 +826,7 @@
 	color: var(--foreground);
 }
 .schedule-project-filter:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 /* The folder of a task made from a project: shown, not chosen. */
 .schedule-locked-folder {

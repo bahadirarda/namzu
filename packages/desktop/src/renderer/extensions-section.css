@@ -86,8 +86,7 @@
 	background: var(--sidebar-row-hover, color-mix(in srgb, var(--foreground) 5%, transparent));
 }
 .extension-list-row:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .extension-list-name {
 	display: grid;

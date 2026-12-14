@@ -79,9 +79,8 @@
 	color: var(--foreground);
 }
 .command-palette-close:focus-visible {
-	outline: 2px solid transparent;
 	border-radius: var(--radius-code);
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .command-palette-close svg {
 	width: var(--palette-icon-size);
@@ -293,9 +292,7 @@
 	background: var(--sidebar-row-hover);
 }
 .command-palette-status button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 @keyframes command-palette-row-enter {
 	from {

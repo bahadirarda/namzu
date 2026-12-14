@@ -122,9 +122,7 @@
 	max-height: min(60vh, 480px, var(--available-height));
 }
 .model-picker-row:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .model-provider-mark {
 	display: grid;
@@ -198,9 +196,7 @@
 }
 .model-provider-tab:focus-visible,
 .model-picker-row:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .model-provider-mark {
 	display: grid;
@@ -276,9 +272,7 @@
 	background: color-mix(in srgb, var(--foreground) 6%, transparent);
 }
 .model-picker-back:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .model-picker-heading-copy {
 	flex: 1 1 auto;
@@ -584,9 +578,7 @@
 	background: var(--menu-highlight);
 }
 .model-picker-fold:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .model-picker-fold svg {
 	width: 14px;
@@ -633,9 +625,7 @@
 	background: var(--menu-highlight);
 }
 .model-picker-fold:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .model-picker-fold svg {
 	width: 14px;
@@ -664,9 +654,7 @@
 	cursor: pointer;
 }
 .model-picker-retry:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 
 /* The one row under the list that holds what the first view used to: provider, engine, where it runs. */
@@ -734,9 +722,7 @@
 }
 .model-picker-more:focus-visible,
 .model-picker-manage:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .model-more {
 	display: flex;

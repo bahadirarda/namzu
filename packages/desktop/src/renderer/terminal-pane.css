@@ -78,10 +78,6 @@
 	font: inherit;
 	font-size: var(--text-caption);
 }
-.terminal-find input:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
-}
 
 /* The badge is a dot: its colour is the state, its label is for assistive technology and the tooltip. */
 .terminal-badge {

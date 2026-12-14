@@ -271,7 +271,7 @@ export function FolderAccessDialog({
 						<div className="dialog-actions">
 							<Button
 								ref={cancel}
-								className="focus-visible:[box-shadow:var(--focus-ring)]!"
+								className="focus-visible:bg-(--focus-tint)!"
 								variant="outline"
 								disabled={pending}
 								onClick={onCancel}

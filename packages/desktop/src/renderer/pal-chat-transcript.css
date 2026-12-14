@@ -43,9 +43,7 @@
 	text-underline-offset: 2px;
 }
 .pal-chat-message a.message-link:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .pal-chat-bubble .chat-markdown > :first-child {
 	margin-top: 0;

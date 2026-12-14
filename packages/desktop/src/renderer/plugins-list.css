@@ -54,9 +54,7 @@
 .plugins-card-main:focus-visible,
 .plugins-included-toggle:focus-visible,
 .plugins-show-all:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .plugins-included {
 	margin: 6px 0 0 48px;
@@ -241,7 +239,6 @@
 	background: var(--sidebar-row-hover);
 }
 .plugins-toolbar .plugins-chips .customize-tab[data-active] {
-	border-color: var(--border);
 	background: var(--sidebar-row-active);
 }
 .plugins-toolbar .customize-sort {

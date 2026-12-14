@@ -77,8 +77,7 @@
 .context-panel-row-open:focus-visible,
 .context-panel-row-server:focus-visible,
 .context-panel-more:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: var(--radius-control);
 }
 /* One line: the share used on the left, the figures on the right. */

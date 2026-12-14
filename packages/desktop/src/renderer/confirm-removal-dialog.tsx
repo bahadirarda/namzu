@@ -122,7 +122,7 @@ export function ConfirmRemovalDialog({
 							))}
 							<Button
 								ref={cancel}
-								className="focus:[box-shadow:var(--focus-ring)]! focus-visible:[box-shadow:var(--focus-ring)]!"
+								className="focus-visible:bg-(--focus-tint)!"
 								variant="outline"
 								disabled={pending}
 								onClick={onClose}

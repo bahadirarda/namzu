@@ -10,8 +10,7 @@
 	line-height: 0;
 }
 .computer-frame-thumb:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .computer-frame-box {
 	position: relative;

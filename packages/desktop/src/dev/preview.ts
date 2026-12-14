@@ -367,7 +367,7 @@ const sampleWork: HistoryWorkSnapshot = {
 			presentation: diff(
 				'src/rail.css',
 				'.rail a {\n  color: inherit;\n}\n',
-				'.rail a {\n  color: inherit;\n}\n.rail a:hover {\n  background: var(--accent);\n}\n.rail a:focus-visible {\n  outline: 2px solid var(--ring);\n}\n',
+				'.rail a {\n  color: inherit;\n}\n.rail a:hover {\n  background: var(--accent);\n}\n.rail a:focus-visible {\n  background: var(--ink-2);\n}\n',
 			),
 		},
 		{

@@ -146,8 +146,7 @@
 .document-outline-item:hover,
 .document-outline-item:focus-visible {
 	background: var(--accent);
-	outline: none;
 }
 .document-outline-item:focus-visible {
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }

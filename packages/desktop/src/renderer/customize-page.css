@@ -67,9 +67,7 @@
 .customize-add:focus-visible,
 .customize-try:focus-visible,
 .customize-tree-item:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .customize-tools {
 	display: flex;
@@ -884,8 +882,7 @@
 	color: var(--muted-foreground);
 }
 .customize-link:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: var(--radius-chip);
 }
 .customize-stages {
@@ -950,8 +947,7 @@
 	color: var(--foreground);
 }
 .customize-stage-remove:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .customize-check {
 	display: flex;
@@ -1008,7 +1004,7 @@
 	cursor: not-allowed;
 }
 .customize-segment:has(input:focus-visible) {
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .customize-actions {
 	display: flex;
@@ -1072,8 +1068,7 @@
 	background: var(--sidebar-row-active);
 }
 .customize-dialog-close:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .customize-dialog-close svg {
 	width: 16px;
@@ -1110,10 +1105,6 @@
 .customize-input::placeholder {
 	color: var(--muted-foreground);
 	opacity: 0.55;
-}
-.customize-input:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
 }
 .customize-mono {
 	font-family: var(--font-mono, ui-monospace, monospace);

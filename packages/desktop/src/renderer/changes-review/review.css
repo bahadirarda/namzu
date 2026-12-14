@@ -122,9 +122,7 @@
 }
 .changes-tree-row[data-focused]:focus-visible,
 .changes-tree-row:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .changes-tree-row[data-status="deleted"] .changes-tree-name {
 	color: var(--muted-foreground);
@@ -204,9 +202,7 @@
 	background: var(--accent);
 }
 .changes-gate-button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .changes-plain-patch {
 	margin: 0;
@@ -267,9 +263,7 @@
 .changes-file-toggle:focus-visible,
 .changes-chip:focus-visible,
 .changes-goto-row:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 1px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .changes-icon-button[data-popup-open] {
 	background: var(--accent);
@@ -522,8 +516,7 @@
 }
 .changes-list-handle:hover,
 .changes-list-handle:focus-visible {
-	background: color-mix(in srgb, var(--ring) 40%, transparent);
-	outline: none;
+	background: var(--ink-3);
 }
 .changes-group-heading {
 	margin: 0;

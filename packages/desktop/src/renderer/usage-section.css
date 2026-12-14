@@ -40,9 +40,6 @@
 	border: 1px solid var(--border);
 	border-radius: var(--control-radius);
 }
-.usage-budget label:focus-within {
-	border-color: var(--field-focus-border);
-}
 .usage-budget input {
 	width: 10ch;
 	border: 0;

@@ -105,7 +105,6 @@
 }
 .conversation-tab[data-active="true"] {
 	background: var(--color-muted);
-	border-color: var(--color-border);
 }
 .conversation-tab-label {
 	min-width: 0;

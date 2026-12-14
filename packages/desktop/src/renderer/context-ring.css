@@ -18,8 +18,7 @@
 	background: var(--accent);
 }
 .context-ring:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .context-ring[data-context-ring="high"] {
 	color: var(--warning);
@@ -75,8 +74,7 @@
 	background: var(--accent);
 }
 .context-readout:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .context-readout[data-context-ring="high"] {
 	color: var(--warning);

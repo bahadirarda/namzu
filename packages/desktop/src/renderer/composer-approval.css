@@ -176,9 +176,7 @@
 	border-radius: var(--radius-chip);
 }
 .approval-details summary:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .approval-detail-group {
 	margin-top: 6px;
@@ -242,11 +240,6 @@
 .approval-note-field::placeholder {
 	color: var(--placeholder);
 }
-.approval-note-field:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
-}
 .approval-button {
 	display: inline-flex;
 	align-items: center;
@@ -272,9 +265,7 @@
 	cursor: default;
 }
 .approval-button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 /* The key that answers from anywhere in the card, drawn at the end of the button it belongs to. */
 .approval-key {
@@ -472,8 +463,7 @@
 	color: var(--foreground);
 }
 .approval-more-button:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .approval-more-button svg {
 	width: 16px;
@@ -502,9 +492,7 @@
 	scrollbar-width: thin;
 }
 .approval-full:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .approval-rows {
 	padding: var(--ask-preview-air) 0;
@@ -610,7 +598,5 @@
 	background: var(--accent);
 }
 .approval-showall:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }

@@ -96,12 +96,6 @@
 .new-project-brief::placeholder {
 	color: var(--placeholder, var(--muted-foreground));
 }
-.new-project-input:focus-within,
-.new-project-brief:focus,
-.new-project-folders:focus-within {
-	border-color: var(--ring, var(--foreground));
-	box-shadow: var(--focus-ring);
-}
 .new-project-input[data-invalid] {
 	border-color: var(--error);
 }

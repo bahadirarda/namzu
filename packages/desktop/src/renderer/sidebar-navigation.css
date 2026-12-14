@@ -47,9 +47,7 @@
 	background: var(--sidebar-row-hover);
 }
 .sidebar-search-row:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .rail-tooltip-lines {
 	display: flex;
@@ -397,9 +395,6 @@
 .sidebar-recents[data-swapped] .sidebar-recents-body {
 	animation: sidebar-list-in var(--dur-base) var(--ease-out) both;
 }
-.sidebar-recents-body:focus {
-	outline: none;
-}
 @keyframes sidebar-heading-forward {
 	from {
 		opacity: 0;
@@ -468,9 +463,7 @@
 }
 
 .sidebar-list-disclosure > button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 
 @media (prefers-reduced-motion: reduce) {

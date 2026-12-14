@@ -91,8 +91,7 @@
 }
 .session-row-button:focus-visible,
 .session-changes-open:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .session-label {
 	min-width: 0;
@@ -292,8 +291,7 @@
 	background: var(--accent);
 }
 .session-link:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .session-more {
 	margin-block: 2px;
@@ -327,8 +325,7 @@
 	background: var(--accent);
 }
 .session-output:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 /* A file in a temporary folder says so, and offers a copy that stays. */
 .session-output-hint {
@@ -352,8 +349,7 @@
 	background: var(--accent);
 }
 .session-output-save:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 
 /* A source: the row opens the file; the "…" shows on hover or focus and while its menu is open. */

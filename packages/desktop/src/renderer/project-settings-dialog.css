@@ -130,9 +130,6 @@
 	border-radius: var(--dialog-button-radius);
 	background: var(--background);
 }
-.project-settings-name-row:focus-within {
-	border-color: var(--field-focus-border);
-}
 .project-settings-name-row > input.settings-config-input {
 	flex: 1;
 	min-width: 0;
@@ -143,9 +140,6 @@
 	border-left: 1px solid var(--border);
 	border-radius: 0;
 	background: none;
-}
-.project-settings-name-row > input.settings-config-input:focus-visible {
-	outline: none;
 }
 .project-settings-field {
 	width: 100%;
@@ -283,9 +277,7 @@
 	cursor: pointer;
 }
 .project-schedules-main:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: var(--radius-control);
 }
 .project-schedules-name {

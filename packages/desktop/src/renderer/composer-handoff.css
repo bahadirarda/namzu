@@ -38,6 +38,5 @@
 	text-underline-offset: 3px;
 }
 .handoff-link:focus-visible {
-	outline: 0;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }

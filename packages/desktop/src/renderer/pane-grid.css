@@ -96,9 +96,6 @@
 .pane-divider:active::after {
 	background: var(--primary);
 }
-.pane-divider:focus-visible {
-	outline: none;
-}
 :root[data-pane-dragging] {
 	user-select: none;
 }

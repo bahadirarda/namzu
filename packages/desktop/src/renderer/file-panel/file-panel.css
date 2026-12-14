@@ -155,9 +155,7 @@
 }
 .panel-tab-name:focus-visible,
 .panel-tab-close:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .panel-tab-add[data-active],
 .panel-tab-add[data-popup-open] {
@@ -269,9 +267,7 @@
 	color: var(--foreground);
 }
 .file-crumb:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .file-crumb-current {
 	flex: 0 1 auto;
@@ -419,9 +415,7 @@
 	cursor: pointer;
 }
 .document-file-link:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: 3px;
 }
 .document-inert-link {
@@ -515,9 +509,6 @@
 	border-radius: var(--radius-control);
 	color: var(--muted-foreground);
 }
-.file-tree-filter:focus-within {
-	border-color: var(--ring);
-}
 .file-tree-filter svg {
 	flex: none;
 	width: 14px;
@@ -583,9 +574,7 @@
 }
 .file-tree-row[data-focused]:focus-visible,
 .file-tree-row:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .file-tree-chevron {
 	flex: none;
@@ -665,9 +654,7 @@
 	text-underline-offset: 3px;
 }
 .message-file-link:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: 3px;
 }
 

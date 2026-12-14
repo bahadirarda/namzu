@@ -60,10 +60,6 @@
 	color: var(--foreground);
 	font: inherit;
 }
-.commit-message textarea:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
-}
 .commit-lines {
 	list-style: none;
 	margin: 0;

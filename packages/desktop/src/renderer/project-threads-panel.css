@@ -30,8 +30,7 @@
 	color: var(--foreground);
 }
 .project-threads-tabs button:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .project-threads-count {
 	min-width: 16px;
@@ -115,8 +114,7 @@
 	cursor: default;
 }
 .thread-row-main:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring-inset, var(--focus-ring));
+	background-color: var(--focus-tint);
 }
 .thread-row-top {
 	display: flex;
@@ -230,8 +228,7 @@
 	background: var(--accent);
 }
 .context-card:focus-visible {
-	outline: 2px solid transparent;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .context-card-head {
 	display: flex;

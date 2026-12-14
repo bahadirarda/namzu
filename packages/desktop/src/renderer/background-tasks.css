@@ -120,7 +120,7 @@
 	background: var(--accent);
 }
 .task-heading:has(.task-trigger:focus-visible) {
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .task-kind {
 	width: var(--frame-icon-slot);

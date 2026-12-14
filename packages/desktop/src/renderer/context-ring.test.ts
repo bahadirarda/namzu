@@ -105,7 +105,7 @@ it('draws a labelled, focusable ring with the share filled', () => {
 it('keeps the ring on the design tokens and stands still under reduced motion', () => {
 	const css = readFileSync(new URL('./context-ring.css', import.meta.url), 'utf8')
 	expect(css).toContain('var(--radius-pill)')
-	expect(css).toContain('var(--focus-ring)')
+	expect(css).toContain('var(--focus-tint)')
 	expect(css).toContain('var(--dur-base)')
 	expect(css).toMatch(/prefers-reduced-motion: reduce[\s\S]*transition: none/)
 	expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i)

@@ -101,8 +101,7 @@
 	cursor: pointer;
 }
 .limits-link:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 
 .limits-plan {

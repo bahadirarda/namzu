@@ -42,7 +42,7 @@
 	cursor: default;
 }
 .wf-card-open:focus-visible {
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .wf-card-head {
 	display: flex;
@@ -157,9 +157,8 @@
 	cursor: pointer;
 }
 .wf-link:focus-visible {
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: 2px;
-	outline: none;
 }
 
 /* Its row among the Background tasks. */
@@ -299,9 +298,8 @@
 	text-underline-offset: 2px;
 }
 .wf-agent-open:focus-visible {
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: 2px;
-	outline: none;
 }
 .wf-skip {
 	margin-inline-end: 8px;

@@ -56,12 +56,6 @@
 .conversation-bar-title-text:hover::before {
 	background: var(--accent);
 }
-.conversation-bar-title-text:focus-visible {
-	outline: none;
-}
-.conversation-bar-title-text:focus-visible::before {
-	box-shadow: var(--focus-ring);
-}
 .conversation-bar-title[data-editing] {
 	flex: 0 1 280px;
 	overflow: visible;
@@ -71,7 +65,7 @@
 	min-width: 0;
 	height: 24px;
 	padding: 0 6px;
-	border: 1px solid var(--ring, var(--primary));
+	border: 1px solid var(--input);
 	border-radius: var(--control-radius);
 	background: var(--background);
 	color: var(--foreground);

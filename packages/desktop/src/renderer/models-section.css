@@ -92,10 +92,6 @@
 	font: inherit;
 	font-size: var(--text-small);
 }
-.models-key-input:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
-}
 .models-key-input[aria-invalid="true"] {
 	border-color: var(--error, var(--destructive-foreground));
 }

@@ -172,7 +172,7 @@ export function EditProjectDialog({
 									type="text"
 									aria-label="Project name"
 									placeholder={EDIT_PROJECT_COPY.namePlaceholder}
-									className="h-9 w-full rounded-lg border border-input bg-background pr-3 pl-9 text-sm outline-hidden focus-visible:border-[var(--field-focus-border)]/40"
+									className="h-9 w-full rounded-lg border border-input bg-background pr-3 pl-9 text-sm outline-hidden"
 									value={draft.name}
 									maxLength={80}
 									disabled={pending}

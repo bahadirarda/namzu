@@ -67,10 +67,6 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
-.schedule-review-text:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
-}
 .schedule-review-full {
 	max-height: 15rem;
 }

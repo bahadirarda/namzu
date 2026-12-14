@@ -41,10 +41,6 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-.browser-address:focus-visible {
-	outline: none;
-	border-color: var(--field-focus-border);
-}
 .browser-page {
 	position: relative;
 	display: flex;

@@ -11,8 +11,7 @@
 	vertical-align: top;
 }
 .reply-image:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .reply-image-picture {
 	display: block;

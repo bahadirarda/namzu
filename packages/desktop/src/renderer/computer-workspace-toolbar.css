@@ -37,7 +37,6 @@
 		color 150ms var(--motion-ease);
 }
 .computer-workspace-tab[data-active="true"] {
-	border-color: var(--border);
 	background: var(--surface-raised);
 	color: var(--foreground);
 }

@@ -39,8 +39,7 @@ a.citation-pill {
 	color: var(--foreground);
 }
 .citation-pill:focus-visible {
-	outline: none;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .citation-pill-label {
 	overflow: hidden;
@@ -81,9 +80,8 @@ a.citation-pill {
 	text-decoration-color: currentColor;
 }
 .reply-source-link:focus-visible {
-	outline: none;
 	border-radius: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .reply-source-host {
 	margin-left: var(--space-2, 8px);

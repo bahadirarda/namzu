@@ -4,6 +4,13 @@
 @import "./menu.css";
 @import "./dialog.css";
 
+/* No coloured line for focus or selection anywhere: keyboard focus is a soft background (--focus-tint)
+   set per control, and a mouse click shows nothing. */
+:focus,
+:focus-visible {
+	outline: none;
+}
+
 html,
 body,
 #root {
@@ -428,9 +435,7 @@ pre {
 .project-row:focus-visible,
 .sidebar-new-conversation:focus-visible,
 .starter-actions button:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: -2px;
-	box-shadow: var(--focus-ring-inset);
+	background-color: var(--focus-tint);
 }
 .conversation-row {
 	display: flex;
@@ -810,9 +815,6 @@ pre {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.composer-input textarea:focus {
-	outline: none;
-}
 .composer-send-spinner {
 	animation: composer-send-spin 1s linear infinite;
 }
@@ -954,9 +956,7 @@ pre {
 }
 .activity-trigger:focus-visible,
 .tool-trigger:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 	border-radius: var(--radius-chip);
 }
 .reasoning {
@@ -1192,9 +1192,7 @@ pre {
 	cursor: pointer;
 }
 .inline-error-retry:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .connection-error {
 	/* In the column, between the tab strip and the page: it takes its own height, so it never
@@ -1663,9 +1661,7 @@ pre {
 	scrollbar-color: color-mix(in srgb, var(--border) 78%, transparent) transparent;
 }
 .chat-markdown .table-scroll:focus-visible {
-	outline: 2px solid transparent;
-	outline-offset: 2px;
-	box-shadow: var(--focus-ring);
+	background-color: var(--focus-tint);
 }
 .chat-markdown table {
 	width: 100%;

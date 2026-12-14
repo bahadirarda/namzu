@@ -153,8 +153,7 @@
 	border-radius: var(--control-radius);
 }
 .first-run-fold:focus-visible {
-	box-shadow: var(--focus-ring);
-	outline: none;
+	background-color: var(--focus-tint);
 }
 .first-run-stack {
 	display: inline-flex;
@@ -326,8 +325,7 @@
 	cursor: default;
 }
 .first-run-switch:focus-visible {
-	box-shadow: var(--focus-ring);
-	outline: none;
+	background-color: var(--focus-tint);
 }
 .first-run-footer {
 	flex: none;

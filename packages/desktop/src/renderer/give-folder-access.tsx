@@ -95,7 +95,7 @@ export function GrantFolderDialog({
 						<div className="dialog-actions">
 							<Button
 								ref={cancel}
-								className="focus-visible:[box-shadow:var(--focus-ring)]!"
+								className="focus-visible:bg-(--focus-tint)!"
 								variant="outline"
 								disabled={pending}
 								onClick={onCancel}
@@ -103,7 +103,7 @@ export function GrantFolderDialog({
 								{GRANT_CONSENT.cancel}
 							</Button>
 							<Button
-								className="focus-visible:[box-shadow:var(--focus-ring)]!"
+								className="focus-visible:bg-(--focus-tint)!"
 								disabled={pending}
 								onClick={() => void confirm()}
 							>
