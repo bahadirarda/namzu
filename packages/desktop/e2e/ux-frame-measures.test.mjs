@@ -190,17 +190,18 @@ for (const tabs of ["shown", "hidden"]) {
 			// Search is the second row of the top group and Scheduled the third: each row is 32 high and the next starts 2 below it (34 apart), so two highlights never touch,
 			// and the list under them starts 2 further down.
 			assert.ok(m.scheduled, `${tag}: the Scheduled row is under New conversation`);
-			assert.equal(m.scheduled.y - m.search.y, 34, `${tag}: the navigation rows' tops are 34 apart`);
+			assert.ok(m.projects, `${tag}: the Projects page row is under Search`);
+			assert.equal(m.projects.y - m.search.y, 34, `${tag}: the navigation rows' tops are 34 apart`);
+			assert.equal(m.scheduled.y - m.projects.y, 34, `${tag}: Scheduled is 34 under Projects`);
 			assert.equal(m.search.y - m.newConversation.y, 34, `${tag}: Search is the second row, 34 under New conversation`);
-			// Plugins is the fourth row of the group, in the same look.
+			// Plugins is the fifth row of the group, in the same look.
 			assert.ok(m.plugins, `${tag}: the Plugins row is under Scheduled`);
 			assert.equal(m.plugins.y - m.scheduled.y, 34, `${tag}: Plugins is 34 under Scheduled`);
 			// The highlight boxes of two neighbouring rows leave a visible gap between them.
-			for (const [above, below, name] of [[m.newConversation, m.search, "New conversation and Search"], [m.search, m.scheduled, "Search and Scheduled"], [m.scheduled, m.plugins, "Scheduled and Plugins"], [m.project, m.conversation, "a project and its first conversation"]]) {
+			for (const [above, below, name] of [[m.newConversation, m.search, "New conversation and Search"], [m.search, m.projects, "Search and Projects"], [m.projects, m.scheduled, "Projects and Scheduled"], [m.scheduled, m.plugins, "Scheduled and Plugins"], [m.project, m.conversation, "a project and its first conversation"]]) {
 				assert.ok(below.y - (above.y + above.h) >= 2, `${tag}: ${name} leave a gap of at least 2px between their highlights`);
 			}
-			assert.equal(m.projects.y - m.plugins.y, 34, `${tag}: the Projects page row is 34 under Plugins`);
-			assert.equal(m.pal.y - m.projects.y, 34, `${tag}: and the first Pal row is 34 under it`);
+			assert.equal(m.pal.y - m.plugins.y, 34, `${tag}: the first Pal row is 34 under Plugins`);
 			// A folder's Overview row sits between the project and its first conversation; with none, the first conversation is 34 under it.
 			const first = m.overview ?? m.conversation;
 			assert.equal(first.y - m.project.y, 34, `${tag}: the first row is 34 under its project's top (32 high and 2 apart): ${JSON.stringify([m.project.y, m.overview?.y, m.conversation.y])}`);

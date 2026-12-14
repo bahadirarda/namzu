@@ -62,7 +62,7 @@ export function NavigationRail({
 					<SquarePenIcon />
 				</RailButton>
 			</div>
-			{/* The same order as the open sidebar: New conversation, Search, Scheduled, Plugins, Projects. */}
+			{/* The same order as the open sidebar: New conversation, Search, Projects, Scheduled, Plugins. */}
 			<div className="rail-stack rail-stack-top">
 				{onSearch && (
 					<RailButton
@@ -72,6 +72,16 @@ export function NavigationRail({
 						onClick={onSearch}
 					>
 						<SearchIcon />
+					</RailButton>
+				)}
+				{onProjects && (
+					<RailButton
+						control="projects"
+						label="Projects"
+						active={section === 'projects'}
+						onClick={onProjects}
+					>
+						<ProjectsIcon />
 					</RailButton>
 				)}
 				{onScheduled && (
@@ -85,16 +95,6 @@ export function NavigationRail({
 						onClick={onCustomize}
 					>
 						<CustomizeIcon />
-					</RailButton>
-				)}
-				{onProjects && (
-					<RailButton
-						control="projects"
-						label="Projects"
-						active={section === 'projects'}
-						onClick={onProjects}
-					>
-						<ProjectsIcon />
 					</RailButton>
 				)}
 			</div>

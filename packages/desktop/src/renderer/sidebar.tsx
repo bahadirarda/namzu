@@ -177,6 +177,7 @@ export function Sidebar({
 	startSettled,
 	unread,
 	foot,
+	projectsRow,
 	scheduled,
 	onOpenOverview,
 	projectIcons,
@@ -188,6 +189,8 @@ export function Sidebar({
 	/** The controls the rail holds while the sidebar is collapsed: Settings and the update button. */
 	foot?: ReactNode
 	/** The Scheduled row, drawn in the top navigation group, right after New conversation. */
+	/** The Projects page row, drawn directly under Search. */
+	projectsRow?: ReactNode
 	scheduled?: ReactNode
 	/** False until the first list of projects has arrived; the empty hint waits for it. */
 	projectsLoaded?: boolean
@@ -704,6 +707,7 @@ export function Sidebar({
 					<span className="sidebar-search-name">Search</span>
 					{searchKeys && <kbd className="sidebar-search-keys">{searchKeys}</kbd>}
 				</button>
+				{projectsRow}
 				{scheduled}
 				<div className="sidebar-scroll">
 					{pals}
