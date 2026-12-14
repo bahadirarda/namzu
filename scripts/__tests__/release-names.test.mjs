@@ -34,9 +34,9 @@ test('the engine feed keeps its title and stays a pre-release', () => {
 })
 
 test('the changesets action makes no releases itself; one release per published package, never Latest, on its own tag', () => {
-	assert.match(release, /create-github-releases: false/)
-	assert.doesNotMatch(release, /create-github-releases: true/)
-	assert.match(release, /steps\.changesets\.outputs\.published-packages/)
+	assert.match(release, /createGithubReleases: false/)
+	assert.doesNotMatch(release, /createGithubReleases: true/)
+	assert.match(release, /steps\.changesets\.outputs\.publishedPackages/)
 	assert.match(release, /tag="\$name@\$version"/)
 	assert.match(release, /--title "\$tag"/)
 	assert.match(release, /--verify-tag/)
@@ -46,6 +46,20 @@ test('the changesets action makes no releases itself; one release per published 
 	// Latest is put back on the newest Desktop release afterwards.
 	assert.match(release, /gh release edit "\$desktop" --latest\n/)
 	assert.ok(release.indexOf('--latest=false') < release.indexOf('gh release edit "$desktop" --latest\n'))
+})
+
+test('the release uses changesets action v1 (the CLI is v2) with its input and output names', () => {
+	assert.match(release, /uses: changesets\/action@[0-9a-f]{40} # v1\.\d+\.\d+/)
+	for (const k of ['publish:', 'version:', 'commit:', 'title:', 'setupGitUser:', 'commitMode: git-cli'])
+		assert.ok(release.includes(`          ${k}`), k)
+	assert.doesNotMatch(release, /publish-script|version-script|commit-message|pr-title|push-git-tags|push-with-git-cli|published-packages/)
+})
+
+test('the release tags are pushed after the publish and before the per-package releases', () => {
+	const push = release.indexOf('- name: Push release tags')
+	assert.ok(push > release.indexOf('id: changesets'))
+	assert.ok(push < release.indexOf('- name: Release each published package'))
+	assert.match(release.slice(push, release.indexOf('- name: Release each')), /published == 'true'[\s\S]*git push origin/)
 })
 
 test('nothing in the workflows or scripts makes a cli-v release any more', () => {

@@ -67,35 +67,43 @@ jobs:
 
       - name: Create Release Pull Request or Publish
         id: changesets
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
         with:
-          publish-script: pnpm changeset publish
-          version-script: pnpm changeset version
-          commit-message: "chore(release): version packages"
-          pr-title: "chore(release): version packages"
+          publish: pnpm changeset publish
+          version: pnpm changeset version
+          commit: "chore(release): version packages"
+          title: "chore(release): version packages"
           # The action's own releases are off: the step below makes them, never Latest. The git tags
           # `changeset publish` creates are what those releases sit on.
-          create-github-releases: false
-          # Tags are pushed by the action itself (through the git CLI below), so the per-package step has them.
-          push-git-tags: true
-          # v2 pushes through the GitHub API by default; keep the git CLI push v1 used.
-          push-with-git-cli: true
-          # Scoped PAT (Contents + Pull requests: write, this repo only) so the
+          createGithubReleases: false
+          setupGitUser: true
+          # Commit and push through the git CLI.
+          commitMode: git-cli
+          # GITHUB_TOKEN below is a scoped PAT (Contents + Pull requests: write, this repo only) so the
           # action can OPEN the "Version Packages" PR. The org default GITHUB_TOKEN
           # is read-only AND org policy forbids Actions from creating PRs, so the
           # default token can version/commit/push but NOT open the PR — that was
           # the release-pipeline breakage. Falls back to GITHUB_TOKEN when unset.
-          github-token: ${{ secrets.CHANGESETS_TOKEN || secrets.GITHUB_TOKEN }}
         env:
           # changesets/action builds the PR-creating octokit from the
-          # GITHUB_TOKEN ENV (the `github-token` input covers only part of the
-          # path), so the ENV must also be the scoped PAT — otherwise the default
+          # GITHUB_TOKEN ENV (v1 has no token input; the env is the only path),
+          # so the ENV must be the scoped PAT — otherwise the default
           # Actions token is used and org policy blocks PR creation.
           GITHUB_TOKEN: ${{ secrets.CHANGESETS_TOKEN || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           # setup-node writes an .npmrc that reads this one.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
+
+      # `changeset publish` creates the `<name>@<version>` tags locally; v1 does not push them. Push them
+      # so the per-package releases below sit on tags that exist on origin. Tags already on origin are
+      # rejected one by one without failing the step.
+      - name: Push release tags
+        if: steps.changesets.outputs.published == 'true'
+        run: |
+          for t in $(git tag --points-at HEAD | grep '^@namzu/.*@'); do
+            git push origin "refs/tags/$t" || echo "tag $t is already on origin or could not be pushed; continuing"
+          done
 
       # One GitHub release per package this run published, on the tag `<name>@<version>` that
       # `changeset publish` pushed (kernel-release reads the `@namzu/cli@<version>` one). Each release is
@@ -106,7 +114,7 @@ jobs:
         if: steps.changesets.outputs.published == 'true'
         env:
           GH_TOKEN: ${{ secrets.CHANGESETS_TOKEN || secrets.GITHUB_TOKEN }}
-          PUBLISHED: ${{ steps.changesets.outputs.published-packages }}
+          PUBLISHED: ${{ steps.changesets.outputs.publishedPackages }}
         run: |
           node .github/scripts/package-release-notes.mjs --list "$PUBLISHED" > "$RUNNER_TEMP/published.tsv"
           while IFS="$(printf '\t')" read -r name version dir kind; do
