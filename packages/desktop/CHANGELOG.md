@@ -1,5 +1,11 @@
 # @namzu/desktop
 
+## 0.8.102
+
+### Patch Changes
+
+- 430f975: No coloured borders on focus or selection; keyboard focus shows as a soft background
+
 ## 0.8.101
 
 ### Patch Changes
