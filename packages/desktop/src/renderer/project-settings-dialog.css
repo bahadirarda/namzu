@@ -187,7 +187,7 @@
 	cursor: pointer;
 }
 .project-icon-grid button[aria-pressed="true"] {
-	border-color: var(--foreground);
+	background-color: var(--focus-tint);
 }
 .project-icon-swatch {
 	width: 0.9rem;
