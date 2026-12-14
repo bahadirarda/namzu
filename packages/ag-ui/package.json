@@ -1,6 +1,6 @@
 {
 	"name": "@namzu/ag-ui",
-	"version": "6.0.2",
+	"version": "6.0.3",
 	"description": "AG-UI protocol adapter for the Namzu agent engine: typed event streams and Fetch-compatible HTTP handling.",
 	"keywords": [
 		"agent",

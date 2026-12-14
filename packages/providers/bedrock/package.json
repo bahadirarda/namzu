@@ -1,6 +1,6 @@
 {
   "name": "@namzu/bedrock",
-  "version": "5.4.1",
+  "version": "5.4.2",
   "description": "AWS Bedrock model driver for the Namzu agent engine. Converse API (chat and streaming) with full tool-use support.",
   "keywords": [
     "agent",

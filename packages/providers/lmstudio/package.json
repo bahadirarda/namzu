@@ -1,6 +1,6 @@
 {
   "name": "@namzu/lmstudio",
-  "version": "2.3.2",
+  "version": "2.3.3",
   "description": "LM Studio model driver for the Namzu agent engine via the official @lmstudio/sdk. Local GUI-based model management, chat and streaming (no tool use).",
   "keywords": [
     "agent",

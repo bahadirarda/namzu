@@ -1,6 +1,6 @@
 {
   "name": "@namzu/live",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "description": "A transport-agnostic live agent runtime for the Namzu agent engine with pluggable speech, turn-detection and audio-output drivers.",
   "keywords": [
     "agent",

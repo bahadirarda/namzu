@@ -1,6 +1,6 @@
 {
 	"name": "@namzu/lsp",
-	"version": "0.4.3",
+	"version": "0.4.4",
 	"description": "Language-server-backed code navigation for the Namzu agent engine. Resolves definitions and references through a real language server over stdio, so an agent asked for call sites gets symbol resolution rather than regex matches.",
 	"keywords": [
 		"agent",

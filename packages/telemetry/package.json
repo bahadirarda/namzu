@@ -1,6 +1,6 @@
 {
 	"name": "@namzu/telemetry",
-	"version": "3.2.2",
+	"version": "3.2.3",
 	"description": "OpenTelemetry exporter pipeline for the Namzu agent engine: OTLP traces and metrics, resource attributes, platform metrics. Extracted from @namzu/sdk so consumers who never emit telemetry don't transitively install the OTEL Node SDK.",
 	"keywords": [
 		"agent",
