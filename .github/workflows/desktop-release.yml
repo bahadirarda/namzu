@@ -1,8 +1,7 @@
 # Builds the Windows installer for Namzu Desktop and publishes it to the rolling GitHub release
 # `desktop-latest`, which is the update feed baked into every installed app
 # (packages/desktop/electron-builder.yml). Started by hand, from main only. It is a packaging job
-# only: it runs none of ci.yml's or release.yml's gates and is not part of their gate parity
-# (.github/scripts/check-workflow-gate-parity.mjs reads those two files only).
+# only: it runs none of ci.yml's or release.yml's gates.
 #
 # A dispatch with dry_run set builds everything, uploads the installer as a seven-day artifact and
 # stops before `publish`. The first dispatch of a new image should be a dry run: download the
@@ -67,13 +66,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
 
       # build-image.mjs compresses with Node's own zstd, which needs Node 22.15 or newer.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -117,7 +116,7 @@ jobs:
       - name: The saved archive is the image the manifest describes
         run: node packages/desktop/scripts/check-pal-image.mjs archive "$RUNNER_TEMP/pal-computer"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pal-computer-image
           path: |
@@ -129,8 +128,8 @@ jobs:
           compression-level: 0
 
   # The swap helper the installer packs (resources\updater\namzu-updater.exe). Windows only: the
-  # stage job below runs on Linux and takes the built file from this artifact. A copy of the build
-  # in ci.yml's windows-helper job, for the x64 target the installer is built for.
+  # stage job below runs on Linux and takes the built file from this artifact. A copy of the helper build
+  # the installer packs, for the x64 target it is built for.
   updater:
     name: Build the swap helper
     # A dispatch from another branch would publish that branch's code to every install.
@@ -138,7 +137,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -156,7 +155,7 @@ jobs:
           $said = ((& $exe --selftest | Out-String) -split "`n")[0].Trim()
           if ($said -ne 'namzu-updater/1') { throw "the helper says '$said'" }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: namzu-updater
           path: |
@@ -177,7 +176,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       electron: ${{ steps.version.outputs.electron }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -195,9 +194,9 @@ jobs:
           echo "version=$actual" >> "$GITHUB_OUTPUT"
           echo "electron=$(node -p "require('./packages/desktop/package.json').devDependencies.electron")" >> "$GITHUB_OUTPUT"
 
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -206,12 +205,12 @@ jobs:
 
       - run: pnpm -r build
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pal-computer-image
           path: ${{ runner.temp }}/pal-computer
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: namzu-updater
           path: ${{ runner.temp }}/updater
@@ -240,7 +239,7 @@ jobs:
         run: |
           tar -czf "$RUNNER_TEMP/stage.tgz" -C "$RUNNER_TEMP/stage" .
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-stage
           path: ${{ runner.temp }}/stage.tgz
@@ -260,7 +259,7 @@ jobs:
       ELECTRON: ${{ needs.stage.outputs.electron }}
     steps:
       # Only the check script: the staged project does not carry it.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -278,16 +277,16 @@ jobs:
             conformance
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-stage
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: namzu-updater
           path: ${{ runner.temp }}/updater-build
@@ -382,7 +381,7 @@ jobs:
           find out/win-unpacked/resources -maxdepth 3 | head -50
           node "$GITHUB_WORKSPACE/packages/desktop/scripts/check-pal-image.mjs" manifest out/win-unpacked/resources/pal-computer
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-installer
           path: |
@@ -394,7 +393,7 @@ jobs:
           if-no-files-found: error
 
       # The files the layout's own updater reads: the app archive, latest.json naming it, and checksums.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-layout
           path: |
@@ -420,14 +419,14 @@ jobs:
     env:
       VERSION: ${{ needs.stage.outputs.version }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: packages/desktop/scripts
           sparse-checkout-cone-mode: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-installer
           path: ${{ runner.temp }}/installer
@@ -450,7 +449,7 @@ jobs:
             -SmokeScript "$PWD\packages\desktop\scripts\install-smoke.ps1" `
             -Out C:\smoke\out
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: release-install-smoke-${{ matrix.account }}
@@ -473,22 +472,22 @@ jobs:
     steps:
       # Read-only checkout at this commit: the notes script and CHANGELOG.md are read from it. The
       # write token is not kept in the checkout.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-installer
           path: installer
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pal-computer-image
           path: pal-computer
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-layout
           path: layout

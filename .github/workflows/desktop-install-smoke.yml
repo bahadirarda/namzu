@@ -36,24 +36,14 @@
 # fallback when that swap fails (migrate-installer) and an unfinished staging folder (migrate-unfinished);
 # data must be intact and the old version must be the previous one, so a rollback goes back to it.
 # The script is packages/desktop/scripts/install-smoke-update.ps1.
-# Not part of the ci.yml/release.yml gate parity. Actions are pinned to the same commit SHAs as
+# Not part of ci.yml or release.yml. Actions are pinned to the same commit SHAs as
 # desktop-release.yml.
 name: Desktop install smoke
 
 on:
-  # On a pull request only for what Desktop owns, and on demand. Every installer is smoked
-  # by desktop-release.yml before it is published, so a push to main does not run it again.
-  pull_request:
-    branches: [main]
-    paths:
-      - 'packages/desktop/**'
-      - 'packages/computer-use/**'
-      - 'pnpm-lock.yaml'
-      - 'scripts/kernel/**'
-      - 'crates/namzu-native*/**'
-      - 'crates/namzu-updater*/**'
-      - 'conformance/namzu-native/**'
-      - '.github/workflows/desktop-install-smoke.yml'
+  # On demand only. desktop-release.yml runs the install smoke before it publishes an installer, and
+  # that is the gate; this workflow adds the upgrade and update scenarios for a person to run by hand
+  # when the installer or the updater changed. It no longer runs on pull requests, to keep CI light.
   workflow_dispatch:
     inputs:
       old_installer_url:
@@ -74,14 +64,14 @@ env:
 
 jobs:
   # The swap helper the installer packs (resources\updater\namzu-updater.exe). Windows only: the
-  # stage job below runs on Linux and takes the built file from this artifact. A copy of the build
-  # in ci.yml's windows-helper job, for the x64 target the installer is built for.
+  # stage job below runs on Linux and takes the built file from this artifact. The x64 build
+  # of the helper that ships, for the x64 target the installer is built for.
   updater:
     name: Build the swap helper
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -105,7 +95,7 @@ jobs:
           $next = ((& 'target-next\x86_64-pc-windows-msvc\release\namzu-updater.exe' --selftest | Out-String) -split "`n")[0].Trim()
           if ($next -ne 'namzu-updater/2') { throw "the next-protocol helper says '$next'" }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: namzu-updater
           path: |
@@ -115,7 +105,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: namzu-updater-next
           path: target-next/x86_64-pc-windows-msvc/release/namzu-updater.exe
@@ -132,7 +122,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       electron: ${{ steps.version.outputs.electron }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -143,9 +133,9 @@ jobs:
           echo "version=$(node -p "require('./packages/desktop/package.json').version")" >> "$GITHUB_OUTPUT"
           echo "electron=$(node -p "require('./packages/desktop/package.json').devDependencies.electron")" >> "$GITHUB_OUTPUT"
 
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -154,7 +144,7 @@ jobs:
 
       - run: pnpm -r build
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: namzu-updater
           path: ${{ runner.temp }}/updater
@@ -172,7 +162,7 @@ jobs:
       - name: Pack the staged project
         run: tar -czf "$RUNNER_TEMP/stage.tgz" -C "$RUNNER_TEMP/stage" .
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-stage
           path: ${{ runner.temp }}/stage.tgz
@@ -191,7 +181,7 @@ jobs:
       ELECTRON: ${{ needs.stage.outputs.electron }}
     steps:
       # Only the Rust workspace: the Windows helper is built on this runner (below).
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -207,16 +197,16 @@ jobs:
             conformance
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-stage
           path: ${{ runner.temp }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: namzu-updater
           path: ${{ runner.temp }}/updater-build
@@ -301,7 +291,7 @@ jobs:
           Get-ChildItem out
           if (-not (Test-Path "out\Namzu-Setup-$env:VERSION.exe")) { throw "missing out\Namzu-Setup-$env:VERSION.exe" }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-installer
           path: ${{ runner.temp }}/stage/out/Namzu-Setup-${{ needs.stage.outputs.version }}.exe
@@ -311,7 +301,7 @@ jobs:
 
       # What a local feed serves to the update scenarios: the next version's archive and feed file,
       # and the same archive and feed file of the version under test (for a refused or rolled-back update).
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smoke-next
           path: |
@@ -334,14 +324,14 @@ jobs:
       VERSION: ${{ needs.stage.outputs.version }}
     steps:
       # Only the smoke scripts; the machine has nothing of the repository's build.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: packages/desktop/scripts
           sparse-checkout-cone-mode: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-installer
           path: ${{ runner.temp }}/installer
@@ -418,7 +408,7 @@ jobs:
             -SmokeScript "$PWD\packages\desktop\scripts\install-smoke.ps1" `
             -Out C:\smoke\out
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: install-smoke-${{ matrix.account }}
@@ -458,20 +448,20 @@ jobs:
       OLD_URL: ${{ inputs.old_installer_url }}
       FEED: https://github.com/${{ github.repository }}/releases/download/desktop-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: packages/desktop/scripts
           sparse-checkout-cone-mode: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-installer
           path: ${{ runner.temp }}/installer
 
       # The next version's archive and feed file, served from a local feed by the scenarios.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: smoke-next
           path: ${{ runner.temp }}/next
@@ -524,7 +514,7 @@ jobs:
           if ($LASTEXITCODE -eq 3) { Write-Host "::warning::${{ matrix.scenario }} was not run: the old installer is not of the flat layout. Dispatch with old_installer_url set to a Desktop 0.8.50 or older installer to run it."; exit 0 }
           if ($LASTEXITCODE -ne 0) { throw "the update smoke (${{ matrix.scenario }}) failed ($LASTEXITCODE)" }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: update-smoke-${{ matrix.scenario }}

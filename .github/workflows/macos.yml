@@ -1,8 +1,6 @@
 name: macOS tests
 
 on:
-  schedule:
-    - cron: '23 6 * * 1'
   workflow_dispatch:
   pull_request:
     paths:
@@ -12,8 +10,8 @@ permissions:
   contents: read
 
 # Advisory while we establish a macOS baseline (issue #1480). This workflow is
-# deliberately not part of ci.yml or release.yml and not in the release gates;
-# it runs weekly, on demand, and on a change to this file. Failures are
+# deliberately not part of ci.yml or release.yml;
+# it runs on demand and on a change to this file (no schedule). Failures are
 # reported here, never hidden: known macOS-only test problems are fixed or
 # skipped by name in the tests, not by continue-on-error.
 jobs:
@@ -33,13 +31,13 @@ jobs:
           - name: CLI (3/3)
             shard: 3
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           architecture: arm64

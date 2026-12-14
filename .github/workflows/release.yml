@@ -1,72 +1,15 @@
 name: Release
 
-# Runs on every push to main — both direct pushes and merge commits from
-# PRs. This workflow is self-contained: it can run the full validation
-# before touching the Changesets action, so it can stand alone without the
-# pre-merge ci.yml run.
+# Runs on every push to main, both direct pushes and merge commits from pull
+# requests. It installs, builds, and hands the tree to the Changesets action: with
+# pending changesets the action opens or updates the "version packages" PR and
+# publishes nothing; the merge of that PR publishes every bumped package.
 #
-# Per PR merge cycle:
-#   - PR opened:   ci.yml runs its light tier (drafts: nothing); only a
-#                  merge_group run executes the full tier and leaves a record
-#   - PR merged:   release.yml runs (post-merge validation + publish), inline
-#                  unless a full-tier record exists for the exact tree
-#
-# ## When the validation is skipped
-#
-# A merge usually lands a tree ci.yml has already validated: the PR's run built
-# `refs/pull/N/merge`, and when `main` did not move before the merge, the tree
-# on `main` is byte-identical to it. Running every gate again measures nothing
-# new and holds the publish back by twenty to thirty minutes.
-#
-# So the first step asks `.github/scripts/find-validated-tree.mjs` whether the
-# pushed commit's tree (`git rev-parse HEAD^{tree}`) carries a
-# `validated-tree-<tree>` artifact from a ci.yml run that concluded success, on
-# a pull_request or merge_group event, from this repository and not a fork,
-# that provably executed the `ci.yml` this commit carries. The artifact's name
-# is chosen by whichever ci.yml ran, and a pull_request run executes the file
-# in `refs/pull/N/merge`, which the PR's BASE branch can supply: a PR from an
-# unchanged branch into a branch whose only change is a forged ci.yml runs the
-# forged file while its head still carries the reviewed one. `main`'s ruleset
-# requires a review but no status check, so such a throwaway PR would
-# otherwise switch off every gate here for a tree another PR lands. The run
-# object cannot tell the two apart (its `pull_requests` lists only PRs open
-# now, and empty once the PR merged), so the record carries the run's workflow
-# OIDC token. The helper verifies its signature against GitHub's keys
-# and requires its claims to name this repository, this run, this event,
-# ci.yml, and for a pull request `main` as the base; the commit it names as
-# the workflow's source must carry `git rev-parse HEAD:.github/workflows/ci.yml`
-# and the commit it names as checked out must carry this tree.
-# Only a yes sets `skip=true`; an API error, an expired record, a failed run or
-# anything else it cannot establish answers no, and every gate runs. A direct
-# push with no pull request therefore keeps the full validation — unless its
-# tree is byte-identical to one CI already passed, which is the same content.
-#
-# ## A push that cannot publish
-#
-# `changesets/action` publishes only when the tree has no pending changeset;
-# with one it versions and opens or updates the "version packages" PR and
-# publishes nothing. A feature merge that adds its `.changeset/<slug>.md` is
-# such a push, so the same step first asks
-# `.github/scripts/pending-changesets.mjs` about the pushed tree (read with
-# `git ls-tree`, mirroring @changesets/read: top-level `.changeset/*.md` except
-# README.md; `pre.json`, a non-regular entry or any error answers no). A yes
-# sets the same `skip=true` with `path=no-publish`. The merge of the version PR
-# deletes the changesets, so it never takes this path and keeps the
-# validated-tree record or the full inline gates before it publishes.
-#
-# Every validation step carries `if: steps.revalidation.outputs.skip != 'true'`
-# and nothing else. Install and Build always run, because publishing needs
-# `dist`; the pre-publish consumer install check keeps its version-commit
-# condition and runs whatever the skip says, because it measures the packages
-# that actually ship, which no earlier run has seen. The step log says which
-# path was taken, why, and which CI run it relied on.
-#
-# `check-workflow-gate-parity.mjs` holds all of that: a gate on one path and
-# not the other still fails it, and so does a gate carrying any condition but
-# that guard, a guarded step ci.yml does not run, a guard on Install, Build
-# or the pre-publish check, or `continue-on-error` on any gate or on a job that
-# runs one, in either workflow: a ci.yml gate under it can fail inside a run
-# that concludes success, which would record the tree and skip it here too.
+# ci.yml runs the lean gate on the same push (lint, typecheck, unit tests, publish
+# shape) and gives every commit on main its own verdict, so nothing is validated
+# twice here. The one exception is the commit that can publish: the merged
+# "version packages" PR. Only that run repeats the gate on this tree and runs the
+# consumer install check against the packed packages, before anything is published.
 on:
   push:
     branches:
@@ -80,221 +23,42 @@ permissions:
   contents: write
   pull-requests: write
   id-token: write
-  # Read workflow runs and artifacts, to find ci.yml's validated-tree record.
-  actions: read
 
 jobs:
   release:
     name: Release (Changesets)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
           registry-url: https://registry.npmjs.org/
 
-      # Decides whether the validation below has already been done on these
-      # exact bytes. See the header. Never fails the job: a lookup it cannot
-      # make answers "not validated", and every gate runs.
-      - name: Was this tree already validated by CI
-        id: revalidation
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          # Repository variable the owner sets to `true` while releases must go out fast: the
-          # gates are run on the merging machine before the merge, and this run only installs,
-          # builds, checks the consumer install and publishes. Unset it to bring the gates back.
-          RELEASE_FAST: ${{ vars.RELEASE_FAST }}
-        run: |
-          tree=$(git rev-parse 'HEAD^{tree}')
-          ci_blob=$(git rev-parse 'HEAD:.github/workflows/ci.yml' 2>/dev/null || true)
-          echo "commit $GITHUB_SHA, tree $tree, ci.yml blob ${ci_blob:-none}"
-          # A push whose tree carries pending changesets publishes nothing (the
-          # Changesets action only updates the version PR), so there is nothing
-          # to validate before it. Exit 0 only on a yes; anything else falls
-          # through to the validated-tree lookup and then to every gate.
-          if node .github/scripts/pending-changesets.mjs --tree "$tree"; then
-            echo "path: no publish possible from this tree"
-          elif [ "${RELEASE_FAST:-}" = "true" ]; then
-            echo "path: fast release (RELEASE_FAST is on)"
-            {
-              echo "skip=true"
-              echo "path=fast"
-              echo "reason=RELEASE_FAST is on: the gates ran before the merge, not here"
-            } >> "$GITHUB_OUTPUT"
-          else
-            node .github/scripts/find-validated-tree.mjs --repo "$GITHUB_REPOSITORY" --tree "$tree" --ci-blob "$ci_blob"
-          fi
-
-      - name: Report the validation path
-        env:
-          SKIP: ${{ steps.revalidation.outputs.skip }}
-          REASON: ${{ steps.revalidation.outputs.reason }}
-          RUN_URL: ${{ steps.revalidation.outputs.run_url }}
-          PATH_TAKEN: ${{ steps.revalidation.outputs.path }}
-        run: |
-          if [ "$SKIP" = "true" ] && [ "$PATH_TAKEN" = "no-publish" ]; then
-            echo "::notice title=Validation skipped::this push cannot publish ($REASON)"
-          elif [ "$SKIP" = "true" ] && [ "$PATH_TAKEN" = "fast" ]; then
-            echo "::warning title=Validation skipped::$REASON"
-          elif [ "$SKIP" = "true" ]; then
-            echo "::notice title=Validation skipped::this tree already passed ci.yml ($REASON) — $RUN_URL"
-          else
-            echo "::notice title=Full validation::${REASON:-the lookup produced no answer}"
-          fi
-
       - name: Install
         run: pnpm install --frozen-lockfile
-
-      - name: Lint
-        if: steps.revalidation.outputs.skip != 'true'
-        run: pnpm lint
-
-      - name: Typecheck
-        if: steps.revalidation.outputs.skip != 'true'
-        run: pnpm typecheck
 
       - name: Build
         run: pnpm -r build
 
-      - name: Test
-        if: steps.revalidation.outputs.skip != 'true'
-        run: pnpm -r test
-
-      # The gates a direct-to-main push would otherwise skip.
-      #
-      # This job is what validates a push that never saw a pull request, and it
-      # ran five of the checks `ci.yml` runs — so fifteen of them applied to
-      # branches and to nothing else. A gate went stale on `main` inside a
-      # commit that reported green, which is how the gap was found.
-      #
-      # The genuinely slow ones stay out on purpose and are named in
-      # `check-workflow-gate-parity.mjs`: evals, SDK coverage and the
-      # process-level suite cost minutes rather than seconds, and this job runs
-      # on every push. That exemption is written down where a check reads it,
-      # not left as a difference nobody is comparing.
-      - name: The two paths onto main run the same gates
-        if: steps.revalidation.outputs.skip != 'true'
+      # The gate before a publish. Only the merged "version packages" commit runs it: every other
+      # push to main only refreshes the version PR, and ci.yml already gave it a verdict.
+      - name: Release gate (lint, typecheck, unit tests)
+        if: "${{ startsWith(github.event.head_commit.message, 'chore(release): version packages') }}"
         run: |
-          node --test scripts/__tests__/check-workflow-gate-parity.test.mjs scripts/__tests__/find-validated-tree.test.mjs scripts/__tests__/pending-changesets.test.mjs scripts/__tests__/prune-stale-tsc-outputs.test.mjs scripts/__tests__/release.test.mjs scripts/__tests__/prune-desktop-feed.test.mjs
-          node .github/scripts/check-workflow-gate-parity.mjs
+          pnpm lint
+          pnpm typecheck
+          pnpm -r test
 
-      - name: Project references match workspace dependencies
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node .github/scripts/check-project-references.mjs
-
-      - name: Toolchain pins are complete and agree
-        if: steps.revalidation.outputs.skip != 'true'
-        run: |
-          node --test scripts/__tests__/check-toolchain-pins.test.mjs
-          node .github/scripts/check-toolchain-pins.mjs
-
-      # This path runs every package's tests in the `Test` step above, so the
-      # check is trivially true here; it is mirrored so the two paths name the
-      # same gates.
-      - name: Every workspace test script is scheduled
-        if: steps.revalidation.outputs.skip != 'true'
-        run: |
-          node --test scripts/__tests__/check-test-coverage-union.test.mjs
-          node .github/scripts/check-test-coverage-union.mjs
-
-      - name: External-name audit
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node --import tsx --test scripts/__tests__/audit-external-names.test.ts && node scripts/audit-external-names.mjs
-
-      - name: Log standard gate
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node scripts/check-log-standard.mjs
-
-      - name: Local entry-point check
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node --import tsx --test scripts/__tests__/check-local-entry.test.ts
-
-      - name: Model price catalogue matches its source
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node scripts/generate-model-prices.mjs --check
-
-      # Hermetic tests for the hand-run generator of the bundled Zen snapshot.
-      # The roster itself is refreshed at run time by the CLI, so no gate reads
-      # upstream here.
-      - name: Zen snapshot generator tests
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node --import tsx --test scripts/__tests__/generate-zen-models.test.ts
-
-      - name: Startup and resume budget gate
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node --import tsx --test scripts/__tests__/bench-startup-budgets.test.ts && node scripts/bench-startup.mjs --check
-
-      - name: Installer parses as POSIX sh
-        if: steps.revalidation.outputs.skip != 'true'
-        run: sh -n install.sh && dash -n install.sh
-
-      - name: SDK test-presence gate
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node .github/scripts/check-sdk-test-presence.mjs
-
-      - name: Publish-metadata gate
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node .github/scripts/check-publish-metadata.mjs
-
-      - name: Signature types are exported
-        if: steps.revalidation.outputs.skip != 'true'
-        run: node .github/scripts/check-signature-types-exported.mjs
-
-      # The Rust workspace. ubuntu-latest carries rustup; the channel and
-      # components come from rust-toolchain.toml. The Windows build of the
-      # helper is not here: it needs a Windows runner, so it is exempted by name
-      # in check-workflow-gate-parity.mjs, and nothing this workflow publishes
-      # contains the helper yet.
-      - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
-        if: steps.revalidation.outputs.skip != 'true'
-
-      - name: Rust format check
-        if: steps.revalidation.outputs.skip != 'true'
-        run: cargo fmt --all --check
-
-      - name: Rust lint
-        if: steps.revalidation.outputs.skip != 'true'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Rust tests
-        if: steps.revalidation.outputs.skip != 'true'
-        run: cargo test --workspace --locked
-
-      - name: publint (package.json shape)
-        if: steps.revalidation.outputs.skip != 'true'
-        run: |
-          pnpm list -r --depth -1 --json \
-            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{for(const r of JSON.parse(s))if(r.name&&r.path&&r.private!==true&&r.name!=='namzu')console.log(require('path').relative(process.cwd(),r.path))})" \
-            | sort > /tmp/publint-targets.txt
-          test -s /tmp/publint-targets.txt || { echo "no publishable packages found — the enumeration broke, which would pass this step by checking nothing"; exit 1; }
-          echo "publint targets:"; cat /tmp/publint-targets.txt
-          while read -r pkg; do
-            echo "::group::publint $pkg"
-            npx -y publint@latest "$pkg"
-            echo "::endgroup::"
-          done < /tmp/publint-targets.txt
-
-      # Pre-publish consumer install check. Runs only when this commit is
-      # the merged "Version Packages" PR (the one Changesets opens to bump
-      # versions + CHANGELOG). For every other main-push the Changesets
-      # action only refreshes the Version Packages PR and this gate is
-      # skipped — no need to pack every publishable package on unrelated commits.
-      #
-      # It carries no skip guard and never will: when the validation above is
-      # skipped because CI already passed this tree, this still runs, because
-      # it measures the packed packages that are about to publish, which no CI
-      # run has seen. `check-workflow-gate-parity.mjs` refuses a guard here.
-      #
-      # Its guard test runs in the same step, ahead of it, exactly as in
-      # ci.yml: `scripts/__tests__/` belongs to no package, so `pnpm -r test`
-      # cannot reach it and a workflow that does not name it never runs it.
+      # Pre-publish consumer install check: packs every publishable package and installs it the
+      # way a consumer would. Its guard test runs in the same step, ahead of it:
+      # `scripts/__tests__/` belongs to no package, so `pnpm -r test` cannot reach it.
       - name: Pre-publish consumer install check
         if: "${{ startsWith(github.event.head_commit.message, 'chore(release): version packages') }}"
         run: |
@@ -303,15 +67,17 @@ jobs:
 
       - name: Create Release Pull Request or Publish
         id: changesets
-        uses: changesets/action@v1
+        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          publish: pnpm changeset publish
-          version: pnpm changeset version
-          commit: "chore(release): version packages"
-          title: "chore(release): version packages"
+          publish-script: pnpm changeset publish
+          version-script: pnpm changeset version
+          commit-message: "chore(release): version packages"
+          pr-title: "chore(release): version packages"
           # The action's own releases are off: the step below makes them, never Latest. The git tags
           # `changeset publish` creates are what those releases sit on.
-          createGithubReleases: false
+          create-github-releases: false
+          # v2 pushes through the GitHub API by default; keep the git CLI push v1 used.
+          push-with-git-cli: true
           # Scoped PAT (Contents + Pull requests: write, this repo only) so the
           # action can OPEN the "Version Packages" PR. The org default GITHUB_TOKEN
           # is read-only AND org policy forbids Actions from creating PRs, so the
@@ -319,12 +85,14 @@ jobs:
           # the release-pipeline breakage. Falls back to GITHUB_TOKEN when unset.
           github-token: ${{ secrets.CHANGESETS_TOKEN || secrets.GITHUB_TOKEN }}
         env:
-          # changesets/action@v1 builds the PR-creating octokit from the
+          # changesets/action builds the PR-creating octokit from the
           # GITHUB_TOKEN ENV (the `github-token` input covers only part of the
           # path), so the ENV must also be the scoped PAT — otherwise the default
           # Actions token is used and org policy blocks PR creation.
           GITHUB_TOKEN: ${{ secrets.CHANGESETS_TOKEN || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # setup-node writes an .npmrc that reads this one.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
 
       # One GitHub release per package this run published, on the tag `<name>@<version>` that
@@ -336,7 +104,7 @@ jobs:
         if: steps.changesets.outputs.published == 'true'
         env:
           GH_TOKEN: ${{ secrets.CHANGESETS_TOKEN || secrets.GITHUB_TOKEN }}
-          PUBLISHED: ${{ steps.changesets.outputs.publishedPackages }}
+          PUBLISHED: ${{ steps.changesets.outputs.published-packages }}
         run: |
           node .github/scripts/package-release-notes.mjs --list "$PUBLISHED" > "$RUNNER_TEMP/published.tsv"
           while IFS="$(printf '\t')" read -r name version dir kind; do

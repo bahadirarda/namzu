@@ -15,13 +15,13 @@
  * answers no — a git failure, an empty listing, a `.changeset/pre.json`
  * (pre-release mode changes what a changeset means, and a pre-release is
  * published), a non-regular `.md` entry — and the caller then falls through to
- * the validated-tree lookup and, failing that, every gate. Being wrong toward
+ * the full gate. Being wrong toward
  * "pending" would publish a tree nothing checked, so every doubt is "none".
  *
  * A changeset with empty frontmatter still counts: the action treats any
  * non-empty changeset set as "version, do not publish", empty ones included.
  *
- * Usage (as release.yml runs it, ahead of find-validated-tree.mjs):
+ * Usage (`pnpm release local` imports it):
  *
  *   node .github/scripts/pending-changesets.mjs --tree "$(git rev-parse 'HEAD^{tree}')"
  *

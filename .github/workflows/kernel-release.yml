@@ -22,8 +22,7 @@
 #            uploads the archive first and the signed pair last.
 # Third-party install scripts run only in `build`, which has neither the key nor a write token.
 # No value from the triggering run or from an input is interpolated into a shell line: values reach the
-# shell through env only. This workflow is not part of ci.yml or release.yml and not of their gate parity
-# (.github/scripts/check-workflow-gate-parity.mjs reads those two files only).
+# shell through env only. This workflow is not part of ci.yml or release.yml.
 # Actions are pinned to full commit SHAs (the same ones desktop-release.yml uses).
 name: Kernel release
 
@@ -93,13 +92,13 @@ jobs:
           case "$ref" in *[!0-9a-f]* | '') echo "not a commit id" >&2; exit 1 ;; esac
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.ref.outputs.ref }}
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -186,15 +185,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.ref }}
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -216,7 +215,7 @@ jobs:
         run: |
           node "$KERNEL_SCRIPTS/describe.mjs" "$RUNNER_TEMP/out/namzu-kernel-$VERSION-win32-x64.tar.gz" --expect-version "$VERSION"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kernel-archive
           path: |
@@ -251,18 +250,18 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       # main, not the triggering commit: the scripts that sign and the key list come from main.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 1
           persist-credentials: false
 
       # Node only. The publisher scripts use nothing but node's own modules: no install runs in this job.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: env.MODE == 'build'
         with:
           name: kernel-archive

@@ -12,20 +12,11 @@
  *
  *   node --import tsx --test scripts/__tests__/verify-consumer-install-snapshot.test.ts
  *
- * Both paths onto `main` run it there: `ci.yml`'s `Build & Test` job and
- * `release.yml`'s inline validation, each in a step named `Pre-publish consumer
- * install check`. Two different mechanisms hold that, and it is worth being
- * exact about which does what, because only one of them reads a `run:` block:
- *
- *   - `check-workflow-gate-parity.mjs` holds the step NAME on both paths. It
- *     compares the names the two workflows declare: a step present in `ci.yml`
- *     and missing from `release.yml` fails it unless it is exempted by name.
- *     This step was already on both paths, which is why adding this file to it
- *     needed no new exemption there. It never reads a `run:` body.
- *   - `the wiring that runs this file in CI` below holds the BODY: that both
- *     workflows' step still names this file, ahead of the gate. Nothing else
- *     reads it, so a workflow that gained the step and lost the command would
- *     otherwise run the gate and never this.
+ * `release.yml` runs it in a step named `Pre-publish consumer install check`, on the
+ * merged "version packages" commit, ahead of the publish. `the wiring that runs this
+ * file in CI` below holds that step's BODY: that it still names this file, ahead of
+ * the gate. A workflow that kept the step and lost the command would otherwise run
+ * the gate and never this.
  *
  * ## Why this test exists
  *
@@ -1309,15 +1300,13 @@ describe('a Windows shell, where the conversion is not available', () => {
 })
 
 /**
- * The half of the wiring `check-workflow-gate-parity.mjs` does not reach.
+ * The wiring that runs this file before a publish.
  *
- * That check holds a step NAMED `Pre-publish consumer install check` on both
- * paths onto `main`; it compares names, and it never reads a `run:` body. So
- * the command the step runs is held here, for both workflows, because the
- * failure it prevents is silent: a `run:` that names only the gate runs the
- * gate, passes, and reports success for a file nothing executed. `scripts/` has
- * no package of its own, so no `pnpm -r test` can stand in — a workflow that
- * does not name this file is a workflow that does not run it.
+ * Nothing reads a workflow's `run:` body but this test, and the failure it prevents
+ * is silent: a `run:` that names only the gate runs the gate, passes, and reports
+ * success for a file nothing executed. `scripts/` has no package of its own, so no
+ * `pnpm -r test` can stand in; a workflow that does not name this file is a
+ * workflow that does not run it.
  */
 describe('the wiring that runs this file in CI', () => {
 	const STEP = 'Pre-publish consumer install check'
@@ -1342,7 +1331,7 @@ describe('the wiring that runs this file in CI', () => {
 		return block.slice(run)
 	}
 
-	for (const workflow of ['ci.yml', 'release.yml']) {
+	for (const workflow of ['release.yml']) {
 		it(`${workflow} runs this file ahead of the gate it proves`, () => {
 			const body = stepRunBody(workflow)
 			const test = body.indexOf(TEST)

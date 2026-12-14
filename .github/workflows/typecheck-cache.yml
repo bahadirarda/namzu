@@ -8,8 +8,8 @@ name: Type check cache
 # a pull request cannot write into that scope, so it cannot poison what the
 # next one starts from. ci.yml only restores.
 #
-# ci.yml does not run on main pushes (release.yml validates inline), so this
-# is the one workflow that produces main-scoped entries.
+# This is
+# the one workflow that produces main-scoped entries.
 #
 # Nothing here is a gate and nothing is published from it: it holds
 # `contents: read`, installs from the lockfile, runs the same `pnpm typecheck`
@@ -37,15 +37,15 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: [22, 24]
+        node-version: [24]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
@@ -58,7 +58,7 @@ jobs:
 
       # Start from the previous main state so this run is cheap too; tsc is
       # exactly as correct from a restored state as from none (see ci.yml).
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             packages/*/tsconfig.tsbuildinfo
@@ -74,7 +74,7 @@ jobs:
 
       - run: pnpm typecheck
 
-      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             packages/*/tsconfig.tsbuildinfo

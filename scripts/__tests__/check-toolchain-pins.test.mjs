@@ -77,8 +77,8 @@ test('a platform with no Python pin fails', async () => {
 	assert.ok(failures.some((line) => /no pin for win32-arm64/.test(line)), failures.join('\n'))
 })
 
-test('ci.yml and release.yml both run the gate', () => {
-	for (const file of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
+test('ci.yml runs the gate', () => {
+	for (const file of ['.github/workflows/ci.yml']) {
 		assert.match(readFileSync(join(repo, file), 'utf8'), /node \.github\/scripts\/check-toolchain-pins\.mjs/, file)
 	}
 })
