@@ -31,9 +31,9 @@ test('the engine feed keeps its title and stays a pre-release', () => {
 })
 
 test('the changesets action makes no releases itself; one release per published package, never Latest, on its own tag', () => {
-	assert.match(release, /createGithubReleases: false/)
-	assert.doesNotMatch(release, /createGithubReleases: true/)
-	assert.match(release, /steps\.changesets\.outputs\.publishedPackages/)
+	assert.match(release, /create-github-releases: false/)
+	assert.doesNotMatch(release, /create-github-releases: true/)
+	assert.match(release, /steps\.changesets\.outputs\.published-packages/)
 	assert.match(release, /tag="\$name@\$version"/)
 	assert.match(release, /--title "\$tag"/)
 	assert.match(release, /--verify-tag/)
