@@ -55,11 +55,11 @@ Ask Namzu to count guests every afternoon. Review the schedule before saving it.
 
 ### The same engine in your terminal and your code
 
-Use `namzu exec` for a one-off task or call `runAgent` from your app.
+Run `namzu` in a folder for an interactive agent in a full-screen terminal UI, and use `namzu exec "..."` for a one-shot run in scripts and CI. Or call `runAgent` from your app.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset=".github/assets/terminal-sdk-light.webp">
-  <img src=".github/assets/terminal-sdk.webp" alt="The terminal command and the TypeScript SDK both ask Namzu to summarize guests.csv. The terminal reports 32 confirmed, eight seats left and eight first-time visitors." width="100%">
+  <img src=".github/assets/terminal-sdk.webp" alt="The interactive terminal app and the TypeScript SDK both summarize guests.csv. In the terminal the agent searches and reads the file, then answers 32 confirmed, eight seats left and eight first-time visitors." width="100%">
 </picture>
 
 ## Quickstart
