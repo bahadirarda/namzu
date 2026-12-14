@@ -115,6 +115,29 @@ test("the Overview greets, starts three threads, lists them, opens one, stops on
 		await expect(w.page.locator("[data-context-no-folder]")).toContainText("No folder yet", { timeout: T });
 		await w.page.getByRole("tab", { name: "Threads" }).click();
 		await expect(panel.locator("[data-threads-empty]")).toContainText("No threads yet. Ask for some work and it will show up here.", { timeout: T });
+		// The header's icon buttons are one group at the right edge, the standard 4 apart, level with the tabs.
+		const head = await w.page.evaluate(() => {
+			const box = (el) => {
+				const r = el.getBoundingClientRect();
+				return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+			};
+			const root = document.querySelector("[data-project-threads-panel]");
+			return {
+				panel: box(root),
+				tab: box(root.querySelector('[role="tab"]')),
+				close: box(root.querySelector('[aria-label="Close the project panel"]')),
+				expand: root.querySelector('[aria-label^="Make the project panel"]')
+					? box(root.querySelector('[aria-label^="Make the project panel"]'))
+					: undefined,
+			};
+		});
+		assert.ok(head.panel.right - head.close.right <= 12, `the close button sits at the right edge: ${JSON.stringify(head)}`);
+		const mid = (b) => (b.top + b.bottom) / 2;
+		assert.ok(Math.abs(mid(head.close) - mid(head.tab)) <= 1, `the close button is level with the tabs: ${JSON.stringify(head)}`);
+		if (head.expand) {
+			assert.equal(Math.round(head.close.left - head.expand.right), 4, `the expand button touches the close button's 4px gap: ${JSON.stringify(head)}`);
+			assert.ok(Math.abs(mid(head.expand) - mid(head.close)) <= 1, "the two buttons share a line");
+		}
 		await shot(w, "1-empty-overview");
 
 		// Three pieces of work, three threads. One "Allow for this conversation" covers all three.

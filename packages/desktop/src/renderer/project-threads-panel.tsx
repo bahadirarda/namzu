@@ -135,30 +135,32 @@ export function ProjectThreadsPanel({
 						</button>
 					))}
 				</div>
-				{onToggleExpanded && (
+				<div className="pane-actions" data-project-panel-actions>
+					{onToggleExpanded && (
+						<Button
+							variant="ghost-muted"
+							size="icon-xs"
+							className="pane-control"
+							aria-label={
+								expanded ? 'Make the project panel narrower' : 'Make the project panel wider'
+							}
+							aria-pressed={expanded}
+							onClick={onToggleExpanded}
+						>
+							<Maximize2Icon aria-hidden="true" />
+						</Button>
+					)}
 					<Button
 						variant="ghost-muted"
 						size="icon-xs"
 						className="pane-control"
-						aria-label={
-							expanded ? 'Make the project panel narrower' : 'Make the project panel wider'
-						}
-						aria-pressed={expanded}
-						onClick={onToggleExpanded}
+						aria-label="Close the project panel"
+						title="Close"
+						onClick={onClose}
 					>
-						<Maximize2Icon aria-hidden="true" />
+						<XIcon aria-hidden="true" />
 					</Button>
-				)}
-				<Button
-					variant="ghost-muted"
-					size="icon-xs"
-					className="pane-control"
-					aria-label="Close the project panel"
-					title="Close"
-					onClick={onClose}
-				>
-					<XIcon aria-hidden="true" />
-				</Button>
+				</div>
 			</div>
 			<div
 				className="session-panel-body project-threads-body"
