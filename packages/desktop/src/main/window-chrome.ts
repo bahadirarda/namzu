@@ -20,9 +20,10 @@ export function drawsMenuButton(platform: string): boolean {
 	return platform !== 'darwin'
 }
 
-// The window's own buttons are drawn in the sidebar's fill (`--chrome` is `--sidebar` in theme.css); a
-// test keeps these in step with it, so they read as one band with the header.
-export const WINDOW_CAPTION_FILL = { dark: '#121212', light: '#fbfbfb' } as const
+// The window's own buttons sit at the right end of the top bar, which is drawn on the workspace surface
+// (`--background` in theme.css), so they are drawn in that fill and the strip leaves no seam; a test keeps
+// these in step with it.
+export const WINDOW_CAPTION_FILL = { dark: '#181818', light: '#ffffff' } as const
 
 export function windowChrome(platform: string): WindowChrome {
 	return {
