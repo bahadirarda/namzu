@@ -76,6 +76,8 @@ jobs:
           # The action's own releases are off: the step below makes them, never Latest. The git tags
           # `changeset publish` creates are what those releases sit on.
           create-github-releases: false
+          # Tags are pushed by the action itself (through the git CLI below), so the per-package step has them.
+          push-git-tags: true
           # v2 pushes through the GitHub API by default; keep the git CLI push v1 used.
           push-with-git-cli: true
           # Scoped PAT (Contents + Pull requests: write, this repo only) so the
