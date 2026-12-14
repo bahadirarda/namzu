@@ -6,7 +6,7 @@
  *
  * Usage:
  *   node .github/scripts/package-release-notes.mjs <package dir> <version>   body on stdout
- *   node .github/scripts/package-release-notes.mjs --list '<publishedPackages JSON>'
+ *   node .github/scripts/package-release-notes.mjs --list '<published-packages JSON>'
  *       one line per package: <name> TAB <version> TAB <dir> TAB <prerelease|stable>
  *   node .github/scripts/package-release-notes.mjs --newest-desktop < tags
  *       the newest desktop-v<version> tag among the lines on stdin; nothing when there is none
@@ -56,13 +56,36 @@ export function notesForDir(root, dir, version) {
 	return packageReleaseNotes(changelog, pkg.name, version, `${dir}/CHANGELOG.md`)
 }
 
-/** The folder under packages/ whose package.json names `name`; null when none does. */
+/**
+ * The folder whose package.json names `name`, relative to `root`; null when none does. Looks where
+ * pnpm-workspace.yaml puts packages: `packages/<dir>` and `packages/providers/<dir>`, and any other
+ * `packages/<group>/<dir>`.
+ */
 export function dirOfPackage(root, name) {
-	const base = join(root, 'packages')
-	for (const d of readdirSync(base)) {
+	const nameAt = (dir) => {
 		try {
-			if (JSON.parse(readFileSync(join(base, d, 'package.json'), 'utf8')).name === name) return `packages/${d}`
-		} catch {}
+			return JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')).name
+		} catch {
+			return undefined
+		}
+	}
+	const subdirs = (dir) => {
+		try {
+			return readdirSync(join(root, dir), { withFileTypes: true })
+				.filter((e) => e.isDirectory() && e.name !== 'node_modules')
+				.map((e) => e.name)
+				.sort()
+		} catch {
+			return []
+		}
+	}
+	for (const d of subdirs('packages')) {
+		if (nameAt(`packages/${d}`) === name) return `packages/${d}`
+	}
+	for (const d of subdirs('packages')) {
+		for (const c of subdirs(`packages/${d}`)) {
+			if (nameAt(`packages/${d}/${c}`) === name) return `packages/${d}/${c}`
+		}
 	}
 	return null
 }

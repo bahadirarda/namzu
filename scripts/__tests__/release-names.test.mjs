@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import {
 	changelogSection,
+	dirOfPackage,
 	installLine,
 	isPrerelease,
 	listPublished,
@@ -93,4 +96,28 @@ test('listing published packages gives name, version, folder and prerelease flag
 	assert.deepEqual(rows, ['@namzu/sdk\t89.0.0\tpackages/sdk\tstable', '@namzu/cli\t1.0.0-rc.1\tpackages/cli\tprerelease'])
 	assert.deepEqual(listPublished(root, ''), [])
 	assert.throws(() => listPublished(root, JSON.stringify([{ name: '@namzu/nope', version: '1.0.0' }])), /no folder/)
+})
+
+test('a provider package under packages/providers is found, as is the real one', () => {
+	const root = new URL('../../', import.meta.url).pathname
+	assert.equal(dirOfPackage(root, '@namzu/anthropic'), 'packages/providers/anthropic')
+	assert.deepEqual(listPublished(root, JSON.stringify([{ name: '@namzu/anthropic', version: '2.0.0' }])), [
+		'@namzu/anthropic\t2.0.0\tpackages/providers/anthropic\tstable',
+	])
+})
+
+test('a package is found by its package.json name, not its folder name, at either depth', () => {
+	const root = mkdtempSync(join(tmpdir(), 'namzu-dirof-'))
+	const add = (dir, name) => {
+		mkdirSync(join(root, dir, 'node_modules', 'x'), { recursive: true })
+		writeFileSync(join(root, dir, 'package.json'), JSON.stringify({ name }))
+	}
+	add('packages/top', '@scope/renamed')
+	add('packages/providers/deep', '@scope/nested')
+	add('packages/providers/odd', '@scope/odd')
+	assert.equal(dirOfPackage(root, '@scope/renamed'), 'packages/top')
+	assert.equal(dirOfPackage(root, '@scope/nested'), 'packages/providers/deep')
+	assert.equal(dirOfPackage(root, '@scope/odd'), 'packages/providers/odd')
+	assert.equal(dirOfPackage(root, '@scope/missing'), null)
+	assert.equal(dirOfPackage(join(root, 'nowhere'), '@scope/x'), null)
 })
