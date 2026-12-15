@@ -1,6 +1,6 @@
 {
   "name": "@namzu/decision",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Provider-agnostic System-1 decision models for the Namzu agent engine: fast, non-generative yes/no, choice and score decisions with typed probabilities. First driver: Azure AI Foundry Microsoft-Decision-1.",
   "keywords": [
     "agent",

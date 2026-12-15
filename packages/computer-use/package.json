@@ -1,6 +1,6 @@
 {
   "name": "@namzu/computer-use",
-  "version": "4.13.2",
+  "version": "4.14.0",
   "description": "Computer-use host for the Namzu agent engine: screenshot, mouse and keyboard control through platform-native tools (screencapture and osascript on macOS, xdotool and maim on Linux X11, grim, wtype and ydotool on Wayland, PowerShell on Windows).",
   "keywords": [
     "agent",

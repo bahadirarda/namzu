@@ -1,7 +1,0 @@
----
-'@namzu/decision': minor
----
-
-A decision model can now run on your own computer, for every decision point. Pass `{ provider: 'local', url, model }` to `createDecisionModel` and every question (yes/no, choice, score) is answered by a model served on this machine through Ollama, LM Studio, llama.cpp or vLLM, with nothing sent to a hosted service. `wire` picks how it is asked: `decision` posts the decision request to `<server>/v1/systemone` and gets real probabilities back (for models built to decide); `chat` uses `/v1/chat/completions` with a JSON schema (for a general model); `auto`, the default, tries the decision wire on the first question and keeps the wire that answered. `LocalDecisionModel.warm()` loads the model ahead of the first question and gives it a minute without blocking a turn. Addresses are read one way (`127.0.0.1:11434`, `http://host/v1/`, `https://host`; see `normalizeDecisionAddress` and `isLocalAddress`), redirects are never followed, a key is refused for a plain `http://` address that is not on this computer, and a refused connection is a `DecisionError` with code `network`. Server error text in a `DecisionError` is cut to 300 characters.
-
-Answers whose probabilities are a fixed stand-in carry `calibrated: false` (new optional field on the yes/no, choice and score results); check it before acting on a probability. If you switch exhaustively on `DecisionProviderConfig['provider']`, add a `'local'` case. Existing drivers and answers are unchanged.

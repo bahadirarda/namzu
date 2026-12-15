@@ -1,5 +1,24 @@
 # @namzu/desktop
 
+## 0.8.103
+
+### Patch Changes
+
+- a4a0d81: The first time computer use runs with no decision model connected, a card above the message box offers to set up a faster helper model on this computer: Yes, check this computer, Not now or Don't ask again. Yes shows what was found about the computer, then uses a model already there or asks before downloading one, with its size, and tests it. The new setting "Offer a faster helper model" is under Computer use.
+- a4a0d81: Settings, Computer use now has "Model for computer use" ("Same as the conversation" by default; "auto" uses the provider's fast model for the screen steps) and "Suggest a faster model".
+- a7a37dc: Computer-use frames shown in Desktop are sent as JPEG only to an app that says it can show one (`namzu/computer-frame-jpeg`); an older app keeps getting PNG frames. The SDK computer-use tool takes a new optional `observationFormat` for the picture its `onObservation` receives; it follows `screenshotFormat` when absent, so nothing changes for existing callers.
+- a7a37dc: Settings lists "Smaller screenshots" under Computer use.
+- a7a37dc: Settings, Models now has a Decision model section: choose Through an API, On this computer or Off. For an API, pick OpenRouter, Azure AI Foundry or your own address and give the key once. On this computer lists the models found and the ones Namzu recommends for your machine, with size and licence, a Get button that asks first and shows the size, and a Use button. Test says in plain words how the connection went, including when a server returns no probabilities. Switches turn each use on or off. A connected decision model also appears as a Ready row on the first page.
+- 354a64f: Settings groups each sit in one card with the title above it, a small undo icon appears beside a value only when it differs from its default, short choices (start-up, terminal, Decision model place) are one segmented toggle, and a search result pulses its row twice when you land on it.
+- 354a64f: "Set it up for me" now agrees across the terminal and the app: a decision model reached over HTTP at an address on this computer counts as running on this computer in both, the app takes its waiting limits from the engine instead of keeping its own copy, and cancelling the job while a check is running saves nothing and leaves your decision model as it was.
+- 354a64f: The first computer-use offer and Settings, Models, Decision model have a "Set it up for me" button when no model server is found. It opens a conversation titled "Set up the local decision model" that asks before every command, even if your default is Full access, and shows "Setting up in a conversation…" with "Open the conversation", "Check it" and "Cancel". When the model appears on this computer it is connected and tested, and one line says how fast it answers. If you connected another decision model while it worked, it asks "Found Kev 4B on this computer. Use it?" instead of replacing yours. The watch stops after 30 minutes. If the model connects but the test does not answer, the line says so and to try the test again in Settings. If the setup does not finish you see why, that nothing was changed in Namzu, and "Open the conversation", "Try again" and "Use an API model instead".
+- Updated dependencies [a4a0d81]
+- Updated dependencies [a7a37dc]
+- Updated dependencies [a7a37dc]
+- Updated dependencies [a7a37dc]
+  - @namzu/sdk@89.1.0
+  - @namzu/computer-use@4.14.0
+
 ## 0.8.102
 
 ### Patch Changes

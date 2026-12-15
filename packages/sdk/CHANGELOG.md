@@ -1,5 +1,17 @@
 # @namzu/sdk
 
+## 89.1.0
+
+### Minor Changes
+
+- a4a0d81: Adds `COMPUTER_TASK_TOOL_NAME` (`computer_task`), the name of the tool a host gives the conversation model when computer-use screen steps run on another model. Its result pictures are not attached to the transcript, like `computer_use`'s, and a reply that calls it is never started early.
+- a7a37dc: Computer-use frames shown in Desktop are sent as JPEG only to an app that says it can show one (`namzu/computer-frame-jpeg`); an older app keeps getting PNG frames. The SDK computer-use tool takes a new optional `observationFormat` for the picture its `onObservation` receives; it follows `screenshotFormat` when absent, so nothing changes for existing callers.
+- a7a37dc: `computer_use` now checks its own clicks and can send lighter pictures.
+
+  After a click, double click, drag or scroll whose result carries a new picture, the tool compares the screen before and after: a small grey thumbnail of the whole screen, and a full-resolution area of about 160x100 pixels around where the action landed, so one small glyph drawn by a click on a 4K display counts as a change while a blinking caret or a clock does not. A "before" picture framed at another size than the "after" is never compared. Key presses and typing are never checked. A window drag that moved the window counts as a change too. When neither comparison finds a change, the result says so plainly and names the action: "The screen did not change after this click." (or double click, drag, scroll). The line states what was seen and gives no advice; a change far from the action point is not looked for. The score, its cost and whether the "before" picture was the one the model saw or a fresh capture go into the timing record (`checks`, new stage `local_check`). Turn it off with `localCheck: false`.
+
+  New option `screenshotFormat` (`'png'` or `'jpeg'`, or a function returning one). The default stays `'png'`, so nothing changes for a host that does not pass it. A host that passes `'jpeg'` gets the PNG when it is about 150 KB or less or has a real alpha channel; otherwise the JPEG (quality 80) is also encoded and the smaller of the two is sent. The result data's `mimeType` and the image block's `mediaType` say which one was sent; the picture handed to `onObservation` follows it, so `ComputerUseObservation.mimeType` is now `'image/png' | 'image/jpeg'`, and the context estimate for a JPEG screenshot is read from its own size like a PNG's. New exports: `ScreenshotFormat`, `ComputerUseLocalCheck`.
+
 ## 89.0.0
 
 ### Major Changes

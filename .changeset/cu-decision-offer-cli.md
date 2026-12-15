@@ -1,5 +1,0 @@
----
-'@namzu/cli': minor
----
-
-The first time computer use runs with no decision model connected, Namzu now offers once to check this computer and set up a small helper model on it that chooses where to click without a trip to the internet: Yes, Not now (asks again after a day) or Don't ask again. Yes looks at the graphics card, memory, free disk and the model servers on this computer, suggests a model, and downloads only after a second yes that shows the size. Computer use keeps working as before throughout. Turn the offer off with `computerUse.offerLocalDecision: false` (on by default; a project file can only turn it off) or `NAMZU_NO_DECISION=1`. The answer is kept in `computer-use-decision-offer.json`, apart from the offer after a model pick. The "On this computer" decision setup now reads memory and free disk too, and says so when a computer is too small for a model and the API is the better route. The Desktop engine gains `namzu/decision/offer` and `namzu/decision/offer_answer`, and its decision read now carries a one-line description of the computer.

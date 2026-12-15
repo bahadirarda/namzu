@@ -1,5 +1,0 @@
----
-'@namzu/cli': minor
----
-
-Connecting a decision model now starts with "Where should the decision model run?": Through an API (OpenRouter, Azure AI Foundry or your own server, as before), On this computer, or Off. On this computer, Namzu looks for Ollama, LM Studio, llama.cpp and vLLM on 127.0.0.1, lists the models already installed (the recommended ones first), and picks by your machine: an NVIDIA card with 8 GB or more gets Kev 4B (fast, good for every point) and Perplexity Decider Flash (more accurate, a bit slower); 16 GB or more with llama.cpp adds Clef Flash; with no such card it says plainly that only the click choice gets faster here and offers the API. If Ollama has no recommended model it offers the download, shows the size and licence, and downloads only after you say yes. For LM Studio and llama.cpp it shows the one command to run. A model on this computer is loaded before the connection test, so the test measures a warm answer. `/status` now says where the decision model runs and which model. Off records that you do not want one, and "Not now" and "Don't ask again" work as before.
