@@ -17,6 +17,7 @@ import type {
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
 import type { AtspiSurface } from './linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './types.js'
+import { type X11Screenshot, canCaptureX11, captureX11Screen } from './x11/capture.js'
 
 const MOUSE_BUTTON_CODE: Readonly<Record<MouseButton, string>> = {
 	left: '1',
@@ -35,18 +36,21 @@ const SCROLL_BUTTON_CODE: Readonly<Record<ScrollDirection, string>> = {
 interface ProbeResult {
 	readonly hasXdotool: boolean
 	readonly hasMaim: boolean
+	/** The X server can be read through its own protocol, with no helper program. */
+	readonly hasBuiltinCapture: boolean
 	readonly hasXrandr: boolean
 	readonly hasXclip: boolean
 }
 
-async function probe(): Promise<ProbeResult> {
-	const [hasXdotool, hasMaim, hasXrandr, hasXclip] = await Promise.all([
+async function probe(options: LinuxX11AdapterOptions): Promise<ProbeResult> {
+	const [hasXdotool, hasMaim, hasBuiltinCapture, hasXrandr, hasXclip] = await Promise.all([
 		hasExecutable('xdotool'),
 		hasExecutable('maim'),
+		options.capture ? Promise.resolve(true) : canCaptureX11(options.env),
 		hasExecutable('xrandr'),
 		hasExecutable('xclip'),
 	])
-	return { hasXdotool, hasMaim, hasXrandr, hasXclip }
+	return { hasXdotool, hasMaim, hasBuiltinCapture, hasXrandr, hasXclip }
 }
 
 export interface LinuxX11AdapterOptions {
@@ -56,26 +60,43 @@ export interface LinuxX11AdapterOptions {
 	 * reach the application without the person's pointer or keyboard.
 	 */
 	readonly atspi?: AtspiSurface
+	/** Environment holding DISPLAY and XAUTHORITY for the built-in capture. */
+	readonly env?: NodeJS.ProcessEnv
+	/** Replaces the built-in capture (tests). */
+	readonly capture?: () => Promise<X11Screenshot>
+	/** Take screenshots with maim when it is installed, instead of the built-in capture. */
+	readonly preferMaim?: boolean
 }
 
 export class LinuxX11Adapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
 	private readonly atspi: AtspiSurface | undefined
 	readonly backend: string
+	private readonly useMaim: boolean
+	private readonly capture: () => Promise<X11Screenshot>
+	private readonly env: NodeJS.ProcessEnv | undefined
 
-	private constructor(probeResult: ProbeResult, atspi?: AtspiSurface) {
+	private constructor(
+		private readonly probeResult: ProbeResult,
+		options: LinuxX11AdapterOptions = {},
+	) {
+		const atspi = options.atspi
 		this.atspi = atspi
+		this.env = options.env
+		this.useMaim =
+			probeResult.hasMaim && (options.preferMaim === true || !probeResult.hasBuiltinCapture)
+		this.capture = options.capture ?? (() => captureX11Screen(options.env))
 		this.backend = atspi ? 'xdotool + at-spi' : 'xdotool'
 		this.capabilities = Object.freeze({
 			...(atspi ? { windows: true, uiTree: true } : {}),
 			displayServer: 'x11',
-			screenshot: probeResult.hasMaim,
+			screenshot: probeResult.hasMaim || probeResult.hasBuiltinCapture,
 			mouse: probeResult.hasXdotool,
 			keyboard: probeResult.hasXdotool,
 			cursorPosition: probeResult.hasXdotool,
 			clipboard: probeResult.hasXclip,
 			supportedActions: Object.freeze([
-				...(probeResult.hasMaim ? ['screenshot' as const] : []),
+				...(probeResult.hasMaim || probeResult.hasBuiltinCapture ? ['screenshot' as const] : []),
 				...(probeResult.hasXdotool
 					? [
 							'cursor_position' as const,
@@ -92,21 +113,21 @@ export class LinuxX11Adapter implements Adapter {
 	}
 
 	static async create(options: LinuxX11AdapterOptions = {}): Promise<LinuxX11Adapter> {
-		const probeResult = await probe()
+		const probeResult = await probe(options)
 		const missing: string[] = []
 		if (!probeResult.hasXdotool) missing.push('xdotool')
-		if (!probeResult.hasMaim) missing.push('maim')
+		if (!probeResult.hasMaim && !probeResult.hasBuiltinCapture) missing.push('maim')
 		if (missing.length > 0) {
 			throw new AdapterUnavailableError(
 				`LinuxX11Adapter requires ${missing.join(' and ')} — install via your package manager (apt/dnf/pacman)`,
 				missing,
 			)
 		}
-		return new LinuxX11Adapter(probeResult, options.atspi)
+		return new LinuxX11Adapter(probeResult, options)
 	}
 
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
-		const geom = await runCommandOrThrow('xdotool', ['getdisplaygeometry'])
+		const geom = await this.run('xdotool', ['getdisplaygeometry'])
 		const [wStr, hStr] = geom.stdout.toString('utf8').trim().split(/\s+/)
 		const width = Number(wStr)
 		const height = Number(hStr)
@@ -126,10 +147,10 @@ export class LinuxX11Adapter implements Adapter {
 			case 'cursor_position':
 				return { type: 'cursor_position', point: await this.cursorPosition() }
 			case 'mouse_move':
-				await runCommandOrThrow('xdotool', ['mousemove', String(action.to.x), String(action.to.y)])
+				await this.run('xdotool', ['mousemove', String(action.to.x), String(action.to.y)])
 				return { type: 'ok' }
 			case 'mouse_click':
-				await runCommandOrThrow('xdotool', [
+				await this.run('xdotool', [
 					'mousemove',
 					String(action.at.x),
 					String(action.at.y),
@@ -144,10 +165,10 @@ export class LinuxX11Adapter implements Adapter {
 				await this.scroll(action.at, action.direction, action.amount)
 				return { type: 'ok' }
 			case 'type_text':
-				await runCommandOrThrow('xdotool', ['type', '--delay', '12', '--', action.text])
+				await this.run('xdotool', ['type', '--delay', '12', '--', action.text])
 				return { type: 'ok' }
 			case 'key':
-				await runCommandOrThrow('xdotool', ['key', '--', translateKeyCombo(action.keys)])
+				await this.run('xdotool', ['key', '--', translateKeyCombo(action.keys)])
 				return { type: 'ok' }
 		}
 	}
@@ -177,9 +198,9 @@ export class LinuxX11Adapter implements Adapter {
 	}
 
 	private async screenshot() {
-		const result = await runCommandOrThrow('maim', ['-f', 'png'])
-		const dims = decodePngDims(result.stdout)
-		// maim captures the whole X screen — every monitor — whose origin is
+		const shot = await this.takeScreenshot()
+		const dims = { width: shot.width, height: shot.height }
+		// The capture covers the whole X screen — every monitor — whose origin is
 		// (0, 0) and whose pixels are the ones xdotool moves through.
 		const display: DisplayInfo = {
 			id: 'screen',
@@ -191,7 +212,7 @@ export class LinuxX11Adapter implements Adapter {
 			primary: true,
 		}
 		return {
-			data: result.stdout,
+			data: shot.data,
 			mimeType: 'image/png' as const,
 			width: dims.width,
 			height: dims.height,
@@ -199,8 +220,30 @@ export class LinuxX11Adapter implements Adapter {
 		}
 	}
 
+	/** xdotool and maim see the same environment (DISPLAY, XAUTHORITY) as the built-in capture. */
+	private run(command: string, args: readonly string[]) {
+		return this.env
+			? runCommandOrThrow(command, args, { env: this.env })
+			: runCommandOrThrow(command, args)
+	}
+
+	/** The built-in capture reads the X server directly; maim stays as the other way. */
+	private async takeScreenshot(): Promise<X11Screenshot> {
+		const viaMaim = async (): Promise<X11Screenshot> => {
+			const result = await this.run('maim', ['-f', 'png'])
+			return { data: result.stdout, ...decodePngDims(result.stdout) }
+		}
+		if (this.useMaim) return viaMaim()
+		try {
+			return await this.capture()
+		} catch (e) {
+			if (!this.probeResult.hasMaim) throw e
+			return viaMaim()
+		}
+	}
+
 	private async cursorPosition(): Promise<Point> {
-		const result = await runCommandOrThrow('xdotool', ['getmouselocation', '--shell'])
+		const result = await this.run('xdotool', ['getmouselocation', '--shell'])
 		const text = result.stdout.toString('utf8')
 		const x = Number(text.match(/^X=(-?\d+)$/m)?.[1])
 		const y = Number(text.match(/^Y=(-?\d+)$/m)?.[1])
@@ -212,7 +255,7 @@ export class LinuxX11Adapter implements Adapter {
 
 	private async mouseDrag(from: Point, to: Point, button: MouseButton) {
 		const btn = MOUSE_BUTTON_CODE[button]
-		await runCommandOrThrow('xdotool', [
+		await this.run('xdotool', [
 			'mousemove',
 			String(from.x),
 			String(from.y),
@@ -229,7 +272,7 @@ export class LinuxX11Adapter implements Adapter {
 	private async scroll(at: Point, direction: ScrollDirection, amount: number) {
 		const btn = SCROLL_BUTTON_CODE[direction]
 		const args = ['mousemove', String(at.x), String(at.y), 'click', '--repeat', String(amount), btn]
-		await runCommandOrThrow('xdotool', args)
+		await this.run('xdotool', args)
 	}
 
 	private async detectScaleFactor(): Promise<number> {
