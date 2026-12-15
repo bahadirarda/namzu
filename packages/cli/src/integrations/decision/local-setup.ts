@@ -67,18 +67,34 @@ function dataList(body: unknown, key: 'data' | 'models'): unknown[] {
 	return isRecord(body) && Array.isArray(body[key]) ? (body[key] as unknown[]) : []
 }
 
+/** The longest model name a local server may give; a longer one is not a model name. */
+export const MAX_MODEL_NAME = 200
+
+/**
+ * A name from a server on a local port reaches the screen and the terminal, so one that carries a
+ * control character (an escape sequence, a line break) or is very long is dropped, not cleaned.
+ */
+export function isSafeModelName(name: unknown): name is string {
+	if (typeof name !== 'string' || name.length === 0 || name.length > MAX_MODEL_NAME) return false
+	for (let i = 0; i < name.length; i += 1) {
+		const code = name.charCodeAt(i)
+		if (code < 32 || (code >= 127 && code <= 159)) return false
+	}
+	return true
+}
+
 function ollamaModels(body: unknown): InstalledModel[] {
 	return dataList(body, 'models').flatMap((item) => {
 		if (!isRecord(item)) return []
 		const name = typeof item.name === 'string' ? item.name : item.model
-		if (typeof name !== 'string' || !name) return []
+		if (!isSafeModelName(name)) return []
 		return [{ name, ...(typeof item.size === 'number' ? { sizeBytes: item.size } : {}) }]
 	})
 }
 
 function openAiModels(body: unknown, skipType?: (type: string) => boolean): InstalledModel[] {
 	return dataList(body, 'data').flatMap((item) => {
-		if (!isRecord(item) || typeof item.id !== 'string' || !item.id) return []
+		if (!isRecord(item) || !isSafeModelName(item.id)) return []
 		if (skipType && typeof item.type === 'string' && skipType(item.type)) return []
 		return [{ name: item.id }]
 	})
@@ -282,5 +298,37 @@ export function createPullReporter(tag: string): (progress: PullProgress) => str
 			return `Downloading ${tag}: ${reached * 25}%`
 		}
 		return undefined
+	}
+}
+
+/** What the app shows while a model downloads: how far, out of how much. */
+export interface PullProgressEvent {
+	readonly percent: number
+	readonly completedBytes: number
+	readonly totalBytes: number
+}
+
+/**
+ * Turns the stream of pull progress into one event per whole percent of the big download (the
+ * weights); the small files fetched beside them are not reported.
+ */
+export function createPullProgressTracker(): (
+	progress: PullProgress,
+) => PullProgressEvent | undefined {
+	let biggest = 0
+	let last = -1
+	return (progress) => {
+		const total = progress.totalBytes
+		const completed = progress.completedBytes
+		if (total === undefined || completed === undefined) return undefined
+		if (total < 50e6 || total < biggest) return undefined
+		if (total > biggest) {
+			biggest = total
+			last = -1
+		}
+		const percent = Math.min(100, Math.floor((completed / total) * 100))
+		if (percent === last) return undefined
+		last = percent
+		return { percent, completedBytes: completed, totalBytes: total }
 	}
 }

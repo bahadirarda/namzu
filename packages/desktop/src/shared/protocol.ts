@@ -70,6 +70,7 @@ import type {
 	DecisionModelGetResult,
 	DecisionModelTestResult,
 	DecisionModelView,
+	DecisionProgressView,
 } from './decision-model-protocol.js'
 import type { PrintPage, ProjectDocument } from './document-preview-protocol.js'
 import type { DocumentRuntimeRequest, DocumentRuntimeStatus } from './document-runtime-protocol.js'
@@ -1191,6 +1192,8 @@ export type DesktopEvent = (
 	| { kind: 'limits'; limits: LimitsNotification }
 	/** Which phase a long marketplace or plugin step (one the app named with an `opId`) is in. */
 	| ({ kind: 'op-progress' } & OpProgressView)
+	/** How far a decision model download is, by the model's id. */
+	| ({ kind: 'decision-progress' } & DecisionProgressView)
 	/** What a finished turn changed and what checked it; see `OutcomeNotice`. */
 	| ({ kind: 'outcome' } & OutcomeNotice)
 	/** What the engine is waiting on between steps. */
@@ -1849,8 +1852,10 @@ export interface DesktopApi {
 	decisionModel?(): Promise<DecisionModelView | null>
 	/** Changes where it runs, or one point's switch, and answers the new state. */
 	changeDecisionModel?(change: DecisionModelChange): Promise<DecisionModelView>
-	/** One cheap question to the chosen model; says in plain words how it went. */
-	testDecisionModel?(): Promise<DecisionModelTestResult>
+	/** One cheap question to the chosen model; says in plain words how it went. `warm` only loads a model on this computer, with a long wait. */
+	testDecisionModel?(request?: { warm?: boolean }): Promise<DecisionModelTestResult>
+	/** Stops a download of that model, when one is running. */
+	cancelDecisionModelGet?(id: string): Promise<boolean>
 	/** Downloads a listed model through Ollama; the engine refuses unless the person confirmed the size. */
 	getDecisionModel?(request: {
 		id: string

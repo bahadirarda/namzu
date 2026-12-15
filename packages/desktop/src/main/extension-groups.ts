@@ -103,8 +103,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	browserStatus: ['namzu/browser/status'],
 	/** The Settings section Decision model: read it, change it, test it. A host without all three shows nothing. */
 	decisionModel: ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'],
-	/** Downloading a model through Ollama; only a host that lists it gets On this computer offered. */
-	decisionLocal: ['namzu/decision/get'],
+	/** Downloading a model through Ollama, and stopping that download; only a host that lists both gets On this computer offered. */
+	decisionLocal: ['namzu/decision/get', 'namzu/decision/get_cancel'],
 	hooksView: ['namzu/hooks/list'],
 	/** The Scheduled screen reads jobs, one job, its history and the service state; nothing it asks changes a file. */
 	scheduleView: Object.values(SCHEDULE_METHODS),

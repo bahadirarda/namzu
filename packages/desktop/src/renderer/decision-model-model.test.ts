@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { DecisionModelView } from '../shared/decision-model-protocol.js'
-import { readDecisionModel } from '../shared/decision-model-protocol.js'
+import { readDecisionModel, readDecisionProgress } from '../shared/decision-model-protocol.js'
 import {
 	DECISION_POINT_ROWS,
 	EMPTY_API_DRAFT,
 	apiDraftChange,
 	apiDraftProblem,
 	availablePlaces,
+	downloadLine,
 	getConfirmation,
 	localModelAction,
 	machineLine,
@@ -75,9 +76,9 @@ describe('the places', () => {
 	})
 
 	it('say where questions go, in plain words', () => {
-		expect(privacyLine(view())).toContain('Nothing is sent')
-		expect(privacyLine(view({ place: 'local' }))).toContain('nothing leaves it')
-		expect(privacyLine(view({ place: 'api' }))).toContain('sent to the service you connect')
+		expect(privacyLine('off')).toContain('Nothing is sent')
+		expect(privacyLine('local')).toBe('Nothing leaves this computer.')
+		expect(privacyLine('api')).toContain('sent to the service you connect')
 	})
 })
 
@@ -205,5 +206,57 @@ describe('the first-run row', () => {
 				}),
 			),
 		).toEqual({ name: 'Decision model', detail: 'Through an API: OpenRouter' })
+	})
+})
+
+describe('the download line', () => {
+	it('says how far a download is, with the size, and falls back to a plain line', () => {
+		expect(downloadLine('Kev 4B')).toBe('Downloading Kev 4B. This can take a few minutes.')
+		expect(
+			downloadLine('Kev 4B', {
+				percent: 37,
+				completedBytes: 1_000_000_000,
+				totalBytes: 2_700_000_000,
+			}),
+		).toBe('Downloading Kev 4B: 37% (1.0 GB of 2.7 GB).')
+	})
+})
+
+describe('model names from a local port', () => {
+	it('drops a name with an escape sequence or a very long one, and keeps the rest', () => {
+		const read = readDecisionModel({
+			place: 'off',
+			points: {},
+			local: {
+				headline: 'x',
+				servers: [
+					{
+						runtime: 'ollama',
+						label: 'Ollama',
+						url: 'http://127.0.0.1:11434',
+						models: [
+							{ name: 'good:1b' },
+							{ name: '\u001b[31mred\u001b[0m' },
+							{ name: '\u001b]0;title\u0007x' },
+							{ name: 'a'.repeat(201) },
+							{ name: 'line\nbreak' },
+						],
+					},
+				],
+				models: [],
+			},
+		})
+		expect(read?.local?.servers[0]?.models.map((model) => model.name)).toEqual(['good:1b'])
+	})
+})
+
+describe('the download progress notice', () => {
+	it('reads a whole notice and drops one that is not', () => {
+		expect(
+			readDecisionProgress({ id: 'kev-4b', percent: 42.9, completedBytes: 5, totalBytes: 10 }),
+		).toEqual({ id: 'kev-4b', percent: 42, completedBytes: 5, totalBytes: 10 })
+		expect(readDecisionProgress({ id: 'kev-4b', percent: 'many' })).toBeNull()
+		expect(readDecisionProgress({ percent: 1, completedBytes: 1, totalBytes: 2 })).toBeNull()
+		expect(readDecisionProgress(null)).toBeNull()
 	})
 })

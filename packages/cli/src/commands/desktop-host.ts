@@ -2914,7 +2914,7 @@ export function createDesktopHostExtensions(
 			: {
 					...createProviderSignInMethods(undefined, undefined, clientOffers),
 					...createCustomEndpointMethods(() => runtime.refreshProviders()),
-					...createDecisionMethods(),
+					...createDecisionMethods({ ...(notify ? { notify } : {}) }),
 				}),
 		'namzu/providers/connections': async () => {
 			const answer = await runtime.providerConnections()

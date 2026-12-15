@@ -28,7 +28,7 @@ import {
 } from '../integrations/decision/connection.js'
 import {
 	type FoundServer,
-	createPullReporter,
+	createPullProgressTracker,
 	detectGpuGb,
 	discoverLocalServers,
 	formatBytes,
@@ -43,6 +43,7 @@ import {
 	draftToConnection,
 	saveConnection,
 	testDecisionConnection,
+	warmDecisionConnection,
 } from '../integrations/decision/setup.js'
 
 /**
@@ -58,6 +59,12 @@ export const DECISION_READ_METHOD = 'namzu/decision/read'
 export const DECISION_SET_METHOD = 'namzu/decision/set'
 export const DECISION_TEST_METHOD = 'namzu/decision/test'
 export const DECISION_GET_METHOD = 'namzu/decision/get'
+export const DECISION_GET_CANCEL_METHOD = 'namzu/decision/get_cancel'
+/** Sent while a model downloads: `{ id, percent, completedBytes, totalBytes }`. */
+export const DECISION_PROGRESS_NOTIFICATION = 'namzu/decision/progress'
+
+/** A download that has sent nothing for this long is stopped, so a stuck one never waits for ever. */
+export const DECISION_GET_STALL_MS = 120_000
 
 const MAX_FIELD = 2048
 
@@ -179,7 +186,8 @@ function localView(servers: readonly FoundServer[], gpuGb: number | undefined): 
 			pickOptionsUpTo: model.pickOptionsUpTo,
 			minGpuGb: model.minGpuGb,
 			...(model.caveat ? { caveat: model.caveat } : {}),
-			recommended: advice.ids.includes(model.id),
+			// One mark per computer: the first the advice lists. The others stay listed, unmarked.
+			recommended: advice.ids[0] === model.id,
 			...(installedOn ? { installedOn, installedName } : {}),
 			...(installedOn === undefined && ollama && model.ollamaTag ? { downloadOn: ollama.url } : {}),
 			...(handCommand ? { command: handCommand } : {}),
@@ -211,6 +219,11 @@ export interface DecisionHostDeps {
 	readonly gpu?: () => Promise<number | undefined>
 	readonly test?: typeof testDecisionConnection
 	readonly pull?: typeof pullOllamaModel
+	readonly warm?: typeof warmDecisionConnection
+	/** Where progress of a long download goes (the notification the app listens for). */
+	readonly notify?: (method: string, params: Record<string, unknown>) => void
+	/** How long a download may be silent before it stops. */
+	readonly stallMs?: number
 }
 
 /** The sentence for a finished test, in the words a person reads. */
@@ -227,6 +240,14 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 	const gpu = deps.gpu ?? (() => detectGpuGb())
 	const test = deps.test ?? testDecisionConnection
 	const pull = deps.pull ?? pullOllamaModel
+	const warm = deps.warm ?? warmDecisionConnection
+	const stallMs = deps.stallMs ?? DECISION_GET_STALL_MS
+	/** Downloads running now, by model id: a second request for the same model is refused. */
+	const downloads = new Map<string, AbortController>()
+	const stopDownloads = () => {
+		for (const controller of downloads.values()) controller.abort()
+		downloads.clear()
+	}
 
 	async function read() {
 		const block = readBlock(env)
@@ -305,6 +326,8 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				return read()
 			}
 			const place = params.place
+			// Leaving this computer (or the decision model altogether) ends a download for it.
+			if (place === 'off' || place === 'api') stopDownloads()
 			if (place === 'off') {
 				deleteUserConfigValue(['decision'], { env })
 				// Off is an answer: the terminal does not ask again.
@@ -350,10 +373,22 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			throw new Error('Choose through an API, on this computer or off.')
 		},
 		[DECISION_TEST_METHOD]: async (params: Record<string, unknown> = {}) => {
-			exact(params, [])
+			exact(params, ['warm'])
 			const block = readBlock(env)
 			if (!block) return { ok: false, text: 'Not connected: no decision model is chosen.' }
 			const { points: _points, ...connection } = block
+			// A model on this computer loads on its first question. The app asks for that step alone,
+			// with a long wait, and then for the test, which is short.
+			if (params.warm === true) {
+				const loaded = await warm(connection as SavedConnection, env)
+				return {
+					ok: loaded,
+					uncalibrated: false,
+					text: loaded
+						? 'The model is loaded.'
+						: 'Not connected: the model did not load. Check that its server is running.',
+				}
+			}
 			const result = await test(connection as SavedConnection, env)
 			return {
 				ok: result.ok,
@@ -361,29 +396,69 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				text: decisionTestText(result),
 			}
 		},
+		[DECISION_GET_CANCEL_METHOD]: async (params: Record<string, unknown>) => {
+			exact(params, ['id'])
+			const id = field(params, 'id') as string
+			const controller = downloads.get(id)
+			if (!controller) return { cancelled: false }
+			// Forgotten at once, so asking again right after is not refused.
+			downloads.delete(id)
+			controller.abort()
+			return { cancelled: true }
+		},
 		[DECISION_GET_METHOD]: async (params: Record<string, unknown>) => {
 			exact(params, ['id', 'url', 'confirmed'])
 			if (params.confirmed !== true) throw new Error('Downloading a model needs your yes first.')
-			const model = findCuratedDecisionModel(field(params, 'id') as string)
+			const id = field(params, 'id') as string
+			const model = findCuratedDecisionModel(id)
 			if (!model?.ollamaTag) throw new Error('Namzu cannot download this model for you.')
 			const url = normalizeDecisionAddress(field(params, 'url') as string)
 			const servers = await discover()
 			const server = servers.find((item) => item.runtime === 'ollama' && item.url === url)
 			if (!server) throw new Error('Ollama is not answering on this computer.')
-			const report = createPullReporter(model.ollamaTag)
+			if (downloads.has(id)) throw new Error(`${model.label} is already downloading.`)
+			const controller = new AbortController()
+			downloads.set(id, controller)
+			let stalled = false
+			let timer: ReturnType<typeof setTimeout> | undefined
+			const arm = () => {
+				if (timer) clearTimeout(timer)
+				timer = setTimeout(() => {
+					stalled = true
+					controller.abort()
+				}, stallMs)
+			}
+			arm()
+			const track = createPullProgressTracker()
 			let biggest = 0
-			const result = await pull(server.url, model.ollamaTag, {
-				onProgress: (progress) => {
-					report(progress)
-					if (progress.totalBytes !== undefined && progress.totalBytes > biggest)
-						biggest = progress.totalBytes
-				},
-			})
-			if (!result.ok) return { ok: false, text: `The download did not finish: ${result.reason}.` }
-			return {
-				ok: true,
-				name: model.ollamaTag,
-				text: `Downloaded ${model.label}${biggest >= 50e6 ? ` (${formatBytes(biggest)})` : ''}.`,
+			try {
+				const result = await pull(server.url, model.ollamaTag, {
+					signal: controller.signal,
+					onProgress: (progress) => {
+						arm()
+						if (progress.totalBytes !== undefined && progress.totalBytes > biggest)
+							biggest = progress.totalBytes
+						const event = track(progress)
+						if (event) deps.notify?.(DECISION_PROGRESS_NOTIFICATION, { id, ...event })
+					},
+				})
+				if (stalled)
+					return {
+						ok: false,
+						text: 'The download stopped: nothing arrived for 2 minutes. Try again.',
+					}
+				if (controller.signal.aborted)
+					return { ok: false, cancelled: true, text: 'The download was cancelled.' }
+				if (!result.ok) return { ok: false, text: `The download did not finish: ${result.reason}.` }
+				return {
+					ok: true,
+					name: model.ollamaTag,
+					text: `Downloaded ${model.label}${biggest >= 50e6 ? ` (${formatBytes(biggest)})` : ''}.`,
+				}
+			} finally {
+				if (timer) clearTimeout(timer)
+				// A newer download of the same model may have taken the slot after a cancel.
+				if (downloads.get(id) === controller) downloads.delete(id)
 			}
 		},
 	}

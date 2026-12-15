@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type {
 	DecisionLocalModelView,
 	DecisionModelView,
-	DecisionPlace,
 } from '../shared/decision-model-protocol.js'
 import {
 	API_KIND_LABELS,
@@ -13,6 +12,7 @@ import {
 	apiDraftChange,
 	apiDraftProblem,
 	availablePlaces,
+	downloadLine,
 	getConfirmation,
 	localModelAction,
 	machineLine,
@@ -47,13 +47,8 @@ function DecisionModelRows({
 	view,
 	control,
 }: { view: DecisionModelView; control: DecisionModelControls }) {
-	const [place, setPlace] = useState<DecisionPlace>(view.place)
-	useEffect(() => setPlace(view.place), [view.place])
+	const { place } = control
 	const places = availablePlaces(view)
-	const choose = (next: DecisionPlace) => {
-		setPlace(next)
-		if (next === 'off' && view.place !== 'off') void control.change({ place: 'off' })
-	}
 	return (
 		<div className="decision-section" data-place={place}>
 			<Row
@@ -63,12 +58,12 @@ function DecisionModelRows({
 				stacked
 				below={
 					<>
-						{view.connection && view.place !== 'off' && (
+						{view.connection && view.place !== 'off' && place === view.place && (
 							<p className="decision-line" data-connected>
 								{view.connection.label}
 							</p>
 						)}
-						<p className="settings-note">{privacyLine(view)}</p>
+						<p className="settings-note">{privacyLine(place)}</p>
 						{view.switchedOff && (
 							<p className="settings-note">
 								NAMZU_NO_DECISION is set for this engine, so no question is asked until it is
@@ -83,7 +78,7 @@ function DecisionModelRows({
 					value={place}
 					options={places.map((value) => ({ value, label: DECISION_PLACE_LABELS[value] }))}
 					disabled={control.busy}
-					onChange={choose}
+					onChange={(next) => void control.choosePlace(next)}
 				/>
 			</Row>
 			{place === 'api' && <ApiRows view={view} control={control} />}
@@ -102,7 +97,7 @@ function DecisionModelRows({
 						stacked
 						below={
 							<output className="decision-result" data-tone={toneOf(control)} aria-live="polite">
-								{control.testing ? 'Testing…' : control.test?.text}
+								{control.testing ? (control.testNote ?? 'Testing…') : control.test?.text}
 							</output>
 						}
 					>
@@ -314,10 +309,12 @@ function LocalRows({ view, control }: { view: DecisionModelView; control: Decisi
 								inUse={modelInUse(view, model)}
 								confirming={confirming === model.id}
 								downloading={control.getting === model.id}
+								progress={control.getting === model.id ? control.progress : undefined}
 								locked={control.busy || downloading}
 								onUse={(url, name) => void control.change({ place: 'local', url, model: name })}
 								onAsk={() => setConfirming(model.id)}
 								onCancel={() => setConfirming(undefined)}
+								onStop={control.cancelGet}
 								onGet={(url) => {
 									setConfirming(undefined)
 									void control.get(model.id, url)
@@ -370,20 +367,24 @@ function LocalModelItem({
 	inUse,
 	confirming,
 	downloading,
+	progress,
 	locked,
 	onUse,
 	onAsk,
 	onCancel,
+	onStop,
 	onGet,
 }: {
 	model: DecisionLocalModelView
 	inUse: boolean
 	confirming: boolean
 	downloading: boolean
+	progress?: { percent: number; completedBytes: number; totalBytes: number }
 	locked: boolean
 	onUse: (url: string, name: string) => void
 	onAsk: () => void
 	onCancel: () => void
+	onStop: () => void
 	onGet: (url: string) => void
 }) {
 	const action = localModelAction(model)
@@ -424,7 +425,7 @@ function LocalModelItem({
 				)}
 				{downloading && (
 					<span className="decision-model-detail" aria-live="polite">
-						Downloading {model.label}. This can take a few minutes.
+						{downloadLine(model.label, progress)}
 					</span>
 				)}
 			</div>
@@ -446,6 +447,11 @@ function LocalModelItem({
 						{downloading ? 'Downloading…' : 'Get'}
 					</Button>
 				) : null}
+				{downloading && (
+					<Button type="button" variant="ghost" size="sm" onClick={onStop}>
+						Stop
+					</Button>
+				)}
 			</span>
 		</li>
 	)

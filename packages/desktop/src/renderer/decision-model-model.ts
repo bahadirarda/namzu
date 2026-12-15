@@ -174,10 +174,21 @@ export function sizeOf(bytes: number | undefined): string | undefined {
 		: `${Math.max(1, Math.round(bytes / 1e6))} MB`
 }
 
-/** The line under the place choice: where questions go, in plain words. */
-export function privacyLine(view: DecisionModelView): string {
-	if (view.place === 'off')
+/** The line under the place choice: where questions go for the place that is selected, in plain words. */
+export function privacyLine(place: DecisionPlace): string {
+	if (place === 'off')
 		return 'Nothing is sent anywhere. Namzu decides these things by its own rules.'
-	if (view.place === 'local') return 'The model runs on this computer, so nothing leaves it.'
+	if (place === 'local') return 'Nothing leaves this computer.'
 	return 'Short excerpts of a conversation are sent to the service you connect. Nothing is sent until you connect one.'
+}
+
+/** The line under a model that is downloading: how far, when the engine has said. */
+export function downloadLine(
+	label: string,
+	progress?: { percent: number; completedBytes: number; totalBytes: number },
+): string {
+	if (!progress) return `Downloading ${label}. This can take a few minutes.`
+	const total = sizeOf(progress.totalBytes)
+	const done = sizeOf(progress.completedBytes)
+	return `Downloading ${label}: ${progress.percent}%${total && done ? ` (${done} of ${total})` : ''}.`
 }

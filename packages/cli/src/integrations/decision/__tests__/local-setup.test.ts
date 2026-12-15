@@ -201,3 +201,46 @@ describe('pulling a model through Ollama', () => {
 		expect(at(2_700_000_000)).toBeUndefined()
 	})
 })
+
+describe('names from a server on a local port', () => {
+	it('drops a name with an escape sequence, a line break or more than 200 characters', async () => {
+		const found = await discoverLocalServers({
+			fetch: machine({
+				'http://127.0.0.1:11434/api/tags': {
+					models: [
+						{ name: 'kev:4b-q4_K_M' },
+						{ name: '\u001b[31mred\u001b[0m' },
+						{ name: '\u001b]0;pwned\u0007x' },
+						{ model: 'a'.repeat(201) },
+						{ name: 'two\nlines' },
+						{ name: 'a'.repeat(200) },
+					],
+				},
+				'http://127.0.0.1:8080/v1/models': {
+					data: [{ id: 'fine' }, { id: '\u001b[2Jclear' }, { id: 'tab\there' }],
+				},
+			}),
+		})
+		expect(found.map((server) => server.models.map((model) => model.name))).toEqual([
+			['kev:4b-q4_K_M', 'a'.repeat(200)],
+			['fine'],
+		])
+	})
+})
+
+describe('the pull progress for the screen', () => {
+	it('reports one event per whole percent of the big file and ignores the small ones', async () => {
+		const { createPullProgressTracker } = await import('../local-setup.js')
+		const track = createPullProgressTracker()
+		expect(track({ status: 'pulling manifest' })).toBeUndefined()
+		expect(track({ status: 'p', totalBytes: 1e6, completedBytes: 1e6 })).toBeUndefined()
+		expect(track({ status: 'p', totalBytes: 2e9, completedBytes: 0 })).toEqual({
+			percent: 0,
+			completedBytes: 0,
+			totalBytes: 2e9,
+		})
+		expect(track({ status: 'p', totalBytes: 2e9, completedBytes: 1e6 })).toBeUndefined()
+		expect(track({ status: 'p', totalBytes: 2e9, completedBytes: 1e9 })?.percent).toBe(50)
+		expect(track({ status: 'p', totalBytes: 2e9, completedBytes: 1e9 })).toBeUndefined()
+	})
+})

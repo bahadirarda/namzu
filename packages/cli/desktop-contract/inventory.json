@@ -184,7 +184,8 @@
       "namzu/decision/test"
     ],
     "decisionLocal": [
-      "namzu/decision/get"
+      "namzu/decision/get",
+      "namzu/decision/get_cancel"
     ],
     "hooksView": [
       "namzu/hooks/list"

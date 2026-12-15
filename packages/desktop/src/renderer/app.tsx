@@ -3534,6 +3534,8 @@ export function App({
 			}
 			// A marketplace or plugin step's phase belongs to the page that started it, not to a conversation.
 			if (event.kind === 'op-progress') return
+			// Settings, Decision model, shows how far a download is.
+			if (event.kind === 'decision-progress') return
 			// The Extensions page and the window mark listen for their own event.
 			if (event.kind === 'extensions-state') return
 			// The Extensions layer takes a file the system opened; a page of an extension speaks to its own host.

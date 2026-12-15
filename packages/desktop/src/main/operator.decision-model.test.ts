@@ -2,17 +2,25 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import {
+	DECISION_TEST_WAIT_MS,
+	DECISION_WARM_LIMIT_MS,
+	DECISION_WARM_WAIT_MS,
+} from '../shared/decision-model-protocol.js'
+import type { DesktopEvent } from '../shared/protocol.js'
 import { Operator } from './operator.js'
+import { RuntimeClient } from './rpc-client.js'
 
 const owners: Operator[] = []
 const directories: string[] = []
 afterEach(async () => {
+	vi.restoreAllMocks()
 	await Promise.all(owners.splice(0).map((owner) => owner.close()))
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-async function setup(env: NodeJS.ProcessEnv = {}) {
+async function setup(env: NodeJS.ProcessEnv = {}, events: DesktopEvent[] = []) {
 	const root = await mkdtemp(join(tmpdir(), 'namzu-desktop-decision-'))
 	directories.push(root)
 	const log = join(root, 'requests.ndjson')
@@ -22,7 +30,7 @@ async function setup(env: NodeJS.ProcessEnv = {}) {
 			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
 			env: { ...process.env, FIXTURE_REQUEST_LOG: log, ...env },
 		},
-		() => {},
+		(event) => events.push(event),
 		root,
 	)
 	owners.push(owner)
@@ -120,4 +128,75 @@ it('passes only known fields of a change and reads the test in plain words', asy
 	expect(result.ok).toBe(true)
 	expect(result.uncalibrated).toBe(true)
 	expect(result.text).toContain('no probabilities')
+})
+
+it('waits longer than the engine does for a model to load, and keeps that room for the test after it', async () => {
+	expect(DECISION_WARM_WAIT_MS).toBeGreaterThan(DECISION_WARM_LIMIT_MS)
+	expect(DECISION_TEST_WAIT_MS).toBeGreaterThan(DECISION_WARM_LIMIT_MS)
+	const { owner } = await setup({ FIXTURE_DECISION: JSON.stringify(ANSWER) })
+	const request = vi.spyOn(RuntimeClient.prototype, 'request')
+	await owner.testDecisionModel({ warm: true })
+	await owner.testDecisionModel()
+	const tests = request.mock.calls.filter((call) => call[0] === 'namzu/decision/test')
+	expect(tests.map((call) => [call[1], call[2]])).toEqual([
+		[{ warm: true }, DECISION_WARM_WAIT_MS],
+		[{}, DECISION_TEST_WAIT_MS],
+	])
+})
+
+it('shows how far a download is, and drops a progress notice that does not read', async () => {
+	const events: DesktopEvent[] = []
+	const { owner } = await setup(
+		{ FIXTURE_DECISION: JSON.stringify(ANSWER), FIXTURE_DECISION_LOCAL: '1' },
+		events,
+	)
+	await owner.getDecisionModel({ id: 'kev-4b', url: 'http://127.0.0.1:11434', confirmed: true })
+	const progress = events.filter((event) => event.kind === 'decision-progress')
+	expect(progress).toEqual([
+		{
+			kind: 'decision-progress',
+			id: 'kev-4b',
+			percent: 42,
+			completedBytes: 1_134_000_000,
+			totalBytes: 2_700_000_000,
+		},
+	])
+})
+
+it('asks the engine to stop a download, and says no when the engine cannot', async () => {
+	const without = await setup({ FIXTURE_DECISION: JSON.stringify(ANSWER) })
+	expect(await without.owner.cancelDecisionModelGet('kev-4b')).toBe(false)
+	const { owner, requests } = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_LOCAL: '1',
+	})
+	expect(await owner.cancelDecisionModelGet('kev-4b')).toBe(false)
+	expect(await owner.cancelDecisionModelGet(42)).toBe(false)
+	const asked = (await requests()).filter(
+		(request) => request.method === 'namzu/decision/get_cancel',
+	)
+	expect(asked.map((request) => request.params)).toEqual([{ id: 'kev-4b' }])
+})
+
+it('asks the engine to stop a download that is still running when the app closes', async () => {
+	const { owner, requests } = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_LOCAL: '1',
+		FIXTURE_DECISION_HANG: '1',
+	})
+	await owner.decisionModel()
+	const pending = owner
+		.getDecisionModel({ id: 'kev-4b', url: 'http://127.0.0.1:11434', confirmed: true })
+		.catch(() => undefined)
+	await vi.waitFor(async () =>
+		expect((await requests()).some((request) => request.method === 'namzu/decision/get')).toBe(
+			true,
+		),
+	)
+	await owner.close()
+	await pending
+	const asked = (await requests()).filter(
+		(request) => request.method === 'namzu/decision/get_cancel',
+	)
+	expect(asked.map((request) => request.params)).toEqual([{ id: 'kev-4b' }])
 })

@@ -74,7 +74,21 @@ async function shots(world, name, anchor) {
 /** A server that answers like Ollama listing one model, and like a chat server with no probabilities. */
 async function startFakeOllama() {
 	const requests = [];
+	const pulls = { started: 0, closed: 0 };
 	const server = createServer((req, res) => {
+		if (req.method === "POST" && req.url === "/api/pull") {
+			// A download that is half done and goes on until the app stops it.
+			pulls.started += 1;
+			requests.push({ method: req.method, url: req.url });
+			res.writeHead(200, { "content-type": "application/x-ndjson" });
+			res.write(`${JSON.stringify({ status: "pulling manifest" })}\n`);
+			res.write(`${JSON.stringify({ status: "pulling abc", total: 5600000000, completed: 2800000000 })}\n`);
+			res.on("close", () => {
+				pulls.closed += 1;
+			});
+			req.resume();
+			return;
+		}
 		let body = "";
 		req.on("data", (chunk) => {
 			body += chunk;
@@ -100,6 +114,7 @@ async function startFakeOllama() {
 	return {
 		busy: false,
 		requests,
+		pulls,
 		close: () =>
 			new Promise((resolve) => {
 				server.close(() => resolve());
@@ -141,7 +156,13 @@ test("sets up a decision model on this computer from Settings", { timeout: 24000
 		const models = page.getByRole("list", { name: "Models for this computer" });
 		await expect(models.locator('[data-model="kev-4b"]')).toContainText("Kev 4B");
 		await expect(models.locator('[data-model="pplx-decider-flash"]')).toContainText("Perplexity Decider Flash");
-		await expect(models.getByText("Recommended for this computer").first()).toBeVisible();
+		// One model per computer carries the mark; the more accurate one is only described.
+		await expect(models.getByText("Recommended for this computer")).toHaveCount(1);
+		await expect(models.locator('[data-model="pplx-decider-flash"]')).toContainText("More accurate, a bit slower.");
+		await expect(models.locator('[data-model="pplx-decider-flash"]')).not.toContainText("Recommended");
+		// The line under the choice follows the choice, not what is saved: nothing is connected yet.
+		await expect(section.getByText("Nothing leaves this computer.")).toBeVisible();
+		await expect(section.getByText("Nothing is sent anywhere.")).toHaveCount(0);
 		await expect(page.locator("#setting-decision-local")).toContainText("Found Ollama");
 		await shots(world, "02-this-computer");
 
@@ -158,6 +179,16 @@ test("sets up a decision model on this computer from Settings", { timeout: 24000
 			!ollama.requests.some((r) => r.url === "/api/pull"),
 			"nothing was downloaded before the yes",
 		);
+
+		// A download shows how far it is, can be stopped, and the stop reaches the server.
+		await flash.getByRole("button", { name: "Get" }).click();
+		await flash.getByRole("button", { name: "Download", exact: true }).click();
+		await expect(flash).toContainText("Downloading Perplexity Decider Flash: 50% (2.8 GB of 5.6 GB).");
+		await shots(world, "03b-downloading", '[data-model="pplx-decider-flash"]');
+		await flash.getByRole("button", { name: "Stop" }).click();
+		await expect(flash.getByRole("button", { name: "Get" })).toBeEnabled();
+		await expect(page.locator("#setting-decision-local")).not.toContainText("The download was cancelled.");
+		await expect.poll(() => ollama.pulls.closed).toBe(1);
 
 		// Through an API shows the form; a key typed there is a password field.
 		await section.getByText("Through an API", { exact: true }).click();
@@ -194,6 +225,7 @@ test("sets up a decision model on this computer from Settings", { timeout: 24000
 		await shots(world, "06-points", "#setting-decision-point-notify");
 
 		await section.getByText("Off", { exact: true }).click();
+		await expect(section.getByText("Nothing is sent anywhere.")).toBeVisible();
 		await expect(page.locator("#setting-decision-test")).toHaveCount(0);
 		assert.doesNotMatch(config(), /decision:/);
 

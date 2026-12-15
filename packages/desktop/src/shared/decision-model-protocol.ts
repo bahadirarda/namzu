@@ -12,6 +12,17 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 const short = (value: unknown, max: number): string | undefined =>
 	typeof value === 'string' && value.length > 0 && value.length <= max ? value : undefined
 
+/** A model name from a server on a local port: no control characters, not longer than `max`. */
+const modelName = (value: unknown, max: number): string | undefined => {
+	const text = short(value, max)
+	if (text === undefined) return undefined
+	for (let i = 0; i < text.length; i += 1) {
+		const code = text.charCodeAt(i)
+		if (code < 32 || (code >= 127 && code <= 159)) return undefined
+	}
+	return text
+}
+
 export const DECISION_POINTS = ['notify', 'memory', 'skill', 'pick', 'goal'] as const
 export type DecisionPoint = (typeof DECISION_POINTS)[number]
 export type DecisionPointMode = 'off' | 'shadow' | 'on'
@@ -92,6 +103,8 @@ export interface DecisionModelTestResult {
 
 export interface DecisionModelGetResult {
 	ok: boolean
+	/** The person (or the app, leaving the page) stopped it. */
+	cancelled?: boolean
 	name?: string
 	text: string
 }
@@ -111,7 +124,7 @@ function readLocal(value: unknown): DecisionLocalView | undefined {
 		const models: DecisionLocalServerView['models'] = []
 		for (const entry of Array.isArray(server.models) ? server.models.slice(0, 200) : []) {
 			const model = record(entry)
-			const name = short(model?.name, 200)
+			const name = modelName(model?.name, 200)
 			if (!model || !name) continue
 			models.push({
 				name,
@@ -139,8 +152,8 @@ function readLocal(value: unknown): DecisionLocalView | undefined {
 			...(short(model.installedOn, 200)
 				? { installedOn: short(model.installedOn, 200) as string }
 				: {}),
-			...(short(model.installedName, 200)
-				? { installedName: short(model.installedName, 200) as string }
+			...(modelName(model.installedName, 200)
+				? { installedName: modelName(model.installedName, 200) as string }
 				: {}),
 			...(short(model.downloadOn, 200)
 				? { downloadOn: short(model.downloadOn, 200) as string }
@@ -209,7 +222,40 @@ export function readDecisionGet(value: unknown): DecisionModelGetResult {
 	const name = short(row?.name, 200)
 	return {
 		ok: row?.ok === true,
+		...(row?.cancelled === true ? { cancelled: true } : {}),
 		...(name ? { name } : {}),
 		text: short(row?.text, 400) ?? 'The download gave no answer.',
 	}
+}
+
+/** The notification the engine sends while a model downloads. */
+export const DECISION_PROGRESS_NOTIFICATION = 'namzu/decision/progress'
+
+/**
+ * How long the app waits on the engine. A model on this computer takes up to a minute to load
+ * (the engine's own limit), so the wait for that step is longer than it, and the test that follows
+ * keeps the same room in case the model was unloaded in between.
+ */
+export const DECISION_WARM_LIMIT_MS = 60_000
+export const DECISION_WARM_WAIT_MS = 90_000
+export const DECISION_TEST_WAIT_MS = 90_000
+
+export interface DecisionProgressView {
+	id: string
+	percent: number
+	completedBytes: number
+	totalBytes: number
+}
+
+export function readDecisionProgress(value: unknown): DecisionProgressView | null {
+	const row = record(value)
+	const id = short(row?.id, 80)
+	const num = (v: unknown) =>
+		typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
+	const percent = num(row?.percent)
+	const completedBytes = num(row?.completedBytes)
+	const totalBytes = num(row?.totalBytes)
+	if (!id || percent === undefined || completedBytes === undefined || totalBytes === undefined)
+		return null
+	return { id, percent: Math.min(100, Math.floor(percent)), completedBytes, totalBytes }
 }
