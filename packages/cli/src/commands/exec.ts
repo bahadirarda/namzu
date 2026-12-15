@@ -564,6 +564,7 @@ async function execPrint(
 		...waitOptionsFromHost(HOSTS.exec),
 		rules: browserRun ? browserRun.rules : permissions.rules,
 		...(browserRun ? { browser: browserRun.browser } : {}),
+		...(browserRun ? { eagerTools: browserRun.eagerTools } : {}),
 		...(refusedTools.length > 0 ? { withheldTools: refusedTools } : {}),
 		// `--teams`, the setting or NAMZU_TEAMS start teammates here too; a teammate's ask is decided by
 		// this run's permission mode and rules, as a sub-agent's is, since nobody is here to answer.

@@ -302,7 +302,6 @@ import { createAgentSettingsTools } from '../config/agent-settings-tools.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
 import { takeConfigWarnings } from '../config/load.js'
 import { readModelLaunchEnvironment } from '../config/model-environment.js'
-import { computerScreenshotFormat } from '../config/session-options.js'
 import type {
 	CodeAnalysisConfig,
 	CompactionCliConfig,
@@ -319,6 +318,7 @@ import type {
 	WebConfig,
 	WorkflowCliConfig,
 } from '../config/schema.js'
+import { computerScreenshotFormat } from '../config/session-options.js'
 import {
 	type ToolResultScreenConfig,
 	configuredPassthroughTools,
@@ -3518,6 +3518,13 @@ export interface AgentSessionOptions {
 	 * model is given.
 	 */
 	readonly readComputerUseTimings?: () => boolean
+	/**
+	 * Tool names to list in the first request even though tools outside the usual set wait behind
+	 * `search_tools`. A host that already knows the run is about one tool (a headless run started
+	 * with `--browser`) names it here, so the model does not spend a request finding it. A name
+	 * that is not mounted costs nothing.
+	 */
+	readonly eagerTools?: readonly string[]
 	/** The live value of `computerUse.smallScreenshots` (JPEG pictures for the model). Absent means on. */
 	readonly readComputerSmallScreenshots?: () => boolean
 	/** The live value of `computerUse.screenSignal` (the glow along the screen edge). Absent means on. */
@@ -6715,6 +6722,7 @@ export async function createAgentSession(
 		}),
 		...(monitorListed ? ['monitor'] : []),
 		...overviewToolNames,
+		...(options.eagerTools ?? []),
 	]
 	const sessionToolsetsWith = (eager: readonly string[]): readonly Toolset[] =>
 		toolsets.flatMap((ts) => {

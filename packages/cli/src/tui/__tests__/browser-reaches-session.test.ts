@@ -151,10 +151,14 @@ const detected = [
 	},
 ] as unknown as DetectedProvider[]
 
-async function createSession(withBrowser: boolean) {
+async function createSession(
+	withBrowser: boolean,
+	extra: { toolLoading?: 'eager' | 'deferred'; eagerTools?: readonly string[] } = {},
+) {
 	const { createAgentSession } = await import('../agent.js')
 	const session = await createAgentSession(prefs, detected, {
-		toolLoading: 'eager',
+		toolLoading: extra.toolLoading ?? 'eager',
+		...(extra.eagerTools ? { eagerTools: extra.eagerTools } : {}),
 		cwd: workDir,
 		...(withBrowser
 			? {
@@ -215,6 +219,42 @@ describe('browser session reachability', () => {
 		expect(session.toolNames()).not.toContain('browser_act')
 		expect(session.browser).toBeUndefined()
 		expect(browser.built).toEqual([])
+	})
+})
+
+describe('the first request of a browser run', () => {
+	const ask = async (session: Awaited<ReturnType<typeof createSession>>) => {
+		for await (const _ of session.send([{ role: 'user', content: 'browse' } as never])) {
+			// drain into the mocked kernel boundary
+		}
+	}
+
+	it('carries the browser tools when the run names them, with the other tools still deferred', async () => {
+		const session = await createSession(true, {
+			toolLoading: 'deferred',
+			eagerTools: ['browser', 'browser_act'],
+		})
+		await ask(session)
+		expect(queryToolNames).toEqual(expect.arrayContaining(['browser', 'browser_act']))
+		expect(queryToolNames).not.toContain('delete_memory')
+	})
+
+	it('leaves them behind search_tools when nothing names them', async () => {
+		const session = await createSession(true, { toolLoading: 'deferred' })
+		await ask(session)
+		expect(queryToolNames).not.toContain('browser')
+		expect(queryToolNames).not.toContain('browser_act')
+	})
+
+	it('is what exec and exec --json ask for with --browser, and only then', async () => {
+		const { headlessBrowser } = await import('../../commands/exec-browser.js')
+		expect(headlessBrowser({}, [], undefined).eagerTools).toEqual(['browser', 'browser_act'])
+		for (const file of ['../../commands/exec.ts', '../../commands/exec-json.ts']) {
+			const text = readFileSync(new URL(file, import.meta.url), 'utf8')
+			expect(text).toMatch(
+				/\.\.\.\(browserRun \? \{ eagerTools: browserRun\.eagerTools \} : \{\}\)/,
+			)
+		}
 	})
 })
 

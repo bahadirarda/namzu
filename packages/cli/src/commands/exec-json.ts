@@ -540,6 +540,7 @@ export async function execJson(
 			: { sessionId: generateSessionId(), ephemeral: true }),
 		rules: browserRun ? browserRun.rules : permissions.rules,
 		...(browserRun ? { browser: browserRun.browser } : {}),
+		...(browserRun ? { eagerTools: browserRun.eagerTools } : {}),
 		// Teammates, as in `exec`: asked of this run's permission mode and rules, not of a person.
 		...(ctx.bare
 			? {}
