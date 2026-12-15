@@ -92,9 +92,14 @@ export function createDecisionTool(model: DecisionModel, options: DecisionToolOp
 				)
 			}, DECISION_DEADLINE_MS)
 			let onAbort: (() => void) | undefined
+			const uncalibrated = () => ({
+				success: true,
+				output: 'No calibrated judgement; decide with your own reasoning.',
+			})
 			async function decide() {
 				if (input.kind === 'yesno') {
-					const { p } = await model.yesno(input.context, input.question, yesnoOpts)
+					const { p, calibrated } = await model.yesno(input.context, input.question, yesnoOpts)
+					if (calibrated === false) return uncalibrated()
 					if (!isProbability(p)) throw new DecisionError('Invalid yes/no probability')
 					return {
 						success: true,
@@ -111,12 +116,13 @@ export function createDecisionTool(model: DecisionModel, options: DecisionToolOp
 								'decide(choice) needs 2 or more `options`. None judged — decide with your own reasoning.',
 						}
 					}
-					const { option, probabilities } = await model.choice(
+					const { option, probabilities, calibrated } = await model.choice(
 						input.context,
 						input.question,
 						choices,
 						opts,
 					)
+					if (calibrated === false) return uncalibrated()
 					if (
 						!choices.includes(option) ||
 						Object.entries(probabilities).some(
@@ -138,12 +144,13 @@ export function createDecisionTool(model: DecisionModel, options: DecisionToolOp
 							'decide(score) needs 2 or more `levels`. None judged — decide with your own reasoning.',
 					}
 				}
-				const { level, probabilities } = await model.score(
+				const { level, probabilities, calibrated } = await model.score(
 					input.context,
 					input.question,
 					levels,
 					opts,
 				)
+				if (calibrated === false) return uncalibrated()
 				const name = levels[level]
 				if (
 					name === undefined ||

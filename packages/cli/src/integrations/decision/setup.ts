@@ -38,6 +38,8 @@ export type ConnectionTestResult =
 			readonly ms: number
 			/** What the test cost in USD, when the service said. */
 			readonly costUsd?: number
+			/** The server answered but returns no probabilities, so decisions stay with the rules. */
+			readonly uncalibrated?: true
 	  }
 	| {
 			readonly ok: false
@@ -122,7 +124,7 @@ export async function testDecisionConnection(
 	const timeout = (deps.startTimeout ?? realTimeout)(CONNECTION_TEST_TIMEOUT_MS)
 	const started = now()
 	try {
-		await model.yesno('ok', 'Is this a connection test?', {
+		const answer = await model.yesno('ok', 'Is this a connection test?', {
 			signal: timeout.signal,
 			criteria: 'Yes when the text is a short plain word.',
 		})
@@ -130,6 +132,7 @@ export async function testDecisionConnection(
 			ok: true,
 			ms: Math.max(0, Math.round(now() - started)),
 			...(cost.usd !== undefined ? { costUsd: cost.usd } : {}),
+			...(answer.calibrated === false ? { uncalibrated: true as const } : {}),
 		}
 	} catch (error) {
 		return {
@@ -235,6 +238,9 @@ export function isThisComputer(address: string): boolean {
 }
 
 export function connectedNotice(result: ConnectionTestResult): string {
+	if (result.ok && result.uncalibrated) {
+		return 'Connected, but this server returns no probabilities, so decisions stay with the rules.'
+	}
 	return result.ok
 		? `Connected · ${result.ms} ms${result.costUsd === undefined ? '' : ` · test cost ${formatCost(result.costUsd)}`}`
 		: `Saved, but not connected: ${result.reason}`

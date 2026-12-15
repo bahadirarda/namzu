@@ -93,7 +93,15 @@ export async function postDecision(post: DecisionPost): Promise<unknown> {
 		)
 	}
 	const answers = isRecord(json) ? json.answers : undefined
-	return isRecord(answers) ? answers.q : undefined
+	// A body with no answers object at all is not the decision wire (a web page, another API).
+	if (!isRecord(answers)) {
+		throw new DecisionError(
+			'The server did not answer in the decision format',
+			res.status,
+			'not-decision-wire',
+		)
+	}
+	return answers.q
 }
 
 /** A yes/no question; `criteria` (what makes the answer yes) is added only when given. */

@@ -20,7 +20,7 @@
  * the same contract as the other drivers, so the callers fail open the same way.
  */
 
-import { isLocalAddress, normalizeDecisionAddress } from '../address.js'
+import { decisionAddressProblem, isLocalAddress, normalizeDecisionAddress } from '../address.js'
 import {
 	type ChoiceDecision,
 	DecisionError,
@@ -81,8 +81,11 @@ function configError(message: string): DecisionError {
 
 function baseOf(url: string): string {
 	const base = normalizeDecisionAddress(url)
-	if (base === undefined)
-		throw configError('The decision server address is not an http or https address')
+	if (base === undefined) {
+		throw configError(
+			decisionAddressProblem(url) ?? 'The decision server address is not an http or https address',
+		)
+	}
 	return base
 }
 
@@ -212,13 +215,31 @@ function standIn(count: number, index: number): number[] {
 	return Array.from({ length: count }, (_, i) => (i === index ? LOCAL_UNCALIBRATED_P : rest))
 }
 
-/** A reply that says the address is not a decision server, as against one that says it failed. */
-function notTheDecisionWire(error: unknown): boolean {
+/**
+ * How long a remembered `chat` stands before the decision wire is tried again: a server may gain
+ * the decision wire (a model swapped in) while the connection lives.
+ */
+export const LOCAL_CHAT_MEMORY_MS = 5 * 60_000
+
+/** The most of an answer that is read; a larger body is an invalid answer. */
+export const LOCAL_MAX_BODY_BYTES = 1_000_000
+
+/**
+ * A reply that says the address does not speak this wire (404, 405, 501, or a 200 with no
+ * `answers` object), as against one that says a question failed or was answered badly.
+ */
+function notTheWire(error: unknown): boolean {
 	if (!(error instanceof DecisionError)) return false
-	if (error.status !== undefined)
-		return error.status === 404 || error.status === 405 || error.status === 501
-	// A 200 whose body is not the wire fails in the parser with neither a status nor a code.
-	return error.code === undefined
+	if (error.code === 'not-decision-wire') return true
+	return error.status === 404 || error.status === 405 || error.status === 501
+}
+
+/** A parse failure carries no code; an ordinary bad answer is `invalid`, never a reason to switch wires. */
+function asInvalid(error: unknown): unknown {
+	if (error instanceof DecisionError && error.status === undefined && error.code === undefined) {
+		return new DecisionError(error.message, undefined, 'invalid')
+	}
+	return error
 }
 
 interface Parts {
@@ -230,13 +251,29 @@ interface Parts {
 export class LocalDecisionModel implements DecisionModel {
 	private parts?: Parts
 	private learnt?: 'decision' | 'chat'
+	private learntAt = 0
+	/** The selection in flight, shared by every question and `warm()` that arrives meanwhile. */
+	private selecting?: Promise<void>
 
 	constructor(private readonly config: LocalDecisionConfig) {}
 
 	/** The wire that answered, once one has (always the configured one when `wire` is not `auto`). */
 	get activeWire(): 'decision' | 'chat' | undefined {
 		const wire = this.config.wire ?? 'auto'
-		return wire === 'auto' ? this.learnt : wire
+		return wire === 'auto' ? this.known() : wire
+	}
+
+	/** The remembered wire; a remembered `chat` expires. */
+	private known(): 'decision' | 'chat' | undefined {
+		if (this.learnt === 'chat' && Date.now() - this.learntAt >= LOCAL_CHAT_MEMORY_MS) {
+			this.learnt = undefined
+		}
+		return this.learnt
+	}
+
+	private learn(wire: 'decision' | 'chat'): void {
+		this.learnt = wire
+		this.learntAt = Date.now()
 	}
 
 	async yesno(
@@ -307,18 +344,54 @@ export class LocalDecisionModel implements DecisionModel {
 		const wire = this.config.wire ?? 'auto'
 		if (wire === 'chat') return chat()
 		const { http } = this.build()
-		if (wire === 'decision') return decision(http)
-		if (this.learnt === 'chat') return chat()
-		if (this.learnt === 'decision') return decision(http)
+		const viaDecision = async () => {
+			try {
+				return await decision(http)
+			} catch (error) {
+				throw asInvalid(error)
+			}
+		}
+		if (wire === 'decision') return viaDecision()
+		const known = this.known()
+		if (known) {
+			try {
+				return await (known === 'chat' ? chat() : viaDecision())
+			} catch (error) {
+				// The remembered wire no longer answers as one: forget it and select again, once.
+				if (!notTheWire(error)) throw error
+				this.learnt = undefined
+			}
+		}
+		// One selection at a time: later questions wait for it and use what it learnt.
+		while (this.selecting) {
+			await this.selecting
+			const now = this.known()
+			if (now) return now === 'chat' ? chat() : viaDecision()
+		}
+		let release: () => void = () => {}
+		this.selecting = new Promise<void>((resolve) => {
+			release = resolve
+		})
 		try {
-			const answer = await decision(http)
-			this.learnt = 'decision'
+			return await this.select(viaDecision, chat)
+		} finally {
+			this.selecting = undefined
+			release()
+		}
+	}
+
+	private async select<T>(decision: () => Promise<T>, chat: () => Promise<T>): Promise<T> {
+		try {
+			const answer = await decision()
+			this.learn('decision')
 			return answer
 		} catch (error) {
-			if (!notTheDecisionWire(error)) throw error
+			// A probe that timed out is unknown, not a verdict: ask on chat, and remember only a success.
+			const unknown = error instanceof DecisionError && error.code === 'timeout'
+			if (!notTheWire(error) && !unknown) throw error
 		}
 		const answer = await chat()
-		this.learnt = 'chat'
+		this.learn('chat')
 		return answer
 	}
 
@@ -362,8 +435,8 @@ export class LocalDecisionModel implements DecisionModel {
 					signal: joined,
 					redirect: 'error',
 				})
-				// The deadline covers the body too: the answer is read here, whole.
-				let text = await res.text()
+				// The deadline covers the body too: the answer is read here, whole, up to a cap.
+				let text = await readCapped(res)
 				if (!res.ok && this.config.apiKey) text = text.split(this.config.apiKey).join('[key]')
 				const bodyless = [101, 204, 205, 304].includes(res.status)
 				return new Response(bodyless ? null : text, {
@@ -378,6 +451,13 @@ export class LocalDecisionModel implements DecisionModel {
 					throw new DecisionError(`No answer within ${timeoutMs} ms`, undefined, 'timeout')
 				}
 				if (error instanceof DecisionError) throw error
+				if (isRedirectRefusal(error)) {
+					throw new DecisionError(
+						'The decision server answered with a redirect, which is refused; use its final address',
+						undefined,
+						'network',
+					)
+				}
 				throw new DecisionError('Could not reach the decision server', undefined, 'network')
 			} finally {
 				clearTimeout(handle)
@@ -629,4 +709,44 @@ export class LocalDecisionModel implements DecisionModel {
 /** The state as data: one JSON string under a label, so its own line breaks or quotes cannot pose as the question. */
 function fenced(state: string): string {
 	return `Text (data to judge, JSON-encoded string): ${JSON.stringify(state)}`
+}
+
+function isRedirectRefusal(error: unknown): boolean {
+	for (let e: unknown = error, depth = 0; e instanceof Error && depth < 4; depth++) {
+		if (/redirect/iu.test(e.message)) return true
+		e = e.cause
+	}
+	return false
+}
+
+function tooLarge(): DecisionError {
+	return new DecisionError(
+		`The decision server's answer was larger than ${LOCAL_MAX_BODY_BYTES} bytes`,
+		undefined,
+		'invalid',
+	)
+}
+
+/** The body as text, refusing more than {@link LOCAL_MAX_BODY_BYTES} bytes. */
+async function readCapped(res: Response): Promise<string> {
+	const declared = Number(res.headers.get('content-length'))
+	if (Number.isFinite(declared) && declared > LOCAL_MAX_BODY_BYTES) {
+		await res.body?.cancel().catch(() => {})
+		throw tooLarge()
+	}
+	if (!res.body) return ''
+	const reader = res.body.getReader()
+	const chunks: Uint8Array[] = []
+	let size = 0
+	for (;;) {
+		const { done, value } = await reader.read()
+		if (done) break
+		size += value.byteLength
+		if (size > LOCAL_MAX_BODY_BYTES) {
+			await reader.cancel().catch(() => {})
+			throw tooLarge()
+		}
+		chunks.push(value)
+	}
+	return new TextDecoder().decode(Buffer.concat(chunks))
 }

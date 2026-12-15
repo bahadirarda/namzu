@@ -442,10 +442,17 @@ describe('addresses', () => {
 	})
 
 	it('knows which addresses are on this computer', () => {
-		for (const a of ['127.0.0.1:1', 'localhost:1', 'http://[::1]:1', 'http://foo.localhost']) {
+		for (const a of ['127.0.0.1:1', 'localhost:1', 'http://[::1]:1', 'http://127.1.2.3']) {
 			expect(isLocalAddress(a)).toBe(true)
 		}
-		for (const a of ['http://192.168.1.9', 'https://example.com', 'ftp://127.0.0.1', '']) {
+		for (const a of [
+			'http://192.168.1.9',
+			'https://example.com',
+			'ftp://127.0.0.1',
+			'http://foo.localhost',
+			'http://127.0.0.1.evil.com',
+			'',
+		]) {
 			expect(isLocalAddress(a)).toBe(false)
 		}
 	})
