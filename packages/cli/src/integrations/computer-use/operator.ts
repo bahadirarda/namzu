@@ -37,6 +37,13 @@ export interface FastModelOfferDeps {
 	 * offer was shown first, so this suggestion waits for a later session. Absent means free.
 	 */
 	readonly claim?: () => boolean
+	/**
+	 * False while the suggestion must not be made now (the person's earlier answer, an explicit
+	 * `computerUse.model`, or the decision-model offer being due first). Absent means due.
+	 */
+	readonly due?: () => boolean
+	/** Remembers "Not now" or "Don't ask again" in the suggestion's own record. */
+	readonly record?: (answer: 'later' | 'never') => void
 }
 
 export interface FastModelOffer {
@@ -58,6 +65,7 @@ export function createFastModelOffer(deps: FastModelOfferDeps): FastModelOffer {
 			if (!ask) return
 			const target = deps.suggestion()
 			if (!target) return
+			if (deps.due && !deps.due()) return
 			if (deps.claim && !deps.claim()) return
 			done = true
 			try {
@@ -69,18 +77,22 @@ export function createFastModelOffer(deps: FastModelOfferDeps): FastModelOffer {
 						options: [
 							{
 								id: 'use',
-								label: 'Use the fast model',
+								label: 'Yes',
 								description:
 									'The conversation model keeps planning; the screen steps run on the faster model. Screenshots are sent to it. Applies from your next message; change it in Settings, Computer use.',
 							},
-							{ id: 'keep', label: 'Keep as it is' },
+							{ id: 'later', label: 'Not now', description: 'Ask again tomorrow.' },
+							{ id: 'never', label: "Don't ask again" },
 						],
 						multiSelect: false,
 						allowFreeText: false,
 					},
 					signal,
 				)
-				if (answer.kind === 'answer' && answer.selectedOptionIds.includes('use')) deps.accept()
+				const picked = answer.kind === 'answer' ? answer.selectedOptionIds : []
+				if (picked.includes('use')) deps.accept()
+				// Esc, no answer and anything unknown count as Not now.
+				else deps.record?.(picked.includes('never') ? 'never' : 'later')
 			} catch {
 				// An offer never stops the work it came before.
 			}

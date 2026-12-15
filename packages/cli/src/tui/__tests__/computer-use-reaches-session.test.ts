@@ -22,6 +22,8 @@ import {
 } from '@namzu/sdk'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import { readFastModelOffer } from '../../integrations/computer-use/fast-model-offer-record.js'
+import { recordComputerUseOffer } from '../../integrations/decision/connection.js'
 import type { DetectedProvider, Preferences } from '../../integrations/providers/index.js'
 
 const desktop = vi.hoisted(() => ({
@@ -258,8 +260,13 @@ let workDir = ''
 const taskRuns: string[] = []
 const open: Array<{ close(): Promise<void> }> = []
 
+const homeBefore = process.env.NAMZU_HOME
+
 beforeEach(() => {
 	workDir = mkdtempSync(join(tmpdir(), 'namzu-computer-use-'))
+	// The setup-prompt records are files in the Namzu home: each test gets its own.
+	process.env.NAMZU_HOME = join(workDir, 'namzu-home')
+	mkdirSync(process.env.NAMZU_HOME, { recursive: true })
 	queryToolNames = []
 	taskRuns.length = 0
 	queryTools = []
@@ -285,6 +292,8 @@ beforeEach(() => {
 afterEach(async () => {
 	for (const session of open.splice(0)) await session.close()
 	removeTempDir(workDir)
+	if (homeBefore === undefined) process.env.NAMZU_HOME = undefined
+	else process.env.NAMZU_HOME = homeBefore
 })
 
 const prefs = {
@@ -926,7 +935,10 @@ describe('computer use on the fast model', () => {
 	})
 
 	it('offers the fast model once, at the first screen call, to a person who chose same', async () => {
-		const session = await open_({ readComputerModel: () => 'same' })
+		const session = await open_({
+			readComputerModel: () => 'same',
+			readComputerUseOfferLocalDecision: () => false,
+		})
 		queryHook.run = async (params) => {
 			const tool = params.toolsets
 				.flatMap((ts) => (ts as Toolset).tools())
@@ -959,7 +971,7 @@ describe('computer use on the fast model', () => {
 	})
 
 	it('offers the fast model once to a person who set nothing, which is the default', async () => {
-		const session = await open_({})
+		const session = await open_({ readComputerUseOfferLocalDecision: () => false })
 		queryHook.run = async (params) => {
 			const tool = params.toolsets
 				.flatMap((ts) => (ts as Toolset).tools())
@@ -980,7 +992,87 @@ describe('computer use on the fast model', () => {
 		expect(questions).toHaveLength(1)
 	})
 
-	it('asks before the first screen task is started, outside the deadline the tool has', async () => {
+	async function firstScreenCall(session: Awaited<ReturnType<typeof open_>>, answer: string) {
+		queryHook.run = async (params) => {
+			const tool = params.toolsets
+				.flatMap((ts) => (ts as Toolset).tools())
+				.find((candidate) => candidate.name === 'computer_use')
+			await tool?.execute({ type: 'list_windows' } as never, {} as never).catch(() => undefined)
+		}
+		const questions: string[] = []
+		await turn(session, async (question?: unknown) => {
+			questions.push(String((question as { question?: string } | undefined)?.question ?? ''))
+			return answer === 'esc'
+				? { kind: 'skipped' }
+				: { kind: 'answer', selectedOptionIds: [answer] }
+		})
+		return questions
+	}
+
+	it('gives the decision-model offer the session when both are due: the suggestion is not asked', async () => {
+		const session = await open_({})
+		expect(await firstScreenCall(session, 'use')).toHaveLength(0)
+		expect(savedSettings.calls).toHaveLength(0)
+		expect(readFastModelOffer()).toBeUndefined()
+	})
+
+	it('asks the suggestion in a later session once the decision offer was answered', async () => {
+		recordComputerUseOffer('never')
+		const session = await open_({})
+		expect(await firstScreenCall(session, 'later')).toHaveLength(1)
+		expect(readFastModelOffer()?.answer).toBe('later')
+	})
+
+	it('Not now and Esc wait a day; Not now is asked again once the day has passed', async () => {
+		recordComputerUseOffer('never')
+		vi.useFakeTimers({ toFake: ['Date'] })
+		try {
+			vi.setSystemTime(new Date('2030-01-01T10:00:00Z'))
+			expect(await firstScreenCall(await open_({}), 'esc')).toHaveLength(1)
+			expect(readFastModelOffer()?.answer).toBe('later')
+			vi.setSystemTime(new Date('2030-01-01T20:00:00Z'))
+			expect(await firstScreenCall(await open_({}), 'later')).toHaveLength(0)
+			vi.setSystemTime(new Date('2030-01-02T10:00:01Z'))
+			expect(await firstScreenCall(await open_({}), 'later')).toHaveLength(1)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it("Don't ask again is never asked again, even a day later", async () => {
+		recordComputerUseOffer('never')
+		vi.useFakeTimers({ toFake: ['Date'] })
+		try {
+			vi.setSystemTime(new Date('2030-01-01T10:00:00Z'))
+			expect(await firstScreenCall(await open_({}), 'never')).toHaveLength(1)
+			expect(readFastModelOffer()?.answer).toBe('never')
+			vi.setSystemTime(new Date('2031-01-01T10:00:00Z'))
+			expect(await firstScreenCall(await open_({}), 'use')).toHaveLength(0)
+			expect(savedSettings.calls).toHaveLength(0)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('an explicit computerUse.model keeps the suggestion quiet', async () => {
+		recordComputerUseOffer('never')
+		const session = await open_({ readComputerModel: () => 'claude-sonnet-5-5' })
+		queryHook.run = async (params) => {
+			const tool = params.toolsets
+				.flatMap((ts) => (ts as Toolset).tools())
+				.find((candidate) => candidate.name === 'computer_task')
+			await tool?.execute({ goal: 'g', done_when: 'd' } as never, {} as never)
+		}
+		const questions: string[] = []
+		await turn(session, async (question?: unknown) => {
+			questions.push(String((question as { question?: string } | undefined)?.question ?? ''))
+			return { kind: 'answer', selectedOptionIds: ['use'] }
+		})
+		expect(questions).toHaveLength(0)
+		expect(savedSettings.calls).toHaveLength(0)
+	})
+
+	it('a screen task on a model the person named runs at once, under no deadline of the kernel', async () => {
 		const session = await open_({ readComputerModel: () => 'claude-sonnet-5-5' })
 		let task:
 			| { timeoutMs?: number; execute(input: never, context: never): Promise<unknown> }
@@ -996,12 +1088,11 @@ describe('computer use on the fast model', () => {
 		const questions: string[] = []
 		await turn(session, async (question?: unknown) => {
 			questions.push(String((question as { questionId?: string } | undefined)?.questionId ?? ''))
-			events.push('question answered')
-			return { kind: 'answer', selectedOptionIds: ['keep'] }
+			return { kind: 'answer', selectedOptionIds: ['later'] }
 		})
-		// The question was asked, and the tool ran only after its answer.
-		expect(questions).toHaveLength(1)
-		expect(events).toEqual(['question answered', 'computer_task ran'])
+		// The person chose the model, so there is nothing to suggest.
+		expect(questions).toHaveLength(0)
+		expect(events).toEqual(['computer_task ran'])
 		// The kernel holds the tool to no deadline of its own: the wrapper counts it from the answer.
 		expect(task?.timeoutMs).toBe(0)
 	})

@@ -6,6 +6,11 @@ import { isDefaultAccountId } from '../integrations/accounts/binding.js'
 import { autoCompactOverride } from '../integrations/compaction/auto-compact-switch.js'
 import { resolveIdleCompactionMinTokens } from '../integrations/compaction/idle-compaction.js'
 import {
+	readFastModelOffer,
+	recordFastModelOffer,
+	shouldSuggestFastModel,
+} from '../integrations/computer-use/fast-model-offer-record.js'
+import {
 	type ComputerModelChoice,
 	createModelListings,
 	fastModelIds,
@@ -21,6 +26,10 @@ import {
 	withFirstUseOffer,
 } from '../integrations/computer-use/operator.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
+import {
+	readComputerUseOffer,
+	shouldOfferComputerUseDecision,
+} from '../integrations/decision/connection.js'
 import {
 	createGenerateImageTool,
 	generatedImagesDirectory,
@@ -3549,6 +3558,8 @@ export interface AgentSessionOptions {
 	readonly readComputerModel?: () => string | undefined
 	/** The live value of `computerUse.suggestFastModel`. Absent means on. */
 	readonly readSuggestFastModel?: () => boolean
+	/** The live value of `computerUse.offerLocalDecision`. Absent means on. */
+	readonly readComputerUseOfferLocalDecision?: () => boolean
 	/** The live value of `computerUse.screenSignal` (the glow along the screen edge). Absent means on. */
 	readonly readComputerScreenSignal?: () => boolean
 	/**
@@ -4810,6 +4821,28 @@ export async function createAgentSession(
 		enabled: () => options.readSuggestFastModel?.() !== false,
 		suggestion: () => suggestedFastModel(computerModelInput()),
 		claim: () => claimSetupPrompt(String(scope.sessionId), 'fast-model'),
+		due: () =>
+			shouldSuggestFastModel({
+				record: readFastModelOffer(),
+				modelSetting: options.readComputerModel?.(),
+				now: Date.now(),
+			}) &&
+			// The decision-model offer goes first when it is due: it helps on every machine with no
+			// account change. The suggestion then takes a later session.
+			!shouldOfferComputerUseDecision({
+				record: readComputerUseOffer(),
+				setting: options.decision ? 'block' : 'absent',
+				env: process.env,
+				now: Date.now(),
+				enabled: options.readComputerUseOfferLocalDecision?.() !== false,
+			}),
+		record: (answer) => {
+			try {
+				recordFastModelOffer(answer)
+			} catch (error) {
+				cliLogger().warn('could not save the fast model answer', exceptionAttributes(error))
+			}
+		},
 		accept: () => {
 			try {
 				setUserConfigValue(['computerUse', 'model'], 'auto', {})

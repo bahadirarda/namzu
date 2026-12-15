@@ -460,6 +460,7 @@ export type HostCapabilityOptions = Pick<
 	| 'readComputerSmallScreenshots'
 	| 'readComputerModel'
 	| 'readSuggestFastModel'
+	| 'readComputerUseOfferLocalDecision'
 	| 'readComputerScreenSignal'
 	| 'readComputerTrail'
 	| 'readImageGenerationEnabled'
@@ -505,6 +506,7 @@ export function capabilityOptionsFromConfig(
 		readComputerSmallScreenshots: () => read().computerUse?.smallScreenshots !== false,
 		readComputerModel: () => read().computerUse?.model,
 		readSuggestFastModel: () => read().computerUse?.suggestFastModel !== false,
+		readComputerUseOfferLocalDecision: () => read().computerUse?.offerLocalDecision !== false,
 		readComputerTrail: () => read().computerUse?.trail ?? 'text',
 		...(host.canAsk && host.hasScreenOwner ? {} : { computerUseUnattended: true }),
 		...(config.computerUse?.deniedApps?.length
