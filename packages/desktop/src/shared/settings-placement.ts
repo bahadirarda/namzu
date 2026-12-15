@@ -135,6 +135,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 				'computerUse.enabled',
 				'computerUse.timings',
 				'computerUse.screenSignal',
+				'computerUse.smallScreenshots',
 				'computerUse.browserWindows',
 				'computerUse.foreground',
 				'computerUse.trail',

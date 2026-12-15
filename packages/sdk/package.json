@@ -136,6 +136,7 @@
 		"diff": "9.0.0",
 		"fast-formula-parser": "1.0.19",
 		"fast-png": "^8.0.0",
+		"jpeg-js": "0.4.4",
 		"minimatch": "^11.0.8",
 		"pdfjs-dist": "6.5.438",
 		"pica": "^10.0.3",

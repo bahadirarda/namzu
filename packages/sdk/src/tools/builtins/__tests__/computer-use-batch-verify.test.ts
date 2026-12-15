@@ -363,7 +363,7 @@ describe('a pixel click that shows nothing', () => {
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
 		const result = await run(tool, click)
 		expect(result.success).toBe(true)
-		expect(text(result)).toContain('No visible change')
+		expect(text(result)).toContain('Nothing on the screen changed after this click')
 		expect(result.data).toHaveProperty('noVisibleChange', true)
 	})
 
@@ -373,7 +373,7 @@ describe('a pixel click that shows nothing', () => {
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
 		fixture.shade = 120
 		const result = await run(tool, click)
-		expect(text(result)).not.toContain('No visible change')
+		expect(text(result)).not.toContain('Nothing on the screen changed after this click')
 		expect(result.data).not.toHaveProperty('noVisibleChange')
 	})
 })

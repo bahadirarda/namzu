@@ -3517,6 +3517,8 @@ export interface AgentSessionOptions {
 	 * model is given.
 	 */
 	readonly readComputerUseTimings?: () => boolean
+	/** The live value of `computerUse.smallScreenshots` (JPEG pictures for the model). Absent means on. */
+	readonly readComputerSmallScreenshots?: () => boolean
 	/** The live value of `computerUse.screenSignal` (the glow along the screen edge). Absent means on. */
 	readonly readComputerScreenSignal?: () => boolean
 	/**
@@ -4796,6 +4798,8 @@ export async function createAgentSession(
 				computerUseTool = createComputerUseTool(candidate, {
 					screenshotLimits: () => screenshotLimitsForModel(turnModel),
 					timings: () => options.readComputerUseTimings?.() !== false,
+					screenshotFormat: () =>
+						options.readComputerSmallScreenshots?.() === false ? 'png' : 'jpeg',
 					onTiming: async (record, context) => {
 						if (backend && !publishedSessions.has(context.sessionId) && options.onComputerBackend) {
 							publishedSessions.add(context.sessionId)

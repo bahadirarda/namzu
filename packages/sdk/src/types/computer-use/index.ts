@@ -555,6 +555,7 @@ export type ComputerUseTimingStage =
 	| 'verify_reads'
 	| 'settle_wait'
 	| 'foreground_gate'
+	| 'local_check'
 
 export type ComputerUseStageTimes = Partial<Record<ComputerUseTimingStage, number>>
 

@@ -388,6 +388,21 @@ describe("what each entry point gets from the person's settings", () => {
 		}
 	})
 
+	it('hands every host that mounts computer use the smaller-pictures switch, on unless the setting says off', () => {
+		for (const [name, host] of Object.entries(HOSTS)) {
+			if (host.isPal) continue
+			expect(
+				capabilityOptionsFromConfig({} as never, host).readComputerSmallScreenshots?.(),
+				name,
+			).toBe(true)
+			const off = { computerUse: { smallScreenshots: false } }
+			expect(
+				capabilityOptionsFromConfig(off as never, host).readComputerSmallScreenshots?.(),
+				name,
+			).toBe(false)
+		}
+	})
+
 	it('says why the code index default is not one of them', () => {
 		expect(CAPABILITY_DEFAULTS_NOT_UNIFIED.codeAnalysis).toMatch(/terminal/)
 	})

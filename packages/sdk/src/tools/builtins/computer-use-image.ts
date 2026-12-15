@@ -128,6 +128,29 @@ export function pngSize(data: Uint8Array): ImageSize {
 	return { width: view.getUint32(16), height: view.getUint32(20) }
 }
 
+/** Width and height from a JPEG's first frame header, without decoding it. */
+function jpegSize(data: Uint8Array): ImageSize {
+	let at = 2
+	while (at + 9 < data.length) {
+		if (data[at] !== 0xff) {
+			at += 1
+			continue
+		}
+		const marker = data[at + 1] as number
+		if (marker === 0xff) {
+			at += 1
+			continue
+		}
+		// Frame headers: SOF0-SOF15 except DHT (C4), JPG (C8) and DAC (CC).
+		if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+			const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+			return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) }
+		}
+		at += 2 + (((data[at + 2] as number) << 8) | (data[at + 3] as number))
+	}
+	throw new Error('computer_use: cannot read the size of a JPEG picture')
+}
+
 /** 8-bit RGBA pixels, row-major, no padding. */
 interface RgbaImage {
 	readonly width: number
@@ -137,17 +160,45 @@ interface RgbaImage {
 
 type FastPng = typeof import('fast-png')
 type PicaModule = typeof import('pica')
+type JpegJs = typeof import('jpeg-js')
 
-let codec: Promise<{ png: FastPng; resizer: InstanceType<PicaModule['Pica']> }> | undefined
+interface Codec {
+	readonly png: FastPng
+	readonly resizer: InstanceType<PicaModule['Pica']>
+	readonly jpeg: JpegJs
+}
 
-function loadCodec(): Promise<{ png: FastPng; resizer: InstanceType<PicaModule['Pica']> }> {
-	codec ??= Promise.all([import('fast-png'), import('pica')]).then(([png, picaModule]) => ({
-		png,
-		// No `ww`/`cib`: those are browser features (Web Workers,
-		// createImageBitmap). In Node pica resizes on the calling thread.
-		resizer: new picaModule.Pica({ features: ['js', 'wasm'] }),
-	}))
+let codec: Promise<Codec> | undefined
+
+function loadCodec(): Promise<Codec> {
+	codec ??= Promise.all([import('fast-png'), import('pica'), import('jpeg-js')]).then(
+		([png, picaModule, jpegModule]) => ({
+			png,
+			// No `ww`/`cib`: those are browser features (Web Workers,
+			// createImageBitmap). In Node pica resizes on the calling thread.
+			resizer: new picaModule.Pica({ features: ['js', 'wasm'] }),
+			// A CommonJS package: the namespace import carries it as `default`.
+			jpeg: ((jpegModule as { default?: JpegJs }).default ?? jpegModule) as JpegJs,
+		}),
+	)
 	return codec
+}
+
+/** How a picture sent to the model is encoded. */
+export type ScreenshotFormat = 'png' | 'jpeg'
+
+/** The JPEG quality of a picture sent to the model: text stays sharp. */
+export const JPEG_QUALITY = 80
+
+/** Width and height of the grey thumbnail two pictures are compared by. */
+export const THUMBNAIL_WIDTH = 96
+export const THUMBNAIL_HEIGHT = 60
+
+/** A picture shrunk to {@link THUMBNAIL_WIDTH} x {@link THUMBNAIL_HEIGHT} grey levels, row-major. */
+export type GrayThumbnail = Uint8Array
+
+function isJpeg(data: Uint8Array): boolean {
+	return data.length > 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
 }
 
 /** For each PNG channel count: where red, green, blue and alpha come from (-1: opaque). */
@@ -159,6 +210,11 @@ const CHANNEL_SOURCES: Readonly<Record<number, readonly [number, number, number,
 }
 
 async function decodeRgba(data: Uint8Array): Promise<RgbaImage> {
+	if (isJpeg(data)) {
+		const { jpeg } = await loadCodec()
+		const decoded = jpeg.decode(data, { useTArray: true, formatAsRGBA: true })
+		return { width: decoded.width, height: decoded.height, data: decoded.data as Uint8Array }
+	}
 	const { png } = await loadCodec()
 	const decoded = png.decode(data)
 	const { width, height } = decoded
@@ -220,6 +276,103 @@ async function encodePng(image: RgbaImage): Promise<Buffer> {
 	return Buffer.from(png.encode({ width, height, data: rgb, channels: 3, depth: 8 }))
 }
 
+async function encodeJpeg(image: RgbaImage): Promise<Buffer> {
+	const { jpeg } = await loadCodec()
+	// A desktop capture is opaque; the encoder ignores alpha.
+	const encoded = jpeg.encode(
+		{ width: image.width, height: image.height, data: image.data },
+		JPEG_QUALITY,
+	)
+	return Buffer.from(encoded.data)
+}
+
+/**
+ * The bytes of `image` in `format`. `jpeg` is the smaller of a JPEG at {@link JPEG_QUALITY} and
+ * the PNG: a flat, already well-packed window can cost more as a JPEG, and a picture that is
+ * larger than it was is never what a lighter format is for. `png` (the capture's own, when the
+ * host's bytes already are the picture) is passed in to save encoding it again.
+ */
+async function encodeAs(
+	format: ScreenshotFormat,
+	image: RgbaImage,
+	png?: Buffer,
+): Promise<Pick<FittedImage, 'data' | 'mediaType'>> {
+	if (format === 'png') return { data: png ?? (await encodePng(image)), mediaType: 'image/png' }
+	const jpeg = await encodeJpeg(image)
+	const lossless = png ?? (await encodePng(image))
+	return jpeg.length < lossless.length
+		? { data: jpeg, mediaType: 'image/jpeg' }
+		: { data: lossless, mediaType: 'image/png' }
+}
+
+/** Box-average `image` down to the comparison thumbnail, in BT.601 grey. */
+function thumbnailOfRgba(image: RgbaImage): GrayThumbnail {
+	const out = new Uint8Array(THUMBNAIL_WIDTH * THUMBNAIL_HEIGHT)
+	const { width, height, data } = image
+	for (let ty = 0; ty < THUMBNAIL_HEIGHT; ty += 1) {
+		const y0 = Math.floor((ty * height) / THUMBNAIL_HEIGHT)
+		const y1 = Math.max(y0 + 1, Math.floor(((ty + 1) * height) / THUMBNAIL_HEIGHT))
+		for (let tx = 0; tx < THUMBNAIL_WIDTH; tx += 1) {
+			const x0 = Math.floor((tx * width) / THUMBNAIL_WIDTH)
+			const x1 = Math.max(x0 + 1, Math.floor(((tx + 1) * width) / THUMBNAIL_WIDTH))
+			let sum = 0
+			let count = 0
+			// A sparse sample inside the cell keeps a 4K capture cheap.
+			const stepY = Math.max(1, Math.floor((y1 - y0) / 6))
+			const stepX = Math.max(1, Math.floor((x1 - x0) / 6))
+			for (let y = y0; y < y1 && y < height; y += stepY) {
+				for (let x = x0; x < x1 && x < width; x += stepX) {
+					const i = (y * width + x) * 4
+					sum +=
+						0.299 * (data[i] as number) +
+						0.587 * (data[i + 1] as number) +
+						0.114 * (data[i + 2] as number)
+					count += 1
+				}
+			}
+			out[ty * THUMBNAIL_WIDTH + tx] = count > 0 ? Math.round(sum / count) : 0
+		}
+	}
+	return out
+}
+
+/** The comparison thumbnail of any PNG or JPEG picture. */
+export async function thumbnailOf(data: Uint8Array): Promise<GrayThumbnail> {
+	return thumbnailOfRgba(await decodeRgba(data))
+}
+
+/** How two thumbnails differ; see {@link compareThumbnails}. */
+export interface ThumbnailDifference {
+	/** Mean absolute grey difference, 0 to 255. */
+	readonly mean: number
+	/** Cells that moved by at least {@link CHANGED_CELL_LEVELS} grey levels. */
+	readonly changedCells: number
+	/** Whether the two pictures show the same screen, noise allowed. */
+	readonly same: boolean
+}
+
+/**
+ * A cell that moved this far is a real change: a cursor blink or a clock
+ * digit stays under it, a toggled checkbox, an opened menu or one typed
+ * character does not.
+ */
+export const CHANGED_CELL_LEVELS = 20
+/** The mean difference under which scattered small changes are noise. */
+const NOISE_MEAN_LEVELS = 1
+
+export function compareThumbnails(a: GrayThumbnail, b: GrayThumbnail): ThumbnailDifference {
+	if (a.length !== b.length) return { mean: 255, changedCells: a.length, same: false }
+	let total = 0
+	let changedCells = 0
+	for (let i = 0; i < a.length; i += 1) {
+		const d = Math.abs((a[i] as number) - (b[i] as number))
+		total += d
+		if (d >= CHANGED_CELL_LEVELS) changedCells += 1
+	}
+	const mean = total / a.length
+	return { mean, changedCells, same: changedCells === 0 && mean < NOISE_MEAN_LEVELS }
+}
+
 async function resizeRgba(image: RgbaImage, target: ImageSize): Promise<RgbaImage> {
 	if (target.width === image.width && target.height === image.height) return image
 	const { resizer } = await loadCodec()
@@ -249,6 +402,10 @@ function cropRgba(
 /** A PNG ready for the model, and the size it was made from. */
 export interface FittedImage {
 	readonly data: Buffer
+	/** What `data` is: a PNG unless the JPEG format was asked for. */
+	readonly mediaType: 'image/png' | 'image/jpeg'
+	/** The grey thumbnail, when making the picture produced it for free. */
+	readonly thumbnail?: GrayThumbnail
 	readonly width: number
 	readonly height: number
 	readonly sourceWidth: number
@@ -256,21 +413,45 @@ export interface FittedImage {
 }
 
 /**
- * Fit a PNG capture to `limits`. A capture that already fits is returned
- * byte for byte, without being decoded.
+ * Fit a PNG capture to `limits`. In the PNG format (the default), a capture
+ * that already fits is returned byte for byte, without being decoded. In the
+ * JPEG format every capture is decoded once, fitted and encoded at
+ * {@link JPEG_QUALITY}, and the comparison thumbnail comes with it.
  */
-export async function fitPng(data: Buffer, limits: ScreenshotLimits): Promise<FittedImage> {
-	const source = pngSize(data)
+export async function fitPng(
+	data: Buffer,
+	limits: ScreenshotLimits,
+	format: ScreenshotFormat = 'png',
+): Promise<FittedImage> {
+	const source = isJpeg(data) ? jpegSize(data) : pngSize(data)
 	const target = screenshotTargetSize(source.width, source.height, limits)
-	if (target.width === source.width && target.height === source.height)
-		return { data, ...target, sourceWidth: source.width, sourceHeight: source.height }
+	const sizes = { sourceWidth: source.width, sourceHeight: source.height }
+	const unchanged = target.width === source.width && target.height === source.height
+	if (format === 'jpeg') {
+		try {
+			const resized = await resizeRgba(await decodeRgba(data), target)
+			// The capture's own PNG stands in when nothing was resized: no second encode to compare.
+			const sameAsSource = !isJpeg(data) && unchanged
+			return {
+				...(await encodeAs('jpeg', resized, sameAsSource ? data : undefined)),
+				thumbnail: thumbnailOfRgba(resized),
+				width: resized.width,
+				height: resized.height,
+				...sizes,
+			}
+		} catch (error) {
+			// A lighter picture is a nicety: a capture the codec cannot read goes the way it always
+			// went, and only fails if it cannot be fitted at all.
+			if (isJpeg(data) || !unchanged) throw error
+		}
+	}
+	if (!isJpeg(data) && unchanged) return { data, mediaType: 'image/png', ...target, ...sizes }
 	const resized = await resizeRgba(await decodeRgba(data), target)
 	return {
-		data: await encodePng(resized),
+		...(await encodeAs('png', resized)),
 		width: resized.width,
 		height: resized.height,
-		sourceWidth: source.width,
-		sourceHeight: source.height,
+		...sizes,
 	}
 }
 
@@ -283,13 +464,14 @@ export async function cropAndFitPng(
 	data: Buffer,
 	rect: { x: number; y: number; width: number; height: number },
 	limits: ScreenshotLimits,
+	format: ScreenshotFormat = 'png',
 ): Promise<FittedImage> {
 	const decoded = await decodeRgba(data)
 	const piece = cropRgba(decoded, rect)
 	const target = screenshotTargetSize(piece.width, piece.height, limits)
 	const resized = await resizeRgba(piece, target)
 	return {
-		data: await encodePng(resized),
+		...(await encodeAs(format, resized)),
 		width: resized.width,
 		height: resized.height,
 		sourceWidth: piece.width,

@@ -2141,11 +2141,13 @@ export type {
 	ComputerUseAdvisor,
 	ComputerUseAdvisorCandidate,
 	ComputerUseAdvisorRequest,
+	ComputerUseLocalCheck,
 	ComputerUseObservation,
 	ComputerUseTool,
 	ComputerUseToolOptions,
 	ComputerUseTimingRecord,
 	ImageSize,
+	ScreenshotFormat,
 	ScreenshotLimits,
 } from './tools/builtins/computer-use.js'
 export type { Project } from './types/project/entity.js'

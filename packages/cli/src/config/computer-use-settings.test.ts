@@ -323,3 +323,24 @@ describe('computerUse.trail', () => {
 		).toBe('off')
 	})
 })
+
+describe('computerUse.smallScreenshots', () => {
+	it('is absent when no file says anything', () => {
+		expect(load(layout({})).computerUse?.smallScreenshots).toBeUndefined()
+	})
+
+	it('turns the smaller pictures off from the user file, and a project file may set it too', () => {
+		expect(
+			load(layout({ user: { computerUse: { smallScreenshots: false } } })).computerUse
+				?.smallScreenshots,
+		).toBe(false)
+		expect(
+			load(layout({ project: { computerUse: { smallScreenshots: false } } })).computerUse
+				?.smallScreenshots,
+		).toBe(false)
+	})
+
+	it('rejects a value that is not true or false', () => {
+		expect(() => load(layout({ user: { computerUse: { smallScreenshots: 'png' } } }))).toThrow()
+	})
+})

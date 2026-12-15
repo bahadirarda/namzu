@@ -44,11 +44,15 @@ import {
 } from './computer-use-coordinates.js'
 import {
 	type FittedImage,
+	type GrayThumbnail,
 	STANDARD_SCREENSHOT_LIMITS,
+	type ScreenshotFormat,
 	type ScreenshotLimits,
+	compareThumbnails,
 	cropAndFitPng,
 	fitPng,
 	pngSize,
+	thumbnailOf,
 } from './computer-use-image.js'
 import { coerceWindowId, windowKey } from './computer-use-window-id.js'
 
@@ -57,13 +61,16 @@ export {
 	STANDARD_SCREENSHOT_LIMITS,
 	screenshotTargetSize,
 } from './computer-use-image.js'
-export type { ImageSize, ScreenshotLimits } from './computer-use-image.js'
+export type { ImageSize, ScreenshotFormat, ScreenshotLimits } from './computer-use-image.js'
 
 export { screenshotLimitsForModel } from './computer-use-image.js'
 
 export const COMPUTER_USE_TOOL_NAME = 'computer_use' as const
 
 const DEFAULT_SETTLE_MS = 500
+/** What the model's pictures are encoded as unless the host says `png`. */
+export const DEFAULT_SCREENSHOT_FORMAT: ScreenshotFormat = 'jpeg'
+const DEFAULT_LOCAL_CHECK_RECENT_MS = 5_000
 const DEFAULT_MAX_BATCH_ACTIONS = 20
 const DEFAULT_MAX_WAIT_MS = 10_000
 const DEFAULT_WAIT_FOR_MS = 10_000
@@ -118,8 +125,8 @@ export interface ComputerUseUsage {
 
 /** Steps after which a batch may end with the window's controls instead of a picture. */
 const TREE_ENDING_STEPS: ReadonlySet<string> = new Set(['ui_act', 'ui_do', 'type_text', 'key'])
-/** Steps that aim at a pixel of a screenshot. */
-const PIXEL_STEPS: ReadonlySet<string> = new Set(['mouse_click', 'mouse_drag', 'scroll'])
+/** Steps after which the screen is compared with how it looked before (see `localCheck`). */
+const CHECKED_STEPS: ReadonlySet<string> = new Set(['mouse_click', 'mouse_drag', 'scroll', 'key'])
 /** The most of a ui_snapshot the model is shown, in characters (about 7 000 tokens). */
 const MAX_UI_SNAPSHOT_CHARS = 24_000
 /** The refs of earlier snapshots the tool still resolves for the host. */
@@ -189,6 +196,22 @@ export interface ComputerUseTimingRecord {
 		readonly elapsedMs: number
 		readonly stages: ComputerUseStageTimes
 	}[]
+	/** What the local change check measured after a pixel action, one entry per checked call. */
+	readonly checks?: readonly ComputerUseLocalCheck[]
+}
+
+/** The local before/after comparison of one pixel action; see `localCheck`. */
+export interface ComputerUseLocalCheck {
+	/** Mean absolute grey difference of the two thumbnails, 0 to 255. */
+	readonly score: number
+	/** Thumbnail cells that moved by a clear amount. */
+	readonly changedCells: number
+	/** Whether the screen looked the same before and after. */
+	readonly unchanged: boolean
+	/** Whether the before picture was the last one the model saw or a fresh capture. */
+	readonly before: 'frame' | 'fresh'
+	/** What the check itself cost, in milliseconds. */
+	readonly ms: number
 }
 
 function timingTail(
@@ -210,6 +233,7 @@ function timingTail(
 		list_windows: 'windows',
 		input_delivery: 'input',
 		foreground_gate: 'foreground',
+		local_check: 'check',
 	} satisfies Record<ComputerUseTimingStage, string>
 	const detail = (Object.keys(totals) as ComputerUseTimingStage[])
 		.sort((a, b) => (totals[b] ?? 0) - (totals[a] ?? 0))
@@ -258,6 +282,24 @@ export interface ComputerUseToolOptions {
 	 * action, which is what this exists to remove.
 	 */
 	readonly screenshotAfterActions?: boolean
+	/**
+	 * How the pictures sent to the model are encoded. Default `jpeg`: a JPEG at quality 80 when
+	 * that is smaller than the PNG (pages with images and gradients), the PNG when it is not (flat,
+	 * well-packed windows). `png` always sends the lossless picture. A function is asked before
+	 * every capture. Zoom pictures follow it.
+	 */
+	readonly screenshotFormat?: ScreenshotFormat | (() => ScreenshotFormat)
+	/**
+	 * After a click, drag, scroll or key press whose result carries a new picture, compare small
+	 * grey thumbnails of the screen before and after and say so in plain words when nothing
+	 * changed. Default true.
+	 */
+	readonly localCheck?: boolean
+	/**
+	 * How old, in milliseconds, the last picture may be to count as the "before" of the local
+	 * check; an older one is replaced by a fresh capture taken just before the action. Default 5000.
+	 */
+	readonly localCheckRecentMs?: number
 	/** Most actions one `batch` may carry. Default 20. */
 	readonly maxBatchActions?: number
 	/** Longest single `wait`, in milliseconds. Default 10 000. */
@@ -1556,6 +1598,9 @@ interface ResolvedSettings {
 	readonly limits: () => ScreenshotLimits
 	readonly settleMs: number
 	readonly screenshotAfterActions: boolean
+	readonly screenshotFormat: () => ScreenshotFormat
+	readonly localCheck: boolean
+	readonly localCheckRecentMs: number
 	readonly maxBatchActions: number
 	readonly maxWaitMs: number
 }
@@ -1585,6 +1630,20 @@ function resolveSettings(options: ComputerUseToolOptions): ResolvedSettings {
 		limits: () => check(typeof source === 'function' ? source() : source),
 		settleMs: count(options.settleMs, DEFAULT_SETTLE_MS, 0, 'settleMs'),
 		screenshotAfterActions: options.screenshotAfterActions ?? true,
+		screenshotFormat: () => {
+			const format =
+				typeof options.screenshotFormat === 'function'
+					? options.screenshotFormat()
+					: options.screenshotFormat
+			return format === 'png' ? 'png' : DEFAULT_SCREENSHOT_FORMAT
+		},
+		localCheck: options.localCheck ?? true,
+		localCheckRecentMs: count(
+			options.localCheckRecentMs,
+			DEFAULT_LOCAL_CHECK_RECENT_MS,
+			0,
+			'localCheckRecentMs',
+		),
 		maxBatchActions: count(
 			options.maxBatchActions,
 			DEFAULT_MAX_BATCH_ACTIONS,
@@ -2107,6 +2166,7 @@ export function createComputerUseTool(
 	const timing = new AsyncLocalStorage<{
 		stages: ComputerUseStageTimes
 		steps: ComputerUseTimingRecord['steps'][number][]
+		checks: ComputerUseLocalCheck[]
 	}>()
 	const measure = async <T>(stage: ComputerUseTimingStage, run: () => Promise<T>): Promise<T> => {
 		const store = timing.getStore()
@@ -2124,7 +2184,7 @@ export function createComputerUseTool(
 		const stages: ComputerUseStageTimes = {}
 		const start = performance.now()
 		try {
-			return await timing.run({ stages, steps: store.steps }, run)
+			return await timing.run({ stages, steps: store.steps, checks: store.checks }, run)
 		} finally {
 			store.steps.push({ action, elapsedMs: performance.now() - start, stages })
 		}
@@ -2155,7 +2215,9 @@ export function createComputerUseTool(
 				marks ? { marks: true } : undefined,
 			)
 			usageCounts.windowScreenshots++
-			const image = await measure('capture_encode', () => fitPng(shot.data, settings.limits()))
+			const image = await measure('capture_encode', () =>
+				fitPng(shot.data, settings.limits(), settings.screenshotFormat()),
+			)
 			if (image.sourceWidth !== shot.width || image.sourceHeight !== shot.height)
 				throw new StepFailure(
 					'the window PNG dimensions changed during capture; take a new screenshot',
@@ -2173,7 +2235,9 @@ export function createComputerUseTool(
 		if (result.type !== 'screenshot')
 			throw new Error(`computer_use: the host answered a screenshot with "${result.type}"`)
 		const shot = result.result
-		const image = await measure('capture_encode', () => fitPng(shot.data, settings.limits()))
+		const image = await measure('capture_encode', () =>
+			fitPng(shot.data, settings.limits(), settings.screenshotFormat()),
+		)
 		const display = shot.display ?? assumedDisplay(image.sourceWidth, image.sourceHeight)
 		const frame = frames.record(image, display)
 		noteDigest(frame, image)
@@ -2218,12 +2282,55 @@ export function createComputerUseTool(
 
 	/** A fingerprint of each frame's picture, to tell a click that changed nothing from one that did. */
 	const frameDigest = new Map<string, string>()
+	/** What each recent frame looked like, as a grey thumbnail, and when it was taken. */
+	const frameLook = new Map<string, { at: number; image: FittedImage; thumbnail?: GrayThumbnail }>()
+	/** What each recent frame was encoded as, for the `mimeType` its result data names. */
+	const frameMime = new Map<string, FittedImage['mediaType']>()
 	const noteDigest = (frame: ScreenshotFrame, image: FittedImage): void => {
 		frameDigest.set(frame.id, createHash('sha1').update(image.data).digest('hex'))
+		frameMime.set(frame.id, image.mediaType)
+		frameLook.set(frame.id, {
+			at: Date.now(),
+			image,
+			...(image.thumbnail ? { thumbnail: image.thumbnail } : {}),
+		})
 		// Only the few newest are ever compared.
 		if (frameDigest.size > 16)
 			for (const key of [...frameDigest.keys()].slice(0, frameDigest.size - 16))
 				frameDigest.delete(key)
+		if (frameMime.size > 16)
+			for (const key of [...frameMime.keys()].slice(0, frameMime.size - 16)) frameMime.delete(key)
+		// A picture is only a few hundred kilobytes, but nobody compares more than the last few.
+		if (frameLook.size > 4)
+			for (const key of [...frameLook.keys()].slice(0, frameLook.size - 4)) frameLook.delete(key)
+	}
+
+	/**
+	 * The grey thumbnail of `frame` as the "before" of a local check: the picture the model saw
+	 * while it is recent, else a fresh capture of the same window or display, taken without
+	 * becoming a new frame (the model's coordinates keep meaning what they meant).
+	 */
+	const lookBefore = async (
+		frame: ScreenshotFrame,
+	): Promise<{ thumbnail: GrayThumbnail; source: 'frame' | 'fresh' } | undefined> => {
+		const known = frameLook.get(frame.id)
+		if (known && Date.now() - known.at <= settings.localCheckRecentMs) {
+			known.thumbnail ??= await thumbnailOf(known.image.data)
+			return { thumbnail: known.thumbnail, source: 'frame' }
+		}
+		let data: Uint8Array | undefined
+		if (frame.window) {
+			if (!windowCaptureAvailable(host, caps)) return undefined
+			const shot = await (host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
+				frame.window.window.id,
+				callSignal,
+			)
+			data = shot.data
+		} else if (hostActionAvailable(caps, 'screenshot')) {
+			const result = await host.execute({ type: 'screenshot' }, callSignal)
+			if (result.type === 'screenshot') data = result.result.data
+		}
+		return data ? { thumbnail: await thumbnailOf(data), source: 'fresh' } : undefined
 	}
 
 	const frameFor = (id: string | undefined): ScreenshotFrame => {
@@ -3212,7 +3319,7 @@ export function createComputerUseTool(
 					captureCoverage: frame.window.captureCoverage,
 				}
 			: { display: frame.display }),
-		mimeType: 'image/png' as const,
+		mimeType: frameMime.get(frame.id) ?? ('image/png' as const),
 		encoding: 'base64' as const,
 	})
 
@@ -3226,7 +3333,7 @@ export function createComputerUseTool(
 	const imageBlock = (image: FittedImage): ToolResultBlock => ({
 		type: 'image',
 		data: image.data.toString('base64'),
-		mediaType: 'image/png',
+		mediaType: image.mediaType,
 	})
 
 	// Said once, beside the first screenshot, where it is read: a model that
@@ -3335,10 +3442,17 @@ export function createComputerUseTool(
 		if (frame.window) {
 			if (!frame.window.data)
 				throw new StepFailure(`window screenshot ${frame.id} is stale; capture the window again`)
-			fitted = await cropAndFitPng(frame.window.data, rect, settings.limits())
+			fitted = await cropAndFitPng(
+				frame.window.data,
+				rect,
+				settings.limits(),
+				settings.screenshotFormat(),
+			)
 		} else if (caps.regionCapture === true && typeof host.captureRegion === 'function') {
 			const piece = await host.captureRegion(rect, callSignal)
-			fitted = await measure('capture_encode', () => fitPng(piece.data, settings.limits()))
+			fitted = await measure('capture_encode', () =>
+				fitPng(piece.data, settings.limits(), settings.screenshotFormat()),
+			)
 		} else {
 			const result = await host.execute({ type: 'screenshot' }, callSignal)
 			if (result.type !== 'screenshot')
@@ -3364,6 +3478,7 @@ export function createComputerUseTool(
 					height: Math.max(1, Math.min(size.height, Math.ceil((rect.y + rect.height) * sy)) - top),
 				},
 				settings.limits(),
+				settings.screenshotFormat(),
 			)
 		}
 		const detail = fitted.width / onImage.width
@@ -3378,7 +3493,7 @@ export function createComputerUseTool(
 					region: onImage,
 					width: fitted.width,
 					height: fitted.height,
-					mimeType: 'image/png',
+					mimeType: fitted.mediaType,
 					encoding: 'base64',
 				},
 			},
@@ -3481,6 +3596,16 @@ export function createComputerUseTool(
 		}
 
 		const signal = context?.abortSignal
+		// How the screen looked just before the first input, to tell afterwards whether it changed.
+		const beforeLook =
+			settings.localCheck &&
+			frameBefore !== undefined &&
+			planned.some((step) => CHECKED_STEPS.has(step.item.type))
+				? await measure('local_check', () => lookBefore(frameBefore)).catch((error) => {
+						if (callSignal?.aborted) throw error
+						return undefined
+					})
+				: undefined
 		const records: StepRecord[] = []
 		let changed = false
 		let failure: { index: number; error: string; unknown?: ComputerUseOutcomeUnknown } | undefined
@@ -3698,21 +3823,60 @@ export function createComputerUseTool(
 			windowClosed !== undefined
 				? `Window ${visibleWindowId(windowClosed)} is no longer open: the action closed it (or the application did). This is a result, not a failure of the tool; list_windows shows what is open now.${shot ? ' The display screenshot follows.' : ''}`
 				: undefined
-		// A pixel action after which the picture is identical to the one before it did nothing visible.
-		const pixelActed = executed.some((step) => PIXEL_STEPS.has(step.item.type))
-		const noVisibleChange =
-			pixelActed &&
+		// A click, drag, scroll or key press after which the screen looks the same did nothing visible.
+		const checkedSteps = executed.filter((step) => CHECKED_STEPS.has(step.item.type))
+		const sameScreen =
+			checkedSteps.length > 0 &&
 			shot !== undefined &&
 			frameShot === undefined &&
 			frameBefore !== undefined &&
 			shot.frame !== frameBefore &&
-			(frameBefore.window?.window.id ?? null) === (shot.frame.window?.window.id ?? null) &&
-			frameBefore.imageWidth === shot.frame.imageWidth &&
-			frameBefore.imageHeight === shot.frame.imageHeight &&
-			frameDigest.get(frameBefore.id) !== undefined &&
-			frameDigest.get(frameBefore.id) === frameDigest.get(shot.frame.id)
+			(frameBefore.window?.window.id ?? null) === (shot.frame.window?.window.id ?? null)
+		let noVisibleChange = false
+		if (sameScreen && shot !== undefined && frameBefore !== undefined) {
+			if (beforeLook) {
+				try {
+					const started = performance.now()
+					const afterThumbnail = shot.image.thumbnail ?? (await thumbnailOf(shot.image.data))
+					const difference = compareThumbnails(beforeLook.thumbnail, afterThumbnail)
+					const ms = performance.now() - started
+					const store = timing.getStore()
+					if (store) {
+						store.stages.local_check = (store.stages.local_check ?? 0) + ms
+						store.checks.push({
+							score: Math.round(difference.mean * 100) / 100,
+							changedCells: difference.changedCells,
+							unchanged: difference.same,
+							before: beforeLook.source,
+							ms: Math.round(ms * 10) / 10,
+						})
+					}
+					noVisibleChange = difference.same
+				} catch {
+					// A comparison that cannot be made says nothing; the pictures speak for themselves.
+				}
+			} else {
+				noVisibleChange =
+					frameBefore.imageWidth === shot.frame.imageWidth &&
+					frameBefore.imageHeight === shot.frame.imageHeight &&
+					frameDigest.get(frameBefore.id) !== undefined &&
+					frameDigest.get(frameBefore.id) === frameDigest.get(shot.frame.id)
+			}
+		}
+		const lastChecked = checkedSteps.at(-1)?.item
+		const noun = !single
+			? 'batch'
+			: lastChecked?.type === 'mouse_click'
+				? ((lastChecked as { count?: number }).count ?? 1) >= 2
+					? 'double click'
+					: 'click'
+				: lastChecked?.type === 'mouse_drag'
+					? 'drag'
+					: lastChecked?.type === 'scroll'
+						? 'scroll'
+						: 'key press'
 		const noChangeLine = noVisibleChange
-			? `No visible change: the screen looks the same after the settle wait as in ${frameBefore?.id}. The click may have landed without showing it, or it may have missed; check with a fresh look or a control by ref.`
+			? `Nothing on the screen changed after this ${noun}. It may have missed its target, or the window may have nothing to show for it; read the window's controls or look again before repeating it.`
 			: undefined
 
 		const summary = (record: StepRecord, index: number): string => {
@@ -4314,12 +4478,13 @@ export function createComputerUseTool(
 			if (!options.onTiming && (!show || !host.withTiming)) return execute()
 			const stages: ComputerUseStageTimes = {}
 			const steps: ComputerUseTimingRecord['steps'][number][] = []
+			const checks: ComputerUseLocalCheck[] = []
 			const start = performance.now()
 			let elapsedMs: number
 			let result: ToolResult
 			try {
 				result = await timing.run(
-					{ stages, steps },
+					{ stages, steps, checks },
 					() =>
 						host.withTiming?.((stage, ms) => {
 							const current = timing.getStore()?.stages
@@ -4336,6 +4501,7 @@ export function createComputerUseTool(
 							elapsedMs,
 							stages,
 							steps,
+							...(checks.length > 0 ? { checks } : {}),
 						},
 						context,
 					)
