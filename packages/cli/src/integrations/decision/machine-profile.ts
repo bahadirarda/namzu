@@ -141,7 +141,7 @@ async function detectOtherGpu(
 	}
 }
 
-async function defaultFreeBytes(folder: string): Promise<number> {
+export async function defaultFreeBytes(folder: string): Promise<number> {
 	// The data folder may not exist yet: ask the nearest folder above it that does.
 	let at = folder
 	for (let i = 0; i < 12; i += 1) {
@@ -218,6 +218,18 @@ export async function detectMachine(deps: MachineDeps = {}): Promise<MachineFact
 			: {}),
 		...(threads !== undefined ? { cpuThreads: threads } : {}),
 	}
+}
+
+/** Free disk now, in GB, or undefined when it cannot be read in time. Cheap, so it is read afresh. */
+export async function readFreeDiskGb(
+	deps: Pick<MachineDeps, 'freeBytes' | 'dataDir' | 'limitsMs'>,
+): Promise<number | undefined> {
+	if (deps.dataDir === undefined) return undefined
+	const limit = { ...PROBE_LIMITS_MS, ...deps.limitsMs }.disk
+	const bytes = await withLimit(limit, () =>
+		(deps.freeBytes ?? defaultFreeBytes)(deps.dataDir as string),
+	)
+	return bytes !== undefined && Number.isFinite(bytes) && bytes >= 0 ? roundGb(bytes) : undefined
 }
 
 /** The facts and the servers found, as the profile the recommendation reads. */

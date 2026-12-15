@@ -44,6 +44,7 @@ import {
 	detectMachine,
 	machineDataDir,
 	machineProfile,
+	readFreeDiskGb,
 } from '../integrations/decision/machine-profile.js'
 import { OPENROUTER_DECISION_URL } from '../integrations/decision/openrouter.js'
 import { defaultPointMode } from '../integrations/decision/points.js'
@@ -275,10 +276,11 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				dataDir: machineDataDir({ env }),
 				windowsGpuProbe: options.otherGpu,
 			}))
-	// This computer does not change while the app runs: read it once, and again only when a fuller
-	// read (with the other-card probe) is asked for after a cheap one.
+	// GPU, memory and threads do not change while the app runs: read once, and again only when a
+	// fuller read (with the other-card probe) is asked for after a cheap one. Free disk does change
+	// (a download fills it), so it is read afresh on every read when the default reader is in use.
 	let cached: { facts: Promise<MachineFacts | undefined>; otherGpu: boolean } | undefined
-	const machine = (otherGpu: boolean): Promise<MachineFacts | undefined> => {
+	const machine = async (otherGpu: boolean): Promise<MachineFacts | undefined> => {
 		if (!cached || (otherGpu && !cached.otherGpu)) {
 			const facts = detect({ otherGpu })
 			cached = { facts, otherGpu }
@@ -287,7 +289,14 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				if (cached?.facts === facts) cached = undefined
 			})
 		}
-		return cached.facts
+		const facts = await cached.facts
+		if (!facts || deps.machine) return facts
+		const freeDiskGb = await readFreeDiskGb({
+			...deps.machineDeps,
+			dataDir: machineDataDir({ env }),
+		})
+		const { freeDiskGb: _stale, ...rest } = facts
+		return freeDiskGb === undefined ? rest : { ...rest, freeDiskGb }
 	}
 	const test = deps.test ?? testDecisionConnection
 	const pull = deps.pull ?? pullOllamaModel

@@ -155,10 +155,26 @@ function make(over: Partial<OfferBridge> = {}, initial: DecisionModelView = view
 		emit: (event: DesktopEvent) => {
 			for (const listener of listeners) listener(event)
 		},
+		listenerCount: () => listeners.size,
 	}
 }
 
 describe('the offer', () => {
+	it('dispose removes the one listener, also in the middle of a download', async () => {
+		const gate = later<{ ok: boolean; name?: string; text: string }>()
+		const { controller, listenerCount } = make({ getDecisionModel: vi.fn(() => gate.promise) })
+		controller.attach()
+		controller.attach()
+		expect(listenerCount()).toBe(1)
+		await controller.consider()
+		await controller.yes()
+		void controller.confirm()
+		await Promise.resolve()
+		expect(listenerCount()).toBe(1)
+		controller.dispose()
+		expect(listenerCount()).toBe(0)
+	})
+
 	it('appears once, when the engine says it is due, and not before or twice', async () => {
 		const { controller, bridge } = make()
 		expect(controller.state.stage.kind).toBe('hidden')
@@ -208,7 +224,10 @@ describe('the offer', () => {
 
 	it('the second yes downloads with progress, then connects, tests and says it is ready', async () => {
 		const gate = later<{ ok: boolean; name?: string; text: string }>()
-		const { controller, bridge, emit } = make({ getDecisionModel: vi.fn(() => gate.promise) })
+		const { controller, bridge, emit, listenerCount } = make({
+			getDecisionModel: vi.fn(() => gate.promise),
+		})
+		controller.attach()
 		await controller.consider()
 		await controller.yes()
 		const done = controller.confirm()
@@ -225,6 +244,8 @@ describe('the offer', () => {
 			kind: 'working',
 			text: expect.stringContaining('40%'),
 		})
+		// One listener serves both the live computer-use events and the download progress.
+		expect(listenerCount()).toBe(1)
 		gate.resolve({ ok: true, name: 'kev:4b-q4_K_M', text: 'Downloaded Kev 4B (2.7 GB).' })
 		await done
 		expect(bridge.getDecisionModel).toHaveBeenCalledWith({

@@ -506,3 +506,32 @@ describe('reading this computer', () => {
 		)
 	})
 })
+
+describe('free disk is read afresh', () => {
+	it('advice after a download sees the new free disk, while the rest stays cached', async () => {
+		let free = 50 * 1024 ** 3
+		let threadReads = 0
+		const host = createDecisionMethods({
+			env: { ...process.env, NAMZU_HOME: home },
+			discover: async () => [],
+			machineDeps: {
+				platform: 'linux',
+				arch: 'x64',
+				wsl: false,
+				totalMemory: () => 32 * 1024 ** 3,
+				threads: () => {
+					threadReads += 1
+					return 8
+				},
+				run: async () => undefined,
+				freeBytes: async () => free,
+			},
+		})
+		const first = (await host['namzu/decision/read']({})) as { local: { machine: string } }
+		expect(first.local.machine).toContain('50 GB free disk')
+		free = 3 * 1024 ** 3
+		const second = (await host['namzu/decision/read']({})) as { local: { machine: string } }
+		expect(second.local.machine).toContain('3 GB free disk')
+		expect(threadReads).toBe(1)
+	})
+})

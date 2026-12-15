@@ -1,6 +1,7 @@
 import type {
 	DecisionModelTestResult,
 	DecisionOfferAnswer,
+	DecisionProgressView,
 } from '../shared/decision-model-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
 import { type OfferPlan, planOffer, resultLine } from './computer-use-decision-offer-model.js'
@@ -43,7 +44,9 @@ export class ComputerUseDecisionOfferController {
 	private open: string | undefined
 	private running = false
 	private downloading: string | undefined
-	private stopListening: (() => void) | undefined
+	/** The one event listener (`attach`) and, while a download runs, who gets its progress events. */
+	private stopWatching: (() => void) | undefined
+	private onProgress: ((event: DecisionProgressView) => void) | undefined
 
 	constructor(private readonly bridge: Partial<OfferBridge> | undefined) {}
 
@@ -68,6 +71,10 @@ export class ComputerUseDecisionOfferController {
 		this.live = true
 		this.stopWatching?.()
 		this.stopWatching = this.bridge?.onEvent?.((event) => {
+			if (event.kind === 'decision-progress') {
+				this.onProgress?.(event)
+				return
+			}
 			if (
 				event.kind !== 'computer-backend' &&
 				event.kind !== 'computer-step' &&
@@ -96,8 +103,6 @@ export class ComputerUseDecisionOfferController {
 			void this.consider()
 	}
 
-	private stopWatching: (() => void) | undefined
-
 	/** The page is gone: a download that runs stops with it. */
 	dispose(): void {
 		this.stopWatching?.()
@@ -105,7 +110,7 @@ export class ComputerUseDecisionOfferController {
 		if (this.downloading)
 			void this.bridge?.cancelDecisionModelGet?.(this.downloading)?.catch?.(() => {})
 		this.live = false
-		this.stopListening?.()
+		this.onProgress = undefined
 		this.listeners.clear()
 	}
 
@@ -189,8 +194,8 @@ export class ComputerUseDecisionOfferController {
 		const id = plan.model.id
 		this.downloading = id
 		this.set({ kind: 'working', text: downloadLine(plan.model.label) })
-		this.stopListening = this.bridge?.onEvent?.((event) => {
-			if (event.kind !== 'decision-progress' || event.id !== id) return
+		this.onProgress = (event) => {
+			if (event.id !== id) return
 			this.set({
 				kind: 'working',
 				text: downloadLine(plan.model.label, {
@@ -199,7 +204,7 @@ export class ComputerUseDecisionOfferController {
 					totalBytes: event.totalBytes,
 				}),
 			})
-		})
+		}
 		try {
 			const result = await get({ id, url: plan.url, confirmed: true })
 			if (!this.live) return
@@ -225,8 +230,7 @@ export class ComputerUseDecisionOfferController {
 			})
 		} finally {
 			this.downloading = undefined
-			this.stopListening?.()
-			this.stopListening = undefined
+			this.onProgress = undefined
 		}
 	}
 
