@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
 import { subagentParentFixture } from '../__fixtures__/parent.js'
-import { type ComputerOperatorHost, createSubagentRuntime } from '../runtime.js'
+import { type ComputerOperatorHost, PICTURE_WITHHELD, createSubagentRuntime } from '../runtime.js'
 
 /**
  * `computer_task`: the conversation model hands a screen task over in words, and a sub-session on
@@ -91,6 +91,8 @@ async function build(over: {
 	review?: (call: { name: string; input: unknown }) => 'approve_tools' | 'reject_tools'
 	/** The provider a selection gets, instead of the one scripted provider. */
 	providerFor?: (selection: { provider: string; model: string }) => MockLLMProvider
+	/** No review channel at all, as in a run with nobody to ask. */
+	noReviewHandler?: boolean
 }) {
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-screen-task-'))
 	workdirs.push(cwd)
@@ -135,7 +137,8 @@ async function build(over: {
 		buildProvider,
 		buildTools: (): readonly Toolset[] => [toolset('parent', [parentOnlyTool])],
 		authorizationGate: gate,
-		resolveResumeHandler: (turnId) => (turnId === TURN ? handler : undefined),
+		resolveResumeHandler: (turnId) =>
+			turnId === TURN && !over.noReviewHandler ? handler : undefined,
 		resolveReviewAllowedCalls: (turnId) => (turnId === TURN ? () => false : undefined),
 		...(over.host === null
 			? {}
@@ -341,6 +344,28 @@ describe('the picture that comes back with a screen task', () => {
 			expect(finalPicture).not.toHaveBeenCalled()
 			expect(result?.content).toBeUndefined()
 			expect(result?.output).toContain('I pressed Save')
+			expect(result?.output).toContain(PICTURE_WITHHELD)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('says in one sentence that no picture is attached when nobody can be asked', async () => {
+		const finalPicture = vi.fn(picture)
+		const { runtime, context } = await build({
+			host: { finalPicture },
+			noReviewHandler: true,
+			provider: new MockLLMProvider({ turns: [{ text: 'Done. The page is open.' }] }),
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.success).toBe(true)
+			expect(finalPicture).not.toHaveBeenCalled()
+			expect(result?.content).toBeUndefined()
+			expect(result?.output.split(PICTURE_WITHHELD)).toHaveLength(2)
 		} finally {
 			await runtime.close()
 		}
@@ -420,7 +445,8 @@ describe('a model this account cannot use', () => {
 
 	it('goes to the next model the host names when the first table id is refused, and still works', async () => {
 		const { refused, working, providerFor } = refusedThenWorking({
-			message: 'model: first-id not found',
+			message:
+				'anthropic (HTTP 404) — the provider rejected the request as invalid: model first-id not found',
 			status: 404,
 		})
 		const models: string[] = []
@@ -456,7 +482,7 @@ describe('a model this account cannot use', () => {
 
 	it('runs the task on the conversation model and says so once, in plain words, when nothing else is left', async () => {
 		const { providerFor } = refusedThenWorking({
-			message: 'permission denied for this model',
+			message: 'anthropic (HTTP 403) — the provider rejected the request credentials',
 			status: 403,
 		})
 		const notice =
@@ -480,6 +506,127 @@ describe('a model this account cannot use', () => {
 			expect(result?.output.split(notice)).toHaveLength(2)
 		} finally {
 			await runtime.close()
+		}
+	})
+
+	it('does not run the task again on a model that already failed, even when the host names it again', async () => {
+		const refused = new MockLLMProvider({
+			turns: [
+				{ error: { message: 'anthropic (HTTP 404) — model first-id not found', status: 404 } },
+			],
+		})
+		const onUnusable = vi.fn(async (selection: { provider: string; model: string }) => ({
+			next: selection,
+			notice: 'The model first-id could not be used.',
+		}))
+		const { runtime, context } = await build({
+			provider: refused,
+			host: {
+				model: async () => ({ provider: 'anthropic', model: 'first-id' }),
+				onUnusable,
+			},
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.success).toBe(false)
+			expect(refused.requests).toHaveLength(1)
+			expect(onUnusable).toHaveBeenCalledTimes(1)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('tries each model at most once, however long the host keeps naming new ones', async () => {
+		const providers = new Map<string, MockLLMProvider>()
+		const refusal = () =>
+			new MockLLMProvider({
+				turns: [{ error: { message: 'anthropic (HTTP 404) — model gone not found', status: 404 } }],
+			})
+		let n = 0
+		const onUnusable = vi.fn(async () => ({
+			next: { provider: 'anthropic', model: `m${++n % 2}` },
+		}))
+		const { runtime, context } = await build({
+			providerFor: (selection) => {
+				const known = providers.get(selection.model) ?? refusal()
+				providers.set(selection.model, known)
+				return known
+			},
+			host: { model: async () => ({ provider: 'anthropic', model: 'm0' }), onUnusable },
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.success).toBe(false)
+			for (const p of providers.values()) expect(p.requests).toHaveLength(1)
+			expect(providers.size).toBeLessThanOrEqual(2)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('hands the failure back instead of running the task again once the operator has acted on the screen', async () => {
+		const first = new MockLLMProvider({
+			turns: [
+				{
+					toolCalls: [
+						{ id: 'c1', name: 'computer_use', args: { type: 'mouse_click', target: 'Save' } },
+					],
+				},
+				{ error: { message: 'anthropic (HTTP 404) — model first-id not found', status: 404 } },
+			],
+		})
+		const second = new MockLLMProvider({ turns: [{ text: 'Done.' }] })
+		const calls: unknown[] = []
+		const onUnusable = vi.fn(async () => ({ next: { provider: 'anthropic', model: 'second-id' } }))
+		const { runtime, context } = await build({
+			calls,
+			providerFor: (selection) => (selection.model === 'first-id' ? first : second),
+			host: {
+				model: async () => ({ provider: 'anthropic', model: 'first-id' }),
+				onUnusable,
+			},
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(calls).toHaveLength(1)
+			expect(result?.success).toBe(false)
+			expect(second.requests).toHaveLength(0)
+			expect(onUnusable).not.toHaveBeenCalled()
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('does not treat a screen or tool failure that sounds like a refusal as an unusable model', async () => {
+		for (const message of [
+			'window not found',
+			'permission denied: cannot control this app',
+			'Please sign in to continue',
+		]) {
+			const onUnusable = vi.fn(async () => ({ next: undefined }))
+			const { runtime, context } = await build({
+				provider: new MockLLMProvider({ turns: [{ error: { message, status: 500 } }] }),
+				host: { onUnusable },
+			})
+			try {
+				const result = await runtime.computerTaskTool?.execute(
+					{ goal: 'g', done_when: 'd' },
+					context(),
+				)
+				expect(result?.success, message).toBe(false)
+				expect(onUnusable, message).not.toHaveBeenCalled()
+			} finally {
+				await runtime.close()
+			}
 		}
 	})
 

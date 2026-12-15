@@ -129,16 +129,52 @@ export function withFirstUseOffer<T extends ToolDefinition>(tool: T, offer: Fast
 	}
 }
 
+/** The words a provider client puts in front of what went wrong: `<provider> (HTTP 404) — ...`. */
+const PROVIDER_CLIENT_MESSAGE = /^[\w.-]+(?: \((?:HTTP )?(\d{3})\))? — (.*)$/su
+const PROVIDER_MODEL_CODES =
+	/^(?:model[_-]?(?:not[_-]?found|not[_-]?available|unavailable|not[_-]?supported)|invalid[_-]?model|unknown[_-]?model)$/iu
+const MODEL_NOT_FOUND_TEXT =
+	/\bmodel\b[^\n]{0,80}?(?:not found|does not exist|not available|not supported|no access|do(?:es)? not have access)/iu
+
 /**
- * Whether a failed operator run says its model cannot be used by this account: the model is not
- * found, or the account is not signed in or not allowed to use it. A wrong click, a tool error or a
- * network drop is none of these, and is left to the conversation model to judge.
+ * Whether a failed operator run says its model cannot be used by this account. Only what the model
+ * call itself reported counts: the provider error's HTTP status (401, 403, 404, but not a 403 for
+ * moderation) or its code, or the provider client's own message saying the model is not found. Text
+ * from a tool result or the screen ("window not found", "permission denied", "sign in") never does,
+ * and a wrong click, a tool error or a network drop is left to the conversation model to judge.
+ *
+ * `failure` is the error thrown by the model call when there is one; a finished run keeps only its
+ * message, which counts when it carries the provider client's own prefix.
  */
-export function modelUnusable(failure: string | undefined): boolean {
-	if (failure === undefined) return false
-	return /\b(?:401|403|404)\b|not[ _-]?found|no such model|does not exist|unknown model|model[^.]{0,40}(?:not (?:available|supported|enabled)|unavailable|retired|deprecated)|unauthori[sz]ed|forbidden|permission|not allowed|access (?:denied|to this model)|do(?:es)? not have access|invalid[ _-]?api[ _-]?key|authentication|not signed in|sign in|credential/iu.test(
-		failure,
-	)
+export function modelUnusable(failure: unknown): boolean {
+	if (failure === undefined || failure === null) return false
+	if (typeof failure === 'object') {
+		const record = failure as {
+			status?: unknown
+			statusCode?: unknown
+			providerCode?: unknown
+			code?: unknown
+			kind?: unknown
+			message?: unknown
+			cause?: unknown
+		}
+		if (record.kind === 'moderation' || record.kind === 'credits') return false
+		const status = typeof record.status === 'number' ? record.status : record.statusCode
+		if (status === 401 || status === 403 || status === 404) return true
+		for (const code of [record.providerCode, record.code])
+			if (typeof code === 'string' && PROVIDER_MODEL_CODES.test(code)) return true
+		if (typeof record.message === 'string' && record.message !== '' && failure instanceof Error)
+			return modelUnusable(record.message) || modelUnusable(record.cause)
+		return false
+	}
+	if (typeof failure !== 'string') return false
+	const match = PROVIDER_CLIENT_MESSAGE.exec(failure.trim())
+	if (!match) return false
+	const status = match[1] === undefined ? undefined : Number(match[1])
+	const detail = match[2] ?? ''
+	if (status === 401 || status === 403 || status === 404)
+		return !/flagged by moderation|no credit left/iu.test(detail)
+	return MODEL_NOT_FOUND_TEXT.test(detail)
 }
 
 /** The sentence said once to the person, in plain words, when the fast model could not be used. */

@@ -199,24 +199,39 @@ describe('the first screen call and its deadline', () => {
 })
 
 describe('a model the account cannot use', () => {
-	it('is told from a missing model, a refused sign-in or a missing permission, and not from other failures', () => {
-		for (const text of [
-			'model: claude-haiku-5-5 not found',
-			'404 The model `gpt-5.4-mini` does not exist or you do not have access to it',
-			'401 Unauthorized: invalid api key',
-			'403 Forbidden',
-			'permission denied for this model',
-			'You are not signed in',
+	it('is told from what the model call itself reported: a refusing status, a model code or the provider client message', () => {
+		for (const failure of [
+			'anthropic (HTTP 404) — the provider rejected the request as invalid: model claude-haiku-5-5 not found',
+			'anthropic (HTTP 401) — the provider rejected the request credentials',
+			'openai (HTTP 403) — the provider rejected the request credentials',
+			'openai — the provider rejected the request as invalid: the model `gpt-5.4-mini` does not exist or you do not have access to it',
+			Object.assign(new Error('x'), { status: 404 }),
+			Object.assign(new Error('x'), { statusCode: 401 }),
+			Object.assign(new Error('x'), { providerCode: 'model_not_found' }),
 		])
-			expect(modelUnusable(text), text).toBe(true)
-		for (const text of [
+			expect(modelUnusable(failure), String(failure)).toBe(true)
+	})
+
+	it('is not told from text a tool or the screen produced', () => {
+		for (const failure of [
 			undefined,
+			'window not found',
+			'permission denied',
+			'Operation not permitted: permission denied while clicking',
+			'Please sign in to continue',
+			'The page says: not signed in, credential required',
+			'the model is not found in the dropdown',
+			'404 page not found',
 			'the service had a problem',
 			'The request timed out',
 			'rate limit reached, retry later',
 			'The click did not land on the Save button',
+			'anthropic (HTTP 403) — the input was flagged by moderation',
+			'anthropic (HTTP 402) — the account has no credit left',
+			Object.assign(new Error('window not found'), { status: 500 }),
+			new Error('permission denied'),
 		])
-			expect(modelUnusable(text), String(text)).toBe(false)
+			expect(modelUnusable(failure), String(failure)).toBe(false)
 	})
 
 	it('is said in plain words, once, naming the model', () => {

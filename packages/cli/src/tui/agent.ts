@@ -5958,6 +5958,9 @@ export async function createAgentSession(
 							},
 							onUnusable: async (selection: { provider: string; model: string }) => {
 								const active = computerActive()
+								// The conversation's own model refused: nothing else is left, and no fast model is to blame.
+								if (selection.provider === active.providerId && selection.model === active.model)
+									return {}
 								refusedComputerModels.push({
 									providerId: selection.provider,
 									model: selection.model,

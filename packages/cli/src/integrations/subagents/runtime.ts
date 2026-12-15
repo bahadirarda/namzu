@@ -682,6 +682,18 @@ export interface ComputerOperatorHost {
 }
 
 /** The id of the operator's definition; it is not one of the types the `Agent` tool offers. */
+/** Added to a finished screen task's result when its closing picture was not taken. */
+export const PICTURE_WITHHELD =
+	'No picture of the screen is attached, because the screen was not shared.'
+
+/** Whether the operator's own conversation shows it ran a tool: after that, its task is not run again. */
+function operatorActed(messages: readonly unknown[] | undefined): boolean {
+	return (messages ?? []).some((message) => {
+		const m = message as { role?: string; toolCalls?: readonly unknown[] }
+		return m.role === 'tool' || (m.toolCalls?.length ?? 0) > 0
+	})
+}
+
 export const COMPUTER_OPERATOR_SUBAGENT = 'computer-operator'
 
 /** One agent a workflow script asked for, handed to the same delegation path the `Agent` tool uses. */
@@ -2818,7 +2830,10 @@ export async function createSubagentRuntime(
 					const brief = `Task: ${call.goal.trim()}\nDone when: ${call.done_when.trim()}`
 					const conversation = String(context.sessionId)
 					let notice: string | undefined
-					for (let attempt = 0; ; attempt++) {
+					// A model is tried once. A refusal moves the task on only to a model not tried yet, and
+					// never once the operator has acted on the screen: that action would run twice.
+					const tried = new Set<string>()
+					for (;;) {
 						const key = `${selection.provider}/${selection.model}`
 						const warm =
 							warmOperator?.key === key &&
@@ -2827,9 +2842,21 @@ export async function createSubagentRuntime(
 								? warmOperator
 								: undefined
 						if (warmOperator && !warm) warmOperator = undefined
+						tried.add(key)
+						const current = selection
 						const failure = (error: unknown): string | undefined => {
-							const text = error instanceof Error ? error.message : String(error)
-							return host.onUnusable && modelUnusable(text) ? text : undefined
+							if (!host.onUnusable || !modelUnusable(error)) return undefined
+							return error instanceof Error ? error.message : String(error)
+						}
+						// The next model, when the refusal may be answered by running the task again.
+						const nextModel = async (unusable: string): Promise<DelegatedModel | undefined> => {
+							if (!host.onUnusable) return undefined
+							warmOperator = undefined
+							const verdict = await host.onUnusable(current, unusable)
+							const next = verdict.next
+							if (!next || tried.has(`${next.provider}/${next.model}`)) return undefined
+							notice = verdict.notice ?? notice
+							return next
 						}
 						let launched: Awaited<ReturnType<typeof launchChild>>
 						try {
@@ -2849,12 +2876,10 @@ export async function createSubagentRuntime(
 							)
 						} catch (error) {
 							const unusable = failure(error)
-							if (unusable === undefined || !host.onUnusable || attempt >= 4) throw error
-							warmOperator = undefined
-							const verdict = await host.onUnusable(selection, unusable)
-							if (!verdict.next) throw error
-							notice = verdict.notice ?? notice
-							selection = verdict.next
+							if (unusable === undefined) throw error
+							const next = await nextModel(unusable)
+							if (!next) throw error
+							selection = next
 							continue
 						}
 						const { outcome } = launched
@@ -2862,12 +2887,10 @@ export async function createSubagentRuntime(
 						const turn = outcome.kind === 'yielded' ? undefined : outcome.handle.result
 						const ended = outcome.kind === 'yielded' ? undefined : agentTaskOutcome(outcome.handle)
 						const unusable = ended === 'failed' ? failure(turn?.lastError) : undefined
-						if (unusable !== undefined && host.onUnusable && attempt < 4) {
-							warmOperator = undefined
-							const verdict = await host.onUnusable(selection, unusable)
-							if (verdict.next) {
-								notice = verdict.notice ?? notice
-								selection = verdict.next
+						if (unusable !== undefined && !operatorActed(turn?.messages)) {
+							const next = await nextModel(unusable)
+							if (next) {
+								selection = next
 								continue
 							}
 						}
@@ -2909,20 +2932,25 @@ export async function createSubagentRuntime(
 							: done
 						// The picture is taken only for a task that finished and was not stopped, and only where the
 						// person's screen answer allows it.
-						const picture =
-							host.finalPicture &&
-							finished &&
-							!context.abortSignal.aborted &&
-							(await screenshotReviewed(context))
-								? await host.finalPicture(context).catch(() => undefined)
-								: undefined
+						const pictureWanted = host.finalPicture !== undefined && finished
+						const shareAllowed =
+							pictureWanted && !context.abortSignal.aborted
+								? await screenshotReviewed(context)
+								: false
+						const picture = shareAllowed
+							? await host.finalPicture?.(context).catch(() => undefined)
+							: undefined
+						// Said when the person's answer, or the lack of one, kept the picture back.
+						const output =
+							pictureWanted && !shareAllowed ? `${told.output}\n\n${PICTURE_WITHHELD}` : told.output
 						return {
 							...told,
+							output,
 							facts,
 							...(picture !== undefined
 								? {
 										content: [
-											{ type: 'text' as const, text: told.output },
+											{ type: 'text' as const, text: output },
 											...(typeof picture === 'string'
 												? [{ type: 'text' as const, text: picture }]
 												: picture),

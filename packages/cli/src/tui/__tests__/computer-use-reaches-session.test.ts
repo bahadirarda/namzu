@@ -243,7 +243,10 @@ vi.mock('../../integrations/subagents/runtime.js', () => ({
 							description: 'stub',
 							inputSchema: { type: 'object', properties: {} },
 							modelInputSchema: { type: 'object', properties: {}, additionalProperties: false },
-							execute: async () => ({ success: true, output: '' }),
+							execute: async () => {
+								taskRuns.push('computer_task ran')
+								return { success: true, output: '' }
+							},
 						},
 					}
 				: {}),
@@ -252,11 +255,13 @@ vi.mock('../../integrations/subagents/runtime.js', () => ({
 }))
 
 let workDir = ''
+const taskRuns: string[] = []
 const open: Array<{ close(): Promise<void> }> = []
 
 beforeEach(() => {
 	workDir = mkdtempSync(join(tmpdir(), 'namzu-computer-use-'))
 	queryToolNames = []
+	taskRuns.length = 0
 	queryTools = []
 	enforcedToolNames = []
 	querySystemPrompt = ''
@@ -977,17 +982,26 @@ describe('computer use on the fast model', () => {
 
 	it('asks before the first screen task is started, outside the deadline the tool has', async () => {
 		const session = await open_({ readComputerModel: () => 'claude-sonnet-5-5' })
-		let task: { timeoutMs?: number } | undefined
+		let task:
+			| { timeoutMs?: number; execute(input: never, context: never): Promise<unknown> }
+			| undefined
+		const events: string[] = []
 		queryHook.run = async (params) => {
 			task = params.toolsets
 				.flatMap((ts) => (ts as Toolset).tools())
 				.find((candidate) => candidate.name === 'computer_task')
+			await task?.execute({ goal: 'g', done_when: 'd' } as never, {} as never)
+			events.push(...taskRuns)
 		}
 		const questions: string[] = []
 		await turn(session, async (question?: unknown) => {
 			questions.push(String((question as { questionId?: string } | undefined)?.questionId ?? ''))
+			events.push('question answered')
 			return { kind: 'answer', selectedOptionIds: ['keep'] }
 		})
+		// The question was asked, and the tool ran only after its answer.
+		expect(questions).toHaveLength(1)
+		expect(events).toEqual(['question answered', 'computer_task ran'])
 		// The kernel holds the tool to no deadline of its own: the wrapper counts it from the answer.
 		expect(task?.timeoutMs).toBe(0)
 	})
