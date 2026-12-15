@@ -161,14 +161,17 @@ export function parseChoiceAnswer<const T extends string>(
 	if (typeof option !== 'string' || !offered.has(option)) {
 		throw new DecisionError('Decision answer did not choose an offered option')
 	}
-	const calibrated = listed.length > 0
+	// Calibrated only when the probabilities back the named option and add up to about 1.
+	const top = Math.max(0, ...listed.map(([, p]) => p))
+	const namedP = found.get(option as string) ?? 0
+	const calibrated = listed.length > 0 && namedP >= top && sumsToOne(listed.map(([, p]) => p))
 	const probabilities = Object.fromEntries(
-		options.map((o) => [o, calibrated ? (found.get(o) ?? 0) : o === option ? 1 : 0]),
+		options.map((o) => [o, listed.length > 0 ? (found.get(o) ?? 0) : o === option ? 1 : 0]),
 	) as Record<T, number>
 	return {
 		option: option as T,
 		probabilities,
-		...(isProbability(answer.confidence) ? { confidence: answer.confidence } : {}),
+		...(calibrated && isProbability(answer.confidence) ? { confidence: answer.confidence } : {}),
 		...(calibrated ? {} : { calibrated: false }),
 	}
 }
@@ -181,12 +184,13 @@ export function parseScoreAnswer(
 	// Probabilities may be keyed by level index or by level label.
 	const raw = probabilityMap(answer.probabilities)
 	const probabilities = levels.map((label, i) => raw.get(String(i)) ?? raw.get(label) ?? 0)
-	const calibrated = probabilities.some((p) => p > 0)
+	const anyListed = probabilities.some((p) => p > 0)
+	const calibrated = anyListed && sumsToOne(probabilities)
 	const given = typeof answer.score === 'number' ? answer.score : undefined
 	if (given !== undefined && !(given >= 0 && given <= levels.length - 1)) {
 		throw new DecisionError('Decision answer score was outside the offered scale')
 	}
-	if (!calibrated) {
+	if (!anyListed) {
 		if (given === undefined) throw new DecisionError('Decision answer carried no score')
 		const level = Math.round(given)
 		return {
@@ -207,8 +211,17 @@ export function parseScoreAnswer(
 		level,
 		probabilities,
 		score: given ?? mean,
-		...(isProbability(answer.confidence) ? { confidence: answer.confidence } : {}),
+		...(calibrated
+			? isProbability(answer.confidence)
+				? { confidence: answer.confidence }
+				: {}
+			: { calibrated: false as const }),
 	}
+}
+
+/** Probabilities of one question that add up to about 1 (a tenth either way). */
+function sumsToOne(values: readonly number[]): boolean {
+	return Math.abs(values.reduce((a, b) => a + b, 0) - 1) <= 0.1
 }
 
 /** The decision for one question out of the answer found for its name. */

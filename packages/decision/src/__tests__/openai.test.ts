@@ -218,6 +218,96 @@ describe('OpenAiDecisionModel failures', () => {
 		expect(calls.map((c) => c.body.model)).toEqual([OPENAI_ALTERNATE_MODEL, OPENAI_DOCS_MODEL])
 	})
 
+	it('never swaps a model id the person set', async () => {
+		const { calls, f } = fake(notFound)
+		await expect(
+			new OpenAiDecisionModel({ apiKey: KEY, model: 'my-ft-model', fetch: f }).yesno('s', 'i'),
+		).rejects.toMatchObject({ status: 404 })
+		expect(calls.map((c) => c.body.model)).toEqual(['my-ft-model'])
+	})
+
+	it('reports the id that worked through onModelChange', async () => {
+		const { f } = fake(notFound, ok([{ type: 'predicate', name: 'q0', probability: 0.3 }]))
+		const seen: string[] = []
+		await new OpenAiDecisionModel({
+			apiKey: KEY,
+			fetch: f,
+			onModelChange: (m) => seen.push(m),
+		}).yesno('s', 'i')
+		expect(seen).toEqual([OPENAI_ALTERNATE_MODEL])
+	})
+
+	it('waits after a 429 for the Retry-After seconds, then asks again', async () => {
+		let t = 1000
+		const calls: number[] = []
+		const f = (async () => {
+			calls.push(t)
+			return calls.length === 1
+				? new Response('{}', { status: 429, headers: { 'retry-after': '30' } })
+				: new Response(
+						JSON.stringify({ answers: [{ type: 'predicate', name: 'q0', probability: 0.4 }] }),
+					)
+		}) as unknown as typeof fetch
+		const model = new OpenAiDecisionModel({ apiKey: KEY, fetch: f, now: () => t })
+		await expect(model.yesno('s', 'i')).rejects.toMatchObject({ status: 429 })
+		t += 29_000
+		await expect(model.yesno('s', 'i')).rejects.toMatchObject({ code: 'cooldown' })
+		expect(calls).toHaveLength(1)
+		t += 2_000
+		expect(await model.yesno('s', 'i')).toEqual({ p: 0.4 })
+	})
+
+	it('waits five minutes after a 429 without Retry-After', async () => {
+		let t = 0
+		const { calls, f } = fake({ status: 429, json: {} })
+		const model = new OpenAiDecisionModel({ apiKey: KEY, fetch: f, now: () => t })
+		await model.yesno('s', 'i').catch(() => {})
+		t = 299_000
+		await model.yesno('s', 'i').catch(() => {})
+		expect(calls).toHaveLength(1)
+		t = 301_000
+		await model.yesno('s', 'i').catch(() => {})
+		expect(calls).toHaveLength(2)
+	})
+
+	it('stops after a 401 until the key changes', async () => {
+		let key = 'sk-one'
+		const { calls, f } = fake({ status: 401, json: {} })
+		const model = new OpenAiDecisionModel({ apiKey: () => key, fetch: f })
+		await model.yesno('s', 'i').catch(() => {})
+		await expect(model.yesno('s', 'i')).rejects.toMatchObject({ code: 'cooldown', status: 401 })
+		expect(calls).toHaveLength(1)
+		key = 'sk-two'
+		await model.yesno('s', 'i').catch(() => {})
+		expect(calls).toHaveLength(2)
+	})
+
+	it('keeps the answers of earlier chunks when a later chunk fails', async () => {
+		const total = OPENAI_MAX_QUESTIONS + 2
+		let n = 0
+		const f = (async (_u: string, init: RequestInit) => {
+			if (n++ === 1) return new Response('{}', { status: 500 })
+			const body = JSON.parse(String(init.body))
+			return new Response(
+				JSON.stringify({
+					answers: body.questions.map((q: any) => ({
+						type: 'predicate',
+						name: q.name,
+						probability: 0.5,
+					})),
+				}),
+			)
+		}) as unknown as typeof fetch
+		const err = await new OpenAiDecisionModel({ apiKey: KEY, fetch: f })
+			.decide(
+				's',
+				Array.from({ length: total }, () => ({ kind: 'yesno' as const, instructions: 'q' })),
+			)
+			.catch((e) => e)
+		expect(err).toBeInstanceOf(DecisionError)
+		expect(err.answered).toHaveLength(OPENAI_MAX_QUESTIONS)
+	})
+
 	it('asks only twice when both ids are not found', async () => {
 		const { calls, f } = fake(notFound)
 		await expect(
@@ -284,6 +374,40 @@ describe('OpenAiDecisionModel failures', () => {
 			.yesno('s', 'i')
 			.catch((e) => e)
 		expect(err).toMatchObject({ code: 'network' })
+	})
+})
+
+describe('OpenAI answer calibration', () => {
+	const choice = (answer: unknown) =>
+		new OpenAiDecisionModel({
+			apiKey: KEY,
+			fetch: fake(ok([{ type: 'choice', name: 'q0', ...(answer as object) }])).f,
+		}).choice('s', 'i', ['A', 'B'])
+
+	it('marks a choice uncalibrated when the named option is not the most probable', async () => {
+		expect(await choice({ choice: 'A', probabilities: { A: 0.1, B: 0.9 } })).toMatchObject({
+			calibrated: false,
+		})
+	})
+
+	it('marks a choice uncalibrated when the probabilities do not sum to about 1', async () => {
+		expect(await choice({ choice: 'A', probabilities: { A: 0.2 } })).toMatchObject({
+			calibrated: false,
+		})
+	})
+
+	it('keeps a consistent choice calibrated', async () => {
+		const r = await choice({ choice: 'A', probabilities: { A: 0.7, B: 0.3 } })
+		expect(r.calibrated).toBeUndefined()
+		expect(r.option).toBe('A')
+	})
+
+	it('marks a score uncalibrated when the probabilities do not sum to about 1', async () => {
+		const r = await new OpenAiDecisionModel({
+			apiKey: KEY,
+			fetch: fake(ok([{ type: 'score', name: 'q0', probabilities: { 0: 0.1, 1: 0.1 } }])).f,
+		}).score('s', 'i', ['lo', 'hi'])
+		expect(r.calibrated).toBe(false)
 	})
 })
 

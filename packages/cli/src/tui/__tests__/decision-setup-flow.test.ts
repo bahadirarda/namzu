@@ -152,6 +152,9 @@ describe('the fields', () => {
 describe('the OpenRouter path', () => {
 	it('is the first choice, then Azure, then the own server', () => {
 		expect(DECISION_KIND_VALUES).toEqual(['openrouter', 'openai', 'azure', 'http'])
+		expect(DECISION_KIND_OPTIONS.find((o) => o.label.startsWith('OpenAI'))?.description).toMatch(
+			/sent to OpenAI/u,
+		)
 		expect(DECISION_KIND_OPTIONS.map((o) => o.label)).toEqual([
 			'OpenRouter',
 			'OpenAI (your API key)',

@@ -36,11 +36,42 @@ export interface OpenAiDecisionConfig {
 	timeoutMs?: number
 	/** Injectable for tests; defaults to `globalThis.fetch`. */
 	fetch?: typeof fetch
+	/** The clock, in ms; injectable for tests. */
+	now?: () => number
+	/** Called once when the other known id answered, so a caller may save it. */
+	onModelChange?: (model: string) => void
+}
+
+/** Wait after a 429 that names no Retry-After: five minutes. */
+export const OPENAI_DEFAULT_COOLDOWN_MS = 5 * 60_000
+
+/** True for the two ids the driver may switch between; any other id is the person's own. */
+export function isKnownModel(model: string): boolean {
+	return model === OPENAI_DOCS_MODEL || model === OPENAI_ALTERNATE_MODEL
 }
 
 /** The other of the two known ids for the model. */
 export function alternateModel(model: string): string {
 	return model === OPENAI_DOCS_MODEL ? OPENAI_ALTERNATE_MODEL : OPENAI_DOCS_MODEL
+}
+
+/** A failure after some questions were already answered; `answered` holds those, in order. */
+export class OpenAiPartialError extends DecisionError {
+	constructor(
+		cause: DecisionError,
+		readonly answered: readonly OpenAiDecision[],
+	) {
+		super(cause.message, cause.status, cause.code)
+	}
+}
+
+/** The wait a Retry-After header asks for (seconds or an HTTP date), in ms, or undefined. */
+function retryAfterMs(value: string | null, now: number): number | undefined {
+	if (value === null) return undefined
+	const seconds = Number(value.trim())
+	if (value.trim() !== '' && Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
+	const date = Date.parse(value)
+	return Number.isNaN(date) ? undefined : Math.max(0, date - now)
 }
 
 /**
@@ -50,6 +81,10 @@ export function alternateModel(model: string): string {
 export class OpenAiDecisionModel implements DecisionModel {
 	private model: string
 	private fellBack = false
+	/** After a 429: no request before this time (ms). */
+	private coolUntil = 0
+	/** After a 401: no request while the key is still this one. */
+	private refusedKey: string | undefined
 
 	constructor(private readonly config: OpenAiDecisionConfig) {
 		this.model = config.model ?? OPENAI_DOCS_MODEL
@@ -107,10 +142,19 @@ export class OpenAiDecisionModel implements DecisionModel {
 		const out: OpenAiDecision[] = []
 		let first = 0
 		for (const chunk of splitQuestions(specs)) {
-			const answers = answersByName(await this.post(state, chunk, first, opts?.signal))
-			chunk.forEach((spec, i) => {
-				out.push(parseAnswer(spec, answers.get(questionName(first + i))))
-			})
+			try {
+				const answers = answersByName(await this.post(state, chunk, first, opts?.signal))
+				const parsed = chunk.map((spec, i) =>
+					parseAnswer(spec, answers.get(questionName(first + i))),
+				)
+				out.push(...parsed)
+			} catch (error) {
+				// Answers already paid for ride on the error, so a caller can keep them.
+				if (out.length > 0 && error instanceof DecisionError) {
+					throw new OpenAiPartialError(error, out)
+				}
+				throw error
+			}
 			first += chunk.length
 		}
 		return out
@@ -123,15 +167,23 @@ export class OpenAiDecisionModel implements DecisionModel {
 		first: number,
 		signal?: AbortSignal,
 	): Promise<unknown> {
+		const tried = this.model
 		try {
-			return await this.request(buildBody(this.model, state, chunk, first), signal)
+			return await this.request(buildBody(tried, state, chunk, first), signal)
 		} catch (error) {
-			if (this.fellBack || !isModelNotFound(error)) throw error
+			// A person's own id is never swapped for another one.
+			if (!isKnownModel(tried) || !isModelNotFound(error)) throw error
+			if (this.fellBack) {
+				// Another call already switched: use what it settled on, once.
+				if (this.model === tried) throw error
+				return await this.request(buildBody(this.model, state, chunk, first), signal)
+			}
 			this.fellBack = true
-			const next = alternateModel(this.model)
+			const next = alternateModel(tried)
 			const json = await this.request(buildBody(next, state, chunk, first), signal)
 			// Kept for the life of this model, so each later call goes straight to the id that works.
 			this.model = next
+			this.config.onModelChange?.(next)
 			return json
 		}
 	}
@@ -139,6 +191,21 @@ export class OpenAiDecisionModel implements DecisionModel {
 	private async request(body: unknown, caller?: AbortSignal): Promise<unknown> {
 		const key =
 			typeof this.config.apiKey === 'function' ? await this.config.apiKey() : this.config.apiKey
+		const now = this.config.now ?? Date.now
+		if (this.refusedKey !== undefined && this.refusedKey === key) {
+			throw new DecisionError(
+				'The OpenAI API key was refused; no request is sent until the key changes',
+				401,
+				'cooldown',
+			)
+		}
+		if (now() < this.coolUntil) {
+			throw new DecisionError(
+				'The OpenAI API rate limit was reached; waiting before the next request',
+				429,
+				'cooldown',
+			)
+		}
 		const timeoutMs = this.config.timeoutMs ?? OPENAI_DEFAULT_TIMEOUT_MS
 		const timer = new AbortController()
 		const handle = setTimeout(() => timer.abort(), timeoutMs)
@@ -165,6 +232,12 @@ export class OpenAiDecisionModel implements DecisionModel {
 				json = JSON.parse(text)
 			} catch {
 				json = undefined
+			}
+			if (res.status === 401) this.refusedKey = key
+			if (res.status === 429) {
+				this.coolUntil =
+					now() +
+					(retryAfterMs(res.headers.get('retry-after'), now()) ?? OPENAI_DEFAULT_COOLDOWN_MS)
 			}
 			if (!res.ok) throw httpError(res.status, json)
 			return json

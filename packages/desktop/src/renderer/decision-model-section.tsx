@@ -9,6 +9,7 @@ import {
 	DECISION_PLACE_LABELS,
 	DECISION_POINT_ROWS,
 	EMPTY_API_DRAFT,
+	OPENAI_PRIVACY_LINE,
 	apiDraftChange,
 	apiDraftProblem,
 	availablePlaces,
@@ -268,6 +269,7 @@ function ApiRows({ view, control }: { view: DecisionModelView; control: Decision
 							onChange={(model) => set({ model })}
 						/>
 					)}
+					{draft.kind === 'openai' && <p className="settings-note">{OPENAI_PRIVACY_LINE}</p>}
 					<TextField
 						label={
 							draft.kind === 'azure'

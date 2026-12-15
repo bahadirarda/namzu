@@ -11019,7 +11019,8 @@ function AppBody({
 				return
 			}
 			pushMessage('system', connectedNotice(result))
-			if (draft.kind === 'local') pushMessage('system', decisionPrivacyNote(saved.connection))
+			if (draft.kind === 'local' || draft.kind === 'openai')
+				pushMessage('system', decisionPrivacyNote(saved.connection))
 			pushMessage('system', connectedPointsNotice(block.points))
 			// The points start now; the decide tool joins the next conversation.
 			decisionPointsRef.current = createDecisionPoints({

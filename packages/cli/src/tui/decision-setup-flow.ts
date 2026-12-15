@@ -43,7 +43,7 @@ export const DECISION_KIND_OPTIONS: readonly ChoicePickerOption[] = [
 	{
 		label: 'OpenAI (your API key)',
 		description:
-			'Uses an OpenAI API key, not your ChatGPT plan. Reuses the key Namzu already has, if any.',
+			'Uses an OpenAI API key, not your ChatGPT plan. Short excerpts of a turn are sent to OpenAI. Reuses the key Namzu already has, if any.',
 	},
 	{ label: 'Azure AI Foundry', description: 'Paste the Keys and Endpoint text from the portal.' },
 	{ label: 'My own server (HTTP)', description: 'An address, and a key if it wants one.' },

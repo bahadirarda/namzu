@@ -262,6 +262,9 @@ export function decisionPrivacyNote(conn: SavedConnection): string {
 	if (conn.provider === 'local' && isThisComputer(conn.url)) {
 		return 'The decision model runs on this computer: nothing leaves it.'
 	}
+	if (conn.provider === 'openai') {
+		return 'The decision model sees short excerpts of a turn, sent to OpenAI with your API key.'
+	}
 	return 'The decision model sees short excerpts of a turn, sent to the address you connected.'
 }
 

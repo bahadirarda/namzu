@@ -1608,7 +1608,7 @@ export type DecisionConfig =
 	| {
 			readonly points?: DecisionPointsConfig
 			readonly provider: 'openai'
-			/** The model id at the OpenAI Decisions API. Unset: the service's own decision model. */
+			/** The model id at the OpenAI Decisions API. Unset: `gpt-6-luna`, and if the service does not know that id, `gpt-5.6-luna` is tried once. A model id you set is used as written and never swapped. */
 			readonly model?: string
 			/**
 			 * Environment variable holding the OpenAI API key. Unset: `OPENAI_API_KEY`, then the key

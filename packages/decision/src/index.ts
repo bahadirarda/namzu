@@ -24,6 +24,9 @@ export { type AzureFoundryConfig, AzureFoundryDecisionModel } from './drivers/az
 export { type HttpDecisionConfig, HttpDecisionModel } from './drivers/http.js'
 export {
 	alternateModel,
+	isKnownModel,
+	OPENAI_DEFAULT_COOLDOWN_MS,
+	OpenAiPartialError,
 	OPENAI_ALTERNATE_MODEL,
 	OPENAI_DEFAULT_BASE_URL,
 	OPENAI_DEFAULT_TIMEOUT_MS,

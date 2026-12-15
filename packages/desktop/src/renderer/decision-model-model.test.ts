@@ -5,6 +5,7 @@ import {
 	API_KIND_LABELS,
 	DECISION_POINT_ROWS,
 	EMPTY_API_DRAFT,
+	OPENAI_PRIVACY_LINE,
 	apiDraftChange,
 	apiDraftProblem,
 	availablePlaces,
@@ -74,6 +75,10 @@ describe('the places', () => {
 	it('offer On this computer only when the engine declared it can run a model there', () => {
 		expect(availablePlaces(view())).toEqual(['api', 'off'])
 		expect(availablePlaces(view({ local }))).toEqual(['api', 'local', 'off'])
+	})
+
+	it('says the OpenAI option sends excerpts to OpenAI', () => {
+		expect(OPENAI_PRIVACY_LINE).toMatch(/sent to OpenAI/u)
 	})
 
 	it('say where questions go, in plain words', () => {

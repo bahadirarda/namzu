@@ -185,6 +185,10 @@ export function privacyLine(place: DecisionPlace): string {
 	return 'Short excerpts of a conversation are sent to the service you connect. Nothing is sent until you connect one.'
 }
 
+/** The line shown when the OpenAI option is chosen: the excerpts leave this computer for OpenAI. */
+export const OPENAI_PRIVACY_LINE =
+	'Short excerpts of a turn are sent to OpenAI, using your API key.'
+
 /** The line under a model that is downloading: how far, when the engine has said. */
 export function downloadLine(
 	label: string,

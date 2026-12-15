@@ -221,6 +221,10 @@ describe('connecting a local decision model', () => {
 		expect(draftToConnection({ kind: 'local', url: 'http://127.0.0.1:1' })).toBeUndefined()
 	})
 
+	it('says the excerpts go to OpenAI for an OpenAI connection', () => {
+		expect(decisionPrivacyNote({ provider: 'openai' } as never)).toMatch(/sent to OpenAI/u)
+	})
+
 	it('says nothing leaves the computer for a local address, and not for another one', () => {
 		const here = decisionPrivacyNote({
 			provider: 'local',
