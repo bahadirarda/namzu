@@ -178,6 +178,7 @@ import {
 	createClipboardCopier,
 	describeCopy,
 } from '../integrations/clipboard/copy.js'
+import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
 	connectedPointsNotice,
 	connectionToBlock,
@@ -11327,6 +11328,8 @@ function AppBody({
 			})
 		)
 			return
+		// One setup prompt per session: the fast-model suggestion, if shown, took it.
+		if (!claimSetupPrompt(scopeRef.current?.sessionId, 'decision-offer')) return
 		pushMessage('system', COMPUTER_USE_OFFER_NOTICE)
 		decisionRecordRef.current = 'computer-use'
 		setSelectedChoice(0)

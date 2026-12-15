@@ -11,6 +11,11 @@ import {
 	modelUnusable,
 	withFirstUseOffer,
 } from '../operator.js'
+import {
+	claimSetupPrompt,
+	resetSetupPromptClaims,
+	setupPromptTakenByOther,
+} from '../setup-prompt.js'
 
 const target = { providerId: 'anthropic', model: 'claude-haiku-5-5' }
 
@@ -293,5 +298,50 @@ describe('what the person agreed to for the screen', () => {
 		fresh.add('operator-2')
 		expect(fresh.has('conversation-2')).toBe(true)
 		expect(fresh.has('operator-2')).toBe(true)
+	})
+})
+
+describe('one computer-use setup prompt per session', () => {
+	it('the fast-model suggestion shown first keeps the decision offer out of that session', async () => {
+		resetSetupPromptClaims()
+		const { deps: d, asked } = deps({ claim: () => claimSetupPrompt('s1', 'fast-model') })
+		await createFastModelOffer(d).offer()
+		expect(asked).toHaveLength(1)
+		expect(claimSetupPrompt('s1', 'decision-offer')).toBe(false)
+		expect(claimSetupPrompt('s2', 'decision-offer')).toBe(true)
+	})
+
+	it('the decision offer shown first makes the suggestion wait, without spending it', async () => {
+		resetSetupPromptClaims()
+		expect(claimSetupPrompt('s1', 'decision-offer')).toBe(true)
+		const { deps: d, asked } = deps({ claim: () => claimSetupPrompt('s1', 'fast-model') })
+		const offer = createFastModelOffer(d)
+		await offer.offer()
+		await offer.offer()
+		expect(asked).toHaveLength(0)
+		// A later session asks.
+		const next = deps({ claim: () => claimSetupPrompt('s2', 'fast-model') })
+		await createFastModelOffer(next.deps).offer()
+		expect(next.asked).toHaveLength(1)
+	})
+
+	it('a session where neither is due claims nothing, and both stay free', async () => {
+		resetSetupPromptClaims()
+		const { deps: d, asked } = deps({
+			suggestion: () => undefined,
+			claim: () => claimSetupPrompt('s1', 'fast-model'),
+		})
+		await createFastModelOffer(d).offer()
+		expect(asked).toHaveLength(0)
+		expect(setupPromptTakenByOther('s1', 'decision-offer')).toBe(false)
+		expect(claimSetupPrompt('s1', 'decision-offer')).toBe(true)
+		resetSetupPromptClaims()
+	})
+
+	it('a repeat of the same kind is allowed', () => {
+		resetSetupPromptClaims()
+		expect(claimSetupPrompt('s1', 'decision-offer')).toBe(true)
+		expect(claimSetupPrompt('s1', 'decision-offer')).toBe(true)
+		resetSetupPromptClaims()
 	})
 })

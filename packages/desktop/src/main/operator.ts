@@ -2606,10 +2606,18 @@ export class Operator {
 	 * Whether the offer at the first computer-use step is due. Null where the engine predates it, so
 	 * the app asks nothing; it is due once, and again a day after Not now.
 	 */
-	async decisionOffer(): Promise<DecisionOfferView | null> {
+	async decisionOffer(sessionId?: unknown): Promise<DecisionOfferView | null> {
 		const client = await this.registry(false)
 		if (!client.supportsDecisionOffer() || !client.supportsDecisionModel()) return null
-		return readDecisionOffer(await client.request('namzu/decision/offer', {}, 15_000))
+		return readDecisionOffer(
+			await client.request(
+				'namzu/decision/offer',
+				typeof sessionId === 'string' && sessionId.length > 0 && sessionId.length <= 200
+					? { sessionId }
+					: {},
+				15_000,
+			),
+		)
 	}
 	/** Remembers the answer: `later` asks again after a day, `never` does not ask again. */
 	async answerDecisionOffer(answer: unknown): Promise<void> {

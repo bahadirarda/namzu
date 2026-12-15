@@ -18,6 +18,7 @@ import {
 	type DecisionPointsConfig,
 } from '../config/schema.js'
 import { deleteUserConfigValue, setUserConfigValue, userConfigPath } from '../config/user-config.js'
+import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
 	DEFAULT_CONNECTED_POINTS,
 	type SavedConnection,
@@ -370,17 +371,19 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			return read(params.otherGpu === true)
 		},
 		[DECISION_OFFER_METHOD]: async (params: Record<string, unknown> = {}) => {
-			exact(params, [])
-			return {
-				due: shouldOfferComputerUseDecision({
-					record: readComputerUseOffer({ env }),
-					// A connected decision model (a block, or the shorthand with a saved connection) ends it.
-					setting: readBlock(env) ? 'block' : 'absent',
-					env,
-					now: (deps.now ?? Date.now)(),
-					enabled: offerSetting(),
-				}),
-			}
+			exact(params, ['sessionId'])
+			if (params.sessionId !== undefined && typeof params.sessionId !== 'string')
+				throw new Error('Invalid sessionId.')
+			const due = shouldOfferComputerUseDecision({
+				record: readComputerUseOffer({ env }),
+				// A connected decision model (a block, or the shorthand with a saved connection) ends it.
+				setting: readBlock(env) ? 'block' : 'absent',
+				env,
+				now: (deps.now ?? Date.now)(),
+				enabled: offerSetting(),
+			})
+			// One setup prompt per session: the fast-model suggestion, if shown, took it.
+			return { due: due && claimSetupPrompt(params.sessionId, 'decision-offer') }
 		},
 		[DECISION_OFFER_ANSWER_METHOD]: async (params: Record<string, unknown>) => {
 			exact(params, ['answer'])

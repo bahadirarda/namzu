@@ -32,6 +32,11 @@ export interface FastModelOfferDeps {
 	readonly suggestion: () => SideModelTarget | undefined
 	/** The person said yes: write `computerUse.model: auto`. */
 	readonly accept: () => void
+	/**
+	 * Takes this session's one setup prompt (see `claimSetupPrompt`); false when the decision-model
+	 * offer was shown first, so this suggestion waits for a later session. Absent means free.
+	 */
+	readonly claim?: () => boolean
 }
 
 export interface FastModelOffer {
@@ -53,6 +58,7 @@ export function createFastModelOffer(deps: FastModelOfferDeps): FastModelOffer {
 			if (!ask) return
 			const target = deps.suggestion()
 			if (!target) return
+			if (deps.claim && !deps.claim()) return
 			done = true
 			try {
 				const answer = await ask(

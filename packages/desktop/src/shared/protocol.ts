@@ -1861,7 +1861,7 @@ export interface DesktopApi {
 	/** One cheap question to the chosen model; says in plain words how it went. `warm` only loads a model on this computer, with a long wait. */
 	testDecisionModel?(request?: { warm?: boolean }): Promise<DecisionModelTestResult>
 	/** Whether the offer to set up a faster decision model is due at the first computer-use step; null where the engine cannot say. */
-	decisionOffer?(): Promise<DecisionOfferView | null>
+	decisionOffer?(sessionId?: string): Promise<DecisionOfferView | null>
 	/** Remembers the answer to that offer. */
 	answerDecisionOffer?(answer: DecisionOfferAnswer): Promise<void>
 	/** Stops a download of that model, when one is running. */

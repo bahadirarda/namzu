@@ -20,6 +20,7 @@ import {
 	fastModelUnusableNotice,
 	withFirstUseOffer,
 } from '../integrations/computer-use/operator.js'
+import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
 	createGenerateImageTool,
 	generatedImagesDirectory,
@@ -4808,6 +4809,7 @@ export async function createAgentSession(
 		ask: () => elicitationHost.ask,
 		enabled: () => options.readSuggestFastModel?.() !== false,
 		suggestion: () => suggestedFastModel(computerModelInput()),
+		claim: () => claimSetupPrompt(String(scope.sessionId), 'fast-model'),
 		accept: () => {
 			try {
 				setUserConfigValue(['computerUse', 'model'], 'auto', {})

@@ -122,7 +122,7 @@ export class ComputerUseDecisionOfferController {
 		if (this.considered || !this.bridge?.decisionOffer || !this.bridge.decisionModel) return
 		this.considered = true
 		try {
-			const due = await this.bridge.decisionOffer()
+			const due = await this.bridge.decisionOffer(this.open)
 			if (due?.due && this.state.stage.kind === 'hidden') this.set({ kind: 'ask' })
 		} catch {
 			// An engine that cannot answer asks nothing.

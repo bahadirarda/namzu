@@ -3,6 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userConfigPath } from '../../config/user-config.js'
+import {
+	claimSetupPrompt,
+	resetSetupPromptClaims,
+} from '../../integrations/computer-use/setup-prompt.js'
 import type { FoundServer } from '../../integrations/decision/local-setup.js'
 import { createDecisionMethods, decisionTestText } from '../desktop-host-decision.js'
 
@@ -426,6 +430,17 @@ describe('the offer at the first computer-use step', () => {
 
 	it('is due when nothing is connected and nothing was answered', async () => {
 		expect(await offer()['namzu/decision/offer']({})).toEqual({ due: true })
+	})
+
+	it('is not due in a session where the fast-model suggestion was shown, and stays due in another', async () => {
+		resetSetupPromptClaims()
+		expect(claimSetupPrompt('s1', 'fast-model')).toBe(true)
+		const m = offer()
+		expect(await m['namzu/decision/offer']({ sessionId: 's1' })).toEqual({ due: false })
+		expect(await m['namzu/decision/offer']({ sessionId: 's2' })).toEqual({ due: true })
+		// Shown first in s2, the decision offer holds it: the fast-model suggestion waits.
+		expect(claimSetupPrompt('s2', 'fast-model')).toBe(false)
+		resetSetupPromptClaims()
 	})
 
 	it('Not now holds for a day, and Dont ask again for good, in its own file', async () => {
