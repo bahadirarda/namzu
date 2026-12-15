@@ -65,6 +65,9 @@
 	--radius-xl: calc(var(--radius) + 4px);
 	--radius-2xl: calc(var(--radius) + 8px);
 	--radius-3xl: calc(var(--radius) + 12px);
+	/* A switch's knob and a chosen item in a segmented control: a faint lift, not an elevation. */
+	--shadow-knob: 0 1px 1px rgb(0 0 0 / 6%);
+	--shadow-lift: 0 1px 2px rgb(0 0 0 / 10%);
 	--shadow-composer: 0 12px 28px -18px rgb(0 0 0 / 40%);
 	--shadow-composer-dark: 0 14px 32px -18px rgb(0 0 0 / 75%);
 	--background-image-composer-seam-below: linear-gradient(
@@ -377,8 +380,16 @@
 	--settings-scrim: color-mix(in srgb, black 52%, transparent);
 	--settings-search-height: 28px;
 	--settings-search-radius: 8px;
-	--settings-group-before: 40px;
-	--settings-group-after: 16px;
+	--settings-group-before: 32px;
+	--settings-group-after: 10px;
+	/* A group's rows sit in one card: a rounded box, a hairline border at 60%, a faint fill and a hairline
+	   at 50% between rows. The group's title stays outside, above it. */
+	--settings-card-radius: 12px;
+	--settings-card-border: color-mix(in srgb, var(--border) 60%, transparent);
+	--settings-card-bg: color-mix(in srgb, var(--card) 40%, transparent);
+	--settings-card-divider: color-mix(in srgb, var(--border) 50%, transparent);
+	--settings-row-padding-x: 16px;
+	--settings-row-gap: 32px;
 	--settings-title-after: 16px;
 	--settings-row-padding: 12px;
 	--settings-row-copy-pad: 1px;

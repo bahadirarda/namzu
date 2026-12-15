@@ -1,6 +1,48 @@
 import { type ReactNode, useId } from 'react'
 import type { IconComponent } from './icons.js'
 
+/**
+ * The rows of one group, inside one card: a rounded box with a hairline border, a faint fill and a
+ * hairline between rows. The group's title stays outside, above it.
+ */
+export function SettingsCard({ children, id }: { children: ReactNode; id?: string }) {
+	return (
+		<div className="settings-card" id={id}>
+			{children}
+		</div>
+	)
+}
+
+/** How long a row that a search jump landed on pulses: two beats of 650 ms. */
+export const ROW_PULSE_MS = 1300
+
+/** The part of an element `pulseRow` needs, so the behaviour is tested without a page. */
+export interface PulseTarget {
+	setAttribute(name: string, value: string): void
+	removeAttribute(name: string): void
+	/** Reading this makes the browser restart an animation that is already running. */
+	readonly offsetWidth?: number
+}
+
+/**
+ * Pulses a row twice with the soft focus tint (no ring), so the eye finds where a search result
+ * landed. A second pulse on the same row starts over; the returned function stops it early.
+ */
+export function pulseRow(
+	row: PulseTarget,
+	schedule: (done: () => void, ms: number) => unknown = (done, ms) => setTimeout(done, ms),
+	cancel: (handle: unknown) => void = (handle) => clearTimeout(handle as number),
+): () => void {
+	row.removeAttribute('data-pulse')
+	void row.offsetWidth
+	row.setAttribute('data-pulse', '')
+	const handle = schedule(() => row.removeAttribute('data-pulse'), ROW_PULSE_MS)
+	return () => {
+		cancel(handle)
+		row.removeAttribute('data-pulse')
+	}
+}
+
 /** One setting: its name and a line of help on the left, its control on the right. */
 export function Row({
 	id,
@@ -13,6 +55,7 @@ export function Row({
 	child,
 	badge,
 	action,
+	managed,
 }: {
 	id: string
 	label: string
@@ -26,31 +69,26 @@ export function Row({
 	/** A setting that only means something under the one above it: drawn indented. */
 	child?: boolean
 	/**
-	 * A short mark beside the name, for a row that waits for a restart. The short text is what is
-	 * drawn; the full sentence is its tooltip and its accessible name, so it is never ambiguous.
+	 * A status line under the copy, for a row whose change waits for a restart. The sentence is what
+	 * is drawn; the short text stays for callers that name the wait in one or two words.
 	 */
 	badge?: { text: string; sentence: string }
+	/** Why the value cannot be changed here (set by an organisation, a project or the environment). */
+	managed?: string
 	/** A button for the row as a whole (Add), at the right of its name, on the same line. */
 	action?: ReactNode
 }) {
 	const labelId = `setting-${id}-label`
 	const copy = (
 		<div className="settings-row-copy">
-			<h3 id={labelId}>
-				{label}
-				{badge && (
-					<span
-						className="settings-row-badge"
-						title={badge.sentence}
-						role="img"
-						aria-label={badge.sentence}
-					>
-						{badge.text}
-					</span>
-				)}
-			</h3>
+			<h3 id={labelId}>{label}</h3>
 			{description && <p>{description}</p>}
 			{meta && <p data-settings-meta>{meta}</p>}
+			{badge && (
+				<p className="settings-row-status" data-settings-status>
+					{badge.sentence}
+				</p>
+			)}
 		</div>
 	)
 	return (
@@ -60,6 +98,8 @@ export function Row({
 			data-stacked={stacked || undefined}
 			data-below={below ? '' : undefined}
 			data-child={child || undefined}
+			data-managed={managed ? '' : undefined}
+			title={managed}
 		>
 			{action ? (
 				<div className="settings-row-head">

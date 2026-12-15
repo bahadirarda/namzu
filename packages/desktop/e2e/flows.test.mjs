@@ -538,7 +538,7 @@ flow(
 	async (w) => {
 		await openProject(w);
 		await openSettings(w, "General");
-		await w.page.getByRole("radio", { name: /Start on the home screen/ }).check();
+		await w.page.getByRole("radio", { name: /Start on the home screen/ }).check({ force: true });
 		await openSettings(w, "Projects");
 		const ask = w.page.getByRole("switch", {
 			name: "Ask again when a trusted project changes",

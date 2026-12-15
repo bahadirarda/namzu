@@ -289,9 +289,9 @@ describe('the settings page', () => {
 			'',
 		])[0]
 		expect(tag).toContain('checked=""')
-		// "Use default" only comes alive once the saved value differs from the default (on).
+		// The reset icon only exists once the saved value differs from the default (on).
 		const row = markup.slice(markup.indexOf('Download updates automatically'))
-		expect(row.slice(0, row.indexOf('role="switch"'))).toContain('data-idle')
+		expect(row.slice(0, row.indexOf('role="switch"'))).not.toContain('settings-reset')
 	})
 
 	it('every section opens with the same header: a title and one subtitle line', () => {
@@ -842,9 +842,9 @@ describe('the code rows', () => {
 
 	it('shows After restart only on the rows that wait for one', () => {
 		const general = page('general')
-		expect(general).toContain('settings-row-badge')
+		expect(general).toContain('settings-row-status')
 		expect(general).toContain('Applies the next time the app opens.')
-		expect(page('appearance')).not.toContain('settings-row-badge')
+		expect(page('appearance')).not.toContain('settings-row-status')
 	})
 
 	it('Appearance draws its rows in the order the catalogue lists them', () => {

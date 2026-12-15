@@ -134,11 +134,12 @@ describe('engine settings in the page', () => {
 
 	it('offers to go back to the default only for a saved value', () => {
 		const out = html('your-namzu')
-		// A row with nothing saved keeps the button's place but hides it and takes it out of reach.
-		const live = out.match(/<button(?![^>]*data-idle)[^>]*aria-label="Use the default for[^"]*"/g)
+		// A row with nothing saved draws no reset icon; only the saved one has it.
+		const live = out.match(/<button[^>]*aria-label="Use the default for[^"]*"/g)
 		expect(live?.length).toBe(1)
 		expect(live?.[0]).toContain('Use the default for Most steps per task')
-		expect(out).toContain('data-idle')
+		expect(live?.[0]).toContain('settings-reset')
+		expect(out).not.toContain('data-idle')
 	})
 
 	it('shows the engine error under the field that caused it', () => {
@@ -699,7 +700,7 @@ describe('the extra folders and the turned-off skills, drawn from the real engin
 			expect(html.match(/>Remove</g)?.length).toBe(2)
 			expect(html).toContain('Add folder')
 			expect(html).not.toContain('<textarea')
-			expect(html).toContain('Use default')
+			expect(html).toContain('Use the default for')
 		},
 		SLOW_IMPORT_MS,
 	)

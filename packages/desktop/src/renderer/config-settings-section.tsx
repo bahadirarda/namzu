@@ -45,7 +45,7 @@ import {
 import { DefaultButton } from './default-button.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { TextSummary } from './settings-dialog.js'
-import { Row, Switch } from './settings-row.js'
+import { Row, SettingsCard, Switch } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { ConfigSettingsControls } from './use-config-settings.js'
 
@@ -60,6 +60,11 @@ export interface PageRows {
 	before?: ReactNode
 	after?: ReactNode
 	hideHeading?: boolean
+	/**
+	 * Whether the group's rows sit in one card. On by default; off for a block that draws its own
+	 * panel (a table, a list with its own frame).
+	 */
+	card?: boolean
 }
 
 /** Every setting that belongs to a page: the app's own rows and the engine's, under the page's headings. */
@@ -97,9 +102,8 @@ export function ConfigSettingsGroup({
 		const block = blocks.find((item) => item.heading === heading)
 		const run = runs.find((item) => item.heading === heading)
 		const showHeading = !block?.hideHeading
-		return (
-			<Fragment key={heading}>
-				{showHeading && <h2 className="settings-section-title">{heading}</h2>}
+		const content = (
+			<>
 				{block?.before}
 				{run?.rows.map((descriptor) => (
 					<ConfigRow
@@ -110,6 +114,12 @@ export function ConfigSettingsGroup({
 					/>
 				))}
 				{block?.after}
+			</>
+		)
+		return (
+			<Fragment key={heading}>
+				{showHeading && <h2 className="settings-section-title">{heading}</h2>}
+				{block?.card === false ? content : <SettingsCard>{content}</SettingsCard>}
 			</Fragment>
 		)
 	}
@@ -143,14 +153,18 @@ export function ConfigSettingsGroup({
 					copy={confirmationCopy(config.confirmation.message)}
 				/>
 			)}
-			{unheaded?.rows.map((descriptor) => (
-				<ConfigRow
-					key={descriptor.path}
-					descriptor={descriptor}
-					view={config.view as ConfigSettingsView}
-					config={config}
-				/>
-			))}
+			{unheaded && (
+				<SettingsCard>
+					{unheaded.rows.map((descriptor) => (
+						<ConfigRow
+							key={descriptor.path}
+							descriptor={descriptor}
+							view={config.view as ConfigSettingsView}
+							config={config}
+						/>
+					))}
+				</SettingsCard>
+			)}
 			{visible.map(drawn)}
 		</>
 	)
@@ -199,18 +213,20 @@ function ConfigRow({
 			: effectiveDefault(descriptor, view)
 	const optionHelp =
 		control.kind === 'select' ? control.options.find((o) => o.value === chosen)?.help : undefined
+	// The sentence that says who decides the value, when it is not this person's own file.
+	const whyFixed = state?.turnedOffBy
+		? turnedOffNote(state.turnedOffBy)
+		: state?.layer && state.layer !== 'user' && state.env?.value !== ''
+			? layerNote(state.layer, state.env, state.set)
+			: state?.env
+				? environmentNote(state.env)
+				: ''
 	const meta = [
 		unlessRepeated(optionHelp, descriptor.description),
 		control.kind === 'number' ? rangeText(control) : '',
 		state?.set || locked ? '' : defaultHelper(descriptor, view),
 		requirementNote(descriptor, view),
-		state?.turnedOffBy
-			? turnedOffNote(state.turnedOffBy)
-			: state?.layer && state.layer !== 'user' && state.env?.value !== ''
-				? layerNote(state.layer, state.env, state.set)
-				: state?.env
-					? environmentNote(state.env)
-					: '',
+		whyFixed,
 		control.kind === 'file-only' && view.file ? `Config file: ${view.file}.` : '',
 	]
 		.filter(Boolean)
@@ -241,6 +257,11 @@ function ConfigRow({
 			meta={meta}
 			badge={restartBadge(descriptor)}
 			stacked={stacked}
+			managed={
+				locked || forbidden
+					? whyFixed || 'Set somewhere else, so it cannot change here.'
+					: undefined
+			}
 		>
 			<div className="settings-config-control" data-inline={stacked ? undefined : ''}>
 				{!stacked && reset}

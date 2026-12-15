@@ -6,7 +6,7 @@
 //   with a 28 high search box centred in the title band (radius 8), rows 32 high 2 apart in groups 24 apart, the
 //   open one marked and filled. The section on the right starts at the list's edge; its column is 768 wide (less
 //   in a narrow dialog), 16 from the list and 16 under the title band, with the section title block first.
-//   In the column: a group heading is 15/22 at weight 600 with 40 above and 16 under; a row is padded 12 above and
+//   In the column: a group heading is 15/22 at weight 600 with 32 above and 10 under; a row is padded 12 above and
 //   below its taller side, so a row with only a label and a control is 52 high and one with a single line of
 //   description 68; every control ends on the column's right edge and is centred on its row; buttons and
 //   selects are 28 high with radius 8; the switch is 36 by 20 with a 16 px knob 2 from its edge.
@@ -74,6 +74,9 @@ async function openSection(w, name) {
 }
 
 const near = (actual, want, label, slack = 0.5) => assert.ok(Math.abs(actual - want) <= slack, `${label}: ${actual} is not ${want}`);
+/** A control inside a settings card ends 17 px (1 border, 16 padding) before the column's edge; outside one, on it. */
+const nearCard = (actual, edge, message) =>
+	assert.ok(Math.abs(actual - (edge - 17)) <= 1.5 || Math.abs(actual - (edge - 13)) <= 1.5 || Math.abs(actual - edge) <= 1, `${message}: ${actual} is neither ${edge - 17} (in a card, 13 in a narrow one) nor ${edge}`);
 
 /** A colour of any CSS form, as [r, g, b, a] on a 0..255 scale, read by painting it. */
 const PAINT = (css) => {
@@ -247,7 +250,7 @@ for (const [width, height, nav, rule] of [
 			for (const r of switches) {
 				// A lone switch stays on its label's line at every width.
 				assert.ok(r.control.x >= r.copy.right - 0.5, label(`${r.id}: the switch is beside its label (${r.control.x} against ${r.copy.right})`));
-				near(r.control.right, m.content.right, label(`${r.id}: the switch ends on the column's right edge`), 1);
+				nearCard(r.control.right, m.content.right, label(`${r.id}: the switch ends on the column's right edge`));
 				near(r.control.y + r.control.h / 2, r.row.y + r.row.h / 2, label(`${r.id}: the switch is centred on its row`), 1.5);
 			}
 			for (const r of rows) assert.ok(r.row.right <= m.content.right + 0.5 && r.row.x >= m.content.x - 0.5, label(`${r.id}: the row stays in the column`));
@@ -350,16 +353,16 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 				assert.equal(heading.lineHeight, "22px");
 				assert.equal(heading.fontWeight, "600");
 				if (heading.first && m.above?.isHeader) near(heading.y - m.header.bottom, 16, label("the first heading is 16 under the title block"));
-				else if (!heading.first && heading.prev !== null) near(heading.y - heading.prev, 40, label("a heading is 40 under what came before"));
+				else if (!heading.first && heading.prev !== null) near(heading.y - heading.prev, 32, label("a heading is 32 under what came before"));
 				// A heading with its buttons beside it (Providers and Add provider) has them on its own line, not below it.
-				if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 16, label(`a heading is ${heading.gap12 ? 12 : 16} above what follows`));
+				if (heading.next !== null && !heading.actionsBeside) near(heading.next - heading.bottom, heading.gap12 ? 12 : 10, label(`a heading is ${heading.gap12 ? 12 : 10} above what follows`));
 			}
 			for (const row of m.rows) {
 				assert.equal(row.pad.paddingTop, "12px", label(`${row.id} padding above`));
 				assert.equal(row.pad.paddingBottom, "12px", label(`${row.id} padding below`));
 				if (row.stacked || !row.control) continue;
 				// The control ends on the column's right edge and is centred on the row.
-				near(row.control.right, m.content.right, label(`${row.id}: the control ends on the column's right edge`), 1);
+				nearCard(row.control.right, m.content.right, label(`${row.id}: the control ends on the column's right edge`));
 				if (row.below) {
 					// A preview under the row has a line of its own, 12 under the copy and control.
 					near(row.control.y + row.control.h / 2, row.copy.y + row.copy.h / 2, label(`${row.id}: the control is centred on its copy`), 1.5);
@@ -370,11 +373,11 @@ test("Settings dialog: rows 52 and 68, headings 40 and 16, switch 36 by 20, cont
 				// A row is its taller side with 12 above and below.
 				near(row.h, 24 + Math.max(row.control.h, row.copy.h), label(`${row.id}: the row is padded 12 around its taller side`), 1.5);
 				if (row.plainCopy && row.descLines === 0 && row.control.h <= 28.5) {
-					near(row.h, 52, label(`${row.id}: a row with only a label and a control`));
+					near(row.h, 52.5, label(`${row.id}: a row with only a label and a control`), 0.6);
 					plain += 1;
 				}
 				if (row.plainCopy && row.descLines === 1 && row.control.h <= 28.5) {
-					near(row.h, 68, label(`${row.id}: a row with one line of description`), 1.5);
+					near(row.h, 68.5, label(`${row.id}: a row with one line of description`), 1.6);
 					described += 1;
 				}
 			}
@@ -440,8 +443,8 @@ test("Models, Speech and Updates keep the page's group and row rules: headings 1
 		const [voice, input] = speech.cards;
 		// Voice sits under Keep awake in Desktop app, so its first heading is 16 under the section heading before it.
 		assert.ok(speech.voiceTitle, "Speech: the Voice section heading sits above the cards");
-		near(voice.heading.y - speech.voiceTitle.bottom, 16, "Speech: the first heading is 16 under the Voice section heading");
-		near(input.heading.y - voice.card.bottom, 40, "Speech: the second heading is 40 under the card before");
+		near(voice.heading.y - speech.voiceTitle.bottom, 10, "Speech: the first heading is 10 under the Voice section heading");
+		near(input.heading.y - voice.card.bottom, 32, "Speech: the second heading is 32 under the card before");
 		for (const card of speech.cards) {
 			assert.deepEqual([card.title.size, card.title.line, card.title.weight], ["15px", "22px", "600"], "Speech: the group heading is 15/22 at 600");
 			assert.ok(card.engine && card.button, "Speech: a download row with its button");
@@ -595,28 +598,25 @@ test("selection controls use the text colour, stand 3 to 1 off their ground and 
 			assert.notEqual(read.on.knobMove, read.off.knobMove, `${mode}: the knob sits on another side when on`);
 			assert.match(read.on.knobMove, /matrix\(1, 0, 0, 1, 16, 0\)/, `${mode}: the knob travels 16 px`);
 		}
-		// A chosen radio and a checked box: General's start-up choice is a group of radios.
+		// General's start-up choice is a segmented toggle: the chosen item is lifted (a fill and a shadow), with no border.
 		await openSection(w, "General");
 		const choice = await w.page.evaluate(() => {
-			const radio = document.querySelector(".settings-choice input[type=radio]:checked");
-			const other = document.querySelector(".settings-choice input[type=radio]:not(:checked)");
-			const cs = getComputedStyle(radio);
-			const dot = getComputedStyle(radio, "::after");
+			const radio = document.querySelector(".settings-segment input[type=radio]:checked");
+			const item = radio.closest(".settings-segment");
+			const other = document.querySelector(".settings-segment input[type=radio]:not(:checked)").closest(".settings-segment");
+			const cs = getComputedStyle(item);
 			return {
-				appearance: cs.appearance,
 				background: cs.backgroundColor,
-				text: getComputedStyle(document.querySelector(".settings-page")).color,
-				dot: dot.content,
-				otherDot: getComputedStyle(other, "::after").content,
-				accent: cs.accentColor,
-				size: [radio.getBoundingClientRect().width, radio.getBoundingClientRect().height],
+				otherBackground: getComputedStyle(other).backgroundColor,
+				shadow: cs.boxShadow,
+				border: cs.borderTopWidth,
+				height: item.getBoundingClientRect().height,
 			};
 		});
-		assert.equal(choice.appearance, "none", "a radio is drawn by the app, not by the system");
-		assert.equal(choice.background, choice.text, "a chosen radio takes the text colour");
-		assert.notEqual(choice.dot, "none", "a chosen radio has a dot");
-		assert.ok(choice.otherDot === "none" || choice.otherDot === "normal", "an unchosen radio has none");
-		assert.deepEqual(choice.size, [16, 16]);
+		assert.notEqual(choice.background, choice.otherBackground, "the chosen item has its own surface");
+		assert.notEqual(choice.shadow, "none", "the chosen item is lifted by a shadow");
+		assert.equal(choice.border, "0px", "no border on the chosen item");
+		assert.equal(choice.height, 24);
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

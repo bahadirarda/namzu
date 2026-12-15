@@ -30,7 +30,7 @@ import type { McpServerRowView } from './mcp-servers-model.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { SettingsDialog } from './settings-dialog.js'
 import { SHOWN_WHEN_READABLE, isSettingsFileError } from './settings-file-error.js'
-import { Row } from './settings-row.js'
+import { Row, SegmentedControl } from './settings-row.js'
 import { Button } from './ui/button.js'
 import type { McpRowActions, McpServersControls } from './use-mcp-servers.js'
 import type { UserMcpServersControls } from './use-user-mcp-servers.js'
@@ -70,27 +70,15 @@ export function ServerFields({
 					onChange={(event) => onChange({ ...draft, name: event.target.value })}
 				/>
 			</label>
-			<fieldset className="settings-choices settings-choices-inline">
-				<legend className="sr-only">What the server is</legend>
-				<label className="settings-choice">
-					<input
-						type="radio"
-						name="mcp-kind"
-						checked={draft.kind === 'command'}
-						onChange={() => onChange({ ...draft, kind: 'command' })}
-					/>
-					<span className="settings-choice-label">A program to run</span>
-				</label>
-				<label className="settings-choice">
-					<input
-						type="radio"
-						name="mcp-kind"
-						checked={draft.kind === 'address'}
-						onChange={() => onChange({ ...draft, kind: 'address' })}
-					/>
-					<span className="settings-choice-label">A web address</span>
-				</label>
-			</fieldset>
+			<SegmentedControl<'command' | 'address'>
+				label="What the server is"
+				value={draft.kind}
+				options={[
+					{ value: 'command', label: 'A program to run' },
+					{ value: 'address', label: 'A web address' },
+				]}
+				onChange={(kind) => onChange({ ...draft, kind })}
+			/>
 			{draft.kind === 'command' ? (
 				<>
 					<label className="mcp-form-field">

@@ -32,21 +32,22 @@ describe('a switch the app owns', () => {
 		expect(shippedSwitchDefault('keepAwakeAppOpen')).toBe(false)
 	})
 
-	it('keeps the default button hidden and out of reach while nothing differs', () => {
+	it('draws no reset icon at all while nothing differs', () => {
 		const out = html({ systemTray: true })
-		expect(out).toContain('data-idle')
-		expect(out).toContain('tabindex="-1"')
-		expect(out).toContain('aria-hidden="true"')
+		expect(out).not.toContain('settings-reset')
+		expect(out).not.toContain('Use the default for')
+		expect(out).toContain('role="switch"')
 	})
 
 	it('offers the default button, named for the setting, once the saved value differs', () => {
 		const out = html({ systemTray: false })
-		expect(out).not.toContain('data-idle')
+		expect(out).toContain('settings-reset')
+		expect(out).toContain('title="Back to default · On"')
 		expect(out).toContain('aria-label="Use the default for System tray"')
 		expect(out).toContain('role="switch"')
 	})
 
 	it('does not offer a way back while the switch is turned off', () => {
-		expect(html({ systemTray: false }, true)).toContain('data-idle')
+		expect(html({ systemTray: false }, true)).not.toContain('settings-reset')
 	})
 })

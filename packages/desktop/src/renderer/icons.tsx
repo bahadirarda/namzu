@@ -62,6 +62,7 @@ import {
 	Timer,
 	Trash2,
 	TriangleAlert,
+	Undo2,
 	Upload,
 	UserRound,
 } from 'lucide-react'
@@ -343,6 +344,7 @@ export const CopyIcon = createOutlineIcon(Copy)
 export const ArchiveIcon = createOutlineIcon(Archive)
 export const GitForkIcon = createOutlineIcon(GitFork)
 export const RewindIcon = createOutlineIcon(RotateCcw)
+export const UndoIcon = createOutlineIcon(Undo2)
 export const EditIcon = createOutlineIcon(Pencil)
 export const GitBranchIcon = createOutlineIcon(GitBranch)
 export const GitCommitIcon = createOutlineIcon(GitCommitHorizontal)
