@@ -7,6 +7,7 @@ import { autoCompactOverride } from '../integrations/compaction/auto-compact-swi
 import { resolveIdleCompactionMinTokens } from '../integrations/compaction/idle-compaction.js'
 import {
 	type ComputerModelChoice,
+	createModelListings,
 	fastModelIds,
 	resolveComputerModel,
 	suggestedFastModel,
@@ -14,7 +15,9 @@ import {
 import {
 	COMPUTER_OPERATOR_PROMPT,
 	ScreenConsentSessions,
+	createCrossProviderDisclosure,
 	createFastModelOffer,
+	fastModelUnusableNotice,
 	withFirstUseOffer,
 } from '../integrations/computer-use/operator.js'
 import {
@@ -4743,9 +4746,15 @@ export async function createAgentSession(
 	// (the provider's fast one by default) the steps run in a sub-session on it and the conversation
 	// holds `computer_task` in place of `computer_use`. Decided once per turn, after the turn's model is
 	// known (Auto routing can change it), so the tool list does not change in the middle of a turn.
-	let computerListing:
-		| { readonly providerId: string; readonly models: readonly ModelInfo[] }
-		| undefined
+	// Read once per provider and kept; a listing that did not answer is not kept and is asked for again later.
+	const computerListings = createModelListings(async (providerId, signal) => {
+		const found = findDetected(detected, providerId as ProviderId)
+		if (!found) return undefined
+		const listing = await describeProviderModels(providerId as ProviderId, found, signal)
+		return listing.kind === 'ok' ? (listing.models as readonly ModelInfo[]) : undefined
+	})
+	// Models this account could not use (not found, not allowed): never picked again in this session.
+	const refusedComputerModels: SideModelTarget[] = []
 	let turnComputerChoice: ComputerModelChoice = { kind: 'same' }
 	const computerActive = (override?: SideModelTarget): SideModelTarget =>
 		override ?? {
@@ -4758,9 +4767,10 @@ export async function createAgentSession(
 			setting: options.readComputerModel?.(),
 			active,
 			isKnownProvider: (id: string) => findDetected(detected, id as ProviderId) != null,
-			...(computerListing?.providerId === active.providerId
-				? { listing: computerListing.models }
+			...(computerListings.get(active.providerId)
+				? { listing: computerListings.get(active.providerId) }
 				: {}),
+			refused: refusedComputerModels,
 		}
 	}
 	// A provider the table names needs no listing; the others (and OpenRouter, whose ids move) are
@@ -4769,17 +4779,10 @@ export async function createAgentSession(
 		active: SideModelTarget,
 		signal?: AbortSignal,
 	): Promise<void> => {
-		if (computerListing?.providerId === active.providerId) return
 		const word = options.readComputerModel?.()?.trim()
 		if (word === 'same') return
 		if (fastModelIds(active.providerId).length > 0 && active.providerId !== 'openrouter') return
-		const found = findDetected(detected, active.providerId as ProviderId)
-		if (!found) return
-		const listing = await describeProviderModels(active.providerId as ProviderId, found, signal)
-		computerListing = {
-			providerId: active.providerId,
-			models: listing.kind === 'ok' ? (listing.models as readonly ModelInfo[]) : [],
-		}
+		await computerListings.prime(active.providerId, signal)
 	}
 	// The executor stands in for `computer_use`, so it exists only where both tools are on offer: a
 	// session or a turn that withholds either, or limits the tools to a list without both, keeps
@@ -4800,6 +4803,7 @@ export async function createAgentSession(
 		computerTaskMounted &&
 		computerUseTool !== undefined &&
 		turnComputerChoice.kind === 'other'
+	const crossProviderDisclosure = createCrossProviderDisclosure({ ask: () => elicitationHost.ask })
 	const fastModelOffer = createFastModelOffer({
 		ask: () => elicitationHost.ask,
 		enabled: () => options.readSuggestFastModel?.() !== false,
@@ -5933,18 +5937,43 @@ export async function createAgentSession(
 			...(computerUseLive !== undefined
 				? {
 						computerOperator: {
-							model: async () => {
+							model: async (signal?: AbortSignal) => {
 								const choice = turnComputerChoice
-								if (
-									!turnComputerOffered ||
-									choice.kind !== 'other' ||
-									computerUseTool === undefined
-								)
-									return undefined
+								if (!turnComputerOffered || computerUseTool === undefined) return undefined
+								const active = computerActive()
+								// Mid-turn, a model this account could not use has been given up: the conversation's own runs the steps.
+								if (choice.kind !== 'other')
+									return { provider: active.providerId, model: active.model }
 								const target = choice.target
 								if (findDetected(detected, target.providerId as ProviderId) == null)
 									return undefined
+								// Screenshots going to another provider than the conversation's are said before the first
+								// step, whichever way the setting was made; a "no", or nobody to ask, keeps them here.
+								if (
+									target.providerId !== active.providerId &&
+									!(await crossProviderDisclosure.allowed(target, signal))
+								)
+									return { provider: active.providerId, model: active.model }
 								return { provider: target.providerId, model: target.model }
+							},
+							onUnusable: async (selection: { provider: string; model: string }) => {
+								const active = computerActive()
+								refusedComputerModels.push({
+									providerId: selection.provider,
+									model: selection.model,
+								})
+								turnComputerChoice = resolveComputerModel(computerModelInput())
+								const next =
+									turnComputerChoice.kind === 'other' ? turnComputerChoice.target : undefined
+								if (next && findDetected(detected, next.providerId as ProviderId) != null)
+									return { next: { provider: next.providerId, model: next.model } }
+								return {
+									next: { provider: active.providerId, model: active.model },
+									notice: fastModelUnusableNotice(
+										{ providerId: selection.provider, model: selection.model },
+										undefined,
+									),
+								}
 							},
 							// The operator's calls are recorded under the conversation the person sees (the step
 							// timings and the backend notice), not under a session of their own.
@@ -6051,7 +6080,9 @@ export async function createAgentSession(
 			computerTaskMounted = true
 			agentToolsets.push(
 				readyWhen(
-					toolset('computer-task', [sub.computerTaskTool]),
+					// The first screen task may offer the fast model; the question is asked before the task
+					// starts, outside its deadline.
+					toolset('computer-task', [withFirstUseOffer(sub.computerTaskTool, fastModelOffer)]),
 					() =>
 						computerUseLive?.ready() === true &&
 						turnReadsImages &&

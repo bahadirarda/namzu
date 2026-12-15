@@ -610,8 +610,8 @@ export interface ComputerUseConfig {
 	 */
 	readonly smallScreenshots?: boolean
 	/**
-	 * Which model looks at the screen and clicks while the conversation model plans. `auto` (the
-	 * default) is the provider's fast model, `same` the conversation's own model, anything else
+	 * Which model looks at the screen and clicks while the conversation model plans. `same` (the
+	 * default) is the conversation's own model, `auto` the provider's fast model, anything else
 	 * `provider/model` or a model of the active provider. Only the user's file and the managed file
 	 * can set it: it chooses where screen content is sent.
 	 */

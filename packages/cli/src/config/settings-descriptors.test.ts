@@ -431,6 +431,7 @@ describe('the computer use model settings', () => {
 		expect(model?.label).toBe('Model for computer use')
 		expect(model?.control.kind).toBe('model')
 		expect(model?.description).toContain("provider's fast model")
+		expect(model?.defaultText).toContain('Same as the conversation')
 		expect(model?.description).toContain('Same as the conversation')
 		// Screenshots go to the model it names, so a change is confirmed first.
 		expect(model?.confirm).toContain('Screenshots')

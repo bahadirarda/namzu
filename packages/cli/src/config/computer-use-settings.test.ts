@@ -346,7 +346,7 @@ describe('computerUse.smallScreenshots', () => {
 })
 
 describe('computerUse.model and computerUse.suggestFastModel', () => {
-	it('are absent when no file says anything, so the defaults (auto, suggest on) stand', () => {
+	it('are absent when no file says anything, so the defaults (same, suggest on) stand', () => {
 		const config = load(layout({ user: { computerUse: { enabled: true } } }))
 		expect(config.computerUse?.model).toBeUndefined()
 		expect(config.computerUse?.suggestFastModel).toBeUndefined()

@@ -1,9 +1,10 @@
 import { DeepSeekProvider } from '@namzu/deepseek'
 import { type ModelInfo, resolveModelPricing } from '@namzu/sdk'
 import { getZenModels } from '@namzu/zen'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
 	FAST_MODELS,
+	createModelListings,
 	fastModelFor,
 	fastModelIds,
 	resolveComputerModel,
@@ -180,7 +181,14 @@ describe('computerUse.model', () => {
 		isKnownProvider: known,
 	})
 
-	it('defaults to the provider fast model while the conversation runs on a large one', () => {
+	it('keeps the conversation model when nothing is set', () => {
+		expect(resolveComputerModel(on('anthropic', 'claude-opus-4-8'))).toEqual({ kind: 'same' })
+		expect(resolveComputerModel({ ...on('anthropic', 'claude-opus-4-8'), setting: '' })).toEqual({
+			kind: 'same',
+		})
+	})
+
+	it('auto is the provider fast model while the conversation runs on a large one', () => {
 		for (const [providerId, large, fast] of [
 			['anthropic', 'claude-opus-4-8', 'claude-haiku-5-5'],
 			['openai', 'gpt-5.6-sol', 'gpt-5.4-mini'],
@@ -192,24 +200,24 @@ describe('computerUse.model', () => {
 				'anthropic.claude-haiku-4-5-20251001-v1:0',
 			],
 		] as const) {
-			expect(resolveComputerModel({ ...on(providerId, large) })).toEqual({
+			expect(resolveComputerModel({ ...on(providerId, large), setting: 'auto' })).toEqual({
 				kind: 'other',
 				target: { providerId, model: fast },
-				source: 'auto',
-			})
-			expect(resolveComputerModel({ ...on(providerId, large), setting: 'auto' })).toMatchObject({
-				kind: 'other',
 				source: 'auto',
 			})
 		}
 	})
 
 	it('leaves everything as it is when the conversation already runs on the fast model', () => {
-		expect(resolveComputerModel(on('anthropic', 'claude-haiku-5-5'))).toEqual({ kind: 'same' })
+		expect(
+			resolveComputerModel({ ...on('anthropic', 'claude-haiku-5-5'), setting: 'auto' }),
+		).toEqual({ kind: 'same' })
 	})
 
 	it('leaves everything as it is for a provider with no fast model known', () => {
-		expect(resolveComputerModel(on('ollama', 'llama'))).toEqual({ kind: 'same' })
+		expect(resolveComputerModel({ ...on('ollama', 'llama'), setting: 'auto' })).toEqual({
+			kind: 'same',
+		})
 	})
 
 	it('same keeps the conversation model whatever the provider offers', () => {
@@ -247,6 +255,100 @@ describe('computerUse.model', () => {
 	})
 })
 
+describe('a model this account could not use', () => {
+	const refused = (providerId: string, model: string) => [{ providerId, model }]
+
+	it('is skipped, so the next table id is the fast model', () => {
+		expect(
+			fastModelFor('anthropic', undefined, undefined, refused('anthropic', 'claude-haiku-5-5')),
+		).toBe('claude-haiku-4-5-20251001')
+	})
+
+	it('leaves the conversation model when every id of the table was refused', () => {
+		const all = [
+			{ providerId: 'anthropic', model: 'claude-haiku-5-5' },
+			{ providerId: 'anthropic', model: 'claude-haiku-4-5-20251001' },
+		]
+		expect(
+			resolveComputerModel({
+				setting: 'auto',
+				active: { providerId: 'anthropic', model: 'claude-opus-4-8' },
+				isKnownProvider: known,
+				refused: all,
+			}),
+		).toEqual({ kind: 'same' })
+	})
+
+	it('is also given up when the person named it', () => {
+		expect(
+			resolveComputerModel({
+				setting: 'openai/gpt-5.4-mini',
+				active: { providerId: 'anthropic', model: 'claude-opus-4-8' },
+				isKnownProvider: known,
+				refused: refused('openai', 'gpt-5.4-mini'),
+			}),
+		).toEqual({ kind: 'same' })
+	})
+
+	it('is skipped in a listing too, and the next listed table id is taken', () => {
+		const listing = [
+			{ id: 'claude-haiku-5-5', inputModalities: ['text', 'image'], supportsToolUse: true },
+			{
+				id: 'claude-haiku-4-5-20251001',
+				inputModalities: ['text', 'image'],
+				supportsToolUse: true,
+			},
+		] as never
+		expect(
+			fastModelFor('anthropic', listing, undefined, refused('anthropic', 'claude-haiku-5-5')),
+		).toBe('claude-haiku-4-5-20251001')
+	})
+})
+
+describe('the provider listings', () => {
+	const model = (id: string) => ({ id }) as unknown as ModelInfo
+
+	it('keeps one listing per provider and reads each once', async () => {
+		const read = vi.fn(async (providerId: string) => [model(`${providerId}-a`)])
+		const listings = createModelListings(read)
+		await listings.prime('one')
+		await listings.prime('one')
+		await listings.prime('two')
+		expect(read).toHaveBeenCalledTimes(2)
+		expect(listings.get('one')?.[0]?.id).toBe('one-a')
+		expect(listings.get('two')?.[0]?.id).toBe('two-a')
+	})
+
+	it('does not keep a failure as an empty list, and asks again after the retry time', async () => {
+		let now = 0
+		let up = false
+		const read = vi.fn(async () => (up ? [model('x')] : undefined))
+		const listings = createModelListings(read, { now: () => now, retryMs: 60_000 })
+		await listings.prime('p')
+		expect(listings.get('p')).toBeUndefined()
+		// Not asked again straight away.
+		now = 30_000
+		await listings.prime('p')
+		expect(read).toHaveBeenCalledTimes(1)
+		// Asked again after a minute, and a listing that answers then is kept.
+		now = 61_000
+		up = true
+		await listings.prime('p')
+		expect(read).toHaveBeenCalledTimes(2)
+		expect(listings.get('p')?.[0]?.id).toBe('x')
+		await listings.prime('p')
+		expect(read).toHaveBeenCalledTimes(2)
+	})
+
+	it('treats a read that throws as a failure', async () => {
+		const listings = createModelListings(async () => {
+			throw new Error('offline')
+		})
+		await expect(listings.prime('p')).resolves.toBeUndefined()
+		expect(listings.get('p')).toBeUndefined()
+	})
+})
+
 describe('the suggestion', () => {
 	const on = (setting: string | undefined, providerId: string, model: string) => ({
 		setting,
@@ -268,8 +370,14 @@ describe('the suggestion', () => {
 		})
 	})
 
+	it('offers the fast model when nothing is set, which is the default', () => {
+		expect(suggestedFastModel(on(undefined, 'anthropic', 'claude-opus-4-8'))).toEqual({
+			providerId: 'anthropic',
+			model: 'claude-haiku-5-5',
+		})
+	})
+
 	it('has nothing to say on automatic, and nothing when the fast model already runs the steps', () => {
-		expect(suggestedFastModel(on(undefined, 'anthropic', 'claude-opus-4-8'))).toBeUndefined()
 		expect(suggestedFastModel(on('auto', 'anthropic', 'claude-opus-4-8'))).toBeUndefined()
 		expect(suggestedFastModel(on('same', 'anthropic', 'claude-haiku-5-5'))).toBeUndefined()
 		expect(

@@ -2513,13 +2513,13 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.model',
 		'tools',
 		'Model for computer use',
-		"Which model looks at the screen and clicks. Automatic uses the provider's fast model while the conversation model keeps planning. Same as the conversation uses that model for the steps too. Or name a model as provider/model. Screenshots are sent to this model.",
-		{ kind: 'model', placeholder: 'auto' },
+		"Which model looks at the screen and clicks. Same as the conversation uses that model for the steps too. Automatic uses the provider's fast model while the conversation model keeps planning, which is cheaper. Or name a model as provider/model. Screenshots are sent to this model.",
+		{ kind: 'model', placeholder: 'same' },
 		{
 			group: 'computer-use',
 			keywords: ['computer use', 'fast model', 'screen model', 'haiku', 'faster', 'same model'],
 			defaultText:
-				"Automatic: the provider's fast model, or the conversation's model when there is none",
+				"Same as the conversation. Namzu suggests the provider's fast model once per conversation.",
 			confirm: 'Screenshots of your screen are sent to this model for the screen steps.',
 			requires: {
 				path: 'computerUse.enabled',
@@ -2532,7 +2532,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.suggestFastModel',
 		'tools',
 		'Suggest a faster model',
-		'Once per conversation, suggest the fast model when computer use runs on the conversation model or on a large one.',
+		'Once per conversation, at the first screen step, offer the fast model when computer use runs on the conversation model or on a large one.',
 		on,
 		{
 			group: 'computer-use',

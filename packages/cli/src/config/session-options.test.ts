@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CommandShellProbe } from '@namzu/sdk'
 import { describe, expect, it } from 'vitest'
@@ -422,6 +422,46 @@ describe("what each entry point gets from the person's settings", () => {
 			expect(live.readComputerModel?.(), name).toBe('same')
 			expect(live.readSuggestFastModel?.(), name).toBe(false)
 		}
+	})
+
+	it('is read by every entry point that builds a session with computer use, and only the ones that do not use it are exempt', () => {
+		// Every non-test source file that opens a conversation. A new one must either take its capabilities
+		// from the one builder (so it reads `computerUse.model` like the rest) or be named here as not
+		// using computer use at all.
+		const NO_COMPUTER_USE: Readonly<Record<string, string>> = {
+			'pals/dispatch.ts': 'a Pal has its own computer behind the same tool name',
+			'commands/learn-builtin.ts': 'an ephemeral learning run with no screen tools',
+		}
+		const files: string[] = []
+		const walk = (directory: string): void => {
+			for (const entry of readdirSync(join(here, '..', directory))) {
+				const relative = `${directory}/${entry}`
+				if (statSync(join(here, '..', relative)).isDirectory()) {
+					if (entry !== '__tests__' && entry !== 'node_modules') walk(relative)
+				} else if (/\.tsx?$/.test(entry) && !/\.test\.tsx?$/.test(entry)) files.push(relative)
+			}
+		}
+		for (const directory of ['commands', 'schedule', 'tui', 'pals']) walk(directory)
+		const builders = files.filter(
+			(file) =>
+				file !== 'tui/agent.ts' &&
+				readFileSync(join(here, '..', file), 'utf8').includes('createAgentSession('),
+		)
+		expect(builders.length).toBeGreaterThan(4)
+		for (const file of builders) {
+			const source = readFileSync(join(here, '..', file), 'utf8')
+			if (NO_COMPUTER_USE[file] !== undefined) {
+				expect(source, `${file} is exempt, so it must not enable computer use`).not.toMatch(
+					/enableComputerUse|computerUse/,
+				)
+				continue
+			}
+			expect(source, `${file} builds a session without the shared capability options`).toContain(
+				'capabilityOptionsFromConfig(',
+			)
+		}
+		// And the terminal's own context reads it live, beside the one builder.
+		expect(readFileSync(join(here, '..', 'cli.ts'), 'utf8')).toContain('readComputerModel:')
 	})
 
 	it('asks the computer tool for JPEG pictures while the setting is on, and PNG when it is off', () => {

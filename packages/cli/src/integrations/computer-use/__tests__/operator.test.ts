@@ -5,7 +5,10 @@ import {
 	COMPUTER_OPERATOR_PROMPT,
 	FAST_MODEL_QUESTION_ID,
 	ScreenConsentSessions,
+	createCrossProviderDisclosure,
 	createFastModelOffer,
+	fastModelUnusableNotice,
+	modelUnusable,
 	withFirstUseOffer,
 } from '../operator.js'
 
@@ -132,7 +135,122 @@ describe('the first screen call', () => {
 		await wrapped.execute({ type: 'screenshot' } as never, context)
 		await wrapped.execute({ type: 'screenshot' } as never, context)
 		expect(order).toEqual(['offer', 'tool', 'offer', 'tool'])
-		expect(tool.execute).toHaveBeenCalledWith({ type: 'screenshot' }, context)
+		expect(tool.execute).toHaveBeenCalledWith({ type: 'screenshot' }, expect.objectContaining({}))
+	})
+})
+
+describe('the first screen call and its deadline', () => {
+	const context = () => ({ abortSignal: new AbortController().signal }) as ToolContext
+	const slowTool = (ms: number, timeoutMs: number) =>
+		({
+			name: 'computer_use',
+			description: 'd',
+			timeoutMs,
+			execute: vi.fn(
+				() =>
+					new Promise((resolve) => {
+						setTimeout(() => resolve({ success: true, output: 'ok' }), ms)
+					}),
+			),
+		}) as unknown as ToolDefinition
+
+	it('does not count the question against the tool deadline', async () => {
+		vi.useFakeTimers()
+		try {
+			const tool = slowTool(500, 1_000)
+			const wrapped = withFirstUseOffer(tool, {
+				// The person takes five minutes to answer.
+				offer: () => new Promise<void>((resolve) => setTimeout(resolve, 300_000)),
+			})
+			// The kernel is told there is no deadline of its own; the wrapper holds the tool to its own after the answer.
+			expect(wrapped.timeoutMs).toBe(0)
+			const run = wrapped.execute({} as never, context())
+			await vi.advanceTimersByTimeAsync(300_000)
+			await vi.advanceTimersByTimeAsync(500)
+			await expect(run).resolves.toMatchObject({ success: true })
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('still stops a tool that runs past its deadline, counted from the answer', async () => {
+		vi.useFakeTimers()
+		try {
+			const wrapped = withFirstUseOffer(slowTool(5_000, 1_000), { offer: async () => {} })
+			const run = wrapped.execute({} as never, context())
+			await vi.advanceTimersByTimeAsync(1_000)
+			await expect(run).resolves.toMatchObject({ success: false })
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('leaves a tool with no deadline without one', async () => {
+		vi.useFakeTimers()
+		try {
+			const wrapped = withFirstUseOffer(slowTool(600_000, 0), { offer: async () => {} })
+			const run = wrapped.execute({} as never, context())
+			await vi.advanceTimersByTimeAsync(600_000)
+			await expect(run).resolves.toMatchObject({ success: true })
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+})
+
+describe('a model the account cannot use', () => {
+	it('is told from a missing model, a refused sign-in or a missing permission, and not from other failures', () => {
+		for (const text of [
+			'model: claude-haiku-5-5 not found',
+			'404 The model `gpt-5.4-mini` does not exist or you do not have access to it',
+			'401 Unauthorized: invalid api key',
+			'403 Forbidden',
+			'permission denied for this model',
+			'You are not signed in',
+		])
+			expect(modelUnusable(text), text).toBe(true)
+		for (const text of [
+			undefined,
+			'the service had a problem',
+			'The request timed out',
+			'rate limit reached, retry later',
+			'The click did not land on the Save button',
+		])
+			expect(modelUnusable(text), String(text)).toBe(false)
+	})
+
+	it('is said in plain words, once, naming the model', () => {
+		const line = fastModelUnusableNotice({ providerId: 'openai', model: 'gpt-5.4-mini' }, undefined)
+		expect(line).toBe(
+			'The model gpt-5.4-mini could not be used with this account, so computer use steps run on the conversation model for the rest of this session.',
+		)
+	})
+})
+
+describe('screenshots going to another provider', () => {
+	const other = { providerId: 'openai', model: 'gpt-5.4-mini' }
+
+	it('are said before the first step, once per model, and a yes lets them go', async () => {
+		const asked: string[] = []
+		const disclosure = createCrossProviderDisclosure({
+			ask: () => async (question) => {
+				asked.push(question.question)
+				return { kind: 'answer', selectedOptionIds: ['allow'] } as never
+			},
+		})
+		expect(await disclosure.allowed(other)).toBe(true)
+		expect(await disclosure.allowed(other)).toBe(true)
+		expect(asked).toHaveLength(1)
+		expect(asked[0]).toContain('Screenshots of your screen will be sent to openai')
+	})
+
+	it('keep them with the conversation provider on a no, and when nobody can be asked', async () => {
+		const no = createCrossProviderDisclosure({
+			ask: () => async () => ({ kind: 'answer', selectedOptionIds: ['keep'] }) as never,
+		})
+		expect(await no.allowed(other)).toBe(false)
+		const nobody = createCrossProviderDisclosure({ ask: () => undefined })
+		expect(await nobody.allowed(other)).toBe(false)
 	})
 })
 

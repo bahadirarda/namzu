@@ -152,7 +152,14 @@ const runtimeOptions = vi.hoisted(() => ({
 	operator: false,
 	built: [] as Array<{
 		computerOperator?: {
-			model: () => Promise<{ provider: string; model: string } | undefined>
+			model: (signal?: AbortSignal) => Promise<{ provider: string; model: string } | undefined>
+			onUnusable?: (
+				selection: { provider: string; model: string },
+				failure: string,
+			) => Promise<{
+				next?: { provider: string; model: string }
+				notice?: string
+			}>
 			tools: () => readonly Toolset[]
 			prompt: string
 		}
@@ -790,7 +797,11 @@ describe('computer use follows its switch in an open conversation', () => {
 })
 
 describe('computer use on the fast model', () => {
-	async function open_(extra: Record<string, unknown>, providerModel?: string) {
+	async function open_(
+		extra: Record<string, unknown>,
+		providerModel?: string,
+		providers: DetectedProvider[] = detected,
+	) {
 		runtimeOptions.operator = true
 		const { createAgentSession } = await import('../agent.js')
 		const session = await createAgentSession(
@@ -801,7 +812,7 @@ describe('computer use on the fast model', () => {
 						subagents: { active: [] },
 					} as Preferences)
 				: prefs,
-			detected,
+			providers,
 			{ toolLoading: 'eager', cwd: workDir, enableComputerUse: true, ...extra },
 		)
 		open.push(session)
@@ -815,8 +826,15 @@ describe('computer use on the fast model', () => {
 		}
 	}
 
-	it('hands screen tasks over by default: computer_task takes the place of computer_use and the operator runs on the provider’s fast model', async () => {
-		const session = await open_({ askUser: async () => undefined })
+	it('keeps the conversation model by default: computer_use, no computer_task', async () => {
+		const session = await open_({})
+		await turn(session)
+		expect(queryToolNames).toContain('computer_use')
+		expect(queryToolNames).not.toContain('computer_task')
+	})
+
+	it('hands screen tasks over when set to auto: computer_task takes the place of computer_use and the operator runs on the provider’s fast model', async () => {
+		const session = await open_({ askUser: async () => undefined, readComputerModel: () => 'auto' })
 		await turn(session, async () => ({ kind: 'skipped' }))
 		expect(queryToolNames).toContain('computer_task')
 		expect(queryToolNames).not.toContain('computer_use')
@@ -834,7 +852,11 @@ describe('computer use on the fast model', () => {
 		await turn(session)
 		expect(queryToolNames).toContain('computer_use')
 		expect(queryToolNames).not.toContain('computer_task')
-		expect(await runtimeOptions.built.at(-1)?.computerOperator?.model()).toBeUndefined()
+		// There is no executor to name, so a task handed over anyway runs on the conversation's own model.
+		expect(await runtimeOptions.built.at(-1)?.computerOperator?.model()).toEqual({
+			provider: 'anthropic',
+			model: 'claude-opus-5',
+		})
 	})
 
 	it('runs the steps on a model the person names', async () => {
@@ -848,14 +870,14 @@ describe('computer use on the fast model', () => {
 	})
 
 	it('changes nothing when the conversation already runs on the fast model', async () => {
-		const session = await open_({}, 'claude-haiku-5-5')
+		const session = await open_({ readComputerModel: () => 'auto' }, 'claude-haiku-5-5')
 		await turn(session)
 		expect(queryToolNames).toContain('computer_use')
 		expect(queryToolNames).not.toContain('computer_task')
 	})
 
 	it('hands over in a run with nobody to ask too, where every call is refused or allowed by the same rules', async () => {
-		const session = await open_({ computerUseUnattended: true })
+		const session = await open_({ computerUseUnattended: true, readComputerModel: () => 'auto' })
 		await turn(session)
 		expect(queryToolNames).toContain('computer_task')
 		expect(queryToolNames).not.toContain('computer_use')
@@ -868,13 +890,13 @@ describe('computer use on the fast model', () => {
 			{ withheldTools: ['computer_use'] },
 			{ onlyTools: ['computer_use'] },
 		]) {
-			const session = await open_(extra)
+			const session = await open_({ ...extra, readComputerModel: () => 'auto' })
 			await turn(session)
 			expect(queryToolNames, JSON.stringify(extra)).not.toContain('computer_task')
 			expect(await runtimeOptions.built.at(-1)?.computerOperator?.model()).toBeUndefined()
 		}
 		// A turn that is limited to one of them: the same.
-		const session = await open_({})
+		const session = await open_({ readComputerModel: () => 'auto' })
 		for await (const _ of session.send([{ role: 'user', content: 'look' } as never], {
 			onlyTools: ['computer_use'],
 		})) {
@@ -929,5 +951,109 @@ describe('computer use on the fast model', () => {
 		}
 		await turn(session, async () => ({ kind: 'answer', selectedOptionIds: ['use'] }))
 		expect(savedSettings.calls).toHaveLength(0)
+	})
+
+	it('offers the fast model once to a person who set nothing, which is the default', async () => {
+		const session = await open_({})
+		queryHook.run = async (params) => {
+			const tool = params.toolsets
+				.flatMap((ts) => (ts as Toolset).tools())
+				.find((candidate) => candidate.name === 'computer_use')
+			await tool?.execute({ type: 'list_windows' } as never, {} as never).catch(() => undefined)
+			await tool?.execute({ type: 'list_windows' } as never, {} as never).catch(() => undefined)
+		}
+		const questions: string[] = []
+		await turn(session, async (question?: unknown) => {
+			questions.push(String((question as { question?: string } | undefined)?.question ?? ''))
+			return { kind: 'answer', selectedOptionIds: ['keep'] }
+		})
+		expect(questions).toHaveLength(1)
+		expect(questions[0]).toContain('claude-haiku-5-5')
+		// A "keep" saves nothing and the question is not asked again.
+		expect(savedSettings.calls).toHaveLength(0)
+		await turn(session, async () => ({ kind: 'answer', selectedOptionIds: ['keep'] }))
+		expect(questions).toHaveLength(1)
+	})
+
+	it('asks before the first screen task is started, outside the deadline the tool has', async () => {
+		const session = await open_({ readComputerModel: () => 'claude-sonnet-5-5' })
+		let task: { timeoutMs?: number } | undefined
+		queryHook.run = async (params) => {
+			task = params.toolsets
+				.flatMap((ts) => (ts as Toolset).tools())
+				.find((candidate) => candidate.name === 'computer_task')
+		}
+		const questions: string[] = []
+		await turn(session, async (question?: unknown) => {
+			questions.push(String((question as { questionId?: string } | undefined)?.questionId ?? ''))
+			return { kind: 'answer', selectedOptionIds: ['keep'] }
+		})
+		// The kernel holds the tool to no deadline of its own: the wrapper counts it from the answer.
+		expect(task?.timeoutMs).toBe(0)
+	})
+
+	it('says before the first step that screenshots go to another provider, wherever the setting was made', async () => {
+		const both = [
+			...detected,
+			{
+				entry: {
+					id: 'openai',
+					label: 'OpenAI',
+					defaultModel: 'gpt-5.4-mini',
+					requiresApiKey: true,
+					envVars: ['OPENAI_API_KEY'],
+				},
+				source: { kind: 'env', envName: 'OPENAI_API_KEY' },
+				apiKey: 'not-a-real-key',
+				alternatives: [],
+			},
+		] as unknown as DetectedProvider[]
+		const asked: string[] = []
+		let answer = 'allow'
+		let seen: unknown
+		const session = await open_({ readComputerModel: () => 'openai/gpt-5.4-mini' }, undefined, both)
+		queryHook.run = async () => {
+			seen = await runtimeOptions.built.at(-1)?.computerOperator?.model()
+		}
+		await turn(session, async (question?: unknown) => {
+			asked.push(String((question as { question?: string } | undefined)?.question ?? ''))
+			return { kind: 'answer', selectedOptionIds: [answer] }
+		})
+		expect(asked).toHaveLength(1)
+		expect(asked[0]).toContain('Screenshots of your screen will be sent to openai')
+		expect(seen).toEqual({ provider: 'openai', model: 'gpt-5.4-mini' })
+		// A "no" keeps the steps with the conversation's provider.
+		answer = 'keep'
+		const another = await open_({ readComputerModel: () => 'openai/gpt-5.4-mini' }, undefined, both)
+		await turn(another, async () => ({ kind: 'answer', selectedOptionIds: [answer] }))
+		expect(seen).toEqual({ provider: 'anthropic', model: 'claude-opus-5' })
+	})
+
+	it('falls back through the table and then to the conversation model when the account cannot use the fast model', async () => {
+		const session = await open_({ readComputerModel: () => 'auto' })
+		let first: unknown
+		let second: unknown
+		queryHook.run = async () => {
+			const operator = runtimeOptions.built.at(-1)?.computerOperator
+			first = await operator?.onUnusable?.(
+				{ provider: 'anthropic', model: 'claude-haiku-5-5' },
+				'model: claude-haiku-5-5 not found',
+			)
+			second = await operator?.onUnusable?.(
+				{ provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
+				'403 Forbidden',
+			)
+		}
+		await turn(session)
+		// The first table id is refused: the next one is tried.
+		expect(first).toEqual({ next: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' } })
+		// Both refused: the conversation's own model, and one plain sentence about it.
+		expect(second).toMatchObject({ next: { provider: 'anthropic', model: 'claude-opus-5' } })
+		expect((second as { notice: string }).notice).toContain('could not be used with this account')
+		// It is remembered: the next message keeps computer_use on the conversation model.
+		queryHook.run = undefined
+		await turn(session)
+		expect(queryToolNames).toContain('computer_use')
+		expect(queryToolNames).not.toContain('computer_task')
 	})
 })

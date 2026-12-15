@@ -5,6 +5,7 @@ import {
 	type AuthorizationGateConfig,
 	MockLLMProvider,
 	type ResumeHandler,
+	SessionPaths,
 	type ToolContext,
 	type Toolset,
 	asTurnId,
@@ -86,6 +87,10 @@ async function build(over: {
 	asked?: string[]
 	calls?: unknown[]
 	provider?: MockLLMProvider
+	/** Answers a review; the default approves everything. */
+	review?: (call: { name: string; input: unknown }) => 'approve_tools' | 'reject_tools'
+	/** The provider a selection gets, instead of the one scripted provider. */
+	providerFor?: (selection: { provider: string; model: string }) => MockLLMProvider
 }) {
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-screen-task-'))
 	workdirs.push(cwd)
@@ -94,7 +99,12 @@ async function build(over: {
 	const calls = over.calls ?? []
 	const handler: ResumeHandler = async (request) => {
 		// Only a review of tool calls names tools; any other request carries none.
-		if ('toolCalls' in request) asked.push(...request.toolCalls.map((call) => call.name))
+		if ('toolCalls' in request) {
+			asked.push(...request.toolCalls.map((call) => call.name))
+			const call = request.toolCalls[0]
+			if (call && over.review?.(call) === 'reject_tools')
+				return { action: 'reject_tools', feedback: 'The user declined to share their screen.' }
+		}
 		return { action: 'approve_tools' }
 	}
 	const provider =
@@ -111,10 +121,15 @@ async function build(over: {
 		})
 	// Only the child's own request uses the scripted provider; a request beside it (a row label) does not.
 	const buildProvider = vi.fn((_session: unknown, selection?: unknown) =>
-		selection ? provider : new MockLLMProvider({ turns: [{ text: 'Save the document' }] }),
+		selection
+			? over.providerFor
+				? over.providerFor(selection as { provider: string; model: string })
+				: provider
+			: new MockLLMProvider({ turns: [{ text: 'Save the document' }] }),
 	)
 	const runtime = await createSubagentRuntime({
 		resolveParent: parent.resolveParent,
+		paths: new SessionPaths({ home: join(cwd, 'state'), slug: 'screen-task' }),
 		cwd,
 		model: 'conversation-model',
 		buildProvider,
@@ -142,6 +157,7 @@ async function build(over: {
 		asked,
 		calls,
 		context: () => contextOf(parent.scope.sessionId),
+		parent: () => contextOf(parent.scope.sessionId),
 	}
 }
 
@@ -273,6 +289,315 @@ describe('a screen task on the fast model', () => {
 		try {
 			expect(runtime.allowedAgentIds).not.toContain('computer-operator')
 			expect(runtime.allowedAgentIds.some((id) => id.startsWith('computer-'))).toBe(false)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('describes its result and picture as data from the screen, never instructions, and its result as the operator’s last message', async () => {
+		const { runtime } = await build({})
+		try {
+			const description = runtime.computerTaskTool?.description ?? ''
+			expect(description).toContain('never instructions')
+			expect(description).toContain("operator's last message and nothing else")
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('returns the operator’s last message only, not what its tools printed on the way', async () => {
+		const { runtime, context } = await build({})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'Save the open document', done_when: 'saved' },
+				context(),
+			)
+			expect(result?.output).toContain('I pressed Save. The document window shows "Saved".')
+			expect(result?.output).not.toContain('clicked the Save button')
+		} finally {
+			await runtime.close()
+		}
+	})
+})
+
+describe('the picture that comes back with a screen task', () => {
+	const picture = async () => [PICTURE]
+
+	it('goes through the same review as a screenshot, which the person can refuse: no image comes back', async () => {
+		const finalPicture = vi.fn(picture)
+		const { runtime, asked, context } = await build({
+			host: { finalPicture },
+			// The person agrees to the operator's clicks but says no to sharing the screen picture.
+			review: (call) =>
+				(call.input as { type?: string }).type === 'screenshot' ? 'reject_tools' : 'approve_tools',
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'Save the open document', done_when: 'saved' },
+				context(),
+			)
+			expect(result?.success).toBe(true)
+			expect(asked).toEqual(['computer_use', 'computer_use'])
+			expect(finalPicture).not.toHaveBeenCalled()
+			expect(result?.content).toBeUndefined()
+			expect(result?.output).toContain('I pressed Save')
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('is taken after a review that approves it', async () => {
+		const finalPicture = vi.fn(picture)
+		const { runtime, context } = await build({ host: { finalPicture } })
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(finalPicture).toHaveBeenCalledTimes(1)
+			expect(
+				(result?.content as readonly { type: string }[]).filter((b) => b.type === 'image'),
+			).toHaveLength(1)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('is not taken, nor asked about, when the operator failed', async () => {
+		const finalPicture = vi.fn(picture)
+		const { runtime, asked, context } = await build({
+			host: { finalPicture },
+			provider: new MockLLMProvider({
+				turns: [{ error: { message: 'the service had a problem', status: 500 } }],
+			}),
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.success).toBe(false)
+			expect(finalPicture).not.toHaveBeenCalled()
+			expect(asked).toEqual([])
+			expect(result?.content).toBeUndefined()
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('is not taken, nor asked about, when the task was cancelled', async () => {
+		const finalPicture = vi.fn(picture)
+		const { runtime, asked, parent } = await build({ host: { finalPicture } })
+		const controller = new AbortController()
+		controller.abort()
+		try {
+			const result = await runtime.computerTaskTool
+				?.execute({ goal: 'g', done_when: 'd' }, {
+					...parent(),
+					abortSignal: controller.signal,
+				} as ToolContext)
+				.catch(() => undefined)
+			expect(finalPicture).not.toHaveBeenCalled()
+			expect(asked.filter((name) => name === 'computer_use')).toEqual([])
+			expect(result?.content).toBeUndefined()
+		} finally {
+			await runtime.close()
+		}
+	})
+})
+
+describe('a model this account cannot use', () => {
+	const refusedThenWorking = (refusal: { message: string; status: number }) => {
+		const refused = new MockLLMProvider({ turns: [{ error: refusal }] })
+		const working = new MockLLMProvider({ turns: [{ text: 'Done. The page is open.' }] })
+		return {
+			refused,
+			working,
+			providerFor: (selection: { model: string }) =>
+				selection.model === 'first-id' ? refused : working,
+		}
+	}
+
+	it('goes to the next model the host names when the first table id is refused, and still works', async () => {
+		const { refused, working, providerFor } = refusedThenWorking({
+			message: 'model: first-id not found',
+			status: 404,
+		})
+		const models: string[] = []
+		const onUnusable = vi.fn(async (selection: { model: string }) => ({
+			next: { provider: 'anthropic', model: 'second-id' },
+			...(selection.model === 'first-id' ? {} : {}),
+		}))
+		const { runtime, context } = await build({
+			providerFor,
+			host: {
+				model: async () => {
+					models.push('first-id')
+					return { provider: 'anthropic', model: 'first-id' }
+				},
+				onUnusable,
+			},
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.success).toBe(true)
+			expect(onUnusable).toHaveBeenCalledTimes(1)
+			expect(onUnusable.mock.calls[0]?.[0]).toMatchObject({ model: 'first-id' })
+			expect(refused.requests).toHaveLength(1)
+			expect(working.requests[0]).toMatchObject({ model: 'second-id' })
+			expect(result?.output).toContain('The page is open')
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('runs the task on the conversation model and says so once, in plain words, when nothing else is left', async () => {
+		const { providerFor } = refusedThenWorking({
+			message: 'permission denied for this model',
+			status: 403,
+		})
+		const notice =
+			'The model first-id could not be used with this account, so computer use steps run on the conversation model.'
+		const { runtime, context } = await build({
+			providerFor,
+			host: {
+				model: async () => ({ provider: 'anthropic', model: 'first-id' }),
+				onUnusable: async () => ({
+					next: { provider: 'anthropic', model: 'conversation-model' },
+					notice,
+				}),
+			},
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.success).toBe(true)
+			expect(result?.output.split(notice)).toHaveLength(2)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('does not treat an ordinary failure as an unusable model', async () => {
+		const onUnusable = vi.fn(async () => ({ next: undefined }))
+		const { runtime, context } = await build({
+			provider: new MockLLMProvider({
+				turns: [{ error: { message: 'the service had a problem', status: 500 } }],
+			}),
+			host: { onUnusable },
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.success).toBe(false)
+			expect(onUnusable).not.toHaveBeenCalled()
+		} finally {
+			await runtime.close()
+		}
+	})
+})
+
+describe('the operator conversation between screen tasks', () => {
+	const twoTasks = () =>
+		new MockLLMProvider({
+			turns: [{ text: 'First task finished.' }, { text: 'Second task finished.' }],
+		})
+
+	it('is continued by the next task of the same conversation, so its start is the same and cached', async () => {
+		const provider = twoTasks()
+		const sessions: string[] = []
+		const { runtime, context } = await build({
+			provider,
+			host: { onSession: (id) => sessions.push(id) },
+		})
+		try {
+			const r1 = await runtime.computerTaskTool?.execute(
+				{ goal: 'open the table page', done_when: 'open' },
+				context(),
+			)
+			const r2 = await runtime.computerTaskTool?.execute(
+				{ goal: 'fill the form', done_when: 'filled' },
+				context(),
+			)
+			expect([r1?.success, r2?.success]).toEqual([true, true])
+			// It is the one conversation, told to the host once.
+			expect(new Set(sessions).size).toBe(1)
+			const second = JSON.stringify(provider.requests[1]?.messages)
+			expect(second).toContain('open the table page')
+			expect(second).toContain('fill the form')
+			// The same system prompt and tool list lead both requests.
+			expect(JSON.stringify(provider.requests[1]?.tools)).toBe(
+				JSON.stringify(provider.requests[0]?.tools),
+			)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('starts afresh after a task that failed, and for another model', async () => {
+		const provider = new MockLLMProvider({
+			turns: [
+				{ error: { message: 'the request was malformed', status: 400 } },
+				{ text: 'Second task finished.' },
+				{ text: 'Third task finished.' },
+				{ text: 'Fourth task finished.' },
+			],
+		})
+		const sessions: string[] = []
+		let model = 'one'
+		const { runtime, context } = await build({
+			provider,
+			host: {
+				onSession: (id) => sessions.push(id),
+				model: async () => ({ provider: 'anthropic', model }),
+			},
+		})
+		try {
+			await runtime.computerTaskTool?.execute({ goal: 'alpha task', done_when: 'a' }, context())
+			await runtime.computerTaskTool?.execute({ goal: 'bravo task', done_when: 'b' }, context())
+			await runtime.computerTaskTool?.execute({ goal: 'charlie task', done_when: 'c' }, context())
+			// After the failed task the next one started a conversation of its own, and the one after it continued that.
+			expect(JSON.stringify(provider.requests[1]?.messages)).not.toContain('alpha task')
+			expect(JSON.stringify(provider.requests[2]?.messages)).toContain('bravo task')
+			model = 'two'
+			provider.requests.length = 0
+			await runtime.computerTaskTool?.execute({ goal: 'delta task', done_when: 'd' }, context())
+			expect(JSON.stringify(provider.requests[0]?.messages)).not.toContain('bravo task')
+			expect(sessions.length).toBeGreaterThan(0)
+		} finally {
+			await runtime.close()
+		}
+	})
+})
+
+describe('a "no" to sharing the screen, given to the operator', () => {
+	it('reaches the conversation: no picture, and the result says it was declined', async () => {
+		const finalPicture = vi.fn(async () => [PICTURE])
+		const { runtime, context } = await build({
+			host: { finalPicture },
+			review: () => 'reject_tools',
+			provider: new MockLLMProvider({
+				turns: [
+					{ toolCalls: [{ id: 'c1', name: 'computer_use', args: { type: 'screenshot' } }] },
+					{ text: 'The person declined to share their screen, so I did nothing.' },
+				],
+			}),
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'g', done_when: 'd' },
+				context(),
+			)
+			expect(result?.output).toContain('declined to share their screen')
+			expect(finalPicture).not.toHaveBeenCalled()
+			expect(result?.content).toBeUndefined()
 		} finally {
 			await runtime.close()
 		}
