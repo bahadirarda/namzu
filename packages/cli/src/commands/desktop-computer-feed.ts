@@ -14,7 +14,7 @@ export interface ComputerFrameNotification {
 	readonly action: string
 	/** The application the call worked on, when it could be told. */
 	readonly app?: string
-	readonly mimeType: 'image/png'
+	readonly mimeType: 'image/png' | 'image/jpeg'
 	/** The picture, base64. */
 	readonly data: string
 	readonly width: number

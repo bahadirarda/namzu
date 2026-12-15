@@ -84,7 +84,7 @@ import {
 import { unattendedTeams } from '../integrations/teams/unattended.js'
 import { refusedByName } from '../schedule/policy.js'
 import { plainRunLines } from '../tui/computer-run-row.js'
-import { headlessBrowser } from './exec-browser.js'
+import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
 
 /** EX_TEMPFAIL: the conversation already has an active turn; try again later. */
 const EXIT_TURN_IN_PROGRESS = 75
@@ -538,9 +538,7 @@ export async function execJson(
 					conversationSessions: cli,
 				}
 			: { sessionId: generateSessionId(), ephemeral: true }),
-		rules: browserRun ? browserRun.rules : permissions.rules,
-		...(browserRun ? { browser: browserRun.browser } : {}),
-		...(browserRun ? { eagerTools: browserRun.eagerTools } : {}),
+		...browserSessionOptions(browserRun, permissions.rules),
 		// Teammates, as in `exec`: asked of this run's permission mode and rules, not of a person.
 		...(ctx.bare
 			? {}

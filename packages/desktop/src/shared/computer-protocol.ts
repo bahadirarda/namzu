@@ -26,7 +26,7 @@ export interface ComputerFrameView {
 	action: string
 	/** The application the call worked on, when the host could tell. */
 	app?: string
-	mimeType: 'image/png'
+	mimeType: 'image/png' | 'image/jpeg'
 	/** The picture, base64. */
 	data: string
 	width: number
@@ -110,7 +110,7 @@ export function readComputerFrame(value: unknown): ComputerFrameView | undefined
 	const width = edge(raw.width)
 	const height = edge(raw.height)
 	if (!sessionId || !frameId || !action || !width || !height) return undefined
-	if (raw.mimeType !== 'image/png') return undefined
+	if (raw.mimeType !== 'image/png' && raw.mimeType !== 'image/jpeg') return undefined
 	if (
 		typeof raw.data !== 'string' ||
 		raw.data.length === 0 ||
@@ -135,7 +135,7 @@ export function readComputerFrame(value: unknown): ComputerFrameView | undefined
 		frameId,
 		action,
 		...(app ? { app } : {}),
-		mimeType: 'image/png',
+		mimeType: raw.mimeType,
 		data: raw.data,
 		width,
 		height,

@@ -45,14 +45,16 @@ import {
 import {
 	type FittedImage,
 	type GrayThumbnail,
+	type ImageSize,
 	STANDARD_SCREENSHOT_LIMITS,
 	type ScreenshotFormat,
 	type ScreenshotLimits,
 	compareThumbnails,
 	cropAndFitPng,
 	fitPng,
+	imageSize,
 	pngSize,
-	regionChanged,
+	regionsChanged,
 	thumbnailOf,
 } from './computer-use-image.js'
 import { coerceWindowId, windowKey } from './computer-use-window-id.js'
@@ -128,17 +130,11 @@ export interface ComputerUseUsage {
 const TREE_ENDING_STEPS: ReadonlySet<string> = new Set(['ui_act', 'ui_do', 'type_text', 'key'])
 /**
  * Whether the screen is compared with how it looked before (see `localCheck`) after this step,
- * and anything is said about it. A key press is only reported when it is Enter, Tab or one
- * printable key (what goes into a field); a shortcut, Escape or a bare modifier legitimately
- * changes nothing and is never second-guessed.
+ * and anything is said about it. Key presses are never checked: where they land depends on focus
+ * the tool cannot see, and a typed glyph is thinner than any comparison can promise to catch.
  */
-function isCheckedStep(item: { readonly type: string; readonly keys?: string }): boolean {
-	if (item.type === 'mouse_click' || item.type === 'mouse_drag' || item.type === 'scroll')
-		return true
-	if (item.type !== 'key') return false
-	const keys = (item.keys ?? '').trim()
-	if (/^(enter|return|tab)$/i.test(keys)) return true
-	return [...keys].length === 1 && keys !== ' ' && keys.charCodeAt(0) > 32
+function isCheckedStep(item: { readonly type: string }): boolean {
+	return item.type === 'mouse_click' || item.type === 'mouse_drag' || item.type === 'scroll'
 }
 /** The most of a ui_snapshot the model is shown, in characters (about 7 000 tokens). */
 const MAX_UI_SNAPSHOT_CHARS = 24_000
@@ -304,7 +300,7 @@ export interface ComputerUseToolOptions {
 	 */
 	readonly screenshotFormat?: ScreenshotFormat | (() => ScreenshotFormat)
 	/**
-	 * After a click, drag, scroll or key press whose result carries a new picture, compare small
+	 * After a click, double click, drag or scroll whose result carries a new picture, compare small
 	 * grey thumbnails of the screen before and after and say so in plain words when nothing
 	 * changed. Default true.
 	 */
@@ -415,8 +411,8 @@ export interface ComputerUseObservation {
 	readonly action: string
 	/** The application the call worked on, when it could be told. */
 	readonly app?: string
-	/** The picture, a PNG made small enough to keep a few of. */
-	readonly mimeType: 'image/png'
+	/** The picture, made small enough to keep a few of: a PNG, or a JPEG when the host asked for JPEG pictures. */
+	readonly mimeType: 'image/png' | 'image/jpeg'
 	readonly data: string
 	readonly width: number
 	readonly height: number
@@ -2296,29 +2292,30 @@ export function createComputerUseTool(
 
 	/** A fingerprint of each frame's picture, to tell a click that changed nothing from one that did. */
 	const frameDigest = new Map<string, string>()
-	/** What each recent frame looked like, as a grey thumbnail, and when it was taken. */
-	const frameLook = new Map<string, { at: number; image: FittedImage; thumbnail?: GrayThumbnail }>()
+	/**
+	 * What the newest frame looked like, and when it was taken. Only the latest frame is ever the
+	 * "before" of a check, so only its picture (and the capture's own bytes) is kept.
+	 */
+	let frameLook:
+		| { id: string; at: number; image: FittedImage; thumbnail?: GrayThumbnail }
+		| undefined
 	/** What each recent frame was encoded as, for the `mimeType` its result data names. */
 	const frameMime = new Map<string, FittedImage['mediaType']>()
-	/** Where the last click, drag or scroll landed, as fractions of its screenshot: where a key press goes. */
-	let lastAim: Point | undefined
 	const noteDigest = (frame: ScreenshotFrame, image: FittedImage): void => {
 		frameDigest.set(frame.id, createHash('sha1').update(image.data).digest('hex'))
 		frameMime.set(frame.id, image.mediaType)
-		frameLook.set(frame.id, {
+		frameLook = {
+			id: frame.id,
 			at: Date.now(),
 			image,
 			...(image.thumbnail ? { thumbnail: image.thumbnail } : {}),
-		})
+		}
 		// Only the few newest are ever compared.
 		if (frameDigest.size > 16)
 			for (const key of [...frameDigest.keys()].slice(0, frameDigest.size - 16))
 				frameDigest.delete(key)
 		if (frameMime.size > 16)
 			for (const key of [...frameMime.keys()].slice(0, frameMime.size - 16)) frameMime.delete(key)
-		// A picture is only a few hundred kilobytes, but nobody compares more than the last few.
-		if (frameLook.size > 4)
-			for (const key of [...frameLook.keys()].slice(0, frameLook.size - 4)) frameLook.delete(key)
 	}
 
 	/**
@@ -2329,14 +2326,22 @@ export function createComputerUseTool(
 	const lookBefore = async (
 		frame: ScreenshotFrame,
 	): Promise<
-		{ thumbnail: GrayThumbnail; source: 'frame' | 'fresh'; original?: Uint8Array } | undefined
+		| {
+				thumbnail: GrayThumbnail
+				source: 'frame' | 'fresh'
+				/** The size of the capture the thumbnail was made from. */
+				size: ImageSize
+				original?: Uint8Array
+		  }
+		| undefined
 	> => {
-		const known = frameLook.get(frame.id)
+		const known = frameLook?.id === frame.id ? frameLook : undefined
 		if (known && Date.now() - known.at <= settings.localCheckRecentMs) {
 			known.thumbnail ??= await thumbnailOf(known.image.data)
 			return {
 				thumbnail: known.thumbnail,
 				source: 'frame',
+				size: { width: known.image.sourceWidth, height: known.image.sourceHeight },
 				...(known.image.original ? { original: known.image.original } : {}),
 			}
 		}
@@ -2353,7 +2358,12 @@ export function createComputerUseTool(
 			if (result.type === 'screenshot') data = result.result.data
 		}
 		return data
-			? { thumbnail: await thumbnailOf(data), source: 'fresh', original: data }
+			? {
+					thumbnail: await thumbnailOf(data),
+					source: 'fresh',
+					size: imageSize(data),
+					original: data,
+				}
 			: undefined
 	}
 
@@ -3847,7 +3857,7 @@ export function createComputerUseTool(
 			windowClosed !== undefined
 				? `Window ${visibleWindowId(windowClosed)} is no longer open: the action closed it (or the application did). This is a result, not a failure of the tool; list_windows shows what is open now.${shot ? ' The display screenshot follows.' : ''}`
 				: undefined
-		// A click, drag, scroll or key press after which the screen looks the same did nothing visible.
+		// A click, drag or scroll after which the screen looks the same did nothing visible.
 		const checkedSteps = executed.filter((step) => isCheckedStep(step.item))
 		const sameScreen =
 			checkedSteps.length > 0 &&
@@ -3857,7 +3867,7 @@ export function createComputerUseTool(
 			shot.frame !== frameBefore &&
 			(frameBefore.window?.window.id ?? null) === (shot.frame.window?.window.id ?? null)
 		// Where the actions landed, as fractions of the screenshot they were aimed at: the area the
-		// full-resolution comparison looks at. A key press goes to whatever the last click focused.
+		// full-resolution comparison looks at.
 		const aimFrame = actionFrame ?? frameBefore
 		const fractionOf = (point: Point): Point | undefined =>
 			aimFrame
@@ -3879,8 +3889,6 @@ export function createComputerUseTool(
 				if (fraction) aimPoints.push(fraction)
 			}
 		}
-		const keyPoints = aimPoints.length === 0 && lastAim ? [lastAim] : aimPoints
-		if (aimPoints.length > 0) lastAim = aimPoints.at(-1)
 		const windowMoved = (before: ScreenshotFrame, after: ScreenshotFrame): boolean => {
 			const was = before.window?.window.bounds
 			const now = after.window?.window.bounds
@@ -3893,7 +3901,15 @@ export function createComputerUseTool(
 		let noVisibleChange = false
 		if (sameScreen && shot !== undefined && frameBefore !== undefined) {
 			const moved = windowMoved(frameBefore, shot.frame)
-			if (beforeLook) {
+			// A "before" cut from another framing (another size of the same display or window) is not
+			// comparable with the "after": no verdict rather than a wrong one.
+			const sameFraming =
+				beforeLook !== undefined &&
+				beforeLook.size.width === shot.image.sourceWidth &&
+				beforeLook.size.height === shot.image.sourceHeight
+			if (beforeLook && !sameFraming) {
+				// no check
+			} else if (beforeLook) {
 				try {
 					const started = performance.now()
 					const afterThumbnail = shot.image.thumbnail ?? (await thumbnailOf(shot.image.data))
@@ -3903,14 +3919,13 @@ export function createComputerUseTool(
 					// around the action at the capture's own resolution too.
 					const beforeBytes = beforeLook.original
 					const afterBytes = shot.image.original
-					if (same && beforeBytes && afterBytes) {
-						for (const point of keyPoints) {
-							if (await regionChanged(beforeBytes, afterBytes, point)) {
-								same = false
-								break
-							}
-						}
-					}
+					if (
+						same &&
+						beforeBytes &&
+						afterBytes &&
+						(await regionsChanged(beforeBytes, afterBytes, aimPoints))
+					)
+						same = false
 					const ms = performance.now() - started
 					const store = timing.getStore()
 					if (store) {
@@ -3936,8 +3951,8 @@ export function createComputerUseTool(
 					frameDigest.get(frameBefore.id) === frameDigest.get(shot.frame.id)
 			}
 		}
-		// A click or drag that did nothing may have missed; a scroll or a key press that did nothing
-		// often just had nothing to move or type into, so those only state the fact.
+		// A click or drag that did nothing may have missed; a scroll that did nothing often just
+		// had nothing to move, so it only states the fact.
 		const aimed = checkedSteps.filter(
 			(step) => step.item.type === 'mouse_click' || step.item.type === 'mouse_drag',
 		)
@@ -4239,10 +4254,12 @@ export function createComputerUseTool(
 				: undefined
 			const frameId = data?.screenshot?.id
 			if (!image || image.type !== 'image' || typeof frameId !== 'string') return
-			const small = await fitPng(Buffer.from(image.data, 'base64'), {
-				maxLongEdge: OBSERVATION_LONG_EDGE,
-				maxTiles: 600,
-			})
+			// The picture follows the host's format, so a JPEG is not widened back into a PNG here.
+			const small = await fitPng(
+				Buffer.from(image.data, 'base64'),
+				{ maxLongEdge: OBSERVATION_LONG_EDGE, maxTiles: 600 },
+				settings.screenshotFormat(),
+			)
 			const items = batchActions(input) ?? [input]
 			const click = [...items]
 				.reverse()
@@ -4260,7 +4277,7 @@ export function createComputerUseTool(
 				frameId,
 				action: label(input),
 				...(app ? { app } : {}),
-				mimeType: 'image/png',
+				mimeType: small.mediaType,
 				data: small.data.toString('base64'),
 				width: small.width,
 				height: small.height,

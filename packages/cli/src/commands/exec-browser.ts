@@ -45,3 +45,19 @@ export function headlessBrowser(
 		eagerTools: HEADLESS_BROWSER_TOOLS,
 	}
 }
+
+/**
+ * The session options a headless run takes from {@link headlessBrowser}: the rules (with the site
+ * rules folded in), the browser, and the tools its first request lists. Without a browser run it is
+ * just the run's own rules, and neither a browser nor an eager tool.
+ */
+export function browserSessionOptions(
+	run: ReturnType<typeof headlessBrowser> | undefined,
+	rules: readonly AuthorizationRule[],
+): {
+	readonly rules: readonly AuthorizationRule[]
+	readonly browser?: BrowserSessionOptions
+	readonly eagerTools?: readonly string[]
+} {
+	return run ? { rules: run.rules, browser: run.browser, eagerTools: run.eagerTools } : { rules }
+}

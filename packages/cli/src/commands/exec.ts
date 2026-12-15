@@ -99,7 +99,7 @@ import { hostCommandNames } from '../tui/slashCommands.js'
 import { describeTurnInterruption, retryAfterMs } from '../tui/turn-interruption.js'
 import { expandHeadlessCommand } from '../user-commands/store.js'
 import { CLI_VERSION } from '../version.js'
-import { headlessBrowser } from './exec-browser.js'
+import { browserSessionOptions, headlessBrowser } from './exec-browser.js'
 import {
 	ExecFlagUsageError,
 	type ExecFlags,
@@ -562,9 +562,7 @@ async function execPrint(
 		monitorTimeoutCapMs: EXEC_BACKGROUND_WAIT_CEILING_MS,
 		jobExitsInInbox: true,
 		...waitOptionsFromHost(HOSTS.exec),
-		rules: browserRun ? browserRun.rules : permissions.rules,
-		...(browserRun ? { browser: browserRun.browser } : {}),
-		...(browserRun ? { eagerTools: browserRun.eagerTools } : {}),
+		...browserSessionOptions(browserRun, permissions.rules),
 		...(refusedTools.length > 0 ? { withheldTools: refusedTools } : {}),
 		// `--teams`, the setting or NAMZU_TEAMS start teammates here too; a teammate's ask is decided by
 		// this run's permission mode and rules, as a sub-agent's is, since nobody is here to answer.

@@ -31,11 +31,18 @@ describe('the computer frame a host announces', () => {
 		})
 	})
 
+	it('passes a JPEG picture through as a JPEG', () => {
+		expect(readComputerFrame(body({ mimeType: 'image/jpeg', data: '/9j/4AAQ' }))).toMatchObject({
+			mimeType: 'image/jpeg',
+			data: '/9j/4AAQ',
+		})
+	})
+
 	it('keeps a click point inside the picture', () => {
 		expect(readComputerFrame(body({ point: { x: 4, y: -2 } }))?.point).toEqual({ x: 1, y: 0 })
 	})
 
-	it('refuses what does not read: not a PNG, not base64, too big, no size', () => {
+	it('refuses what does not read: not a PNG or JPEG, not base64, too big, no size', () => {
 		expect(readComputerFrame(body({ mimeType: 'image/svg+xml' }))).toBeUndefined()
 		expect(readComputerFrame(body({ data: '<script>' }))).toBeUndefined()
 		expect(

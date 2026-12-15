@@ -129,7 +129,7 @@ export function pngSize(data: Uint8Array): ImageSize {
 }
 
 /** Width and height from a JPEG's first frame header, without decoding it. */
-function jpegSize(data: Uint8Array): ImageSize {
+export function jpegSize(data: Uint8Array): ImageSize {
 	let at = 2
 	while (at + 9 < data.length) {
 		if (data[at] !== 0xff) {
@@ -202,6 +202,11 @@ export const THUMBNAIL_HEIGHT = 60
 
 /** A picture shrunk to {@link THUMBNAIL_WIDTH} x {@link THUMBNAIL_HEIGHT} grey levels, row-major. */
 export type GrayThumbnail = Uint8Array
+
+/** Width and height of a PNG or JPEG capture, from its header. */
+export function imageSize(data: Uint8Array): ImageSize {
+	return isJpeg(data) ? jpegSize(data) : pngSize(data)
+}
 
 function isJpeg(data: Uint8Array): boolean {
 	return data.length > 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
@@ -394,22 +399,41 @@ const REGION_MIN_SPAN = 4
 
 /**
  * Whether two captures of the same screen differ in the {@link REGION_WIDTH} x {@link REGION_HEIGHT}
- * area around `centre` (fractions 0..1 of the picture), compared at the capture's own resolution:
- * the 96x60 thumbnail cannot see one typed glyph on a 4K display, this can. Changed pixels must
- * form a patch at least {@link REGION_MIN_SPAN} pixels across in both directions, which a blinking
- * caret (one or two pixels wide) never does. Pictures of different sizes count as changed.
+ * area around any of `centres` (fractions 0..1 of the picture), compared at the capture's own
+ * resolution: the 96x60 thumbnail cannot see one typed glyph on a 4K display, this can. Changed
+ * pixels must form a patch at least {@link REGION_MIN_SPAN} pixels across in both directions, which
+ * a blinking caret (one or two pixels wide) never does. Each capture is decoded once, whatever the
+ * number of centres. Pictures of different sizes count as changed.
  */
-export async function regionChanged(
+export async function regionsChanged(
 	before: Uint8Array,
 	after: Uint8Array,
-	centre: { readonly x: number; readonly y: number },
+	centres: readonly { readonly x: number; readonly y: number }[],
 ): Promise<boolean> {
+	if (centres.length === 0) return false
 	const [a, b] = await Promise.all([decodeRgba(before), decodeRgba(after)])
 	if (a.width !== b.width || a.height !== b.height) return true
 	const width = Math.min(REGION_WIDTH, a.width)
 	const height = Math.min(REGION_HEIGHT, a.height)
-	const left = Math.max(0, Math.min(a.width - width, Math.round(centre.x * a.width - width / 2)))
-	const top = Math.max(0, Math.min(a.height - height, Math.round(centre.y * a.height - height / 2)))
+	for (const centre of centres) {
+		const left = Math.max(0, Math.min(a.width - width, Math.round(centre.x * a.width - width / 2)))
+		const top = Math.max(
+			0,
+			Math.min(a.height - height, Math.round(centre.y * a.height - height / 2)),
+		)
+		if (patchChanged(a, b, left, top, width, height)) return true
+	}
+	return false
+}
+
+function patchChanged(
+	a: RgbaImage,
+	b: RgbaImage,
+	left: number,
+	top: number,
+	width: number,
+	height: number,
+): boolean {
 	let count = 0
 	let minX = Number.POSITIVE_INFINITY
 	let maxX = -1
@@ -488,7 +512,7 @@ export async function fitPng(
 	limits: ScreenshotLimits,
 	format: ScreenshotFormat = 'png',
 ): Promise<FittedImage> {
-	const source = isJpeg(data) ? jpegSize(data) : pngSize(data)
+	const source = imageSize(data)
 	const target = screenshotTargetSize(source.width, source.height, limits)
 	const sizes = { sourceWidth: source.width, sourceHeight: source.height, original: data }
 	const unchanged = target.width === source.width && target.height === source.height

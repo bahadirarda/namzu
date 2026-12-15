@@ -9,10 +9,11 @@ import {
 	THUMBNAIL_WIDTH,
 	compareThumbnails,
 	fitPng,
-	regionChanged,
+	regionsChanged,
 	thumbnailOf,
 } from '../computer-use-image.js'
 import {
+	type ComputerUseObservation,
 	type ComputerUseTimingRecord,
 	DEFAULT_SCREENSHOT_FORMAT,
 	createComputerUseTool,
@@ -93,13 +94,16 @@ const windowFor = (size: Size, x = 0): WindowInfo => ({
 	minimized: false,
 })
 
-function makeHost(size: Size = { width: WIDTH, height: HEIGHT }) {
+function makeHost(sizeAtStart: Size = { width: WIDTH, height: HEIGHT }) {
+	const size = sizeAtStart
 	const state = {
 		look: {} as Look,
 		captures: 0,
 		sent: [] as string[],
 		windowX: 0,
 		moveOnDrag: false,
+		/** When set, the host's screen and window change to this size. */
+		size: undefined as Size | undefined,
 	}
 	const host: ComputerUseHost = {
 		id: 'local-check-host',
@@ -114,8 +118,12 @@ function makeHost(size: Size = { width: WIDTH, height: HEIGHT }) {
 			windows: true,
 			windowCapture: true,
 		},
-		getDisplayGeometry: async () => ({ width: size.width, height: size.height, scaleFactor: 1 }),
+		getDisplayGeometry: async () => {
+			const now = state.size ?? size
+			return { width: now.width, height: now.height, scaleFactor: 1 }
+		},
 		async execute(action) {
+			const size = state.size ?? sizeAtStart
 			state.sent.push(action.type)
 			return {
 				type: 'screenshot',
@@ -128,10 +136,11 @@ function makeHost(size: Size = { width: WIDTH, height: HEIGHT }) {
 				},
 			}
 		},
-		listWindows: async () => [windowFor(size, state.windowX)],
+		listWindows: async () => [windowFor(state.size ?? size, state.windowX)],
 		focusWindow: async (id) => ({ ok: true, focusedId: id }),
 		captureWindow: async () => {
 			state.captures += 1
+			const size = state.size ?? sizeAtStart
 			return {
 				data: picture(state.look, size),
 				mimeType: 'image/png',
@@ -348,7 +357,7 @@ describe('a click that changes nothing', () => {
 		expect(records.at(-1)?.checks?.[0]?.changedCells).toBeGreaterThan(0)
 	})
 
-	it('names the action: double click, then scroll and key press', async () => {
+	it('names the action: double click, then scroll', async () => {
 		const { host } = makeHost()
 		const tool = createComputerUseTool(host, { settleMs: 0 })
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
@@ -360,9 +369,6 @@ describe('a click that changes nothing', () => {
 				await run(tool, { type: 'scroll', at: { x: 40, y: 40 }, direction: 'down', amount: 2 }),
 			),
 		).toContain('The screen did not change.')
-		expect(textOf(await run(tool, { type: 'key', keys: 'Enter' }))).toContain(
-			'The screen did not change.',
-		)
 	})
 
 	it('falls back to the exact-picture comparison when switched off', async () => {
@@ -439,15 +445,19 @@ describe('a change too small for the thumbnail', () => {
 			expect(compareThumbnails(await thumbnailOf(empty), await thumbnailOf(withGlyph)).same).toBe(
 				true,
 			)
-			expect(await regionChanged(empty, withGlyph, centre)).toBe(true)
-			expect(await regionChanged(empty, page(size, [rect(x + 10, y, 14, 14)]), centre)).toBe(true)
+			expect(await regionsChanged(empty, withGlyph, [centre])).toBe(true)
+			expect(await regionsChanged(empty, page(size, [rect(x + 10, y, 14, 14)]), [centre])).toBe(
+				true,
+			)
 			// A caret is one or two pixels wide.
-			expect(await regionChanged(empty, page(size, [rect(x + 12, y, 1, 16)]), centre)).toBe(false)
+			expect(await regionsChanged(empty, page(size, [rect(x + 12, y, 1, 16)]), [centre])).toBe(
+				false,
+			)
 			// A change far from the action point is not looked at here.
-			expect(await regionChanged(empty, page(size, [rect(20, 20, 7, 10)]), centre)).toBe(false)
+			expect(await regionsChanged(empty, page(size, [rect(20, 20, 7, 10)]), [centre])).toBe(false)
 		})
 
-		it(`reports a typed character as a change at ${width}x${height}`, async () => {
+		it(`reports a click that only drew one glyph as a change at ${width}x${height}`, async () => {
 			const { host, state } = makeHost(size)
 			const tool = createComputerUseTool(host, { settleMs: 0 })
 			await run(tool, { type: 'screenshot', window_id: '0x10' })
@@ -455,47 +465,98 @@ describe('a change too small for the thumbnail', () => {
 			const at = { x: Math.round(frame.width * 0.4), y: Math.round(frame.height * 0.5) }
 			const sx = (at.x * width) / frame.width
 			const sy = (at.y * height) / frame.height
-			// A click on a field that shows nothing new, so the caret has somewhere to be.
-			await run(tool, { type: 'mouse_click', at, button: 'left' })
 			state.look = { blocks: [rect(Math.round(sx) + 12, Math.round(sy), 7, 10)] }
-			const typed = await run(tool, { type: 'key', keys: 'a' })
-			expect(textOf(typed)).not.toContain('did not change')
-			expect(typed.data).not.toHaveProperty('noVisibleChange')
+			const clicked = await run(tool, { type: 'mouse_click', at, button: 'left' })
+			expect(textOf(clicked)).not.toContain(NOTHING)
+			expect(clicked.data).not.toHaveProperty('noVisibleChange')
 		}, 60_000)
 	}
 
-	it('ignores a caret blink after a key press and still says nothing changed', async () => {
+	it('ignores a caret blink after a click and still says nothing changed', async () => {
 		const size: Size = { width: 1920, height: 1080, flat: true }
 		const { host, state } = makeHost(size)
 		const tool = createComputerUseTool(host, { settleMs: 0 })
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
 		const frame = screenshotTargetSize(1920, 1080, STANDARD_SCREENSHOT_LIMITS)
 		const at = { x: Math.round(frame.width * 0.4), y: Math.round(frame.height * 0.5) }
-		await run(tool, { type: 'mouse_click', at, button: 'left' })
 		const sx = Math.round((at.x * 1920) / frame.width)
 		const sy = Math.round((at.y * 1080) / frame.height)
 		state.look = { blocks: [rect(sx + 12, sy, 1, 16)] }
-		expect(textOf(await run(tool, { type: 'key', keys: 'Enter' }))).toContain(
-			'The screen did not change.',
+		expect(textOf(await run(tool, { type: 'mouse_click', at, button: 'left' }))).toContain(NOTHING)
+	}, 60_000)
+
+	it('looks at an action point at the very edge of the screen', async () => {
+		const size: Size = { width: 1920, height: 1080, flat: true }
+		const { host, state } = makeHost(size)
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		state.look = { blocks: [rect(4, 3, 7, 10)] }
+		const corner = await run(tool, { type: 'mouse_click', at: { x: 1, y: 1 }, button: 'left' })
+		expect(textOf(corner)).not.toContain(NOTHING)
+		const frame = screenshotTargetSize(1920, 1080, STANDARD_SCREENSHOT_LIMITS)
+		state.look = { blocks: [rect(1920 - 12, 1080 - 14, 7, 10)] }
+		const far = await run(tool, {
+			type: 'mouse_click',
+			at: { x: frame.width - 1, y: frame.height - 1 },
+			button: 'left',
+		})
+		expect(textOf(far)).not.toContain(NOTHING)
+	}, 60_000)
+
+	it('aims by fractions when the picture is scaled by different amounts across and down', async () => {
+		// 2501x1303 fitted to a frame whose width and height scale a little differently.
+		const size: Size = { width: 2501, height: 1303, flat: true }
+		const frame = screenshotTargetSize(size.width, size.height, STANDARD_SCREENSHOT_LIMITS)
+		expect(size.width / frame.width).not.toBeCloseTo(size.height / frame.height, 3)
+		const { host, state } = makeHost(size)
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		const at = { x: Math.round(frame.width * 0.9), y: Math.round(frame.height * 0.9) }
+		const sx = Math.round((at.x * size.width) / frame.width)
+		const sy = Math.round((at.y * size.height) / frame.height)
+		state.look = { blocks: [rect(sx - 20, sy - 5, 8, 10)] }
+		expect(textOf(await run(tool, { type: 'mouse_click', at, button: 'left' }))).not.toContain(
+			NOTHING,
 		)
+	}, 60_000)
+
+	it('says nothing when the screen was framed differently before the click', async () => {
+		const first: Size = { width: 1920, height: 1080, flat: true }
+		const records: ComputerUseTimingRecord[] = []
+		const { host, state } = makeHost(first)
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			onTiming: (record) => {
+				records.push(record)
+			},
+		})
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		// The picture is as flat as before, but cropped to another size: not comparable.
+		state.size = { width: 1280, height: 720, flat: true }
+		const text = textOf(await run(tool, CLICK))
+		expect(text).not.toContain(NOTHING)
+		expect(text).not.toContain('did not change')
+		expect(records.at(-1)?.checks).toBeUndefined()
 	}, 60_000)
 })
 
-describe('what is said about key presses, scrolls and window drags', () => {
-	it('never says "missed" for a key press, and says nothing for a shortcut', async () => {
+describe('what is said about scrolls, key presses and window drags', () => {
+	it('never second-guesses a key press, whatever it is', async () => {
 		const { host } = makeHost()
-		const tool = createComputerUseTool(host, { settleMs: 0 })
+		const records: ComputerUseTimingRecord[] = []
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			onTiming: (record) => {
+				records.push(record)
+			},
+		})
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
-		for (const keys of ['ctrl+c', 'Escape', 'shift', 'cmd+a', 'F5']) {
+		for (const keys of ['ctrl+c', 'Escape', 'shift', 'cmd+a', 'F5', 'Enter', 'Tab', 'a']) {
 			const text = textOf(await run(tool, { type: 'key', keys }))
 			expect(text, keys).not.toContain('missed')
 			expect(text, keys).not.toContain('did not change')
 			expect(text, keys).not.toContain(NOTHING)
-		}
-		for (const keys of ['Enter', 'Tab', 'a']) {
-			const text = textOf(await run(tool, { type: 'key', keys }))
-			expect(text, keys).toContain('The screen did not change.')
-			expect(text, keys).not.toContain('missed')
+			expect(records.at(-1)?.checks, keys).toBeUndefined()
 		}
 	})
 
@@ -534,6 +595,30 @@ describe('what is said about key presses, scrolls and window drags', () => {
 		expect(textOf(moved)).not.toContain(NOTHING)
 		expect(moved.data).not.toHaveProperty('noVisibleChange')
 	})
+})
+
+describe('what the person is shown of a JPEG call', () => {
+	it('stays a JPEG for the observer and a PNG when PNG is asked for', async () => {
+		for (const format of ['jpeg', 'png'] as const) {
+			const { host } = makeHost(BIG)
+			const seen: ComputerUseObservation[] = []
+			const tool = createComputerUseTool(host, {
+				settleMs: 0,
+				screenshotFormat: format,
+				onObservation: (observation) => seen.push(observation),
+			})
+			await run(tool, { type: 'screenshot', window_id: '0x10' })
+			const shown = seen.at(-1) as ComputerUseObservation
+			const bytes = Buffer.from(shown.data, 'base64')
+			if (format === 'jpeg') {
+				expect(shown.mimeType).toBe('image/jpeg')
+				expect([...bytes.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff])
+			} else {
+				expect(shown.mimeType).toBe('image/png')
+				expect(bytes.subarray(1, 4).toString()).toBe('PNG')
+			}
+		}
+	}, 60_000)
 })
 
 describe('when JPEG is used', () => {

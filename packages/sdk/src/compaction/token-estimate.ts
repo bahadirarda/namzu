@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { CHARS_PER_TOKEN } from '../constants/limits.js'
 import {
+	jpegSize,
 	pngSize,
 	screenshotLimitsForModel,
 	screenshotTargetSize,
@@ -38,17 +39,24 @@ export function estimateRichContentTokens(
 	if (block.type === 'stored') return block.kind === 'image' ? visualLimit : DOCUMENT_TOKENS
 	if (block.type === 'document') return DOCUMENT_TOKENS
 	if (block.modelOmission) return OMITTED_IMAGE_TOKENS
-	// Read just the PNG header. Other raster formats use the model allowance.
-	if (
-		gemini ||
-		block.mediaType !== 'image/png' ||
-		block.data.length < 32 ||
-		!block.data.startsWith('iVBORw0KGgo')
-	)
-		return visualLimit
-	const header = Buffer.from(block.data.slice(0, 32), 'base64')
-	if (header.length < 24 || header.toString('ascii', 12, 16) !== 'IHDR') return visualLimit
-	const { width, height } = pngSize(header)
+	// Read just the PNG or JPEG header. Other raster formats use the model allowance.
+	if (gemini) return visualLimit
+	let width = 0
+	let height = 0
+	if (block.mediaType === 'image/png') {
+		if (block.data.length < 32 || !block.data.startsWith('iVBORw0KGgo')) return visualLimit
+		const header = Buffer.from(block.data.slice(0, 32), 'base64')
+		if (header.length < 24 || header.toString('ascii', 12, 16) !== 'IHDR') return visualLimit
+		;({ width, height } = pngSize(header))
+	} else if (block.mediaType === 'image/jpeg') {
+		// The frame header sits after the quantisation tables: a few kilobytes cover it.
+		if (!block.data.startsWith('/9j/')) return visualLimit
+		try {
+			;({ width, height } = jpegSize(Buffer.from(block.data.slice(0, 16_384), 'base64')))
+		} catch {
+			return visualLimit
+		}
+	} else return visualLimit
 	if (!width || !height) return visualLimit
 	if (modernPatches || widePatches) {
 		let edge = 2048

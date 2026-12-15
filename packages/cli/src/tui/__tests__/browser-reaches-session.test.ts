@@ -246,15 +246,20 @@ describe('the first request of a browser run', () => {
 		expect(queryToolNames).not.toContain('browser_act')
 	})
 
-	it('is what exec and exec --json ask for with --browser, and only then', async () => {
-		const { headlessBrowser } = await import('../../commands/exec-browser.js')
-		expect(headlessBrowser({}, [], undefined).eagerTools).toEqual(['browser', 'browser_act'])
-		for (const file of ['../../commands/exec.ts', '../../commands/exec-json.ts']) {
-			const text = readFileSync(new URL(file, import.meta.url), 'utf8')
-			expect(text).toMatch(
-				/\.\.\.\(browserRun \? \{ eagerTools: browserRun\.eagerTools \} : \{\}\)/,
-			)
-		}
+	it('is what a --browser run builds into its session options, and only then', async () => {
+		const { browserSessionOptions, headlessBrowser } = await import(
+			'../../commands/exec-browser.js'
+		)
+		const rules = [] as never[]
+		const run = headlessBrowser({}, rules, undefined)
+		const withFlag = browserSessionOptions(run, rules)
+		expect(withFlag.eagerTools).toEqual(['browser', 'browser_act'])
+		expect(withFlag.browser).toBe(run.browser)
+		expect(withFlag.rules).toBe(run.rules)
+		const without = browserSessionOptions(undefined, rules)
+		expect(without).toEqual({ rules })
+		expect(without).not.toHaveProperty('eagerTools')
+		expect(without).not.toHaveProperty('browser')
 	})
 })
 
@@ -276,9 +281,9 @@ describe('headless surfaces never ask for the browser', () => {
 			const text = readFileSync(new URL(file, import.meta.url), 'utf8')
 			expect(text).not.toMatch(/createBrowserControl|createBrowserTools/)
 			expect(text).toMatch(/flags\.browser && !ctx\.bare\s*\?\s*headlessBrowser\(/)
-			const named = text.match(/\bbrowser\s*:/g) ?? []
-			expect(named).toHaveLength(1)
-			expect(text).toMatch(/\.\.\.\(browserRun \? \{ browser: browserRun\.browser \} : \{\}\)/)
+			// Its session options come only through the helper the behaviour test above exercises.
+			expect(text).toMatch(/\.\.\.browserSessionOptions\(browserRun, permissions\.rules\)/)
+			expect(text).not.toMatch(/\bbrowser\s*:/)
 		},
 	)
 
