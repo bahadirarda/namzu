@@ -11,14 +11,20 @@ import type {
 /** The words and rules of the Decision model section, apart from the components so they are tested as data. */
 
 export const DECISION_PLACE_LABELS: Record<DecisionPlace, string> = {
+	subscription: 'Through your subscription',
 	api: 'Through an API',
 	local: 'On this computer',
 	off: 'Off',
 }
 
-/** The places to offer. "On this computer" only when the engine declared it can run a model here. */
+/**
+ * The places to offer. "Through your subscription" only when the engine declared the capability and
+ * has a signed-in subscription to list; "On this computer" only when it declared it can run a model here.
+ */
 export function availablePlaces(view: DecisionModelView): DecisionPlace[] {
-	const places: DecisionPlace[] = ['api']
+	const places: DecisionPlace[] = []
+	if (view.subscriptions && view.subscriptions.length > 0) places.push('subscription')
+	places.push('api')
 	if (view.local) places.push('local')
 	places.push('off')
 	return places
@@ -175,7 +181,12 @@ export function sizeOf(bytes: number | undefined): string | undefined {
 }
 
 /** The line under the place choice: where questions go for the place that is selected, in plain words. */
-export function privacyLine(place: DecisionPlace): string {
+export function privacyLine(place: DecisionPlace, subscriptionPrivacy?: string): string {
+	if (place === 'subscription')
+		return (
+			subscriptionPrivacy ||
+			'Short excerpts of your chats are sent to your subscription to answer yes/no questions.'
+		)
 	if (place === 'off')
 		return 'Nothing is sent anywhere. Namzu decides these things by its own rules.'
 	if (place === 'local') return 'Nothing leaves this computer.'

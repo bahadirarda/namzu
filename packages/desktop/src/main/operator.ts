@@ -2543,6 +2543,8 @@ export class Operator {
 		const view = readDecisionModel(answer)
 		// The engine declares a model can run on this computer by offering to download one.
 		if (view && !client.supportsDecisionLocal()) view.local = undefined
+		// Likewise a list of subscriptions from an engine that did not declare the capability is dropped.
+		if (view && !client.supportsDecisionSubscription()) view.subscriptions = undefined
 		return view
 	}
 	async changeDecisionModel(change: unknown): Promise<DecisionModelView> {
@@ -2574,6 +2576,11 @@ export class Operator {
 		else if (row.place === 'local') {
 			params.place = 'local'
 			copy(['url', 'model'])
+		} else if (row.place === 'subscription') {
+			if (row.route !== 'codex' || !client.supportsDecisionSubscription())
+				throw new Error('Invalid decision model change.')
+			params.place = 'subscription'
+			params.route = row.route
 		} else if (row.place === 'api') {
 			if (row.kind !== 'azure' && row.kind !== 'http' && row.kind !== 'openrouter')
 				throw new Error('Invalid decision model change.')

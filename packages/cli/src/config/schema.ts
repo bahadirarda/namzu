@@ -1605,6 +1605,16 @@ export type DecisionConfig =
 			/** Environment variable holding a bearer token, for a server that wants one. */
 			readonly apiKeyEnv?: string
 	  }
+	| {
+			readonly points?: DecisionPointsConfig
+			readonly provider: 'subscription'
+			/** The subscription that answers: `codex` is the ChatGPT plan the person signed in with. */
+			readonly route: 'codex'
+			/** A model the plan lists, tried first. Absent: the smallest fast one the plan lists. */
+			readonly model?: string
+			/** Calls one session may make before decisions pause for it. Default 60. */
+			readonly maxCallsPerSession?: number
+	  }
 
 /** A concrete model to run on: the provider that serves it and its exact id. */
 export interface RoutingTarget {

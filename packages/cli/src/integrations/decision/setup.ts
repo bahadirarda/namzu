@@ -17,10 +17,17 @@ import {
 } from './connection.js'
 import { type DecisionBuildDeps, maybeCreateDecisionModel } from './model.js'
 import { OPENROUTER_DECISION_URL, sanitizeServiceText } from './openrouter.js'
+import {
+	SUBSCRIPTION_PRIVACY_LINE,
+	type SubscriptionRouteId,
+	resetSharedSubscriptionRoutes,
+} from './subscription.js'
 
 /** What the person gave the connect flow; the paste and the form steps fill it in. */
 export interface SetupDraft {
-	readonly kind: 'azure' | 'http' | 'openrouter' | 'local'
+	readonly kind: 'azure' | 'http' | 'openrouter' | 'local' | 'subscription'
+	/** For `subscription`: which signed-in subscription answers. */
+	readonly route?: SubscriptionRouteId
 	readonly endpoint?: string
 	readonly key?: string
 	readonly deployment?: string
@@ -31,6 +38,8 @@ export interface SetupDraft {
 }
 
 export const CONNECTION_TEST_TIMEOUT_MS = 3000
+/** A call through a subscription is a general model's answer, so its test waits a little longer. */
+export const SUBSCRIPTION_TEST_TIMEOUT_MS = 5000
 
 export type ConnectionTestResult =
 	| {
@@ -74,9 +83,13 @@ export function isQuestionShapeError(error: unknown): boolean {
 }
 
 /** The plain reason a decision call failed, in words that say what to look at. */
-export function explainConnectionFailure(error: unknown, timedOut: boolean): string {
+export function explainConnectionFailure(
+	error: unknown,
+	timedOut: boolean,
+	timeoutMs: number = CONNECTION_TEST_TIMEOUT_MS,
+): string {
 	const said = (e: DecisionError) => sanitizeServiceText(readableServiceText(e.message), 200)
-	if (timedOut) return `no answer within ${CONNECTION_TEST_TIMEOUT_MS / 1000} s`
+	if (timedOut) return `no answer within ${timeoutMs / 1000} s`
 	if (error instanceof DecisionError) {
 		if (error.status === 401 || error.status === 403)
 			return `the service refused the key (${error.status})`
@@ -126,7 +139,9 @@ export async function testDecisionConnection(
 	if (block.provider === 'local' && 'warm' in model && typeof model.warm === 'function') {
 		await (model as { warm: () => Promise<boolean> }).warm()
 	}
-	const timeout = (deps.startTimeout ?? realTimeout)(CONNECTION_TEST_TIMEOUT_MS)
+	const timeoutMs =
+		block.provider === 'subscription' ? SUBSCRIPTION_TEST_TIMEOUT_MS : CONNECTION_TEST_TIMEOUT_MS
+	const timeout = (deps.startTimeout ?? realTimeout)(timeoutMs)
 	const started = now()
 	try {
 		const answer = await model.yesno('ok', 'Is this a connection test?', {
@@ -142,7 +157,7 @@ export async function testDecisionConnection(
 	} catch (error) {
 		return {
 			ok: false,
-			reason: explainConnectionFailure(error, timeout.signal.aborted),
+			reason: explainConnectionFailure(error, timeout.signal.aborted, timeoutMs),
 			...(!timeout.signal.aborted && isQuestionShapeError(error)
 				? { unsupportedModel: true as const }
 				: {}),
@@ -202,6 +217,15 @@ export async function listAzureDeployments(
 }
 
 export function draftToConnection(draft: SetupDraft): SavedConnection | undefined {
+	if (draft.kind === 'subscription') {
+		return draft.route
+			? {
+					provider: 'subscription',
+					route: draft.route,
+					...(draft.model ? { model: draft.model } : {}),
+				}
+			: undefined
+	}
 	if (draft.kind === 'azure') {
 		return draft.endpoint && draft.deployment
 			? { provider: 'azure', endpoint: draft.endpoint, deployment: draft.deployment }
@@ -243,6 +267,8 @@ export function saveConnection(draft: SetupDraft, opts: ConnectionOptions = {}):
 	if (draft.key) saveDecisionKey(draft.key, opts)
 	else clearDecisionKey(opts)
 	writeConnection(connection, opts)
+	// A new connection counts its calls from zero.
+	resetSharedSubscriptionRoutes()
 	const configFile = setUserConfigValue(['decision'], connectionToBlock(connection), {
 		...(opts.home ? { home: opts.home } : {}),
 		...(opts.env ? { env: opts.env } : {}),
@@ -252,6 +278,7 @@ export function saveConnection(draft: SetupDraft, opts: ConnectionOptions = {}):
 
 /** What a connection's questions reach: a server on this computer, or a service over the network. */
 export function decisionPrivacyNote(conn: SavedConnection): string {
+	if (conn.provider === 'subscription') return SUBSCRIPTION_PRIVACY_LINE
 	if (conn.provider === 'local' && isThisComputer(conn.url)) {
 		return 'The decision model runs on this computer: nothing leaves it.'
 	}
@@ -263,7 +290,15 @@ export function isThisComputer(address: string): boolean {
 	return isLocalAddress(address)
 }
 
-export function connectedNotice(result: ConnectionTestResult): string {
+/** `1.8 s`: a latency in words a person reads. */
+export function secondsText(ms: number): string {
+	return `${(Math.max(0, ms) / 1000).toFixed(1)} s`
+}
+
+export function connectedNotice(result: ConnectionTestResult, conn?: SavedConnection): string {
+	if (conn?.provider === 'subscription' && result.ok) {
+		return `Connected · answered in ${secondsText(result.ms)}`
+	}
 	if (result.ok && result.uncalibrated) {
 		return 'Connected, but this server returns no probabilities, so decisions stay with the rules.'
 	}

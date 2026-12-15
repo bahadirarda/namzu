@@ -24,15 +24,21 @@ const original: Preferences = {
 	subagents: { active: [] },
 	allowCapabilityMismatch: true,
 }
-const detected: readonly DetectedProvider[] = [
+/** The fixture provider: usable, but not a signed-in subscription unless a test says so. */
+const provider = (source: DetectedProvider['source']): readonly DetectedProvider[] => [
 	{
 		entry: PROVIDER_REGISTRY.codex,
-		source: { kind: 'codex-file', path: '/fixture/auth.json' },
+		source,
 		apiKey: 'fixture-token',
 		codex: { accountId: 'fixture-account', origin: 'codex-file' },
 		alternatives: [],
 	},
 ]
+const keyOnly = provider({ kind: 'env', envName: 'OPENAI_API_KEY' })
+const signedInPlan = provider({ kind: 'codex-file', path: '/fixture/auth.json' })
+let detected: readonly DetectedProvider[] = keyOnly
+/** The provider the fixture chat session runs on. */
+let activeProviderId = 'anthropic'
 const constructed: Array<{ prefs: Preferences; options: AgentSessionOptions }> = []
 const sent: Array<{ model: string; messages: readonly Message[]; options?: SendOptions }> = []
 const closeOld = vi.fn(async () => {})
@@ -56,6 +62,7 @@ function deferred<T>() {
 function makeSession(model: string): AgentSession {
 	return fakeAgentSession({
 		providerSummary: 'Codex',
+		providerId: activeProviderId,
 		modelSummary: model,
 		// The model listing carries no effort metadata. Only session construction
 		// reveals this menu, which deliberately differs from the old session.
@@ -131,6 +138,8 @@ beforeEach(() => {
 	clock = Date.parse('2030-06-01T12:00:00Z')
 	usesComputer = false
 	runOwner = 'foreground'
+	detected = keyOnly
+	activeProviderId = 'anthropic'
 	activate = async (model) => makeSession(model)
 	sendOld = async function* () {
 		if (usesComputer) {
@@ -531,3 +540,74 @@ it('notices the model by the engine read alone, connects it and says one result 
 	await shows(screen, 'It answers, but gives no probabilities')
 	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(true)
 }, 30_000)
+
+const PLAN_OFFER = 'Use your ChatGPT plan for quick decisions?'
+const quickPlan = {
+	subscriptionRoute: {
+		status: () => ({ state: 'ready', calls: 0 }) as const,
+		complete: async () => ({
+			text: JSON.stringify({ answers: { q1: { answer: 'yes', confidence: 'high' } } }),
+		}),
+	},
+}
+
+it('with a ChatGPT plan signed in, asks about the plan: no machine check, no download', async () => {
+	usesComputer = true
+	detected = signedInPlan
+	const screen = await open({}, undefined, nvidia24, quickPlan)
+	await turn(screen)
+	await shows(screen, PLAN_OFFER)
+	const text = screen.viewport().join('\n')
+	expect(text).toContain('Small calls, no extra key, no download.')
+	expect(text).toContain(
+		'Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.',
+	)
+	expect(text).not.toContain(OFFER)
+	expect(text).not.toContain('Looking for a model server')
+	// Yes connects it: one confirm, no key asked, and it says how fast it answered.
+	await press(screen, '\r')
+	await shows(screen, 'Connected · answered in')
+	const saved = JSON.parse(readFileSync(join(home, '.namzu', 'decision-connection.json'), 'utf8'))
+	expect(saved).toEqual({ provider: 'subscription', route: 'codex' })
+	expect(readFileSync(join(home, '.namzu', 'config.yaml'), 'utf8')).toContain('route: codex')
+	expect(screen.viewport().join('\n')).toContain('memory only record')
+})
+
+it('keeps the local path for a person who wants it: "On this computer instead" runs the machine check', async () => {
+	usesComputer = true
+	detected = signedInPlan
+	const screen = await open({}, undefined, nvidia24, quickPlan)
+	await turn(screen)
+	await shows(screen, PLAN_OFFER)
+	await press(screen, '\x1b[B')
+	await press(screen, '\r')
+	await shows(screen, 'This computer:')
+	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)
+})
+
+it('connects without asking when the chat already runs on that plan, with memory only recording', async () => {
+	usesComputer = true
+	detected = signedInPlan
+	activeProviderId = 'codex'
+	const screen = await open({}, undefined, nvidia24, quickPlan)
+	await turn(screen)
+	await shows(screen, 'Connected · answered in')
+	expect(screen.viewport().join('\n')).not.toContain(PLAN_OFFER)
+	const config = readFileSync(join(home, '.namzu', 'config.yaml'), 'utf8')
+	expect(config).toMatch(/memory: shadow/)
+	expect(config).toMatch(/pick: off/)
+})
+
+it('Not now on the plan offer is a plain answer: nothing is connected', async () => {
+	usesComputer = true
+	detected = signedInPlan
+	const screen = await open({}, undefined, nvidia24, quickPlan)
+	await turn(screen)
+	await shows(screen, PLAN_OFFER)
+	await press(screen, '\x1b[B')
+	await press(screen, '\x1b[B')
+	await press(screen, '\r')
+	await shows(screen, 'Type a message')
+	expect(JSON.parse(readFileSync(cuFile(), 'utf8')).answer).toBe('later')
+	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)
+})

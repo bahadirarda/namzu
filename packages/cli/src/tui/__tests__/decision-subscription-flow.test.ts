@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest'
+
+import { DECISION_WHERE_OPTIONS, DECISION_WHERE_VALUES } from '../decision-local-flow.js'
+import {
+	SUBSCRIPTION_OFFER_OPTIONS,
+	SUBSCRIPTION_OFFER_VALUES,
+	decisionWhereChoices,
+	subscriptionFromValue,
+	subscriptionOfferWording,
+	subscriptionValue,
+} from '../decision-subscription-flow.js'
+
+describe('the place choice', () => {
+	it('shows "Through your ChatGPT plan" only when signed in, first in the list', () => {
+		const out = decisionWhereChoices([])
+		expect(out.values).toEqual([...DECISION_WHERE_VALUES])
+		expect(out.options.map((o) => o.label)).not.toContain('Through your ChatGPT plan')
+		const signedIn = decisionWhereChoices(['codex'])
+		expect(signedIn.options[0]?.label).toBe('Through your ChatGPT plan')
+		expect(signedIn.values[0]).toBe(subscriptionValue('codex'))
+		expect(signedIn.options.slice(1)).toEqual([...DECISION_WHERE_OPTIONS])
+		expect(signedIn.values).toHaveLength(signedIn.options.length)
+		expect(signedIn.options[0]?.description).toContain(
+			'Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.',
+		)
+	})
+	it('reads the value back', () => {
+		expect(subscriptionFromValue('subscription:codex')).toBe('codex')
+		expect(subscriptionFromValue('api')).toBeUndefined()
+	})
+})
+
+describe('the offer', () => {
+	it('asks in these words and keeps the local path for people who want it', () => {
+		expect(subscriptionOfferWording('codex')).toEqual({
+			title: 'Use your ChatGPT plan for quick decisions?',
+			notice: 'Small calls, no extra key, no download.',
+			privacy:
+				'Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.',
+		})
+		expect(SUBSCRIPTION_OFFER_VALUES).toEqual(['yes', 'computer', 'later', 'never'])
+		expect(SUBSCRIPTION_OFFER_OPTIONS.map((o) => o.label)).toEqual([
+			'Yes',
+			'On this computer instead',
+			'Not now',
+			"Don't ask again",
+		])
+	})
+	it('does not check this computer before the person asks for it', () => {
+		const text = JSON.stringify(SUBSCRIPTION_OFFER_OPTIONS[0])
+		expect(text).not.toMatch(/graphics|memory|disk/i)
+	})
+})

@@ -105,6 +105,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	decisionModel: ['namzu/decision/read', 'namzu/decision/set', 'namzu/decision/test'],
 	/** Downloading a model through Ollama, and stopping that download; only a host that lists both gets On this computer offered. */
 	decisionLocal: ['namzu/decision/get', 'namzu/decision/get_cancel'],
+	/** The host lists the subscriptions signed in now that can answer decisions: the app then offers that choice. */
+	decisionSubscription: ['namzu/decision/subscriptions'],
 	/** The offer made at the first computer-use step with no decision model: whether it is due, and the answer to it. */
 	decisionOffer: ['namzu/decision/offer', 'namzu/decision/offer_answer'],
 	/** "Set it up for me": the prepared conversation, and the look at the engine that says it is done. */

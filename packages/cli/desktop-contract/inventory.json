@@ -188,6 +188,9 @@
       "namzu/decision/get",
       "namzu/decision/get_cancel"
     ],
+    "decisionSubscription": [
+      "namzu/decision/subscriptions"
+    ],
     "decisionOffer": [
       "namzu/decision/offer",
       "namzu/decision/offer_answer"

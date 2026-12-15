@@ -1,6 +1,7 @@
 import type { DecisionModel } from '@namzu/decision'
 import type { Logger } from '@namzu/sdk'
 import type { RoutingConfig, RoutingTarget } from '../../config/schema.js'
+import { selfReportedIsHigh } from './points.js'
 
 /**
  * Auto model routing: decide, per task, which configured model runs it.
@@ -269,8 +270,11 @@ export async function routeModel(input: RouteInput, deps: RouteDeps = {}): Promi
 				timeoutMs,
 				input.signal,
 			)
-			// A stand-in probability is not a measurement: sizing a task by it would be a guess.
-			if (decision.calibrated === false) throw new RangeError('uncalibrated probabilities')
+			// A stand-in probability is not a measurement: sizing a task by it would be a guess. Nor is
+			// a level a model named with a confidence word: a four-level rating cannot be read from it.
+			if (decision.calibrated === false || decision.calibrated === 'self-reported') {
+				throw new RangeError('uncalibrated probabilities')
+			}
 			const { probabilities } = decision
 			if (!Array.isArray(probabilities) || probabilities.length !== ROUTING_SCORE_LEVELS.length) {
 				throw new RangeError('malformed probabilities')
@@ -309,8 +313,19 @@ export async function routeModel(input: RouteInput, deps: RouteDeps = {}): Promi
 			if (fastDecision?.calibrated === false || bigDecision?.calibrated === false) {
 				throw new RangeError('uncalibrated probabilities')
 			}
-			if (fastDecision) pFast = probability(fastDecision.p)
-			if (bigDecision) pBig = probability(bigDecision.p)
+			// A confidence the model named itself counts only at its top bucket; below that the task stays on the default.
+			if (
+				fastDecision &&
+				(fastDecision.calibrated !== 'self-reported' || selfReportedIsHigh(fastDecision.p))
+			) {
+				pFast = probability(fastDecision.p)
+			}
+			if (
+				bigDecision &&
+				(bigDecision.calibrated !== 'self-reported' || selfReportedIsHigh(bigDecision.p))
+			) {
+				pBig = probability(bigDecision.p)
+			}
 		}
 
 		const wantsFast = fast !== undefined && pFast !== undefined && pFast >= fastThreshold

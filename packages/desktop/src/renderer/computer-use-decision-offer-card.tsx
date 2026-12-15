@@ -8,6 +8,9 @@ import {
 	OFFER_LIMIT,
 	OFFER_TEXT,
 	OFFER_TITLE,
+	SUBSCRIPTION_KEEPS_WORKING,
+	SUBSCRIPTION_OFFER_TEXT,
+	SUBSCRIPTION_OFFER_TITLE,
 } from './computer-use-decision-offer-model.js'
 import { MonitorIcon } from './icons.js'
 import type { SetupChatController, SetupChatState } from './setup-chat-controller.js'
@@ -88,14 +91,23 @@ export function ComputerUseDecisionOfferCard({
 			<div className="approval-card offer-card" data-kind="decision-offer">
 				<header className="approval-head">
 					<MonitorIcon aria-hidden="true" className="approval-head-icon" />
-					<h3 className="approval-title">{OFFER_TITLE}</h3>
+					<h3 className="approval-title">
+						{stage.kind === 'ask' && stage.subscription ? SUBSCRIPTION_OFFER_TITLE : OFFER_TITLE}
+					</h3>
 				</header>
 				{stage.kind === 'ask' && (
 					<>
 						<p className="offer-text" id={textId}>
-							{OFFER_TEXT}
+							{stage.subscription ? SUBSCRIPTION_OFFER_TEXT : OFFER_TEXT}
 						</p>
-						<p className="offer-note">{OFFER_KEEPS_WORKING}</p>
+						{stage.subscription?.privacy && (
+							<p className="offer-note" data-testid="decision-offer-privacy">
+								{stage.subscription.privacy}
+							</p>
+						)}
+						<p className="offer-note">
+							{stage.subscription ? SUBSCRIPTION_KEEPS_WORKING : OFFER_KEEPS_WORKING}
+						</p>
 						<footer className="approval-footer offer-footer">
 							<button
 								type="button"
@@ -127,16 +139,40 @@ export function ComputerUseDecisionOfferCard({
 										Set it up for me
 									</button>
 								)}
-								<button
-									type="button"
-									className="approval-button"
-									data-action="yes"
-									data-tone="accept"
-									aria-describedby={textId}
-									onClick={() => void controller.yes()}
-								>
-									Yes, check this computer
-								</button>
+								{stage.subscription ? (
+									<>
+										<button
+											type="button"
+											className="approval-button"
+											data-action="yes"
+											aria-describedby={textId}
+											onClick={() => void controller.yes()}
+										>
+											On this computer instead
+										</button>
+										<button
+											type="button"
+											className="approval-button"
+											data-action="yes-subscription"
+											data-tone="accept"
+											aria-describedby={textId}
+											onClick={() => void controller.useSubscription()}
+										>
+											Yes
+										</button>
+									</>
+								) : (
+									<button
+										type="button"
+										className="approval-button"
+										data-action="yes"
+										data-tone="accept"
+										aria-describedby={textId}
+										onClick={() => void controller.yes()}
+									>
+										Yes, check this computer
+									</button>
+								)}
 							</div>
 						</footer>
 					</>

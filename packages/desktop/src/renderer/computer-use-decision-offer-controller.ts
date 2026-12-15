@@ -2,9 +2,15 @@ import type {
 	DecisionModelTestResult,
 	DecisionOfferAnswer,
 	DecisionProgressView,
+	DecisionSubscriptionView,
 } from '../shared/decision-model-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
-import { type OfferPlan, planOffer, resultLine } from './computer-use-decision-offer-model.js'
+import {
+	type OfferPlan,
+	planOffer,
+	resultLine,
+	subscriptionResultLine,
+} from './computer-use-decision-offer-model.js'
 import { downloadLine } from './decision-model-model.js'
 import { plainErrorText } from './plain-error.js'
 import { type SetupChatController, setupRecipeFor } from './setup-chat-controller.js'
@@ -25,7 +31,7 @@ export type OfferBridge = Pick<
 
 export type OfferStage =
 	| { kind: 'hidden' }
-	| { kind: 'ask'; setup?: string }
+	| { kind: 'ask'; setup?: string; subscription?: DecisionSubscriptionView }
 	| { kind: 'checking' }
 	| { kind: 'plan'; plan: OfferPlan }
 	| { kind: 'working'; text: string }
@@ -133,12 +139,22 @@ export class ComputerUseDecisionOfferController {
 			if (!due?.due || this.state.stage.kind !== 'hidden') return
 			// A plain read (no PowerShell): does the engine offer to set this computer up for the person?
 			let setup: string | undefined
+			let subscription: DecisionSubscriptionView | undefined
 			try {
-				setup = setupRecipeFor(await this.bridge.decisionModel(), this.bridge)
+				const view = await this.bridge.decisionModel()
+				setup = setupRecipeFor(view, this.bridge)
+				// A subscription that is signed in answers the offer by itself: no machine check.
+				subscription = view?.subscriptions?.[0]
 			} catch {
 				// Without the read the offer is made without that choice.
 			}
-			if (this.state.stage.kind === 'hidden') this.set({ kind: 'ask', ...(setup ? { setup } : {}) })
+			if (this.state.stage.kind === 'hidden')
+				this.set({
+					kind: 'ask',
+					// "Set it up for me" is the local path: with a plan to use, it waits behind "On this computer instead".
+					...(setup && !subscription ? { setup } : {}),
+					...(subscription ? { subscription } : {}),
+				})
 		} catch {
 			// An engine that cannot answer asks nothing.
 		}
@@ -190,6 +206,41 @@ export class ComputerUseDecisionOfferController {
 				kind: 'done',
 				ok: false,
 				text: `${plainErrorText(failure, 'check this computer')} Computer use works as before.`,
+			})
+		}
+	}
+
+	/**
+	 * Yes, use the subscription: connect it with one confirm (no key, nothing to download), test it,
+	 * and say how fast it answered.
+	 */
+	useSubscription = async (): Promise<void> => {
+		const stage = this.state.stage
+		if (stage.kind !== 'ask' || !stage.subscription) return
+		const found = stage.subscription
+		this.set({ kind: 'working', text: `Connecting your ${found.label} and testing it…` })
+		// Said yes, so it is not asked again at once; a connected model ends the offer for good.
+		void this.remember('later')
+		try {
+			await this.bridge?.changeDecisionModel?.({ place: 'subscription', route: found.route })
+			let test: DecisionModelTestResult
+			try {
+				test = (await this.bridge?.testDecisionModel?.()) ?? {
+					ok: false,
+					uncalibrated: false,
+					text: 'The test gave no answer.',
+				}
+			} catch (failure) {
+				test = { ok: false, uncalibrated: false, text: plainErrorText(failure, 'run the test') }
+			}
+			if (!this.live) return
+			const line = subscriptionResultLine(found.label, test)
+			this.set({ kind: 'done', ok: line.ok, text: line.text })
+		} catch (failure) {
+			this.set({
+				kind: 'done',
+				ok: false,
+				text: `${plainErrorText(failure, 'save the decision model')} Computer use works as before.`,
 			})
 		}
 	}

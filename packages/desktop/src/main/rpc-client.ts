@@ -270,6 +270,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsDecisionLocal(): boolean {
 		return this.decisionLocal
 	}
+	private decisionSubscription = false
+	/** The host's own declaration that a decision model can run through a signed-in subscription. */
+	supportsDecisionSubscription(): boolean {
+		return this.decisionSubscription
+	}
 	private decisionOffer = false
 	/** A host that predates the offer at the first computer-use step does not list its two methods. */
 	supportsDecisionOffer(): boolean {
@@ -654,6 +659,7 @@ export class RuntimeClient extends EventEmitter {
 		this.browserStatus = offers('browserStatus')
 		this.decisionModel = offers('decisionModel')
 		this.decisionLocal = offers('decisionLocal')
+		this.decisionSubscription = offers('decisionSubscription')
 		this.decisionOffer = offers('decisionOffer')
 		this.decisionSetup = offers('decisionSetup')
 		this.hooksView = offers('hooksView')

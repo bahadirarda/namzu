@@ -1,6 +1,7 @@
 // The decision-model contract (the way of working).
 export {
 	type ChoiceDecision,
+	type DecisionCalibration,
 	DecisionError,
 	type DecisionModel,
 	type DecisionRequestOptions,
@@ -18,8 +19,21 @@ export {
 	type DecisionProviderConfig,
 	type HttpDecisionProviderConfig,
 	type LocalDecisionProviderConfig,
+	type SubscriptionDecisionProviderConfig,
 } from './create.js'
 export { type AzureFoundryConfig, AzureFoundryDecisionModel } from './drivers/azure-foundry.js'
+export {
+	optionLabel,
+	SELF_REPORTED_P,
+	SUBSCRIPTION_DEFAULT_TIMEOUT_MS,
+	type SubscriptionChatConfig,
+	SubscriptionChatDecisionModel,
+	type SubscriptionComplete,
+	type SubscriptionCompleteRequest,
+	type SubscriptionCompleteResult,
+	type SubscriptionConfidence,
+	type SubscriptionTokenLogprob,
+} from './drivers/subscription-chat.js'
 export { type HttpDecisionConfig, HttpDecisionModel } from './drivers/http.js'
 export {
 	LOCAL_CHAT_MEMORY_MS,

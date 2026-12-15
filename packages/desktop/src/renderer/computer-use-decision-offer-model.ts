@@ -22,6 +22,12 @@ export const OFFER_KEEPS_WORKING =
 export const OFFER_LIMIT =
 	'A small model on this computer makes the click choice faster; it is unsure on more yes/no points than one through an API, which stays more decisive.'
 
+/** What the offer says when a subscription is signed in: no machine check, no download, no extra key. */
+export const SUBSCRIPTION_OFFER_TITLE = 'Use your ChatGPT plan for quick decisions?'
+export const SUBSCRIPTION_OFFER_TEXT = 'Small calls, no extra key, no download.'
+export const SUBSCRIPTION_KEEPS_WORKING =
+	'Computer use keeps working as it does now while you decide.'
+
 export type OfferPlan =
 	| { kind: 'connected'; text: string }
 	| { kind: 'api'; text: string; machine: string }
@@ -100,5 +106,22 @@ export function resultLine(
 	return {
 		ok: false,
 		text: `${label} was saved but did not answer: ${test.text.replace(/^Not connected:\s*/, '')} Computer use works as before. You can check it in Settings, Decision model.`,
+	}
+}
+
+/** The line after connecting a subscription and testing it: what was connected and how fast it answers, or why not. */
+export function subscriptionResultLine(
+	label: string,
+	test: { ok: boolean; text: string },
+): { ok: boolean; text: string } {
+	if (test.ok) {
+		return {
+			ok: true,
+			text: `Quick decisions now go through your ${label}. ${test.text.replace(/^Connected\s*·\s*/, '')}.`,
+		}
+	}
+	return {
+		ok: false,
+		text: `Your ${label} was connected but did not answer: ${test.text.replace(/^Not connected:\s*/, '')} Computer use works as before. You can check it in Settings, Decision model.`,
 	}
 }

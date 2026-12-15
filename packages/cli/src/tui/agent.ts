@@ -4701,6 +4701,7 @@ export async function createAgentSession(
 	// host's own rule (`decision.points`), none of them until named.
 	const decisionPoints = createDecisionPoints({
 		model: maybeCreateDecisionModel(options.decision, process.env),
+		...(options.decision ? { provider: options.decision.provider } : {}),
 		modes: options.decision?.points,
 	})
 	const computerUsePackage = capabilities.find((probe) => probe.specifier === '@namzu/computer-use')

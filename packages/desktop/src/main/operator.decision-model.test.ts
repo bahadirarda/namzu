@@ -344,3 +344,39 @@ it('passes the "Use it" choice to the setup check, and nothing the page did not 
 		{ recipe: 'decision-local', model: 'kev-4b' },
 	])
 })
+
+const WITH_PLAN = {
+	...ANSWER,
+	subscriptions: [{ route: 'codex', label: 'ChatGPT plan', privacy: 'Sent to your plan.' }],
+}
+
+it('offers a subscription only when the engine declares it can run decisions through one', async () => {
+	const without = await setup({ FIXTURE_DECISION: JSON.stringify(WITH_PLAN) })
+	expect((await without.owner.decisionModel())?.subscriptions).toBeUndefined()
+	const declared = await setup({
+		FIXTURE_DECISION: JSON.stringify(WITH_PLAN),
+		FIXTURE_DECISION_SUBSCRIPTION: '1',
+	})
+	expect((await declared.owner.decisionModel())?.subscriptions).toEqual([
+		{ route: 'codex', label: 'ChatGPT plan', privacy: 'Sent to your plan.' },
+	])
+})
+
+it('sends a subscription change only for the one route, and only to an engine that declared it', async () => {
+	const declared = await setup({
+		FIXTURE_DECISION: JSON.stringify(WITH_PLAN),
+		FIXTURE_DECISION_SUBSCRIPTION: '1',
+	})
+	await declared.owner.changeDecisionModel({ place: 'subscription', route: 'codex', extra: 'x' })
+	const sent = (await declared.requests()).filter(
+		(request) => request.method === 'namzu/decision/set',
+	)
+	expect(sent.at(-1)?.params).toEqual({ place: 'subscription', route: 'codex' })
+	await expect(
+		declared.owner.changeDecisionModel({ place: 'subscription', route: 'anthropic' }),
+	).rejects.toThrow('Invalid decision model change.')
+	const old = await setup({ FIXTURE_DECISION: JSON.stringify(WITH_PLAN) })
+	await expect(
+		old.owner.changeDecisionModel({ place: 'subscription', route: 'codex' }),
+	).rejects.toThrow('Invalid decision model change.')
+})

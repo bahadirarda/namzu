@@ -16,14 +16,26 @@ export interface DecisionRequestOptions {
 	criteria?: string
 }
 
+/**
+ * How far an answer's probabilities can be trusted.
+ *
+ * - absent: measured by a service built for decisions; act on it as before.
+ * - `'logprobs'`: read from the token probabilities of a general model's own answer.
+ * - `'self-reported'`: the model named a confidence bucket (low, medium, high) and the driver
+ *   mapped it to a fixed number; coarse, so a host acts on it only where the bucket is `high`.
+ * - `false`: a fixed stand-in that says nothing about the answer; nothing acts on it.
+ */
+export type DecisionCalibration = 'logprobs' | 'self-reported' | false
+
 /** P(true), 0..1. */
 export interface YesNoDecision {
 	p: number
 	/**
-	 * Set to `false` by a driver whose `p` is a fixed stand-in rather than a measured probability
-	 * (a local server that returned no token probabilities). Absent means the usual: calibrated.
+	 * See {@link DecisionCalibration}. `false` from a driver whose `p` is a fixed stand-in rather than
+	 * a measured probability (a local server that returned no token probabilities). Absent means the
+	 * usual: measured.
 	 */
-	calibrated?: boolean
+	calibrated?: DecisionCalibration
 }
 
 export interface ChoiceDecision<T extends string> {
@@ -31,8 +43,8 @@ export interface ChoiceDecision<T extends string> {
 	probabilities: Record<T, number>
 	/** 1 minus the answer's normalised entropy: how peaked it is, not how often it is right. */
 	confidence?: number
-	/** `false` when the probabilities are a fixed stand-in; see {@link YesNoDecision.calibrated}. */
-	calibrated?: boolean
+	/** How far the probabilities can be trusted; see {@link DecisionCalibration}. */
+	calibrated?: DecisionCalibration
 }
 
 export interface ScoreDecision {
@@ -43,8 +55,8 @@ export interface ScoreDecision {
 	score?: number
 	/** 1 minus the answer's normalised entropy: how peaked it is, not how often it is right. */
 	confidence?: number
-	/** `false` when the probabilities are a fixed stand-in; see {@link YesNoDecision.calibrated}. */
-	calibrated?: boolean
+	/** How far the probabilities can be trusted; see {@link DecisionCalibration}. */
+	calibrated?: DecisionCalibration
 }
 
 export interface DecisionModel {

@@ -15,6 +15,15 @@ import { resolveNamzuHome } from '../state/home.js'
 import { LOCAL_SERVERS } from './local-setup.js'
 import { OPENROUTER_DECISION_URL } from './openrouter.js'
 import { defaultPointMode } from './points.js'
+import {
+	SUBSCRIPTION_STATUS_LABEL,
+	type SubscriptionRouteId,
+	isSubscriptionRouteId,
+	subscriptionPausedLine,
+	subscriptionPlaceLabel,
+	subscriptionRouteKey,
+	subscriptionRouteStatus,
+} from './subscription.js'
 
 /**
  * The decision model a person connected from the terminal.
@@ -42,6 +51,19 @@ export const DEFAULT_CONNECTED_POINTS: DecisionPointsConfig = {
 }
 
 /** One line saying which points act as soon as a model is connected and which only record. */
+/**
+ * The points a connection through a subscription starts with. Short excerpts go to a plan the person
+ * pays for, so only the low-stakes points act (and only on a confident answer); `memory` records, and
+ * `pick` is not asked at all: a click cannot wait for a plan call.
+ */
+export const SUBSCRIPTION_CONNECTED_POINTS: DecisionPointsConfig = {
+	notify: 'on',
+	memory: 'shadow',
+	skill: 'on',
+	goal: 'on',
+	pick: 'off',
+}
+
 export function connectedPointsNotice(
 	points: DecisionPointsConfig = DEFAULT_CONNECTED_POINTS,
 ): string {
@@ -66,6 +88,12 @@ export function connectedPointsNotice(
 }
 
 export type SavedConnection =
+	| {
+			readonly provider: 'subscription'
+			readonly route: SubscriptionRouteId
+			readonly model?: string
+			readonly maxCallsPerSession?: number
+	  }
 	| { readonly provider: 'azure'; readonly endpoint: string; readonly deployment: string }
 	| {
 			readonly provider: 'http'
@@ -120,6 +148,16 @@ export function readConnection(opts: ConnectionOptions = {}): SavedConnection | 
 					: {}),
 			}
 		}
+		if (parsed.provider === 'subscription' && isSubscriptionRouteId(parsed.route)) {
+			return {
+				provider: 'subscription',
+				route: parsed.route,
+				...(typeof parsed.model === 'string' && parsed.model ? { model: parsed.model } : {}),
+				...(typeof parsed.maxCallsPerSession === 'number' && parsed.maxCallsPerSession > 0
+					? { maxCallsPerSession: parsed.maxCallsPerSession }
+					: {}),
+			}
+		}
 		const localUrl =
 			parsed.provider === 'local' && typeof parsed.url === 'string'
 				? normalizeDecisionAddress(parsed.url)
@@ -166,7 +204,9 @@ export function writeConnection(conn: SavedConnection, opts: ConnectionOptions =
 /** The `decision` block for a connection, with the points the person starts on. */
 export function connectionToBlock(
 	conn: SavedConnection,
-	points: DecisionPointsConfig = DEFAULT_CONNECTED_POINTS,
+	points: DecisionPointsConfig = conn.provider === 'subscription'
+		? SUBSCRIPTION_CONNECTED_POINTS
+		: DEFAULT_CONNECTED_POINTS,
 ): DecisionConfig {
 	return { ...conn, points }
 }
@@ -189,6 +229,7 @@ export function clearDecisionKey(opts: ConnectionOptions = {}): void {
 
 /** The address a saved key belongs to: the endpoint of an azure connection, the url of an http one. */
 export function connectionAddress(conn: SavedConnection): string {
+	if (conn.provider === 'subscription') return `subscription:${conn.route}`
 	return conn.provider === 'azure' ? conn.endpoint : conn.url
 }
 
@@ -344,6 +385,7 @@ export function shouldOfferComputerUseDecision(input: {
 
 /** Where a connection runs and which model, in plain words: `On this computer: kev:4b (Ollama)`. */
 export function decisionPlaceLabel(conn: DecisionConfig): string {
+	if (conn.provider === 'subscription') return subscriptionPlaceLabel(conn.route)
 	if (conn.provider === 'azure') return `Through an API: Azure AI Foundry (${conn.deployment})`
 	if (conn.provider === 'local') {
 		const port = hostPort(conn.url)
@@ -388,5 +430,11 @@ export function decisionStatusLine(input: {
 		.filter(([, mode]) => mode !== 'off')
 		.map(([name, mode]) => `${name} ${mode}`)
 	const place = input.config ? ` · ${decisionPlaceLabel(input.config)}` : ''
+	if (input.config?.provider === 'subscription') {
+		const paused = subscriptionPausedLine(
+			subscriptionRouteStatus(subscriptionRouteKey(input.config)),
+		)
+		return `Connected · ${SUBSCRIPTION_STATUS_LABEL}${named.length > 0 ? ` · ${named.join(', ')}` : ' · no point is on'}${paused ? ` · ${paused}` : ''}`
+	}
 	return `Connected${place}${named.length > 0 ? ` · ${named.join(', ')}` : ' · no point is on'}`
 }

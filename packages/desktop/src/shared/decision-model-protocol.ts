@@ -26,11 +26,22 @@ const modelName = (value: unknown, max: number): string | undefined => {
 export const DECISION_POINTS = ['notify', 'memory', 'skill', 'pick', 'goal'] as const
 export type DecisionPoint = (typeof DECISION_POINTS)[number]
 export type DecisionPointMode = 'off' | 'shadow' | 'on'
-export type DecisionPlace = 'off' | 'api' | 'local'
+export type DecisionPlace = 'off' | 'api' | 'local' | 'subscription'
 export type DecisionApiKind = 'azure' | 'http' | 'openrouter'
+/** The subscriptions a decision model can run through. */
+export type DecisionSubscriptionRoute = 'codex'
+
+/** A subscription signed in now, as the engine lists it. */
+export interface DecisionSubscriptionView {
+	route: DecisionSubscriptionRoute
+	/** In plain words, such as `ChatGPT plan`. */
+	label: string
+	/** What is sent to it, in one sentence. */
+	privacy: string
+}
 
 export interface DecisionConnectionView {
-	kind: DecisionApiKind | 'local'
+	kind: DecisionApiKind | 'local' | 'subscription'
 	/** Where it runs and which model, in plain words. */
 	label: string
 	address?: string
@@ -77,6 +88,11 @@ export interface DecisionModelView {
 	points: Record<DecisionPoint, DecisionPointMode>
 	/** The kill switch (`NAMZU_NO_DECISION`) is set for this engine. */
 	switchedOff: boolean
+	/**
+	 * The subscriptions signed in now that can answer decisions. Present only when the engine itself
+	 * declares that capability; an older engine sends none, and the app then offers no such choice.
+	 */
+	subscriptions?: DecisionSubscriptionView[]
 	/** Present only when the engine itself declares that a model can run on this computer. */
 	local?: DecisionLocalView
 	/**
@@ -91,6 +107,7 @@ export interface DecisionModelView {
 export type DecisionModelChange =
 	| { place: 'off' }
 	| { place: 'local'; url: string; model: string }
+	| { place: 'subscription'; route: DecisionSubscriptionRoute }
 	| {
 			place: 'api'
 			kind: DecisionApiKind
@@ -187,7 +204,9 @@ function readLocal(value: unknown): DecisionLocalView | undefined {
 export function readDecisionModel(value: unknown): DecisionModelView | null {
 	const row = record(value)
 	if (!row) return null
-	const place = (['off', 'api', 'local'] as const).find((item) => item === row.place)
+	const place = (['off', 'api', 'local', 'subscription'] as const).find(
+		(item) => item === row.place,
+	)
 	const pointsRow = record(row.points)
 	if (!place || !pointsRow) return null
 	const points = {} as Record<DecisionPoint, DecisionPointMode>
@@ -196,7 +215,7 @@ export function readDecisionModel(value: unknown): DecisionModelView | null {
 		points[point] = mode ?? 'off'
 	}
 	const connection = record(row.connection)
-	const kind = (['azure', 'http', 'openrouter', 'local'] as const).find(
+	const kind = (['azure', 'http', 'openrouter', 'local', 'subscription'] as const).find(
 		(item) => item === connection?.kind,
 	)
 	const label = short(connection?.label, 300)
@@ -215,6 +234,17 @@ export function readDecisionModel(value: unknown): DecisionModelView | null {
 			...(short(connection.model, 200) ? { model: short(connection.model, 200) as string } : {}),
 			hasKey: connection.hasKey === true,
 		}
+	if (Array.isArray(row.subscriptions)) {
+		const found: DecisionSubscriptionView[] = []
+		for (const item of row.subscriptions.slice(0, 4)) {
+			const entry = record(item)
+			const route = entry?.route === 'codex' ? ('codex' as const) : undefined
+			const entryLabel = short(entry?.label, 80)
+			if (!route || !entryLabel || found.some((one) => one.route === route)) continue
+			found.push({ route, label: entryLabel, privacy: short(entry?.privacy, 300) ?? '' })
+		}
+		view.subscriptions = found
+	}
 	const local = readLocal(row.local)
 	if (local) view.local = local
 	const setupRecipe = short(row.setupRecipe, 60)

@@ -2,6 +2,10 @@ import type { DecisionModel } from './contract.js'
 import { AzureFoundryDecisionModel } from './drivers/azure-foundry.js'
 import { HttpDecisionModel } from './drivers/http.js'
 import { LocalDecisionModel, type LocalWire } from './drivers/local.js'
+import {
+	SubscriptionChatDecisionModel,
+	type SubscriptionComplete,
+} from './drivers/subscription-chat.js'
 
 /**
  * Azure AI Foundry (hosted Microsoft-Decision-1). The host passes a `getToken`
@@ -44,10 +48,21 @@ export interface LocalDecisionProviderConfig {
 	fetch?: typeof fetch
 }
 
+/**
+ * A small general model reached through a subscription the person already pays for. The host
+ * injects `complete`, which holds the sign-in; this package never sees a credential.
+ */
+export interface SubscriptionDecisionProviderConfig {
+	provider: 'subscription'
+	complete: SubscriptionComplete
+	timeoutMs?: number
+}
+
 export type DecisionProviderConfig =
 	| AzureDecisionProviderConfig
 	| HttpDecisionProviderConfig
 	| LocalDecisionProviderConfig
+	| SubscriptionDecisionProviderConfig
 
 /** The provider keys a host may configure. Grows by one case per new driver. */
 export type DecisionProvider = DecisionProviderConfig['provider']
@@ -83,6 +98,11 @@ export function createDecisionModel(config: DecisionProviderConfig): DecisionMod
 				...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
 				...(config.apiKey ? { apiKey: config.apiKey } : {}),
 				...(config.fetch ? { fetch: config.fetch } : {}),
+			})
+		case 'subscription':
+			return new SubscriptionChatDecisionModel({
+				complete: config.complete,
+				...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
 			})
 		default: {
 			const unknown: never = config

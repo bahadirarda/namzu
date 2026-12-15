@@ -3307,7 +3307,37 @@ const CONFIG_READERS: ConfigReaders = {
 				...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
 			}
 		}
-		return invalidConfigValue(context, ['provider'], 'must be "azure", "http" or "local"')
+		if (raw.provider === 'subscription') {
+			allow(['provider', 'route', 'model', 'maxCallsPerSession', 'points'], 'subscription')
+			if (raw.route !== 'codex') {
+				return invalidConfigValue(context, ['route'], 'must be "codex" (the ChatGPT plan)')
+			}
+			const model = optionalString('model')
+			const calls = raw.maxCallsPerSession
+			if (
+				calls !== undefined &&
+				!(typeof calls === 'number' && Number.isInteger(calls) && calls > 0)
+			) {
+				return invalidConfigValue(
+					context,
+					['maxCallsPerSession'],
+					'must be a positive whole number',
+				)
+			}
+			const points = readPoints()
+			return {
+				...(points !== undefined ? { points } : {}),
+				provider: 'subscription' as const,
+				route: 'codex' as const,
+				...(model !== undefined ? { model } : {}),
+				...(calls !== undefined ? { maxCallsPerSession: calls as number } : {}),
+			}
+		}
+		return invalidConfigValue(
+			context,
+			['provider'],
+			'must be "azure", "http", "local" or "subscription"',
+		)
 	},
 	model: (v, context) => {
 		if (v === 'auto') return 'auto' as const

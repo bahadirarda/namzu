@@ -941,3 +941,76 @@ describe('"Set it up for me"', () => {
 		})
 	})
 })
+
+describe('through your subscription', () => {
+	const signedIn = async () => ['codex' as const]
+	it('declares the signed-in subscriptions, and none when nothing is signed in', async () => {
+		const some = (await methods({ subscriptions: signedIn })['namzu/decision/read']({})) as {
+			subscriptions: { route: string; label: string; privacy: string }[]
+		}
+		expect(some.subscriptions).toEqual([
+			{
+				route: 'codex',
+				label: 'ChatGPT plan',
+				privacy:
+					'Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.',
+			},
+		])
+		const none = (await methods({ subscriptions: async () => [] })['namzu/decision/read']({})) as {
+			subscriptions: unknown[]
+		}
+		expect(none.subscriptions).toEqual([])
+	})
+
+	it('connects the signed-in plan with the quiet points and no key, and reads back as that place', async () => {
+		const host = methods({ subscriptions: signedIn })
+		const answer = (await host['namzu/decision/set']({
+			place: 'subscription',
+			route: 'codex',
+		})) as {
+			place: string
+			connection: { kind: string; label: string; hasKey: boolean }
+			points: Record<string, string>
+		}
+		expect(answer.place).toBe('subscription')
+		expect(answer.connection).toMatchObject({
+			kind: 'subscription',
+			label: 'Through your ChatGPT plan',
+			hasKey: false,
+		})
+		expect(answer.points).toMatchObject({
+			notify: 'on',
+			skill: 'on',
+			goal: 'on',
+			memory: 'shadow',
+			pick: 'off',
+		})
+		expect(readConnection({ env: { NAMZU_HOME: home } })).toEqual({
+			provider: 'subscription',
+			route: 'codex',
+		})
+	})
+
+	it('refuses a subscription that is not signed in now, and one that is not offered', async () => {
+		const host = methods({ subscriptions: async () => [] })
+		await expect(
+			host['namzu/decision/set']({ place: 'subscription', route: 'codex' }),
+		).rejects.toThrow(/Sign in/)
+		const other = methods({ subscriptions: signedIn })
+		await expect(
+			other['namzu/decision/set']({ place: 'subscription', route: 'anthropic' }),
+		).rejects.toThrow(/Sign in/)
+	})
+
+	it('says how long the test took in words', async () => {
+		const host = methods({
+			subscriptions: signedIn,
+			test: async () => ({ ok: true, ms: 1800 }),
+		})
+		await host['namzu/decision/set']({ place: 'subscription', route: 'codex' })
+		expect(await host['namzu/decision/test']({})).toMatchObject({
+			ok: true,
+			text: 'Connected · answered in 1.8 s',
+		})
+	})
+})

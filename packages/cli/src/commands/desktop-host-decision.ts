@@ -22,6 +22,7 @@ import { deleteUserConfigValue, setUserConfigValue, userConfigPath } from '../co
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
 	DEFAULT_CONNECTED_POINTS,
+	SUBSCRIPTION_CONNECTED_POINTS,
 	type SavedConnection,
 	connectionToBlock,
 	decisionPlaceLabel,
@@ -64,9 +65,18 @@ import {
 	type SetupDraft,
 	draftToConnection,
 	saveConnection,
+	secondsText,
 	testDecisionConnection,
 	warmDecisionConnection,
 } from '../integrations/decision/setup.js'
+import {
+	SUBSCRIPTION_PRIVACY_LINE,
+	type SubscriptionRouteId,
+	isSubscriptionRouteId,
+	signedInDecisionSubscriptions,
+	subscriptionRouteLabel,
+} from '../integrations/decision/subscription.js'
+import { discoverProviders } from '../integrations/providers/discover.js'
 
 /**
  * The Settings section "Decision model" in Namzu Desktop. The app asks the engine; the engine
@@ -81,6 +91,8 @@ export const DECISION_READ_METHOD = 'namzu/decision/read'
 export const DECISION_SET_METHOD = 'namzu/decision/set'
 export const DECISION_TEST_METHOD = 'namzu/decision/test'
 export const DECISION_GET_METHOD = 'namzu/decision/get'
+/** The subscriptions signed in now that can answer decisions; its presence is the declaration of that capability. */
+export const DECISION_SUBSCRIPTIONS_METHOD = 'namzu/decision/subscriptions'
 export const DECISION_GET_CANCEL_METHOD = 'namzu/decision/get_cancel'
 /** Whether the offer at the first computer-use step is due now: `{ due }`. */
 export const DECISION_OFFER_METHOD = 'namzu/decision/offer'
@@ -131,7 +143,12 @@ function readBlock(env: NodeJS.ProcessEnv): DecisionConfig | undefined {
 		const raw = resolveDecisionShorthand(parsed?.decision, { env })
 		if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
 			const provider = (raw as { provider?: unknown }).provider
-			if (provider === 'azure' || provider === 'http' || provider === 'local')
+			if (
+				provider === 'azure' ||
+				provider === 'http' ||
+				provider === 'local' ||
+				provider === 'subscription'
+			)
 				return raw as DecisionConfig
 		}
 	} catch {
@@ -147,11 +164,12 @@ function pointsOf(block: DecisionConfig | undefined): Record<DecisionPointId, De
 	) as Record<DecisionPointId, DecisionPointMode>
 }
 
-type ConnectionKind = 'azure' | 'http' | 'openrouter' | 'local'
+type ConnectionKind = 'azure' | 'http' | 'openrouter' | 'local' | 'subscription'
 
 function kindOf(block: DecisionConfig): ConnectionKind {
 	if (block.provider === 'azure') return 'azure'
 	if (block.provider === 'local') return 'local'
+	if (block.provider === 'subscription') return 'subscription'
 	return block.url === OPENROUTER_DECISION_URL ? 'openrouter' : 'http'
 }
 
@@ -270,6 +288,8 @@ export interface DecisionHostDeps {
 	readonly notify?: (method: string, params: Record<string, unknown>) => void
 	/** How long a download may be silent before it stops. */
 	readonly stallMs?: number
+	/** The subscriptions signed in now that can answer decisions; absent reads this computer's sign-ins. */
+	readonly subscriptions?: () => Promise<readonly SubscriptionRouteId[]>
 	/** `computerUse.offerLocalDecision` as the settings say it now; absent reads the files. */
 	readonly offerSetting?: () => boolean
 	readonly now?: () => number
@@ -279,7 +299,9 @@ export interface DecisionHostDeps {
 }
 
 /** The sentence for a finished test, in the words a person reads. */
-export function decisionTestText(result: ConnectionTestResult): string {
+export function decisionTestText(result: ConnectionTestResult, conn?: SavedConnection): string {
+	if (conn?.provider === 'subscription' && result.ok)
+		return `Connected · answered in ${secondsText(result.ms)}`
 	if (result.ok && result.uncalibrated)
 		return 'Connected, but this server returns no probabilities, so decisions stay with the rules.'
 	if (result.ok) return `Connected · ${result.ms} ms`
@@ -319,6 +341,15 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 		const { freeDiskGb: _stale, ...rest } = facts
 		return freeDiskGb === undefined ? rest : { ...rest, freeDiskGb }
 	}
+	const subscriptions =
+		deps.subscriptions ??
+		(async (): Promise<readonly SubscriptionRouteId[]> => {
+			try {
+				return signedInDecisionSubscriptions(await discoverProviders({ env, skipProbes: true }))
+			} catch {
+				return []
+			}
+		})
 	const test = deps.test ?? testDecisionConnection
 	const pull = deps.pull ?? pullOllamaModel
 	const warm = deps.warm ?? warmDecisionConnection
@@ -341,6 +372,14 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 		downloads.clear()
 	}
 
+	async function subscriptionViews() {
+		return (await subscriptions()).map((route) => ({
+			route,
+			label: subscriptionRouteLabel(route),
+			privacy: SUBSCRIPTION_PRIVACY_LINE,
+		}))
+	}
+
 	async function read(otherGpu = false) {
 		const block = readBlock(env)
 		const [servers, facts] = await Promise.all([discover(), machine(otherGpu)])
@@ -350,11 +389,13 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 					label: decisionPlaceLabel(block),
 					...(block.provider === 'azure'
 						? { address: block.endpoint, model: block.deployment }
-						: {
-								address: block.url,
-								...(block.model ? { model: block.model } : {}),
-							}),
-					hasKey: readDecisionKey({ env }) !== null,
+						: block.provider === 'subscription'
+							? { address: `subscription:${block.route}`, route: block.route }
+							: {
+									address: block.url,
+									...(block.model ? { model: block.model } : {}),
+								}),
+					hasKey: block.provider !== 'subscription' && readDecisionKey({ env }) !== null,
 				}
 			: undefined
 		// One reading of the place for both hosts: the terminal's setup reads it the same way.
@@ -368,10 +409,12 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			{ declined: declinedLocalModel({ env }) },
 		)
 		return {
-			place,
+			place: block?.provider === 'subscription' ? ('subscription' as const) : place,
 			...(connection ? { connection } : {}),
 			points: pointsOf(block),
 			switchedOff,
+			// Declared by this engine: an older one sends no list, and the app then offers no such choice.
+			subscriptions: await subscriptionViews(),
 			local,
 			...(setup ? { setupRecipe: setup.id } : {}),
 		}
@@ -389,8 +432,14 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 		...(deps.wsl !== undefined ? { wsl: deps.wsl } : {}),
 	}
 
-	function keepPoints(previous: DecisionPointsConfig | undefined): DecisionPointsConfig {
-		return previous ?? DEFAULT_CONNECTED_POINTS
+	function keepPoints(
+		previous: DecisionPointsConfig | undefined,
+		saved: SavedConnection,
+	): DecisionPointsConfig {
+		if (previous) return previous
+		return saved.provider === 'subscription'
+			? SUBSCRIPTION_CONNECTED_POINTS
+			: DEFAULT_CONNECTED_POINTS
 	}
 
 	function connect(draft: SetupDraft) {
@@ -400,7 +449,9 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 		const { connection: saved } = saveConnection(draft, { env })
 		// saveConnection starts the points at their defaults; a person who already chose keeps their choice.
 		if (previous)
-			setUserConfigValue(['decision'], connectionToBlock(saved, keepPoints(previous)), { env })
+			setUserConfigValue(['decision'], connectionToBlock(saved, keepPoints(previous, saved)), {
+				env,
+			})
 	}
 
 	return {
@@ -409,6 +460,10 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			if (params.otherGpu !== undefined && typeof params.otherGpu !== 'boolean')
 				throw new Error('Invalid otherGpu.')
 			return read(params.otherGpu === true)
+		},
+		[DECISION_SUBSCRIPTIONS_METHOD]: async (params: Record<string, unknown> = {}) => {
+			exact(params, [])
+			return { subscriptions: await subscriptionViews() }
 		},
 		[DECISION_OFFER_METHOD]: async (params: Record<string, unknown> = {}) => {
 			exact(params, ['sessionId'])
@@ -527,6 +582,7 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				'keyEnv',
 				'point',
 				'mode',
+				'route',
 			])
 			if (params.point !== undefined) {
 				const point = DECISION_POINT_IDS.find((id) => id === params.point)
@@ -549,6 +605,14 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				deleteUserConfigValue(['decision'], { env })
 				// Off is an answer: the terminal does not ask again.
 				recordOffer('never', { env })
+				return read()
+			}
+			if (place === 'subscription') {
+				const route = params.route
+				// Only a subscription that is signed in now is connected.
+				if (!isSubscriptionRouteId(route) || !(await subscriptions()).includes(route))
+					throw new Error('Sign in to that subscription first.')
+				connect({ kind: 'subscription', route })
 				return read()
 			}
 			if (place === 'local') {
@@ -587,7 +651,7 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				} else throw new Error('Choose how to connect through an API.')
 				return read()
 			}
-			throw new Error('Choose through an API, on this computer or off.')
+			throw new Error('Choose through your subscription, through an API, on this computer or off.')
 		},
 		[DECISION_TEST_METHOD]: async (params: Record<string, unknown> = {}) => {
 			exact(params, ['warm'])
@@ -610,7 +674,7 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			return {
 				ok: result.ok,
 				uncalibrated: result.ok && result.uncalibrated === true,
-				text: decisionTestText(result),
+				text: decisionTestText(result, connection as SavedConnection),
 			}
 		},
 		[DECISION_GET_CANCEL_METHOD]: async (params: Record<string, unknown>) => {

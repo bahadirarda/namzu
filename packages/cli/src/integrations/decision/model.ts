@@ -7,6 +7,13 @@ import {
 import type { ToolDefinition } from '@namzu/sdk'
 import type { DecisionConfig } from '../../config/schema.js'
 import { readBoundDecisionKey } from './connection.js'
+import {
+	SUBSCRIPTION_DEADLINE_MS,
+	SUBSCRIPTION_DECIDE_DEADLINE_MS,
+	type SubscriptionRoute,
+	sharedSubscriptionRoute,
+	subscriptionRouteKey,
+} from './subscription.js'
 import { type RunAz, createAzureTokenSource } from './token.js'
 
 /** What `buildDecisionProviderConfig` reads besides the config and the environment; every part is a test seam. */
@@ -21,6 +28,8 @@ export interface DecisionBuildDeps {
 	readonly now?: () => number
 	readonly runAz?: RunAz
 	readonly findAz?: (env: NodeJS.ProcessEnv) => string | undefined
+	/** The route a subscription connection uses; default is the session's shared one on the stored plan sign-in. */
+	readonly subscriptionRoute?: SubscriptionRoute
 }
 
 /**
@@ -35,6 +44,19 @@ export function buildDecisionProviderConfig(
 	env: NodeJS.ProcessEnv,
 	deps: DecisionBuildDeps = {},
 ): DecisionProviderConfig {
+	if (cfg.provider === 'subscription') {
+		const route =
+			deps.subscriptionRoute ??
+			sharedSubscriptionRoute(subscriptionRouteKey(cfg), {
+				...(cfg.model ? { savedModel: cfg.model } : {}),
+				...(cfg.maxCallsPerSession !== undefined ? { maxCalls: cfg.maxCallsPerSession } : {}),
+			})
+		return {
+			provider: 'subscription',
+			complete: route.complete,
+			timeoutMs: SUBSCRIPTION_DEADLINE_MS,
+		}
+	}
 	const address = cfg.provider === 'azure' ? cfg.endpoint : cfg.url
 	const readStored = deps.readStoredKey ?? readBoundDecisionKey
 	const read = () => readStored(address)
@@ -129,7 +151,15 @@ export function maybeCreateDecisionTool(
 	deps: DecisionBuildDeps = {},
 ): ToolDefinition | undefined {
 	if (!cfg || decisionSwitchedOff(env)) return undefined
-	return createDecisionTool(createDecisionModel(buildDecisionProviderConfig(cfg, env, deps)))
+	const built = buildDecisionProviderConfig(cfg, env, deps)
+	// The agent is waiting on this call, so a subscription gets the longer deadline.
+	return createDecisionTool(
+		createDecisionModel(
+			built.provider === 'subscription'
+				? { ...built, timeoutMs: SUBSCRIPTION_DECIDE_DEADLINE_MS }
+				: built,
+		),
+	)
 }
 
 /**

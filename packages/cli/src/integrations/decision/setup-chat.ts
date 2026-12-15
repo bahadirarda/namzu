@@ -52,7 +52,7 @@ export interface SetupSystem {
 /** Where the saved connection points, in the words a recipe reads: nothing, an API, or this computer. */
 export function setupPlaceOf(connection: SavedConnection | undefined): SetupSnapshot['place'] {
 	if (!connection) return 'off'
-	if (connection.provider === 'azure') return 'api'
+	if (connection.provider === 'azure' || connection.provider === 'subscription') return 'api'
 	return isLocalAddress(connection.url) ? 'local' : 'api'
 }
 
