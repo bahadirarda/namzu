@@ -404,6 +404,26 @@ describe("what each entry point gets from the person's settings", () => {
 		}
 	})
 
+	it('hands every host that mounts computer use the model setting and the suggestion switch, read live, and a Pal neither', () => {
+		for (const [name, host] of Object.entries(HOSTS)) {
+			const options = capabilityOptionsFromConfig({} as never, host)
+			if (host.isPal) {
+				expect(options.readComputerModel, name).toBeUndefined()
+				expect(options.readSuggestFastModel, name).toBeUndefined()
+				continue
+			}
+			expect(options.readComputerModel?.(), name).toBeUndefined()
+			expect(options.readSuggestFastModel?.(), name).toBe(true)
+			let current: { computerUse: { model?: string; suggestFastModel?: boolean } } = {
+				computerUse: {},
+			}
+			const live = capabilityOptionsFromConfig({} as never, host, () => current as never)
+			current = { computerUse: { model: 'same', suggestFastModel: false } }
+			expect(live.readComputerModel?.(), name).toBe('same')
+			expect(live.readSuggestFastModel?.(), name).toBe(false)
+		}
+	})
+
 	it('asks the computer tool for JPEG pictures while the setting is on, and PNG when it is off', () => {
 		expect(computerScreenshotFormat({})).toBe('jpeg')
 		expect(computerScreenshotFormat({ readComputerSmallScreenshots: () => true })).toBe('jpeg')

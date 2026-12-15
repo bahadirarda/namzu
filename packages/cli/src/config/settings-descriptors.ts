@@ -507,6 +507,8 @@ export function appliesWhenFor(path: string): AppliesWhen {
 		path === 'computerUse.timings' ||
 		path === 'computerUse.screenSignal' ||
 		path === 'computerUse.smallScreenshots' ||
+		path === 'computerUse.model' ||
+		path === 'computerUse.suggestFastModel' ||
 		path === 'computerUse.trail'
 	)
 		return 'next-turn'
@@ -2505,6 +2507,42 @@ const DECLARED: readonly SettingDescriptor[] = [
 			group: 'computer-use',
 			keywords: ['screenshots', 'jpeg', 'png', 'image quality', 'computer use'],
 			default: true,
+		},
+	),
+	d(
+		'computerUse.model',
+		'tools',
+		'Model for computer use',
+		"Which model looks at the screen and clicks. Automatic uses the provider's fast model while the conversation model keeps planning. Same as the conversation uses that model for the steps too. Or name a model as provider/model. Screenshots are sent to this model.",
+		{ kind: 'model', placeholder: 'auto' },
+		{
+			group: 'computer-use',
+			keywords: ['computer use', 'fast model', 'screen model', 'haiku', 'faster', 'same model'],
+			defaultText:
+				"Automatic: the provider's fast model, or the conversation's model when there is none",
+			confirm: 'Screenshots of your screen are sent to this model for the screen steps.',
+			requires: {
+				path: 'computerUse.enabled',
+				is: 'true',
+				note: 'Computer use is off, so this does nothing yet.',
+			},
+		},
+	),
+	d(
+		'computerUse.suggestFastModel',
+		'tools',
+		'Suggest a faster model',
+		'Once per conversation, suggest the fast model when computer use runs on the conversation model or on a large one.',
+		on,
+		{
+			group: 'computer-use',
+			keywords: ['computer use', 'fast model', 'suggest', 'hint'],
+			default: true,
+			requires: {
+				path: 'computerUse.enabled',
+				is: 'true',
+				note: 'Computer use is off, so this does nothing yet.',
+			},
 		},
 	),
 	d(

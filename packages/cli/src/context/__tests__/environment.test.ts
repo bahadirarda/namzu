@@ -332,7 +332,7 @@ describe('the computer use switch', () => {
 			const text = composeEnvironmentPrompt({ ...base, computerUseOffer: true }, { stable })
 			expect(text).toContain('named under deferred_tools')
 			expect(text).toContain('load it with search_tools by exact name')
-			expect(text).toContain('It is off only when computer_use is in neither place')
+			expect(text).toContain('It is off only when neither tool is in either place')
 			// The advice to turn it on is only for the off case, named per host.
 			expect(text).toContain(
 				'in Settings, Tools (Desktop) or with /config computerUse.enabled on (terminal)',

@@ -458,6 +458,8 @@ export type HostCapabilityOptions = Pick<
 	| 'readForegroundPolicy'
 	| 'readComputerUseTimings'
 	| 'readComputerSmallScreenshots'
+	| 'readComputerModel'
+	| 'readSuggestFastModel'
 	| 'readComputerScreenSignal'
 	| 'readComputerTrail'
 	| 'readImageGenerationEnabled'
@@ -501,6 +503,8 @@ export function capabilityOptionsFromConfig(
 		readComputerUseTimings: () => read().computerUse?.timings !== false,
 		readComputerScreenSignal: () => read().computerUse?.screenSignal !== false,
 		readComputerSmallScreenshots: () => read().computerUse?.smallScreenshots !== false,
+		readComputerModel: () => read().computerUse?.model,
+		readSuggestFastModel: () => read().computerUse?.suggestFastModel !== false,
 		readComputerTrail: () => read().computerUse?.trail ?? 'text',
 		...(host.canAsk && host.hasScreenOwner ? {} : { computerUseUnattended: true }),
 		...(config.computerUse?.deniedApps?.length

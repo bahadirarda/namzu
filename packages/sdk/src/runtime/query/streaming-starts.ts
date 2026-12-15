@@ -53,6 +53,7 @@ const NEVER_EARLY: ReadonlySet<string> = new Set([
 	'skill',
 	'monitor',
 	'computer_use',
+	'computer_task',
 	'browser',
 	// Tools that read what the session has recorded. The reply that asks for
 	// them is recorded (its usage, its message) only when it ends, so a read

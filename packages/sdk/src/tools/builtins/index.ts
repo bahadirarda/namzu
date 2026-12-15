@@ -48,7 +48,11 @@ export type { PresentedFile } from './present-file.js'
 export { ViewImageTool, createViewImageTool } from './view-image.js'
 export type { ViewImageToolOptions } from './view-image.js'
 export { createStructuredOutputTool, STRUCTURED_OUTPUT_TOOL_NAME } from './structuredOutput.js'
-export { createComputerUseTool, COMPUTER_USE_TOOL_NAME } from './computer-use.js'
+export {
+	createComputerUseTool,
+	COMPUTER_USE_TOOL_NAME,
+	COMPUTER_TASK_TOOL_NAME,
+} from './computer-use.js'
 
 import type { ToolDefinition } from '../../types/tool/index.js'
 import { BashTool } from './bash.js'

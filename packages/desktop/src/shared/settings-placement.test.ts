@@ -131,3 +131,16 @@ describe('the pages', () => {
 		expect(placementOfId('terminal-code-link')).toBeUndefined()
 	})
 })
+
+describe('the computer use model rows', () => {
+	it('sit under Computer use beside the other computer use settings', () => {
+		const model = placementOfPath('computerUse.model')
+		const suggest = placementOfPath('computerUse.suggestFastModel')
+		const enabled = placementOfPath('computerUse.enabled')
+		expect(model).toBeDefined()
+		expect(suggest).toBeDefined()
+		expect(model?.heading).toBe(enabled?.heading)
+		expect(suggest?.heading).toBe(enabled?.heading)
+		expect(model?.section).toBe(enabled?.section)
+	})
+})

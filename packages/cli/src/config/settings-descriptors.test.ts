@@ -421,3 +421,27 @@ describe('the smaller screenshots setting', () => {
 		)
 	})
 })
+
+describe('the computer use model settings', () => {
+	const find = (path: string) => SETTING_DESCRIPTORS.find((d) => d.path === path)
+
+	it('put the model choice and the suggestion under Computer use, in plain words', () => {
+		const model = find('computerUse.model')
+		expect(model?.group).toBe('computer-use')
+		expect(model?.label).toBe('Model for computer use')
+		expect(model?.control.kind).toBe('model')
+		expect(model?.description).toContain("provider's fast model")
+		expect(model?.description).toContain('Same as the conversation')
+		// Screenshots go to the model it names, so a change is confirmed first.
+		expect(model?.confirm).toContain('Screenshots')
+		const suggest = find('computerUse.suggestFastModel')
+		expect(suggest?.group).toBe('computer-use')
+		expect(suggest?.label).toBe('Suggest a faster model')
+		expect(suggest?.default).toBe(true)
+	})
+
+	it('apply from the next message', () => {
+		expect(find('computerUse.model')?.appliesWhen).toBe('next-turn')
+		expect(find('computerUse.suggestFastModel')?.appliesWhen).toBe('next-turn')
+	})
+})

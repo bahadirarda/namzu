@@ -70,6 +70,14 @@ export { screenshotLimitsForModel } from './computer-use-image.js'
 
 export const COMPUTER_USE_TOOL_NAME = 'computer_use' as const
 
+/**
+ * The tool a conversation model holds in place of `computer_use` when the screen steps run on
+ * another (faster) model: it hands a screen task over in words and gets a short result and one
+ * final picture back. The host defines it; the name lives here so the places that treat the
+ * screen's pictures and calls specially (attachments, early starts) name the same tool.
+ */
+export const COMPUTER_TASK_TOOL_NAME = 'computer_task' as const
+
 const DEFAULT_SETTLE_MS = 500
 /** What the model's pictures are encoded as unless the host says `png`. */
 export const DEFAULT_SCREENSHOT_FORMAT: ScreenshotFormat = 'png'

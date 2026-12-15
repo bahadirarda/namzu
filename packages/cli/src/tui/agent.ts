@@ -1,9 +1,22 @@
 import { trailDirectory } from '../computer/trail.js'
+import { setUserConfigValue } from '../config/user-config.js'
 import { childScratchpadFact } from '../context/subagent-scratchpad-fact.js'
 import { debugRequested } from '../debug-requested.js'
 import { isDefaultAccountId } from '../integrations/accounts/binding.js'
 import { autoCompactOverride } from '../integrations/compaction/auto-compact-switch.js'
 import { resolveIdleCompactionMinTokens } from '../integrations/compaction/idle-compaction.js'
+import {
+	type ComputerModelChoice,
+	fastModelIds,
+	resolveComputerModel,
+	suggestedFastModel,
+} from '../integrations/computer-use/fast-model.js'
+import {
+	COMPUTER_OPERATOR_PROMPT,
+	ScreenConsentSessions,
+	createFastModelOffer,
+	withFirstUseOffer,
+} from '../integrations/computer-use/operator.js'
 import {
 	createGenerateImageTool,
 	generatedImagesDirectory,
@@ -189,6 +202,7 @@ import {
 	type ToolCallEscalation,
 	type ToolCallSummary,
 	type ToolCallView,
+	type ToolContext,
 	type ToolDefinition,
 	ToolManager,
 	type ToolPresenter,
@@ -528,7 +542,7 @@ import {
 } from '../integrations/sessions/store.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { closeTurnWithoutCheckpoint } from '../integrations/sessions/uncheckpointed-turn.js'
-import { parseSmallModel } from '../integrations/small-model/route.js'
+import { type SideModelTarget, parseSmallModel } from '../integrations/small-model/route.js'
 import {
 	type SideModel,
 	createSideModel,
@@ -3527,6 +3541,10 @@ export interface AgentSessionOptions {
 	readonly eagerTools?: readonly string[]
 	/** The live value of `computerUse.smallScreenshots` (JPEG pictures for the model). Absent means on. */
 	readonly readComputerSmallScreenshots?: () => boolean
+	/** The live value of `computerUse.model` (`auto`, `same` or a model). Absent means `auto`. */
+	readonly readComputerModel?: () => string | undefined
+	/** The live value of `computerUse.suggestFastModel`. Absent means on. */
+	readonly readSuggestFastModel?: () => boolean
 	/** The live value of `computerUse.screenSignal` (the glow along the screen edge). Absent means on. */
 	readonly readComputerScreenSignal?: () => boolean
 	/**
@@ -4678,6 +4696,7 @@ export async function createAgentSession(
 	let computerUseTool: ReturnType<typeof createComputerUseTool> | undefined
 	let computerUseError: Error | undefined
 	let computerUseLive: ComputerUseLive | undefined
+	let announceComputerBackend: (() => void) | undefined
 	// Said once at the start: the helper is being downloaded the first time it is needed.
 	const computerUseNotices: string[] = []
 	const computerBackendNotices: string[] = []
@@ -4720,6 +4739,79 @@ export async function createAgentSession(
 		computerUseLive?.wanted() === true && computerUseLive.failure !== undefined
 			? { computerUseFailure: describeError(computerUseLive.failure) }
 			: {}
+	// Which model runs the screen steps. The conversation model plans; with another model named here
+	// (the provider's fast one by default) the steps run in a sub-session on it and the conversation
+	// holds `computer_task` in place of `computer_use`. Decided once per turn, after the turn's model is
+	// known (Auto routing can change it), so the tool list does not change in the middle of a turn.
+	let computerListing:
+		| { readonly providerId: string; readonly models: readonly ModelInfo[] }
+		| undefined
+	let turnComputerChoice: ComputerModelChoice = { kind: 'same' }
+	const computerActive = (override?: SideModelTarget): SideModelTarget =>
+		override ?? {
+			providerId: turnRouteTarget?.provider ?? primary.id,
+			model: turnRouteTarget?.model ?? model,
+		}
+	const computerModelInput = (override?: SideModelTarget) => {
+		const active = computerActive(override)
+		return {
+			setting: options.readComputerModel?.(),
+			active,
+			isKnownProvider: (id: string) => findDetected(detected, id as ProviderId) != null,
+			...(computerListing?.providerId === active.providerId
+				? { listing: computerListing.models }
+				: {}),
+		}
+	}
+	// A provider the table names needs no listing; the others (and OpenRouter, whose ids move) are
+	// read once per provider, bounded, and a listing that does not answer leaves the conversation's model.
+	const primeComputerListing = async (
+		active: SideModelTarget,
+		signal?: AbortSignal,
+	): Promise<void> => {
+		if (computerListing?.providerId === active.providerId) return
+		const word = options.readComputerModel?.()?.trim()
+		if (word === 'same') return
+		if (fastModelIds(active.providerId).length > 0 && active.providerId !== 'openrouter') return
+		const found = findDetected(detected, active.providerId as ProviderId)
+		if (!found) return
+		const listing = await describeProviderModels(active.providerId as ProviderId, found, signal)
+		computerListing = {
+			providerId: active.providerId,
+			models: listing.kind === 'ok' ? (listing.models as readonly ModelInfo[]) : [],
+		}
+	}
+	// The executor stands in for `computer_use`, so it exists only where both tools are on offer: a
+	// session or a turn that withholds either, or limits the tools to a list without both, keeps
+	// `computer_use` on its own model, exactly as before. (A Pal never reaches this code.)
+	let computerTaskMounted = false
+	// The operator's own session ids, so what the person answered for this conversation covers them.
+	const operatorSessions = new Set<string>()
+	let turnComputerOffered = true
+	const computerToolsOffered = (turnOnly: readonly string[] | undefined): boolean =>
+		['computer_use', 'computer_task'].every(
+			(name) =>
+				!withheldTools.has(name) &&
+				toolOnOffer(options.onlyTools, name) &&
+				toolOnOffer(turnOnly, name),
+		)
+	const computerExecutorActive = (): boolean =>
+		turnComputerOffered &&
+		computerTaskMounted &&
+		computerUseTool !== undefined &&
+		turnComputerChoice.kind === 'other'
+	const fastModelOffer = createFastModelOffer({
+		ask: () => elicitationHost.ask,
+		enabled: () => options.readSuggestFastModel?.() !== false,
+		suggestion: () => suggestedFastModel(computerModelInput()),
+		accept: () => {
+			try {
+				setUserConfigValue(['computerUse', 'model'], 'auto', {})
+			} catch (error) {
+				cliLogger().warn('could not save the fast model choice', exceptionAttributes(error))
+			}
+		},
+	})
 	if (computerUseProviderRefusal !== undefined) {
 		// Mounted so the roster still names it, but never offered to the model:
 		// every call is refused, and its schema is about 900 tokens on every
@@ -4801,6 +4893,11 @@ export async function createAgentSession(
 							}
 						})()),
 			})
+			announceComputerBackend = () => {
+				if (!backend || !options.onComputerBackend || publishedSessions.has(scope.sessionId)) return
+				publishedSessions.add(scope.sessionId)
+				options.onComputerBackend(scope.sessionId, backend)
+			}
 			options.onComputerStartup?.(scope.sessionId, true)
 			try {
 				await candidate.initialize()
@@ -4893,9 +4990,21 @@ export async function createAgentSession(
 			start: startHost,
 		})
 		const live = computerUseLive
+		// The first screen call of the session may offer the fast model (once); the tool is the same.
+		let offeredFor: ReturnType<typeof createComputerUseTool> | undefined
+		let offeredTool: ReturnType<typeof createComputerUseTool> | undefined
+		const offered = (
+			tool: ReturnType<typeof createComputerUseTool>,
+		): ReturnType<typeof createComputerUseTool> => {
+			if (offeredFor !== tool) {
+				offeredFor = tool
+				offeredTool = withFirstUseOffer(tool, fastModelOffer)
+			}
+			return offeredTool ?? tool
+		}
 		const liveToolset: Toolset = {
 			...toolset('computer-use', []),
-			tools: () => (current ? [current] : []),
+			tools: () => (current ? [offered(current)] : []),
 			onChange: (listener) => {
 				changeListeners.add(listener)
 				return () => {
@@ -4913,7 +5022,9 @@ export async function createAgentSession(
 					live.ready() &&
 					turnReadsImages &&
 					computerUseHost !== undefined &&
-					computerUseHasControl(computerUseHost.capabilities),
+					computerUseHasControl(computerUseHost.capabilities) &&
+					// With the executor on, the conversation hands screen tasks over instead.
+					!computerExecutorActive(),
 			),
 		)
 		// The one-step offer: while the switch is off and somebody can answer, the model may ask the
@@ -5817,6 +5928,58 @@ export async function createAgentSession(
 					childToolsets.push(toolset('web-search', [createWebSearchTool()]))
 				return childToolsets
 			},
+			// The screen operator: the computer tools on the model `computerUse.model` names, for the
+			// conversation that hands a screen task over. Only where somebody can be asked.
+			...(computerUseLive !== undefined
+				? {
+						computerOperator: {
+							model: async () => {
+								const choice = turnComputerChoice
+								if (
+									!turnComputerOffered ||
+									choice.kind !== 'other' ||
+									computerUseTool === undefined
+								)
+									return undefined
+								const target = choice.target
+								if (findDetected(detected, target.providerId as ProviderId) == null)
+									return undefined
+								return { provider: target.providerId, model: target.model }
+							},
+							// The operator's calls are recorded under the conversation the person sees (the step
+							// timings and the backend notice), not under a session of their own.
+							tools: () => {
+								const tool = computerUseTool
+								return tool
+									? [
+											toolset('computer-operator', [
+												{
+													...tool,
+													execute: (input: unknown, context: ToolContext) =>
+														tool.execute(input as never, {
+															...context,
+															sessionId: scope.sessionId,
+														}),
+												},
+											]),
+										]
+									: []
+							},
+							prompt: COMPUTER_OPERATOR_PROMPT,
+							onSession: (sessionId: string) => operatorSessions.add(sessionId),
+							onStart: () => {
+								// The backend notice is told under the session the person sees, not the operator's own.
+								announceComputerBackend?.()
+							},
+							finalPicture: async (context) => {
+								const tool = computerUseTool
+								if (!tool) return undefined
+								const result = await tool.execute({ type: 'screenshot' }, context)
+								return result.success ? result.content : undefined
+							},
+						},
+					}
+				: {}),
 			authorizationGate: gateFor(sessionRules),
 		})
 		startupSpan('session_build.subagent_runtime', spanStart_subagent_runtime)
@@ -5882,6 +6045,22 @@ export async function createAgentSession(
 		]
 		if (sub.modelCatalogueTool)
 			agentToolsets.push(toolset('agents:model-catalogue', [sub.modelCatalogueTool]))
+		// `computer_task`: in the conversation's list exactly while the screen steps run on another
+		// model; `computer_use` leaves it then. The same conditions as `computer_use` otherwise.
+		if (sub.computerTaskTool) {
+			computerTaskMounted = true
+			agentToolsets.push(
+				readyWhen(
+					toolset('computer-task', [sub.computerTaskTool]),
+					() =>
+						computerUseLive?.ready() === true &&
+						turnReadsImages &&
+						computerUseHost !== undefined &&
+						computerUseHasControl(computerUseHost.capabilities) &&
+						computerExecutorActive(),
+				),
+			)
+		}
 		if (sub.agentTaskListTool)
 			agentToolsets.push(toolset('agents:task-list', [sub.agentTaskListTool]))
 		if (sub.sendMessageTool)
@@ -6417,7 +6596,10 @@ export async function createAgentSession(
 	// The sessions whose operator let the model see the screen, asked once per
 	// session before the first screenshot. Kept across mode switches and
 	// turns, unlike "approve all"; a new session id is asked again.
-	const screenConsent: ScreenConsentRecord = { sessions: new Set() }
+	// The screen operator's own sessions count as this conversation: one answer covers both.
+	const screenConsent: ScreenConsentRecord = {
+		sessions: new ScreenConsentSessions(operatorSessions, () => String(scope.sessionId)),
+	}
 	// The manager is read at each decision: a turn may swap in its own.
 	const screenPolicyFor = (tools: () => Pick<ToolManager, 'get'>): ScreenPolicy => ({
 		consent: screenConsent,
@@ -8852,6 +9034,16 @@ export async function createAgentSession(
 						const turnProvider = autoRoute?.provider ?? providerForSession(turnScope.sessionId)
 						turnReadsImages = textOnlyModels.reads(turnProvider, autoRoute?.model ?? model)
 						turnModel = autoRoute?.model ?? model
+						// Which model runs the screen steps this turn, decided once the turn's own model is known.
+						if (computerUseLive?.wanted() === true) {
+							const turnActive = {
+								providerId: autoRoute?.provider.id ?? primary.id,
+								model: autoRoute?.model ?? model,
+							}
+							turnComputerOffered = computerToolsOffered(opts?.onlyTools)
+							await primeComputerListing(turnActive, signal).catch(() => undefined)
+							turnComputerChoice = resolveComputerModel(computerModelInput(turnActive))
+						} else turnComputerChoice = { kind: 'same' }
 						// `toolLoadingDeferred` is already baked into
 						// `sessionToolsets` (see its construction above) — availability
 						// is derived from the turn's own revealed-tool history now, not

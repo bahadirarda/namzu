@@ -5251,6 +5251,8 @@ const COMPUTER_USE_KEYS = new Set([
 	'screenSignal',
 	'smallScreenshots',
 	'trail',
+	'model',
+	'suggestFastModel',
 ])
 const TRAIL_RANK = { off: 0, text: 1, pictures: 2 } as const
 const BROWSER_WINDOWS_RANK = { look: 0, ask: 1, act: 2 } as const
@@ -5264,7 +5266,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			return invalidConfigValue(
 				context,
 				[key],
-				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings, screenSignal, smallScreenshots, trail)',
+				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings, screenSignal, smallScreenshots, trail, model, suggestFastModel)',
 			)
 		}
 	}
@@ -5275,6 +5277,10 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		return invalidConfigValue(context, ['screenSignal'], 'must be true or false')
 	if (raw.smallScreenshots !== undefined && typeof raw.smallScreenshots !== 'boolean')
 		return invalidConfigValue(context, ['smallScreenshots'], 'must be true or false')
+	if (raw.suggestFastModel !== undefined && typeof raw.suggestFastModel !== 'boolean')
+		return invalidConfigValue(context, ['suggestFastModel'], 'must be true or false')
+	if (raw.model !== undefined && (typeof raw.model !== 'string' || raw.model.trim() === ''))
+		return invalidConfigValue(context, ['model'], 'must be auto, same, or a model (provider/model)')
 	if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
 		return invalidConfigValue(context, ['enabled'], 'must be true or false')
 	if (raw.trail !== undefined && (typeof raw.trail !== 'string' || !(raw.trail in TRAIL_RANK)))
@@ -5313,6 +5319,10 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		...(raw.smallScreenshots !== undefined
 			? { smallScreenshots: raw.smallScreenshots as boolean }
 			: {}),
+		...(raw.model !== undefined ? { model: (raw.model as string).trim() } : {}),
+		...(raw.suggestFastModel !== undefined
+			? { suggestFastModel: raw.suggestFastModel as boolean }
+			: {}),
 		...(deniedApps !== undefined ? { deniedApps } : {}),
 		...(raw.trail !== undefined ? { trail: raw.trail as ComputerUseConfig['trail'] } : {}),
 		...(raw.browserWindows !== undefined
@@ -5342,6 +5352,8 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
  *   file (or a repository's profile) can only keep the glow on: its `false` is dropped, so a
  *   repository cannot hide the sign that Namzu is driving the screen.
  * - `trail`: set like `browserWindows`; a project file can only keep less (`pictures` to `text` to `off`).
+ * - `model`, `suggestFastModel`: the user's file and the managed file set them, the later one winning; a
+ *   project file's value is dropped, since they choose where screen content goes.
  */
 export function mergeComputerUseConfig(
 	below: ComputerUseConfig | undefined,
@@ -5357,6 +5369,11 @@ export function mergeComputerUseConfig(
 		if (!denied.some((held) => held.toLowerCase() === app.toLowerCase())) denied.push(app)
 	const timings = layer.timings ?? below?.timings
 	const smallScreenshots = layer.smallScreenshots ?? below?.smallScreenshots
+	// Where screen content is sent is the person's choice: a project file cannot move it.
+	const model = isProjectSource(source) ? below?.model : (layer.model ?? below?.model)
+	const suggestFastModel = isProjectSource(source)
+		? below?.suggestFastModel
+		: (layer.suggestFastModel ?? below?.suggestFastModel)
 	const screenSignal =
 		layer.screenSignal === false && isProjectSource(source)
 			? below?.screenSignal
@@ -5395,6 +5412,8 @@ export function mergeComputerUseConfig(
 		...(timings !== undefined ? { timings } : {}),
 		...(screenSignal !== undefined ? { screenSignal } : {}),
 		...(smallScreenshots !== undefined ? { smallScreenshots } : {}),
+		...(model !== undefined ? { model } : {}),
+		...(suggestFastModel !== undefined ? { suggestFastModel } : {}),
 	}
 }
 

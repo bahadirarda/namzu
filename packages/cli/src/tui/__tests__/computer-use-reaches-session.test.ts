@@ -142,6 +142,35 @@ const computerTools = vi.hoisted(() => ({
 	options: [] as Array<{ screenshotFormat?: () => 'png' | 'jpeg' }>,
 }))
 
+// What a test runs from inside the mocked query, while the turn is open: the tools, and who answers a question.
+const queryHook = vi.hoisted(() => ({
+	run: undefined as ((params: { toolsets: readonly unknown[] }) => Promise<void>) | undefined,
+}))
+// The options the session built its sub-agent runtime with, newest last.
+const runtimeOptions = vi.hoisted(() => ({
+	// Whether the stub runtime offers `computer_task`, as the real one does; off, as the older tests expect.
+	operator: false,
+	built: [] as Array<{
+		computerOperator?: {
+			model: () => Promise<{ provider: string; model: string } | undefined>
+			tools: () => readonly Toolset[]
+			prompt: string
+		}
+	}>,
+}))
+// The person's own settings file is not written by a test.
+const savedSettings = vi.hoisted(() => ({ calls: [] as unknown[][] }))
+vi.mock('../../config/user-config.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../config/user-config.js')>()
+	return {
+		...actual,
+		setUserConfigValue: (...args: unknown[]) => {
+			savedSettings.calls.push(args)
+			return '/dev/null'
+		},
+	}
+})
+
 let queryToolNames: readonly string[] = []
 let queryTools: readonly LLMToolSchema[] = []
 let enforcedToolNames: readonly string[] = []
@@ -168,33 +197,51 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 				.map((name) => manager.get(name))
 				.filter((tool): tool is NonNullable<typeof tool> => tool?.enforceModelInput === true)
 				.map((tool) => tool.name)
-			return (async function* () {})()
+			return (async function* () {
+				await queryHook.run?.(params)
+				yield* []
+			})()
 		},
 	}
 })
 
 vi.mock('../../integrations/subagents/runtime.js', () => ({
-	createSubagentRuntime: async () => ({
-		gatewayForTurn: async () => ({}) as never,
-		completionInboxForTurn: async () => new (await import('@namzu/sdk')).CompletionInbox(),
-		releaseTurn: async () => {},
-		liveChildSessionIds: () => new Set<string>(),
-		agentTool: {
-			name: 'Agent',
-			description: 'stub',
-			inputSchema: { type: 'object', properties: {} },
-			modelInputSchema: { type: 'object', properties: {}, additionalProperties: false },
-			execute: async () => ({ success: true, output: '' }),
-		},
-		waitForTaskTool: {
-			name: 'wait_for_task',
-			description: 'stub',
-			inputSchema: { type: 'object', properties: {} },
-			modelInputSchema: { type: 'object', properties: {}, additionalProperties: false },
-			execute: async () => ({ success: true, output: '' }),
-		},
-		allowedAgentIds: [],
-	}),
+	createSubagentRuntime: async (options: (typeof runtimeOptions.built)[number]) => {
+		runtimeOptions.built.push(options)
+		return {
+			gatewayForTurn: async () => ({}) as never,
+			completionInboxForTurn: async () => new (await import('@namzu/sdk')).CompletionInbox(),
+			releaseTurn: async () => {},
+			liveChildSessionIds: () => new Set<string>(),
+			agentTool: {
+				name: 'Agent',
+				description: 'stub',
+				inputSchema: { type: 'object', properties: {} },
+				modelInputSchema: { type: 'object', properties: {}, additionalProperties: false },
+				execute: async () => ({ success: true, output: '' }),
+			},
+			waitForTaskTool: {
+				name: 'wait_for_task',
+				description: 'stub',
+				inputSchema: { type: 'object', properties: {} },
+				modelInputSchema: { type: 'object', properties: {}, additionalProperties: false },
+				execute: async () => ({ success: true, output: '' }),
+			},
+			allowedAgentIds: [],
+			// Present exactly when the session asked for a screen operator, as the real runtime does.
+			...(runtimeOptions.operator && options.computerOperator
+				? {
+						computerTaskTool: {
+							name: 'computer_task',
+							description: 'stub',
+							inputSchema: { type: 'object', properties: {} },
+							modelInputSchema: { type: 'object', properties: {}, additionalProperties: false },
+							execute: async () => ({ success: true, output: '' }),
+						},
+					}
+				: {}),
+		}
+	},
 }))
 
 let workDir = ''
@@ -207,6 +254,10 @@ beforeEach(() => {
 	enforcedToolNames = []
 	querySystemPrompt = ''
 	computerTools.options.length = 0
+	runtimeOptions.built.length = 0
+	runtimeOptions.operator = false
+	savedSettings.calls.length = 0
+	queryHook.run = undefined
 	desktop.failInitialize = false
 	desktop.noControl = false
 	desktop.browserUnavailableReason = undefined
@@ -735,5 +786,148 @@ describe('computer use follows its switch in an open conversation', () => {
 			// drain into the mocked query boundary
 		}
 		expect(queryToolNames).not.toContain('request_computer_use')
+	})
+})
+
+describe('computer use on the fast model', () => {
+	async function open_(extra: Record<string, unknown>, providerModel?: string) {
+		runtimeOptions.operator = true
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(
+			providerModel
+				? ({
+						version: 3,
+						providers: [{ id: 'anthropic', model: providerModel }],
+						subagents: { active: [] },
+					} as Preferences)
+				: prefs,
+			detected,
+			{ toolLoading: 'eager', cwd: workDir, enableComputerUse: true, ...extra },
+		)
+		open.push(session)
+		return session
+	}
+	async function turn(session: Awaited<ReturnType<typeof open_>>, ask?: () => Promise<unknown>) {
+		for await (const _ of session.send([{ role: 'user', content: 'look at the screen' } as never], {
+			...(ask ? { onQuestion: ask as never } : {}),
+		})) {
+			// drain into the mocked query boundary
+		}
+	}
+
+	it('hands screen tasks over by default: computer_task takes the place of computer_use and the operator runs on the provider’s fast model', async () => {
+		const session = await open_({ askUser: async () => undefined })
+		await turn(session, async () => ({ kind: 'skipped' }))
+		expect(queryToolNames).toContain('computer_task')
+		expect(queryToolNames).not.toContain('computer_use')
+		const operator = runtimeOptions.built.at(-1)?.computerOperator
+		expect(operator).toBeDefined()
+		expect(await operator?.model()).toEqual({ provider: 'anthropic', model: 'claude-haiku-5-5' })
+		// The operator holds the computer tool and nothing else.
+		expect(operator?.tools().flatMap((ts) => ts.tools().map((tool) => tool.name))).toEqual([
+			'computer_use',
+		])
+	})
+
+	it('same leaves the tool set as it was: computer_use, no computer_task', async () => {
+		const session = await open_({ readComputerModel: () => 'same' })
+		await turn(session)
+		expect(queryToolNames).toContain('computer_use')
+		expect(queryToolNames).not.toContain('computer_task')
+		expect(await runtimeOptions.built.at(-1)?.computerOperator?.model()).toBeUndefined()
+	})
+
+	it('runs the steps on a model the person names', async () => {
+		const session = await open_({ readComputerModel: () => 'claude-sonnet-5-5' })
+		await turn(session)
+		expect(queryToolNames).toContain('computer_task')
+		expect(await runtimeOptions.built.at(-1)?.computerOperator?.model()).toEqual({
+			provider: 'anthropic',
+			model: 'claude-sonnet-5-5',
+		})
+	})
+
+	it('changes nothing when the conversation already runs on the fast model', async () => {
+		const session = await open_({}, 'claude-haiku-5-5')
+		await turn(session)
+		expect(queryToolNames).toContain('computer_use')
+		expect(queryToolNames).not.toContain('computer_task')
+	})
+
+	it('hands over in a run with nobody to ask too, where every call is refused or allowed by the same rules', async () => {
+		const session = await open_({ computerUseUnattended: true })
+		await turn(session)
+		expect(queryToolNames).toContain('computer_task')
+		expect(queryToolNames).not.toContain('computer_use')
+		expect(runtimeOptions.built.at(-1)?.computerOperator).toBeDefined()
+	})
+
+	it('keeps computer_use when the run withholds either tool or limits the tools to a list without both', async () => {
+		for (const extra of [
+			{ withheldTools: ['computer_task'] },
+			{ withheldTools: ['computer_use'] },
+			{ onlyTools: ['computer_use'] },
+		]) {
+			const session = await open_(extra)
+			await turn(session)
+			expect(queryToolNames, JSON.stringify(extra)).not.toContain('computer_task')
+			expect(await runtimeOptions.built.at(-1)?.computerOperator?.model()).toBeUndefined()
+		}
+		// A turn that is limited to one of them: the same.
+		const session = await open_({})
+		for await (const _ of session.send([{ role: 'user', content: 'look' } as never], {
+			onlyTools: ['computer_use'],
+		})) {
+			// drain into the mocked query boundary
+		}
+		expect(queryToolNames).not.toContain('computer_task')
+		expect(await runtimeOptions.built.at(-1)?.computerOperator?.model()).toBeUndefined()
+	})
+
+	it('follows the setting from the next message, never in the middle of a turn', async () => {
+		let setting = 'same'
+		const session = await open_({ readComputerModel: () => setting })
+		await turn(session)
+		expect(queryToolNames).toContain('computer_use')
+		setting = 'auto'
+		await turn(session)
+		expect(queryToolNames).toContain('computer_task')
+		expect(queryToolNames).not.toContain('computer_use')
+		setting = 'same'
+		await turn(session)
+		expect(queryToolNames).toContain('computer_use')
+	})
+
+	it('offers the fast model once, at the first screen call, to a person who chose same', async () => {
+		const session = await open_({ readComputerModel: () => 'same' })
+		queryHook.run = async (params) => {
+			const tool = params.toolsets
+				.flatMap((ts) => (ts as Toolset).tools())
+				.find((candidate) => candidate.name === 'computer_use')
+			// The call itself may fail (there is no real screen here); the question comes first.
+			await tool?.execute({ type: 'list_windows' } as never, {} as never).catch(() => undefined)
+			await tool?.execute({ type: 'list_windows' } as never, {} as never).catch(() => undefined)
+		}
+		await turn(session, async () => ({ kind: 'answer', selectedOptionIds: ['use'] }))
+		expect(savedSettings.calls).toHaveLength(1)
+		expect(savedSettings.calls[0]?.slice(0, 2)).toEqual([['computerUse', 'model'], 'auto'])
+		// A second turn does not ask again.
+		await turn(session, async () => ({ kind: 'answer', selectedOptionIds: ['use'] }))
+		expect(savedSettings.calls).toHaveLength(1)
+	})
+
+	it('does not offer it when the person turned the suggestion off', async () => {
+		const session = await open_({
+			readComputerModel: () => 'same',
+			readSuggestFastModel: () => false,
+		})
+		queryHook.run = async (params) => {
+			const tool = params.toolsets
+				.flatMap((ts) => (ts as Toolset).tools())
+				.find((candidate) => candidate.name === 'computer_use')
+			await tool?.execute({ type: 'list_windows' } as never, {} as never).catch(() => undefined)
+		}
+		await turn(session, async () => ({ kind: 'answer', selectedOptionIds: ['use'] }))
+		expect(savedSettings.calls).toHaveLength(0)
 	})
 })

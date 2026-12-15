@@ -7931,6 +7931,12 @@ function AppBody({
 										...(activeCtx.readComputerTrail
 											? { trail: activeCtx.readComputerTrail() }
 											: {}),
+										...(activeCtx.readComputerModel
+											? { model: activeCtx.readComputerModel() }
+											: {}),
+										...(activeCtx.readSuggestFastModel
+											? { suggestFastModel: activeCtx.readSuggestFastModel() }
+											: {}),
 									},
 									...(activeCtx.readImageGenerationEnabled
 										? {

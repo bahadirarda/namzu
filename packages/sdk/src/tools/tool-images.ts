@@ -16,7 +16,7 @@ export interface ToolImageReference {
  * instead of comparing a tool name.
  */
 export function toolShowsImages(toolName: string): boolean {
-	return toolName !== 'computer_use'
+	return toolName !== 'computer_use' && toolName !== 'computer_task'
 }
 
 function allowedType(value: unknown): value is ToolImageReference['mediaType'] {

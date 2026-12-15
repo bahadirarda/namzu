@@ -1475,6 +1475,11 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						false,
 					readComputerTrail: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.trail ?? 'text',
+					readComputerModel: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.model,
+					readSuggestFastModel: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.suggestFastModel !==
+						false,
 					...(resolvedCtx.config.progressNudge
 						? { progressNudge: resolvedCtx.config.progressNudge }
 						: {}),

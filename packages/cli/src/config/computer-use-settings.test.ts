@@ -344,3 +344,44 @@ describe('computerUse.smallScreenshots', () => {
 		expect(() => load(layout({ user: { computerUse: { smallScreenshots: 'png' } } }))).toThrow()
 	})
 })
+
+describe('computerUse.model and computerUse.suggestFastModel', () => {
+	it('are absent when no file says anything, so the defaults (auto, suggest on) stand', () => {
+		const config = load(layout({ user: { computerUse: { enabled: true } } }))
+		expect(config.computerUse?.model).toBeUndefined()
+		expect(config.computerUse?.suggestFastModel).toBeUndefined()
+	})
+
+	it('are honoured from the user file and the managed file, the managed one winning', () => {
+		expect(
+			load(layout({ user: { computerUse: { model: 'same', suggestFastModel: false } } }))
+				.computerUse,
+		).toMatchObject({ model: 'same', suggestFastModel: false })
+		expect(
+			load(
+				layout({
+					user: { computerUse: { model: 'same' } },
+					managed: { computerUse: { model: 'anthropic/claude-haiku-5-5' } },
+				}),
+			).computerUse?.model,
+		).toBe('anthropic/claude-haiku-5-5')
+	})
+
+	it('cannot be set by a project file or a local one: they choose where screen content goes', () => {
+		const config = load(
+			layout({
+				user: { computerUse: { model: 'auto' } },
+				project: { computerUse: { model: 'openai/gpt-5.4-mini', suggestFastModel: false } },
+				local: { computerUse: { model: 'same' } },
+			}),
+		)
+		expect(config.computerUse?.model).toBe('auto')
+		expect(config.computerUse?.suggestFastModel).toBeUndefined()
+	})
+
+	it('refuses a value that is not a model name or a switch', () => {
+		expect(() => load(layout({ user: { computerUse: { model: '' } } }))).toThrow()
+		expect(() => load(layout({ user: { computerUse: { model: 3 } } }))).toThrow()
+		expect(() => load(layout({ user: { computerUse: { suggestFastModel: 'yes' } } }))).toThrow()
+	})
+})

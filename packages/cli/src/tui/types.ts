@@ -323,6 +323,10 @@ export interface TuiContext {
 	readonly readComputerScreenSignal?: () => boolean
 	/** `computerUse.trail` as the settings files say it now, read at every computer use step. */
 	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
+	/** `computerUse.model` as the settings files say it now, read at every turn. */
+	readonly readComputerModel?: () => string | undefined
+	/** `computerUse.suggestFastModel` as the settings files say it now. */
+	readonly readSuggestFastModel?: () => boolean
 	/** See `NamzuCliConfig.codeAnalysis`. */
 	readonly codeAnalysis?: CodeAnalysisConfig
 	readonly semanticSearch?: NamzuCliConfig['semanticSearch']
