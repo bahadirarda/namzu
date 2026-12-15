@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { type Socket, connect } from 'node:net'
 import { homedir, hostname } from 'node:os'
@@ -42,6 +43,8 @@ export function parseDisplay(value: string | undefined): X11Target {
 export interface XAuthEntry {
 	readonly family: number
 	readonly address: string
+	/** The address as stored: raw bytes for the internet families. */
+	readonly addressBytes: Buffer
 	readonly number: string
 	readonly name: string
 	readonly data: Buffer
@@ -71,6 +74,7 @@ export function parseXauthority(file: Buffer): XAuthEntry[] {
 		entries.push({
 			family,
 			address: address.toString('latin1'),
+			addressBytes: Buffer.from(address),
 			number: number.toString('latin1'),
 			name: name.toString('latin1'),
 			data: Buffer.from(data),
@@ -81,29 +85,80 @@ export function parseXauthority(file: Buffer): XAuthEntry[] {
 
 const FAMILY_LOCAL = 256
 const FAMILY_WILD = 65535
+const FAMILY_INTERNET = 0
+const FAMILY_INTERNET6 = 6
 
 /** The cookie that fits this display, or undefined when the server needs none we hold. */
 export function pickAuth(
 	entries: readonly XAuthEntry[],
 	target: X11Target,
 	localHost: string,
+	resolved: readonly Buffer[] = [],
 ): XAuthEntry | undefined {
 	const number = String(target.display)
 	const fitsDisplay = (e: XAuthEntry) => e.number === '' || e.number === number
 	const cookies = entries.filter((e) => e.name === 'MIT-MAGIC-COOKIE-1' && fitsDisplay(e))
+	const wild = cookies.find((e) => e.family === FAMILY_WILD)
 	if (target.kind === 'unix') {
 		return (
 			cookies.find((e) => e.family === FAMILY_LOCAL && e.address === localHost) ??
-			cookies.find((e) => e.family === FAMILY_WILD)
+			wild ??
+			// The hostname may have changed since the file was written: any local cookie that fits.
+			cookies.find((e) => e.family === FAMILY_LOCAL)
 		)
 	}
-	return cookies.find((e) => e.family === 0 && e.address === target.host)
+	const host = target.host ?? ''
+	const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1'
+	return (
+		cookies.find(
+			(e) =>
+				(e.family === FAMILY_INTERNET || e.family === FAMILY_INTERNET6) &&
+				resolved.some((r) => r.equals(e.addressBytes)),
+		) ??
+		cookies.find(
+			(e) =>
+				e.family === FAMILY_LOCAL &&
+				(e.address === host || (isLoopback && e.address === localHost)),
+		) ??
+		wild
+	)
 }
 
-function loadAuth(target: X11Target, env: NodeJS.ProcessEnv): XAuthEntry | undefined {
+async function resolveAddresses(host: string): Promise<Buffer[]> {
+	try {
+		const found = await lookup(host, { all: true })
+		return found.flatMap((a) => {
+			if (a.family === 4) return [Buffer.from(a.address.split('.').map(Number))]
+			return [ipv6Bytes(a.address)]
+		})
+	} catch {
+		return []
+	}
+}
+
+function ipv6Bytes(text: string): Buffer {
+	const [head = '', tail] = text.split('%')[0]?.split('::') ?? ['']
+	const toGroups = (part: string) => (part === '' ? [] : part.split(':'))
+	const left = toGroups(head)
+	const right = tail === undefined ? [] : toGroups(tail)
+	const groups =
+		tail === undefined
+			? left
+			: [...left, ...Array(8 - left.length - right.length).fill('0'), ...right]
+	const out = Buffer.alloc(16)
+	groups.slice(0, 8).forEach((g, i) => out.writeUInt16BE(Number.parseInt(g, 16) || 0, i * 2))
+	return out
+}
+
+async function loadAuth(
+	target: X11Target,
+	env: NodeJS.ProcessEnv,
+): Promise<XAuthEntry | undefined> {
 	const file = env.XAUTHORITY || join(homedir(), '.Xauthority')
 	try {
-		return pickAuth(parseXauthority(readFileSync(file)), target, hostname())
+		const entries = parseXauthority(readFileSync(file))
+		const resolved = target.kind === 'tcp' ? await resolveAddresses(target.host as string) : []
+		return pickAuth(entries, target, hostname(), resolved)
 	} catch {
 		return undefined
 	}
@@ -116,7 +171,10 @@ export interface X11Visual {
 }
 
 export interface X11Setup {
+	/** Byte order of the protocol messages (the one this client asked for). */
 	readonly littleEndian: boolean
+	/** Byte order of image data, as the server announces it. */
+	readonly imageLittleEndian: boolean
 	readonly rootWindow: number
 	readonly resourceIdBase: number
 	readonly resourceIdMask: number
@@ -138,6 +196,7 @@ export function parseSetup(body: Buffer, littleEndian: boolean, screenIndex = 0)
 	const vendorLen = u16(16)
 	const screens = body[20] ?? 0
 	const formats = body[21] ?? 0
+	const imageLittleEndian = (body[22] ?? 0) === 0
 	let at = 32 + vendorLen + pad4(vendorLen)
 	const bitsPerPixel = new Map<number, number>()
 	const scanlinePad = new Map<number, number>()
@@ -172,6 +231,7 @@ export function parseSetup(body: Buffer, littleEndian: boolean, screenIndex = 0)
 			if (!rootVisual) throw new X11Error('the X root visual was not described by the server')
 			chosen = {
 				littleEndian,
+				imageLittleEndian,
 				rootWindow: root,
 				resourceIdBase: u32(4),
 				resourceIdMask: u32(8),
@@ -254,8 +314,12 @@ export class X11Connection {
 			await new Promise<void>((resolve, reject) => {
 				socket.once('connect', () => resolve())
 				socket.once('error', reject)
+				// A timeout destroys the socket, which emits close and no error.
+				socket.once('close', () =>
+					reject(state.failure ?? new X11Error('the X server closed the connection')),
+				)
 			})
-			const auth = loadAuth(target, env)
+			const auth = await loadAuth(target, env)
 			const name = Buffer.from(auth?.name ?? '', 'latin1')
 			const data = auth?.data ?? Buffer.alloc(0)
 			const hello = Buffer.alloc(
@@ -358,7 +422,7 @@ export class X11Connection {
 					depth,
 					bitsPerPixel,
 					data: Buffer.from(reply.subarray(32)),
-					littleEndian: this.setup.littleEndian,
+					littleEndian: this.setup.imageLittleEndian,
 					visual: this.setup.rootVisual,
 				}
 			}

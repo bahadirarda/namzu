@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { type Server, createServer } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { LinuxX11Adapter } from '../adapters/linux-x11.js'
 import { decodePngSize } from '../adapters/png.js'
@@ -97,6 +98,82 @@ describe('display and authority', () => {
 	})
 })
 
+describe('cookie lookup on other displays', () => {
+	const rec = (family: number, addr: Buffer | string, num: string, data: string) => {
+		const part = (b: Buffer | string) => {
+			const buf = typeof b === 'string' ? Buffer.from(b, 'latin1') : b
+			const len = Buffer.alloc(2)
+			len.writeUInt16BE(buf.length)
+			return Buffer.concat([len, buf])
+		}
+		const f = Buffer.alloc(2)
+		f.writeUInt16BE(family)
+		return Buffer.concat([f, part(addr), part(num), part('MIT-MAGIC-COOKIE-1'), part(data)])
+	}
+
+	it('matches a tcp display by the raw address bytes of family 0', () => {
+		const file = Buffer.concat([
+			rec(0, Buffer.from([10, 0, 0, 9]), '2', 'wrong'),
+			rec(0, Buffer.from([10, 0, 0, 5]), '2', 'right'),
+		])
+		const entries = parseXauthority(file)
+		const found = pickAuth(entries, parseDisplay('box:2'), 'me', [Buffer.from([10, 0, 0, 5])])
+		expect(found?.data.toString()).toBe('right')
+	})
+
+	it('matches an ipv6 address stored as sixteen bytes', () => {
+		const loop6 = Buffer.alloc(16)
+		loop6[15] = 1
+		const entries = parseXauthority(rec(6, loop6, '3', 'six'))
+		expect(pickAuth(entries, parseDisplay('ip6box:3'), 'me', [loop6])?.data.toString()).toBe('six')
+	})
+
+	it('uses the local-family cookie of this machine for a forwarded localhost display', () => {
+		const entries = parseXauthority(
+			Buffer.concat([rec(256, 'elsewhere', '10', 'no'), rec(256, 'me', '10', 'forwarded')]),
+		)
+		expect(pickAuth(entries, parseDisplay('localhost:10.0'), 'me', [])?.data.toString()).toBe(
+			'forwarded',
+		)
+	})
+
+	it('falls back to the first local cookie that fits when the host name changed', () => {
+		const entries = parseXauthority(
+			Buffer.concat([rec(256, 'old-name', '1', 'first'), rec(256, 'older', '1', 'second')]),
+		)
+		expect(pickAuth(entries, parseDisplay(':1'), 'new-name')?.data.toString()).toBe('first')
+		expect(pickAuth(entries, parseDisplay(':2'), 'new-name')).toBeUndefined()
+	})
+})
+
+describe('opening a display that does not work', () => {
+	let server: Server | undefined
+	afterEach(() => {
+		server?.close()
+		server = undefined
+	})
+
+	it('fails when nothing listens on the port', async () => {
+		const probe = createServer()
+		await new Promise<void>((r) => probe.listen(0, '127.0.0.1', () => r()))
+		const port = (probe.address() as { port: number }).port
+		await new Promise<void>((r) => probe.close(() => r()))
+		await expect(
+			X11Connection.open({ DISPLAY: `127.0.0.1:${port - 6000}` }, 2000),
+		).rejects.toThrow()
+	})
+
+	it('fails with a timeout when the server accepts and never answers', async () => {
+		const sockets: import('node:net').Socket[] = []
+		server = createServer((s) => sockets.push(s))
+		await new Promise<void>((r) => server?.listen(0, '127.0.0.1', () => r()))
+		const port = (server.address() as { port: number }).port
+		const opened = X11Connection.open({ DISPLAY: `127.0.0.1:${port - 6000}` }, 100)
+		await expect(opened).rejects.toThrow(/did not answer in time/)
+		for (const s of sockets) s.destroy()
+	})
+})
+
 describe('setup reply', () => {
 	it('finds the root window, size and the pixel format of its depth', () => {
 		const vendor = Buffer.from('test')
@@ -124,6 +201,37 @@ describe('setup reply', () => {
 		expect(setup).toMatchObject({ rootWindow: 0x2a, width: 640, height: 480, rootDepth: 24 })
 		expect(setup.bitsPerPixel.get(24)).toBe(32)
 		expect(setup.rootVisual).toEqual(BGR)
+	})
+})
+
+describe('image byte order', () => {
+	it('takes the image order from the setup, apart from the message order', () => {
+		const build = (imageOrder: number) => {
+			const vendor = Buffer.from('test')
+			const head = Buffer.alloc(32)
+			head.writeUInt16LE(vendor.length, 16)
+			head[20] = 1
+			head[21] = 1
+			head[22] = imageOrder
+			const format = Buffer.from([24, 32, 32, 0, 0, 0, 0, 0])
+			const screen = Buffer.alloc(40)
+			screen.writeUInt16LE(640, 20)
+			screen.writeUInt16LE(480, 22)
+			screen.writeUInt32LE(0x21, 32)
+			screen[38] = 24
+			screen[39] = 1
+			const depth = Buffer.alloc(8)
+			depth[0] = 24
+			depth.writeUInt16LE(1, 2)
+			const visual = Buffer.alloc(24)
+			visual.writeUInt32LE(0x21, 0)
+			return Buffer.concat([head, vendor, format, screen, depth, visual])
+		}
+		expect(parseSetup(build(1), true)).toMatchObject({
+			littleEndian: true,
+			imageLittleEndian: false,
+		})
+		expect(parseSetup(build(0), true)).toMatchObject({ imageLittleEndian: true })
 	})
 })
 

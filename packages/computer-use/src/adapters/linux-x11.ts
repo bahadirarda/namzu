@@ -74,6 +74,7 @@ export class LinuxX11Adapter implements Adapter {
 	readonly backend: string
 	private readonly useMaim: boolean
 	private readonly capture: () => Promise<X11Screenshot>
+	private readonly env: NodeJS.ProcessEnv | undefined
 
 	private constructor(
 		private readonly probeResult: ProbeResult,
@@ -81,6 +82,7 @@ export class LinuxX11Adapter implements Adapter {
 	) {
 		const atspi = options.atspi
 		this.atspi = atspi
+		this.env = options.env
 		this.useMaim =
 			probeResult.hasMaim && (options.preferMaim === true || !probeResult.hasBuiltinCapture)
 		this.capture = options.capture ?? (() => captureX11Screen(options.env))
@@ -125,7 +127,7 @@ export class LinuxX11Adapter implements Adapter {
 	}
 
 	async getDisplayGeometry(): Promise<DisplayGeometry> {
-		const geom = await runCommandOrThrow('xdotool', ['getdisplaygeometry'])
+		const geom = await this.run('xdotool', ['getdisplaygeometry'])
 		const [wStr, hStr] = geom.stdout.toString('utf8').trim().split(/\s+/)
 		const width = Number(wStr)
 		const height = Number(hStr)
@@ -145,10 +147,10 @@ export class LinuxX11Adapter implements Adapter {
 			case 'cursor_position':
 				return { type: 'cursor_position', point: await this.cursorPosition() }
 			case 'mouse_move':
-				await runCommandOrThrow('xdotool', ['mousemove', String(action.to.x), String(action.to.y)])
+				await this.run('xdotool', ['mousemove', String(action.to.x), String(action.to.y)])
 				return { type: 'ok' }
 			case 'mouse_click':
-				await runCommandOrThrow('xdotool', [
+				await this.run('xdotool', [
 					'mousemove',
 					String(action.at.x),
 					String(action.at.y),
@@ -163,10 +165,10 @@ export class LinuxX11Adapter implements Adapter {
 				await this.scroll(action.at, action.direction, action.amount)
 				return { type: 'ok' }
 			case 'type_text':
-				await runCommandOrThrow('xdotool', ['type', '--delay', '12', '--', action.text])
+				await this.run('xdotool', ['type', '--delay', '12', '--', action.text])
 				return { type: 'ok' }
 			case 'key':
-				await runCommandOrThrow('xdotool', ['key', '--', translateKeyCombo(action.keys)])
+				await this.run('xdotool', ['key', '--', translateKeyCombo(action.keys)])
 				return { type: 'ok' }
 		}
 	}
@@ -218,10 +220,17 @@ export class LinuxX11Adapter implements Adapter {
 		}
 	}
 
+	/** xdotool and maim see the same environment (DISPLAY, XAUTHORITY) as the built-in capture. */
+	private run(command: string, args: readonly string[]) {
+		return this.env
+			? runCommandOrThrow(command, args, { env: this.env })
+			: runCommandOrThrow(command, args)
+	}
+
 	/** The built-in capture reads the X server directly; maim stays as the other way. */
 	private async takeScreenshot(): Promise<X11Screenshot> {
 		const viaMaim = async (): Promise<X11Screenshot> => {
-			const result = await runCommandOrThrow('maim', ['-f', 'png'])
+			const result = await this.run('maim', ['-f', 'png'])
 			return { data: result.stdout, ...decodePngDims(result.stdout) }
 		}
 		if (this.useMaim) return viaMaim()
@@ -234,7 +243,7 @@ export class LinuxX11Adapter implements Adapter {
 	}
 
 	private async cursorPosition(): Promise<Point> {
-		const result = await runCommandOrThrow('xdotool', ['getmouselocation', '--shell'])
+		const result = await this.run('xdotool', ['getmouselocation', '--shell'])
 		const text = result.stdout.toString('utf8')
 		const x = Number(text.match(/^X=(-?\d+)$/m)?.[1])
 		const y = Number(text.match(/^Y=(-?\d+)$/m)?.[1])
@@ -246,7 +255,7 @@ export class LinuxX11Adapter implements Adapter {
 
 	private async mouseDrag(from: Point, to: Point, button: MouseButton) {
 		const btn = MOUSE_BUTTON_CODE[button]
-		await runCommandOrThrow('xdotool', [
+		await this.run('xdotool', [
 			'mousemove',
 			String(from.x),
 			String(from.y),
@@ -263,7 +272,7 @@ export class LinuxX11Adapter implements Adapter {
 	private async scroll(at: Point, direction: ScrollDirection, amount: number) {
 		const btn = SCROLL_BUTTON_CODE[direction]
 		const args = ['mousemove', String(at.x), String(at.y), 'click', '--repeat', String(amount), btn]
-		await runCommandOrThrow('xdotool', args)
+		await this.run('xdotool', args)
 	}
 
 	private async detectScaleFactor(): Promise<number> {
