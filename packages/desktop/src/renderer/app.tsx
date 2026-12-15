@@ -402,7 +402,7 @@ import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
 import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-model.js'
 import { SettingsDialog } from './settings-page.js'
-import { setupFailureOf, setupSendOptions } from './setup-chat-controller.js'
+import { setupFailureOf, startSetupConversation } from './setup-chat-controller.js'
 import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
@@ -8024,29 +8024,34 @@ export function App({
 		const controller = setupChat.controller
 		const detach = controller.attach()
 		controller.connect({
-			startConversation: async (start) => {
+			startConversation: (start) => {
 				const now = setupApi.current
-				if (!now.ready) throw new Error('Choose a model for conversations first.')
-				createdSession.current = undefined
-				await newConversationRef.current()
-				const id = createdSession.current
-				if (!id) return undefined
-				const options = setupSendOptions(now.settings, start)
-				await now.save(id, now.keepAuto({ choice: { ...now.choice }, options }))
-				await now.applyRoute(id, { ...now.choice }, now.auto)
-				await api.send(id, start.message, {
-					...options,
-					effort: effortToSend(now.capabilities, now.settings.effort),
-					attachmentIds: [],
+				return startSetupConversation(start, {
+					ready: now.ready,
+					settings: now.settings,
+					open: async () => {
+						createdSession.current = undefined
+						await newConversationRef.current()
+						return createdSession.current
+					},
+					save: (id, options) => now.save(id, now.keepAuto({ choice: { ...now.choice }, options })),
+					route: (id) => now.applyRoute(id, { ...now.choice }, now.auto),
+					send: (id, message, options) =>
+						api.send(id, message, {
+							...options,
+							effort: effortToSend(now.capabilities, now.settings.effort),
+							attachmentIds: [],
+						}),
+					titleLater: (id, title) => {
+						titleOwed.current = { id, title }
+					},
 				})
-				// The engine records the conversation once its first message is in: the title goes on then.
-				titleOwed.current = { id, title: start.title }
-				return id
 			},
 			openConversation: (id) => {
 				const view = catalogueRows.current.conversations.find((item) => item.id === id)
 				if (view) openConversationRef.current(view)
 			},
+			present: (id) => catalogueRows.current.conversations.some((item) => item.id === id),
 			turn: (id) => {
 				const owned = threadsRef.current[id]
 				return { running: Boolean(owned?.running), ...setupFailureOf(owned) }

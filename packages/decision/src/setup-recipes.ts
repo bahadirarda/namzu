@@ -15,6 +15,15 @@ export type SetupOs = 'windows' | 'macos' | 'linux'
 /** Every setup conversation asks before each command; this is the one mode it is ever sent with. */
 export const SETUP_PERMISSION_MODE = 'prompt'
 
+/** The longest a setup job is watched: past it, the watch stops and says so. */
+export const SETUP_MAX_WATCH_MS = 30 * 60_000
+
+/**
+ * How long a setup conversation must sit idle after the agent's last reply, with the model still
+ * missing, before the job counts as ended without it (the engine may need a moment to show it).
+ */
+export const SETUP_IDLE_GRACE_MS = 45_000
+
 /** The ports a model server may already answer on, in the order the message names them. */
 export const SETUP_SERVER_PORTS = [11434, 1234, 8080, 8000] as const
 
@@ -95,6 +104,8 @@ export interface SetupRecipe {
 	resultLine(label: string, test: SetupTestOutcome): { ok: boolean; text: string }
 	/** The line when the conversation ended without the model appearing. */
 	failureLine(reason: string): string
+	/** The line when the model appeared but the person connected something else meanwhile. */
+	foundLine(label: string): string
 }
 
 const MAX_REASON = 140
@@ -106,6 +117,18 @@ function shortReason(reason: string): string {
 		.replace(/[.\s]+$/, '')
 	if (text.length === 0) return 'the conversation ended without installing the model'
 	return text.length > MAX_REASON ? `${text.slice(0, MAX_REASON - 1)}…` : text
+}
+
+/** A machine fact as one plain line: control characters and line breaks become single spaces. */
+export function oneLine(text: string): string {
+	let out = ''
+	for (const char of text) {
+		const code = char.codePointAt(0) ?? 0
+		const control =
+			code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+		out += control ? ' ' : char
+	}
+	return out.replace(/\s+/g, ' ').trim()
 }
 
 const SHARED_RULES =
@@ -165,7 +188,7 @@ export function decisionLocalMessage(facts: SetupFacts): string {
 	const viaOllama = model.ollamaTag !== undefined
 	const source = model.ollamaTag ?? model.gguf ?? model.id
 	const os = facts.wsl && facts.os === 'linux' ? 'Linux (inside WSL)' : OS_NAME[facts.os]
-	const machine = facts.machine.trim().replace(/[.\s]+$/, '')
+	const machine = oneLine(facts.machine).replace(/[.\s]+$/, '')
 	const plan = viaOllama
 		? `install Ollama if no model server is running, download ${model.label} (${source}, ${model.sizeNote.replace(/^about /, '')}), start the server on this computer only, and check it works.`
 		: `install llama.cpp's server if no model server is running, download ${model.label} (${source}, ${model.sizeNote.replace(/^about /, '')}), start the server on this computer only, and check it works.`
@@ -236,8 +259,11 @@ export const DECISION_LOCAL_RECIPE: SetupRecipe = {
 			}
 		return {
 			ok: false,
-			text: `${label} is on this computer but did not answer: ${shortReason(test.text.replace(/^Not connected:\s*/, ''))}. It is connected; you can check it in Settings, Decision model.`,
+			text: `Connected ${label}, but the test did not answer: ${shortReason(test.text.replace(/^Not connected:\s*/, ''))}. Try the test again in Settings.`,
 		}
+	},
+	foundLine(label) {
+		return `Found ${label} on this computer. Use it?`
 	},
 	failureLine(reason) {
 		return `Setup did not finish: ${shortReason(reason)}. Nothing was changed in Namzu.`

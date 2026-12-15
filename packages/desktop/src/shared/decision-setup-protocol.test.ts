@@ -53,6 +53,13 @@ describe('the setup check from the engine', () => {
 			state: 'failed',
 			ok: false,
 		})
+		expect(
+			readDecisionSetupCheck({
+				state: 'found',
+				ok: true,
+				text: 'Found Kev 4B on this computer. Use it?',
+			}),
+		).toEqual({ state: 'found', ok: true, text: 'Found Kev 4B on this computer. Use it?' })
 		expect(readDecisionSetupCheck({ state: 'whatever' }).state).toBe('waiting')
 		expect(readDecisionSetupCheck(null).state).toBe('waiting')
 	})

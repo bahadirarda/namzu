@@ -2645,10 +2645,12 @@ export class Operator {
 		const recipe = row?.recipe
 		const model = row?.model
 		const giveUp = row?.giveUp
+		const use = row?.use
 		if (
 			typeof recipe !== 'string' ||
 			typeof model !== 'string' ||
-			(giveUp !== undefined && typeof giveUp !== 'string')
+			(giveUp !== undefined && typeof giveUp !== 'string') ||
+			(use !== undefined && typeof use !== 'boolean')
 		)
 			throw new Error('Invalid setup check.')
 		const client = await this.registry(false)
@@ -2656,7 +2658,7 @@ export class Operator {
 		return readDecisionSetupCheck(
 			await client.request(
 				'namzu/decision/setup_check',
-				{ recipe, model, ...(giveUp ? { giveUp } : {}) },
+				{ recipe, model, ...(giveUp ? { giveUp } : {}), ...(use ? { use: true } : {}) },
 				DECISION_WARM_WAIT_MS + DECISION_TEST_WAIT_MS,
 			),
 		)

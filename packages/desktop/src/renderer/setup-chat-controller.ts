@@ -30,18 +30,23 @@ export interface SetupChatHost {
 	turn(sessionId: string): { running: boolean; error?: string }
 	/** Whether the app is on screen: a hidden page does not poll. */
 	visible(): boolean
+	/** Whether the conversation still exists (not closed or deleted); absent reads as always there. */
+	present?(sessionId: string): boolean
 }
 
 export type SetupChatState =
 	| { kind: 'idle' }
 	| { kind: 'starting' }
 	| { kind: 'working'; sessionId: string; recipe: string; modelId: string; text: string }
+	| { kind: 'found'; sessionId: string; recipe: string; modelId: string; text: string }
 	| { kind: 'done'; ok: true; text: string; sessionId?: string }
 	| { kind: 'failed'; text: string; sessionId?: string; recipe: string }
 
 export const SETUP_POLL_MS = 3_000
-/** A turn that ended without the model appearing for this long is a failure. */
-export const SETUP_GIVE_UP_MS = 15 * 60_000
+/** A conversation idle this long after its last reply, the model still missing, has ended without it. */
+export const SETUP_IDLE_GRACE_MS = 45_000
+/** The longest a job is watched, whatever the conversation is doing. */
+export const SETUP_MAX_WATCH_MS = 30 * 60_000
 
 export const SETUP_UNAVAILABLE = 'This version of Namzu cannot set this up here.'
 
@@ -71,6 +76,9 @@ export class SetupChatController {
 	state: { value: SetupChatState } = { value: { kind: 'idle' } }
 	private readonly listeners = new Set<() => void>()
 	private startedAt = 0
+	private sawRunning = false
+	private sawPresent = false
+	private idleSince: number | undefined
 	private timer: unknown
 	private checking = false
 	private live = true
@@ -174,6 +182,9 @@ export class SetupChatController {
 			return
 		}
 		this.startedAt = this.timers.now()
+		this.sawRunning = false
+		this.sawPresent = false
+		this.idleSince = undefined
 		this.set({
 			kind: 'working',
 			sessionId,
@@ -186,12 +197,16 @@ export class SetupChatController {
 	}
 
 	/** One reason line in the words of a failure. */
-	private failureText(reason: string): string {
+	private failureText(reason: string, saved: 'nothing' | 'unknown' = 'nothing'): string {
 		const clean = reason
 			.replace(/\s+/g, ' ')
 			.trim()
 			.replace(/[.\s]+$/, '')
-		return `Setup did not finish: ${clean}. Nothing was changed in Namzu.`
+		// Only a failure from before any look at the engine can say nothing was saved; a look that
+		// failed on the way may have saved the connection already.
+		return saved === 'nothing'
+			? `Setup did not finish: ${clean}. Nothing was changed in Namzu.`
+			: `Setup did not finish: ${clean}. Look in Settings, Decision model, to see what is connected.`
 	}
 
 	/** "Check it": look now, whether or not the page is shown or a look is due. */
@@ -209,11 +224,30 @@ export class SetupChatController {
 		this.checking = true
 		const run = this.generation
 		try {
+			const now = this.timers.now()
 			const turn = this.host?.turn(current.sessionId) ?? { running: false }
-			const elapsed = this.timers.now() - this.startedAt
-			const giveUp =
-				!turn.running && (turn.error || elapsed >= SETUP_GIVE_UP_MS)
-					? (turn.error ?? 'the conversation ended before the model was installed')
+			const present = this.host?.present?.(current.sessionId) ?? true
+			if (present) this.sawPresent = true
+			else if (this.sawPresent) {
+				// The person closed or deleted the conversation: the job is theirs to restart.
+				this.stopTimer()
+				this.generation += 1
+				this.set({ kind: 'idle' })
+				return
+			}
+			if (turn.running) {
+				this.sawRunning = true
+				this.idleSince = undefined
+			} else if (this.sawRunning && this.idleSince === undefined) this.idleSince = now
+			const ended =
+				!turn.running &&
+				(Boolean(turn.error) ||
+					(this.idleSince !== undefined && now - this.idleSince >= SETUP_IDLE_GRACE_MS))
+			const timedOut = now - this.startedAt >= SETUP_MAX_WATCH_MS
+			const giveUp = ended
+				? (turn.error ?? 'the conversation ended before the model was installed')
+				: timedOut
+					? 'the model did not appear within 30 minutes'
 					: undefined
 			let answer: DecisionSetupCheck | null
 			try {
@@ -231,7 +265,7 @@ export class SetupChatController {
 						kind: 'failed',
 						recipe: current.recipe,
 						sessionId: current.sessionId,
-						text: this.failureText(plainErrorText(failure, 'check the model')),
+						text: this.failureText(plainErrorText(failure, 'check the model'), 'unknown'),
 					})
 				}
 				return
@@ -249,6 +283,65 @@ export class SetupChatController {
 			}
 			if (answer.state === 'waiting') return
 			this.stopTimer()
+			if (answer.state === 'found')
+				this.set({
+					kind: 'found',
+					sessionId: current.sessionId,
+					recipe: current.recipe,
+					modelId: current.modelId,
+					text: answer.text,
+				})
+			else if (answer.state === 'failed')
+				this.set({
+					kind: 'failed',
+					recipe: current.recipe,
+					sessionId: current.sessionId,
+					text: answer.text,
+				})
+			else this.set({ kind: 'done', ok: true, text: answer.text, sessionId: current.sessionId })
+		} finally {
+			this.checking = false
+		}
+	}
+
+	/**
+	 * "Use it": the model appeared after the person connected something else, and they chose it. The
+	 * engine connects and tests it now; the click is the consent that the first connection lacked.
+	 */
+	useFound = async (): Promise<void> => {
+		const current = this.state.value
+		if (current.kind !== 'found' || this.checking) return
+		this.checking = true
+		const run = this.generation
+		try {
+			let answer: DecisionSetupCheck | null
+			try {
+				answer =
+					(await this.bridge?.checkDecisionSetup?.({
+						recipe: current.recipe,
+						model: current.modelId,
+						use: true,
+					})) ?? null
+			} catch (failure) {
+				if (run !== this.generation) return
+				this.set({
+					kind: 'failed',
+					recipe: current.recipe,
+					sessionId: current.sessionId,
+					text: this.failureText(plainErrorText(failure, 'connect the model'), 'unknown'),
+				})
+				return
+			}
+			if (run !== this.generation || this.state.value.kind !== 'found') return
+			if (!answer || answer.state === 'waiting' || answer.state === 'found') {
+				this.set({
+					kind: 'failed',
+					recipe: current.recipe,
+					sessionId: current.sessionId,
+					text: this.failureText(SETUP_UNAVAILABLE),
+				})
+				return
+			}
 			if (answer.state === 'failed')
 				this.set({
 					kind: 'failed',
@@ -262,7 +355,7 @@ export class SetupChatController {
 		}
 	}
 
-	/** The person leaves the result line. */
+	/** The person leaves the result line, or cancels the job while it works. */
 	dismiss = (): void => {
 		this.stopTimer()
 		this.generation += 1
@@ -273,7 +366,10 @@ export class SetupChatController {
 	openConversation = (): void => {
 		const current = this.state.value
 		const sessionId =
-			current.kind === 'working' || current.kind === 'done' || current.kind === 'failed'
+			current.kind === 'working' ||
+			current.kind === 'found' ||
+			current.kind === 'done' ||
+			current.kind === 'failed'
 				? current.sessionId
 				: undefined
 		if (sessionId) this.host?.openConversation(sessionId)
@@ -324,4 +420,45 @@ export function setupSendOptions<T extends { permissionMode?: string }>(
 	start: Pick<DecisionSetupStart, 'permissionMode'>,
 ): Omit<T, 'permissionMode'> & { permissionMode: 'prompt' } {
 	return { ...base, permissionMode: start.permissionMode }
+}
+
+/** What opening the setup conversation asks of the app, so the order and the options can be tested. */
+export interface SetupConversationDeps<Settings extends { permissionMode?: string }> {
+	ready: boolean
+	/** The person's usual options for a conversation (their default permission mode among them). */
+	settings: Settings
+	/** Opens a new empty conversation and resolves its id. */
+	open(): Promise<string | undefined>
+	/** Saves the conversation's choice and options. */
+	save(
+		id: string,
+		options: Omit<Settings, 'permissionMode'> & { permissionMode: 'prompt' },
+	): Promise<void>
+	route(id: string): Promise<void>
+	send(
+		id: string,
+		message: string,
+		options: Omit<Settings, 'permissionMode'> & { permissionMode: 'prompt' },
+	): Promise<void>
+	/** The engine records the conversation once its first message is in: the title goes on then. */
+	titleLater(id: string, title: string): void
+}
+
+/**
+ * The conversation "Set it up for me" opens: new, saved and sent with the permission mode forced to
+ * ask-first whatever the person's default is. Nothing here touches an allowlist.
+ */
+export async function startSetupConversation<Settings extends { permissionMode?: string }>(
+	start: DecisionSetupStart,
+	deps: SetupConversationDeps<Settings>,
+): Promise<string | undefined> {
+	if (!deps.ready) throw new Error('Choose a model for conversations first.')
+	const id = await deps.open()
+	if (!id) return undefined
+	const options = setupSendOptions(deps.settings, start)
+	await deps.save(id, options)
+	await deps.route(id)
+	await deps.send(id, start.message, options)
+	deps.titleLater(id, start.title)
+	return id
 }

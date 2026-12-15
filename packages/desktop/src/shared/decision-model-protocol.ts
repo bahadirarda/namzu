@@ -287,16 +287,16 @@ export function readDecisionSetupStart(value: unknown): DecisionSetupStart | nul
 
 /** One look at the engine for that job. */
 export interface DecisionSetupCheck {
-	state: 'waiting' | 'connected' | 'ready' | 'uncalibrated' | 'failed'
+	state: 'waiting' | 'connected' | 'found' | 'ready' | 'uncalibrated' | 'failed'
 	ok: boolean
 	text: string
 }
 
 export function readDecisionSetupCheck(value: unknown): DecisionSetupCheck {
 	const row = record(value)
-	const state = (['waiting', 'connected', 'ready', 'uncalibrated', 'failed'] as const).find(
-		(item) => item === row?.state,
-	)
+	const state = (
+		['waiting', 'connected', 'found', 'ready', 'uncalibrated', 'failed'] as const
+	).find((item) => item === row?.state)
 	if (!state) return { state: 'waiting', ok: false, text: '' }
 	return { state, ok: row?.ok === true, text: short(row?.text, 600) ?? '' }
 }

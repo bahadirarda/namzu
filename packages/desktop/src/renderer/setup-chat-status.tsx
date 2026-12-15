@@ -48,12 +48,22 @@ export function SetupChatStatus({
 			>
 				{state.kind === 'starting' ? 'Opening the conversation…' : null}
 				{state.kind === 'working' ? state.text : null}
-				{state.kind === 'done' || state.kind === 'failed' ? state.text : null}
+				{state.kind === 'done' || state.kind === 'failed' || state.kind === 'found'
+					? state.text
+					: null}
 			</output>
 			{state.kind === 'working' && (
 				<div className={plain ? 'approval-actions offer-actions' : 'decision-actions'}>
 					{button('open-setup', 'Open the conversation', controller.openConversation)}
 					{button('check-setup', 'Check it', () => void controller.checkNow())}
+					{button('cancel-setup', 'Cancel', controller.dismiss)}
+				</div>
+			)}
+			{state.kind === 'found' && (
+				<div className={plain ? 'approval-actions offer-actions' : 'decision-actions'}>
+					{button('use-setup', 'Use it', () => void controller.useFound(), 'accept')}
+					{button('open-setup', 'Open the conversation', controller.openConversation)}
+					{button('close', 'Close', controller.dismiss)}
 				</div>
 			)}
 			{state.kind === 'failed' && (

@@ -45,7 +45,11 @@ export function ComputerUseDecisionOfferCard({
 				data-stage="setup"
 				onKeyDown={(event) => {
 					if (event.defaultPrevented || event.key !== 'Escape') return
-					if (setup.state.kind === 'done' || setup.state.kind === 'failed') {
+					if (
+						setup.state.kind === 'done' ||
+						setup.state.kind === 'failed' ||
+						setup.state.kind === 'found'
+					) {
 						event.preventDefault()
 						setup.controller.dismiss()
 					}

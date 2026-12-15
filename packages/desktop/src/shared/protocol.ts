@@ -1873,6 +1873,8 @@ export interface DesktopApi {
 		recipe: string
 		model: string
 		giveUp?: string
+		/** The person chose "Use it" on a model found after they connected something else. */
+		use?: boolean
 	}): Promise<DecisionSetupCheck | null>
 	/** Stops a download of that model, when one is running. */
 	cancelDecisionModelGet?(id: string): Promise<boolean>

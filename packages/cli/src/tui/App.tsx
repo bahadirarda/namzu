@@ -120,6 +120,7 @@ import {
 import { isRowRunning } from './background-view.js'
 import { DetailedScreen } from './fullscreen/DetailedScreen.js'
 import { CLEAR_SCREEN, createResizeSettler } from './resize-settle.js'
+import { type SetupWatch, openSetupConversation, watchSetup } from './setup-chat-watch.js'
 import { transcriptPlainText } from './transcript-screen.js'
 
 import {
@@ -225,8 +226,8 @@ import {
 import {
 	type SetupReadView,
 	buildSetupStart,
-	checkSetup,
 	declinedLocalModel,
+	setupReadView,
 	setupRecipeFor,
 } from '../integrations/decision/setup-chat.js'
 import {
@@ -1383,7 +1384,15 @@ type ChoicePickerState = {
 	| {
 			/** The decision-model offer after a model pick, and the choice of what to connect. */
 			readonly kind: 'decision-setup'
-			readonly step: 'offer' | 'cu-offer' | 'where' | 'kind' | 'model' | 'local' | 'pull'
+			readonly step:
+				| 'offer'
+				| 'cu-offer'
+				| 'use-found'
+				| 'where'
+				| 'kind'
+				| 'model'
+				| 'local'
+				| 'pull'
 			readonly title: string
 			readonly notice?: string
 			readonly values: readonly string[]
@@ -3080,7 +3089,7 @@ function AppBody({
 	const decisionChooseRef = useRef<
 		| ((
 				value: string,
-				step: 'offer' | 'cu-offer' | 'where' | 'kind' | 'model' | 'local' | 'pull',
+				step: 'offer' | 'cu-offer' | 'use-found' | 'where' | 'kind' | 'model' | 'local' | 'pull',
 		  ) => void)
 		| null
 	>(null)
@@ -11159,14 +11168,12 @@ function AppBody({
 			dataDir: machineDataDir(opts),
 			...decisionSetup?.local?.machine,
 		})
-		return {
-			place: 'off',
-			switchedOff: opts.env.NAMZU_NO_DECISION === '1',
-			local: localView(servers, facts),
-		}
+		return setupReadView(opts, localView(servers, facts))
 	}, [decisionSetup, decisionOptions])
 	/** One watch per window: the job's conversation, the model it waits for, and when it began. */
-	const setupWatchRef = useRef<{ stop: () => void } | null>(null)
+	const setupWatchRef = useRef<SetupWatch | null>(null)
+	/** The finished watch whose model is waiting for the person's "Use it". */
+	const setupFoundRef = useRef<SetupWatch | null>(null)
 	const turnStateRef = useRef(state)
 	turnStateRef.current = state
 	/**
@@ -11186,78 +11193,75 @@ function AppBody({
 			void startLocalSetup()
 			return
 		}
-		const started = await startFreshConversation(true)
-		if (!started || appLifetime.signal.aborted) return
-		// Ask-first for this conversation, the person's default aside.
-		commitPermissionMode(start.permissionMode, false)
-		const sessions = sessionsRef.current
-		const target = scopeRef.current?.sessionId
-		if (sessions && target) {
-			try {
-				await setTitle(sessions, target, start.title)
-			} catch {
-				// A busy log keeps the usual title; the job does not depend on it.
-			}
-		}
-		pushMessage('system', `${start.workingLine} ${start.title}.`)
-		replaceQueued([{ kind: 'human', text: start.message }])
+		const target = await openSetupConversation(start, {
+			startFresh: () => startFreshConversation(true),
+			aborted: () => appLifetime.signal.aborted,
+			setMode: (mode) => commitPermissionMode(mode, false),
+			sessionId: () => scopeRef.current?.sessionId,
+			setTitle: async (id, title) => {
+				const sessions = sessionsRef.current
+				if (sessions) await setTitle(sessions, id, title)
+			},
+			say: (text) => pushMessage('system', text),
+			queue: (text) => replaceQueued([{ kind: 'human', text }]),
+		})
 		setupWatchRef.current?.stop()
-		const clock = decisionSetup?.now ?? Date.now
-		const begun = clock()
-		let looking = false
-		const timer = setInterval(() => {
-			if (looking) return
-			looking = true
-			void (async () => {
-				try {
-					const idle = turnStateRef.current === 'idle'
-					const giveUp =
-						idle && clock() - begun >= 15 * 60_000
-							? 'the conversation ended before the model was installed'
-							: undefined
-					const answer = await checkSetup(
-						recipe,
-						start.model.id,
-						{
-							read: readSetupView,
-							connect: (url, model) => {
-								saveConnection({ kind: 'local', url, model }, decisionOptions())
-							},
-							test: async () => {
-								const saved = readConnection(decisionOptions())
-								if (!saved) return { ok: false, uncalibrated: false, text: 'Not connected.' }
-								const loaded = await warmDecisionConnection(saved, opts.env, decisionSetup?.test)
-								if (!loaded)
-									return {
-										ok: false,
-										uncalibrated: false,
-										text: 'Not connected: the model did not load. Check that its server is running.',
-									}
-								const result = await testDecisionConnection(saved, opts.env, decisionSetup?.test)
-								return {
-									ok: result.ok,
-									uncalibrated: result.ok && result.uncalibrated === true,
-									text: result.ok
-										? `Connected · ${result.ms} ms`
-										: `Not connected: ${result.reason}`,
-								}
-							},
-						},
-						giveUp,
-					)
-					if (answer.state === 'waiting' || appLifetime.signal.aborted) return
-					clearInterval(timer)
-					setupWatchRef.current = null
-					pushMessage('system', answer.text)
-				} catch {
-					// The look failed; the next one tries again.
-				} finally {
-					looking = false
+		const sessionId = target
+		if (!sessionId) return
+		const checkDeps = {
+			read: readSetupView,
+			connect: (url: string, model: string) => {
+				saveConnection({ kind: 'local', url, model }, decisionOptions())
+			},
+			test: async () => {
+				const saved = readConnection(decisionOptions())
+				if (!saved) return { ok: false, uncalibrated: false, text: 'Not connected.' }
+				const loaded = await warmDecisionConnection(saved, opts.env, decisionSetup?.test)
+				if (!loaded)
+					return {
+						ok: false,
+						uncalibrated: false,
+						text: 'Not connected: the model did not load. Check that its server is running.',
+					}
+				const result = await testDecisionConnection(saved, opts.env, decisionSetup?.test)
+				return {
+					ok: result.ok,
+					uncalibrated: result.ok && result.uncalibrated === true,
+					text: result.ok ? `Connected · ${result.ms} ms` : `Not connected: ${result.reason}`,
 				}
-			})()
-		}, 3000)
-		setupWatchRef.current = { stop: () => clearInterval(timer) }
-		appLifetime.signal.addEventListener('abort', () => clearInterval(timer), { once: true })
+			},
+		}
+		const watch = watchSetup({
+			recipe,
+			modelId: start.model.id,
+			check: checkDeps,
+			sessionId,
+			currentSessionId: () => scopeRef.current?.sessionId,
+			idle: () => turnStateRef.current === 'idle',
+			now: decisionSetup?.now ?? Date.now,
+			say: (text) => pushMessage('system', text),
+			onFound: (text) => {
+				// The person connected something else meanwhile: nothing is replaced without a yes.
+				setupFoundRef.current = watch
+				pushMessage('system', text)
+				setSelectedChoice(0)
+				setChoicePicker({
+					kind: 'decision-setup',
+					step: 'use-found',
+					title: text,
+					values: ['yes', 'no'],
+					options: [
+						{ label: 'Use it', description: 'Connect it as the decision model, then test it.' },
+						{ label: 'Not now', description: 'Keep what is connected.' },
+					],
+				})
+			},
+			onEnd: () => {
+				if (setupWatchRef.current === watch) setupWatchRef.current = null
+			},
+			signal: appLifetime.signal,
+		})
+		setupWatchRef.current = watch
 	}, [
 		appLifetime,
 		decisionSetup,
@@ -11268,8 +11272,16 @@ function AppBody({
 		replaceQueued,
 		pushMessage,
 		startLocalSetup,
+		setChoicePicker,
+		setSelectedChoice,
 	])
 	decisionChooseRef.current = (value, step) => {
+		if (step === 'use-found') {
+			const found = setupFoundRef.current
+			setupFoundRef.current = null
+			if (value === 'yes') void found?.useFound()
+			return
+		}
 		if (step === 'cu-offer') {
 			if (value === 'setup') {
 				// Said yes to the job, so it is not asked again at once; a connected model ends the offer for

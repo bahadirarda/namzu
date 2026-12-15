@@ -5,9 +5,15 @@ import {
 	type SetupRecipe,
 	type SetupSnapshot,
 	type SetupTestOutcome,
+	isLocalAddress,
 } from '@namzu/decision'
 import { isWslEnv, readTextOrUndefined } from '../clipboard/wsl.js'
-import { type ConnectionOptions, readOffer } from './connection.js'
+import {
+	type ConnectionOptions,
+	type SavedConnection,
+	readConnection,
+	readOffer,
+} from './connection.js'
 
 /**
  * "Set it up for me": the engine's side of handing a job to a conversation. The recipe (in
@@ -18,6 +24,8 @@ import { type ConnectionOptions, readOffer } from './connection.js'
 
 /** The part of the host's read this file looks at: the snapshot a recipe reads, plus the machine line. */
 export interface SetupReadView extends SetupSnapshot {
+	/** What is saved now: the model's name, when one is. Lets a check tell "this model" from another. */
+	readonly connection?: { readonly model?: string }
 	readonly local?: {
 		readonly noLocal?: boolean
 		readonly machine?: string
@@ -37,6 +45,42 @@ export interface SetupSystem {
 	readonly env?: NodeJS.ProcessEnv
 	/** Whether this process runs inside WSL; absent reads the system. */
 	readonly wsl?: boolean
+}
+
+/** Where the saved connection points, in the words a recipe reads: nothing, an API, or this computer. */
+export function setupPlaceOf(connection: SavedConnection | undefined): SetupSnapshot['place'] {
+	if (!connection) return 'off'
+	if (connection.provider === 'azure') return 'api'
+	return isLocalAddress(connection.url) ? 'local' : 'api'
+}
+
+/** The saved connection as a read view's first two fields, so a guard sees what is really saved. */
+export function setupConnectionView(
+	opts: ConnectionOptions = {},
+): Pick<SetupReadView, 'place' | 'connection'> {
+	const saved = readConnection(opts)
+	const model =
+		saved && saved.provider !== 'azure'
+			? saved.model
+			: saved?.provider === 'azure'
+				? saved.deployment
+				: undefined
+	return {
+		place: setupPlaceOf(saved),
+		...(saved ? { connection: model ? { model } : {} } : {}),
+	}
+}
+
+/** What the engine says about this computer, in the shape a setup recipe reads, with the real saved place. */
+export function setupReadView(
+	opts: ConnectionOptions,
+	local: SetupReadView['local'],
+): SetupReadView {
+	return {
+		...setupConnectionView(opts),
+		switchedOff: (opts.env ?? process.env).NAMZU_NO_DECISION === '1',
+		...(local ? { local } : {}),
+	}
 }
 
 export function setupOs(platform: NodeJS.Platform): SetupOs {
@@ -116,6 +160,8 @@ export function buildSetupStart(
 export type SetupCheck =
 	| { readonly state: 'waiting' }
 	| { readonly state: 'connected'; readonly ok: true; readonly text: string }
+	/** The model is there, but the person connected something else meanwhile: they decide. */
+	| { readonly state: 'found'; readonly ok: true; readonly text: string }
 	| {
 			readonly state: 'ready' | 'uncalibrated' | 'failed'
 			readonly ok: boolean
@@ -131,26 +177,38 @@ export interface SetupCheckDeps {
 	readonly test: () => Promise<SetupTestOutcome>
 }
 
+export interface SetupCheckOptions {
+	/** The person pressed "Use it" on a found model: connect it even though something else is saved. */
+	readonly use?: boolean
+}
+
 /**
  * One look at the engine. While the recommended model is on no local server this answers waiting
- * (or, when the conversation ended without it, the failure line). When it has appeared, connects it
- * (place local), tests it, and answers the one result line. A person who installed by hand meanwhile
- * gets the same. The agent's last message is never read.
+ * (or, when the conversation ended without it, the failure line). When it has appeared and nothing
+ * else was connected since the job started, connects it (place local), tests it, and answers the one
+ * result line. When something else was connected meanwhile it connects nothing: it answers `found`,
+ * and only a later look with `use` (the person's click) connects it. The agent's last message is
+ * never read.
  */
 export async function checkSetup(
 	recipe: SetupRecipe,
 	modelId: string,
 	deps: SetupCheckDeps,
 	giveUp?: string,
+	options: SetupCheckOptions = {},
 ): Promise<SetupCheck> {
 	const view = await deps.read()
-	if (view.place !== 'off' && view.place !== undefined)
-		return { state: 'connected', ok: true, text: 'A decision model is already connected.' }
+	const taken = view.place !== 'off' && view.place !== undefined
 	const verdict = recipe.verify(view, { modelId })
 	if (!verdict.done) {
 		if (giveUp !== undefined)
 			return { state: 'failed', ok: false, text: recipe.failureLine(giveUp) }
 		return { state: 'waiting' }
+	}
+	if (taken && !options.use) {
+		if (view.place === 'local' && view.connection?.model === verdict.name)
+			return { state: 'connected', ok: true, text: 'A decision model is already connected.' }
+		return { state: 'found', ok: true, text: recipe.foundLine(verdict.label) }
 	}
 	await deps.connect(verdict.url, verdict.name)
 	let test: SetupTestOutcome

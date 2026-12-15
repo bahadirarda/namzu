@@ -436,7 +436,9 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			return start
 		},
 		[DECISION_SETUP_CHECK_METHOD]: async (params: Record<string, unknown>) => {
-			exact(params, ['recipe', 'model', 'giveUp'])
+			exact(params, ['recipe', 'model', 'giveUp', 'use'])
+			if (params.use !== undefined && typeof params.use !== 'boolean')
+				throw new Error('Invalid use.')
 			const recipe = setupRecipeOf(params)
 			const modelId = field(params, 'model') as string
 			if (!findCuratedDecisionModel(modelId)) throw new Error('Invalid model.')
@@ -473,6 +475,7 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 					},
 				},
 				giveUp,
+				{ use: params.use === true },
 			)
 		},
 		[DECISION_OFFER_ANSWER_METHOD]: async (params: Record<string, unknown>) => {

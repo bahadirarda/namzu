@@ -5,7 +5,8 @@ import type {
 	DecisionSetupStart,
 } from '../shared/decision-model-protocol.js'
 import {
-	SETUP_GIVE_UP_MS,
+	SETUP_IDLE_GRACE_MS,
+	SETUP_MAX_WATCH_MS,
 	SETUP_POLL_MS,
 	type SetupChatBridge,
 	SetupChatController,
@@ -13,6 +14,7 @@ import {
 	setupFailureOf,
 	setupRecipeFor,
 	setupSendOptions,
+	startSetupConversation,
 } from './setup-chat-controller.js'
 
 const START: DecisionSetupStart = {
@@ -251,15 +253,19 @@ describe('failure', () => {
 		})
 	})
 
-	it('fifteen minutes after the turn ended without the model is a failure; before that it waits', async () => {
-		const { controller, bridge } = make({}, {}, { running: false })
+	const gaveUp = (bridge: Partial<SetupChatBridge>) =>
+		(bridge.checkDecisionSetup as ReturnType<typeof vi.fn>).mock.calls.some(
+			([request]) => (request as { giveUp?: string }).giveUp,
+		)
+
+	it('a conversation idle after its last reply, with the model still missing, ends the job after a short grace', async () => {
+		const { controller, bridge, state } = make({}, {}, { running: true })
 		await controller.start('decision-local')
-		await vi.advanceTimersByTimeAsync(SETUP_GIVE_UP_MS - SETUP_POLL_MS * 2)
-		expect(
-			(bridge.checkDecisionSetup as ReturnType<typeof vi.fn>).mock.calls.some(
-				([request]) => (request as { giveUp?: string }).giveUp,
-			),
-		).toBe(false)
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 2)
+		expect(gaveUp(bridge)).toBe(false)
+		state.turn = { running: false }
+		await vi.advanceTimersByTimeAsync(SETUP_IDLE_GRACE_MS - SETUP_POLL_MS * 2)
+		expect(gaveUp(bridge)).toBe(false)
 		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 3)
 		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith({
 			recipe: 'decision-local',
@@ -269,17 +275,98 @@ describe('failure', () => {
 		controller.dispose()
 	})
 
-	it('a turn still running is never given up on, however long it takes', async () => {
+	it('a conversation that started again before the grace ran out is not given up on', async () => {
+		const { controller, bridge, state } = make({}, {}, { running: true })
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		state.turn = { running: false }
+		await vi.advanceTimersByTimeAsync(SETUP_IDLE_GRACE_MS - SETUP_POLL_MS * 2)
+		state.turn = { running: true }
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		state.turn = { running: false }
+		await vi.advanceTimersByTimeAsync(SETUP_IDLE_GRACE_MS - SETUP_POLL_MS * 2)
+		expect(gaveUp(bridge)).toBe(false)
+		controller.dispose()
+	})
+
+	it('a turn still running is given up on only at thirty minutes, with the failure line', async () => {
 		const { controller, bridge } = make({}, {}, { running: true })
 		await controller.start('decision-local')
-		await vi.advanceTimersByTimeAsync(SETUP_GIVE_UP_MS * 2)
-		expect(
-			(bridge.checkDecisionSetup as ReturnType<typeof vi.fn>).mock.calls.some(
-				([request]) => (request as { giveUp?: string }).giveUp,
-			),
-		).toBe(false)
+		await vi.advanceTimersByTimeAsync(SETUP_MAX_WATCH_MS - SETUP_POLL_MS * 2)
+		expect(gaveUp(bridge)).toBe(false)
+		expect(controller.state.value.kind).toBe('working')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 3)
+		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith({
+			recipe: 'decision-local',
+			model: 'kev-4b',
+			giveUp: 'the model did not appear within 30 minutes',
+		})
+		controller.dispose()
+	})
+
+	it('the watch ends at thirty minutes whatever the engine answers: no check runs after it', async () => {
+		const check = vi.fn(async (request: { giveUp?: string }) => ({
+			state: 'failed' as const,
+			ok: false,
+			text: `Setup did not finish: ${request.giveUp}. Nothing was changed in Namzu.`,
+		}))
+		const { controller } = make({ checkDecisionSetup: check }, {}, { running: true })
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_MAX_WATCH_MS + SETUP_POLL_MS)
+		expect(controller.state.value.kind).toBe('failed')
+		const calls = check.mock.calls.length
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 20)
+		expect(check).toHaveBeenCalledTimes(calls)
+	})
+
+	it('Cancel stops the watch: no check runs afterwards', async () => {
+		const { controller, bridge } = make()
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		const calls = (bridge.checkDecisionSetup as ReturnType<typeof vi.fn>).mock.calls.length
+		controller.dismiss()
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 10)
+		expect(bridge.checkDecisionSetup).toHaveBeenCalledTimes(calls)
+		expect(controller.state.value.kind).toBe('idle')
+	})
+
+	it('a conversation the person closed ends the watch quietly', async () => {
+		const present = { value: true }
+		const { controller, bridge } = make({}, { present: () => present.value })
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		present.value = false
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		expect(controller.state.value.kind).toBe('idle')
+		const calls = (bridge.checkDecisionSetup as ReturnType<typeof vi.fn>).mock.calls.length
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 10)
+		expect(bridge.checkDecisionSetup).toHaveBeenCalledTimes(calls)
+	})
+
+	it('a conversation not yet in the list is not mistaken for a closed one', async () => {
+		const { controller } = make({}, { present: () => false })
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 3)
 		expect(controller.state.value.kind).toBe('working')
 		controller.dispose()
+	})
+
+	it('a look that failed on the way does not claim nothing was changed', async () => {
+		const { controller } = make(
+			{
+				checkDecisionSetup: vi.fn(async () => {
+					throw new Error('The engine did not answer')
+				}),
+			},
+			{},
+			{ running: false, error: 'x' },
+		)
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		const text = (controller.state.value as { text: string }).text
+		expect(controller.state.value.kind).toBe('failed')
+		expect(text).not.toContain('Nothing was changed')
+		expect(text).toContain('Settings')
 	})
 
 	it('failure never writes "never ask again" and Try again opens a new conversation', async () => {
@@ -347,5 +434,88 @@ describe('the conversation is always ask-first', () => {
 			expect(Object.keys(options).sort()).toEqual(['effort', 'hypermode', 'permissionMode'])
 		}
 		expect(setupSendOptions({}, { permissionMode: 'prompt' })).toEqual({ permissionMode: 'prompt' })
+	})
+})
+
+describe('a model found after the person connected something else', () => {
+	const FOUND: DecisionSetupCheck = {
+		state: 'found',
+		ok: true,
+		text: 'Found Kev 4B on this computer. Use it?',
+	}
+
+	it('stops the watch and asks; nothing is connected until the person says Use it', async () => {
+		const check = vi.fn(async (request: { use?: boolean }) => (request.use ? READY : FOUND))
+		const { controller } = make({ checkDecisionSetup: check })
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		expect(controller.state.value).toMatchObject({
+			kind: 'found',
+			text: 'Found Kev 4B on this computer. Use it?',
+		})
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 10)
+		expect(check).toHaveBeenCalledTimes(1)
+		expect(check.mock.calls.some(([request]) => (request as { use?: boolean }).use)).toBe(false)
+		await controller.useFound()
+		expect(check).toHaveBeenLastCalledWith({ recipe: 'decision-local', model: 'kev-4b', use: true })
+		expect(controller.state.value).toMatchObject({ kind: 'done', text: READY.text })
+	})
+
+	it('Close leaves it as it is', async () => {
+		const { controller } = make({ checkDecisionSetup: vi.fn(async () => FOUND) })
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		controller.dismiss()
+		expect(controller.state.value.kind).toBe('idle')
+	})
+})
+
+describe('the setup conversation is opened ask-first', () => {
+	function deps(settings: { permissionMode: string; effort: string }) {
+		const calls: string[] = []
+		const seen: Record<string, unknown> = {}
+		return {
+			calls,
+			seen,
+			deps: {
+				ready: true,
+				settings,
+				open: async () => {
+					calls.push('open')
+					return 'session-1'
+				},
+				save: async (_id: string, options: unknown) => {
+					calls.push('save')
+					seen.save = options
+				},
+				route: async () => {
+					calls.push('route')
+				},
+				send: async (_id: string, _message: string, options: unknown) => {
+					calls.push('send')
+					seen.send = options
+				},
+				titleLater: () => {
+					calls.push('title')
+				},
+			},
+		}
+	}
+
+	it('saves and sends with prompt when the default is Full access, and makes no other call', async () => {
+		const { deps: d, calls, seen } = deps({ permissionMode: 'bypass', effort: 'high' })
+		await expect(startSetupConversation(START, d)).resolves.toBe('session-1')
+		expect(seen.save).toEqual({ permissionMode: 'prompt', effort: 'high' })
+		expect(seen.send).toEqual({ permissionMode: 'prompt', effort: 'high' })
+		// No allowlist step of any kind: only the conversation's own open, save, route, send, title.
+		expect(calls).toEqual(['open', 'save', 'route', 'send', 'title'])
+	})
+
+	it('does not open anything while no model is chosen for conversations', async () => {
+		const { deps: d, calls } = deps({ permissionMode: 'bypass', effort: 'high' })
+		await expect(startSetupConversation(START, { ...d, ready: false })).rejects.toThrow(
+			'Choose a model',
+		)
+		expect(calls).toEqual([])
 	})
 })

@@ -701,6 +701,52 @@ describe('"Set it up for me"', () => {
 			expect(test).toHaveBeenCalledTimes(1)
 		})
 
+		it('an API connected after the press is not replaced: it says Found, and only Use it connects', async () => {
+			let servers: FoundServer[] = []
+			const test = vi.fn(async () => ({ ok: true as const, ms: 50 }))
+			const warm = vi.fn(async () => true)
+			const host = bare({ discover: async () => servers, test, warm })
+			const check = (extra: Record<string, unknown> = {}) =>
+				host['namzu/decision/setup_check']({ recipe: 'decision-local', model: 'kev-4b', ...extra })
+			await host['namzu/decision/set']({
+				place: 'api',
+				kind: 'openrouter',
+				model: 'vendor/model',
+				key: 'fake-secret-value',
+			})
+			// Nothing local yet: it keeps waiting and leaves the API alone.
+			expect(await check()).toEqual({ state: 'waiting' })
+			servers = [KEV_INSTALLED]
+			expect(await check()).toEqual({
+				state: 'found',
+				ok: true,
+				text: 'Found Kev 4B on this computer. Use it?',
+			})
+			expect(warm).not.toHaveBeenCalled()
+			expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('api')
+			// The person's click.
+			expect(await check({ use: true })).toMatchObject({ state: 'ready' })
+			expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('local')
+			await expect(check({ use: 'yes' })).rejects.toThrow('Invalid use')
+		})
+
+		it('a saved connection whose test did not answer is not called unchanged', async () => {
+			const host = bare({
+				discover: async () => [KEV_INSTALLED],
+				test: async () => ({ ok: false as const, reason: 'timed out' }),
+				warm: async () => true,
+			})
+			const answer = (await host['namzu/decision/setup_check']({
+				recipe: 'decision-local',
+				model: 'kev-4b',
+			})) as { state: string; text: string }
+			expect(answer.state).toBe('failed')
+			expect(answer.text).toContain('Connected Kev 4B, but the test did not answer')
+			expect(answer.text).toContain('Try the test again in Settings.')
+			expect(answer.text).not.toContain('Nothing was changed')
+			expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('local')
+		})
+
 		it('says the uncalibrated line when the server gives no probabilities', async () => {
 			const host = bare({
 				discover: async () => [KEV_INSTALLED],

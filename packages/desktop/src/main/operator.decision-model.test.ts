@@ -313,3 +313,23 @@ it('sends only the recipe, the model and the giving-up reason to the setup check
 			.map((request) => request.params),
 	).toEqual([{ recipe: 'decision-local', model: 'kev-4b', giveUp: 'winget is missing' }])
 })
+
+it('passes the "Use it" choice to the setup check, and nothing the page did not choose', async () => {
+	const { owner, requests } = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_SETUP: JSON.stringify(SETUP),
+	})
+	await owner.checkDecisionSetup({ recipe: 'decision-local', model: 'kev-4b', use: true })
+	await owner.checkDecisionSetup({ recipe: 'decision-local', model: 'kev-4b', use: false })
+	await expect(
+		owner.checkDecisionSetup({ recipe: 'decision-local', model: 'kev-4b', use: 'yes' }),
+	).rejects.toThrow('Invalid setup check.')
+	expect(
+		(await requests())
+			.filter((request) => request.method === 'namzu/decision/setup_check')
+			.map((request) => request.params),
+	).toEqual([
+		{ recipe: 'decision-local', model: 'kev-4b', use: true },
+		{ recipe: 'decision-local', model: 'kev-4b' },
+	])
+})
