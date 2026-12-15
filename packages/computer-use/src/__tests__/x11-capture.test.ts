@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { type Server, createServer } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { LinuxX11Adapter } from '../adapters/linux-x11.js'
 import { decodePngSize } from '../adapters/png.js'
 import { encodePng, pixelsToRgb } from '../adapters/x11/capture.js'
@@ -259,38 +259,51 @@ const hasXvfb = spawnSync('which', ['Xvfb']).status === 0
 
 describe.skipIf(!hasXvfb)('capturing a real X screen', () => {
 	let server: ChildProcess | undefined
-	afterEach(() => {
+	afterAll(() => {
 		server?.kill('SIGTERM')
 		server = undefined
 	})
 
-	it('shows a rectangle that was drawn on the root window', async () => {
-		let exited: number | undefined
-		const display = 80 + (process.pid % 100)
-		const env = { ...process.env, DISPLAY: `:${display}` }
-		server = spawn(
-			'Xvfb',
-			[`:${display}`, '-screen', '0', '320x200x24', '-nolisten', 'tcp', '-ac'],
-			{
-				stdio: 'ignore',
-			},
-		)
-		server.once('exit', (code) => {
-			exited = code ?? -1
-		})
-		// Xvfb is ready when a connection is accepted.
-		for (let i = 0; i < 200; i++) {
-			if (exited !== undefined) throw new Error(`Xvfb exited with ${exited}`)
-			const up = await X11Connection.open(env, 500).then(
-				(c) => {
-					c.close()
-					return true
-				},
-				() => false,
+	// -displayfd makes Xvfb pick a free display number itself and write it, with a
+	// newline, to the given fd once it accepts connections. No guessing, no polling.
+	// It listens on tcp only: the unix socket namespace can hold a display that has no
+	// lock file (a desktop's own :0), which makes Xvfb give up instead of moving on.
+	function startXvfb(): Promise<string> {
+		return new Promise((resolve, reject) => {
+			const child = spawn(
+				'Xvfb',
+				[
+					'-displayfd',
+					'3',
+					'-screen',
+					'0',
+					'320x200x24',
+					'-nolisten',
+					'unix',
+					'-listen',
+					'tcp',
+					'-ac',
+				],
+				{ stdio: ['ignore', 'ignore', 'ignore', 'pipe'] },
 			)
-			if (up) break
-			await new Promise<void>((r) => setImmediate(r))
-		}
+			server = child
+			let text = ''
+			const pipe = child.stdio[3] as NodeJS.ReadableStream
+			pipe.on('data', (chunk: Buffer) => {
+				text += chunk.toString()
+				const line = text.split('\n')[0]
+				if (text.includes('\n') && /^\d+$/.test(line ?? '')) resolve(`127.0.0.1:${line}`)
+			})
+			child.once('error', reject)
+			child.once('exit', (code) =>
+				reject(new Error(`Xvfb exited with ${code} before it was ready`)),
+			)
+		})
+	}
+
+	it('shows a rectangle that was drawn on the root window', async () => {
+		const display = await startXvfb()
+		const env = { ...process.env, DISPLAY: display }
 		const conn = await X11Connection.open(env)
 		try {
 			expect(conn.setup).toMatchObject({ width: 320, height: 200 })
