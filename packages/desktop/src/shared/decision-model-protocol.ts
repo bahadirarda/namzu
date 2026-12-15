@@ -61,8 +61,12 @@ export interface DecisionLocalModelView {
 
 export interface DecisionLocalView {
 	gpuGb?: number
+	/** What was found about this computer, in one plain line; empty when nothing could be read. */
+	machine?: string
 	headline: string
 	apiAdvised: boolean
+	/** True when nothing should be downloaded here (not enough memory or disk). */
+	noLocal?: boolean
 	servers: DecisionLocalServerView[]
 	models: DecisionLocalModelView[]
 }
@@ -164,8 +168,10 @@ function readLocal(value: unknown): DecisionLocalView | undefined {
 	}
 	return {
 		...(typeof row.gpuGb === 'number' && row.gpuGb > 0 ? { gpuGb: row.gpuGb } : {}),
+		machine: short(row.machine, 400) ?? '',
 		headline: short(row.headline, 400) ?? '',
 		apiAdvised: row.apiAdvised === true,
+		noLocal: row.noLocal === true,
 		servers,
 		models,
 	}
@@ -227,6 +233,17 @@ export function readDecisionGet(value: unknown): DecisionModelGetResult {
 		text: short(row?.text, 400) ?? 'The download gave no answer.',
 	}
 }
+
+/** Whether the offer at the first computer-use step is due now. */
+export interface DecisionOfferView {
+	due: boolean
+}
+
+export function readDecisionOffer(value: unknown): DecisionOfferView {
+	return { due: record(value)?.due === true }
+}
+
+export type DecisionOfferAnswer = 'later' | 'never'
 
 /** The notification the engine sends while a model downloads. */
 export const DECISION_PROGRESS_NOTIFICATION = 'namzu/decision/progress'

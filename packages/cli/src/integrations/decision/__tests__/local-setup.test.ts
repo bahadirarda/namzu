@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-	createPullReporter,
-	detectGpuGb,
-	discoverLocalServers,
-	machineProfile,
-	pullOllamaModel,
-} from '../local-setup.js'
+import { createPullReporter, discoverLocalServers, pullOllamaModel } from '../local-setup.js'
 
 function json(body: unknown): Response {
 	return new Response(JSON.stringify(body), { status: 200 })
@@ -77,40 +71,6 @@ describe('discovering servers on this computer', () => {
 		await discoverLocalServers({ fetch })
 		expect(asked.length).toBeGreaterThanOrEqual(4)
 		for (const url of asked) expect(url.startsWith('http://127.0.0.1:')).toBe(true)
-	})
-})
-
-describe('the machine', () => {
-	const smi = (out: string | undefined, only = 'nvidia-smi') =>
-		(async (command: string) => (command === only ? out : undefined)) as (
-			c: string,
-			a: readonly string[],
-		) => Promise<string | undefined>
-
-	it('reads the largest card, rounded to the size it is sold as', async () => {
-		expect(await detectGpuGb(smi('24576\n'))).toBe(24)
-		expect(await detectGpuGb(smi('8188\n'))).toBe(8)
-		expect(await detectGpuGb(smi('8192\n24564\n'))).toBe(24)
-	})
-
-	it('finds the WSL copy of nvidia-smi when the plain name is missing', async () => {
-		expect(await detectGpuGb(smi('12288\n', '/usr/lib/wsl/lib/nvidia-smi'))).toBe(12)
-	})
-
-	it('reports no card when there is no program or no output', async () => {
-		expect(await detectGpuGb(smi(undefined))).toBeUndefined()
-		expect(await detectGpuGb(smi('\n'))).toBeUndefined()
-		expect(await detectGpuGb(smi('N/A\n'))).toBeUndefined()
-	})
-
-	it('names the runtimes that answered', () => {
-		expect(
-			machineProfile(
-				[{ runtime: 'ollama', label: 'Ollama', url: 'http://127.0.0.1:11434', models: [] }],
-				8,
-			),
-		).toEqual({ gpuGb: 8, runtimes: ['ollama'] })
-		expect(machineProfile([], undefined)).toEqual({ runtimes: [] })
 	})
 })
 

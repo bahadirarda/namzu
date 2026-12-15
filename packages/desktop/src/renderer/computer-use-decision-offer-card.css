@@ -1,0 +1,52 @@
+/* The offer to set up a faster decision model. It is the approval's card (same band, footer and
+   buttons) with a few lines of text; no focus ring of its own. */
+.offer-text {
+	display: block;
+	margin: 0;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+	overflow-wrap: anywhere;
+}
+.offer-text[data-ok="false"] {
+	color: var(--foreground);
+}
+.offer-note,
+.offer-machine {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.approval-card > .offer-footer {
+	justify-content: space-between;
+}
+.approval-card .offer-actions {
+	flex: none;
+	flex-wrap: nowrap;
+}
+.offer-link {
+	display: inline-flex;
+	align-items: center;
+	height: var(--ask-button);
+	padding: 0;
+	border: 0;
+	border-radius: var(--ask-button-radius);
+	background: transparent;
+	color: var(--muted-foreground);
+	font: inherit;
+	font-size: var(--text-small);
+	font-weight: var(--weight-control);
+	line-height: var(--leading-small);
+	cursor: pointer;
+	transition: color 120ms var(--motion-ease);
+}
+.offer-link:hover {
+	color: var(--foreground);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.offer-link:focus-visible {
+	background-color: var(--focus-tint);
+}

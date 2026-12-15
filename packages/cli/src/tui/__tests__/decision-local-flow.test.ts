@@ -148,8 +148,21 @@ describe('the list for this computer', () => {
 		expect(c.explain).toContain(
 			'Looked for Ollama (11434), LM Studio (1234), llama.cpp (8080), vLLM (8000).',
 		)
-		expect(c.explain).toContain('Install Ollama (ollama.com)')
+		expect(c.explain).toContain('install Ollama (ollama.com)')
 		expect(labels(c)).toEqual(['Through an API instead', 'Not now'])
+	})
+})
+
+describe('a computer too small for a local model', () => {
+	it('lists no download, puts the API first and says why', () => {
+		const c = buildLocalChoices({
+			servers: [ollama()],
+			machine: { gpuGb: 24, freeDiskGb: 2, ramGb: 32, runtimes: ['ollama'] },
+		})
+		expect(labels(c)).toEqual(['Through an API instead', 'Not now'])
+		expect(c.options[0]?.recommended).toBe(true)
+		expect(c.explain).toContain('2 GB of free disk space')
+		expect(c.explain).not.toContain('No model is installed')
 	})
 })
 

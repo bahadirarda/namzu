@@ -10,12 +10,15 @@ import {
 	decisionPlaceLabel,
 	decisionStatusLine,
 	readBoundDecisionKey,
+	readComputerUseOffer,
 	readConnection,
 	readDecisionKey,
 	readOffer,
 	readUserDecisionSetting,
+	recordComputerUseOffer,
 	recordOffer,
 	resetBoundKeyCache,
+	shouldOfferComputerUseDecision,
 	shouldOfferDecisionSetup,
 	writeConnection,
 } from '../connection.js'
@@ -69,6 +72,52 @@ describe('the offer', () => {
 		expect(readOffer(opts)).toEqual({ answer: 'later', at: '2030-01-02T03:04:05.000Z' })
 		writeFileSync(join(home, '.namzu', 'decision-offer.json'), '{nope')
 		expect(readOffer(opts)).toBeUndefined()
+	})
+})
+
+describe('the offer at the first computer-use step', () => {
+	const base = { setting: 'absent', env: {}, now: 10 * DAY } as const
+
+	it('has the same once-a-day and never rules, and the setting and kill switch', () => {
+		expect(shouldOfferComputerUseDecision({ ...base, record: undefined })).toBe(true)
+		const half = new Date(10 * DAY - DAY / 2).toISOString()
+		expect(shouldOfferComputerUseDecision({ ...base, record: { answer: 'later', at: half } })).toBe(
+			false,
+		)
+		const old = new Date(9 * DAY).toISOString()
+		expect(shouldOfferComputerUseDecision({ ...base, record: { answer: 'later', at: old } })).toBe(
+			true,
+		)
+		expect(
+			shouldOfferComputerUseDecision({
+				...base,
+				now: 1000 * DAY,
+				record: { answer: 'never', at: new Date(0).toISOString() },
+			}),
+		).toBe(false)
+		expect(shouldOfferComputerUseDecision({ ...base, record: undefined, enabled: false })).toBe(
+			false,
+		)
+		expect(shouldOfferComputerUseDecision({ ...base, record: undefined, enabled: true })).toBe(true)
+		expect(
+			shouldOfferComputerUseDecision({
+				...base,
+				record: undefined,
+				env: { NAMZU_NO_DECISION: '1' },
+			}),
+		).toBe(false)
+		expect(shouldOfferComputerUseDecision({ ...base, record: undefined, setting: 'block' })).toBe(
+			false,
+		)
+	})
+
+	it('is kept in its own file, apart from the offer after a model pick', () => {
+		const { opts } = scratch()
+		recordComputerUseOffer('never', opts, () => new Date('2030-01-02T03:04:05Z'))
+		expect(readComputerUseOffer(opts)).toEqual({ answer: 'never', at: '2030-01-02T03:04:05.000Z' })
+		expect(readOffer(opts)).toBeUndefined()
+		recordOffer('later', opts, () => new Date('2030-01-03T00:00:00Z'))
+		expect(readComputerUseOffer(opts)?.answer).toBe('never')
 	})
 })
 

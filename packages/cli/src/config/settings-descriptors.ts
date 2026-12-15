@@ -509,6 +509,7 @@ export function appliesWhenFor(path: string): AppliesWhen {
 		path === 'computerUse.smallScreenshots' ||
 		path === 'computerUse.model' ||
 		path === 'computerUse.suggestFastModel' ||
+		path === 'computerUse.offerLocalDecision' ||
 		path === 'computerUse.trail'
 	)
 		return 'next-turn'
@@ -2543,6 +2544,18 @@ const DECLARED: readonly SettingDescriptor[] = [
 				is: 'true',
 				note: 'Computer use is off, so this does nothing yet.',
 			},
+		},
+	),
+	d(
+		'computerUse.offerLocalDecision',
+		'tools',
+		'Offer a faster helper model',
+		'The first time computer use runs, offer to check this computer and set up a small helper model on it that chooses where to click without a trip to the internet. It asks once, and again after a day if you answer Not now.',
+		on,
+		{
+			group: 'computer-use',
+			keywords: ['decision model', 'local model', 'helper model', 'faster', 'computer use'],
+			default: true,
 		},
 	),
 	d(

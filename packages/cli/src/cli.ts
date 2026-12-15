@@ -1473,6 +1473,9 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 					readComputerScreenSignal: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.screenSignal !==
 						false,
+					readComputerUseOfferLocalDecision: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.offerLocalDecision !==
+						false,
 					readComputerTrail: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.trail ?? 'text',
 					readComputerModel: () =>

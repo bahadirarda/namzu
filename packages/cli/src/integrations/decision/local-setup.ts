@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import type { LocalRuntime, MachineProfile } from '@namzu/decision'
+import type { LocalRuntime } from '@namzu/decision'
 
 /**
  * Finding a decision model on this computer: which servers answer on 127.0.0.1, which models
@@ -142,36 +142,6 @@ export const defaultRunProgram: RunProgram = (command, args) =>
 			resolve(undefined)
 		}
 	})
-
-const NVIDIA_SMI_CANDIDATES = ['nvidia-smi', '/usr/lib/wsl/lib/nvidia-smi'] as const
-
-/** The video memory of the largest NVIDIA card, in GB, or undefined when there is none. */
-export async function detectGpuGb(
-	run: RunProgram = defaultRunProgram,
-): Promise<number | undefined> {
-	for (const command of NVIDIA_SMI_CANDIDATES) {
-		const out = await run(command, ['--query-gpu=memory.total', '--format=csv,noheader,nounits'])
-		if (out === undefined) continue
-		const mib = out
-			.split(/\r?\n/)
-			.map((line) => Number.parseFloat(line.trim()))
-			.filter((n) => Number.isFinite(n) && n > 0)
-		if (mib.length === 0) continue
-		// A card sold as 8 GB reports 8188 or 8192 MiB: round to the GB it is sold as.
-		return Math.round(Math.max(...mib) / 1024)
-	}
-	return undefined
-}
-
-export function machineProfile(
-	servers: readonly FoundServer[],
-	gpuGb: number | undefined,
-): MachineProfile {
-	return {
-		...(gpuGb !== undefined ? { gpuGb } : {}),
-		runtimes: servers.map((server) => server.runtime),
-	}
-}
 
 // --- the pull (Ollama only, and only after a yes) -----------------------------------
 

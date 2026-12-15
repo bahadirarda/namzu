@@ -42,6 +42,8 @@ export class SubprocessComputerUseHost {
 	};
 	constructor(options = {}) {
 		this.onBackend = options.onBackend;
+		// The real host reports a run while it works and idle when the turn ends; the terminal's row follows it.
+		this.onRunState = options.onRunState;
 	}
 	async initialize() {
 		const fallback = process.env.NAMZU_E2E_COMPUTER_FALLBACK;
@@ -78,6 +80,7 @@ export class SubprocessComputerUseHost {
 		return { ok: true };
 	}
 	async captureWindow() {
+		this.onRunState?.("active");
 		return {
 			data: page,
 			mimeType: "image/png",
@@ -92,5 +95,7 @@ export class SubprocessComputerUseHost {
 		return { delivery: "delivered_unverified", retrySafety: "unsafe" };
 	}
 	beginTurn() {}
-	endTurn() {}
+	endTurn() {
+		this.onRunState?.("idle");
+	}
 }

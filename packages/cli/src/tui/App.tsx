@@ -183,19 +183,27 @@ import {
 	connectionToBlock,
 	decisionStatusLine,
 	readBoundDecisionKey,
+	readComputerUseOffer,
 	readOffer,
 	readUserDecisionSetting,
+	recordComputerUseOffer,
 	recordOffer,
+	shouldOfferComputerUseDecision,
 	shouldOfferDecisionSetup,
 } from '../integrations/decision/connection.js'
 import {
 	type RunProgram,
 	createPullReporter,
-	detectGpuGb,
 	discoverLocalServers,
-	machineProfile,
 	pullOllamaModel,
 } from '../integrations/decision/local-setup.js'
+import {
+	type MachineDeps,
+	describeMachine,
+	detectMachine,
+	machineDataDir,
+	machineProfile,
+} from '../integrations/decision/machine-profile.js'
 import { maybeCreateDecisionModel } from '../integrations/decision/model.js'
 import { notifyWorthyQuestion } from '../integrations/decision/notify.js'
 import {
@@ -635,6 +643,12 @@ import {
 } from './compaction-rows.js'
 import { type ComputerRunState, computerRunLabel } from './computer-run-row.js'
 import { createComputerRunSignal, osRunNotifier } from './computer-run-signal.js'
+import {
+	COMPUTER_USE_OFFER_NOTICE,
+	COMPUTER_USE_OFFER_OPTIONS,
+	COMPUTER_USE_OFFER_TITLE,
+	COMPUTER_USE_OFFER_VALUES,
+} from './computer-use-decision-offer.js'
 import { approvalIsDeliberate } from './consent-timing.js'
 import { windowGuessLine } from './context-grid.js'
 import { CONTEXT_NOTICE_KEY, contextMeter, contextNotice } from './context-meter.js'
@@ -1216,6 +1230,8 @@ export interface DecisionSetupHost {
 	readonly local?: {
 		readonly fetch?: typeof fetch
 		readonly run?: RunProgram
+		/** The rest of the machine check (testing). */
+		readonly machine?: Omit<MachineDeps, 'run' | 'dataDir'>
 	}
 }
 
@@ -1355,7 +1371,7 @@ type ChoicePickerState = {
 	| {
 			/** The decision-model offer after a model pick, and the choice of what to connect. */
 			readonly kind: 'decision-setup'
-			readonly step: 'offer' | 'where' | 'kind' | 'model' | 'local' | 'pull'
+			readonly step: 'offer' | 'cu-offer' | 'where' | 'kind' | 'model' | 'local' | 'pull'
 			readonly title: string
 			readonly notice?: string
 			readonly values: readonly string[]
@@ -3043,9 +3059,18 @@ function AppBody({
 	/** The decision-model connect flow: what has been typed so far, and who handles each answer. */
 	const decisionDraftRef = useRef<SetupDraft | null>(null)
 	const decisionOfferPendingRef = useRef(false)
+	/** Computer use ran with no decision model: the offer waits for the turn to end, once per session. */
+	const cuOfferPendingRef = useRef(false)
+	const cuOfferMadeRef = useRef(false)
+	/** Which record the current decision flow answers to: the model pick's, or the computer-use offer's. */
+	const decisionRecordRef = useRef<'pick' | 'computer-use'>('pick')
 	const decisionStartCheckedRef = useRef(false)
 	const decisionChooseRef = useRef<
-		((value: string, step: 'offer' | 'where' | 'kind' | 'model' | 'local' | 'pull') => void) | null
+		| ((
+				value: string,
+				step: 'offer' | 'cu-offer' | 'where' | 'kind' | 'model' | 'local' | 'pull',
+		  ) => void)
+		| null
 	>(null)
 	/** The OpenRouter decision models last listed, for picking another after one is refused. */
 	const decisionModelsRef = useRef<readonly OpenRouterDecisionModel[] | null>(null)
@@ -7953,6 +7978,9 @@ function AppBody({
 							// The working row says "Using your computer" for the whole run.
 							onComputerRunState: (_sessionId: string, state: ComputerRunState) => {
 								setComputerRun(state)
+								// The first computer-use step of the session: the offer to set up a faster
+								// decision model waits for the turn to end (see the effect below).
+								if (state !== 'idle' && !cuOfferMadeRef.current) cuOfferPendingRef.current = true
 								computerSignalRef.current?.state(state)
 								if (state === 'idle') setComputerPause(undefined)
 							},
@@ -10863,6 +10891,15 @@ function AppBody({
 		const now = decisionSetup?.now
 		return now ? () => new Date(now()) : () => new Date()
 	}, [decisionSetup])
+	/** Remembers an answer in the record of the offer that started this flow. */
+	const recordDecisionAnswer = useCallback(
+		(answer: 'later' | 'never') => {
+			const record =
+				decisionRecordRef.current === 'computer-use' ? recordComputerUseOffer : recordOffer
+			record(answer, decisionOptions(), decisionClock())
+		},
+		[decisionOptions, decisionClock],
+	)
 	const openDecisionPrompt = useCallback(
 		(
 			step: DecisionStep,
@@ -11018,6 +11055,7 @@ function AppBody({
 		})
 	}, [setChoicePicker, setSelectedChoice])
 	const openWherePicker = useCallback(() => {
+		decisionRecordRef.current = 'pick'
 		setSelectedChoice(0)
 		setChoicePicker({
 			kind: 'decision-setup',
@@ -11046,12 +11084,17 @@ function AppBody({
 		pushMessage('system', 'Looking for a model server on this computer…')
 		const fetchImpl = decisionSetup?.local?.fetch ?? decisionSetup?.fetch
 		const servers = await discoverLocalServers(fetchImpl ? { fetch: fetchImpl } : {})
-		const gpuGb = await detectGpuGb(decisionSetup?.local?.run)
+		const facts = await detectMachine({
+			...(decisionSetup?.local?.run ? { run: decisionSetup.local.run } : {}),
+			dataDir: machineDataDir(decisionOptions()),
+			...decisionSetup?.local?.machine,
+		})
 		if (appLifetime.signal.aborted) return
-		const choices = buildLocalChoices({ servers, machine: machineProfile(servers, gpuGb) })
+		const choices = buildLocalChoices({ servers, machine: machineProfile(servers, facts) })
+		pushMessage('system', `This computer: ${describeMachine(facts) || 'nothing could be read'}.`)
 		pushMessage('system', choices.explain)
 		openLocalList(choices)
-	}, [appLifetime, decisionSetup, openLocalList, pushMessage])
+	}, [appLifetime, decisionSetup, decisionOptions, openLocalList, pushMessage])
 	const runLocalPull = useCallback(
 		async (candidate: Extract<LocalCandidate, { kind: 'pull' }>) => {
 			const report = createPullReporter(candidate.tag)
@@ -11080,7 +11123,25 @@ function AppBody({
 		[appLifetime, decisionSetup, finishDecisionSetup, pushMessage, pushSystem],
 	)
 	decisionChooseRef.current = (value, step) => {
+		if (step === 'cu-offer') {
+			if (value === 'yes') {
+				decisionRecordRef.current = 'computer-use'
+				void startLocalSetup()
+				return
+			}
+			try {
+				recordComputerUseOffer(
+					value === 'never' ? 'never' : 'later',
+					decisionOptions(),
+					decisionClock(),
+				)
+			} catch (error) {
+				pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
+			}
+			return
+		}
 		if (step === 'offer') {
+			decisionRecordRef.current = 'pick'
 			if (value === 'yes') {
 				openWherePicker()
 				return
@@ -11097,7 +11158,7 @@ function AppBody({
 			else if (value === 'computer') void startLocalSetup()
 			else {
 				try {
-					recordOffer('never', decisionOptions(), decisionClock())
+					recordDecisionAnswer('never')
 				} catch (error) {
 					pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
 				}
@@ -11132,7 +11193,7 @@ function AppBody({
 				openApiKindPicker()
 			} else {
 				try {
-					recordOffer('later', decisionOptions(), decisionClock())
+					recordDecisionAnswer('later')
 				} catch (error) {
 					pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
 				}
@@ -11204,6 +11265,7 @@ function AppBody({
 			})
 		)
 			return
+		decisionRecordRef.current = 'pick'
 		setSelectedChoice(0)
 		setChoicePicker({
 			kind: 'decision-setup',
@@ -11221,6 +11283,58 @@ function AppBody({
 		permission,
 		ctx.decision,
 		openWherePicker,
+		setChoicePicker,
+		setSelectedChoice,
+	])
+
+	// The first computer-use step of a session with no decision model connected: offer, once, to check
+	// this computer and set up a small helper model. It waits for the turn to end, so computer use
+	// itself is never held up, and has its own record (see `shouldOfferComputerUseDecision`).
+	useEffect(() => {
+		if (!decisionSetup || !cuOfferPendingRef.current) return
+		// After the turn: the offer never lands in the middle of a reply.
+		if (state !== 'idle') return
+		if (phase !== 'ready' || choicePicker !== null || textPrompt !== null || permission !== null)
+			return
+		cuOfferPendingRef.current = false
+		cuOfferMadeRef.current = true
+		const opts = decisionOptions()
+		if (ctx.decision !== undefined || connectedDecision !== null) return
+		const setting = readUserDecisionSetting(opts)
+		const now = decisionSetup.now ?? Date.now
+		if (
+			!shouldOfferComputerUseDecision({
+				record: readComputerUseOffer(opts),
+				// `decision: true` with nothing connected counts as not connected.
+				setting: setting === 'shorthand' ? 'absent' : setting,
+				env: opts.env,
+				now: now(),
+				enabled: ctx.readComputerUseOfferLocalDecision?.() !== false,
+			})
+		)
+			return
+		pushMessage('system', COMPUTER_USE_OFFER_NOTICE)
+		decisionRecordRef.current = 'computer-use'
+		setSelectedChoice(0)
+		setChoicePicker({
+			kind: 'decision-setup',
+			step: 'cu-offer',
+			title: COMPUTER_USE_OFFER_TITLE,
+			values: [...COMPUTER_USE_OFFER_VALUES],
+			options: COMPUTER_USE_OFFER_OPTIONS,
+		})
+	}, [
+		decisionSetup,
+		decisionOptions,
+		phase,
+		choicePicker,
+		textPrompt,
+		permission,
+		ctx.decision,
+		ctx.readComputerUseOfferLocalDecision,
+		connectedDecision,
+		state,
+		pushMessage,
 		setChoicePicker,
 		setSelectedChoice,
 	])
@@ -20732,7 +20846,7 @@ function AppBody({
 					// Leaving the offer or the connect picker is "Not now": it asks again at most once a day.
 					if (picker.kind === 'decision-setup') {
 						try {
-							recordOffer('later', decisionOptions(), decisionClock())
+							recordDecisionAnswer('later')
 						} catch {
 							// An unwritable record costs one more question.
 						}

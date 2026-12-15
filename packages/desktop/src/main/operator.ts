@@ -131,8 +131,10 @@ import {
 	type DecisionModelGetResult,
 	type DecisionModelTestResult,
 	type DecisionModelView,
+	type DecisionOfferView,
 	readDecisionGet,
 	readDecisionModel,
+	readDecisionOffer,
 	readDecisionProgress,
 	readDecisionTest,
 } from '../shared/decision-model-protocol.js'
@@ -2589,6 +2591,22 @@ export class Operator {
 				warm ? DECISION_WARM_WAIT_MS : DECISION_TEST_WAIT_MS,
 			),
 		)
+	}
+	/**
+	 * Whether the offer at the first computer-use step is due. Null where the engine predates it, so
+	 * the app asks nothing; it is due once, and again a day after Not now.
+	 */
+	async decisionOffer(): Promise<DecisionOfferView | null> {
+		const client = await this.registry(false)
+		if (!client.supportsDecisionOffer() || !client.supportsDecisionModel()) return null
+		return readDecisionOffer(await client.request('namzu/decision/offer', {}, 15_000))
+	}
+	/** Remembers the answer: `later` asks again after a day, `never` does not ask again. */
+	async answerDecisionOffer(answer: unknown): Promise<void> {
+		if (answer !== 'later' && answer !== 'never') throw new Error('Invalid answer.')
+		const client = await this.registry(false)
+		if (!client.supportsDecisionOffer()) return
+		await client.request('namzu/decision/offer_answer', { answer }, 15_000)
 	}
 	private readonly decisionDownloads = new Set<string>()
 	/** Stops a download of that model; false when none was running or the engine cannot. */

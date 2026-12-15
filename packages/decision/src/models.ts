@@ -120,33 +120,84 @@ export function curatedForInstalledName(name: string): CuratedDecisionModel | un
 	)
 }
 
-/** What was found about this computer. A missing field means it was not found. */
+/** What was found about this computer. A missing field means it was not found (unknown). */
 export interface MachineProfile {
 	/** Video memory of the largest NVIDIA graphics card, in GB. */
 	readonly gpuGb?: number
+	/** Unified memory of an Apple silicon Mac, in GB (its graphics share it). */
+	readonly appleSiliconGb?: number
+	/** True when a graphics card was found that is neither NVIDIA nor Apple (AMD, Intel, other). */
+	readonly otherGpu?: boolean
+	/** Installed memory, in GB. */
+	readonly ramGb?: number
+	/** Free disk space on the folder Namzu keeps its data in, in GB. */
+	readonly freeDiskGb?: number
+	/** Processor threads. */
+	readonly cpuThreads?: number
 	/** The servers that answered on this computer. */
 	readonly runtimes: readonly LocalRuntime[]
 }
 
 export interface LocalRecommendation {
-	/** Ids of the curated models to show first, best first. */
+	/** Ids of the curated models to show first, best first. Empty when none fits this computer. */
 	readonly ids: readonly string[]
 	/** True when no model here covers the yes/no points: say so, and offer the API. */
 	readonly apiAdvised: boolean
+	/** True when nothing should be downloaded here: not enough memory or disk. The API is the way. */
+	readonly noLocal?: boolean
 	/** A plain sentence about this machine, to show above the list. */
 	readonly headline: string
 }
 
+/** Memory (GB) a local model needs next to everything else running. */
+export const MIN_RAM_GB = 8
+/** Memory (GB) for the small CPU-only model: a computer without a usable graphics card. */
+export const MIN_RAM_CPU_GB = 16
+/** Free disk (GB) for the 4B models, which download 2.7 to 5.7 GB. */
+export const MIN_DISK_GB = 6
+/** Free disk (GB) for the 0.8B model (under 1 GB), with room to spare. */
+export const MIN_DISK_SMALL_GB = 3
+/** Apple silicon memory (GB) from which Kev 4B is expected to run well. */
+export const MIN_APPLE_GB = 16
+
 /**
  * Which curated models suit this machine.
  *
- * An NVIDIA card with 8 GB or more: Kev 4B first, then Perplexity Decider Flash. With 16 GB or
- * more and llama.cpp found, Clef Flash joins. With no card (or less than 8 GB), only the click
- * choice gets faster on this computer, so the API is advised.
+ * - An NVIDIA card with 8 GB or more: Kev 4B first, then Perplexity Decider Flash. With 16 GB or
+ *   more and llama.cpp found, Clef Flash joins.
+ * - Apple silicon with 16 GB or more: Kev 4B (expected to run well, not measured on a Mac yet).
+ * - No usable card (none, another make, under 8 GB, an Apple Mac with less memory): only the click
+ *   choice gets faster on this computer, with Kev 0.8B, and the yes/no points work best through an
+ *   API.
+ * - Not enough memory or free disk for any of those: nothing to download; the API is the way.
+ *
+ * A fact that is unknown never blocks a model: only a measured shortage does.
  */
 export function recommendLocalModels(machine: MachineProfile): LocalRecommendation {
 	const gpu = machine.gpuGb ?? 0
-	if (gpu >= 8) {
+	const apple = machine.appleSiliconGb ?? 0
+	const bigCard = gpu >= 8
+	const bigMac = apple >= MIN_APPLE_GB
+	const ram = machine.ramGb
+	const disk = machine.freeDiskGb
+	if (ram !== undefined && ram < MIN_RAM_GB) {
+		return noLocal(
+			`This computer has ${formatGb(ram)} GB of memory, too little to run a model here.`,
+		)
+	}
+	if (bigCard || bigMac) {
+		if (disk !== undefined && disk < MIN_DISK_GB) {
+			return noLocal(
+				`There is ${formatGb(disk)} GB of free disk space, and a model needs about ${MIN_DISK_GB} GB.`,
+			)
+		}
+		if (bigMac && !bigCard) {
+			return {
+				ids: ['kev-4b'],
+				apiAdvised: false,
+				headline: `An Apple silicon Mac with ${formatGb(apple)} GB of memory was found. Kev 4B is expected to run well here; it has not been measured on a Mac yet.`,
+			}
+		}
 		const ids = ['kev-4b', 'pplx-decider-flash']
 		if (gpu >= 16 && machine.runtimes.includes('llamacpp')) ids.push('clef-flash')
 		return {
@@ -155,11 +206,28 @@ export function recommendLocalModels(machine: MachineProfile): LocalRecommendati
 			headline: `An NVIDIA graphics card with ${formatGb(gpu)} GB was found.`,
 		}
 	}
+	if (ram !== undefined && ram < MIN_RAM_CPU_GB) {
+		return noLocal(
+			`There is no graphics card Namzu can use, and ${formatGb(ram)} GB of memory is too little for a model on the processor.`,
+		)
+	}
+	if (disk !== undefined && disk < MIN_DISK_SMALL_GB) {
+		return noLocal(`There is ${formatGb(disk)} GB of free disk space, too little for a model.`)
+	}
 	return {
 		ids: ['kev-0.8b'],
 		apiAdvised: true,
 		headline:
 			'No NVIDIA graphics card with 8 GB or more was found. On this computer only the click choice gets faster; the yes/no points work best through an API.',
+	}
+}
+
+function noLocal(reason: string): LocalRecommendation {
+	return {
+		ids: [],
+		apiAdvised: true,
+		noLocal: true,
+		headline: `${reason} The yes/no points and the click choice both work through an API.`,
 	}
 }
 

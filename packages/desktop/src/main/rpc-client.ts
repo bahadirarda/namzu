@@ -270,6 +270,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsDecisionLocal(): boolean {
 		return this.decisionLocal
 	}
+	private decisionOffer = false
+	/** A host that predates the offer at the first computer-use step does not list its two methods. */
+	supportsDecisionOffer(): boolean {
+		return this.decisionOffer
+	}
 	private hooksView = false
 	/** A host that predates the hooks view does not list `namzu/hooks/list`. */
 	supportsHooksView(): boolean {
@@ -644,6 +649,7 @@ export class RuntimeClient extends EventEmitter {
 		this.browserStatus = offers('browserStatus')
 		this.decisionModel = offers('decisionModel')
 		this.decisionLocal = offers('decisionLocal')
+		this.decisionOffer = offers('decisionOffer')
 		this.hooksView = offers('hooksView')
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')

@@ -257,9 +257,17 @@ export function offerPath(opts: ConnectionOptions = {}): string {
 	return join(homeDir(opts), 'decision-offer.json')
 }
 
-export function readOffer(opts: ConnectionOptions = {}): OfferRecord | undefined {
+/**
+ * The answer to the offer made at the first computer-use step. It has its own record, so a "Not
+ * now" given at a model pick does not silence it, and the other way round.
+ */
+export function computerUseOfferPath(opts: ConnectionOptions = {}): string {
+	return join(homeDir(opts), 'computer-use-decision-offer.json')
+}
+
+function readOfferFile(path: string): OfferRecord | undefined {
 	try {
-		const parsed = JSON.parse(readFileSync(offerPath(opts), 'utf8')) as Record<string, unknown>
+		const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
 		if ((parsed.answer === 'later' || parsed.answer === 'never') && typeof parsed.at === 'string') {
 			return { answer: parsed.answer, at: parsed.at }
 		}
@@ -269,12 +277,31 @@ export function readOffer(opts: ConnectionOptions = {}): OfferRecord | undefined
 	return undefined
 }
 
+export function readOffer(opts: ConnectionOptions = {}): OfferRecord | undefined {
+	return readOfferFile(offerPath(opts))
+}
+
+export function readComputerUseOffer(opts: ConnectionOptions = {}): OfferRecord | undefined {
+	return readOfferFile(computerUseOfferPath(opts))
+}
+
 export function recordOffer(
 	answer: OfferAnswer,
 	opts: ConnectionOptions = {},
 	now: () => Date = () => new Date(),
 ): void {
 	writeAtomic(offerPath(opts), `${JSON.stringify({ answer, at: now().toISOString() })}\n`)
+}
+
+export function recordComputerUseOffer(
+	answer: OfferAnswer,
+	opts: ConnectionOptions = {},
+	now: () => Date = () => new Date(),
+): void {
+	writeAtomic(
+		computerUseOfferPath(opts),
+		`${JSON.stringify({ answer, at: now().toISOString() })}\n`,
+	)
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -295,6 +322,24 @@ export function shouldOfferDecisionSetup(input: {
 	if (input.record.answer === 'never') return false
 	const at = Date.parse(input.record.at)
 	return Number.isNaN(at) || input.now - at >= DAY_MS
+}
+
+/**
+ * Whether the computer-use offer is made now. The same answers as the offer after a model pick
+ * (never after "Don't ask again", once a day after "Not now", never with the kill switch or while
+ * a model is connected), plus the setting `computerUse.offerLocalDecision`, which is on unless
+ * the person turned it off.
+ */
+export function shouldOfferComputerUseDecision(input: {
+	readonly record: OfferRecord | undefined
+	readonly setting: 'shorthand' | 'block' | 'absent'
+	readonly env: NodeJS.ProcessEnv
+	readonly now: number
+	/** `computerUse.offerLocalDecision`; absent means on. */
+	readonly enabled?: boolean
+}): boolean {
+	if (input.enabled === false) return false
+	return shouldOfferDecisionSetup(input)
 }
 
 /** Where a connection runs and which model, in plain words: `On this computer: kev:4b (Ollama)`. */

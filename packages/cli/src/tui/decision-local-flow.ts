@@ -217,18 +217,17 @@ export function buildLocalChoices(input: {
 	}
 
 	if (!rec.apiAdvised) push({ kind: 'api' }, apiOption)
-	push(
-		{ kind: 'later' },
-		{ label: 'Not now', description: 'Ask again after a later model pick, at most once a day.' },
-	)
+	push({ kind: 'later' }, { label: 'Not now', description: 'Ask again later, at most once a day.' })
 
 	const recommendedAt = options.findIndex((o) => o.recommended)
 	const lines = [rec.headline]
 	if (servers.length === 0) {
 		lines.unshift(lookedFor())
-		lines.push('Install Ollama (ollama.com), then choose "On this computer" again.')
+		lines.push(
+			'To run a model here, install Ollama (ollama.com) and start it; Namzu finds it the next time it asks. Or connect a model through an API.',
+		)
 	} else if (candidates.every((c) => c.kind === 'api' || c.kind === 'later')) {
-		lines.push('No model is installed on those servers.')
+		if (!rec.noLocal) lines.push('No model is installed on those servers.')
 	}
 	return {
 		notice: serverLine(servers),

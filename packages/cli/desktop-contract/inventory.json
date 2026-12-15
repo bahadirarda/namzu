@@ -188,6 +188,10 @@
       "namzu/decision/get",
       "namzu/decision/get_cancel"
     ],
+    "decisionOffer": [
+      "namzu/decision/offer",
+      "namzu/decision/offer_answer"
+    ],
     "hooksView": [
       "namzu/hooks/list"
     ],

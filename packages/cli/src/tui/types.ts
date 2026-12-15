@@ -321,6 +321,8 @@ export interface TuiContext {
 	readonly readForegroundPolicy?: () => 'ask' | 'never' | 'allow'
 	/** `computerUse.screenSignal` as the settings files say it now, read when a run begins or waits. */
 	readonly readComputerScreenSignal?: () => boolean
+	/** `computerUse.offerLocalDecision` as the settings files say it now, read when the offer is due. Absent means on. */
+	readonly readComputerUseOfferLocalDecision?: () => boolean
 	/** `computerUse.trail` as the settings files say it now, read at every computer use step. */
 	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
 	/** `computerUse.model` as the settings files say it now, read at every turn. */

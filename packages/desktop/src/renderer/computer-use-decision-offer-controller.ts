@@ -1,0 +1,223 @@
+import type {
+	DecisionModelTestResult,
+	DecisionOfferAnswer,
+} from '../shared/decision-model-protocol.js'
+import type { DesktopApi } from '../shared/protocol.js'
+import { type OfferPlan, planOffer, resultLine } from './computer-use-decision-offer-model.js'
+import { downloadLine } from './decision-model-model.js'
+import { plainErrorText } from './plain-error.js'
+
+export type OfferBridge = Pick<
+	DesktopApi,
+	| 'decisionOffer'
+	| 'answerDecisionOffer'
+	| 'decisionModel'
+	| 'changeDecisionModel'
+	| 'testDecisionModel'
+	| 'getDecisionModel'
+	| 'cancelDecisionModelGet'
+	| 'onEvent'
+>
+
+export type OfferStage =
+	| { kind: 'hidden' }
+	| { kind: 'ask' }
+	| { kind: 'checking' }
+	| { kind: 'plan'; plan: OfferPlan }
+	| { kind: 'working'; text: string }
+	| { kind: 'done'; ok: boolean; text: string }
+
+/**
+ * The offer to set up a faster decision model, made once at the first computer-use step. It holds
+ * no React. The steps: ask (Yes, Not now, Don't ask again), check this computer, then the plan the
+ * check leads to; a download starts only on the person's second yes, which names the size. Computer
+ * use is never held up by any of it.
+ */
+export class ComputerUseDecisionOfferController {
+	state: { stage: OfferStage } = { stage: { kind: 'hidden' } }
+	private readonly listeners = new Set<() => void>()
+	private live = true
+	private considered = false
+	private downloading: string | undefined
+	private stopListening: (() => void) | undefined
+
+	constructor(private readonly bridge: Partial<OfferBridge> | undefined) {}
+
+	subscribe = (listener: () => void): (() => void) => {
+		this.listeners.add(listener)
+		return () => this.listeners.delete(listener)
+	}
+	getState = () => this.state
+
+	private set(stage: OfferStage): void {
+		if (!this.live) return
+		this.state = { stage }
+		for (const listener of [...this.listeners]) listener()
+	}
+
+	/** The page is gone: a download that runs stops with it. */
+	dispose(): void {
+		if (this.downloading)
+			void this.bridge?.cancelDecisionModelGet?.(this.downloading)?.catch?.(() => {})
+		this.live = false
+		this.stopListening?.()
+		this.listeners.clear()
+	}
+
+	/**
+	 * Computer use ran in an open conversation: ask the engine once whether the offer is due. An
+	 * engine that cannot say, or that says no, leaves the card hidden.
+	 */
+	consider = async (): Promise<void> => {
+		if (this.considered || !this.bridge?.decisionOffer || !this.bridge.decisionModel) return
+		this.considered = true
+		try {
+			const due = await this.bridge.decisionOffer()
+			if (due?.due && this.state.stage.kind === 'hidden') this.set({ kind: 'ask' })
+		} catch {
+			// An engine that cannot answer asks nothing.
+		}
+	}
+
+	private async remember(answer: DecisionOfferAnswer): Promise<void> {
+		try {
+			await this.bridge?.answerDecisionOffer?.(answer)
+		} catch {
+			// An unwritable record costs one more question, never a lost answer.
+		}
+	}
+
+	notNow = async (): Promise<void> => {
+		this.set({ kind: 'hidden' })
+		await this.remember('later')
+	}
+	never = async (): Promise<void> => {
+		this.set({ kind: 'hidden' })
+		await this.remember('never')
+	}
+	/** Closing the card at any later step is a Not now. */
+	close = async (): Promise<void> => {
+		if (this.downloading) await this.cancel()
+		await this.notNow()
+	}
+
+	yes = async (): Promise<void> => {
+		this.set({ kind: 'checking' })
+		// Said yes, so it is not asked again at once; a connected model ends the offer for good, and
+		// a person who leaves without one is asked again after a day.
+		void this.remember('later')
+		try {
+			const view = await this.bridge?.decisionModel?.()
+			if (!this.live) return
+			if (!view) {
+				this.set({
+					kind: 'done',
+					ok: false,
+					text: 'This version of Namzu cannot set up a decision model here.',
+				})
+				return
+			}
+			this.set({ kind: 'plan', plan: planOffer(view) })
+		} catch (failure) {
+			this.set({
+				kind: 'done',
+				ok: false,
+				text: `${plainErrorText(failure, 'check this computer')} Computer use works as before.`,
+			})
+		}
+	}
+
+	/** The person's second yes: use the model that is here, or download the one that was named. */
+	confirm = async (): Promise<void> => {
+		const stage = this.state.stage
+		if (stage.kind !== 'plan') return
+		const plan = stage.plan
+		if (plan.kind === 'use') await this.connect(plan.model.label, plan.url, plan.name)
+		else if (plan.kind === 'get') await this.download(plan)
+	}
+
+	private async download(plan: Extract<OfferPlan, { kind: 'get' }>): Promise<void> {
+		const get = this.bridge?.getDecisionModel
+		if (!get) return
+		const id = plan.model.id
+		this.downloading = id
+		this.set({ kind: 'working', text: downloadLine(plan.model.label) })
+		this.stopListening = this.bridge?.onEvent?.((event) => {
+			if (event.kind !== 'decision-progress' || event.id !== id) return
+			this.set({
+				kind: 'working',
+				text: downloadLine(plan.model.label, {
+					percent: event.percent,
+					completedBytes: event.completedBytes,
+					totalBytes: event.totalBytes,
+				}),
+			})
+		})
+		try {
+			const result = await get({ id, url: plan.url, confirmed: true })
+			if (!this.live) return
+			if (result.cancelled) {
+				this.set({ kind: 'hidden' })
+				return
+			}
+			if (!result.ok || !result.name) {
+				this.set({
+					kind: 'done',
+					ok: false,
+					text: `${result.text} Nothing was saved, and computer use works as before.`,
+				})
+				return
+			}
+			this.downloading = undefined
+			await this.connect(plan.model.label, plan.url, result.name)
+		} catch (failure) {
+			this.set({
+				kind: 'done',
+				ok: false,
+				text: `${plainErrorText(failure, 'download the model')} Nothing was saved, and computer use works as before.`,
+			})
+		} finally {
+			this.downloading = undefined
+			this.stopListening?.()
+			this.stopListening = undefined
+		}
+	}
+
+	/** Save the connection, then ask the model one cheap question and say how it went. */
+	private async connect(label: string, url: string, name: string): Promise<void> {
+		this.set({ kind: 'working', text: `Connecting ${label} and testing it…` })
+		try {
+			await this.bridge?.changeDecisionModel?.({ place: 'local', url, model: name })
+			let test: DecisionModelTestResult | undefined
+			try {
+				// A model loads on its first question: that step has its own long wait.
+				const loaded = await this.bridge?.testDecisionModel?.({ warm: true })
+				test = loaded && !loaded.ok ? loaded : await this.bridge?.testDecisionModel?.()
+			} catch (failure) {
+				test = { ok: false, uncalibrated: false, text: plainErrorText(failure, 'run the test') }
+			}
+			if (!this.live) return
+			const line = resultLine(
+				label,
+				test ?? { ok: false, uncalibrated: false, text: 'The test gave no answer.' },
+			)
+			this.set({ kind: 'done', ok: line.ok, text: line.text })
+		} catch (failure) {
+			this.set({
+				kind: 'done',
+				ok: false,
+				text: `${plainErrorText(failure, 'save the decision model')} Computer use works as before.`,
+			})
+		}
+	}
+
+	cancel = async (): Promise<void> => {
+		const id = this.downloading
+		if (!id) return
+		this.downloading = undefined
+		await this.bridge?.cancelDecisionModelGet?.(id)?.catch?.(() => {})
+	}
+
+	/** The result is read; the card goes. */
+	dismissDone = (): void => this.set({ kind: 'hidden' })
+}

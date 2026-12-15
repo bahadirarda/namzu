@@ -128,6 +128,8 @@ import { ComputerInputRetiredError, computerSurfaceOwnsFocus } from './computer-
 import { ComputerInputQueue, computerInputOwnerMatches } from './computer-input-queue.js'
 import { ComputerKeyboardOwners } from './computer-keyboard-owner.js'
 import { createComputerReadScheduler } from './computer-read-pace.js'
+import { ComputerUseDecisionOfferCard } from './computer-use-decision-offer-card.js'
+import { computerUsedIn } from './computer-use-decision-offer-model.js'
 import { computerWorkspaceIds } from './computer-workspace-toolbar.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import type { ContextPanelSource } from './context-panel.js'
@@ -462,6 +464,7 @@ import { useArchivedConversations } from './use-archived-conversations.js'
 import { useArchivedProjects } from './use-archived-projects.js'
 import { useAttachments } from './use-attachments.js'
 import { useClock } from './use-clock.js'
+import { useComputerUseDecisionOffer } from './use-computer-use-decision-offer.js'
 import { useConversationSearch } from './use-conversation-search.js'
 import { useDesktopInfo, useDesktopSettings, useUpdateInfo } from './use-desktop-settings.js'
 import { useDraftSettings } from './use-draft-settings.js'
@@ -1513,6 +1516,16 @@ export function App({
 		return rows
 	}, [backgroundAgents])
 	const workingNow = agentEngine === sessionId ? workingAgents(backgroundAgents) : []
+	// The first computer-use step with no decision model: offer, once, to set up a faster one.
+	const decisionOffer = useComputerUseDecisionOffer(api, computerUsedIn(thread), thread.running)
+	const decisionOfferCard =
+		decisionOffer.stage.kind === 'hidden' ? undefined : (
+			<ComputerUseDecisionOfferCard
+				stage={decisionOffer.stage}
+				controller={decisionOffer.controller}
+				onOpenSettings={() => openSettingsRef.current('models')}
+			/>
+		)
 	const subagentChip =
 		workingNow.length > 0 ? (
 			<SubagentChip
@@ -11251,8 +11264,9 @@ export function App({
 										: undefined
 								}
 								topSlot={
-									subagentChip || recording.review ? (
+									subagentChip || recording.review || decisionOfferCard ? (
 										<>
+											{decisionOfferCard}
 											{subagentChip}
 											{recording.review ? (
 												<RecordingReview

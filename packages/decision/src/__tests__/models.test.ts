@@ -63,6 +63,52 @@ describe('what suits a machine', () => {
 	})
 })
 
+describe('what suits a machine: memory, disk, Apple silicon', () => {
+	it('an Apple silicon Mac with 16 GB or more: Kev 4B, said as expected, not measured', () => {
+		const rec = recommendLocalModels({
+			appleSiliconGb: 16,
+			ramGb: 16,
+			freeDiskGb: 100,
+			runtimes: [],
+		})
+		expect(rec.ids).toEqual(['kev-4b'])
+		expect(rec.apiAdvised).toBe(false)
+		expect(rec.headline).toContain('not been measured on a Mac')
+	})
+
+	it('an Apple silicon Mac with 8 GB is treated as having no usable card', () => {
+		const rec = recommendLocalModels({ appleSiliconGb: 8, ramGb: 8, runtimes: [] })
+		expect(rec.noLocal).toBe(true)
+	})
+
+	it('a card with 8 GB but under 6 GB of free disk: nothing to download, the API', () => {
+		const rec = recommendLocalModels({ gpuGb: 12, ramGb: 32, freeDiskGb: 4, runtimes: ['ollama'] })
+		expect(rec.ids).toEqual([])
+		expect(rec.noLocal).toBe(true)
+		expect(rec.apiAdvised).toBe(true)
+		expect(rec.headline).toContain('4 GB of free disk')
+	})
+
+	it('under 8 GB of memory: nothing to download, even with a big card', () => {
+		const rec = recommendLocalModels({ gpuGb: 24, ramGb: 6, runtimes: [] })
+		expect(rec.noLocal).toBe(true)
+		expect(rec.headline).toContain('6 GB of memory')
+	})
+
+	it('no card and 8 GB of memory: no local model; with 16 GB: the small one for clicks', () => {
+		expect(recommendLocalModels({ ramGb: 8, freeDiskGb: 50, runtimes: [] }).noLocal).toBe(true)
+		const rec = recommendLocalModels({ ramGb: 16, freeDiskGb: 50, otherGpu: true, runtimes: [] })
+		expect(rec.ids).toEqual(['kev-0.8b'])
+		expect(rec.apiAdvised).toBe(true)
+		expect(rec.noLocal).toBeUndefined()
+	})
+
+	it('an unknown memory or disk never blocks a model', () => {
+		expect(recommendLocalModels({ gpuGb: 24, runtimes: [] }).ids[0]).toBe('kev-4b')
+		expect(recommendLocalModels({ runtimes: [] }).ids).toEqual(['kev-0.8b'])
+	})
+})
+
 describe('the command for a server Namzu does not download for', () => {
 	it('gives llama.cpp and LM Studio their own command, and none for a model with no GGUF', () => {
 		const kev = findCuratedDecisionModel('kev-4b')

@@ -49,6 +49,8 @@ const ANSWER = {
 	switchedOff: false,
 	local: {
 		gpuGb: 12,
+		machine: 'GeForce RTX 3060, 12 GB · 32 GB memory',
+		noLocal: false,
 		headline: 'An NVIDIA graphics card with 12 GB was found.',
 		apiAdvised: false,
 		servers: [{ runtime: 'ollama', label: 'Ollama', url: 'http://127.0.0.1:11434', models: [] }],
@@ -86,6 +88,8 @@ it('offers a model on this computer only when the engine declares it can downloa
 	const view = await withLocal.owner.decisionModel()
 	expect(view?.local?.models.map((model) => model.id)).toEqual(['kev-4b'])
 	expect(view?.local?.models[0]?.recommended).toBe(true)
+	expect(view?.local?.machine).toBe('GeForce RTX 3060, 12 GB · 32 GB memory')
+	expect(view?.local?.noLocal).toBe(false)
 })
 
 it('refuses to download without the person’s yes and sends only what it was given', async () => {
@@ -199,4 +203,32 @@ it('asks the engine to stop a download that is still running when the app closes
 		(request) => request.method === 'namzu/decision/get_cancel',
 	)
 	expect(asked.map((request) => request.params)).toEqual([{ id: 'kev-4b' }])
+})
+
+it('asks the engine whether the offer at the first computer-use step is due, only when it lists it', async () => {
+	const none = await setup({ FIXTURE_DECISION: JSON.stringify(ANSWER) })
+	expect(await none.owner.decisionOffer()).toBeNull()
+	const due = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_OFFER: 'due',
+	})
+	expect(await due.owner.decisionOffer()).toEqual({ due: true })
+	const quiet = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_OFFER: 'quiet',
+	})
+	expect(await quiet.owner.decisionOffer()).toEqual({ due: false })
+})
+
+it('sends only later or never as the answer to the offer', async () => {
+	const { owner, requests } = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_OFFER: 'due',
+	})
+	await expect(owner.answerDecisionOffer('yes')).rejects.toThrow('Invalid answer.')
+	await owner.answerDecisionOffer('never')
+	const asked = (await requests()).filter(
+		(request) => request.method === 'namzu/decision/offer_answer',
+	)
+	expect(asked.map((request) => request.params)).toEqual([{ answer: 'never' }])
 })

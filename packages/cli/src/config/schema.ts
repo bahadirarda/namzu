@@ -622,6 +622,12 @@ export interface ComputerUseConfig {
 	 */
 	readonly suggestFastModel?: boolean
 	/**
+	 * Offer, once, to check this computer and set up a small decision model on it, the first time
+	 * computer use runs with no decision model connected. Default `true`. A project file can only
+	 * turn it off.
+	 */
+	readonly offerLocalDecision?: boolean
+	/**
 	 * Offer the computer tools (screen, mouse, keyboard on this computer) in the
 	 * terminal app and in Desktop conversations that use this computer. Default
 	 * `false`: nothing in a conversation can reach the screen until a person

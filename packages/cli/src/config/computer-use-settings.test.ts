@@ -385,3 +385,32 @@ describe('computerUse.model and computerUse.suggestFastModel', () => {
 		expect(() => load(layout({ user: { computerUse: { suggestFastModel: 'yes' } } }))).toThrow()
 	})
 })
+
+describe('computerUse.offerLocalDecision', () => {
+	it('is absent when no file says anything, which reads as on', () => {
+		expect(load(layout({})).computerUse?.offerLocalDecision).toBeUndefined()
+	})
+
+	it('is switched off by the user file, and a project file can only switch it off, not on', () => {
+		expect(
+			load(layout({ user: { computerUse: { offerLocalDecision: false } } })).computerUse
+				?.offerLocalDecision,
+		).toBe(false)
+		expect(
+			load(layout({ project: { computerUse: { offerLocalDecision: false } } })).computerUse
+				?.offerLocalDecision,
+		).toBe(false)
+		expect(
+			load(
+				layout({
+					user: { computerUse: { offerLocalDecision: false } },
+					project: { computerUse: { offerLocalDecision: true } },
+				}),
+			).computerUse?.offerLocalDecision,
+		).toBe(false)
+	})
+
+	it('rejects a value that is not true or false', () => {
+		expect(() => load(layout({ user: { computerUse: { offerLocalDecision: 'yes' } } }))).toThrow()
+	})
+})

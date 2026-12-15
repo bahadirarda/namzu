@@ -3303,6 +3303,8 @@ function register(): void {
 	handle('decisionModel', () => operator.decisionModel())
 	handle('changeDecisionModel', (change: unknown) => operator.changeDecisionModel(change))
 	handle('testDecisionModel', (request: unknown) => operator.testDecisionModel(request))
+	handle('decisionOffer', () => operator.decisionOffer())
+	handle('answerDecisionOffer', (answer: unknown) => operator.answerDecisionOffer(answer))
 	handle('cancelDecisionModelGet', (id: unknown) => operator.cancelDecisionModelGet(id))
 	handle('getDecisionModel', (request: unknown) => operator.getDecisionModel(request))
 	handle('standingInstructions', () => operator.standingInstructions())
