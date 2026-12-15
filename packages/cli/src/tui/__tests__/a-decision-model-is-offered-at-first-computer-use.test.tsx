@@ -191,6 +191,7 @@ const nvidia24: LocalSeams = {
 	machine: {
 		platform: 'linux',
 		arch: 'x64',
+		wsl: false,
 		totalMemory: () => 32 * GB,
 		threads: () => 24,
 		freeBytes: async () => 200 * GB,

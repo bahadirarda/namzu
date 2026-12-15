@@ -15,6 +15,16 @@ import { fakeAgentSession } from '../__fixtures__/agent-session.js'
 import type { AgentSession, AgentSessionOptions, SendOptions } from '../agent.js'
 import { type Screen, renderToScreen } from './support/screen.js'
 
+const GB = 1024 ** 3
+/** A roomy Linux computer; a test that needs another says so. */
+const MACHINE = {
+	platform: 'linux',
+	arch: 'x64',
+	wsl: false,
+	totalMemory: () => 32 * GB,
+	threads: () => 8,
+	freeBytes: async () => 200 * GB,
+}
 const OLD = 'gpt-5.6-sol'
 const NEXT = 'gpt-5.6-luna'
 const original: Preferences = {
@@ -184,6 +194,7 @@ async function open(
 	local?: {
 		fetch?: typeof fetch
 		run?: (c: string, a: readonly string[]) => Promise<string | undefined>
+		machine?: Record<string, unknown>
 	},
 ) {
 	const screen = await renderToScreen(
@@ -194,7 +205,13 @@ async function open(
 				env,
 				now: () => clock,
 				fetch: fakeServer,
-				...(local ? { local } : {}),
+				// Every fact about the computer is injected: nothing reads the host (memory, disk,
+				// processor, WSL, lspci, nvidia-smi, PowerShell), so the result is the same everywhere.
+				local: {
+					run: async () => undefined,
+					...local,
+					machine: { ...MACHINE, ...local?.machine },
+				} as never,
 			}}
 		/>,
 		{ cols, rows: 30 },
@@ -488,6 +505,23 @@ it('On this computer with no graphics card: says so and puts the API first', asy
 	await shows(screen, 'Through an API instead')
 	await press(screen, '\r')
 	await shows(screen, 'My own server (HTTP)')
+})
+
+it('On a hosted runner (15.6 GB memory, no card): the documented outcome, whatever the host is', async () => {
+	const screen = await open(
+		110,
+		'Type a message',
+		{},
+		{
+			fetch: fakeOllama([]),
+			run: gpu(undefined),
+			machine: { totalMemory: () => 15.6 * GB, threads: () => 4, freeBytes: async () => 80 * GB },
+		},
+	)
+	await chooseComputer(screen)
+	// 15.6 GB rounds to 16, the least a processor-only model needs.
+	await shows(screen, 'only the click choice gets faster')
+	await shows(screen, 'Through an API instead')
 })
 
 it('Off: saves nothing and is not asked again', async () => {
