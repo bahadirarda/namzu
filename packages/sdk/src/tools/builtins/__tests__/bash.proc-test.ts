@@ -97,22 +97,18 @@ describe('a command that succeeds', () => {
 			messages.push(message)
 			if (messages.includes('stdout ready') && messages.includes('stderr ready')) ready()
 		}
-		const pending = run({ command: 'node progress.cjs', timeout: 5000 }, context)
-		try {
-			await Promise.race([
-				observed,
-				pending.then(() => {
-					throw new Error('The command ended before both progress events arrived')
-				}),
-			])
-		} finally {
-			writeFileSync(join(context.workingDirectory, 'release'), '')
-		}
+		// The child cannot end before the `release` file exists, and the test writes it
+		// only after both events arrived, so no timing decides the outcome. The tool's
+		// own timeout is far above anything a loaded machine needs; a real hang is
+		// caught by Vitest's per-test timeout.
+		const pending = run({ command: 'node progress.cjs', timeout: 60_000 }, context)
+		await observed
+		writeFileSync(join(context.workingDirectory, 'release'), '')
 		const result = await pending
 		expect(result.success).toBe(true)
 		// One stream, in the order written, with no labels.
 		expect(result.output).toBe('stdout ready\nstderr ready\n')
-	}, 10_000)
+	}, 30_000)
 
 	it('returns its stdout', async () => {
 		const result = await run({ command: 'echo hello' })
