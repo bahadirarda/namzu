@@ -26,6 +26,33 @@ const capture: Message = {
 }
 
 describe('multimodal token estimates', () => {
+	it('prices a JPEG by its own dimensions, like the PNG of the same size', () => {
+		const png = Buffer.from('89504e470d0a1a0a0000000d494844520000000000000000', 'hex')
+		png.writeUInt32BE(1024, 16)
+		png.writeUInt32BE(1024, 20)
+		// SOI, a quantisation table, then a baseline frame header: height 1024, width 1024.
+		const jpeg = Buffer.concat([
+			Buffer.from('ffd8', 'hex'),
+			Buffer.from('ffdb0043', 'hex'),
+			Buffer.alloc(65),
+			Buffer.from('ffc0001108040004000103011100021101031101', 'hex'),
+		])
+		const asJpeg = (data: Buffer): ToolMessage => ({
+			role: 'tool',
+			toolCallId: 'frame',
+			content: [{ type: 'image', mediaType: 'image/jpeg', data: data.toString('base64') }],
+		})
+		for (const model of ['claude-sonnet-4-6', 'gpt-5.4']) {
+			expect(estimateMessageTokensForModel(asJpeg(jpeg), model), model).toBe(
+				estimateMessageTokensForModel(screenshot(png.toString('base64')), model),
+			)
+		}
+		// A JPEG whose header cannot be read keeps the model allowance.
+		expect(estimateMessageTokensForModel(asJpeg(Buffer.from('ffd8ffe0', 'hex')), 'gpt-5.4')).toBe(
+			3000,
+		)
+	})
+
 	it('prices the same PNG dimensions by the serving model family', () => {
 		const header = Buffer.from('89504e470d0a1a0a0000000d494844520000000000000000', 'hex')
 		header.writeUInt32BE(1024, 16)

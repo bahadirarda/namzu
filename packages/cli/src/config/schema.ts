@@ -604,6 +604,12 @@ export interface ComputerUseConfig {
 	 */
 	readonly screenSignal?: boolean
 	/**
+	 * Send the model screenshots as JPEG (quality 80) when that is smaller than the PNG, instead
+	 * of always lossless PNG. Default `true`: pages with images and gradients shrink by half or
+	 * more, flat windows stay PNG, and text stays readable. `false` always sends PNG.
+	 */
+	readonly smallScreenshots?: boolean
+	/**
 	 * Offer the computer tools (screen, mouse, keyboard on this computer) in the
 	 * terminal app and in Desktop conversations that use this computer. Default
 	 * `false`: nothing in a conversation can reach the screen until a person

@@ -137,6 +137,11 @@ vi.mock('../../integrations/decision/routing.js', async (importOriginal) => {
 	}
 })
 
+// The options each computer-use tool was built with, newest last.
+const computerTools = vi.hoisted(() => ({
+	options: [] as Array<{ screenshotFormat?: () => 'png' | 'jpeg' }>,
+}))
+
 let queryToolNames: readonly string[] = []
 let queryTools: readonly LLMToolSchema[] = []
 let enforcedToolNames: readonly string[] = []
@@ -145,6 +150,14 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
 	return {
 		...actual,
+		// A stand-in tool factory: records the options and builds the real tool.
+		createComputerUseTool: (
+			host: Parameters<typeof actual.createComputerUseTool>[0],
+			options: Parameters<typeof actual.createComputerUseTool>[1],
+		) => {
+			computerTools.options.push((options ?? {}) as never)
+			return actual.createComputerUseTool(host, options)
+		},
 		query: (params: { toolsets: readonly Toolset[]; systemPrompt?: string }) => {
 			querySystemPrompt = params.systemPrompt ?? ''
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
@@ -193,6 +206,7 @@ beforeEach(() => {
 	queryTools = []
 	enforcedToolNames = []
 	querySystemPrompt = ''
+	computerTools.options.length = 0
 	desktop.failInitialize = false
 	desktop.noControl = false
 	desktop.browserUnavailableReason = undefined
@@ -548,6 +562,30 @@ describe('computer use session reachability', () => {
 
 		expect(desktop.initialize).not.toHaveBeenCalled()
 		expect(session.toolNames()).not.toContain('computer_use')
+	})
+})
+
+describe('the picture format the session gives the computer tool', () => {
+	async function formatFor(read: (() => boolean) | undefined): Promise<'png' | 'jpeg' | undefined> {
+		const { createAgentSession } = await import('../agent.js')
+		const session = await createAgentSession(prefs, detected, {
+			toolLoading: 'eager',
+			cwd: workDir,
+			enableComputerUse: true,
+			...(read ? { readComputerSmallScreenshots: read } : {}),
+		})
+		open.push(session)
+		return computerTools.options.at(-1)?.screenshotFormat?.()
+	}
+
+	it('asks for JPEG by default and while the setting is on, PNG when it is off', async () => {
+		expect(await formatFor(undefined)).toBe('jpeg')
+		expect(await formatFor(() => true)).toBe('jpeg')
+		let on = false
+		expect(await formatFor(() => on)).toBe('png')
+		// The function is read at every capture, so a change applies to the next picture.
+		on = true
+		expect(computerTools.options.at(-1)?.screenshotFormat?.()).toBe('jpeg')
 	})
 })
 

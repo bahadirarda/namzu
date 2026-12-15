@@ -457,10 +457,22 @@ export type HostCapabilityOptions = Pick<
 	| 'readBrowserWindows'
 	| 'readForegroundPolicy'
 	| 'readComputerUseTimings'
+	| 'readComputerSmallScreenshots'
 	| 'readComputerScreenSignal'
 	| 'readComputerTrail'
 	| 'readImageGenerationEnabled'
 >
+
+/**
+ * The picture format a host asks the computer tool for: JPEG (when it is smaller) while
+ * `computerUse.smallScreenshots` is on, which it is unless a setting says otherwise, PNG when
+ * it is off. The SDK itself defaults to PNG, so this is where the smaller pictures come from.
+ */
+export function computerScreenshotFormat(
+	options: Pick<HostCapabilityOptions, 'readComputerSmallScreenshots'>,
+): 'png' | 'jpeg' {
+	return options.readComputerSmallScreenshots?.() === false ? 'png' : 'jpeg'
+}
 
 /**
  * The capabilities the person's settings turn on, for any host: one start-up path, where a host
@@ -488,6 +500,7 @@ export function capabilityOptionsFromConfig(
 		computerUseSwitch: () => computerUseEnabled(read()),
 		readComputerUseTimings: () => read().computerUse?.timings !== false,
 		readComputerScreenSignal: () => read().computerUse?.screenSignal !== false,
+		readComputerSmallScreenshots: () => read().computerUse?.smallScreenshots !== false,
 		readComputerTrail: () => read().computerUse?.trail ?? 'text',
 		...(host.canAsk && host.hasScreenOwner ? {} : { computerUseUnattended: true }),
 		...(config.computerUse?.deniedApps?.length

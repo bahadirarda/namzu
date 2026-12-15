@@ -412,3 +412,12 @@ describe('where each setting sits', () => {
 		for (const entry of SETTING_DESCRIPTORS) expect(entry.group, entry.path).toBeDefined()
 	})
 })
+
+describe('the smaller screenshots setting', () => {
+	it('says what is sent to the model and what turning it off does', () => {
+		const descriptor = SETTING_DESCRIPTORS.find((d) => d.path === 'computerUse.smallScreenshots')
+		expect(descriptor?.description).toBe(
+			'Send the model compressed screenshots when that makes them smaller, so each step uploads less and text stays readable. Turn it off to always send full-quality pictures.',
+		)
+	})
+})

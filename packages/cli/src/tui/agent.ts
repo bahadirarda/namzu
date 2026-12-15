@@ -318,6 +318,7 @@ import type {
 	WebConfig,
 	WorkflowCliConfig,
 } from '../config/schema.js'
+import { computerScreenshotFormat } from '../config/session-options.js'
 import {
 	type ToolResultScreenConfig,
 	configuredPassthroughTools,
@@ -3517,6 +3518,15 @@ export interface AgentSessionOptions {
 	 * model is given.
 	 */
 	readonly readComputerUseTimings?: () => boolean
+	/**
+	 * Tool names to list in the first request even though tools outside the usual set wait behind
+	 * `search_tools`. A host that already knows the run is about one tool (a headless run started
+	 * with `--browser`) names it here, so the model does not spend a request finding it. A name
+	 * that is not mounted costs nothing.
+	 */
+	readonly eagerTools?: readonly string[]
+	/** The live value of `computerUse.smallScreenshots` (JPEG pictures for the model). Absent means on. */
+	readonly readComputerSmallScreenshots?: () => boolean
 	/** The live value of `computerUse.screenSignal` (the glow along the screen edge). Absent means on. */
 	readonly readComputerScreenSignal?: () => boolean
 	/**
@@ -4796,6 +4806,7 @@ export async function createAgentSession(
 				computerUseTool = createComputerUseTool(candidate, {
 					screenshotLimits: () => screenshotLimitsForModel(turnModel),
 					timings: () => options.readComputerUseTimings?.() !== false,
+					screenshotFormat: () => computerScreenshotFormat(options),
 					onTiming: async (record, context) => {
 						if (backend && !publishedSessions.has(context.sessionId) && options.onComputerBackend) {
 							publishedSessions.add(context.sessionId)
@@ -6711,6 +6722,7 @@ export async function createAgentSession(
 		}),
 		...(monitorListed ? ['monitor'] : []),
 		...overviewToolNames,
+		...(options.eagerTools ?? []),
 	]
 	const sessionToolsetsWith = (eager: readonly string[]): readonly Toolset[] =>
 		toolsets.flatMap((ts) => {
@@ -7342,6 +7354,7 @@ export async function createAgentSession(
 						filePlacementGuidance,
 						conversationSessions: options.conversationSessions,
 						toolLoading: resolveToolLoading(options.toolLoading),
+						eagerTools: options.eagerTools,
 						anyToolDeferred: anyDeferred(sessionToolsets),
 						closingSummary: options.closingSummary,
 						outputStyle: options.outputStyle,
@@ -8989,6 +9002,7 @@ export async function createAgentSession(
 									filePlacementGuidance,
 									conversationSessions: options.conversationSessions,
 									toolLoading: resolveToolLoading(options.toolLoading),
+									eagerTools: options.eagerTools,
 									anyToolDeferred: anyDeferred(runToolsets),
 									closingSummary: options.closingSummary,
 									outputStyle: options.outputStyle,

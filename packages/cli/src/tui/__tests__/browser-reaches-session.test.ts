@@ -151,10 +151,14 @@ const detected = [
 	},
 ] as unknown as DetectedProvider[]
 
-async function createSession(withBrowser: boolean) {
+async function createSession(
+	withBrowser: boolean,
+	extra: { toolLoading?: 'eager' | 'deferred'; eagerTools?: readonly string[] } = {},
+) {
 	const { createAgentSession } = await import('../agent.js')
 	const session = await createAgentSession(prefs, detected, {
-		toolLoading: 'eager',
+		toolLoading: extra.toolLoading ?? 'eager',
+		...(extra.eagerTools ? { eagerTools: extra.eagerTools } : {}),
 		cwd: workDir,
 		...(withBrowser
 			? {
@@ -218,6 +222,47 @@ describe('browser session reachability', () => {
 	})
 })
 
+describe('the first request of a browser run', () => {
+	const ask = async (session: Awaited<ReturnType<typeof createSession>>) => {
+		for await (const _ of session.send([{ role: 'user', content: 'browse' } as never])) {
+			// drain into the mocked kernel boundary
+		}
+	}
+
+	it('carries the browser tools when the run names them, with the other tools still deferred', async () => {
+		const session = await createSession(true, {
+			toolLoading: 'deferred',
+			eagerTools: ['browser', 'browser_act'],
+		})
+		await ask(session)
+		expect(queryToolNames).toEqual(expect.arrayContaining(['browser', 'browser_act']))
+		expect(queryToolNames).not.toContain('delete_memory')
+	})
+
+	it('leaves them behind search_tools when nothing names them', async () => {
+		const session = await createSession(true, { toolLoading: 'deferred' })
+		await ask(session)
+		expect(queryToolNames).not.toContain('browser')
+		expect(queryToolNames).not.toContain('browser_act')
+	})
+
+	it('is what a --browser run builds into its session options, and only then', async () => {
+		const { browserSessionOptions, headlessBrowser } = await import(
+			'../../commands/exec-browser.js'
+		)
+		const rules = [] as never[]
+		const run = headlessBrowser({}, rules, undefined)
+		const withFlag = browserSessionOptions(run, rules)
+		expect(withFlag.eagerTools).toEqual(['browser', 'browser_act'])
+		expect(withFlag.browser).toBe(run.browser)
+		expect(withFlag.rules).toBe(run.rules)
+		const without = browserSessionOptions(undefined, rules)
+		expect(without).toEqual({ rules })
+		expect(without).not.toHaveProperty('eagerTools')
+		expect(without).not.toHaveProperty('browser')
+	})
+})
+
 describe('headless surfaces never ask for the browser', () => {
 	// exec, exec --json and drain build their own session options. A signed-in
 	// browser with nobody at the window is exactly what they must not get from
@@ -236,9 +281,9 @@ describe('headless surfaces never ask for the browser', () => {
 			const text = readFileSync(new URL(file, import.meta.url), 'utf8')
 			expect(text).not.toMatch(/createBrowserControl|createBrowserTools/)
 			expect(text).toMatch(/flags\.browser && !ctx\.bare\s*\?\s*headlessBrowser\(/)
-			const named = text.match(/\bbrowser\s*:/g) ?? []
-			expect(named).toHaveLength(1)
-			expect(text).toMatch(/\.\.\.\(browserRun \? \{ browser: browserRun\.browser \} : \{\}\)/)
+			// Its session options come only through the helper the behaviour test above exercises.
+			expect(text).toMatch(/\.\.\.browserSessionOptions\(browserRun, permissions\.rules\)/)
+			expect(text).not.toMatch(/\bbrowser\s*:/)
 		},
 	)
 

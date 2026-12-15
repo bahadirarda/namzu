@@ -5249,6 +5249,7 @@ const COMPUTER_USE_KEYS = new Set([
 	'foreground',
 	'timings',
 	'screenSignal',
+	'smallScreenshots',
 	'trail',
 ])
 const TRAIL_RANK = { off: 0, text: 1, pictures: 2 } as const
@@ -5263,7 +5264,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			return invalidConfigValue(
 				context,
 				[key],
-				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings, screenSignal, trail)',
+				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings, screenSignal, smallScreenshots, trail)',
 			)
 		}
 	}
@@ -5272,6 +5273,8 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		return invalidConfigValue(context, ['timings'], 'must be true or false')
 	if (raw.screenSignal !== undefined && typeof raw.screenSignal !== 'boolean')
 		return invalidConfigValue(context, ['screenSignal'], 'must be true or false')
+	if (raw.smallScreenshots !== undefined && typeof raw.smallScreenshots !== 'boolean')
+		return invalidConfigValue(context, ['smallScreenshots'], 'must be true or false')
 	if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
 		return invalidConfigValue(context, ['enabled'], 'must be true or false')
 	if (raw.trail !== undefined && (typeof raw.trail !== 'string' || !(raw.trail in TRAIL_RANK)))
@@ -5307,6 +5310,9 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 		...(raw.enabled !== undefined ? { enabled: raw.enabled as boolean } : {}),
 		...(raw.timings !== undefined ? { timings: raw.timings as boolean } : {}),
 		...(raw.screenSignal !== undefined ? { screenSignal: raw.screenSignal as boolean } : {}),
+		...(raw.smallScreenshots !== undefined
+			? { smallScreenshots: raw.smallScreenshots as boolean }
+			: {}),
 		...(deniedApps !== undefined ? { deniedApps } : {}),
 		...(raw.trail !== undefined ? { trail: raw.trail as ComputerUseConfig['trail'] } : {}),
 		...(raw.browserWindows !== undefined
@@ -5350,6 +5356,7 @@ export function mergeComputerUseConfig(
 	for (const app of layer.deniedApps ?? [])
 		if (!denied.some((held) => held.toLowerCase() === app.toLowerCase())) denied.push(app)
 	const timings = layer.timings ?? below?.timings
+	const smallScreenshots = layer.smallScreenshots ?? below?.smallScreenshots
 	const screenSignal =
 		layer.screenSignal === false && isProjectSource(source)
 			? below?.screenSignal
@@ -5387,6 +5394,7 @@ export function mergeComputerUseConfig(
 		...(foreground !== undefined ? { foreground } : {}),
 		...(timings !== undefined ? { timings } : {}),
 		...(screenSignal !== undefined ? { screenSignal } : {}),
+		...(smallScreenshots !== undefined ? { smallScreenshots } : {}),
 	}
 }
 

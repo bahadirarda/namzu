@@ -165,6 +165,8 @@ export interface SessionPromptFacts {
 	/** See {@link SessionPromptInput.filePlacementGuidance}. */
 	readonly filePlacementGuidance?: string | undefined
 	readonly toolLoading?: 'eager' | 'deferred' | undefined
+	/** Tools the host lists in every request: a note that says they wait behind a search is left out for them. */
+	readonly eagerTools?: readonly string[] | undefined
 	/** True when any tool in the toolset this turn sends is deferred. */
 	readonly anyToolDeferred: boolean
 	readonly planPath?: string | undefined
@@ -207,7 +209,9 @@ export function sessionPromptInput(
 	return {
 		hostName: facts.hostName,
 		browserDesktopRouting: facts.browserDesktopRouting,
-		browserWebTask: withNote(facts.browserWebTask, BROWSER_DEFERRED_NOTE),
+		browserWebTask: facts.eagerTools?.includes('browser')
+			? facts.browserWebTask
+			: withNote(facts.browserWebTask, BROWSER_DEFERRED_NOTE),
 		palBlock: facts.palBlock,
 		environment: facts.environment,
 		delegationAvailable: toolOffered(AGENT_LAUNCH_TOOL),

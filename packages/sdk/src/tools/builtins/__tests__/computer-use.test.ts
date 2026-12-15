@@ -184,6 +184,7 @@ function textOf(result: ToolResult): string {
 function imageOf(result: ToolResult): { width: number; height: number } | undefined {
 	const image = blocks(result).find((block) => block.type === 'image')
 	if (!image || image.type !== 'image') return undefined
+	// These fixtures are flat colour, which a PNG packs smaller than a JPEG: the PNG is sent.
 	expect(image.mediaType).toBe('image/png')
 	const decoded = decode(Buffer.from(image.data, 'base64'))
 	return { width: decoded.width, height: decoded.height }
@@ -516,7 +517,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			expect(textOf(result)).toContain('Screenshot s2: 1280x800 pixels')
 			// The fake desktop never changes, so the click shows nothing.
 			expect(result.output).toBe(
-				'Click left at (10, 10): done\nNo visible change: the screen looks the same after the settle wait as in s1. The click may have landed without showing it, or it may have missed; check with a fresh look or a control by ref.\nScreenshot s2 (1280x800).',
+				'Click left at (10, 10): done\nThe screen did not change after this click.\nScreenshot s2 (1280x800).',
 			)
 			expect(result.workingState?.[0]?.text).toContain('screenshot s2')
 		})

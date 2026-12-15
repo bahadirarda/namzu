@@ -495,7 +495,7 @@ const fileOnly: SettingControl = { kind: 'file-only' }
  * so those keys reach the next conversation and never one that is already open. Every key not
  * traced to one of those readers defaults to `next-start`, the later and therefore safe claim.
  *
- * Three keys are read sooner than their prefix. `computerUse.timings` and `computerUse.trail` are read by the tool when it runs, and
+ * Four keys are read sooner than their prefix. `computerUse.timings`, `computerUse.smallScreenshots` and `computerUse.trail` are read by the tool when it runs, and
  * `computerUse.screenSignal` by the host when a run begins or waits.
  * `computerUse.enabled` is read at the top of every turn
  * (`tui/computer-use-live.ts`), so it applies from the next message. `computerUse.deniedApps` stays
@@ -506,6 +506,7 @@ export function appliesWhenFor(path: string): AppliesWhen {
 		path === 'computerUse.enabled' ||
 		path === 'computerUse.timings' ||
 		path === 'computerUse.screenSignal' ||
+		path === 'computerUse.smallScreenshots' ||
 		path === 'computerUse.trail'
 	)
 		return 'next-turn'
@@ -2493,6 +2494,18 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'Show how long computer use spent on input, observation and waiting.',
 		on,
 		{ group: 'computer-use', default: true },
+	),
+	d(
+		'computerUse.smallScreenshots',
+		'tools',
+		'Smaller screenshots',
+		'Send the model compressed screenshots when that makes them smaller, so each step uploads less and text stays readable. Turn it off to always send full-quality pictures.',
+		on,
+		{
+			group: 'computer-use',
+			keywords: ['screenshots', 'jpeg', 'png', 'image quality', 'computer use'],
+			default: true,
+		},
 	),
 	d(
 		'computerUse.screenSignal',

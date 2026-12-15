@@ -146,6 +146,14 @@ describe('the session system prompt', () => {
 		expect(eager).not.toContain('search_tools')
 	})
 
+	it('does not tell the model to search for the browser tools a run lists up front', () => {
+		const sections = { browserWebTask: BROWSER_WEB_TASK_GUIDANCE }
+		const named = fromFacts({ ...sections, eagerTools: ['browser', 'browser_act'] })
+		expect(named).not.toContain('The browser tools (browser, browser_act) are deferred')
+		expect(named).toContain('use web_fetch first')
+		expect(fromFacts(sections)).toContain('The browser tools (browser, browser_act) are deferred')
+	})
+
 	it('treats deferred tool loading as deferred even when no tool is marked', () => {
 		expect(fromFacts({ toolLoading: 'deferred', anyToolDeferred: false })).toContain(
 			DEFERRED_TOOL_GUIDANCE,
