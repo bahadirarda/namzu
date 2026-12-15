@@ -15,9 +15,17 @@ export {
 	type DecisionProvider,
 	type DecisionProviderConfig,
 	type HttpDecisionProviderConfig,
+	type LocalDecisionProviderConfig,
 } from './create.js'
 export { type AzureFoundryConfig, AzureFoundryDecisionModel } from './drivers/azure-foundry.js'
 export { type HttpDecisionConfig, HttpDecisionModel } from './drivers/http.js'
+export {
+	LOCAL_DEFAULT_TIMEOUT_MS,
+	LOCAL_UNCALIBRATED_P,
+	type LocalDecisionConfig,
+	LocalDecisionModel,
+	localChatUrl,
+} from './drivers/local.js'
 export {
 	forgetCriteriaForms,
 	readableServiceText,

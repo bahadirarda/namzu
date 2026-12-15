@@ -30,6 +30,9 @@ export const DECISION_OFFER_OPTIONS: readonly ChoicePickerOption[] = [
 	{ label: "Don't ask again", description: 'You can still connect one by hand in the config.' },
 ]
 
+/** The privacy line for a decision model that runs on this computer (the API copy is above). */
+export const DECISION_LOCAL_PRIVACY = 'Runs on this computer. Nothing leaves it.'
+
 export const DECISION_KIND_VALUES = ['openrouter', 'azure', 'http'] as const
 export const DECISION_KIND_OPTIONS: readonly ChoicePickerOption[] = [
 	{

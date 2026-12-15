@@ -1,6 +1,7 @@
 import type { DecisionModel } from './contract.js'
 import { AzureFoundryDecisionModel } from './drivers/azure-foundry.js'
 import { HttpDecisionModel } from './drivers/http.js'
+import { LocalDecisionModel } from './drivers/local.js'
 
 /**
  * Azure AI Foundry (hosted Microsoft-Decision-1). The host passes a `getToken`
@@ -28,7 +29,20 @@ export interface HttpDecisionProviderConfig {
 	fetch?: typeof fetch
 }
 
-export type DecisionProviderConfig = AzureDecisionProviderConfig | HttpDecisionProviderConfig
+/** A model running on this computer, behind a server that speaks `/v1/chat/completions`. */
+export interface LocalDecisionProviderConfig {
+	provider: 'local'
+	url: string
+	model: string
+	timeoutMs?: number
+	apiKey?: string
+	fetch?: typeof fetch
+}
+
+export type DecisionProviderConfig =
+	| AzureDecisionProviderConfig
+	| HttpDecisionProviderConfig
+	| LocalDecisionProviderConfig
 
 /** The provider keys a host may configure. Grows by one case per new driver. */
 export type DecisionProvider = DecisionProviderConfig['provider']
@@ -54,6 +68,14 @@ export function createDecisionModel(config: DecisionProviderConfig): DecisionMod
 				...(config.model ? { model: config.model } : {}),
 				...(config.apiKey ? { apiKey: config.apiKey } : {}),
 				...(config.headers ? { headers: config.headers } : {}),
+				...(config.fetch ? { fetch: config.fetch } : {}),
+			})
+		case 'local':
+			return new LocalDecisionModel({
+				url: config.url,
+				model: config.model,
+				...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+				...(config.apiKey ? { apiKey: config.apiKey } : {}),
 				...(config.fetch ? { fetch: config.fetch } : {}),
 			})
 		default: {

@@ -19,6 +19,11 @@ export interface DecisionRequestOptions {
 /** P(true), 0..1. */
 export interface YesNoDecision {
 	p: number
+	/**
+	 * Set to `false` by a driver whose `p` is a fixed stand-in rather than a measured probability
+	 * (a local server that returned no token probabilities). Absent means the usual: calibrated.
+	 */
+	calibrated?: boolean
 }
 
 export interface ChoiceDecision<T extends string> {
@@ -26,6 +31,8 @@ export interface ChoiceDecision<T extends string> {
 	probabilities: Record<T, number>
 	/** 1 minus the answer's normalised entropy: how peaked it is, not how often it is right. */
 	confidence?: number
+	/** `false` when the probabilities are a fixed stand-in; see {@link YesNoDecision.calibrated}. */
+	calibrated?: boolean
 }
 
 export interface ScoreDecision {
@@ -36,6 +43,8 @@ export interface ScoreDecision {
 	score?: number
 	/** 1 minus the answer's normalised entropy: how peaked it is, not how often it is right. */
 	confidence?: number
+	/** `false` when the probabilities are a fixed stand-in; see {@link YesNoDecision.calibrated}. */
+	calibrated?: boolean
 }
 
 export interface DecisionModel {

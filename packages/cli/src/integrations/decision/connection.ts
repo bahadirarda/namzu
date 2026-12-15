@@ -71,6 +71,13 @@ export type SavedConnection =
 			/** The variable the key is read from at call time; set when a key already lives in the environment. */
 			readonly apiKeyEnv?: string
 	  }
+	| {
+			readonly provider: 'local'
+			readonly url: string
+			readonly model: string
+			readonly timeoutMs?: number
+			readonly apiKeyEnv?: string
+	  }
 
 export interface ConnectionOptions {
 	/** The OS home (testing); the namzu home is resolved under it. */
@@ -104,6 +111,24 @@ export function readConnection(opts: ConnectionOptions = {}): SavedConnection | 
 				provider: 'http',
 				url: parsed.url,
 				...(typeof parsed.model === 'string' && parsed.model ? { model: parsed.model } : {}),
+				...(typeof parsed.apiKeyEnv === 'string' && parsed.apiKeyEnv
+					? { apiKeyEnv: parsed.apiKeyEnv }
+					: {}),
+			}
+		}
+		if (
+			parsed.provider === 'local' &&
+			typeof parsed.url === 'string' &&
+			typeof parsed.model === 'string' &&
+			parsed.model
+		) {
+			return {
+				provider: 'local',
+				url: parsed.url,
+				model: parsed.model,
+				...(typeof parsed.timeoutMs === 'number' && parsed.timeoutMs > 0
+					? { timeoutMs: parsed.timeoutMs }
+					: {}),
 				...(typeof parsed.apiKeyEnv === 'string' && parsed.apiKeyEnv
 					? { apiKeyEnv: parsed.apiKeyEnv }
 					: {}),

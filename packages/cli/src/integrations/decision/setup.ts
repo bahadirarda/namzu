@@ -14,7 +14,7 @@ import { OPENROUTER_DECISION_URL, sanitizeServiceText } from './openrouter.js'
 
 /** What the person gave the connect flow; the paste and the form steps fill it in. */
 export interface SetupDraft {
-	readonly kind: 'azure' | 'http' | 'openrouter'
+	readonly kind: 'azure' | 'http' | 'openrouter' | 'local'
 	readonly endpoint?: string
 	readonly key?: string
 	readonly deployment?: string
@@ -182,6 +182,11 @@ export function draftToConnection(draft: SetupDraft): SavedConnection | undefine
 				}
 			: undefined
 	}
+	if (draft.kind === 'local') {
+		return draft.url && draft.model
+			? { provider: 'local', url: draft.url, model: draft.model }
+			: undefined
+	}
 	return draft.url
 		? { provider: 'http', url: draft.url, ...(draft.model ? { model: draft.model } : {}) }
 		: undefined
@@ -209,6 +214,31 @@ export function saveConnection(draft: SetupDraft, opts: ConnectionOptions = {}):
 		...(opts.env ? { env: opts.env } : {}),
 	})
 	return { connection, configFile }
+}
+
+/** What a connection's questions reach: a server on this computer, or a service over the network. */
+export function decisionPrivacyNote(conn: SavedConnection): string {
+	if (conn.provider === 'local' && isThisComputer(conn.url)) {
+		return 'The decision model runs on this computer: nothing leaves it.'
+	}
+	return 'The decision model sees short excerpts of a turn, sent to the address you connected.'
+}
+
+/** Whether an address names this computer: a loopback address or `localhost`. */
+export function isThisComputer(address: string): boolean {
+	try {
+		const host = new URL(address.includes('://') ? address : `http://${address}`).hostname
+			.replace(/^\[|\]$/g, '')
+			.toLowerCase()
+		return (
+			host === 'localhost' ||
+			host.endsWith('.localhost') ||
+			host === '::1' ||
+			/^127(\.\d{1,3}){3}$/.test(host)
+		)
+	} catch {
+		return false
+	}
 }
 
 export function connectedNotice(result: ConnectionTestResult): string {

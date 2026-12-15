@@ -3266,7 +3266,27 @@ const CONFIG_READERS: ConfigReaders = {
 				...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
 			}
 		}
-		return invalidConfigValue(context, ['provider'], 'must be "azure" or "http"')
+		if (raw.provider === 'local') {
+			allow(['provider', 'url', 'model', 'timeoutMs', 'apiKeyEnv', 'points'], 'local')
+			const apiKeyEnv = optionalString('apiKeyEnv')
+			const timeoutMs = raw.timeoutMs
+			if (
+				timeoutMs !== undefined &&
+				!(typeof timeoutMs === 'number' && Number.isInteger(timeoutMs) && timeoutMs > 0)
+			) {
+				return invalidConfigValue(context, ['timeoutMs'], 'must be a positive whole number')
+			}
+			const points = readPoints()
+			return {
+				...(points !== undefined ? { points } : {}),
+				provider: 'local' as const,
+				url: requireString('url'),
+				model: requireString('model'),
+				...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}),
+				...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
+			}
+		}
+		return invalidConfigValue(context, ['provider'], 'must be "azure", "http" or "local"')
 	},
 	model: (v, context) => {
 		if (v === 'auto') return 'auto' as const

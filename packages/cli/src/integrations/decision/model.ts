@@ -72,6 +72,18 @@ export function buildDecisionProviderConfig(
 					}),
 		}
 	}
+	if (cfg.provider === 'local') {
+		const named = cfg.apiKeyEnv
+		const key = named ? env[named] : undefined
+		return {
+			provider: 'local',
+			url: cfg.url,
+			model: cfg.model,
+			...(cfg.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {}),
+			...(key ? { apiKey: key } : {}),
+			...fetchPart,
+		}
+	}
 	const named = cfg.apiKeyEnv
 	if (named) {
 		return {
