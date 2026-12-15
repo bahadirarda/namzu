@@ -91,7 +91,7 @@ test("offers a faster decision model at the first computer-use step", { timeout:
 			seed: (ctx) => {
 				writeFileSync(
 					join(ctx.home, "config.yaml"),
-					"network:\n  enabled: false\ncomputerUse:\n  enabled: true\n",
+					"network:\n  enabled: false\ncomputerUse:\n  enabled: true\n  suggestFastModel: false\n",
 				);
 				// A stand-in nvidia-smi: a 24 GB card, found first on PATH.
 				const bin = join(ctx.root, "bin");
