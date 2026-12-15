@@ -299,22 +299,40 @@ async function encodeJpeg(image: RgbaImage): Promise<Buffer> {
 }
 
 /**
- * The bytes of `image` in `format`. `jpeg` is the smaller of a JPEG at {@link JPEG_QUALITY} and
- * the PNG, and only when the PNG is over {@link JPEG_MIN_PNG_BYTES} and the picture has no real
- * alpha channel (JPEG would flatten it): a flat, already well-packed window can cost more as a
- * JPEG, and a picture that is larger than it was is never what a lighter format is for. `png`
- * (the capture's own, when the host's bytes already are the picture) is passed in to save
- * encoding it again.
+ * A JPEG at or under this share of the PNG's estimated size is clearly smaller: the PNG is not
+ * encoded to prove it.
+ */
+const JPEG_CLEARLY_SMALLER = 0.6
+/** What a PNG of a desktop capture costs, as a share of its raw RGB bytes, when it is not known. */
+const PNG_ESTIMATE_SHARE = 0.5
+/**
+ * A JPEG this small is of a flat picture, which a PNG packs about as small and cheaply: it is
+ * weighed against one.
+ */
+const JPEG_FLAT_BYTES = 24_000
+
+/**
+ * The bytes of `image` in `format`. `jpeg` is a JPEG at {@link JPEG_QUALITY}. The JPEG is encoded
+ * first, and the PNG only when it can win: a JPEG that is clearly smaller than a PNG of that
+ * picture would be (not a flat page's, and under {@link JPEG_CLEARLY_SMALLER} of the estimate) is sent without encoding the PNG at all, which is the dearest step of a capture. A
+ * flat, already well-packed window, a JPEG that is not clearly smaller, and a picture with a real
+ * alpha channel (JPEG would flatten it) get the lossless PNG when it is not larger. `png` (the
+ * capture's own, when the host's bytes already are the picture) is passed in to compare with
+ * without encoding it again.
  */
 async function encodeAs(
 	format: ScreenshotFormat,
 	image: RgbaImage,
 	png?: Buffer,
 ): Promise<Pick<FittedImage, 'data' | 'mediaType'>> {
-	const lossless = png ?? (await encodePng(image))
-	if (format === 'png' || lossless.length <= JPEG_MIN_PNG_BYTES || hasRealAlpha(image))
-		return { data: lossless, mediaType: 'image/png' }
+	if (format === 'png' || hasRealAlpha(image))
+		return { data: png ?? (await encodePng(image)), mediaType: 'image/png' }
+	if (png && png.length <= JPEG_MIN_PNG_BYTES) return { data: png, mediaType: 'image/png' }
 	const jpeg = await encodeJpeg(image)
+	const estimate = png ? png.length : image.width * image.height * 3 * PNG_ESTIMATE_SHARE
+	if (!png && jpeg.length > JPEG_FLAT_BYTES && jpeg.length <= estimate * JPEG_CLEARLY_SMALLER)
+		return { data: jpeg, mediaType: 'image/jpeg' }
+	const lossless = png ?? (await encodePng(image))
 	return jpeg.length < lossless.length
 		? { data: jpeg, mediaType: 'image/jpeg' }
 		: { data: lossless, mediaType: 'image/png' }
@@ -410,9 +428,28 @@ export async function regionsChanged(
 	after: Uint8Array,
 	centres: readonly { readonly x: number; readonly y: number }[],
 ): Promise<boolean> {
-	if (centres.length === 0) return false
+	return (await changeAround(before, after, centres)).near
+}
+
+/** Width the whole-picture comparison works at: a 4K capture is averaged down to about this. */
+export const WHOLE_COMPARE_WIDTH = 960
+const WHOLE_MIN_PIXELS = 6
+const WHOLE_MIN_SPAN = 2
+
+/**
+ * Where two captures of the same screen differ. `near` is {@link regionsChanged}. `anywhere` is
+ * whether a patch changed anywhere, compared on a copy averaged down to about
+ * {@link WHOLE_COMPARE_WIDTH} pixels wide, every pixel of it looked at: a status dot at the far
+ * corner of a 4K display is seen. It is only worked out when `near` is false. Each capture is
+ * decoded once. Pictures of different sizes count as changed.
+ */
+export async function changeAround(
+	before: Uint8Array,
+	after: Uint8Array,
+	centres: readonly { readonly x: number; readonly y: number }[],
+): Promise<{ readonly near: boolean; readonly anywhere: boolean }> {
 	const [a, b] = await Promise.all([decodeRgba(before), decodeRgba(after)])
-	if (a.width !== b.width || a.height !== b.height) return true
+	if (a.width !== b.width || a.height !== b.height) return { near: true, anywhere: true }
 	const width = Math.min(REGION_WIDTH, a.width)
 	const height = Math.min(REGION_HEIGHT, a.height)
 	for (const centre of centres) {
@@ -421,9 +458,44 @@ export async function regionsChanged(
 			0,
 			Math.min(a.height - height, Math.round(centre.y * a.height - height / 2)),
 		)
-		if (patchChanged(a, b, left, top, width, height)) return true
+		if (patchChanged(a, b, left, top, width, height)) return { near: true, anywhere: true }
 	}
-	return false
+	const factor = Math.max(1, Math.floor(a.width / WHOLE_COMPARE_WIDTH))
+	const small = (image: RgbaImage): RgbaImage => boxAverage(image, factor)
+	const sa = small(a)
+	const sb = small(b)
+	const anywhere = patchChanged(sa, sb, 0, 0, sa.width, sa.height, WHOLE_MIN_PIXELS, WHOLE_MIN_SPAN)
+	return { near: false, anywhere }
+}
+
+/** `image` with every `factor` x `factor` block replaced by its average, as a smaller RGBA picture. */
+function boxAverage(image: RgbaImage, factor: number): RgbaImage {
+	if (factor <= 1) return image
+	const width = Math.floor(image.width / factor)
+	const height = Math.floor(image.height / factor)
+	const data = new Uint8Array(width * height * 4)
+	const area = factor * factor
+	for (let y = 0; y < height; y += 1) {
+		for (let x = 0; x < width; x += 1) {
+			let r = 0
+			let g = 0
+			let b = 0
+			for (let dy = 0; dy < factor; dy += 1) {
+				let i = ((y * factor + dy) * image.width + x * factor) * 4
+				for (let dx = 0; dx < factor; dx += 1, i += 4) {
+					r += image.data[i] as number
+					g += image.data[i + 1] as number
+					b += image.data[i + 2] as number
+				}
+			}
+			const at = (y * width + x) * 4
+			data[at] = r / area
+			data[at + 1] = g / area
+			data[at + 2] = b / area
+			data[at + 3] = 255
+		}
+	}
+	return { width, height, data }
 }
 
 function patchChanged(
@@ -433,6 +505,8 @@ function patchChanged(
 	top: number,
 	width: number,
 	height: number,
+	minPixels: number = REGION_MIN_PIXELS,
+	minSpan: number = REGION_MIN_SPAN,
 ): boolean {
 	let count = 0
 	let minX = Number.POSITIVE_INFINITY
@@ -453,11 +527,7 @@ function patchChanged(
 			}
 		}
 	}
-	return (
-		count >= REGION_MIN_PIXELS &&
-		maxX - minX + 1 >= REGION_MIN_SPAN &&
-		maxY - minY + 1 >= REGION_MIN_SPAN
-	)
+	return count >= minPixels && maxX - minX + 1 >= minSpan && maxY - minY + 1 >= minSpan
 }
 
 async function resizeRgba(image: RgbaImage, target: ImageSize): Promise<RgbaImage> {
@@ -520,12 +590,14 @@ export async function fitPng(
 	const small = !isJpeg(data) && unchanged && data.length <= JPEG_MIN_PNG_BYTES
 	if (format === 'jpeg' && !small) {
 		try {
-			const resized = await resizeRgba(await decodeRgba(data), target)
+			const decoded = await decodeRgba(data)
+			const resized = await resizeRgba(decoded, target)
 			// The capture's own PNG stands in when nothing was resized: no second encode to compare.
 			const sameAsSource = !isJpeg(data) && unchanged
 			return {
 				...(await encodeAs('jpeg', resized, sameAsSource ? data : undefined)),
-				thumbnail: thumbnailOfRgba(resized),
+				// From the capture itself, as every other thumbnail is: before and after must be alike.
+				thumbnail: thumbnailOfRgba(decoded),
 				width: resized.width,
 				height: resized.height,
 				...sizes,

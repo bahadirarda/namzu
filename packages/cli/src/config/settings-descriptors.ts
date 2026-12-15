@@ -2499,7 +2499,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.smallScreenshots',
 		'tools',
 		'Smaller screenshots',
-		'Send Namzu compressed screenshots whenever that makes them smaller, so each step uploads less and text stays readable. Turn it off to always send full-quality pictures.',
+		'Send the model compressed screenshots when that makes them smaller, so each step uploads less and text stays readable. Turn it off to always send full-quality pictures.',
 		on,
 		{
 			group: 'computer-use',

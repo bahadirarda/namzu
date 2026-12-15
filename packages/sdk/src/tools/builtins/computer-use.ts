@@ -49,12 +49,12 @@ import {
 	STANDARD_SCREENSHOT_LIMITS,
 	type ScreenshotFormat,
 	type ScreenshotLimits,
+	changeAround,
 	compareThumbnails,
 	cropAndFitPng,
 	fitPng,
 	imageSize,
 	pngSize,
-	regionsChanged,
 	thumbnailOf,
 } from './computer-use-image.js'
 import { coerceWindowId, windowKey } from './computer-use-window-id.js'
@@ -2337,7 +2337,7 @@ export function createComputerUseTool(
 	> => {
 		const known = frameLook?.id === frame.id ? frameLook : undefined
 		if (known && Date.now() - known.at <= settings.localCheckRecentMs) {
-			known.thumbnail ??= await thumbnailOf(known.image.data)
+			known.thumbnail ??= await thumbnailOf(known.image.original ?? known.image.data)
 			return {
 				thumbnail: known.thumbnail,
 				source: 'frame',
@@ -3899,6 +3899,10 @@ export function createComputerUseTool(
 			)
 		}
 		let noVisibleChange = false
+		// Nothing changed near the action, but something did elsewhere on the screen.
+		let farChange = false
+		// The whole picture was compared at its own resolution and nothing moved anywhere.
+		let wholeChecked = false
 		if (sameScreen && shot !== undefined && frameBefore !== undefined) {
 			const moved = windowMoved(frameBefore, shot.frame)
 			// A "before" cut from another framing (another size of the same display or window) is not
@@ -3912,20 +3916,21 @@ export function createComputerUseTool(
 			} else if (beforeLook) {
 				try {
 					const started = performance.now()
-					const afterThumbnail = shot.image.thumbnail ?? (await thumbnailOf(shot.image.data))
+					// Both pictures are read from the captures themselves, not one from a resized copy.
+					const afterThumbnail =
+						shot.image.thumbnail ?? (await thumbnailOf(shot.image.original ?? shot.image.data))
 					const difference = compareThumbnails(beforeLook.thumbnail, afterThumbnail)
 					let same = difference.same && !moved
 					// The thumbnail cannot see one typed glyph on a large display: look at the area
 					// around the action at the capture's own resolution too.
 					const beforeBytes = beforeLook.original
 					const afterBytes = shot.image.original
-					if (
-						same &&
-						beforeBytes &&
-						afterBytes &&
-						(await regionsChanged(beforeBytes, afterBytes, aimPoints))
-					)
-						same = false
+					if (same && beforeBytes && afterBytes) {
+						const found = await changeAround(beforeBytes, afterBytes, aimPoints)
+						if (found.near) same = false
+						else if (found.anywhere) farChange = true
+						else wholeChecked = true
+					}
 					const ms = performance.now() - started
 					const store = timing.getStore()
 					if (store) {
@@ -3943,6 +3948,8 @@ export function createComputerUseTool(
 					// A comparison that cannot be made says nothing; the pictures speak for themselves.
 				}
 			} else {
+				// An exact fingerprint of the whole picture: nothing moved anywhere.
+				wholeChecked = true
 				noVisibleChange =
 					!moved &&
 					frameBefore.imageWidth === shot.frame.imageWidth &&
@@ -3964,10 +3971,17 @@ export function createComputerUseTool(
 					? 'double click'
 					: 'click'
 				: 'drag'
+		// Only a comparison of the whole picture at its own resolution may say the click missed: a
+		// change far from it (a status light in a corner) is not "nothing", and repeating the click
+		// would undo a toggle.
 		const noChangeLine = noVisibleChange
 			? aimed.length > 0
-				? `Nothing on the screen changed after this ${noun}. It may have missed its target, or the window may have nothing to show for it; read the window's controls or look again before repeating it.`
-				: 'The screen did not change.'
+				? wholeChecked
+					? `Nothing on the screen changed after this ${noun}. It may have missed its target, or the window may have nothing to show for it; read the window's controls or look again before repeating it.`
+					: 'Nothing changed near where you clicked.'
+				: farChange
+					? 'Nothing changed near where you scrolled.'
+					: 'The screen did not change.'
 			: undefined
 
 		const summary = (record: StepRecord, index: number): string => {

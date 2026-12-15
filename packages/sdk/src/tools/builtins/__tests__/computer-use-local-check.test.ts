@@ -1,5 +1,18 @@
 import { encode } from 'fast-png'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+// Counts every PNG encode, the test's own pictures included: a test reads the count around the call.
+const pngEncodes = vi.hoisted(() => ({ count: 0 }))
+vi.mock('fast-png', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fast-png')>()
+	return {
+		...actual,
+		encode: (...args: Parameters<typeof actual.encode>) => {
+			pngEncodes.count += 1
+			return actual.encode(...args)
+		},
+	}
+})
 import type { ComputerUseHost, WindowInfo } from '../../../types/computer-use/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import {
@@ -7,6 +20,7 @@ import {
 	STANDARD_SCREENSHOT_LIMITS,
 	THUMBNAIL_HEIGHT,
 	THUMBNAIL_WIDTH,
+	changeAround,
 	compareThumbnails,
 	fitPng,
 	regionsChanged,
@@ -645,4 +659,102 @@ describe('when JPEG is used', () => {
 		const sent = await fitPng(png, STANDARD_SCREENSHOT_LIMITS, 'jpeg')
 		expect(sent.mediaType).toBe('image/png')
 	})
+})
+
+describe('a change far from the click', () => {
+	const size: Size = { width: 3840, height: 2160, flat: true }
+	// A small soft patch in the far corner: a status light, too faint for a thumbnail cell.
+	const dot = { x: 3700, y: 80, width: 12, height: 12, shade: 150 }
+	const click = { type: 'mouse_click', at: { x: 700, y: 400 }, button: 'left' }
+
+	it('is not called a missed click, so nobody repeats it and flips a toggle back', async () => {
+		const { host, state } = makeHost(size)
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		state.look = { blocks: [dot] }
+		const text = textOf(await run(tool, click))
+		expect(text).toContain('Nothing changed near where you clicked.')
+		expect(text).not.toContain('may have missed')
+		expect(text).not.toContain('repeating')
+	}, 60_000)
+
+	it('still says the click may have missed when nothing changed anywhere', async () => {
+		const { host } = makeHost(size)
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		expect(textOf(await run(tool, click))).toContain('may have missed')
+	}, 60_000)
+
+	it('finds the far change on the whole picture and not a one-pixel blink', async () => {
+		const empty = picture({}, size)
+		const centre = { x: 0.2, y: 0.2 }
+		expect((await changeAround(empty, picture({ blocks: [dot] }, size), [centre])).anywhere).toBe(
+			true,
+		)
+		const blink = { x: 3700, y: 80, width: 1, height: 14, shade: 30 }
+		expect((await changeAround(empty, picture({ blocks: [blink] }, size), [centre])).anywhere).toBe(
+			false,
+		)
+	}, 60_000)
+})
+
+describe('the cost of a JPEG capture', () => {
+	it('does not encode a PNG of a picture the JPEG is clearly smaller than', async () => {
+		// A wallpaper-like gradient with a little grain: the PNG is dear to make and far bigger.
+		const [w, h] = [1920, 1080]
+		const data = new Uint8Array(w * h * 3)
+		let seed = 7
+		for (let y = 0; y < h; y += 1)
+			for (let x = 0; x < w; x += 1) {
+				seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
+				const base = 128 + 90 * Math.sin(x / 90) * Math.cos(y / 70)
+				const at = (y * w + x) * 3
+				data[at] = base + (seed % 5)
+				data[at + 1] = base * 0.8 + ((seed >> 4) % 5)
+				data[at + 2] = base * 0.6 + ((seed >> 8) % 5)
+			}
+		const source = Buffer.from(encode({ width: w, height: h, data, channels: 3, depth: 8 }))
+		const before = pngEncodes.count
+		const sent = await fitPng(source, STANDARD_SCREENSHOT_LIMITS, 'jpeg')
+		expect(sent.mediaType).toBe('image/jpeg')
+		// It was resized, so there is no PNG of it to compare with; none is made.
+		expect(sent.width).toBeLessThan(1920)
+		expect(pngEncodes.count - before).toBe(0)
+	}, 60_000)
+
+	it('encodes at most one PNG for a capture that has to be weighed against it', async () => {
+		const source = picture({}, { width: 1920, height: 1080, flat: true })
+		const before = pngEncodes.count
+		await fitPng(source, STANDARD_SCREENSHOT_LIMITS, 'jpeg')
+		expect(pngEncodes.count - before).toBeLessThanOrEqual(1)
+	}, 60_000)
+})
+
+describe('the picture a check starts from', () => {
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	it('is cut from the same kind of source as the one it is compared with, after a pause', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		// Grainy and larger than the model takes: the "after" is resized, the fresh "before" is not.
+		const grainy: Size = { width: 1920, height: 1080, noisy: true }
+		const { host, state } = makeHost(grainy)
+		const records: ComputerUseTimingRecord[] = []
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			screenshotFormat: 'jpeg',
+			onTiming: (record) => {
+				records.push(record)
+			},
+		})
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		vi.setSystemTime(Date.now() + 6_000)
+		const captures = state.captures
+		const result = await run(tool, { type: 'mouse_click', at: { x: 40, y: 40 }, button: 'left' })
+		expect(state.captures - captures).toBe(2)
+		expect(records.at(-1)?.checks?.[0]).toMatchObject({ before: 'fresh', unchanged: true })
+		expect(records.at(-1)?.checks?.[0]?.changedCells).toBe(0)
+		expect(textOf(result)).toContain(NOTHING)
+	}, 120_000)
 })
