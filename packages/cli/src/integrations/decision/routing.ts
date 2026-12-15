@@ -269,6 +269,8 @@ export async function routeModel(input: RouteInput, deps: RouteDeps = {}): Promi
 				timeoutMs,
 				input.signal,
 			)
+			// A stand-in probability is not a measurement: sizing a task by it would be a guess.
+			if (decision.calibrated === false) throw new RangeError('uncalibrated probabilities')
 			const { probabilities } = decision
 			if (!Array.isArray(probabilities) || probabilities.length !== ROUTING_SCORE_LEVELS.length) {
 				throw new RangeError('malformed probabilities')
@@ -304,6 +306,9 @@ export async function routeModel(input: RouteInput, deps: RouteDeps = {}): Promi
 				timeoutMs,
 				input.signal,
 			)
+			if (fastDecision?.calibrated === false || bigDecision?.calibrated === false) {
+				throw new RangeError('uncalibrated probabilities')
+			}
 			if (fastDecision) pFast = probability(fastDecision.p)
 			if (bigDecision) pBig = probability(bigDecision.p)
 		}

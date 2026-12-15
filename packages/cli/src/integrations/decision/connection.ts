@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
+import { normalizeDecisionAddress } from '@namzu/decision'
 import { renameResilientSync } from '@namzu/sdk'
 import {
 	DECISION_POINT_IDS,
@@ -75,6 +76,7 @@ export type SavedConnection =
 			readonly provider: 'local'
 			readonly url: string
 			readonly model: string
+			readonly wire?: 'auto' | 'decision' | 'chat'
 			readonly timeoutMs?: number
 			readonly apiKeyEnv?: string
 	  }
@@ -116,16 +118,18 @@ export function readConnection(opts: ConnectionOptions = {}): SavedConnection | 
 					: {}),
 			}
 		}
-		if (
-			parsed.provider === 'local' &&
-			typeof parsed.url === 'string' &&
-			typeof parsed.model === 'string' &&
-			parsed.model
-		) {
+		const localUrl =
+			parsed.provider === 'local' && typeof parsed.url === 'string'
+				? normalizeDecisionAddress(parsed.url)
+				: undefined
+		if (localUrl !== undefined && typeof parsed.model === 'string' && parsed.model) {
 			return {
 				provider: 'local',
-				url: parsed.url,
+				url: localUrl,
 				model: parsed.model,
+				...(parsed.wire === 'auto' || parsed.wire === 'decision' || parsed.wire === 'chat'
+					? { wire: parsed.wire }
+					: {}),
 				...(typeof parsed.timeoutMs === 'number' && parsed.timeoutMs > 0
 					? { timeoutMs: parsed.timeoutMs }
 					: {}),

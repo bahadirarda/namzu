@@ -40,6 +40,16 @@ function parseProbabilities(
 
 export type Question = Record<string, unknown>
 
+const MAX_SERVICE_TEXT = 300
+
+/** A service's own error text, on one line and cut short, so an error never carries a page of echo. */
+export function clipServiceText(text: string): string {
+	// A validator's issue list is read back later as JSON, so it is kept whole.
+	if (schemaIssues(text).length > 0) return text
+	const flat = text.replace(/\s+/gu, ' ').trim()
+	return flat.length > MAX_SERVICE_TEXT ? `${flat.slice(0, MAX_SERVICE_TEXT)}...` : flat
+}
+
 export interface DecisionPost {
 	/** Fully-qualified URL to POST to. */
 	url: string
@@ -74,7 +84,7 @@ export async function postDecision(post: DecisionPost): Promise<unknown> {
 		const issueBody = Array.isArray(json) || (isRecord(json) && Array.isArray(json.issues))
 		throw new DecisionError(
 			typeof err.message === 'string'
-				? err.message
+				? clipServiceText(err.message)
 				: issueBody
 					? JSON.stringify(json)
 					: `Decision request failed (${res.status})`,

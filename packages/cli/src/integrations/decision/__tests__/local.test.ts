@@ -5,10 +5,16 @@ import { describe, expect, it } from 'vitest'
 
 import { loadConfig } from '../../../config/load.js'
 import { DECISION_POINT_IDS } from '../../../config/schema.js'
+import { readConnection, writeConnection } from '../connection.js'
 import { buildDecisionProviderConfig, maybeCreateDecisionModel } from '../model.js'
 import { createPickAdvisor } from '../pick.js'
 import { type DecisionLogEntry, createDecisionPoints } from '../points.js'
-import { decisionPrivacyNote, draftToConnection, testDecisionConnection } from '../setup.js'
+import {
+	decisionPrivacyNote,
+	draftToConnection,
+	isThisComputer,
+	testDecisionConnection,
+} from '../setup.js'
 
 function load(user: string) {
 	const home = mkdtempSync(join(tmpdir(), 'namzu-home-'))
@@ -102,7 +108,7 @@ describe('a local decision model in the points', () => {
 		for (const point of ['notify', 'memory', 'skill'] as const) {
 			const s = server('{"answer":"yes"}', 'yes', { yes: 0.8, no: 0.2 })
 			const model = maybeCreateDecisionModel(
-				{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm' },
+				{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm', wire: 'chat' },
 				{},
 				{ fetch: s.f },
 			)
@@ -122,9 +128,9 @@ describe('a local decision model in the points', () => {
 	})
 
 	it('chooses a control for the pick advisor, by the description of each option', async () => {
-		const s = server('{"choice":2}', '2', { '2': 0.9, '1': 0.06, '3': 0.04 })
+		const s = server('{"choice":"B"}', 'B', { b: 0.9, a: 0.06, c: 0.04 })
 		const model = maybeCreateDecisionModel(
-			{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm' },
+			{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm', wire: 'chat' },
 			{},
 			{ fetch: s.f },
 		)
@@ -147,7 +153,7 @@ describe('a local decision model in the points', () => {
 			confidence: expect.closeTo(0.9, 5),
 		})
 		const prompt = s.bodies[0].messages.map((m: any) => m.content).join('\n')
-		expect(prompt).toContain('2. e2 Button "Cancel"')
+		expect(prompt).toContain('B. e2 Button "Cancel"')
 	})
 
 	it('falls back (no answer) when the local server is down', async () => {
@@ -219,5 +225,181 @@ describe('connecting a local decision model', () => {
 		expect(decisionPrivacyNote({ provider: 'http', url: 'http://127.0.0.1:1' })).not.toMatch(
 			/nothing leaves/iu,
 		)
+	})
+})
+
+/** What the decision wire answers, for a yes/no question and for a choice. */
+function wireServer(answer: unknown, status = 200) {
+	const calls: { url: string; body: any; init: RequestInit }[] = []
+	const f = (async (url: string, init: RequestInit) => {
+		calls.push({ url: String(url), body: JSON.parse(String(init.body)), init })
+		return new Response(JSON.stringify(status === 200 ? { answers: { q: answer } } : answer), {
+			status,
+		})
+	}) as unknown as typeof fetch
+	return { f, calls }
+}
+
+describe('the CLI builds a working local model from config, on either wire', () => {
+	it('the decision wire: a configured block answers every point through /v1/systemone', async () => {
+		const s = wireServer({ noul: 0.9 })
+		const model = maybeCreateDecisionModel(
+			{ provider: 'local', url: '127.0.0.1:11434', model: 'dec', wire: 'decision' },
+			{},
+			{ fetch: s.f },
+		)
+		const points = createDecisionPoints({ model, modes: { notify: 'on' }, log: () => {} })
+		const p = await points.ask({ point: 'notify', state: 'text', instructions: 'q?', rule: false })
+		expect(p).toBeCloseTo(0.9)
+		expect(s.calls[0]?.url).toBe('http://127.0.0.1:11434/v1/systemone')
+		expect(s.calls[0]?.body.model).toBe('dec')
+	})
+
+	it('the decision wire answers a choice for the pick advisor', async () => {
+		const s = wireServer({
+			choice: 'e2 Button "Cancel"',
+			probabilities: { 'e1 Button "Save"': 0.1, 'e2 Button "Cancel"': 0.9 },
+		})
+		const model = maybeCreateDecisionModel(
+			{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm', wire: 'decision' },
+			{},
+			{ fetch: s.f },
+		)
+		const points = createDecisionPoints({ model, modes: { pick: 'on' }, log: () => {} })
+		const advice = await createPickAdvisor(points)?.pick({
+			intent: 'abandon this',
+			candidates: [
+				{ ref: 'e1', description: 'Button "Save"' },
+				{ ref: 'e2', description: 'Button "Cancel"' },
+			],
+		})
+		expect(advice?.ranked[0]).toEqual({ ref: 'e2', confidence: expect.closeTo(0.9, 5) })
+	})
+
+	it('auto: a server without the decision wire is asked on the chat wire', async () => {
+		const urls: string[] = []
+		const f = (async (url: string, init: RequestInit) => {
+			urls.push(String(url))
+			if (String(url).endsWith('/v1/systemone')) return new Response('{}', { status: 404 })
+			JSON.parse(String(init.body))
+			return new Response(
+				JSON.stringify({
+					choices: [
+						{
+							message: { content: '{"answer":"yes"}' },
+							logprobs: {
+								content: [
+									{ token: '{"answer":"', logprob: 0, top_logprobs: [] },
+									{
+										token: 'yes',
+										logprob: 0,
+										top_logprobs: [
+											{ token: 'yes', logprob: Math.log(0.8) },
+											{ token: 'no', logprob: Math.log(0.2) },
+										],
+									},
+								],
+							},
+						},
+					],
+				}),
+				{ status: 200 },
+			)
+		}) as unknown as typeof fetch
+		const model = maybeCreateDecisionModel(
+			{ provider: 'local', url: 'localhost:11434', model: 'g' },
+			{},
+			{ fetch: f },
+		)
+		const points = createDecisionPoints({ model, modes: { skill: 'on' }, log: () => {} })
+		const p = await points.ask({ point: 'skill', state: 's', instructions: 'q?', rule: true })
+		expect(p).toBeCloseTo(0.8)
+		expect(urls).toEqual([
+			'http://localhost:11434/v1/systemone',
+			'http://localhost:11434/v1/chat/completions',
+		])
+	})
+
+	it('passes the wire from the config to the driver', () => {
+		expect(
+			buildDecisionProviderConfig(
+				{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm', wire: 'chat' },
+				{},
+			),
+		).toMatchObject({ wire: 'chat' })
+	})
+
+	it('a refused connection is no answer, and the log says error', async () => {
+		const down = (async () => {
+			throw new TypeError('fetch failed')
+		}) as unknown as typeof fetch
+		const entries: DecisionLogEntry[] = []
+		const model = maybeCreateDecisionModel(
+			{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm' },
+			{},
+			{ fetch: down },
+		)
+		const points = createDecisionPoints({
+			model,
+			modes: { memory: 'on' },
+			log: (e) => entries.push(e),
+		})
+		expect(
+			await points.ask({ point: 'memory', state: 's', instructions: 'q', rule: true }),
+		).toBeUndefined()
+		expect(entries[0]?.outcome).toBe('error')
+	})
+})
+
+describe('the address of a local decision model', () => {
+	it('is read the same way by the config, the connection and the setup flow', () => {
+		for (const [typed, expected] of [
+			['127.0.0.1:11434', 'http://127.0.0.1:11434'],
+			['localhost:11434', 'http://localhost:11434'],
+			['http://x/v1/', 'http://x'],
+			['https://x', 'https://x'],
+		] as const) {
+			expect(
+				load(`decision:\n  provider: local\n  url: ${typed}\n  model: m\n`).decision,
+			).toMatchObject({ url: expected })
+			expect(draftToConnection({ kind: 'local', url: typed, model: 'm' })).toMatchObject({
+				url: expected,
+			})
+		}
+		expect(isThisComputer('127.0.0.1:11434')).toBe(true)
+		expect(isThisComputer('localhost:11434')).toBe(true)
+		expect(isThisComputer('https://x')).toBe(false)
+	})
+
+	it('a saved connection is read back with its address normalised and its wire kept', () => {
+		const home = mkdtempSync(join(tmpdir(), 'namzu-conn-'))
+		writeConnection(
+			{ provider: 'local', url: '127.0.0.1:11434', model: 'm', wire: 'decision' },
+			{ home },
+		)
+		expect(readConnection({ home })).toEqual({
+			provider: 'local',
+			url: 'http://127.0.0.1:11434',
+			model: 'm',
+			wire: 'decision',
+		})
+	})
+
+	it('refuses an address that is not http or https, and a bad wire', () => {
+		expect(() => load('decision:\n  provider: local\n  url: ftp://x\n  model: m\n')).toThrow(/url/u)
+		expect(() => load(`${block}  wire: grpc\n`)).toThrow(/wire/u)
+		expect(load(`${block}  wire: chat\n`).decision).toMatchObject({ wire: 'chat' })
+	})
+
+	it('refuses a key for a plain http address that is not on this computer', () => {
+		const http = 'decision:\n  provider: local\n  model: m\n  apiKeyEnv: K\n'
+		expect(() => load(`${http}  url: http://192.168.1.9:11434\n`)).toThrow(/apiKeyEnv/u)
+		expect(() => load(`${http}  url: 192.168.1.9:11434\n`)).toThrow(/apiKeyEnv/u)
+		expect(load(`${http}  url: https://gpu.example.com\n`).decision).toMatchObject({
+			apiKeyEnv: 'K',
+		})
+		expect(load(`${http}  url: http://localhost:11434\n`).decision).toMatchObject({
+			apiKeyEnv: 'K',
+		})
 	})
 })

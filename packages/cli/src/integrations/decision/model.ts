@@ -79,6 +79,7 @@ export function buildDecisionProviderConfig(
 			provider: 'local',
 			url: cfg.url,
 			model: cfg.model,
+			...(cfg.wire !== undefined ? { wire: cfg.wire } : {}),
 			...(cfg.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {}),
 			...(key ? { apiKey: key } : {}),
 			...fetchPart,

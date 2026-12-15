@@ -8,6 +8,8 @@ export {
 	type YesNoDecision,
 } from './contract.js'
 
+export { isLocalAddress, normalizeDecisionAddress } from './address.js'
+
 // Driver selection + the drivers themselves.
 export {
 	type AzureDecisionProviderConfig,
@@ -22,9 +24,12 @@ export { type HttpDecisionConfig, HttpDecisionModel } from './drivers/http.js'
 export {
 	LOCAL_DEFAULT_TIMEOUT_MS,
 	LOCAL_UNCALIBRATED_P,
+	LOCAL_WARM_TIMEOUT_MS,
 	type LocalDecisionConfig,
 	LocalDecisionModel,
+	type LocalWire,
 	localChatUrl,
+	localSystemOneUrl,
 } from './drivers/local.js'
 export {
 	forgetCriteriaForms,

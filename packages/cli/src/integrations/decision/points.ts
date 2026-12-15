@@ -35,7 +35,8 @@ export interface DecisionLogEntry {
 	/** What the host's own rule decided for the same question. */
 	readonly rule: boolean
 	readonly latencyMs: number
-	readonly outcome: 'answered' | 'timeout' | 'error'
+	/** `uncalibrated`: the model answered with a stand-in probability, so nothing acts on it. */
+	readonly outcome: 'answered' | 'timeout' | 'error' | 'uncalibrated'
 	/** Characters of the question's state: a size, never the text. */
 	readonly chars: number
 	/**
@@ -184,6 +185,11 @@ export function createDecisionPoints(options: DecisionPointsOptions): DecisionPo
 			)
 			let p: number | undefined = called.value?.p
 			let outcome = called.outcome
+			if (outcome === 'answered' && called.value?.calibrated === false) {
+				// A fixed stand-in is not a measurement: the rule keeps the decision.
+				p = undefined
+				outcome = 'uncalibrated'
+			}
 			if (
 				outcome === 'answered' &&
 				(typeof p !== 'number' || !Number.isFinite(p) || p < 0 || p > 1)
@@ -218,7 +224,9 @@ export function createDecisionPoints(options: DecisionPointsOptions): DecisionPo
 			)
 			let ranking: DecisionRanking | undefined
 			let outcome = called.outcome
-			if (outcome === 'answered') {
+			if (outcome === 'answered' && called.value?.calibrated === false) {
+				outcome = 'uncalibrated'
+			} else if (outcome === 'answered') {
 				ranking = rankOptions(question.options, called.value?.probabilities)
 				if (!ranking) outcome = 'error'
 			}

@@ -1,7 +1,7 @@
 import type { DecisionModel } from './contract.js'
 import { AzureFoundryDecisionModel } from './drivers/azure-foundry.js'
 import { HttpDecisionModel } from './drivers/http.js'
-import { LocalDecisionModel } from './drivers/local.js'
+import { LocalDecisionModel, type LocalWire } from './drivers/local.js'
 
 /**
  * Azure AI Foundry (hosted Microsoft-Decision-1). The host passes a `getToken`
@@ -29,11 +29,16 @@ export interface HttpDecisionProviderConfig {
 	fetch?: typeof fetch
 }
 
-/** A model running on this computer, behind a server that speaks `/v1/chat/completions`. */
+/**
+ * A model running on this computer (Ollama, LM Studio, llama.cpp, vLLM). `wire` picks the decision
+ * wire (`/v1/systemone`), the chat wire (`/v1/chat/completions`), or `auto` (the default): try the
+ * decision wire and remember which one answered.
+ */
 export interface LocalDecisionProviderConfig {
 	provider: 'local'
 	url: string
 	model: string
+	wire?: LocalWire
 	timeoutMs?: number
 	apiKey?: string
 	fetch?: typeof fetch
@@ -74,6 +79,7 @@ export function createDecisionModel(config: DecisionProviderConfig): DecisionMod
 			return new LocalDecisionModel({
 				url: config.url,
 				model: config.model,
+				...(config.wire ? { wire: config.wire } : {}),
 				...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
 				...(config.apiKey ? { apiKey: config.apiKey } : {}),
 				...(config.fetch ? { fetch: config.fetch } : {}),

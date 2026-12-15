@@ -28,6 +28,7 @@
 
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { isLocalAddress, normalizeDecisionAddress } from '@namzu/decision'
 import {
 	GOAL_GATE_MAX_ENTRIES,
 	RENAMED_PLUGIN_HOOK_EVENTS,
@@ -3267,8 +3268,27 @@ const CONFIG_READERS: ConfigReaders = {
 			}
 		}
 		if (raw.provider === 'local') {
-			allow(['provider', 'url', 'model', 'timeoutMs', 'apiKeyEnv', 'points'], 'local')
+			allow(['provider', 'url', 'model', 'wire', 'timeoutMs', 'apiKeyEnv', 'points'], 'local')
 			const apiKeyEnv = optionalString('apiKeyEnv')
+			const url = normalizeDecisionAddress(requireString('url'))
+			if (url === undefined) {
+				return invalidConfigValue(
+					context,
+					['url'],
+					'must be an http or https address, such as http://127.0.0.1:11434',
+				)
+			}
+			if (apiKeyEnv !== undefined && url.startsWith('http://') && !isLocalAddress(url)) {
+				return invalidConfigValue(
+					context,
+					['apiKeyEnv'],
+					'cannot be used with a plain http address that is not on this computer: a key is not sent unencrypted; use https or drop the key',
+				)
+			}
+			const wire = raw.wire
+			if (wire !== undefined && wire !== 'auto' && wire !== 'decision' && wire !== 'chat') {
+				return invalidConfigValue(context, ['wire'], 'must be "auto", "decision" or "chat"')
+			}
 			const timeoutMs = raw.timeoutMs
 			if (
 				timeoutMs !== undefined &&
@@ -3280,8 +3300,9 @@ const CONFIG_READERS: ConfigReaders = {
 			return {
 				...(points !== undefined ? { points } : {}),
 				provider: 'local' as const,
-				url: requireString('url'),
+				url,
 				model: requireString('model'),
+				...(wire !== undefined ? { wire } : {}),
 				...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}),
 				...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
 			}

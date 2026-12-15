@@ -1,4 +1,10 @@
-import { DecisionError, readableServiceText, refusesQuestionField } from '@namzu/decision'
+import {
+	DecisionError,
+	isLocalAddress,
+	normalizeDecisionAddress,
+	readableServiceText,
+	refusesQuestionField,
+} from '@namzu/decision'
 
 import { setUserConfigValue } from '../../config/user-config.js'
 import {
@@ -183,9 +189,8 @@ export function draftToConnection(draft: SetupDraft): SavedConnection | undefine
 			: undefined
 	}
 	if (draft.kind === 'local') {
-		return draft.url && draft.model
-			? { provider: 'local', url: draft.url, model: draft.model }
-			: undefined
+		const url = draft.url ? normalizeDecisionAddress(draft.url) : undefined
+		return url && draft.model ? { provider: 'local', url, model: draft.model } : undefined
 	}
 	return draft.url
 		? { provider: 'http', url: draft.url, ...(draft.model ? { model: draft.model } : {}) }
@@ -226,19 +231,7 @@ export function decisionPrivacyNote(conn: SavedConnection): string {
 
 /** Whether an address names this computer: a loopback address or `localhost`. */
 export function isThisComputer(address: string): boolean {
-	try {
-		const host = new URL(address.includes('://') ? address : `http://${address}`).hostname
-			.replace(/^\[|\]$/g, '')
-			.toLowerCase()
-		return (
-			host === 'localhost' ||
-			host.endsWith('.localhost') ||
-			host === '::1' ||
-			/^127(\.\d{1,3}){3}$/.test(host)
-		)
-	} catch {
-		return false
-	}
+	return isLocalAddress(address)
 }
 
 export function connectedNotice(result: ConnectionTestResult): string {
