@@ -48,6 +48,7 @@ import {
 	machineProfile,
 	readFreeDiskGb,
 } from '../integrations/decision/machine-profile.js'
+import { OPENAI_DECISION_ADDRESS } from '../integrations/decision/openai.js'
 import { OPENROUTER_DECISION_URL } from '../integrations/decision/openrouter.js'
 import { defaultPointMode } from '../integrations/decision/points.js'
 import {
@@ -131,7 +132,12 @@ function readBlock(env: NodeJS.ProcessEnv): DecisionConfig | undefined {
 		const raw = resolveDecisionShorthand(parsed?.decision, { env })
 		if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
 			const provider = (raw as { provider?: unknown }).provider
-			if (provider === 'azure' || provider === 'http' || provider === 'local')
+			if (
+				provider === 'azure' ||
+				provider === 'http' ||
+				provider === 'local' ||
+				provider === 'openai'
+			)
 				return raw as DecisionConfig
 		}
 	} catch {
@@ -147,11 +153,12 @@ function pointsOf(block: DecisionConfig | undefined): Record<DecisionPointId, De
 	) as Record<DecisionPointId, DecisionPointMode>
 }
 
-type ConnectionKind = 'azure' | 'http' | 'openrouter' | 'local'
+type ConnectionKind = 'azure' | 'http' | 'openrouter' | 'local' | 'openai'
 
 function kindOf(block: DecisionConfig): ConnectionKind {
 	if (block.provider === 'azure') return 'azure'
 	if (block.provider === 'local') return 'local'
+	if (block.provider === 'openai') return 'openai'
 	return block.url === OPENROUTER_DECISION_URL ? 'openrouter' : 'http'
 }
 
@@ -350,10 +357,12 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 					label: decisionPlaceLabel(block),
 					...(block.provider === 'azure'
 						? { address: block.endpoint, model: block.deployment }
-						: {
-								address: block.url,
-								...(block.model ? { model: block.model } : {}),
-							}),
+						: block.provider === 'openai'
+							? { address: OPENAI_DECISION_ADDRESS, ...(block.model ? { model: block.model } : {}) }
+							: {
+									address: block.url,
+									...(block.model ? { model: block.model } : {}),
+								}),
 					hasKey: readDecisionKey({ env }) !== null,
 				}
 			: undefined
@@ -572,6 +581,17 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 					connect({
 						kind: 'openrouter',
 						model: field(params, 'model') as string,
+						...(key ? { key } : {}),
+						...(keyEnv ? { keyEnv } : {}),
+					})
+				} else if (kind === 'openai') {
+					// A key Namzu already holds is reused where it is; one typed here is saved privately.
+					const key = field(params, 'key', false)
+					const keyEnv = field(params, 'keyEnv', false)
+					const model = field(params, 'model', false)
+					connect({
+						kind: 'openai',
+						...(model ? { model } : {}),
 						...(key ? { key } : {}),
 						...(keyEnv ? { keyEnv } : {}),
 					})

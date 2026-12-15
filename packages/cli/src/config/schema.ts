@@ -1605,6 +1605,20 @@ export type DecisionConfig =
 			/** Environment variable holding a bearer token, for a server that wants one. */
 			readonly apiKeyEnv?: string
 	  }
+	| {
+			readonly points?: DecisionPointsConfig
+			readonly provider: 'openai'
+			/** The model id at the OpenAI Decisions API. Unset: the service's own decision model. */
+			readonly model?: string
+			/**
+			 * Environment variable holding the OpenAI API key. Unset: `OPENAI_API_KEY`, then the key
+			 * Namzu already holds for the openai provider, then one saved for this connection. A
+			 * ChatGPT plan sign-in is never used.
+			 */
+			readonly apiKeyEnv?: string
+			/** Milliseconds one question may take before the point falls back. Default 6000. */
+			readonly timeoutMs?: number
+	  }
 
 /** A concrete model to run on: the provider that serves it and its exact id. */
 export interface RoutingTarget {

@@ -125,9 +125,12 @@ it('passes only known fields of a change and reads the test in plain words', asy
 		key: 'fake-value',
 		extra: 'dropped',
 	})
+	await owner.changeDecisionModel({ place: 'api', kind: 'openai' })
 	await expect(owner.changeDecisionModel({ place: 'nowhere' })).rejects.toThrow('Invalid')
 	const set = (await requests()).find((request) => request.method === 'namzu/decision/set')
 	expect(set?.params).toEqual({ place: 'api', kind: 'openrouter', model: 'm', key: 'fake-value' })
+	const sets = (await requests()).filter((request) => request.method === 'namzu/decision/set')
+	expect(sets[1]?.params).toEqual({ place: 'api', kind: 'openai' })
 	const result = await owner.testDecisionModel()
 	expect(result.ok).toBe(true)
 	expect(result.uncalibrated).toBe(true)

@@ -210,6 +210,7 @@ import {
 } from '../integrations/decision/machine-profile.js'
 import { maybeCreateDecisionModel } from '../integrations/decision/model.js'
 import { notifyWorthyQuestion } from '../integrations/decision/notify.js'
+import { findOpenAiKey, openAiKeyNotice } from '../integrations/decision/openai.js'
 import {
 	type OpenRouterDecisionModel,
 	decisionModelOptions,
@@ -701,6 +702,7 @@ import {
 	type DecisionStep,
 	advanceDecisionFlow,
 	decisionPrompt,
+	startOpenAi,
 	startOpenRouter,
 } from './decision-setup-flow.js'
 import { isSessionPlanPath } from './display-path.js'
@@ -11076,7 +11078,9 @@ function AppBody({
 				? 'http'
 				: step.startsWith('openrouter')
 					? 'openrouter'
-					: 'azure',
+					: step.startsWith('openai')
+						? 'openai'
+						: 'azure',
 		}
 		handleDecisionAdvance(advanceDecisionFlow(draft, step, value))
 	}
@@ -11380,6 +11384,13 @@ function AppBody({
 			decisionDraftRef.current = null
 			if (draft && isValidDecisionModelId(value))
 				void finishDecisionSetup({ ...draft, model: value })
+			return
+		}
+		if (value === 'openai') {
+			const opts = decisionOptions()
+			const found = findOpenAiKey(opts.env, opts.home)
+			if (found) pushMessage('system', openAiKeyNotice(found))
+			handleDecisionAdvance(startOpenAi(found))
 			return
 		}
 		if (value === 'openrouter') {

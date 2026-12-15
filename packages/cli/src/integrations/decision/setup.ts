@@ -20,7 +20,7 @@ import { OPENROUTER_DECISION_URL, sanitizeServiceText } from './openrouter.js'
 
 /** What the person gave the connect flow; the paste and the form steps fill it in. */
 export interface SetupDraft {
-	readonly kind: 'azure' | 'http' | 'openrouter' | 'local'
+	readonly kind: 'azure' | 'http' | 'openrouter' | 'local' | 'openai'
 	readonly endpoint?: string
 	readonly key?: string
 	readonly deployment?: string
@@ -216,6 +216,13 @@ export function draftToConnection(draft: SetupDraft): SavedConnection | undefine
 					...(draft.keyEnv ? { apiKeyEnv: draft.keyEnv } : {}),
 				}
 			: undefined
+	}
+	if (draft.kind === 'openai') {
+		return {
+			provider: 'openai',
+			...(draft.model ? { model: draft.model } : {}),
+			...(draft.keyEnv ? { apiKeyEnv: draft.keyEnv } : {}),
+		}
 	}
 	if (draft.kind === 'local') {
 		const url = draft.url ? normalizeDecisionAddress(draft.url) : undefined

@@ -13,6 +13,7 @@ import {
 import { clearStoredApiKey, readStoredApiKey, writeStoredApiKey } from '../credentials/index.js'
 import { resolveNamzuHome } from '../state/home.js'
 import { LOCAL_SERVERS } from './local-setup.js'
+import { OPENAI_DECISION_ADDRESS } from './openai.js'
 import { OPENROUTER_DECISION_URL } from './openrouter.js'
 import { defaultPointMode } from './points.js'
 
@@ -82,6 +83,12 @@ export type SavedConnection =
 			readonly timeoutMs?: number
 			readonly apiKeyEnv?: string
 	  }
+	| {
+			readonly provider: 'openai'
+			readonly model?: string
+			readonly apiKeyEnv?: string
+			readonly timeoutMs?: number
+	  }
 
 export interface ConnectionOptions {
 	/** The OS home (testing); the namzu home is resolved under it. */
@@ -117,6 +124,18 @@ export function readConnection(opts: ConnectionOptions = {}): SavedConnection | 
 				...(typeof parsed.model === 'string' && parsed.model ? { model: parsed.model } : {}),
 				...(typeof parsed.apiKeyEnv === 'string' && parsed.apiKeyEnv
 					? { apiKeyEnv: parsed.apiKeyEnv }
+					: {}),
+			}
+		}
+		if (parsed.provider === 'openai') {
+			return {
+				provider: 'openai',
+				...(typeof parsed.model === 'string' && parsed.model ? { model: parsed.model } : {}),
+				...(typeof parsed.apiKeyEnv === 'string' && parsed.apiKeyEnv
+					? { apiKeyEnv: parsed.apiKeyEnv }
+					: {}),
+				...(typeof parsed.timeoutMs === 'number' && parsed.timeoutMs > 0
+					? { timeoutMs: parsed.timeoutMs }
 					: {}),
 			}
 		}
@@ -189,6 +208,7 @@ export function clearDecisionKey(opts: ConnectionOptions = {}): void {
 
 /** The address a saved key belongs to: the endpoint of an azure connection, the url of an http one. */
 export function connectionAddress(conn: SavedConnection): string {
+	if (conn.provider === 'openai') return OPENAI_DECISION_ADDRESS
 	return conn.provider === 'azure' ? conn.endpoint : conn.url
 }
 
@@ -345,6 +365,9 @@ export function shouldOfferComputerUseDecision(input: {
 /** Where a connection runs and which model, in plain words: `On this computer: kev:4b (Ollama)`. */
 export function decisionPlaceLabel(conn: DecisionConfig): string {
 	if (conn.provider === 'azure') return `Through an API: Azure AI Foundry (${conn.deployment})`
+	if (conn.provider === 'openai') {
+		return `Through an API: OpenAI (your API key)${conn.model ? ` (${conn.model})` : ''}`
+	}
 	if (conn.provider === 'local') {
 		const port = hostPort(conn.url)
 		const runtime = LOCAL_SERVERS.find((spec) => String(spec.port) === port)?.label

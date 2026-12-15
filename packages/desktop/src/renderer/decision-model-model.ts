@@ -61,6 +61,7 @@ export function pointNote(mode: DecisionPointMode): string | undefined {
 
 export const API_KIND_LABELS: Record<DecisionApiKind, string> = {
 	openrouter: 'OpenRouter',
+	openai: 'OpenAI (your API key)',
 	azure: 'Azure AI Foundry',
 	http: 'Another service, by address',
 }
@@ -98,6 +99,8 @@ export function apiDraftProblem(draft: ApiDraft): string | undefined {
 		if (!/^https?:\/\//i.test(draft.url.trim())) return 'The address starts with https://.'
 		return undefined
 	}
+	// OpenAI has its own default model and reuses a key Namzu already holds, so both may stay empty.
+	if (draft.kind === 'openai') return undefined
 	if (!draft.model.trim()) return 'Enter the model name.'
 	return undefined
 }

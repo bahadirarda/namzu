@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DecisionModelView } from '../shared/decision-model-protocol.js'
 import { readDecisionModel, readDecisionProgress } from '../shared/decision-model-protocol.js'
 import {
+	API_KIND_LABELS,
 	DECISION_POINT_ROWS,
 	EMPTY_API_DRAFT,
 	apiDraftChange,
@@ -109,6 +110,21 @@ describe('the connection form', () => {
 			apiDraftProblem({ ...EMPTY_API_DRAFT, kind: 'azure', endpoint: 'http://x', deployment: 'd' }),
 		).toBe('The address starts with https://.')
 		expect(apiDraftProblem({ ...EMPTY_API_DRAFT, model: 'vendor/model' })).toBeUndefined()
+	})
+
+	it('lets an OpenAI connection leave the model and the key empty', () => {
+		expect(API_KIND_LABELS.openai).toBe('OpenAI (your API key)')
+		expect(apiDraftProblem({ ...EMPTY_API_DRAFT, kind: 'openai' })).toBeUndefined()
+		expect(apiDraftChange({ ...EMPTY_API_DRAFT, kind: 'openai' })).toEqual({
+			place: 'api',
+			kind: 'openai',
+		})
+		expect(apiDraftChange({ ...EMPTY_API_DRAFT, kind: 'openai', model: ' m ', key: 'k' })).toEqual({
+			place: 'api',
+			kind: 'openai',
+			model: 'm',
+			key: 'k',
+		})
 	})
 
 	it('sends only the fields its kind uses and never trims a key', () => {

@@ -262,14 +262,20 @@ function ApiRows({ view, control }: { view: DecisionModelView; control: Decision
 					)}
 					{draft.kind !== 'azure' && (
 						<TextField
-							label="Model"
+							label={draft.kind === 'openai' ? 'Model (optional)' : 'Model'}
 							value={draft.model}
 							disabled={control.busy}
 							onChange={(model) => set({ model })}
 						/>
 					)}
 					<TextField
-						label={draft.kind === 'azure' ? 'Key (optional, a sign-in works too)' : 'Key'}
+						label={
+							draft.kind === 'azure'
+								? 'Key (optional, a sign-in works too)'
+								: draft.kind === 'openai'
+									? 'API key (optional, one Namzu already has is reused)'
+									: 'Key'
+						}
 						value={draft.key}
 						secret
 						disabled={control.busy}

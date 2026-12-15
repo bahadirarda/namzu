@@ -3307,7 +3307,27 @@ const CONFIG_READERS: ConfigReaders = {
 				...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
 			}
 		}
-		return invalidConfigValue(context, ['provider'], 'must be "azure", "http" or "local"')
+		if (raw.provider === 'openai') {
+			allow(['provider', 'model', 'apiKeyEnv', 'timeoutMs', 'points'], 'openai')
+			const model = optionalString('model')
+			const apiKeyEnv = optionalString('apiKeyEnv')
+			const timeoutMs = raw.timeoutMs
+			if (
+				timeoutMs !== undefined &&
+				!(typeof timeoutMs === 'number' && Number.isInteger(timeoutMs) && timeoutMs > 0)
+			) {
+				return invalidConfigValue(context, ['timeoutMs'], 'must be a positive whole number')
+			}
+			const points = readPoints()
+			return {
+				...(points !== undefined ? { points } : {}),
+				provider: 'openai' as const,
+				...(model !== undefined ? { model } : {}),
+				...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}),
+				...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
+			}
+		}
+		return invalidConfigValue(context, ['provider'], 'must be "azure", "http", "local" or "openai"')
 	},
 	model: (v, context) => {
 		if (v === 'auto') return 'auto' as const
