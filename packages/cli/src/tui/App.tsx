@@ -648,6 +648,8 @@ import {
 	COMPUTER_USE_OFFER_OPTIONS,
 	COMPUTER_USE_OFFER_TITLE,
 	COMPUTER_USE_OFFER_VALUES,
+	answerDecisionFlow,
+	runIsForeground,
 } from './computer-use-decision-offer.js'
 import { approvalIsDeliberate } from './consent-timing.js'
 import { windowGuessLine } from './context-grid.js'
@@ -7976,11 +7978,17 @@ function AppBody({
 								}),
 							),
 							// The working row says "Using your computer" for the whole run.
-							onComputerRunState: (_sessionId: string, state: ComputerRunState) => {
+							onComputerRunState: (runSessionId: string, state: ComputerRunState) => {
 								setComputerRun(state)
-								// The first computer-use step of the session: the offer to set up a faster
-								// decision model waits for the turn to end (see the effect below).
-								if (state !== 'idle' && !cuOfferMadeRef.current) cuOfferPendingRef.current = true
+								// The first computer-use step of the conversation on screen: the offer to set
+								// up a faster decision model waits for the turn to end (see the effect below).
+								// A run of a Pal or another conversation does not raise it.
+								if (
+									state !== 'idle' &&
+									!cuOfferMadeRef.current &&
+									runIsForeground(runSessionId, scopeRef.current?.sessionId)
+								)
+									cuOfferPendingRef.current = true
 								computerSignalRef.current?.state(state)
 								if (state === 'idle') setComputerPause(undefined)
 							},
@@ -10893,10 +10901,17 @@ function AppBody({
 	}, [decisionSetup])
 	/** Remembers an answer in the record of the offer that started this flow. */
 	const recordDecisionAnswer = useCallback(
-		(answer: 'later' | 'never') => {
-			const record =
-				decisionRecordRef.current === 'computer-use' ? recordComputerUseOffer : recordOffer
-			record(answer, decisionOptions(), decisionClock())
+		(answer: 'later' | 'never', endsFlow = true) => {
+			answerDecisionFlow(
+				decisionRecordRef,
+				answer,
+				{
+					'computer-use': (value) =>
+						recordComputerUseOffer(value, decisionOptions(), decisionClock()),
+					pick: (value) => recordOffer(value, decisionOptions(), decisionClock()),
+				},
+				endsFlow,
+			)
 		},
 		[decisionOptions, decisionClock],
 	)
@@ -10949,6 +10964,8 @@ function AppBody({
 	)
 	const finishDecisionSetup = useCallback(
 		async (draft: SetupDraft) => {
+			// The flow ends here: a later answer is not this flow's.
+			decisionRecordRef.current = 'pick'
 			const opts = decisionOptions()
 			let saved: ReturnType<typeof saveConnection>
 			try {
@@ -11130,11 +11147,7 @@ function AppBody({
 				return
 			}
 			try {
-				recordComputerUseOffer(
-					value === 'never' ? 'never' : 'later',
-					decisionOptions(),
-					decisionClock(),
-				)
+				recordDecisionAnswer(value === 'never' ? 'never' : 'later')
 			} catch (error) {
 				pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
 			}
@@ -11188,6 +11201,7 @@ function AppBody({
 					options: ask.options,
 				})
 			} else if (candidate.kind === 'command') {
+				decisionRecordRef.current = 'pick'
 				pushMessage('system', commandNotice(candidate))
 			} else if (candidate.kind === 'api') {
 				openApiKindPicker()
@@ -20846,7 +20860,8 @@ function AppBody({
 					// Leaving the offer or the connect picker is "Not now": it asks again at most once a day.
 					if (picker.kind === 'decision-setup') {
 						try {
-							recordDecisionAnswer('later')
+							// With a step to go back to, the flow goes on and keeps its record.
+							recordDecisionAnswer('later', picker.back === undefined)
 						} catch {
 							// An unwritable record costs one more question.
 						}

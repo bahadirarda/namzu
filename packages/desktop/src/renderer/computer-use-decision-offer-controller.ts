@@ -38,6 +38,10 @@ export class ComputerUseDecisionOfferController {
 	private readonly listeners = new Set<() => void>()
 	private live = true
 	private considered = false
+	/** Conversations in which the host reported a computer-use run in this app session. */
+	private readonly ranLive = new Set<string>()
+	private open: string | undefined
+	private running = false
 	private downloading: string | undefined
 	private stopListening: (() => void) | undefined
 
@@ -55,8 +59,49 @@ export class ComputerUseDecisionOfferController {
 		for (const listener of [...this.listeners]) listener()
 	}
 
+	/**
+	 * The page is on screen: listen for the host's live computer-use events. Safe to call again after
+	 * `dispose` (React mounts, unmounts and mounts again in development), and the returned function
+	 * is `dispose`.
+	 */
+	attach(): () => void {
+		this.live = true
+		this.stopWatching?.()
+		this.stopWatching = this.bridge?.onEvent?.((event) => {
+			if (
+				event.kind !== 'computer-backend' &&
+				event.kind !== 'computer-step' &&
+				event.kind !== 'computer-frame'
+			)
+				return
+			this.ranLive.add(event.sessionId)
+			this.maybeConsider()
+		})
+		return () => this.dispose()
+	}
+
+	/**
+	 * Which conversation is open and whether its reply is still being written. The engine is asked
+	 * once, after the reply, and only for a conversation whose computer use the host reported live in
+	 * this app session; opening an old conversation that has computer history asks nothing.
+	 */
+	focus(sessionId: string | undefined, running: boolean): void {
+		this.open = sessionId
+		this.running = running
+		this.maybeConsider()
+	}
+
+	private maybeConsider(): void {
+		if (this.open !== undefined && !this.running && this.ranLive.has(this.open))
+			void this.consider()
+	}
+
+	private stopWatching: (() => void) | undefined
+
 	/** The page is gone: a download that runs stops with it. */
 	dispose(): void {
+		this.stopWatching?.()
+		this.stopWatching = undefined
 		if (this.downloading)
 			void this.bridge?.cancelDecisionModelGet?.(this.downloading)?.catch?.(() => {})
 		this.live = false
@@ -107,7 +152,9 @@ export class ComputerUseDecisionOfferController {
 		// a person who leaves without one is asked again after a day.
 		void this.remember('later')
 		try {
-			const view = await this.bridge?.decisionModel?.()
+			// The fuller look at this computer (another make of card, which on Windows starts PowerShell)
+			// is made now, because the person said yes to a check.
+			const view = await this.bridge?.decisionModel?.({ otherGpu: true })
 			if (!this.live) return
 			if (!view) {
 				this.set({

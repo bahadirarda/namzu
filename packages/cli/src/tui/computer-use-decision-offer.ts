@@ -26,3 +26,34 @@ export const COMPUTER_USE_OFFER_OPTIONS: readonly ChoicePickerOption[] = [
 		description: 'Computer use stays as it is.',
 	},
 ]
+
+/**
+ * Whether a computer-use run belongs to the conversation on screen. A run by a Pal or by another
+ * conversation never raises the offer here: the question is about this conversation's computer use.
+ */
+export function runIsForeground(
+	runSessionId: string,
+	foregroundSessionId: string | undefined,
+): boolean {
+	return foregroundSessionId !== undefined && runSessionId === foregroundSessionId
+}
+
+/** The record file an answer goes to: the offer's own, or the model pick's. */
+export type DecisionRecordTarget = 'pick' | 'computer-use'
+
+/**
+ * Records an answer in the record of the flow that asked, then ends that flow's claim on the record:
+ * the next answer, from any later flow, goes to the pick's record unless that flow says otherwise.
+ */
+export function answerDecisionFlow(
+	target: { current: DecisionRecordTarget },
+	answer: 'later' | 'never',
+	records: Record<DecisionRecordTarget, (answer: 'later' | 'never') => void>,
+	/** False when the screen goes back to an earlier step of the same flow (the flow goes on). */
+	endsFlow = true,
+): void {
+	const which = target.current
+	// Ended first, so an unwritable record never leaves a later answer pointed at this flow's file.
+	if (endsFlow) target.current = 'pick'
+	records[which](answer)
+}

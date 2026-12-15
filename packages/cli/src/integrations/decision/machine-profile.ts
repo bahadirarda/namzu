@@ -23,6 +23,8 @@ export type GpuFact =
 	| { readonly kind: 'nvidia'; readonly name?: string; readonly vramGb: number }
 	| { readonly kind: 'apple'; readonly unifiedGb: number }
 	| { readonly kind: 'other'; readonly name?: string }
+	/** A card listed by the system, but no tool to read its memory (the driver tools are missing). */
+	| { readonly kind: 'nvidia-no-tools' }
 	| { readonly kind: 'none' }
 	| { readonly kind: 'unknown' }
 
@@ -45,6 +47,13 @@ export interface MachineDeps {
 	readonly threads?: () => number
 	/** The folder Namzu keeps its data in. */
 	readonly dataDir?: string
+	/**
+	 * Whether the other-card probe may run on Windows, where it starts PowerShell (slow, and seen by
+	 * security software). Absent means yes; a read the person did not ask for passes false.
+	 */
+	readonly windowsGpuProbe?: boolean
+	/** Running under WSL, where the installed memory is the virtual machine's, not the computer's. */
+	readonly wsl?: boolean
 	/** Replaces the per-probe time limits (a test makes them tiny). */
 	readonly limitsMs?: Partial<Record<keyof typeof PROBE_LIMITS_MS, number>>
 }
@@ -71,12 +80,15 @@ export async function withLimit<T>(
 /** The NVIDIA card with the most memory: its name and memory in GB, or undefined when there is none. */
 export async function detectNvidia(
 	run: RunProgram = defaultRunProgram,
+	limitMs: number = PROBE_LIMITS_MS.nvidia,
 ): Promise<{ name?: string; vramGb: number } | undefined> {
 	for (const command of NVIDIA_SMI_CANDIDATES) {
-		const out = await run(command, [
-			'--query-gpu=name,memory.total',
-			'--format=csv,noheader,nounits',
-		])
+		// The runner has a shorter limit of its own: pass this probe's, so the limit is the one meant.
+		const out = await run(
+			command,
+			['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
+			{ timeoutMs: limitMs },
+		)
 		if (out === undefined) continue
 		let best: { name?: string; mib: number } | undefined
 		for (const line of out.split(/\r?\n/)) {
@@ -93,32 +105,40 @@ export async function detectNvidia(
 	return undefined
 }
 
-/** Another graphics card (AMD, Intel, anything but NVIDIA): `true`/`false`, undefined when it cannot be told. */
+/**
+ * The cards the system lists: `other` is true for any make but NVIDIA, `nvidia` for an NVIDIA card
+ * (which `nvidia-smi` could not read when it is the only one found). Undefined when it cannot be told.
+ */
 async function detectOtherGpu(
 	run: RunProgram,
 	platform: NodeJS.Platform,
-): Promise<{ other: boolean; name?: string } | undefined> {
+	limitMs: number,
+): Promise<{ other: boolean; nvidia: boolean; name?: string } | undefined> {
 	let names: string[] | undefined
 	if (platform === 'linux') {
-		const out = await run('lspci', [])
+		const out = await run('lspci', [], { timeoutMs: limitMs })
 		if (out === undefined) return undefined
 		names = out
 			.split(/\r?\n/)
 			.filter((line) => /VGA compatible controller|3D controller|Display controller/i.test(line))
 			.map((line) => line.replace(/^.*?controller\s*:\s*/i, '').trim())
 	} else if (platform === 'win32') {
-		const out = await run('powershell.exe', [
-			'-NoProfile',
-			'-NonInteractive',
-			'-Command',
-			'(Get-CimInstance Win32_VideoController).Name',
-		])
+		const out = await run(
+			'powershell.exe',
+			['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_VideoController).Name'],
+			{ timeoutMs: limitMs },
+		)
 		if (out === undefined) return undefined
 		names = out.split(/\r?\n/).map((line) => line.trim())
 	} else return undefined
-	const others = names.filter((name) => name.length > 0 && !/nvidia/i.test(name))
+	const listed = names.filter((name) => name.length > 0)
+	const others = listed.filter((name) => !/nvidia/i.test(name))
 	const first = others[0]
-	return { other: others.length > 0, ...(first ? { name: first.slice(0, 80) } : {}) }
+	return {
+		other: others.length > 0,
+		nvidia: listed.length > others.length,
+		...(first ? { name: first.slice(0, 80) } : {}),
+	}
 }
 
 async function defaultFreeBytes(folder: string): Promise<number> {
@@ -162,10 +182,16 @@ export async function detectMachine(deps: MachineDeps = {}): Promise<MachineFact
 		}
 	})()
 	const appleSilicon = platform === 'darwin' && arch === 'arm64'
+	const wsl =
+		deps.wsl ??
+		(platform === 'linux' && Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP))
+	const skipOtherGpu = appleSilicon || (platform === 'win32' && deps.windowsGpuProbe === false)
 
 	const [nvidia, other, freeBytes] = await Promise.all([
-		appleSilicon ? undefined : withLimit(limits.nvidia, () => detectNvidia(run)),
-		appleSilicon ? undefined : withLimit(limits.otherGpu, () => detectOtherGpu(run, platform)),
+		appleSilicon ? undefined : withLimit(limits.nvidia, () => detectNvidia(run, limits.nvidia)),
+		skipOtherGpu
+			? undefined
+			: withLimit(limits.otherGpu, () => detectOtherGpu(run, platform, limits.otherGpu)),
 		deps.dataDir === undefined
 			? undefined
 			: withLimit(limits.disk, () => (deps.freeBytes ?? defaultFreeBytes)(deps.dataDir as string)),
@@ -176,13 +202,17 @@ export async function detectMachine(deps: MachineDeps = {}): Promise<MachineFact
 		gpu = { kind: 'apple', unifiedGb: Math.round(ramBytes / GB) }
 	else if (nvidia)
 		gpu = { kind: 'nvidia', ...(nvidia.name ? { name: nvidia.name } : {}), vramGb: nvidia.vramGb }
+	else if (other?.nvidia) gpu = { kind: 'nvidia-no-tools' }
 	else if (other?.other) gpu = { kind: 'other', ...(other.name ? { name: other.name } : {}) }
 	else if (other && !other.other) gpu = { kind: 'none' }
 	else gpu = { kind: 'unknown' }
 
+	// Under WSL the installed memory is the virtual machine's share, not the computer's: with a card
+	// that can run a model, the card decides, and the memory is left unknown rather than refusing it.
+	const vmMemory = wsl && gpu.kind === 'nvidia' && gpu.vramGb >= 8
 	return {
 		gpu,
-		...(ramBytes !== undefined ? { ramGb: Math.round(ramBytes / GB) } : {}),
+		...(ramBytes !== undefined && !vmMemory ? { ramGb: Math.round(ramBytes / GB) } : {}),
 		...(freeBytes !== undefined && Number.isFinite(freeBytes) && freeBytes >= 0
 			? { freeDiskGb: roundGb(freeBytes) }
 			: {}),
@@ -213,6 +243,8 @@ export function describeMachine(facts: MachineFacts): string {
 	if (g.kind === 'nvidia') parts.push(`${g.name ?? 'NVIDIA graphics card'}, ${g.vramGb} GB`)
 	else if (g.kind === 'apple') parts.push(`Apple silicon, ${g.unifiedGb} GB shared memory`)
 	else if (g.kind === 'other') parts.push(`${g.name ?? 'Graphics card'} (not used by local models)`)
+	else if (g.kind === 'nvidia-no-tools')
+		parts.push('NVIDIA card found, but its driver tools are missing')
 	else if (g.kind === 'none') parts.push('no separate graphics card')
 	if (facts.ramGb !== undefined && g.kind !== 'apple') parts.push(`${facts.ramGb} GB memory`)
 	if (facts.freeDiskGb !== undefined) parts.push(`${Math.floor(facts.freeDiskGb)} GB free disk`)

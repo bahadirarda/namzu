@@ -94,21 +94,3 @@ export function resultLine(
 		text: `${label} was saved but did not answer: ${test.text.replace(/^Not connected:\s*/, '')} Computer use works as before. You can check it in Settings, Decision model.`,
 	}
 }
-
-/**
- * Whether computer use has started in this conversation: the host reported its backend, or a step,
- * a picture of the screen or an app it used. The offer comes after the reply that follows.
- */
-export function computerUsedIn(thread: {
-	computerBackend?: unknown
-	computerSteps?: readonly unknown[]
-	computerFrames?: readonly unknown[]
-	computerApps?: unknown
-}): boolean {
-	return (
-		thread.computerBackend !== undefined ||
-		(thread.computerSteps?.length ?? 0) > 0 ||
-		(thread.computerFrames?.length ?? 0) > 0 ||
-		thread.computerApps !== undefined
-	)
-}

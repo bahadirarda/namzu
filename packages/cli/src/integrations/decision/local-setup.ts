@@ -130,14 +130,32 @@ export async function discoverLocalServers(deps: ProbeDeps = {}): Promise<FoundS
 // --- this machine -----------------------------------------------------------------
 
 /** Runs a program and returns its output, or undefined when it is not there or fails. */
-export type RunProgram = (command: string, args: readonly string[]) => Promise<string | undefined>
+/** What a caller may ask of one program run. */
+export interface RunOptions {
+	/** How long the program may run before it is stopped, in ms. Absent means the runner's own limit. */
+	readonly timeoutMs?: number
+}
 
-export const defaultRunProgram: RunProgram = (command, args) =>
+export type RunProgram = (
+	command: string,
+	args: readonly string[],
+	options?: RunOptions,
+) => Promise<string | undefined>
+
+/** How long a program may run when the caller names no limit. */
+export const DEFAULT_RUN_LIMIT_MS = 3000
+
+export const defaultRunProgram: RunProgram = (command, args, options) =>
 	new Promise((resolve) => {
 		try {
-			execFile(command, [...args], { timeout: 3000, windowsHide: true }, (error, stdout) => {
-				resolve(error ? undefined : stdout)
-			})
+			execFile(
+				command,
+				[...args],
+				{ timeout: options?.timeoutMs ?? DEFAULT_RUN_LIMIT_MS, windowsHide: true },
+				(error, stdout) => {
+					resolve(error ? undefined : stdout)
+				},
+			)
 		} catch {
 			resolve(undefined)
 		}

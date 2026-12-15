@@ -2520,10 +2520,20 @@ export class Operator {
 	 * The Decision model section: where it runs, its points, and (only when the engine declares that
 	 * a model can run on this computer) what this computer offers. Null where the engine predates it.
 	 */
-	async decisionModel(): Promise<DecisionModelView | null> {
+	async decisionModel(options?: unknown): Promise<DecisionModelView | null> {
 		const client = await this.registry(false)
 		if (!client.supportsDecisionModel()) return null
-		return this.decisionView(client, await client.request('namzu/decision/read', {}, 15_000))
+		// The fuller look at this computer is asked for only by the offer's Yes, and only of an engine
+		// that knows the field (the one that makes the offer).
+		const fuller =
+			client.supportsDecisionOffer() &&
+			options !== null &&
+			typeof options === 'object' &&
+			(options as { otherGpu?: unknown }).otherGpu === true
+		return this.decisionView(
+			client,
+			await client.request('namzu/decision/read', fuller ? { otherGpu: true } : {}, 15_000),
+		)
 	}
 	private decisionView(client: RuntimeClient, answer: unknown): DecisionModelView | null {
 		const view = readDecisionModel(answer)

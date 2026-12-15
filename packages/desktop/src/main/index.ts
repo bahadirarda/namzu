@@ -3300,7 +3300,7 @@ function register(): void {
 	)
 	handle('cancelOp', (opId: unknown, projectId?: string) => operator.cancelOp(opId, projectId))
 	handle('engineBrowser', () => operator.engineBrowser())
-	handle('decisionModel', () => operator.decisionModel())
+	handle('decisionModel', (options: unknown) => operator.decisionModel(options))
 	handle('changeDecisionModel', (change: unknown) => operator.changeDecisionModel(change))
 	handle('testDecisionModel', (request: unknown) => operator.testDecisionModel(request))
 	handle('decisionOffer', () => operator.decisionOffer())

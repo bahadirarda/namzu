@@ -1,3 +1,4 @@
+import { recommendLocalModels } from '@namzu/decision'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -49,6 +50,7 @@ describe('the whole check', () => {
 	const base: MachineDeps = {
 		platform: 'linux',
 		arch: 'x64',
+		wsl: false,
 		totalMemory: () => 31.6 * GB,
 		threads: () => 24,
 		dataDir: '/data',
@@ -144,6 +146,71 @@ describe('the whole check', () => {
 		const facts = await pending
 		expect(facts.freeDiskGb).toBeUndefined()
 		expect(facts.gpu.kind).toBe('nvidia')
+	})
+
+	it('an NVIDIA card listed by the system without nvidia-smi is said to be found, not absent', async () => {
+		const facts = await detectMachine({
+			...base,
+			run: programs({
+				lspci: '01:00.0 VGA compatible controller: NVIDIA Corporation GA102 [GeForce RTX 3090]\n',
+			}),
+		})
+		expect(facts.gpu).toEqual({ kind: 'nvidia-no-tools' })
+		expect(describeMachine(facts)).toContain('NVIDIA card found, but its driver tools are missing')
+		expect(describeMachine(facts)).not.toContain('no separate graphics card')
+		// Memory of the card is unknown, so it is not counted as a card a model can use.
+		expect(machineProfile([], facts).gpuGb).toBeUndefined()
+	})
+
+	it('each probe really gets its own limit: a slow answer inside the limit is kept', async () => {
+		vi.useFakeTimers()
+		// Like the real runner: a program is stopped after the limit it is given, 3 s when none is.
+		const calls: Array<number | undefined> = []
+		const slow: Run = (_command, _args, options) => {
+			calls.push(options?.timeoutMs)
+			const stopAt = options?.timeoutMs ?? 3000
+			const takes = 4000
+			return new Promise((resolve) => {
+				setTimeout(
+					() => resolve(takes <= stopAt ? 'RTX 4070, 12282\n' : undefined),
+					Math.min(takes, stopAt),
+				)
+			})
+		}
+		const pending = detectMachine({ ...base, run: slow })
+		await vi.advanceTimersByTimeAsync(PROBE_LIMITS_MS.nvidia + 1)
+		const facts = await pending
+		expect(facts.gpu).toEqual({ kind: 'nvidia', name: 'RTX 4070', vramGb: 12 })
+		expect(calls).toContain(PROBE_LIMITS_MS.nvidia)
+		expect(calls).toContain(PROBE_LIMITS_MS.otherGpu)
+	})
+
+	it("under WSL a card that can run a model is not refused for the virtual machine's small memory", async () => {
+		const run = programs({ 'nvidia-smi': 'RTX 4090, 24564\n', lspci: '' })
+		const small = { ...base, wsl: true, totalMemory: () => 3 * GB, run }
+		const facts = await detectMachine(small)
+		expect(facts.gpu.kind).toBe('nvidia')
+		expect(facts.ramGb).toBeUndefined()
+		expect(recommendLocalModels(machineProfile([], facts)).noLocal).toBeUndefined()
+		// Outside WSL the same small memory is real.
+		const real = await detectMachine({ ...small, wsl: false })
+		expect(real.ramGb).toBe(3)
+		expect(recommendLocalModels(machineProfile([], real)).noLocal).toBe(true)
+		// Under WSL with no card to carry it, the memory it has is what there is.
+		const noCard = await detectMachine({ ...small, run: programs({ lspci: '' }) })
+		expect(noCard.ramGb).toBe(3)
+	})
+
+	it('on Windows the other-card probe (PowerShell) runs only when asked for', async () => {
+		const run = vi.fn<Run>(async (command) =>
+			command === 'powershell.exe' ? 'AMD Radeon RX 7800\n' : undefined,
+		)
+		const quiet = await detectMachine({ ...base, platform: 'win32', windowsGpuProbe: false, run })
+		expect(run.mock.calls.some((call) => call[0] === 'powershell.exe')).toBe(false)
+		expect(quiet.gpu).toEqual({ kind: 'unknown' })
+		const asked = await detectMachine({ ...base, platform: 'win32', run })
+		expect(run.mock.calls.some((call) => call[0] === 'powershell.exe')).toBe(true)
+		expect(asked.gpu.kind).toBe('other')
 	})
 
 	it('withLimit gives the answer when the probe is quick, and undefined when it throws', async () => {

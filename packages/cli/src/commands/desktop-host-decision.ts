@@ -38,6 +38,7 @@ import {
 	pullOllamaModel,
 } from '../integrations/decision/local-setup.js'
 import {
+	type MachineDeps,
 	type MachineFacts,
 	describeMachine,
 	detectMachine,
@@ -236,7 +237,13 @@ function localView(servers: readonly FoundServer[], facts: MachineFacts | undefi
 export interface DecisionHostDeps {
 	readonly env?: NodeJS.ProcessEnv
 	readonly discover?: () => Promise<FoundServer[]>
-	readonly machine?: () => Promise<MachineFacts | undefined>
+	/** What the default reading of this computer runs with (a test gives it a fake program runner). */
+	readonly machineDeps?: MachineDeps
+	/**
+	 * Reads this computer. `otherGpu` is true only when the person asked for the check (the offer's
+	 * Yes): on Windows that is the one probe that starts PowerShell.
+	 */
+	readonly machine?: (options: { otherGpu: boolean }) => Promise<MachineFacts | undefined>
 	readonly test?: typeof testDecisionConnection
 	readonly pull?: typeof pullOllamaModel
 	readonly warm?: typeof warmDecisionConnection
@@ -260,7 +267,28 @@ export function decisionTestText(result: ConnectionTestResult): string {
 export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 	const env = deps.env ?? process.env
 	const discover = deps.discover ?? (() => discoverLocalServers())
-	const machine = deps.machine ?? (() => detectMachine({ dataDir: machineDataDir({ env }) }))
+	const detect =
+		deps.machine ??
+		((options: { otherGpu: boolean }) =>
+			detectMachine({
+				...deps.machineDeps,
+				dataDir: machineDataDir({ env }),
+				windowsGpuProbe: options.otherGpu,
+			}))
+	// This computer does not change while the app runs: read it once, and again only when a fuller
+	// read (with the other-card probe) is asked for after a cheap one.
+	let cached: { facts: Promise<MachineFacts | undefined>; otherGpu: boolean } | undefined
+	const machine = (otherGpu: boolean): Promise<MachineFacts | undefined> => {
+		if (!cached || (otherGpu && !cached.otherGpu)) {
+			const facts = detect({ otherGpu })
+			cached = { facts, otherGpu }
+			// A read that failed is not kept: the next one tries again.
+			facts.catch(() => {
+				if (cached?.facts === facts) cached = undefined
+			})
+		}
+		return cached.facts
+	}
 	const test = deps.test ?? testDecisionConnection
 	const pull = deps.pull ?? pullOllamaModel
 	const warm = deps.warm ?? warmDecisionConnection
@@ -281,9 +309,9 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 		downloads.clear()
 	}
 
-	async function read() {
+	async function read(otherGpu = false) {
 		const block = readBlock(env)
-		const [servers, facts] = await Promise.all([discover(), machine()])
+		const [servers, facts] = await Promise.all([discover(), machine(otherGpu)])
 		const connection = block
 			? {
 					kind: kindOf(block),
@@ -327,8 +355,10 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 
 	return {
 		[DECISION_READ_METHOD]: async (params: Record<string, unknown> = {}) => {
-			exact(params, [])
-			return read()
+			exact(params, ['otherGpu'])
+			if (params.otherGpu !== undefined && typeof params.otherGpu !== 'boolean')
+				throw new Error('Invalid otherGpu.')
+			return read(params.otherGpu === true)
 		},
 		[DECISION_OFFER_METHOD]: async (params: Record<string, unknown> = {}) => {
 			exact(params, [])

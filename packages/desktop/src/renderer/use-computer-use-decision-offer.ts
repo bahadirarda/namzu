@@ -5,20 +5,20 @@ import {
 } from './computer-use-decision-offer-controller.js'
 
 /**
- * The offer to set up a faster decision model. `computerUsed` turns true when computer use ran in the
- * open conversation, and `running` is whether a reply is still being written: the engine is asked
- * once, after the reply, so the offer never lands in the middle of one.
+ * The offer to set up a faster decision model. It is made after a computer-use run the host reported
+ * live in the open conversation in this app session (never for an old conversation that merely holds
+ * computer history), and after the reply: `running` is whether the reply is still being written, so
+ * the offer never lands in the middle of one.
  */
 export function useComputerUseDecisionOffer(
 	bridge: Partial<OfferBridge> | undefined,
-	computerUsed: boolean,
+	sessionId: string | undefined,
 	running: boolean,
 ) {
 	const controller = useMemo(() => new ComputerUseDecisionOfferController(bridge), [bridge])
-	useEffect(() => () => controller.dispose(), [controller])
-	useEffect(() => {
-		if (computerUsed && !running) void controller.consider()
-	}, [controller, computerUsed, running])
+	// Attach on every mount: a mount, unmount, mount again (StrictMode) leaves it live.
+	useEffect(() => controller.attach(), [controller])
+	useEffect(() => controller.focus(sessionId, running), [controller, sessionId, running])
 	const state = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState)
 	return { stage: state.stage, controller }
 }

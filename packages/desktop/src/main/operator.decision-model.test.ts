@@ -232,3 +232,24 @@ it('sends only later or never as the answer to the offer', async () => {
 	)
 	expect(asked.map((request) => request.params)).toEqual([{ answer: 'never' }])
 })
+
+it('asks for the fuller look at this computer only when the offer says yes, and only an engine that makes the offer', async () => {
+	const offering = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_OFFER: 'due',
+	})
+	await offering.owner.decisionModel()
+	await offering.owner.decisionModel({ otherGpu: 'yes' })
+	await offering.owner.decisionModel({ otherGpu: true })
+	const reads = (await offering.requests()).filter(
+		(request) => request.method === 'namzu/decision/read',
+	)
+	expect(reads.map((request) => request.params)).toEqual([{}, {}, { otherGpu: true }])
+	// An engine that does not list the offer would refuse the field: it is never sent to it.
+	const older = await setup({ FIXTURE_DECISION: JSON.stringify(ANSWER) })
+	await older.owner.decisionModel({ otherGpu: true })
+	const olderReads = (await older.requests()).filter(
+		(request) => request.method === 'namzu/decision/read',
+	)
+	expect(olderReads.map((request) => request.params)).toEqual([{}])
+})

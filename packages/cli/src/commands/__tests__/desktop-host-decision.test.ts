@@ -462,3 +462,47 @@ describe('the offer at the first computer-use step', () => {
 		await expect(offer()['namzu/decision/offer_answer']({ answer: 'yes' })).rejects.toThrow()
 	})
 })
+
+// --- reading this computer ---------------------------------------------------------------------
+
+describe('reading this computer', () => {
+	it("a plain read on Windows starts no PowerShell; the offer's Yes asks for it once, and it is kept", async () => {
+		const ran: string[] = []
+		const host = createDecisionMethods({
+			env: { ...process.env, NAMZU_HOME: home },
+			discover: async () => [],
+			machineDeps: {
+				platform: 'win32',
+				arch: 'x64',
+				wsl: false,
+				totalMemory: () => 32 * 1024 ** 3,
+				threads: () => 8,
+				run: async (command) => {
+					ran.push(command)
+					return command === 'powershell.exe' ? 'AMD Radeon RX 7800\n' : undefined
+				},
+			},
+		})
+		await host['namzu/decision/read']({})
+		await host['namzu/decision/read']({})
+		expect(ran).not.toContain('powershell.exe')
+		const before = ran.length
+		const asked = (await host['namzu/decision/read']({ otherGpu: true })) as {
+			local: { machine: string }
+		}
+		expect(ran.filter((command) => command === 'powershell.exe')).toHaveLength(1)
+		expect(asked.local.machine).toContain('AMD Radeon RX 7800')
+		// Kept for the session: neither another full read nor a plain one runs anything more.
+		const after = ran.length
+		expect(after).toBeGreaterThan(before)
+		await host['namzu/decision/read']({ otherGpu: true })
+		await host['namzu/decision/read']({})
+		expect(ran).toHaveLength(after)
+	})
+
+	it('refuses a read parameter that is not a yes or no', async () => {
+		await expect(methods()['namzu/decision/read']({ otherGpu: 'yes' })).rejects.toThrow(
+			'Invalid otherGpu.',
+		)
+	})
+})

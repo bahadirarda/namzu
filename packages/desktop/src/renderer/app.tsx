@@ -129,7 +129,6 @@ import { ComputerInputQueue, computerInputOwnerMatches } from './computer-input-
 import { ComputerKeyboardOwners } from './computer-keyboard-owner.js'
 import { createComputerReadScheduler } from './computer-read-pace.js'
 import { ComputerUseDecisionOfferCard } from './computer-use-decision-offer-card.js'
-import { computerUsedIn } from './computer-use-decision-offer-model.js'
 import { computerWorkspaceIds } from './computer-workspace-toolbar.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import type { ContextPanelSource } from './context-panel.js'
@@ -1517,7 +1516,7 @@ export function App({
 	}, [backgroundAgents])
 	const workingNow = agentEngine === sessionId ? workingAgents(backgroundAgents) : []
 	// The first computer-use step with no decision model: offer, once, to set up a faster one.
-	const decisionOffer = useComputerUseDecisionOffer(api, computerUsedIn(thread), thread.running)
+	const decisionOffer = useComputerUseDecisionOffer(api, sessionId, thread.running)
 	const decisionOfferCard =
 		decisionOffer.stage.kind === 'hidden' ? undefined : (
 			<ComputerUseDecisionOfferCard

@@ -12,7 +12,7 @@ import {
 	ComputerUseDecisionOfferController,
 	type OfferBridge,
 } from './computer-use-decision-offer-controller.js'
-import { computerUsedIn, planOffer, resultLine } from './computer-use-decision-offer-model.js'
+import { planOffer, resultLine } from './computer-use-decision-offer-model.js'
 
 const KEV: DecisionLocalModelView = {
 	id: 'kev-4b',
@@ -328,13 +328,63 @@ describe('the card', () => {
 	})
 })
 
-describe('when computer use has started in a conversation', () => {
-	it('is told by the backend, a step, a picture or an app, and not by a conversation without any', () => {
-		expect(computerUsedIn({})).toBe(false)
-		expect(computerUsedIn({ computerSteps: [] })).toBe(false)
-		expect(computerUsedIn({ computerBackend: {} })).toBe(true)
-		expect(computerUsedIn({ computerSteps: [{}] })).toBe(true)
-		expect(computerUsedIn({ computerFrames: [{}] })).toBe(true)
-		expect(computerUsedIn({ computerApps: { granted: [], used: [] } })).toBe(true)
+describe('when the offer is considered', () => {
+	const live = (sessionId: string): DesktopEvent => ({
+		kind: 'computer-step',
+		sessionId,
+		step: {} as never,
+	})
+
+	it('opening an old conversation that holds computer history asks nothing', async () => {
+		const { controller, bridge } = make()
+		controller.attach()
+		controller.focus('old-conversation', false)
+		await Promise.resolve()
+		expect(bridge.decisionOffer).not.toHaveBeenCalled()
+		expect(controller.state.stage.kind).toBe('hidden')
+	})
+
+	it('a run the host reports live is asked about after the reply, in that conversation only', async () => {
+		const { controller, bridge, emit } = make()
+		controller.attach()
+		controller.focus('a', true)
+		emit(live('a'))
+		await Promise.resolve()
+		// The reply is still being written.
+		expect(bridge.decisionOffer).not.toHaveBeenCalled()
+		controller.focus('a', false)
+		await vi.waitFor(() => expect(controller.state.stage.kind).toBe('ask'))
+		expect(bridge.decisionOffer).toHaveBeenCalledTimes(1)
+		// A run in another conversation does not make the open one due.
+		const other = make()
+		other.controller.attach()
+		other.controller.focus('a', false)
+		other.emit(live('b'))
+		await Promise.resolve()
+		expect(other.bridge.decisionOffer).not.toHaveBeenCalled()
+	})
+
+	it('survives a mount, unmount, mount again (StrictMode) and still offers', async () => {
+		const { controller, emit } = make()
+		const first = controller.attach()
+		first()
+		controller.attach()
+		controller.focus('a', false)
+		emit(live('a'))
+		await vi.waitFor(() => expect(controller.state.stage.kind).toBe('ask'))
+		// A real unmount ends it for good.
+		const gone = make()
+		gone.controller.attach()()
+		gone.controller.focus('a', false)
+		gone.emit(live('a'))
+		await Promise.resolve()
+		expect(gone.controller.state.stage.kind).toBe('hidden')
+	})
+
+	it('Yes asks for the fuller look at this computer', async () => {
+		const { controller, bridge } = make()
+		await controller.consider()
+		await controller.yes()
+		expect(bridge.decisionModel).toHaveBeenCalledWith({ otherGpu: true })
 	})
 })

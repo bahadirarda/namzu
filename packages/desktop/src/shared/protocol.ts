@@ -1850,8 +1850,12 @@ export interface DesktopApi {
 	cancelOp?(opId: string, projectId?: string): Promise<boolean>
 	/** Which browser the engine would drive on this computer, read without launching it; null where the engine cannot say. */
 	engineBrowser?(): Promise<EngineBrowserView | null>
-	/** The Decision model section: where it runs, its points and what this computer offers; null where the engine cannot say. */
-	decisionModel?(): Promise<DecisionModelView | null>
+	/**
+	 * The Decision model section: where it runs, its points and what this computer offers; null where
+	 * the engine cannot say. `otherGpu` asks for the fuller look at this computer (on Windows it starts
+	 * PowerShell), which only a person's yes to a check should do.
+	 */
+	decisionModel?(options?: { otherGpu?: boolean }): Promise<DecisionModelView | null>
 	/** Changes where it runs, or one point's switch, and answers the new state. */
 	changeDecisionModel?(change: DecisionModelChange): Promise<DecisionModelView>
 	/** One cheap question to the chosen model; says in plain words how it went. `warm` only loads a model on this computer, with a long wait. */

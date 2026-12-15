@@ -112,6 +112,8 @@ const { App } = await import('../App.js')
 let clock = Date.parse('2030-06-01T12:00:00Z')
 /** A turn that uses the computer: the host reports a run before the turn ends. */
 let usesComputer = false
+/** Which conversation the computer-use run belongs to: the one on screen, or another (a Pal's). */
+let runOwner: 'foreground' | 'other' = 'foreground'
 
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), 'namzu-cu-offer-'))
@@ -120,13 +122,18 @@ beforeEach(() => {
 	sent.length = 0
 	clock = Date.parse('2030-06-01T12:00:00Z')
 	usesComputer = false
+	runOwner = 'foreground'
 	activate = async (model) => makeSession(model)
 	sendOld = async function* () {
 		if (usesComputer) {
-			constructed.at(-1)?.options.onComputerRunState?.('s', 'active')
+			const session =
+				runOwner === 'foreground'
+					? String(constructed.at(-1)?.options.scope?.sessionId)
+					: 'a-pal-conversation'
+			constructed.at(-1)?.options.onComputerRunState?.(session, 'active')
 			// Let the screen draw the working state, as a real turn does.
 			await new Promise((resolve) => setImmediate(resolve))
-			constructed.at(-1)?.options.onComputerRunState?.('s', 'idle')
+			constructed.at(-1)?.options.onComputerRunState?.(session, 'idle')
 			await new Promise((resolve) => setImmediate(resolve))
 		}
 		yield { kind: 'done', stopReason: 'end_turn' }
@@ -207,6 +214,16 @@ const cuFile = () => join(home, '.namzu', 'computer-use-decision-offer.json')
 const pickFile = () => join(home, '.namzu', 'decision-offer.json')
 
 it('makes no offer while computer use has not run', async () => {
+	const screen = await open()
+	await turn(screen)
+	await shows(screen, 'Type a message')
+	expect(screen.viewport().join('\n')).not.toContain(OFFER)
+	expect(existsSync(cuFile())).toBe(false)
+})
+
+it("makes no offer for another conversation's computer use (a Pal's), only for the one on screen", async () => {
+	usesComputer = true
+	runOwner = 'other'
 	const screen = await open()
 	await turn(screen)
 	await shows(screen, 'Type a message')
