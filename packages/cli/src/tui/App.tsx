@@ -150,6 +150,7 @@ import {
 	readPlanHandoverNotes,
 } from '../plan/handover.js'
 
+import { localView } from '../commands/desktop-host-decision.js'
 import { resolveComposerTriggers, withWorkflowKeywordSwitch } from '../config/composer-triggers.js'
 import type { DecisionConfig, SkillOverride } from '../config/schema.js'
 import {
@@ -185,6 +186,7 @@ import {
 	decisionStatusLine,
 	readBoundDecisionKey,
 	readComputerUseOffer,
+	readConnection,
 	readOffer,
 	readUserDecisionSetting,
 	recordComputerUseOffer,
@@ -221,6 +223,13 @@ import {
 	verdictOf,
 } from '../integrations/decision/points.js'
 import {
+	type SetupReadView,
+	buildSetupStart,
+	checkSetup,
+	declinedLocalModel,
+	setupRecipeFor,
+} from '../integrations/decision/setup-chat.js'
+import {
 	type ConnectionTestDeps,
 	type SetupDraft,
 	connectedNotice,
@@ -228,6 +237,7 @@ import {
 	listAzureDeployments,
 	saveConnection,
 	testDecisionConnection,
+	warmDecisionConnection,
 } from '../integrations/decision/setup.js'
 import { skillProposalStands } from '../integrations/decision/skill.js'
 import {
@@ -646,10 +656,9 @@ import { type ComputerRunState, computerRunLabel } from './computer-run-row.js'
 import { createComputerRunSignal, osRunNotifier } from './computer-run-signal.js'
 import {
 	COMPUTER_USE_OFFER_NOTICE,
-	COMPUTER_USE_OFFER_OPTIONS,
 	COMPUTER_USE_OFFER_TITLE,
-	COMPUTER_USE_OFFER_VALUES,
 	answerDecisionFlow,
+	computerUseOfferChoices,
 	runIsForeground,
 } from './computer-use-decision-offer.js'
 import { approvalIsDeliberate } from './consent-timing.js'
@@ -11140,8 +11149,140 @@ function AppBody({
 		},
 		[appLifetime, decisionSetup, finishDecisionSetup, pushMessage, pushSystem],
 	)
+	/** What the engine says about this computer, in the shape a setup recipe reads. */
+	const readSetupView = useCallback(async (): Promise<SetupReadView> => {
+		const opts = decisionOptions()
+		const fetchImpl = decisionSetup?.local?.fetch ?? decisionSetup?.fetch
+		const servers = await discoverLocalServers(fetchImpl ? { fetch: fetchImpl } : {})
+		const facts = await detectMachine({
+			...(decisionSetup?.local?.run ? { run: decisionSetup.local.run } : {}),
+			dataDir: machineDataDir(opts),
+			...decisionSetup?.local?.machine,
+		})
+		return {
+			place: 'off',
+			switchedOff: opts.env.NAMZU_NO_DECISION === '1',
+			local: localView(servers, facts),
+		}
+	}, [decisionSetup, decisionOptions])
+	/** One watch per window: the job's conversation, the model it waits for, and when it began. */
+	const setupWatchRef = useRef<{ stop: () => void } | null>(null)
+	const turnStateRef = useRef(state)
+	turnStateRef.current = state
+	/**
+	 * "Set it up for me": a new conversation, titled, that is ask-first whatever the default is (and
+	 * adds no allowlist rule), whose first message is the recipe's prepared text with this computer's
+	 * facts. Namzu then watches the engine's own read, never the agent's reply, until the model shows
+	 * up on a local server, connects it, tests it and says one line.
+	 */
+	const startSetupChat = useCallback(async () => {
+		const opts = decisionOptions()
+		const view = await readSetupView()
+		if (appLifetime.signal.aborted) return
+		const recipe = setupRecipeFor(view, { declined: declinedLocalModel(opts) })
+		const start = recipe ? buildSetupStart(recipe, view, { env: opts.env }) : undefined
+		if (!recipe || !start) {
+			// Nothing to hand over (a server was found meanwhile): the usual check goes on.
+			void startLocalSetup()
+			return
+		}
+		const started = await startFreshConversation(true)
+		if (!started || appLifetime.signal.aborted) return
+		// Ask-first for this conversation, the person's default aside.
+		commitPermissionMode(start.permissionMode, false)
+		const sessions = sessionsRef.current
+		const target = scopeRef.current?.sessionId
+		if (sessions && target) {
+			try {
+				await setTitle(sessions, target, start.title)
+			} catch {
+				// A busy log keeps the usual title; the job does not depend on it.
+			}
+		}
+		pushMessage('system', `${start.workingLine} ${start.title}.`)
+		replaceQueued([{ kind: 'human', text: start.message }])
+		setupWatchRef.current?.stop()
+		const clock = decisionSetup?.now ?? Date.now
+		const begun = clock()
+		let looking = false
+		const timer = setInterval(() => {
+			if (looking) return
+			looking = true
+			void (async () => {
+				try {
+					const idle = turnStateRef.current === 'idle'
+					const giveUp =
+						idle && clock() - begun >= 15 * 60_000
+							? 'the conversation ended before the model was installed'
+							: undefined
+					const answer = await checkSetup(
+						recipe,
+						start.model.id,
+						{
+							read: readSetupView,
+							connect: (url, model) => {
+								saveConnection({ kind: 'local', url, model }, decisionOptions())
+							},
+							test: async () => {
+								const saved = readConnection(decisionOptions())
+								if (!saved) return { ok: false, uncalibrated: false, text: 'Not connected.' }
+								const loaded = await warmDecisionConnection(saved, opts.env, decisionSetup?.test)
+								if (!loaded)
+									return {
+										ok: false,
+										uncalibrated: false,
+										text: 'Not connected: the model did not load. Check that its server is running.',
+									}
+								const result = await testDecisionConnection(saved, opts.env, decisionSetup?.test)
+								return {
+									ok: result.ok,
+									uncalibrated: result.ok && result.uncalibrated === true,
+									text: result.ok
+										? `Connected · ${result.ms} ms`
+										: `Not connected: ${result.reason}`,
+								}
+							},
+						},
+						giveUp,
+					)
+					if (answer.state === 'waiting' || appLifetime.signal.aborted) return
+					clearInterval(timer)
+					setupWatchRef.current = null
+					pushMessage('system', answer.text)
+				} catch {
+					// The look failed; the next one tries again.
+				} finally {
+					looking = false
+				}
+			})()
+		}, 3000)
+		setupWatchRef.current = { stop: () => clearInterval(timer) }
+		appLifetime.signal.addEventListener('abort', () => clearInterval(timer), { once: true })
+	}, [
+		appLifetime,
+		decisionSetup,
+		decisionOptions,
+		readSetupView,
+		startFreshConversation,
+		commitPermissionMode,
+		replaceQueued,
+		pushMessage,
+		startLocalSetup,
+	])
 	decisionChooseRef.current = (value, step) => {
 		if (step === 'cu-offer') {
+			if (value === 'setup') {
+				// Said yes to the job, so it is not asked again at once; a connected model ends the offer for
+				// good. "Don't ask again" is never written from here.
+				decisionRecordRef.current = 'computer-use'
+				try {
+					recordDecisionAnswer('later')
+				} catch (error) {
+					pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
+				}
+				void startSetupChat()
+				return
+			}
 			if (value === 'yes') {
 				decisionRecordRef.current = 'computer-use'
 				void startLocalSetup()
@@ -11332,15 +11473,29 @@ function AppBody({
 		if (!claimSetupPrompt(scopeRef.current?.sessionId, 'decision-offer')) return
 		pushMessage('system', COMPUTER_USE_OFFER_NOTICE)
 		decisionRecordRef.current = 'computer-use'
-		setSelectedChoice(0)
-		setChoicePicker({
-			kind: 'decision-setup',
-			step: 'cu-offer',
-			title: COMPUTER_USE_OFFER_TITLE,
-			values: [...COMPUTER_USE_OFFER_VALUES],
-			options: COMPUTER_USE_OFFER_OPTIONS,
-		})
+		// "Set it up for me" is one of the choices only when the recipe offers it for this computer.
+		void (async () => {
+			let setup = false
+			try {
+				const view = await readSetupView()
+				setup = setupRecipeFor(view, { declined: declinedLocalModel(opts) }) !== undefined
+			} catch {
+				// Without the read the offer is made with its usual choices.
+			}
+			if (appLifetime.signal.aborted) return
+			const choices = computerUseOfferChoices(setup)
+			setSelectedChoice(0)
+			setChoicePicker({
+				kind: 'decision-setup',
+				step: 'cu-offer',
+				title: COMPUTER_USE_OFFER_TITLE,
+				values: choices.values,
+				options: choices.options,
+			})
+		})()
 	}, [
+		appLifetime,
+		readSetupView,
 		decisionSetup,
 		decisionOptions,
 		phase,

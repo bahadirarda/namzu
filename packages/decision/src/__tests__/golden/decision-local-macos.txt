@@ -1,0 +1,11 @@
+Set up a small local model for Namzu's decision helper on this computer.
+This computer: macOS. NVIDIA GeForce RTX 3090 with 24 GB, 64 GB of memory, 412 GB free disk, 24 processor threads.
+Plan: install Ollama if no model server is running, download Kev 4B (kev:4b-q4_K_M, 2.7 GB), start the server on this computer only, and check it works.
+Rules: ask me before every command that installs or changes something; show me the exact command first. Do not run a script piped from the internet; if the only route is a downloaded installer, download it to a folder, tell me where, show me what it is, and wait. Stay on 127.0.0.1. Do not change anything else.
+Steps:
+1. Check whether a server already answers on 127.0.0.1 ports 11434, 1234, 8080, 8000. If one does, skip step 2.
+2. If Homebrew is installed (`brew --version`), run `brew install ollama` and `brew services start ollama`. If not, do not install Homebrew; instead open https://ollama.com/download/mac so I can use the official app, then wait until it answers on 127.0.0.1:11434. Apple silicon: say that speed here is expected, not measured.
+3. Run `ollama pull kev:4b-q4_K_M` and tell me when it finishes.
+4. Check the server: `curl http://127.0.0.1:11434/api/tags` lists kev:4b-q4_K_M, then send one short test request to it and tell me how long it took.
+5. Tell me to press "Check it" in Settings > Models > Decision model, or say "done" here; do not edit Namzu's settings files yourself.
+If a step fails, stop, say what failed in plain words, and leave things as they are.

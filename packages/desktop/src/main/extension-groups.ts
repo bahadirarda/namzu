@@ -107,6 +107,8 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	decisionLocal: ['namzu/decision/get', 'namzu/decision/get_cancel'],
 	/** The offer made at the first computer-use step with no decision model: whether it is due, and the answer to it. */
 	decisionOffer: ['namzu/decision/offer', 'namzu/decision/offer_answer'],
+	/** "Set it up for me": the prepared conversation, and the look at the engine that says it is done. */
+	decisionSetup: ['namzu/decision/setup', 'namzu/decision/setup_check'],
 	hooksView: ['namzu/hooks/list'],
 	/** The Scheduled screen reads jobs, one job, its history and the service state; nothing it asks changes a file. */
 	scheduleView: Object.values(SCHEDULE_METHODS),

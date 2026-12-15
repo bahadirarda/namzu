@@ -7,6 +7,7 @@ import type { DesktopApi } from '../shared/protocol.js'
 import { type OfferPlan, planOffer, resultLine } from './computer-use-decision-offer-model.js'
 import { downloadLine } from './decision-model-model.js'
 import { plainErrorText } from './plain-error.js'
+import { type SetupChatController, setupRecipeFor } from './setup-chat-controller.js'
 
 export type OfferBridge = Pick<
 	DesktopApi,
@@ -18,11 +19,13 @@ export type OfferBridge = Pick<
 	| 'getDecisionModel'
 	| 'cancelDecisionModelGet'
 	| 'onEvent'
+	| 'decisionSetup'
+	| 'checkDecisionSetup'
 >
 
 export type OfferStage =
 	| { kind: 'hidden' }
-	| { kind: 'ask' }
+	| { kind: 'ask'; setup?: string }
 	| { kind: 'checking' }
 	| { kind: 'plan'; plan: OfferPlan }
 	| { kind: 'working'; text: string }
@@ -48,7 +51,11 @@ export class ComputerUseDecisionOfferController {
 	private stopWatching: (() => void) | undefined
 	private onProgress: ((event: DecisionProgressView) => void) | undefined
 
-	constructor(private readonly bridge: Partial<OfferBridge> | undefined) {}
+	constructor(
+		private readonly bridge: Partial<OfferBridge> | undefined,
+		/** "Set it up for me": hands the job to a conversation; the offer card closes without an answer. */
+		private readonly setupChat?: SetupChatController,
+	) {}
 
 	subscribe = (listener: () => void): (() => void) => {
 		this.listeners.add(listener)
@@ -123,7 +130,15 @@ export class ComputerUseDecisionOfferController {
 		this.considered = true
 		try {
 			const due = await this.bridge.decisionOffer(this.open)
-			if (due?.due && this.state.stage.kind === 'hidden') this.set({ kind: 'ask' })
+			if (!due?.due || this.state.stage.kind !== 'hidden') return
+			// A plain read (no PowerShell): does the engine offer to set this computer up for the person?
+			let setup: string | undefined
+			try {
+				setup = setupRecipeFor(await this.bridge.decisionModel(), this.bridge)
+			} catch {
+				// Without the read the offer is made without that choice.
+			}
+			if (this.state.stage.kind === 'hidden') this.set({ kind: 'ask', ...(setup ? { setup } : {}) })
 		} catch {
 			// An engine that cannot answer asks nothing.
 		}
@@ -177,6 +192,16 @@ export class ComputerUseDecisionOfferController {
 				text: `${plainErrorText(failure, 'check this computer')} Computer use works as before.`,
 			})
 		}
+	}
+
+	/**
+	 * "Set it up for me": the job goes to a new conversation (asked step by step there). The card hands
+	 * over to the shared job state; the offer asks again tomorrow if the job is not finished, and
+	 * "don't ask again" is never written.
+	 */
+	setUp = async (recipe: string): Promise<void> => {
+		this.set({ kind: 'hidden' })
+		await this.setupChat?.start(recipe, { remember: true })
 	}
 
 	/** The person's second yes: use the model that is here, or download the one that was named. */

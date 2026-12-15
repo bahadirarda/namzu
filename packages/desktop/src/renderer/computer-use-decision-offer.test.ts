@@ -13,6 +13,8 @@ import {
 	type OfferBridge,
 } from './computer-use-decision-offer-controller.js'
 import { planOffer, resultLine } from './computer-use-decision-offer-model.js'
+import { SetupChatController } from './setup-chat-controller.js'
+import type { SetupChatStatus } from './setup-chat-status.js'
 
 const KEV: DecisionLocalModelView = {
 	id: 'kev-4b',
@@ -346,6 +348,121 @@ describe('the card', () => {
 
 	it('draws nothing while hidden', () => {
 		expect(html({ kind: 'hidden' })).toBe('')
+	})
+})
+
+describe('Set it up for me on the card', () => {
+	const recipeView = {
+		...view({ servers: [], models: [{ ...KEV, downloadOn: undefined }] }),
+		setupRecipe: 'decision-local',
+	} as DecisionModelView
+	const setupBridge = {
+		decisionSetup: vi.fn(async () => null),
+		checkDecisionSetup: vi.fn(async () => null),
+	}
+
+	it('the ask shows the choice only when the engine names a recipe', async () => {
+		const withIt = make({ ...setupBridge, decisionModel: vi.fn(async () => recipeView) })
+		await withIt.controller.consider()
+		expect(withIt.controller.state.stage).toEqual({ kind: 'ask', setup: 'decision-local' })
+		// A server found, or too small a computer: the engine names none, the card has three choices.
+		const without = make({ ...setupBridge })
+		await without.controller.consider()
+		expect(without.controller.state.stage).toEqual({ kind: 'ask' })
+		// An engine that cannot run it shows nothing extra, even when the read names the recipe.
+		const old = make({ decisionModel: vi.fn(async () => recipeView) })
+		await old.controller.consider()
+		expect(old.controller.state.stage).toEqual({ kind: 'ask' })
+	})
+
+	it('a read that fails still makes the offer, without the choice', async () => {
+		const { controller } = make({
+			...setupBridge,
+			decisionModel: vi.fn(async () => {
+				throw new Error('gone')
+			}),
+		})
+		await controller.consider()
+		expect(controller.state.stage).toEqual({ kind: 'ask' })
+	})
+
+	it('draws the button, between Not now and Yes, only with a recipe', () => {
+		const html = (stage: Parameters<typeof ComputerUseDecisionOfferCard>[0]['stage']) =>
+			renderToStaticMarkup(
+				createElement(ComputerUseDecisionOfferCard, {
+					stage,
+					controller: new ComputerUseDecisionOfferController(undefined),
+					onOpenSettings: () => {},
+				}),
+			)
+		const card = html({ kind: 'ask', setup: 'decision-local' })
+		expect(card).toContain('Set it up for me')
+		expect(card.indexOf('Not now')).toBeLessThan(card.indexOf('Set it up for me'))
+		expect(card.indexOf('Set it up for me')).toBeLessThan(card.indexOf('Yes, check this computer'))
+		expect(html({ kind: 'ask' })).not.toContain('Set it up for me')
+		const server = planOffer(recipeView)
+		expect(server.kind === 'server' && server.setup).toBe('decision-local')
+		expect(html({ kind: 'plan', plan: server })).toContain('Set it up for me')
+		expect(html({ kind: 'plan', plan: planOffer(view()) })).not.toContain('Set it up for me')
+		const small = planOffer(view({ noLocal: true, models: [] }))
+		expect(html({ kind: 'plan', plan: small })).not.toContain('Set it up for me')
+	})
+
+	it('the click hands the job over: the card closes, the offer asks again tomorrow, never is not written', async () => {
+		const start = vi.fn(async () => {})
+		const { bridge, controller } = (() => {
+			const made = make({ ...setupBridge, decisionModel: vi.fn(async () => recipeView) })
+			return made
+		})()
+		const withChat = new ComputerUseDecisionOfferController(bridge, { start } as never)
+		await withChat.consider()
+		await withChat.setUp('decision-local')
+		expect(start).toHaveBeenCalledWith('decision-local', { remember: true })
+		expect(withChat.state.stage.kind).toBe('hidden')
+		expect(controller.state.stage.kind).toBe('hidden')
+		expect(bridge.answerDecisionOffer).not.toHaveBeenCalledWith('never')
+	})
+
+	it('while the job runs the card shows its line and buttons instead of the offer', () => {
+		const chat = new SetupChatController(undefined, undefined)
+		const render = (state: Parameters<typeof SetupChatStatus>[0]['state']) =>
+			renderToStaticMarkup(
+				createElement(ComputerUseDecisionOfferCard, {
+					stage: { kind: 'hidden' },
+					controller: new ComputerUseDecisionOfferController(undefined),
+					onOpenSettings: () => {},
+					setup: { state, controller: chat },
+				}),
+			)
+		const working = render({
+			kind: 'working',
+			sessionId: 's',
+			recipe: 'decision-local',
+			modelId: 'kev-4b',
+			text: 'Setting up in a conversation…',
+		})
+		expect(working).toContain('Set up the local decision model')
+		expect(working).not.toContain('Computer use can be quicker')
+		expect(working).toContain('Setting up in a conversation…')
+		expect(working).toContain('Open the conversation')
+		expect(working).toContain('Check it')
+		const failed = render({
+			kind: 'failed',
+			recipe: 'decision-local',
+			sessionId: 's',
+			text: 'Setup did not finish: x. Nothing was changed in Namzu.',
+		})
+		expect(failed).toContain('Nothing was changed in Namzu.')
+		for (const label of ['Open the conversation', 'Try again', 'Use an API model instead'])
+			expect(failed).toContain(label)
+		expect(failed.toLowerCase()).not.toContain('ask again')
+		const done = render({
+			kind: 'done',
+			ok: true,
+			text: 'Ready: Kev 4B on this computer, answers in about 50 ms.',
+		})
+		expect(done).toContain('Ready: Kev 4B on this computer')
+		expect(render({ kind: 'idle' })).toBe('')
 	})
 })
 

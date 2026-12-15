@@ -13,7 +13,7 @@ export const COMPUTER_USE_OFFER_NOTICE =
 	'A small helper model on this computer can choose where to click without a round trip to the internet. Computer use keeps working as it does now while you decide and while anything downloads. Nothing is installed or downloaded without a second yes that shows the size.'
 
 export const COMPUTER_USE_OFFER_VALUES = ['yes', 'later', 'never'] as const
-export type ComputerUseOfferValue = (typeof COMPUTER_USE_OFFER_VALUES)[number]
+export type ComputerUseOfferValue = (typeof COMPUTER_USE_OFFER_VALUES)[number] | 'setup'
 
 export const COMPUTER_USE_OFFER_OPTIONS: readonly ChoicePickerOption[] = [
 	{
@@ -26,6 +26,33 @@ export const COMPUTER_USE_OFFER_OPTIONS: readonly ChoicePickerOption[] = [
 		description: 'Computer use stays as it is.',
 	},
 ]
+
+/** The one extra choice: hand the job to a new conversation. Shown only when the recipe says so. */
+export const COMPUTER_USE_OFFER_SETUP_OPTION: ChoicePickerOption = {
+	label: 'Set it up for me',
+	description:
+		'Opens a new conversation that checks this computer and installs a small model with you, step by step. It asks before every command.',
+}
+
+/**
+ * The choices of the offer, with "Set it up for me" second (after Yes) when the engine's recipe
+ * offers it for this computer: nothing connected, no model server found, a computer big enough, and
+ * the person has not said Off. Not now and Don't ask again keep their usual place from the end.
+ */
+export function computerUseOfferChoices(setup: boolean): {
+	values: ComputerUseOfferValue[]
+	options: readonly ChoicePickerOption[]
+} {
+	if (!setup) return { values: [...COMPUTER_USE_OFFER_VALUES], options: COMPUTER_USE_OFFER_OPTIONS }
+	const [yes, ...rest] = COMPUTER_USE_OFFER_OPTIONS as readonly [
+		ChoicePickerOption,
+		...ChoicePickerOption[],
+	]
+	return {
+		values: ['yes', 'setup', 'later', 'never'],
+		options: [yes, COMPUTER_USE_OFFER_SETUP_OPTION, ...rest],
+	}
+}
 
 /**
  * Whether a computer-use run belongs to the conversation on screen. A run by a Pal or by another

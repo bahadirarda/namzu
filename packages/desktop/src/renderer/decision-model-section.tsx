@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type {
 	DecisionLocalModelView,
 	DecisionModelView,
@@ -22,8 +22,10 @@ import {
 	privacyLine,
 } from './decision-model-model.js'
 import { Row, SegmentedControl, SelectControl, Switch } from './settings-row.js'
+import { SetupChatStatus } from './setup-chat-status.js'
 import { Button } from './ui/button.js'
 import type { DecisionModelControls } from './use-decision-model.js'
+import { useSetupChat } from './use-setup-chat.js'
 import './decision-model-section.css'
 
 /**
@@ -49,6 +51,16 @@ function DecisionModelRows({
 }: { view: DecisionModelView; control: DecisionModelControls }) {
 	const { place } = control
 	const places = availablePlaces(view)
+	const setup = useSetupChat(typeof window === 'undefined' ? undefined : window.namzu)
+	// A finished job changes what the engine reads: the section shows the connected model.
+	const finished = setup.state.kind === 'done'
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reload only when the job finishes
+	useEffect(() => {
+		if (finished) control.reload()
+	}, [finished])
+	// The button shows while the engine offers it (nothing connected, no server found, a computer big
+	// enough, the person has not said Off) and while its job is on screen.
+	const setupShown = setup.state.kind !== 'idle' || (view.setupRecipe && place !== 'api')
 	return (
 		<div className="decision-section" data-place={place}>
 			<Row
@@ -81,6 +93,33 @@ function DecisionModelRows({
 					onChange={(next) => void control.choosePlace(next)}
 				/>
 			</Row>
+			{setupShown && (
+				<Row
+					id="decision-setup"
+					label="Set up a model on this computer"
+					description="Namzu opens a conversation and does the install with you, step by step."
+					stacked
+					below={
+						<SetupChatStatus
+							state={setup.state}
+							controller={setup.controller}
+							onUseApi={() => void control.choosePlace('api')}
+						/>
+					}
+				>
+					{setup.state.kind === 'idle' && view.setupRecipe && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={control.busy}
+							onClick={() => void setup.controller.start(view.setupRecipe as string)}
+						>
+							Set it up for me
+						</Button>
+					)}
+				</Row>
+			)}
 			{place === 'api' && <ApiRows view={view} control={control} />}
 			{place === 'local' && view.local && <LocalRows view={view} control={control} />}
 			{control.error && (

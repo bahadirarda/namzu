@@ -38,6 +38,8 @@ const sent: Array<{ model: string; messages: readonly Message[]; options?: SendO
 const closeOld = vi.fn(async () => {})
 const closeCandidate = vi.fn(async () => {})
 const screens: Screen[] = []
+const titles: unknown[][] = vi.hoisted(() => [])
+const modes: unknown[] = vi.hoisted(() => [])
 let home: string
 let candidateLevels: AgentSession['reasoningEffortLevels']
 let sendOld: AgentSession['send']
@@ -59,6 +61,9 @@ function makeSession(model: string): AgentSession {
 		// reveals this menu, which deliberately differs from the old session.
 		reasoningEffortLevels: candidateLevels,
 		close: model === OLD ? closeOld : closeCandidate,
+		setPermissionMode: async (mode) => {
+			modes.push(mode)
+		},
 		send: async function* (messages, options) {
 			sent.push({ model, messages, options })
 			if (model === OLD) yield* sendOld(messages, options)
@@ -80,6 +85,7 @@ vi.mock('../../integrations/sessions/store.js', () => ({
 	replaceConversation: async () => {},
 	listRecent: async () => [],
 	loadConversation: async () => [],
+	setTitle: (...args: unknown[]) => titles.push(args),
 }))
 vi.mock('../../integrations/providers/index.js', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../integrations/providers/index.js')>()
@@ -120,6 +126,8 @@ beforeEach(() => {
 	writePreferences(original, home)
 	constructed.length = 0
 	sent.length = 0
+	titles.length = 0
+	modes.length = 0
 	clock = Date.parse('2030-06-01T12:00:00Z')
 	usesComputer = false
 	runOwner = 'foreground'
@@ -189,7 +197,12 @@ const nvidia24: LocalSeams = {
 	},
 }
 
-async function open(env: NodeJS.ProcessEnv = {}, enabled?: boolean, local: LocalSeams = nvidia24) {
+async function open(
+	env: NodeJS.ProcessEnv = {},
+	enabled?: boolean,
+	local: LocalSeams = nvidia24,
+	test?: Record<string, unknown>,
+) {
 	const screen = await renderToScreen(
 		<App
 			ctx={{
@@ -197,7 +210,13 @@ async function open(env: NodeJS.ProcessEnv = {}, enabled?: boolean, local: Local
 				version: '0.0.0-test',
 				...(enabled === undefined ? {} : { readComputerUseOfferLocalDecision: () => enabled }),
 			}}
-			decisionSetup={{ home, env, now: () => clock, local: local as never }}
+			decisionSetup={{
+				home,
+				env,
+				now: () => clock,
+				local: local as never,
+				...(test ? { test: test as never } : {}),
+			}}
 		/>,
 		{ cols: 100, rows: 30 },
 	)
@@ -382,3 +401,132 @@ it('Yes on a computer with too little disk suggests the API and offers no downlo
 	await shows(screen, 'Through an API instead')
 	expect(screen.viewport().join('\n')).not.toContain('Download Kev')
 })
+
+/** A later session: the screens are closed and a day has passed, so the offer is due again. */
+async function nextDay() {
+	for (const screen of screens.splice(0)) await screen.unmount()
+	clock += 25 * 60 * 60 * 1000
+}
+
+const noServer: LocalSeams = {
+	...nvidia24,
+	fetch: (async () => {
+		throw new TypeError('connect ECONNREFUSED')
+	}) as unknown as typeof fetch,
+}
+
+it('"Set it up for me" is a choice only when no model server is found and the computer is big enough', async () => {
+	usesComputer = true
+	const bare = await open({}, undefined, noServer)
+	await turn(bare)
+	await shows(bare, OFFER)
+	await shows(bare, 'Set it up for me')
+	const order = bare.viewport().join('\n')
+	expect(order.indexOf('Yes')).toBeLessThan(order.indexOf('Set it up for me'))
+	expect(order.indexOf('Set it up for me')).toBeLessThan(order.indexOf('Not now'))
+	await press(bare, '\x1b')
+	await nextDay()
+	// A server is found: the usual three choices.
+	const found = await open()
+	await turn(found)
+	await shows(found, OFFER)
+	expect(found.viewport().join('\n')).not.toContain('Set it up for me')
+	await press(found, '\x1b')
+	await nextDay()
+	// Too little disk: nothing local, no button.
+	const small = await open({}, undefined, {
+		...noServer,
+		machine: { ...nvidia24.machine, freeBytes: async () => 2 * GB },
+	})
+	await turn(small)
+	await shows(small, OFFER)
+	expect(small.viewport().join('\n')).not.toContain('Set it up for me')
+	await press(small, '\x1b')
+	await nextDay()
+	// The person said Off for the decision model: no button.
+	const fs = await import('node:fs')
+	fs.mkdirSync(join(home, '.namzu'), { recursive: true })
+	fs.writeFileSync(
+		pickFile(),
+		`${JSON.stringify({ answer: 'never', at: new Date(clock).toISOString() })}\n`,
+	)
+	const off = await open({}, undefined, noServer)
+	await turn(off)
+	await shows(off, OFFER)
+	expect(off.viewport().join('\n')).not.toContain('Set it up for me')
+})
+
+it('choosing it opens a new titled conversation whose first message is the prepared one, and records later, never never', async () => {
+	usesComputer = true
+	const screen = await open({}, undefined, noServer)
+	await turn(screen)
+	await shows(screen, OFFER)
+	await press(screen, '\x1b[B')
+	await press(screen, '\r')
+	await vi.waitFor(() =>
+		expect(
+			sent.some((item) => JSON.stringify(item.messages).includes('Set up a small local model')),
+		).toBe(true),
+	)
+	const first = sent.find((item) =>
+		JSON.stringify(item.messages).includes('Set up a small local model'),
+	)
+	const text = JSON.stringify(first?.messages)
+	// A reader can set TUI_CAPTURE_DIR to keep the screen and the sent text of this step.
+	if (process.env.TUI_CAPTURE_DIR) {
+		const fs = await import('node:fs')
+		fs.mkdirSync(process.env.TUI_CAPTURE_DIR, { recursive: true })
+		fs.writeFileSync(join(process.env.TUI_CAPTURE_DIR, 'screen.txt'), screen.viewport().join('\n'))
+		fs.writeFileSync(
+			join(process.env.TUI_CAPTURE_DIR, 'sent-message.json'),
+			JSON.stringify(first?.messages, null, 2),
+		)
+	}
+	expect(text).toContain('ask me before every command that installs or changes something')
+	expect(text).toContain('This computer: ')
+	expect(text).toContain('GeForce RTX 3090, 24 GB')
+	expect(text).toContain('kev:4b-q4_K_M')
+	expect(text).not.toMatch(/\|\s*(ba)?sh\b/)
+	// Titled, and the offer's record says later: failure or leaving never writes never.
+	expect(titles.some((args) => args[2] === 'Set up the local decision model')).toBe(true)
+	// Ask-first for this conversation, whatever the default is.
+	expect(modes).toContain('prompt')
+	expect(JSON.parse(readFileSync(cuFile(), 'utf8')).answer).toBe('later')
+	expect(existsSync(pickFile())).toBe(false)
+})
+
+it('notices the model by the engine read alone, connects it and says one result line', async () => {
+	usesComputer = true
+	let models: unknown[] = []
+	let up = false
+	const answering = (async (input: string | URL | Request) => {
+		const url = String(input)
+		if (url === 'http://127.0.0.1:11434/api/tags' && up)
+			return new Response(JSON.stringify({ models }), { status: 200 })
+		if (url.endsWith('/v1/chat/completions') && up)
+			return new Response(
+				JSON.stringify({
+					choices: [{ message: { role: 'assistant', content: '{"answer":"yes"}' } }],
+				}),
+				{ status: 200 },
+			)
+		// A server that is up and does not know the decision wire answers 404; one that is down refuses.
+		if (up) return new Response('{}', { status: 404 })
+		throw new TypeError('connect ECONNREFUSED')
+	}) as unknown as typeof fetch
+	const screen = await open({}, undefined, { ...noServer, fetch: answering }, { fetch: answering })
+	await turn(screen)
+	await shows(screen, OFFER)
+	await press(screen, '\x1b[B')
+	await press(screen, '\r')
+	await vi.waitFor(() => expect(sent.length).toBeGreaterThan(1))
+	// Still nothing on a server: no line, nothing connected.
+	await new Promise((resolve) => setTimeout(resolve, 3200))
+	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)
+	// The engine's read changes: Ollama is up and holds Kev 4B.
+	models = [{ name: 'kev:4b-q4_K_M', size: 2.7e9 }]
+	up = true
+	// A chat-only server answers without probabilities: the uncalibrated line, said once.
+	await shows(screen, 'It answers, but gives no probabilities')
+	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(true)
+}, 30_000)

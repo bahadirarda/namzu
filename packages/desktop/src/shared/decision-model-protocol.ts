@@ -79,6 +79,12 @@ export interface DecisionModelView {
 	switchedOff: boolean
 	/** Present only when the engine itself declares that a model can run on this computer. */
 	local?: DecisionLocalView
+	/**
+	 * The setup the engine offers to hand to a conversation ("Set it up for me"), by recipe id. Present
+	 * only when the button shows: nothing connected, no server found, the computer big enough, and the
+	 * person has not said Off.
+	 */
+	setupRecipe?: string
 }
 
 /** What a change asks: the place, with the fields that place needs, or one point's switch. */
@@ -211,6 +217,8 @@ export function readDecisionModel(value: unknown): DecisionModelView | null {
 		}
 	const local = readLocal(row.local)
 	if (local) view.local = local
+	const setupRecipe = short(row.setupRecipe, 60)
+	if (setupRecipe && /^[a-z][a-z0-9-]*$/.test(setupRecipe)) view.setupRecipe = setupRecipe
 	return view
 }
 
@@ -244,6 +252,54 @@ export function readDecisionOffer(value: unknown): DecisionOfferView {
 }
 
 export type DecisionOfferAnswer = 'later' | 'never'
+
+/** The conversation "Set it up for me" opens: its title, the prepared first message, and its mode. */
+export interface DecisionSetupStart {
+	recipe: string
+	title: string
+	message: string
+	/** Always `prompt`: every install command shows its approval, whatever the person's default is. */
+	permissionMode: 'prompt'
+	workingLine: string
+	model: { id: string; label: string }
+}
+
+export function readDecisionSetupStart(value: unknown): DecisionSetupStart | null {
+	const row = record(value)
+	const model = record(row?.model)
+	const recipe = short(row?.recipe, 60)
+	const title = short(row?.title, 120)
+	const message = short(row?.message, 8000)
+	const modelId = short(model?.id, 80)
+	const modelLabel = short(model?.label, 120)
+	if (!row || !recipe || !title || !message || !modelId || !modelLabel) return null
+	// The mode is not read from the engine: this conversation is never anything but ask-first.
+	if (row.permissionMode !== 'prompt') return null
+	return {
+		recipe,
+		title,
+		message,
+		permissionMode: 'prompt',
+		workingLine: short(row.workingLine, 120) ?? 'Setting up in a conversation…',
+		model: { id: modelId, label: modelLabel },
+	}
+}
+
+/** One look at the engine for that job. */
+export interface DecisionSetupCheck {
+	state: 'waiting' | 'connected' | 'ready' | 'uncalibrated' | 'failed'
+	ok: boolean
+	text: string
+}
+
+export function readDecisionSetupCheck(value: unknown): DecisionSetupCheck {
+	const row = record(value)
+	const state = (['waiting', 'connected', 'ready', 'uncalibrated', 'failed'] as const).find(
+		(item) => item === row?.state,
+	)
+	if (!state) return { state: 'waiting', ok: false, text: '' }
+	return { state, ok: row?.ok === true, text: short(row?.text, 600) ?? '' }
+}
 
 /** The notification the engine sends while a model downloads. */
 export const DECISION_PROGRESS_NOTIFICATION = 'namzu/decision/progress'

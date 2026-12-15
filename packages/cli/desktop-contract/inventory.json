@@ -192,6 +192,10 @@
       "namzu/decision/offer",
       "namzu/decision/offer_answer"
     ],
+    "decisionSetup": [
+      "namzu/decision/setup",
+      "namzu/decision/setup_check"
+    ],
     "hooksView": [
       "namzu/hooks/list"
     ],

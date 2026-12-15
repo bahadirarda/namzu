@@ -27,7 +27,14 @@ export type OfferPlan =
 	| { kind: 'api'; text: string; machine: string }
 	| { kind: 'use'; machine: string; model: DecisionLocalModelView; url: string; name: string }
 	| { kind: 'get'; machine: string; model: DecisionLocalModelView; url: string; question: string }
-	| { kind: 'server'; machine: string; model: DecisionLocalModelView; text: string }
+	| {
+			kind: 'server'
+			machine: string
+			model: DecisionLocalModelView
+			text: string
+			/** The recipe behind "Set it up for me", when the engine offers one for this computer. */
+			setup?: string
+	  }
 
 /**
  * What the machine check leads to: use a model that is already here, ask before downloading one
@@ -65,6 +72,7 @@ export function planOffer(view: DecisionModelView): OfferPlan {
 		kind: 'server',
 		machine,
 		model,
+		...(view.setupRecipe ? { setup: view.setupRecipe } : {}),
 		text: `No model server is running on this computer. ${how} Or connect one through an API in Settings, Decision model.`,
 	}
 }

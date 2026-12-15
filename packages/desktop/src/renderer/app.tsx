@@ -402,6 +402,7 @@ import { transcriptChipFor } from './session-sources.js'
 import { type SessionServers, type SessionWork, sessionSummary } from './session-summary-model.js'
 import { projectRemovalCopy, removalNotice, settingsRoute } from './settings-model.js'
 import { SettingsDialog } from './settings-page.js'
+import { setupFailureOf, setupSendOptions } from './setup-chat-controller.js'
 import { ShortcutsSheet, sheetPlatform } from './shortcuts-sheet.js'
 import { SideChatPanel } from './side-chat-panel.js'
 import type { ArchiveView } from './sidebar-archive.js'
@@ -478,6 +479,7 @@ import { usePalStarts } from './use-pal-starts.js'
 import { useProjectIcons } from './use-project-icons.js'
 import { usePullRequest } from './use-pull-request.js'
 import { useRecording } from './use-recording.js'
+import { useSetupChat } from './use-setup-chat.js'
 import { useTranscriptScroll } from './use-transcript-scroll.js'
 import { useUndoKept } from './use-undo-kept.js'
 import { useBargeIn, useSpokenReplies, useVoiceInput } from './use-voice-input.js'
@@ -1517,11 +1519,14 @@ export function App({
 	const workingNow = agentEngine === sessionId ? workingAgents(backgroundAgents) : []
 	// The first computer-use step with no decision model: offer, once, to set up a faster one.
 	const decisionOffer = useComputerUseDecisionOffer(api, sessionId, thread.running)
+	// "Set it up for me" hands the job to a conversation; the card (and Settings) show how it goes.
+	const setupChat = useSetupChat(api)
 	const decisionOfferCard =
-		decisionOffer.stage.kind === 'hidden' ? undefined : (
+		decisionOffer.stage.kind === 'hidden' && setupChat.state.kind === 'idle' ? undefined : (
 			<ComputerUseDecisionOfferCard
 				stage={decisionOffer.stage}
 				controller={decisionOffer.controller}
+				setup={setupChat}
 				onOpenSettings={() => openSettingsRef.current('models')}
 			/>
 		)
@@ -3910,6 +3915,8 @@ export function App({
 	])
 	// The text the next new conversation opens with in its message box, set by "New skill".
 	const pendingSeed = useRef<string | null>(null)
+	/** The conversation `newConversation` last opened, for a flow that sends into it at once. */
+	const createdSession = useRef<string | undefined>(undefined)
 	// Older tabs a new conversation or a sidebar click replaces (strip hidden, or a Pal's sibling).
 	// One flow retires a tab at a time, and a tab the pane no longer holds is never asked about: the
 	// host refuses a read for a conversation that is not in this window.
@@ -4015,6 +4022,7 @@ export function App({
 					// otherwise take the first words typed and lose them to the pane being held.
 					retireTabsHeld(stale, groupId)
 				}
+				createdSession.current = view.id
 				setSessionId(view.id)
 				// "New skill" starts here with its request in the box, ready to send.
 				const seed = pendingSeed.current
@@ -7973,6 +7981,83 @@ export function App({
 	}
 	const openConversationRef = useRef<(view: ConversationView) => void>(() => {})
 	openConversationRef.current = (view) => void act(() => openConversation(view))
+	// "Set it up for me": a new conversation, titled, that is always ask-first, with the prepared
+	// message sent at once. The person's default permission mode is not used and no allowlist is added.
+	const titleOwed = useRef<{ id: string; title: string } | null>(null)
+	const owedThread = titleOwed.current ? threads[titleOwed.current.id] : undefined
+	const owedProgress = `${owedThread?.messages.length ?? 0}:${owedThread?.running ?? false}`
+	// The engine records a conversation once its first reply is in, and a title cannot go on before:
+	// it is set when the first reply has finished, once, and a title that does not take is left.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when the conversation moves on
+	useEffect(() => {
+		const owed = titleOwed.current
+		if (!owed || !owedThread || owedThread.running || owedThread.messages.length < 2) return
+		titleOwed.current = null
+		void Promise.resolve(api.renameConversation?.(owed.id, owed.title))
+			.then((renamed) => {
+				if (renamed)
+					setConversations((all) => all.map((item) => (item.id === owed.id ? renamed : item)))
+			})
+			.catch(() => {})
+	}, [owedProgress])
+	const setupApi = useRef({
+		choice,
+		settings,
+		capabilities,
+		auto: autoRouting.active,
+		ready: providerReady && Boolean(choice.provider),
+		save: savedSettings.save,
+		keepAuto,
+		applyRoute,
+	})
+	setupApi.current = {
+		choice,
+		settings,
+		capabilities,
+		auto: autoRouting.active,
+		ready: providerReady && Boolean(choice.provider),
+		save: savedSettings.save,
+		keepAuto,
+		applyRoute,
+	}
+	useEffect(() => {
+		const controller = setupChat.controller
+		const detach = controller.attach()
+		controller.connect({
+			startConversation: async (start) => {
+				const now = setupApi.current
+				if (!now.ready) throw new Error('Choose a model for conversations first.')
+				createdSession.current = undefined
+				await newConversationRef.current()
+				const id = createdSession.current
+				if (!id) return undefined
+				const options = setupSendOptions(now.settings, start)
+				await now.save(id, now.keepAuto({ choice: { ...now.choice }, options }))
+				await now.applyRoute(id, { ...now.choice }, now.auto)
+				await api.send(id, start.message, {
+					...options,
+					effort: effortToSend(now.capabilities, now.settings.effort),
+					attachmentIds: [],
+				})
+				// The engine records the conversation once its first message is in: the title goes on then.
+				titleOwed.current = { id, title: start.title }
+				return id
+			},
+			openConversation: (id) => {
+				const view = catalogueRows.current.conversations.find((item) => item.id === id)
+				if (view) openConversationRef.current(view)
+			},
+			turn: (id) => {
+				const owned = threadsRef.current[id]
+				return { running: Boolean(owned?.running), ...setupFailureOf(owned) }
+			},
+			visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
+		})
+		return () => {
+			controller.connect(undefined)
+			detach()
+		}
+	}, [setupChat.controller, api])
 	const runTabChordRef = useRef(runTabChord)
 	runTabChordRef.current = runTabChord
 	useEffect(() => {

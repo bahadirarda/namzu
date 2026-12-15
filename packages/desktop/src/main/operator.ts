@@ -132,10 +132,14 @@ import {
 	type DecisionModelTestResult,
 	type DecisionModelView,
 	type DecisionOfferView,
+	type DecisionSetupCheck,
+	type DecisionSetupStart,
 	readDecisionGet,
 	readDecisionModel,
 	readDecisionOffer,
 	readDecisionProgress,
+	readDecisionSetupCheck,
+	readDecisionSetupStart,
 	readDecisionTest,
 } from '../shared/decision-model-protocol.js'
 import type { ProjectDocument } from '../shared/document-preview-protocol.js'
@@ -2625,6 +2629,37 @@ export class Operator {
 		const client = await this.registry(false)
 		if (!client.supportsDecisionOffer()) return
 		await client.request('namzu/decision/offer_answer', { answer }, 15_000)
+	}
+	/** "Set it up for me": null where the engine predates it. The engine writes the message from this computer's facts. */
+	async decisionSetup(recipe: unknown): Promise<DecisionSetupStart | null> {
+		if (typeof recipe !== 'string' || recipe.length === 0 || recipe.length > 60)
+			throw new Error('Invalid setup.')
+		const client = await this.registry(false)
+		if (!client.supportsDecisionSetup()) return null
+		return readDecisionSetupStart(await client.request('namzu/decision/setup', { recipe }, 30_000))
+	}
+	/** One look at the engine for that job. A connect and a test can take a model's whole load time. */
+	async checkDecisionSetup(request: unknown): Promise<DecisionSetupCheck | null> {
+		const row =
+			request && typeof request === 'object' ? (request as Record<string, unknown>) : undefined
+		const recipe = row?.recipe
+		const model = row?.model
+		const giveUp = row?.giveUp
+		if (
+			typeof recipe !== 'string' ||
+			typeof model !== 'string' ||
+			(giveUp !== undefined && typeof giveUp !== 'string')
+		)
+			throw new Error('Invalid setup check.')
+		const client = await this.registry(false)
+		if (!client.supportsDecisionSetup()) return null
+		return readDecisionSetupCheck(
+			await client.request(
+				'namzu/decision/setup_check',
+				{ recipe, model, ...(giveUp ? { giveUp } : {}) },
+				DECISION_WARM_WAIT_MS + DECISION_TEST_WAIT_MS,
+			),
+		)
 	}
 	private readonly decisionDownloads = new Set<string>()
 	/** Stops a download of that model; false when none was running or the engine cannot. */

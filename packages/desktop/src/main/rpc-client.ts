@@ -275,6 +275,11 @@ export class RuntimeClient extends EventEmitter {
 	supportsDecisionOffer(): boolean {
 		return this.decisionOffer
 	}
+	private decisionSetup = false
+	/** A host that predates "Set it up for me" does not list its two methods. */
+	supportsDecisionSetup(): boolean {
+		return this.decisionSetup
+	}
 	private hooksView = false
 	/** A host that predates the hooks view does not list `namzu/hooks/list`. */
 	supportsHooksView(): boolean {
@@ -650,6 +655,7 @@ export class RuntimeClient extends EventEmitter {
 		this.decisionModel = offers('decisionModel')
 		this.decisionLocal = offers('decisionLocal')
 		this.decisionOffer = offers('decisionOffer')
+		this.decisionSetup = offers('decisionSetup')
 		this.hooksView = offers('hooksView')
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')

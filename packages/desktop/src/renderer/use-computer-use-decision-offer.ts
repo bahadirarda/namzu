@@ -3,6 +3,7 @@ import {
 	ComputerUseDecisionOfferController,
 	type OfferBridge,
 } from './computer-use-decision-offer-controller.js'
+import { sharedSetupChat } from './use-setup-chat.js'
 
 /**
  * The offer to set up a faster decision model. It is made after a computer-use run the host reported
@@ -15,7 +16,10 @@ export function useComputerUseDecisionOffer(
 	sessionId: string | undefined,
 	running: boolean,
 ) {
-	const controller = useMemo(() => new ComputerUseDecisionOfferController(bridge), [bridge])
+	const controller = useMemo(
+		() => new ComputerUseDecisionOfferController(bridge, sharedSetupChat(bridge)),
+		[bridge],
+	)
 	// Attach on every mount: a mount, unmount, mount again (StrictMode) leaves it live.
 	useEffect(() => controller.attach(), [controller])
 	useEffect(() => controller.focus(sessionId, running), [controller, sessionId, running])

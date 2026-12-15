@@ -10,8 +10,13 @@ import {
 	OFFER_TITLE,
 } from './computer-use-decision-offer-model.js'
 import { MonitorIcon } from './icons.js'
+import type { SetupChatController, SetupChatState } from './setup-chat-controller.js'
+import { SetupChatStatus } from './setup-chat-status.js'
 import './composer-approval.css'
 import './computer-use-decision-offer-card.css'
+
+/** The card's title while the job runs: the conversation's own title. */
+const SETUP_CARD_TITLE = 'Set up the local decision model'
 
 /**
  * The offer to set up a faster decision model, a card above the message box at the first
@@ -22,12 +27,44 @@ export function ComputerUseDecisionOfferCard({
 	stage,
 	controller,
 	onOpenSettings,
+	setup,
 }: {
 	stage: OfferStage
 	controller: ComputerUseDecisionOfferController
 	onOpenSettings: () => void
+	/** "Set it up for me": once started, its line and buttons take the card's place. */
+	setup?: { state: SetupChatState; controller: SetupChatController }
 }) {
 	const textId = useId()
+	if (setup && setup.state.kind !== 'idle')
+		return (
+			<section
+				className="approval-surface offer-surface"
+				aria-label="Faster decision model"
+				data-testid="decision-offer-card"
+				data-stage="setup"
+				onKeyDown={(event) => {
+					if (event.defaultPrevented || event.key !== 'Escape') return
+					if (setup.state.kind === 'done' || setup.state.kind === 'failed') {
+						event.preventDefault()
+						setup.controller.dismiss()
+					}
+				}}
+			>
+				<div className="approval-card offer-card" data-kind="decision-offer">
+					<header className="approval-head">
+						<MonitorIcon aria-hidden="true" className="approval-head-icon" />
+						<h3 className="approval-title">{SETUP_CARD_TITLE}</h3>
+					</header>
+					<SetupChatStatus
+						plain
+						state={setup.state}
+						controller={setup.controller}
+						onUseApi={onOpenSettings}
+					/>
+				</div>
+			</section>
+		)
 	if (stage.kind === 'hidden') return null
 	const plan = stage.kind === 'plan' ? stage.plan : undefined
 	return (
@@ -75,6 +112,17 @@ export function ComputerUseDecisionOfferCard({
 								>
 									Not now
 								</button>
+								{stage.setup && (
+									<button
+										type="button"
+										className="approval-button"
+										data-action="setup"
+										aria-describedby={textId}
+										onClick={() => void controller.setUp(stage.setup as string)}
+									>
+										Set it up for me
+									</button>
+								)}
 								<button
 									type="button"
 									className="approval-button"
@@ -143,6 +191,16 @@ export function ComputerUseDecisionOfferCard({
 									>
 										Close
 									</button>
+									{plan.kind === 'server' && plan.setup && (
+										<button
+											type="button"
+											className="approval-button"
+											data-action="setup"
+											onClick={() => void controller.setUp(plan.setup as string)}
+										>
+											Set it up for me
+										</button>
+									)}
 									<button
 										type="button"
 										className="approval-button"

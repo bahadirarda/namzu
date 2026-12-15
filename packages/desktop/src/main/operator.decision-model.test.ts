@@ -253,3 +253,63 @@ it('asks for the fuller look at this computer only when the offer says yes, and 
 	)
 	expect(olderReads.map((request) => request.params)).toEqual([{}])
 })
+
+const SETUP = {
+	recipe: 'decision-local',
+	title: 'Set up the local decision model',
+	message: 'Set up a small local model for Namzu.\nRules: ask me before every command.',
+	permissionMode: 'prompt',
+	workingLine: 'Setting up in a conversation…',
+	model: { id: 'kev-4b', label: 'Kev 4B' },
+}
+
+it('asks the engine for the prepared setup only when it lists it, and never takes another mode than ask-first', async () => {
+	const older = await setup({ FIXTURE_DECISION: JSON.stringify(ANSWER) })
+	expect(await older.owner.decisionSetup('decision-local')).toBeNull()
+	expect(
+		await older.owner.checkDecisionSetup({ recipe: 'decision-local', model: 'kev-4b' }),
+	).toBeNull()
+	const { owner, requests } = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_SETUP: JSON.stringify(SETUP),
+	})
+	expect(await owner.decisionSetup('decision-local')).toEqual(SETUP)
+	await expect(owner.decisionSetup(7)).rejects.toThrow('Invalid setup.')
+	expect(
+		(await requests())
+			.filter((request) => request.method === 'namzu/decision/setup')
+			.map((r) => r.params),
+	).toEqual([{ recipe: 'decision-local' }])
+	// An engine that answers with any other permission mode is not believed.
+	const loose = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_SETUP: JSON.stringify({ ...SETUP, permissionMode: 'bypass' }),
+	})
+	expect(await loose.owner.decisionSetup('decision-local')).toBeNull()
+})
+
+it('sends only the recipe, the model and the giving-up reason to the setup check', async () => {
+	const { owner, requests } = await setup({
+		FIXTURE_DECISION: JSON.stringify(ANSWER),
+		FIXTURE_DECISION_SETUP: JSON.stringify(SETUP),
+	})
+	const answer = await owner.checkDecisionSetup({
+		recipe: 'decision-local',
+		model: 'kev-4b',
+		giveUp: 'winget is missing',
+		extra: 'x',
+	})
+	expect(answer).toEqual({
+		state: 'ready',
+		ok: true,
+		text: 'Ready: Kev 4B on this computer, answers in about 50 ms.',
+	})
+	await expect(owner.checkDecisionSetup({ recipe: 3, model: 'kev-4b' })).rejects.toThrow(
+		'Invalid setup check.',
+	)
+	expect(
+		(await requests())
+			.filter((request) => request.method === 'namzu/decision/setup_check')
+			.map((request) => request.params),
+	).toEqual([{ recipe: 'decision-local', model: 'kev-4b', giveUp: 'winget is missing' }])
+})
