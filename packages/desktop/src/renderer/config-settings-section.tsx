@@ -226,7 +226,8 @@ function ConfigRow({
 		control.kind === 'number' ? rangeText(control) : '',
 		state?.set || locked ? '' : defaultHelper(descriptor, view),
 		requirementNote(descriptor, view),
-		whyFixed,
+		// A fixed row says why on its own line (the row's managed reason), so it is not said twice.
+		locked || forbidden ? '' : whyFixed,
 		control.kind === 'file-only' && view.file ? `Config file: ${view.file}.` : '',
 	]
 		.filter(Boolean)

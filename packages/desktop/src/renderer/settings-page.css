@@ -82,7 +82,8 @@
 /* A group's rows in one card. The row's own padding and hairline move inside it: 12 by 16, a 32px gap
    between the words and the control, and a divider at 50% above every row but the first. */
 .settings-card {
-	overflow: hidden;
+	/* No overflow clipping: a popover, the focus tint and a menu may reach past the card's edge. The
+	   first and last rows round their own corners instead. */
 	border: 1px solid var(--settings-card-border);
 	border-radius: var(--settings-card-radius);
 	background: var(--settings-card-bg);
@@ -96,6 +97,16 @@
 .settings-card > :first-child,
 .settings-card > :first-child.settings-row {
 	border-top: 0;
+}
+.settings-card > :first-child,
+.settings-card > :first-child > .settings-row:first-child {
+	border-top-left-radius: calc(var(--settings-card-radius) - 1px);
+	border-top-right-radius: calc(var(--settings-card-radius) - 1px);
+}
+.settings-card > :last-child,
+.settings-card > :last-child > .settings-row:last-child {
+	border-bottom-left-radius: calc(var(--settings-card-radius) - 1px);
+	border-bottom-right-radius: calc(var(--settings-card-radius) - 1px);
 }
 /* Anything else in a card that is not a row (a status line, a list the app draws, a voice panel) keeps
    the same inner space, so its text never touches the card's edge. */
@@ -152,8 +163,9 @@
 .settings-row-copy p.settings-row-status {
 	margin-top: 2px;
 }
-/* A value someone else decides: dimmed, with the reason as its tooltip. */
-.settings-row[data-managed] {
+/* A value someone else decides: its control is dimmed to 64%, the words are not, so muted text keeps
+   its contrast. The reason is a line under the copy. */
+.settings-row[data-managed] .settings-row-control {
 	opacity: 0.64;
 }
 /* A search jump lands on its row: two soft pulses of the focus tint, never a ring. */
@@ -175,6 +187,13 @@
 	width: 20px;
 	height: 20px;
 	min-height: 20px;
+}
+/* The reset icon's reserved place while the value is at its default. */
+.settings-default-slot {
+	flex: none;
+	width: 20px;
+	height: 20px;
+	visibility: hidden;
 }
 .settings-row-badge {
 	margin-inline-start: 8px;

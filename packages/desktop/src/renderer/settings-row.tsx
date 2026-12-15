@@ -73,17 +73,26 @@ export function Row({
 	 * is drawn; the short text stays for callers that name the wait in one or two words.
 	 */
 	badge?: { text: string; sentence: string }
-	/** Why the value cannot be changed here (set by an organisation, a project or the environment). */
+	/**
+	 * Why the value cannot be changed here (set by an organisation, a project or the environment).
+	 * Drawn as a line under the copy and named as the row's description, not only as a tooltip.
+	 */
 	managed?: string
 	/** A button for the row as a whole (Add), at the right of its name, on the same line. */
 	action?: ReactNode
 }) {
 	const labelId = `setting-${id}-label`
+	const managedId = `setting-${id}-managed`
 	const copy = (
 		<div className="settings-row-copy">
 			<h3 id={labelId}>{label}</h3>
 			{description && <p>{description}</p>}
 			{meta && <p data-settings-meta>{meta}</p>}
+			{managed && (
+				<p id={managedId} data-settings-meta data-settings-managed>
+					{managed}
+				</p>
+			)}
 			{badge && (
 				<p className="settings-row-status" data-settings-status>
 					{badge.sentence}
@@ -99,6 +108,9 @@ export function Row({
 			data-below={below ? '' : undefined}
 			data-child={child || undefined}
 			data-managed={managed ? '' : undefined}
+			role={managed ? 'group' : undefined}
+			aria-labelledby={managed ? labelId : undefined}
+			aria-describedby={managed ? managedId : undefined}
 			title={managed}
 		>
 			{action ? (
@@ -157,14 +169,15 @@ export function SegmentedControl<T extends string>({
 	onChange,
 }: {
 	label: string
-	value: T
+	/** `undefined` until the value is known: nothing is chosen and the control is disabled. */
+	value: T | undefined
 	options: readonly { value: T; label: string; Icon?: IconComponent }[]
 	disabled?: boolean
 	onChange: (value: T) => void
 }) {
 	const group = useId()
 	return (
-		<fieldset className="settings-segmented" disabled={disabled}>
+		<fieldset className="settings-segmented" disabled={disabled || value === undefined}>
 			<legend className="sr-only">{label}</legend>
 			{options.map(({ value: choice, label: text, Icon }) => (
 				<label key={choice} className="settings-segment">

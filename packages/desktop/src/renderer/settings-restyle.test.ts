@@ -4,7 +4,11 @@ import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { DEFAULT_DESKTOP_SETTINGS } from '../shared/settings-protocol.js'
 import { DefaultButton } from './default-button.js'
+import { ProjectGroup } from './project-settings-group.js'
+import { type LandingHost, type LandingRow, landOnSetting } from './settings-landing.js'
+import { GeneralSection, POWERSHELL_NOTE, TerminalSettings } from './settings-page.js'
 import {
 	type PulseTarget,
 	ROW_PULSE_MS,
@@ -64,8 +68,12 @@ describe('the reset icon', () => {
 			}),
 		)
 
-	it('is drawn only while the value differs from its default', () => {
-		expect(reset(true)).toBe('')
+	it('is drawn only while the value differs from its default, and its 20 px place stays reserved', () => {
+		expect(reset(true)).not.toContain('settings-reset')
+		expect(reset(true)).toContain('settings-default-slot')
+		expect(css).toMatch(
+			/\.settings-default-slot \{[^}]*width: 20px;[^}]*height: 20px;[^}]*visibility: hidden/,
+		)
 		const shown = reset(false)
 		expect(shown).toContain('settings-reset')
 		expect(shown).toContain('aria-label="Use the default for Fast mode"')
@@ -87,14 +95,158 @@ describe('the reset icon', () => {
 })
 
 describe('a managed row', () => {
-	it('is dimmed to 64% and carries the reason as its tooltip', () => {
-		const out = html(
-			createElement(Row, { id: 'm', label: 'M', managed: 'Set by your administrator.' }),
-		)
+	const out = html(
+		createElement(Row, {
+			id: 'm',
+			label: 'M',
+			description: 'Help.',
+			managed: 'Set by your administrator.',
+		}),
+	)
+
+	it('dims only the control to 64%, so the muted text keeps its contrast', () => {
 		expect(out).toContain('data-managed')
-		expect(out).toContain('title="Set by your administrator."')
-		expect(css).toMatch(/\.settings-row\[data-managed\] \{\s*opacity: 0\.64/)
+		expect(css).toMatch(/\.settings-row\[data-managed\] \.settings-row-control \{\s*opacity: 0\.64/)
+		expect(css).not.toMatch(/\.settings-row\[data-managed\] \{[^}]*opacity/)
 		expect(html(createElement(Row, { id: 'n', label: 'N' }))).not.toContain('data-managed')
+	})
+
+	it('says why in a visible line that the row is described by, not only a tooltip', () => {
+		expect(out).toMatch(
+			/<p id="setting-m-managed"[^>]*data-settings-managed[^>]*>Set by your administrator\./,
+		)
+		expect(out).toContain('aria-describedby="setting-m-managed"')
+		expect(out).toContain('aria-labelledby="setting-m-label"')
+		expect(html(createElement(Row, { id: 'n', label: 'N' }))).not.toContain('aria-describedby')
+	})
+})
+
+describe('the card does not clip', () => {
+	it('has no overflow rule and rounds its first and last rows instead', () => {
+		expect(/\.settings-card \{([^}]*)\}/.exec(css)?.[1]).not.toMatch(/overflow\s*:/)
+		expect(css).toMatch(
+			/\.settings-card > :first-child,\s*\.settings-card > :first-child > \.settings-row:first-child \{[^}]*border-top-left-radius/,
+		)
+		expect(css).toMatch(
+			/\.settings-card > :last-child,\s*\.settings-card > :last-child > \.settings-row:last-child \{[^}]*border-bottom-right-radius/,
+		)
+	})
+})
+
+describe('the Terminal shell row', () => {
+	const controls = (value?: string) => ({
+		settings:
+			value === undefined ? undefined : { ...DEFAULT_DESKTOP_SETTINGS, terminalShell: value },
+		error: '',
+		change: async () => {},
+		confirmation: undefined,
+		confirm: async () => {},
+		dismiss: () => {},
+	})
+	const render = (shells: { value: string; label: string }[], value?: string) =>
+		html(
+			createElement(TerminalSettings, {
+				settings: controls(value) as unknown as Parameters<typeof TerminalSettings>[0]['settings'],
+				shells,
+			}),
+		)
+	const few = [
+		{ value: 'auto', label: 'Automatic' },
+		{ value: 'powershell', label: 'PowerShell' },
+	]
+	const many = [
+		...few,
+		{ value: 'cmd', label: 'Command Prompt' },
+		{ value: 'wsl', label: 'WSL' },
+		{ value: 'bash', label: 'Git Bash' },
+	]
+
+	it('notes the PowerShell Turkish-capitals hint beside the segmented choice', () => {
+		expect(render(few, 'auto')).toContain(POWERSHELL_NOTE)
+		expect(render([few[0], { value: 'cmd', label: 'Command Prompt' }], 'auto')).not.toContain(
+			POWERSHELL_NOTE,
+		)
+	})
+
+	it('notes it beside the drop-down too', () => {
+		const out = render(many, 'auto')
+		expect(out).toContain('<select')
+		expect(out).toContain(POWERSHELL_NOTE)
+	})
+
+	it('offers "Choose a shell" in the drop-down only while nothing is stored', () => {
+		expect(render(many, undefined)).toContain('Choose a shell')
+		expect(render(many, 'auto')).not.toContain('Choose a shell')
+	})
+})
+
+describe('the startup choice before the settings are known', () => {
+	it('shows no selection and is disabled instead of casting undefined', () => {
+		const out = html(
+			createElement(GeneralSection, {
+				settings: { settings: undefined } as unknown as Parameters<
+					typeof GeneralSection
+				>[0]['settings'],
+			} as unknown as Parameters<typeof GeneralSection>[0]),
+		)
+		expect(out).not.toContain('checked=""')
+		expect(out).toContain('<fieldset class="settings-segmented" disabled=""')
+	})
+})
+
+describe('a search landing', () => {
+	function host() {
+		const attrs: string[] = []
+		let lost = true
+		const timers: { run: () => void; ms: number; live: boolean }[] = []
+		const row: LandingRow = {
+			tabIndex: 0,
+			setAttribute: (name) => void attrs.push(`+${name}`),
+			removeAttribute: (name) => void attrs.push(`-${name}`),
+			getBoundingClientRect: () => ({ top: 500, height: 40 }),
+			firstControl: () => ({ focus: () => {} }),
+			focus: () => {},
+		}
+		const h: LandingHost = {
+			rowFor: () => row,
+			focusLost: () => lost,
+			setTimer: (run, ms) => {
+				const t = { run, ms, live: true }
+				timers.push(t)
+				return t
+			},
+			clearTimer: (t) => {
+				;(t as { live: boolean }).live = false
+			},
+			watch: () => null,
+		}
+		return {
+			h,
+			attrs,
+			timers,
+			setLost: (v: boolean) => {
+				lost = v
+			},
+		}
+	}
+	const column = { scrollTop: 0, getBoundingClientRect: () => ({ top: 100, height: 400 }) }
+
+	it('pulses the row once however many times the landing repeats, and scrolls the column to it', () => {
+		const { h, attrs, timers } = host()
+		landOnSetting('x', column, h)
+		// Every settle timer (60, 200, 600 ms) lands again while the focus is lost.
+		for (const t of timers.filter((t) => t.ms < 1000)) t.run()
+		expect(attrs.filter((a) => a === '+data-pulse')).toHaveLength(1)
+		expect(column.scrollTop).toBeGreaterThan(0)
+	})
+
+	it('pulses again on a new landing, and stops the pulse when left', () => {
+		const { h, attrs } = host()
+		const stop = landOnSetting('x', column, h)
+		stop()
+		expect(attrs.at(-1)).toBe('-data-pulse')
+		landOnSetting('x', column, h)
+		expect(attrs.filter((a) => a === '+data-pulse')).toHaveLength(2)
 	})
 })
 
@@ -203,6 +355,25 @@ describe('the search jump pulse', () => {
 		expect(frames).not.toMatch(/outline|box-shadow|border/)
 		expect(css).toMatch(
 			/\[data-motion="full"\]\) \.settings-row\[data-pulse\] \{\s*animation: none/,
+		)
+	})
+})
+
+describe('a Project settings group', () => {
+	it('draws its title outside the card and its controls inside the same card as Settings', () => {
+		const out = html(
+			createElement(
+				ProjectGroup,
+				{ id: 'g', title: 'Title', description: 'Line.' },
+				createElement('p', null, 'Inside'),
+			),
+		)
+		expect(out.indexOf('Title')).toBeLessThan(out.indexOf('class="settings-card"'))
+		expect(out.indexOf('Line.')).toBeLessThan(out.indexOf('class="settings-card"'))
+		expect(out.indexOf('class="settings-card"')).toBeLessThan(out.indexOf('Inside'))
+		expect(out).toContain('project-settings-card-body')
+		expect(html(createElement(ProjectGroup, { id: 'g', title: 'T' }))).not.toContain(
+			'settings-card',
 		)
 	})
 })

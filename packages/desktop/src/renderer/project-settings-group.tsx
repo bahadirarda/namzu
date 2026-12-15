@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react'
+import { SettingsCard } from './settings-row.js'
 import { Select, SelectItem, SelectPopup, SelectTrigger } from './ui/select.js'
 
 /**
  * One group on a Project settings page: a heading, a line that says what it is, and the control
  * at the right when there is one. Every page is built from these, so the headings, their spacing
- * and the dividers between groups are the same on all five.
+ * and the card around the controls are the same on all five, and the same card the main Settings
+ * draws: the title and its line outside, the controls inside.
  */
 export function ProjectGroup({
 	id,
@@ -36,7 +38,11 @@ export function ProjectGroup({
 			) : (
 				copy
 			)}
-			{children}
+			{children && (
+				<SettingsCard>
+					<div className="project-settings-card-body">{children}</div>
+				</SettingsCard>
+			)}
 		</section>
 	)
 }

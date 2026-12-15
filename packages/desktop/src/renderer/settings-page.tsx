@@ -103,6 +103,7 @@ import type { PluginFilter } from './plugins-view-model.js'
 import { backgroundSwitch } from './schedule-model.js'
 import { setScheduleService, useSchedule } from './schedule-store.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
+import { domLanding, landOnSetting } from './settings-landing.js'
 import {
 	DATA_FOLDER_NOTES,
 	DESKTOP_ASKS_QUESTIONS,
@@ -122,14 +123,7 @@ import {
 	updateStatusView,
 	visibleNavGroups,
 } from './settings-model.js'
-import {
-	Row,
-	SegmentedControl,
-	SelectControl,
-	SettingsCard,
-	Switch,
-	pulseRow,
-} from './settings-row.js'
+import { Row, SegmentedControl, SelectControl, SettingsCard, Switch } from './settings-row.js'
 import { CommandShortcutsSection } from './settings-shortcut.js'
 import { ShortcutBox } from './settings-shortcut.js'
 import { StoragePanel, TrustedFoldersPanel } from './settings-storage.js'
@@ -409,72 +403,7 @@ function SettingsContent(
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new target or section is the trigger.
 	useEffect(() => {
 		if (!focusId || searching) return
-		let pulsed = false
-		const land = (): boolean => {
-			const row = document.getElementById(`setting-${focusId}`)
-			if (!row) return false
-			// The row pulses twice, once, however many times the landing is repeated.
-			if (!pulsed) {
-				pulsed = true
-				stopPulse = pulseRow(row)
-			}
-			// Only the content column scrolls. scrollIntoView would also move the dialog's own frame
-			// when the row sits near the end and the column cannot centre it, cutting off the title.
-			const column = page.current
-			if (column) {
-				const box = column.getBoundingClientRect()
-				const at = row.getBoundingClientRect()
-				column.scrollTop += at.top - box.top - Math.max(0, (box.height - at.height) / 2)
-			}
-			const control = row.querySelector<HTMLElement>(
-				'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), summary, [tabindex]',
-			)
-			if (control) control.focus({ preventScroll: true })
-			else {
-				// A row with nothing to press (a list) takes the focus itself.
-				row.tabIndex = -1
-				row.focus({ preventScroll: true })
-			}
-			return true
-		}
-		// A row can lose the focus to the dialog a moment after it took it (About does, as the dialog
-		// settles): look again shortly, and take it back only when it fell to the dialog itself, never
-		// from a control the person chose.
-		const lostToDialog = (): boolean => {
-			const at = document.activeElement
-			return !at || at === document.body || at.classList.contains('settings-dialog')
-		}
-		const timers: number[] = []
-		let stopPulse: () => void = () => {}
-		const settle = () => {
-			for (const delay of [60, 200, 600])
-				timers.push(
-					window.setTimeout(() => {
-						if (lostToDialog()) land()
-					}, delay),
-				)
-		}
-		const clear = () => {
-			for (const timer of timers) window.clearTimeout(timer)
-			stopPulse()
-		}
-		if (land()) {
-			settle()
-			return clear
-		}
-		// Some rows are drawn once their facts arrive (About, the engine's list): land when it is there.
-		const content = page.current
-		if (!content || typeof MutationObserver === 'undefined') return
-		const watch = new MutationObserver(() => {
-			if (!land()) return
-			watch.disconnect()
-			settle()
-		})
-		watch.observe(content, { childList: true, subtree: true })
-		return () => {
-			watch.disconnect()
-			clear()
-		}
+		return landOnSetting(focusId, page.current, domLanding())
 	}, [focusId, section, searching, props.request, config.view !== undefined])
 	return (
 		<section
@@ -1103,7 +1032,7 @@ function CatalogueRow({
 	)
 }
 
-function GeneralSection({ settings }: SectionProps) {
+export function GeneralSection({ settings }: SectionProps) {
 	const value = settings.settings?.startup
 	return (
 		<CatalogueRow
@@ -1112,7 +1041,7 @@ function GeneralSection({ settings }: SectionProps) {
 		>
 			<SegmentedControl<StartupBehavior>
 				label={labelOf('startup')}
-				value={value as StartupBehavior}
+				value={value}
 				options={STARTUP_CHOICES}
 				disabled={!settings.settings}
 				onChange={(choice) => void settings.change({ startup: choice })}
@@ -1267,6 +1196,9 @@ export function SecondsInput({
 	)
 }
 
+/** What to know before choosing PowerShell for a terminal tab. */
+export const POWERSHELL_NOTE = 'Can drop some typed Turkish capitals.'
+
 /**
  * The terminal tabs in this window: the shell a plain tab opens and whether tabs come back after a
  * restart. The rows that follow in the section (the terminal app, the command line) are the
@@ -1286,11 +1218,16 @@ export function TerminalSettings({
 	return (
 		<>
 			{choices.length > 1 && (
-				<CatalogueRow id="terminal-shell">
+				<CatalogueRow
+					id="terminal-shell"
+					note={
+						choices.some((choice) => choice.value === 'powershell') ? POWERSHELL_NOTE : undefined
+					}
+				>
 					{choices.length <= 4 ? (
 						<SegmentedControl<string>
 							label={labelOf('terminal-shell')}
-							value={current ?? ''}
+							value={current}
 							options={choices.map((choice) => ({
 								value: choice.value,
 								label: defaultMarked('terminal-shell', choice.value, choice.label),
@@ -1309,6 +1246,7 @@ export function TerminalSettings({
 								void settings.change({ terminalShell: choice as DesktopSettings['terminalShell'] })
 							}
 						>
+							{!current && <option value="">Choose a shell</option>}
 							{choices.map((choice) => (
 								<option key={choice.value} value={choice.value}>
 									{defaultMarked('terminal-shell', choice.value, choice.label)}

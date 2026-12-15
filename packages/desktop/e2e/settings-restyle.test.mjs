@@ -44,6 +44,13 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 		assert.equal(card.border, "1px");
 		assert.equal(card.titleOutside, true);
 		assert.equal(card.padding, "16px");
+		// A card does not clip: a popover, a menu or the focus tint may reach past its edge.
+		for (const section of ["General", "Desktop app", "Appearance"]) {
+			await openSection(w, section);
+			const clipped = await page.evaluate(() => [...document.querySelectorAll(".settings-card")].filter((c) => getComputedStyle(c).overflow !== "visible").length);
+			assert.equal(clipped, 0, `${section}: no card clips its content`);
+		}
+		await openSection(w, "General");
 
 		// The segmented toggle: a pointer picks, the arrow keys move, focus is a soft tint and never a border.
 		const home = page.getByRole("radio", { name: "Start on the home screen" });
@@ -69,10 +76,18 @@ test("Settings: cards, the segmented toggle, the reset icon and the search pulse
 		await openSection(w, "Desktop app");
 		const tray = page.getByRole("switch", { name: "System tray" });
 		await expect(page.getByRole("button", { name: "Use the default for System tray" })).toHaveCount(0);
+		// The icon's place is reserved: the control sits at the same spot with and without it.
+		const spot = () => tray.evaluate((el) => {
+			const b = el.getBoundingClientRect();
+			const row = el.closest(".settings-row").getBoundingClientRect();
+			return [b.left, b.top - row.top, b.width, b.height, row.height];
+		});
+		const without = await spot();
 		await tray.click();
 		const reset = page.getByRole("button", { name: "Use the default for System tray" });
 		await expect(reset).toBeVisible({ timeout: T });
 		assert.deepEqual(await reset.evaluate((el) => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]), [20, 20]);
+		assert.deepEqual(await spot(), without, "the switch and the row do not move when the icon appears");
 		await reset.click();
 		await expect(tray).toBeChecked();
 		await expect(page.getByRole("button", { name: "Use the default for System tray" })).toHaveCount(0);

@@ -53,11 +53,18 @@
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	padding: 14px 0;
-	border-top: 1px solid var(--border);
+	padding: 0;
+	margin-top: var(--settings-group-before);
 }
 .project-settings-group:first-of-type {
-	border-top: 0;
+	margin-top: 0;
+}
+/* The controls of a group sit in the same card as the main Settings. A group's own pieces (a field, a
+   list, a button) are stacked inside it with the card's inner space. */
+.project-settings-card-body {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
 }
 .project-settings-group h3 {
 	margin: 0;
