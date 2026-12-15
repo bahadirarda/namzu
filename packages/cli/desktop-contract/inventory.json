@@ -178,6 +178,14 @@
     "browserStatus": [
       "namzu/browser/status"
     ],
+    "decisionModel": [
+      "namzu/decision/read",
+      "namzu/decision/set",
+      "namzu/decision/test"
+    ],
+    "decisionLocal": [
+      "namzu/decision/get"
+    ],
     "hooksView": [
       "namzu/hooks/list"
     ],

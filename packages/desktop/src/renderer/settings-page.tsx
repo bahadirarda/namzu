@@ -55,6 +55,7 @@ import {
 import { ConfigSettingsGroup, type PageRows } from './config-settings-section.js'
 import { ConnectedBrowsersRow } from './connected-browsers.js'
 import { copyPlainText } from './copy-button.js'
+import { DecisionModelSection } from './decision-model-section.js'
 import {
 	engineRowText,
 	engineSourceText,
@@ -133,6 +134,7 @@ import { UsageSection } from './usage-section.js'
 import { useClock } from './use-clock.js'
 import { type ConfigSettingsControls, useConfigSettings } from './use-config-settings.js'
 import { useDataExport } from './use-data-export.js'
+import { useDecisionModel } from './use-decision-model.js'
 import type { DesktopSettingsControls } from './use-desktop-settings.js'
 import { useEngineDelivery } from './use-engine-delivery.js'
 import { useEngineUpdates } from './use-engine-updates.js'
@@ -680,18 +682,7 @@ function SectionRows(props: SectionProps) {
 	)
 	switch (section) {
 		case 'models':
-			return rows([
-				{ heading: 'Your models', hideHeading: true, before: <ModelsContainer /> },
-				{
-					heading: 'Choosing a model',
-					before: (
-						<NewConversationModelSetting
-							settings={props.settings}
-							target={props.modelSettingsTarget}
-						/>
-					),
-				},
-			])
+			return <ModelsPage {...props} />
 		case 'usage':
 			return rows([
 				{
@@ -771,6 +762,40 @@ function SectionRows(props: SectionProps) {
 				{ heading: 'About Namzu', hideHeading: true, before: <AboutSection {...props} /> },
 			])
 	}
+}
+
+/**
+ * Models: the providers, the model a new conversation starts with, and the decision model. The
+ * decision model's own section replaces the file-only row once the engine can describe it; an
+ * engine that cannot keeps the row that points at the config file.
+ */
+function ModelsPage(props: SectionProps) {
+	const bridge = typeof window === 'undefined' ? undefined : window.namzu
+	const decision = useDecisionModel(bridge)
+	const own = decision.loading || decision.view !== null
+	return (
+		<ConfigSettingsGroup
+			section="models"
+			config={props.config}
+			omit={own ? ['decision'] : undefined}
+			blocks={[
+				{ heading: 'Your models', hideHeading: true, before: <ModelsContainer /> },
+				{
+					heading: 'Choosing a model',
+					before: (
+						<NewConversationModelSetting
+							settings={props.settings}
+							target={props.modelSettingsTarget}
+						/>
+					),
+				},
+				{
+					heading: 'Decision model',
+					...(own ? { before: <DecisionModelSection control={decision} /> } : {}),
+				},
+			]}
+		/>
+	)
 }
 
 /** Your Namzu: what Namzu knows about you, how it replies and what it learns. */

@@ -1,0 +1,137 @@
+/* Settings, Models, Decision model. Rows are the page's own; this only lays out what is inside them. */
+.decision-section {
+	display: block;
+}
+.decision-line {
+	margin: 0 0 4px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.decision-subheading {
+	margin: 16px 0 0;
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	font-weight: var(--weight-control);
+	line-height: var(--leading-small);
+}
+.decision-form {
+	display: grid;
+	gap: 12px;
+	max-width: 520px;
+}
+.decision-field {
+	display: grid;
+	gap: 4px;
+	min-width: 0;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.decision-field > span {
+	color: var(--muted-foreground);
+}
+.decision-field .settings-config-input {
+	width: 100%;
+	box-sizing: border-box;
+	height: var(--settings-control-height);
+}
+.decision-actions {
+	display: flex;
+	gap: 8px;
+}
+.decision-models {
+	display: grid;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.decision-model {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 10px 0;
+	box-shadow: inset 0 1px 0 var(--border);
+}
+.decision-model:first-child {
+	box-shadow: none;
+}
+.decision-model-copy {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+.decision-model-name {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+	font-size: var(--text-interface);
+	font-weight: var(--weight-control);
+	line-height: var(--leading-interface);
+}
+.decision-model-detail {
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.decision-model-detail code {
+	font-family: var(--font-mono);
+	font-size: var(--text-caption);
+	overflow-wrap: anywhere;
+}
+.decision-model-action {
+	flex: none;
+	display: flex;
+	align-items: center;
+	min-height: var(--settings-control-height);
+}
+.decision-mark {
+	padding: 1px 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
+	color: var(--muted-foreground);
+	font-size: var(--text-small);
+	font-weight: var(--weight-text);
+	white-space: nowrap;
+}
+.decision-model-ask {
+	min-width: 0;
+	margin: 6px 0 0;
+	padding: 0;
+	border: 0;
+	display: grid;
+	gap: 8px;
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.decision-model-ask-buttons {
+	display: flex;
+	gap: 8px;
+}
+.decision-result {
+	display: block;
+	min-height: var(--leading-small);
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+	overflow-wrap: anywhere;
+}
+.decision-result[data-tone="bad"] {
+	color: var(--error, var(--destructive-foreground));
+}
+/* A narrow dialog: the place choice goes under its label instead of squeezing it into a thin column. */
+@container settings-dialog (max-width: 640px) {
+	.decision-section .settings-row[data-below] {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+@media (max-width: 560px) {
+	.decision-model {
+		flex-direction: column;
+		gap: 8px;
+	}
+	.decision-model-action {
+		min-height: 0;
+	}
+}

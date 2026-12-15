@@ -6,6 +6,7 @@ import { computerLine, startEnabled } from './first-run-model.js'
 import { ModelsBand } from './first-run-models.js'
 import { ProjectsBand } from './first-run-projects.js'
 import { Button } from './ui/button.js'
+import { useDecisionModel } from './use-decision-model.js'
 import { useProviderConnections } from './use-provider-connections.js'
 import './first-run.css'
 
@@ -17,6 +18,7 @@ import './first-run.css'
 export function FirstRunPage({ api, onDone }: { api: DesktopApi; onDone: () => void }) {
 	const name = readProductName()
 	const connections = useProviderConnections(api, true)
+	const decision = useDecisionModel(api)
 	const [computer, setComputer] = useState<string>()
 	const [saving, setSaving] = useState(false)
 	const [problem, setProblem] = useState<string>()
@@ -57,7 +59,7 @@ export function FirstRunPage({ api, onDone }: { api: DesktopApi; onDone: () => v
 							computerLine(undefined)
 						)}
 					</p>
-					<ModelsBand connections={connections} productName={name} />
+					<ModelsBand connections={connections} productName={name} decision={decision.view} />
 					<ProjectsBand api={api} productName={name} onAdded={() => undefined} />
 					<ExtrasBand api={api} productName={name} />
 				</main>

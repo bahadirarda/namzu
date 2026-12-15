@@ -40,8 +40,9 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		{
 			heading: 'Choosing a model',
 			ids: ['new-conversation-model'],
-			paths: ['model', 'routing', 'smallModel', 'decision', 'modelCatalogueRefresh'],
+			paths: ['model', 'routing', 'smallModel', 'modelCatalogueRefresh'],
 		},
+		{ heading: 'Decision model', paths: ['decision'] },
 		{
 			heading: 'Reasoning and length',
 			paths: [

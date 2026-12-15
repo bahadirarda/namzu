@@ -145,6 +145,7 @@ import { sharedExtensionHost } from './desktop-extensions.js'
 import { historyCitations } from './desktop-history-citations.js'
 import { createProjectChanges } from './desktop-host-changes.js'
 import { createCustomEndpointMethods } from './desktop-host-custom-endpoints.js'
+import { createDecisionMethods } from './desktop-host-decision.js'
 import { type ProjectGitState, capMarkdown, createProjectGit } from './desktop-host-header.js'
 import { createDesktopMcpActions } from './desktop-host-mcp.js'
 import { createMemoryHost } from './desktop-host-memory.js'
@@ -2913,6 +2914,7 @@ export function createDesktopHostExtensions(
 			: {
 					...createProviderSignInMethods(undefined, undefined, clientOffers),
 					...createCustomEndpointMethods(() => runtime.refreshProviders()),
+					...createDecisionMethods(),
 				}),
 		'namzu/providers/connections': async () => {
 			const answer = await runtime.providerConnections()

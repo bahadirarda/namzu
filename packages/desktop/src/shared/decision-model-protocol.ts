@@ -1,0 +1,215 @@
+/**
+ * What the Settings section "Decision model" reads and writes. The engine answers over its own
+ * methods (`namzu/decision/*`); every reader accepts only the shape it expects and drops the rest,
+ * so an answer from another version never reaches the screen as it came.
+ */
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+	value && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined
+
+const short = (value: unknown, max: number): string | undefined =>
+	typeof value === 'string' && value.length > 0 && value.length <= max ? value : undefined
+
+export const DECISION_POINTS = ['notify', 'memory', 'skill', 'pick', 'goal'] as const
+export type DecisionPoint = (typeof DECISION_POINTS)[number]
+export type DecisionPointMode = 'off' | 'shadow' | 'on'
+export type DecisionPlace = 'off' | 'api' | 'local'
+export type DecisionApiKind = 'azure' | 'http' | 'openrouter'
+
+export interface DecisionConnectionView {
+	kind: DecisionApiKind | 'local'
+	/** Where it runs and which model, in plain words. */
+	label: string
+	address?: string
+	model?: string
+	hasKey: boolean
+}
+
+export interface DecisionLocalServerView {
+	runtime: string
+	label: string
+	url: string
+	models: { name: string; sizeBytes?: number; curatedId?: string }[]
+}
+
+export interface DecisionLocalModelView {
+	id: string
+	label: string
+	summary: string
+	sizeNote: string
+	licence: string
+	recommended: boolean
+	installedOn?: string
+	installedName?: string
+	downloadOn?: string
+	command?: string
+	caveat?: string
+}
+
+export interface DecisionLocalView {
+	gpuGb?: number
+	headline: string
+	apiAdvised: boolean
+	servers: DecisionLocalServerView[]
+	models: DecisionLocalModelView[]
+}
+
+export interface DecisionModelView {
+	place: DecisionPlace
+	connection?: DecisionConnectionView
+	points: Record<DecisionPoint, DecisionPointMode>
+	/** The kill switch (`NAMZU_NO_DECISION`) is set for this engine. */
+	switchedOff: boolean
+	/** Present only when the engine itself declares that a model can run on this computer. */
+	local?: DecisionLocalView
+}
+
+/** What a change asks: the place, with the fields that place needs, or one point's switch. */
+export type DecisionModelChange =
+	| { place: 'off' }
+	| { place: 'local'; url: string; model: string }
+	| {
+			place: 'api'
+			kind: DecisionApiKind
+			endpoint?: string
+			deployment?: string
+			url?: string
+			model?: string
+			/** A key is saved to the private credential store and never read back. */
+			key?: string
+			keyEnv?: string
+	  }
+	| { point: DecisionPoint; mode: 'on' | 'off' }
+
+export interface DecisionModelTestResult {
+	ok: boolean
+	/** The server answered but returns no probabilities. */
+	uncalibrated: boolean
+	text: string
+}
+
+export interface DecisionModelGetResult {
+	ok: boolean
+	name?: string
+	text: string
+}
+
+const MODES: readonly DecisionPointMode[] = ['off', 'shadow', 'on']
+
+function readLocal(value: unknown): DecisionLocalView | undefined {
+	const row = record(value)
+	if (!row) return undefined
+	const servers: DecisionLocalServerView[] = []
+	for (const item of Array.isArray(row.servers) ? row.servers.slice(0, 8) : []) {
+		const server = record(item)
+		const runtime = short(server?.runtime, 40)
+		const label = short(server?.label, 80)
+		const url = short(server?.url, 200)
+		if (!server || !runtime || !label || !url) continue
+		const models: DecisionLocalServerView['models'] = []
+		for (const entry of Array.isArray(server.models) ? server.models.slice(0, 200) : []) {
+			const model = record(entry)
+			const name = short(model?.name, 200)
+			if (!model || !name) continue
+			models.push({
+				name,
+				...(typeof model.sizeBytes === 'number' && model.sizeBytes >= 0
+					? { sizeBytes: model.sizeBytes }
+					: {}),
+				...(short(model.curatedId, 80) ? { curatedId: short(model.curatedId, 80) as string } : {}),
+			})
+		}
+		servers.push({ runtime, label, url, models })
+	}
+	const models: DecisionLocalModelView[] = []
+	for (const item of Array.isArray(row.models) ? row.models.slice(0, 20) : []) {
+		const model = record(item)
+		const id = short(model?.id, 80)
+		const label = short(model?.label, 120)
+		if (!model || !id || !label) continue
+		models.push({
+			id,
+			label,
+			summary: short(model.summary, 300) ?? '',
+			sizeNote: short(model.sizeNote, 60) ?? '',
+			licence: short(model.licence, 60) ?? '',
+			recommended: model.recommended === true,
+			...(short(model.installedOn, 200)
+				? { installedOn: short(model.installedOn, 200) as string }
+				: {}),
+			...(short(model.installedName, 200)
+				? { installedName: short(model.installedName, 200) as string }
+				: {}),
+			...(short(model.downloadOn, 200)
+				? { downloadOn: short(model.downloadOn, 200) as string }
+				: {}),
+			...(short(model.command, 400) ? { command: short(model.command, 400) as string } : {}),
+			...(short(model.caveat, 300) ? { caveat: short(model.caveat, 300) as string } : {}),
+		})
+	}
+	return {
+		...(typeof row.gpuGb === 'number' && row.gpuGb > 0 ? { gpuGb: row.gpuGb } : {}),
+		headline: short(row.headline, 400) ?? '',
+		apiAdvised: row.apiAdvised === true,
+		servers,
+		models,
+	}
+}
+
+/** The engine's answer, or null when it is not the shape asked for. */
+export function readDecisionModel(value: unknown): DecisionModelView | null {
+	const row = record(value)
+	if (!row) return null
+	const place = (['off', 'api', 'local'] as const).find((item) => item === row.place)
+	const pointsRow = record(row.points)
+	if (!place || !pointsRow) return null
+	const points = {} as Record<DecisionPoint, DecisionPointMode>
+	for (const point of DECISION_POINTS) {
+		const mode = MODES.find((item) => item === pointsRow[point])
+		points[point] = mode ?? 'off'
+	}
+	const connection = record(row.connection)
+	const kind = (['azure', 'http', 'openrouter', 'local'] as const).find(
+		(item) => item === connection?.kind,
+	)
+	const label = short(connection?.label, 300)
+	const view: DecisionModelView = {
+		place,
+		points,
+		switchedOff: row.switchedOff === true,
+	}
+	if (connection && kind && label)
+		view.connection = {
+			kind,
+			label,
+			...(short(connection.address, 400)
+				? { address: short(connection.address, 400) as string }
+				: {}),
+			...(short(connection.model, 200) ? { model: short(connection.model, 200) as string } : {}),
+			hasKey: connection.hasKey === true,
+		}
+	const local = readLocal(row.local)
+	if (local) view.local = local
+	return view
+}
+
+export function readDecisionTest(value: unknown): DecisionModelTestResult {
+	const row = record(value)
+	return {
+		ok: row?.ok === true,
+		uncalibrated: row?.uncalibrated === true,
+		text: short(row?.text, 400) ?? 'The test gave no answer.',
+	}
+}
+
+export function readDecisionGet(value: unknown): DecisionModelGetResult {
+	const row = record(value)
+	const name = short(row?.name, 200)
+	return {
+		ok: row?.ok === true,
+		...(name ? { name } : {}),
+		text: short(row?.text, 400) ?? 'The download gave no answer.',
+	}
+}

@@ -3297,6 +3297,10 @@ function register(): void {
 	)
 	handle('cancelOp', (opId: unknown, projectId?: string) => operator.cancelOp(opId, projectId))
 	handle('engineBrowser', () => operator.engineBrowser())
+	handle('decisionModel', () => operator.decisionModel())
+	handle('changeDecisionModel', (change: unknown) => operator.changeDecisionModel(change))
+	handle('testDecisionModel', () => operator.testDecisionModel())
+	handle('getDecisionModel', (request: unknown) => operator.getDecisionModel(request))
 	handle('standingInstructions', () => operator.standingInstructions())
 	handle('saveStandingInstructions', (text: unknown, revision: unknown) =>
 		operator.saveStandingInstructions(text, revision),

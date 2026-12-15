@@ -1,8 +1,10 @@
 import { useId, useRef, useState } from 'react'
+import type { DecisionModelView } from '../shared/decision-model-protocol.js'
 import type { ProviderConnectionView } from '../shared/protocol.js'
 import { AddEndpointButton, CustomEndpoints, useCustomEndpoints } from './custom-endpoints.js'
 import {
 	connectableModels,
+	decisionReadyRow,
 	foldOpensByDefault,
 	iconKey,
 	readyModels,
@@ -29,7 +31,14 @@ function ModelIcon({ name }: { name: string }) {
 export function ModelsBand({
 	connections,
 	productName,
-}: { connections: ProviderConnectionsControls; productName: string }) {
+	decision,
+}: {
+	connections: ProviderConnectionsControls
+	productName: string
+	/** The decision model, when the engine can say; a ready one gets its own row. */
+	decision?: DecisionModelView | null
+}) {
+	const decisionRow = decisionReadyRow(decision)
 	const { rows, loading, error, supported } = connections
 	const loaded = !loading || rows.length > 0
 	const ready = readyModels(rows)
@@ -77,6 +86,21 @@ export function ModelsBand({
 							</span>
 						</div>
 					))
+				)}
+				{decisionRow && (
+					<div className="first-run-row" data-ready data-decision>
+						<span className="first-run-icon">
+							<ServerIcon aria-hidden="true" />
+						</span>
+						<span className="first-run-copy">
+							<span className="first-run-name">{decisionRow.name}</span>
+							<span className="first-run-detail">{decisionRow.detail}</span>
+						</span>
+						<span className="first-run-ready">
+							<CheckIcon aria-hidden="true" />
+							Ready
+						</span>
+					</div>
 				)}
 				{showsLimitsNote(rows) && (
 					<p className="first-run-note">

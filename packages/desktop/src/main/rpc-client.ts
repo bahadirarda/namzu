@@ -260,6 +260,16 @@ export class RuntimeClient extends EventEmitter {
 	supportsBrowserStatus(): boolean {
 		return this.browserStatus
 	}
+	private decisionModel = false
+	/** A host that predates the Decision model section does not list its three methods. */
+	supportsDecisionModel(): boolean {
+		return this.decisionModel
+	}
+	private decisionLocal = false
+	/** The host's own declaration that a decision model can run on this computer (it can download one). */
+	supportsDecisionLocal(): boolean {
+		return this.decisionLocal
+	}
 	private hooksView = false
 	/** A host that predates the hooks view does not list `namzu/hooks/list`. */
 	supportsHooksView(): boolean {
@@ -632,6 +642,8 @@ export class RuntimeClient extends EventEmitter {
 		this.pluginsManage = offers('pluginsManage')
 		this.marketplaceReview = offers('marketplaceReview')
 		this.browserStatus = offers('browserStatus')
+		this.decisionModel = offers('decisionModel')
+		this.decisionLocal = offers('decisionLocal')
 		this.hooksView = offers('hooksView')
 		this.scheduleView = offers('scheduleView')
 		this.scheduleActions = offers('scheduleActions')

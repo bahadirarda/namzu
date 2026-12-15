@@ -1,3 +1,4 @@
+import type { DecisionModelView } from '../shared/decision-model-protocol.js'
 import type { ScannedFolder } from '../shared/first-run-protocol.js'
 import type { ProviderConnectionView } from '../shared/protocol.js'
 import { providerName } from './friendly-errors.js'
@@ -134,4 +135,15 @@ export function tickedInList(
 	ticked: ReadonlySet<string>,
 ): string[] {
 	return folders.filter((folder) => ticked.has(folder.path)).map((folder) => folder.path)
+}
+
+/**
+ * The row under the ready models once a decision model is connected: a second, small model that
+ * helps with Namzu's small decisions. Absent while none is connected or the engine cannot say.
+ */
+export function decisionReadyRow(
+	view: DecisionModelView | null | undefined,
+): { name: string; detail: string } | undefined {
+	if (!view || view.place === 'off' || !view.connection) return undefined
+	return { name: 'Decision model', detail: view.connection.label }
 }

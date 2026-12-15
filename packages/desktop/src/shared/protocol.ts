@@ -65,6 +65,12 @@ import type {
 	SkillScope,
 	SkillStageView,
 } from './customize-protocol.js'
+import type {
+	DecisionModelChange,
+	DecisionModelGetResult,
+	DecisionModelTestResult,
+	DecisionModelView,
+} from './decision-model-protocol.js'
 import type { PrintPage, ProjectDocument } from './document-preview-protocol.js'
 import type { DocumentRuntimeRequest, DocumentRuntimeStatus } from './document-runtime-protocol.js'
 import type { EngineDeliveryView } from './engine-delivery-protocol.js'
@@ -1839,6 +1845,18 @@ export interface DesktopApi {
 	cancelOp?(opId: string, projectId?: string): Promise<boolean>
 	/** Which browser the engine would drive on this computer, read without launching it; null where the engine cannot say. */
 	engineBrowser?(): Promise<EngineBrowserView | null>
+	/** The Decision model section: where it runs, its points and what this computer offers; null where the engine cannot say. */
+	decisionModel?(): Promise<DecisionModelView | null>
+	/** Changes where it runs, or one point's switch, and answers the new state. */
+	changeDecisionModel?(change: DecisionModelChange): Promise<DecisionModelView>
+	/** One cheap question to the chosen model; says in plain words how it went. */
+	testDecisionModel?(): Promise<DecisionModelTestResult>
+	/** Downloads a listed model through Ollama; the engine refuses unless the person confirmed the size. */
+	getDecisionModel?(request: {
+		id: string
+		url: string
+		confirmed: boolean
+	}): Promise<DecisionModelGetResult>
 	/** The person's own instructions every conversation starts from; null where the engine cannot say. */
 	standingInstructions?(): Promise<StandingInstructionsView | null>
 	/** Saves them; empty text removes them. */
