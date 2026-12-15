@@ -143,7 +143,7 @@ test("Set it up for me opens an ask-first conversation with the prepared message
 				// Full access is the person's own mode here: the setup conversation must still ask first.
 				writeFileSync(
 					join(ctx.home, "config.yaml"),
-					"network:\n  enabled: false\ncomputerUse:\n  enabled: true\npermissions:\n  allowBypassMode: true\n",
+					"network:\n  enabled: false\ncomputerUse:\n  enabled: true\n  suggestFastModel: false\npermissions:\n  allowBypassMode: true\n",
 				);
 				// A stand-in nvidia-smi: a 24 GB card, found first on PATH.
 				const bin = join(ctx.root, "bin");
