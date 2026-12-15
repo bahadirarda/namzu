@@ -339,7 +339,8 @@ describe('the Linux adapters with the accessibility service', () => {
 	it('offer windows and the tree, and never offer a window capture or window input', async () => {
 		// The adapters are built through their factories, which probe for tools; both only need grim/maim etc.
 		// absent here, so the capability shape is checked on the class by a private route.
-		const make = (cls: unknown, probeResult: unknown) => new (cls as any)(probeResult, atspi)
+		const make = (cls: unknown, probeResult: unknown) =>
+			new (cls as any)(probeResult, cls === LinuxX11Adapter ? { atspi } : atspi)
 		const x11 = make(LinuxX11Adapter, {
 			hasXdotool: true,
 			hasMaim: true,
