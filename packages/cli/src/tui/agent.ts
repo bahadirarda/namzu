@@ -302,6 +302,7 @@ import { createAgentSettingsTools } from '../config/agent-settings-tools.js'
 import type { HooksSwitch } from '../config/hook-layers.js'
 import { takeConfigWarnings } from '../config/load.js'
 import { readModelLaunchEnvironment } from '../config/model-environment.js'
+import { computerScreenshotFormat } from '../config/session-options.js'
 import type {
 	CodeAnalysisConfig,
 	CompactionCliConfig,
@@ -4798,8 +4799,7 @@ export async function createAgentSession(
 				computerUseTool = createComputerUseTool(candidate, {
 					screenshotLimits: () => screenshotLimitsForModel(turnModel),
 					timings: () => options.readComputerUseTimings?.() !== false,
-					screenshotFormat: () =>
-						options.readComputerSmallScreenshots?.() === false ? 'png' : 'jpeg',
+					screenshotFormat: () => computerScreenshotFormat(options),
 					onTiming: async (record, context) => {
 						if (backend && !publishedSessions.has(context.sessionId) && options.onComputerBackend) {
 							publishedSessions.add(context.sessionId)

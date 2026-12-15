@@ -52,6 +52,7 @@ import {
 	cropAndFitPng,
 	fitPng,
 	pngSize,
+	regionChanged,
 	thumbnailOf,
 } from './computer-use-image.js'
 import { coerceWindowId, windowKey } from './computer-use-window-id.js'
@@ -69,7 +70,7 @@ export const COMPUTER_USE_TOOL_NAME = 'computer_use' as const
 
 const DEFAULT_SETTLE_MS = 500
 /** What the model's pictures are encoded as unless the host says `png`. */
-export const DEFAULT_SCREENSHOT_FORMAT: ScreenshotFormat = 'jpeg'
+export const DEFAULT_SCREENSHOT_FORMAT: ScreenshotFormat = 'png'
 const DEFAULT_LOCAL_CHECK_RECENT_MS = 5_000
 const DEFAULT_MAX_BATCH_ACTIONS = 20
 const DEFAULT_MAX_WAIT_MS = 10_000
@@ -125,8 +126,20 @@ export interface ComputerUseUsage {
 
 /** Steps after which a batch may end with the window's controls instead of a picture. */
 const TREE_ENDING_STEPS: ReadonlySet<string> = new Set(['ui_act', 'ui_do', 'type_text', 'key'])
-/** Steps after which the screen is compared with how it looked before (see `localCheck`). */
-const CHECKED_STEPS: ReadonlySet<string> = new Set(['mouse_click', 'mouse_drag', 'scroll', 'key'])
+/**
+ * Whether the screen is compared with how it looked before (see `localCheck`) after this step,
+ * and anything is said about it. A key press is only reported when it is Enter, Tab or one
+ * printable key (what goes into a field); a shortcut, Escape or a bare modifier legitimately
+ * changes nothing and is never second-guessed.
+ */
+function isCheckedStep(item: { readonly type: string; readonly keys?: string }): boolean {
+	if (item.type === 'mouse_click' || item.type === 'mouse_drag' || item.type === 'scroll')
+		return true
+	if (item.type !== 'key') return false
+	const keys = (item.keys ?? '').trim()
+	if (/^(enter|return|tab)$/i.test(keys)) return true
+	return [...keys].length === 1 && keys !== ' ' && keys.charCodeAt(0) > 32
+}
 /** The most of a ui_snapshot the model is shown, in characters (about 7 000 tokens). */
 const MAX_UI_SNAPSHOT_CHARS = 24_000
 /** The refs of earlier snapshots the tool still resolves for the host. */
@@ -283,10 +296,11 @@ export interface ComputerUseToolOptions {
 	 */
 	readonly screenshotAfterActions?: boolean
 	/**
-	 * How the pictures sent to the model are encoded. Default `jpeg`: a JPEG at quality 80 when
-	 * that is smaller than the PNG (pages with images and gradients), the PNG when it is not (flat,
-	 * well-packed windows). `png` always sends the lossless picture. A function is asked before
-	 * every capture. Zoom pictures follow it.
+	 * How the pictures sent to the model are encoded. Default `png`, the lossless picture. `jpeg`
+	 * sends a JPEG at quality 80 when the PNG is over about 150 KB, has no real alpha channel and
+	 * the JPEG is smaller (pages with images and gradients); small captures, flat windows and
+	 * pictures with transparency stay PNG. Hosts opt in. A function is asked before every
+	 * capture. Zoom pictures follow it.
 	 */
 	readonly screenshotFormat?: ScreenshotFormat | (() => ScreenshotFormat)
 	/**
@@ -1635,7 +1649,7 @@ function resolveSettings(options: ComputerUseToolOptions): ResolvedSettings {
 				typeof options.screenshotFormat === 'function'
 					? options.screenshotFormat()
 					: options.screenshotFormat
-			return format === 'png' ? 'png' : DEFAULT_SCREENSHOT_FORMAT
+			return format === 'jpeg' ? 'jpeg' : DEFAULT_SCREENSHOT_FORMAT
 		},
 		localCheck: options.localCheck ?? true,
 		localCheckRecentMs: count(
@@ -2286,6 +2300,8 @@ export function createComputerUseTool(
 	const frameLook = new Map<string, { at: number; image: FittedImage; thumbnail?: GrayThumbnail }>()
 	/** What each recent frame was encoded as, for the `mimeType` its result data names. */
 	const frameMime = new Map<string, FittedImage['mediaType']>()
+	/** Where the last click, drag or scroll landed, as fractions of its screenshot: where a key press goes. */
+	let lastAim: Point | undefined
 	const noteDigest = (frame: ScreenshotFrame, image: FittedImage): void => {
 		frameDigest.set(frame.id, createHash('sha1').update(image.data).digest('hex'))
 		frameMime.set(frame.id, image.mediaType)
@@ -2312,11 +2328,17 @@ export function createComputerUseTool(
 	 */
 	const lookBefore = async (
 		frame: ScreenshotFrame,
-	): Promise<{ thumbnail: GrayThumbnail; source: 'frame' | 'fresh' } | undefined> => {
+	): Promise<
+		{ thumbnail: GrayThumbnail; source: 'frame' | 'fresh'; original?: Uint8Array } | undefined
+	> => {
 		const known = frameLook.get(frame.id)
 		if (known && Date.now() - known.at <= settings.localCheckRecentMs) {
 			known.thumbnail ??= await thumbnailOf(known.image.data)
-			return { thumbnail: known.thumbnail, source: 'frame' }
+			return {
+				thumbnail: known.thumbnail,
+				source: 'frame',
+				...(known.image.original ? { original: known.image.original } : {}),
+			}
 		}
 		let data: Uint8Array | undefined
 		if (frame.window) {
@@ -2330,7 +2352,9 @@ export function createComputerUseTool(
 			const result = await host.execute({ type: 'screenshot' }, callSignal)
 			if (result.type === 'screenshot') data = result.result.data
 		}
-		return data ? { thumbnail: await thumbnailOf(data), source: 'fresh' } : undefined
+		return data
+			? { thumbnail: await thumbnailOf(data), source: 'fresh', original: data }
+			: undefined
 	}
 
 	const frameFor = (id: string | undefined): ScreenshotFrame => {
@@ -3600,7 +3624,7 @@ export function createComputerUseTool(
 		const beforeLook =
 			settings.localCheck &&
 			frameBefore !== undefined &&
-			planned.some((step) => CHECKED_STEPS.has(step.item.type))
+			planned.some((step) => isCheckedStep(step.item))
 				? await measure('local_check', () => lookBefore(frameBefore)).catch((error) => {
 						if (callSignal?.aborted) throw error
 						return undefined
@@ -3824,7 +3848,7 @@ export function createComputerUseTool(
 				? `Window ${visibleWindowId(windowClosed)} is no longer open: the action closed it (or the application did). This is a result, not a failure of the tool; list_windows shows what is open now.${shot ? ' The display screenshot follows.' : ''}`
 				: undefined
 		// A click, drag, scroll or key press after which the screen looks the same did nothing visible.
-		const checkedSteps = executed.filter((step) => CHECKED_STEPS.has(step.item.type))
+		const checkedSteps = executed.filter((step) => isCheckedStep(step.item))
 		const sameScreen =
 			checkedSteps.length > 0 &&
 			shot !== undefined &&
@@ -3832,13 +3856,61 @@ export function createComputerUseTool(
 			frameBefore !== undefined &&
 			shot.frame !== frameBefore &&
 			(frameBefore.window?.window.id ?? null) === (shot.frame.window?.window.id ?? null)
+		// Where the actions landed, as fractions of the screenshot they were aimed at: the area the
+		// full-resolution comparison looks at. A key press goes to whatever the last click focused.
+		const aimFrame = actionFrame ?? frameBefore
+		const fractionOf = (point: Point): Point | undefined =>
+			aimFrame
+				? {
+						x: point.x / Math.max(1, aimFrame.imageWidth),
+						y: point.y / Math.max(1, aimFrame.imageHeight),
+					}
+				: undefined
+		const aimPoints: Point[] = []
+		for (const { item } of executed) {
+			const aimed =
+				item.type === 'mouse_click' || item.type === 'scroll'
+					? [item.at]
+					: item.type === 'mouse_drag'
+						? [item.from, item.to]
+						: []
+			for (const point of aimed) {
+				const fraction = fractionOf(point)
+				if (fraction) aimPoints.push(fraction)
+			}
+		}
+		const keyPoints = aimPoints.length === 0 && lastAim ? [lastAim] : aimPoints
+		if (aimPoints.length > 0) lastAim = aimPoints.at(-1)
+		const windowMoved = (before: ScreenshotFrame, after: ScreenshotFrame): boolean => {
+			const was = before.window?.window.bounds
+			const now = after.window?.window.bounds
+			return (
+				was !== undefined &&
+				now !== undefined &&
+				(was.x !== now.x || was.y !== now.y || was.width !== now.width || was.height !== now.height)
+			)
+		}
 		let noVisibleChange = false
 		if (sameScreen && shot !== undefined && frameBefore !== undefined) {
+			const moved = windowMoved(frameBefore, shot.frame)
 			if (beforeLook) {
 				try {
 					const started = performance.now()
 					const afterThumbnail = shot.image.thumbnail ?? (await thumbnailOf(shot.image.data))
 					const difference = compareThumbnails(beforeLook.thumbnail, afterThumbnail)
+					let same = difference.same && !moved
+					// The thumbnail cannot see one typed glyph on a large display: look at the area
+					// around the action at the capture's own resolution too.
+					const beforeBytes = beforeLook.original
+					const afterBytes = shot.image.original
+					if (same && beforeBytes && afterBytes) {
+						for (const point of keyPoints) {
+							if (await regionChanged(beforeBytes, afterBytes, point)) {
+								same = false
+								break
+							}
+						}
+					}
 					const ms = performance.now() - started
 					const store = timing.getStore()
 					if (store) {
@@ -3846,37 +3918,41 @@ export function createComputerUseTool(
 						store.checks.push({
 							score: Math.round(difference.mean * 100) / 100,
 							changedCells: difference.changedCells,
-							unchanged: difference.same,
+							unchanged: same,
 							before: beforeLook.source,
 							ms: Math.round(ms * 10) / 10,
 						})
 					}
-					noVisibleChange = difference.same
+					noVisibleChange = same
 				} catch {
 					// A comparison that cannot be made says nothing; the pictures speak for themselves.
 				}
 			} else {
 				noVisibleChange =
+					!moved &&
 					frameBefore.imageWidth === shot.frame.imageWidth &&
 					frameBefore.imageHeight === shot.frame.imageHeight &&
 					frameDigest.get(frameBefore.id) !== undefined &&
 					frameDigest.get(frameBefore.id) === frameDigest.get(shot.frame.id)
 			}
 		}
-		const lastChecked = checkedSteps.at(-1)?.item
+		// A click or drag that did nothing may have missed; a scroll or a key press that did nothing
+		// often just had nothing to move or type into, so those only state the fact.
+		const aimed = checkedSteps.filter(
+			(step) => step.item.type === 'mouse_click' || step.item.type === 'mouse_drag',
+		)
+		const lastAimed = aimed.at(-1)?.item
 		const noun = !single
 			? 'batch'
-			: lastChecked?.type === 'mouse_click'
-				? ((lastChecked as { count?: number }).count ?? 1) >= 2
+			: lastAimed?.type === 'mouse_click'
+				? (lastAimed.count ?? 1) >= 2
 					? 'double click'
 					: 'click'
-				: lastChecked?.type === 'mouse_drag'
-					? 'drag'
-					: lastChecked?.type === 'scroll'
-						? 'scroll'
-						: 'key press'
+				: 'drag'
 		const noChangeLine = noVisibleChange
-			? `Nothing on the screen changed after this ${noun}. It may have missed its target, or the window may have nothing to show for it; read the window's controls or look again before repeating it.`
+			? aimed.length > 0
+				? `Nothing on the screen changed after this ${noun}. It may have missed its target, or the window may have nothing to show for it; read the window's controls or look again before repeating it.`
+				: 'The screen did not change.'
 			: undefined
 
 		const summary = (record: StepRecord, index: number): string => {

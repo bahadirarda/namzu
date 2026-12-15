@@ -14,6 +14,7 @@ import {
 	SESSION_KEY_MAP,
 	advertisedPromptModes,
 	capabilityOptionsFromConfig,
+	computerScreenshotFormat,
 	computerUseEnabled,
 	foregroundPolicyFor,
 	hypermodeRefusal,
@@ -400,6 +401,17 @@ describe("what each entry point gets from the person's settings", () => {
 				capabilityOptionsFromConfig(off as never, host).readComputerSmallScreenshots?.(),
 				name,
 			).toBe(false)
+		}
+	})
+
+	it('asks the computer tool for JPEG pictures while the setting is on, and PNG when it is off', () => {
+		expect(computerScreenshotFormat({})).toBe('jpeg')
+		expect(computerScreenshotFormat({ readComputerSmallScreenshots: () => true })).toBe('jpeg')
+		expect(computerScreenshotFormat({ readComputerSmallScreenshots: () => false })).toBe('png')
+		for (const [name, host] of Object.entries(HOSTS)) {
+			if (host.isPal) continue
+			const on = capabilityOptionsFromConfig({} as never, host)
+			expect(computerScreenshotFormat(on), name).toBe('jpeg')
 		}
 	})
 

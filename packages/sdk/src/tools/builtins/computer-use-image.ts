@@ -190,6 +190,12 @@ export type ScreenshotFormat = 'png' | 'jpeg'
 /** The JPEG quality of a picture sent to the model: text stays sharp. */
 export const JPEG_QUALITY = 80
 
+/**
+ * A PNG at or under this many bytes is sent as it is: a small capture gains little from JPEG, and
+ * the second encode costs more than it saves.
+ */
+export const JPEG_MIN_PNG_BYTES = 150_000
+
 /** Width and height of the grey thumbnail two pictures are compared by. */
 export const THUMBNAIL_WIDTH = 96
 export const THUMBNAIL_HEIGHT = 60
@@ -254,18 +260,19 @@ async function decodeRgba(data: Uint8Array): Promise<RgbaImage> {
 	return { width, height, data: rgba }
 }
 
+/** Whether any pixel of `image` is not fully opaque: a real alpha channel, not an RGBA wrapper. */
+function hasRealAlpha(image: RgbaImage): boolean {
+	const { data } = image
+	for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return true
+	return false
+}
+
 async function encodePng(image: RgbaImage): Promise<Buffer> {
 	const { png } = await loadCodec()
 	const { width, height, data } = image
 	// An opaque capture (every desktop screenshot) is sent as RGB: a quarter
 	// fewer bytes in every request that carries it.
-	let opaque = true
-	for (let i = 3; i < data.length; i += 4) {
-		if (data[i] !== 255) {
-			opaque = false
-			break
-		}
-	}
+	const opaque = !hasRealAlpha(image)
 	if (!opaque) return Buffer.from(png.encode({ width, height, data, channels: 4, depth: 8 }))
 	const rgb = new Uint8Array(width * height * 3)
 	for (let s = 0, d = 0; s < data.length; s += 4, d += 3) {
@@ -288,18 +295,21 @@ async function encodeJpeg(image: RgbaImage): Promise<Buffer> {
 
 /**
  * The bytes of `image` in `format`. `jpeg` is the smaller of a JPEG at {@link JPEG_QUALITY} and
- * the PNG: a flat, already well-packed window can cost more as a JPEG, and a picture that is
- * larger than it was is never what a lighter format is for. `png` (the capture's own, when the
- * host's bytes already are the picture) is passed in to save encoding it again.
+ * the PNG, and only when the PNG is over {@link JPEG_MIN_PNG_BYTES} and the picture has no real
+ * alpha channel (JPEG would flatten it): a flat, already well-packed window can cost more as a
+ * JPEG, and a picture that is larger than it was is never what a lighter format is for. `png`
+ * (the capture's own, when the host's bytes already are the picture) is passed in to save
+ * encoding it again.
  */
 async function encodeAs(
 	format: ScreenshotFormat,
 	image: RgbaImage,
 	png?: Buffer,
 ): Promise<Pick<FittedImage, 'data' | 'mediaType'>> {
-	if (format === 'png') return { data: png ?? (await encodePng(image)), mediaType: 'image/png' }
-	const jpeg = await encodeJpeg(image)
 	const lossless = png ?? (await encodePng(image))
+	if (format === 'png' || lossless.length <= JPEG_MIN_PNG_BYTES || hasRealAlpha(image))
+		return { data: lossless, mediaType: 'image/png' }
+	const jpeg = await encodeJpeg(image)
 	return jpeg.length < lossless.length
 		? { data: jpeg, mediaType: 'image/jpeg' }
 		: { data: lossless, mediaType: 'image/png' }
@@ -373,6 +383,59 @@ export function compareThumbnails(a: GrayThumbnail, b: GrayThumbnail): Thumbnail
 	return { mean, changedCells, same: changedCells === 0 && mean < NOISE_MEAN_LEVELS }
 }
 
+/** Side of the full-resolution window compared around the action point, in source pixels. */
+export const REGION_WIDTH = 160
+export const REGION_HEIGHT = 100
+/** A pixel that moved this many grey levels is a changed pixel. */
+const REGION_PIXEL_LEVELS = 40
+/** A change smaller than this many changed pixels, or thinner than this many pixels, is not a change. */
+const REGION_MIN_PIXELS = 12
+const REGION_MIN_SPAN = 4
+
+/**
+ * Whether two captures of the same screen differ in the {@link REGION_WIDTH} x {@link REGION_HEIGHT}
+ * area around `centre` (fractions 0..1 of the picture), compared at the capture's own resolution:
+ * the 96x60 thumbnail cannot see one typed glyph on a 4K display, this can. Changed pixels must
+ * form a patch at least {@link REGION_MIN_SPAN} pixels across in both directions, which a blinking
+ * caret (one or two pixels wide) never does. Pictures of different sizes count as changed.
+ */
+export async function regionChanged(
+	before: Uint8Array,
+	after: Uint8Array,
+	centre: { readonly x: number; readonly y: number },
+): Promise<boolean> {
+	const [a, b] = await Promise.all([decodeRgba(before), decodeRgba(after)])
+	if (a.width !== b.width || a.height !== b.height) return true
+	const width = Math.min(REGION_WIDTH, a.width)
+	const height = Math.min(REGION_HEIGHT, a.height)
+	const left = Math.max(0, Math.min(a.width - width, Math.round(centre.x * a.width - width / 2)))
+	const top = Math.max(0, Math.min(a.height - height, Math.round(centre.y * a.height - height / 2)))
+	let count = 0
+	let minX = Number.POSITIVE_INFINITY
+	let maxX = -1
+	let minY = Number.POSITIVE_INFINITY
+	let maxY = -1
+	for (let y = top; y < top + height; y += 1) {
+		for (let x = left; x < left + width; x += 1) {
+			const i = (y * a.width + x) * 4
+			const grey = (d: Uint8Array): number =>
+				0.299 * (d[i] as number) + 0.587 * (d[i + 1] as number) + 0.114 * (d[i + 2] as number)
+			if (Math.abs(grey(a.data) - grey(b.data)) >= REGION_PIXEL_LEVELS) {
+				count += 1
+				if (x < minX) minX = x
+				if (x > maxX) maxX = x
+				if (y < minY) minY = y
+				if (y > maxY) maxY = y
+			}
+		}
+	}
+	return (
+		count >= REGION_MIN_PIXELS &&
+		maxX - minX + 1 >= REGION_MIN_SPAN &&
+		maxY - minY + 1 >= REGION_MIN_SPAN
+	)
+}
+
 async function resizeRgba(image: RgbaImage, target: ImageSize): Promise<RgbaImage> {
 	if (target.width === image.width && target.height === image.height) return image
 	const { resizer } = await loadCodec()
@@ -410,6 +473,8 @@ export interface FittedImage {
 	readonly height: number
 	readonly sourceWidth: number
 	readonly sourceHeight: number
+	/** The capture's own bytes, before any resizing: what a full-resolution comparison reads. */
+	readonly original?: Uint8Array
 }
 
 /**
@@ -425,9 +490,11 @@ export async function fitPng(
 ): Promise<FittedImage> {
 	const source = isJpeg(data) ? jpegSize(data) : pngSize(data)
 	const target = screenshotTargetSize(source.width, source.height, limits)
-	const sizes = { sourceWidth: source.width, sourceHeight: source.height }
+	const sizes = { sourceWidth: source.width, sourceHeight: source.height, original: data }
 	const unchanged = target.width === source.width && target.height === source.height
-	if (format === 'jpeg') {
+	// A small PNG that needs no resizing goes as it is: nothing a JPEG would save is worth a decode.
+	const small = !isJpeg(data) && unchanged && data.length <= JPEG_MIN_PNG_BYTES
+	if (format === 'jpeg' && !small) {
 		try {
 			const resized = await resizeRgba(await decodeRgba(data), target)
 			// The capture's own PNG stands in when nothing was resized: no second encode to compare.
