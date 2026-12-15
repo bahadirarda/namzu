@@ -517,7 +517,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			expect(textOf(result)).toContain('Screenshot s2: 1280x800 pixels')
 			// The fake desktop never changes, so the click shows nothing.
 			expect(result.output).toBe(
-				"Click left at (10, 10): done\nNothing on the screen changed after this click. It may have missed its target, or the window may have nothing to show for it; read the window's controls or look again before repeating it.\nScreenshot s2 (1280x800).",
+				'Click left at (10, 10): done\nThe screen did not change after this click.\nScreenshot s2 (1280x800).',
 			)
 			expect(result.workingState?.[0]?.text).toContain('screenshot s2')
 		})

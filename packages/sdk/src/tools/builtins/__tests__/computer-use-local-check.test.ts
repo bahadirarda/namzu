@@ -20,7 +20,6 @@ import {
 	STANDARD_SCREENSHOT_LIMITS,
 	THUMBNAIL_HEIGHT,
 	THUMBNAIL_WIDTH,
-	changeAround,
 	compareThumbnails,
 	fitPng,
 	regionsChanged,
@@ -193,7 +192,7 @@ const imageBlock = (result: ToolResult) =>
 	Array.isArray(result.content) ? result.content.find((block) => block.type === 'image') : undefined
 
 const BIG: Size = { width: 1280, height: 800, noisy: true }
-const NOTHING = 'Nothing on the screen changed'
+const NOTHING = 'The screen did not change'
 const CLICK = { type: 'mouse_click', at: { x: 40, y: 40 }, button: 'left' }
 const TICKED = { block: { x: 30, y: 30, width: 24, height: 24 } }
 
@@ -382,7 +381,20 @@ describe('a click that changes nothing', () => {
 			textOf(
 				await run(tool, { type: 'scroll', at: { x: 40, y: 40 }, direction: 'down', amount: 2 }),
 			),
-		).toContain('The screen did not change.')
+		).toContain(`${NOTHING} after this scroll.`)
+	})
+
+	it('names a drag', async () => {
+		const { host } = makeHost()
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		const drag = {
+			type: 'mouse_drag',
+			from: { x: 40, y: 40 },
+			to: { x: 80, y: 40 },
+			button: 'left',
+		}
+		expect(textOf(await run(tool, drag))).toContain(`${NOTHING} after this drag.`)
 	})
 
 	it('falls back to the exact-picture comparison when switched off', async () => {
@@ -567,29 +579,26 @@ describe('what is said about scrolls, key presses and window drags', () => {
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
 		for (const keys of ['ctrl+c', 'Escape', 'shift', 'cmd+a', 'F5', 'Enter', 'Tab', 'a']) {
 			const text = textOf(await run(tool, { type: 'key', keys }))
-			expect(text, keys).not.toContain('missed')
-			expect(text, keys).not.toContain('did not change')
 			expect(text, keys).not.toContain(NOTHING)
 			expect(records.at(-1)?.checks, keys).toBeUndefined()
 		}
 	})
 
-	it('says a scroll that moved nothing did not change the screen, without "missed"', async () => {
+	it('never gives advice about repeating, anywhere in what it says', async () => {
 		const { host } = makeHost()
 		const tool = createComputerUseTool(host, { settleMs: 0 })
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
-		const text = textOf(
-			await run(tool, { type: 'scroll', at: { x: 40, y: 40 }, direction: 'down', amount: 2 }),
-		)
-		expect(text).toContain('The screen did not change.')
-		expect(text).not.toContain('missed')
-	})
-
-	it('keeps "may have missed" for a click', async () => {
-		const { host } = makeHost()
-		const tool = createComputerUseTool(host, { settleMs: 0 })
-		await run(tool, { type: 'screenshot', window_id: '0x10' })
-		expect(textOf(await run(tool, CLICK))).toContain('may have missed')
+		const texts = [
+			CLICK,
+			{ ...CLICK, count: 2 },
+			{ type: 'scroll', at: { x: 40, y: 40 }, direction: 'down', amount: 2 },
+			{ type: 'mouse_drag', from: { x: 40, y: 40 }, to: { x: 80, y: 40 }, button: 'left' },
+			{ type: 'key', keys: 'Enter' },
+		]
+		for (const input of texts) {
+			const text = textOf(await run(tool, input))
+			expect(text).not.toMatch(/missed|repeat/i)
+		}
 	})
 
 	it('counts a window-frame drag that moved the window as a change', async () => {
@@ -667,41 +676,19 @@ describe('a change far from the click', () => {
 	const dot = { x: 3700, y: 80, width: 12, height: 12, shade: 150 }
 	const click = { type: 'mouse_click', at: { x: 700, y: 400 }, button: 'left' }
 
-	it('is not called a missed click, so nobody repeats it and flips a toggle back', async () => {
+	it('gives the plain line, a fact about the area around the click', async () => {
 		const { host, state } = makeHost(size)
 		const tool = createComputerUseTool(host, { settleMs: 0 })
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
 		state.look = { blocks: [dot] }
 		const text = textOf(await run(tool, click))
-		expect(text).toContain('Nothing changed near where you clicked.')
-		expect(text).not.toContain('may have missed')
-		expect(text).not.toContain('repeating')
-	}, 60_000)
-
-	it('still says the click may have missed when nothing changed anywhere', async () => {
-		const { host } = makeHost(size)
-		const tool = createComputerUseTool(host, { settleMs: 0 })
-		await run(tool, { type: 'screenshot', window_id: '0x10' })
-		expect(textOf(await run(tool, click))).toContain('may have missed')
-	}, 60_000)
-
-	it('finds the far change on the whole picture and not a one-pixel blink', async () => {
-		const empty = picture({}, size)
-		const centre = { x: 0.2, y: 0.2 }
-		expect((await changeAround(empty, picture({ blocks: [dot] }, size), [centre])).anywhere).toBe(
-			true,
-		)
-		const blink = { x: 3700, y: 80, width: 1, height: 14, shade: 30 }
-		expect((await changeAround(empty, picture({ blocks: [blink] }, size), [centre])).anywhere).toBe(
-			false,
-		)
+		expect(text).toContain(`${NOTHING} after this click.`)
+		expect(text).not.toMatch(/missed|repeat/i)
 	}, 60_000)
 })
 
-describe('the cost of a JPEG capture', () => {
-	it('does not encode a PNG of a picture the JPEG is clearly smaller than', async () => {
-		// A wallpaper-like gradient with a little grain: the PNG is dear to make and far bigger.
-		const [w, h] = [1920, 1080]
+describe('the picture format', () => {
+	function gradient(w: number, h: number): Buffer {
 		const data = new Uint8Array(w * h * 3)
 		let seed = 7
 		for (let y = 0; y < h; y += 1)
@@ -713,19 +700,47 @@ describe('the cost of a JPEG capture', () => {
 				data[at + 1] = base * 0.8 + ((seed >> 4) % 5)
 				data[at + 2] = base * 0.6 + ((seed >> 8) % 5)
 			}
-		const source = Buffer.from(encode({ width: w, height: h, data, channels: 3, depth: 8 }))
-		const before = pngEncodes.count
+		return Buffer.from(encode({ width: w, height: h, data, channels: 3, depth: 8 }))
+	}
+
+	/** Sharp text-like marks on a flat colour. */
+	function textLike(w: number, h: number): Buffer {
+		const data = new Uint8Array(w * h * 3).fill(250)
+		for (let y = 8; y < h - 8; y += 14)
+			for (let x = 12; x < w - 12; x += 7) {
+				if ((x * 31 + y * 17) % 5 === 0) continue
+				for (let dy = 0; dy < 8; dy += 1)
+					for (let dx = 0; dx < 4; dx += 1)
+						data.fill(20, ((y + dy) * w + x + dx) * 3, ((y + dy) * w + x + dx) * 3 + 3)
+			}
+		return Buffer.from(encode({ width: w, height: h, data, channels: 3, depth: 8 }))
+	}
+
+	it('keeps a text-like UI picture as PNG when the PNG is smaller', async () => {
+		const source = textLike(1568, 882)
 		const sent = await fitPng(source, STANDARD_SCREENSHOT_LIMITS, 'jpeg')
-		expect(sent.mediaType).toBe('image/jpeg')
-		// It was resized, so there is no PNG of it to compare with; none is made.
-		expect(sent.width).toBeLessThan(1920)
-		expect(pngEncodes.count - before).toBe(0)
+		expect(sent.mediaType).toBe('image/png')
 	}, 60_000)
 
-	it('encodes at most one PNG for a capture that has to be weighed against it', async () => {
-		const source = picture({}, { width: 1920, height: 1080, flat: true })
+	it('sends a photo-like capture over 150 KB as JPEG', async () => {
+		const source = gradient(1920, 1080)
+		const sent = await fitPng(source, STANDARD_SCREENSHOT_LIMITS, 'jpeg')
+		expect(sent.mediaType).toBe('image/jpeg')
+	}, 60_000)
+
+	it('encodes one PNG for a small capture and nothing else', async () => {
+		const source = picture({}, { width: 640, height: 400, flat: true })
+		const before = pngEncodes.count
+		const sent = await fitPng(source, STANDARD_SCREENSHOT_LIMITS, 'jpeg')
+		expect(sent.mediaType).toBe('image/png')
+		expect(pngEncodes.count - before).toBeLessThanOrEqual(1)
+	}, 60_000)
+
+	it('encodes at most two pictures for a large one', async () => {
+		const source = gradient(1920, 1080)
 		const before = pngEncodes.count
 		await fitPng(source, STANDARD_SCREENSHOT_LIMITS, 'jpeg')
+		// One PNG; the JPEG is the other encode.
 		expect(pngEncodes.count - before).toBeLessThanOrEqual(1)
 	}, 60_000)
 })

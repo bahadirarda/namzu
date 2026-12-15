@@ -49,12 +49,12 @@ import {
 	STANDARD_SCREENSHOT_LIMITS,
 	type ScreenshotFormat,
 	type ScreenshotLimits,
-	changeAround,
 	compareThumbnails,
 	cropAndFitPng,
 	fitPng,
 	imageSize,
 	pngSize,
+	regionsChanged,
 	thumbnailOf,
 } from './computer-use-image.js'
 import { coerceWindowId, windowKey } from './computer-use-window-id.js'
@@ -3899,10 +3899,6 @@ export function createComputerUseTool(
 			)
 		}
 		let noVisibleChange = false
-		// Nothing changed near the action, but something did elsewhere on the screen.
-		let farChange = false
-		// The whole picture was compared at its own resolution and nothing moved anywhere.
-		let wholeChecked = false
 		if (sameScreen && shot !== undefined && frameBefore !== undefined) {
 			const moved = windowMoved(frameBefore, shot.frame)
 			// A "before" cut from another framing (another size of the same display or window) is not
@@ -3926,10 +3922,7 @@ export function createComputerUseTool(
 					const beforeBytes = beforeLook.original
 					const afterBytes = shot.image.original
 					if (same && beforeBytes && afterBytes) {
-						const found = await changeAround(beforeBytes, afterBytes, aimPoints)
-						if (found.near) same = false
-						else if (found.anywhere) farChange = true
-						else wholeChecked = true
+						if (await regionsChanged(beforeBytes, afterBytes, aimPoints)) same = false
 					}
 					const ms = performance.now() - started
 					const store = timing.getStore()
@@ -3949,7 +3942,6 @@ export function createComputerUseTool(
 				}
 			} else {
 				// An exact fingerprint of the whole picture: nothing moved anywhere.
-				wholeChecked = true
 				noVisibleChange =
 					!moved &&
 					frameBefore.imageWidth === shot.frame.imageWidth &&
@@ -3958,10 +3950,10 @@ export function createComputerUseTool(
 					frameDigest.get(frameBefore.id) === frameDigest.get(shot.frame.id)
 			}
 		}
-		// A click or drag that did nothing may have missed; a scroll that did nothing often just
-		// had nothing to move, so it only states the fact.
-		const aimed = checkedSteps.filter(
-			(step) => step.item.type === 'mouse_click' || step.item.type === 'mouse_drag',
+		// The line states what was seen of the screen after the last pixel action, and never
+		// advises what to do about it.
+		const aimed = checkedSteps.filter((step) =>
+			['mouse_click', 'mouse_drag', 'scroll'].includes(step.item.type),
 		)
 		const lastAimed = aimed.at(-1)?.item
 		const noun = !single
@@ -3970,18 +3962,11 @@ export function createComputerUseTool(
 				? (lastAimed.count ?? 1) >= 2
 					? 'double click'
 					: 'click'
-				: 'drag'
-		// Only a comparison of the whole picture at its own resolution may say the click missed: a
-		// change far from it (a status light in a corner) is not "nothing", and repeating the click
-		// would undo a toggle.
+				: lastAimed?.type === 'scroll'
+					? 'scroll'
+					: 'drag'
 		const noChangeLine = noVisibleChange
-			? aimed.length > 0
-				? wholeChecked
-					? `Nothing on the screen changed after this ${noun}. It may have missed its target, or the window may have nothing to show for it; read the window's controls or look again before repeating it.`
-					: 'Nothing changed near where you clicked.'
-				: farChange
-					? 'Nothing changed near where you scrolled.'
-					: 'The screen did not change.'
+			? `The screen did not change after this ${noun}.`
 			: undefined
 
 		const summary = (record: StepRecord, index: number): string => {
