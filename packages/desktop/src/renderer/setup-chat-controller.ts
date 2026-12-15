@@ -43,10 +43,8 @@ export type SetupChatState =
 	| { kind: 'failed'; text: string; sessionId?: string; recipe: string }
 
 export const SETUP_POLL_MS = 3_000
-/** A conversation idle this long after its last reply, the model still missing, has ended without it. */
-export const SETUP_IDLE_GRACE_MS = 45_000
-/** The longest a job is watched, whatever the conversation is doing. */
-export const SETUP_MAX_WATCH_MS = 30 * 60_000
+// The idle grace and the longest watch come from the engine with the start (one definition, in
+// @namzu/decision), so this page and the terminal cannot drift apart.
 
 export const SETUP_UNAVAILABLE = 'This version of Namzu cannot set this up here.'
 
@@ -83,6 +81,10 @@ export class SetupChatController {
 	private checking = false
 	private live = true
 	private generation = 0
+	private idleGraceMs = 0
+	private maxWatchMs = 0
+	/** Names the running job to the engine, so a cancel can tell it to save nothing for it. */
+	private job: string | undefined
 
 	constructor(
 		private readonly bridge: Partial<SetupChatBridge> | undefined,
@@ -182,6 +184,9 @@ export class SetupChatController {
 			return
 		}
 		this.startedAt = this.timers.now()
+		this.idleGraceMs = start.idleGraceMs
+		this.maxWatchMs = start.maxWatchMs
+		this.job = `setup-${run}-${this.startedAt}`
 		this.sawRunning = false
 		this.sawPresent = false
 		this.idleSince = undefined
@@ -242,8 +247,8 @@ export class SetupChatController {
 			const ended =
 				!turn.running &&
 				(Boolean(turn.error) ||
-					(this.idleSince !== undefined && now - this.idleSince >= SETUP_IDLE_GRACE_MS))
-			const timedOut = now - this.startedAt >= SETUP_MAX_WATCH_MS
+					(this.idleSince !== undefined && now - this.idleSince >= this.idleGraceMs))
+			const timedOut = now - this.startedAt >= this.maxWatchMs
 			const giveUp = ended
 				? (turn.error ?? 'the conversation ended before the model was installed')
 				: timedOut
@@ -255,6 +260,7 @@ export class SetupChatController {
 					(await this.bridge?.checkDecisionSetup?.({
 						recipe: current.recipe,
 						model: current.modelId,
+						...(this.job ? { job: this.job } : {}),
 						...(giveUp ? { giveUp } : {}),
 					})) ?? null
 			} catch (failure) {
@@ -320,6 +326,7 @@ export class SetupChatController {
 					(await this.bridge?.checkDecisionSetup?.({
 						recipe: current.recipe,
 						model: current.modelId,
+						...(this.job ? { job: this.job } : {}),
 						use: true,
 					})) ?? null
 			} catch (failure) {
@@ -357,8 +364,19 @@ export class SetupChatController {
 
 	/** The person leaves the result line, or cancels the job while it works. */
 	dismiss = (): void => {
+		const current = this.state.value
 		this.stopTimer()
 		this.generation += 1
+		// A look still running at the engine must not save after this: tell it, and ignore its answer.
+		if (current.kind === 'working' && this.job)
+			void Promise.resolve(
+				this.bridge?.checkDecisionSetup?.({
+					recipe: current.recipe,
+					model: current.modelId,
+					job: this.job,
+					cancel: true,
+				}),
+			).catch(() => {})
 		this.set({ kind: 'idle' })
 	}
 

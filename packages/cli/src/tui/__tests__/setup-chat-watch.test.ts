@@ -198,6 +198,8 @@ describe('opening the terminal setup conversation', () => {
 		permissionMode: 'prompt',
 		workingLine: 'Setting up in a conversation…',
 		model: { id: 'kev-4b', label: 'Kev 4B' },
+		idleGraceMs: SETUP_IDLE_GRACE_MS,
+		maxWatchMs: SETUP_MAX_WATCH_MS,
 	}
 
 	it('sets ask-first and nothing else of permissions, even when the default is Full access', async () => {

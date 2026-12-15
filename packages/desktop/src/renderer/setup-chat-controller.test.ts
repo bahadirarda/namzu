@@ -5,8 +5,6 @@ import type {
 	DecisionSetupStart,
 } from '../shared/decision-model-protocol.js'
 import {
-	SETUP_IDLE_GRACE_MS,
-	SETUP_MAX_WATCH_MS,
 	SETUP_POLL_MS,
 	type SetupChatBridge,
 	SetupChatController,
@@ -24,7 +22,12 @@ const START: DecisionSetupStart = {
 	permissionMode: 'prompt',
 	workingLine: 'Setting up in a conversation…',
 	model: { id: 'kev-4b', label: 'Kev 4B' },
+	// Unlike the engine's real numbers on purpose: the controller follows what the engine sends.
+	idleGraceMs: 21_000,
+	maxWatchMs: 600_000,
 }
+const SETUP_IDLE_GRACE_MS = START.idleGraceMs
+const SETUP_MAX_WATCH_MS = START.maxWatchMs
 
 const READY: DecisionSetupCheck = {
 	state: 'ready',
@@ -99,6 +102,7 @@ describe('starting', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
+			job: expect.any(String),
 		})
 		controller.dispose()
 	})
@@ -187,6 +191,7 @@ describe('noticing success from the engine read', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
+			job: expect.any(String),
 		})
 		controller.dispose()
 	})
@@ -244,6 +249,7 @@ describe('failure', () => {
 		expect(check).toHaveBeenCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
+			job: expect.any(String),
 			giveUp: 'winget is not installed',
 		})
 		expect(controller.state.value).toMatchObject({
@@ -270,6 +276,7 @@ describe('failure', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
+			job: expect.any(String),
 			giveUp: 'the conversation ended before the model was installed',
 		})
 		controller.dispose()
@@ -299,6 +306,7 @@ describe('failure', () => {
 		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith({
 			recipe: 'decision-local',
 			model: 'kev-4b',
+			job: expect.any(String),
 			giveUp: 'the model did not appear within 30 minutes',
 		})
 		controller.dispose()
@@ -326,7 +334,37 @@ describe('failure', () => {
 		const calls = (bridge.checkDecisionSetup as ReturnType<typeof vi.fn>).mock.calls.length
 		controller.dismiss()
 		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS * 10)
-		expect(bridge.checkDecisionSetup).toHaveBeenCalledTimes(calls)
+		// Only the one cancel note to the engine follows; no further look.
+		expect(bridge.checkDecisionSetup).toHaveBeenCalledTimes(calls + 1)
+		expect(bridge.checkDecisionSetup).toHaveBeenLastCalledWith(
+			expect.objectContaining({ cancel: true }),
+		)
+		expect(controller.state.value.kind).toBe('idle')
+	})
+
+	it('Cancel tells the engine to save nothing for that job, and its late answer is ignored', async () => {
+		let answer: ((value: DecisionSetupCheck) => void) | undefined
+		const check = vi.fn(
+			(request: { cancel?: boolean }) =>
+				new Promise<DecisionSetupCheck>((resolve) => {
+					if (request.cancel) resolve(WAITING)
+					else answer = resolve
+				}),
+		)
+		const { controller } = make({ checkDecisionSetup: check })
+		await controller.start('decision-local')
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
+		const job = (check.mock.calls[0]?.[0] as { job?: string }).job
+		expect(job).toEqual(expect.any(String))
+		controller.dismiss()
+		expect(check).toHaveBeenLastCalledWith({
+			recipe: 'decision-local',
+			model: 'kev-4b',
+			job,
+			cancel: true,
+		})
+		answer?.(READY)
+		await vi.advanceTimersByTimeAsync(SETUP_POLL_MS)
 		expect(controller.state.value.kind).toBe('idle')
 	})
 
@@ -457,7 +495,12 @@ describe('a model found after the person connected something else', () => {
 		expect(check).toHaveBeenCalledTimes(1)
 		expect(check.mock.calls.some(([request]) => (request as { use?: boolean }).use)).toBe(false)
 		await controller.useFound()
-		expect(check).toHaveBeenLastCalledWith({ recipe: 'decision-local', model: 'kev-4b', use: true })
+		expect(check).toHaveBeenLastCalledWith({
+			recipe: 'decision-local',
+			model: 'kev-4b',
+			job: expect.any(String),
+			use: true,
+		})
 		expect(controller.state.value).toMatchObject({ kind: 'done', text: READY.text })
 	})
 

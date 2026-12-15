@@ -55,6 +55,7 @@ import {
 	buildSetupStart,
 	checkSetup,
 	declinedLocalModel,
+	setupPlaceOf,
 	setupRecipeFor,
 	setupRefusal,
 } from '../integrations/decision/setup-chat.js'
@@ -331,6 +332,8 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				return true
 			}
 		})
+	/** Setup jobs the person cancelled (by the app's job id): a look for one saves nothing. */
+	const cancelledJobs = new Set<string>()
 	/** Downloads running now, by model id: a second request for the same model is refused. */
 	const downloads = new Map<string, AbortController>()
 	const stopDownloads = () => {
@@ -354,11 +357,8 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 					hasKey: readDecisionKey({ env }) !== null,
 				}
 			: undefined
-		const place = !block
-			? 'off'
-			: block.provider === 'local' && isLocalAddress(block.url)
-				? 'local'
-				: 'api'
+		// One reading of the place for both hosts: the terminal's setup reads it the same way.
+		const place = setupPlaceOf(block)
 		const switchedOff = env.NAMZU_NO_DECISION === '1'
 		const local = localView(servers, facts)
 		// The button "Set it up for me" shows only when the recipe says so: nothing connected, no
@@ -436,22 +436,41 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			return start
 		},
 		[DECISION_SETUP_CHECK_METHOD]: async (params: Record<string, unknown>) => {
-			exact(params, ['recipe', 'model', 'giveUp', 'use'])
+			exact(params, ['recipe', 'model', 'giveUp', 'use', 'job', 'cancel'])
 			if (params.use !== undefined && typeof params.use !== 'boolean')
 				throw new Error('Invalid use.')
+			if (params.cancel !== undefined && typeof params.cancel !== 'boolean')
+				throw new Error('Invalid cancel.')
+			if (params.job !== undefined && (typeof params.job !== 'string' || params.job.length > 80))
+				throw new Error('Invalid job.')
+			const job = typeof params.job === 'string' && params.job ? params.job : undefined
 			const recipe = setupRecipeOf(params)
 			const modelId = field(params, 'model') as string
 			if (!findCuratedDecisionModel(modelId)) throw new Error('Invalid model.')
+			if (params.cancel === true) {
+				// The person cancelled: a look still running for this job must save nothing.
+				if (job) {
+					cancelledJobs.add(job)
+					// Bounded: only recent cancellations matter, a job id is never reused.
+					if (cancelledJobs.size > 50)
+						cancelledJobs.delete(cancelledJobs.values().next().value as string)
+				}
+				return { state: 'waiting', ok: false, text: '' }
+			}
 			const giveUp = params.giveUp === undefined ? undefined : String(params.giveUp).slice(0, 400)
-			return checkSetup(
+			const before = readBlock(env)
+			let saved = false
+			const result = await checkSetup(
 				recipe,
 				modelId,
 				{
 					read: async () => (await read()) as SetupReadView,
+					cancelled: () => job !== undefined && cancelledJobs.has(job),
 					connect: (url, name) => {
 						const target = normalizeDecisionAddress(url)
 						if (!target || !isLocalAddress(target))
 							throw new Error('Choose a server on this computer.')
+						saved = true
 						connect({ kind: 'local', url: target, model: name })
 					},
 					test: async () => {
@@ -477,6 +496,13 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				giveUp,
 				{ use: params.use === true },
 			)
+			// Cancelled while the connect or the test was running: put the saved state back as it was.
+			if (saved && job !== undefined && cancelledJobs.has(job)) {
+				if (before) setUserConfigValue(['decision'], before, { env })
+				else deleteUserConfigValue(['decision'], { env })
+				return { state: 'waiting', ok: false, text: '' }
+			}
+			return result
 		},
 		[DECISION_OFFER_ANSWER_METHOD]: async (params: Record<string, unknown>) => {
 			exact(params, ['answer'])

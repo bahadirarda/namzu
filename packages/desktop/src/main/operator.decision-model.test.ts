@@ -261,6 +261,8 @@ const SETUP = {
 	permissionMode: 'prompt',
 	workingLine: 'Setting up in a conversation…',
 	model: { id: 'kev-4b', label: 'Kev 4B' },
+	idleGraceMs: 45_000,
+	maxWatchMs: 1_800_000,
 }
 
 it('asks the engine for the prepared setup only when it lists it, and never takes another mode than ask-first', async () => {
@@ -299,6 +301,12 @@ it('sends only the recipe, the model and the giving-up reason to the setup check
 		giveUp: 'winget is missing',
 		extra: 'x',
 	})
+	await owner.checkDecisionSetup({
+		recipe: 'decision-local',
+		model: 'kev-4b',
+		job: 'setup-1',
+		cancel: true,
+	})
 	expect(answer).toEqual({
 		state: 'ready',
 		ok: true,
@@ -311,7 +319,10 @@ it('sends only the recipe, the model and the giving-up reason to the setup check
 		(await requests())
 			.filter((request) => request.method === 'namzu/decision/setup_check')
 			.map((request) => request.params),
-	).toEqual([{ recipe: 'decision-local', model: 'kev-4b', giveUp: 'winget is missing' }])
+	).toEqual([
+		{ recipe: 'decision-local', model: 'kev-4b', giveUp: 'winget is missing' },
+		{ recipe: 'decision-local', model: 'kev-4b', job: 'setup-1', cancel: true },
+	])
 })
 
 it('passes the "Use it" choice to the setup check, and nothing the page did not choose', async () => {

@@ -1,5 +1,7 @@
 import {
 	DECISION_LOCAL_RECIPE,
+	SETUP_IDLE_GRACE_MS,
+	SETUP_MAX_WATCH_MS,
 	type SETUP_PERMISSION_MODE,
 	type SetupOs,
 	type SetupRecipe,
@@ -127,6 +129,9 @@ export interface SetupStart {
 	readonly permissionMode: typeof SETUP_PERMISSION_MODE
 	readonly workingLine: string
 	readonly model: { readonly id: string; readonly label: string }
+	/** How long a watcher waits, from the one definition in @namzu/decision, so no host keeps its own copy. */
+	readonly idleGraceMs: number
+	readonly maxWatchMs: number
 }
 
 /** The conversation to open: its title, the prepared message and the mode it runs in. */
@@ -154,6 +159,8 @@ export function buildSetupStart(
 		permissionMode: recipe.permissionMode,
 		workingLine: recipe.workingLine,
 		model: { id: recommended.id, label: recommended.label },
+		idleGraceMs: SETUP_IDLE_GRACE_MS,
+		maxWatchMs: SETUP_MAX_WATCH_MS,
 	}
 }
 
@@ -175,6 +182,8 @@ export interface SetupCheckDeps {
 	readonly connect: (url: string, model: string) => void | Promise<void>
 	/** Loads the model, then asks it one cheap question. */
 	readonly test: () => Promise<SetupTestOutcome>
+	/** The person cancelled this job: a look already running saves nothing. */
+	readonly cancelled?: () => boolean
 }
 
 export interface SetupCheckOptions {
@@ -210,6 +219,8 @@ export async function checkSetup(
 			return { state: 'connected', ok: true, text: 'A decision model is already connected.' }
 		return { state: 'found', ok: true, text: recipe.foundLine(verdict.label) }
 	}
+	// A job the person cancelled while this look was running saves nothing.
+	if (deps.cancelled?.()) return { state: 'waiting' }
 	await deps.connect(verdict.url, verdict.name)
 	let test: SetupTestOutcome
 	try {

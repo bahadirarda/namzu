@@ -27,6 +27,8 @@ describe('the prepared conversation from the engine', () => {
 		permissionMode: 'prompt',
 		workingLine: 'Setting up in a conversation…',
 		model: { id: 'kev-4b', label: 'Kev 4B' },
+		idleGraceMs: 45_000,
+		maxWatchMs: 1_800_000,
 	}
 	it('reads the shape it expects', () => {
 		expect(readDecisionSetupStart(start)).toEqual(start)
@@ -36,6 +38,9 @@ describe('the prepared conversation from the engine', () => {
 			expect(readDecisionSetupStart({ ...start, permissionMode: mode })).toBeNull()
 		expect(readDecisionSetupStart({ ...start, message: '' })).toBeNull()
 		expect(readDecisionSetupStart({ ...start, model: {} })).toBeNull()
+		// The watch limits come from the engine: an answer without them is not used.
+		expect(readDecisionSetupStart({ ...start, idleGraceMs: undefined })).toBeNull()
+		expect(readDecisionSetupStart({ ...start, maxWatchMs: 0 })).toBeNull()
 		expect(readDecisionSetupStart(null)).toBeNull()
 	})
 })

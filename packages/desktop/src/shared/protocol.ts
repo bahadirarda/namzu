@@ -1875,6 +1875,10 @@ export interface DesktopApi {
 		giveUp?: string
 		/** The person chose "Use it" on a model found after they connected something else. */
 		use?: boolean
+		/** Names the job, so a cancel can tell the engine to save nothing for it. */
+		job?: string
+		/** The person cancelled the job: the engine drops that job's look and leaves what was saved as it was. */
+		cancel?: boolean
 	}): Promise<DecisionSetupCheck | null>
 	/** Stops a download of that model, when one is running. */
 	cancelDecisionModelGet?(id: string): Promise<boolean>

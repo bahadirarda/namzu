@@ -262,6 +262,9 @@ export interface DecisionSetupStart {
 	permissionMode: 'prompt'
 	workingLine: string
 	model: { id: string; label: string }
+	/** How long the app watches the job; the engine's numbers, so the hosts cannot drift. */
+	idleGraceMs: number
+	maxWatchMs: number
 }
 
 export function readDecisionSetupStart(value: unknown): DecisionSetupStart | null {
@@ -275,6 +278,17 @@ export function readDecisionSetupStart(value: unknown): DecisionSetupStart | nul
 	if (!row || !recipe || !title || !message || !modelId || !modelLabel) return null
 	// The mode is not read from the engine: this conversation is never anything but ask-first.
 	if (row.permissionMode !== 'prompt') return null
+	const idleGraceMs = row.idleGraceMs
+	const maxWatchMs = row.maxWatchMs
+	if (
+		typeof idleGraceMs !== 'number' ||
+		typeof maxWatchMs !== 'number' ||
+		!Number.isFinite(idleGraceMs) ||
+		!Number.isFinite(maxWatchMs) ||
+		idleGraceMs <= 0 ||
+		maxWatchMs <= 0
+	)
+		return null
 	return {
 		recipe,
 		title,
@@ -282,6 +296,8 @@ export function readDecisionSetupStart(value: unknown): DecisionSetupStart | nul
 		permissionMode: 'prompt',
 		workingLine: short(row.workingLine, 120) ?? 'Setting up in a conversation…',
 		model: { id: modelId, label: modelLabel },
+		idleGraceMs,
+		maxWatchMs,
 	}
 }
 

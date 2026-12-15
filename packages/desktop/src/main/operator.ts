@@ -2646,11 +2646,15 @@ export class Operator {
 		const model = row?.model
 		const giveUp = row?.giveUp
 		const use = row?.use
+		const job = row?.job
+		const cancel = row?.cancel
 		if (
 			typeof recipe !== 'string' ||
 			typeof model !== 'string' ||
 			(giveUp !== undefined && typeof giveUp !== 'string') ||
-			(use !== undefined && typeof use !== 'boolean')
+			(use !== undefined && typeof use !== 'boolean') ||
+			(job !== undefined && (typeof job !== 'string' || job.length === 0 || job.length > 80)) ||
+			(cancel !== undefined && typeof cancel !== 'boolean')
 		)
 			throw new Error('Invalid setup check.')
 		const client = await this.registry(false)
@@ -2658,7 +2662,14 @@ export class Operator {
 		return readDecisionSetupCheck(
 			await client.request(
 				'namzu/decision/setup_check',
-				{ recipe, model, ...(giveUp ? { giveUp } : {}), ...(use ? { use: true } : {}) },
+				{
+					recipe,
+					model,
+					...(giveUp ? { giveUp } : {}),
+					...(use ? { use: true } : {}),
+					...(job ? { job } : {}),
+					...(cancel ? { cancel: true } : {}),
+				},
 				DECISION_WARM_WAIT_MS + DECISION_TEST_WAIT_MS,
 			),
 		)

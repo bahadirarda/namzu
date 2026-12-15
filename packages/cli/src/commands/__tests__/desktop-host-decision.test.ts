@@ -1,13 +1,16 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SETUP_IDLE_GRACE_MS, SETUP_MAX_WATCH_MS } from '@namzu/decision'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userConfigPath } from '../../config/user-config.js'
 import {
 	claimSetupPrompt,
 	resetSetupPromptClaims,
 } from '../../integrations/computer-use/setup-prompt.js'
+import { readConnection } from '../../integrations/decision/connection.js'
 import type { FoundServer } from '../../integrations/decision/local-setup.js'
+import { setupPlaceOf } from '../../integrations/decision/setup-chat.js'
 import { createDecisionMethods, decisionTestText } from '../desktop-host-decision.js'
 
 let home: string
@@ -107,6 +110,20 @@ it('saves an API key to the private store and never returns it', async () => {
 		'fake-secret-value',
 	)
 	expect(existsSync(join(home, 'decision-connection.json'))).toBe(true)
+})
+
+it('reads an http connection at a local address as this computer, the way the terminal setup does', async () => {
+	const host = methods()
+	await host['namzu/decision/set']({
+		place: 'api',
+		kind: 'http',
+		url: 'http://127.0.0.1:8080/v1',
+		model: 'm',
+	})
+	const view = (await host['namzu/decision/read']({})) as { place: string }
+	const saved = readConnection({ env: { NAMZU_HOME: home } })
+	expect(view.place).toBe(setupPlaceOf(saved))
+	expect(view.place).toBe('local')
 })
 
 it('refuses a switch for a point it does not know and an unknown field', async () => {
@@ -631,7 +648,16 @@ describe('"Set it up for me"', () => {
 		expect(start.message).toContain('RTX 3090')
 		expect(start.message).toContain('kev:4b-q4_K_M')
 		expect(Object.keys(start).sort()).toEqual(
-			['message', 'model', 'permissionMode', 'recipe', 'title', 'workingLine'].sort(),
+			[
+				'idleGraceMs',
+				'maxWatchMs',
+				'message',
+				'model',
+				'permissionMode',
+				'recipe',
+				'title',
+				'workingLine',
+			].sort(),
 		)
 	})
 
@@ -662,6 +688,15 @@ describe('"Set it up for me"', () => {
 		await expect(
 			bare()['namzu/decision/setup']({ recipe: 'decision-local', mode: 'bypass' }),
 		).rejects.toThrow('unknown field')
+	})
+
+	it('hands the app the watch limits from @namzu/decision, so no host keeps its own copy', async () => {
+		const start = (await bare()['namzu/decision/setup']({ recipe: 'decision-local' })) as {
+			idleGraceMs: number
+			maxWatchMs: number
+		}
+		expect(start.idleGraceMs).toBe(SETUP_IDLE_GRACE_MS)
+		expect(start.maxWatchMs).toBe(SETUP_MAX_WATCH_MS)
 	})
 
 	it('changes nothing in Namzu by itself: opening it connects nothing', async () => {
@@ -810,6 +845,93 @@ describe('"Set it up for me"', () => {
 				giveUp: 'timed out',
 			})) as { state: string }
 			expect(answer.state).toBe('ready')
+		})
+
+		it('a cancel that arrives while a look is running makes that look save nothing', async () => {
+			let release: (() => void) | undefined
+			const gate = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			let reads = 0
+			const host = bare({
+				discover: async () => {
+					reads += 1
+					// The first look (the check's own read) is held until the cancel has arrived.
+					if (reads === 1) await gate
+					return [KEV_INSTALLED]
+				},
+				test: async () => ({ ok: true as const, ms: 50 }),
+				warm: async () => true,
+			})
+			const running = host['namzu/decision/setup_check']({
+				recipe: 'decision-local',
+				model: 'kev-4b',
+				job: 'job-1',
+			})
+			await host['namzu/decision/setup_check']({
+				recipe: 'decision-local',
+				model: 'kev-4b',
+				job: 'job-1',
+				cancel: true,
+			})
+			release?.()
+			expect(await running).toEqual({ state: 'waiting' })
+			expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('off')
+			expect(existsSync(join(home, 'decision-connection.json'))).toBe(false)
+		})
+
+		it('a cancel that arrives while the model is being tested puts the saved state back', async () => {
+			let release: (() => void) | undefined
+			const gate = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			const host = bare({
+				discover: async () => [KEV_INSTALLED],
+				test: async () => ({ ok: true as const, ms: 50 }),
+				warm: async () => {
+					await gate
+					return true
+				},
+			})
+			const running = host['namzu/decision/setup_check']({
+				recipe: 'decision-local',
+				model: 'kev-4b',
+				job: 'job-2',
+			})
+			// The connection is saved before the model loads; the cancel comes during the load.
+			await vi.waitFor(async () => {
+				expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('local')
+			})
+			await host['namzu/decision/setup_check']({
+				recipe: 'decision-local',
+				model: 'kev-4b',
+				job: 'job-2',
+				cancel: true,
+			})
+			release?.()
+			expect(await running).toEqual({ state: 'waiting', ok: false, text: '' })
+			expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('off')
+		})
+
+		it('a cancel for one job leaves another job alone', async () => {
+			const host = bare({
+				discover: async () => [KEV_INSTALLED],
+				test: async () => ({ ok: true as const, ms: 50 }),
+				warm: async () => true,
+			})
+			await host['namzu/decision/setup_check']({
+				recipe: 'decision-local',
+				model: 'kev-4b',
+				job: 'old',
+				cancel: true,
+			})
+			expect(
+				await host['namzu/decision/setup_check']({
+					recipe: 'decision-local',
+					model: 'kev-4b',
+					job: 'new',
+				}),
+			).toMatchObject({ state: 'ready' })
 		})
 
 		it('refuses a model that is not on the list', async () => {
