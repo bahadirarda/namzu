@@ -1,5 +1,9 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { type Server, createServer } from 'node:net'
+import { hostname, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { LinuxX11Adapter } from '../adapters/linux-x11.js'
 import { decodePngSize } from '../adapters/png.js'
@@ -259,16 +263,59 @@ const hasXvfb = spawnSync('which', ['Xvfb']).status === 0
 
 describe.skipIf(!hasXvfb)('capturing a real X screen', () => {
 	let server: ChildProcess | undefined
+	let authDir: string | undefined
 	afterAll(() => {
 		server?.kill('SIGTERM')
 		server = undefined
+		if (authDir) {
+			for (const name of ['server.Xauthority', 'client.Xauthority']) {
+				rmSync(join(authDir, name), { force: true })
+			}
+			rmdirSync(authDir)
+		}
+		authDir = undefined
 	})
+
+	// One Xauthority record in the standard binary layout: family, then address,
+	// display number, name and data, each a 16-bit big endian length and its bytes.
+	function authRecord(family: number, address: Buffer, number: string, cookie: Buffer): Buffer {
+		const part = (b: Buffer) => {
+			const len = Buffer.alloc(2)
+			len.writeUInt16BE(b.length)
+			return Buffer.concat([len, b])
+		}
+		const fam = Buffer.alloc(2)
+		fam.writeUInt16BE(family)
+		return Buffer.concat([
+			fam,
+			part(address),
+			part(Buffer.from(number, 'latin1')),
+			part(Buffer.from('MIT-MAGIC-COOKIE-1', 'latin1')),
+			part(cookie),
+		])
+	}
 
 	// -displayfd makes Xvfb pick a free display number itself and write it, with a
 	// newline, to the given fd once it accepts connections. No guessing, no polling.
 	// It listens on tcp only: the unix socket namespace can hold a display that has no
 	// lock file (a desktop's own :0), which makes Xvfb give up instead of moving on.
-	function startXvfb(): Promise<string> {
+	// The server gets an authority file of its own, so a client without the cookie is
+	// refused on any machine, and the one the client reads is written once the display
+	// number is known. Never -ac: that would open the display to every local user.
+	function startXvfb(): Promise<{ display: string; authority: string }> {
+		authDir = mkdtempSync(join(tmpdir(), 'namzu-xvfb-'))
+		const cookie = randomBytes(16)
+		const loopback = Buffer.from([127, 0, 0, 1])
+		const serverAuth = join(authDir, 'server.Xauthority')
+		// An empty display number matches whichever display the server picks.
+		writeFileSync(
+			serverAuth,
+			Buffer.concat([
+				authRecord(0, loopback, '', cookie),
+				authRecord(256, Buffer.from(hostname(), 'latin1'), '', cookie),
+			]),
+		)
+		const dir = authDir
 		return new Promise((resolve, reject) => {
 			const child = spawn(
 				'Xvfb',
@@ -282,7 +329,8 @@ describe.skipIf(!hasXvfb)('capturing a real X screen', () => {
 					'unix',
 					'-listen',
 					'tcp',
-					'-ac',
+					'-auth',
+					serverAuth,
 				],
 				{ stdio: ['ignore', 'ignore', 'ignore', 'pipe'] },
 			)
@@ -292,7 +340,17 @@ describe.skipIf(!hasXvfb)('capturing a real X screen', () => {
 			pipe.on('data', (chunk: Buffer) => {
 				text += chunk.toString()
 				const line = text.split('\n')[0]
-				if (text.includes('\n') && /^\d+$/.test(line ?? '')) resolve(`127.0.0.1:${line}`)
+				if (text.includes('\n') && /^\d+$/.test(line ?? '')) {
+					const authority = join(dir, 'client.Xauthority')
+					writeFileSync(
+						authority,
+						Buffer.concat([
+							authRecord(0, loopback, line as string, cookie),
+							authRecord(256, Buffer.from(hostname(), 'latin1'), line as string, cookie),
+						]),
+					)
+					resolve({ display: `127.0.0.1:${line}`, authority })
+				}
 			})
 			child.once('error', reject)
 			child.once('exit', (code) =>
@@ -302,8 +360,8 @@ describe.skipIf(!hasXvfb)('capturing a real X screen', () => {
 	}
 
 	it('shows a rectangle that was drawn on the root window', async () => {
-		const display = await startXvfb()
-		const env = { ...process.env, DISPLAY: display }
+		const { display, authority } = await startXvfb()
+		const env = { ...process.env, DISPLAY: display, XAUTHORITY: authority }
 		const conn = await X11Connection.open(env)
 		try {
 			expect(conn.setup).toMatchObject({ width: 320, height: 200 })
