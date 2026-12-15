@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
-import { normalizeDecisionAddress } from '@namzu/decision'
+import { isLocalAddress, normalizeDecisionAddress } from '@namzu/decision'
 import { renameResilientSync } from '@namzu/sdk'
 import {
 	DECISION_POINT_IDS,
@@ -12,6 +12,8 @@ import {
 } from '../../config/schema.js'
 import { clearStoredApiKey, readStoredApiKey, writeStoredApiKey } from '../credentials/index.js'
 import { resolveNamzuHome } from '../state/home.js'
+import { LOCAL_SERVERS } from './local-setup.js'
+import { OPENROUTER_DECISION_URL } from './openrouter.js'
 import { defaultPointMode } from './points.js'
 
 /**
@@ -295,6 +297,37 @@ export function shouldOfferDecisionSetup(input: {
 	return Number.isNaN(at) || input.now - at >= DAY_MS
 }
 
+/** Where a connection runs and which model, in plain words: `On this computer: kev:4b (Ollama)`. */
+export function decisionPlaceLabel(conn: DecisionConfig): string {
+	if (conn.provider === 'azure') return `Through an API: Azure AI Foundry (${conn.deployment})`
+	if (conn.provider === 'local') {
+		const port = hostPort(conn.url)
+		const runtime = LOCAL_SERVERS.find((spec) => String(spec.port) === port)?.label
+		const where = isLocalAddress(conn.url) ? 'On this computer' : `Own server ${hostOf(conn.url)}`
+		return `${where}: ${conn.model.replace(/:latest$/, '')}${runtime && isLocalAddress(conn.url) ? ` (${runtime})` : ''}`
+	}
+	if (conn.url === OPENROUTER_DECISION_URL) {
+		return `Through an API: OpenRouter${conn.model ? ` (${conn.model})` : ''}`
+	}
+	return `Through an API: ${hostOf(conn.url)}${conn.model ? ` (${conn.model})` : ''}`
+}
+
+function hostOf(address: string): string {
+	try {
+		return new URL(address.includes('://') ? address : `http://${address}`).host
+	} catch {
+		return address
+	}
+}
+
+function hostPort(address: string): string {
+	try {
+		return new URL(address.includes('://') ? address : `http://${address}`).port
+	} catch {
+		return ''
+	}
+}
+
 /** The one line `/status` shows: off, connected (with the points that act) or not connected. */
 export function decisionStatusLine(input: {
 	readonly config: DecisionConfig | undefined
@@ -309,5 +342,6 @@ export function decisionStatusLine(input: {
 	)
 		.filter(([, mode]) => mode !== 'off')
 		.map(([name, mode]) => `${name} ${mode}`)
-	return `Connected${named.length > 0 ? ` · ${named.join(', ')}` : ' · no point is on'}`
+	const place = input.config ? ` · ${decisionPlaceLabel(input.config)}` : ''
+	return `Connected${place}${named.length > 0 ? ` · ${named.join(', ')}` : ' · no point is on'}`
 }

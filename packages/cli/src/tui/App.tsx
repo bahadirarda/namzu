@@ -188,6 +188,14 @@ import {
 	recordOffer,
 	shouldOfferDecisionSetup,
 } from '../integrations/decision/connection.js'
+import {
+	type RunProgram,
+	createPullReporter,
+	detectGpuGb,
+	discoverLocalServers,
+	machineProfile,
+	pullOllamaModel,
+} from '../integrations/decision/local-setup.js'
 import { maybeCreateDecisionModel } from '../integrations/decision/model.js'
 import { notifyWorthyQuestion } from '../integrations/decision/notify.js'
 import {
@@ -207,6 +215,7 @@ import {
 	type ConnectionTestDeps,
 	type SetupDraft,
 	connectedNotice,
+	decisionPrivacyNote,
 	listAzureDeployments,
 	saveConnection,
 	testDecisionConnection,
@@ -642,6 +651,19 @@ import {
 	recordSentPrompt,
 	touchOpenedConversation,
 } from './cross-session-history.js'
+import {
+	DECISION_LOCAL_TITLE,
+	DECISION_OFF_NOTICE,
+	DECISION_PULL_VALUES,
+	DECISION_WHERE_OPTIONS,
+	DECISION_WHERE_TITLE,
+	DECISION_WHERE_VALUES,
+	type LocalCandidate,
+	type LocalChoices,
+	buildLocalChoices,
+	commandNotice,
+	pullConfirm,
+} from './decision-local-flow.js'
 import {
 	DECISION_KIND_OPTIONS,
 	DECISION_KIND_VALUES,
@@ -1190,6 +1212,11 @@ export interface DecisionSetupHost {
 	/** Reaches the decision service (testing). */
 	readonly test?: ConnectionTestDeps
 	readonly fetch?: typeof fetch
+	/** Reaches the servers on this computer and the machine itself (testing). */
+	readonly local?: {
+		readonly fetch?: typeof fetch
+		readonly run?: RunProgram
+	}
 }
 
 type PendingPermission = ScreenPermissionRequest & {
@@ -1328,7 +1355,7 @@ type ChoicePickerState = {
 	| {
 			/** The decision-model offer after a model pick, and the choice of what to connect. */
 			readonly kind: 'decision-setup'
-			readonly step: 'offer' | 'kind' | 'model'
+			readonly step: 'offer' | 'where' | 'kind' | 'model' | 'local' | 'pull'
 			readonly title: string
 			readonly notice?: string
 			readonly values: readonly string[]
@@ -3018,10 +3045,13 @@ function AppBody({
 	const decisionOfferPendingRef = useRef(false)
 	const decisionStartCheckedRef = useRef(false)
 	const decisionChooseRef = useRef<
-		((value: string, step: 'offer' | 'kind' | 'model') => void) | null
+		((value: string, step: 'offer' | 'where' | 'kind' | 'model' | 'local' | 'pull') => void) | null
 	>(null)
 	/** The OpenRouter decision models last listed, for picking another after one is refused. */
 	const decisionModelsRef = useRef<readonly OpenRouterDecisionModel[] | null>(null)
+	/** The list shown for "On this computer", kept so a "No" to a download can go back to it. */
+	const decisionLocalRef = useRef<LocalChoices | null>(null)
+	const decisionPullRef = useRef<Extract<LocalCandidate, { kind: 'pull' }> | null>(null)
 	const decisionSubmitRef = useRef<((step: DecisionStep, value: string) => void) | null>(null)
 	const [connectedDecision, setConnectedDecision] = useState<DecisionConfig | null>(null)
 	const accountLoginRef = useRef<AbortController | null>(null)
@@ -10884,7 +10914,12 @@ function AppBody({
 				pushSystem('error', explainFailure(error, 'Could not save the decision model.'))
 				return
 			}
-			pushMessage('system', 'Decision model saved. Testing the connection…')
+			pushMessage(
+				'system',
+				draft.kind === 'local'
+					? 'Decision model saved. Loading it and testing the connection…'
+					: 'Decision model saved. Testing the connection…',
+			)
 			const deps: ConnectionTestDeps = {
 				readStoredKey: (address) => readBoundDecisionKey(address, opts),
 				...(decisionSetup?.fetch ? { fetch: decisionSetup.fetch } : {}),
@@ -10903,6 +10938,7 @@ function AppBody({
 				return
 			}
 			pushMessage('system', connectedNotice(result))
+			if (draft.kind === 'local') pushMessage('system', decisionPrivacyNote(saved.connection))
 			pushMessage('system', connectedPointsNotice(block.points))
 			// The points start now; the decide tool joins the next conversation.
 			decisionPointsRef.current = createDecisionPoints({
@@ -10965,17 +11001,82 @@ function AppBody({
 		}
 		handleDecisionAdvance(advanceDecisionFlow(draft, step, value))
 	}
+	const openApiKindPicker = useCallback(() => {
+		setSelectedChoice(0)
+		setChoicePicker({
+			kind: 'decision-setup',
+			step: 'kind',
+			title: 'What do you want to connect?',
+			values: [...DECISION_KIND_VALUES],
+			options: DECISION_KIND_OPTIONS,
+		})
+	}, [setChoicePicker, setSelectedChoice])
+	const openWherePicker = useCallback(() => {
+		setSelectedChoice(0)
+		setChoicePicker({
+			kind: 'decision-setup',
+			step: 'where',
+			title: DECISION_WHERE_TITLE,
+			values: [...DECISION_WHERE_VALUES],
+			options: DECISION_WHERE_OPTIONS,
+		})
+	}, [setChoicePicker, setSelectedChoice])
+	const openLocalList = useCallback(
+		(choices: LocalChoices) => {
+			decisionLocalRef.current = choices
+			setSelectedChoice(choices.defaultIndex)
+			setChoicePicker({
+				kind: 'decision-setup',
+				step: 'local',
+				title: DECISION_LOCAL_TITLE,
+				notice: choices.notice,
+				values: [...choices.values],
+				options: choices.options,
+			})
+		},
+		[setChoicePicker, setSelectedChoice],
+	)
+	const startLocalSetup = useCallback(async () => {
+		pushMessage('system', 'Looking for a model server on this computer…')
+		const fetchImpl = decisionSetup?.local?.fetch ?? decisionSetup?.fetch
+		const servers = await discoverLocalServers(fetchImpl ? { fetch: fetchImpl } : {})
+		const gpuGb = await detectGpuGb(decisionSetup?.local?.run)
+		if (appLifetime.signal.aborted) return
+		const choices = buildLocalChoices({ servers, machine: machineProfile(servers, gpuGb) })
+		pushMessage('system', choices.explain)
+		openLocalList(choices)
+	}, [appLifetime, decisionSetup, openLocalList, pushMessage])
+	const runLocalPull = useCallback(
+		async (candidate: Extract<LocalCandidate, { kind: 'pull' }>) => {
+			const report = createPullReporter(candidate.tag)
+			pushMessage('system', `Asking Ollama to download ${candidate.tag}…`)
+			const fetchImpl = decisionSetup?.local?.fetch ?? decisionSetup?.fetch
+			const result = await pullOllamaModel(candidate.server.url, candidate.tag, {
+				...(fetchImpl ? { fetch: fetchImpl } : {}),
+				signal: appLifetime.signal,
+				onProgress: (progress) => {
+					const line = report(progress)
+					if (line) pushMessage('system', line)
+				},
+			})
+			if (appLifetime.signal.aborted) return
+			if (!result.ok) {
+				pushSystem('error', `The download failed: ${result.reason}. Nothing was saved.`)
+				return
+			}
+			pushMessage('system', `${candidate.tag} is downloaded.`)
+			void finishDecisionSetup({
+				kind: 'local',
+				url: candidate.server.url,
+				model: candidate.tag,
+			})
+		},
+		[appLifetime, decisionSetup, finishDecisionSetup, pushMessage, pushSystem],
+	)
 	decisionChooseRef.current = (value, step) => {
 		if (step === 'offer') {
 			if (value === 'yes') {
-				setSelectedChoice(0)
-				setChoicePicker({
-					kind: 'decision-setup',
-					step: 'kind',
-					title: 'What do you want to connect?',
-					values: [...DECISION_KIND_VALUES],
-					options: DECISION_KIND_OPTIONS,
-				})
+				openWherePicker()
 				return
 			}
 			try {
@@ -10983,6 +11084,60 @@ function AppBody({
 			} catch (error) {
 				pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
 			}
+			return
+		}
+		if (step === 'where') {
+			if (value === 'api') openApiKindPicker()
+			else if (value === 'computer') void startLocalSetup()
+			else {
+				try {
+					recordOffer('never', decisionOptions(), decisionClock())
+				} catch (error) {
+					pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
+				}
+				pushMessage('system', DECISION_OFF_NOTICE)
+			}
+			return
+		}
+		if (step === 'local') {
+			const candidate = decisionLocalRef.current?.candidates[Number(value)]
+			if (!candidate) return
+			if (candidate.kind === 'use') {
+				void finishDecisionSetup({
+					kind: 'local',
+					url: candidate.server.url,
+					model: candidate.model,
+				})
+			} else if (candidate.kind === 'pull') {
+				decisionPullRef.current = candidate
+				const ask = pullConfirm(candidate)
+				setSelectedChoice(0)
+				setChoicePicker({
+					kind: 'decision-setup',
+					step: 'pull',
+					title: ask.title,
+					notice: ask.notice,
+					values: [...DECISION_PULL_VALUES],
+					options: ask.options,
+				})
+			} else if (candidate.kind === 'command') {
+				pushMessage('system', commandNotice(candidate))
+			} else if (candidate.kind === 'api') {
+				openApiKindPicker()
+			} else {
+				try {
+					recordOffer('later', decisionOptions(), decisionClock())
+				} catch (error) {
+					pushSystem('error', explainFailure(error, 'Could not remember that answer.'))
+				}
+			}
+			return
+		}
+		if (step === 'pull') {
+			const candidate = decisionPullRef.current
+			decisionPullRef.current = null
+			if (value === 'yes' && candidate) void runLocalPull(candidate)
+			else if (decisionLocalRef.current) openLocalList(decisionLocalRef.current)
 			return
 		}
 		if (step === 'model') {
@@ -11029,14 +11184,7 @@ function AppBody({
 				})
 			)
 				return
-			setSelectedChoice(0)
-			setChoicePicker({
-				kind: 'decision-setup',
-				step: 'kind',
-				title: 'Connect a decision model',
-				values: [...DECISION_KIND_VALUES],
-				options: DECISION_KIND_OPTIONS,
-			})
+			openWherePicker()
 			return
 		}
 		if (!offerPick) return
@@ -11066,6 +11214,7 @@ function AppBody({
 		textPrompt,
 		permission,
 		ctx.decision,
+		openWherePicker,
 		setChoicePicker,
 		setSelectedChoice,
 	])

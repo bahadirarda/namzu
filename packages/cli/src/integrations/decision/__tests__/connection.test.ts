@@ -7,6 +7,7 @@ import { loadConfig } from '../../../config/load.js'
 import {
 	DECISION_KEY_ID,
 	connectedPointsNotice,
+	decisionPlaceLabel,
 	decisionStatusLine,
 	readBoundDecisionKey,
 	readConnection,
@@ -186,13 +187,13 @@ describe('decisionStatusLine', () => {
 				connected: true,
 				env: {},
 			}),
-		).toBe('Connected · notify on, pick shadow, goal on')
+		).toBe('Connected · Through an API: u · notify on, pick shadow, goal on')
 	})
 
 	it('shows pick and goal as on when they are not named, and as off when the operator turned them off', () => {
 		const base = { provider: 'http', url: 'u' } as const
 		expect(decisionStatusLine({ config: base, connected: true, env: {} })).toBe(
-			'Connected · pick on, goal on',
+			'Connected · Through an API: u · pick on, goal on',
 		)
 		expect(
 			decisionStatusLine({
@@ -200,14 +201,69 @@ describe('decisionStatusLine', () => {
 				connected: true,
 				env: {},
 			}),
-		).toBe('Connected · goal on')
+		).toBe('Connected · Through an API: u · goal on')
 		expect(
 			decisionStatusLine({
 				config: { ...base, points: { pick: 'off', goal: 'off' } },
 				connected: true,
 				env: {},
 			}),
-		).toBe('Connected · no point is on')
+		).toBe('Connected · Through an API: u · no point is on')
+	})
+})
+
+describe('where the decision model runs, in the status line', () => {
+	it('says this computer with the server and the model', () => {
+		expect(
+			decisionPlaceLabel({
+				provider: 'local',
+				url: 'http://127.0.0.1:11434',
+				model: 'kev:4b-q4_K_M',
+			}),
+		).toBe('On this computer: kev:4b-q4_K_M (Ollama)')
+		expect(
+			decisionPlaceLabel({ provider: 'local', url: 'http://localhost:8080', model: 'clef-flash' }),
+		).toBe('On this computer: clef-flash (llama.cpp)')
+		expect(
+			decisionPlaceLabel({ provider: 'local', url: '127.0.0.1:9999', model: 'm:latest' }),
+		).toBe('On this computer: m')
+	})
+
+	it('says an API, with the service and the model, and an own server on another machine', () => {
+		expect(
+			decisionPlaceLabel({
+				provider: 'http',
+				url: 'https://openrouter.ai/api/v1/systemone',
+				model: 'microsoft/microsoft-decision-1',
+			}),
+		).toBe('Through an API: OpenRouter (microsoft/microsoft-decision-1)')
+		expect(
+			decisionPlaceLabel({
+				provider: 'azure',
+				endpoint: 'https://r.services.ai.azure.com',
+				deployment: 'dep',
+			}),
+		).toBe('Through an API: Azure AI Foundry (dep)')
+		expect(
+			decisionPlaceLabel({ provider: 'local', url: 'https://box.example:1234', model: 'm' }),
+		).toBe('Own server box.example:1234: m')
+	})
+
+	it('puts it in the connected line', () => {
+		expect(
+			decisionStatusLine({
+				config: {
+					provider: 'local',
+					url: 'http://127.0.0.1:11434',
+					model: 'kev:4b-q4_K_M',
+					points: { notify: 'on', skill: 'off', pick: 'on', goal: 'off', memory: 'shadow' },
+				},
+				connected: true,
+				env: {},
+			}),
+		).toBe(
+			'Connected · On this computer: kev:4b-q4_K_M (Ollama) · notify on, memory shadow, pick on',
+		)
 	})
 })
 

@@ -194,6 +194,18 @@ describe('connecting a local decision model', () => {
 		expect(failed.ok).toBe(false)
 	})
 
+	it('loads the model before it times the test, so a slow first answer does not fail it', async () => {
+		const ok = server('{"answer":"yes"}', 'yes', { yes: 0.9, no: 0.1 })
+		const result = await testDecisionConnection(
+			{ provider: 'local', url: 'http://127.0.0.1:1', model: 'm' },
+			{},
+			{ fetch: ok.f },
+		)
+		expect(result.ok).toBe(true)
+		// One request to load it, one for the timed question.
+		expect(ok.bodies.length).toBeGreaterThanOrEqual(2)
+	})
+
 	it('a draft needs an address and a model', () => {
 		expect(
 			draftToConnection({

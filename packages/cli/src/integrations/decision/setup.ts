@@ -121,6 +121,11 @@ export async function testDecisionConnection(
 		},
 	)
 	if (!model) return { ok: false, reason: 'nothing is configured' }
+	// A model on this computer is loaded on its first question, which takes seconds. Load it first
+	// so the test measures what every later question costs, not the start.
+	if (block.provider === 'local' && 'warm' in model && typeof model.warm === 'function') {
+		await (model as { warm: () => Promise<boolean> }).warm()
+	}
 	const timeout = (deps.startTimeout ?? realTimeout)(CONNECTION_TEST_TIMEOUT_MS)
 	const started = now()
 	try {

@@ -41,3 +41,18 @@ export {
 
 // The agent-facing behaviour.
 export { createDecisionTool, DECIDE_TOOL_NAME, type DecisionToolOptions } from './tool.js'
+
+// The decision models offered on this computer, and which suit a machine.
+export {
+	CURATED_DECISION_MODELS,
+	type CuratedDecisionModel,
+	curatedForInstalledName,
+	type DecisionPointName,
+	findCuratedDecisionModel,
+	type LocalRecommendation,
+	type LocalRuntime,
+	type MachineProfile,
+	modelGetCommand,
+	normalizeModelName,
+	recommendLocalModels,
+} from './models.js'

@@ -177,11 +177,25 @@ const fakeServer = (async (url: string, init?: RequestInit) => {
 	askedFor.push(`${url} ${new Headers(init?.headers).get('authorization') ?? 'no key'}`)
 	return new Response(JSON.stringify({ answers: { q: { noul: 0.9 } } }))
 }) as unknown as typeof fetch
-async function open(cols = 100, ready = 'Type a message', env: NodeJS.ProcessEnv = {}) {
+async function open(
+	cols = 100,
+	ready = 'Type a message',
+	env: NodeJS.ProcessEnv = {},
+	local?: {
+		fetch?: typeof fetch
+		run?: (c: string, a: readonly string[]) => Promise<string | undefined>
+	},
+) {
 	const screen = await renderToScreen(
 		<App
 			ctx={{ cwd: '/workspace/namzu', version: '0.0.0-test' }}
-			decisionSetup={{ home, env, now: () => clock, fetch: fakeServer }}
+			decisionSetup={{
+				home,
+				env,
+				now: () => clock,
+				fetch: fakeServer,
+				...(local ? { local } : {}),
+			}}
 		/>,
 		{ cols, rows: 30 },
 	)
@@ -246,6 +260,8 @@ it('connects my own server in three fields, keeps the key out of the config, and
 	await pickModel(screen, NEXT, 2)
 	await shows(screen, OFFER)
 	await press(screen, '\r')
+	await shows(screen, 'On this computer')
+	await press(screen, '\r')
 	await shows(screen, 'My own server (HTTP)')
 	await press(screen, '\x1b[B')
 	await press(screen, '\x1b[B')
@@ -276,6 +292,8 @@ it('connects OpenRouter first: reuses the key, lists the models, starts on Micro
 	})
 	await pickModel(screen, NEXT, 2)
 	await shows(screen, OFFER)
+	await press(screen, '\r')
+	await shows(screen, 'Where should the decision model run?')
 	await press(screen, '\r')
 	await shows(screen, 'OpenRouter')
 	await press(screen, '\r')
@@ -311,7 +329,7 @@ function chooseConnectAtStart(answer?: 'later' | 'never', at = clock) {
 
 it('opens the connect picker at start for decision: true, and leaving it counts as Not now', async () => {
 	chooseConnectAtStart()
-	const screen = await open(100, 'Connect a decision model')
+	const screen = await open(100, 'Where should the decision model run?')
 	await press(screen, '\x1b')
 	await shows(screen, 'Type a message')
 	expect(JSON.parse(readFileSync(offerFile(), 'utf8')).answer).toBe('later')
@@ -320,8 +338,168 @@ it('opens the connect picker at start for decision: true, and leaving it counts 
 it('does not open the connect picker at start after Not now within a day, or after never', async () => {
 	chooseConnectAtStart('later', clock - 60 * 60 * 1000)
 	const soon = await open()
-	expect(soon.viewport().join('\n')).not.toContain('Connect a decision model')
+	expect(soon.viewport().join('\n')).not.toContain('Where should the decision model run?')
 	chooseConnectAtStart('never', clock - 400 * 24 * 60 * 60 * 1000)
 	const never = await open()
-	expect(never.viewport().join('\n')).not.toContain('Connect a decision model')
+	expect(never.viewport().join('\n')).not.toContain('Where should the decision model run?')
+})
+
+// --- on this computer ------------------------------------------------------------------
+
+const asked: string[] = []
+/** A fake Ollama on 127.0.0.1: what it holds, and what a pull does. */
+function fakeOllama(installed: readonly string[], pullOk = true): typeof fetch {
+	return (async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input)
+		asked.push(`${init?.method ?? 'GET'} ${url}`)
+		if (url === 'http://127.0.0.1:11434/api/tags') {
+			return new Response(JSON.stringify({ models: installed.map((name) => ({ name, size: 1 })) }))
+		}
+		if (url === 'http://127.0.0.1:11434/api/pull') {
+			const lines = pullOk
+				? [
+						{ status: 'pulling abc', total: 2_700_000_000, completed: 0 },
+						{ status: 'pulling abc', total: 2_700_000_000, completed: 1_400_000_000 },
+						{ status: 'success' },
+					]
+				: [{ error: 'disk full' }]
+			return new Response(lines.map((l) => JSON.stringify(l)).join('\n'))
+		}
+		throw new TypeError('connect ECONNREFUSED')
+	}) as unknown as typeof fetch
+}
+const gpu = (mib: string | undefined) => async (command: string) =>
+	command === 'nvidia-smi' ? mib : undefined
+const savedConnection = () =>
+	JSON.parse(readFileSync(join(home, '.namzu', 'decision-connection.json'), 'utf8'))
+
+async function chooseComputer(screen: Screen) {
+	await pickModel(screen, NEXT, 2)
+	await shows(screen, OFFER)
+	await press(screen, '\r')
+	await shows(screen, 'Where should the decision model run?')
+	await press(screen, '\x1b[B')
+	await press(screen, '\r')
+	await shows(screen, 'Which decision model on this computer?')
+}
+
+it('On this computer: connects a recommended model that is already installed, without a download', async () => {
+	asked.length = 0
+	askedFor.length = 0
+	const screen = await open(
+		110,
+		'Type a message',
+		{},
+		{
+			fetch: fakeOllama(['kev:4b-q4_K_M']),
+			run: gpu('24576\n'),
+		},
+	)
+	await chooseComputer(screen)
+	await shows(screen, 'Kev 4B · installed')
+	await press(screen, '\r')
+	await shows(screen, 'Connected · ')
+	await shows(screen, 'nothing leaves it')
+	expect(savedConnection()).toEqual({
+		provider: 'local',
+		url: 'http://127.0.0.1:11434',
+		model: 'kev:4b-q4_K_M',
+	})
+	expect(asked.some((a) => a.includes('/api/pull'))).toBe(false)
+	expect(askedFor.every((a) => a.startsWith('http://127.0.0.1:11434/v1/systemone'))).toBe(true)
+	const config = readFileSync(join(home, '.namzu', 'config.yaml'), 'utf8')
+	expect(config).toContain('provider: local')
+	expect(config).toContain('model: kev:4b-q4_K_M')
+	await submit(screen, '/status')
+	await shows(screen, 'On this computer: kev:4b-q4_K_M (Ollama)')
+})
+
+it('On this computer: downloads only after a Yes, then connects it', async () => {
+	asked.length = 0
+	const screen = await open(
+		110,
+		'Type a message',
+		{},
+		{
+			fetch: fakeOllama([]),
+			run: gpu('8192\n'),
+		},
+	)
+	await chooseComputer(screen)
+	await shows(screen, 'Download Kev 4B')
+	await press(screen, '\r')
+	await shows(screen, 'Download kev:4b-q4_K_M?')
+	await shows(screen, 'about 2.7 GB')
+	expect(asked.some((a) => a.includes('/api/pull'))).toBe(false)
+	await press(screen, '\r')
+	await shows(screen, 'Downloading kev:4b-q4_K_M (2.7 GB)')
+	await shows(screen, 'Connected · ')
+	expect(asked.filter((a) => a.includes('/api/pull'))).toHaveLength(1)
+	expect(savedConnection().model).toBe('kev:4b-q4_K_M')
+})
+
+it('On this computer: a No to the download pulls nothing and goes back to the list', async () => {
+	asked.length = 0
+	const screen = await open(
+		110,
+		'Type a message',
+		{},
+		{
+			fetch: fakeOllama([]),
+			run: gpu('8192\n'),
+		},
+	)
+	await chooseComputer(screen)
+	await press(screen, '\r')
+	await shows(screen, 'Download kev:4b-q4_K_M?')
+	await press(screen, '\x1b[B')
+	await press(screen, '\r')
+	await shows(screen, 'Which decision model on this computer?')
+	expect(asked.some((a) => a.includes('/api/pull'))).toBe(false)
+	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)
+})
+
+it('On this computer: a failed download says why and saves nothing', async () => {
+	const screen = await open(
+		110,
+		'Type a message',
+		{},
+		{
+			fetch: fakeOllama([], false),
+			run: gpu('8192\n'),
+		},
+	)
+	await chooseComputer(screen)
+	await press(screen, '\r')
+	await press(screen, '\r')
+	await shows(screen, 'The download failed: disk full. Nothing was saved.')
+	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)
+})
+
+it('On this computer with no graphics card: says so and puts the API first', async () => {
+	const screen = await open(
+		110,
+		'Type a message',
+		{},
+		{ fetch: fakeOllama([]), run: gpu(undefined) },
+	)
+	await chooseComputer(screen)
+	await shows(screen, 'only the click choice gets faster')
+	await shows(screen, 'Through an API instead')
+	await press(screen, '\r')
+	await shows(screen, 'My own server (HTTP)')
+})
+
+it('Off: saves nothing and is not asked again', async () => {
+	const screen = await open()
+	await pickModel(screen, NEXT, 2)
+	await shows(screen, OFFER)
+	await press(screen, '\r')
+	await shows(screen, 'Where should the decision model run?')
+	await press(screen, '\x1b[B')
+	await press(screen, '\x1b[B')
+	await press(screen, '\r')
+	await shows(screen, 'The decision model is off.')
+	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)
+	expect(JSON.parse(readFileSync(offerFile(), 'utf8')).answer).toBe('never')
 })
