@@ -23,6 +23,12 @@ export interface ComputerFrameNotification {
 	readonly point?: { readonly x: number; readonly y: number }
 }
 
+/**
+ * Named at `initialize` by an app that can show a JPEG computer frame. An engine that does not see
+ * it sends PNG frames only, so an older app is never handed a picture it cannot draw.
+ */
+export const COMPUTER_FRAME_JPEG_CAPABILITY = 'namzu/computer-frame-jpeg'
+
 export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
 /**
  * One step the agent took on the screen, in words (never typed text, field values or pictures): the

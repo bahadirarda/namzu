@@ -22,7 +22,8 @@
         "namzu/browser-pane/new-tab",
         "namzu/schedule-card",
         "namzu/workflows",
-        "namzu/microsoft-sign-in"
+        "namzu/microsoft-sign-in",
+        "namzu/computer-frame-jpeg"
       ],
       "clientInfoName": "namzu-desktop"
     },
@@ -601,7 +602,7 @@
         "mirroredBy": "packages/desktop/src/shared/computer-protocol.ts",
         "digests": {
           "COMPUTER_FRAME_NOTIFICATION": "dd7a715deac84592",
-          "ComputerFrameNotification": "2b9dd7e73e363347"
+          "ComputerFrameNotification": "fbfe541e7e406175"
         },
         "names": [
           "COMPUTER_FRAME_NOTIFICATION",

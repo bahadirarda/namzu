@@ -3537,6 +3537,8 @@ export interface AgentSessionOptions {
 	readonly onComputerStartup?: (sessionId: string, starting: boolean) => void
 	readonly onComputerBackend?: (sessionId: string, notice: ComputerUseBackendNotice) => void
 	readonly onComputerObservation?: (observation: ComputerUseObservation) => void
+	/** The format of the picture {@link onComputerObservation} gets; absent, the model's own. */
+	readonly computerObservationFormat?: () => 'png' | 'jpeg'
 	/**
 	 * Told, in plain words, when computer use pauses because the person is working in the
 	 * window it was about to act in (and with `undefined` when it goes on). Where the line is shown.
@@ -4807,6 +4809,9 @@ export async function createAgentSession(
 					screenshotLimits: () => screenshotLimitsForModel(turnModel),
 					timings: () => options.readComputerUseTimings?.() !== false,
 					screenshotFormat: () => computerScreenshotFormat(options),
+					...(options.computerObservationFormat
+						? { observationFormat: options.computerObservationFormat }
+						: {}),
 					onTiming: async (record, context) => {
 						if (backend && !publishedSessions.has(context.sessionId) && options.onComputerBackend) {
 							publishedSessions.add(context.sessionId)

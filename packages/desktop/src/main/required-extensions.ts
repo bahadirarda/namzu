@@ -53,6 +53,12 @@ export const DESKTOP_WORKFLOWS_CAPABILITY = 'namzu/workflows'
  */
 export const DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY = 'namzu/microsoft-sign-in'
 
+/**
+ * Named at `initialize` by every app that can show a JPEG computer frame. An engine that does not
+ * see it sends PNG frames only, so an older app is never handed a picture it cannot draw.
+ */
+export const DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY = 'namzu/computer-frame-jpeg'
+
 export function desktopInitializeParams(clientVersion?: string, added: readonly string[] = []) {
 	return {
 		protocolVersion: 1,

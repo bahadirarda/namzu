@@ -22,6 +22,7 @@ import {
 	DESKTOP_BROWSER_PANE_NEW_TAB_CAPABILITY,
 	DESKTOP_CLIENT_CAPABILITIES,
 	DESKTOP_CLIENT_NAME,
+	DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 	DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 	DESKTOP_SCHEDULE_CARD_CAPABILITY,
 	DESKTOP_WORKFLOWS_CAPABILITY,
@@ -114,6 +115,7 @@ describe('the app against the desktop contract inventory', () => {
 			DESKTOP_SCHEDULE_CARD_CAPABILITY,
 			DESKTOP_WORKFLOWS_CAPABILITY,
 			DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
+			DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 		]).toEqual(inventory.initialize.client.optionalCapabilities)
 		expect(
 			desktopInitializeParams('1.2.3', [
@@ -122,6 +124,7 @@ describe('the app against the desktop contract inventory', () => {
 				DESKTOP_SCHEDULE_CARD_CAPABILITY,
 				DESKTOP_WORKFLOWS_CAPABILITY,
 				DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
+				DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
 			]).capabilities,
 		).toEqual([
 			...inventory.initialize.client.capabilities,

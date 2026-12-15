@@ -300,6 +300,12 @@ export interface ComputerUseToolOptions {
 	 */
 	readonly screenshotFormat?: ScreenshotFormat | (() => ScreenshotFormat)
 	/**
+	 * How the picture {@link onObservation} gets is encoded. Absent, it follows
+	 * {@link screenshotFormat}. A host whose viewer cannot show a JPEG sets `png` here (a function
+	 * is asked for every picture); the model's own pictures are not affected.
+	 */
+	readonly observationFormat?: ScreenshotFormat | (() => ScreenshotFormat)
+	/**
 	 * After a click, double click, drag or scroll whose result carries a new picture, compare small
 	 * grey thumbnails of the screen before and after and say so in plain words when nothing
 	 * changed. Default true.
@@ -1609,6 +1615,7 @@ interface ResolvedSettings {
 	readonly settleMs: number
 	readonly screenshotAfterActions: boolean
 	readonly screenshotFormat: () => ScreenshotFormat
+	readonly observationFormat: () => ScreenshotFormat
 	readonly localCheck: boolean
 	readonly localCheckRecentMs: number
 	readonly maxBatchActions: number
@@ -1636,6 +1643,13 @@ function resolveSettings(options: ComputerUseToolOptions): ResolvedSettings {
 		return limits
 	}
 	check(typeof source === 'function' ? source() : source)
+	const resolvedFormat = (): ScreenshotFormat => {
+		const format =
+			typeof options.screenshotFormat === 'function'
+				? options.screenshotFormat()
+				: options.screenshotFormat
+		return format === 'jpeg' ? 'jpeg' : DEFAULT_SCREENSHOT_FORMAT
+	}
 	return {
 		limits: () => check(typeof source === 'function' ? source() : source),
 		settleMs: count(options.settleMs, DEFAULT_SETTLE_MS, 0, 'settleMs'),
@@ -1645,6 +1659,14 @@ function resolveSettings(options: ComputerUseToolOptions): ResolvedSettings {
 				typeof options.screenshotFormat === 'function'
 					? options.screenshotFormat()
 					: options.screenshotFormat
+			return format === 'jpeg' ? 'jpeg' : DEFAULT_SCREENSHOT_FORMAT
+		},
+		observationFormat: () => {
+			const format =
+				typeof options.observationFormat === 'function'
+					? options.observationFormat()
+					: options.observationFormat
+			if (format === undefined) return resolvedFormat()
 			return format === 'jpeg' ? 'jpeg' : DEFAULT_SCREENSHOT_FORMAT
 		},
 		localCheck: options.localCheck ?? true,
@@ -4253,11 +4275,13 @@ export function createComputerUseTool(
 				: undefined
 			const frameId = data?.screenshot?.id
 			if (!image || image.type !== 'image' || typeof frameId !== 'string') return
-			// The picture follows the host's format, so a JPEG is not widened back into a PNG here.
+			// The picture follows the host's observation format (the model's format unless the host
+			// says otherwise), so a JPEG is not widened back into a PNG here, and a viewer that
+			// cannot show a JPEG gets a PNG.
 			const small = await fitPng(
 				Buffer.from(image.data, 'base64'),
 				{ maxLongEdge: OBSERVATION_LONG_EDGE, maxTiles: 600 },
-				settings.screenshotFormat(),
+				settings.observationFormat(),
 			)
 			const items = batchActions(input) ?? [input]
 			const click = [...items]

@@ -210,6 +210,7 @@ import {
 import {
 	ACTIVITY_NOTIFICATION,
 	COMPUTER_BACKEND_NOTIFICATION,
+	COMPUTER_FRAME_JPEG_CAPABILITY,
 	COMPUTER_FRAME_NOTIFICATION,
 	COMPUTER_STEP_NOTIFICATION,
 } from './desktop-computer-feed.js'
@@ -1953,6 +1954,11 @@ export function createCliAcpRuntime(
 						? {
 								onComputerObservation: (seen: ComputerUseObservation) =>
 									runtimeOptions.observeComputer?.(sessionId, seen),
+								// A JPEG frame only goes to an app that said it can show one.
+								computerObservationFormat: () =>
+									runtimeOptions.clientOffers?.(COMPUTER_FRAME_JPEG_CAPABILITY) === true
+										? 'jpeg'
+										: 'png',
 							}
 						: {}),
 					// The desktop application is watched live; a Pal and any other client are not.

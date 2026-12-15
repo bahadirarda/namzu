@@ -1,3 +1,4 @@
+import { crc32, deflateSync } from 'node:zlib'
 import { encode } from 'fast-png'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -83,18 +84,53 @@ function picture(look: Look = {}, size: Size = { width: WIDTH, height: HEIGHT })
 	return Buffer.from(encode({ width: pw, height: ph, data, channels: 3, depth: 8 }))
 }
 
+/**
+ * A PNG written with the platform's own zlib: the pages here are flat and 4K, and the PNG library's
+ * encoder takes seconds over one under coverage, which is what this suite was spending its time on.
+ * Only flat RGBA pages go through it; the bytes are an ordinary PNG the reader decodes as any other.
+ */
+function rgbaPng(width: number, height: number, pixels: Uint8Array): Buffer {
+	const stride = width * 4
+	const raw = Buffer.alloc((stride + 1) * height)
+	for (let row = 0; row < height; row += 1) {
+		// Filter type 0 (none) for every row, then the row.
+		raw.set(pixels.subarray(row * stride, (row + 1) * stride), row * (stride + 1) + 1)
+	}
+	const chunk = (type: string, body: Buffer): Buffer => {
+		const head = Buffer.alloc(8)
+		head.writeUInt32BE(body.length, 0)
+		head.write(type, 4, 'ascii')
+		const crc = Buffer.alloc(4)
+		crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])), 0)
+		return Buffer.concat([head, body, crc])
+	}
+	const header = Buffer.alloc(13)
+	header.writeUInt32BE(width, 0)
+	header.writeUInt32BE(height, 4)
+	header.set([8, 6, 0, 0, 0], 8)
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		chunk('IHDR', header),
+		chunk('IDAT', deflateSync(raw, { level: 1 })),
+		chunk('IEND', Buffer.alloc(0)),
+	])
+}
+
 /** A flat page with a few dark rectangles: whatever the look draws and nothing else. */
 function flatPicture(look: Look, size: Size): Buffer {
 	const { width, height } = size
-	const data = new Uint8Array(width * height * 3).fill(235)
+	const data = new Uint8Array(width * height * 4).fill(235)
+	for (let i = 3; i < data.length; i += 4) data[i] = 255
 	const paint = (rect: { x: number; y: number; width: number; height: number; shade?: number }) => {
 		for (let row = rect.y; row < rect.y + rect.height; row += 1)
-			for (let col = rect.x; col < rect.x + rect.width; col += 1)
-				data.fill(rect.shade ?? 30, (row * width + col) * 3, (row * width + col) * 3 + 3)
+			for (let col = rect.x; col < rect.x + rect.width; col += 1) {
+				const at = (row * width + col) * 4
+				data.fill(rect.shade ?? 30, at, at + 3)
+			}
 	}
 	if (look.block) paint(look.block)
 	for (const rect of look.blocks ?? []) paint(rect)
-	return Buffer.from(encode({ width, height, data, channels: 3, depth: 8 }))
+	return rgbaPng(width, height, data)
 }
 
 const windowFor = (size: Size, x = 0): WindowInfo => ({
@@ -466,21 +502,23 @@ describe('a change too small for the thumbnail', () => {
 			const y = Math.round(height * 0.5)
 			const centre = { x: x / width, y: y / height }
 			const empty = page(size)
-			// The thumbnail alone cannot tell this from an empty page.
 			const withGlyph = page(size, [rect(x + 12, y, 7, 10)])
-			expect(compareThumbnails(await thumbnailOf(empty), await thumbnailOf(withGlyph)).same).toBe(
-				true,
-			)
+			// The premise (a thumbnail cannot tell this from an empty page) and the ticked box are
+			// shown at 1920x1080; the 4K page only needs the glyph and the quiet case, because every
+			// decode of it is the cost of this test and the region read does not depend on the size.
+			if (width <= 1920) {
+				expect(compareThumbnails(await thumbnailOf(empty), await thumbnailOf(withGlyph)).same).toBe(
+					true,
+				)
+				expect(await regionsChanged(empty, page(size, [rect(x + 10, y, 14, 14)]), [centre])).toBe(
+					true,
+				)
+			}
 			expect(await regionsChanged(empty, withGlyph, [centre])).toBe(true)
-			expect(await regionsChanged(empty, page(size, [rect(x + 10, y, 14, 14)]), [centre])).toBe(
-				true,
-			)
-			// A caret is one or two pixels wide.
-			expect(await regionsChanged(empty, page(size, [rect(x + 12, y, 1, 16)]), [centre])).toBe(
-				false,
-			)
-			// A change far from the action point is not looked at here.
-			expect(await regionsChanged(empty, page(size, [rect(20, 20, 7, 10)]), [centre])).toBe(false)
+			// A caret is one or two pixels wide, and a change far from the action point is not looked
+			// at here: one picture holds both, so the page is built and decoded once for the two.
+			const quiet = page(size, [rect(x + 12, y, 1, 16), rect(20, 20, 7, 10)])
+			expect(await regionsChanged(empty, quiet, [centre])).toBe(false)
 		})
 
 		it(`reports a click that only drew one glyph as a change at ${width}x${height}`, async () => {
@@ -641,6 +679,24 @@ describe('what the person is shown of a JPEG call', () => {
 				expect(bytes.subarray(1, 4).toString()).toBe('PNG')
 			}
 		}
+	}, 60_000)
+})
+
+describe('a viewer that cannot show a JPEG', () => {
+	it('gets a PNG while the model still gets a JPEG', async () => {
+		const { host } = makeHost(BIG)
+		const seen: ComputerUseObservation[] = []
+		const tool = createComputerUseTool(host, {
+			settleMs: 0,
+			screenshotFormat: 'jpeg',
+			observationFormat: () => 'png',
+			onObservation: (observation) => seen.push(observation),
+		})
+		const result = await run(tool, { type: 'screenshot', window_id: '0x10' })
+		expect(imageBlock(result)).toMatchObject({ mediaType: 'image/jpeg' })
+		const shown = seen.at(-1) as ComputerUseObservation
+		expect(shown.mimeType).toBe('image/png')
+		expect(Buffer.from(shown.data, 'base64').subarray(1, 4).toString()).toBe('PNG')
 	}, 60_000)
 })
 

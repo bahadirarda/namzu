@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import type { AgentSession, SendOptions } from '../../tui/agent.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
+import { COMPUTER_FRAME_JPEG_CAPABILITY } from '../desktop-computer-feed.js'
 
 /**
  * What `namzu acp` tells the desktop about a computer action: which application the request works
@@ -40,6 +41,7 @@ async function run(options: {
 		name: string,
 	) => { app?: string; consequence?: string; browserAsk?: string[] } | undefined
 	observeComputer?: (id: string, seen: unknown) => void
+	clientOffers?: (capability: string) => boolean
 	afterPrompt?: (runtime: ReturnType<typeof createCliAcpRuntime>) => void
 	revoked?: string[]
 }) {
@@ -91,6 +93,7 @@ async function run(options: {
 		{
 			computerUse: true,
 			...(options.observeComputer ? { observeComputer: options.observeComputer } : {}),
+			...(options.clientOffers ? { clientOffers: options.clientOffers } : {}),
 		},
 	)
 	const ask = vi.fn(async () => ({ kind: 'approve' as const }))
@@ -171,6 +174,19 @@ describe('the picture the model saw', () => {
 		expect(hand).toBeTypeOf('function')
 		hand?.({ frameId: 's1' })
 		expect(seen).toEqual([['session-1', { frameId: 's1' }]])
+	})
+
+	it('is a PNG for an app that did not say it can show a JPEG, and a JPEG for one that did', async () => {
+		const offers = new Set<string>()
+		const { sessionOptions } = await run({
+			calls: [click],
+			observeComputer: () => {},
+			clientOffers: (capability) => offers.has(capability),
+		})
+		const format = sessionOptions?.computerObservationFormat as (() => string) | undefined
+		expect(format?.()).toBe('png')
+		offers.add(COMPUTER_FRAME_JPEG_CAPABILITY)
+		expect(format?.()).toBe('jpeg')
 	})
 
 	it('is not asked for when the host does not want it', async () => {
