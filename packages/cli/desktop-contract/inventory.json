@@ -68,6 +68,7 @@
       "namzu/pals/communication/subscriptions/disable"
     ],
     "sideChat": ["namzu/side-chat/ask", "namzu/side-chat/cancel"],
+    "computerSession": ["namzu/computer/session"],
     "promptSuggestion": ["namzu/prompt-suggestion/ask"],
     "projectFolders": ["namzu/project/folders"],
     "projectContext": ["namzu/project/context"],

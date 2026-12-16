@@ -17,6 +17,7 @@ export const OPTIONAL_EXTENSION_GROUPS = {
 	workflows: ['namzu/workflows/list', 'namzu/workflows/stop', 'namzu/workflows/skip'],
 	palCommunication: PAL_COMMUNICATION_METHODS,
 	sideChat: ['namzu/side-chat/ask', 'namzu/side-chat/cancel'],
+	computerSession: ['namzu/computer/session'],
 	promptSuggestion: ['namzu/prompt-suggestion/ask'],
 	conversationActions: [
 		'namzu/conversations/rename',

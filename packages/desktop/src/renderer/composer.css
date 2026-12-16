@@ -358,10 +358,6 @@
 	height: 28px;
 	border-radius: 50%;
 }
-.normal-composer-shell .composer-computer-use[aria-pressed="true"] {
-	color: var(--background);
-	background: var(--foreground);
-}
 .composer-selected-model {
 	display: flex;
 	min-width: 0;

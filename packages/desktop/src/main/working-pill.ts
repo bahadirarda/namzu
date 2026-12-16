@@ -408,6 +408,20 @@ export class WorkingPill {
 		return { sessionId: newest[0], app, step, ...(waitingOnModel ? { waiting: true } : {}) }
 	}
 
+	/** A separate control window may need the same question when the pill is hidden. */
+	approvalFor(sessionId: string): PillApproval | undefined {
+		const item = [...this.pending.values()]
+			.reverse()
+			.find((request) => request.sessionId === sessionId)
+		return item && this.approvalOf(item)
+	}
+
+	answerFor(sessionId: string, requestId: string, choice: 'allow' | 'deny' | 'once'): void {
+		const pending = this.approvalFor(sessionId)
+		if (pending?.requestId === requestId && pending.choices.includes(choice))
+			this.act({ type: 'answer', requestId, choice })
+	}
+
 	/** The conversations using the computer now, the newest first. */
 	runs(): ComputerRun[] {
 		return [...this.active]

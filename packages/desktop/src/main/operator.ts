@@ -502,6 +502,9 @@ interface Project {
 }
 interface ConversationRecord {
 	view: ConversationView
+	/** A floating Computer Use session owns a live turn, never a chat or a saved draft. */
+	computerSession?: true
+	computerClosing?: Promise<void>
 	/** The words of the first message the title was made from; a title still equal to it is replaceable. */
 	promptTitle?: string
 	/** Stable UI ownership is separate from a replaceable, never-started runtime session. */
@@ -1186,7 +1189,7 @@ export class Operator {
 	/** Observe only an exact connected ordinary Namzu owner. */
 	trackBackgroundWork(sessionId: string): void {
 		const session = this.conversations.get(sessionId)
-		if (!session || session.view.palId || !session.hasPrompted) {
+		if (!session || session.computerSession || session.view.palId || !session.hasPrompted) {
 			this.backgroundWork.invalidate(sessionId)
 			return
 		}
@@ -1260,7 +1263,8 @@ export class Operator {
 		const conversations = new Map(
 			(this.savedDesktop?.conversations ?? []).map((item) => [item.view.id, item]),
 		)
-		for (const item of this.conversations.values())
+		for (const item of this.conversations.values()) {
+			if (item.computerSession) continue
 			conversations.set(item.view.id, {
 				view: { ...item.view },
 				runtimeSessionId: item.runtimeSessionId,
@@ -1275,6 +1279,7 @@ export class Operator {
 				...(item.draftSettings ? { draftSettings: structuredClone(item.draftSettings) } : {}),
 				...(item.providerSelection ? { providerSelection: { ...item.providerSelection } } : {}),
 			})
+		}
 		const snapshot: DesktopConversationSnapshot = {
 			version: 1,
 			projects: [...projects.values()],
@@ -1297,6 +1302,7 @@ export class Operator {
 				.filter(
 					(item) =>
 						item.draft &&
+						!this.isComputerSession(item.ownerId) &&
 						!item.recording &&
 						!item.document &&
 						// The drafts file keeps pictures up to 3 MiB; a larger one stays in memory.
@@ -1571,20 +1577,22 @@ export class Operator {
 	/** One rule for "waiting on the person"; a Pal's conversation counts only when `includePals`. */
 	private needsYouRows(includePals: boolean, kind?: 'permission' | 'question'): string[] {
 		return needsYouIds(
-			[...this.conversations.entries()].map(([id, session]) => ({
-				id,
-				running: session.projection.running,
-				waiting:
-					threadPhase(session.projection) === 'waiting'
-						? session.projection.permissions.filter(
-								(request) =>
-									kind === undefined ||
-									request.calls.some((call) => call.name === QUESTION_TOOL) ===
-										(kind === 'question'),
-							).length
-						: 0,
-				...(includePals ? {} : { pal: Boolean(session.view.palId) }),
-			})),
+			[...this.conversations.entries()]
+				.filter(([, session]) => !session.computerSession)
+				.map(([id, session]) => ({
+					id,
+					running: session.projection.running,
+					waiting:
+						threadPhase(session.projection) === 'waiting'
+							? session.projection.permissions.filter(
+									(request) =>
+										kind === undefined ||
+										request.calls.some((call) => call.name === QUESTION_TOOL) ===
+											(kind === 'question'),
+								).length
+							: 0,
+					...(includePals ? {} : { pal: Boolean(session.view.palId) }),
+				})),
 		)
 	}
 	/** What each conversation has allowed the agent to drive, by conversation. */
@@ -3667,6 +3675,11 @@ export class Operator {
 				const wasRunning = session.projection.running
 				const wasWaiting = session.projection.permissions.length
 				session.projection = applyEvent(session.projection, versioned)
+				if (session.computerSession) {
+					// The floating window gets the same events without sidebar, draft or unread updates.
+					this.publish(versioned)
+					return
+				}
 				if (
 					wasRunning !== session.projection.running ||
 					wasWaiting !== session.projection.permissions.length
@@ -4029,7 +4042,9 @@ export class Operator {
 	/** True when any conversation, open or saved, belongs to this project. */
 	projectHasConversations(projectId: string): boolean {
 		return (
-			[...this.conversations.values()].some((item) => item.view.projectId === projectId) ||
+			[...this.conversations.values()].some(
+				(item) => !item.computerSession && item.view.projectId === projectId,
+			) ||
 			(this.savedDesktop?.conversations ?? []).some((item) => item.view.projectId === projectId)
 		)
 	}
@@ -4422,6 +4437,7 @@ export class Operator {
 		return session
 	}
 	async admitClosedConversation(id: string, alreadyOpen: boolean): Promise<boolean> {
+		if (this.isComputerSession(id)) return false
 		if (this.removedConversations.has(id) || this.archivedOwners.has(id)) return false
 		const view =
 			this.conversations.get(id)?.view ??
@@ -4668,7 +4684,7 @@ export class Operator {
 		const known = this.projects.get(id)
 		if (known?.view.status === 'error')
 			return [...this.conversations.values()]
-				.filter((session) => session.view.projectId === id)
+				.filter((session) => !session.computerSession && session.view.projectId === id)
 				.map((session) => this.displayConversation(session.view))
 		const project = this.project(id)
 		if (!project.view.trusted) return []
@@ -4676,7 +4692,11 @@ export class Operator {
 		if (project.client.isSleeping?.() && project.conversationCatalogue) {
 			const views = new Map(project.conversationCatalogue)
 			for (const session of this.conversations.values())
-				if (session.view.projectId === id && !views.has(session.view.id))
+				if (
+					!session.computerSession &&
+					session.view.projectId === id &&
+					!views.has(session.view.id)
+				)
 					views.set(session.view.id, { ...session.view })
 			return [...views.values()].map((view) => this.displayConversation(view))
 		}
@@ -4726,7 +4746,7 @@ export class Operator {
 			}
 		}
 		const views = rows
-			.filter((row) => !row.archivedDraftMissing)
+			.filter((row) => !row.archivedDraftMissing && !this.isComputerSession(row.id))
 			.filter(
 				(row) =>
 					!this.removedConversations.has(row.id) &&
@@ -4766,7 +4786,8 @@ export class Operator {
 			}))
 		const returned = new Set(views.map((row) => row.id))
 		for (const session of this.conversations.values()) {
-			if (session.view.projectId !== id || returned.has(session.view.id)) continue
+			if (session.computerSession || session.view.projectId !== id || returned.has(session.view.id))
+				continue
 			if (
 				!session.needsLoad ||
 				session.restorePending ||
@@ -6003,7 +6024,7 @@ export class Operator {
 	exportConversations(): ExportConversation[] {
 		const out: ExportConversation[] = []
 		for (const session of this.conversations.values()) {
-			if (session.view.palId) continue
+			if (session.computerSession || session.view.palId) continue
 			const updatedAt = Date.parse(session.view.updatedAt)
 			out.push({
 				id: session.view.id,
@@ -6085,7 +6106,8 @@ export class Operator {
 		const titles = new Map<string, string>()
 		for (const [id, view] of project.conversationCatalogue ?? []) titles.set(id, view.title)
 		for (const record of this.conversations.values()) {
-			if (record.view.title) titles.set(record.runtimeSessionId, record.view.title)
+			if (!record.computerSession && record.view.title)
+				titles.set(record.runtimeSessionId, record.view.title)
 		}
 		return {
 			...report,
@@ -7234,12 +7256,77 @@ export class Operator {
 		projectId: string,
 		options: { overview?: true } = {},
 	): Promise<ConversationView> {
+		return this.createConversation(projectId, options)
+	}
+	isComputerSession(sessionId: string): boolean {
+		return this.conversations.get(sessionId)?.computerSession === true
+	}
+	async newComputerSession(projectId: string, sourceSessionId?: string): Promise<ConversationView> {
+		const source = sourceSessionId ? this.session(sourceSessionId) : undefined
+		if (source && (source.view.projectId !== projectId || source.computerSession))
+			throw new ExpectedHostAnswer('Choose a conversation in this project.')
+		const view = await this.createConversation(projectId, { computer: true })
+		try {
+			// Only the model crosses over. Permissions and chat history belong to the original.
+			const native =
+				source && (!source.view.harness || source.view.harness === 'namzu') ? source : undefined
+			const choice =
+				native?.providerSelection ??
+				native?.draftSettings?.choice ??
+				(await this.readDraftSettings(view.id)).choice
+			if (native?.draftSettings?.autoRouting ?? native?.providers?.auto?.active)
+				await this.selectAuto(view.id)
+			else if (choice) await this.selectProvider(view.id, choice.provider, choice.model)
+			return view
+		} catch (error) {
+			await this.closeComputerSession(view.id)
+			throw error
+		}
+	}
+	async closeComputerSession(id: string): Promise<void> {
+		const session = this.conversations.get(id)
+		if (!session?.computerSession) return
+		if (session.computerClosing) return session.computerClosing
+		session.computerClosing = Promise.resolve().then(async () => {
+			if (session.running) await this.cancel(id)
+			await session.runSettled
+			try {
+				if (
+					!session.needsLoad &&
+					this.projects.get(session.view.projectId)?.view.status === 'ready'
+				)
+					await session.client.request('namzu/computer/session', {
+						sessionId: session.runtimeSessionId,
+						action: 'close',
+					})
+			} finally {
+				this.computerGrants.delete(id)
+				this.computerTurns.delete(id)
+				for (const [key, file] of this.attachmentFiles)
+					if (file.ownerId === id) this.attachmentFiles.delete(key)
+				this.attachmentPreviews.forget(id)
+				this.endPanes([id])
+				this.conversations.delete(id)
+			}
+		})
+		try {
+			await session.computerClosing
+		} finally {
+			session.computerClosing = undefined
+		}
+	}
+	private async createConversation(
+		projectId: string,
+		options: { overview?: true; computer?: true },
+	): Promise<ConversationView> {
 		this.assertNotPaused(projectId)
 		const project = this.project(projectId)
 		if (!project.view.trusted) throw new ExpectedHostAnswer('Trust this folder first.')
 		await this.assertSettingsUnchanged(project)
 		this.assertPalAdmission(project.view.palId)
 		const palId = project.view.palId
+		if (options.computer && (palId || !project.client.supportsComputerSession()))
+			throw new ExpectedHostAnswer('Computer Use needs an updated Namzu engine in a local project.')
 		if (palId)
 			this.startingPalConversations.set(palId, (this.startingPalConversations.get(palId) ?? 0) + 1)
 		try {
@@ -7251,6 +7338,21 @@ export class Operator {
 				sessionId: string
 			}
 			this.assertPalAdmission(palId)
+			if (options.computer) {
+				if (
+					typeof result?.sessionId !== 'string' ||
+					!result.sessionId ||
+					this.conversations.has(result.sessionId)
+				)
+					throw new ExpectedHostAnswer('Namzu did not return a new computer session.')
+				const answer = (await project.client.request('namzu/computer/session', {
+					sessionId: result.sessionId,
+					action: 'open',
+				})) as { sessionId?: string; ephemeral?: boolean }
+				if (answer?.sessionId !== result.sessionId || answer.ephemeral !== true)
+					throw new ExpectedHostAnswer('Namzu could not start a temporary computer session.')
+				this.metadataRead(project)
+			}
 			// The engine learns which conversation is the Overview before it takes a message.
 			if (options.overview && !palId)
 				await this.sendProjectContext(project.client, projectId, result.sessionId)
@@ -7276,13 +7378,14 @@ export class Operator {
 					view,
 					runtimeSessionId: view.id,
 					hasPrompted: Boolean(project.view.palId),
+					...(options.computer ? { computerSession: true as const } : {}),
 					client: project.client,
 
 					draft: '',
 					projection: emptyThread(),
 				}),
 			)
-			this.persistDesktop()
+			if (!options.computer) this.persistDesktop()
 			return view
 		} finally {
 			if (palId) {
@@ -7701,6 +7804,10 @@ export class Operator {
 		},
 	): Promise<void> {
 		if (!session.needsLoad) return
+		if (session.computerSession)
+			throw new ExpectedHostAnswer(
+				'The computer session ended when the engine disconnected. Start a new one.',
+			)
 		// One load per conversation in flight: a second caller joins the first one's promise. The
 		// check comes before the folder read, which takes real time, and again after it, because the
 		// load that was running when this caller arrived may have finished while it waited.
@@ -8017,6 +8124,7 @@ export class Operator {
 		if (this.options.environment?.paused(id)) return 'paused'
 		if (project.client.isSleeping?.() || project.client.pendingCount() > 0) return 'busy'
 		const sessions = [...this.conversations.values()].filter((s) => s.view.projectId === id)
+		if (sessions.some((s) => s.computerSession && !s.needsLoad)) return 'computer'
 		if (projectBusyReason(project.view.name, sessions, this.changingPlugins) !== undefined)
 			return 'reply'
 		for (const s of sessions)
@@ -8138,7 +8246,7 @@ export class Operator {
 	/** The conversations of a project as the Usage page lists them. */
 	usageConversations(id: string): { id: string; title: string; replied: boolean }[] {
 		return [...this.conversations.values()]
-			.filter((s) => s.view.projectId === id && !s.view.palId)
+			.filter((s) => s.view.projectId === id && !s.view.palId && !s.computerSession)
 			.map((s) => ({ id: s.view.id, title: s.view.title, replied: s.view.replied === true }))
 	}
 	/** The folder a project lives in; the Environment page never asks the page for it. */
@@ -9261,6 +9369,10 @@ export class Operator {
 	}
 	send(sessionId: string, prompt: string, options?: DesktopSendOptions): void | Promise<void> {
 		const session = this.session(sessionId)
+		if (session.computerClosing || (session.computerSession && session.needsLoad))
+			throw new ExpectedHostAnswer('Start a new computer session.')
+		if (session.computerSession && options?.permissionMode && options.permissionMode !== 'prompt')
+			throw new ExpectedHostAnswer('Computer sessions always ask for permission.')
 		this.assertFolderPresent(session.view.projectId)
 		if (session.admitting)
 			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
@@ -9364,7 +9476,7 @@ export class Operator {
 			this.state(session)
 			return
 		}
-		if (session.client.supportsTurnRetry()) {
+		if (!session.computerSession && session.client.supportsTurnRetry()) {
 			const admission = Symbol('prompt admission')
 			const selectionRevision = session.selectionRevision ?? 0
 			session.turn.holdAdmission(admission)
@@ -10703,7 +10815,7 @@ export class Operator {
 		let promptedRuntime: { client: RuntimeClient; id: string } | undefined
 		try {
 			await this.reattach(session)
-			await this.readTasksSnapshot(session)
+			if (!session.computerSession) await this.readTasksSnapshot(session)
 			this.assertPalAdmission(session.view.palId)
 			promptedRuntime = {
 				client: session.client,
@@ -10711,7 +10823,7 @@ export class Operator {
 			}
 			const firstPrompt = !session.hasPrompted
 			session.hasPrompted = true
-			await this.sendConversationFolder(session, firstPrompt)
+			if (!session.computerSession) await this.sendConversationFolder(session, firstPrompt)
 			if (session.view.closedWhileRunning || session.view.promptSuggestion) {
 				// A new question settles the old one: the earlier reply is no longer the latest word,
 				// and the next message it suggested is spent.
@@ -10740,6 +10852,7 @@ export class Operator {
 			const images = files.flatMap((file) =>
 				file.images ? file.images : file.image ? [file.image] : [],
 			)
+			if (session.computerClosing) return
 			const result = (await session.client.request(
 				repeatFailed ? 'namzu/sessions/retry-last-turn' : 'session/prompt',
 				{
@@ -10821,6 +10934,7 @@ export class Operator {
 			}
 			if (
 				!repeatFailed &&
+				!session.computerSession &&
 				!hadPrompted &&
 				!wake &&
 				failed &&
@@ -10943,11 +11057,12 @@ export class Operator {
 			this.emit({ kind: 'permission-cleared', sessionId: session.view.id })
 			// The reads are independent of each other, so the conversation waits for the slowest of
 			// them rather than their sum, and one that fails cannot keep it from being released.
-			await Promise.allSettled([
-				session.client.supportsTurnRetry() ? this.refreshRetry(session) : undefined,
-				this.refreshUndoQuietly(session),
-				this.readTasksSnapshot(session, true),
-			])
+			if (!session.computerSession)
+				await Promise.allSettled([
+					session.client.supportsTurnRetry() ? this.refreshRetry(session) : undefined,
+					this.refreshUndoQuietly(session),
+					this.readTasksSnapshot(session, true),
+				])
 			this.state(
 				session,
 				liveStatusUnknown
@@ -10963,6 +11078,7 @@ export class Operator {
 				// race the previous run's status read or consume its authored queue.
 				if (
 					(completed || released) &&
+					!session.computerClosing &&
 					!this.restartingProjects.has(session.view.projectId) &&
 					!this.closing &&
 					(!session.view.palId || !this.changingPals.has(session.view.palId))
@@ -11850,6 +11966,7 @@ export class Operator {
 			// the main window; the application it drives may cover it. An ordinary approval in a
 			// turn that never touched the computer leaves the window where it is.
 			if (
+				!session.computerSession &&
 				this.computerTurns.has(session.view.id) &&
 				!calls.every(
 					(call) =>

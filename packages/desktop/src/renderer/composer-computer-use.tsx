@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react'
-import { COMPUTER_USE_REQUEST } from '../shared/computer-protocol.js'
 import type { ConfigSettingsView } from '../shared/config-settings-protocol.js'
 import { computerUseEnabled, configSettingId } from './config-settings-model.js'
 import { LoaderCircleIcon } from './icons.js'
@@ -8,22 +7,10 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 
 const ENABLED = 'computerUse.enabled'
 
-export { COMPUTER_USE_REQUEST }
-
-export function toggleComputerUseRequest(draft: string): string {
-	return draft.startsWith(COMPUTER_USE_REQUEST)
-		? draft.slice(COMPUTER_USE_REQUEST.length)
-		: COMPUTER_USE_REQUEST + draft
-}
-
-export function needsComputerTask(text: string): boolean {
-	return text.startsWith(COMPUTER_USE_REQUEST) && !text.slice(COMPUTER_USE_REQUEST.length).trim()
-}
-
 export interface ComposerComputerUseControl {
 	read(projectId: string): Promise<ConfigSettingsView>
 	openSettings(focusId: string): void
-	onRequest?(): void
+	open(): void
 }
 
 /** Read only on request. A disabled or unreadable switch opens its own row in Settings. */
@@ -39,34 +26,28 @@ export async function computerUseSetup(
 	return configSettingId(ENABLED)
 }
 
-/** Only the settings page can turn the capability on. This control just edits the message. */
+/** A separate screen task never writes to the conversation's draft. */
 export function ComposerComputerUse({
 	control,
 	projectId,
-	active,
 	disabled,
-	onToggle,
 }: {
 	control: ComposerComputerUseControl
 	projectId: string
-	active: boolean
 	disabled: boolean
-	onToggle: () => void
 }) {
 	const [checking, setChecking] = useState(false)
-	// Use the latest text if the person types while the engine reads the project's settings.
-	const latest = useRef({ active, disabled, onToggle })
-	latest.current = { active, disabled, onToggle }
-	const toggle = async (button: HTMLButtonElement) => {
+	const current = useRef(control)
+	current.current = control
+	const open = async (button: HTMLButtonElement) => {
 		if (disabled || checking) return
-		if (active) return onToggle()
 		setChecking(true)
 		const setting = await computerUseSetup(control.read, projectId)
 		setChecking(false)
-		// The button is keyed to the draft owner. Never edit a different conversation.
-		if (!button.isConnected || latest.current.disabled || latest.current.active) return
-		if (setting) control.openSettings(setting)
-		else latest.current.onToggle()
+		// The button is keyed to the draft owner. The person may have switched conversations.
+		if (!button.isConnected || button.disabled) return
+		if (setting) current.current.openSettings(setting)
+		else current.current.open()
 	}
 	return (
 		<Tooltip>
@@ -78,10 +59,10 @@ export function ComposerComputerUse({
 						variant="ghost-muted"
 						className="composer-computer-use"
 						aria-label="Computer Use"
-						aria-pressed={active}
+						aria-haspopup="dialog"
 						aria-busy={checking}
 						disabled={disabled}
-						onClick={(event) => void toggle(event.currentTarget)}
+						onClick={(event) => void open(event.currentTarget)}
 					/>
 				}
 			>
@@ -106,11 +87,7 @@ export function ComposerComputerUse({
 				)}
 			</TooltipTrigger>
 			<TooltipPopup>
-				{checking
-					? 'Checking Computer Use settings…'
-					: active
-						? 'Remove the Computer Use request from this message'
-						: 'Computer Use · Request a task on your screen'}
+				{checking ? 'Checking Computer Use settings…' : 'Open Computer Use'}
 			</TooltipPopup>
 		</Tooltip>
 	)

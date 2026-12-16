@@ -124,6 +124,7 @@ import { ComputerGlow } from './computer-glow.js'
 import { type ComputerRun, computerStopItems } from './computer-stop-menu.js'
 import { ConfigSettings } from './config-settings.js'
 import { buildContextMenuTemplate } from './context-menu.js'
+import { ControlBar } from './control-bar-window.js'
 import { CRASH_FOLDER, CRASH_LIMITS, CrashNotices, pruneCrashDumps } from './crash-capture.js'
 import {
 	DamagedFileError,
@@ -1127,7 +1128,7 @@ const bringBack = new BringBack(() =>
 	})),
 )
 // The pill is made when operator exists; events that arrive before then have nothing to show.
-const working: { pill?: WorkingPill; replies?: ScreenReplies } = {}
+const working: { pill?: WorkingPill; replies?: ScreenReplies; bar?: ControlBar } = {}
 /** A notification was clicked: bring a window forward and show that conversation. */
 function showConversationFromNotice(sessionId: string): void {
 	const open = new Map(windows.entries())
@@ -1466,12 +1467,23 @@ const operator = new Operator(
 			sleepGuard.update()
 			sleepGuard.updateSoon()
 		}
+		const taskId =
+			event.kind === 'permission'
+				? event.request.sessionId
+				: 'sessionId' in event
+					? event.sessionId
+					: undefined
+		const standalone =
+			operatorReady && typeof taskId === 'string' && operator.isComputerSession(taskId)
 		try {
 			working.pill?.observe(event)
-			working.replies?.observe(event)
+			if (!standalone) working.replies?.observe(event)
+			if (standalone || event.kind === 'project-removed') working.bar?.observe(event)
 		} catch (error) {
 			diagnostics.record('ipc_failed', { operation: 'workingPill', error })
 		}
+		// The control bar owns these turns, including their permission prompts and replies.
+		if (standalone) return
 		// A page is told when its extension's state changes, so it can adapt; it cannot change it.
 		if (event.kind === 'extensions-state') extensionUi?.stateChanged(event.id, event.state)
 		windows.fanout(event, (error) => diagnostics.record('renderer_failed', { error }))
@@ -1790,6 +1802,7 @@ const settingsStore = new DesktopSettingsStore({
 			if (item) item.checked = settings.showConversationTabs
 		}
 		if (!settings.screenTaskReplies) working.replies?.close()
+		if (previous.voiceInputAccepted && !settings.voiceInputAccepted) working.bar?.interruptVoice()
 		if (settings.restoreTerminals !== previous.restoreTerminals) terminals.settingsChanged()
 		if (settings.autoDownloadUpdates !== previous.autoDownloadUpdates) updates.autoDownloadChanged()
 		if (settings.keepEngineUpToDate !== previous.keepEngineUpToDate)
@@ -2154,6 +2167,7 @@ localListening.subscribe((event) => {
 	for (const [, window] of windows.entries())
 		if (!window.isDestroyed()) window.webContents.send('namzu:local-listening-event', event)
 	voiceInput.noteEngine(event.state)
+	if (event.state.installation !== 'ready') working.bar?.interruptVoice()
 })
 /**
  * Record your screen. A recording lives in this process's memory: the pictures, the controls the
@@ -2374,6 +2388,7 @@ function register(): void {
 		'conversationMarkdown',
 	])
 	const globalWrites = new Set([
+		'openControlBar',
 		'macHelperPermissions',
 		'macHelperAction',
 		'customEndpointAction',
@@ -2853,18 +2868,43 @@ function register(): void {
 	handleWindow('setSettings', ({ id }, patch: unknown, token: unknown) =>
 		settingsConfirmation.change(id, patch, token),
 	)
-	if (process.platform === 'darwin') {
-		const helper = new MacHelperSetup({
-			read: () => readMacHelperPermissions({ env: { ...process.env, NAMZU_HOME: namzuHome() } }),
-			icon: (bundle) => app.getFileIcon(bundle, { size: 'normal' }),
-			open: (url) => shell.openExternal(url),
-			reveal: (path) => shell.showItemInFolder(path),
-		})
+	const helper =
+		process.platform === 'darwin'
+			? new MacHelperSetup({
+					read: () =>
+						readMacHelperPermissions({ env: { ...process.env, NAMZU_HOME: namzuHome() } }),
+					icon: (bundle) => app.getFileIcon(bundle, { size: 'normal' }),
+					open: (url) => shell.openExternal(url),
+					reveal: (path) => shell.showItemInFolder(path),
+				})
+			: undefined
+	if (helper) {
 		handle('macHelperPermissions', () => helper.permissions())
 		handleWindow('macHelperAction', ({ window }, action: unknown) =>
 			helper.act(action, (item) => window.webContents.startDrag(item)),
 		)
 	}
+	if (!working.pill) throw new Error('The screen task indicator is unavailable.')
+	const control = new ControlBar({
+		page,
+		operator,
+		pill: working.pill,
+		helper,
+		listening: localListening,
+		accepted: () => settingsStore.get().voiceInputAccepted,
+	})
+	working.bar = control
+	handleWindow('openControlBar', ({ window, id }, projectId: unknown, source: unknown) => {
+		if (
+			typeof projectId !== 'string' ||
+			!projectId ||
+			projectId.length > 512 ||
+			(source !== undefined && (typeof source !== 'string' || !source || source.length > 512))
+		)
+			throw new ExpectedHostAnswer('Choose a project to use Computer Use.')
+		if (source) workspace.assertReadable(id, source)
+		return control.toggle(window, projectId, source)
+	})
 	const configSettings = new ConfigSettings({
 		read: (projectId) => operator.configSettings(projectId),
 		write: (path, value) => operator.setConfigSetting(path, value),
@@ -5440,6 +5480,7 @@ function shutdown(forUpdate = false): Promise<void> {
 	closeQuickEntry()
 	shortcuts.dispose()
 	working.replies?.close()
+	working.bar?.close()
 	working.pill?.close()
 	computerGlow.close()
 	sidebarSnapshot.flush()
@@ -5624,6 +5665,8 @@ void app
 		if (process.platform === 'linux' || process.platform === 'darwin')
 			powerMonitor.on('shutdown', flushForSessionEnd)
 		// Listening never survives the computer going to sleep or being locked.
+		powerMonitor.on('suspend', () => working.bar?.interruptVoice())
+		powerMonitor.on('lock-screen', () => working.bar?.interruptVoice())
 		powerMonitor.on('suspend', () => void voiceInput.stopAll('sleep'))
 		powerMonitor.on('lock-screen', () => void voiceInput.stopAll('sleep'))
 		// A recording stops on lock or sleep and can be taken up again within the hour.

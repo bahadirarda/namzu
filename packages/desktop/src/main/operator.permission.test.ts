@@ -1,9 +1,12 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
 import { Operator } from './operator.js'
 import { RuntimeClient } from './rpc-client.js'
+import { tmpRoot } from './test-temp-root.js'
 
 const operators: Operator[] = []
 afterEach(async () => {
@@ -11,7 +14,7 @@ afterEach(async () => {
 	vi.restoreAllMocks()
 })
 
-function harness(env?: NodeJS.ProcessEnv) {
+function harness(env?: NodeJS.ProcessEnv, directory?: string) {
 	const events = new EventEmitter()
 	const owner = new Operator(
 		{
@@ -20,6 +23,7 @@ function harness(env?: NodeJS.ProcessEnv) {
 			...(env ? { env: { ...process.env, ...env } } : {}),
 		},
 		(event) => events.emit('update', event),
+		directory,
 	)
 	operators.push(owner)
 	const wait = (predicate: (event: DesktopEvent) => boolean): Promise<DesktopEvent> =>
@@ -150,6 +154,100 @@ const computerCall = (extra: Record<string, unknown> = {}) => ({
 	computer: { app: 'Notepad' },
 	...extra,
 })
+
+it('isolates a computer session from chat, drafts and earlier app grants, sharing only the model', async () => {
+	const directory = tmpRoot('namzu-computer-session-')
+	onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+	const env = {
+		FIXTURE_COMPUTER_SESSION: '1',
+		FIXTURE_COMPUTER_CALLS: JSON.stringify([computerCall()]),
+	}
+	const { owner, permission, wait } = harness(env, directory)
+	const request = vi.spyOn(RuntimeClient.prototype, 'request')
+	const project = await owner.openProject(process.cwd())
+	const chat = await owner.newConversation(project.id)
+	await owner.selectProvider(chat.id, 'fixture', 'chosen-model')
+	const grant = async (id: string) => {
+		const asked = permission()
+		await owner.send(id, 'Open Notepad')
+		const review = await asked
+		expect(review).toMatchObject({ sessionId: id, appRequest: { apps: ['Notepad'] } })
+		const ended = wait(
+			(event) => event.kind === 'state' && event.sessionId === id && !event.running,
+		)
+		owner.respondPermission(id, review.id, { outcome: 'approve_all' })
+		await ended
+	}
+	await grant(chat.id)
+	const control = await owner.newComputerSession(project.id, chat.id)
+	expect(control.id).not.toBe(chat.id)
+	expect(owner.isComputerSession(control.id)).toBe(true)
+	expect(request).toHaveBeenCalledWith('namzu/providers/select', {
+		sessionId: control.id,
+		provider: 'fixture',
+		model: 'chosen-model',
+	})
+	expect(() => owner.send(control.id, 'Open', { permissionMode: 'bypass' })).toThrow(/permission/)
+	await grant(control.id)
+	owner.saveDraft(control.id, 'Only in the floating bar')
+	expect((await owner.listConversations(project.id)).map((row) => row.id)).toEqual([chat.id])
+	expect(owner.usageConversations(project.id).map((row) => row.id)).toEqual([chat.id])
+	expect(owner.exportConversations().map((row) => row.id)).toEqual([chat.id])
+	expect(owner.conversationUnread().ids).not.toContain(control.id)
+	expect(readFileSync(join(directory, 'desktop-conversations.json'), 'utf8')).not.toContain(
+		control.id,
+	)
+	const next = harness(env, directory).owner
+	expect(next.savedConversationViews([chat.id, control.id]).map((row) => row.id)).toEqual([chat.id])
+	await owner.closeComputerSession(control.id)
+	expect(owner.isComputerSession(control.id)).toBe(false)
+	expect(request).toHaveBeenCalledWith('namzu/computer/session', {
+		sessionId: control.id,
+		action: 'close',
+	})
+	expect(owner.computerApps(chat.id).granted).toEqual(['Notepad'])
+})
+
+it('stops the pending computer request on close and releases its session once', async () => {
+	const { owner, permission } = harness({ FIXTURE_COMPUTER_SESSION: '1' })
+	const request = vi.spyOn(RuntimeClient.prototype, 'request')
+	const project = await owner.openProject(process.cwd())
+	const control = await owner.newComputerSession(project.id)
+	const asked = permission()
+	await owner.send(control.id, 'Open Notepad')
+	await asked
+	expect(owner.needsYou()).toEqual([])
+	await Promise.all([
+		owner.closeComputerSession(control.id),
+		owner.closeComputerSession(control.id),
+	])
+	expect(request).toHaveBeenCalledWith('session/cancel', { sessionId: control.id })
+	expect(
+		request.mock.calls.filter(
+			([method, params]) => method === 'namzu/computer/session' && params?.action === 'close',
+		),
+	).toHaveLength(1)
+	expect(owner.isComputerSession(control.id)).toBe(false)
+})
+
+it('releases the local computer session even if the engine fails to acknowledge close', async () => {
+	const { owner } = harness({ FIXTURE_COMPUTER_SESSION: '1' })
+	const project = await owner.openProject(process.cwd())
+	const control = await owner.newComputerSession(project.id)
+	vi.spyOn(RuntimeClient.prototype, 'request').mockRejectedValueOnce(new Error('Disconnected'))
+	await expect(owner.closeComputerSession(control.id)).rejects.toThrow('Disconnected')
+	expect(owner.isComputerSession(control.id)).toBe(false)
+})
+
+it.each(['', 'refused'])(
+	'requires an explicit ephemeral handshake before sending (%s)',
+	async (support) => {
+		const { owner } = harness({ FIXTURE_COMPUTER_SESSION: support })
+		const project = await owner.openProject(process.cwd())
+		await expect(owner.newComputerSession(project.id)).rejects.toThrow(/updated|temporary/)
+		expect(await owner.listConversations(project.id)).toEqual([])
+	},
+)
 
 it('asks once about an application, keeps the yes for the conversation, and answers its later actions itself', async () => {
 	const { owner, permission, wait, events } = harness({

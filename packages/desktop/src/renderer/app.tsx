@@ -119,7 +119,6 @@ import { CommitDialog } from './commit-dialog.js'
 import { changedPaths, commitButtonState } from './commit-model.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
-import { COMPUTER_USE_REQUEST, needsComputerTask } from './composer-computer-use.js'
 import { historyEntries } from './composer-history.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
@@ -2711,15 +2710,12 @@ export function App({
 			? 'Open a trusted project to run this in a terminal.'
 			: undefined
 	const cliSurface = surfacePref === 'cli' && !surfaceReason && !startedConversation
-	const [requestedMacHelper, setRequestedMacHelper] = useState<string>()
-	// A stored draft alone cannot start a helper. Check after a deliberate click or a backend warning.
-	const macRequest = requestedMacHelper === draftOwner && draft.startsWith(COMPUTER_USE_REQUEST)
 	const computerSetup =
 		api.macHelperPermissions &&
 		!pal &&
 		!externalHarness &&
 		!cliSurface &&
-		(macRequest || macHelperNeedsCheck(thread.computerBackend)) ? (
+		macHelperNeedsCheck(thread.computerBackend) ? (
 			<MacHelperCard key={draftOwner} api={api} placement="chat" fallback={decisionOfferCard} />
 		) : (
 			decisionOfferCard
@@ -3377,7 +3373,7 @@ export function App({
 			}
 			if (event.kind === 'open-settings') {
 				if (context.current.focused && !context.current.frozen)
-					openSettingsRef.current(event.section)
+					openSettingsRef.current(event.section, event.focusId)
 				return
 			}
 			if (event.kind === 'project-removed') {
@@ -7513,8 +7509,6 @@ export function App({
 			await openEngineTerminal(draft)
 			return
 		}
-		// A held message may be retried without the composer when the connection returns.
-		if (!pal && !externalHarness && needsComputerTask(readReferenceDraft(draft).text)) return
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
 			throw new Error(
 				thread.retryNotice
@@ -11413,13 +11407,16 @@ export function App({
 								onOpenPlugins={() => void loadPlugins()}
 								onSetPluginEnabled={setPluginEnabled}
 								computerUse={
-									api.configSettings && heldSend !== draftOwner
+									api.configSettings && api.openControlBar
 										? {
 												read: api.configSettings,
 												openSettings: (id) => openSettings('capabilities', id),
-												onRequest: api.macHelperPermissions
-													? () => setRequestedMacHelper(draftOwner)
-													: undefined,
+												open: () =>
+													void act(
+														() =>
+															api.openControlBar?.(project.id, sessionId || undefined) ??
+															Promise.resolve(),
+													),
 											}
 										: undefined
 								}

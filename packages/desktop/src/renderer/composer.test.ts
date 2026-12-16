@@ -2,12 +2,7 @@ import { readFileSync } from 'node:fs'
 import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
-import {
-	COMPUTER_USE_REQUEST,
-	computerUseSetup,
-	needsComputerTask,
-	toggleComputerUseRequest,
-} from './composer-computer-use.js'
+import { computerUseSetup } from './composer-computer-use.js'
 import { Composer } from './composer.js'
 
 // Materialize portal content for these rendering/admission assertions. Native tests
@@ -79,41 +74,35 @@ function button(html: string, label: string): string {
 	return tag
 }
 
-it('offers a reversible Computer Use request in the message without starting a task', () => {
-	const computerUse = { read: vi.fn(), openSettings: vi.fn() }
-	const props = { computerUse, connected: true, onSend: vi.fn(), onQueue: vi.fn() }
+it('offers a separate Computer Use window and leaves the current draft and send controls alone', () => {
+	const computerUse = { read: vi.fn(), openSettings: vi.fn(), open: vi.fn() }
+	const props = {
+		computerUse,
+		connected: true,
+		onSend: vi.fn(),
+		onQueue: vi.fn(),
+		onDraftChange: vi.fn(),
+	}
 	const draft = 'Open Calculator\nKeep the other windows as they are.'
 	const initial = render({ ...props, draft })
-	expect(button(initial, 'Computer Use')).toContain('aria-pressed="false"')
-	const requested = toggleComputerUseRequest(draft)
-	const active = render({ ...props, draft: requested })
-	expect(active).toContain(COMPUTER_USE_REQUEST + draft)
-	expect(button(active, 'Computer Use')).toContain('aria-pressed="true"')
-	expect(button(active, 'Send message')).not.toMatch(/\bdisabled=/)
-	expect(toggleComputerUseRequest(requested)).toBe(draft)
+	expect(button(initial, 'Computer Use')).toContain('aria-haspopup="dialog"')
+	expect(initial).toContain(draft)
+	expect(button(initial, 'Send message')).not.toMatch(/\bdisabled=/)
+	const empty = render({ ...props, draft: '' })
+	expect(empty).toContain('aria-label="Computer Use"')
+	expect(empty).not.toContain('aria-label="Send message"')
 	expect(computerUse.read).not.toHaveBeenCalled()
+	expect(computerUse.open).not.toHaveBeenCalled()
+	expect(props.onDraftChange).not.toHaveBeenCalled()
 	expect(props.onSend).not.toHaveBeenCalled()
 	expect(props.onQueue).not.toHaveBeenCalled()
 })
 
-it('does not send or queue the Computer Use request alone', () => {
-	expect(needsComputerTask(COMPUTER_USE_REQUEST)).toBe(true)
-	expect(needsComputerTask(toggleComputerUseRequest('Read the clock'))).toBe(false)
-	const html = render({
-		computerUse: { read: vi.fn(), openSettings: vi.fn() },
-		connected: true,
-		running: true,
-		liveInputSupported: true,
-		draft: toggleComputerUseRequest('   '),
-		onQueue: vi.fn(),
-	})
-	expect(button(html, 'Computer Use')).toContain('aria-pressed="true"')
-	expect(html).not.toContain('aria-label="Send to current reply"')
-	expect(button(html, 'Queue message for the next reply')).toMatch(/\bdisabled=/)
-})
-
 it('keeps Computer Use on the desktop conversation and out of permission prompts', () => {
-	const props = { computerUse: { read: vi.fn(), openSettings: vi.fn() }, connected: true }
+	const props = {
+		computerUse: { read: vi.fn(), openSettings: vi.fn(), open: vi.fn() },
+		connected: true,
+	}
 	for (const html of [
 		render({ ...props, variant: 'pal' }),
 		render({ ...props, permissionEngine: 'codex-cli' }),

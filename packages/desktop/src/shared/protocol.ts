@@ -1278,7 +1278,7 @@ export type DesktopEvent = (
 	/** One project's settings changed; the sidebar and the project dialogs follow. */
 	| { kind: 'project-settings'; projectId: string; settings: ProjectSettings }
 	/** The native menu or a shortcut asked for Settings; only the focused window gets it. */
-	| { kind: 'open-settings'; section?: SettingsSection }
+	| { kind: 'open-settings'; section?: SettingsSection; focusId?: string }
 	/** The Help menu asked for the keyboard shortcuts sheet; only the focused window gets it. */
 	| { kind: 'open-shortcuts' }
 	/** The system opened a `.nzx` with this app: Plugins shows the add dialog for it. */
@@ -1492,6 +1492,8 @@ export type MacHelperStatus =
 	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
 
 export interface DesktopApi {
+	/** Opens the screen control panel without sending a chat message. */
+	openControlBar?(projectId: string, sourceSessionId?: string): Promise<void>
 	/** Available on macOS only. These operations never grant a system permission. */
 	macHelperPermissions?(): Promise<MacHelperStatus>
 	macHelperAction?(action: MacHelperAction): Promise<void>

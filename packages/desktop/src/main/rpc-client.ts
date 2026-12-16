@@ -153,6 +153,10 @@ export class RuntimeClient extends EventEmitter {
 	supportsSideChat(): boolean {
 		return this.sideChat
 	}
+	private computerSession = false
+	supportsComputerSession(): boolean {
+		return this.computerSession
+	}
 	private conversationActions = false
 	supportsConversationActions(): boolean {
 		return this.conversationActions
@@ -629,6 +633,7 @@ export class RuntimeClient extends EventEmitter {
 		this.tasks = offers('tasks')
 		this.palCommunication = offers('palCommunication')
 		this.sideChat = offers('sideChat')
+		this.computerSession = offers('computerSession')
 		this.promptSuggestion = offers('promptSuggestion')
 		this.conversationActions = offers('conversationActions')
 		this.conversationMove = offers('conversationMove')

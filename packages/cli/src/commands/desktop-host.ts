@@ -1329,6 +1329,7 @@ export function createDesktopHostExtensions(
 	const abandonPaused = runtime.abandonPausedTurn?.bind(runtime)
 	const liveInputStatus = runtime.liveInputStatus?.bind(runtime)
 	const liveInput = runtime.liveInput?.bind(runtime)
+	const computerSession = runtime.computerSession?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1419,6 +1420,22 @@ export function createDesktopHostExtensions(
 	}
 	return {
 		...createMemoryHost(cwd, pal),
+		...(computerSession && publishedSessionCwd
+			? {
+					'namzu/computer/session': async (params: Record<string, unknown>) => {
+						const { action } = params
+						if (action !== 'open' && action !== 'close')
+							throw new Error('Invalid computer session action.')
+						return withReadScope(async (state) => {
+							const id = await liveOwner(params, state)
+							if (await state.store.getSession(asSessionId(id), state.tenantId))
+								throw new Error('A saved conversation cannot become a computer session.')
+							await computerSession(id, action)
+							return { sessionId: id, ephemeral: true }
+						})
+					},
+				}
+			: {}),
 		...(liveInputStatus && liveInput && publishedSessionCwd
 			? {
 					'namzu/conversations/input/status': async (params: Record<string, unknown>) => {

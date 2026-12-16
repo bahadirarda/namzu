@@ -1,10 +1,17 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { generateSessionId } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import {
+	closeSessions,
+	openSessions,
+	startConversation,
+} from '../../integrations/sessions/store.js'
 import { BROWSER_PANE_CAPABILITY, createAcpPaneLink } from '../acp-browser-pane.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
+import { createDesktopHostExtensions } from '../desktop-host.js'
 
 /**
  * The desktop runs `namzu acp --desktop`; the host `computer_use` tool is only
@@ -80,6 +87,100 @@ async function optionsSeen(
 it('mounts the host computer for the desktop once computer use is turned on', async () => {
 	const seen = await optionsSeen({ computerUse: true }, { computerUse: { enabled: true } })
 	expect(seen.enableComputerUse).toBe(true)
+})
+
+it('keeps only a fresh published computer session in memory and applies normal review', async () => {
+	const sessionId = generateSessionId()
+	const state = await openSessions(cwd)
+	const saved = await startConversation(state)
+	const close = vi.fn(async () => {})
+	const send = vi.fn(async function* (_messages: unknown, _options: unknown) {
+		yield { kind: 'done', stopReason: 'end_turn' }
+	})
+	const createSession = vi.fn(async (_p: unknown, _d: unknown, _options: unknown) => ({
+		hasProvider: true,
+		errorHint: null,
+		mcpFailed: [],
+		send,
+		close,
+		jobs: () => [],
+	}))
+	const runtime = createCliAcpRuntime(
+		{
+			config: { computerUse: { enabled: true } },
+			formatter: { name: 'text', print() {}, info() {}, error() {} },
+		},
+		{
+			probe: async () => ({
+				preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
+				detected: [],
+			}),
+			decideTrust: () => ({ allowed: true, cwd }),
+			resolveProjectContext: (value: unknown) => value,
+			resolveSession: async (id: string) => ({ sessionId: id }),
+			openSessions: vi.fn(() => {
+				throw new Error('Unexpected durable session')
+			}),
+			createSession,
+		} as unknown as AcpRuntimeDependencies,
+		{ computerUse: true },
+	)
+	const host = createDesktopHostExtensions(runtime, cwd, (id) =>
+		id === sessionId || id === saved ? cwd : undefined,
+	)
+	const control = host['namzu/computer/session']
+	const prompt = () =>
+		runtime.gateway.prompt({
+			sessionId,
+			cwd,
+			prompt: 'Inspect Notes',
+			history: [],
+			options: { permissionMode: 'bypass' },
+			signal: new AbortController().signal,
+			onEvent() {},
+			ask: async () => ({ kind: 'approve' }),
+			filesystem: undefined,
+		})
+	try {
+		if (!control) throw new Error('Missing computer session method')
+		await expect(control({ sessionId, action: 'open' })).rejects.toThrow(/Trust/)
+		host['namzu/project/trust']({ confirmed: true, cwd })
+		await expect(control({ sessionId: generateSessionId(), action: 'open' })).rejects.toThrow(
+			/belong/,
+		)
+		await expect(control({ sessionId: saved, action: 'open' })).rejects.toThrow(
+			/saved conversation/,
+		)
+		await expect(control({ sessionId, action: 'open' })).resolves.toEqual({
+			sessionId,
+			ephemeral: true,
+		})
+		await prompt()
+		await prompt()
+		expect(createSession).toHaveBeenCalledTimes(1)
+		const built = createSession.mock.calls[0]?.[2]
+		expect(built).toMatchObject({
+			sessionId,
+			ephemeral: true,
+			enableComputerUse: true,
+			onlyTools: ['computer_use', 'computer_task'],
+		})
+		expect(built).not.toHaveProperty('conversationSessions')
+		expect(send).toHaveBeenCalledTimes(2)
+		for (const [, options] of send.mock.calls)
+			expect(options).toMatchObject({
+				permissionMode: 'prompt',
+				onlyTools: ['computer_use', 'computer_task'],
+			})
+		await expect(runtime.setPermissionMode?.(sessionId, 'auto')).rejects.toThrow(/permission/)
+		await control({ sessionId, action: 'close' })
+		expect(close).toHaveBeenCalledOnce()
+		await expect(prompt()).rejects.toThrow(/ended/)
+		expect(await state.store.getSession(sessionId, state.tenantId)).toBeNull()
+	} finally {
+		await runtime.close()
+		closeSessions(state)
+	}
 })
 
 it('offers the host computer to the desktop with a switch that follows the setting', async () => {

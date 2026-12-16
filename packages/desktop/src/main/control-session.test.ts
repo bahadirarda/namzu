@@ -1,0 +1,103 @@
+import { describe, expect, it, vi } from 'vitest'
+import { COMPUTER_USE_REQUEST } from '../shared/computer-protocol.js'
+import type { ControlBarState } from '../shared/control-bar.js'
+import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import type { DesktopEvent } from '../shared/protocol.js'
+import { ControlSession } from './control-session.js'
+
+function fixture() {
+	const host = {
+		create: vi.fn(async () => ({ id: 'own' })),
+		send: vi.fn(),
+		cancel: vi.fn(async (_id: string) => {}),
+		release: vi.fn(async (_id: string) => {}),
+		approval: vi.fn((): ControlBarState['approval'] => undefined),
+		answer: vi.fn(),
+		paint: vi.fn(),
+	}
+	return { task: new ControlSession(host), host }
+}
+
+const ask: DesktopEvent = {
+	kind: 'permission',
+	request: { id: 'p1', sessionId: 'own', projectId: 'project', calls: [] },
+}
+const done: DesktopEvent = {
+	kind: 'update',
+	sessionId: 'own',
+	projectId: 'project',
+	update: { kind: 'turn_ended', stopReason: 'end_turn', result: ' 3973 ' },
+}
+const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
+
+describe('floating computer task', () => {
+	it('creates lazily, shows the settled result, and keeps follow-ups in the same session', async () => {
+		const { task, host } = fixture()
+		expect(host.create).not.toHaveBeenCalled()
+		for (const input of [null, '  ', 'x'.repeat(4001)])
+			await expect(task.send(input)).rejects.toThrow('4,000')
+		expect(host.create).not.toHaveBeenCalled()
+		await task.send('  Calculate  ')
+		expect(host.send).toHaveBeenCalledWith('own', `${COMPUTER_USE_REQUEST}Calculate`)
+		await expect(task.send('again')).rejects.toThrow('already')
+		task.observe({ ...done, sessionId: 'another' })
+		expect(task.state).toEqual({ running: true })
+		task.observe(done)
+		task.observe(idle)
+		expect(task.state).toEqual({ running: false, result: '3973' })
+		await task.send('Add one')
+		expect(task.state).toEqual({ running: true })
+		expect(host.create).toHaveBeenCalledTimes(1)
+		expect(host.send).toHaveBeenLastCalledWith('own', `${COMPUTER_USE_REQUEST}Add one`)
+		task.close()
+		task.close()
+		expect(host.release).toHaveBeenCalledExactlyOnceWith('own')
+	})
+	it.each(['stop', 'close'] as const)(
+		'releases a late session after %s without sending',
+		async (action) => {
+			const { task, host } = fixture()
+			const pending = task.send('check')
+			task[action]()
+			await pending
+			expect(host.send).not.toHaveBeenCalled()
+			expect(host.release).toHaveBeenCalledExactlyOnceWith('own')
+			expect(task.id).toBeUndefined()
+		},
+	)
+	it('ignores unrelated prompts, rejects stale answers and checks the offered choices', async () => {
+		const { task, host } = fixture()
+		await task.send('inspect')
+		task.observe({ ...ask, request: { ...ask.request, sessionId: 'other' } })
+		expect(host.approval).not.toHaveBeenCalled()
+		host.approval.mockReturnValueOnce({ id: 'p1', title: 'Check?', once: false })
+		task.observe(ask)
+		expect(() => task.answer('wrong', 'allow')).toThrow()
+		expect(() => task.answer('p1', 'once')).toThrow()
+		expect(() => task.answer('p1', 'unknown')).toThrow()
+		task.answer('p1', 'deny')
+		expect(host.answer).toHaveBeenCalledExactlyOnceWith('own', 'p1', 'deny')
+		task.observe({ kind: 'permission-cleared', sessionId: 'own', requestId: 'p1' })
+		expect(() => task.answer('p1', 'allow')).toThrow()
+	})
+	it('stops an unsupported question instead of hiding it or consenting', async () => {
+		const { task, host } = fixture()
+		await task.send('inspect')
+		task.observe(ask)
+		expect(host.answer).not.toHaveBeenCalled()
+		expect(host.cancel).toHaveBeenCalledExactlyOnceWith('own')
+		task.observe({ ...done, update: { kind: 'turn_ended', stopReason: 'cancelled' } })
+		expect(task.state.error).toMatch(/approval/)
+	})
+	it('only surfaces known setup errors and allows retry', async () => {
+		const { task, host } = fixture()
+		host.create
+			.mockRejectedValueOnce(new Error('private details'))
+			.mockRejectedValueOnce(new ExpectedHostAnswer('Trust this folder first.'))
+		await expect(task.send('check')).rejects.toThrow('Check your project')
+		expect(task.state.error).not.toContain('private')
+		await expect(task.send('check')).rejects.toThrow('Trust this folder first.')
+		await task.send('retry')
+		expect(host.send).toHaveBeenCalledTimes(1)
+	})
+})

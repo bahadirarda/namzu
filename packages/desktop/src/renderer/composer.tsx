@@ -30,13 +30,7 @@ import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
 import { caretPoint, copyBoxText } from './composer-caret.js'
-import {
-	COMPUTER_USE_REQUEST,
-	ComposerComputerUse,
-	type ComposerComputerUseControl,
-	needsComputerTask,
-	toggleComputerUseRequest,
-} from './composer-computer-use.js'
+import { ComposerComputerUse, type ComposerComputerUseControl } from './composer-computer-use.js'
 import { ComposerHandoff } from './composer-handoff.js'
 import {
 	type HistoryWalk,
@@ -466,12 +460,10 @@ export function Composer({
 		!compact && !cliMode && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
 			? computerUse
 			: undefined
-	const computerRequested = !!computerControl && draft.startsWith(COMPUTER_USE_REQUEST)
-	const needsTask = computerRequested && needsComputerTask(draft)
-	const hasPrompt = !needsTask && storedDraft.trim().length > 0
+	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Only then does the box show its send control.
-	const hasContent = hasPrompt || (!needsTask && attachments.length > 0)
+	const hasContent = hasPrompt || attachments.length > 0
 	const [pasteNotice, setPasteNotice] = useState<string>()
 	// A notice written by a paste outlives the change event that paste causes, and nothing else.
 	const keepPasteNotice = useRef(false)
@@ -820,20 +812,6 @@ export function Composer({
 		setWalk(null)
 		onDraftChange(next.value)
 		setCaret(next.caret)
-	}
-	const toggleComputerUse = () => {
-		const next = toggleComputerUseRequest(draft)
-		if (!computerRequested && formatReferenceDraft(next, references).length > DRAFT_LIMIT) {
-			setPasteNotice('Shorten your message to add a Computer Use request.')
-			return
-		}
-		setPasteNotice(undefined)
-		setWalk(null)
-		caretAfterRecall.current = next.length
-		onDraftChange(next)
-		if (!computerRequested) computerControl?.onRequest?.()
-		setCaret(next.length)
-		inputRef.current?.focus()
 	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = () => {
@@ -1559,7 +1537,7 @@ export function Composer({
 														if (commandsEnabled && (renamedSlash(draft) || slashLine(rows, draft)))
 															submit()
 														else if (noProvider) focusConnectCard()
-														else if (!needsTask && !attachmentsStranded) onSend()
+														else if (!attachmentsStranded) onSend()
 														return
 													default:
 														return
@@ -1638,9 +1616,7 @@ export function Composer({
 												key={permissionScope ?? sessionId ?? projectId}
 												control={computerControl}
 												projectId={projectId}
-												active={computerRequested}
 												disabled={sending || approvalDisabled}
-												onToggle={toggleComputerUse}
 											/>
 										)}
 										{!waiting && speechControl}

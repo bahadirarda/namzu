@@ -169,6 +169,8 @@ const api: DesktopApi = {
 				macHelperAction: (action) => invoke('macHelperAction', action),
 			}
 		: {}),
+	openControlBar: (projectId, sourceSessionId) =>
+		invoke('openControlBar', projectId, sourceSessionId),
 	configSettings: (projectId) => invoke('configSettings', projectId),
 	setConfigSetting: (change, token, projectId) =>
 		invoke('setConfigSetting', change, token, projectId),

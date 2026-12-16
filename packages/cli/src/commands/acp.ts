@@ -766,6 +766,8 @@ export interface CliAcpRuntime {
 	 * was kept; false means no turn is running and the caller writes the name itself.
 	 */
 	holdName?(sessionId: string, title: string): boolean
+	/** A dedicated Desktop computer session lives only on this connection. */
+	computerSession?(sessionId: string, action: 'open' | 'close'): Promise<void>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
 	/** Live operator text for this connection's current ordinary Namzu prompt only. */
@@ -1144,12 +1146,17 @@ export interface CliAcpRuntimeOptions {
 	readonly sessionFolder?: (sessionId: string) => string | undefined
 }
 
+// Computer routing offers the appropriate one of these two tools on each turn.
+const COMPUTER_SESSION_TOOLS = ['computer_use', 'computer_task'] as const
+
 export function createCliAcpRuntime(
 	bootstrapCtx: CommandContext,
 	deps: AcpRuntimeDependencies = DEFAULT_RUNTIME_DEPS,
 	runtimeOptions: CliAcpRuntimeOptions = {},
 ): CliAcpRuntime {
 	const records = new Map<string, AcpRuntimeRecord>()
+	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
+	const computerSessions = new Map<string, 'open' | 'closed'>()
 	/**
 	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
 	 * its threads: they are read from the saved records, and nothing is started. A thread that was
@@ -1626,6 +1633,8 @@ export function createCliAcpRuntime(
 		// released before a live one is opened over it.
 		await undoTails.get(sessionId)
 		if (undoing.has(sessionId)) throw new Error('Wait for the undo to finish.')
+		const computer = computerSessions.get(sessionId)
+		if (computer === 'closed') throw new Error('This computer session has ended.')
 		const existing = records.get(sessionId)
 		if (existing) {
 			if (existing.cwd !== cwd) {
@@ -1713,7 +1722,7 @@ export function createCliAcpRuntime(
 						'connection-closed',
 						'Namzu lost its connection while this conversation was opening. Try again.',
 					)
-				conversationState = await deps.openSessions?.(cwd)
+				if (!computer) conversationState = await deps.openSessions?.(cwd)
 				const palRuntime = palBinding ? await deps.palRuntime?.() : undefined
 				if (palBinding && !palRuntime) throw new Error('This Pal runtime is unavailable.')
 				signal.throwIfAborted()
@@ -1926,6 +1935,7 @@ export function createCliAcpRuntime(
 					// Computer use, browser windows and image generation, from the host's descriptor and
 					// read live, so a change in Settings applies on the next turn.
 					...capabilityOptionsFromConfig(projectCtx.config, host, liveConfig),
+					...(computer ? { ephemeral: true, onlyTools: COMPUTER_SESSION_TOOLS } : {}),
 					...(host === HOSTS.acpDesktop && runtimeOptions.announce
 						? {
 								onComputerStartup: (sessionId, starting) =>
@@ -2054,6 +2064,8 @@ export function createCliAcpRuntime(
 					route: undefined,
 				}
 				routeOwner.current = record
+				if (computerSessions.get(sessionId) === 'closed')
+					throw new Error('This computer session has ended.')
 				if (records.has(sessionId)) {
 					await closeCandidate()
 					throw new Error(`ACP session "${sessionId}" was published by another operation.`)
@@ -2211,7 +2223,8 @@ export function createCliAcpRuntime(
 			}
 			// The Overview's first turn: the app asks for it with a sentinel prompt, and only a conversation
 			// that is the Overview of a project, with the setting on, may run it.
-			const overviewFirst = !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
+			const standalone = computerSessions.get(sessionId) === 'open'
+			const overviewFirst = !standalone && !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
 			let overviewFirstText: string | undefined
 			let overviewNoFolders = false
 			if (overviewFirst) {
@@ -2456,7 +2469,9 @@ export function createCliAcpRuntime(
 						? record.session.reasoningEffortLevels?.includes(OVERVIEW_FIRST_TURN_EFFORT)
 							? { effort: OVERVIEW_FIRST_TURN_EFFORT }
 							: undefined
-						: options,
+						: standalone
+							? { permissionMode: 'prompt' }
+							: options,
 					record.session,
 					record.ownedPal ? 'auto' : 'prompt',
 				)
@@ -2486,7 +2501,7 @@ export function createCliAcpRuntime(
 				liveTurn = turn
 				record.liveMode = turn
 				record.workflowReview = { ask: onPermission, turn }
-				if (!record.ownedPal) {
+				if (!record.ownedPal && !standalone) {
 					liveInputs.get(sessionId)?.close()
 					liveInbox = new LivePromptInbox(
 						record,
@@ -2546,6 +2561,9 @@ export function createCliAcpRuntime(
 					...settings,
 					// The configuration's per-turn choices: hypermode, refusal fallback.
 					...record.turnOptions,
+					...(standalone
+						? { onlyTools: COMPUTER_SESSION_TOOLS, permissionMode: 'prompt' as const }
+						: {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.
 					...(record.workflowsOff
@@ -3101,6 +3119,31 @@ export function createCliAcpRuntime(
 		repeatFailedPrompt: (request) => prompts.run(request, true),
 		presenter,
 		turnUndo,
+		async computerSession(sessionId, action) {
+			if (closed || !runtimeOptions.computerUse)
+				throw new Error('Computer sessions require the Desktop engine.')
+			const record = records.get(sessionId)
+			if (action === 'open') {
+				if (record || constructing.has(sessionId) || computerSessions.has(sessionId))
+					throw new Error('A computer session needs a new conversation.')
+				computerSessions.set(sessionId, 'open')
+				return
+			}
+			if (!computerSessions.has(sessionId)) throw new Error('This is not a computer session.')
+			if (record?.route) throw new Error('Stop this computer session before closing it.')
+			computerSessions.set(sessionId, 'closed')
+			records.delete(sessionId)
+			selections.delete(sessionId)
+			autoChoices.delete(sessionId)
+			liveInputs.get(sessionId)?.close()
+			liveInputs.delete(sessionId)
+			contextReads.delete(sessionId)
+			contextTracker.forget(sessionId)
+			record?.stopProjectMcpReview?.()
+			record?.stopJobNews?.()
+			record?.stopLeadNews?.()
+			await record?.session.close()
+		},
 		holdName: (sessionId, title) => {
 			const record = records.get(sessionId)
 			if (!record?.conversations || record.route === undefined) return false
@@ -3165,6 +3208,8 @@ export function createCliAcpRuntime(
 		},
 		setPermissionMode: async (sessionId, mode) => {
 			if (closed) throw new Error('The connection is closed.')
+			if (computerSessions.has(sessionId) && mode !== 'prompt')
+				throw new Error('Computer sessions always ask for permission.')
 			const record = records.get(sessionId)
 			if (!record) return { mode, applied: 'next-message' }
 			assertModeAllowed(record, mode)
