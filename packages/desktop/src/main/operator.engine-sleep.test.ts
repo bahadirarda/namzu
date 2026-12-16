@@ -19,7 +19,9 @@ afterEach(async () => {
 	await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-async function setup(options: { terminals?: Set<string>; policy?: Record<string, number> } = {}) {
+async function setup(
+	options: { terminals?: Set<string>; policy?: Record<string, number>; pressure?: boolean } = {},
+) {
 	const root = await mkdtemp(join(tmpdir(), 'namzu-engine-sleep-'))
 	const folders = await Promise.all(
 		[1, 2, 3].map(() => mkdtemp(join(tmpdir(), 'namzu-engine-sleep-folder-'))),
@@ -52,7 +54,14 @@ async function setup(options: { terminals?: Set<string>; policy?: Record<string,
 		undefined,
 		{
 			terminalsOpen: (id) => options.terminals?.has(id) === true,
-			engineSleep: { idleMs: SLEEP_IDLE_MS, minIdleMs: 1_000, cap: 100, ...options.policy },
+			engineSleep: {
+				idleMs: SLEEP_IDLE_MS,
+				minIdleMs: 1_000,
+				cap: 100,
+				...options.policy,
+				// A busy build machine must not turn the idle-threshold case into a memory-pressure case.
+				underPressure: () => options.pressure ?? false,
+			},
 		},
 	)
 	owners.push(owner)
@@ -82,6 +91,12 @@ it('puts engines nobody used for the idle time to sleep and leaves the projects 
 	// The sidebar still shows every project as connected.
 	for (const row of owner.projectsForWindow()) expect(row.status).toBe('ready')
 	expect(projects).toHaveLength(3)
+})
+
+it('under memory pressure keeps just one engine before the full idle interval', async () => {
+	const { owner, later } = await setup({ pressure: true })
+	later(SLEEP_IDLE_MS - 1_000)
+	expect(await owner.sleepIdleEngines()).toBe(2)
 })
 
 it('wakes a sleeping engine for the next request without an error, and loads the conversation again', async () => {
