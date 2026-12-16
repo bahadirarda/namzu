@@ -5,6 +5,13 @@ import { claudeCredentialSearchPaths as sessionSearchPaths } from '../../integra
 import { KEYCHAIN_SERVICE } from '../../integrations/providers/keychain.js'
 import { windowsHomeForDiscovery } from '../../integrations/providers/windows-home.js'
 
+function otherSessions(d: {
+	sessionPick?: { chosen: string; sessions: readonly { label: string }[] }
+}): string {
+	const others = d.sessionPick?.sessions.filter((s) => s.label !== d.sessionPick?.chosen) ?? []
+	return others.length > 0 ? `; also found: ${others.map((s) => s.label).join(', ')}` : ''
+}
+
 function missingClaudeSessionNote(env: NodeJS.ProcessEnv, windowsHome: string | null): string {
 	const paths = sessionSearchPaths(undefined, env, windowsHome)
 	const keychain =
@@ -71,7 +78,7 @@ export const credentialSourcesCheck: DoctorCheck = {
 				case 'keychain':
 					return `${d.entry.id} (keychain · ${d.source.service})`
 				case 'claude-file':
-					return `${d.entry.id} (Claude session · ${d.source.path})`
+					return `${d.entry.id} (Claude session · ${d.source.path}${d.sessionPick ? ` · ${d.sessionPick.reason}` : ''}${otherSessions(d)})`
 				case 'gemini-file':
 					return `${d.entry.id} (Gemini session · ${d.source.path}${d.source.expired ? ' · expired' : ''})`
 				case 'stored-gemini-key':

@@ -298,6 +298,10 @@ import {
 	CredentialWithdrawnError as AccountCredentialWithdrawnError,
 	type ResolvedAccountCredential,
 } from '@namzu/sdk'
+import {
+	adoptedClaudeSession,
+	withClaudeSessionFailover,
+} from '../integrations/providers/claude-session-pick.js'
 
 import {
 	type ComputerUseBackendNotice,
@@ -10035,16 +10039,32 @@ function constructBareProvider(
 				})
 				return provider
 			}
+			const baseURL = endpoint?.baseURL ?? det?.baseUrl
+			const make = (token: string): LLMProvider => {
+				const isOAuth = token.length > 0 && isAnthropicOAuthToken(token)
+				return ProviderRegistry.create({
+					type: 'anthropic',
+					...(isOAuth ? { authToken: token } : { apiKey: token }),
+					baseURL,
+					model,
+					...(promptCacheTtl() ? { promptCacheTtl: promptCacheTtl() } : {}),
+				}).provider
+			}
 			const token = det?.apiKey ?? ''
-			const isOAuth = token.length > 0 && isAnthropicOAuthToken(token)
-			const { provider } = ProviderRegistry.create({
-				type: 'anthropic',
-				...(isOAuth ? { authToken: token } : { apiKey: token }),
-				baseURL: endpoint?.baseURL ?? det?.baseUrl,
-				model,
-				...(promptCacheTtl() ? { promptCacheTtl: promptCacheTtl() } : {}),
-			})
-			return provider
+			const session = det?.sessionPick
+			// More than one owner sign-in on this machine: start with the one that worked
+			// last in this process, and retry a refused request with each of the others.
+			if (session && session.sessions.length > 1 && det?.oauth) {
+				const adopted = adoptedClaudeSession()
+				const first = session.sessions.find((s) => s.label === adopted) ?? undefined
+				const startLabel = first?.label ?? session.chosen
+				const startToken = first ? first.credential.accessToken : token
+				const rest = session.sessions
+					.filter((s) => s.label !== startLabel)
+					.map((s) => ({ label: s.label, build: () => make(s.credential.accessToken) }))
+				return withClaudeSessionFailover(make(startToken), startLabel, rest)
+			}
+			return make(token)
 		}
 		case 'openai': {
 			const { provider } = ProviderRegistry.create({

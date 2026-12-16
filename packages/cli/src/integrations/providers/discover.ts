@@ -26,6 +26,7 @@ import {
 } from '../credentials/index.js'
 import { hasApiCredential } from './access.js'
 import type { ApiKeyHelper } from './api-key-helper.js'
+import { type ClaudeSessionReason, rankClaudeSessions } from './claude-session-pick.js'
 import { apiKeysPath, credentialsPath, googleApiKeyPath } from './credential-store.js'
 import {
 	detectCustomEndpoint,
@@ -39,7 +40,11 @@ import {
 	readCodexFileCredentialCandidates,
 	readOpenCodeApiCredentialCandidates,
 } from './harness-credentials.js'
-import { KEYCHAIN_SERVICE, readAgentKeychainCredential } from './keychain.js'
+import {
+	type AgentOAuthCredential,
+	KEYCHAIN_SERVICE,
+	readAgentKeychainCredential,
+} from './keychain.js'
 import { M365_KEY_ENV, type ProxyResolution, proxyAnswers, resolveProxy } from './m365-proxy.js'
 import { m365CredentialPath } from './m365/credential.js'
 import type { CredentialOrigin } from './oauth.js'
@@ -116,6 +121,18 @@ export interface DetectedProvider {
 		readonly origin?: CredentialOrigin
 		/** Exact Claude owner file admitted by discovery. */
 		readonly sourcePath?: string
+	}
+	/**
+	 * Anthropic only: every Claude Code session found, best first, and why the first was chosen.
+	 * Tokens stay in memory; only labels (paths) are ever shown.
+	 */
+	readonly sessionPick?: {
+		readonly reason: ClaudeSessionReason
+		readonly chosen: string
+		readonly sessions: readonly {
+			readonly label: string
+			readonly credential: AgentOAuthCredential
+		}[]
 	}
 	/** Account-routed OAuth metadata for the Codex Responses backend. */
 	readonly codex?: {
@@ -365,6 +382,7 @@ export async function discoverProviders(
 		let codex: DetectedProvider['codex']
 		let gemini: DetectedProvider['gemini']
 		let keyHelper: ApiKeyHelper | undefined
+		let sessionPick: DetectedProvider['sessionPick']
 
 		if (id === 'anthropic') {
 			const borrowedCandidates = [
@@ -390,16 +408,20 @@ export async function discoverProviders(
 					(candidate.source.kind === 'claude-file' &&
 						candidate.credential.refreshToken !== undefined),
 			)
-			const borrowed = borrowedCandidates.reduce<(typeof borrowedCandidates)[number] | null>(
-				(current, candidate) => {
-					if (!current) return candidate
-					return preferFresherCredential(current.credential, candidate.credential) ===
-						candidate.credential
-						? candidate
-						: current
-				},
-				null,
+			const ranked = rankClaudeSessions(
+				borrowedCandidates.map((candidate) => ({
+					...candidate,
+					label: candidate.source.kind === 'claude-file' ? candidate.source.path : 'keychain',
+				})),
 			)
+			const borrowed = ranked?.ordered[0] ?? null
+			if (ranked && borrowed) {
+				sessionPick = {
+					reason: ranked.reason,
+					chosen: borrowed.label,
+					sessions: ranked.ordered.map(({ label, credential }) => ({ label, credential })),
+				}
+			}
 			if (borrowed) {
 				if (apiKey === undefined) {
 					apiKey = borrowed.credential.accessToken
@@ -412,7 +434,7 @@ export async function discoverProviders(
 				}
 				sources.push(borrowed.source)
 			}
-			for (const candidate of borrowedCandidates) {
+			for (const candidate of ranked?.ordered ?? []) {
 				if (candidate !== borrowed) sources.push(candidate.source)
 			}
 			if (storedCredential) {
@@ -572,6 +594,7 @@ export async function discoverProviders(
 				...(oauth ? { oauth } : {}),
 				...(codex ? { codex } : {}),
 				...(gemini ? { gemini } : {}),
+				...(sessionPick ? { sessionPick } : {}),
 				...(keyHelper ? { keyHelper } : {}),
 				alternatives: sources.slice(1),
 			})
