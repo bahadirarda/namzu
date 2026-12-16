@@ -4073,16 +4073,16 @@ export async function createAgentSession(
 	// credential from discovery rather than being assumed here: namzu's own
 	// store can be conditionally replaced; the owner's rotating grant is published
 	// back to its exact owner file; the borrowed Keychain entry remains read-only.
-	const subscriptionRefresh =
+	let subscriptionRefresh =
 		primary.id === 'anthropic' &&
 		(det?.oauth?.origin === 'stored' || det?.oauth?.origin === 'claude-file')
-	const borrowedAnthropic = primary.id === 'anthropic' && det?.oauth?.origin === 'keychain'
+	let borrowedAnthropic = primary.id === 'anthropic' && det?.oauth?.origin === 'keychain'
 	const borrowedCodexPath =
 		primary.id === 'codex' && det?.source.kind === 'codex-file' ? det.source.path : undefined
 	const storedCodex =
 		primary.id === 'codex' && det?.codex?.origin === 'stored' && boundAccount === undefined
-	const credentialOrigin = det?.oauth?.origin ?? 'keychain'
-	const credentialPath = det?.oauth?.sourcePath
+	let credentialOrigin = det?.oauth?.origin ?? 'keychain'
+	let credentialPath = det?.oauth?.sourcePath
 	let currentToken = det?.apiKey
 	let currentOAuth = det?.oauth
 	let currentCodex = det?.codex
@@ -4255,7 +4255,34 @@ export async function createAgentSession(
 			origin: 'stored',
 		})
 	}
+	// After the client fell back to another owner sign-in on this machine (a 401/403 on the chosen one),
+	// that session is the one in use: reread and renew it, not the file first chosen. The
+	// switch goes through the same refresh/reread path as the chosen session, so nothing new
+	// is written to another app's file.
+	const followAdoptedClaudeSession = (): void => {
+		const pick = det?.sessionPick
+		if (primary.id !== 'anthropic' || !pick || pick.sessions.length < 2 || !det?.oauth) return
+		const adopted = adoptedClaudeSession()
+		if (adopted === undefined) return
+		const here = credentialOrigin === 'keychain' ? 'keychain' : credentialPath
+		if (adopted === here) return
+		const session = pick.sessions.find((s) => s.label === adopted)
+		if (!session) return
+		credentialOrigin = adopted === 'keychain' ? 'keychain' : 'claude-file'
+		credentialPath = adopted === 'keychain' ? undefined : adopted
+		subscriptionRefresh = credentialOrigin === 'claude-file'
+		borrowedAnthropic = credentialOrigin === 'keychain'
+		rejectedRefresh = undefined
+		currentToken = session.credential.accessToken
+		currentOAuth = {
+			refreshToken: session.credential.refreshToken,
+			expiresAt: session.credential.expiresAt,
+			origin: credentialOrigin,
+			sourcePath: credentialPath,
+		}
+	}
 	const prepareProviderCredential = (signal?: AbortSignal): Promise<void> => {
+		followAdoptedClaudeSession()
 		if (helperProvider) {
 			signal?.throwIfAborted()
 			const synced = helperProvider.sync().then(() => {
@@ -10055,9 +10082,14 @@ function constructBareProvider(
 			// More than one owner sign-in on this machine: start with the one that worked
 			// last in this process, and retry a refused request with each of the others.
 			if (session && session.sessions.length > 1 && det?.oauth) {
-				const adopted = adoptedClaudeSession()
+				// The session the credential in `det` belongs to. A client rebuilt after a
+				// renewal keeps it, with the renewed token; the process-wide adoption only
+				// steers clients built from the originally chosen session.
+				const heldLabel =
+					det.oauth.origin === 'keychain' ? 'keychain' : (det.oauth.sourcePath ?? session.chosen)
+				const adopted = heldLabel === session.chosen ? adoptedClaudeSession() : undefined
 				const first = session.sessions.find((s) => s.label === adopted) ?? undefined
-				const startLabel = first?.label ?? session.chosen
+				const startLabel = first?.label ?? heldLabel
 				const startToken = first ? first.credential.accessToken : token
 				const rest = session.sessions
 					.filter((s) => s.label !== startLabel)
