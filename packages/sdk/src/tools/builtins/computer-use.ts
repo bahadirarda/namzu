@@ -1074,7 +1074,9 @@ function buildDescription(
 		)
 	if (available.length > 0)
 		lines.push(
-			'When the person asks you to use an application on the screen ("open the text editor and type …", "click …"), do it here, on the screen, so they watch it happen (start the program from the shell if it is not open, then work in its window with the actions below): a script that writes the file or runs the program is a different way of getting the result, and is fine only when the result is all they asked for. Say in your reply which way you did the work, and never say you typed or clicked in an application when you wrote a file or ran a command instead.',
+			requireFocusedWindow
+				? 'Use the verified foreground window for a requested screen task. Do not switch to a shell or scripts. Report only the actions you performed.'
+				: 'When the person asks you to use an application on the screen ("open the text editor and type …", "click …"), do it here, on the screen, so they watch it happen (start the program from the shell if it is not open, then work in its window with the actions below): a script that writes the file or runs the program is a different way of getting the result, and is fine only when the result is all they asked for. Say in your reply which way you did the work, and never say you typed or clicked in an application when you wrote a file or ran a command instead.',
 		)
 	if (unavailable.length > 0) {
 		lines.push(
@@ -1095,17 +1097,21 @@ function buildDescription(
 	if (available.includes('ui_snapshot'))
 		lines.push(
 			requireFocusedWindow
-				? "Work from the focused window's controls first: list_windows, then ui_snapshot {window_id}, then ui_act on a ref. Before each action, the tool verifies that this exact window remains focused and is not minimized; it refuses input otherwise. Confirm an action by the result it reports (a control read back), by wait_for, or by a window screenshot. Click coordinates only in a window whose tree has no usable controls."
+				? 'For ordinary controls prefer ui_snapshot {window_id} and ui_act by ref. For an explicit mouse task, use the current verified window image directly. No additional control lookup is required to click a visible target. Verify the requested effect in the returned observation.'
 				: "Work from the window's controls first: list_windows, then ui_snapshot {window_id}, then ui_act on a ref. This reaches a window that is behind others, does not move the user's pointer or take their screen, and does not depend on coordinates. Confirm an action by the result it reports (a control read back), by wait_for, or by a window screenshot. Click coordinates only in a window whose tree has no usable controls; a first coordinate click in a window that has a tree comes with a reminder.",
 		)
 	lines.push(
 		'Coordinates: every x/y you send is a pixel of the most recent screenshot this tool returned — origin at its top-left, x to the right, y down — never a screen pixel. Each screenshot states its id and size (for example "s3: 1456x819"); stay inside it. Display screenshots map onto the display. To aim at an earlier display screenshot, pass its id as screenshot_id.',
-		available.includes('ui_snapshot')
-			? 'A picture only when the controls cannot answer: a window with no usable controls (a canvas, a game, a remote desktop, a picture), something you must judge by sight (layout, colour, an image), or a controls step that failed twice in a way the controls do not explain. Say what state an application is in from its controls; a window with none you read from its picture. Click coordinates need a screenshot to refer to; any action that changes something already returns one.'
-			: 'Click coordinates need a screenshot to refer to; any action that changes something already returns one, so take one yourself only when none has been shown yet.',
-		available.includes('ui_snapshot')
-			? 'Prefer a connected tool or a command line to the screen when one does the job.'
-			: 'Look at the screen before you say what state an application is in. Prefer a connected tool or a command line to the screen when one does the job.',
+		requireFocusedWindow
+			? 'For a visual target, use the latest image of the focused window. Use zoom to inspect a small detail in that same image. After a click, check the new frame before another action that depends on its result.'
+			: available.includes('ui_snapshot')
+				? 'A picture only when the controls cannot answer: a window with no usable controls (a canvas, a game, a remote desktop, a picture), something you must judge by sight (layout, colour, an image), or a controls step that failed twice in a way the controls do not explain. Say what state an application is in from its controls; a window with none you read from its picture. Click coordinates need a screenshot to refer to; any action that changes something already returns one.'
+				: 'Click coordinates need a screenshot to refer to; any action that changes something already returns one, so take one yourself only when none has been shown yet.',
+		requireFocusedWindow
+			? 'For a window click use mouse_click directly. A separate mouse_move is display-only. Never expand the capture to the display to move the pointer.'
+			: available.includes('ui_snapshot')
+				? 'Prefer a connected tool or a command line to the screen when one does the job.'
+				: 'Look at the screen before you say what state an application is in. Prefer a connected tool or a command line to the screen when one does the job.',
 	)
 	if (settings.screenshotAfterActions)
 		lines.push(
@@ -1120,6 +1126,7 @@ function buildDescription(
 			`batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order, stops at the first one that fails (a ref that cannot be found or is ambiguous included, so nothing after it runs), and ends with what changed in the window's controls when you have read that window, or else one screenshot. The tool settles after each action, so a batch needs no wait between steps. Every call costs a model round trip of several seconds, so put the steps you can already predict into one batch (click a field, type, press ENTER) rather than one call each — but end the batch at any step that should bring up a new window, and look before typing into it. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`,
 		)
 	if (
+		!requireFocusedWindow &&
 		caps.displayServer === 'win32' &&
 		available.includes('key') &&
 		available.includes('type_text')
@@ -1141,7 +1148,7 @@ function buildDescription(
 		)
 	if (available.includes('ui_snapshot'))
 		lines.push(
-			`ui_snapshot {window_id} reads a window's controls (its accessibility tree) as text, each control you can act on with a ref such as e12; without window_id it reads the window in front. A large window comes back as an outline: a region ends with "(+N more inside)" and has a ref; ui_snapshot {root: <that ref>} reads that region alone (a long one in pages: offset) and keeps every other ref usable, and ui_snapshot {query: <text>} lists only the controls whose text matches, and ui_snapshot {role: "Button"} only those of that type (both keep the elements above them). A window you have read before comes back as what changed since (+ added, ~ changed, - gone, or "no change"), with every earlier ref still usable; ui_snapshot {full: true} lists the whole tree. The result ends with the focused control and any selected text. A window screenshot of a window not yet read comes with its controls. A batch of ui_act steps (for example pressing several buttons) runs in one call. A ref names its control and stays usable after later snapshots and after you act: the control is found again by its id, its place and its name before anything is sent. If it cannot be found the step fails with STALE_REF, and if several controls fit it fails with AMBIGUOUS_TARGET; in both nothing was sent, so take a ui_snapshot and choose again.`,
+			`ui_snapshot {window_id} reads a window's controls (its accessibility tree) as text, each control you can act on with a ref such as e12; without window_id it reads the window in front. A large window comes back as an outline: a region ends with "(+N more inside)" and has a ref; ui_snapshot {root: <that ref>} reads that region alone (a long one in pages: offset) and keeps every other ref usable, and ui_snapshot {query: <text>} lists only the controls whose text matches, and ui_snapshot {role: "Button"} only those of that type (both keep the elements above them). A window you have read before comes back as what changed since (+ added, ~ changed, - gone, or "no change"), with every earlier ref still usable; ui_snapshot {full: true} lists the whole tree. The result ends with the focused control and any selected text. ${requireFocusedWindow ? 'Use ui_snapshot when you need control refs, not as a prerequisite for a visual click.' : 'A window screenshot of a window not yet read comes with its controls.'} A batch of ui_act steps (for example pressing several buttons) runs in one call. A ref names its control and stays usable after later snapshots and after you act: the control is found again by its id, its place and its name before anything is sent. If it cannot be found the step fails with STALE_REF, and if several controls fit it fails with AMBIGUOUS_TARGET; in both nothing was sent, so take a ui_snapshot and choose again.`,
 			'Each ui_act says what is known. "done, verified" means the control was read back and matches. "sent, not confirmed" means the input went out and nothing could check it: look (ui_snapshot, or a window screenshot) before repeating it, because repeating can act twice. A failure that says "not delivered" means nothing reached the control, so trying again, or another way, is safe. set_value on a drop-down, a toggle or another control that does not take the value fails with that reason; select on a list row selects it without opening it (invoke opens it).',
 			...(available.includes('wait_for')
 				? [
@@ -1159,7 +1166,7 @@ function buildDescription(
 	lines.push(
 		windowCaptureAvailable(host, caps)
 			? requireFocusedWindow
-				? 'With foreground-only input, typing, keys, clicks and control actions are sent only when the named target window is the focused, non-minimized window. Only an image actually returned by focus_window is a current view.'
+				? 'With foreground-only input, typing, keys, clicks and control actions are sent only when the named target window is the focused, non-minimized window. Use the image actually returned by focus_window, screenshot or the latest action. A focus confirmation without an image provides no coordinates.'
 				: 'After a display screenshot, typing and keys go to whichever window has focus: confirm on that screenshot that the right window is in front before type_text or key. After a named-window screenshot, input targets the captured window.'
 			: 'Typing and keys go to whichever window has focus: confirm on a screenshot that the right window is in front before type_text or key.',
 	)
@@ -2685,7 +2692,9 @@ export function createComputerUseTool(
 				const frame = frameFor(frameId)
 				if (frame.window)
 					throw new StepFailure(
-						'mouse_move cannot move the OS pointer in window scope; use a click or a display screenshot',
+						options.requireFocusedWindow
+							? 'mouse_move is unavailable for a window. Only use mouse_click if a click was requested. Stay in the verified window.'
+							: 'mouse_move cannot move the OS pointer in window scope; use a click or a display screenshot',
 					)
 				const to = mapPoint(frame, item.to, 'to')
 				return step(() => runHost({ type: 'mouse_move', to }))
@@ -2786,7 +2795,9 @@ export function createComputerUseTool(
 					throw new StepFailure('type_text delivery_mode requires a window screenshot')
 				if (frame.window && appIs(TERMINAL_APPS, frame.window.window.app))
 					throw new StepFailure(
-						'computer_use never types into a terminal window; use the shell tool for a command',
+						options.requireFocusedWindow
+							? 'computer_use never types into a terminal window. Stop and explain the keyboard restriction.'
+							: 'computer_use never types into a terminal window; use the shell tool for a command',
 					)
 				return step(async (_, rechecked) => {
 					await requireFocusedWindow(frame.window?.window.id, frame.window?.window)
@@ -2814,7 +2825,9 @@ export function createComputerUseTool(
 					)
 				if (frame.window && appIs(TERMINAL_APPS, frame.window.window.app))
 					throw new StepFailure(
-						'computer_use never sends keys to a terminal window; use the shell tool for a command',
+						options.requireFocusedWindow
+							? 'computer_use never sends keys to a terminal window. Stop and explain the keyboard restriction.'
+							: 'computer_use never sends keys to a terminal window; use the shell tool for a command',
 					)
 				return step(async (_, rechecked) => {
 					await requireFocusedWindow(frame.window?.window.id, frame.window?.window)
@@ -3425,7 +3438,8 @@ export function createComputerUseTool(
 
 	/** Said once per window, after its first coordinate click: the tree is the surer way in. */
 	const coordinateNudge = (frame: ScreenshotFrame): string | undefined => {
-		if (!frame.window || !available.has('ui_snapshot')) return undefined
+		if (options.requireFocusedWindow || !frame.window || !available.has('ui_snapshot'))
+			return undefined
 		const id = windowKey(frame.window.window.id)
 		if (nudgedWindows.has(id)) return undefined
 		const usable = treeUsable.get(id)
@@ -3634,7 +3648,7 @@ export function createComputerUseTool(
 	// has just seen the screen reaches for pixels unless told the host can
 	// name the controls.
 	const firstLookHint = (frame: ScreenshotFrame): string[] =>
-		frame.id === 's1' && available.has('ui_snapshot')
+		!options.requireFocusedWindow && frame.id === 's1' && available.has('ui_snapshot')
 			? [
 					'This host can read a window’s controls: list_windows, then ui_snapshot {window_id}, then ui_act by ref (a batch of them for several buttons). Prefer that to clicking pixels wherever the window has a tree; it works in the background.',
 				]
@@ -3684,6 +3698,9 @@ export function createComputerUseTool(
 		const result = screenshotResult(shot)
 		if (
 			!shot.frame.window ||
+			// A visual terminal click needs no transcript. Keep the normal first control
+			// read for editable applications, including their protected-field checks.
+			(options.requireFocusedWindow && appIs(TERMINAL_APPS, shot.frame.window.window.app)) ||
 			windowId === undefined ||
 			!available.has('ui_snapshot') ||
 			uiSnapshotMemory.has(windowKey(windowId))
@@ -3706,7 +3723,9 @@ export function createComputerUseTool(
 					...(head ? [head] : []),
 					{
 						type: 'text',
-						text: `The window's controls, read with this screenshot (ui_act on a ref; pixels only for what the controls do not name):\n${treeText.text}`,
+						text: options.requireFocusedWindow
+							? `Controls in this window, if needed for a control action:\n${treeText.text}`
+							: `The window's controls, read with this screenshot (ui_act on a ref; pixels only for what the controls do not name):\n${treeText.text}`,
 					},
 					...rest,
 				],
@@ -3995,7 +4014,7 @@ export function createComputerUseTool(
 				const readWindow = backgroundTarget()
 				frameShot = readWindow
 					? await capture(readWindow).catch((error) => {
-							if (signal?.aborted) throw error
+							if (signal?.aborted || options.requireFocusedWindow) throw error
 							return capture()
 						})
 					: await capture()
@@ -4786,10 +4805,18 @@ export function createComputerUseTool(
 								// The window is gone or cannot be captured: the display is what is left.
 							}
 						}
-						const display = await firstLookWithTree(
-							await capture(input.window_id, input.marks),
-							input.window_id,
-						)
+						const shot = await capture(input.window_id, input.marks).catch((error) => {
+							if (
+								callSignal?.aborted ||
+								!options.requireFocusedWindow ||
+								input.window_id === undefined
+							)
+								throw error
+							throw new StepFailure(
+								'The target window could not be captured. Check the target before continuing. No display screenshot was taken.',
+							)
+						})
+						const display = await firstLookWithTree(shot, input.window_id)
 						return target !== undefined
 							? withNote(
 									display,
@@ -4934,6 +4961,21 @@ export function createComputerUseTool(
 			return result
 
 			async function execute(): Promise<ToolResult> {
+				// A visual window can be newer than the last controls read, or have
+				// no tree at all. Resolve a plain follow-up before application checks.
+				if (
+					options.requireFocusedWindow &&
+					input.type === 'screenshot' &&
+					input.window_id === undefined &&
+					input.display_reason === undefined
+				) {
+					const latest = frames.latest()
+					const target =
+						latest?.window && latest !== uiSnapshotFrame
+							? latest.window.window.id
+							: backgroundTarget()
+					if (target !== undefined) input = { ...input, window_id: target }
+				}
 				if (input.type === 'focus_window_by_title') {
 					const denied = refusal(input.type)
 					if (denied || !host.listWindows)

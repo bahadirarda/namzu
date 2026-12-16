@@ -280,6 +280,10 @@ describe('the operator prompt', () => {
 		for (const prompt of [COMPUTER_BAR_PROMPT, COMPUTER_OPERATOR_PROMPT]) {
 			expect(prompt).toContain('Do not repeat list_windows, ui_snapshot or screenshot')
 			expect(prompt).toContain('the tool cannot send keyboard input there')
+			expect(prompt).toContain('keep the original pixel coordinates')
+			expect(prompt).toContain('Never substitute a click')
+			expect(prompt).toContain('Check the returned post-action image')
+			expect(prompt).toContain('Verify the insertion point before typing')
 			expect(prompt).toContain('cmd+right')
 			expect(prompt).toContain('never for a click')
 			expect(prompt).toContain('Never retry typing or undo blindly')

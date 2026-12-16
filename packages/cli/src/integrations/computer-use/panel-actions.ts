@@ -114,6 +114,9 @@ function parse(text: string): Request | undefined {
 		.replace(/[.?!]+$/u, '')
 		.replace(/^(?:lütfen|please|(?:can|could|would) you(?: please)?) /u, '')
 		.replace(/ (?:lütfen|please)$/u, '')
+	// A request to use a pointer is not permission to substitute a control invocation.
+	if (/(?:^| )(?:mouse|pointer|cursor|fare|fareyle|fareyi|imleç|imleci|imleçle)(?: |$)/u.test(line))
+		return
 	const tr =
 		/^(?:hesap makinesi|calculator)(?:'?nde|'?de| uygulamasında| kullanarak| üzerinden) ([^,]+?) (?:işlemini )?(?:hesapla|hesaplar mısın|hesaplayabilir misin)(?: ve (?:sonucu|sonucunu) (?:bana )?(?:söyle|oku|göster))?$/u.exec(
 			line,

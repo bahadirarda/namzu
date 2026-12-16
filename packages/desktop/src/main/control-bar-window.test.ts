@@ -23,6 +23,7 @@ it('uses a short current action in the floating title without pointer coordinate
 		'Finding a window',
 		'Checking controls',
 		'Checking the pointer',
+		'Inspecting detail',
 		'Reading the screen',
 	])
 		expect(activityTitle({ ...view, step })).toBe(step)

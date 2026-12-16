@@ -222,7 +222,7 @@ describe('the working pill', () => {
 		['Open region private', 'Checking controls'],
 		['Read cursor position', 'Checking the pointer'],
 		['Capture screenshot', 'Reading the screen'],
-		['Zoom into 10x10 at (2, 3)', 'Reading the screen'],
+		['Zoom into 10x10 at (2, 3)', 'Inspecting detail'],
 	])('describes %s without exposing its details', (label, expected) => {
 		const { pill, shown } = setup()
 		pill.observe(call(label))

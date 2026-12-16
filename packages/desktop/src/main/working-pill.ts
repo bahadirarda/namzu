@@ -108,7 +108,8 @@ function screenStep(label: string): string {
 		return stepWords(label)
 	if (/^(?:Type|typed|Set|set)\b/.test(label)) return 'Typing'
 	if (/^(?:Click|clicked|right-clicked|double-|triple-|Double-|Triple-)/.test(label)) return 'Click'
-	if (/^(?:Capture|Zoom|looked)\b/i.test(label)) return 'Reading the screen'
+	if (/^Zoom\b/i.test(label)) return 'Inspecting detail'
+	if (/^(?:Capture|looked)\b/i.test(label)) return 'Reading the screen'
 	if (/^List windows\b/i.test(label)) return 'Finding a window'
 	if (/^Read (?:cursor|the pointer) position\b/i.test(label)) return 'Checking the pointer'
 	if (/^(?:Read the controls|Open region)\b/i.test(label)) return 'Checking controls'

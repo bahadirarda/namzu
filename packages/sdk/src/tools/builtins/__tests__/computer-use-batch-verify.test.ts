@@ -169,6 +169,78 @@ const hasImage = (result: ToolResult): boolean =>
 
 const click = { type: 'mouse_click', at: { x: 5, y: 5 }, button: 'left' }
 
+describe('foreground visual input', () => {
+	it('inspects the same terminal image, clicks once and returns the next window frame', async () => {
+		const { host, fixture } = makeHost({ listed: [{ ...BASE, app: 'Terminal' }] })
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		const before = await run(tool, { type: 'screenshot', window_id: BASE.id })
+		expect(hasImage(before)).toBe(true)
+		expect(text(before)).not.toContain('works in the background')
+		expect(before.data).toHaveProperty('screenshot.id', 's1')
+		const detail = await run(tool, {
+			type: 'zoom',
+			screenshot_id: 's1',
+			region: { x: 1, y: 1, width: 20, height: 20 },
+		})
+		expect(detail.data).toHaveProperty('zoom.screenshot', 's1')
+		expect(fixture.events).toEqual(['capture'])
+		const after = await run(tool, { ...click, screenshot_id: 's1' })
+		expect(after.success).toBe(true)
+		expect(hasImage(after)).toBe(true)
+		expect(after.data).toHaveProperty('screenshot.id', 's2')
+		expect(after.data).toHaveProperty('screenshot.window.id', BASE.id)
+		expect(text(after)).not.toContain('ui_snapshot')
+		expect(fixture.events).toEqual(['capture', 'capture'])
+		expect(fixture.sent).toEqual(['mouse_click'])
+		expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(false)
+		for (const input of [
+			{ type: 'type_text', text: 'Selam' },
+			{ type: 'key', keys: 'Backspace' },
+		]) {
+			const blocked = await run(tool, input)
+			expect(blocked.success).toBe(false)
+			expect(blocked.error).toContain('keyboard restriction')
+			expect(blocked.error).not.toContain('shell')
+		}
+		expect(fixture.sent).toEqual(['mouse_click'])
+	})
+
+	it('keeps a plain follow-up on the newer window and never widens a failed capture', async () => {
+		const terminal = { ...BASE, id: '0x20', app: 'Terminal' }
+		const { host, fixture } = makeHost({ listed: [{ ...BASE, focused: false }, terminal] })
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
+		await run(tool, { type: 'screenshot', window_id: terminal.id })
+		const next = await run(tool, { type: 'screenshot' })
+		expect(next.data).toHaveProperty('screenshot.window.id', terminal.id)
+		fixture.captureFails = true
+		const gone = await run(tool, { type: 'screenshot' })
+		expect(gone.success).toBe(false)
+		expect(gone.error).toContain('No display screenshot')
+		expect(fixture.events).toEqual(['tree', 'capture', 'capture', 'capture'])
+	})
+
+	it('keeps protected-field checks in editable windows and never clicks for a move', async () => {
+		const { host, fixture } = makeHost({
+			tree: [
+				{ ref: 'password', role: 'TextField', name: 'Password', states: ['focused', 'secure'] },
+			],
+		})
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		expect(tool.description).toContain('No additional control lookup is required')
+		expect(tool.description).not.toContain('Click coordinates only in a window whose tree')
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		expect(fixture.events).toEqual(['capture', 'tree'])
+		expect((await run(tool, { type: 'type_text', text: 'draft' })).error).toContain(
+			'password field',
+		)
+		const move = await run(tool, { type: 'mouse_move', to: { x: 1, y: 1 } })
+		expect(move.success).toBe(false)
+		expect(move.error).not.toContain('display screenshot')
+		expect(fixture.sent).toEqual([])
+	})
+})
+
 describe("a batch ends with the window's controls", () => {
 	it.each(['reuse', 'later action', 'expired', 'foreground'] as const)(
 		'ends window typing with the correct observation (%s)',
