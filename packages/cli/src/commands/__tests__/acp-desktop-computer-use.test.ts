@@ -129,11 +129,11 @@ it('keeps only a fresh published computer session in memory and applies normal r
 		id === sessionId || id === saved ? cwd : undefined,
 	)
 	const control = host['namzu/computer/session']
-	const prompt = () =>
+	const prompt = (text = 'Inspect Notes') =>
 		runtime.gateway.prompt({
 			sessionId,
 			cwd,
-			prompt: 'Inspect Notes',
+			prompt: text,
 			history: [],
 			options: { permissionMode: 'bypass' },
 			signal: new AbortController().signal,
@@ -155,7 +155,8 @@ it('keeps only a fresh published computer session in memory and applies normal r
 			sessionId,
 			ephemeral: true,
 		})
-		await prompt()
+		await prompt('Open Notes')
+		await prompt('What is two plus two?')
 		await prompt()
 		expect(createSession).toHaveBeenCalledTimes(1)
 		const built = createSession.mock.calls[0]?.[2]
@@ -168,12 +169,12 @@ it('keeps only a fresh published computer session in memory and applies normal r
 			onlyTools: ['computer_use', 'computer_task'],
 		})
 		expect(built).not.toHaveProperty('conversationSessions')
-		expect(send).toHaveBeenCalledTimes(2)
-		for (const [, options] of send.mock.calls)
-			expect(options).toMatchObject({
-				permissionMode: 'prompt',
-				onlyTools: ['computer_use', 'computer_task'],
-			})
+		expect(send).toHaveBeenCalledTimes(3)
+		expect(send.mock.calls.map(([, options]) => options)).toMatchObject([
+			{ permissionMode: 'prompt', onlyTools: ['computer_use', 'computer_task'] },
+			{ permissionMode: 'prompt', onlyTools: [] },
+			{ permissionMode: 'prompt', onlyTools: ['computer_use'] },
+		])
 		await expect(runtime.setPermissionMode?.(sessionId, 'auto')).rejects.toThrow(/permission/)
 		await control({ sessionId, action: 'close' })
 		expect(close).toHaveBeenCalledOnce()

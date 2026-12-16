@@ -1,7 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
+import * as voice from './control-bar-voice.js'
 import { ControlBarView, watchControlBar } from './control-bar.js'
 
 function bridge(): ControlBarApi {
@@ -118,4 +119,69 @@ it('offers mute alongside stop during continuous tasks and does not open the mic
 	expect(render({ running: false, continuous: true }, api)).toContain('Send after a pause.')
 	expect(api.voiceStart).not.toHaveBeenCalled()
 	expect(api.planVoiceStart).not.toHaveBeenCalled()
+})
+
+describe('private dictation', () => {
+	afterEach(() => {
+		vi.restoreAllMocks()
+		vi.unstubAllGlobals()
+	})
+
+	function spoken(state: ControlBarState, token?: number, hidden = false, api = bridge()) {
+		vi.stubGlobal('document', { hidden })
+		const listening = { phase: 'listening', toggle: vi.fn(), cancel: vi.fn() } as const
+		vi.spyOn(voice, 'useControlBarVoice')
+			.mockReturnValue(listening)
+			.mockImplementationOnce((_bridge, callbacks) => {
+				callbacks.onTranscript('private spoken words', token)
+				return listening
+			})
+		const html = render(state, api)
+		expect(html).not.toContain('private spoken words')
+		expect(html).not.toContain('Speech preview')
+		expect(html).not.toContain('Review your follow-up')
+		return { api, html }
+	}
+
+	it.each([
+		[false, 0],
+		[false, undefined],
+		[false, -1],
+		[true, 24],
+	] as const)(
+		'asks to repeat blocked speech without sending or filling a draft (running %s, token %s)',
+		(running, token) => {
+			const { api, html } = spoken({ running, continuous: true }, token)
+			expect(api.send).not.toHaveBeenCalled()
+			expect(html).toContain('Could you repeat that?')
+		},
+	)
+
+	it('does not turn a failed spoken request into an editable draft', () => {
+		const api = bridge()
+		api.send = vi.fn(() => {
+			throw new Error('private error')
+		})
+		const { html } = spoken({ running: false, continuous: true }, 12, false, api)
+		expect(html).toContain('Couldn’t send the request.')
+		expect(html).not.toContain('private error')
+	})
+
+	it('drops late speech silently after hiding', () => {
+		const { api, html } = spoken({ running: false, continuous: true }, 12, true)
+		expect(api.send).not.toHaveBeenCalled()
+		expect(html).not.toContain('Could you repeat that?')
+	})
+
+	it.each([
+		[true, 12],
+		[false, undefined],
+	] as const)(
+		'sends an eligible utterance once without rendering it (continuous %s)',
+		(continuous, token) => {
+			const { api, html } = spoken({ running: false, continuous }, token)
+			expect(api.send).toHaveBeenCalledExactlyOnceWith('private spoken words', token)
+			expect(html).not.toContain('Could you repeat that?')
+		},
+	)
 })

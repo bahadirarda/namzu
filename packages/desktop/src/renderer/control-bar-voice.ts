@@ -56,9 +56,8 @@ export class ControlBarVoiceController {
 			if (!message || message === 'Voice input stopped.') this.cancel()
 			else if (this.current) this.fail(this.current, message)
 		})
-		const unsubscribePreview = this.api.onPlanPreview?.((text) => {
-			// A cleared preview may still be missing its final transcript.
-			if (text.trim()) this.current?.peer?.transcriptProgress(false)
+		const unsubscribeProgress = this.api.onPlanProgress?.(() => {
+			this.current?.peer?.transcriptProgress(false)
 		})
 		const unsubscribeText = this.api.onVoiceTranscript?.((text, dictation) => {
 			if (!this.current?.continuous || !this.current.listening || !text.trim()) return
@@ -66,7 +65,7 @@ export class ControlBarVoiceController {
 			this.callbacks.onTranscript(text.trim(), dictation)
 		})
 		return () => {
-			unsubscribePreview?.()
+			unsubscribeProgress?.()
 			unsubscribeText?.()
 			unsubscribe()
 			this.cancel()

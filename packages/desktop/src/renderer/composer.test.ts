@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs'
 import { type ComponentProps, createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
-import { computerUseSetup } from './composer-computer-use.js'
 import { Composer } from './composer.js'
 
 // Materialize portal content for these rendering/admission assertions. Native tests
@@ -74,81 +73,13 @@ function button(html: string, label: string): string {
 	return tag
 }
 
-it('offers a separate Computer Use window and leaves the current draft and send controls alone', () => {
-	const computerUse = { read: vi.fn(), openSettings: vi.fn(), open: vi.fn() }
-	const props = {
-		computerUse,
-		connected: true,
-		onSend: vi.fn(),
-		onQueue: vi.fn(),
-		onDraftChange: vi.fn(),
-	}
+it('keeps the draft and Send in the composer while Computer Use lives in navigation', () => {
 	const draft = 'Open Calculator\nKeep the other windows as they are.'
-	const initial = render({ ...props, draft })
-	expect(button(initial, 'Computer Use')).toContain('aria-haspopup="dialog"')
+	const initial = render({ connected: true, draft })
 	expect(initial).toContain(draft)
+	expect(initial).not.toContain('aria-label="Computer Use"')
 	expect(button(initial, 'Send message')).not.toMatch(/\bdisabled=/)
-	const empty = render({ ...props, draft: '' })
-	expect(empty).toContain('aria-label="Computer Use"')
-	expect(empty).not.toContain('aria-label="Send message"')
-	expect(computerUse.read).not.toHaveBeenCalled()
-	expect(computerUse.open).not.toHaveBeenCalled()
-	expect(props.onDraftChange).not.toHaveBeenCalled()
-	expect(props.onSend).not.toHaveBeenCalled()
-	expect(props.onQueue).not.toHaveBeenCalled()
-})
-
-it('keeps Computer Use on the desktop conversation and out of permission prompts', () => {
-	const props = {
-		computerUse: { read: vi.fn(), openSettings: vi.fn(), open: vi.fn() },
-		connected: true,
-	}
-	for (const html of [
-		render({ ...props, variant: 'pal' }),
-		render({ ...props, permissionEngine: 'codex-cli' }),
-		render({ ...props, surface: { value: 'cli', onChange: vi.fn(), disabled: false } }),
-		render({
-			...props,
-			permissions: [
-				{
-					id: 'permission',
-					projectId: 'p',
-					sessionId: 's',
-					calls: [
-						{ id: 'c', name: 'computer_use', input: { type: 'screenshot' }, isDestructive: false },
-					],
-				},
-			],
-		}),
-	])
-		expect(html).not.toContain('aria-label="Computer Use"')
-	for (const guard of [{ sending: true }, { toolsAvailable: false }, { draftDisabled: true }])
-		expect(button(render({ ...props, ...guard }), 'Computer Use')).toMatch(/\bdisabled=/)
-})
-
-it('opens the exact Settings row unless Computer Use is enabled in the current project', async () => {
-	const path = 'computerUse.enabled'
-	const target = 'cfg-computerUse-enabled'
-	const view = { file: '/config', descriptors: [] }
-	const read = vi
-		.fn()
-		.mockResolvedValueOnce({ ...view, settings: [] })
-		.mockResolvedValueOnce({ ...view, settings: [{ path, set: true, value: true }] })
-		.mockResolvedValueOnce({
-			...view,
-			settings: [{ path, set: true, value: true, layer: 'managed', effective: false }],
-		})
-		.mockResolvedValueOnce({
-			...view,
-			settings: [{ path, set: false, layer: 'project', effective: true }],
-		})
-		.mockRejectedValueOnce(new Error('offline'))
-	expect(await computerUseSetup(read, 'p')).toBe(target)
-	expect(read).toHaveBeenCalledWith('p')
-	expect(await computerUseSetup(read, 'p')).toBeUndefined()
-	expect(await computerUseSetup(read, 'p')).toBe(target)
-	expect(await computerUseSetup(read, 'p')).toBeUndefined()
-	expect(await computerUseSetup(read, 'p')).toBe(target)
+	expect(render({ connected: true, draft: '' })).not.toContain('aria-label="Send message"')
 })
 
 it('allows Pal model browsing before computer admission while Send remains disabled', () => {

@@ -36,6 +36,7 @@ export function NavigationRail({
 	onSettings,
 	update,
 	onOpenUpdates,
+	computerUse,
 }: {
 	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
 	onHome: () => void
@@ -52,6 +53,7 @@ export function NavigationRail({
 	update?: { state: UpdateState; onOpen: () => void; onCheck: () => void }
 	/** Opens Settings ▸ Updates, for programs that are behind. */
 	onOpenUpdates?: () => void
+	computerUse?: ReactNode
 }) {
 	const engines = useEngineUpdates()
 	const shortcuts = useCommandShortcuts()
@@ -99,9 +101,10 @@ export function NavigationRail({
 				)}
 			</div>
 			<div className="rail-spacer" />
-			{/* Programs' own pages stack above the foot's line; the foot holds only the Settings gear. */}
+			{/* The narrow rail stacks the actions that sit beside Settings in the sidebar. */}
 			<div className="rail-stack">
 				<ExtensionsRailButton />
+				{computerUse}
 			</div>
 			<div className="rail-foot">
 				<SettingsRailButton
@@ -246,6 +249,7 @@ export function SidebarFoot({
 	onSettings,
 	update,
 	onOpenUpdates,
+	computerUse,
 }: {
 	section: 'home' | 'spaces' | 'customize' | 'scheduled' | 'projects' | 'settings'
 	onHome?: () => void
@@ -253,6 +257,7 @@ export function SidebarFoot({
 	onSettings: () => void
 	update?: { state: UpdateState; onOpen: () => void; onCheck: () => void }
 	onOpenUpdates?: () => void
+	computerUse?: ReactNode
 }) {
 	const engines = useEngineUpdates()
 	const shortcuts = useCommandShortcuts()
@@ -263,7 +268,6 @@ export function SidebarFoot({
 					<HomeIcon />
 				</RailButton>
 			)}
-			<ExtensionsRailButton side="top" />
 			{onCustomize && (
 				<RailButton
 					control="customize"
@@ -284,12 +288,14 @@ export function SidebarFoot({
 				engines={engines?.state}
 				onOpenUpdates={onOpenUpdates}
 			/>
+			<ExtensionsRailButton side="top" />
+			{computerUse}
 		</nav>
 	)
 }
 
 /**
- * The Settings gear, the only button in the foot. A waiting update shows as a small accent dot on the gear
+ * A waiting update shows as a small accent dot on the Settings gear
  * (the app's own update first, then programs that are behind) and the gear then opens Settings ▸ Updates,
  * where the update is installed. The name and tooltip say so, and a polite live region announces it once.
  */

@@ -207,7 +207,7 @@ function SpeechModels({
 				</span>
 			</div>
 			<p className="library-note">
-				Models come from Hugging Face. Audio stays on this device.{' '}
+				{'Models come from Hugging Face. Audio stays on this device. '}
 				{group === 'stt'
 					? 'The selected chat provider receives the transcript when you send it.'
 					: 'Some voices also download a private Python runtime or packages.'}

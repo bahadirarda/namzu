@@ -26,6 +26,7 @@ function surface(
 		name,
 		style: {
 			visibility: 'visible',
+			opacity: '1',
 			borderTopLeftRadius: radius,
 			borderBottomLeftRadius: radius,
 		},
@@ -96,7 +97,7 @@ function setup() {
 		receiver.dispatchEvent(event)
 		return event
 	}
-	return { bar, api, stop, pointer, card, flush: () => frame() }
+	return { bar, api, stop, pointer, card, close, flush: () => frame() }
 }
 
 it('reports only painted surfaces, with a square dock edge and clipped, scrollable notes', () => {
@@ -169,4 +170,22 @@ it('releases an interrupted gesture on blur or teardown and removes listeners', 
 	pointer('pointerdown', target)
 	expect(api.dragStart).toHaveBeenCalledTimes(2)
 	expect(api.dragEnd).toHaveBeenCalledTimes(2)
+})
+
+it('keeps an invisible close button out of the mouse path until the bar is hovered or focused', () => {
+	const { api, bar, close, flush, stop } = setup()
+	for (const [event, opacity] of [
+		['pointerout', '0'],
+		['pointerover', '1'],
+		['pointerout', '0'],
+		['focusin', '1'],
+		['focusout', '0'],
+	] as const) {
+		close.style.opacity = opacity
+		bar.dispatchEvent(new Event(event))
+		flush()
+		const regions = api.hitRegions.mock.calls.at(-1)?.[0] as { x: number }[]
+		expect(regions.some((r) => r.x === 96)).toBe(opacity === '1')
+	}
+	stop()
 })

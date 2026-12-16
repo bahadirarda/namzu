@@ -936,6 +936,29 @@ describe('computer use on the fast model', () => {
 		}
 	})
 
+	it('restricts each explicit panel turn independently even after a device task', async () => {
+		const session = await open_({
+			ephemeral: true,
+			standaloneComputer: true,
+			onlyTools: ['computer_use', 'computer_task'],
+			readComputerModel: () => 'same',
+		})
+		for (const [text, onlyTools] of [
+			['Open Calculator', ['computer_use', 'computer_task']],
+			['Selam', []],
+			['What is on screen?', ['computer_use']],
+			['Thanks', []],
+		] as const) {
+			for await (const _ of session.send([{ role: 'user', content: text } as never], {
+				onlyTools,
+			})) {
+			}
+			expect(queryToolNames).toEqual(onlyTools.length ? ['computer_use'] : [])
+			if (!onlyTools.length) expect(querySystemPrompt).toContain('No device access')
+			if (onlyTools.length === 1) expect(querySystemPrompt).toContain('inspection only')
+		}
+	})
+
 	it.each([undefined, 'decision'])(
 		'asks the connected local service once per screen task with computerUse.model set to %s',
 		async (setting) => {

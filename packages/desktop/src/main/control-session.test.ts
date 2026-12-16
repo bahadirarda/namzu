@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { COMPUTER_USE_REQUEST } from '../shared/computer-protocol.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
@@ -39,7 +38,7 @@ describe('floating computer task', () => {
 			await expect(task.send(input)).rejects.toThrow('4,000')
 		expect(host.create).not.toHaveBeenCalled()
 		await task.send('  Calculate  ')
-		expect(host.send).toHaveBeenCalledWith('own', `${COMPUTER_USE_REQUEST}Calculate`)
+		expect(host.send).toHaveBeenCalledWith('own', 'Calculate')
 		await expect(task.send('again')).rejects.toThrow('already')
 		task.observe({ ...done, sessionId: 'another' })
 		expect(task.state).toEqual({ running: true })
@@ -49,7 +48,7 @@ describe('floating computer task', () => {
 		await task.send('Add one')
 		expect(task.state).toEqual({ running: true })
 		expect(host.create).toHaveBeenCalledTimes(1)
-		expect(host.send).toHaveBeenLastCalledWith('own', `${COMPUTER_USE_REQUEST}Add one`)
+		expect(host.send).toHaveBeenLastCalledWith('own', 'Add one')
 		task.close()
 		task.close()
 		expect(host.release).toHaveBeenCalledExactlyOnceWith('own')

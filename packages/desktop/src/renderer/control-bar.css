@@ -84,6 +84,12 @@
 	width: 22px;
 	height: 22px;
 }
+@media (hover: hover) {
+	.control-pill:not(:hover) .control-close:not(:focus-visible) {
+		opacity: 0;
+		pointer-events: none;
+	}
+}
 .control-close::before {
 	content: "";
 	position: absolute;
@@ -310,20 +316,6 @@
 	border-radius: var(--radius-pill);
 }
 
-.control-language {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	margin-block: 10px;
-}
-.control-language select {
-	max-width: 55%;
-	padding: 3px 6px;
-	color: #f6f6f7;
-	background: #333337;
-	border-radius: var(--settings-control-radius);
-}
 .control-bar[data-positionable]
 	:is(.control-mark, .control-pill, .control-pill textarea:placeholder-shown) {
 	cursor: grab;

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { ComputerUseLauncher } from './computer-use-launcher.js'
 import { NavigationRail, SidebarFoot } from './navigation-rail.js'
 
 const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
@@ -114,6 +115,64 @@ describe('the foot of the sidebar', () => {
 		const markup = foot()
 		expect(markup).toContain('aria-label="Main navigation"')
 		expect(labels(markup)).toEqual(['Main navigation', 'Settings'])
+	})
+
+	it('puts Computer Use after the Settings gear and its update dot in the open footer', () => {
+		const markup = foot({
+			computerUse: createElement(ComputerUseLauncher, {
+				projectId: 'p',
+				side: 'top',
+				disabled: false,
+				control: {
+					read: async () => ({ file: '', descriptors: [], settings: [] }),
+					openSettings() {},
+					open() {},
+				},
+			}),
+			update: {
+				state: { status: 'ready', version: '2.0.0' },
+				onOpen: () => {},
+				onCheck: () => {},
+			},
+			onOpenUpdates: () => {},
+		})
+		expect(labels(markup)).toEqual([
+			'Main navigation',
+			'Settings. Update ready. Restart Namzu to install version 2.0.0',
+			'Computer Use',
+		])
+		expect(markup).toContain('data-update')
+		expect(markup).toContain('fill-rule="evenodd"')
+		expect(rule(read('./navigation-rail.css'), '.sidebar-foot > .computer-use-launcher')).toContain(
+			'margin-inline-start: auto',
+		)
+	})
+
+	it('keeps a focusable launcher position in the collapsed rail and honors disabled state', () => {
+		const markup = renderToStaticMarkup(
+			createElement(NavigationRail, {
+				section: 'home',
+				onHome() {},
+				onSettings() {},
+				computerUse: createElement(ComputerUseLauncher, {
+					projectId: 'p',
+					side: 'right',
+					disabled: true,
+					control: {
+						read: async () => ({ file: '', descriptors: [], settings: [] }),
+						openSettings() {},
+						open() {},
+					},
+				}),
+			}),
+		)
+		const launcher = markup.match(/<button[^>]*data-frame-control="computer-use"[^>]*>/)?.[0]
+		expect(launcher).toContain('aria-label="Computer Use"')
+		expect(launcher).toContain('aria-haspopup="dialog"')
+		expect(launcher).toContain('disabled=""')
+		expect(markup.indexOf('aria-label="Computer Use"')).toBeLessThan(
+			markup.indexOf('aria-label="Settings"'),
+		)
 	})
 
 	it('offers no second Home where the sidebar has a New conversation row', () => {

@@ -21,8 +21,17 @@ export function planLanguage(value: unknown): PlanLanguage {
 		? (value as PlanLanguage)
 		: 'auto'
 }
-export function preferredLanguage(tags: readonly string[]): PlanLanguage {
-	// Prefer Turkish for Turkish-language users whose macOS interface is in English.
-	if (tags.some((tag) => /^tr(?:-|$)/iu.test(tag))) return 'tr'
-	return 'auto'
+// Send a fixed language hint, never the device's regional settings or locale strings.
+export function preferredLanguage(tags: readonly string[], region = ''): PlanLanguage {
+	const primary = tags[0]?.split(/[-_]/u)[0]?.toLowerCase()
+	if (
+		primary === 'tr' ||
+		((!primary || primary === 'en') &&
+			(region.toUpperCase() === 'TR' ||
+				tags.some((tag) => /^(?:tr(?:[-_]|$)|en[-_]TR$)/iu.test(tag))))
+	)
+		return 'tr'
+	// An English interface alone is a poor predictor of the spoken language.
+	if (!primary || primary === 'en') return 'auto'
+	return planLanguage(primary)
 }

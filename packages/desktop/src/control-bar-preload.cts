@@ -24,7 +24,7 @@ const panel: ControlBarApi = {
 	settings: () => ipcRenderer.send('control-bar:settings'),
 	planVoiceStart: (offer, confirmed, language) =>
 		call('plan-voice-start', offer, confirmed, language),
-	onPlanPreview: (listener) => listen('control-bar:plan-preview', listener),
+	onPlanProgress: (listener) => listen('control-bar:plan-progress', listener),
 	voiceStart: (continuous) => call('voice-start', continuous === true),
 	voiceAudio: (samples) => call('voice-audio', samples),
 	voiceStop: () => call('voice-stop'),

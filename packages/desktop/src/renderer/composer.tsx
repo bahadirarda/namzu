@@ -30,7 +30,6 @@ import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
 import { caretPoint, copyBoxText } from './composer-caret.js'
-import { ComposerComputerUse, type ComposerComputerUseControl } from './composer-computer-use.js'
 import { ComposerHandoff } from './composer-handoff.js'
 import {
 	type HistoryWalk,
@@ -239,7 +238,6 @@ export function Composer({
 	pluginsLoading,
 	onOpenPlugins,
 	onSetPluginEnabled,
-	computerUse,
 	speechControl,
 	speechStatus,
 	surface,
@@ -256,7 +254,6 @@ export function Composer({
 	loadProjectFiles?: (projectId: string) => Promise<{ paths: string[]; truncated: boolean }>
 	/** The plus menu's tool server list; absent where the project has none to show. */
 	toolServers?: AddMenuToolServers
-	computerUse?: ComposerComputerUseControl
 	speechControl?: ReactNode
 	/** Voice lines (the one-time agreement, "Listening…", what just happened), drawn right above the box. */
 	speechStatus?: ReactNode
@@ -456,10 +453,6 @@ export function Composer({
 	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
 	const onDraftChange = (text: string) => saveDraft(formatReferenceDraft(text, references))
 	const cliMode = !compact && surface?.value === 'cli'
-	const computerControl =
-		!compact && !cliMode && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
-			? computerUse
-			: undefined
 	const hasPrompt = storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Only then does the box show its send control.
@@ -1610,14 +1603,6 @@ export function Composer({
 													Hold this message and send it when the current reply is done · Tab
 												</TooltipPopup>
 											</Tooltip>
-										)}
-										{computerControl && !waiting && !noProvider && (
-											<ComposerComputerUse
-												key={permissionScope ?? sessionId ?? projectId}
-												control={computerControl}
-												projectId={projectId}
-												disabled={sending || approvalDisabled}
-											/>
 										)}
 										{!waiting && speechControl}
 										{running && (

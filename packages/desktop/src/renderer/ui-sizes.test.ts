@@ -107,6 +107,11 @@ describe('icon sizes in bars', () => {
 			selector: /mark/,
 			reason: 'A Pal is a drawn character, 16 wide and 18 high, not a glyph.',
 		},
+		{
+			file: 'navigation-rail.css',
+			selector: /^\.rail-button\.computer-use-launcher > svg:not\(\.animate-spin\)$/,
+			reason: 'The filled Computer Use launcher is 24 px inside a 32 px control.',
+		},
 	]
 
 	it('finds the declarations it checks', () => {

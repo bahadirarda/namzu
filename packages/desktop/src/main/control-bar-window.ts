@@ -4,6 +4,7 @@ import {
 	BrowserWindow,
 	type IpcMainEvent,
 	type IpcMainInvokeEvent,
+	app,
 	ipcMain,
 	screen,
 	session,
@@ -12,10 +13,12 @@ import {
 import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
-import { planLanguage } from '../shared/plan-voice-language.js'
+import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { ControlBarPosition } from './control-bar-position.js'
 import { ControlBarVoice } from './control-bar-voice.js'
+import { controlDrawing } from './control-drawing.js'
+import { ControlInk } from './control-ink.js'
 import { ControlSession } from './control-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
@@ -59,6 +62,7 @@ interface Panel {
 export class ControlBar {
 	private panel?: Panel
 	private sequence = 0
+	private readonly ink = new ControlInk()
 	private readonly url: string
 
 	constructor(private readonly options: ControlOptions) {
@@ -102,11 +106,31 @@ export class ControlBar {
 			}
 			if (!p.window.isVisible() || (p.voice.active && !p.voice.continuous))
 				throw new ExpectedHostAnswer('Finish speaking before sending your task.')
+			if (
+				typeof text === 'string' &&
+				text.trim() &&
+				text.length <= 4000 &&
+				!p.session.state.running
+			) {
+				const marks = controlDrawing(text)
+				this.ink.clear()
+				if (marks) {
+					if (marks.length) this.ink.show(screen.getDisplayMatching(p.window.getBounds()), marks)
+					return
+				}
+			}
 			return p.session.send(text)
 		})
 		call('answer', (p, id, choice) => p.session.answer(id, choice))
 		call('plan-voice-start', (p, sdp, confirmed, language) =>
-			this.connectPlan(p, sdp, confirmed, planLanguage(language)),
+			this.connectPlan(
+				p,
+				sdp,
+				confirmed,
+				planLanguage(language) === 'auto'
+					? preferredLanguage(app.getPreferredSystemLanguages(), app.getLocaleCountryCode())
+					: planLanguage(language),
+			),
 		)
 		call('voice-start', (p, continuous) => {
 			if (p.plan) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
@@ -194,8 +218,8 @@ export class ControlBar {
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
 		this.cancelVoice(p)
 		const input = new PlanVoiceInput(
-			(text) => {
-				if (!p.window.isDestroyed()) p.window.webContents.send('control-bar:plan-preview', text)
+			() => {
+				if (!p.window.isDestroyed()) p.window.webContents.send('control-bar:plan-progress')
 			},
 			(text, review) => this.transcript(p, text, review),
 			language,
@@ -421,13 +445,17 @@ export class ControlBar {
 			owner.removeListener('closed', ownerClosed)
 			screen.removeListener('display-metrics-changed', updatePosition)
 			screen.removeListener('display-removed', updatePosition)
-			if (this.panel === panel) this.panel = undefined
+			if (this.panel === panel) {
+				this.panel = undefined
+				this.ink.clear()
+			}
 			task.close()
 			this.cancelVoice(panel)
 		})
 		win.on('show', () => panel.position.show())
 		win.on('hide', () => {
 			panel.position.hide()
+			this.ink.clear()
 			if (this.panel === panel) this.interruptVoice()
 		})
 		win.webContents.once('render-process-gone', ownerClosed)
@@ -454,6 +482,7 @@ export class ControlBar {
 	stop(id?: string) {
 		const p = this.panel
 		if (!p || (id !== undefined && id !== p.session.id)) return false
+		this.ink.clear()
 		this.interruptVoice()
 		p.session.stop()
 		return true
@@ -470,6 +499,7 @@ export class ControlBar {
 	close() {
 		const p = this.panel
 		this.panel = undefined
+		this.ink.clear()
 		if (!p) return
 		this.cancelVoice(p)
 		p.session.close()

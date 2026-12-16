@@ -1,4 +1,3 @@
-import { COMPUTER_USE_REQUEST } from '../shared/computer-protocol.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
@@ -72,7 +71,7 @@ export class ControlSession {
 				}
 				this.session = id
 			}
-			await this.host.send(this.session, COMPUTER_USE_REQUEST + input.trim())
+			await this.host.send(this.session, input.trim())
 		} catch (error) {
 			if (epoch !== this.epoch) return
 			const message =

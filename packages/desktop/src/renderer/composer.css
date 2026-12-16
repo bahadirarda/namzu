@@ -353,11 +353,6 @@
 	min-width: 0;
 	gap: 8px;
 }
-.normal-composer-shell .composer-computer-use {
-	width: 28px;
-	height: 28px;
-	border-radius: 50%;
-}
 .composer-selected-model {
 	display: flex;
 	min-width: 0;

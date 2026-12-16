@@ -91,6 +91,7 @@ import { messageTimeNote, previousSentAt } from '../context/message-time.js'
 import { DESKTOP_CONTRACT } from '../desktop-contract.js'
 import { accountForProvider } from '../integrations/accounts/binding.js'
 import { activeProductName } from '../integrations/brand/active.js'
+import { panelTools } from '../integrations/computer-use/panel-intent.js'
 import {
 	inspectStoredCodexCredential,
 	inspectStoredSubscriptionCredential,
@@ -2569,7 +2570,7 @@ export function createCliAcpRuntime(
 					// The configuration's per-turn choices: hypermode, refusal fallback.
 					...record.turnOptions,
 					...(standalone
-						? { onlyTools: COMPUTER_SESSION_TOOLS, permissionMode: 'prompt' as const }
+						? { onlyTools: panelTools(prompt), permissionMode: 'prompt' as const }
 						: {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.

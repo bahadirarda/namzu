@@ -129,6 +129,7 @@ import { ComputerInputQueue, computerInputOwnerMatches } from './computer-input-
 import { ComputerKeyboardOwners } from './computer-keyboard-owner.js'
 import { createComputerReadScheduler } from './computer-read-pace.js'
 import { ComputerUseDecisionOfferCard } from './computer-use-decision-offer-card.js'
+import { ComputerUseLauncher } from './computer-use-launcher.js'
 import { computerWorkspaceIds } from './computer-workspace-toolbar.js'
 import { ConfirmRemovalDialog } from './confirm-removal-dialog.js'
 import type { ContextPanelSource } from './context-panel.js'
@@ -7009,6 +7010,50 @@ export function App({
 	// While the sidebar is open its foot holds the rail's controls, and the rail is drawn only when the
 	// sidebar is collapsed (or an overlay, in a narrow window). A control with the focus moves with it.
 	const railDrawn = mobile || sideCollapsed
+	const composerDraftDisabled =
+		loading ||
+		restoringTabs ||
+		replacingTabs ||
+		frozen ||
+		Boolean(group.activeTabId && group.activeTabId !== sessionId)
+	const composerConnected =
+		project?.status === 'ready' &&
+		// A reply that stopped on a provider failure does not hold the conversation: sending
+		// closes it and runs on the model selected now.
+		(thread.retryClosable ||
+			(!thread.retry && !thread.retryNotice && thread.reason !== 'paused')) &&
+		palCanChat &&
+		providerReady &&
+		attached.loaded &&
+		project.trusted &&
+		!savedSettings.loading &&
+		!harnessBusy &&
+		!loading &&
+		!restoringTabs
+	const computerUseLauncher =
+		project &&
+		api.configSettings &&
+		api.openControlBar &&
+		!palConversation &&
+		!externalHarness &&
+		!cliSurface &&
+		thread.permissions.length === 0 &&
+		(!providerReady || usableProviders(activeProviders).length > 0) ? (
+			<ComputerUseLauncher
+				key={draftOwner}
+				projectId={project.id}
+				side={railDrawn ? 'right' : 'top'}
+				disabled={!composerConnected || composerDraftDisabled || !!sending[draftOwner]}
+				control={{
+					read: api.configSettings,
+					openSettings: (id) => openSettings('capabilities', id),
+					open: () =>
+						void act(
+							() => api.openControlBar?.(project.id, sessionId || undefined) ?? Promise.resolve(),
+						),
+				}}
+			/>
+		) : undefined
 	const frameFocus = useRef<string | null>(null)
 	useEffect(() => {
 		const track = (event: FocusEvent) => {
@@ -10028,6 +10073,7 @@ export function App({
 								onSettings={() => openSettings()}
 								update={update}
 								onOpenUpdates={() => openSettings('desktop', 'version')}
+								computerUse={computerUseLauncher}
 							/>
 						)}
 						<Sidebar
@@ -10037,6 +10083,7 @@ export function App({
 									onSettings={() => openSettings()}
 									update={update}
 									onOpenUpdates={() => openSettings('desktop', 'version')}
+									computerUse={railDrawn ? undefined : computerUseLauncher}
 								/>
 							}
 							newActive={newScreenIsOpen}
@@ -11139,13 +11186,7 @@ export function App({
 								blockedNotice={
 									pal?.paused ? `${pal.name} is paused. Resume ${pal.name} to chat.` : undefined
 								}
-								draftDisabled={
-									loading ||
-									restoringTabs ||
-									replacingTabs ||
-									frozen ||
-									Boolean(group.activeTabId && group.activeTabId !== sessionId)
-								}
+								draftDisabled={composerDraftDisabled}
 								inputRef={input}
 								permissions={thread.permissions}
 								palNames={palNames}
@@ -11274,21 +11315,7 @@ export function App({
 									!loading &&
 									!restoringTabs
 								}
-								connected={
-									project.status === 'ready' &&
-									// A reply that stopped on a provider failure does not hold the conversation: sending
-									// closes it and runs on the model selected now.
-									(thread.retryClosable ||
-										(!thread.retry && !thread.retryNotice && thread.reason !== 'paused')) &&
-									palCanChat &&
-									providerReady &&
-									attached.loaded &&
-									project.trusted &&
-									!savedSettings.loading &&
-									!harnessBusy &&
-									!loading &&
-									!restoringTabs
-								}
+								connected={composerConnected}
 								providersLoading={!providerReady}
 								onOpenModelSettings={() => openSettings('models', 'models')}
 								catalogueReady={
@@ -11406,20 +11433,6 @@ export function App({
 								pluginsLoading={pluginStates[pluginsKey]?.loading ?? false}
 								onOpenPlugins={() => void loadPlugins()}
 								onSetPluginEnabled={setPluginEnabled}
-								computerUse={
-									api.configSettings && api.openControlBar
-										? {
-												read: api.configSettings,
-												openSettings: (id) => openSettings('capabilities', id),
-												open: () =>
-													void act(
-														() =>
-															api.openControlBar?.(project.id, sessionId || undefined) ??
-															Promise.resolve(),
-													),
-											}
-										: undefined
-								}
 								speechControl={
 									<VoiceMicButton
 										voice={voice}

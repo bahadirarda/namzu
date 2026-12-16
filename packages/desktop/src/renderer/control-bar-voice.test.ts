@@ -41,7 +41,7 @@ function setup(continuous = false) {
 	const unsubscribe = vi.fn()
 	const api = {
 		planVoiceStart: vi.fn(async () => 'answer'),
-		onPlanPreview: vi.fn((_listener: (text: string) => void) => vi.fn()),
+		onPlanProgress: vi.fn((_listener: () => void) => vi.fn()),
 		voiceStart: vi.fn(async () => {}),
 		voiceAudio: vi.fn(async (_samples: Float32Array) => {}),
 		voiceStop: vi.fn(async () => ' pencereyi aç '),
@@ -223,18 +223,17 @@ it('uses host transcript progress only for the active remote peer and drops late
 		.mockImplementation(() => {})
 	try {
 		const { voice, api, callbacks, disconnect } = setup(true)
-		const preview = api.onPlanPreview.mock.calls[0]?.[0]
+		const preview = api.onPlanProgress.mock.calls[0]?.[0]
 		const final = api.onVoiceTranscript.mock.calls[0]?.[0]
 		await voice.toggle(true)
-		preview?.('mer')
-		preview?.('')
+		preview?.()
 		expect(progress).toHaveBeenCalledExactlyOnceWith(false)
 		expect(callbacks.onTranscript).not.toHaveBeenCalled()
 		final?.('merhaba', 7)
 		expect(progress).toHaveBeenLastCalledWith(true)
 		expect(callbacks.onTranscript).toHaveBeenCalledExactlyOnceWith('merhaba', 7)
 		voice.cancel()
-		preview?.('late')
+		preview?.()
 		final?.('late', 8)
 		expect(progress).toHaveBeenCalledTimes(2)
 		expect(callbacks.onTranscript).toHaveBeenCalledOnce()

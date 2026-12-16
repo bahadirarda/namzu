@@ -1,13 +1,13 @@
 /** The app server owns realtime. Only its completed user speech can become a task.
- * Partial words are presentation only. Any overlap with a running task requires review.
+ * Partial words stay out of the UI. Any overlap with a running task blocks auto-send.
  */
 export class PlanVoiceInput {
-	private pending = ''
+	private pending = false
 	private lastFinal = ''
 	private review = false
 	private busy = false
 	constructor(
-		private readonly preview: (text: string) => void,
+		private readonly progress: () => void,
 		private readonly finish: (text: string, review: boolean) => void,
 		private readonly language = 'auto',
 	) {}
@@ -18,9 +18,10 @@ export class PlanVoiceInput {
 	receive(method: string, params: Record<string, unknown>) {
 		if (params.role !== 'user') return
 		if (method === 'thread/realtime/transcript/delta' && typeof params.delta === 'string') {
-			this.pending = (this.pending + params.delta).slice(-4000)
+			if (!params.delta) return
+			this.pending = true
 			if (this.busy) this.review = true
-			this.preview(this.pending)
+			this.progress()
 		}
 		if (method !== 'thread/realtime/transcript/done' || typeof params.text !== 'string') return
 		const text = params.text.trim()
@@ -31,9 +32,8 @@ export class PlanVoiceInput {
 		const review =
 			this.review || this.busy || wrongScript || (!this.pending && text === this.lastFinal)
 		if (text) this.lastFinal = text
-		this.pending = ''
+		this.pending = false
 		this.review = false
-		this.preview('')
 		if (text && text.length <= 4000) this.finish(text, review)
 	}
 }

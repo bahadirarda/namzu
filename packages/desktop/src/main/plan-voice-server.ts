@@ -18,8 +18,8 @@ function transcriptionPrompt(value: unknown) {
 		language === 'auto'
 			? 'Use the language spoken.'
 			: language === 'tr'
-				? 'The speaker is speaking Turkish (Türkçe, tr-TR). Transcribe in the Turkish Latin alphabet, preserving Turkish letters.'
-				: `The user speaks ${planLanguages[language]}. Preserve that language and its native script.`
+				? 'Expect conversational Turkish (Türkçe, tr-TR), including informal speech and English app names. Use Turkish Latin letters ç, ğ, ı, İ, ö, ş, ü for Turkish. Preserve names and numbers. If the speaker clearly switches languages, follow them.'
+				: `Expect ${planLanguages[language]}. Follow the language actually spoken, including when it changes.`
 	return `${hint} You are a dictation input. Transcribe speech verbatim. Do not translate, answer, delegate, act or use tools. Keep silence silent.`
 }
 const PAID_PLANS = new Set([

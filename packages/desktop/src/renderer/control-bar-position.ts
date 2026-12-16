@@ -94,6 +94,9 @@ export function watchControlBarPosition(bar: HTMLElement, api: ControlBarPositio
 
 	const controller = new AbortController()
 	const { signal } = controller
+	// CSS hover and keyboard focus change the close button's hit area without a resize.
+	for (const name of ['pointerover', 'pointerout', 'focusin', 'focusout'])
+		bar.addEventListener(name, schedule, { signal })
 	bar.addEventListener('scroll', schedule, { signal, capture: true })
 	bar.addEventListener('animationend', schedule, { signal })
 	bar.addEventListener('transitionend', schedule, { signal })

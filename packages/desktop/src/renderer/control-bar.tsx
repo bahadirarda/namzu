@@ -2,7 +2,6 @@ import { MicOff } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
-import { planLanguage, planLanguages, preferredLanguage } from '../shared/plan-voice-language.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import { useControlBarVoice } from './control-bar-voice.js'
 import { ArrowUpIcon, ChevronDownIcon, ChevronUpIcon, MicrophoneIcon, XIcon } from './icons.js'
@@ -126,22 +125,23 @@ function ControlBar({ api }: { api: ControlBarApi }) {
 export function ControlBarView({ api, state }: { api: ControlBarApi; state?: ControlBarState }) {
 	const bar = useRef<HTMLElement>(null)
 	useControlBarPosition(bar, api)
-	const [language, setLanguage] = useState(() =>
-		preferredLanguage(typeof navigator === 'undefined' ? [] : (navigator.languages ?? [])),
-	)
 	const input = useRef<HTMLTextAreaElement>(null)
 	const [draft, setDraft] = useState('')
 	const [chooseVoice, setChooseVoice] = useState(false)
 	const [source, setSource] = useState<'plan' | 'local'>()
-	const [preview, setPreview] = useState('')
 	const [sending, setSending] = useState(false)
-	const [issue, setIssue] = useState<{ message: string; setup?: boolean; sendFailed?: boolean }>()
+	const [issue, setIssue] = useState<{
+		message: string
+		setup?: boolean
+		sendFailed?: boolean
+		repeat?: number
+	}>()
 	const busy = !!(state?.running || state?.approval)
 	const continuous = state?.continuous === true
 	const available = !!state && !busy && !sending
 	const inFlight = useRef(false)
-	const [followUp, setFollowUp] = useState(false)
-	const send = async (request: string, dictation?: number) => {
+	const repeat = useRef(0)
+	const send = async (request: string, voiceRequest?: { dictation?: number }) => {
 		const text = request.trim()
 		if (!available || !text || inFlight.current) return
 		if (text.length > limit) {
@@ -150,13 +150,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		}
 		setIssue(undefined)
 		inFlight.current = true
-		setFollowUp(false)
 		setSending(true)
 		try {
-			await api.send(text, dictation)
-			setDraft((value) => (value.trim() === text ? '' : value))
+			await api.send(text, voiceRequest?.dictation)
+			if (!voiceRequest) setDraft((value) => (value.trim() === text ? '' : value))
 		} catch {
-			setDraft(text)
 			setIssue({ message: 'Couldn’t send the request. Try again.', sendFailed: true })
 		} finally {
 			inFlight.current = false
@@ -168,38 +166,31 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		continuous,
 		onTranscript: (text, dictation) => {
 			if (document.hidden) return
-			if (available && !draft.trim() && !inFlight.current && (!continuous || (dictation ?? 0) > 0))
-				void send(text, dictation)
-			else if (continuous) {
-				// A late utterance cannot consent or silently replace the current task.
-				setFollowUp(true)
-				setDraft((value) => [value, text].filter(Boolean).join(' ').slice(0, limit))
+			// A zero token means speech overlapped another task or could not be trusted.
+			// Never put microphone text in the editor, including after a failed send.
+			const allowed = continuous
+				? typeof dictation === 'number' && Number.isSafeInteger(dictation) && dictation > 0
+				: dictation === undefined
+			if (!allowed || !available || draft || inFlight.current) {
+				setIssue({ message: 'Could you repeat that?', repeat: ++repeat.current })
+				return
 			}
+			void send(text, { dictation })
 		},
 		onError: (message, setup) => {
 			setSource(undefined)
-			setPreview('')
 			setIssue({ message, setup })
 		},
 	})
 	const dictating = voice.phase !== 'off'
-	const reviewing = followUp && !!draft && continuous
-	const canType = available && (!dictating || reviewing) && !chooseVoice
+	const canType = available && !dictating && !chooseVoice
 	const liveChoice = continuous && !!api.planVoiceStart
 	const startVoice = (mode: 'plan' | 'local') => {
-		setPreview('')
 		setIssue(undefined)
 		setSource(mode)
 		setChooseVoice(false)
-		void voice.toggle(mode === 'plan', language)
+		void voice.toggle(mode === 'plan', 'auto')
 	}
-	useEffect(() => {
-		if (!dictating || source !== 'plan') {
-			setPreview('')
-			return
-		}
-		return api.onPlanPreview?.(setPreview)
-	}, [dictating, source, api])
 	useEffect(() => {
 		if (!continuous) {
 			setChooseVoice(false)
@@ -284,7 +275,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			title={mic}
 			className="control-action control-mic"
 			data-active={dictating}
-			disabled={!state || sending || (followUp && !!draft && !dictating)}
+			disabled={!state || sending}
 			onClick={() => {
 				setIssue(undefined)
 				if (dictating) {
@@ -356,7 +347,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				>
 					<XIcon className="size-4" aria-hidden="true" />
 				</button>
-				{status && !(available && reviewing) && (
+				{status && (
 					<output className="control-status" data-listening={voice.phase === 'listening'}>
 						<span>
 							{busy && state?.app ? `${state.app} · ` : ''}
@@ -367,7 +358,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				<textarea
 					ref={input}
 					rows={1}
-					hidden={!!status && !(available && reviewing)}
+					hidden={!!status}
 					disabled={!canType}
 					aria-label="Control computer"
 					placeholder="Control computer"
@@ -375,7 +366,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					value={draft}
 					onChange={(event) => {
 						setDraft(event.target.value)
-						if (!event.target.value) setFollowUp(false)
 						setIssue(undefined)
 					}}
 					onKeyDown={(event) => {
@@ -384,7 +374,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						if (canSend) void send(draft)
 					}}
 				/>
-				{((busy && continuous) || (canSend && dictating)) && microphone}
+				{busy && continuous && microphone}
 				{busy ? (
 					<button
 						type="button"
@@ -416,18 +406,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				{chooseVoice && (
 					<section className="control-note" aria-label="Voice input source">
 						<h2>Choose voice input</h2>
-						<label className="control-language">
-							Subscription language
-							<select value={language} onChange={(e) => setLanguage(planLanguage(e.target.value))}>
-								{Object.entries(planLanguages).map(([code, label]) => (
-									<option key={code} value={code}>
-										{label}
-									</option>
-								))}
-							</select>
-						</label>
 						<p>
-							Subscription sends audio to ChatGPT Realtime through Codex. On this device uses a
+							{'Subscription sends audio to ChatGPT Realtime through Codex.'} On this device uses a
 							downloaded model. Both send the finished request to your task model after a pause.
 						</p>
 						<div className="control-choices">
@@ -443,15 +423,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</div>
 					</section>
 				)}
-				{dictating && preview && (
-					<TemporaryControlNote key={preview} label="Speech preview" durationMs={4500}>
-						<section className="control-note">
-							<p className="control-reply" data-folded="true">
-								{preview}
-							</p>
-						</section>
-					</TemporaryControlNote>
-				)}
 				{!dictating && !chooseVoice && liveChoice && source && !busy && !draft && (
 					<div className="control-source">
 						<button type="button" onClick={() => setChooseVoice(true)}>
@@ -459,16 +430,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</button>
 					</div>
 				)}
-				{followUp && draft && (
-					<section className="control-note">
-						{dictating ? 'Listening. ' : ''}Review your follow-up before sending.
-					</section>
-				)}
 				{state?.approval && (
 					<ControlBarApproval key={state.approval.id} approval={state.approval} api={api} />
 				)}
 				{message && (
-					<TemporaryControlNote key={message} label="Notice" durationMs={12000}>
+					<TemporaryControlNote
+						key={issue?.repeat ?? message}
+						label="Notice"
+						durationMs={issue?.repeat ? 3200 : 12000}
+					>
 						<section className="control-note">
 							<p role="alert">{message}</p>
 							{issue?.setup && (
@@ -485,7 +455,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						label="Task result"
 						durationMs={Math.min(16000, Math.max(5500, state.result.length * 75))}
 					>
-						<div hidden={!!preview || chooseVoice || !!draft}>
+						<div hidden={chooseVoice || !!draft}>
 							<ControlBarReply text={state.result} />
 						</div>
 					</TemporaryControlNote>
