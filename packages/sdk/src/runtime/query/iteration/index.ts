@@ -1428,6 +1428,7 @@ export class IterationOrchestrator {
 							: reasoningCapChars(turnConfig.reasoning, stepEffort),
 						// Not on a step that forces the final answer: no call survives it.
 						this.streamingStartsFor(forceFinalize || llmTools.length === 0),
+						forceFinalize ? undefined : turnConfig.computerCommandPrefix,
 					)
 					stepResponse = response
 					this.cappedStreak = reasoningCapped ? this.cappedStreak + 1 : 0

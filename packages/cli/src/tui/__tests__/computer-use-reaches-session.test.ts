@@ -200,6 +200,7 @@ let queryToolNames: readonly string[] = []
 let queryTools: readonly LLMToolSchema[] = []
 let enforcedToolNames: readonly string[] = []
 let queriedModel: string | undefined
+let queriedCommandPrefix: string | undefined
 let querySystemPrompt = ''
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
@@ -216,9 +217,10 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 		query: (params: {
 			toolsets: readonly Toolset[]
 			systemPrompt?: string
-			turnConfig: { model: string }
+			turnConfig: { model: string; computerCommandPrefix?: string }
 		}) => {
 			queriedModel = params.turnConfig.model
+			queriedCommandPrefix = params.turnConfig.computerCommandPrefix
 			querySystemPrompt = params.systemPrompt ?? ''
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
 			queryTools = manager.toLLMTools()
@@ -975,6 +977,8 @@ describe('computer use on the fast model', () => {
 				open.push(session)
 				await turn(session)
 				expect(queriedModel).toBe('large')
+				expect(queriedCommandPrefix).toMatch(/^@cu-[0-9a-f]{12}$/)
+				expect(querySystemPrompt).toContain(`${queriedCommandPrefix} windows\n.`)
 				expect(queryToolNames).toEqual(['computer_use'])
 				for await (const _ of session.send([
 					{ role: 'user', content: 'Hesap Makinesi’nde 137 × 29 hesapla' },
@@ -982,6 +986,8 @@ describe('computer use on the fast model', () => {
 					// Drain the second request into the same query boundary.
 				}
 				expect(queriedModel).toBe('panel-actions')
+				expect(queriedCommandPrefix).toBeUndefined()
+				expect(querySystemPrompt).not.toContain('@cu-')
 				expect(queryToolNames).toEqual(['computer_use'])
 				// A failed effort lookup does not delay either request with a retry.
 				expect(listModels).toHaveBeenCalledTimes(1)
@@ -1043,6 +1049,10 @@ describe('computer use on the fast model', () => {
 			})) {
 			}
 			expect(queryToolNames).toEqual(onlyTools.length ? ['computer_use'] : [])
+			if (onlyTools.length < 2) {
+				expect(queriedCommandPrefix).toBeUndefined()
+				expect(querySystemPrompt).not.toContain('@cu-')
+			}
 			if (!onlyTools.length) {
 				expect(querySystemPrompt).toContain(
 					'Do not use tools or make claims about missing permissions',

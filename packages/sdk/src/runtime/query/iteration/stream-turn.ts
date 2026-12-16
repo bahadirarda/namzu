@@ -1,4 +1,5 @@
 import { type Span, SpanStatusCode } from '@opentelemetry/api'
+import { estimateMessagesTokens } from '../../../compaction/token-estimate.js'
 import {
 	assertHostedWebSearchSupported,
 	assertNativeStructuredOutputSupported,
@@ -50,6 +51,7 @@ import type { Logger } from '../../../utils/logger.js'
 import type { EmitEvent } from '../events.js'
 import type { RequestImageIdentity } from '../request-rich-content.js'
 import type { StreamingStarts } from '../streaming-starts.js'
+import { computerLineReader } from './computer-line.js'
 import {
 	type TextOnlyModelRecovery,
 	streamWithProviderRejectedImageRecovery,
@@ -268,6 +270,7 @@ export async function* streamProviderTurn(
 	reasoningCapChars?: number,
 	/** Starts the calls that need no question as their blocks close; see `ToolExecutor.beginStreamingStarts`. */
 	starts?: StreamingStarts,
+	computerCommandPrefix?: string,
 ): AsyncGenerator<SessionEvent, StreamingTurnResult> {
 	assertNativeStructuredOutputSupported(provider, params)
 	assertHostedWebSearchSupported(provider, params)
@@ -378,11 +381,16 @@ export async function* streamProviderTurn(
 	// The step's own stop: aborting it ends the request without being a caller's
 	// Stop, so the turn is not cancelled by it.
 	const stepStop = new AbortController()
+	const readLine = () =>
+		computerLineReader(params, forceFinalize ? undefined : computerCommandPrefix)
+	let commandLine = readLine()
+	let committedChars: number | undefined
 	let reasoningCapped = false
 	let reasoningStreamed = 0
 	const streamParams = {
 		...params,
-		...(reasoningCapChars !== undefined
+		...(commandLine ? { parallelToolCalls: false } : {}),
+		...(reasoningCapChars !== undefined || commandLine
 			? {
 					signal: params.signal
 						? AbortSignal.any([params.signal, stepStop.signal])
@@ -440,6 +448,7 @@ export async function* streamProviderTurn(
 	 */
 	const discardAttempt = () => {
 		starts?.discard('restart')
+		commandLine = readLine()
 		toolBuckets.clear()
 		toolIndexer = new ToolCallIndexer()
 		framingViolated = false
@@ -472,7 +481,7 @@ export async function* streamProviderTurn(
 			if (aborted) next.catch(() => {})
 			const res = await (aborted ? Promise.race([next, aborted]) : next)
 			if (res.done) break
-			const chunk = res.value
+			let chunk = res.value
 
 			// A backoff notice from the retry decorator, not output. Emitted
 			// and drained here because this is the only moment the consumer
@@ -528,6 +537,24 @@ export async function* streamProviderTurn(
 			if (chunk.error) {
 				streamError = chunk.error
 				break
+			}
+			if (commandLine) {
+				const decoded = commandLine(chunk)
+				if (decoded === 'wait') {
+					if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+					continue
+				}
+				if (decoded === 'invalid') {
+					framingViolated = true
+					stepStop.abort(new StepStopped())
+					throw new Error('Incomplete or invalid computer command. No action was sent.')
+				}
+				if (decoded.committedChars !== undefined) {
+					signal?.throwIfAborted()
+					committedChars = streamedLength + decoded.committedChars
+					if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+				}
+				chunk = decoded.chunk
 			}
 			if (!id && chunk.id) id = chunk.id
 			if (chunk.replayState !== undefined) replayState = chunk.replayState
@@ -803,6 +830,27 @@ export async function* streamProviderTurn(
 						: parseToolArguments(bucket.argsBuf)
 					if (parsed.ok) {
 						bucket.parsed = parsed.value
+						// Some models prefer a native function call even with the line
+						// protocol. Only the driver's explicit, matching block close can
+						// commit it. Parseable JSON by itself is not a boundary.
+						if (
+							commandLine &&
+							committedChars === undefined &&
+							toolBuckets.size === 1 &&
+							bucket.name === 'computer_use' &&
+							endId === bucket.id &&
+							!framingViolated &&
+							!reportedFinishReason &&
+							!chunk.finishReason &&
+							!chunk.refusal &&
+							!refusal &&
+							!text.text &&
+							!chunk.delta.contentOrigin &&
+							replayState === undefined
+						) {
+							committedChars = streamedLength
+							finishReason = reportedFinishReason = 'tool_calls'
+						}
 						await emitEvent({
 							type: 'tool_input_completed',
 							turnId,
@@ -842,6 +890,22 @@ export async function* streamProviderTurn(
 			// omits input/cache tokens must not zero the counts seen earlier in the
 			// stream, which would under-report this turn's accumulated usage.
 			if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
+			if (committedChars !== undefined) {
+				signal?.throwIfAborted()
+				// End just this generation. The normal executor owns the call,
+				// including its approval, focus checks and tool receipt. Estimate
+				// missing usage from the entire command, including split fragments.
+				const promptTokens = usage.promptTokens || estimateMessagesTokens(params.messages)
+				const completionTokens = usage.completionTokens || Math.ceil(committedChars / 4)
+				usage = {
+					...usage,
+					promptTokens,
+					completionTokens,
+					totalTokens: Math.max(usage.totalTokens, promptTokens + completionTokens),
+				}
+				stepStop.abort(new StepStopped(usage))
+				break
+			}
 		}
 	} catch (err) {
 		// An abort tears the turn down: propagate it so the turn loop settles the

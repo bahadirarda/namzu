@@ -10,6 +10,14 @@ import type { ProjectId, TopicId } from './ids.js'
 /** The configuration one turn runs with. */
 export interface TurnConfig {
 	model: string
+	/**
+	 * Opt in to the foreground computer bar's single-line command protocol.
+	 * Use a fresh @cu- prefix with 8–32 lowercase hex digits for this turn.
+	 * Applies only to steps offering computer_use alone. A completed line or
+	 * a closed native call ends generation and submits the tool for review.
+	 * The step requests one call and estimates usage missing at the cutoff.
+	 */
+	computerCommandPrefix?: string
 	/** Total turn duration in milliseconds; 0 disables the turn deadline. */
 	timeoutMs: number
 	/**

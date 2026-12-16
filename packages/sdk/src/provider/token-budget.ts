@@ -175,6 +175,19 @@ export function withTokenBudget(provider: LLMProvider, budget: SessionTokenBudge
 				// A step the loop stopped on purpose (it reached its reasoning cap) is
 				// closed the same way: nobody chose to lose track of that spend.
 				if (
+					signal?.aborted &&
+					isStepStopped(signal.reason) &&
+					signal.reason.committedUsage &&
+					!uncertainRetry
+				) {
+					// A provider can send just its input count before the model commits
+					// a command. Close this request even when that partial receipt exists.
+					const committed = signal.reason.committedUsage
+					await budget.finishRequest(
+						requestId,
+						usage ? mergeTokenUsage(usage, committed) : committed,
+					)
+				} else if (
 					usage === undefined &&
 					signal?.aborted === true &&
 					(cancelCauseOf(signal.reason) === 'user' || isStepStopped(signal.reason)) &&

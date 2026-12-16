@@ -1,3 +1,5 @@
+import type { TokenUsage } from '../types/common/index.js'
+
 /**
  * The reason a step is stopped on purpose, by the loop that is reading it.
  *
@@ -11,7 +13,8 @@
 export class StepStopped extends Error {
 	override readonly name = 'StepStopped'
 
-	constructor() {
+	/** Usage at an intentional command boundary, before the final receipt. */
+	constructor(readonly committedUsage?: TokenUsage) {
 		super('the step was stopped by the loop that was reading it')
 	}
 }

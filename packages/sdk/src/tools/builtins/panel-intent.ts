@@ -46,6 +46,9 @@ export function panelTools(text: string): readonly string[] {
 		/^bring (?:the )?(.+?) to (?:the )?front$/u.exec(focusRequest)?.[1] ??
 		/^(.+?) (?:öne getir|ön plana getir)$/u.exec(focusRequest)?.[1]
 	if (
+		/^textedit (?:te |de )?[\p{L}\p{N} ]{1,160} belgesini (?:öne getir|ön plana getir)$/u.test(
+			focusRequest,
+		) ||
 		(focusTarget &&
 			/^(?:terminal|iterm2?|textedit|finder|notes|notlar|safari|calculator|hesap makinesi)(?: window| penceresini| ?n?[ıiuü])?$/u.test(
 				focusTarget,
