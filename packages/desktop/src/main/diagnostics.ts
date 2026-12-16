@@ -208,6 +208,8 @@ const OPERATIONS = new Set([
 	'diagnostics',
 	'settings',
 	'setSettings',
+	'macHelperPermissions',
+	'macHelperAction',
 	'configSettings',
 	'setConfigSetting',
 	'desktopInfo',

@@ -1485,7 +1485,16 @@ export interface ViewStateBridge {
 	onChange(listener: (change: { key: string; value: string | null }) => void): () => void
 }
 
+/* The application path and the System Settings URLs stay in the main process. */
+export type MacHelperAction = 'drag' | 'reveal' | 'accessibility' | 'screenCapture'
+export type MacHelperStatus =
+	| { status: 'ready'; accessibility: boolean; screenCapture: boolean }
+	| { status: 'unavailable'; reason: 'compiler' | 'disabled' | 'failed' }
+
 export interface DesktopApi {
+	/** Available on macOS only. These operations never grant a system permission. */
+	macHelperPermissions?(): Promise<MacHelperStatus>
+	macHelperAction?(action: MacHelperAction): Promise<void>
 	/** The brand pack in force for this app, read once at start; absent without one. */
 	readonly brand?: import('@namzu/sdk/brand/text').ResolvedBrand | null
 	/** The pre-paint snapshot; absent when main did not answer. */

@@ -13,6 +13,7 @@ import {
 	readdirSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -55,9 +56,10 @@ import {
 	macHelperPaths,
 	macHelperSourceHash,
 } from '../a11y/index.js'
-import { macHelperInfoPlist } from '../a11y/macos-helper.js'
+import * as macHelper from '../a11y/macos-helper.js'
 import { MacAxSurface } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
+import { readMacHelperPermissions } from '../index.js'
 
 type Handler = (request: Record<string, unknown>) => Record<string, unknown>
 
@@ -103,6 +105,87 @@ class ScriptedHelper implements A11yProcess {
 	onExit(): void {}
 	kill(): void {}
 }
+
+describe('reading the permissions of the app the person can drag', () => {
+	function fixture() {
+		const home = mkdtempSync(join(tmpdir(), 'mac-permissions-'))
+		const env = { NAMZU_HOME: home }
+		const paths = macHelperPaths(env, 'test')
+		mkdirSync(dirname(paths.executable), { recursive: true })
+		writeFileSync(paths.executable, 'binary')
+		const reply = {
+			accessibility: true,
+			screenCapture: false,
+			bundleId: MAC_HELPER_BUNDLE_ID,
+			path: paths.bundle,
+		}
+		const helper = new ScriptedHelper({ permissions: () => reply })
+		const ensure = vi.spyOn(macHelper, 'ensureMacHelper').mockResolvedValue(paths)
+		const socket = vi.spyOn(macHelper, 'socketProcess').mockReturnValue(helper)
+		const platform = process.platform
+		Object.defineProperty(process, 'platform', { value: 'darwin' })
+		onTestFinished(() => {
+			Object.defineProperty(process, 'platform', { value: platform })
+			ensure.mockRestore()
+			socket.mockRestore()
+			rmSync(home, { recursive: true, force: true })
+		})
+		return { env, paths, helper, reply, ensure, socket }
+	}
+
+	it('uses one connection, without prompting, and closes only that connection', async () => {
+		const { env, paths, helper, ensure, socket } = fixture()
+		await expect(readMacHelperPermissions({ env })).resolves.toEqual({
+			bundle: paths.bundle,
+			accessibility: true,
+			screenCapture: false,
+		})
+		expect(ensure).toHaveBeenCalledExactlyOnceWith({ env })
+		expect(socket).toHaveBeenCalledOnce()
+		expect(helper.asked).toEqual([
+			{ id: 1, cmd: 'permissions' },
+			{ id: 0, cmd: 'quit' },
+		])
+	})
+
+	it.each([{ bundleId: 'other.app' }, { path: '/Other.app' }])(
+		'rejects a reply from another app and releases the connection (%j)',
+		async (other) => {
+			const { env, reply, helper } = fixture()
+			Object.assign(reply, other)
+			await expect(readMacHelperPermissions({ env })).rejects.toMatchObject({
+				code: 'helper_mismatch',
+			})
+			expect(helper.asked.at(-1)?.cmd).toBe('quit')
+		},
+	)
+
+	it('refuses a link in place of the app before connecting', async () => {
+		const { env, paths, socket } = fixture()
+		rmSync(paths.bundle, { recursive: true })
+		symlinkSync(paths.root, paths.bundle, 'junction')
+		await expect(readMacHelperPermissions({ env })).rejects.toMatchObject({
+			code: 'helper_mismatch',
+		})
+		expect(socket).not.toHaveBeenCalled()
+	})
+
+	it('distinguishes disabled, missing tools and no desktop session, and allows a retry', async () => {
+		const { env, ensure, socket } = fixture()
+		await expect(
+			readMacHelperPermissions({ env: { ...env, NAMZU_COMPUTER_USE_A11Y: 'off' } }),
+		).rejects.toMatchObject({ code: 'disabled' })
+		expect(ensure).not.toHaveBeenCalled()
+		ensure.mockRejectedValueOnce(new A11yError('no_compiler', 'no tools'))
+		await expect(readMacHelperPermissions({ env })).rejects.toMatchObject({ code: 'no_compiler' })
+		expect(socket).not.toHaveBeenCalled()
+		socket.mockImplementationOnce(() => {
+			throw new Error('no desktop session')
+		})
+		await expect(readMacHelperPermissions({ env })).rejects.toMatchObject({ code: 'unavailable' })
+		await expect(readMacHelperPermissions({ env })).resolves.toMatchObject({ accessibility: true })
+	})
+})
 
 const fp = (id: string, extra: Record<string, unknown> = {}) => ({
 	runtimeId: `7:${id}`,
@@ -642,7 +725,7 @@ describe('the helper build', () => {
 	})
 
 	it('writes an agent-style bundle: no Dock icon, its own identifier', () => {
-		const plist = macHelperInfoPlist('abc')
+		const plist = macHelper.macHelperInfoPlist('abc')
 		expect(plist).toContain(`<string>${MAC_HELPER_BUNDLE_ID}</string>`)
 		expect(plist).toContain('<key>LSUIElement</key><true/>')
 	})
@@ -689,9 +772,14 @@ describe('the helper build', () => {
 	it('compiles and signs once, then reuses the build', async () => {
 		const home = mkdtempSync(join(tmpdir(), 'mac-home-'))
 		const calls: string[][] = []
+		let staged = ''
 		const run = (async (command: string, args: readonly string[]) => {
 			calls.push([command, ...args])
 			if (command === 'swiftc') {
+				staged = args[args.indexOf('-o') - 1] ?? ''
+				expect(readFileSync(staged, 'utf8')).toBe(
+					readFileSync(macHelper.macHelperSourcePath(), 'utf8'),
+				)
 				const out = args[args.indexOf('-o') + 1] as string
 				mkdirSync(dirname(out), { recursive: true })
 				writeFileSync(out, 'binary')
@@ -713,6 +801,8 @@ describe('the helper build', () => {
 			onNotice: (n) => notices.push(n),
 		})
 		expect(existsSync(first.executable)).toBe(true)
+		expect(dirname(staged)).toContain(join(first.root, 'build-'))
+		expect(existsSync(staged)).toBe(false)
 		// The stand-in tools leave no certificate behind, so the identity is not made and the build is ad hoc.
 		expect(calls.slice(0, 3).map(([command]) => basename(command ?? ''))).toEqual([
 			'xcode-select',

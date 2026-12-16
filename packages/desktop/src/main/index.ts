@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { readMacHelperPermissions } from '@namzu/computer-use'
 import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
 	net,
@@ -187,6 +188,7 @@ import {
 import { LocalSpeechRouting } from './local-speech-routing.js'
 import { LocalSpeechService } from './local-speech.js'
 import { applyLoginItem, loginItemAvailable, readLoginItem } from './login-item.js'
+import { MacHelperSetup } from './mac-helper-setup.js'
 import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
@@ -2372,6 +2374,8 @@ function register(): void {
 		'conversationMarkdown',
 	])
 	const globalWrites = new Set([
+		'macHelperPermissions',
+		'macHelperAction',
 		'customEndpointAction',
 		'startProviderSignIn',
 		'cancelProviderSignIn',
@@ -2849,6 +2853,18 @@ function register(): void {
 	handleWindow('setSettings', ({ id }, patch: unknown, token: unknown) =>
 		settingsConfirmation.change(id, patch, token),
 	)
+	if (process.platform === 'darwin') {
+		const helper = new MacHelperSetup({
+			read: () => readMacHelperPermissions({ env: { ...process.env, NAMZU_HOME: namzuHome() } }),
+			icon: (bundle) => app.getFileIcon(bundle, { size: 'normal' }),
+			open: (url) => shell.openExternal(url),
+			reveal: (path) => shell.showItemInFolder(path),
+		})
+		handle('macHelperPermissions', () => helper.permissions())
+		handleWindow('macHelperAction', ({ window }, action: unknown) =>
+			helper.act(action, (item) => window.webContents.startDrag(item)),
+		)
+	}
 	const configSettings = new ConfigSettings({
 		read: (projectId) => operator.configSettings(projectId),
 		write: (path, value) => operator.setConfigSetting(path, value),

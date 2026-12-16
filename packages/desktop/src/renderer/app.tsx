@@ -119,7 +119,7 @@ import { CommitDialog } from './commit-dialog.js'
 import { changedPaths, commitButtonState } from './commit-model.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
-import { needsComputerTask } from './composer-computer-use.js'
+import { COMPUTER_USE_REQUEST, needsComputerTask } from './composer-computer-use.js'
 import { historyEntries } from './composer-history.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
@@ -239,6 +239,7 @@ import {
 } from './line-reference.js'
 import { LinkRoutedToasts } from './link-route.js'
 import { LocalSpeechReadAloud } from './local-speech-settings.js'
+import { MacHelperCard, macHelperNeedsCheck } from './mac-helper-card.js'
 import { requestAddConnector } from './mcp-servers-model.js'
 import {
 	EditMessageAction,
@@ -2710,6 +2711,19 @@ export function App({
 			? 'Open a trusted project to run this in a terminal.'
 			: undefined
 	const cliSurface = surfacePref === 'cli' && !surfaceReason && !startedConversation
+	const [requestedMacHelper, setRequestedMacHelper] = useState<string>()
+	// A stored draft alone cannot start a helper. Check after a deliberate click or a backend warning.
+	const macRequest = requestedMacHelper === draftOwner && draft.startsWith(COMPUTER_USE_REQUEST)
+	const computerSetup =
+		api.macHelperPermissions &&
+		!pal &&
+		!externalHarness &&
+		!cliSurface &&
+		(macRequest || macHelperNeedsCheck(thread.computerBackend)) ? (
+			<MacHelperCard key={draftOwner} api={api} placement="chat" fallback={decisionOfferCard} />
+		) : (
+			decisionOfferCard
+		)
 	const surfaceControl: EngineSurfaceControl = {
 		value: cliSurface ? 'cli' : 'desktop',
 		onChange: (value) => {
@@ -11357,9 +11371,9 @@ export function App({
 										: undefined
 								}
 								topSlot={
-									subagentChip || recording.review || decisionOfferCard ? (
+									subagentChip || recording.review || computerSetup ? (
 										<>
-											{decisionOfferCard}
+											{computerSetup}
 											{subagentChip}
 											{recording.review ? (
 												<RecordingReview
@@ -11403,6 +11417,9 @@ export function App({
 										? {
 												read: api.configSettings,
 												openSettings: (id) => openSettings('capabilities', id),
+												onRequest: api.macHelperPermissions
+													? () => setRequestedMacHelper(draftOwner)
+													: undefined,
 											}
 										: undefined
 								}

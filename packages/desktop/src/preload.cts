@@ -163,6 +163,12 @@ const api: DesktopApi = {
 	workspaceCloseReady: (closeId) => invoke('workspaceCloseReady', closeId),
 	settings: () => invoke('settings'),
 	setSettings: (patch, token) => invoke('setSettings', patch, token),
+	...(typeof process !== 'undefined' && process.platform === 'darwin'
+		? {
+				macHelperPermissions: () => invoke('macHelperPermissions'),
+				macHelperAction: (action) => invoke('macHelperAction', action),
+			}
+		: {}),
 	configSettings: (projectId) => invoke('configSettings', projectId),
 	setConfigSetting: (change, token, projectId) =>
 		invoke('setConfigSetting', change, token, projectId),

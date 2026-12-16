@@ -203,7 +203,7 @@ export async function ensureMacHelper(options: EnsureMacHelperOptions): Promise<
 	const release = await takeBuildLock(paths.root, () => current() !== undefined)
 	if (!release) return paths
 	try {
-		return await buildMacHelper(options, paths, run, env)
+		return await buildMacHelper(options, paths, source, run, env)
 	} finally {
 		release()
 	}
@@ -250,6 +250,7 @@ async function takeBuildLock(
 async function buildMacHelper(
 	options: EnsureMacHelperOptions,
 	paths: MacHelperPaths,
+	source: string,
 	run: typeof runCommand,
 	env: NodeJS.ProcessEnv,
 ): Promise<MacHelperPaths> {
@@ -292,13 +293,17 @@ async function buildMacHelper(
 	try {
 		mkdirSync(join(app, 'Contents', 'MacOS'), { recursive: true, mode: 0o700 })
 		writeFileSync(join(app, 'Contents', 'Info.plist'), macHelperInfoPlist(paths.hash))
+		// Electron can read an app.asar path, but swiftc needs a real file. Compile the same
+		// bytes we hashed and remove this copy with the rest of the build directory.
+		const main = join(stage, 'main.swift')
+		writeFileSync(main, source, { mode: 0o600 })
 		const compile = await run(
 			'swiftc',
 			[
 				'-O',
 				'-swift-version',
 				'5',
-				options.sourcePath ?? macHelperSourcePath(),
+				main,
 				'-o',
 				join(app, 'Contents', 'MacOS', EXECUTABLE),
 				'-framework',

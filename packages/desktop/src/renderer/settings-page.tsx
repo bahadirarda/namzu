@@ -50,6 +50,7 @@ import { CodePreview } from './code-preview.js'
 import {
 	CONFIG_GROUP_SECTIONS,
 	OWN_ROW_CONFIG_PATHS,
+	computerUseEnabled,
 	configSearchEntries,
 } from './config-settings-model.js'
 import { ConfigSettingsGroup, type PageRows } from './config-settings-section.js'
@@ -93,6 +94,7 @@ import {
 } from './interface-font.js'
 import { LocalListeningSettingsContent } from './local-listening-settings.js'
 import { LocalSpeechSettingsContent } from './local-speech-settings.js'
+import { MacHelperCard } from './mac-helper-card.js'
 import { McpServersRows } from './mcp-servers-section.js'
 import { MemoryRows } from './memory-section.js'
 import { ModelsSection } from './models-section.js'
@@ -660,6 +662,12 @@ function SectionRows(props: SectionProps) {
 				{ heading: 'Web and browser', after: <BuiltInBrowserRows {...props} /> },
 				{
 					heading: 'Computer use',
+					before: computerUseEnabled(config.view) && !config.confirmation && (
+						<MacHelperCard
+							api={typeof window === 'undefined' ? undefined : window.namzu}
+							placement="settings"
+						/>
+					),
 					after: (
 						<CatalogueRow id="screen-task-replies">
 							<AppSwitch

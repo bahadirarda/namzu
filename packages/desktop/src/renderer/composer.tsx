@@ -831,6 +831,7 @@ export function Composer({
 		setWalk(null)
 		caretAfterRecall.current = next.length
 		onDraftChange(next)
+		if (!computerRequested) computerControl?.onRequest?.()
 		setCaret(next.length)
 		inputRef.current?.focus()
 	}

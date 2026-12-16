@@ -141,6 +141,17 @@ export function defaultToggle(
 	return descriptor.defaultText?.trim().toLowerCase().startsWith('on') ?? false
 }
 
+/** Computer Use follows the effective setting, including any project or administrator override. */
+export function computerUseEnabled(view?: ConfigSettingsView): boolean {
+	if (!view) return false
+	const path = 'computerUse.enabled'
+	const state = stateFor(view, path)
+	if (state?.effective !== undefined) return state.effective === true
+	if (state?.set) return state.value === true
+	const descriptor = view.descriptors.find((item) => item.path === path)
+	return descriptor ? defaultToggle(descriptor, view) : false
+}
+
 /** The default as a person reads it: On, Off, a number with its unit, an option's label. */
 export function defaultLabel(
 	descriptor: ConfigSettingDescriptor,

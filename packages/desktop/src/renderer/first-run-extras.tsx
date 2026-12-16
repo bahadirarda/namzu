@@ -1,12 +1,19 @@
 import type { DesktopApi } from '../shared/protocol.js'
-import { confirmationCopy, defaultToggle, stateFor } from './config-settings-model.js'
+import { computerUseEnabled, confirmationCopy } from './config-settings-model.js'
+import { MacHelperCard } from './mac-helper-card.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
 import { useConfigSettings } from './use-config-settings.js'
 import { useDesktopSettings } from './use-desktop-settings.js'
 
 type Api = Pick<
 	DesktopApi,
-	'settings' | 'setSettings' | 'onEvent' | 'configSettings' | 'setConfigSetting'
+	| 'settings'
+	| 'setSettings'
+	| 'onEvent'
+	| 'configSettings'
+	| 'setConfigSetting'
+	| 'macHelperPermissions'
+	| 'macHelperAction'
 >
 
 const COMPUTER_USE = 'computerUse.enabled'
@@ -19,13 +26,7 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 	const desktop = useDesktopSettings(api, true)
 	const config = useConfigSettings(api, Boolean(api.configSettings))
 	const notifications = desktop.settings?.attentionSignals ?? true
-	const descriptor = config.view?.descriptors.find((item) => item.path === COMPUTER_USE)
-	const state = config.view ? stateFor(config.view, COMPUTER_USE) : undefined
-	const computer = state?.set
-		? state.value === true
-		: descriptor
-			? defaultToggle(descriptor, config.view)
-			: false
+	const computer = computerUseEnabled(config.view)
 	return (
 		<section className="first-run-band" aria-label="Extras">
 			<h2 className="first-run-label">Extras</h2>
@@ -73,6 +74,7 @@ export function ExtrasBand({ api, productName }: { api: Api; productName: string
 						/>
 					</div>
 				)}
+				{computer && !config.confirmation && <MacHelperCard api={api} placement="first-run" />}
 				{(desktop.error || config.errors[COMPUTER_USE]) && (
 					<p className="first-run-problem" role="alert">
 						{desktop.error || config.errors[COMPUTER_USE]}

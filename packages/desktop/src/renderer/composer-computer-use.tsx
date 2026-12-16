@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { COMPUTER_USE_REQUEST } from '../shared/computer-protocol.js'
 import type { ConfigSettingsView } from '../shared/config-settings-protocol.js'
-import { configSettingId, defaultToggle, stateFor } from './config-settings-model.js'
+import { computerUseEnabled, configSettingId } from './config-settings-model.js'
 import { LoaderCircleIcon } from './icons.js'
 import { Button } from './ui/button.js'
 import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
@@ -23,15 +23,7 @@ export function needsComputerTask(text: string): boolean {
 export interface ComposerComputerUseControl {
 	read(projectId: string): Promise<ConfigSettingsView>
 	openSettings(focusId: string): void
-}
-
-/** Match Settings, including a project or administrator override of the saved switch. */
-function computerUseEnabled(view: ConfigSettingsView): boolean {
-	const state = stateFor(view, ENABLED)
-	if (state?.effective !== undefined) return state.effective === true
-	if (state?.set) return state.value === true
-	const descriptor = view.descriptors.find((item) => item.path === ENABLED)
-	return descriptor ? defaultToggle(descriptor, view) : false
+	onRequest?(): void
 }
 
 /** Read only on request. A disabled or unreadable switch opens its own row in Settings. */

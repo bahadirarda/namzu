@@ -1,6 +1,6 @@
-import { mkdirSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
-import { sep } from 'node:path'
+import { resolve, sep } from 'node:path'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
 import {
@@ -12,6 +12,7 @@ import {
 } from './interface.js'
 import {
 	type EnsureMacHelperOptions,
+	MAC_HELPER_BUNDLE_ID,
 	type MacHelperPaths,
 	connectMacHelper,
 	ensureMacHelper,
@@ -446,7 +447,7 @@ export interface MacA11yFactoryOptions {
 	readonly onNotice?: (notice: string) => void
 	/** For tests: a helper that is not the real one. */
 	readonly spawnHelper?: () => A11yProcess
-	/** For tests. */
+	/** By default the signed app for this Namzu home. */
 	readonly ensure?: (options: EnsureMacHelperOptions) => Promise<MacHelperPaths>
 }
 
@@ -457,7 +458,9 @@ export interface MacA11yHandle {
 	 * Builds the helper when it is not built yet and starts it. Resolves with
 	 * why it cannot (no compiler, no desktop session) instead of throwing.
 	 */
-	prepare(): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }>
+	prepare(): Promise<
+		{ readonly ok: true } | { readonly ok: false; readonly reason: string; readonly code?: string }
+	>
 }
 
 /**
@@ -519,8 +522,44 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
 				return {
 					ok: false,
 					reason: error instanceof Error ? error.message : String(error),
+					...(error instanceof A11yError ? { code: error.code } : {}),
 				}
 			}
 		},
+	}
+}
+
+/**
+ * Prepare the same helper as a computer task and read both switches without asking for access.
+ * The bundle a person can drag into System Settings comes from the build, never from the socket.
+ */
+export async function readMacHelperPermissions(
+	options: { env?: NodeJS.ProcessEnv } = {},
+): Promise<{ bundle: string; accessibility: boolean; screenCapture: boolean }> {
+	let bundle: string | undefined
+	const handle = createMacA11yHost({
+		env: options.env,
+		async ensure(build) {
+			const paths = await ensureMacHelper(build)
+			if (!lstatSync(paths.bundle).isDirectory() || !lstatSync(paths.executable).isFile())
+				throw new A11yError('helper_mismatch', 'The installed macOS helper is not a regular app.')
+			bundle = resolve(paths.bundle)
+			return paths
+		},
+	})
+	if (!handle) throw new A11yError('disabled', 'The macOS accessibility helper is disabled.')
+	try {
+		const prepared = await handle.prepare()
+		if (!prepared.ok) throw new A11yError(prepared.code ?? 'unavailable', prepared.reason)
+		const reply = await handle.host.permissions({ prompt: false })
+		if (
+			!bundle ||
+			reply.bundleId !== MAC_HELPER_BUNDLE_ID ||
+			(reply.path !== bundle && reply.path !== realpathSync(bundle))
+		)
+			throw new A11yError('helper_mismatch', 'The running macOS helper is not the prepared app.')
+		return { bundle, accessibility: reply.accessibility, screenCapture: reply.screenCapture }
+	} finally {
+		await handle.host.close()
 	}
 }
