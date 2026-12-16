@@ -74,11 +74,12 @@ Those four are a **subset**. CI is one lean workflow, `ci.yml`, in the shape ope
 - `test-sdk` (Node 22): the SDK suite and its process-level tests.
 - `test-cli` (Node 24, three vitest shards): the CLI suite.
 - `publish-shape`: publish metadata, signature types, publint.
+- `consumer-install`: the pre-publish consumer install check, only on the version PR (head branch `changeset-release/main`).
 - `rust`: `cargo fmt`, `clippy`, `cargo test`, only when `crates/`, Cargo files, `conformance/` or `rust-toolchain` changed (always on a push to `main`).
 
-**What CI does not run.** No Desktop e2e (it is a local suite, see below), no SDK coverage floor, no nightly or scheduled suite, no merge queue tier, no Windows helper build, no consumer install check. `check-test-coverage-union.mjs` fails if a package with a `test` script is in none of the jobs above.
+**What CI does not run.** No Desktop e2e (it is a local suite, see below), no SDK coverage floor, no nightly or scheduled suite, no merge queue tier, no Windows helper build, and the consumer install check only on the version PR. `check-test-coverage-union.mjs` fails if a package with a `test` script is in none of the jobs above.
 
-**Releases.** `release.yml` runs on a push to `main`: install, build, then `changesets/action` (version PR, or publish). The merged `chore(release): version packages` commit also runs lint, typecheck, `pnpm -r test` and the pre-publish consumer install check before it publishes. Other workflows: `desktop-release.yml` (by hand; builds the installer and runs the install smoke on clean Windows before it publishes), `kernel-release.yml`, `typecheck-cache.yml` (seeds the typecheck cache from `main`), `sandbox-smoke.yml` (Docker, only when the sandbox changes), `macos.yml` and `desktop-install-smoke.yml` (on demand), `guard-malicious-commands.yml`.
+**Releases.** `release.yml` runs on a push to `main`: install, build, then `changesets/action` (version PR, or publish). The merged `chore(release): version packages` commit publishes straight after Install and Build: CI already ran the gates and the consumer install check on the version PR's tree. A push that could publish with no version PR and no pending changeset still runs lint, typecheck, `pnpm -r test` and the consumer install check first. Other workflows: `desktop-release.yml` (by hand; builds the installer and runs the install smoke on clean Windows before it publishes), `kernel-release.yml`, `typecheck-cache.yml` (seeds the typecheck cache from `main`), `sandbox-smoke.yml` (Docker, only when the sandbox changes), `macos.yml` and `desktop-install-smoke.yml` (on demand), `guard-malicious-commands.yml`.
 
 | CI step | Run it locally |
 |---|---|
@@ -112,7 +113,7 @@ Run only by hand, never in CI:
 |---|---|
 | Desktop end-to-end flows (real Electron through Playwright; on Linux needs `xvfb-run` and the Electron runtime libraries) | `pnpm -r build && pnpm --filter @namzu/desktop test:e2e` (add `--test-shard=1/4` to split it) |
 | SDK coverage and its floor | `pnpm --filter @namzu/sdk test:coverage && node .github/scripts/check-sdk-module-coverage.mjs` |
-| Pre-publish consumer install check (release.yml runs it on the version commit) | `node --import tsx --test scripts/__tests__/verify-consumer-install-snapshot.test.ts && bash .github/scripts/verify-consumer-install.sh` |
+| Pre-publish consumer install check (ci.yml runs it on the version PR; release.yml only for a publish no version PR checked) | `node --import tsx --test scripts/__tests__/verify-consumer-install-snapshot.test.ts && bash .github/scripts/verify-consumer-install.sh` |
 | Windows helper builds | `cargo build --release --locked --target x86_64-pc-windows-msvc -p namzu-native` on a Windows machine; `desktop-release.yml` builds the helper it ships. Never run the exe on a developer's own desktop. |
 | Installer installs, the app starts and logs `window_shown`, `cli_started` and `engine_ready`, uninstall is clean | Windows only: `powershell.exe -File packages/desktop/scripts/install-smoke.ps1 -Installer <Namzu-Setup-x.exe> -Out <dir>` in a throwaway Windows user or Sandbox; `desktop-release.yml` runs it before it publishes, and `desktop-install-smoke.yml` runs it with the upgrade and update scenarios on demand. |
 

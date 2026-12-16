@@ -4,7 +4,7 @@
 # only: it runs none of ci.yml's or release.yml's gates.
 #
 # A dispatch with dry_run set builds everything, uploads the installer as a seven-day artifact and
-# stops before `publish`. The first dispatch of a new image should be a dry run: download the
+# stops before `publish`. A dry run may start from any branch; a publish only from main. The first dispatch of a new image should be a dry run: download the
 # installer artifact, install it on a Windows PC and let the app load the image, then dispatch again
 # without dry_run. The feed reaches every installed app, so a published image is never an experiment.
 #
@@ -71,7 +71,7 @@ jobs:
   # app the first time a Pal's computer is needed; the installer carries only the manifest.
   image:
     name: Build the Pal computer image
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.ref == 'refs/heads/main' || inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -171,7 +171,7 @@ jobs:
   updater:
     name: Build the swap helper
     # A dispatch from another branch would publish that branch's code to every install.
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.ref == 'refs/heads/main' || inputs.dry_run }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -218,7 +218,7 @@ jobs:
   stage:
     name: Stage the installer project
     # A dispatch from another branch would publish that branch's code to every install.
-    if: github.ref == 'refs/heads/main'
+    if: ${{ github.ref == 'refs/heads/main' || inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -540,7 +540,7 @@ jobs:
   publish:
     name: Publish the feed and the versioned release
     needs: [image, stage, package, install-smoke]
-    if: ${{ !inputs.dry_run }}
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

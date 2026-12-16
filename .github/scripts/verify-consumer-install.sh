@@ -447,11 +447,12 @@ NODE
 
 CURRENT_STEP="packing publishable Namzu packages"
 echo "=== Packing publishable Namzu packages ==="
-while IFS=$'\t' read -r pkg_name pkg_path sdk_dependent; do
-  CURRENT_STEP="packing $pkg_name"
-  echo "  • $pkg_name"
-  pnpm --dir "$WORKSPACE_ROOT" --filter "$pkg_name" pack --pack-destination "$PACK_DIR" >/dev/null
-done < "$PACKAGE_TABLE"
+# Four at a time: each pack reads one package directory into its own tarball. A failed pack makes
+# xargs exit non-zero, which `set -e` turns into the usual ERR trap naming this step.
+CURRENT_STEP="packing the publishable packages"
+cut -f1 "$PACKAGE_TABLE" | sed 's/^/  • /'
+cut -f1 "$PACKAGE_TABLE" | tr '\n' '\0' \
+  | xargs -0 -I{} -P4 sh -c 'pnpm --dir "$1" --filter "$2" pack --pack-destination "$3" >/dev/null' _ "$WORKSPACE_ROOT" {} "$PACK_DIR"
 
 SDK_TARBALL=$(ls "$PACK_DIR"/namzu-sdk-*.tgz | head -1)
 test -f "$SDK_TARBALL" || { echo "✗ Missing SDK tarball in $PACK_DIR"; exit 1; }

@@ -5,11 +5,11 @@ name: Release
 # pending changesets the action opens or updates the "version packages" PR and
 # publishes nothing; the merge of that PR publishes every bumped package.
 #
-# ci.yml runs the lean gate on the same push (lint, typecheck, unit tests, publish
-# shape) and gives every commit on main its own verdict, so nothing is validated
-# twice here. The one exception is the commit that can publish: the merged
-# "version packages" PR. Only that run repeats the gate on this tree and runs the
-# consumer install check against the packed packages, before anything is published.
+# ci.yml gives every pull request and every commit on main its verdict (lint, typecheck,
+# unit tests, publish shape), and runs the consumer install check on the version PR
+# itself, so the merged "version packages" commit publishes straight after Install and
+# Build. The gate and the consumer install check run here only for a push that could
+# publish a tree no pull request checked.
 on:
   push:
     branches:
@@ -47,20 +47,38 @@ jobs:
       - name: Build
         run: pnpm -r build
 
-      # The gate before a publish. Only the merged "version packages" commit runs it: every other
-      # push to main only refreshes the version PR, and ci.yml already gave it a verdict.
+      # The version PR is the only ordinary way a publish happens, and ci.yml already ran lint,
+      # typecheck, build, the unit suites and the consumer install check on its tree before it was
+      # merged, so none of that is repeated here. What is left is a push that can publish a tree no
+      # pull request checked: it is not a merged version PR and has no pending changeset (the action
+      # publishes exactly when none is pending). Only then do the gate and the consumer install
+      # check run, ahead of the publish.
+      - name: Does this push publish a tree no pull request checked
+        id: unchecked
+        env:
+          SUBJECT: ${{ github.event.head_commit.message }}
+        run: |
+          case "$SUBJECT" in
+            'chore(release): version packages'*) echo "value=false" >> "$GITHUB_OUTPUT"; echo "merged version PR: its CI run was the gate" ;;
+            *)
+              if env -u GITHUB_OUTPUT node .github/scripts/pending-changesets.mjs --tree "$(git rev-parse 'HEAD^{tree}')"; then
+                echo "value=false" >> "$GITHUB_OUTPUT"; echo "pending changesets: this push versions, it does not publish"
+              else
+                echo "value=true" >> "$GITHUB_OUTPUT"; echo "no version PR and nothing pending: the gate runs here"
+              fi ;;
+          esac
+
       - name: Release gate (lint, typecheck, unit tests)
-        if: "${{ startsWith(github.event.head_commit.message, 'chore(release): version packages') }}"
+        if: steps.unchecked.outputs.value == 'true'
         run: |
           pnpm lint
           pnpm typecheck
           pnpm -r test
 
-      # Pre-publish consumer install check: packs every publishable package and installs it the
-      # way a consumer would. Its guard test runs in the same step, ahead of it:
-      # `scripts/__tests__/` belongs to no package, so `pnpm -r test` cannot reach it.
+      # Packs every publishable package and installs it the way a consumer would. Its guard test runs
+      # first: `scripts/__tests__/` belongs to no package, so `pnpm -r test` cannot reach it.
       - name: Pre-publish consumer install check
-        if: "${{ startsWith(github.event.head_commit.message, 'chore(release): version packages') }}"
+        if: steps.unchecked.outputs.value == 'true'
         run: |
           node --import tsx --test scripts/__tests__/verify-consumer-install-snapshot.test.ts
           bash .github/scripts/verify-consumer-install.sh

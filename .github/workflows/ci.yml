@@ -10,6 +10,7 @@ name: CI
 #   test-sdk     the SDK suite on Node 22 (the oldest supported) and its process tests
 #   test-cli     the CLI suite in three shards on Node 24
 #   publish-shape  publish metadata, signature types, publint
+#   consumer-install  the pre-publish consumer install check, on the version PR only
 #   rust         fmt, clippy, test; only when crates/, Cargo files or conformance/ change
 #
 # Draft pull requests run nothing; `ready_for_review` starts the gate. A pull
@@ -249,6 +250,44 @@ jobs:
             npx -y publint@latest "$pkg"
             echo "::endgroup::"
           done < /tmp/publint-targets.txt
+
+  # The version PR (head branch changeset-release/main) is what a publish ships. The check packs every
+  # publishable package and installs them together the way a consumer would, so a drifted peer range
+  # fails the PR, not the release that follows its merge. release.yml does not repeat it.
+  consumer-install:
+    name: Consumer install check
+    needs: changes
+    if: github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # The tarballs the check installs are fetched from the registry's side too (OpenTelemetry and the
+      # providers' dependencies); keep npm's download cache between runs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-consumer-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: npm-consumer-${{ runner.os }}-
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the packages
+        run: pnpm -r build
+
+      - name: Pre-publish consumer install check
+        run: |
+          node --import tsx --test scripts/__tests__/verify-consumer-install-snapshot.test.ts
+          bash .github/scripts/verify-consumer-install.sh
 
   rust:
     name: Rust (Linux)
