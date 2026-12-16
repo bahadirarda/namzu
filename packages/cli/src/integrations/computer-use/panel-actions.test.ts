@@ -160,6 +160,10 @@ describe('local computer actions', () => {
 		'Hesap makinesinde 001 artı iki hesapla',
 		'Hesap Makinesi’nde 137 çarpı 29 hesaplama',
 		'Do not open Calculator',
+		'Focus on Terminal',
+		'Click the prompt in Terminal',
+		'Terminal’deki giriş alanına tıkla.',
+		'Terminal’i öne getir ve Selam yaz.',
 		'Open Calculator and submit',
 		'Click the Send button in Mail',
 		'Click the Delete button in Notes',
@@ -170,6 +174,23 @@ describe('local computer actions', () => {
 		'Open Namzu',
 	])('rejects unsupported or ambiguous requests: %s', (text) => {
 		expect(createPanelActions(text, {})).toBeUndefined()
+	})
+	it.each([
+		'Terminal’i öne getir.',
+		'Terminali öne getir.',
+		'Terminal penceresini ön plana getir.',
+		'Switch to the Terminal window.',
+		'Focus Terminal',
+		'Bring the Terminal window to the front.',
+	])('uses only window metadata for %s, including a fresh check on a follow-up', async (text) => {
+		const terminal = { id: '41', app: 'Terminal', title: 'Test' }
+		for (const focused of [false, true]) {
+			const f = driver(text)
+			expect(await f.next()).toEqual({ type: 'list_windows' })
+			f.windows([{ ...terminal, focused }])
+			if (!focused) expect(await f.next()).toEqual({ type: 'focus_window', window_id: '41' })
+			expect(await f.next()).toMatch(/Pencere önde|The window is in front/)
+		}
 	})
 	it('focuses an exact app name only, never an app matched by title', async () => {
 		const f = driver('Bring Notes to the front.')

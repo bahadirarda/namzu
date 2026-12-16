@@ -19,6 +19,13 @@ it('uses a short current action in the floating title without pointer coordinate
 	expect(activityTitle({ ...view, step: 'Double-click left at (300, 76)' })).toBe('Double-clicking')
 	expect(activityTitle({ ...view, waiting: true })).toBe('Working…')
 	expect(activityTitle({ ...view, step: 'Typing' })).toBe('Typing')
+	for (const step of [
+		'Finding a window',
+		'Checking controls',
+		'Checking the pointer',
+		'Reading the screen',
+	])
+		expect(activityTitle({ ...view, step })).toBe(step)
 })
 
 describe('one-shot voice offers', () => {

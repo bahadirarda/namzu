@@ -108,8 +108,10 @@ function screenStep(label: string): string {
 		return stepWords(label)
 	if (/^(?:Type|typed|Set|set)\b/.test(label)) return 'Typing'
 	if (/^(?:Click|clicked|right-clicked|double-|triple-|Double-|Triple-)/.test(label)) return 'Click'
-	if (/^(?:Capture|Zoom|Read|List|Open region|looked|read)\b/.test(label))
-		return 'Reading the screen'
+	if (/^(?:Capture|Zoom|looked)\b/i.test(label)) return 'Reading the screen'
+	if (/^List windows\b/i.test(label)) return 'Finding a window'
+	if (/^Read (?:cursor|the pointer) position\b/i.test(label)) return 'Checking the pointer'
+	if (/^(?:Read the controls|Open region)\b/i.test(label)) return 'Checking controls'
 	if (/^(?:Scroll|scrolled)\b/.test(label)) return 'Scrolling'
 	if (/^(?:Drag|dragged)\b/.test(label)) return 'Dragging'
 	if (/^(?:Move pointer|moved the pointer)\b/.test(label)) return 'Moving the pointer'
@@ -123,6 +125,19 @@ function screenStep(label: string): string {
 	if (/^Wait\b/.test(label)) return 'Waiting for the screen'
 	if (/^\d+ desktop actions?:/.test(label)) return 'Running screen steps'
 	return WORKING
+}
+
+/** A post-action verification must not briefly replace the action it verifies. */
+function observedStep(entry: Active, label: string): void {
+	const next = screenStep(label)
+	const incidental = ['Finding a window', 'Checking controls', 'Checking the pointer'].includes(
+		next,
+	)
+	const action =
+		/^(?:Typing|(?:Double-|Triple-)?[Cc]lick|Scrolling|Dragging|Moving the pointer|Pressing a key or control|Using a control|Running screen steps)\b/.test(
+			entry.step,
+		)
+	if (!incidental || !action) entry.step = next
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -273,7 +288,7 @@ export class WorkingPill {
 							update.view.label &&
 							update.view.label !== update.title
 						)
-							entry.step = screenStep(update.view.label)
+							observedStep(entry, update.view.label)
 					} else if (update.status === 'pending') {
 						// The agent went on to something else, in Namzu itself or in files and commands.
 						const entry = this.active.get(event.sessionId)
@@ -289,7 +304,7 @@ export class WorkingPill {
 				const entry = this.entry(event.sessionId)
 				if (event.frame.app) entry.app = event.frame.app
 				if (entry.computing && entry.taskId)
-					this.touch(event.sessionId).step = screenStep(event.frame.action)
+					observedStep(this.touch(event.sessionId), event.frame.action)
 				break
 			}
 			case 'computer-step': {
@@ -298,7 +313,7 @@ export class WorkingPill {
 				if (!this.active.get(event.sessionId)?.computing) break
 				const entry = this.touch(event.sessionId)
 				if (event.step.app) entry.app = event.step.app
-				entry.step = screenStep(event.step.action)
+				observedStep(entry, event.step.action)
 				break
 			}
 			case 'permission': {

@@ -18,7 +18,11 @@ import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.j
 import type { DesktopEvent } from '../shared/protocol.js'
 import { ControlBarPosition } from './control-bar-position.js'
 import { ControlBarVoice } from './control-bar-voice.js'
-import { isControlCapabilityQuestion, resolveControlCapability } from './control-capability.js'
+import {
+	isControlCapabilityQuestion,
+	resolveControlCapability,
+	terminalEditReply,
+} from './control-capability.js'
 import { controlDrawing } from './control-drawing.js'
 import { ControlInk } from './control-ink.js'
 import { readControlNotch } from './control-notch.js'
@@ -172,10 +176,12 @@ export class ControlBar {
 				text.length <= 4000 &&
 				!p.session.state.running
 			) {
-				if (isControlCapabilityQuestion(text)) {
+				const limitation = terminalEditReply(text)
+				if (limitation || isControlCapabilityQuestion(text)) {
 					p.plan?.replies.skip()
 					this.clearPresentation(p)
 					this.ink.clear()
+					if (limitation) return p.session.showReply(async () => limitation)
 					return p.session.showReply(() =>
 						resolveControlCapability(
 							text,

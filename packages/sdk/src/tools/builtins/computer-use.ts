@@ -24,6 +24,7 @@ import type {
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
+	WindowScreenshotResult,
 } from '../../types/computer-use/index.js'
 import type { ToolResultBlock } from '../../types/message/index.js'
 import type { LLMProvider } from '../../types/provider/index.js'
@@ -1129,13 +1130,13 @@ function buildDescription(
 	if (available.includes('list_windows'))
 		lines.push(
 			requireFocusedWindow
-				? 'list_windows names open windows and identifies the focused one. focus_window brings a named window forward and confirms the exact window that is focused. When post-action capture succeeds, the result includes a fresh screenshot of that window. Use that image. If absent, request a screenshot of the confirmed window ID only.'
+				? 'list_windows names open windows and identifies the focused one. focus_window brings a named window forward and confirms the exact window that is focused. When post-action capture succeeds, the result includes a fresh screenshot of that window. Use that image. If absent, request a screenshot of the confirmed window ID only when coordinates or visual details are needed. Focus confirmation alone needs no further observation.'
 				: 'list_windows names the open windows with their ids; focus_window brings one to the front.',
 		)
 	if (windowCaptureAvailable(host, caps))
 		lines.push(
 			requireFocusedWindow
-				? `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows to identify it and screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture it. Before every window-targeted input, the tool verifies the exact window is focused and not minimized; it refuses input otherwise. Do not rely on background delivery, switch to a display screenshot to reach another window, or retry with a different delivery mode. ${caps.windowScroll === false ? 'Window pixel scrolling is unavailable on this host. ' : ''}${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh screenshot of the focused window. Reuse the focus image if present. ${available.includes('ui_snapshot') ? 'The controls tree is also scoped to the named window.' : ''}`
+				? `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows once to identify it' : 'use a host-provided window id'}. Use screenshot {window_id} only for missing visual evidence. Reuse current controls or the returned image when sufficient. Before every window-targeted input, the tool verifies the exact window is focused and not minimized; it refuses input otherwise. Do not rely on background delivery, switch to a display screenshot to reach another window, or retry with a different delivery mode. ${caps.windowScroll === false ? 'Window pixel scrolling is unavailable on this host. ' : ''}${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh screenshot of the focused window. Reuse the focus image if present. ${available.includes('ui_snapshot') ? 'The controls tree is also scoped to the named window.' : ''}`
 				: `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, puts their window back afterwards, and reports it as not delivered (safe to try again later) when the screen stays busy. A result that starts "Not sent: the user is using" means they are working in that window: nothing was done there, so work in another window or read it again later and do not repeat the action blind. A result that starts "Not sent: the setting" means the person turned off use of their real keyboard and mouse: do not repeat it or add delivery_mode:"foreground"; use a control by ref or a background action, or tell them in one sentence what needs their hands. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? (available.includes('ui_snapshot') ? 'After you have read a window, a plain screenshot returns that window, not the whole screen the person is using; display_reason (why the whole screen is needed) asks for the display. ' : 'Plain screenshot still shows the display. ') : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
 		)
 	if (available.includes('ui_snapshot'))
@@ -1800,12 +1801,47 @@ function visibleWindowId(id: string): string {
 	return /^[A-Za-z0-9_.:-]{1,64}$/.test(id) ? id : '[window id]'
 }
 
+/** A host may retire the original token as soon as the local check captures the window. */
+interface RecheckedWindow {
+	readonly frame: ScreenshotFrame
+	readonly captureId: string
+}
+
+/** A thumbnail match alone cannot establish that a coordinate still names the same control. */
+function sameWindowCapture(
+	previous: NonNullable<ScreenshotFrame['window']>,
+	current: WindowScreenshotResult,
+): boolean {
+	const a = previous.window
+	const b = current.window
+	return (
+		current.captureId.length > 0 &&
+		a.id === b.id &&
+		a.pid > 0 &&
+		a.pid === b.pid &&
+		a.app === b.app &&
+		a.title === b.title &&
+		a.focused === b.focused &&
+		!a.minimized &&
+		!b.minimized &&
+		a.delivery === b.delivery &&
+		a.bounds.x === b.bounds.x &&
+		a.bounds.y === b.bounds.y &&
+		a.bounds.width === b.bounds.width &&
+		a.bounds.height === b.bounds.height &&
+		previous.captureCoverage === current.captureCoverage &&
+		previous.width === current.width &&
+		previous.height === current.height &&
+		previous.data?.equals(current.data) === true
+	)
+}
+
 /** One planned step: validated, coordinates already mapped, ready to run. */
 interface PlannedStep {
 	readonly item: BatchItem
 	readonly label: string
 	readonly mutating: boolean
-	run(signal: AbortSignal | undefined): Promise<string | StepOutcome>
+	run(signal: AbortSignal | undefined, rechecked?: RecheckedWindow): Promise<string | StepOutcome>
 }
 
 /** What a step that ran says about itself, beyond "done". */
@@ -2370,17 +2406,20 @@ export function createComputerUseTool(
 	 * and a closed one has nothing left to click. Nothing is sent. A host that cannot list windows
 	 * leaves the check to its own.
 	 */
-	const refuseMovedWindow = async (frame: ScreenshotFrame): Promise<void> => {
+	const checkPointerWindow = async (frame: ScreenshotFrame): Promise<void> => {
 		const shown = frame.window?.window
+		// Both checks must see the same fresh state. Never carry it across input steps.
+		let now = await requireFocusedWindow(shown?.id, shown)
 		if (!shown || typeof host.listWindows !== 'function') return
-		let windows: readonly WindowInfo[]
-		try {
-			windows = rememberWindows(await host.listWindows(callSignal))
-		} catch {
-			if (callSignal?.aborted) throw new StepFailure('cancelled')
-			return
+		if (!now) {
+			try {
+				const windows = rememberWindows(await host.listWindows(callSignal))
+				now = windows.find((window) => window.id === shown.id)
+			} catch {
+				if (callSignal?.aborted) throw new StepFailure('cancelled')
+				return
+			}
 		}
-		const now = windows.find((window) => window.id === shown.id)
 		const where = `window ${visibleWindowId(shown.id)}`
 		let why: string | undefined
 		if (!now) why = `${where} is no longer open`
@@ -2401,7 +2440,10 @@ export function createComputerUseTool(
 	}
 
 	/** An opt-in host-side guard for tasks that must stay in the visible foreground. */
-	const requireFocusedWindow = async (windowId: string | undefined): Promise<void> => {
+	const requireFocusedWindow = async (
+		windowId: string | undefined,
+		expected?: WindowInfo,
+	): Promise<WindowInfo | undefined> => {
 		if (!options.requireFocusedWindow) return
 		if (windowId === undefined)
 			throw new StepFailure(
@@ -2425,6 +2467,17 @@ export function createComputerUseTool(
 			throw new StepFailure(
 				`computer_use cannot find target window ${visibleWindowId(windowId)}, so nothing was done.`,
 			)
+		// A recycled native ID can belong to a different document or process even
+		// within the local image reuse interval.
+		if (
+			expected &&
+			(expected.pid !== target.pid ||
+				expected.app !== target.app ||
+				expected.title !== target.title)
+		)
+			throw new StepFailure(
+				'The target window changed since the screenshot. Nothing was sent. Verify the new window before acting.',
+			)
 		if (target.minimized)
 			throw new StepFailure(
 				`computer_use will not act in minimized window ${visibleWindowId(windowId)}. Bring it to the front, then try again.`,
@@ -2435,6 +2488,7 @@ export function createComputerUseTool(
 				`computer_use will not act in unfocused window ${visibleWindowId(windowId)}${front ? `; window ${visibleWindowId(front.id)} is focused` : ''}. Bring the target to the front, verify it, then try again.`,
 			)
 		}
+		return target
 	}
 
 	/** A fingerprint of each frame's picture, to tell a click that changed nothing from one that did. */
@@ -2476,6 +2530,7 @@ export function createComputerUseTool(
 		| {
 				thumbnail: GrayThumbnail
 				source: 'frame' | 'fresh'
+				rechecked?: RecheckedWindow
 				/** The size of the capture the thumbnail was made from. */
 				size: ImageSize
 				original?: Uint8Array
@@ -2493,12 +2548,17 @@ export function createComputerUseTool(
 			}
 		}
 		let data: Uint8Array | undefined
+		let rechecked: RecheckedWindow | undefined
 		if (frame.window) {
-			if (!windowCaptureAvailable(host, caps)) return undefined
+			if (!windowCaptureAvailable(host, caps)) throw new StepFailure('window capture unavailable')
 			const shot = await (host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
 				frame.window.window.id,
 				callSignal,
+				frame.window.marksDrawn ? { marks: true } : undefined,
 			)
+			if (frames.latest() !== frame || !sameWindowCapture(frame.window, shot))
+				throw new StepFailure('window capture changed')
+			rechecked = { frame, captureId: shot.captureId }
 			data = shot.data
 		} else if (hostActionAvailable(caps, 'screenshot')) {
 			const result = await host.execute({ type: 'screenshot' }, callSignal)
@@ -2508,6 +2568,7 @@ export function createComputerUseTool(
 			? {
 					thumbnail: await thumbnailOf(data),
 					source: 'fresh',
+					rechecked,
 					size: imageSize(data),
 					original: data,
 				}
@@ -2558,6 +2619,7 @@ export function createComputerUseTool(
 	const runHost = async (
 		action: ComputerUseAction | WindowInputAction,
 		frame?: ScreenshotFrame,
+		rechecked?: RecheckedWindow,
 	): Promise<string | StepOutcome> => {
 		try {
 			if (frame?.window) {
@@ -2572,7 +2634,7 @@ export function createComputerUseTool(
 				if (frames.latest() !== frame)
 					throw new StepFailure(`window screenshot ${frame.id} is stale; capture the window again`)
 				const verdict = await (host.executeWindow as NonNullable<ComputerUseHost['executeWindow']>)(
-					frame.window.captureId,
+					rechecked?.frame === frame ? rechecked.captureId : frame.window.captureId,
 					action as WindowInputAction,
 					callSignal,
 				)
@@ -2651,9 +2713,8 @@ export function createComputerUseTool(
 					)
 				const frame = frameFor(frameId)
 				const at = mapPoint(frame, item.at, 'at')
-				return step(async () => {
-					await requireFocusedWindow(frame.window?.window.id)
-					await refuseMovedWindow(frame)
+				return step(async (_, rechecked) => {
+					await checkPointerWindow(frame)
 					const outcome = await runHost(
 						{
 							type: 'mouse_click',
@@ -2662,6 +2723,7 @@ export function createComputerUseTool(
 							...(count > 1 ? { count: count as 2 | 3 } : {}),
 						},
 						frame,
+						rechecked,
 					)
 					const nudge = coordinateNudge(frame)
 					if (!nudge) return outcome
@@ -2683,10 +2745,9 @@ export function createComputerUseTool(
 				const frame = frameFor(frameId)
 				const from = mapPoint(frame, item.from, 'from')
 				const to = mapPoint(frame, item.to, 'to')
-				return step(async () => {
-					await requireFocusedWindow(frame.window?.window.id)
-					await refuseMovedWindow(frame)
-					return runHost({ type: 'mouse_drag', from, to, button: item.button }, frame)
+				return step(async (_, rechecked) => {
+					await checkPointerWindow(frame)
+					return runHost({ type: 'mouse_drag', from, to, button: item.button }, frame, rechecked)
 				})
 			}
 			case 'scroll': {
@@ -2700,9 +2761,8 @@ export function createComputerUseTool(
 						'window pixel scrolling is unavailable on this host; take a deliberate display screenshot before display scrolling, or use the browser tool for a page',
 					)
 				const at = mapPoint(frame, item.at, 'at')
-				return step(async () => {
-					await requireFocusedWindow(frame.window?.window.id)
-					await refuseMovedWindow(frame)
+				return step(async (_, rechecked) => {
+					await checkPointerWindow(frame)
 					return runHost(
 						{
 							type: 'scroll',
@@ -2711,6 +2771,7 @@ export function createComputerUseTool(
 							amount: item.amount,
 						},
 						frame,
+						rechecked,
 					)
 				})
 			}
@@ -2727,8 +2788,8 @@ export function createComputerUseTool(
 					throw new StepFailure(
 						'computer_use never types into a terminal window; use the shell tool for a command',
 					)
-				return step(async () => {
-					await requireFocusedWindow(frame.window?.window.id)
+				return step(async (_, rechecked) => {
+					await requireFocusedWindow(frame.window?.window.id, frame.window?.window)
 					return runHost(
 						{
 							type: 'type_text',
@@ -2736,6 +2797,7 @@ export function createComputerUseTool(
 							...(item.delivery_mode ? { delivery_mode: item.delivery_mode } : {}),
 						},
 						frame,
+						rechecked,
 					)
 				})
 			}
@@ -2754,8 +2816,8 @@ export function createComputerUseTool(
 					throw new StepFailure(
 						'computer_use never sends keys to a terminal window; use the shell tool for a command',
 					)
-				return step(async () => {
-					await requireFocusedWindow(frame.window?.window.id)
+				return step(async (_, rechecked) => {
+					await requireFocusedWindow(frame.window?.window.id, frame.window?.window)
 					return runHost(
 						{
 							type: 'key',
@@ -2763,6 +2825,7 @@ export function createComputerUseTool(
 							...(item.delivery_mode ? { delivery_mode: item.delivery_mode } : {}),
 						},
 						frame,
+						rechecked,
 					)
 				})
 			}
@@ -3776,6 +3839,10 @@ export function createComputerUseTool(
 		// model asked for, which may be old. A list that fails leaves no baseline, so no note.
 		let windowsBefore: readonly WindowInfo[] = []
 		if (
+			settings.screenshotAfterActions &&
+			available.has('screenshot') &&
+			frameId === undefined &&
+			unsent.length === 0 &&
 			typeof host.listWindows === 'function' &&
 			typeof host.uiSnapshot === 'function' &&
 			toPlan.length > 0 &&
@@ -3834,6 +3901,10 @@ export function createComputerUseTool(
 			planned.some((step) => isCheckedStep(step.item))
 				? await measure('local_check', () => lookBefore(frameBefore)).catch((error) => {
 						if (callSignal?.aborted) throw error
+						if (frameBefore.window)
+							throw new StepFailure(
+								`window screenshot ${frameBefore.id} is stale or could not be rechecked. Nothing was sent. Take a new window screenshot.`,
+							)
 						return undefined
 					})
 				: undefined
@@ -3880,7 +3951,7 @@ export function createComputerUseTool(
 					frontChecked = true
 				}
 				if (step.item.type !== 'type_text') frontChecked = false
-				const ran = await step.run(signal)
+				const ran = await step.run(signal, beforeLook?.rechecked)
 				const outcome: StepOutcome = typeof ran === 'string' ? { note: ran } : ran
 				if (step.item.type === 'focus_window' && windowCaptureAvailable(host, caps))
 					postWindowId = step.item.window_id

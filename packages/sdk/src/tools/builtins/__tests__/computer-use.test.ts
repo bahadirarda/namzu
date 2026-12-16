@@ -1068,7 +1068,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			expect(captured).toEqual([])
 			expect(result.output).not.toContain('fresh screenshot')
 			expect(tool.description).toContain(
-				'If absent, request a screenshot of the confirmed window ID only',
+				'If absent, request a screenshot of the confirmed window ID only when coordinates or visual details are needed',
 			)
 		})
 
@@ -1349,6 +1349,8 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			expect(result.success).toBe(false)
 			expect(result.error).toContain('unfocused window 0x1a2b')
 			expect(acted).toHaveLength(1)
+			// The click shares its focus and geometry read. The next input checks again.
+			expect(listCount).toBe(2)
 
 			const unavailable = makeHost({ capabilities: { windows: true, windowCapture: true } }).host
 			Object.assign(unavailable, {

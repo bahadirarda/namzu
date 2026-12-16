@@ -313,17 +313,40 @@ describe("a batch ends with the window's controls", () => {
 })
 
 describe('a click on a window that moved', () => {
-	it('is refused, and nothing is sent', async () => {
-		const { host, fixture } = makeHost()
-		const tool = createComputerUseTool(host, { settleMs: 0 })
-		await run(tool, { type: 'screenshot', window_id: '0x10' })
-		fixture.listed = [{ ...BASE, bounds: { x: 300, y: 20, width: 64, height: 64 } }]
-		const result = await run(tool, click)
-		expect(result.success).toBe(false)
-		expect(result.error).toContain('moved or was resized since s1 was taken')
-		expect(result.error).toContain('Take a new window screenshot')
-		expect(fixture.sent).toEqual([])
-	})
+	it.each([{ pid: 19 }, { title: 'Another document' }, { app: 'Another application' }])(
+		'stops when the same focused ID and bounds now refer to %j',
+		async (change) => {
+			const { host, fixture } = makeHost()
+			const tool = createComputerUseTool(host, { settleMs: 0, requireFocusedWindow: true })
+			await run(tool, { type: 'screenshot', window_id: BASE.id })
+			fixture.listed = [{ ...BASE, ...change }]
+			for (const action of [
+				click,
+				{ type: 'key', keys: 'Tab' },
+				{ type: 'type_text', text: 'hello' },
+			]) {
+				const result = await run(tool, action)
+				expect(result.success).toBe(false)
+				expect(result.error).toContain('target window changed')
+			}
+			expect(fixture.sent).toEqual([])
+		},
+	)
+
+	it.each([true, false])(
+		'is refused with requireFocusedWindow=%s',
+		async (requireFocusedWindow) => {
+			const { host, fixture } = makeHost()
+			const tool = createComputerUseTool(host, { settleMs: 0, requireFocusedWindow })
+			await run(tool, { type: 'screenshot', window_id: '0x10' })
+			fixture.listed = [{ ...BASE, bounds: { x: 300, y: 20, width: 64, height: 64 } }]
+			const result = await run(tool, click)
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('moved or was resized since s1 was taken')
+			expect(result.error).toContain('Take a new window screenshot')
+			expect(fixture.sent).toEqual([])
+		},
+	)
 
 	it('is refused when the window was resized', async () => {
 		const { host, fixture } = makeHost()
@@ -407,6 +430,37 @@ describe('an action that closed its window', () => {
 })
 
 describe('a window that opened during a batch', () => {
+	it('omits the discovery baseline when post-reads are off and still checks focus at each action', async () => {
+		const { host, fixture } = makeHost()
+		let lists = 0
+		host.listWindows = async () => {
+			lists++
+			return fixture.listed
+		}
+		host.uiAct = async (ref) => {
+			fixture.sent.push(ref)
+			fixture.listed = [{ ...BASE, focused: false }]
+			return { ok: true }
+		}
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			screenshotAfterActions: () => false,
+		})
+		await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
+		const result = await run(tool, {
+			type: 'batch',
+			actions: [
+				{ type: 'ui_act', ref: 'e1', action: 'invoke' },
+				{ type: 'ui_act', ref: 'e2', action: 'invoke' },
+			],
+		})
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('unfocused')
+		expect(lists).toBe(2)
+		expect(fixture.sent).toEqual(['h:Save'])
+		expect(fixture.events).toEqual(['tree'])
+	})
+
 	it('is named after the controls of the window that was acted on', async () => {
 		const { host, fixture } = makeHost()
 		const tool = createComputerUseTool(host, { settleMs: 0 })

@@ -134,9 +134,17 @@ function parse(text: string): Request | undefined {
 	const clickTr =
 		/^(.+?)'?(?:nde|nda|da|de|ta|te) (.+?) (?:düğmesine|butonuna) (?:tıkla|bas)$/u.exec(line)
 	const focusEn =
-		/^(?:focus|open|switch to) (.+)$/u.exec(line) ?? /^bring (.+?) to (?:the )?front$/u.exec(line)
+		/^(?:focus|switch to) (?:the )?(?!on )(.+?)(?: window)?$/u.exec(line) ??
+		/^bring (?:the )?(.+?)(?: window)? to (?:the )?front$/u.exec(line) ??
+		/^open (.+)$/u.exec(line)
 	const focusTr = /^(.+?)(?:'n?[ıiuü]| penceresini)? (?:öne getir|ön plana getir|aç)$/u.exec(line)
-	const app = clickEn?.[2] ?? clickTr?.[1] ?? focusEn?.[1] ?? focusTr?.[1]
+	// Dictation can omit the apostrophe in “Terminal’i”. Don't strip a final vowel
+	// from arbitrary application names.
+	const app =
+		clickEn?.[2] ??
+		clickTr?.[1] ??
+		focusEn?.[1] ??
+		focusTr?.[1].replace(/^(terminal|textedit|finder) ?i$/u, '$1')
 	if (
 		!app ||
 		!/^[\p{L}\p{N}][\p{L}\p{N} .-]{0,47}$/u.test(app) ||

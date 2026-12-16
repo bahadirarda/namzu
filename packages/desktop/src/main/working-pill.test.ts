@@ -216,6 +216,49 @@ describe('the working pill', () => {
 		expect(shown.at(-1)).toMatchObject({ step: 'Click left at (1, 2)' })
 	})
 
+	it.each([
+		['List windows', 'Finding a window'],
+		['Read the controls of window private', 'Checking controls'],
+		['Open region private', 'Checking controls'],
+		['Read cursor position', 'Checking the pointer'],
+		['Capture screenshot', 'Reading the screen'],
+		['Zoom into 10x10 at (2, 3)', 'Reading the screen'],
+	])('describes %s without exposing its details', (label, expected) => {
+		const { pill, shown } = setup()
+		pill.observe(call(label))
+		expect(shown.at(-1)).toMatchObject({ step: expected })
+		expect(JSON.stringify(shown)).not.toContain('private')
+	})
+
+	it('does not flash a second reading step for a direct action verification', () => {
+		const { pill, shown } = setup()
+		pill.observe(call('List windows'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Finding a window' })
+		pill.observe(call('7 desktop actions: private'))
+		pill.observe(call('Read the controls of window private'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Running screen steps' })
+		pill.observe(call('Capture screenshot'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Reading the screen' })
+	})
+
+	it('keeps an action visible through incidental observations but shows a screen capture', () => {
+		const { pill, shown } = setup()
+		pill.observe(task())
+		pill.observe(trail())
+		const event = trail()
+		if (event.kind !== 'computer-step') throw new Error('expected step')
+		for (const action of [
+			'List windows',
+			'Read the controls of window private',
+			'read the pointer position',
+		]) {
+			pill.observe({ ...event, step: { ...event.step, action } })
+			expect(shown.at(-1)).toMatchObject({ step: 'Typing' })
+		}
+		pill.observe({ ...event, step: { ...event.step, action: 'looked at the screen' } })
+		expect(shown.at(-1)).toMatchObject({ step: 'Reading the screen' })
+	})
+
 	it('says "your computer" until the application is known', () => {
 		const { pill, shown } = setup()
 		pill.observe(call('Capture screenshot'))

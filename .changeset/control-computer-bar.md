@@ -8,3 +8,5 @@ Open Computer Use next to Settings to type or dictate a task in a floating bar. 
 Settings now has a Computer use page, more compact controls, and expandable help. Confirm Full access there to skip action prompts in the bar. This optional mode requires a matching Desktop engine and leaves system permissions and chat approvals unchanged.
 
 Subscription voice can answer conversational questions directly in the live session. The bar checks computer access questions against project and system permissions. With a ChatGPT subscription and Decision enabled, supported requests such as a calculation in an open Calculator window can use its accessibility controls without sending screenshots or making a separate model request. Other tasks can use the selected model and may share screen content. Only user requests can start actions.
+
+The bar distinguishes finding a window and checking controls from capturing the screen. Short requests to focus an open app such as Terminal can use its window information alone. For recognized Terminal typing requests, the bar explains the keyboard restriction without inspecting the screen.

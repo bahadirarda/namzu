@@ -278,6 +278,8 @@ describe('screenshots going to another provider', () => {
 describe('the operator prompt', () => {
 	it('keeps the bar and delegated operator on the same window input contract', () => {
 		for (const prompt of [COMPUTER_BAR_PROMPT, COMPUTER_OPERATOR_PROMPT]) {
+			expect(prompt).toContain('Do not repeat list_windows, ui_snapshot or screenshot')
+			expect(prompt).toContain('the tool cannot send keyboard input there')
 			expect(prompt).toContain('cmd+right')
 			expect(prompt).toContain('never for a click')
 			expect(prompt).toContain('Never retry typing or undo blindly')

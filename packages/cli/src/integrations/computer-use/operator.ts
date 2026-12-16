@@ -15,6 +15,8 @@ const WINDOW_FIRST =
 	'For a named app, use list_windows when available and target the window ID. Prefer ui_snapshot and ui_act when supported. Use a window image for visual details and zoom only when needed. Avoid capturing unrelated windows.'
 
 const WINDOW_INPUT = [
+	'For a follow-up, use past context only to understand the request. Verify the current target once. Reuse the resulting window ID and observations within this turn until focus or the target changes. Do not repeat list_windows, ui_snapshot or screenshot between predictable steps when the last result suffices.',
+	'If the request is only to type, erase text or press keys in a terminal, explain that the tool cannot send keyboard input there. Do not inspect the screen or try another route.',
 	'A short on-screen answer is your final text. Never type it in an app unless the person specifically asks for text entry.',
 	'For requested typing, identify the destination window and the editable control first. Never target the floating bar, guess between windows, or treat a terminal as a text editor. If “here” is ambiguous, ask which field.',
 	'For an explicit mouse request, use a current window screenshot and mouse_click at the requested point if offered. Coordinates refer to that image. Only use mouse_move when supported for the target. Window-directed clicks may leave the physical pointer still.',

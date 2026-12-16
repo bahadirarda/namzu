@@ -37,7 +37,19 @@ export function panelTools(text: string): readonly string[] {
 			padded,
 		)
 	const pointer = / (?:fare\p{L}*|imleç\p{L}*|imlec\p{L}*|mouse|pointer|cursor) /u.test(padded)
+	// Require a complete focus request and a window or recognizable app name.
+	const focusRequest = words
+		.replace(/^(?:please|lütfen|(?:can|could|would) you(?: please)?) /u, '')
+		.replace(/ (?:please|lütfen)$/u, '')
+	const focusTarget =
+		/^(?:focus|switch to) (?:the )?(?!on )(.+?)$/u.exec(focusRequest)?.[1] ??
+		/^bring (?:the )?(.+?) to (?:the )?front$/u.exec(focusRequest)?.[1] ??
+		/^(.+?) (?:öne getir|ön plana getir)$/u.exec(focusRequest)?.[1]
 	if (
+		(focusTarget &&
+			/^(?:terminal|iterm2?|textedit|finder|notes|notlar|safari|calculator|hesap makinesi)(?: window| penceresini| ?n?[ıiuü])?$/u.test(
+				focusTarget,
+			)) ||
 		(typing && (editor || target)) ||
 		(pointer && / (?:götür|taşı|hareket ettir|oynat|move|hover) /u.test(padded))
 	)

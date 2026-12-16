@@ -4,7 +4,36 @@ import {
 	controlCapabilityReply,
 	isControlCapabilityQuestion,
 	resolveControlCapability,
+	terminalEditReply,
 } from './control-capability.js'
+
+describe('terminal input limits', () => {
+	it.each([
+		'Terminal’e Selam yaz.',
+		'Terminale Selam yazar mısın?',
+		'Terminal penceresine Selam yaz',
+		'Terminal’deki Selam yazısını sil.',
+		'Terminal oturumundaki son kelimeyi sil',
+		'Please type hello into the Terminal window.',
+		'Erase hello from Terminal',
+	])('can answer without reading the desktop for %s', (text) => {
+		expect(terminalEditReply(text)).toContain('Terminal')
+	})
+	it.each([
+		'Terminal’e tıkla.',
+		'Terminal’i öne getir',
+		'Terminal’e Selam yazma.',
+		'Terminal’e nasıl yazı yazılır?',
+		'Terminal hakkında şiir yaz',
+		'Type Terminal in TextEdit',
+		'Do not type anything in Terminal',
+		'Terminal’e tıkla ve Selam yaz.',
+		'Şimdi Selam yaz',
+		'Sil',
+	])('leaves other intents and ambiguous follow-ups alone for %s', (text) => {
+		expect(terminalEditReply(text)).toBeUndefined()
+	})
+})
 
 describe('computer capability questions', () => {
 	it.each([

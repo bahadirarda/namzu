@@ -1,4 +1,39 @@
-/** Only an isolated capability question is answered here; all work requests use the task path. */
+/** The SDK never delivers text or keys to a terminal. Answer an explicit, single
+ * terminal edit here without inspecting any window. Never infer a destination
+ * from a previous turn or use a match to authorize an action. */
+export function terminalEditReply(text: string): string | undefined {
+	if (text.length > 240 || /[\r\n]/u.test(text)) return
+	const line = text
+		.normalize('NFC')
+		.replaceAll('İ', 'i')
+		.toLowerCase()
+		.replace(/[’‘]/gu, "'")
+		.trim()
+		.replace(/[.!?]+$/u, '')
+		.replace(/\s+/gu, ' ')
+		.replace(/^(?:lütfen|please|(?:can|could|would) you(?: please)?) /u, '')
+		.replace(/ (?:lütfen|please)$/u, '')
+	if (
+		/(?:^| )(?:nasıl|neden|niye|ve|sonra|demedim|sakın|how|why|and|then|never|not|don't)(?: |$)/u.test(
+			line,
+		)
+	)
+		return
+	if (
+		/^(?:terminal'?(?:e|de|deki)|terminal (?:penceresine|oturumuna|(?:penceresi|oturumu)nda(?:ki)?)) [^.!?;]+ (?:yaz|ekle|yapıştır|sil|yazar mısın|yazabilir misin|siler misin|silebilir misin)$/u.test(
+			line,
+		)
+	)
+		return 'Terminal’e tıklayabilirim. Namzu burada metin yazmaya veya tuş göndermeye izin vermiyor.'
+	if (
+		/^(?:type|paste|insert|delete|erase|press) [^.!?;]+ (?:in|into|from) (?:the )?terminal(?: window)?$/u.test(
+			line,
+		)
+	)
+		return 'I can click in Terminal. Namzu does not send text or keystrokes there.'
+}
+
+/** Only an isolated capability question is answered here. */
 export function isControlCapabilityQuestion(text: string): boolean {
 	if (typeof text !== 'string' || text.length > 160 || !text.trim()) return false
 	const question = text
