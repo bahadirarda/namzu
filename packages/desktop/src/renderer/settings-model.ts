@@ -21,6 +21,7 @@ export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
 	appearance: 'Appearance',
 	'your-namzu': 'Your Namzu',
 	capabilities: 'Capabilities',
+	'computer-use': 'Computer use',
 	notifications: 'Notifications',
 	privacy: 'Privacy',
 	plugins: 'Plugins',
@@ -33,36 +34,30 @@ export const SETTINGS_SECTION_TITLES: Record<SettingsSection, string> = {
 
 /** One line under each section's title, so every page opens with the same header height. */
 export const SETTINGS_SECTION_SUBTITLES: Record<SettingsSection, string> = {
-	models: 'The providers and models Namzu can use, and how they answer.',
-	usage: 'What each account allows, how much of it is used, and what you let Namzu spend.',
-	general: 'How Namzu starts, and the language and time it uses.',
-	appearance: 'Choose how Namzu looks.',
-	'your-namzu': 'What Namzu knows about you, how it replies, and what it learns.',
-	capabilities:
-		'What Namzu may do for you: browse, use your computer, work in parallel, keep going.',
-	notifications: 'When Namzu tells you something while you are in another window.',
-	privacy: 'What Namzu may record on this computer, how long it keeps it, and where it may go.',
-	plugins: 'Plugins, skills, tool servers and hooks you add, and programs you add from a file.',
-	projects: 'The folders Namzu knows, what it may do in them, and when it asks you.',
-	terminal: 'The terminals in this window, the terminal app, and the command line.',
-	keyboard: 'Change shortcuts for commands inside Namzu and for the whole computer.',
-	desktop: 'How this app runs on your computer, how it stays awake, speaks and updates.',
-	about: 'Versions, your system, and where Namzu keeps its files.',
+	models: 'Connect providers and choose default models.',
+	usage: 'Account usage and spending limits.',
+	general: 'Startup, conversations and region.',
+	appearance: 'Theme, typography and accessibility.',
+	'your-namzu': 'Personal instructions, memory and learning.',
+	capabilities: 'Web browsing, tools and task automation.',
+	'computer-use': 'Choose how Namzu sees and controls your screen.',
+	notifications: 'Alerts when Namzu is in the background.',
+	privacy: 'Screen recording, history and data sharing.',
+	plugins: 'Extensions, skills, tool servers and hooks.',
+	projects: 'Project folders and trust.',
+	terminal: 'Settings for the terminal app and command line.',
+	keyboard: 'App and system shortcuts.',
+	desktop: 'How Namzu starts, stays awake, speaks and updates.',
+	about: 'Versions, system details and data folders.',
 }
 
-/**
- * One line under the title of the sections whose rows mostly apply to new conversations, so no row
- * has to repeat it. A row that waits for a restart carries its own badge.
- */
+/** Changes that need a restart carry a separate badge on their row. */
+const NEW_CONVERSATIONS_NOTE = 'Most changes apply to new conversations.'
 export const SETTINGS_SECTION_APPLY_NOTE: Partial<Record<SettingsSection, string>> = {
-	models:
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	'your-namzu':
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	capabilities:
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
-	projects:
-		'Most changes here apply to new conversations. Open ones keep what they have. A row that waits for a restart says so.',
+	models: NEW_CONVERSATIONS_NOTE,
+	'your-namzu': NEW_CONVERSATIONS_NOTE,
+	capabilities: NEW_CONVERSATIONS_NOTE,
+	projects: NEW_CONVERSATIONS_NOTE,
 }
 
 /** Sections whose rows all come from the engine's own description, so none is listed here. */
@@ -79,7 +74,15 @@ export const SETTINGS_SEARCH_SUBTITLE = 'Matches from every section.'
  */
 export const SETTINGS_NAV_GROUPS: readonly (readonly SettingsSection[])[] = [
 	['models', 'usage'],
-	['general', 'appearance', 'your-namzu', 'capabilities', 'notifications', 'privacy'],
+	[
+		'general',
+		'appearance',
+		'your-namzu',
+		'capabilities',
+		'computer-use',
+		'notifications',
+		'privacy',
+	],
 	['plugins', 'projects', 'terminal', 'keyboard'],
 	['desktop', 'about'],
 ]

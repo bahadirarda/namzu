@@ -1430,8 +1430,17 @@ export function createDesktopHostExtensions(
 							const id = await liveOwner(params, state)
 							if (await state.store.getSession(asSessionId(id), state.tenantId))
 								throw new Error('A saved conversation cannot become a computer session.')
-							await computerSession(id, action)
-							return { sessionId: id, ephemeral: true }
+							if (
+								params.fullAccess !== undefined &&
+								(action !== 'open' || params.fullAccess !== true)
+							)
+								throw new Error('Invalid computer session access.')
+							const access = await computerSession(id, action, params.fullAccess === true)
+							return {
+								sessionId: id,
+								ephemeral: true,
+								...(access === 'full' ? { fullAccess: true } : {}),
+							}
 						})
 					},
 				}

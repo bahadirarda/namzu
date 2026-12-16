@@ -133,20 +133,55 @@ describe('the pages', () => {
 })
 
 describe('the computer use model rows', () => {
-	it('sit under Computer use beside the other computer use settings', () => {
+	it('keeps the enable and safety controls first, with tuning and bar settings grouped apart', () => {
 		const model = placementOfPath('computerUse.model')
 		const suggest = placementOfPath('computerUse.suggestFastModel')
 		const enabled = placementOfPath('computerUse.enabled')
+		const foreground = placementOfPath('computerUse.foreground')
+		const deniedApps = placementOfPath('computerUse.deniedApps')
+		const barFullAccess = placementOfId('screen-task-full-access')
 		expect(model).toBeDefined()
 		expect(suggest).toBeDefined()
-		expect(model?.heading).toBe(enabled?.heading)
-		expect(suggest?.heading).toBe(enabled?.heading)
-		expect(model?.section).toBe(enabled?.section)
+		expect(enabled).toMatchObject({
+			section: 'computer-use',
+			heading: 'App permissions',
+		})
+		expect(foreground).toMatchObject({
+			section: 'computer-use',
+			heading: 'App permissions',
+		})
+		expect(deniedApps).toMatchObject({
+			section: 'computer-use',
+			heading: 'App permissions',
+		})
+		expect(model).toMatchObject({
+			section: 'computer-use',
+			heading: 'Models and diagnostics',
+		})
+		expect(suggest).toMatchObject({
+			section: 'computer-use',
+			heading: 'Models and diagnostics',
+		})
+		expect(barFullAccess).toMatchObject({
+			section: 'computer-use',
+			heading: 'Computer Use bar',
+		})
+		expect(pageHeadings('computer-use').indexOf('Computer Use bar')).toBeLessThan(
+			pageHeadings('computer-use').indexOf('App permissions'),
+		)
+		expect(enabled?.order).toBeLessThan(model?.order ?? Number.POSITIVE_INFINITY)
 		for (const key of ['fastModel', 'reasoningModel']) {
 			expect(placementOfPath(`computerUse.${key}`)).toMatchObject({
-				heading: enabled?.heading,
-				section: enabled?.section,
+				heading: 'Models and diagnostics',
+				section: 'computer-use',
 			})
 		}
+	})
+
+	it('gives image generation its own place beside code tools', () => {
+		expect(placementOfPath('imageGeneration.enabled')).toMatchObject({
+			section: 'capabilities',
+			heading: 'Image generation',
+		})
 	})
 })

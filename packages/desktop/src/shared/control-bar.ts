@@ -19,6 +19,8 @@ export interface ControlBarPositionApi {
 
 export interface ControlBarState {
 	running: boolean
+	/** The permission mode currently in effect for this panel. */
+	fullAccess?: boolean
 	continuous?: boolean
 	docked?: boolean
 	paused?: boolean

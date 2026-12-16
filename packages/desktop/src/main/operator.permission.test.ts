@@ -14,7 +14,7 @@ afterEach(async () => {
 	vi.restoreAllMocks()
 })
 
-function harness(env?: NodeJS.ProcessEnv, directory?: string) {
+function harness(env?: NodeJS.ProcessEnv, directory?: string, fullAccess?: () => boolean) {
 	const events = new EventEmitter()
 	const owner = new Operator(
 		{
@@ -24,6 +24,11 @@ function harness(env?: NodeJS.ProcessEnv, directory?: string) {
 		},
 		(event) => events.emit('update', event),
 		directory,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{ screenTaskFullAccess: fullAccess },
 	)
 	operators.push(owner)
 	const wait = (predicate: (event: DesktopEvent) => boolean): Promise<DesktopEvent> =>
@@ -206,6 +211,59 @@ it('isolates a computer session from chat, drafts and earlier app grants, sharin
 		action: 'close',
 	})
 	expect(owner.computerApps(chat.id).granted).toEqual(['Notepad'])
+})
+
+it('honours a confirmed full access session for the bar only and checks revocation on every turn', async () => {
+	let enabled = true
+	const { owner, events, wait, permission } = harness(
+		{
+			FIXTURE_COMPUTER_SESSION: '1',
+			FIXTURE_COMPUTER_CALLS: JSON.stringify([computerCall({ alwaysAsk: true })]),
+		},
+		undefined,
+		() => enabled,
+	)
+	const request = vi.spyOn(RuntimeClient.prototype, 'request')
+	const project = await owner.openProject(process.cwd())
+	const control = await owner.newComputerSession(project.id)
+	expect(request).toHaveBeenCalledWith('namzu/computer/session', {
+		sessionId: control.id,
+		action: 'open',
+		fullAccess: true,
+	})
+	const cards: string[] = []
+	const answer = vi.spyOn(RuntimeClient.prototype, 'answer')
+	events.on('update', (e: DesktopEvent) => {
+		if (e.kind === 'permission') cards.push(e.request.sessionId)
+	})
+	const finished = wait((e) => e.kind === 'state' && e.sessionId === control.id && !e.running)
+	await owner.send(control.id, 'Open Notepad')
+	await finished
+	expect(cards).toEqual([])
+	expect(answer).toHaveBeenCalledWith(expect.anything(), {
+		outcome: 'approve',
+	})
+	expect(owner.computerApps(control.id).granted).toEqual([])
+	const chat = await owner.newConversation(project.id)
+	const pending = permission()
+	await owner.send(chat.id, 'Open Notepad')
+	const review = await pending
+	expect(review.sessionId).toBe(chat.id)
+	owner.respondPermission(chat.id, review.id, { outcome: 'reject' })
+	enabled = false
+	expect(() => owner.send(control.id, 'Open Notepad')).toThrow(/Full access ended/)
+	await owner.closeComputerSession(control.id)
+})
+
+it('requires the engine to acknowledge full access before the bar can operate', async () => {
+	const { owner } = harness(
+		{ FIXTURE_COMPUTER_SESSION: '1', FIXTURE_OLD_COMPUTER: '1' },
+		undefined,
+		() => true,
+	)
+	const project = await owner.openProject(process.cwd())
+	await expect(owner.newComputerSession(project.id)).rejects.toThrow('matching Namzu engine')
+	expect(await owner.listConversations(project.id)).toEqual([])
 })
 
 it('stops the pending computer request on close and releases its session once', async () => {

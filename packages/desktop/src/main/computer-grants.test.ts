@@ -14,6 +14,37 @@ const act = (app: string | undefined, extra: Partial<Call> = {}): Call => ({
 const grants = () => new ComputerGrants(() => ['Namzu', 'Electron'])
 
 describe('computer grants', () => {
+	it('scopes full access to screen actions, browser controls and foreground input', () => {
+		const held = grants()
+		expect(
+			held.coversFullAccess([
+				act('TextEdit', { alwaysAsk: true }),
+				act('TextEdit', {
+					computer: { app: 'TextEdit', consequence: 'sends' },
+				}),
+				act('TextEdit', { name: 'screen_moment', input: { app: 'TextEdit' } }),
+				act('Safari', {
+					name: 'browser_window',
+					input: { app: 'Safari', windowId: '123' },
+				}),
+				act(undefined, {
+					name: 'computer_task',
+					input: { goal: 'Open TextEdit' },
+				}),
+			]),
+		).toBe(true)
+		expect(held.view().granted).toEqual([])
+		expect(held.coversFullAccess([])).toBe(false)
+		for (const refused of [
+			act('Namzu'),
+			act('TextEdit', { personOnly: true }),
+			act('TextEdit', { name: 'bash' }),
+			act('TextEdit', { input: undefined }),
+			act(undefined, { name: 'browser_window', input: { app: 'Electron' } }),
+		])
+			expect(held.coversFullAccess([act('TextEdit'), refused])).toBe(false)
+	})
+
 	it('asks once about an application nobody allowed', () => {
 		expect(grants().decide([act('Notepad')])).toEqual({ kind: 'ask-app', apps: ['Notepad'] })
 	})

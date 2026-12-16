@@ -6,6 +6,7 @@ export const SETTINGS_SECTIONS = [
 	'appearance',
 	'your-namzu',
 	'capabilities',
+	'computer-use',
 	'notifications',
 	'privacy',
 	'plugins',

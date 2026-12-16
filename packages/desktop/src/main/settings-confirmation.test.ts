@@ -30,6 +30,19 @@ function setup() {
 const off = { retrustOnConfigChange: false }
 
 describe('SettingsConfirmation', () => {
+	it('requires a window and change bound token only to enable full access', () => {
+		const s = setup()
+		const patch = { screenTaskFullAccess: true }
+		const result = s.confirmation.change('w1', patch)
+		if (result.status !== 'confirm') throw new Error('expected confirmation')
+		expect(s.set).not.toHaveBeenCalled()
+		expect(() => s.confirmation.change('w2', patch, result.token)).toThrow('expired')
+		const next = s.confirmation.change('w1', patch)
+		if (next.status !== 'confirm') throw new Error('expected confirmation')
+		expect(s.confirmation.change('w1', patch, next.token).status).toBe('saved')
+		expect(s.confirmation.change('w1', { screenTaskFullAccess: false }).status).toBe('saved')
+		expect(() => s.confirmation.change('w1', patch, next.token)).toThrow('expired')
+	})
 	it('asks for confirmation instead of turning the check off, and changes nothing', () => {
 		const s = setup()
 		const result = s.confirmation.change('w1', off)

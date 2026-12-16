@@ -6,6 +6,7 @@ import {
 	Gauge,
 	KeyRound,
 	Monitor,
+	MousePointer2,
 	ShieldCheck,
 	SquareTerminal,
 	Wrench,
@@ -108,6 +109,7 @@ import type { PluginFilter } from './plugins-view-model.js'
 import { backgroundSwitch } from './schedule-model.js'
 import { setScheduleService, useSchedule } from './schedule-store.js'
 import { SettingsConfirmDialog } from './settings-confirm-dialog.js'
+import { SettingsSectionHeader } from './settings-dialog.js'
 import { domLanding, landOnSetting } from './settings-landing.js'
 import {
 	DATA_FOLDER_NOTES,
@@ -162,6 +164,7 @@ const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
 	appearance: SunIcon,
 	'your-namzu': Bot as IconComponent,
 	capabilities: Wrench as IconComponent,
+	'computer-use': MousePointer2 as IconComponent,
 	notifications: Bell as IconComponent,
 	privacy: ShieldCheck as IconComponent,
 	plugins: PuzzleIcon,
@@ -660,20 +663,36 @@ function SectionRows(props: SectionProps) {
 			return <YourNamzuRows {...props} />
 		case 'capabilities':
 			return rows([
-				{ heading: 'Web and browser', after: <BuiltInBrowserRows {...props} /> },
 				{
-					heading: 'Computer use',
-					before: computerUseEnabled(config.view) && !config.confirmation && (
-						<MacHelperCard
-							api={typeof window === 'undefined' ? undefined : window.namzu}
-							placement="settings"
-						/>
-					),
-					after: <ScreenTaskRows settings={props.settings} />,
+					heading: 'Web and browser',
+					after: <BuiltInBrowserRows {...props} />,
 				},
 			])
+		case 'computer-use':
+			return rows([
+				{
+					heading: 'Computer Use bar',
+					after: <ScreenTaskRows settings={props.settings} />,
+				},
+				{
+					heading: 'App permissions',
+					before:
+						computerUseEnabled(config.view) && !config.confirmation ? (
+							<MacHelperCard
+								api={typeof window === 'undefined' ? undefined : window.namzu}
+								placement="settings"
+							/>
+						) : undefined,
+				},
+				{ heading: 'Models and diagnostics' },
+			])
 		case 'notifications':
-			return rows([{ heading: 'Where Namzu works', before: <NotificationsSection {...props} /> }])
+			return rows([
+				{
+					heading: 'Conversations',
+					before: <NotificationsSection {...props} />,
+				},
+			])
 		case 'privacy':
 			return rows([
 				{
@@ -714,7 +733,7 @@ function SectionRows(props: SectionProps) {
 					? [{ heading: 'Startup', before: <StartupRows {...props} /> }]
 					: []),
 				{ heading: 'Keep awake', before: <KeepAwakeRows {...props} /> },
-				{ heading: 'Voice', card: false, before: <SpeechSection {...props} /> },
+				{ heading: 'Voice', hideHeading: true, card: false, before: <SpeechSection {...props} /> },
 				{ heading: 'System', before: <SystemRows {...props} /> },
 				{ heading: 'Namzu engine', before: <NamzuEngineRows {...props} /> },
 				{
@@ -999,6 +1018,7 @@ const STARTUP_CHOICES = (
 ).options.map((option) => ({
 	value: option.value as StartupBehavior,
 	label: option.label,
+	shortLabel: option.value === 'continue' ? 'Resume' : 'Home screen',
 	hint: option.help ?? '',
 }))
 
@@ -1013,27 +1033,70 @@ function waitsForRestart(entry: CatalogueEntry): boolean {
  * says so here; a row that waits for a restart carries a badge instead.
  */
 function catalogueMeta(entry: CatalogueEntry): string {
-	return waitsForRestart(entry) ? '' : (entry.appliesNote ?? '')
+	// The engine switch already explains when the newer version starts.
+	return waitsForRestart(entry) || entry.id === 'keep-engine' ? '' : (entry.appliesNote ?? '')
+}
+
+/** Leave privacy notes, side effects and prerequisites in view. New rows default to visible help. */
+function optionalCatalogueHelp(entry: CatalogueEntry): boolean {
+	return (
+		entry.section === 'appearance' ||
+		[
+			'startup',
+			'confirm-move-conversation',
+			'attention-signals',
+			'notify-permission',
+			'notify-question',
+			'notify-error',
+			'notify-sound',
+			'run-on-startup',
+			'hardware-acceleration',
+			'virtualize-conversations',
+			'screen-task-notch',
+			'browser-auto-open',
+			'agent-browser',
+			'open-links-in-browser',
+			'auto-download',
+		].includes(entry.id)
+	)
 }
 
 function ScreenTaskRows({ settings }: { settings: DesktopSettingsControls }) {
 	const toggles = [
 		['screen-task-replies', 'screenTaskReplies'],
 		['screen-task-notch', 'screenTaskNotch'],
+		['screen-task-full-access', 'screenTaskFullAccess'],
 		['screen-task-continuous-voice', 'screenTaskContinuousVoice'],
 	] as const
-	return toggles.map(([id, key]) => (
-		<CatalogueRow key={id} id={id}>
-			<AppSwitch
-				settings={settings}
-				settingKey={key}
-				label={labelOf(id)}
-				checked={settings.settings?.[key] ?? Boolean(catalogueEntry(id).default)}
-				disabled={!settings.settings}
-				onChange={(value) => void settings.change({ [key]: value })}
-			/>
-		</CatalogueRow>
-	))
+	return (
+		<>
+			{settings.confirmation?.patch.screenTaskFullAccess === true && (
+				<SettingsConfirmDialog
+					copy={{
+						title: 'Turn on full access for the Computer Use bar?',
+						description:
+							'The bar can use your mouse and keyboard, including sending and deleting, without asking. Screenshots may be sent to the selected model. Operating system permissions still apply. Turning full access on or off ends the current bar session.',
+						confirm: 'Turn on full access',
+						cancel: 'Cancel',
+					}}
+					onConfirm={settings.confirm}
+					onCancel={settings.dismiss}
+				/>
+			)}
+			{toggles.map(([id, key]) => (
+				<CatalogueRow key={id} id={id}>
+					<AppSwitch
+						settings={settings}
+						settingKey={key}
+						label={labelOf(id)}
+						checked={settings.settings?.[key] ?? Boolean(catalogueEntry(id).default)}
+						disabled={!settings.settings}
+						onChange={(value) => void settings.change({ [key]: value })}
+					/>
+				</CatalogueRow>
+			))}
+		</>
+	)
 }
 
 /** A catalogue row's name, so a control's accessible name is the row's label. */
@@ -1075,9 +1138,13 @@ function CatalogueRow({
 			label={label ?? entry.label}
 			child={child}
 			description={entry.description}
+			helpOnDemand={optionalCatalogueHelp(entry)}
 			meta={[catalogueMeta(entry), note].filter(Boolean).join(' ')}
 			badge={
-				waitsForRestart(entry) ? { text: 'After restart', sentence: appliesText(entry) } : undefined
+				// The startup label and the restore-tabs description already give the timing.
+				waitsForRestart(entry) && id !== 'startup' && id !== 'terminal-restore'
+					? { text: 'After restart', sentence: appliesText(entry) }
+					: undefined
 			}
 			stacked={stacked}
 			below={below}
@@ -1824,7 +1891,7 @@ function ProjectsSection({
 	const switchRow = useRef<HTMLDivElement>(null)
 	return (
 		<>
-			{settings.confirmation && (
+			{settings.confirmation?.patch.retrustOnConfigChange === false && (
 				<SettingsConfirmDialog
 					onConfirm={settings.confirm}
 					onCancel={settings.dismiss}
@@ -2388,11 +2455,6 @@ function PrivacySection({ settings }: SettingsPageProps) {
 	return (
 		<div className="settings-privacy">
 			<h2 className="settings-subtitle">Screen recording</h2>
-			<ul className="settings-privacy-list">
-				{SCREEN_RECORDING_POINTS.map((point) => (
-					<li key={point}>{point}</li>
-				))}
-			</ul>
 			<SettingsCard>
 				<CatalogueRow id="screen-recording">
 					<AppSwitch
@@ -2405,37 +2467,50 @@ function PrivacySection({ settings }: SettingsPageProps) {
 					/>
 				</CatalogueRow>
 			</SettingsCard>
-			<p className="settings-note">
-				Record your screen is available on Windows, on a computer you are sitting at. It does not
-				work in a remote session.
-			</p>
+			<p className="settings-note">Available on Windows outside remote sessions.</p>
+			<details className="settings-advanced">
+				<summary>What gets recorded and shared?</summary>
+				<ul className="settings-privacy-list">
+					{SCREEN_RECORDING_POINTS.map((point) => (
+						<li key={point}>{point}</li>
+					))}
+				</ul>
+			</details>
 		</div>
 	)
 }
 
 function SpeechSection({ speech, listening, settings, onSection }: SettingsPageProps) {
 	return (
-		<div className="settings-speech">
-			{typeof window !== 'undefined' && window.namzu?.voiceModels && (
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onClick={() => onSection('models', 'model-library')}
-				>
-					Browse voice models and languages
-				</Button>
-			)}
-			<div id="setting-voice">
-				<LocalSpeechSettingsContent speech={speech} embedded />
-			</div>
-			<LocalListeningSettingsContent
-				listening={listening}
-				accepted={settings.settings?.voiceInputAccepted}
-				onAcceptedChange={(value) => void settings.change({ voiceInputAccepted: value })}
-				embedded
+		<>
+			<SettingsSectionHeader
+				title="Voice"
+				actions={
+					typeof window !== 'undefined' &&
+					window.namzu?.voiceModels && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onClick={() => onSection('models', 'model-library')}
+						>
+							Browse voice models and languages
+						</Button>
+					)
+				}
 			/>
-		</div>
+			<div className="settings-speech">
+				<div id="setting-voice">
+					<LocalSpeechSettingsContent speech={speech} embedded />
+				</div>
+				<LocalListeningSettingsContent
+					listening={listening}
+					accepted={settings.settings?.voiceInputAccepted}
+					onAcceptedChange={(value) => void settings.change({ voiceInputAccepted: value })}
+					embedded
+				/>
+			</div>
+		</>
 	)
 }
 

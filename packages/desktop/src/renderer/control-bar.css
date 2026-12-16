@@ -227,6 +227,23 @@
 	pointer-events: auto;
 	z-index: 1;
 }
+.control-full-access {
+	display: grid;
+	flex: none;
+	place-items: center;
+	color: var(--warning-foreground);
+}
+/* The running pill fits its contents. Badge the mark so Stop stays in place. */
+.control-bar[data-busy="true"] .control-full-access {
+	position: absolute;
+	top: -18px;
+	left: calc(50% + 10px);
+	z-index: 2;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	background: #252527;
+}
 .control-bar[data-busy="true"] .control-pill {
 	width: fit-content;
 	min-width: 140px;

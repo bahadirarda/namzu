@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { generateSessionId } from '@namzu/sdk'
+import { type AcpPermissionAsker, generateSessionId } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import {
@@ -9,6 +9,7 @@ import {
 	openSessions,
 	startConversation,
 } from '../../integrations/sessions/store.js'
+import type { PermissionFn } from '../../tui/agent.js'
 import { BROWSER_PANE_CAPABILITY, createAcpPaneLink } from '../acp-browser-pane.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
@@ -35,15 +36,20 @@ afterEach(() => {
 	removeTempDir(root)
 })
 
-async function optionsSeen(
+function computerFixture(
 	runtimeOptions?: Parameters<typeof createCliAcpRuntime>[2],
 	config: Record<string, unknown> = {},
-): Promise<Record<string, unknown>> {
+	onSend?: (review: PermissionFn) => Promise<void>,
+) {
 	let seen: Record<string, unknown> = {}
 	const deps = {
 		probe: async () => ({
-			preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
-			detected: [],
+			preferences: {
+				version: 3,
+				providers: [{ id: 'mock' }],
+				subagents: { active: [] },
+			},
+			detected: [{ entry: { id: 'mock' } }],
 		}),
 		decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
 		resolveProjectContext: (value: unknown) => value,
@@ -54,7 +60,8 @@ async function optionsSeen(
 				hasProvider: true,
 				errorHint: null,
 				mcpFailed: [],
-				send: async function* () {
+				send: async function* (_messages: unknown, options: { onPermission: PermissionFn }) {
+					await onSend?.(options.onPermission)
 					yield { kind: 'done', stopReason: 'end_turn' }
 				},
 				close: async () => {},
@@ -71,17 +78,31 @@ async function optionsSeen(
 		deps,
 		runtimeOptions,
 	)
-	await runtime.gateway.prompt({
-		sessionId: 'session-cu',
-		cwd,
-		prompt: 'hello',
-		history: [],
-		signal: new AbortController().signal,
-		onEvent() {},
-		ask: async () => ({ kind: 'approve' }),
-		filesystem: undefined,
-	})
-	return seen
+	const prompt = (sessionId: string, ask: AcpPermissionAsker = async () => ({ kind: 'approve' })) =>
+		runtime.gateway.prompt({
+			sessionId,
+			cwd,
+			prompt: 'Inspect Notes',
+			history: [],
+			signal: new AbortController().signal,
+			onEvent() {},
+			ask,
+			filesystem: undefined,
+		})
+	return { runtime, prompt, seen: () => seen }
+}
+
+async function optionsSeen(
+	runtimeOptions?: Parameters<typeof createCliAcpRuntime>[2],
+	config: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+	const fixture = computerFixture(runtimeOptions, config)
+	try {
+		await fixture.prompt('session-cu')
+		return fixture.seen()
+	} finally {
+		await fixture.runtime.close()
+	}
 }
 
 it('mounts the host computer for the desktop once computer use is turned on', async () => {
@@ -89,114 +110,257 @@ it('mounts the host computer for the desktop once computer use is turned on', as
 	expect(seen.enableComputerUse).toBe(true)
 })
 
-it('keeps only a fresh published computer session in memory and applies normal review', async () => {
-	const sessionId = generateSessionId()
-	const probe = vi.fn(async () => ({
-		preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
-		detected: [{ entry: { id: 'mock' } }],
-	}))
-	const announce = vi.fn()
-	const state = await openSessions(cwd)
-	const saved = await startConversation(state)
-	const close = vi.fn(async () => {})
-	const send = vi.fn(async function* (_messages: unknown, _options: unknown) {
-		yield { kind: 'done', stopReason: 'end_turn' }
-	})
-	const createSession = vi.fn(async (_p: unknown, _d: unknown, _options: unknown) => ({
-		hasProvider: true,
-		errorHint: null,
-		mcpFailed: [],
-		send,
-		close,
-		jobs: () => [],
-	}))
-	const runtime = createCliAcpRuntime(
+it.each([false, true])(
+	'keeps ephemeral screen permissions isolated with full access %s',
+	async (fullAccess) => {
+		const sessionId = generateSessionId()
+		const probe = vi.fn(async () => ({
+			preferences: {
+				version: 3,
+				providers: [{ id: 'mock' }],
+				subagents: { active: [] },
+			},
+			detected: [{ entry: { id: 'mock' } }],
+		}))
+		const announce = vi.fn()
+		const state = await openSessions(cwd)
+		const saved = await startConversation(state)
+		const close = vi.fn(async () => {})
+		const send = vi.fn(async function* (_messages: unknown, _options: unknown) {
+			yield { kind: 'done', stopReason: 'end_turn' }
+		})
+		const createSession = vi.fn(async (_p: unknown, _d: unknown, _options: unknown) => ({
+			hasProvider: true,
+			errorHint: null,
+			mcpFailed: [],
+			send,
+			close,
+			jobs: () => [],
+		}))
+		const runtime = createCliAcpRuntime(
+			{
+				config: { computerUse: { enabled: true } },
+				formatter: { name: 'text', print() {}, info() {}, error() {} },
+			},
+			{
+				probe,
+				decideTrust: () => ({ allowed: true, cwd }),
+				resolveProjectContext: (value: unknown) => value,
+				resolveSession: async (id: string) => ({ sessionId: id }),
+				openSessions: vi.fn(() => {
+					throw new Error('Unexpected durable session')
+				}),
+				createSession,
+			} as unknown as AcpRuntimeDependencies,
+			{ computerUse: true, announce },
+		)
+		const host = createDesktopHostExtensions(runtime, cwd, (id) =>
+			id === sessionId || id === saved ? cwd : undefined,
+		)
+		const control = host['namzu/computer/session']
+		const prompt = (text = 'Inspect Notes') =>
+			runtime.gateway.prompt({
+				sessionId,
+				cwd,
+				prompt: text,
+				history: [],
+				options: { permissionMode: 'bypass' },
+				signal: new AbortController().signal,
+				onEvent() {},
+				ask: async () => ({ kind: 'approve' }),
+				filesystem: undefined,
+			})
+		try {
+			if (!control) throw new Error('Missing computer session method')
+			await expect(control({ sessionId, action: 'open' })).rejects.toThrow(/Trust/)
+			host['namzu/project/trust']({ confirmed: true, cwd })
+			await expect(control({ sessionId: generateSessionId(), action: 'open' })).rejects.toThrow(
+				/belong/,
+			)
+			await expect(control({ sessionId: saved, action: 'open' })).rejects.toThrow(
+				/saved conversation/,
+			)
+			expect(probe).not.toHaveBeenCalled()
+			await expect(control({ sessionId, action: 'open', fullAccess: 'yes' })).rejects.toThrow(
+				/access/,
+			)
+			const grant = fullAccess ? { fullAccess: true } : {}
+			await expect(control({ sessionId, action: 'open', ...grant })).resolves.toEqual({
+				sessionId,
+				ephemeral: true,
+				...grant,
+			})
+			expect(probe).toHaveBeenCalledTimes(1)
+			expect(createSession).not.toHaveBeenCalled()
+			await prompt('Open Notes')
+			await prompt('What is two plus two?')
+			await prompt()
+			expect(probe).toHaveBeenCalledTimes(1)
+			expect(createSession).toHaveBeenCalledTimes(1)
+			const built = createSession.mock.calls[0]?.[2]
+			expect((built as { computerFullAccess?: true }).computerFullAccess).toBe(
+				fullAccess ? true : undefined,
+			)
+			expect(built).toMatchObject({
+				sessionId,
+				ephemeral: true,
+				standaloneComputer: true,
+				toolLoading: 'eager',
+				enableComputerUse: true,
+				onlyTools: ['computer_use', 'computer_task'],
+			})
+			expect(built).not.toHaveProperty('conversationSessions')
+			const point = { x: -14, y: 101, kind: 'click' }
+			;(built as { onComputerPointer(point: unknown): void }).onComputerPointer({
+				...point,
+				text: 'private',
+			})
+			expect(announce).toHaveBeenCalledWith('namzu/session/computer-pointer', {
+				sessionId,
+				...point,
+			})
+			expect(send).toHaveBeenCalledTimes(3)
+			expect(send.mock.calls.map(([, options]) => options)).toMatchObject([
+				{
+					permissionMode: 'prompt',
+					onlyTools: ['computer_use', 'computer_task'],
+				},
+				{ permissionMode: 'prompt', onlyTools: [] },
+				{ permissionMode: 'prompt', onlyTools: ['computer_use'] },
+			])
+			await expect(runtime.setPermissionMode?.(sessionId, 'auto')).rejects.toThrow(/permission/)
+			await expect(control({ sessionId, action: 'close', fullAccess: true })).rejects.toThrow(
+				/access/,
+			)
+			await control({ sessionId, action: 'close' })
+			expect(close).toHaveBeenCalledOnce()
+			await expect(prompt()).rejects.toThrow(/ended/)
+			expect(await state.store.getSession(sessionId, state.tenantId)).toBeNull()
+		} finally {
+			await runtime.close()
+			closeSessions(state)
+		}
+	},
+)
+
+it('honours managed disableBypassMode before sending a Full access turn and keeps normal review available', async () => {
+	const send = vi.fn(async () => {})
+	const { runtime, prompt } = computerFixture(
+		{ computerUse: true },
 		{
-			config: { computerUse: { enabled: true } },
-			formatter: { name: 'text', print() {}, info() {}, error() {} },
+			computerUse: { enabled: true },
+			permissionSettings: { allowBypassMode: true, disableBypassMode: true },
 		},
-		{
-			probe,
-			decideTrust: () => ({ allowed: true, cwd }),
-			resolveProjectContext: (value: unknown) => value,
-			resolveSession: async (id: string) => ({ sessionId: id }),
-			openSessions: vi.fn(() => {
-				throw new Error('Unexpected durable session')
-			}),
-			createSession,
-		} as unknown as AcpRuntimeDependencies,
-		{ computerUse: true, announce },
+		send,
 	)
-	const host = createDesktopHostExtensions(runtime, cwd, (id) =>
-		id === sessionId || id === saved ? cwd : undefined,
-	)
-	const control = host['namzu/computer/session']
-	const prompt = (text = 'Inspect Notes') =>
-		runtime.gateway.prompt({
-			sessionId,
-			cwd,
-			prompt: text,
-			history: [],
-			options: { permissionMode: 'bypass' },
-			signal: new AbortController().signal,
-			onEvent() {},
-			ask: async () => ({ kind: 'approve' }),
-			filesystem: undefined,
-		})
+	const full = generateSessionId()
+	const regular = generateSessionId()
 	try {
-		if (!control) throw new Error('Missing computer session method')
-		await expect(control({ sessionId, action: 'open' })).rejects.toThrow(/Trust/)
-		host['namzu/project/trust']({ confirmed: true, cwd })
-		await expect(control({ sessionId: generateSessionId(), action: 'open' })).rejects.toThrow(
-			/belong/,
-		)
-		await expect(control({ sessionId: saved, action: 'open' })).rejects.toThrow(
-			/saved conversation/,
-		)
-		expect(probe).not.toHaveBeenCalled()
-		await expect(control({ sessionId, action: 'open' })).resolves.toEqual({
-			sessionId,
-			ephemeral: true,
-		})
-		expect(probe).toHaveBeenCalledTimes(1)
-		expect(createSession).not.toHaveBeenCalled()
-		await prompt('Open Notes')
-		await prompt('What is two plus two?')
-		await prompt()
-		expect(probe).toHaveBeenCalledTimes(1)
-		expect(createSession).toHaveBeenCalledTimes(1)
-		const built = createSession.mock.calls[0]?.[2]
-		expect(built).toMatchObject({
-			sessionId,
-			ephemeral: true,
-			standaloneComputer: true,
-			toolLoading: 'eager',
-			enableComputerUse: true,
-			onlyTools: ['computer_use', 'computer_task'],
-		})
-		expect(built).not.toHaveProperty('conversationSessions')
-		const point = { x: -14, y: 101, kind: 'click' }
-		;(built as { onComputerPointer(point: unknown): void }).onComputerPointer({
-			...point,
-			text: 'private',
-		})
-		expect(announce).toHaveBeenCalledWith('namzu/session/computer-pointer', { sessionId, ...point })
-		expect(send).toHaveBeenCalledTimes(3)
-		expect(send.mock.calls.map(([, options]) => options)).toMatchObject([
-			{ permissionMode: 'prompt', onlyTools: ['computer_use', 'computer_task'] },
-			{ permissionMode: 'prompt', onlyTools: [] },
-			{ permissionMode: 'prompt', onlyTools: ['computer_use'] },
-		])
-		await expect(runtime.setPermissionMode?.(sessionId, 'auto')).rejects.toThrow(/permission/)
-		await control({ sessionId, action: 'close' })
-		expect(close).toHaveBeenCalledOnce()
-		await expect(prompt()).rejects.toThrow(/ended/)
-		expect(await state.store.getSession(sessionId, state.tenantId)).toBeNull()
+		await runtime.computerSession?.(full, 'open', true)
+		await expect(prompt(full)).rejects.toThrow('permissions.disableBypassMode')
+		expect(send).not.toHaveBeenCalled()
+		await runtime.computerSession?.(regular, 'open')
+		await prompt(regular)
+		expect(send).toHaveBeenCalledOnce()
 	} finally {
 		await runtime.close()
-		closeSessions(state)
 	}
 })
+
+const screenCall = {
+	id: 'screen',
+	name: 'computer_use',
+	input: { type: 'screenshot' },
+	isDestructive: false,
+}
+
+it('forwards ordinary screen consent to the desktop and refuses mixed tools in Full access', async () => {
+	const ask = vi.fn<AcpPermissionAsker>(async () => ({ kind: 'approve' }))
+	const { runtime, prompt } = computerFixture(
+		{ computerUse: true },
+		{ computerUse: { enabled: true } },
+		async (review) => {
+			await expect(review({ toolCalls: [screenCall], screenConsent: true })).resolves.toEqual({
+				kind: 'approve',
+			})
+			await expect(
+				review({
+					toolCalls: [screenCall, { ...screenCall, id: 'other', name: 'read' }],
+				}),
+			).resolves.toMatchObject({ kind: 'reject', endTurn: true })
+		},
+	)
+	const sessionId = generateSessionId()
+	try {
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await prompt(sessionId, ask)
+		expect(ask).toHaveBeenCalledOnce()
+		expect(ask.mock.calls[0]?.[0]).toMatchObject({
+			sessionId,
+			toolCalls: [{ ...screenCall, alwaysAsk: true }],
+		})
+	} finally {
+		await runtime.close()
+	}
+})
+
+it.each([
+	{
+		reason: 'a person-only rule',
+		authorization: { personOnly: 'Personal review required.' },
+	},
+	{ reason: 'an explicit review', authorization: { explicitReview: true } },
+	{ reason: 'an ask rule', authorization: { askRule: true } },
+] as const)(
+	'refuses a batch with $reason in Full access and forwards it for regular review',
+	async ({ authorization }) => {
+		const ask = vi.fn<AcpPermissionAsker>(async () => ({ kind: 'approve' }))
+		const answers: unknown[] = []
+		const { runtime, prompt } = computerFixture(
+			{ computerUse: true },
+			{ computerUse: { enabled: true } },
+			async (review) => {
+				answers.push(
+					await review({
+						toolCalls: [
+							screenCall,
+							{
+								...screenCall,
+								id: 'task',
+								name: 'computer_task',
+								authorization: { decision: 'review', ...authorization },
+							},
+						],
+					}),
+				)
+			},
+		)
+		const full = generateSessionId()
+		const regular = generateSessionId()
+		try {
+			await runtime.computerSession?.(full, 'open', true)
+			await prompt(full, ask)
+			expect(ask).not.toHaveBeenCalled()
+			expect(answers).toEqual([
+				{
+					kind: 'reject',
+					endTurn: true,
+					feedback: expect.stringContaining('personal review'),
+				},
+			])
+			await runtime.computerSession?.(regular, 'open')
+			await prompt(regular, ask)
+			expect(ask).toHaveBeenCalledOnce()
+			expect(ask.mock.calls[0]?.[0]).toMatchObject({
+				sessionId: regular,
+				toolCalls: [{ id: 'screen' }, { id: 'task', name: 'computer_task' }],
+			})
+			expect(answers[1]).toEqual({ kind: 'approve' })
+		} finally {
+			await runtime.close()
+		}
+	},
+)
 
 it('offers the host computer to the desktop with a switch that follows the setting', async () => {
 	const off = await optionsSeen({ computerUse: true })
@@ -222,8 +386,12 @@ it('reads the switch again between two turns of one session', async () => {
 	let seen: Record<string, unknown> = {}
 	const deps = {
 		probe: async () => ({
-			preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
-			detected: [],
+			preferences: {
+				version: 3,
+				providers: [{ id: 'mock' }],
+				subagents: { active: [] },
+			},
+			detected: [{ entry: { id: 'mock' } }],
 		}),
 		decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
 		resolveProjectContext: () => ({
@@ -296,8 +464,12 @@ it('sees a browser-windows and image-generation change on the next turn', async 
 	let seen: Record<string, unknown> = {}
 	const deps = {
 		probe: async () => ({
-			preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
-			detected: [],
+			preferences: {
+				version: 3,
+				providers: [{ id: 'mock' }],
+				subagents: { active: [] },
+			},
+			detected: [{ entry: { id: 'mock' } }],
 		}),
 		decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
 		resolveProjectContext: () => ({

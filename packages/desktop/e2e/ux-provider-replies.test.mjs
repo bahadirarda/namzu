@@ -242,7 +242,7 @@ flow(
 		await openProject(w);
 		await openModels(w);
 		// Unconnected rows say what to do.
-		await expect(w.page.getByText("Add an API key to use OpenAI.")).toBeVisible({ timeout: T });
+		await expect(w.page.getByRole("button", { name: "Add an API key for OpenAI", exact: true })).toBeVisible({ timeout: T });
 		await expect(w.page.getByText(/or from the Namzu tab/)).toHaveCount(0);
 		await shots(w, "models-unconnected");
 

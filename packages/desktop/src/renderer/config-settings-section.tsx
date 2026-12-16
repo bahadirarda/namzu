@@ -5,7 +5,7 @@ import type {
 	ConfigSettingsView,
 } from '../shared/config-settings-protocol.js'
 import { environmentNote, layerNote, turnedOffNote } from '../shared/config-settings-values.js'
-import { pageHeadings } from '../shared/settings-placement.js'
+import { pageHeadings, placementOfPath } from '../shared/settings-placement.js'
 import type { SettingsSection } from '../shared/settings-protocol.js'
 import {
 	AutoModeEditor,
@@ -183,6 +183,49 @@ const STACKED_KINDS: readonly string[] = [
 	'sites',
 ]
 
+/** Only collapse familiar controls. An unknown engine row can include a warning in its copy. */
+function optionalConfigHelp(descriptor: ConfigSettingDescriptor): boolean {
+	if (descriptor.confirm) return false
+	const section = placementOfPath(descriptor.path)?.section
+	const kind = descriptor.control.kind
+	if (section === 'general') return kind === 'text' || kind === 'select'
+	if (section === 'notifications') return kind === 'toggle' || kind === 'select'
+	// The selected policy and any unmet requirements stay visible in the row.
+	if (
+		kind === 'select' &&
+		[
+			'computerUse.browserWindows',
+			'computerUse.foreground',
+			'computerUse.trail',
+			'browser.engine',
+		].includes(descriptor.path)
+	)
+		return true
+	if (kind !== 'toggle') return false
+	return (
+		section === 'appearance' ||
+		(section === 'terminal' && descriptor.path !== 'tui.respondToShellCommands') ||
+		[
+			'modelCatalogueRefresh',
+			'closingSummary',
+			'computerUse.timings',
+			'computerUse.smallScreenshots',
+			'computerUse.screenSignal',
+			'computerUse.suggestFastModel',
+			'computerUse.offerLocalDecision',
+			'browser.enabled',
+			'browser.keepOpen',
+			'codeAnalysis.enabled',
+			'memory.recall',
+			'memory.identifierGrounding',
+			'compaction.autoCompact',
+			'compaction.clearStaleResultsAfterIdle',
+			'compaction.deduplicateObservations',
+			'skills.builtin',
+		].includes(descriptor.path)
+	)
+}
+
 function ConfigRow({
 	descriptor,
 	view,
@@ -255,6 +298,7 @@ function ConfigRow({
 			id={configSettingId(descriptor.path)}
 			label={descriptor.label}
 			description={descriptor.description}
+			helpOnDemand={optionalConfigHelp(descriptor)}
 			meta={meta}
 			badge={restartBadge(descriptor)}
 			stacked={stacked}

@@ -506,6 +506,8 @@ interface ConversationRecord {
 	view: ConversationView
 	/** A floating Computer Use session owns a live turn, never a chat or a saved draft. */
 	computerSession?: true
+	/** Set only by the confirmed desktop preference and an acknowledged ephemeral session. */
+	computerFullAccess?: true
 	computerClosing?: Promise<void>
 	/** The words of the first message the title was made from; a title still equal to it is replaceable. */
 	promptTitle?: string
@@ -987,6 +989,7 @@ export class Operator {
 		private readonly options: {
 			/** The Project settings pages Environment, Usage and Advanced: pause, computer, folders, tokens. */
 			environment?: ProjectEnvironmentHooks
+			screenTaskFullAccess?: () => boolean
 			autoReconnect?: boolean
 			/** Whether a terminal tab of the project is open: its shell lives in the engine, so the engine stays awake. */
 			terminalsOpen?: (projectId: string) => boolean
@@ -7340,6 +7343,7 @@ export class Operator {
 				sessionId: string
 			}
 			this.assertPalAdmission(palId)
+			const fullAccess = options.computer && this.options.screenTaskFullAccess?.() === true
 			if (options.computer) {
 				if (
 					typeof result?.sessionId !== 'string' ||
@@ -7350,9 +7354,25 @@ export class Operator {
 				const answer = (await project.client.request('namzu/computer/session', {
 					sessionId: result.sessionId,
 					action: 'open',
-				})) as { sessionId?: string; ephemeral?: boolean }
+					...(fullAccess ? { fullAccess: true } : {}),
+				})) as {
+					sessionId?: string
+					ephemeral?: boolean
+					fullAccess?: boolean
+				}
 				if (answer?.sessionId !== result.sessionId || answer.ephemeral !== true)
 					throw new ExpectedHostAnswer('Namzu could not start a temporary computer session.')
+				if ((answer.fullAccess === true) !== !!fullAccess) {
+					await project.client
+						.request('namzu/computer/session', {
+							sessionId: result.sessionId,
+							action: 'close',
+						})
+						.catch(() => undefined)
+					throw new ExpectedHostAnswer(
+						'Full access needs a matching Namzu engine. Update the engine or turn off Full access.',
+					)
+				}
 				this.metadataRead(project)
 			}
 			// The engine learns which conversation is the Overview before it takes a message.
@@ -7381,6 +7401,7 @@ export class Operator {
 					runtimeSessionId: view.id,
 					hasPrompted: Boolean(project.view.palId),
 					...(options.computer ? { computerSession: true as const } : {}),
+					...(fullAccess ? { computerFullAccess: true as const } : {}),
 					client: project.client,
 
 					draft: '',
@@ -9373,8 +9394,10 @@ export class Operator {
 		const session = this.session(sessionId)
 		if (session.computerClosing || (session.computerSession && session.needsLoad))
 			throw new ExpectedHostAnswer('Start a new computer session.')
+		if (session.computerFullAccess && this.options.screenTaskFullAccess?.() !== true)
+			throw new ExpectedHostAnswer('Full access ended. Reopen Computer Use.')
 		if (session.computerSession && options?.permissionMode && options.permissionMode !== 'prompt')
-			throw new ExpectedHostAnswer('Computer sessions always ask for permission.')
+			throw new ExpectedHostAnswer('Choose permissions for the Computer Use bar in Settings.')
 		this.assertFolderPresent(session.view.projectId)
 		if (session.admitting)
 			throw new ExpectedHostAnswer('Wait for this conversation’s admission to finish.')
@@ -11908,6 +11931,25 @@ export class Operator {
 					feedback:
 						'Access to the computer is turned off for this project. Ask the person to turn it on in Project settings, Environment.',
 				})
+				return
+			}
+			if (session.computerSession && session.computerFullAccess) {
+				const allowed =
+					!session.computerClosing &&
+					!session.needsLoad &&
+					this.options.screenTaskFullAccess?.() === true &&
+					this.options.environment?.computerAllowed(project.view.id) !== false &&
+					calls.length === params.toolCalls.length &&
+					this.grantsFor(session.view.id).coversFullAccess(calls)
+				project.client.answer(
+					frame.id,
+					allowed
+						? { outcome: 'approve' }
+						: {
+								outcome: 'reject',
+								feedback: 'Full access does not cover this request. No action ran.',
+							},
+				)
 				return
 			}
 			const browserApp =

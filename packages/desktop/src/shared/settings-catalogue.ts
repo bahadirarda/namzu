@@ -680,7 +680,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Record your screen to make skills',
 		description:
-			'Shows Record your screen under Customize, Skills, Add. Off removes it. Each recording asks again before it starts.',
+			'Each recording requires your permission. Review it before sending it to the selected model.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',
@@ -700,8 +700,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'screenTaskReplies',
 		owner: 'desktop',
 		label: 'Show short replies on screen',
-		description:
-			'After a computer task, briefly show the answer near the pointer over other apps. People watching your screen may see it. The full reply stays in the conversation.',
+		description: 'Replies appear near the pointer and may be visible to others.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
@@ -712,12 +711,23 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		key: 'screenTaskNotch',
 		owner: 'desktop',
 		label: 'Dock below the camera notch',
-		description:
-			'On supported Mac displays, place the control bar and task indicator just below the camera. Other displays keep their usual layout.',
+		description: 'Move the bar and task indicator below the camera on supported Mac displays.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',
 		keywords: ['computer use', 'MacBook', 'notch', 'camera', 'position', 'control bar'],
+	},
+	{
+		id: 'screen-task-full-access',
+		key: 'screenTaskFullAccess',
+		owner: 'desktop',
+		label: 'Full access',
+		description:
+			'Skip action prompts in the bar. Screenshots may go to the current provider. Changing this ends the current session.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'control bar', 'permissions', 'full access'],
 	},
 	{
 		id: 'screen-task-continuous-voice',
@@ -725,7 +735,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'desktop',
 		label: 'Keep listening after each request',
 		description:
-			'Click the microphone in the control bar to start. Each pause sends your request. The microphone stays on until you mute it or close the bar. When off, click again to send.',
+			'Pausing sends your request. The microphone stays on until you mute it or close the bar.',
 		control: toggle,
 		default: true,
 		appliesWhen: 'now',

@@ -121,10 +121,6 @@ export function CustomEndpoints({
 	const { view, editing, pending, status, error, perform } = endpoints
 	return (
 		<section aria-label="Custom model endpoints">
-			<p className="settings-help">
-				Saved endpoints appear in the model picker. Connection changes apply when a conversation
-				opens or changes models.
-			</p>
 			{!view.editable && (
 				<p className="settings-help">
 					These endpoints are set for this launch, by a profile, or by managed settings.

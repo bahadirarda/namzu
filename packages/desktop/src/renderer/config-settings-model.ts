@@ -383,6 +383,7 @@ export const CONFIG_GROUP_SECTIONS: readonly SettingsSection[] = [
 	'appearance',
 	'your-namzu',
 	'capabilities',
+	'computer-use',
 	'notifications',
 	'privacy',
 	'plugins',

@@ -55,6 +55,26 @@ export class ComputerGrants {
 		return [app ? app : WHOLE_SCREEN]
 	}
 
+	/** The bar's explicit grant covers only its computer tools. It never
+	 * becomes a stored app grant or authorizes Namzu to control itself. */
+	coversFullAccess(calls: readonly Call[]): boolean {
+		return (
+			calls.length > 0 &&
+			calls.every((call) => {
+				if (call.personOnly || !record(call.input)) return false
+				if (call.name === SCREEN_MOMENT_TOOL || call.name === BROWSER_WINDOW_TOOL) {
+					const app = call.input.app
+					return typeof app === 'string' && !!app.trim() && !this.own(app)
+				}
+				if (call.name === COMPUTER_TOOL) {
+					if (typeof call.input.type !== 'string' || !call.input.type) return false
+				} else if (call.name !== 'computer_task' || typeof call.input.goal !== 'string')
+					return false
+				return !this.appsOf(call).some((app) => this.own(app))
+			})
+		)
+	}
+
 	decide(calls: readonly Call[]): ComputerDecision {
 		if (calls.length === 0) return { kind: 'ask' }
 		const missing = new Map<string, string>()

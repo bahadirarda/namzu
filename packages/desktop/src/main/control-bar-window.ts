@@ -44,6 +44,7 @@ interface ControlOptions {
 	listening: LocalListeningService
 	accepted(): boolean
 	continuous(): boolean
+	fullAccess?(): boolean
 	notch(): boolean
 }
 
@@ -338,6 +339,7 @@ export class ControlBar {
 			...state,
 			...(p.reply ? { result: undefined } : {}),
 			continuous: this.options.continuous(),
+			fullAccess: this.options.fullAccess?.() === true,
 			docked,
 			...(status
 				? {

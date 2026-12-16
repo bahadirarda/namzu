@@ -52,6 +52,21 @@ it('waits for a snapshot and replaces dictation with Stop while a task owns the 
 	expect(active).toMatch(/<textarea[^>]*disabled/)
 })
 
+it('shows the Full access warning only when active and keeps the same controls', () => {
+	expect(render()).not.toContain('Full access')
+	for (const running of [false, true]) {
+		const state = { running, continuous: true }
+		const normal = render(state)
+		expect(normal).not.toContain('Full access')
+		expect(render({ ...state, fullAccess: false })).toBe(normal)
+		const active = render({ ...state, fullAccess: true })
+		expect(active).toContain('role="img" aria-label="Full access is on" title="Full access is on"')
+		expect(active.match(/<(?:button|textarea)\b[^>]*>/g)).toEqual(
+			normal.match(/<(?:button|textarea)\b[^>]*>/g),
+		)
+	}
+})
+
 it('marks only active work for the status shimmer', () => {
 	expect(render({ running: true, step: 'Opening app' })).toContain('data-working="true"')
 	expect(render({ running: true })).toContain('class="control-mark" data-working="true"')

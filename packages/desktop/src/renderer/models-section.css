@@ -56,7 +56,17 @@
 .models-row-actions {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
 	gap: 8px;
+}
+.models-row-actions:has(> .models-sign-in[data-active]) {
+	flex-basis: 100%;
+	justify-content: flex-start;
+}
+.models-row-actions > .models-sign-in[data-active] {
+	flex: 1 1 100%;
+	min-width: 0;
 }
 /* Buttons in a provider row are one height with one corner, like every other Settings control. */
 .models-row-actions button {

@@ -59,6 +59,7 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		screenRecordingVoice: false,
 		screenTaskReplies: false,
 		screenTaskNotch: false,
+		screenTaskFullAccess: false,
 		screenTaskContinuousVoice: true,
 		hardwareAcceleration: true,
 		attentionSignals: true,
@@ -115,6 +116,7 @@ it('documents the defaults the spec names', () => {
 		screenRecordingVoice: false,
 		screenTaskReplies: false,
 		screenTaskNotch: false,
+		screenTaskFullAccess: false,
 		screenTaskContinuousVoice: true,
 		hardwareAcceleration: true,
 		attentionSignals: true,
@@ -178,7 +180,12 @@ it('knows the sections, the Desktop app one among them', () => {
 
 it('voice input is not agreed to until the person says so, and only a boolean says it', () => {
 	expect(DEFAULT_DESKTOP_SETTINGS.voiceInputAccepted).toBe(false)
-	expect(desktopSettingsPatch({ voiceInputAccepted: true })).toEqual({ voiceInputAccepted: true })
+	expect(DEFAULT_DESKTOP_SETTINGS.screenTaskFullAccess).toBe(false)
+	expect(storedDesktopSettings({ screenTaskFullAccess: true }).screenTaskFullAccess).toBe(true)
+	expect(storedDesktopSettings({ screenTaskFullAccess: 'true' }).screenTaskFullAccess).toBe(false)
+	expect(desktopSettingsPatch({ voiceInputAccepted: true })).toEqual({
+		voiceInputAccepted: true,
+	})
 	expect(storedDesktopSettings({ voiceInputAccepted: true }).voiceInputAccepted).toBe(true)
 	expect(storedDesktopSettings({ voiceInputAccepted: 'true' }).voiceInputAccepted).toBe(false)
 })

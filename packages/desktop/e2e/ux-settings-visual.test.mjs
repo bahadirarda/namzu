@@ -147,7 +147,7 @@ flow("Settings has one heading per page, no control-less shell row, and a search
 flow("every Settings section opens with the same header, so the search box never moves", {}, async (w) => {
 	await openProject(w);
 	let top;
-	for (const section of ["General", "Models", "Projects", "Appearance", "Your Namzu", "Capabilities", "Desktop app", "About"]) {
+	for (const section of ["General", "Models", "Projects", "Appearance", "Your Namzu", "Capabilities", "Computer use", "Desktop app", "About"]) {
 		await openSettings(w, section);
 		const searchbox = w.page.getByRole("searchbox", { name: "Search settings" });
 		const title = w.page.getByRole("heading", { level: 1, name: section, exact: true });

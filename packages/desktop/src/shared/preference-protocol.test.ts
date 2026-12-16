@@ -34,6 +34,7 @@ describe('the engine asking for a preference change', () => {
 	})
 
 	it('refuses every other preference, including the ones that decide what the app trusts or runs', () => {
+		expect(readPreferenceRequest({ key: 'screenTaskFullAccess', value: true })).toBeUndefined()
 		for (const key of [
 			'browserCookies',
 			'retrustOnConfigChange',

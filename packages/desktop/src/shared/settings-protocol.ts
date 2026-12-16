@@ -63,6 +63,8 @@ export interface DesktopSettings {
 	screenTaskReplies: boolean
 	/** Dock the Computer Use bar and task indicator below the built-in Mac camera. */
 	screenTaskNotch: boolean
+	/** Allow the Computer Use bar to act without per-action approval. */
+	screenTaskFullAccess: boolean
 	/** After an explicit mic click, send on pauses and keep listening until muted. */
 	screenTaskContinuousVoice: boolean
 	/**

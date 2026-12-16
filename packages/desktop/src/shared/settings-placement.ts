@@ -132,33 +132,10 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 		{
-			heading: 'Computer use',
-			ids: ['screen-task-replies', 'screen-task-notch', 'screen-task-continuous-voice'],
-			paths: [
-				'computerUse.enabled',
-				'computerUse.timings',
-				'computerUse.screenSignal',
-				'computerUse.smallScreenshots',
-				'computerUse.model',
-				'computerUse.fastModel',
-				'computerUse.reasoningModel',
-				'computerUse.suggestFastModel',
-				'computerUse.offerLocalDecision',
-				'computerUse.browserWindows',
-				'computerUse.foreground',
-				'computerUse.trail',
-				'computerUse.deniedApps',
-			],
-		},
-		{
 			heading: 'Code tools',
-			paths: [
-				'codeAnalysis.enabled',
-				'semanticSearch.mode',
-				'imageGeneration.enabled',
-				'tools.powershell',
-			],
+			paths: ['codeAnalysis.enabled', 'semanticSearch.mode', 'tools.powershell'],
 		},
+		{ heading: 'Image generation', paths: ['imageGeneration.enabled'] },
 		{
 			heading: 'Helpers and teammates',
 			paths: [
@@ -237,9 +214,43 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			],
 		},
 	],
+	'computer-use': [
+		{
+			heading: 'Computer Use bar',
+			ids: [
+				'screen-task-replies',
+				'screen-task-notch',
+				'screen-task-full-access',
+				'screen-task-continuous-voice',
+			],
+		},
+		{
+			heading: 'App permissions',
+			paths: [
+				'computerUse.enabled',
+				'computerUse.browserWindows',
+				'computerUse.foreground',
+				'computerUse.deniedApps',
+				'computerUse.screenSignal',
+			],
+		},
+		{
+			heading: 'Models and diagnostics',
+			paths: [
+				'computerUse.timings',
+				'computerUse.smallScreenshots',
+				'computerUse.model',
+				'computerUse.fastModel',
+				'computerUse.reasoningModel',
+				'computerUse.suggestFastModel',
+				'computerUse.offerLocalDecision',
+				'computerUse.trail',
+			],
+		},
+	],
 	notifications: [
 		{
-			heading: 'Where Namzu works',
+			heading: 'Conversations',
 			ids: [
 				'attention-signals',
 				'notify-permission',

@@ -1501,6 +1501,7 @@ const operator = new Operator(
 	folderTrustGuard,
 	// A host that drops under an open conversation is reopened once, without a click.
 	{
+		screenTaskFullAccess: () => settingsStore.get().screenTaskFullAccess,
 		environment: {
 			paused: (id) => projectPause.isPaused(id),
 			computerAllowed: (id) => projectAccess.computerAllowed(id),
@@ -1811,6 +1812,8 @@ const settingsStore = new DesktopSettingsStore({
 			if (item) item.checked = settings.showConversationTabs
 		}
 		if (!settings.screenTaskReplies) working.replies?.close()
+		// Drop any pending approval, voice stream and private grants on a scope change.
+		if (settings.screenTaskFullAccess !== previous.screenTaskFullAccess) working.bar?.close()
 		if (
 			settings.screenTaskNotch !== previous.screenTaskNotch ||
 			settings.screenTaskContinuousVoice !== previous.screenTaskContinuousVoice
@@ -2908,6 +2911,7 @@ function register(): void {
 		helper,
 		listening: localListening,
 		continuous: () => settingsStore.get().screenTaskContinuousVoice,
+		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		notch: () => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		accepted: () => settingsStore.get().voiceInputAccepted,
 	})

@@ -158,19 +158,33 @@ describe('where the Desktop rows sit', () => {
 			expect(searchSettings(query).map((entry) => entry.section)).toContain('usage')
 	})
 
-	it('lists Your Namzu and Capabilities between Appearance and Notifications', () => {
+	it('lists Computer use beside Capabilities', () => {
 		expect(SETTINGS_NAV_GROUPS[1]).toEqual([
 			'general',
 			'appearance',
 			'your-namzu',
 			'capabilities',
+			'computer-use',
 			'notifications',
 			'privacy',
 		])
 		expect(SETTINGS_SECTION_TITLES['your-namzu']).toBe('Your Namzu')
+		expect(SETTINGS_SECTION_TITLES['computer-use']).toBe('Computer use')
 		expect(Object.values(SETTINGS_SECTION_TITLES)).not.toContain('Agent')
 		expect(SETTINGS_SECTION_TITLES.notifications).toBe('Notifications')
 		expect(parseSettingsRoute('settings/notifications')).toBe('notifications')
+	})
+
+	it('search and deep links put computer controls on their own page', () => {
+		expect(parseSettingsRoute('settings/computer-use')).toBe('computer-use')
+		for (const id of [
+			'screen-task-full-access',
+			'screen-task-notch',
+			'screen-task-replies',
+			'screen-task-continuous-voice',
+		])
+			expect(SETTINGS_ENTRIES.find((entry) => entry.id === id)?.section).toBe('computer-use')
+		expect(searchSettings('computer use').map((entry) => entry.section)).toContain('computer-use')
 	})
 
 	it('has a Desktop app section in the fourth group, first, and it is a valid stored section', () => {

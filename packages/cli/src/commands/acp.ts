@@ -24,6 +24,7 @@ import {
 	generateTurnId,
 	genericLabel,
 	isEntityId,
+	mustAskPerson,
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
@@ -769,7 +770,11 @@ export interface CliAcpRuntime {
 	 */
 	holdName?(sessionId: string, title: string): boolean
 	/** A dedicated Desktop computer session lives only on this connection. */
-	computerSession?(sessionId: string, action: 'open' | 'close'): Promise<void>
+	computerSession?(
+		sessionId: string,
+		action: 'open' | 'close',
+		fullAccess?: boolean,
+	): Promise<'full' | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
 	/** Live operator text for this connection's current ordinary Namzu prompt only. */
@@ -1158,7 +1163,7 @@ export function createCliAcpRuntime(
 ): CliAcpRuntime {
 	const records = new Map<string, AcpRuntimeRecord>()
 	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
-	const computerSessions = new Map<string, 'open' | 'closed'>()
+	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
 	/**
 	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
 	 * its threads: they are read from the saved records, and nothing is started. A thread that was
@@ -1941,6 +1946,7 @@ export function createCliAcpRuntime(
 						? {
 								ephemeral: true,
 								standaloneComputer: true,
+								...(computer === 'full' ? { computerFullAccess: true } : {}),
 								onComputerPointer: ({ x, y, kind }) =>
 									runtimeOptions.announce?.(COMPUTER_POINTER_NOTIFICATION, {
 										sessionId,
@@ -2239,7 +2245,16 @@ export function createCliAcpRuntime(
 			}
 			// The Overview's first turn: the app asks for it with a sentinel prompt, and only a conversation
 			// that is the Overview of a project, with the setting on, may run it.
-			const standalone = computerSessions.get(sessionId) === 'open'
+			const access = computerSessions.get(sessionId)
+			const standalone = access === 'open' || access === 'full'
+			// Full access is a grant held by the desktop for its screen tools only.
+			// It does not enable the general bypass mode or override managed restrictions.
+			if (access === 'full') {
+				const refusal = launchRefusal('bypass', {
+					settings: record.permissionSettings,
+				})
+				if (refusal) throw new Error(refusal)
+			}
 			const overviewFirst = !standalone && !repeatFailed && prompt === OVERVIEW_FIRST_TURN_PREFIX
 			let overviewFirstText: string | undefined
 			let overviewNoFolders = false
@@ -2384,6 +2399,20 @@ export function createCliAcpRuntime(
 					/** Aborts when the person wrote instead of answering: the card comes down. */
 					signal?: AbortSignal
 				}) => {
+					if (
+						access === 'full' &&
+						request.toolCalls.some(
+							(call) =>
+								(call.name !== 'computer_use' && call.name !== 'computer_task') ||
+								call.authorization?.personOnly !== undefined ||
+								mustAskPerson(call, 'bypass'),
+						)
+					)
+						return {
+							kind: 'reject' as const,
+							feedback: 'This action requires personal review. Turn off Full access to review it.',
+							endTurn: true as const,
+						}
 					// A teammate's ask is put to the person with the member's name on it.
 					const teammate = record.session.teammateAsking?.(request)
 					const outcome = await ask({
@@ -3135,19 +3164,19 @@ export function createCliAcpRuntime(
 		repeatFailedPrompt: (request) => prompts.run(request, true),
 		presenter,
 		turnUndo,
-		async computerSession(sessionId, action) {
+		async computerSession(sessionId, action, fullAccess) {
 			if (closed || !runtimeOptions.computerUse)
 				throw new Error('Computer sessions require the Desktop engine.')
 			const record = records.get(sessionId)
 			if (action === 'open') {
 				if (record || constructing.has(sessionId) || computerSessions.has(sessionId))
 					throw new Error('A computer session needs a new conversation.')
-				computerSessions.set(sessionId, 'open')
+				computerSessions.set(sessionId, fullAccess === true ? 'full' : 'open')
 				// The trusted desktop has reserved an ephemeral session. Discover
 				// providers while the person is speaking or typing. No prompt,
 				// screen tool or model request runs until the first actual send.
 				void sharedProbe().catch(() => undefined)
-				return
+				return fullAccess === true ? 'full' : undefined
 			}
 			if (!computerSessions.has(sessionId)) throw new Error('This is not a computer session.')
 			if (record?.route) throw new Error('Stop this computer session before closing it.')
@@ -3163,6 +3192,7 @@ export function createCliAcpRuntime(
 			record?.stopJobNews?.()
 			record?.stopLeadNews?.()
 			await record?.session.close()
+			return undefined
 		},
 		holdName: (sessionId, title) => {
 			const record = records.get(sessionId)

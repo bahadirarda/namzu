@@ -5,7 +5,7 @@ import Markdown from 'react-markdown'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import { useControlBarVoice } from './control-bar-voice.js'
-import { ArrowUpIcon, MicrophoneIcon, XIcon } from './icons.js'
+import { ArrowUpIcon, MicrophoneIcon, TriangleAlertIcon, XIcon } from './icons.js'
 import { MacHelperCard } from './mac-helper-card.js'
 import { TemporaryControlNote } from './temporary-control-note.js'
 import './theme.css'
@@ -377,6 +377,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						if (canSend) void send(draft)
 					}}
 				/>
+				{state?.fullAccess === true && (
+					<span
+						className="control-full-access"
+						role="img"
+						aria-label="Full access is on"
+						title="Full access is on"
+					>
+						<TriangleAlertIcon width={14} height={14} />
+					</span>
+				)}
 				{busy && continuous && microphone}
 				{busy ? (
 					<button

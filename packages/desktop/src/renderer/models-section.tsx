@@ -56,11 +56,6 @@ export function ModelsSection({ connections }: { connections: ProviderConnection
 					: 'Namzu needs one connected provider before it can answer. Sign in or add a key where available.'}{' '}
 				Keys stay on this computer, in Namzu’s private folder.
 			</p>
-			{rows.some((row) => row.canSignIn) && (
-				<p className="settings-help">
-					New conversations can use a new sign-in at once, and a running reply keeps its provider.
-				</p>
-			)}
 			{error && (
 				<p role="alert" className="settings-error">
 					{error}
@@ -160,7 +155,9 @@ function ProviderRow({
 								? 'Connected via sign-in'
 								: connectionStatus(row)}
 					</p>
-					{(!row.canSignIn || wslStoppedHint(row) || (proxy && !microsoft)) &&
+					{((!row.canSignIn && (!row.canSaveKey || row.help)) ||
+						wslStoppedHint(row) ||
+						(proxy && !microsoft)) &&
 						unconnectedHint(row) && <p className="models-row-help">{unconnectedHint(row)}</p>}
 					{microsoft && unconnectedHint(row) && (
 						<p className="models-row-help">{unconnectedHint(row)}</p>
@@ -178,6 +175,26 @@ function ProviderRow({
 					)}
 				</div>
 				<div className="models-row-actions">
+					{row.canSignIn &&
+						api?.startProviderSignIn &&
+						api.providerSignInStatus &&
+						api.cancelProviderSignIn &&
+						api.completeProviderSignIn && (
+							<ProviderSignIn
+								api={{
+									startProviderSignIn: api.startProviderSignIn,
+									providerSignInStatus: api.providerSignInStatus,
+									cancelProviderSignIn: api.cancelProviderSignIn,
+									completeProviderSignIn: api.completeProviderSignIn,
+								}}
+								provider={row.id}
+								label={row.label}
+								reload={connections.reload}
+								disabled={anyBusy}
+								connected={Boolean(signedIn)}
+								{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
+							/>
+						)}
 					{proxy && (
 						<Button
 							size="sm"
@@ -267,26 +284,6 @@ function ProviderRow({
 					)}
 				</div>
 			</div>
-			{row.canSignIn &&
-				api?.startProviderSignIn &&
-				api.providerSignInStatus &&
-				api.cancelProviderSignIn &&
-				api.completeProviderSignIn && (
-					<ProviderSignIn
-						api={{
-							startProviderSignIn: api.startProviderSignIn,
-							providerSignInStatus: api.providerSignInStatus,
-							cancelProviderSignIn: api.cancelProviderSignIn,
-							completeProviderSignIn: api.completeProviderSignIn,
-						}}
-						provider={row.id}
-						label={row.label}
-						reload={connections.reload}
-						disabled={anyBusy}
-						connected={Boolean(signedIn)}
-						{...(proxy ? { signInLabel: 'Sign in with Microsoft', windowed: true } : {})}
-					/>
-				)}
 			{editing && (
 				<SettingsDialog
 					name="api-key"

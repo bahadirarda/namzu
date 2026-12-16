@@ -176,7 +176,10 @@ export function ProviderSignIn({
 
 	if (row.action === 'done' || (row.action === 'start' && connected)) return null
 	return (
-		<div className="models-key-form">
+		<div
+			className="models-key-form models-sign-in"
+			data-active={row.action !== 'start' || undefined}
+		>
 			{row.action === 'retry' && <output className="models-key-problem">{row.reason}</output>}
 			{row.action === 'cancel' && attempt && windowed ? (
 				<>

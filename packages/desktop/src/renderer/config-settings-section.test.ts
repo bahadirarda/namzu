@@ -132,6 +132,44 @@ describe('engine settings in the page', () => {
 		expect(out).not.toContain('<textarea aria-label="Connected servers"')
 	})
 
+	it('keeps optional help searchable and leaves permission and unknown warnings visible', () => {
+		const toggle: ConfigSettingDescriptor = {
+			path: 'statusMarks',
+			label: 'Label conversations by status',
+			description: 'Shows unread conversations.',
+			control: { kind: 'toggle' },
+			section: 'appearance',
+		}
+		const settings: ConfigSettingsView = {
+			file: '/x/config.yaml',
+			settings: [],
+			descriptors: [
+				toggle,
+				{
+					...toggle,
+					path: 'computerUse.enabled',
+					description: 'Controls your computer.',
+				},
+				{
+					...toggle,
+					path: 'tui.sound',
+					description: 'Needs approval.',
+					confirm: 'Allow?',
+				},
+				{ ...toggle, path: 'future', description: 'A newer engine warning.' },
+			],
+		}
+		const out = html('appearance', controls({ view: settings }))
+		expect(out).toContain('aria-label="About Label conversations by status"')
+		expect(out).toContain('hidden="">Shows unread conversations.</p>')
+		expect(out).toContain('<p>Controls your computer.</p>')
+		expect(out).toContain('<p>Needs approval.</p>')
+		expect(out).toContain('<p>A newer engine warning.</p>')
+		expect(searchSettings('unread', configSearchEntries(settings)).map((hit) => hit.id)).toContain(
+			configSettingId('statusMarks'),
+		)
+	})
+
 	it('offers to go back to the default only for a saved value', () => {
 		const out = html('your-namzu')
 		// A row with nothing saved draws no reset icon; only the saved one has it.
@@ -487,7 +525,8 @@ describe('the real engine list, section by section', () => {
 			}
 			check('updates.auto', 'desktop', 'Updates')
 			check('browser.enabled', 'capabilities', 'Web and browser')
-			check('computerUse.deniedApps', 'capabilities', 'Computer use')
+			check('computerUse.deniedApps', 'computer-use', 'App permissions')
+			check('computerUse.model', 'computer-use', 'Models and diagnostics')
 			check('permissions.allowBypassMode', 'projects', 'Permissions')
 			check('codeAnalysis.enabled', 'capabilities', 'Code tools')
 			check('plugins.enabled', 'plugins', 'Plugins')
@@ -526,8 +565,8 @@ describe('the real engine list, section by section', () => {
 			const own = page.indexOf('id="setting-own-browser-row"')
 			expect(own).toBeGreaterThan(page.indexOf('id="setting-cfg-browser-signInDetection"'))
 			expect(page.match(/>Web and browser</g)).toHaveLength(1)
-			// The next heading comes after them.
-			expect(page.indexOf('>Computer use<')).toBeGreaterThan(own)
+			// Code tools follows the browser controls on the Capabilities page.
+			expect(page.indexOf('>Code tools<')).toBeGreaterThan(own)
 		},
 		SLOW_IMPORT_MS,
 	)
@@ -543,14 +582,18 @@ describe('the real engine list, section by section', () => {
 			expect(headings('terminal')).toEqual(['Terminal app', 'Mouse', 'Message box', 'Command line'])
 			expect(headings('privacy')).toEqual(['History', 'Saved conversations', 'Traces'])
 			expect(headings('desktop')).toEqual(['Updates'])
+			// The floating bar is drawn by the Desktop page, outside the engine's list.
 			expect(headings('capabilities')).toEqual(pageHeadings('capabilities'))
+			expect(headings('computer-use')).toEqual(['App permissions', 'Models and diagnostics'])
 		},
 		SLOW_IMPORT_MS,
 	)
 })
 
 describe('the typed list and map rows, drawn from the real engine list', () => {
-	const drawReal = async (section: 'terminal' | 'capabilities' | 'privacy' | 'notifications') => {
+	const drawReal = async (
+		section: 'terminal' | 'capabilities' | 'computer-use' | 'privacy' | 'notifications',
+	) => {
 		const { SETTING_DESCRIPTORS } = (await import(/* @vite-ignore */ CLI_DESCRIPTORS)) as {
 			SETTING_DESCRIPTORS: readonly { path: string }[]
 		}
@@ -580,7 +623,7 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 	it(
 		'offers the computer task routing choices only on the model selector',
 		async () => {
-			const page = await drawReal('capabilities')
+			const page = await drawReal('computer-use')
 			const selector = row(page, 'computerUse.model')
 			for (const mode of ['decision', 'auto', 'same']) {
 				expect(selector).toContain(`<option value="${mode}">`)

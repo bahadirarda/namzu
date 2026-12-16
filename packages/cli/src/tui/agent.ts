@@ -3255,6 +3255,8 @@ export interface AgentSessionOptions {
 	readonly ephemeral?: boolean
 	/** The desktop control bar already supplies the entire task, without a chat planner. */
 	readonly standaloneComputer?: boolean
+	/** A confirmed desktop grant covers the selected service only. Never silently switch providers. */
+	readonly computerFullAccess?: boolean
 	/** The session runs inside the desktop application, which shows written files in its Browser and Files panes. */
 	readonly desktop?: boolean
 	readonly hostName?: string
@@ -4924,7 +4926,7 @@ export async function createAgentSession(
 		computerUseTool !== undefined &&
 		turnComputerChoice.kind !== 'same'
 	const crossProviderDisclosure = createCrossProviderDisclosure({
-		ask: () => elicitationHost.ask,
+		ask: () => (panel && options.computerFullAccess ? undefined : elicitationHost.ask),
 	})
 	const allowedComputerOperator = async (target: SideModelTarget, signal?: AbortSignal) => {
 		const active = computerActive()

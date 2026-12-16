@@ -229,7 +229,7 @@ lines.on('line', (line) => {
 	else if (method === 'session/new') { const sessionId = `session-${randomUUID()}`; sessions.add(sessionId); reply(id, { sessionId }) }
 	else if (method === 'namzu/computer/session') {
 		if (params.action === 'close') sessions.delete(params.sessionId)
-		reply(id, { sessionId: params.sessionId, ephemeral: process.env.FIXTURE_COMPUTER_SESSION === '1' })
+		reply(id, { sessionId: params.sessionId, ephemeral: process.env.FIXTURE_COMPUTER_SESSION === '1', ...(params.fullAccess === true && !process.env.FIXTURE_OLD_COMPUTER ? { fullAccess: true } : {}) })
 	}
 	else if (method === 'session/prompt') {
 		if (process.env.FIXTURE_LIVE_INPUT) liveScopes.set(params.sessionId, { scopeId: randomUUID(), available: true, inputs: new Map() })

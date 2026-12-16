@@ -1,5 +1,5 @@
-import { type ReactNode, useId } from 'react'
-import type { IconComponent } from './icons.js'
+import { type ReactNode, useId, useState } from 'react'
+import { type IconComponent, InfoIcon } from './icons.js'
 
 /**
  * The rows of one group, inside one card: a rounded box with a hairline border, a faint fill and a
@@ -48,6 +48,7 @@ export function Row({
 	id,
 	label,
 	description,
+	helpOnDemand,
 	meta,
 	children,
 	stacked,
@@ -60,6 +61,8 @@ export function Row({
 	id: string
 	label: string
 	description?: string
+	/** Only for optional explanations. Warnings, status and current values stay in view. */
+	helpOnDemand?: boolean
 	/** A second line under the description: the default, and when a change applies. */
 	meta?: string
 	children?: ReactNode
@@ -83,10 +86,37 @@ export function Row({
 }) {
 	const labelId = `setting-${id}-label`
 	const managedId = `setting-${id}-managed`
+	const helpId = useId()
+	const [expanded, setExpanded] = useState(false)
+	const heading = <h3 id={labelId}>{label}</h3>
 	const copy = (
 		<div className="settings-row-copy">
-			<h3 id={labelId}>{label}</h3>
-			{description && <p>{description}</p>}
+			{description && helpOnDemand ? (
+				<>
+					<div className="settings-row-title">
+						{heading}
+						<button
+							type="button"
+							className="settings-row-help"
+							aria-label={`About ${label}`}
+							title={expanded ? 'Hide details' : 'Show details'}
+							aria-controls={helpId}
+							aria-expanded={expanded}
+							onClick={() => setExpanded((open) => !open)}
+						>
+							<InfoIcon aria-hidden="true" />
+						</button>
+					</div>
+					<p id={helpId} hidden={!expanded}>
+						{description}
+					</p>
+				</>
+			) : (
+				<>
+					{heading}
+					{description && <p>{description}</p>}
+				</>
+			)}
 			{meta && <p data-settings-meta>{meta}</p>}
 			{managed && (
 				<p id={managedId} data-settings-meta data-settings-managed>
@@ -171,7 +201,12 @@ export function SegmentedControl<T extends string>({
 	label: string
 	/** `undefined` until the value is known: nothing is chosen and the control is disabled. */
 	value: T | undefined
-	options: readonly { value: T; label: string; Icon?: IconComponent }[]
+	options: readonly {
+		value: T
+		label: string
+		shortLabel?: string
+		Icon?: IconComponent
+	}[]
 	disabled?: boolean
 	onChange: (value: T) => void
 }) {
@@ -179,17 +214,18 @@ export function SegmentedControl<T extends string>({
 	return (
 		<fieldset className="settings-segmented" disabled={disabled || value === undefined}>
 			<legend className="sr-only">{label}</legend>
-			{options.map(({ value: choice, label: text, Icon }) => (
-				<label key={choice} className="settings-segment">
+			{options.map(({ value: choice, label: text, shortLabel, Icon }) => (
+				<label key={choice} className="settings-segment" title={shortLabel ? text : undefined}>
 					<input
 						type="radio"
+						aria-label={shortLabel ? `${shortLabel}, ${text}` : undefined}
 						name={group}
 						value={choice}
 						checked={value === choice}
 						onChange={() => onChange(choice)}
 					/>
 					{Icon && <Icon aria-hidden="true" />}
-					<span>{text}</span>
+					<span>{shortLabel ?? text}</span>
 				</label>
 			))}
 		</fieldset>

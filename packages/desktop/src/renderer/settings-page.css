@@ -14,6 +14,11 @@
 	box-sizing: border-box;
 	animation: plugins-arrive 180ms var(--motion-ease) both;
 }
+.settings-section {
+	--settings-group-before: 22px;
+	--settings-group-after: 6px;
+	--settings-row-padding: 9px;
+}
 .settings-page-header {
 	min-height: 58px;
 	display: flex;
@@ -37,8 +42,7 @@
 	font-size: var(--text-small);
 	line-height: var(--leading-small);
 }
-/* A group heading: 15/22 at weight 600, 32 above and 10 under. The first one has the title block's own
-   space above it, so it adds none. */
+/* The first group already has space above it from the title block. */
 .settings-section-title,
 .settings-subtitle {
 	margin: var(--settings-group-before) 0 var(--settings-group-after);
@@ -94,6 +98,14 @@
 	border-top: 1px solid var(--settings-card-divider);
 	box-shadow: none;
 }
+/* Sections use open rows; cards remain available to independent settings surfaces. */
+.settings-section .settings-card {
+	border-color: transparent;
+	background: transparent;
+}
+.settings-section .settings-card .settings-row {
+	padding-inline: 0;
+}
 .settings-card > :first-child,
 .settings-card > :first-child.settings-row {
 	border-top: 0;
@@ -141,10 +153,45 @@
 	padding-inline-start: 20px;
 }
 .settings-row-copy {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.settings-row-copy:has(> p:not([hidden])) {
+	padding-block: var(--settings-row-copy-pad);
+}
+.settings-row-title {
+	display: flex;
+	align-items: center;
+	gap: 4px;
 	min-width: 0;
 }
-.settings-row-copy:has(p) {
-	padding-block: var(--settings-row-copy-pad);
+.settings-row-help {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--muted-foreground);
+	cursor: pointer;
+}
+.settings-row-help svg {
+	width: 14px;
+	height: 14px;
+}
+.settings-row-help:hover,
+.settings-row-help[aria-expanded="true"] {
+	background: var(--sidebar-row-hover);
+	color: var(--foreground);
+}
+.settings-row-help:focus-visible {
+	background-color: var(--focus-tint);
+	color: var(--foreground);
 }
 .settings-row-copy h3 {
 	margin: 0;
@@ -210,6 +257,9 @@
 	flex: none;
 	display: flex;
 	align-items: center;
+	justify-content: flex-end;
+	min-width: 0;
+	max-width: 100%;
 	min-height: var(--settings-control-height);
 }
 /* Buttons and selects in a row are one height with one corner. */
@@ -691,6 +741,7 @@
 .settings-dialog-body {
 	flex: 1;
 	min-height: 0;
+	min-width: 0;
 	display: flex;
 }
 .settings-dialog-nav {
@@ -708,8 +759,7 @@
 .settings-dialog .settings-page-content {
 	width: calc(100% - 2 * var(--settings-nav-pad));
 	max-width: var(--settings-column-width);
-	margin-inline: auto 0;
-	margin-inline-start: var(--settings-nav-pad);
+	margin-inline: auto;
 	padding-top: var(--settings-nav-pad);
 }
 /* The left column: search on top, then the groups of sections, the current one filled. It scrolls
@@ -835,8 +885,22 @@
 	flex: none;
 	color: var(--sidebar-muted-foreground);
 }
-/* A narrower dialog gives the label the wider share, and a very narrow column stacks the control
-   under it, start-aligned. */
+/* Fit all 15 destinations on a short laptop display. The sidebar still scrolls
+   independently when larger text or a shorter window requires it. */
+@media (max-height: 740px) {
+	.settings-sidebar-navigation {
+		padding-top: 0;
+		padding-bottom: 8px;
+	}
+	.settings-sidebar-navigation button {
+		height: 30px;
+	}
+	.settings-nav-group + .settings-nav-group {
+		margin-top: 7px;
+		padding-top: 7px;
+	}
+}
+/* The right column can wrap in very narrow dialogs. */
 @container settings-dialog (max-width: 760px) {
 	/* The control keeps the width it needs (a three-way choice, a font menu and its button); the label
 	   takes the rest and never less than 180 px. */
@@ -859,6 +923,17 @@
 		flex: 0 1 220px;
 		min-width: 80px;
 	}
+	/* Font labels are short enough to keep the menu and its button on the right. */
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice) {
+		gap: 12px;
+	}
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice) > .settings-row-copy {
+		min-width: 126px;
+	}
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice)
+		> .settings-row-control {
+		max-width: calc(100% - 138px);
+	}
 }
 @container settings-dialog (max-width: 560px) {
 	.settings-card .settings-row {
@@ -867,6 +942,9 @@
 	}
 }
 @container settings-dialog (max-width: 640px) {
+	.settings-row:not([data-stacked]) > .settings-row-copy {
+		min-width: 0;
+	}
 	/* A lone switch or button stays beside its label: stacking it only adds a line. One :not() list,
 	   so the conditions are not read as descendants of each other. */
 	.settings-row:not(
@@ -883,6 +961,11 @@
 			:has(> .settings-row-control > :is(.settings-switch, button):only-child),
 			:has(> .settings-row-control > .settings-config-control .settings-switch)
 		)
+		> .settings-row-control {
+		max-width: 100%;
+		justify-content: flex-end;
+	}
+	.settings-row:not([data-stacked], [data-below]):has(.settings-font-choice)
 		> .settings-row-control {
 		max-width: 100%;
 	}
@@ -1042,6 +1125,11 @@ input.settings-config-number {
 }
 .settings-config-wide {
 	width: min(320px, 100%);
+}
+/* Reserve the reset slot and gap so a wide field stays on the same line. */
+.settings-config-control[data-inline] .settings-config-wide {
+	width: min(320px, calc(100% - 28px));
+	min-width: 0;
 }
 .settings-config-area {
 	padding: 6px 8px;
@@ -1525,7 +1613,16 @@ select.settings-config-input {
 .settings-row[data-below] {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
 	gap: 12px 24px;
+}
+@container settings-dialog (max-width: 640px) {
+	.settings-row[data-below] {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.settings-row[data-below] > .settings-row-control {
+		justify-content: flex-start;
+	}
 }
 .settings-row-below {
 	grid-column: 1 / -1;
@@ -1736,7 +1833,7 @@ select.settings-config-input {
 	margin-bottom: 0;
 }
 .settings-privacy-list {
-	margin: 0;
+	margin: 10px 0 0;
 	padding-left: 20px;
 	list-style: disc;
 	color: var(--foreground);
