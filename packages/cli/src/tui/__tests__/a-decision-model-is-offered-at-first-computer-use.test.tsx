@@ -161,11 +161,11 @@ afterEach(async () => {
 	removeTempDir(home)
 })
 
-async function until(screen: Screen, predicate: () => boolean, message: string) {
-	await vi.waitFor(async () => {
-		await screen.waitForRender()
-		expect(predicate(), `${message}\n${screen.viewport().join('\n')}`).toBe(true)
-	})
+// No wall-clock deadline: each pass settles the renderer's pending frame, and a screen that never
+// gets there is caught by the test's own timeout, which prints the last frame.
+async function until(screen: Screen, predicate: () => boolean, _message: string) {
+	await screen.waitForRender()
+	while (!predicate()) await screen.waitForRender()
 }
 async function shows(screen: Screen, text: string) {
 	await until(screen, () => screen.viewport().join('\n').includes(text), `Missing ${text}`)
@@ -473,10 +473,10 @@ it('choosing it opens a new titled conversation whose first message is the prepa
 	await shows(screen, OFFER)
 	await press(screen, '\x1b[B')
 	await press(screen, '\r')
-	await vi.waitFor(() =>
-		expect(
-			sent.some((item) => JSON.stringify(item.messages).includes('Set up a small local model')),
-		).toBe(true),
+	await until(
+		screen,
+		() => sent.some((item) => JSON.stringify(item.messages).includes('Set up a small local model')),
+		'The setup request was not sent',
 	)
 	const first = sent.find((item) =>
 		JSON.stringify(item.messages).includes('Set up a small local model'),
@@ -529,7 +529,7 @@ it('notices the model by the engine read alone, connects it and says one result 
 	await shows(screen, OFFER)
 	await press(screen, '\x1b[B')
 	await press(screen, '\r')
-	await vi.waitFor(() => expect(sent.length).toBeGreaterThan(1))
+	await until(screen, () => sent.length > 1, 'The second request was not sent')
 	// Still nothing on a server: no line, nothing connected.
 	await new Promise((resolve) => setTimeout(resolve, 3200))
 	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)

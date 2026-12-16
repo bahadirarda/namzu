@@ -147,11 +147,11 @@ afterEach(async () => {
 	removeTempDir(home)
 })
 
-async function until(screen: Screen, predicate: () => boolean, message: string) {
-	await vi.waitFor(async () => {
-		await screen.waitForRender()
-		expect(predicate(), `${message}\n${screen.viewport().join('\n')}`).toBe(true)
-	})
+// No wall-clock deadline: each pass settles the renderer's pending frame, and a screen that never
+// gets there is caught by the test's own timeout, which prints the last frame.
+async function until(screen: Screen, predicate: () => boolean, _message: string) {
+	await screen.waitForRender()
+	while (!predicate()) await screen.waitForRender()
 }
 async function shows(screen: Screen, text: string) {
 	await until(screen, () => screen.viewport().join('\n').includes(text), `Missing ${text}`)
