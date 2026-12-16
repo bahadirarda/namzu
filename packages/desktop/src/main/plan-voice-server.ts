@@ -12,7 +12,7 @@ const KILL_TIMEOUT_MS = 500
 const MAX_FRAME_CHARS = 512 * 1024
 const MAX_SDP_CHARS = 128 * 1024
 const MAX_TRANSCRIPT_CHARS = 4000
-function transcriptionPrompt(value: unknown) {
+function transcriptionPrompt(value: unknown, canReply: boolean) {
 	const language = planLanguage(value)
 	const hint =
 		language === 'auto'
@@ -20,7 +20,10 @@ function transcriptionPrompt(value: unknown) {
 			: language === 'tr'
 				? 'Expect conversational Turkish (Türkçe, tr-TR), including informal speech and English app names. Use Turkish Latin letters ç, ğ, ı, İ, ö, ş, ü for Turkish. Preserve names and numbers. If the speaker clearly switches languages, follow them.'
 				: `Expect ${planLanguages[language]}. Follow the language actually spoken, including when it changes.`
-	return `${hint} You are a dictation input. Transcribe speech verbatim. Do not translate, answer, delegate, act or use tools. Keep silence silent.`
+	const behavior = canReply
+		? 'You are a voice input. Transcribe the user verbatim without translating. For a simple spoken question or greeting unrelated to the computer, you may answer directly in at most one short plain-text sentence in the language spoken. Do not use tools, delegate, perform actions, or claim to have performed actions. For any request involving the computer, screen, or an app, remain silent so the application can handle the transcript. Keep silence silent.'
+		: 'You are a dictation input. Transcribe speech verbatim. Do not translate, answer, delegate, act or use tools. Keep silence silent.'
+	return `${hint} ${behavior}`
 }
 const PAID_PLANS = new Set([
 	'go',
@@ -54,6 +57,7 @@ class PlanVoiceError extends Error {}
 interface Host {
 	failed(message: VoiceMessage): void
 	event(method: string, params: Record<string, unknown>): void
+	reply?(text: string): void
 }
 
 interface Pending<T> {
@@ -194,8 +198,9 @@ export class PlanVoiceServer {
 					sandbox: 'read-only',
 					approvalPolicy: 'untrusted',
 					dynamicTools: [],
-					baseInstructions:
-						'Transcribe speech only. Do not act, delegate, run commands or use tools.',
+					baseInstructions: this.host.reply
+						? 'Transcribe the user verbatim. You may answer a simple greeting or question unrelated to the computer in at most one short plain-text sentence, in the language spoken. Do not use tools, delegate, perform actions, or claim actions. Stay silent for requests involving the computer, screen, or an app so the application can handle them.'
+						: 'Transcribe speech only. Do not act, delegate, run commands or use tools.',
 					config: { 'tools.shell': false, web_search: 'disabled' },
 				}),
 			)
@@ -215,7 +220,7 @@ export class PlanVoiceServer {
 					includeStartupContext: false,
 					clientManagedHandoffs: true,
 					flushTranscriptTailOnSessionEnd: false,
-					prompt: transcriptionPrompt(language),
+					prompt: transcriptionPrompt(language, this.host.reply !== undefined),
 				}),
 			])
 			if (this.current !== run) throw run.error ?? new PlanVoiceError(messages.plan)
@@ -381,7 +386,18 @@ export class PlanVoiceServer {
 			run.answer = undefined
 			return
 		}
-		if (!run.open || params.role !== 'user') return
+		if (!run.open) return
+		if (method === 'thread/realtime/transcript/done' && params.role === 'assistant') {
+			const text = params.text
+			if (!this.host.reply || run.interruption || typeof text !== 'string') return
+			if (text.length > MAX_TRANSCRIPT_CHARS) {
+				this.fail(run, messages.limit)
+				return
+			}
+			if (text.trim()) this.host.reply(text)
+			return
+		}
+		if (params.role !== 'user') return
 		const field =
 			method === 'thread/realtime/transcript/delta'
 				? 'delta'

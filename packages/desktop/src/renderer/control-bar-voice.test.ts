@@ -49,7 +49,13 @@ function setup(continuous = false) {
 		onVoiceTranscript: vi.fn((_listener: (text: string, dictation?: number) => void) => vi.fn()),
 		onVoiceFailed: vi.fn((_listener: (message: string) => void) => unsubscribe),
 	} satisfies ControlBarVoiceApi
-	const callbacks = { continuous, onTranscript: vi.fn(), onError: vi.fn(), onPhase: vi.fn() }
+	const callbacks = {
+		continuous,
+		onTranscript: vi.fn(),
+		onRepeat: vi.fn(),
+		onError: vi.fn(),
+		onPhase: vi.fn(),
+	}
 	const voice = new ControlBarVoiceController(api, callbacks, () => environment)
 	const disconnect = voice.connect()
 	const chunk = () => worklet.port.onmessage?.({ data: new Float32Array(2_000) })
@@ -230,15 +236,19 @@ it('uses host transcript progress only for the active remote peer and drops late
 		expect(progress).toHaveBeenCalledExactlyOnceWith(false)
 		preview?.(true)
 		expect(progress).toHaveBeenLastCalledWith(true)
+		expect(callbacks.onRepeat).toHaveBeenCalledOnce()
+		expect(callbacks.onError).not.toHaveBeenCalled()
+		expect(api.voiceCancel).not.toHaveBeenCalled()
 		expect(callbacks.onTranscript).not.toHaveBeenCalled()
 		final?.('merhaba', 7)
 		expect(progress).toHaveBeenLastCalledWith(true)
 		expect(callbacks.onTranscript).toHaveBeenCalledExactlyOnceWith('merhaba', 7)
 		voice.cancel()
-		preview?.()
+		preview?.(true)
 		final?.('late', 8)
 		expect(progress).toHaveBeenCalledTimes(3)
 		expect(callbacks.onTranscript).toHaveBeenCalledOnce()
+		expect(callbacks.onRepeat).toHaveBeenCalledOnce()
 		disconnect()
 	} finally {
 		started.mockRestore()

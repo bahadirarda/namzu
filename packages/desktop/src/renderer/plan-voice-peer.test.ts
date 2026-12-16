@@ -219,6 +219,33 @@ describe('plan voice WebRTC', () => {
 })
 
 describe('listening after a voice connection opens', () => {
+	it('starts one watchdog for V3 input transcript events and ignores late events after a final', async () => {
+		vi.useFakeTimers()
+		const { peer, channel, options } = setup()
+		await peer.start()
+		const added = () =>
+			channel.onmessage?.({ data: JSON.stringify({ type: 'input_transcript.added' }) })
+		added()
+		await vi.advanceTimersByTimeAsync(14_000)
+		added()
+		await vi.advanceTimersByTimeAsync(1_000)
+		expect(options.failed).toHaveBeenCalledExactlyOnceWith('no-transcript')
+	})
+
+	it('settles a V3 watchdog on a final and ignores a late V3 event', async () => {
+		vi.useFakeTimers()
+		const { peer, channel, options } = setup()
+		await peer.start()
+		const added = () =>
+			channel.onmessage?.({ data: JSON.stringify({ type: 'input_transcript.added' }) })
+		added()
+		peer.transcriptProgress(true)
+		await vi.advanceTimersByTimeAsync(250)
+		added()
+		await vi.advanceTimersByTimeAsync(15_000)
+		expect(options.failed).not.toHaveBeenCalled()
+		peer.close()
+	})
 	it('keeps a healthy connection open despite sustained background audio without recognized speech', async () => {
 		vi.useFakeTimers()
 		const { pc, peer, track, channel, options } = setup()

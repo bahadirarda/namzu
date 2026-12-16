@@ -179,7 +179,8 @@ export class PlanVoicePeer {
 				// Background energy alone is not a speech signal. Wait for the service's
 				// speech detector or actual host progress before expecting a transcript.
 				if (
-					event.type === 'input_audio_buffer.speech_started' &&
+					(event.type === 'input_audio_buffer.speech_started' ||
+						event.type === 'input_transcript.added') &&
 					performance.now() >= this.ignoreVadUntil
 				)
 					this.expectTranscript()

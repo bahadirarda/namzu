@@ -7,9 +7,14 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 
 const ENABLED = 'computerUse.enabled'
 
+export interface ComputerUseSettingsTarget {
+	section: 'computer-use'
+	focusId: string
+}
+
 export interface ComputerUseControl {
 	read(projectId: string): Promise<ConfigSettingsView>
-	openSettings(focusId: string): void
+	openSettings(target: ComputerUseSettingsTarget): void
 	open(): void
 }
 
@@ -17,13 +22,13 @@ export interface ComputerUseControl {
 export async function computerUseSetup(
 	read: ComputerUseControl['read'],
 	projectId: string,
-): Promise<string | undefined> {
+): Promise<ComputerUseSettingsTarget | undefined> {
 	try {
 		if (computerUseEnabled(await read(projectId))) return undefined
 	} catch {
 		// Settings can explain why the engine did not answer and offers a retry.
 	}
-	return configSettingId(ENABLED)
+	return { section: 'computer-use', focusId: configSettingId(ENABLED) }
 }
 
 /** A separate screen task never writes to the conversation's draft. */

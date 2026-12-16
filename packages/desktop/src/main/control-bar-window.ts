@@ -27,6 +27,7 @@ import type { MacHelperSetup } from './mac-helper-setup.js'
 import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
 import type { Operator } from './operator.js'
 import { PlanVoiceInput } from './plan-voice-input.js'
+import { PlanVoiceReplies } from './plan-voice-replies.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
@@ -98,7 +99,12 @@ interface Panel {
 	window: BrowserWindow
 	session: ControlSession
 	voice: ControlBarVoice
-	plan?: { server: PlanVoiceServer; input: PlanVoiceInput; connected: boolean }
+	plan?: {
+		server: PlanVoiceServer
+		input: PlanVoiceInput
+		replies: PlanVoiceReplies
+		connected: boolean
+	}
 	projectId: string
 	source?: string
 	owner: BrowserWindow
@@ -143,6 +149,7 @@ export class ControlBar {
 		}
 		call('state', (p) => this.snapshot(p, p.session.state))
 		call('send', (p, text, dictation) => {
+			if (p.plan?.replies.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (dictation !== undefined) {
 				if (
 					!p.dictation.claim(dictation, text) ||
@@ -165,7 +172,10 @@ export class ControlBar {
 				const marks = controlDrawing(text)
 				this.clearPresentation(p)
 				this.ink.clear()
+				if (dictation !== undefined && p.plan?.connected && p.plan.replies.claim(text)) return
+				p.plan?.replies.close()
 				if (marks) {
+					this.showState(p, p.session.state)
 					if (marks.length) this.ink.show(screen.getDisplayMatching(p.window.getBounds()), marks)
 					return
 				}
@@ -243,7 +253,10 @@ export class ControlBar {
 		p.session.discardPreparation()
 		const plan = p.plan
 		p.plan = undefined
+		const hadReply = !!plan?.replies.view
+		plan?.replies.close()
 		plan?.server.close()
+		if (hadReply) this.showState(p, p.session.state)
 	}
 
 	private transcript(p: Panel, text: string, review: boolean) {
@@ -285,6 +298,7 @@ export class ControlBar {
 			language,
 		)
 		input.noteTask(p.session.state.running || !!p.session.state.approval)
+		const replies = new PlanVoiceReplies(() => this.showState(p, p.session.state))
 		const server = new PlanVoiceServer({
 			failed: (message) => {
 				if (p.plan?.server !== server) return
@@ -292,11 +306,17 @@ export class ControlBar {
 				if (!p.window.isDestroyed()) p.window.webContents.send('control-bar:voice-failed', message)
 			},
 			event: (method, params) => {
-				if (this.panel === p && p.plan?.server === server && p.plan.connected && p.visible)
+				if (this.panel === p && p.plan?.server === server && p.plan.connected && p.visible) {
 					input.receive(method, params)
+					replies.observeUser(method === 'thread/realtime/transcript/done')
+				}
+			},
+			reply: (text) => {
+				if (this.panel === p && p.plan?.server === server && p.plan.connected && p.visible)
+					replies.reply(text)
 			},
 		})
-		p.plan = { input, server, connected: false }
+		p.plan = { input, server, replies, connected: false }
 		try {
 			const answer = await server.start(sdp, language)
 			if (
@@ -332,7 +352,8 @@ export class ControlBar {
 		return p
 	}
 
-	private snapshot(p: Panel, state: ControlBarState): ControlBarState {
+	private snapshot(p: Panel, session: ControlBarState): ControlBarState {
+		const state = p.plan?.replies.view ?? session
 		const docked = p.position.docked
 		const status = state.running ? p.status : undefined
 		return {
@@ -385,7 +406,7 @@ export class ControlBar {
 
 	private showState(p: Panel, state: ControlBarState) {
 		p.voice.noteTask(state.running || !!state.approval)
-		p.plan?.input.noteTask(state.running || !!state.approval)
+		p.plan?.input.noteTask(state.running || !!state.approval || !!p.plan.replies.view?.running)
 		if (state.running || state.approval) p.dictation.clear()
 		if (this.panel !== p || !p.ready || p.window.isDestroyed()) return
 		if (!state.running) p.status = undefined

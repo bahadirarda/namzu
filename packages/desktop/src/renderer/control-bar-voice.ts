@@ -16,6 +16,7 @@ export type ControlBarVoicePhase = 'off' | 'starting' | 'listening' | 'transcrib
 interface VoiceCallbacks {
 	continuous?: boolean
 	onTranscript(text: string, dictation?: number): void
+	onRepeat?(): void
 	onError(message: string, needsSetup: boolean): void
 }
 
@@ -57,7 +58,10 @@ export class ControlBarVoiceController {
 			else if (this.current) this.fail(this.current, message)
 		})
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
-			this.current?.peer?.transcriptProgress(final === true)
+			const run = this.current
+			if (!run?.peer || !run.listening) return
+			run.peer.transcriptProgress(final === true)
+			if (final === true) this.callbacks.onRepeat?.()
 		})
 		const unsubscribeText = this.api.onVoiceTranscript?.((text, dictation) => {
 			if (!this.current?.continuous || !this.current.listening || !text.trim()) return
@@ -189,6 +193,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				},
 				onPhase: setPhase,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
+				onRepeat: () => latest.current.onRepeat?.(),
 				onError: (message, setup) => latest.current.onError(message, setup),
 			}),
 		[api],

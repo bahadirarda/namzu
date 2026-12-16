@@ -49,11 +49,15 @@ class Child extends EventEmitter {
 	}
 }
 
-function fixture() {
+function fixture(options: { reply?: boolean } = {}) {
 	const child = new Child()
 	mocked.spawn.mockReturnValue(child)
 	mocked.findProgram.mockReturnValue({ path: '/usr/local/bin/codex', shim: false })
-	const host = { failed: vi.fn(), event: vi.fn() }
+	const host = {
+		failed: vi.fn(),
+		event: vi.fn(),
+		...(options.reply ? { reply: vi.fn() } : {}),
+	}
 	return { child, host, server: new PlanVoiceServer(host) }
 }
 
@@ -114,6 +118,8 @@ describe('PlanVoiceServer', () => {
 					cwd: child.cwd,
 					sandbox: 'read-only',
 					dynamicTools: [],
+					baseInstructions:
+						'Transcribe speech only. Do not act, delegate, run commands or use tools.',
 				}),
 			}),
 		)
@@ -128,6 +134,7 @@ describe('PlanVoiceServer', () => {
 					transport: { type: 'webrtc', sdp: offer },
 					includeStartupContext: false,
 					clientManagedHandoffs: true,
+					prompt: expect.stringContaining('Do not translate, answer, delegate, act or use tools.'),
 				}),
 			}),
 		)
@@ -221,13 +228,82 @@ describe('PlanVoiceServer', () => {
 		expect(host.event).not.toHaveBeenCalled()
 		expect(existsSync(child.cwd)).toBe(false)
 	})
+
+	it('replies only to a same-thread final assistant transcript when enabled', async () => {
+		const { child, host, server } = fixture({ reply: true })
+		const started = server.start(offer, 'tr')
+		await checkAccount(child, { type: 'chatgpt', planType: 'plus' })
+		child.respond('thread/start', { thread: { id: 'own-thread' } })
+		await Promise.resolve()
+		const start = child.messages.find((entry) => entry.method === 'thread/realtime/start')
+		expect(start?.params).toMatchObject({
+			prompt: expect.stringContaining('Expect conversational Turkish'),
+		})
+		expect(start?.params).toMatchObject({
+			prompt: expect.stringContaining('For a simple spoken question or greeting'),
+		})
+		const threadStart = child.messages.find((entry) => entry.method === 'thread/start')
+		expect(threadStart?.params).toMatchObject({
+			baseInstructions: expect.stringContaining('at most one short plain-text sentence'),
+		})
+		child.respond('thread/realtime/start', {})
+		child.receive({
+			method: 'thread/realtime/sdp',
+			params: { threadId: 'own-thread', sdp: answer },
+		})
+		await started
+
+		child.receive({
+			method: 'thread/realtime/transcript/delta',
+			params: { threadId: 'own-thread', role: 'assistant', delta: 'Merhaba' },
+		})
+		child.receive({
+			method: 'thread/realtime/transcript/done',
+			params: { threadId: 'other', role: 'assistant', text: 'Ignore' },
+		})
+		child.receive({
+			method: 'thread/realtime/transcript/done',
+			params: { threadId: 'own-thread', role: 'user', text: 'Merhaba, nasılsın?' },
+		})
+		child.receive({
+			method: 'thread/realtime/transcript/done',
+			params: { threadId: 'own-thread', role: 'assistant', text: 'İyiyim, teşekkürler.' },
+		})
+		expect(host.event).toHaveBeenCalledExactlyOnceWith('thread/realtime/transcript/done', {
+			role: 'user',
+			text: 'Merhaba, nasılsın?',
+		})
+		expect(host.reply).toHaveBeenCalledExactlyOnceWith('İyiyim, teşekkürler.')
+		server.close()
+	})
+
+	it('closes rather than forwarding an overlong assistant transcript', async () => {
+		const { child, host, server } = fixture({ reply: true })
+		const started = server.start(offer)
+		await checkAccount(child, { type: 'chatgpt', planType: 'plus' })
+		child.respond('thread/start', { thread: { id: 'own-thread' } })
+		await Promise.resolve()
+		child.respond('thread/realtime/start', {})
+		child.receive({
+			method: 'thread/realtime/sdp',
+			params: { threadId: 'own-thread', sdp: answer },
+		})
+		await started
+		child.receive({
+			method: 'thread/realtime/transcript/done',
+			params: { threadId: 'own-thread', role: 'assistant', text: 'x'.repeat(4001) },
+		})
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith(messages.limit)
+		expect(host.reply).not.toHaveBeenCalled()
+		expect(existsSync(child.cwd)).toBe(false)
+	})
 })
 
 it.each(['interrupted', 'completed', 'timeout'])(
 	'handles a matching voice handoff safely on %s',
 	async (status) => {
 		vi.useFakeTimers()
-		const { child, host, server } = fixture()
+		const { child, host, server } = fixture({ reply: true })
 		const started = server.start(offer, 'tr')
 		await checkAccount(child, { type: 'chatgpt', planType: 'plus' })
 		const threadId = 'own-thread'
@@ -250,6 +326,10 @@ it.each(['interrupted', 'completed', 'timeout'])(
 		})
 		child.receive({
 			method: 'thread/realtime/transcript/done',
+			params: { threadId, role: 'assistant', text: 'Do not deliver while handoff is pending.' },
+		})
+		child.receive({
+			method: 'thread/realtime/transcript/done',
 			params: { threadId, role: 'user', text: 'Kapat' },
 		})
 		expect(host.event).not.toHaveBeenCalled()
@@ -262,6 +342,7 @@ it.each(['interrupted', 'completed', 'timeout'])(
 			})
 		if (status === 'interrupted') {
 			expect(host.failed).not.toHaveBeenCalled()
+			expect(host.reply).not.toHaveBeenCalled()
 			expect(host.event).toHaveBeenCalledExactlyOnceWith('thread/realtime/transcript/done', {
 				role: 'user',
 				text: 'Kapat',

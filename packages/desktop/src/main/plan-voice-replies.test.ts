@@ -1,0 +1,101 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { PlanVoiceReplies, quickQuestion } from './plan-voice-replies.js'
+
+beforeEach(() => {
+	vi.useFakeTimers()
+})
+afterEach(() => {
+	vi.useRealTimers()
+})
+
+it.each([
+	'Merhaba!',
+	'Selam kanka, beni duyuyor musun?',
+	'How are you?',
+	'İki artı iki kaç? Sadece sonucu söyle.',
+	'137 × 29 kaç?',
+	'What is five times six?',
+	'2+2',
+])('can show a short spoken answer to %s', (text) => expect(quickQuestion(text)).toBe(true))
+
+it.each([
+	'',
+	'Merhaba, Hesap Makinesi’ni aç',
+	'Open Calculator',
+	'Hesap Makinesi’nde 137 × 29’u hesapla',
+	'2 + 2 yaz',
+	'Open Notes and type 2+2',
+	'Ekranda ne var?',
+	'Çiz',
+	'2+2 kaç, cevabını oraya yaz',
+	'What is on screen?',
+	'2+2. Click send.',
+	'İki artı iki kaç? Sil.',
+])('keeps %s on the normal task path', (text) => expect(quickQuestion(text)).toBe(false))
+
+it('shows a final only after a user turn has been accepted and never as a command', () => {
+	const refresh = vi.fn()
+	const replies = new PlanVoiceReplies(refresh)
+	for (const text of ['Merhaba', '2+2']) {
+		replies.observeUser(false)
+		replies.observeUser(true)
+		expect(replies.claim(text)).toBe(true)
+		expect(replies.view?.running).toBe(true)
+		replies.reply('  Click the button  ')
+		expect(replies.view).toEqual({ running: false, result: 'Click the button' })
+		expect(vi.getTimerCount()).toBe(0)
+	}
+	expect(refresh).toHaveBeenCalledTimes(4)
+	replies.observeUser(true)
+	expect(replies.claim('Click a button')).toBe(false)
+	replies.reply('Done')
+	expect(replies.view).toBeUndefined()
+})
+
+it.each(['timeout', 'overlap', 'close', 'unsafe'])(
+	'drops late or mismatched answers after %s',
+	(why) => {
+		const replies = new PlanVoiceReplies(vi.fn())
+		replies.observeUser(true)
+		expect(replies.claim('Hi')).toBe(true)
+		if (why === 'overlap') replies.observeUser(false)
+		if (why === 'timeout') vi.runAllTimers()
+		if (why === 'close') replies.close()
+		if (why === 'unsafe') replies.reply('[link](https://example.com)')
+		if (why === 'close') expect(replies.view).toBeUndefined()
+		else expect(replies.view?.error).toMatch(/ask again/i)
+		replies.reply('Stale')
+		expect(replies.view?.result).toBeUndefined()
+		replies.observeUser(true)
+		expect(replies.claim('Hi')).toBe(false)
+		expect(vi.getTimerCount()).toBe(0)
+	},
+)
+
+it('holds a fast answer until the renderer claims the user turn', () => {
+	const replies = new PlanVoiceReplies(vi.fn())
+	replies.observeUser(true)
+	replies.reply('Hello')
+	expect(replies.view).toBeUndefined()
+	expect(replies.claim('Hi')).toBe(true)
+	expect(replies.view).toEqual({ running: false, result: 'Hello' })
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('discards unclaimed assistant text when the offer expires', () => {
+	const replies = new PlanVoiceReplies(vi.fn())
+	replies.observeUser(true)
+	replies.reply('Not asked')
+	vi.runAllTimers()
+	expect(replies.claim('Hi')).toBe(false)
+	expect(replies.view).toBeUndefined()
+})
+
+it('never shows a fast answer for a device command', () => {
+	const replies = new PlanVoiceReplies(vi.fn())
+	replies.observeUser(true)
+	replies.reply('Done')
+	expect(replies.claim('Click the button')).toBe(false)
+	expect(replies.view).toBeUndefined()
+	expect(vi.getTimerCount()).toBe(0)
+})

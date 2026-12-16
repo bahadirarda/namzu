@@ -90,6 +90,8 @@ it('marks only active work for the status shimmer', () => {
 	expect(workingWithMic).toContain('data-listening="false"')
 	const listening = render({ running: false, continuous: true })
 	expect(listening).toContain('data-listening="true"')
+	expect(listening).toContain('>Listening</span>')
+	expect(listening).not.toContain('Listening ·')
 	expect(listening).not.toContain('data-working="true"')
 	vi.restoreAllMocks()
 })

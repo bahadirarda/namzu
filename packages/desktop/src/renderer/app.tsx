@@ -7046,7 +7046,7 @@ export function App({
 				disabled={!composerConnected || composerDraftDisabled || !!sending[draftOwner]}
 				control={{
 					read: api.configSettings,
-					openSettings: (id) => openSettings('capabilities', id),
+					openSettings: (target) => openSettings(target.section, target.focusId),
 					open: () =>
 						void act(
 							() => api.openControlBar?.(project.id, sessionId || undefined) ?? Promise.resolve(),

@@ -149,8 +149,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		}
 	}
 
+	const askToRepeat = () =>
+		setIssue({ message: 'Could you repeat that?', repeat: ++repeat.current })
 	const voice = useControlBarVoice(api, {
 		continuous,
+		onRepeat: () => {
+			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
+		},
 		onTranscript: (text, dictation) => {
 			if (document.hidden) return
 			// A zero token means speech overlapped another task or could not be trusted.
@@ -159,7 +164,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				? typeof dictation === 'number' && Number.isSafeInteger(dictation) && dictation > 0
 				: dictation === undefined
 			if (!allowed || !available || draft || inFlight.current) {
-				setIssue({ message: 'Could you repeat that?', repeat: ++repeat.current })
+				askToRepeat()
 				return
 			}
 			void send(text, { dictation })
@@ -243,9 +248,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			: sending
 				? 'Sending…'
 				: continuous && voice.phase === 'listening'
-					? source === 'plan'
-						? 'Listening · Subscription'
-						: 'Listening · Local'
+					? 'Listening'
 					: voiceStatus[voice.phase]
 	const mic = continuous
 		? dictating
@@ -420,8 +423,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					<section className="control-note" aria-label="Voice input source">
 						<h2>Choose voice input</h2>
 						<p>
-							{'Subscription sends audio to ChatGPT Realtime through Codex.'} On this device uses a
-							downloaded model. Both send the finished request to your task model after a pause.
+							Subscription sends audio to ChatGPT Realtime through Codex and can answer short
+							questions directly. On this device uses a downloaded speech model. Computer tasks go
+							to your task model after a pause.
 						</p>
 						<div className="control-choices">
 							<button type="button" onClick={() => setChooseVoice(false)}>
@@ -439,7 +443,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				{!dictating && !chooseVoice && liveChoice && source && !busy && !draft && (
 					<div className="control-source">
 						<button type="button" onClick={() => setChooseVoice(true)}>
-							{source === 'plan' ? 'Subscription' : 'On this device'} · Change
+							Change voice input
 						</button>
 					</div>
 				)}
