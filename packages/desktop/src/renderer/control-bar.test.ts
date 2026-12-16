@@ -10,6 +10,7 @@ function bridge(): ControlBarApi {
 		state: vi.fn(),
 		onState: vi.fn(),
 		send: vi.fn(),
+		draftPresence: vi.fn(),
 		close: vi.fn(),
 		stop: vi.fn(),
 		resize: vi.fn(),

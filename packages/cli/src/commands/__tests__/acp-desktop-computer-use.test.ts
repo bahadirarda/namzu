@@ -91,6 +91,10 @@ it('mounts the host computer for the desktop once computer use is turned on', as
 
 it('keeps only a fresh published computer session in memory and applies normal review', async () => {
 	const sessionId = generateSessionId()
+	const probe = vi.fn(async () => ({
+		preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
+		detected: [{ entry: { id: 'mock' } }],
+	}))
 	const announce = vi.fn()
 	const state = await openSessions(cwd)
 	const saved = await startConversation(state)
@@ -112,10 +116,7 @@ it('keeps only a fresh published computer session in memory and applies normal r
 			formatter: { name: 'text', print() {}, info() {}, error() {} },
 		},
 		{
-			probe: async () => ({
-				preferences: { version: 3, providers: [{ id: 'mock' }], subagents: { active: [] } },
-				detected: [],
-			}),
+			probe,
 			decideTrust: () => ({ allowed: true, cwd }),
 			resolveProjectContext: (value: unknown) => value,
 			resolveSession: async (id: string) => ({ sessionId: id }),
@@ -152,13 +153,17 @@ it('keeps only a fresh published computer session in memory and applies normal r
 		await expect(control({ sessionId: saved, action: 'open' })).rejects.toThrow(
 			/saved conversation/,
 		)
+		expect(probe).not.toHaveBeenCalled()
 		await expect(control({ sessionId, action: 'open' })).resolves.toEqual({
 			sessionId,
 			ephemeral: true,
 		})
+		expect(probe).toHaveBeenCalledTimes(1)
+		expect(createSession).not.toHaveBeenCalled()
 		await prompt('Open Notes')
 		await prompt('What is two plus two?')
 		await prompt()
+		expect(probe).toHaveBeenCalledTimes(1)
 		expect(createSession).toHaveBeenCalledTimes(1)
 		const built = createSession.mock.calls[0]?.[2]
 		expect(built).toMatchObject({

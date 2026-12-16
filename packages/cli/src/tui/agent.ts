@@ -40,6 +40,10 @@ import {
 	shouldOfferDecisionSetup,
 } from '../integrations/decision/connection.js'
 import {
+	primeSubscriptionListing,
+	usesChatGPTService,
+} from '../integrations/decision/subscription.js'
+import {
 	createGenerateImageTool,
 	generatedImagesDirectory,
 	prepareGeneratedImagesDirectory,
@@ -4758,9 +4762,15 @@ export async function createAgentSession(
 		...(options.decision ? { provider: options.decision.provider } : {}),
 		modes: options.decision?.points,
 	})
-	// The sign-in is read and the plan's models listed now, in the background, so the first decision
-	// does not spend its deadline on them. Nothing happens for any other connection.
-	if (options.decision?.provider === 'subscription') {
+	const panel = options.standaloneComputer === true && options.ephemeral === true
+	// The standalone bar can reuse the primary's effort lookup for the operator and the decision.
+	// Every other connection still warms its own route in the background.
+	const panelPlan =
+		panel && primary.id === 'codex' && det?.codex?.accountId && usesChatGPTService(det)
+			? det
+			: undefined
+	let panelCatalogue: readonly ModelInfo[] | undefined
+	if (!panelPlan && options.decision?.provider === 'subscription') {
 		void warmSubscriptionRoute(options.decision, process.env, { sessionId: decisionSession })
 	}
 	const computerUsePackage = capabilities.find((probe) => probe.specifier === '@namzu/computer-use')
@@ -4824,6 +4834,13 @@ export async function createAgentSession(
 		const listing = await describeProviderModels(providerId as ProviderId, found, signal)
 		return listing.kind === 'ok' ? (listing.models as readonly ModelInfo[]) : undefined
 	})
+	const computerCatalogue = (providerId: string) => {
+		if (panelPlan && providerId === 'codex') {
+			if (currentCodex?.accountId !== panelPlan.codex?.accountId) return undefined
+			if (panelCatalogue) return panelCatalogue
+		}
+		return computerListings.get(providerId)
+	}
 	// Models this account could not use (not found, not allowed): never picked again in this session.
 	const refusedComputerModels: SideModelTarget[] = []
 	let turnComputerChoice: ComputerModelChoice = { kind: 'same' }
@@ -4852,6 +4869,7 @@ export async function createAgentSession(
 		}
 	const computerModelInput = (override?: SideModelTarget) => {
 		const active = computerActive(override)
+		const listing = computerCatalogue(active.providerId)
 		return {
 			...turnComputerSettings,
 			decisionAvailable: turnComputerDecision !== undefined,
@@ -4859,9 +4877,7 @@ export async function createAgentSession(
 				!textOnlyModels.has(target.providerId, target.model),
 			active,
 			isKnownProvider: (id: string) => findDetected(detected, id as ProviderId) != null,
-			...(computerListings.get(active.providerId)
-				? { listing: computerListings.get(active.providerId) }
-				: {}),
+			...(listing ? { listing } : {}),
 			refused: refusedComputerModels,
 		}
 	}
@@ -4869,12 +4885,23 @@ export async function createAgentSession(
 	// read once per provider, bounded, and a listing that does not answer leaves the conversation's model.
 	const primeComputerListing = async (
 		active: SideModelTarget,
-		signal?: AbortSignal,
+		signal: AbortSignal,
 	): Promise<void> => {
+		const plan = active.providerId === 'codex' ? panelPlan : undefined
+		if (plan && currentCodex?.accountId !== plan.codex?.accountId) return
 		const word = turnComputerSettings.setting?.trim()
-		if (word === 'same' || (turnComputerDecision && turnComputerSettings.fastModel)) return
+		if (word === 'same') return
+		// The bar never suggests a replacement model. Only automatic routing needs a catalogue.
+		if (panel && word !== 'auto' && !turnComputerDecision) return
 		if (fastModelIds(active.providerId).length > 0 && active.providerId !== 'openrouter') return
-		await computerListings.prime(active.providerId, signal)
+		if (plan && !panelCatalogue && reasoningSettled)
+			await observeWithSignal(reasoningSettled, signal)
+		// If the provider already knew its effort menu or the lookup failed, use the normal lookup.
+		if (!(plan && panelCatalogue) && !(turnComputerDecision && turnComputerSettings.fastModel))
+			await computerListings.prime(active.providerId, signal)
+		const listing = computerCatalogue(active.providerId)
+		if (plan && listing && turnComputerDecision?.provider === 'subscription' && !signal.aborted)
+			primeSubscriptionListing(turnComputerDecision, plan, listing)
 	}
 	// The executor stands in for `computer_use`, so it exists only where both tools are on offer: a
 	// session or a turn that withholds either, or limits the tools to a list without both, keeps
@@ -4882,7 +4909,6 @@ export async function createAgentSession(
 	let computerTaskMounted = false
 	// The operator's own session ids, so what the person answered for this conversation covers them.
 	const operatorSessions = new Set<string>()
-	const panel = options.standaloneComputer === true && options.ephemeral === true
 	let inspectOnly = false
 	let turnComputerOffered = true
 	const computerToolsOffered = (turnOnly: readonly string[] | undefined): boolean =>
@@ -7463,17 +7489,24 @@ export async function createAgentSession(
 	// listing. The terminal does not wait for that round trip to show a composer:
 	// it opens on what the provider knows and the levels follow.
 	const spanStart_reasoning = startupNow()
+	const reuseCatalogue = panelPlan
+		? {
+				onPrimaryCatalogue: (models: readonly ModelInfo[]) => {
+					panelCatalogue = models
+				},
+			}
+		: {}
 	const reasoning = await resolveProviderReasoning(
 		reasoningMembers,
 		undefined,
-		options.deferEffortCatalogue ? { catalogue: 'skip' } : {},
+		options.deferEffortCatalogue ? { catalogue: 'skip', ...reuseCatalogue } : reuseCatalogue,
 	)
 	startupSpan('session_build.reasoning', spanStart_reasoning)
 	let reasoningEffortLevels = reasoning.effortLevels
 	let reasoningEffortDefault = reasoning.effortDefault
 	const effortNotice = reasoning.catalogueSkipped ? undefined : reasoning.notice
 	const reasoningSettled = reasoning.catalogueSkipped
-		? resolveProviderReasoning(reasoningMembers, reasoningLookup.signal).then(
+		? resolveProviderReasoning(reasoningMembers, reasoningLookup.signal, reuseCatalogue).then(
 				(settled) => {
 					if (reasoningLookup.signal.aborted) return {}
 					reasoningEffortLevels = settled.effortLevels

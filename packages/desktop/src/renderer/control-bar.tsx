@@ -366,7 +366,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					maxLength={limit}
 					value={draft}
 					onChange={(event) => {
-						setDraft(event.target.value)
+						const value = event.target.value
+						if (!!value.trim() !== !!draft.trim()) api.draftPresence(!!value.trim())
+						setDraft(value)
 						setIssue(undefined)
 					}}
 					onKeyDown={(event) => {

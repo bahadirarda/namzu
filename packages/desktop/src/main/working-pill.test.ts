@@ -355,6 +355,27 @@ describe('the working pill', () => {
 		},
 	)
 
+	it('names the document and the verified application on first screen consent', () => {
+		const { pill } = setup()
+		pill.observe(
+			ask('focus', {
+				calls: [
+					{
+						id: 'c',
+						name: 'computer_use',
+						input: { type: 'focus_window_by_title', app: 'TextEdit', title: 'Draft' },
+						computer: { app: 'TextEdit' },
+						isDestructive: false,
+						alwaysAsk: true,
+					},
+				],
+			}),
+		)
+		const approval = pill.approvalFor('s1')
+		expect(approval?.title).toBe('Allow Namzu to bring "Draft" in TextEdit to the front?')
+		expect(approval?.detail).toContain('share screen contents')
+	})
+
 	it('names a whole-screen grant and its conversation scope', () => {
 		const { pill, press, answers } = setup()
 		pill.observe(ask('whole', { appRequest: { apps: [WHOLE_SCREEN] } }))

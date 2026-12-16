@@ -20,12 +20,18 @@ import {
 	ProviderRegistry,
 	ToolManager,
 	type Toolset,
+	generateSessionId,
 } from '@namzu/sdk'
 
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { readFastModelOffer } from '../../integrations/computer-use/fast-model-offer-record.js'
 import { recordComputerUseOffer } from '../../integrations/decision/connection.js'
+import {
+	resetSharedSubscriptionRoutes,
+	sessionSubscriptionRoute,
+} from '../../integrations/decision/subscription.js'
 import type { DetectedProvider, Preferences } from '../../integrations/providers/index.js'
+import { PROVIDER_REGISTRY } from '../../integrations/providers/registry.js'
 
 const desktop = vi.hoisted(() => ({
 	failInitialize: false,
@@ -906,6 +912,81 @@ describe('computer use on the fast model', () => {
 		model: 'tiny',
 		wire: 'decision',
 	} as const
+
+	it.each([
+		{ configured: true, deferred: false, failed: false },
+		{ configured: false, deferred: true, failed: false },
+		{ configured: true, deferred: false, failed: true },
+	])(
+		'shares the panel plan catalogue with reasoning and decisions (%o)',
+		async ({ configured, deferred, failed }) => {
+			const { createAgentSession } = await import('../agent.js')
+			const sessionId = generateSessionId()
+			const cfg = { provider: 'subscription', route: 'codex' } as const
+			const accountId = 'panel-account'
+			const accessToken = `header.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } })).toString('base64url')}.sig`
+			const plan = {
+				entry: PROVIDER_REGISTRY.codex,
+				source: { kind: 'session' } as const,
+				alternatives: [],
+				baseUrl: PROVIDER_REGISTRY.codex.defaultBaseUrl,
+				apiKey: accessToken,
+				codex: { accountId, origin: 'codex-file' } as const,
+			}
+			const listModels = vi.fn(async () => [
+				{ id: 'large', name: 'Large', reasoningEffortLevels: ['low'] },
+				{ id: 'test-mini', name: 'Small' },
+			])
+			if (failed) listModels.mockRejectedValueOnce(new Error('initial lookup failed'))
+			const create = vi.spyOn(ProviderRegistry, 'create').mockImplementation(
+				() =>
+					({
+						provider: Object.assign(new MockLLMProvider(), { id: 'codex', listModels }),
+						capabilities: {},
+					}) as never,
+			)
+			const decisionList = vi.fn(async () => [{ id: 'separate' }])
+			const run = vi.fn(async () => ({
+				text: JSON.stringify({ answers: { q1: { answer: 'yes', confidence: 'high' } } }),
+			}))
+			vi.stubEnv('NAMZU_NO_DECISION', undefined)
+			// Bind this session to a fake plan before opening it. Both warm-up and task routing
+			// reach this same counter and can only ask this in-memory transport.
+			const decisions = sessionSubscriptionRoute(cfg, sessionId, {
+				credential: async () => ({ accountId, accessToken }),
+				transport: () => ({ listModels: decisionList, run }),
+			})
+			decisions.status()
+			try {
+				const session = await createAgentSession(
+					{ ...prefs, providers: [{ id: 'codex', model: 'large' }] },
+					[plan],
+					{
+						sessionId,
+						toolLoading: 'eager',
+						cwd: workDir,
+						enableComputerUse: true,
+						ephemeral: true,
+						standaloneComputer: true,
+						onlyTools: ['computer_use', 'computer_task'],
+						deferEffortCatalogue: deferred,
+						...(configured ? { decision: cfg } : {}),
+					},
+				)
+				open.push(session)
+				await turn(session)
+				expect(listModels).toHaveBeenCalledTimes(failed ? 2 : 1)
+				expect(decisionList).not.toHaveBeenCalled()
+				expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'test-mini' }))
+				expect(decisions.status().calls).toBe(1)
+				expect(queriedModel).toBe('test-mini')
+			} finally {
+				create.mockRestore()
+				resetSharedSubscriptionRoutes()
+				vi.unstubAllEnvs()
+			}
+		},
+	)
 
 	it.each([
 		[0.99, 'claude-haiku-5-5'],

@@ -209,6 +209,11 @@ export class ControlBar {
 			)
 		}
 		on('voice-release', (p, id) => p.dictation.release(id))
+		on('draft-presence', (p, present) => {
+			if (!p.visible || !p.window.isVisible() || typeof present !== 'boolean') return
+			if (present) p.session.prepare()
+			else if (!p.voice.active && !p.plan) p.session.discardPreparation()
+		})
 		on('close', () => this.close())
 		on('stop', () => this.stop())
 		on('hit-regions', (p, regions) => p.position.setHitRegions(regions))
@@ -269,6 +274,7 @@ export class ControlBar {
 		)
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
 		this.cancelVoice(p)
+		p.session.prepare()
 		const input = new PlanVoiceInput(
 			(final = false) => {
 				if (!p.window.isDestroyed())

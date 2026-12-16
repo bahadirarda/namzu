@@ -3143,6 +3143,10 @@ export function createCliAcpRuntime(
 				if (record || constructing.has(sessionId) || computerSessions.has(sessionId))
 					throw new Error('A computer session needs a new conversation.')
 				computerSessions.set(sessionId, 'open')
+				// The trusted desktop has reserved an ephemeral session. Discover
+				// providers while the person is speaking or typing. No prompt,
+				// screen tool or model request runs until the first actual send.
+				void sharedProbe().catch(() => undefined)
 				return
 			}
 			if (!computerSessions.has(sessionId)) throw new Error('This is not a computer session.')

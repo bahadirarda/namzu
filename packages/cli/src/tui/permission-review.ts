@@ -1265,6 +1265,13 @@ function computerUseAction(
 						coordinates: false,
 					}
 				: null
+		case 'focus_window_by_title':
+			return fields('app', 'title') && text(item.app) && text(item.title)
+				? {
+						line: `Bring ${JSON.stringify(item.title)} in ${JSON.stringify(item.app)} to the front`,
+						coordinates: false,
+					}
+				: null
 		case 'type_text':
 		case 'key': {
 			const field = item.type === 'type_text' ? 'text' : 'keys'

@@ -1,4 +1,9 @@
-import { type ProviderChainMember, type ReasoningEffort, withProviderFallback } from '@namzu/sdk'
+import {
+	type ModelInfo,
+	type ProviderChainMember,
+	type ReasoningEffort,
+	withProviderFallback,
+} from '@namzu/sdk'
 import { type PermissionMode, isPermissionMode } from '../../permissions/mode.js'
 import { modelReasoningView } from './model-reasoning.js'
 import { runPickerProviderOperation } from './picker-operation.js'
@@ -30,6 +35,8 @@ export interface ResolveProviderReasoningOptions {
 	 * sets `catalogueSkipped` when the listing would have changed the answer.
 	 */
 	readonly catalogue?: 'wait' | 'skip'
+	/** Reuse the primary's successful lookup. Never publish a fallback provider's catalogue. */
+	readonly onPrimaryCatalogue?: (models: readonly ModelInfo[]) => void
 }
 
 /** Resolve the same usable provider chain's menu without creating an agent or running a turn. */
@@ -44,7 +51,7 @@ export async function resolveProviderReasoning(
 		const primaryModel = members[0]?.model
 		const capabilityView = withProviderFallback(
 			await Promise.all(
-				members.map(async (member) => {
+				members.map(async (member, index) => {
 					const memberModel = member.model ?? primaryModel ?? ''
 					const known = member.provider.reasoningEffortLevelsFor
 						? member.provider.reasoningEffortLevelsFor(memberModel)
@@ -62,6 +69,8 @@ export async function resolveProviderReasoning(
 									return []
 								})
 							: []
+					if (index === 0 && catalogue.length > 0 && !signal?.aborted)
+						options.onPrimaryCatalogue?.(catalogue)
 					return {
 						...member,
 						provider: modelReasoningView(member.provider, memberModel, catalogue),

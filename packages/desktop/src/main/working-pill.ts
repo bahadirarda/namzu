@@ -149,6 +149,17 @@ function actionWords(call: PermissionView['calls'][number]): string {
 	if (type === 'mouse_drag') return 'Drag'
 	if (type === 'scroll') return 'Scroll'
 	if (type === 'ui_act' || type === 'ui_do') return 'Use a control'
+	if (type === 'focus_window_by_title') {
+		const app = call.computer?.app
+		if (
+			app &&
+			typeof input.title === 'string' &&
+			input.title.length <= 64 &&
+			!/[\p{Cc}\p{Cf}]/u.test(input.title)
+		)
+			return `Bring ${JSON.stringify(input.title)} in ${appLabel(app)} to the front`
+		return 'Bring a named window to the front'
+	}
 	if (type === 'focus_window') return 'Bring a window to the front'
 	if (type === 'screenshot')
 		return input.window_id != null

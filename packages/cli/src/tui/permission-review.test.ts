@@ -518,6 +518,12 @@ describe('buildPermissionSummary — desktop actions', () => {
 		return buildPermissionSummary(review.text)
 	}
 
+	it('shows the exact app and document requested by a title-based focus', () => {
+		const summary = summarize({ type: 'focus_window_by_title', app: 'TextEdit', title: 'Draft' })
+		expect(summary.complete).toBe(true)
+		expect(summary.text).toContain('Bring "Draft" in "TextEdit" to the front')
+	})
+
 	it('lists every action of a batch in the order it runs, with the text typed in full', () => {
 		const summary = summarize({
 			type: 'batch',

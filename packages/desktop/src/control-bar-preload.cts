@@ -27,6 +27,7 @@ const panel: ControlBarApi = {
 		return call('send', text, dictation)
 	},
 	close: () => ipcRenderer.send('control-bar:close'),
+	draftPresence: (present) => ipcRenderer.send('control-bar:draft-presence', present === true),
 	stop: () => ipcRenderer.send('control-bar:stop'),
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
 	answer: (id, choice) => call('answer', id, choice),

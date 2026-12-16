@@ -81,6 +81,9 @@ describe('one-shot voice offers', () => {
 			Promise,
 		})
 		const api = contextBridge.exposeInMainWorld.mock.calls[0]?.[1] as ControlBarApi
+		api.draftPresence(true)
+		expect(ipcRenderer.send).toHaveBeenCalledExactlyOnceWith('control-bar:draft-presence', true)
+		ipcRenderer.send.mockClear()
 		const progress = vi.fn()
 		const offProgress = api.onPlanProgress?.(progress)
 		ipcRenderer.emit('control-bar:plan-progress', {}, true)

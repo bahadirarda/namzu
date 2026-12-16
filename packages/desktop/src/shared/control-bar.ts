@@ -41,6 +41,7 @@ export interface ControlBarApi
 	state(): Promise<ControlBarState>
 	onState(listener: (state: ControlBarState) => void): () => void
 	send(text: string, dictation?: number): Promise<void>
+	draftPresence(present: boolean): void
 	close(): void
 	stop(): void
 	resize(height: number): void

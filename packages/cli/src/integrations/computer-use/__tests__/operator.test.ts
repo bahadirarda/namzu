@@ -286,9 +286,15 @@ describe('the operator prompt', () => {
 	})
 
 	it('runs floating-bar tasks in the verified foreground and carries that requirement into delegated work', () => {
+		expect(COMPUTER_BAR_PROMPT).toContain('use focus_window_by_title {app,title} FIRST')
 		expect(COMPUTER_BAR_PROMPT).toContain('use list_windows and match the named target')
 		expect(COMPUTER_BAR_PROMPT).toContain('use focus_window for that verified window')
 		expect(COMPUTER_BAR_PROMPT).toContain('confirm the tool reports that exact window as focused')
+		expect(COMPUTER_BAR_PROMPT).toContain('A successful focus_window returns a fresh screenshot')
+		expect(COMPUTER_BAR_PROMPT).toContain('do not request another screenshot just to confirm focus')
+		expect(COMPUTER_BAR_PROMPT).toContain(
+			'do not follow suggestions to act on a window in the background',
+		)
 		expect(COMPUTER_BAR_PROMPT).toContain(
 			'Include this foreground and focus requirement in any computer_task brief',
 		)
