@@ -74,6 +74,7 @@ beforeEach(() => {
 	)
 })
 afterEach(() => {
+	vi.useRealTimers()
 	vi.unstubAllGlobals()
 	__resetCliLoggerForTests()
 	sb.cleanup()
@@ -1145,6 +1146,10 @@ describe('the schedule tool’s host', () => {
 	})
 
 	it('shows a model-proposed expiry as one absolute instant, flagged as the model’s choice', async () => {
+		// The job runs at 09:00 UTC on weekdays; "in 1m" is only before the first run
+		// when now is not just ahead of 09:00, so the date is fixed at a weekday noon.
+		vi.useFakeTimers({ toFake: ['Date'] })
+		vi.setSystemTime(new Date('2026-01-05T12:00:00Z'))
 		let fullText = ''
 		const { tool } = host(
 			'create',
