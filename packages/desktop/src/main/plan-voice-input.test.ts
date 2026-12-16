@@ -2,6 +2,43 @@ import { expect, it, vi } from 'vitest'
 import { PlanVoiceInput } from './plan-voice-input.js'
 const done = 'thread/realtime/transcript/done'
 const delta = 'thread/realtime/transcript/delta'
+it('stops only on completed user speech and never forwards a stop as a request', () => {
+	const stop = vi.fn()
+	const finish = vi.fn()
+	const input = new PlanVoiceInput(vi.fn(), finish, 'tr', stop)
+	input.noteTask(true)
+	input.receive(done, { role: 'assistant', text: 'Dur!' })
+	input.receive(delta, { role: 'user', delta: 'Dur' })
+	expect(stop).not.toHaveBeenCalled()
+	const final = { role: 'user', text: 'Dur!' }
+	expect(input.receive(done, final)).toBe('handled')
+	input.receive(done, final)
+	expect(stop).toHaveBeenCalledOnce()
+	expect(finish).not.toHaveBeenCalled()
+	expect(input.receive(done, { role: 'user', text: 'Evet' })).toBe('held')
+	expect(finish).toHaveBeenCalledExactlyOnceWith('Evet', true)
+	input.noteTask(false)
+	input.receive(done, { role: 'user', text: 'İptal et' })
+	expect(stop).toHaveBeenCalledOnce()
+	expect(finish).toHaveBeenCalledOnce()
+	expect(input.receive(done, { role: 'user', text: 'Merhaba' })).toBe('offer')
+	expect(finish).toHaveBeenLastCalledWith('Merhaba', false)
+})
+it('drops a stop that began before the current task', () => {
+	const stop = vi.fn()
+	const finish = vi.fn()
+	const input = new PlanVoiceInput(vi.fn(), finish, 'auto', stop)
+	input.noteTask(true)
+	expect(input.receive(delta, { role: 'user', delta: 'wrong' })).toBe('delta')
+	input.noteTask(false)
+	input.noteTask(true)
+	input.receive(done, { role: 'user', text: 'wrong window' })
+	expect(stop).not.toHaveBeenCalled()
+	expect(finish).not.toHaveBeenCalled()
+	input.receive(delta, { role: 'user', delta: 'wrong' })
+	input.receive(done, { role: 'user', text: 'wrong window' })
+	expect(stop).toHaveBeenCalledOnce()
+})
 it('ignores remote commands and assistant replies and dispatches only final user speech', () => {
 	const finish = vi.fn()
 	const preview = vi.fn()

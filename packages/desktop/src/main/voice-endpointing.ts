@@ -78,6 +78,21 @@ export function isStopCommand(text: string): boolean {
 	return words.length > 0 && words.every((word) => STOP_WORDS.has(word))
 }
 
+/** Only a complete instruction can interrupt the computer bar. A mention of
+ * “stop” in dictated text, an approval answer or a partial phrase cannot. */
+export function isControlStop(text: string): boolean {
+	if (text.length > 96) return false
+	const phrase = foldSpoken(text)
+		.replace(/^(?:lutfen|please) /u, '')
+		.replace(/ (?:lutfen|please)$/u, '')
+	return (
+		isStopCommand(phrase) ||
+		/^(?:(?:gorevi |islemi )?(?:iptal et|durdur)|hayir (?:dur|onu degil)|yanlis pencere|(?:stop|cancel)(?: (?:the |this )?task| that)?|no (?:stop|not that one)|wrong window)$/u.test(
+			phrase,
+		)
+	)
+}
+
 export function endsWithConnective(text: string): boolean {
 	const folded = foldSpoken(text)
 	if (!folded) return false

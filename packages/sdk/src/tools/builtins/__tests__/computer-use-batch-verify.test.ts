@@ -1,5 +1,5 @@
 import { encode } from 'fast-png'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
 	ComputerUseHost,
 	UiActResult,
@@ -169,7 +169,189 @@ const hasImage = (result: ToolResult): boolean =>
 
 const click = { type: 'mouse_click', at: { x: 5, y: 5 }, button: 'left' }
 
+describe('foreground draft verification', () => {
+	const type = { type: 'type_text', text: 'draft' }
+	const enter = { type: 'key', keys: 'Enter' }
+	it.each([
+		enter,
+		{ type: 'key', keys: 'RETURN' },
+		{ type: 'key', keys: 'ctrl+Enter' },
+		{ type: 'key', keys: ' Cmd + SHIFT + return ' },
+		{ type: 'key', keys: 'shift+enter' },
+		click,
+		{ type: 'ui_act', action: 'invoke', ref: 'e1' },
+		{ type: 'ui_act', action: 'toggle', ref: 'e1' },
+		{ type: 'ui_do', action: 'invoke', target: 'Send' },
+	])('stops before %j and returns one observation without repeating the text', async (submit) => {
+		const { host, fixture } = makeHost({ tree: [button('Send')] })
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			settleMs: 0,
+			advisor: { acts: true, pick: async () => undefined },
+		})
+		expect(tool.description).toContain('verify the draft')
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		fixture.events.length = 0
+		const result = await run(tool, { type: 'batch', actions: [type, submit, enter] })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('Text input was already sent')
+		expect(text(result)).toContain('Do not type it again')
+		expect(text(result)).toContain('Verify the draft and target')
+		expect(result.data).toMatchObject({
+			steps: [{ status: 'done' }, { status: 'failed' }, { status: 'not run' }],
+			screenshot: { id: 's2', window: { id: BASE.id } },
+		})
+		expect(hasImage(result)).toBe(true)
+		expect(fixture.sent).toEqual(['type_text'])
+		expect(fixture.events).toEqual(['capture'])
+	})
+
+	it('does not recapture a stale frame for a click held back after typing', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		try {
+			const { host, fixture } = makeHost()
+			const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+			await run(tool, { type: 'screenshot', window_id: BASE.id })
+			fixture.events.length = 0
+			vi.setSystemTime(Date.now() + 60_000)
+			const result = await run(tool, {
+				type: 'batch',
+				actions: [type, { type: 'wait', ms: 0 }, { type: 'key', keys: 'Left' }, click],
+			})
+			expect(result.error).toContain('Text input was already sent')
+			expect(fixture.sent).toEqual(['type_text', 'key'])
+			expect(fixture.events).toEqual(['capture'])
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('allows editing keys with typing, and a later action on the returned frame', async () => {
+		const { host, fixture } = makeHost()
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		const result = await run(tool, {
+			type: 'batch',
+			screenshot_id: 's1',
+			actions: [type, { type: 'key', keys: 'cmd+right' }, { type: 'key', keys: 'Backspace' }],
+		})
+		expect(result.success).toBe(true)
+		expect(result.data).toHaveProperty('screenshot.id', 's2')
+		expect((await run(tool, { ...enter, screenshot_id: 's2' })).success).toBe(true)
+		expect(fixture.sent).toEqual(['type_text', 'key', 'key', 'key'])
+	})
+
+	it('keeps mixed batches available outside foreground-only mode', async () => {
+		const { host, fixture } = makeHost()
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		const result = await run(tool, { type: 'batch', actions: [type, enter, click] })
+		expect(result.success).toBe(true)
+		expect(fixture.sent).toEqual(['type_text', 'key', 'mouse_click'])
+	})
+})
+
 describe('foreground visual input', () => {
+	it.each([
+		{ keyboard: { type: 'type_text', text: 'hello' }, wait: false },
+		{ keyboard: { type: 'type_text', text: 'hello' }, wait: true },
+		{ keyboard: { type: 'key', keys: 'Backspace' }, wait: false },
+		{ keyboard: { type: 'key', keys: 'Backspace' }, wait: true },
+	])(
+		'returns the click frame before a keyboard step ($keyboard.type, wait=$wait)',
+		async ({ keyboard, wait }) => {
+			const { host, fixture } = makeHost()
+			const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+			expect(tool.description).toContain('End the batch after mouse_click')
+			expect(tool.description).not.toContain('click a field, type, press ENTER')
+			await run(tool, { type: 'screenshot', window_id: BASE.id })
+			fixture.events.length = 0
+			host.executeWindow = async (_, action) => {
+				fixture.sent.push(action.type)
+				fixture.shade = 120
+				// The window identity and layout stayed the same. The focused field changed.
+				fixture.tree = [
+					{ ref: 'secret', role: 'Edit', name: 'Password', states: ['focused', 'secure'] },
+				]
+				return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+			}
+			const result = await run(tool, {
+				type: 'batch',
+				actions: [click, ...(wait ? [{ type: 'wait', ms: 0 }] : []), keyboard, click],
+			})
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('The click was already sent')
+			expect(result.error).toContain('This keyboard input was not sent')
+			expect(text(result)).toContain('Do not repeat completed steps')
+			expect(text(result)).toContain('Verify the focused window and field')
+			expect(result.data).toMatchObject({
+				steps: [
+					{ status: 'done', delivery: 'delivered_unverified' },
+					...(wait ? [{ status: 'done' }] : []),
+					{ status: 'failed' },
+					{ status: 'not run' },
+				],
+				screenshot: { id: 's2', window: { id: BASE.id } },
+			})
+			expect(hasImage(result)).toBe(true)
+			expect(fixture.events).toEqual(['capture'])
+			expect(fixture.sent).toEqual(['mouse_click'])
+			// A subsequent control check must still prevent typing into the newly focused field.
+			await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
+			expect((await run(tool, keyboard)).error).toContain('password field')
+			expect(fixture.sent).toEqual(['mouse_click'])
+		},
+	)
+
+	it('reports focus loss after a click without sending the pending keys to the new window', async () => {
+		const { host, fixture } = makeHost()
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		host.executeWindow = async (_, action) => {
+			fixture.sent.push(action.type)
+			fixture.listed = [
+				{ ...BASE, focused: false },
+				{ ...BASE, id: '0x11', title: 'Dialog' },
+			]
+			return { delivery: 'delivered_verified', retrySafety: 'unsafe' }
+		}
+		const result = await run(tool, {
+			type: 'batch',
+			actions: [click, { type: 'key', keys: 'Enter' }],
+		})
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('unfocused window 0x10')
+		expect(result.error).toContain('Do not repeat completed steps')
+		expect(result.data).toHaveProperty('screenshot.window.id', BASE.id)
+		expect(fixture.sent).toEqual(['mouse_click'])
+	})
+
+	it('allows independent controls and keyboard sequences after inspecting the click result', async () => {
+		const { host, fixture } = makeHost()
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		const clicked = await run(tool, click)
+		expect(hasImage(clicked)).toBe(true)
+		const typed = await run(tool, {
+			type: 'batch',
+			screenshot_id: 's2',
+			actions: [
+				{ type: 'key', keys: 'Right' },
+				{ type: 'type_text', text: 'hello' },
+			],
+		})
+		expect(typed.success).toBe(true)
+		const pressed = await run(tool, {
+			type: 'batch',
+			actions: [
+				{ type: 'ui_act', ref: 'e1', action: 'invoke' },
+				{ type: 'ui_act', ref: 'e2', action: 'invoke' },
+			],
+		})
+		expect(pressed.success).toBe(true)
+		expect(fixture.sent).toEqual(['mouse_click', 'key', 'type_text', 'act:h:Save', 'act:h:Close'])
+	})
+
 	it('inspects the same terminal image, clicks once and returns the next window frame', async () => {
 		const { host, fixture } = makeHost({ listed: [{ ...BASE, app: 'Terminal' }] })
 		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })

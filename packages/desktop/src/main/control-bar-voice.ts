@@ -4,7 +4,11 @@ import type { LocalListeningState } from '../shared/local-listening-protocol.js'
 import { VoiceChunkRateLimit, readVoiceChunk } from '../shared/voice-input-protocol.js'
 import { LocalSpeechRecognizer, LocalVoiceActivityDetector } from './local-listening.js'
 import { type NarrationService, RecordingNarration } from './recording/narration.js'
-import { MAX_SPOKEN_MESSAGE_CHARS, isInventedTranscript } from './voice-endpointing.js'
+import {
+	MAX_SPOKEN_MESSAGE_CHARS,
+	isControlStop,
+	isInventedTranscript,
+} from './voice-endpointing.js'
 import { VoiceSession } from './voice-input.js'
 
 interface ControlBarVoiceOptions {
@@ -14,6 +18,7 @@ interface ControlBarVoiceOptions {
 	}
 	accepted(): boolean
 	failed(message: string): void
+	stopTask?(): void
 	transcript?(text: string, review: boolean): void
 }
 
@@ -22,6 +27,7 @@ interface Dictation {
 	session?: VoiceSession
 	samples: number
 	busyThrough: number
+	taskStart: number
 	rate: VoiceChunkRateLimit
 	abort: AbortController
 	finishing: boolean
@@ -50,6 +56,7 @@ export class ControlBarVoice {
 	// Both a running task and an open approval block automatic dispatch. Record the
 	// edge on the audio timeline, even when VAD or decoding is still catching up.
 	noteTask(running: boolean): void {
+		if (running && !this.taskRunning && this.current) this.current.taskStart = this.current.samples
 		this.taskRunning = running
 		if (running && this.current) this.current.busyThrough = this.current.samples
 	}
@@ -60,6 +67,7 @@ export class ControlBarVoice {
 		const run: Dictation = {
 			samples: 0,
 			busyThrough: 0,
+			taskStart: 0,
 			rate: new VoiceChunkRateLimit(),
 			abort: new AbortController(),
 			finishing: false,
@@ -148,7 +156,13 @@ export class ControlBarVoice {
 				if (!this.options.accepted()) return this.fail(run, messages.consent)
 				if (text.length > MAX_SPOKEN_MESSAGE_CHARS) return this.fail(run, messages.limit)
 				const review = this.taskRunning || firstSample < run.busyThrough
+				const duringThisTask =
+					this.taskRunning && Number.isFinite(firstSample) && firstSample >= run.taskStart
 				firstSample = Number.POSITIVE_INFINITY
+				if (this.options.stopTask && isControlStop(text)) {
+					if (duringThisTask) this.options.stopTask()
+					return
+				}
 				this.options.transcript?.(text, review)
 			},
 		})

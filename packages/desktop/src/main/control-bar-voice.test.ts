@@ -39,8 +39,9 @@ function setup() {
 		}),
 		transcribe: vi.fn(async (_samples: Float32Array, _signal: AbortSignal) => 'pencereyi aç'),
 	}
-	const voice = new ControlBarVoice({ service, accepted, failed, transcript })
-	return { voice, accepted, failed, closed, service, transcript }
+	const stopTask = vi.fn()
+	const voice = new ControlBarVoice({ service, accepted, failed, transcript, stopTask })
+	return { voice, accepted, failed, closed, service, transcript, stopTask }
 }
 
 describe('control bar dictation', () => {
@@ -207,6 +208,33 @@ describe('continuous listening in the bar', () => {
 		return fixture
 	}
 
+	it('consumes a spoken stop and keeps listening for the next request', async () => {
+		const { voice, service, transcript, stopTask } = await continuous()
+		voice.noteTask(true)
+		service.transcribe.mockResolvedValueOnce('Durdur!')
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(900)
+		expect(stopTask).toHaveBeenCalledOnce()
+		expect(transcript).not.toHaveBeenCalled()
+		expect(voice.continuous).toBe(true)
+		voice.noteTask(false)
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(900)
+		expect(transcript).toHaveBeenCalledExactlyOnceWith('pencereyi aç', false)
+		voice.cancel()
+	})
+	it('does not apply audio captured during a previous task to the next task', async () => {
+		const { voice, service, transcript, stopTask } = await continuous()
+		voice.noteTask(true)
+		service.transcribe.mockResolvedValueOnce('Dur')
+		voice.push(audio())
+		voice.noteTask(false)
+		voice.noteTask(true)
+		await vi.advanceTimersByTimeAsync(900)
+		expect(stopTask).not.toHaveBeenCalled()
+		expect(transcript).not.toHaveBeenCalled()
+		voice.cancel()
+	})
 	it('waits for complete utterances and continues until muted', async () => {
 		const { voice, transcript, service, closed } = await continuous()
 		expect(voice.continuous).toBe(true)

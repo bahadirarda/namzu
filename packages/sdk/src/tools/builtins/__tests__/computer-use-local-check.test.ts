@@ -540,7 +540,29 @@ describe('a click that changes nothing', () => {
 		expect(state.captures).toBe(2)
 	})
 
-	it('uses the verified token for one window batch and stops on native delivery refusal', async () => {
+	it('stops foreground clicks on native refusal even when the verified capture is unchanged', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		const { host } = makeHost()
+		const handles: string[] = []
+		host.executeWindow = async (id) => {
+			handles.push(id)
+			if (handles.length === 2)
+				return { delivery: 'not_delivered', retrySafety: 'safe', detail: 'focus lost' }
+			return undefined
+		}
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			screenshotAfterActions: false,
+		})
+		await run(tool, { type: 'screenshot', window_id: '0x10' })
+		vi.setSystemTime(Date.now() + 60_000)
+		const result = await run(tool, { type: 'batch', actions: [CLICK, CLICK, CLICK] })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('focus lost')
+		expect(handles).toEqual(['w2', 'w2'])
+	})
+
+	it('keeps mixed input batches on the verified token outside foreground-only mode until native refusal', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] })
 		const { host } = makeHost()
 		const sent: string[] = []
@@ -550,10 +572,7 @@ describe('a click that changes nothing', () => {
 				return { delivery: 'not_delivered', retrySafety: 'safe', detail: 'focus lost' }
 			return undefined
 		}
-		const tool = createComputerUseTool(host, {
-			requireFocusedWindow: true,
-			screenshotAfterActions: false,
-		})
+		const tool = createComputerUseTool(host, { screenshotAfterActions: false })
 		await run(tool, { type: 'screenshot', window_id: '0x10' })
 		vi.setSystemTime(Date.now() + 60_000)
 		const result = await run(tool, {

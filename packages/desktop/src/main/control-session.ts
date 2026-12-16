@@ -26,6 +26,7 @@ const activitySteps = {
 export class ControlSession {
 	private current: ControlBarState = { running: false }
 	private epoch = 0
+	private phase: 'host' | 'local' | 'stopping' = 'host'
 	private closed = false
 	private session?: string
 	private reserved?: Promise<{ id: string }>
@@ -67,6 +68,7 @@ export class ControlSession {
 		if (this.closed || this.state.running)
 			throw new ExpectedHostAnswer('A computer task is already running.')
 		const epoch = ++this.epoch
+		this.phase = 'local'
 		this.paint({ running: true, step: 'Checking…' })
 		const result = await resolve()
 		if (this.closed || epoch !== this.epoch) return
@@ -79,6 +81,7 @@ export class ControlSession {
 		if (typeof input !== 'string' || !input.trim() || input.length > 4000)
 			throw new ExpectedHostAnswer('Enter a task of up to 4,000 characters.')
 		const epoch = ++this.epoch
+		this.phase = 'host'
 		this.paint({ running: true })
 		try {
 			if (!this.session) {
@@ -106,6 +109,26 @@ export class ControlSession {
 	observe(event: DesktopEvent) {
 		const id = this.session
 		if (!id || this.closed) return
+		if (event.kind === 'conversation-removed' && event.sessionId === id) {
+			this.session = undefined
+			if (this.phase !== 'local')
+				this.paint({ running: false, error: 'The computer session has ended.' })
+			return
+		}
+		// The private session is reused. A late permission or answer must not
+		// revive a stopped turn or overwrite a local reply.
+		if (this.phase === 'local') return
+		if (this.phase === 'stopping') {
+			if (
+				this.current.running &&
+				'sessionId' in event &&
+				event.sessionId === id &&
+				((event.kind === 'state' && !event.running) ||
+					(event.kind === 'update' && event.update.kind === 'turn_ended'))
+			)
+				this.paint({ running: false, error: this.current.error })
+			return
+		}
 		if (event.kind === 'permission') {
 			if (event.request.sessionId !== id) return
 			const questions = event.request.question?.questions
@@ -174,9 +197,6 @@ export class ControlSession {
 									: error || 'The task could not finish.'),
 						}),
 			})
-		} else if (event.kind === 'conversation-removed') {
-			this.session = undefined
-			this.paint({ running: false, error: 'The computer session has ended.' })
 		}
 	}
 
@@ -195,16 +215,18 @@ export class ControlSession {
 	}
 
 	stop(reason = 'Task stopped.') {
-		if (!this.current.running) return
+		if (this.closed || !this.current.running || this.phase === 'stopping') return
 		const epoch = ++this.epoch
-		if (!this.session) {
+		if (!this.session || this.phase === 'local') {
 			this.paint({ running: false, error: reason })
 			return
 		}
+		this.phase = 'stopping'
 		this.paint({ running: true, error: reason })
 		void this.host.cancel(this.session).catch(() => {
-			if (epoch === this.epoch)
-				this.paint({ running: true, error: 'Could not stop the task. Try again.' })
+			if (epoch !== this.epoch || !this.current.running) return
+			this.phase = 'host'
+			this.paint({ running: true, error: 'Could not stop the task. Try again.' })
 		})
 	}
 

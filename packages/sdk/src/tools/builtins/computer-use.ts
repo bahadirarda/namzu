@@ -868,10 +868,11 @@ function appIs(pattern: RegExp, app: string): boolean {
 
 /** Keys that only move a page: allowed in a view-only application. */
 const SCROLL_KEYS = /^(page_?up|page_?down|home|end|arrow_?(up|down|left|right)|up|down|space)$/i
+const keyParts = (keys: string) => keys.split(/[\s+]+/).filter(Boolean)
 
 function onlyScrollKeys(keys: unknown): boolean {
 	if (typeof keys !== 'string') return false
-	const parts = keys.split(/[\s+]+/).filter(Boolean)
+	const parts = keyParts(keys)
 	return parts.length > 0 && parts.every((part) => SCROLL_KEYS.test(part))
 }
 
@@ -1123,7 +1124,9 @@ function buildDescription(
 	)
 	if (available.includes('batch'))
 		lines.push(
-			`batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order, stops at the first one that fails (a ref that cannot be found or is ambiguous included, so nothing after it runs), and ends with what changed in the window's controls when you have read that window, or else one screenshot. The tool settles after each action, so a batch needs no wait between steps. Every call costs a model round trip of several seconds, so put the steps you can already predict into one batch (click a field, type, press ENTER) rather than one call each — but end the batch at any step that should bring up a new window, and look before typing into it. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`,
+			requireFocusedWindow
+				? `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order and stops at the first failure. Batch predictable controls or keys in a verified window. End the batch after mouse_click to check focus before typing. After type_text, verify the draft before a click, invoke or Enter/Return chord in a separate call. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`
+				: `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order, stops at the first one that fails (a ref that cannot be found or is ambiguous included, so nothing after it runs), and ends with what changed in the window's controls when you have read that window, or else one screenshot. The tool settles after each action, so a batch needs no wait between steps. Every call costs a model round trip of several seconds, so put the steps you can already predict into one batch (click a field, type, press ENTER) rather than one call each — but end the batch at any step that should bring up a new window, and look before typing into it. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`,
 		)
 	if (
 		!requireFocusedWindow &&
@@ -3813,6 +3816,28 @@ export function createComputerUseTool(
 		}
 	}
 
+	/** A click or invocation can submit a draft regardless of the control's label. */
+	const submissionAfterTyping = (items: readonly BatchItem[]): number => {
+		if (!options.requireFocusedWindow) return -1
+		let typed = false
+		for (const [index, item] of items.entries()) {
+			if (item.type === 'type_text') typed = true
+			if (!typed) continue
+			if (item.type === 'mouse_click') return index
+			if (item.type === 'key' && keyParts(item.keys).some((key) => /^(?:enter|return)$/i.test(key)))
+				return index
+			if ((item.type === 'ui_act' || item.type === 'ui_do') && item.action === 'invoke')
+				return index
+			// A toggle on a control that only offers invoke is delivered as a press.
+			if (
+				item.type === 'ui_act' &&
+				resolveOffered(item.action, uiRefs.get(item.ref)?.element.actions) === 'invoke'
+			)
+				return index
+		}
+		return -1
+	}
+
 	/** Run actions in order, stop at the first failure, then show the screen once. */
 	const runSteps = async (
 		items: readonly BatchItem[],
@@ -3851,6 +3876,8 @@ export function createComputerUseTool(
 				: -1
 		const unsent: readonly BatchItem[] = blockedAt >= 0 ? items.slice(blockedAt) : []
 		const toPlan: readonly BatchItem[] = blockedAt >= 0 ? items.slice(0, blockedAt) : items
+		// Validate the whole batch, but avoid discovery and local checks for unsent actions.
+		const submitAt = submissionAfterTyping(toPlan)
 		const actionFrame = frameId ? frames.get(frameId) : frames.latest()
 		// What the model last saw, to tell afterwards whether a pixel action changed it.
 		const frameBefore = frames.latest()
@@ -3858,6 +3885,7 @@ export function createComputerUseTool(
 		// model asked for, which may be old. A list that fails leaves no baseline, so no note.
 		let windowsBefore: readonly WindowInfo[] = []
 		if (
+			submitAt < 0 &&
 			settings.screenshotAfterActions &&
 			available.has('screenshot') &&
 			frameId === undefined &&
@@ -3917,7 +3945,7 @@ export function createComputerUseTool(
 		const beforeLook =
 			settings.localCheck &&
 			frameBefore !== undefined &&
-			planned.some((step) => isCheckedStep(step.item))
+			planned.some((step, index) => (submitAt < 0 || index < submitAt) && isCheckedStep(step.item))
 				? await measure('local_check', () => lookBefore(frameBefore)).catch((error) => {
 						if (callSignal?.aborted) throw error
 						if (frameBefore.window)
@@ -3929,6 +3957,7 @@ export function createComputerUseTool(
 				: undefined
 		const records: StepRecord[] = []
 		let changed = false
+		let clicked = false
 		let failure: { index: number; error: string; unknown?: ComputerUseOutcomeUnknown } | undefined
 		// Whether the window in front was checked since the last step that could
 		// have changed it. Typing does not move focus; everything else may.
@@ -3964,7 +3993,28 @@ export function createComputerUseTool(
 			}
 
 			async function runStep(): Promise<void> {
+				if (index === submitAt)
+					throw new StepFailure(
+						'Text input was already sent. Do not type it again. This action was not sent. Verify the draft and target before continuing.',
+					)
 				const keyboard = step.item.type === 'type_text' || step.item.type === 'key'
+				// Even if the same window stays in front, the click may have focused another
+				// field. Stop before keyboard input so the caller can inspect the click result.
+				if (options.requireFocusedWindow && clicked && keyboard) {
+					const target = actionFrame?.window?.window
+					const prior =
+						'The click was already sent. Do not repeat completed steps. This keyboard input was not sent.'
+					try {
+						await requireFocusedWindow(target?.id, target)
+					} catch (error) {
+						throw new StepFailure(
+							`${prior} The keyboard step failed its focus check. ${errorText(error)}`,
+						)
+					}
+					throw new StepFailure(
+						`${prior} Verify the focused window and field before sending the remaining input in a new call.`,
+					)
+				}
 				if (keyboard && !actionFrame?.window && !frontChecked) {
 					await refuseTerminalInFront()
 					frontChecked = true
@@ -3996,6 +4046,7 @@ export function createComputerUseTool(
 				)
 					postWindowId = actionFrame.window.window.id
 				records.push({ label: step.label, status: 'done', ...outcome })
+				if (step.item.type === 'mouse_click') clicked = true
 				if (step.mutating) changed = true
 			}
 		}

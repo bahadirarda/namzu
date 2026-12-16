@@ -60,7 +60,7 @@ export class ControlBarVoiceController {
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
 			const run = this.current
 			if (!run?.peer || !run.listening) return
-			run.peer.transcriptProgress(final === true)
+			run.peer.transcriptProgress(final === true || final === 'handled')
 			if (final === true) this.callbacks.onRepeat?.()
 		})
 		const unsubscribeText = this.api.onVoiceTranscript?.((text, dictation) => {

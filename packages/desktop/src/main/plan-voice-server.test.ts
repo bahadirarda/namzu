@@ -242,6 +242,9 @@ describe('PlanVoiceServer', () => {
 		expect(start?.params).toMatchObject({
 			prompt: expect.stringContaining('Answer spoken conversation and questions directly'),
 		})
+		expect(start?.params).toMatchObject({
+			prompt: expect.stringContaining('Transcribe standalone stop requests without answering'),
+		})
 		const threadStart = child.messages.find((entry) => entry.method === 'thread/start')
 		expect(threadStart?.params).toMatchObject({
 			baseInstructions: expect.stringContaining(

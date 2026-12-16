@@ -288,6 +288,27 @@ export class ControlBar {
 		if (hadReply) this.showState(p, p.session.state)
 	}
 
+	/** A completed spoken stop cancels only the current task. Keep the chosen
+	 * microphone connected and do not feed the stop back as a new request. */
+	private spokenStop(p: Panel) {
+		if (
+			this.panel !== p ||
+			!p.visible ||
+			p.window.isDestroyed() ||
+			!p.window.isVisible() ||
+			!this.options.continuous() ||
+			(!p.voice.continuous && !p.plan?.connected)
+		)
+			return
+		p.dictation.clear()
+		p.plan?.replies.skip()
+		this.clearPresentation(p)
+		this.ink.clear()
+		p.status = undefined
+		if (p.session.state.running) p.session.stop()
+		else this.showState(p, p.session.state)
+	}
+
 	private transcript(p: Panel, text: string, review: boolean) {
 		if (
 			this.panel !== p ||
@@ -325,6 +346,7 @@ export class ControlBar {
 			},
 			(text, review) => this.transcript(p, text, review),
 			language,
+			() => this.spokenStop(p),
 		)
 		input.noteTask(p.session.state.running || !!p.session.state.approval)
 		const replies = new PlanVoiceReplies(() => this.showState(p, p.session.state))
@@ -335,9 +357,17 @@ export class ControlBar {
 				if (!p.window.isDestroyed()) p.window.webContents.send('control-bar:voice-failed', message)
 			},
 			event: (method, params) => {
-				if (this.panel === p && p.plan?.server === server && p.plan.connected && p.visible) {
-					input.receive(method, params)
-					replies.observeUser(method === 'thread/realtime/transcript/done')
+				if (
+					this.panel === p &&
+					p.plan?.server === server &&
+					p.plan.connected &&
+					p.visible &&
+					!p.window.isDestroyed()
+				) {
+					const status = input.receive(method, params)
+					if (status === 'handled')
+						p.window.webContents.send('control-bar:plan-progress', 'handled')
+					else if (status === 'delta' || status === 'offer') replies.observeUser(status === 'offer')
 				}
 			},
 			reply: (text) => {
@@ -571,6 +601,7 @@ export class ControlBar {
 			service: listening,
 			accepted,
 			transcript: (text, review) => this.transcript(panel, text, review),
+			stopTask: () => this.spokenStop(panel),
 			failed: (message) => {
 				if (!win.isDestroyed()) win.webContents.send('control-bar:voice-failed', message)
 			},
