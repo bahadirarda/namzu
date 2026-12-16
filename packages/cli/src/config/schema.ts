@@ -610,12 +610,17 @@ export interface ComputerUseConfig {
 	 */
 	readonly smallScreenshots?: boolean
 	/**
-	 * Which model looks at the screen and clicks while the conversation model plans. `same` (the
-	 * default) is the conversation's own model, `auto` the provider's fast model, anything else
-	 * `provider/model` or a model of the active provider. Only the user's file and the managed file
-	 * can set it: it chooses where screen content is sent.
+	 * Which model handles a computer task. By default, `decision` chooses between the fast and
+	 * reasoning models when a decision service or eligible plan is available. Otherwise the
+	 * conversation model handles the task. `same` keeps the conversation model, `auto` requests the
+	 * provider's fast model and a model ID pins that model. Only user and managed settings can
+	 * choose where screenshots go, including the two overrides below.
 	 */
 	readonly model?: string
+	/** In decision mode, the model for routine tasks. Defaults to the provider's fast model. */
+	readonly fastModel?: string
+	/** In decision mode, the model for complex or uncertain tasks. Defaults to the conversation model. */
+	readonly reasoningModel?: string
 	/**
 	 * Once per conversation, offer the fast model when computer use is set to run on the
 	 * conversation's own model or on a large one. Default `true`.

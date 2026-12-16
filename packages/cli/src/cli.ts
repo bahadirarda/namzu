@@ -1480,6 +1480,10 @@ export async function runCli(opts: RunCliOptions): Promise<number> {
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.trail ?? 'text',
 					readComputerModel: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.model,
+					readComputerFastModel: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.fastModel,
+					readComputerReasoningModel: () =>
+						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.reasoningModel,
 					readSuggestFastModel: () =>
 						refreshTrustedProjectContext(commandCtx, cwd).config.computerUse?.suggestFastModel !==
 						false,

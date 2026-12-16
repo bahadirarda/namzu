@@ -429,12 +429,25 @@ describe('the computer use model settings', () => {
 		const model = find('computerUse.model')
 		expect(model?.group).toBe('computer-use')
 		expect(model?.label).toBe('Model for computer use')
-		expect(model?.control.kind).toBe('model')
+		expect(model?.control).toMatchObject({
+			kind: 'model',
+			presets: [{ value: 'decision' }, { value: 'auto' }, { value: 'same' }],
+		})
 		expect(model?.description).toContain("provider's fast model")
-		expect(model?.defaultText).toContain('Same as the conversation')
-		expect(model?.description).toContain('Same as the conversation')
+		expect(model?.defaultText).toContain('eligible ChatGPT plan')
+		expect(model?.defaultText).toContain('Otherwise, the conversation model')
+		expect(model?.confirm).toContain('only a brief task description')
+		expect(model?.confirm).toContain('another provider')
+		expect(find('computerUse.fastModel')?.defaultText).toContain("provider's fast model")
+		expect(find('computerUse.reasoningModel')?.defaultText).toContain('conversation model')
+		expect(find('computerUse.reasoningModel')?.description).toContain('unsure')
 		// Screenshots go to the model it names, so a change is confirmed first.
-		expect(model?.confirm).toContain('Screenshots')
+		for (const key of ['model', 'fastModel', 'reasoningModel']) {
+			const entry = find(`computerUse.${key}`)
+			expect(entry?.confirm).toContain('Screenshots')
+			expect(entry?.group).toBe('computer-use')
+			expect(entry?.control.kind).toBe('model')
+		}
 		const suggest = find('computerUse.suggestFastModel')
 		expect(suggest?.group).toBe('computer-use')
 		expect(suggest?.label).toBe('Suggest a faster model')
@@ -443,6 +456,8 @@ describe('the computer use model settings', () => {
 
 	it('apply from the next message', () => {
 		expect(find('computerUse.model')?.appliesWhen).toBe('next-turn')
+		expect(find('computerUse.fastModel')?.appliesWhen).toBe('next-turn')
+		expect(find('computerUse.reasoningModel')?.appliesWhen).toBe('next-turn')
 		expect(find('computerUse.suggestFastModel')?.appliesWhen).toBe('next-turn')
 	})
 })

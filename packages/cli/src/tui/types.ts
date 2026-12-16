@@ -327,6 +327,9 @@ export interface TuiContext {
 	readonly readComputerTrail?: () => 'off' | 'text' | 'pictures'
 	/** `computerUse.model` as the settings files say it now, read at every turn. */
 	readonly readComputerModel?: () => string | undefined
+	/** Live model overrides for routine and more demanding computer tasks in decision mode. */
+	readonly readComputerFastModel?: () => string | undefined
+	readonly readComputerReasoningModel?: () => string | undefined
 	/** `computerUse.suggestFastModel` as the settings files say it now. */
 	readonly readSuggestFastModel?: () => boolean
 	/** See `NamzuCliConfig.codeAnalysis`. */

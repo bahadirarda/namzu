@@ -3,15 +3,18 @@ import { fileURLToPath } from 'node:url'
 import { BrowserWindow, type Display, ipcMain, screen } from 'electron'
 import { brandName } from './brand.js'
 import { markProtectedByDefault } from './recording/protection.js'
-import { PILL_COLLAPSED_HEIGHT, PILL_WIDTH, brandPillView, pillPage } from './working-pill-page.js'
+import {
+	PILL_APPROVAL_HEIGHT,
+	PILL_COLLAPSED_HEIGHT,
+	PILL_WIDTH,
+	brandPillView,
+	pillPage,
+} from './working-pill-page.js'
 import type { PillAction, PillSurface, PillView } from './working-pill.js'
 
 /** The height the pill needs for what it shows. */
 export function pillHeight(view: PillView): number {
-	if (!view.approval) return PILL_COLLAPSED_HEIGHT
-	return (
-		PILL_COLLAPSED_HEIGHT + 72 + (view.approval.detail ? 18 : 0) + (view.approval.warning ? 18 : 0)
-	)
+	return view.approval ? PILL_APPROVAL_HEIGHT : PILL_COLLAPSED_HEIGHT
 }
 
 /** Near the top centre of a display's work area. */
@@ -20,11 +23,13 @@ export function pillPlacement(
 	height: number,
 ): { x: number; y: number; width: number; height: number } {
 	const area = display.workArea
+	const width = Math.min(area.width, PILL_WIDTH)
+	const inset = Math.min(10, Math.max(0, area.height - height))
 	return {
-		x: Math.round(area.x + (area.width - PILL_WIDTH) / 2),
-		y: area.y + 10,
-		width: PILL_WIDTH,
-		height,
+		x: Math.round(area.x + (area.width - width) / 2),
+		y: area.y + inset,
+		width,
+		height: Math.min(height, area.height - inset),
 	}
 }
 

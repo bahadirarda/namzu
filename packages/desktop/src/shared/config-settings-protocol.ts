@@ -90,7 +90,7 @@ export type ConfigSettingControl =
 			/** A button beside the box fills it with a new made-up name. */
 			generate?: 'machine-name'
 	  }
-	| { kind: 'model'; placeholder?: string }
+	| { kind: 'model'; placeholder?: string; presets?: ConfigSettingOption[] }
 	| { kind: 'routing'; example: string }
 	| { kind: 'auto-mode'; lists: ConfigSettingOption[]; example: string }
 	| { kind: 'permission-rules'; effects: ConfigSettingOption[]; example: string }
@@ -301,11 +301,14 @@ function control(value: unknown): ConfigSettingControl | undefined {
 				...(c.multiline === true ? { multiline: true as const } : {}),
 				...(c.generate === 'machine-name' ? { generate: 'machine-name' as const } : {}),
 			}
-		case 'model':
+		case 'model': {
+			const presets = options(c.presets)
 			return {
 				kind: 'model',
 				...(typeof c.placeholder === 'string' ? { placeholder: c.placeholder } : {}),
+				...(presets ? { presets } : {}),
 			}
+		}
 		case 'routing':
 			return typeof c.example === 'string' ? { kind: 'routing', example: c.example } : undefined
 		case 'auto-mode': {

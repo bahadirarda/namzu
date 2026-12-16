@@ -8007,6 +8007,12 @@ function AppBody({
 										...(activeCtx.readComputerModel
 											? { model: activeCtx.readComputerModel() }
 											: {}),
+										...(activeCtx.readComputerFastModel
+											? { fastModel: activeCtx.readComputerFastModel() }
+											: {}),
+										...(activeCtx.readComputerReasoningModel
+											? { reasoningModel: activeCtx.readComputerReasoningModel() }
+											: {}),
 										...(activeCtx.readSuggestFastModel
 											? { suggestFastModel: activeCtx.readSuggestFastModel() }
 											: {}),

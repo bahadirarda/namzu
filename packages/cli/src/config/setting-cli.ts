@@ -438,9 +438,10 @@ export function renderSetting(row: SettingRow, file: string): string {
 		)
 	else if (control.kind === 'json') lines.push(`Takes:    JSON, such as ${control.example}`)
 	else if (control.kind === 'text') lines.push('Takes:    text')
-	else if (control.kind === 'model')
+	else if (control.kind === 'model') {
 		lines.push('Takes:    a model, as provider/model or just the model of your provider')
-	else if (control.kind === 'routing' || control.kind === 'auto-mode') {
+		if (control.presets?.length) lines.push('Or choose', ...optionLines(control.presets))
+	} else if (control.kind === 'routing' || control.kind === 'auto-mode') {
 		lines.push(`Takes:    JSON, such as ${control.example}`)
 		if (control.kind === 'auto-mode') {
 			lines.push(

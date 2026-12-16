@@ -345,11 +345,37 @@ describe('computerUse.smallScreenshots', () => {
 	})
 })
 
-describe('computerUse.model and computerUse.suggestFastModel', () => {
-	it('are absent when no file says anything, so the defaults (same, suggest on) stand', () => {
+describe('computer use model selection', () => {
+	it('leaves the choice to the runtime when no models are configured', () => {
 		const config = load(layout({ user: { computerUse: { enabled: true } } }))
 		expect(config.computerUse?.model).toBeUndefined()
+		expect(config.computerUse?.fastModel).toBeUndefined()
+		expect(config.computerUse?.reasoningModel).toBeUndefined()
 		expect(config.computerUse?.suggestFastModel).toBeUndefined()
+	})
+
+	it('merges decision model overrides by key and accepts bare and provider-qualified IDs', () => {
+		const config = load(
+			layout({
+				user: {
+					computerUse: { model: 'decision', fastModel: ' small ', reasoningModel: 'large' },
+				},
+				managed: { computerUse: { reasoningModel: ' acme/vendor/large ' } },
+			}),
+		)
+		expect(config.computerUse).toEqual({
+			model: 'decision',
+			fastModel: 'small',
+			reasoningModel: 'acme/vendor/large',
+		})
+	})
+
+	it.each(['fastModel', 'reasoningModel'])('requires a model ID for %s', (key) => {
+		for (const value of [3, ' ', 'decision', 'same', 'auto', '/foo', 'acme/', 'acme//foo']) {
+			expect(() => load(layout({ user: { computerUse: { [key]: value } } }))).toThrow(
+				`computerUse.${key}`,
+			)
+		}
 	})
 
 	it('are honoured from the user file and the managed file, the managed one winning', () => {
@@ -370,12 +396,21 @@ describe('computerUse.model and computerUse.suggestFastModel', () => {
 	it('cannot be set by a project file or a local one: they choose where screen content goes', () => {
 		const config = load(
 			layout({
-				user: { computerUse: { model: 'auto' } },
-				project: { computerUse: { model: 'openai/gpt-5.4-mini', suggestFastModel: false } },
-				local: { computerUse: { model: 'same' } },
+				user: { computerUse: { model: 'auto', fastModel: 'small' } },
+				project: {
+					computerUse: {
+						model: 'decision',
+						fastModel: 'other/small',
+						reasoningModel: 'other/large',
+						suggestFastModel: false,
+					},
+				},
+				local: { computerUse: { model: 'same', fastModel: 'x/small', reasoningModel: 'x/large' } },
 			}),
 		)
 		expect(config.computerUse?.model).toBe('auto')
+		expect(config.computerUse?.fastModel).toBe('small')
+		expect(config.computerUse?.reasoningModel).toBeUndefined()
 		expect(config.computerUse?.suggestFastModel).toBeUndefined()
 	})
 

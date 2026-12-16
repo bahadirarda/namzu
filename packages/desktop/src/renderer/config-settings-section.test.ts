@@ -578,6 +578,23 @@ describe('the typed list and map rows, drawn from the real engine list', () => {
 	}
 
 	it(
+		'offers the computer task routing choices only on the model selector',
+		async () => {
+			const page = await drawReal('capabilities')
+			const selector = row(page, 'computerUse.model')
+			for (const mode of ['decision', 'auto', 'same']) {
+				expect(selector).toContain(`<option value="${mode}">`)
+			}
+			for (const key of ['fastModel', 'reasoningModel']) {
+				const input = row(page, `computerUse.${key}`)
+				expect(input).toContain('placeholder="provider/model"')
+				expect(input).not.toContain('<option value="decision">')
+			}
+		},
+		SLOW_IMPORT_MS,
+	)
+
+	it(
 		'draws four event checks and no switch of its own, and says what the idle one is',
 		async () => {
 			const html = row(await drawReal('notifications'), 'tui.notifications')

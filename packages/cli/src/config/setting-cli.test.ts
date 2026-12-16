@@ -184,6 +184,23 @@ describe('changing a setting', () => {
 		expect(apps.apply()).toContain('Applies to new conversations. Open ones keep what they have.')
 	})
 
+	it('lists routing presets and asks before setting either computer task model', () => {
+		const shown = renderSetting(readSettingRow('computerUse.model', opts()), 'f')
+		expect(shown).toMatch(/decision\s+Choose by task/)
+		for (const [key, value] of [
+			['computerUse.model', 'decision'],
+			['computerUse.fastModel', 'small'],
+			['computerUse.reasoningModel', 'other/large'],
+		] as const) {
+			const plan = planSettingChange(key, value, opts())
+			if (!plan.ok) throw new Error(plan.error)
+			expect(plan.confirm).toContain('Screenshots')
+			expect(plan.apply()).toContain('Applies from your next message.')
+			expect(readSettingRow(key, opts())).toMatchObject({ set: true, value })
+		}
+		expect(planSettingChange('computerUse.fastModel', 'decision', opts()).ok).toBe(false)
+	})
+
 	it('stores a time in milliseconds and shows it in minutes and seconds', () => {
 		const plan = planSettingChange('limits.timeoutMs', '90s', opts())
 		if (!plan.ok) throw new Error(plan.error)

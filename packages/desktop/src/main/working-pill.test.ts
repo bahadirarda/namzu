@@ -68,6 +68,41 @@ const call = (
 		view: { kind: 'generic', label },
 	},
 })
+const task = (
+	status: 'pending' | 'completed' | 'failed' = 'pending',
+	progress?: string,
+): DesktopEvent => ({
+	kind: 'update',
+	projectId: 'p',
+	sessionId: 's1',
+	update: {
+		kind: 'tool_call',
+		toolCallId: 'delegated',
+		title: 'computer_task',
+		status,
+		view: { kind: 'generic', label: progress ? 'computer_task' : 'Private goal or result' },
+		...(progress
+			? {
+					childStatus: 'running' as const,
+					childSessionId: 'child',
+					progress: { message: progress },
+				}
+			: {}),
+	},
+})
+const trail = (app = 'Notepad'): DesktopEvent => ({
+	kind: 'computer-step',
+	sessionId: 's1',
+	step: {
+		sessionId: 's1',
+		at: '2026-01-01T00:00:00Z',
+		action: 'typed 6 characters',
+		verdict: 'sent',
+		app,
+		window: 'Private window',
+		control: 'Private field',
+	},
+})
 const frame = (app: string): DesktopEvent => ({
 	kind: 'computer-frame',
 	sessionId: 's1',
@@ -104,6 +139,63 @@ const ask = (id: string, extra: Partial<PermissionView> = {}): DesktopEvent => (
 const ended: DesktopEvent = { kind: 'state', sessionId: 's1', running: false, queued: [] }
 
 describe('the working pill', () => {
+	it.each(['completed', 'failed'] as const)('follows a delegated task until it is %s', (status) => {
+		const { pill, shown, stopped, press, created } = setup()
+		pill.observe(task())
+		expect(shown.at(-1)).toMatchObject({ step: 'Preparing screen task', app: 'your computer' })
+		pill.observe(task('pending', 'Private progress'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Working on screen' })
+		pill.observe(trail())
+		expect(shown.at(-1)).toMatchObject({ step: 'Typing', app: 'Notepad' })
+		pill.observe(task('pending', 'Writing a reply'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Writing a reply' })
+		press({ type: 'stop', sessionId: 's1' })
+		expect(stopped).toEqual(['s1'])
+		pill.observe(task(status))
+		expect(shown.at(-1)).toBe('hidden')
+		expect(pill.runs()).toEqual([])
+		pill.observe(trail())
+		expect(created()).toBe(1)
+		expect(JSON.stringify(shown)).not.toContain('Private')
+	})
+
+	it('uses delegated frames when there is no trail and leaves work in Namzu hidden', () => {
+		const { pill, shown } = setup()
+		pill.observe(task())
+		pill.observe(frame('Notepad'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Click', app: 'Notepad' })
+		pill.observe(trail('Namzu'))
+		expect(shown.at(-1)).toBe('hidden')
+		expect(pill.runs()).toEqual([])
+	})
+
+	it('keeps Stop and the child permission on the conversation if the parent wait ends early', () => {
+		const { pill, shown, press, answers } = setup()
+		pill.observe(task())
+		pill.observe(task('completed', 'Running computer_use'))
+		expect(pill.runs()).toEqual([{ sessionId: 's1', app: 'your computer' }])
+		pill.observe(ask('r1'))
+		expect(shown.at(-1)).toMatchObject({ approval: { requestId: 'r1' } })
+		press({ type: 'answer', requestId: 'r1', choice: 'deny' })
+		expect(answers).toEqual([{ sessionId: 's1', requestId: 'r1', response: { outcome: 'reject' } }])
+		pill.observe(ended)
+		expect(shown.at(-1)).toBe('hidden')
+	})
+
+	it('keeps typed values, key names, control labels and results out of the direct step', () => {
+		const { pill, shown } = setup()
+		pill.observe(call('Type "Private input"'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Typing' })
+		pill.observe(call('Set the control for "Private field" to "Private value"'))
+		pill.observe(call('Press Private shortcut'))
+		pill.observe(call('2 desktop actions: Click left at (8, 2) · Type "Private input"'))
+		pill.observe(call('Private output', 'completed'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Running screen steps' })
+		pill.observe(call('Private label'))
+		expect(shown.at(-1)).toMatchObject({ step: 'Working on screen' })
+		expect(JSON.stringify(shown)).not.toContain('Private')
+	})
+
 	it('is shown while a computer action runs in another application, with the app and the last step', () => {
 		const { pill, shown } = setup()
 		pill.observe(call('Click left at (812, 403)'))
@@ -155,6 +247,7 @@ describe('the working pill', () => {
 		pill.observe(frame('Notepad'))
 		pill.observe(ask('r1', { appRequest: { apps: ['Notepad'] } }))
 		const view = shown.at(-1) as PillView
+		expect(view.step).toBe('Waiting for you')
 		expect(view.approval).toMatchObject({
 			requestId: 'r1',
 			title: 'Allow Namzu to use Notepad in this conversation?',

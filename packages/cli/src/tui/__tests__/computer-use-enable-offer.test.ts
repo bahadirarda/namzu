@@ -108,6 +108,27 @@ describe('request_computer_use', () => {
 		expect(readFileSync(join(home, 'config.yaml'), 'utf8')).toMatch(/computerUse:\s+enabled: true/)
 	})
 
+	it('discloses task routing and screenshot sharing in both enable prompts', async () => {
+		const { load } = setup()
+		const plan = planSettingChange('computerUse.enabled', 'on', load)
+		if (!plan.ok) throw new Error(plan.error)
+		expect(plan.confirm).toContain('decision service or active ChatGPT plan')
+		expect(plan.confirm).toContain('brief task description, without screenshots')
+		expect(plan.confirm).toContain('Screenshots go to the selected model')
+		let prompt: string | undefined
+		const tool = createComputerUseEnableTool({
+			ask: () => async (question) => {
+				prompt = question.options?.find((option) => option.id === 'enable')?.description
+				return no(question)
+			},
+			isOn: () => false,
+			notify: () => {},
+			load,
+		})
+		await call(tool)
+		expect(prompt).toContain(plan.confirm)
+	})
+
 	it('asks one named question and writes nothing on a no, and does not ask twice', async () => {
 		const { home, load } = setup()
 		const asked: string[] = []

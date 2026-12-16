@@ -267,9 +267,14 @@ export type SettingControl =
 	  }
 	/**
 	 * A model named as `provider/model`, or just the model of the provider a conversation runs on.
-	 * A screen offers the models it knows and still takes a name it does not list.
+	 * A screen offers the models it knows and still takes a name it does not list. Presets are
+	 * additional choices that select a policy instead of naming a specific model.
 	 */
-	| { readonly kind: 'model'; readonly placeholder?: string }
+	| {
+			readonly kind: 'model'
+			readonly placeholder?: string
+			readonly presets?: readonly SettingOption[]
+	  }
 	/**
 	 * The routing table, as a form: a default model, a fast and a large one, how a task is sized
 	 * and how long that may take. Saved as the table the loader reads; thresholds kept as written.
@@ -405,6 +410,18 @@ export interface SettingExclusion {
 const on = { kind: 'toggle' } as const
 /** A row of the workflow group that only means something while dynamic workflows are on. */
 const WORKFLOWS_ON = { path: 'workflow.enabled', is: 'true' } as const
+const COMPUTER_MODEL_DISCLOSURE =
+	'In decision mode, your decision service or active ChatGPT plan gets only a brief task description, without screenshots. Screenshots go to the selected model. Namzu asks before sending them to another provider.'
+export const COMPUTER_USE_ENABLE_NOTICE = `Namzu can see your screen and use your mouse and keyboard. It asks before using an app. ${COMPUTER_MODEL_DISCLOSURE}`
+const COMPUTER_MODEL_SETTINGS = {
+	group: 'computer-use',
+	confirm: COMPUTER_MODEL_DISCLOSURE,
+	requires: {
+		path: 'computerUse.enabled',
+		is: 'true',
+		note: 'Computer use is off, so this does nothing yet.',
+	},
+} as const
 const num = (min?: number, max?: number, unit?: string): SettingControl => ({
 	kind: 'number',
 	...(min !== undefined ? { min } : {}),
@@ -508,6 +525,8 @@ export function appliesWhenFor(path: string): AppliesWhen {
 		path === 'computerUse.screenSignal' ||
 		path === 'computerUse.smallScreenshots' ||
 		path === 'computerUse.model' ||
+		path === 'computerUse.fastModel' ||
+		path === 'computerUse.reasoningModel' ||
 		path === 'computerUse.suggestFastModel' ||
 		path === 'computerUse.offerLocalDecision' ||
 		path === 'computerUse.trail'
@@ -2485,8 +2504,7 @@ const DECLARED: readonly SettingDescriptor[] = [
 			group: 'computer-use',
 			keywords: ['computer use', 'screen', 'mouse', 'keyboard', 'control apps'],
 			default: false,
-			confirm:
-				'Namzu will be able to see your screen and use the mouse and keyboard in apps on this computer. It still asks before it uses an app.',
+			confirm: COMPUTER_USE_ENABLE_NOTICE,
 			confirmWhen: 'on',
 		},
 	),
@@ -2514,19 +2532,45 @@ const DECLARED: readonly SettingDescriptor[] = [
 		'computerUse.model',
 		'tools',
 		'Model for computer use',
-		"Which model looks at the screen and clicks. Same as the conversation uses that model for the steps too. Automatic uses the provider's fast model while the conversation model keeps planning, which is cheaper. Or name a model as provider/model. Screenshots are sent to this model.",
-		{ kind: 'model', placeholder: 'same' },
+		"Decision uses a brief task description to choose a fast or reasoning model. Auto uses the provider's fast model. Same keeps the conversation model. You can also enter a model ID or provider/model. The selected model sees screenshots.",
 		{
-			group: 'computer-use',
-			keywords: ['computer use', 'fast model', 'screen model', 'haiku', 'faster', 'same model'],
+			kind: 'model',
+			placeholder: 'decision',
+			presets: [
+				{ value: 'decision', label: 'Choose by task' },
+				{ value: 'auto', label: 'Use the fast model' },
+				{ value: 'same', label: 'Same as the conversation' },
+			],
+		},
+		{
+			...COMPUTER_MODEL_SETTINGS,
+			keywords: ['computer use', 'decision', 'fast model', 'screen model', 'routing', 'same model'],
 			defaultText:
-				"Same as the conversation. Namzu suggests the provider's fast model once per conversation.",
-			confirm: 'Screenshots of your screen are sent to this model for the screen steps.',
-			requires: {
-				path: 'computerUse.enabled',
-				is: 'true',
-				note: 'Computer use is off, so this does nothing yet.',
-			},
+				'Decision when a decision model or eligible ChatGPT plan is available. Otherwise, the conversation model.',
+		},
+	),
+	d(
+		'computerUse.fastModel',
+		'tools',
+		'Fast model for computer use',
+		'In decision mode, this model handles routine tasks. Enter a model ID or provider/model.',
+		{ kind: 'model', placeholder: 'provider/model' },
+		{
+			...COMPUTER_MODEL_SETTINGS,
+			keywords: ['computer use', 'decision', 'fast model', 'small model'],
+			defaultText: "The conversation provider's fast model.",
+		},
+	),
+	d(
+		'computerUse.reasoningModel',
+		'tools',
+		'Reasoning model for computer use',
+		'In decision mode, this model handles complex tasks and any task the decision model is unsure about. Enter a model ID or provider/model.',
+		{ kind: 'model', placeholder: 'provider/model' },
+		{
+			...COMPUTER_MODEL_SETTINGS,
+			keywords: ['computer use', 'decision', 'reasoning', 'large model'],
+			defaultText: 'The conversation model.',
 		},
 	),
 	d(
