@@ -325,6 +325,10 @@ describe.skipIf(!hasXvfb)('capturing a real X screen', () => {
 					'-screen',
 					'0',
 					'320x200x24',
+					// By default Xvfb resets when its last client disconnects, and a connection
+					// that arrives during the reset is closed. This test connects, closes and
+					// connects again, so the second connection would race the reset.
+					'-noreset',
 					'-nolisten',
 					'unix',
 					'-listen',
