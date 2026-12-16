@@ -88,14 +88,21 @@ describe('a command that succeeds', () => {
 				"const timer = setInterval(() => { if (fs.existsSync('release')) clearInterval(timer) }, 10)",
 			].join('\n'),
 		)
-		const messages: string[] = []
+		// `message` is the latest line only ("latest state, not a log"): the shell writes
+		// stderr into the stdout pipe, so both lines can arrive in ONE chunk and the
+		// message then names only the second. The recent lines of both streams travel in
+		// `details.output`, so that is what is read.
+		const seen = new Set<string>()
 		let ready!: () => void
 		const observed = new Promise<void>((resolve) => {
 			ready = resolve
 		})
-		context.report = (message) => {
-			messages.push(message)
-			if (messages.includes('stdout ready') && messages.includes('stderr ready')) ready()
+		context.report = (message, _fraction, details) => {
+			seen.add(message)
+			for (const stream of [details?.output?.stdout, details?.output?.stderr]) {
+				for (const line of stream?.lines ?? []) seen.add(line)
+			}
+			if (seen.has('stdout ready') && seen.has('stderr ready')) ready()
 		}
 		// The child cannot end before the `release` file exists, and the test writes it
 		// only after both events arrived, so no timing decides the outcome. The tool's
