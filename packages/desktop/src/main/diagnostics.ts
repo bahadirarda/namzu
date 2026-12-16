@@ -168,6 +168,9 @@ const OS_CODES = new Set([
 	'ERR_MODULE_NOT_FOUND',
 ])
 const OPERATIONS = new Set([
+	'workingPill',
+	'computerGlow',
+	'screenReply',
 	'folder.project',
 	'folder.new-project',
 	'folder.locate',

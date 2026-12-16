@@ -656,7 +656,24 @@ function SectionRows(props: SectionProps) {
 		case 'your-namzu':
 			return <YourNamzuRows {...props} />
 		case 'capabilities':
-			return rows([{ heading: 'Web and browser', after: <BuiltInBrowserRows {...props} /> }])
+			return rows([
+				{ heading: 'Web and browser', after: <BuiltInBrowserRows {...props} /> },
+				{
+					heading: 'Computer use',
+					after: (
+						<CatalogueRow id="screen-task-replies">
+							<AppSwitch
+								settings={props.settings}
+								settingKey="screenTaskReplies"
+								label={labelOf('screen-task-replies')}
+								checked={props.settings.settings?.screenTaskReplies ?? false}
+								disabled={!props.settings.settings}
+								onChange={(value) => void props.settings.change({ screenTaskReplies: value })}
+							/>
+						</CatalogueRow>
+					),
+				},
+			])
 		case 'notifications':
 			return rows([{ heading: 'Where Namzu works', before: <NotificationsSection {...props} /> }])
 		case 'privacy':

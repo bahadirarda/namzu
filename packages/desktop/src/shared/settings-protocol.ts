@@ -59,6 +59,8 @@ export interface DesktopSettings {
 	screenRecording: boolean
 	/** The last recording had voice narration on; the chooser starts with it. */
 	screenRecordingVoice: boolean
+	/** Briefly show a short, settled screen task answer over other applications. */
+	screenTaskReplies: boolean
 	/**
 	 * Draw windows with the graphics card. Turn it off when windows flicker, go blank or crash at
 	 * start; it is read once, before the app is ready, so a change applies on the next start.

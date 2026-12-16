@@ -696,6 +696,18 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		],
 	},
 	{
+		id: 'screen-task-replies',
+		key: 'screenTaskReplies',
+		owner: 'desktop',
+		label: 'Show short replies on screen',
+		description:
+			'After a computer task, briefly show the answer near the pointer over other apps. People watching your screen may see it. The full reply stays in the conversation.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'bubble', 'overlay', 'answer'],
+	},
+	{
 		id: 'screen-recording-voice',
 		key: 'screenRecordingVoice',
 		owner: 'desktop',

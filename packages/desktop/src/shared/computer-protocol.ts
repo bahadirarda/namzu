@@ -8,6 +8,9 @@
  */
 export const COMPUTER_FRAME_NOTIFICATION = 'namzu/session/computer-frame'
 
+/** The request lives in the editable draft, including when queued or restored after a failed send. */
+export const COMPUTER_USE_REQUEST = 'Use my computer for this task.\n'
+
 /** Pictures kept per conversation; the oldest are let go first. */
 export const MAX_COMPUTER_FRAMES = 8
 /** The most base64 characters of one picture taken at face value (about 600 KB of PNG). */

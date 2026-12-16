@@ -288,6 +288,8 @@ import {
 } from './schedule-launcher.js'
 import { PendingRunNotices, ScheduledRunNotices, groupNotices } from './scheduled-run-notices.js'
 import { folderIn, sweepScratchFolders } from './scratch-cleanup.js'
+import { ScreenReplies } from './screen-replies.js'
+import { showScreenReply } from './screen-reply-window.js'
 import { createSessionEndFlush } from './session-end.js'
 import { keepExtension, saveDialogFilters, saveImageCopy } from './session-output.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
@@ -1123,7 +1125,7 @@ const bringBack = new BringBack(() =>
 	})),
 )
 // The pill is made when operator exists; events that arrive before then have nothing to show.
-const working: { pill?: WorkingPill } = {}
+const working: { pill?: WorkingPill; replies?: ScreenReplies } = {}
 /** A notification was clicked: bring a window forward and show that conversation. */
 function showConversationFromNotice(sessionId: string): void {
 	const open = new Map(windows.entries())
@@ -1464,6 +1466,7 @@ const operator = new Operator(
 		}
 		try {
 			working.pill?.observe(event)
+			working.replies?.observe(event)
 		} catch (error) {
 			diagnostics.record('ipc_failed', { operation: 'workingPill', error })
 		}
@@ -1595,7 +1598,7 @@ const operator = new Operator(
 // (CLI and Desktop engine alike); the app draws it elsewhere, unless the setting is off.
 const computerGlow = new ComputerGlow({
 	available: process.platform !== 'win32',
-	create: () => createGlowSurface(),
+	create: () => createGlowSurface(diagnostics),
 	enabled: async () => {
 		const view = await operator.configSettings()
 		const state = view.settings.find((s) => s.path === 'computerUse.screenSignal')
@@ -1612,7 +1615,7 @@ working.pill = new WorkingPill({
 		trayController.setStops(computerStopItems(runs, stopComputerRun))
 		refreshCommandMenu?.()
 	},
-	create: (act) => createPillSurface(act),
+	create: (act) => createPillSurface(act, diagnostics),
 	stop: (sessionId) => operator.cancel(sessionId),
 	answer: (sessionId, requestId, response) =>
 		operator.respondPermission(sessionId, requestId, response),
@@ -1621,6 +1624,12 @@ working.pill = new WorkingPill({
 			(own) =>
 				own.replace(/\.exe$/i, '').toLowerCase() === name.replace(/\.exe$/i, '').toLowerCase(),
 		),
+})
+working.replies = new ScreenReplies({
+	enabled: () => settingsStore.get().screenTaskReplies,
+	canShow: (id) =>
+		!working.pill?.view() && recording.controller.state === 'idle' && viewedConversations().has(id),
+	show: (text) => showScreenReply(text, settingsStore.get().motion, diagnostics),
 })
 operatorReady = true
 /** Documents as the platform names it; the home folder's Documents when the platform has none. */
@@ -1778,6 +1787,7 @@ const settingsStore = new DesktopSettingsStore({
 			const item = Menu.getApplicationMenu()?.getMenuItemById(SHOW_TABS_MENU_ID)
 			if (item) item.checked = settings.showConversationTabs
 		}
+		if (!settings.screenTaskReplies) working.replies?.close()
 		if (settings.restoreTerminals !== previous.restoreTerminals) terminals.settingsChanged()
 		if (settings.autoDownloadUpdates !== previous.autoDownloadUpdates) updates.autoDownloadChanged()
 		if (settings.keepEngineUpToDate !== previous.keepEngineUpToDate)
@@ -5413,6 +5423,7 @@ function shutdown(forUpdate = false): Promise<void> {
 	trayController.dispose()
 	closeQuickEntry()
 	shortcuts.dispose()
+	working.replies?.close()
 	working.pill?.close()
 	computerGlow.close()
 	sidebarSnapshot.flush()

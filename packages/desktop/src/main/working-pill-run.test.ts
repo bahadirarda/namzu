@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { COMPUTER_USE_REQUEST } from '../shared/computer-protocol.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import type { ComputerRun } from './computer-stop-menu.js'
@@ -172,4 +173,32 @@ describe('the working pill lists the runs for the Stop entries', () => {
 		pill.observe(step('b', 's2'))
 		expect(lists.at(-1)?.map((run) => run.sessionId)).toEqual(['s2', 's1'])
 	})
+})
+
+it('shows an explicit screen request immediately, including helper startup and pause, without quoting the draft', () => {
+	const { pill, advance, views, stopped } = setup()
+	const sessionId = 'screen'
+	const prompt = { kind: 'prompt', sessionId, prompt: 'Private task' } as const
+	pill.observe(prompt)
+	expect(views).toHaveLength(0)
+	pill.observe({ ...prompt, prompt: COMPUTER_USE_REQUEST + prompt.prompt })
+	expect(pill.view()?.step).toBe('Preparing screen task')
+	const activity = { kind: 'activity', sessionId, at: 2 } as const
+	pill.observe({ ...activity, phase: 'computer-start' })
+	advance(RUN_GRACE_MS)
+	expect(pill.view()).toEqual({
+		sessionId,
+		step: 'Starting the computer helper',
+		app: 'your computer',
+	})
+	pill.observe({ ...activity, phase: 'computer-paused', line: 'Private app' })
+	advance(RUN_GRACE_MS)
+	expect(pill.view()).toEqual({ sessionId, step: 'Paused for you', app: 'your computer' })
+	pill.observe({ ...activity, phase: 'preparing' })
+	expect(pill.view()?.step).toBe('Working on screen')
+	expect(JSON.stringify(views)).not.toContain('Private')
+	pill.stopRun(sessionId)
+	expect(stopped).toEqual([sessionId])
+	pill.observe({ kind: 'prompt-unsent', sessionId, messageId: 'x' })
+	expect(pill.view()).toBeUndefined()
 })

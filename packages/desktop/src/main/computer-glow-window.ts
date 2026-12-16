@@ -2,16 +2,14 @@ import { BrowserWindow, type Display, screen } from 'electron'
 import { brandName } from './brand.js'
 import { glowPage } from './computer-glow-page.js'
 import type { GlowSurface } from './computer-glow.js'
+import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { markProtectedByDefault } from './recording/protection.js'
 
 /** How long a window outlives `off`, so the fade-out (320 ms) plays. */
 const FADE_OUT_GRACE_MS = 450
 
 /** A window covering one display, click-through and never focused. */
-function makeWindow(
-	display: Display,
-	ringOnly: boolean,
-): { window: BrowserWindow; ready: Promise<void> } {
+function makeWindow(display: Display): BrowserWindow {
 	const b = display.bounds
 	const window = new BrowserWindow({
 		show: false,
@@ -49,10 +47,7 @@ function makeWindow(
 	markProtectedByDefault(window)
 	window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 	window.webContents.on('will-navigate', (event) => event.preventDefault())
-	const ready = window.loadURL(
-		`data:text/html;charset=utf-8,${encodeURIComponent(glowPage(ringOnly))}`,
-	)
-	return { window, ready: ready.then(() => undefined) }
+	return window
 }
 
 /**
@@ -60,30 +55,38 @@ function makeWindow(
  * content protection it needs; Linux cannot keep a window out of a screenshot, so there it draws only
  * the ring.
  */
-export function createGlowSurface(): GlowSurface {
+export function createGlowSurface(diagnostics?: DesktopDiagnosticSink): GlowSurface {
 	const ringOnly = process.platform === 'linux'
 	let waiting = false
 	let on = false
-	let windows: { window: BrowserWindow; ready: Promise<void> }[] = []
+	let windows: { window: BrowserWindow; ready: boolean }[] = []
 	const tell = (script: string): void => {
 		for (const w of windows)
-			void w.ready.then(() => {
-				if (!w.window.isDestroyed())
-					void w.window.webContents.executeJavaScript(script).catch(() => undefined)
-			})
+			if (w.ready && !w.window.isDestroyed())
+				void w.window.webContents.executeJavaScript(script).catch(() => undefined)
 	}
 	const build = (): void => {
 		for (const w of windows) if (!w.window.isDestroyed()) w.window.destroy()
-		windows = screen.getAllDisplays().map((display) => makeWindow(display, ringOnly))
+		const url = `data:text/html;charset=utf-8,${encodeURIComponent(glowPage(ringOnly))}`
+		windows = screen
+			.getAllDisplays()
+			.map((display) => ({ window: makeWindow(display), ready: false }))
 		for (const w of windows)
-			void w.ready.then(() => {
-				if (!w.window.isDestroyed()) {
+			void w.window
+				.loadURL(url)
+				.then(() => {
+					if (w.window.isDestroyed()) return
+					w.ready = true
 					w.window.showInactive()
 					void w.window.webContents
 						.executeJavaScript(`__glow.on(${waiting})`)
 						.catch(() => undefined)
-				}
-			})
+				})
+				.catch(() => {
+					if (w.window.isDestroyed()) return
+					w.window.destroy()
+					diagnostics?.record('renderer_load_failed', { operation: 'computerGlow' })
+				})
 	}
 	const rebuild = (): void => {
 		if (on) build()
@@ -107,6 +110,8 @@ export function createGlowSurface(): GlowSurface {
 			tell('__glow.off()')
 			const closing = windows
 			windows = []
+			// An unfinished page has nothing to fade out and must never appear after the run.
+			for (const w of closing) if (!w.ready && !w.window.isDestroyed()) w.window.destroy()
 			const timer = setTimeout(() => {
 				for (const w of closing) if (!w.window.isDestroyed()) w.window.destroy()
 			}, FADE_OUT_GRACE_MS)

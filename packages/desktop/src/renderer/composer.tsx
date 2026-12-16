@@ -30,6 +30,13 @@ import { useCommandShortcuts } from './command-shortcuts-context.js'
 import { type AddMenuToolServers, ComposerAddMenu } from './composer-add-menu.js'
 import { ComposerApproval } from './composer-approval.js'
 import { caretPoint, copyBoxText } from './composer-caret.js'
+import {
+	COMPUTER_USE_REQUEST,
+	ComposerComputerUse,
+	type ComposerComputerUseControl,
+	needsComputerTask,
+	toggleComputerUseRequest,
+} from './composer-computer-use.js'
 import { ComposerHandoff } from './composer-handoff.js'
 import {
 	type HistoryWalk,
@@ -238,6 +245,7 @@ export function Composer({
 	pluginsLoading,
 	onOpenPlugins,
 	onSetPluginEnabled,
+	computerUse,
 	speechControl,
 	speechStatus,
 	surface,
@@ -254,6 +262,7 @@ export function Composer({
 	loadProjectFiles?: (projectId: string) => Promise<{ paths: string[]; truncated: boolean }>
 	/** The plus menu's tool server list; absent where the project has none to show. */
 	toolServers?: AddMenuToolServers
+	computerUse?: ComposerComputerUseControl
 	speechControl?: ReactNode
 	/** Voice lines (the one-time agreement, "Listening…", what just happened), drawn right above the box. */
 	speechStatus?: ReactNode
@@ -452,10 +461,17 @@ export function Composer({
 	const attachmentsStranded = attachments.length > 0 && !attachmentsSupported
 	const { text: draft, references } = useMemo(() => readReferenceDraft(storedDraft), [storedDraft])
 	const onDraftChange = (text: string) => saveDraft(formatReferenceDraft(text, references))
-	const hasPrompt = storedDraft.trim().length > 0
+	const cliMode = !compact && surface?.value === 'cli'
+	const computerControl =
+		!compact && !cliMode && (permissionEngine ?? harnessView?.selected ?? 'namzu') === 'namzu'
+			? computerUse
+			: undefined
+	const computerRequested = !!computerControl && draft.startsWith(COMPUTER_USE_REQUEST)
+	const needsTask = computerRequested && needsComputerTask(draft)
+	const hasPrompt = !needsTask && storedDraft.trim().length > 0
 	const hasDraft = storedDraft.length > 0 || attachments.length > 0
 	// Something to send: text or an attachment. Only then does the box show its send control.
-	const hasContent = hasPrompt || attachments.length > 0
+	const hasContent = hasPrompt || (!needsTask && attachments.length > 0)
 	const [pasteNotice, setPasteNotice] = useState<string>()
 	// A notice written by a paste outlives the change event that paste causes, and nothing else.
 	const keepPasteNotice = useRef(false)
@@ -491,7 +507,6 @@ export function Composer({
 	const hostRef = useRef<HTMLElement | null>(null)
 	const stackRef = useRef<HTMLDivElement>(null)
 	const mirrorRef = useRef<HTMLDivElement>(null)
-	const cliMode = !compact && surface?.value === 'cli'
 	const commandsEnabled = !compact && !cliMode && !draftDisabled
 	// Only a computer with nothing connected shows the card.
 	const noProvider = !providersLoading && usableProviders(providers).length === 0 && !cliMode
@@ -805,6 +820,19 @@ export function Composer({
 		setWalk(null)
 		onDraftChange(next.value)
 		setCaret(next.caret)
+	}
+	const toggleComputerUse = () => {
+		const next = toggleComputerUseRequest(draft)
+		if (!computerRequested && formatReferenceDraft(next, references).length > DRAFT_LIMIT) {
+			setPasteNotice('Shorten your message to add a Computer Use request.')
+			return
+		}
+		setPasteNotice(undefined)
+		setWalk(null)
+		caretAfterRecall.current = next.length
+		onDraftChange(next)
+		setCaret(next.length)
+		inputRef.current?.focus()
 	}
 	// Enter and the send button first ask whether the box holds a command; one runs and sends no reply.
 	const submit = () => {
@@ -1530,7 +1558,7 @@ export function Composer({
 														if (commandsEnabled && (renamedSlash(draft) || slashLine(rows, draft)))
 															submit()
 														else if (noProvider) focusConnectCard()
-														else if (!attachmentsStranded) onSend()
+														else if (!needsTask && !attachmentsStranded) onSend()
 														return
 													default:
 														return
@@ -1582,34 +1610,38 @@ export function Composer({
 													{...(contextPanel ? { panel: contextPanel } : {})}
 												/>
 											))}
-										{running &&
-											liveInputSupported &&
-											onQueue &&
-											!(waiting && !hasPrompt && attachments.length === 0) && (
-												<Tooltip>
-													<TooltipTrigger
-														render={
-															<Button
-																variant="ghost-muted"
-																size="icon-xs"
-																aria-label="Queue message for the next reply"
-																disabled={
-																	sending ||
-																	draftDisabled ||
-																	attachmentsStranded ||
-																	(!hasPrompt && attachments.length === 0)
-																}
-																onClick={onQueue}
-															/>
-														}
-													>
-														<ListPlusIcon className="size-3.5" aria-hidden="true" />
-													</TooltipTrigger>
-													<TooltipPopup>
-														Hold this message and send it when the current reply is done · Tab
-													</TooltipPopup>
-												</Tooltip>
-											)}
+										{running && liveInputSupported && onQueue && !(waiting && !hasContent) && (
+											<Tooltip>
+												<TooltipTrigger
+													render={
+														<Button
+															variant="ghost-muted"
+															size="icon-xs"
+															aria-label="Queue message for the next reply"
+															disabled={
+																sending || draftDisabled || attachmentsStranded || !hasContent
+															}
+															onClick={onQueue}
+														/>
+													}
+												>
+													<ListPlusIcon className="size-3.5" aria-hidden="true" />
+												</TooltipTrigger>
+												<TooltipPopup>
+													Hold this message and send it when the current reply is done · Tab
+												</TooltipPopup>
+											</Tooltip>
+										)}
+										{computerControl && !waiting && !noProvider && (
+											<ComposerComputerUse
+												key={permissionScope ?? sessionId ?? projectId}
+												control={computerControl}
+												projectId={projectId}
+												active={computerRequested}
+												disabled={sending || approvalDisabled}
+												onToggle={toggleComputerUse}
+											/>
+										)}
 										{!waiting && speechControl}
 										{running && (
 											<Tooltip open={stopTipOpen} onOpenChange={setStopTipOpen}>
@@ -1643,10 +1675,7 @@ export function Composer({
 																waitingOnPerson,
 																liveInputSupported,
 																queueDisabled:
-																	(!hasPrompt && attachments.length === 0) ||
-																	sending ||
-																	draftDisabled ||
-																	attachmentsStranded,
+																	!hasContent || sending || draftDisabled || attachmentsStranded,
 																attachmentsStranded,
 															})}
 												</TooltipPopup>
@@ -1675,7 +1704,7 @@ export function Composer({
 															disabled={
 																cliMode
 																	? !choice.provider || sending || !connected
-																	: (!hasPrompt && attachments.length === 0) ||
+																	: !hasContent ||
 																		!choice.provider ||
 																		sending ||
 																		attachmentsBusy ||

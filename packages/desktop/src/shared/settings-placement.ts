@@ -132,6 +132,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'Computer use',
+			ids: ['screen-task-replies'],
 			paths: [
 				'computerUse.enabled',
 				'computerUse.timings',

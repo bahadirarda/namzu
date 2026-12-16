@@ -3,7 +3,7 @@ import type { PillView } from './working-pill.js'
 
 /**
  * The page the working pill shows. It draws what the main process sends and reports button presses;
- * it holds no state of its own and reads nothing but text, which it sets as text and never as markup.
+ * it keeps only the current view and its transitions. Labels are always inserted as plain text.
  */
 export const PILL_WIDTH = 360
 export const PILL_COLLAPSED_HEIGHT = 102
@@ -73,7 +73,7 @@ body {
   filter:drop-shadow(0 2px 2px #0003) drop-shadow(0 1px 4px #0002);
 }
 .pill {
-  width:fit-content;min-width:min(164px,100%);max-width:100%;
+  width:fit-content;min-width:min(144px,100%);max-width:100%;
   background:linear-gradient(#2a2b2efc,#1e1f22fc);
   border:1px solid #ffffff38;border-radius:22px;
   box-shadow:inset 0 1px #ffffff09,0 2px 6px #0004,0 1px 2px #0003;
@@ -97,7 +97,7 @@ button:focus-visible {outline:2px solid var(--light);outline-offset:1px}
 .stop::after {background:#242528;border-radius:2px;width:8px;height:8px}
 .stop:hover {background:none}
 .stop:hover::before {background:#ffc3bc}
-.stop:active::before {transform:scale(.91)}
+:root[data-state="waiting"] .step {color:#c0d8f6}
 :root[data-state="approval"] .pill {width:100%;border-radius:20px}
 :root[data-state="approval"] .step {color:var(--mid)}
 .ask {padding:0 12px 12px}
@@ -114,6 +114,18 @@ button:focus-visible {outline:2px solid var(--light);outline-offset:1px}
 .allow:hover {background:#a9ffc6}
 .deny {margin-right:auto}
 [hidden] {display:none!important}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes arrive {from {opacity:.55;transform:translateY(-3px) scale(.94)}}
+  :root[data-state] .mark {animation:arrive 180ms ease-out;transition:transform 180ms ease-out}
+  :root[data-state="waiting"] .mark {transform:scale(.96)}
+  .mark stop {transition:stop-color 180ms ease-out}
+  .mark g {transition:fill 180ms ease-out}
+  .step {transition:color 150ms ease-out}
+  .stop::before {transition:transform 100ms ease-out,background-color 100ms ease-out}
+  .stop:active::before {transform:scale(.91)}
+  :root[data-state="approval"] .copy {animation:show-question 140ms ease-out}
+  @keyframes show-question {from {opacity:.7;transform:translateY(-2px)}}
+}
 @media(max-height:226px) {
   :root[data-state="approval"] .mark {display:none}
   .copy {max-height:calc(100vh - 114px)}
@@ -124,7 +136,7 @@ button:focus-visible {outline:2px solid var(--light);outline-offset:1px}
 ${workMark(name)}
 <div class="pill" id="pill">
 <div class="row">
-  <div class="status" role="status" aria-live="polite" aria-atomic="true">
+  <div class="status" id="status" role="status" aria-live="polite" aria-atomic="true">
     <span id="title" class="sr"></span>
     <span id="app" class="app" aria-hidden="true"></span>
     <span class="divider" aria-hidden="true"></span>
@@ -146,17 +158,31 @@ ${workMark(name)}
 </div>
 <script>
 const $=(id)=>document.getElementById(id);
-let view=null;
+const shell=$('pill');
+const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)');
+let view=null, resize, reveal;
+const settle=()=>{resize?.cancel();reveal?.cancel()};
+reduced?.addEventListener('change',settle);
 window.pill.onFlags((f)=>{document.documentElement.dataset.captureExcluded=String(!!(f&&f.captureExcluded));document.documentElement.dataset.captureEffective=String(!!(f&&f.captureEffective));document.documentElement.dataset.focusable=String(!!(f&&f.focusable))});
 window.pill.onView((v)=>{
   const a=v.approval;
+  const state=a?'approval':v.waiting?'waiting':'working';
+  const app=v.app==='your computer'?'${forScript(name)}':v.app;
+  const step=state==='waiting'?'Thinking':v.step;
+  const appChanged=$('app').textContent!==app;
+  const stepChanged=$('step').textContent!==step;
+  const changed=appChanged||stepChanged||document.documentElement.dataset.state!==state;
+  const animate=changed&&reduced?.matches===false&&typeof shell.animate==='function';
+  // Read the width in flight before cancelling, so a fast sequence continues from what was visible.
+  const before=animate&&view&&!a?shell.getBoundingClientRect().width:0;
+  if(changed)settle();
   if(a?.requestId!==view?.approval?.requestId){$('copy').scrollTop=0;$('w').scrollTop=0}
+  if(view?.app!==v.app)$('title').textContent='${forScript(name)} is using '+v.app;
+  if(appChanged)$('app').textContent=app;
+  if(stepChanged)$('step').textContent=step;
+  shell.title=$('title').textContent+' · '+v.step;
   view=v;
-  $('title').textContent='${forScript(name)} is using '+v.app;
-  $('app').textContent=v.app==='your computer'?'${forScript(name)}':v.app;
-  $('step').textContent=v.waiting && !a?'Thinking':v.step;
-  $('pill').title=$('title').textContent+' · '+v.step;
-  document.documentElement.dataset.state=a?'approval':v.waiting?'waiting':'working';
+  document.documentElement.dataset.state=state;
   $('ask').hidden=!a;
   if(a){
     $('q').textContent=a.title;
@@ -165,6 +191,16 @@ window.pill.onView((v)=>{
     $('once').hidden=!a.choices.includes('once');
   }
   document.documentElement.dataset.mode=a?'approval':'working';
+  if(!animate)return;
+  // Questions open at full width immediately, keeping every answer button stationary.
+  if(!a){
+    const width=shell.getBoundingClientRect().width;
+    const from=before||width-12;
+    if(Math.abs(width-from)>1)resize=shell.animate(
+      {width:[from+'px',width+'px']},{duration:165,easing:'cubic-bezier(.2,.8,.3,1)'});
+  }
+  reveal=$(appChanged?'status':'step').animate(
+    {opacity:[.62,1],transform:['translateY(2px)','translateY(0)']},{duration:125,easing:'ease-out'});
 });
 $('stop').addEventListener('click',()=>{if(view)window.pill.act({type:'stop',sessionId:view.sessionId})});
 for(const choice of ['allow','once','deny'])$(choice).addEventListener('click',()=>{if(view&&view.approval)window.pill.act({type:'answer',requestId:view.approval.requestId,choice})});

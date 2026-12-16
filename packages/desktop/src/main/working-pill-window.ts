@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BrowserWindow, type Display, ipcMain, screen } from 'electron'
 import { brandName } from './brand.js'
+import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import {
 	PILL_APPROVAL_HEIGHT,
@@ -43,7 +44,10 @@ export function pillPlacement(
  * - Linux: the call does nothing (no display server offers it); the pill is small, sits above the
  *   top edge of the work area, and the agent is told nothing about it, but a screenshot may include it.
  */
-export function createPillSurface(act: (action: PillAction) => void): PillSurface {
+export function createPillSurface(
+	act: (action: PillAction) => void,
+	diagnostics?: DesktopDiagnosticSink,
+): PillSurface {
 	const window = new BrowserWindow({
 		show: false,
 		width: PILL_WIDTH,
@@ -84,41 +88,57 @@ export function createPillSurface(act: (action: PillAction) => void): PillSurfac
 		if (read) act(read)
 	}
 	ipcMain.on('pill:action', listener)
-	const ready = window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(pillPage())}`)
+	let ready = false
+	let disposed = false
 	let last: PillView | undefined
-	const flags = () => {
-		if (!window.isDestroyed())
-			window.webContents.send('pill:flags', {
-				// Asked for on every platform; it takes effect where the system offers it.
-				captureExcluded: !capturable,
-				captureEffective:
-					!capturable && (process.platform === 'win32' || process.platform === 'darwin'),
-				focusable: window.isFocusable(),
-			})
+	const dispose = () => {
+		if (disposed) return
+		disposed = true
+		last = undefined
+		ipcMain.removeListener('pill:action', listener)
+	}
+	window.once('closed', dispose)
+	const destroy = () => {
+		dispose()
+		if (!window.isDestroyed()) window.destroy()
 	}
 	const push = () => {
-		if (window.isDestroyed() || !last) return
+		if (!ready || !last || window.isDestroyed()) return
+		window.webContents.send('pill:flags', {
+			// Asked for on every platform; it takes effect where the system offers it.
+			captureExcluded: !capturable,
+			captureEffective:
+				!capturable && (process.platform === 'win32' || process.platform === 'darwin'),
+			focusable: window.isFocusable(),
+		})
 		window.webContents.send('pill:view', last)
+		// Shown without activating it: the application being driven keeps focus.
+		if (!window.isVisible()) window.showInactive()
 	}
+	// A whole run can finish while the page is loading. Keep only the latest view until then.
+	void window
+		.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(pillPage())}`)
+		.then(() => {
+			ready = true
+			push()
+		})
+		.catch(() => {
+			if (disposed || window.isDestroyed()) return
+			// Electron's load error includes the entire data URL.
+			destroy()
+			diagnostics?.record('renderer_load_failed', { operation: 'workingPill' })
+		})
 	return {
 		show(shown) {
+			if (disposed || window.isDestroyed()) return
 			const view = brandPillView(shown)
 			last = view
 			const cursor = screen.getCursorScreenPoint()
 			const display = screen.getDisplayNearestPoint(cursor)
 			window.setBounds(pillPlacement(display, pillHeight(view)))
-			void ready.then(() => {
-				flags()
-				push()
-				// Shown without activating it: the application being driven keeps focus.
-				if (!window.isDestroyed() && !window.isVisible()) window.showInactive()
-			})
-			if (window.isVisible()) push()
+			push()
 		},
-		destroy() {
-			ipcMain.removeListener('pill:action', listener)
-			if (!window.isDestroyed()) window.destroy()
-		},
+		destroy,
 	}
 }
 

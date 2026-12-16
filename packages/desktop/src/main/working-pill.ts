@@ -1,4 +1,4 @@
-import { WHOLE_SCREEN, appLabel } from '../shared/computer-protocol.js'
+import { COMPUTER_USE_REQUEST, WHOLE_SCREEN, appLabel } from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import { BROWSER_WINDOW_TOOL, COMPUTER_TOOL, SCREEN_MOMENT_TOOL } from './computer-grants.js'
@@ -80,6 +80,8 @@ const YOUR_COMPUTER = 'your computer'
 const COMPUTER_TASK = 'computer_task'
 const STOP_FAILED = 'Couldn’t stop this reply'
 const WORKING = 'Working on screen'
+const PAUSED = 'Paused for you'
+const STARTING = 'Starting the computer helper'
 const STEP_MAX = 44
 
 /** A call's own label shortened to a few words: the first line, cut at a word. */
@@ -195,6 +197,26 @@ export class WorkingPill {
 	/** Feed every event the operator emits. */
 	observe(event: DesktopEvent): void {
 		switch (event.kind) {
+			case 'prompt':
+				// The composer made this an explicit screen request. Stop works while the
+				// model prepares its first call, without exposing any of the person's text.
+				if (event.wake || !event.prompt.startsWith(COMPUTER_USE_REQUEST)) return
+				this.touch(event.sessionId).step = 'Preparing screen task'
+				break
+			case 'prompt-unsent':
+			case 'conversation-removed':
+				this.end(event.sessionId)
+				break
+			case 'activity': {
+				const current = this.active.get(event.sessionId)
+				if (!current?.computing) return
+				if (event.phase === 'computer-paused') this.touch(event.sessionId).step = PAUSED
+				else if (event.phase === 'computer-start') this.touch(event.sessionId).step = STARTING
+				else if (current.step === PAUSED || current.step === STARTING)
+					this.touch(event.sessionId).step = WORKING
+				else return
+				break
+			}
 			case 'update': {
 				const update = event.update
 				if (update.kind === 'tool_call') {
@@ -377,7 +399,12 @@ export class WorkingPill {
 		// Working in Namzu itself is not "using another application".
 		if (app !== YOUR_COMPUTER && this.host.own(app)) return undefined
 		const step = newest[1].step
-		const waitingOnModel = this.runState === 'waiting' && !this.touched && step !== STOP_FAILED
+		const waitingOnModel =
+			this.runState === 'waiting' &&
+			!this.touched &&
+			step !== STOP_FAILED &&
+			step !== PAUSED &&
+			step !== STARTING
 		return { sessionId: newest[0], app, step, ...(waitingOnModel ? { waiting: true } : {}) }
 	}
 

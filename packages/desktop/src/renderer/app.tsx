@@ -119,6 +119,7 @@ import { CommitDialog } from './commit-dialog.js'
 import { changedPaths, commitButtonState } from './commit-model.js'
 import { unlessSlow } from './compare-reply.js'
 import type { AddMenuToolServers } from './composer-add-menu.js'
+import { needsComputerTask } from './composer-computer-use.js'
 import { historyEntries } from './composer-history.js'
 import { closedModeFallback, offeredPermissionModes } from './composer-permissions.js'
 import type { ComposerPluginInventory } from './composer-plugins.js'
@@ -7498,6 +7499,8 @@ export function App({
 			await openEngineTerminal(draft)
 			return
 		}
+		// A held message may be retried without the composer when the connection returns.
+		if (!pal && !externalHarness && needsComputerTask(readReferenceDraft(draft).text)) return
 		if (!thread.retryClosable && (thread.retry || thread.retryNotice || thread.reason === 'paused'))
 			throw new Error(
 				thread.retryNotice
@@ -11395,6 +11398,14 @@ export function App({
 								pluginsLoading={pluginStates[pluginsKey]?.loading ?? false}
 								onOpenPlugins={() => void loadPlugins()}
 								onSetPluginEnabled={setPluginEnabled}
+								computerUse={
+									api.configSettings && heldSend !== draftOwner
+										? {
+												read: api.configSettings,
+												openSettings: (id) => openSettings('capabilities', id),
+											}
+										: undefined
+								}
 								speechControl={
 									<VoiceMicButton
 										voice={voice}
