@@ -361,7 +361,8 @@ describe('a route per session', () => {
 		// Another session is untouched by the first one's cap.
 		current = 'b'
 		await b.complete(request())
-		expect(subscriptionRouteStatus(cfg, 'b')).toMatchObject({ state: 'ready', calls: 2 })
+		// The listing was counted once, by the session that made it; b only asks.
+		expect(subscriptionRouteStatus(cfg, 'b')).toMatchObject({ state: 'ready', calls: 1 })
 		// A plan limit seen in one session pauses that one only.
 		failFor = 'b'
 		await expect(b.complete(request())).rejects.toMatchObject({ status: 429 })
@@ -408,5 +409,74 @@ describe('which subscription', () => {
 			{ route: 'codex', sameAsChat: false },
 		)
 		expect(chooseSubscriptionRoute({ signedIn: [] })).toBeUndefined()
+	})
+})
+
+describe('the model listing and the allowance', () => {
+	it('does not spend the allowance on a listing that was aborted, however often it is asked', async () => {
+		let attempts = 0
+		let started: () => void = () => {}
+		const route = createSubscriptionRoute({
+			credential: freshCredential,
+			maxCalls: 3,
+			transport: () => ({
+				listModels: async (signal) => {
+					attempts += 1
+					started()
+					// The listing outlives the caller; the caller's own signal is not what stops it.
+					return await new Promise((_resolve, reject) =>
+						signal.addEventListener('abort', () => reject(signal.reason)),
+					)
+				},
+				run: async () => ({ text: 'ok' }),
+			}),
+		})
+		for (let i = 0; i < 5; i++) {
+			const controller = new AbortController()
+			const listing = new Promise<void>((resolve) => {
+				started = resolve
+			})
+			const asked = route.complete(request({ signal: controller.signal }))
+			if (i === 0) await listing
+			else await new Promise((resolve) => setTimeout(resolve, 0))
+			controller.abort(new Error('caller gave up'))
+			await expect(asked).rejects.toThrow('caller gave up')
+		}
+		// The listing is shared and still running: the caller gave up, the listing did not restart.
+		expect(attempts).toBe(1)
+		expect(route.status()).toMatchObject({ state: 'ready', calls: 0 })
+	})
+
+	it('counts a successful listing once and shares it with a second session', async () => {
+		resetSharedSubscriptionRoutes()
+		const cfg = { route: 'codex' } as const
+		const t = fakeTransport({})
+		const deps = { credential: freshCredential, transport: t.make }
+		// A warm-up for no session at all, then the first decision of a real one.
+		expect(await sessionSubscriptionRoute(cfg, undefined, deps).warm()).toBe(true)
+		await sessionSubscriptionRoute(cfg, 'real', deps).complete(request())
+		expect(t.calls.list).toBe(1)
+		expect(subscriptionRouteStatus(cfg, 'real')).toMatchObject({ calls: 1 })
+		resetSharedSubscriptionRoutes()
+	})
+
+	it('lifts the call cap after ten minutes and counts again', async () => {
+		let clock = 1_000_000
+		const t = fakeTransport({})
+		const route = createSubscriptionRoute({
+			credential: freshCredential,
+			transport: t.make,
+			maxCalls: 2,
+			now: () => clock,
+		})
+		await route.complete(request())
+		await expect(route.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
+		expect(route.status().state).toBe('capped')
+		clock += 599_000
+		await expect(route.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
+		clock += 2_000
+		expect(route.status()).toMatchObject({ state: 'ready', calls: 0 })
+		await route.complete(request())
+		expect(t.calls.run).toHaveLength(2)
 	})
 })

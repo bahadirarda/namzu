@@ -233,7 +233,21 @@ export class SubscriptionRouteOffError extends Error {
 	}
 }
 
+/** Milliseconds one model listing may take, whatever the caller's own deadline is. */
+export const SUBSCRIPTION_LISTING_DEADLINE_MS = 8_000
+
+/**
+ * The plan's model listing for one connection. Every session of the connection reads the same one,
+ * so a warm-up for any session (or for none) serves the first decision of all of them.
+ */
+export interface SubscriptionListingCache {
+	ranked?: readonly string[]
+	pending?: Promise<readonly string[]>
+}
+
 export interface SubscriptionRouteDeps {
+	/** The listing this route reads and fills. Default: its own. */
+	readonly listing?: SubscriptionListingCache
 	/** A sign-in that is current now. Default: Namzu's own stored one, renewed under its lock. */
 	readonly credential?: (signal: AbortSignal) => Promise<SubscriptionCredential>
 	/** Where the stored sign-in lives and how it is renewed; a test points it at a scratch home. */
@@ -299,9 +313,8 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	let calls = 0
 	let off: 'capped' | 'limit' | undefined
 	let resumesAt = 0
-	let ranked: readonly string[] | undefined
+	const listingCache: SubscriptionListingCache = deps.listing ?? {}
 	let working: string | undefined
-	let listing: Promise<readonly string[]> | undefined
 
 	// Calls that arrive together share one renewal: a second request with the same refresh grant
 	// would be refused, and the stored sign-in must not be spent twice. The renewal is not tied to
@@ -332,7 +345,7 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	const stepAside = (reason: 'capped' | 'limit'): void => {
 		if (off) return
 		off = reason
-		if (reason === 'limit') resumesAt = now() + pauseMs
+		resumesAt = now() + pauseMs
 		deps.onOff?.(
 			reason,
 			reason === 'capped'
@@ -341,19 +354,26 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 		)
 	}
 
-	/** A pause the plan asked for ends by itself; the call cap does not. */
+	/** A pause ends by itself after the pause time; a lifted cap starts counting again. */
 	const liftExpiredPause = (): void => {
-		if (off === 'limit' && now() >= resumesAt) off = undefined
+		if (!off || now() < resumesAt) return
+		if (off === 'capped') calls = 0
+		off = undefined
 	}
 
-	/** Takes one request out of the session's allowance, or throws without any network call. */
-	const spend = (): void => {
+	/** Throws without any network call while the route is off or its allowance is used. */
+	const checkAllowance = (): void => {
 		liftExpiredPause()
 		if (off) throw new SubscriptionRouteOffError(off, off === 'limit' ? 429 : undefined)
 		if (calls >= maxCalls) {
 			stepAside('capped')
 			throw new SubscriptionRouteOffError('capped')
 		}
+	}
+
+	/** Takes one request out of the session's allowance, or throws without any network call. */
+	const spend = (): void => {
+		checkAllowance()
 		calls += 1
 	}
 
@@ -361,18 +381,35 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 		transport: SubscriptionTransport,
 		signal: AbortSignal,
 	): Promise<readonly string[]> => {
-		if (ranked) return ranked
-		listing ??= (async () => {
-			spend()
-			const models = await transport.listModels(signal)
-			const order = rankSmallModels(models)
-			const saved = deps.savedModel
-			return saved && order.includes(saved) ? [saved, ...order.filter((id) => id !== saved)] : order
-		})().finally(() => {
-			listing = undefined
+		if (listingCache.ranked) return listingCache.ranked
+		if (!listingCache.pending) {
+			checkAllowance()
+			// Its own deadline: a caller that gives up does not cancel the listing for the others, and an
+			// abort does not spend the allowance. A listing is counted once, when it succeeds.
+			const own = new AbortController()
+			const timer = setTimeout(() => own.abort(), SUBSCRIPTION_LISTING_DEADLINE_MS)
+			const pending = (async () => {
+				const models = await transport.listModels(own.signal)
+				calls += 1
+				const order = rankSmallModels(models)
+				const saved = deps.savedModel
+				const result =
+					saved && order.includes(saved) ? [saved, ...order.filter((id) => id !== saved)] : order
+				listingCache.ranked = result
+				return result
+			})().finally(() => {
+				clearTimeout(timer)
+				if (listingCache.pending === pending) listingCache.pending = undefined
+			})
+			listingCache.pending = pending
+		}
+		const shared = listingCache.pending
+		signal.throwIfAborted()
+		return await new Promise<readonly string[]>((resolve, reject) => {
+			const onAbort = () => reject(signal.reason)
+			signal.addEventListener('abort', onAbort, { once: true })
+			shared.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
 		})
-		ranked = await listing
-		return ranked
 	}
 
 	const planLimit = (error: unknown): never => {
@@ -454,6 +491,21 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 // --- one route per connection and session, for the life of the process ----------------------
 
 const routes = new Map<string, SubscriptionRoute>()
+const listings = new Map<string, SubscriptionListingCache>()
+
+/** The model listing shared by every session of one connection. */
+export function sharedSubscriptionListing(cfg: {
+	readonly route: string
+	readonly model?: string
+}): SubscriptionListingCache {
+	const key = `${cfg.route}\u0000${cfg.model ?? ''}`
+	let cache = listings.get(key)
+	if (!cache) {
+		cache = {}
+		listings.set(key, cache)
+	}
+	return cache
+}
 
 /** Which session asks: a fixed id, or a function read at each call (a window can move between sessions). */
 export type SessionSource = string | (() => string | undefined) | undefined
@@ -504,7 +556,11 @@ export function sessionSubscriptionRoute(
 	session: SessionSource,
 	deps: SubscriptionRouteDeps = {},
 ): SubscriptionRoute {
-	const own = () => sharedSubscriptionRoute(subscriptionRouteKey(cfg, sessionIdOf(session)), deps)
+	const own = () =>
+		sharedSubscriptionRoute(subscriptionRouteKey(cfg, sessionIdOf(session)), {
+			listing: sharedSubscriptionListing(cfg),
+			...deps,
+		})
 	return {
 		complete: (request) => own().complete(request),
 		warm: (signal) => own().warm(signal),
@@ -515,6 +571,7 @@ export function sessionSubscriptionRoute(
 /** Forget the shared routes; a new connection or a test starts counting again. */
 export function resetSharedSubscriptionRoutes(): void {
 	routes.clear()
+	listings.clear()
 }
 
 export function subscriptionRouteStatus(

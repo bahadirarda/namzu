@@ -4,6 +4,7 @@ import { DECISION_WHERE_OPTIONS, DECISION_WHERE_VALUES } from '../decision-local
 import {
 	SUBSCRIPTION_OFFER_OPTIONS,
 	SUBSCRIPTION_OFFER_VALUES,
+	createPrivacyLineGate,
 	decisionWhereChoices,
 	subscriptionFromValue,
 	subscriptionOfferWording,
@@ -49,5 +50,19 @@ describe('the offer', () => {
 	it('does not check this computer before the person asks for it', () => {
 		const text = JSON.stringify(SUBSCRIPTION_OFFER_OPTIONS[0])
 		expect(text).not.toMatch(/graphics|memory|disk/i)
+	})
+})
+
+describe('the privacy line gate', () => {
+	it('is skipped once after a yes on the offer, then said again', () => {
+		const gate = createPrivacyLineGate()
+		gate.said()
+		expect(gate.needed()).toBe(false)
+		expect(gate.needed()).toBe(true)
+	})
+	it('says the line on a manual connect after a declined or closed offer', () => {
+		const gate = createPrivacyLineGate()
+		// The offer was shown and declined: nothing is marked.
+		expect(gate.needed()).toBe(true)
 	})
 })

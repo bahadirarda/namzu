@@ -76,3 +76,22 @@ export function subscriptionOfferWording(route: SubscriptionRouteId): {
 		notice: SUBSCRIPTION_OFFER_NOTICE,
 	}
 }
+
+/**
+ * Whether the privacy line must still be said before a connection attempt. The offer's "Yes" marks
+ * it as said for the one attempt that follows; a declined or closed offer marks nothing, and every
+ * attempt takes the mark, so a later manual connection says it again.
+ */
+export function createPrivacyLineGate(): { said(): void; needed(): boolean } {
+	let saidForNext = false
+	return {
+		said: () => {
+			saidForNext = true
+		},
+		needed: () => {
+			const needed = !saidForNext
+			saidForNext = false
+			return needed
+		},
+	}
+}

@@ -711,6 +711,7 @@ import {
 import {
 	SUBSCRIPTION_OFFER_OPTIONS,
 	SUBSCRIPTION_OFFER_VALUES,
+	createPrivacyLineGate,
 	decisionWhereChoices,
 	subscriptionFromValue,
 	subscriptionOfferWording,
@@ -3102,7 +3103,7 @@ function AppBody({
 	// The subscription the open offer would connect, when it is the "through your plan" offer.
 	const decisionOfferRouteRef = useRef<DecisionSubscriptionRoute | null>(null)
 	// Whether the privacy line of the subscription was already said at the offer, so it is not said twice.
-	const decisionPrivacyShownRef = useRef(false)
+	const decisionPrivacyGateRef = useRef(createPrivacyLineGate())
 	// The conversation whose decision calls are counted; read at each call, since a window can move between them.
 	const decisionSessionId = useCallback(() => {
 		const id = scopeRef.current?.sessionId
@@ -11027,8 +11028,8 @@ function AppBody({
 				// tested before anything is saved: a plan that does not answer is never written as connected.
 				const connection = draftToConnection(draft)
 				if (!connection) return
-				if (!decisionPrivacyShownRef.current) pushMessage('system', decisionPrivacyNote(connection))
-				decisionPrivacyShownRef.current = false
+				if (decisionPrivacyGateRef.current.needed())
+					pushMessage('system', decisionPrivacyNote(connection))
 				pushMessage('system', 'Connecting your ChatGPT plan and testing it…')
 				resetSharedSubscriptionRoutes()
 				await warmDecisionConnection(connection, opts.env, deps)
@@ -11354,6 +11355,8 @@ function AppBody({
 			decisionOfferRouteRef.current = null
 			if (value === 'yes' && offered) {
 				decisionRecordRef.current = 'pick'
+				// Said yes on the line just shown: this attempt does not repeat it.
+				decisionPrivacyGateRef.current.said()
 				void finishDecisionSetup({ kind: 'subscription', route: offered })
 				return
 			}
@@ -11391,6 +11394,7 @@ function AppBody({
 			const offered = decisionOfferRouteRef.current
 			decisionOfferRouteRef.current = null
 			if (value === 'yes' && offered) {
+				decisionPrivacyGateRef.current.said()
 				void finishDecisionSetup({ kind: 'subscription', route: offered })
 				return
 			}
@@ -11541,7 +11545,6 @@ function AppBody({
 			decisionOfferRouteRef.current = plan.route
 			const wording = subscriptionOfferWording(plan.route)
 			pushMessage('system', wording.privacy)
-			decisionPrivacyShownRef.current = true
 			setSelectedChoice(0)
 			setChoicePicker({
 				kind: 'decision-setup',
@@ -11622,7 +11625,6 @@ function AppBody({
 			decisionRecordRef.current = 'computer-use'
 			const wording = subscriptionOfferWording(plan.route)
 			pushMessage('system', wording.privacy)
-			decisionPrivacyShownRef.current = true
 			setSelectedChoice(0)
 			setChoicePicker({
 				kind: 'decision-setup',
