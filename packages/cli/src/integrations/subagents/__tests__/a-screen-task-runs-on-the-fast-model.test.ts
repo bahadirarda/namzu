@@ -651,6 +651,66 @@ describe('a model this account cannot use', () => {
 	})
 })
 
+describe('routing each screen task', () => {
+	it('sends just the task and its completion condition and never resumes a different model’s work', async () => {
+		const fast = new MockLLMProvider({ turns: [{ text: 'The page is open.' }] })
+		const reasoning = new MockLLMProvider({ turns: [{ text: 'The totals agree.' }] })
+		const first = { goal: 'Open the archive', done_when: 'The archive is visible' }
+		const second = { goal: 'Compare both tables', done_when: 'The totals match' }
+		const model = vi.fn<ComputerOperatorHost['model']>(async (_signal, task) => ({
+			provider: 'anthropic',
+			model: task.goal === first.goal ? 'fast' : 'reasoning',
+		}))
+		const { runtime, context } = await build({
+			host: { model },
+			providerFor: (selection) => (selection.model === 'fast' ? fast : reasoning),
+		})
+		try {
+			const one = context()
+			const two = context()
+			const tool = runtime.computerTaskTool
+			const a = await tool?.execute({ ...first, description: 'Open the old page' }, one)
+			const b = await tool?.execute({ ...second, description: 'Check the totals' }, two)
+			expect([a?.success, b?.success]).toEqual([true, true])
+			expect(model.mock.calls).toEqual([
+				[one.abortSignal, first],
+				[two.abortSignal, second],
+			])
+			expect(fast.requests.map((request) => request.model)).toEqual(['fast'])
+			expect(reasoning.requests.map((request) => request.model)).toEqual(['reasoning'])
+			const messages = JSON.stringify(reasoning.requests[0]?.messages)
+			expect(messages).toContain(second.goal)
+			expect(messages).not.toContain(first.goal)
+		} finally {
+			await runtime.close()
+		}
+	})
+
+	it('does not start an operator if the task is cancelled while choosing its model', async () => {
+		const controller = new AbortController()
+		const onStart = vi.fn()
+		const model = vi.fn(async () => {
+			controller.abort(new Error('Cancelled during routing'))
+			return { provider: 'anthropic', model: 'fast' }
+		})
+		const { runtime, context, buildProvider, calls } = await build({ host: { model, onStart } })
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'Open the table', done_when: 'It is visible' },
+				{ ...context(), abortSignal: controller.signal },
+			)
+			expect(result?.success).toBe(false)
+			expect(result?.error).toContain('Cancelled during routing')
+			expect(model).toHaveBeenCalledTimes(1)
+			expect(onStart).not.toHaveBeenCalled()
+			expect(buildProvider).not.toHaveBeenCalled()
+			expect(calls).toEqual([])
+		} finally {
+			await runtime.close()
+		}
+	})
+})
+
 describe('the operator conversation between screen tasks', () => {
 	const twoTasks = () =>
 		new MockLLMProvider({

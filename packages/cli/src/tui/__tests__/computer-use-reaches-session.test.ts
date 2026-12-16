@@ -154,7 +154,10 @@ const runtimeOptions = vi.hoisted(() => ({
 	operator: false,
 	built: [] as Array<{
 		computerOperator?: {
-			model: (signal?: AbortSignal) => Promise<{ provider: string; model: string } | undefined>
+			model: (
+				signal?: AbortSignal,
+				task?: { goal: string; done_when: string },
+			) => Promise<{ provider: string; model: string } | undefined>
 			onUnusable?: (
 				selection: { provider: string; model: string },
 				failure: string,
@@ -859,6 +862,101 @@ describe('computer use on the fast model', () => {
 		expect(operator?.tools().flatMap((ts) => ts.tools().map((tool) => tool.name))).toEqual([
 			'computer_use',
 		])
+	})
+
+	const localDecision = {
+		provider: 'local',
+		url: 'http://127.0.0.1:11434',
+		model: 'tiny',
+		wire: 'decision',
+	} as const
+
+	it.each([undefined, 'decision'])(
+		'asks the connected local service once per screen task with computerUse.model set to %s',
+		async (setting) => {
+			const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+				const { state } = JSON.parse(String(init?.body)) as { state: string }
+				return Response.json({
+					answers: { q: { noul: state.includes('Open the menu') ? 0.99 : 0.01 } },
+				})
+			})
+			vi.stubEnv('NAMZU_NO_DECISION', undefined)
+			try {
+				const session = await open_({
+					readComputerModel: () => setting,
+					decision: localDecision,
+				})
+				const selected: unknown[] = []
+				queryHook.run = async () => {
+					const operator = runtimeOptions.built.at(-1)?.computerOperator
+					for (const task of [
+						{ goal: 'Open the menu', done_when: 'Options appear' },
+						{ goal: 'Compare the invoices', done_when: 'The totals match' },
+					])
+						selected.push(await operator?.model(undefined, task))
+				}
+				await turn(session)
+				expect(queryToolNames).toContain('computer_task')
+				expect(queryToolNames).not.toContain('computer_use')
+				expect(selected).toEqual([
+					{ provider: 'anthropic', model: 'claude-haiku-5-5' },
+					{ provider: 'anthropic', model: 'claude-opus-5' },
+				])
+				expect(fetch.mock.calls.map(([endpoint]) => endpoint)).toEqual([
+					`${localDecision.url}/v1/systemone`,
+					`${localDecision.url}/v1/systemone`,
+				])
+				const bodies = fetch.mock.calls.map(([, init]) => String(init?.body))
+				expect(bodies[0]).toContain('Options appear')
+				expect(bodies[1]).toContain('The totals match')
+				expect(bodies.join('')).not.toContain('look at the screen')
+				expect(desktop.execute).not.toHaveBeenCalled()
+			} finally {
+				fetch.mockRestore()
+				vi.unstubAllEnvs()
+			}
+		},
+	)
+
+	it('asks before a refused fast model falls back to a reasoning model on another provider', async () => {
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockImplementation(async () => Response.json({ answers: { q: { noul: 0.99 } } }))
+		vi.stubEnv('NAMZU_NO_DECISION', undefined)
+		try {
+			const session = await open_(
+				{
+					readComputerModel: () => 'decision',
+					readComputerFastModel: () => 'claude-haiku-4-5-20251001',
+					readComputerReasoningModel: () => 'openai/gpt-5.6-sol',
+					decision: localDecision,
+				},
+				undefined,
+				[...detected, ...imagelessDetected],
+			)
+			const asked: string[] = []
+			let fallback: unknown
+			queryHook.run = async () => {
+				const operator = runtimeOptions.built.at(-1)?.computerOperator
+				const first = await operator?.model(undefined, {
+					goal: 'Open the menu',
+					done_when: 'Options appear',
+				})
+				expect(first).toEqual({ provider: 'anthropic', model: 'claude-haiku-4-5-20251001' })
+				expect(asked).toEqual([])
+				if (first) fallback = await operator?.onUnusable?.(first, 'model not found')
+			}
+			await turn(session, async (question?: unknown) => {
+				asked.push(String((question as { question?: string }).question))
+				return { kind: 'answer', selectedOptionIds: ['keep'] }
+			})
+			expect(asked).toEqual([expect.stringContaining('openai/gpt-5.6-sol')])
+			expect(fallback).toMatchObject({ next: { provider: 'anthropic', model: 'claude-opus-5' } })
+			expect(fetch).toHaveBeenCalledTimes(1)
+		} finally {
+			fetch.mockRestore()
+			vi.unstubAllEnvs()
+		}
 	})
 
 	it('same leaves the tool set as it was: computer_use, no computer_task', async () => {

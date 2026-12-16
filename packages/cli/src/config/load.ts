@@ -5303,6 +5303,8 @@ const COMPUTER_USE_KEYS = new Set([
 	'offerLocalDecision',
 	'trail',
 	'model',
+	'fastModel',
+	'reasoningModel',
 	'suggestFastModel',
 ])
 const TRAIL_RANK = { off: 0, text: 1, pictures: 2 } as const
@@ -5317,7 +5319,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			return invalidConfigValue(
 				context,
 				[key],
-				'is not a computer use setting (enabled, deniedApps, browserWindows, foreground, timings, screenSignal, smallScreenshots, trail, model, suggestFastModel, offerLocalDecision)',
+				`is not a computer use setting (${[...COMPUTER_USE_KEYS].join(', ')})`,
 			)
 		}
 	}
@@ -5331,7 +5333,16 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 	if (raw.suggestFastModel !== undefined && typeof raw.suggestFastModel !== 'boolean')
 		return invalidConfigValue(context, ['suggestFastModel'], 'must be true or false')
 	if (raw.model !== undefined && (typeof raw.model !== 'string' || raw.model.trim() === ''))
-		return invalidConfigValue(context, ['model'], 'must be auto, same, or a model (provider/model)')
+		return invalidConfigValue(context, ['model'], 'must be decision, auto, same, or a model ID')
+	const models: { fastModel?: string; reasoningModel?: string } = {}
+	for (const key of ['fastModel', 'reasoningModel'] as const) {
+		const value = raw[key]
+		if (value === undefined) continue
+		const id = typeof value === 'string' ? value.trim() : ''
+		if (!/^[^\s/]+(?:\/[^\s/]+)*$/u.test(id) || ['decision', 'auto', 'same'].includes(id))
+			return invalidConfigValue(context, [key], 'must be a model ID or provider/model')
+		models[key] = id
+	}
 	if (raw.offerLocalDecision !== undefined && typeof raw.offerLocalDecision !== 'boolean')
 		return invalidConfigValue(context, ['offerLocalDecision'], 'must be true or false')
 	if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
@@ -5373,6 +5384,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
 			? { smallScreenshots: raw.smallScreenshots as boolean }
 			: {}),
 		...(raw.model !== undefined ? { model: (raw.model as string).trim() } : {}),
+		...models,
 		...(raw.suggestFastModel !== undefined
 			? { suggestFastModel: raw.suggestFastModel as boolean }
 			: {}),
@@ -5409,8 +5421,7 @@ function readComputerUseConfig(v: unknown, context: ConfigReaderContext): Comput
  *   repository cannot hide the sign that Namzu is driving the screen.
  * - `offerLocalDecision`: the user's file and the managed file set it; a project file can only turn it off.
  * - `trail`: set like `browserWindows`; a project file can only keep less (`pictures` to `text` to `off`).
- * - `model`, `suggestFastModel`: the user's file and the managed file set them, the later one winning; a
- *   project file's value is dropped, since they choose where screen content goes.
+ * - Only user and managed settings choose the models and whether to suggest a faster one.
  */
 export function mergeComputerUseConfig(
 	below: ComputerUseConfig | undefined,
@@ -5427,10 +5438,11 @@ export function mergeComputerUseConfig(
 	const timings = layer.timings ?? below?.timings
 	const smallScreenshots = layer.smallScreenshots ?? below?.smallScreenshots
 	// Where screen content is sent is the person's choice: a project file cannot move it.
-	const model = isProjectSource(source) ? below?.model : (layer.model ?? below?.model)
-	const suggestFastModel = isProjectSource(source)
-		? below?.suggestFastModel
-		: (layer.suggestFastModel ?? below?.suggestFastModel)
+	const trusted = isProjectSource(source) ? undefined : layer
+	const model = trusted?.model ?? below?.model
+	const fastModel = trusted?.fastModel ?? below?.fastModel
+	const reasoningModel = trusted?.reasoningModel ?? below?.reasoningModel
+	const suggestFastModel = trusted?.suggestFastModel ?? below?.suggestFastModel
 	// A project file can only switch the offer off: a repository does not get to start a question.
 	const offerLocalDecision =
 		layer.offerLocalDecision === true && isProjectSource(source)
@@ -5475,6 +5487,8 @@ export function mergeComputerUseConfig(
 		...(screenSignal !== undefined ? { screenSignal } : {}),
 		...(smallScreenshots !== undefined ? { smallScreenshots } : {}),
 		...(model !== undefined ? { model } : {}),
+		...(fastModel !== undefined ? { fastModel } : {}),
+		...(reasoningModel !== undefined ? { reasoningModel } : {}),
 		...(suggestFastModel !== undefined ? { suggestFastModel } : {}),
 		...(offerLocalDecision !== undefined ? { offerLocalDecision } : {}),
 	}

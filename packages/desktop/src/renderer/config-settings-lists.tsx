@@ -916,6 +916,7 @@ export function ModelSetting({
 			label={descriptor.label}
 			value={draft ?? saved}
 			placeholder={control.placeholder}
+			extra={control.presets}
 			config={config}
 			onChange={setDraft}
 			onCommit={() => void commit()}

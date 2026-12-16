@@ -23,6 +23,9 @@ import {
 	findDetected,
 	signedInSubscriptionProviders,
 } from '../providers/discover.js'
+import { codexPlanType } from '../providers/harness-credentials.js'
+import { PROVIDER_REGISTRY } from '../providers/registry.js'
+import { ScreenTaskDeclined, classifyScreenTask } from './realtime-screen.js'
 
 /** The subscriptions a decision model can run through. The Claude subscription and Microsoft 365 are not offered. */
 export const SUBSCRIPTION_ROUTE_IDS = ['codex'] as const
@@ -152,6 +155,15 @@ export function rankSmallModels(models: readonly ListedModel[]): readonly string
 
 // --- the transport --------------------------------------------------------------------
 
+// Discovery populates baseUrl even when the person has never set an override.
+export function usesChatGPTService(found: DetectedProvider): boolean {
+	return (
+		found.entry.id === 'codex' &&
+		!found.customEndpoint &&
+		(!found.baseUrl || found.baseUrl === PROVIDER_REGISTRY.codex.defaultBaseUrl)
+	)
+}
+
 export interface SubscriptionCredential {
 	readonly accessToken: string
 	readonly accountId: string
@@ -280,6 +292,10 @@ export interface SubscriptionRouteDeps {
 
 export interface SubscriptionRoute {
 	readonly complete: SubscriptionComplete
+	readonly completeScreenTask?: (
+		request: SubscriptionCompleteRequest,
+		expectedAccount?: string,
+	) => Promise<SubscriptionCompleteResult>
 	/**
 	 * Reads the sign-in and lists the plan's models now, so the first decision does not pay for
 	 * them. Never throws; `false` when it could not.
@@ -326,9 +342,10 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 					}))
 			)()
 			const found = findDetected(detected, 'codex')
-			const current = found
-				? await readCurrentCodexCredential(found, signal, deps.refresh)
-				: undefined
+			const current =
+				found && usesChatGPTService(found)
+					? await readCurrentCodexCredential(found, signal, deps.refresh)
+					: undefined
 			if (!current) throw new Error('No ChatGPT sign-in is available')
 			return current
 		})
@@ -447,12 +464,60 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 		throw error
 	}
 
-	const complete: SubscriptionComplete = async (request: SubscriptionCompleteRequest) => {
+	// Remember a failed negotiation for this session and account, without retaining a bearer.
+	let unsupported: { accountId: string; until: number } | undefined
+	const complete = async (
+		request: SubscriptionCompleteRequest,
+		screenTask?: { expectedAccount?: string },
+	): Promise<SubscriptionCompleteResult> => {
 		liftExpiredPause()
 		if (off) throw new SubscriptionRouteOffError(off, off === 'limit' ? 429 : undefined)
 		try {
 			// A fresh token every call: the stored one is renewed under its lock when it is due.
 			const credential = await currentCredential(request.signal)
+			request.signal.throwIfAborted()
+			// An implicit connection belongs to the account already handling chat.
+			// A renewed or replaced sign-in cannot silently move the task to a different one.
+			const plan = screenTask && codexPlanType(credential.accessToken)
+			if (
+				screenTask?.expectedAccount !== undefined &&
+				(credential.accountId !== screenTask.expectedAccount ||
+					!plan ||
+					plan === 'free' ||
+					credential.baseURL)
+			)
+				throw new Error('The active chat plan changed')
+			if (
+				plan &&
+				plan !== 'free' &&
+				!credential.baseURL &&
+				credential.accountId &&
+				credential.accessToken &&
+				(!unsupported ||
+					unsupported.accountId !== credential.accountId ||
+					now() >= unsupported.until)
+			) {
+				checkAllowance()
+				try {
+					const result = await classifyScreenTask(credential, request, spend)
+					request.signal.throwIfAborted()
+					return result
+				} catch (error) {
+					// Never retry an abort, an exhausted allowance or a plan limit on another wire.
+					request.signal.throwIfAborted()
+					if (
+						error instanceof ScreenTaskDeclined ||
+						error instanceof SubscriptionRouteOffError ||
+						isPlanLimit(error) ||
+						statusOf(error) === 401
+					)
+						throw error
+					unsupported = {
+						accountId: credential.accountId,
+						until: now() + pauseMs,
+					}
+				}
+			}
 			const transport = makeTransport(credential)
 			const list = await rank(transport, request.signal)
 			if (list.length === 0) {
@@ -504,7 +569,8 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	}
 
 	return {
-		complete,
+		complete: (request) => complete(request),
+		completeScreenTask: (request, expectedAccount) => complete(request, { expectedAccount }),
 		warm,
 		status: () => {
 			liftExpiredPause()
@@ -590,6 +656,10 @@ export function sessionSubscriptionRoute(
 		})
 	return {
 		complete: (request) => own().complete(request),
+		completeScreenTask: (request, expectedAccount) => {
+			const route = own()
+			return (route.completeScreenTask ?? route.complete)(request, expectedAccount)
+		},
 		warm: (signal) => own().warm(signal),
 		status: () => own().status(),
 	}

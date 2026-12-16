@@ -142,5 +142,11 @@ describe('the computer use model rows', () => {
 		expect(model?.heading).toBe(enabled?.heading)
 		expect(suggest?.heading).toBe(enabled?.heading)
 		expect(model?.section).toBe(enabled?.section)
+		for (const key of ['fastModel', 'reasoningModel']) {
+			expect(placementOfPath(`computerUse.${key}`)).toMatchObject({
+				heading: enabled?.heading,
+				section: enabled?.section,
+			})
+		}
 	})
 })

@@ -27,8 +27,14 @@ import {
 } from '../integrations/computer-use/operator.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
+	chooseScreenOperator,
+	computerDecisionConfig,
+} from '../integrations/computer-use/task-routing.js'
+import {
 	readComputerUseOffer,
+	readOffer,
 	shouldOfferComputerUseDecision,
+	shouldOfferDecisionSetup,
 } from '../integrations/decision/connection.js'
 import {
 	createGenerateImageTool,
@@ -3559,8 +3565,10 @@ export interface AgentSessionOptions {
 	readonly eagerTools?: readonly string[]
 	/** The live value of `computerUse.smallScreenshots` (JPEG pictures for the model). Absent means on. */
 	readonly readComputerSmallScreenshots?: () => boolean
-	/** The live value of `computerUse.model` (`auto`, `same` or a model). Absent means `auto`. */
+	/** Screen operator settings, frozen together at the start of each turn. */
 	readonly readComputerModel?: () => string | undefined
+	readonly readComputerFastModel?: () => string | undefined
+	readonly readComputerReasoningModel?: () => string | undefined
 	/** The live value of `computerUse.suggestFastModel`. Absent means on. */
 	readonly readSuggestFastModel?: () => boolean
 	/** The live value of `computerUse.offerLocalDecision`. Absent means on. */
@@ -4734,8 +4742,11 @@ export async function createAgentSession(
 	// A subscription route counts its calls and keeps its pause per session; the id is read at each
 	// call because `scope.sessionId` moves when the operator switches conversation.
 	const decisionSession = () => String(scope.sessionId)
+	const connectedDecision = maybeCreateDecisionModel(options.decision, process.env, {
+		sessionId: decisionSession,
+	})
 	const decisionPoints = createDecisionPoints({
-		model: maybeCreateDecisionModel(options.decision, process.env, { sessionId: decisionSession }),
+		model: connectedDecision,
 		...(options.decision ? { provider: options.decision.provider } : {}),
 		modes: options.decision?.points,
 	})
@@ -4795,10 +4806,9 @@ export async function createAgentSession(
 		computerUseLive?.wanted() === true && computerUseLive.failure !== undefined
 			? { computerUseFailure: describeError(computerUseLive.failure) }
 			: {}
-	// Which model runs the screen steps. The conversation model plans; with another model named here
-	// (the provider's fast one by default) the steps run in a sub-session on it and the conversation
-	// holds `computer_task` in place of `computer_use`. Decided once per turn, after the turn's model is
-	// known (Auto routing can change it), so the tool list does not change in the middle of a turn.
+	// Resolve the operator candidates once per turn, after Auto routing. With a fixed operator or
+	// two candidates, the conversation gets computer_task. Decision picks an operator per task
+	// without changing the conversation's tool list in the middle of a turn.
 	// Read once per provider and kept; a listing that did not answer is not kept and is asked for again later.
 	const computerListings = createModelListings(async (providerId, signal) => {
 		const found = findDetected(detected, providerId as ProviderId)
@@ -4809,6 +4819,21 @@ export async function createAgentSession(
 	// Models this account could not use (not found, not allowed): never picked again in this session.
 	const refusedComputerModels: SideModelTarget[] = []
 	let turnComputerChoice: ComputerModelChoice = { kind: 'same' }
+	let turnComputerDecision: DecisionConfig | undefined
+	const chatPlan = findDetected(detected, 'codex')
+	const screenDecision = () => {
+		if (turnComputerDecision?.provider !== 'subscription') return connectedDecision
+		return maybeCreateDecisionModel(turnComputerDecision, process.env, {
+			sessionId: decisionSession,
+			screenTask: options.decision ? {} : { expectedAccount: chatPlan?.codex?.accountId },
+		})
+	}
+	const readComputerSettings = () => ({
+		setting: options.readComputerModel?.(),
+		fastModel: options.readComputerFastModel?.(),
+		reasoningModel: options.readComputerReasoningModel?.(),
+	})
+	let turnComputerSettings: Partial<ReturnType<typeof readComputerSettings>> = {}
 	const computerActive = (override?: SideModelTarget): SideModelTarget =>
 		override ?? {
 			providerId: turnRouteTarget?.provider ?? primary.id,
@@ -4817,7 +4842,10 @@ export async function createAgentSession(
 	const computerModelInput = (override?: SideModelTarget) => {
 		const active = computerActive(override)
 		return {
-			setting: options.readComputerModel?.(),
+			...turnComputerSettings,
+			decisionAvailable: turnComputerDecision !== undefined,
+			readsImages: (target: SideModelTarget) =>
+				!textOnlyModels.has(target.providerId, target.model),
 			active,
 			isKnownProvider: (id: string) => findDetected(detected, id as ProviderId) != null,
 			...(computerListings.get(active.providerId)
@@ -4832,8 +4860,8 @@ export async function createAgentSession(
 		active: SideModelTarget,
 		signal?: AbortSignal,
 	): Promise<void> => {
-		const word = options.readComputerModel?.()?.trim()
-		if (word === 'same') return
+		const word = turnComputerSettings.setting?.trim()
+		if (word === 'same' || (turnComputerDecision && turnComputerSettings.fastModel)) return
 		if (fastModelIds(active.providerId).length > 0 && active.providerId !== 'openrouter') return
 		await computerListings.prime(active.providerId, signal)
 	}
@@ -4855,8 +4883,20 @@ export async function createAgentSession(
 		turnComputerOffered &&
 		computerTaskMounted &&
 		computerUseTool !== undefined &&
-		turnComputerChoice.kind === 'other'
-	const crossProviderDisclosure = createCrossProviderDisclosure({ ask: () => elicitationHost.ask })
+		turnComputerChoice.kind !== 'same'
+	const crossProviderDisclosure = createCrossProviderDisclosure({
+		ask: () => elicitationHost.ask,
+	})
+	const allowedComputerOperator = async (target: SideModelTarget, signal?: AbortSignal) => {
+		const active = computerActive()
+		if (findDetected(detected, target.providerId as ProviderId) == null) return undefined
+		if (
+			target.providerId !== active.providerId &&
+			!(await crossProviderDisclosure.allowed(target, signal))
+		)
+			return { provider: active.providerId, model: active.model }
+		return { provider: target.providerId, model: target.model }
+	}
 	const fastModelOffer = createFastModelOffer({
 		ask: () => elicitationHost.ask,
 		enabled: () => options.readSuggestFastModel?.() !== false,
@@ -6013,26 +6053,25 @@ export async function createAgentSession(
 			...(computerUseLive !== undefined
 				? {
 						computerOperator: {
-							model: async (signal?: AbortSignal) => {
+							model: async (signal, task) => {
 								const choice = turnComputerChoice
 								if (!turnComputerOffered || computerUseTool === undefined) return undefined
 								const active = computerActive()
-								// Mid-turn, a model this account could not use has been given up: the conversation's own runs the steps.
-								if (choice.kind !== 'other')
-									return { provider: active.providerId, model: active.model }
-								const target = choice.target
-								if (findDetected(detected, target.providerId as ProviderId) == null)
-									return undefined
-								// Screenshots going to another provider than the conversation's are said before the first
-								// step, whichever way the setting was made; a "no", or nobody to ask, keeps them here.
-								if (
-									target.providerId !== active.providerId &&
-									!(await crossProviderDisclosure.allowed(target, signal))
-								)
-									return { provider: active.providerId, model: active.model }
-								return { provider: target.providerId, model: target.model }
+								const target =
+									choice.kind === 'decision'
+										? await chooseScreenOperator(
+												choice,
+												task,
+												screenDecision(),
+												turnComputerDecision?.provider,
+												signal,
+											)
+										: choice.kind === 'other'
+											? choice.target
+											: active
+								return allowedComputerOperator(target, signal)
 							},
-							onUnusable: async (selection: { provider: string; model: string }) => {
+							onUnusable: async (selection, _failure, signal) => {
 								const active = computerActive()
 								// The conversation's own model refused: nothing else is left, and no fast model is to blame.
 								if (selection.provider === active.providerId && selection.model === active.model)
@@ -6041,11 +6080,23 @@ export async function createAgentSession(
 									providerId: selection.provider,
 									model: selection.model,
 								})
+								// A refused fast model can step up. A refused reasoning model
+								// must never downgrade a hard task to the fast one.
+								const previous = turnComputerChoice
 								turnComputerChoice = resolveComputerModel(computerModelInput())
 								const next =
-									turnComputerChoice.kind === 'other' ? turnComputerChoice.target : undefined
-								if (next && findDetected(detected, next.providerId as ProviderId) != null)
-									return { next: { provider: next.providerId, model: next.model } }
+									previous.kind === 'decision'
+										? previous.fast.providerId === selection.provider &&
+											previous.fast.model === selection.model
+											? previous.reasoning
+											: undefined
+										: turnComputerChoice.kind === 'other'
+											? turnComputerChoice.target
+											: undefined
+								if (next) {
+									const permitted = await allowedComputerOperator(next, signal)
+									if (permitted) return { next: permitted }
+								}
 								return {
 									next: { provider: active.providerId, model: active.model },
 									notice: fastModelUnusableNotice(
@@ -9153,6 +9204,24 @@ export async function createAgentSession(
 								model: autoRoute?.model ?? model,
 							}
 							turnComputerOffered = computerToolsOffered(opts?.onlyTools)
+							turnComputerSettings = readComputerSettings()
+							turnComputerDecision = computerDecisionConfig({
+								configured: options.decision,
+								setting: turnComputerSettings.setting,
+								activeProvider: turnActive.providerId,
+								disabled: process.env.NAMZU_NO_DECISION === '1',
+								plan: chatPlan,
+								declined: () =>
+									[readOffer(), readComputerUseOffer()].some(
+										(record) =>
+											!shouldOfferDecisionSetup({
+												record,
+												setting: 'absent',
+												env: process.env,
+												now: Date.now(),
+											}),
+									),
+							})
 							await primeComputerListing(turnActive, signal).catch(() => undefined)
 							turnComputerChoice = resolveComputerModel(computerModelInput(turnActive))
 						} else turnComputerChoice = { kind: 'same' }

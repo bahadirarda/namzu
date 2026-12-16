@@ -459,6 +459,8 @@ export type HostCapabilityOptions = Pick<
 	| 'readComputerUseTimings'
 	| 'readComputerSmallScreenshots'
 	| 'readComputerModel'
+	| 'readComputerFastModel'
+	| 'readComputerReasoningModel'
 	| 'readSuggestFastModel'
 	| 'readComputerUseOfferLocalDecision'
 	| 'readComputerScreenSignal'
@@ -505,6 +507,8 @@ export function capabilityOptionsFromConfig(
 		readComputerScreenSignal: () => read().computerUse?.screenSignal !== false,
 		readComputerSmallScreenshots: () => read().computerUse?.smallScreenshots !== false,
 		readComputerModel: () => read().computerUse?.model,
+		readComputerFastModel: () => read().computerUse?.fastModel,
+		readComputerReasoningModel: () => read().computerUse?.reasoningModel,
 		readSuggestFastModel: () => read().computerUse?.suggestFastModel !== false,
 		readComputerUseOfferLocalDecision: () => read().computerUse?.offerLocalDecision !== false,
 		readComputerTrail: () => read().computerUse?.trail ?? 'text',

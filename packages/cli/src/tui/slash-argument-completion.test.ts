@@ -22,6 +22,14 @@ describe('registered slash argument specs', () => {
 	})
 
 	it('completes keywords and uses live model, server, and effort choices', () => {
+		expect(choices('/config computerUse.model ')).toEqual([
+			'decision',
+			'auto',
+			'same',
+			'unset',
+			'reset',
+		])
+		expect(choices('/config computerUse.fastModel d')).toEqual([])
 		expect(choices('/mcp ')).toEqual([
 			'tools',
 			'details',

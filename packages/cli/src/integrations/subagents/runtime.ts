@@ -24,6 +24,7 @@ import { existsSync } from 'node:fs'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { modelUnusable } from '../computer-use/operator.js'
+import type { ScreenTask } from '../computer-use/task-routing.js'
 import type { readWorkStatus } from '../outstanding/status.js'
 import { plainChildFailure } from './failure-words.js'
 import { FORK_SUBAGENT, forkDirective, forkSeed, isForkConversation } from './fork.js'
@@ -659,7 +660,10 @@ export interface SubagentRuntimeOptions {
 /** What the host gives the runtime for the screen operator (see `SubagentRuntimeOptions.computerOperator`). */
 export interface ComputerOperatorHost {
 	/** The model the screen steps run on now, or `undefined` when the operator cannot run (the task is refused). */
-	readonly model: (signal?: AbortSignal) => Promise<DelegatedModel | undefined>
+	readonly model: (
+		signal: AbortSignal | undefined,
+		task: ScreenTask,
+	) => Promise<DelegatedModel | undefined>
 	/**
 	 * The model could not be used by this account (not found, not signed in, not allowed). The host
 	 * remembers it for the session and answers with the model to try next (another of the provider's
@@ -668,6 +672,7 @@ export interface ComputerOperatorHost {
 	readonly onUnusable?: (
 		selection: DelegatedModel,
 		failure: string,
+		signal?: AbortSignal,
 	) => Promise<{ readonly next?: DelegatedModel; readonly notice?: string }>
 	/** The operator's whole roster: the computer tools and nothing else. */
 	readonly tools: () => readonly Toolset[]
@@ -2816,8 +2821,13 @@ export async function createSubagentRuntime(
 					const host = opts.computerOperator
 					if (!host)
 						return { success: false, output: '', error: 'Screen tasks are not available here.' }
-					const call = input as { goal: string; done_when: string; description?: string }
-					let selection = await host.model(context.abortSignal)
+					const call = input as ScreenTask & { description?: string }
+					context.abortSignal.throwIfAborted()
+					let selection = await host.model(context.abortSignal, {
+						goal: call.goal,
+						done_when: call.done_when,
+					})
+					context.abortSignal.throwIfAborted()
 					if (!selection)
 						return {
 							success: false,
@@ -2852,7 +2862,8 @@ export async function createSubagentRuntime(
 						const nextModel = async (unusable: string): Promise<DelegatedModel | undefined> => {
 							if (!host.onUnusable) return undefined
 							warmOperator = undefined
-							const verdict = await host.onUnusable(current, unusable)
+							const verdict = await host.onUnusable(current, unusable, context.abortSignal)
+							context.abortSignal.throwIfAborted()
 							const next = verdict.next
 							if (!next || tried.has(`${next.provider}/${next.model}`)) return undefined
 							notice = verdict.notice ?? notice

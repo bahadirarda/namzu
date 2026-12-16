@@ -1025,7 +1025,10 @@ const scheduleLookup: SlashArgumentSpec = {
 const toggleSettings = ['triggers', 'motion', 'recap', 'tips', 'showTurnDuration']
 const configBranches: Readonly<Record<string, SlashArgumentSpec>> = {
 	...Object.fromEntries(
-		SETTING_DESCRIPTORS.map(({ path }) => [path, { choices: ['unset', 'reset'] }]),
+		SETTING_DESCRIPTORS.map(({ path, control }) => {
+			const presets = control.kind === 'model' ? control.presets?.map((item) => item.value) : []
+			return [path, { choices: [...(presets ?? []), 'unset', 'reset'] }]
+		}),
 	),
 	...Object.fromEntries(toggleSettings.map((name) => [name, onOffList])),
 	limits: {
