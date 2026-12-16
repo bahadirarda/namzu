@@ -27,12 +27,15 @@ import type { DetectedProvider, Preferences } from '../integrations/providers/in
 import { ensureRegistered } from '../integrations/providers/register.js'
 import { PROVIDER_REGISTRY } from '../integrations/providers/registry.js'
 import { openSessions, startConversation } from '../integrations/sessions/store.js'
-import type {
-	AgentEvent,
-	AgentSession,
-	AgentSessionOptions,
-	PermissionFn,
-	SendOptions,
+import {
+	type AgentEvent,
+	type AgentSession,
+	type AgentSessionOptions,
+	type PermissionFn,
+	type SendOptions,
+	// Imported statically: the first load of the TUI module graph takes seconds, and
+	// a dynamic import inside the first test billed that load to its timeout.
+	createAgentSession,
 } from '../tui/agent.js'
 import { appendMemoryWithStatus } from './store.js'
 
@@ -117,7 +120,6 @@ async function makeSession(
 		projectId: state.projectId,
 		tenantId: state.tenantId,
 	}
-	const { createAgentSession } = await import('../tui/agent.js')
 	const session = await createAgentSession(prefs, detected, {
 		cwd: directory,
 		stateRoot: appHome,
