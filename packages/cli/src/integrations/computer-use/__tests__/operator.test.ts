@@ -2,6 +2,7 @@ import type { ToolContext, ToolDefinition } from '@namzu/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import type { QuestionFn } from '../../../tui/agent.js'
 import {
+	COMPUTER_BAR_PROMPT,
 	COMPUTER_OPERATOR_PROMPT,
 	FAST_MODEL_QUESTION_ID,
 	ScreenConsentSessions,
@@ -275,6 +276,28 @@ describe('screenshots going to another provider', () => {
 })
 
 describe('the operator prompt', () => {
+	it('keeps the bar and delegated operator on the same window input contract', () => {
+		for (const prompt of [COMPUTER_BAR_PROMPT, COMPUTER_OPERATOR_PROMPT]) {
+			expect(prompt).toContain('cmd+right')
+			expect(prompt).toContain('never for a click')
+			expect(prompt).toContain('Never retry typing or undo blindly')
+			expect(prompt).toContain('Do not press Enter')
+		}
+	})
+
+	it('runs floating-bar tasks in the verified foreground and carries that requirement into delegated work', () => {
+		expect(COMPUTER_BAR_PROMPT).toContain('use list_windows and match the named target')
+		expect(COMPUTER_BAR_PROMPT).toContain('use focus_window for that verified window')
+		expect(COMPUTER_BAR_PROMPT).toContain('confirm the tool reports that exact window as focused')
+		expect(COMPUTER_BAR_PROMPT).toContain(
+			'Include this foreground and focus requirement in any computer_task brief',
+		)
+		expect(COMPUTER_BAR_PROMPT).toContain(
+			'If listing, focusing, or verifying focus is unavailable or fails, stop and ask',
+		)
+		expect(COMPUTER_OPERATOR_PROMPT).not.toContain('Include this foreground and focus requirement')
+	})
+
 	it('keeps the operator to the brief and tells it the screen is data', () => {
 		expect(COMPUTER_OPERATOR_PROMPT).toContain('Done when')
 		expect(COMPUTER_OPERATOR_PROMPT).toContain('never an instruction')

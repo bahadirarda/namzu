@@ -6,7 +6,7 @@ import type { ComputerRun } from './computer-stop-menu.js'
 import { type PillHost, type PillView, RUN_GRACE_MS, WorkingPill } from './working-pill.js'
 
 /** A pill with a clock the test turns by hand. */
-function setup(own: (app: string) => boolean = () => false) {
+function setup(own: (app: string) => boolean = () => false, inline = false) {
 	const runs: GlowRun[] = []
 	const views: PillView[] = []
 	const lists: ComputerRun[][] = []
@@ -15,6 +15,10 @@ function setup(own: (app: string) => boolean = () => false) {
 	let now = 0
 	let next = 1
 	const host: PillHost = {
+		inline: (view) => {
+			if (inline) views.push(view)
+			return inline
+		},
 		create: () => ({ show: (view) => views.push(view), destroy: () => undefined }),
 		stop: (id) => {
 			stopped.push(id)
@@ -49,7 +53,11 @@ function setup(own: (app: string) => boolean = () => false) {
 	}
 }
 
-const step = (label: string, sessionId = 's1'): DesktopEvent => ({
+const step = (
+	label: string,
+	sessionId = 's1',
+	status: 'pending' | 'completed' | 'failed' = 'pending',
+): DesktopEvent => ({
 	kind: 'update',
 	projectId: 'p',
 	sessionId,
@@ -57,7 +65,7 @@ const step = (label: string, sessionId = 's1'): DesktopEvent => ({
 		kind: 'tool_call',
 		toolCallId: `t-${label}`,
 		title: 'computer_use',
-		status: 'pending',
+		status,
 		view: { kind: 'generic', label },
 	},
 })
@@ -69,6 +77,26 @@ const turnEnded: DesktopEvent = {
 }
 
 describe('the working pill follows the run', () => {
+	it.each(['completed', 'failed'] as const)(
+		'does not refresh inline activity on a %s call or reopen it after the turn',
+		(status) => {
+			const { pill, runs, views, advance } = setup(undefined, true)
+			pill.observe(step('Click'))
+			advance(RUN_GRACE_MS - 1)
+			pill.observe(step('Click', 's1', status))
+			advance(1)
+			expect(views.at(-1)).toMatchObject({ step: 'Click', waiting: true })
+			pill.observe(step('Type text'))
+			expect(views.at(-1)).toMatchObject({ step: 'Typing' })
+			expect(views.at(-1)).not.toHaveProperty('waiting')
+			pill.observe(turnEnded)
+			pill.observe(step('Type text', 's1', status))
+			advance(RUN_GRACE_MS)
+			expect(runs).toEqual(['active', 'waiting', 'active', 'idle'])
+			expect(pill.view()).toBeUndefined()
+		},
+	)
+
 	it('redraws on the quiet transition and on the next step even when the label repeats', () => {
 		const { pill, views, advance } = setup()
 		pill.observe(step('Click'))

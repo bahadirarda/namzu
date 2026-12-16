@@ -20,6 +20,7 @@ import type { A11ySeq, A11yWindow } from '../a11y/interface.js'
 import { A11yError } from '../a11y/interface.js'
 import { cgWindowId } from '../a11y/macos.js'
 import type { MacA11yHost, MacControlAction, MacNode, MacTree } from '../a11y/macos.js'
+import { currentCallSignal } from '../util/call-scope.js'
 import { decodePngSize } from './png.js'
 
 /** A window with more shown controls than this is returned as an outline. */
@@ -66,8 +67,31 @@ interface CaptureFrame {
 	readonly height: number
 }
 
+/** Global screen points sent to macOS. Window clicks need not move the person's cursor. */
+export interface MacPointer {
+	readonly kind: 'move' | 'click' | 'drag' | 'scroll' | 'control'
+	readonly x: number
+	readonly y: number
+}
+
+/** Report only the location already sent. Never await the overlay or fail a step on its errors. */
+export function reportPointer(
+	listener: ((point: MacPointer) => void) | undefined,
+	kind: MacPointer['kind'],
+	{ x, y }: { readonly x: number; readonly y: number },
+): void {
+	if (!listener || currentCallSignal()?.aborted || !Number.isFinite(x) || !Number.isFinite(y))
+		return
+	try {
+		void Promise.resolve(listener({ kind, x, y })).catch(() => undefined)
+	} catch {
+		// The input is already delivered even if the display cannot show it.
+	}
+}
+
 export interface MacAxSurfaceOptions {
 	readonly host: MacA11yHost
+	readonly onPointer?: (point: MacPointer) => void
 	/** Captured pixels per point of the main display; the adapter binds its own after construction. */
 	readonly scale: () => Promise<number>
 	/** A key combination as a virtual key code and modifier names; throws on one it cannot press. */
@@ -259,12 +283,14 @@ export class MacAxSurface {
 					...(action.button === 'right' ? { button: 'right' as const } : {}),
 					...(action.count ? { count: action.count } : {}),
 				})
+				reportPointer(this.options.onPointer, 'click', at)
 				return unverified()
 			}
 			case 'mouse_drag': {
 				const from = await this.pointOf(frame, action.from.x, action.from.y)
 				const to = await this.pointOf(frame, action.to.x, action.to.y)
 				await this.host.click({ windowId, ...from, to })
+				reportPointer(this.options.onPointer, 'drag', to)
 				return unverified()
 			}
 			case 'scroll': {
@@ -275,6 +301,7 @@ export class MacAxSurface {
 					amount: action.amount,
 					at,
 				})
+				reportPointer(this.options.onPointer, 'scroll', at)
 				return unverified()
 			}
 			case 'type_text': {
@@ -322,7 +349,9 @@ export class MacAxSurface {
 		amount: number,
 	): Promise<void> {
 		const scale = await this.scaleOf()
-		await this.host.scroll({ direction, amount, at: { x: at.x / scale, y: at.y / scale } })
+		const point = { x: at.x / scale, y: at.y / scale }
+		await this.host.scroll({ direction, amount, at: point })
+		reportPointer(this.options.onPointer, 'scroll', point)
 	}
 
 	// --- accessibility tree -------------------------------------------------

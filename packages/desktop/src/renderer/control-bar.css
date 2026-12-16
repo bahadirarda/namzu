@@ -174,12 +174,6 @@
 	user-select: text;
 	white-space: pre-wrap;
 }
-.control-reply[data-folded="true"] {
-	display: -webkit-box;
-	-webkit-line-clamp: 3;
-	-webkit-box-orient: vertical;
-	overflow: hidden;
-}
 .control-choices,
 .control-link {
 	display: flex;
@@ -255,6 +249,20 @@
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+	.control-status[data-working="true"] span {
+		background: linear-gradient(90deg, #dedee1 35%, #fff 50%, #dedee1 65%) 100% 0 / 250% 100%;
+		background-clip: text;
+		-webkit-background-clip: text;
+		color: transparent;
+		animation: control-working 3s ease-in-out infinite;
+	}
+}
+@keyframes control-working {
+	to {
+		background-position: 0 0;
+	}
+}
 .control-bar[data-busy="true"] .control-action {
 	width: 24px;
 	height: 24px;
@@ -271,21 +279,28 @@
 	background: #37485a;
 	color: #b3e0ff;
 }
-.control-note:has(.control-reply) {
-	background: white;
-	color: #161616;
-	border-radius: var(--radius-panel);
+.control-note.control-reply {
+	margin-top: 26px;
 	width: fit-content;
-	padding: 9px 15px;
-	font-size: var(--text-interface);
-	box-shadow: var(--shadow-1);
+	max-width: min(100%, 36ch);
+	padding: 8px 14px;
+	border: 0;
+	border-radius: var(--radius-panel);
+	background: #fff;
+	color: #161616;
+	font-size: var(--text-reading);
+	font-weight: var(--weight-text);
+	line-height: var(--leading-reading);
+	white-space: pre-wrap;
+	user-select: text;
+	box-shadow: none;
 }
-.control-note:has(.control-reply) .control-link {
-	color: #404040;
+.control-note.control-reply:empty {
+	display: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-	.control-mark {
-		animation: bar-appear 170ms ease-out, bar-breathe 2.4s 170ms ease-in-out infinite;
+	.control-mark[data-working="true"] .control-mark-shape {
+		animation: bar-morph 4s ease-in-out infinite;
 	}
 	.control-note {
 		animation: bar-appear 140ms ease-out;
@@ -296,9 +311,11 @@
 			transform: translateY(-3px) scale(0.94);
 		}
 	}
-	@keyframes bar-breathe {
+	@keyframes bar-morph {
 		50% {
-			transform: scale(0.96);
+			d: path(
+				"M32 4 C39 3 43 7 46 12 C54 12 59 18 56 26 C55 29 56 31 58 35 C60 43 54 50 45 52 C42 58 37 60 32 60 C25 61 21 57 18 51 C10 51 4 44 7 35 C8 31 9 29 8 25 C6 17 11 11 20 12 C23 7 27 4 32 4 Z"
+			);
 		}
 	}
 }

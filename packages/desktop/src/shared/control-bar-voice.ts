@@ -1,7 +1,7 @@
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
 	planVoiceStart?(offer: string, confirmed: true, language?: string): Promise<string>
-	onPlanProgress?(listener: () => void): () => void
+	onPlanProgress?(listener: (final?: boolean) => void): () => void
 	voiceStart(continuous?: boolean): Promise<void>
 	voiceAudio(samples: Float32Array): Promise<void>
 	voiceStop(): Promise<string>

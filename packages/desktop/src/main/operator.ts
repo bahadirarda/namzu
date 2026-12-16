@@ -41,9 +41,11 @@ import {
 	ACTIVITY_NOTIFICATION,
 	COMPUTER_BACKEND_NOTIFICATION,
 	COMPUTER_FRAME_NOTIFICATION,
+	COMPUTER_POINTER_NOTIFICATION,
 	COMPUTER_STEP_NOTIFICATION,
 	readComputerBackend,
 	readComputerFrame,
+	readComputerPointer,
 	readComputerStep,
 } from '../shared/computer-protocol.js'
 import {
@@ -11679,6 +11681,11 @@ export class Operator {
 					sessionId: session.view.id,
 					backend: { ...on, sessionId: session.view.id },
 				})
+		} else if (frame.method === COMPUTER_POINTER_NOTIFICATION) {
+			const pointer = readComputerPointer(frame.params)
+			const session = pointer && this.runtimeSession(project, pointer.sessionId)
+			if (pointer && session?.running && this.isComputerSession(session.view.id))
+				this.emit({ kind: 'computer-pointer', sessionId: session.view.id, point: pointer.point })
 		} else if (frame.method === COMPUTER_STEP_NOTIFICATION) {
 			// One step in words. One that does not read, or names a conversation this connection does
 			// not own, is dropped.

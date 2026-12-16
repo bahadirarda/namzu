@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { ScreenReplies, screenReply } from './screen-replies.js'
-import { replyPage, replyPlacement } from './screen-reply-window.js'
+import { actionReplyPlacement, replyPage, replyPlacement } from './screen-reply-window.js'
 
 vi.mock('electron', () => ({}))
 
@@ -106,6 +106,20 @@ describe('screen task replies', () => {
 
 describe('screen note layout', () => {
 	const area = { x: -1620, y: 24, width: 1620, height: 1000 }
+	it('anchors short replies above or below the action, clear of the target and floating controls', () => {
+		const bar = { x: -1020, y: 24, width: 460, height: 78 }
+		expect(actionReplyPlacement(area, { x: -1600, y: 110 }, bar)).toMatchObject({
+			below: true,
+			left: false,
+		})
+		expect(actionReplyPlacement(area, { x: -40, y: 990 }, bar)).toMatchObject({
+			below: false,
+			left: true,
+		})
+		expect(actionReplyPlacement(area, { x: -1040, y: 40 }, bar)).toBeUndefined()
+		expect(actionReplyPlacement(area, { x: 220, y: 600 }, bar)).toBeUndefined()
+	})
+
 	it('switches sides without covering the pointer and stays inside a secondary display', () => {
 		expect(replyPlacement(area, { x: -8, y: 25 })).toEqual({
 			left: true,

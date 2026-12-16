@@ -8,10 +8,15 @@ export function panelTools(text: string): readonly string[] {
 		.toLowerCase()
 		.replace(/[^\p{L}\p{N}]+/gu, ' ')
 		.trim()
-	const padded = ` ${words} `
+	// A constraint on submitting a draft does not negate the request to type it.
+	const bounded = words.replace(
+		/\b(?:do not|don t|dont|without|never) (?:send(?:ing)?|submit(?:ting)?|press(?:ing)? enter|hit(?:ting)? enter)\b|\b(?:gönderme|göndermeden|enter a basma)\b/gu,
+		' ',
+	)
+	const padded = ` ${bounded} `
 	if (
 		!words ||
-		/ (?:nasıl|neden|niye|demedim|istemedim|istemiyorum|istemedik|demiyorum|dedim|demek|uygulama mı|konuşalım|sohbet|bakma|sormadım|dokunma|kullanma|tıklama|açma|yapma|kapatma|çalışma|sanma|örnek|varsay|how|why|don t|dont|not|never|without|chat|cant|can t|example|mean|explain) /u.test(
+		/ (?:nasıl|neden|niye|demedim|istemedim|istemiyorum|istemedik|demiyorum|yazma|yazmayın|yazmayalım|yazmanı istemiyorum|dedim|demek|uygulama mı|konuşalım|sadece sohbet|sohbet edelim|bakma|sormadım|dokunma|kullanma|tıklama|açma|yapma|kapatma|çalışma|sanma|örnek|varsay|how|why|don t|dont|not|never|without|just chat|cant|can t|example|mean|explain) /u.test(
 			padded,
 		)
 	)
@@ -22,28 +27,45 @@ export function panelTools(text: string): readonly string[] {
 		/ (?:ekran\p{L}*|bilgisayar\p{L}*|pencere\p{L}*|tarayıcı\p{L}*|sekme\p{L}*|düğme\p{L}*|buton\p{L}*|menü\p{L}*|hesap makine\p{L}*|uygulama\p{L}*|calculator|screen|desktop|computer|window|app|button|browser|tab|menu) /u.test(
 			padded,
 		)
+	// Draft entry needs an actual destination. “Write me a greeting” is conversation.
+	const editor =
+		/ (?:buraya|şuraya|oraya|şu an codex e|şu anki yazı\p{L}*|metin düzenleyici\p{L}*|textedit\p{L}*|notlar[ae]?|belge\p{L}*|imlec\p{L}*|imleç\p{L}*|codex e|(?:mesaj|giriş|metin|yazı|arama|sohbet) (?:alan|kutu|çubu)\p{L}*|terminal\p{L}*|here|there|input|editor|document|text field|text box|textbox|chat box|message box|search bar|focused field|draft) /u.test(
+			padded,
+		)
+	const typing =
+		/ (?:yaz|yazar mısın|yazabilir misin|ekle|ekler misin|ekleyebilir misin|tuşla|tuşlar mısın|yapıştır|type|enter|insert|append|paste) /u.test(
+			padded,
+		)
+	const pointer = / (?:fare\p{L}*|imleç\p{L}*|imlec\p{L}*|mouse|pointer|cursor) /u.test(padded)
+	if (
+		(typing && (editor || target)) ||
+		(pointer && / (?:götür|taşı|hareket ettir|oynat|move|hover) /u.test(padded))
+	)
+		return ['computer_use', 'computer_task']
 	const action =
-		/ (?:tıkla|tıklayabilir|bas|kaydır|sürükle|yapıştır|seç|aç|kapat|açar|açabilir|kapatabilir|açıver|click|scroll|drag|paste|launch|open|close|press|select) /u.test(
+		/ (?:tıkla|tıklar mısın|tıklayabilir|bas|kaydır|sürükle|yapıştır|seç|aç|kapat|açar|açabilir|kapatabilir|açıver|click|scroll|drag|paste|launch|open|close|press|select) /u.test(
 			padded,
 		)
 	if (
 		(action &&
 			words.includes(' ') &&
 			(target ||
+				editor ||
+				pointer ||
 				/^(?:(?:can|could|would) you |please )?(?:open|close|launch|click|press|paste|drag|scroll|select) (?!source |ai |a discussion|my mind)/u.test(
 					words,
 				) ||
 				/ (?:aç|kapat|tıkla|sürükle|seç|yapıştır|bas|kaydır)(?: lütfen)?$/u.test(words) ||
 				/ (?:açar|açabilir|kapatabilir|tıklayabilir) misin/u.test(words))) ||
 		(target &&
-			/ (?:kullan|kullanarak|hesapla|hesap la|hesaplar|hesaplayabilir|yaz|yap|use|using|calculate|type|enter) /u.test(
+			/ (?:kullan|kullanarak|hesapla|hesap la|hesaplar|hesaplayabilir|yap|use|using|calculate) /u.test(
 				padded,
 			))
 	)
 		return ['computer_use', 'computer_task']
 	if (
 		(target &&
-			/ (?:bak|bakar|bakabilir|incele|kontrol et|oku|okur|göster|görüyorsun|görünüyor|var|yazıyor|look|describe|read|inspect|see|what|check|show) /u.test(
+			/ (?:bak|bakar|bakabilir|incele|kontrol et|oku|okur|göster|görüyorsun|görüyor musun|görebiliyor musun|görünüyor|var|yazıyor|look|describe|read|inspect|see|what|check|show) /u.test(
 				padded,
 			)) ||
 		/^(?:inspect|look at|read my|ekranı incele) /u.test(words)

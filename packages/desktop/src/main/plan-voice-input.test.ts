@@ -52,3 +52,38 @@ it('requires review of unexpected script for Turkish without restricting multili
 		expect(finish).toHaveBeenLastCalledWith('İşlemi 137 × 29 yap', false)
 	}
 })
+
+it('settles empty user finals without forwarding audio text or creating an action', () => {
+	const progress = vi.fn()
+	const finish = vi.fn()
+	const input = new PlanVoiceInput(progress, finish)
+	input.receive(delta, { role: 'user', delta: ' ' })
+	input.receive(done, { role: 'assistant', text: '' })
+	expect(progress).not.toHaveBeenCalled()
+	input.noteTask(true)
+	input.receive(delta, { role: 'user', delta: 'test' })
+	input.receive(done, { role: 'user', text: '   ' })
+	expect(progress.mock.calls).toEqual([[], [true]])
+	expect(finish).not.toHaveBeenCalled()
+	input.noteTask(false)
+	input.receive(done, { role: 'user', text: 'test' })
+	expect(finish).toHaveBeenCalledExactlyOnceWith('test', false)
+})
+
+it('allows an identical final-only request after idle but blocks an immediate replay', () => {
+	vi.useFakeTimers()
+	try {
+		const finish = vi.fn()
+		const input = new PlanVoiceInput(vi.fn(), finish)
+		const speech = { role: 'user', text: 'Sonraki sayfa' }
+		input.receive(done, speech)
+		vi.advanceTimersByTime(900)
+		input.receive(done, speech)
+		expect(finish).toHaveBeenLastCalledWith(speech.text, true)
+		vi.advanceTimersByTime(5000)
+		input.receive(done, speech)
+		expect(finish).toHaveBeenLastCalledWith(speech.text, false)
+	} finally {
+		vi.useRealTimers()
+	}
+})

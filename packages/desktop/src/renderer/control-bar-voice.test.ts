@@ -41,7 +41,7 @@ function setup(continuous = false) {
 	const unsubscribe = vi.fn()
 	const api = {
 		planVoiceStart: vi.fn(async () => 'answer'),
-		onPlanProgress: vi.fn((_listener: () => void) => vi.fn()),
+		onPlanProgress: vi.fn((_listener: (final?: boolean) => void) => vi.fn()),
 		voiceStart: vi.fn(async () => {}),
 		voiceAudio: vi.fn(async (_samples: Float32Array) => {}),
 		voiceStop: vi.fn(async () => ' pencereyi aç '),
@@ -228,6 +228,8 @@ it('uses host transcript progress only for the active remote peer and drops late
 		await voice.toggle(true)
 		preview?.()
 		expect(progress).toHaveBeenCalledExactlyOnceWith(false)
+		preview?.(true)
+		expect(progress).toHaveBeenLastCalledWith(true)
 		expect(callbacks.onTranscript).not.toHaveBeenCalled()
 		final?.('merhaba', 7)
 		expect(progress).toHaveBeenLastCalledWith(true)
@@ -235,7 +237,7 @@ it('uses host transcript progress only for the active remote peer and drops late
 		voice.cancel()
 		preview?.()
 		final?.('late', 8)
-		expect(progress).toHaveBeenCalledTimes(2)
+		expect(progress).toHaveBeenCalledTimes(3)
 		expect(callbacks.onTranscript).toHaveBeenCalledOnce()
 		disconnect()
 	} finally {

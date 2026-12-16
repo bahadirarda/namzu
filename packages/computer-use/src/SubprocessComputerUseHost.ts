@@ -26,6 +26,7 @@ import {
 	createWindowsA11yHost,
 } from './a11y/index.js'
 import { a11yDisabledByEnv } from './a11y/windows.js'
+import type { MacPointer } from './adapters/darwin-ax.js'
 import { raiseX11Window } from './adapters/linux-atspi/raise.js'
 import { AtspiSurface, atspiAvailable } from './adapters/linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './adapters/types.js'
@@ -140,6 +141,8 @@ export interface SubprocessComputerUseHostOptions {
 	 * affected.
 	 */
 	readonly screenSignal?: boolean | (() => boolean)
+	/** macOS only. The delivered target in global screen points, while the screen signal is enabled. */
+	readonly onPointer?: (point: MacPointer) => void
 	/**
 	 * Told when a run begins (the first computer call of a turn), when it waits for the model between
 	 * steps, and when it ends. The one source the pill, the terminal row and the Escape hint read.
@@ -220,6 +223,16 @@ export type SubprocessComputerUseHostWindowsOptions = Pick<
 	'backend' | 'cuaDriverPath' | 'cacheDir' | 'download' | 'onNotice'
 >
 
+function screenSignalEnabled(options: SubprocessComputerUseHostOptions): boolean {
+	const option = options.screenSignal
+	try {
+		if ((typeof option === 'function' ? option() : option) === false) return false
+	} catch {
+		// The screen signal defaults to on if the preference is unavailable.
+	}
+	return !screenSignalDisabledByEnv(options.env ?? process.env)
+}
+
 /**
  * Subprocess-backed ComputerUseHost. Delegates platform-specific work to
  * adapters that spawn system CLIs (`screencapture`, `osascript`, `xdotool`,
@@ -285,22 +298,12 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return this.adapter?.fallbackReason
 	}
 
-	private screenSignalOff(): boolean {
-		const option = this.options.screenSignal
-		try {
-			return (typeof option === 'function' ? option() : option) === false
-		} catch {
-			return false
-		}
-	}
-
 	/** The run's state to the glow and to whoever listens (the pill, the terminal row). */
 	private followRun(state: RunState, reason?: RunEndReason): void {
 		const signal = (
 			typeof this.options.presence === 'object' ? this.options.presence : this.presence
 		)?.screenSignal
-		const wanted =
-			!this.screenSignalOff() && !screenSignalDisabledByEnv(this.options.env ?? process.env)
+		const wanted = screenSignalEnabled(this.options)
 		try {
 			// A glow that is up comes down with the run even when the setting went off meanwhile.
 			if (state === 'idle') signal?.off()
@@ -1058,6 +1061,14 @@ async function loadAdapter(
 			return DarwinAdapter.create({
 				...(macHelper ? { ax: macHelper } : {}),
 				...(ladder ? { foreground: ladder } : {}),
+				...(options.onPointer
+					? {
+							onPointer: (point: MacPointer) => {
+								if (!ladder?.stopped && screenSignalEnabled(options))
+									return options.onPointer?.(point)
+							},
+						}
+					: {}),
 			})
 		}
 		case 'x11': {

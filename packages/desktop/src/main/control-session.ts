@@ -13,6 +13,15 @@ interface TaskHost {
 	answer(id: string, request: string, choice: 'allow' | 'once' | 'deny'): void
 }
 
+// The private session can be preparing a reply before any screen tool is in use.
+// Use known phases, never the prompt, a tool result or the host's diagnostic line.
+const activitySteps = {
+	'computer-start': 'Starting the computer helper',
+	'computer-paused': 'Paused for you',
+	preparing: 'Preparing…',
+	model: 'Thinking…',
+} satisfies Record<Extract<DesktopEvent, { kind: 'activity' }>['phase'], string>
+
 /** One panel owns a single private session. Opening the panel does not start a model. */
 export class ControlSession {
 	private current: ControlBarState = { running: false }
@@ -123,7 +132,12 @@ export class ControlSession {
 			return
 		}
 		if (!('sessionId' in event) || event.sessionId !== id) return
-		if (event.kind === 'permission-cleared') {
+		if (event.kind === 'activity') {
+			if (!this.current.running || this.current.approval || this.current.error) return
+			const step = activitySteps[event.phase]
+			if (step !== this.current.step)
+				this.paint({ running: true, step, paused: event.phase === 'computer-paused' })
+		} else if (event.kind === 'permission-cleared') {
 			this.paint({ ...this.current, approval: this.host.approval(id) })
 		} else if (event.kind === 'state') {
 			this.paint({

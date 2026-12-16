@@ -4,9 +4,23 @@ import {
 	MAX_COMPUTER_FRAMES,
 	MAX_COMPUTER_STEPS,
 	readComputerBackend,
+	readComputerPointer,
 	readComputerStep,
 } from './computer-protocol.js'
 import { applyEvent, emptyThread } from './projection.js'
+
+it('only accepts delivered pointer events with a session and finite desktop coordinates', () => {
+	const point = { kind: 'click', x: -251.5, y: 452 }
+	const wire = { sessionId: 's', ...point, text: 'private' }
+	expect(readComputerPointer(wire)).toEqual({ sessionId: 's', point })
+	for (const bad of [
+		{ sessionId: '' },
+		{ x: null },
+		{ y: Number.POSITIVE_INFINITY },
+		{ kind: 'unknown' },
+	])
+		expect(readComputerPointer({ ...wire, ...bad })).toBeUndefined()
+})
 
 const frame = (n: number): ComputerFrameView => ({
 	sessionId: 's',

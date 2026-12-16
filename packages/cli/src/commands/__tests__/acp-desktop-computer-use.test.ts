@@ -91,6 +91,7 @@ it('mounts the host computer for the desktop once computer use is turned on', as
 
 it('keeps only a fresh published computer session in memory and applies normal review', async () => {
 	const sessionId = generateSessionId()
+	const announce = vi.fn()
 	const state = await openSessions(cwd)
 	const saved = await startConversation(state)
 	const close = vi.fn(async () => {})
@@ -123,7 +124,7 @@ it('keeps only a fresh published computer session in memory and applies normal r
 			}),
 			createSession,
 		} as unknown as AcpRuntimeDependencies,
-		{ computerUse: true },
+		{ computerUse: true, announce },
 	)
 	const host = createDesktopHostExtensions(runtime, cwd, (id) =>
 		id === sessionId || id === saved ? cwd : undefined,
@@ -169,6 +170,12 @@ it('keeps only a fresh published computer session in memory and applies normal r
 			onlyTools: ['computer_use', 'computer_task'],
 		})
 		expect(built).not.toHaveProperty('conversationSessions')
+		const point = { x: -14, y: 101, kind: 'click' }
+		;(built as { onComputerPointer(point: unknown): void }).onComputerPointer({
+			...point,
+			text: 'private',
+		})
+		expect(announce).toHaveBeenCalledWith('namzu/session/computer-pointer', { sessionId, ...point })
 		expect(send).toHaveBeenCalledTimes(3)
 		expect(send.mock.calls.map(([, options]) => options)).toMatchObject([
 			{ permissionMode: 'prompt', onlyTools: ['computer_use', 'computer_task'] },

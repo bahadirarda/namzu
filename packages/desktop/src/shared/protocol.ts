@@ -15,6 +15,7 @@ import type {
 	ComputerAppsView,
 	ComputerBackendView,
 	ComputerFrameView,
+	ComputerPointer,
 	ComputerStepView,
 } from './computer-protocol.js'
 import type {
@@ -1212,6 +1213,8 @@ export type DesktopEvent = (
 	/** What the model saw after a computer action, small, with where a click landed. */
 	| { kind: 'computer-backend'; sessionId: string; backend: ComputerBackendView }
 	| { kind: 'computer-frame'; sessionId: string; frame: ComputerFrameView }
+	/** Transient, only for a live floating computer session. */
+	| { kind: 'computer-pointer'; sessionId: string; point: ComputerPointer }
 	/** One step the agent took on the screen, in words, for the "What I did" list. */
 	| { kind: 'computer-step'; sessionId: string; step: ComputerStepView }
 	/** The applications this conversation has allowed and the ones it has used. */

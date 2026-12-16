@@ -35,5 +35,6 @@ export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
  * fields of a step trail row beside `sessionId`. The app lists them under "What I did".
  */
 export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
+export const COMPUTER_POINTER_NOTIFICATION = 'namzu/session/computer-pointer'
 /** What the engine is waiting on between steps; the app shows it on the activity line. */
 export const ACTIVITY_NOTIFICATION = 'namzu/session/activity'

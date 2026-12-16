@@ -51,6 +51,33 @@ it('waits for a snapshot and replaces dictation with Stop while a task owns the 
 	expect(active).toMatch(/<textarea[^>]*disabled/)
 })
 
+it('marks only active work for the status shimmer', () => {
+	expect(render({ running: true, step: 'Opening app' })).toContain('data-working="true"')
+	expect(render({ running: true })).toContain('class="control-mark" data-working="true"')
+	expect(render({ running: true, paused: true })).toContain(
+		'class="control-mark" data-working="false"',
+	)
+	expect(render({ running: false })).not.toContain('data-working="true"')
+	expect(render({ running: false, result: 'Done.' })).not.toContain('data-working="true"')
+	expect(render({ running: true, error: 'Stopped.' })).not.toContain('data-working="true"')
+	expect(render({ running: true, paused: true })).not.toContain('data-working="true"')
+	expect(
+		render({ running: true, approval: { id: 'one', title: 'Allow?', once: true } }),
+	).not.toContain('data-working="true"')
+	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
+		phase: 'listening',
+		toggle: vi.fn(),
+		cancel: vi.fn(),
+	})
+	const workingWithMic = render({ running: true, continuous: true })
+	expect(workingWithMic).toContain('data-working="true"')
+	expect(workingWithMic).toContain('data-listening="false"')
+	const listening = render({ running: false, continuous: true })
+	expect(listening).toContain('data-listening="true"')
+	expect(listening).not.toContain('data-working="true"')
+	vi.restoreAllMocks()
+})
+
 it('renders only the approval choices offered by the host, with inert details and no default action', () => {
 	const api = bridge()
 	const approval = {
@@ -72,15 +99,19 @@ it('renders only the approval choices offered by the host, with inert details an
 	expect(api.answer).not.toHaveBeenCalled()
 })
 
-it('keeps short replies visible and offers expansion for long, multiline, plain text', () => {
-	expect(render({ running: false, result: 'All done.' })).toContain('All done.')
-	expect(render({ running: false, result: 'All done.' })).not.toContain('Show full reply')
-	for (const result of ['<img src=x>\n2\n3\n4', 'word '.repeat(40)]) {
-		const html = render({ running: false, result })
-		expect(html).toContain('aria-expanded="false"')
-		expect(html).toContain('Show full reply')
-		expect(html).not.toContain('<img')
-	}
+it('shows natural reply text without formatting, navigation, markup, or reply controls', () => {
+	const result = '## **Selam Codex!**\n\n[All done](https://invalid.example).\n\n<img src=x>'
+	const html = render({ running: false, result })
+	expect(html).toContain('class="control-note control-reply" aria-label="Reply">Selam Codex!')
+	expect(html).toContain('All done.')
+	expect(html).not.toMatch(/\*\*|<h2|<a\s|invalid\.example|<img|Show full reply/)
+	const blocks = render({
+		running: false,
+		result: 'First paragraph.\n\nSecond paragraph.\n\n```js\nconst x = 1 < 2\n```',
+	})
+	expect(blocks).toContain('First paragraph.\nSecond paragraph.\nconst x = 1 &lt; 2')
+	const long = 'A full sentence. '.repeat(40).trim()
+	expect(render({ running: false, result: long })).toContain(long)
 	expect(render({ running: false, error: 'Task stopped.' })).toContain('role="alert">Task stopped.')
 })
 
@@ -165,6 +196,24 @@ describe('private dictation', () => {
 		const { html } = spoken({ running: false, continuous: true }, 12, false, api)
 		expect(html).toContain('Couldn’t send the request.')
 		expect(html).not.toContain('private error')
+	})
+
+	it('keeps the task error outside the expiring repeat notice', () => {
+		const { html } = spoken({ running: false, continuous: true, error: 'Task stopped.' }, 0)
+		expect(html).toContain('role="alert">Task stopped.')
+		expect(html).toContain('role="alert">Could you repeat that?')
+		expect(html.indexOf('role="alert">Task stopped.')).toBeLessThan(
+			html.indexOf('aria-label="Notice"'),
+		)
+	})
+
+	it('shows a matching task error only once', () => {
+		const { html } = spoken(
+			{ running: false, continuous: true, error: 'Could you repeat that?' },
+			0,
+		)
+		expect(html.match(/Could you repeat that\?/g)).toHaveLength(1)
+		expect(html).not.toContain('aria-label="Notice"')
 	})
 
 	it('drops late speech silently after hiding', () => {

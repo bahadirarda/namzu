@@ -1,10 +1,11 @@
 import { MicOff } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import Markdown from 'react-markdown'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import { useControlBarVoice } from './control-bar-voice.js'
-import { ArrowUpIcon, ChevronDownIcon, ChevronUpIcon, MicrophoneIcon, XIcon } from './icons.js'
+import { ArrowUpIcon, MicrophoneIcon, XIcon } from './icons.js'
 import { MacHelperCard } from './mac-helper-card.js'
 import { TemporaryControlNote } from './temporary-control-note.js'
 import './theme.css'
@@ -38,25 +39,11 @@ export function watchControlBar(
 }
 
 function ControlBarReply({ text }: { text: string }) {
-	const [expanded, setExpanded] = useState(false)
-	const long = text.length > 150 || text.split('\n').length > 3
-	const Chevron = expanded ? ChevronUpIcon : ChevronDownIcon
 	return (
-		<section className="control-note" aria-label="Reply">
-			<p className="control-reply" data-folded={long && !expanded}>
+		<section className="control-note control-reply" aria-label="Reply">
+			<Markdown skipHtml unwrapDisallowed allowedElements={['br']}>
 				{text}
-			</p>
-			{long && (
-				<button
-					type="button"
-					className="control-link"
-					aria-expanded={expanded}
-					onClick={() => setExpanded(!expanded)}
-				>
-					{expanded ? 'Show less' : 'Show full reply'}{' '}
-					<Chevron className="size-4" aria-hidden="true" />
-				</button>
-			)}
+			</Markdown>
 		</section>
 	)
 }
@@ -298,9 +285,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			)}
 		</button>
 	)
-	const message = issue?.sendFailed
-		? (state?.error ?? issue.message)
-		: (issue?.message ?? state?.error)
+	const taskError = state?.error
+	const transientIssue =
+		issue && issue.message !== taskError && !(issue.sendFailed && taskError) ? issue : undefined
+	const working =
+		!!state?.running && !state.paused && !state.approval && !state.error && !state.result && !issue
 
 	return (
 		<main
@@ -311,7 +300,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			aria-label="Computer Use"
 		>
 			{busy && (
-				<svg className="control-mark" viewBox="0 0 64 64" aria-hidden="true">
+				<svg className="control-mark" data-working={working} viewBox="0 0 64 64" aria-hidden="true">
 					<defs>
 						<radialGradient id="bar-color" cx="40%" cy="24%" r="79%">
 							<stop stopColor="#b3f6ff" />
@@ -326,12 +315,20 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</linearGradient>
 					</defs>
 					<path
-						d="M32 2C38 2 42 5 44 10C55 9 62 21 56 32C62 43 55 55 44 54C40 65 24 65 20 54C9 55 2 43 8 32C2 21 9 9 20 10C22 5 26 2 32 2Z"
+						className="control-mark-shape"
+						d="M32 3 C38 3 42 6 45 11 C54 10 59 17 57 25 C56 28 56 30 58 34 C61 43 55 51 46 52 C42 59 38 61 32 61 C26 61 22 59 18 52 C9 51 3 43 6 34 C8 30 8 28 7 25 C5 17 10 10 19 11 C22 6 26 3 32 3 Z"
 						fill="url(#bar-color)"
 						stroke="url(#bar-edge)"
 						strokeWidth="1.5"
 					/>
-					<path d="M21 21h5.5v5.5H32V32h5.5V21H43v22h-5.5v-5.5H32V32h-5.5v11H21Z" fill="#133f68" />
+					<path
+						d="M23 42 V22 L41 42 V22"
+						fill="none"
+						stroke="#133f68"
+						strokeWidth="5"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					/>
 				</svg>
 			)}
 			<div className="control-pill">
@@ -348,7 +345,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					<XIcon className="size-4" aria-hidden="true" />
 				</button>
 				{status && (
-					<output className="control-status" data-listening={voice.phase === 'listening'}>
+					<output
+						className="control-status"
+						data-listening={!busy && !sending && voice.phase === 'listening'}
+						data-working={working}
+					>
 						<span>
 							{busy && state?.app ? `${state.app} · ` : ''}
 							{status}
@@ -433,15 +434,20 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				{state?.approval && (
 					<ControlBarApproval key={state.approval.id} approval={state.approval} api={api} />
 				)}
-				{message && (
+				{taskError && (
+					<section className="control-note">
+						<p role="alert">{taskError}</p>
+					</section>
+				)}
+				{transientIssue && (
 					<TemporaryControlNote
-						key={issue?.repeat ?? message}
+						key={transientIssue.repeat ?? transientIssue.message}
 						label="Notice"
-						durationMs={issue?.repeat ? 3200 : 12000}
+						durationMs={transientIssue.repeat ? 3200 : 12000}
 					>
 						<section className="control-note">
-							<p role="alert">{message}</p>
-							{issue?.setup && (
+							<p role="alert">{transientIssue.message}</p>
+							{transientIssue.setup && (
 								<button type="button" className="control-link" onClick={() => api.settings()}>
 									Open Speech settings
 								</button>
@@ -450,11 +456,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					</TemporaryControlNote>
 				)}
 				{!busy && !sending && state?.result && (
-					<TemporaryControlNote
-						key={state.result}
-						label="Task result"
-						durationMs={Math.min(16000, Math.max(5500, state.result.length * 75))}
-					>
+					<TemporaryControlNote key={state.result} label="Task result" durationMs={10000}>
 						<div hidden={chooseVoice || !!draft}>
 							<ControlBarReply text={state.result} />
 						</div>

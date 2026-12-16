@@ -60,6 +60,7 @@ import * as macHelper from '../a11y/macos-helper.js'
 import { MacAxSurface } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
 import { readMacHelperPermissions } from '../index.js'
+import { inCallScope } from '../util/call-scope.js'
 
 type Handler = (request: Record<string, unknown>) => Record<string, unknown>
 
@@ -257,13 +258,15 @@ function setup(handlers: Record<string, Handler>) {
 		...handlers,
 	})
 	const host = new MacA11yHost({ spawnHelper: () => helper })
+	const onPointer = vi.fn()
 	const surface = new MacAxSurface({
 		host,
+		onPointer,
 		scale: async () => 2,
 		keyEvent: keyEventOf,
 		wait: async () => undefined,
 	})
-	return { helper, host, surface }
+	return { helper, host, surface, onPointer }
 }
 
 const simpleTree = (overrides: Record<string, unknown> = {}) => ({
@@ -591,7 +594,7 @@ describe('input to a captured window', () => {
 	}
 
 	it('turns capture pixels into global points (window origin plus offset over the scale)', async () => {
-		const { surface, helper, shot } = await captured()
+		const { surface, helper, shot, onPointer } = await captured()
 		await surface.executeWindow(shot.captureId, {
 			type: 'mouse_click',
 			at: { x: 200, y: 100 },
@@ -601,10 +604,18 @@ describe('input to a captured window', () => {
 		const click = helper.asked.find((r) => r.cmd === 'click')
 		// window at (100,100) physical, 1200x800 capture of a 1200x800 window, scale 2
 		expect(click).toMatchObject({ hwnd: 501, x: 150, y: 100, count: 2 })
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'click', x: 150, y: 100 })
+		await surface.executeWindow(shot.captureId, {
+			type: 'mouse_drag',
+			from: { x: 200, y: 100 },
+			to: { x: 501, y: 350 },
+			button: 'left',
+		})
+		expect(onPointer).toHaveBeenLastCalledWith({ kind: 'drag', x: 300.5, y: 225 })
 	})
 
 	it('scrolls, types and presses keys through the helper', async () => {
-		const { surface, helper, shot } = await captured()
+		const { surface, helper, shot, onPointer } = await captured()
 		await surface.executeWindow(shot.captureId, {
 			type: 'scroll',
 			at: { x: 0, y: 0 },
@@ -627,16 +638,42 @@ describe('input to a captured window', () => {
 			code: 0,
 			flags: ['command'],
 		})
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'scroll', x: 50, y: 50 })
+	})
+
+	it('skips a click the helper rejects or finishes after cancellation', async () => {
+		const { surface, shot, host, onPointer } = await captured()
+		const click = () =>
+			surface.executeWindow(shot.captureId, {
+				type: 'mouse_click',
+				at: { x: 40, y: 60 },
+				button: 'left',
+			})
+		const abort = new AbortController()
+		vi.spyOn(host, 'click')
+			.mockRejectedValueOnce(new Error('closed window'))
+			.mockImplementationOnce(async () => abort.abort())
+		await expect(click()).rejects.toThrow('closed window')
+		await inCallScope(abort.signal, click)
+		expect(onPointer).not.toHaveBeenCalled()
 	})
 
 	it('refuses an old capture and a window that changed size', async () => {
-		const { surface, shot, helper } = await captured()
+		const { surface, shot, helper, onPointer } = await captured()
 		await expect(
 			surface.executeWindow('mac-501-999', { type: 'type_text', text: 'x' }),
 		).rejects.toThrow(/out of date/)
 		// The window has moved since the capture.
 		;(WINDOWS[0] as { width: number }).width = 900
 		try {
+			await expect(
+				surface.executeWindow(shot.captureId, {
+					type: 'mouse_click',
+					at: { x: 6, y: 9 },
+					button: 'left',
+				}),
+			).rejects.toThrow(/moved or changed size/)
+			expect(onPointer).not.toHaveBeenCalled()
 			await expect(
 				surface.executeWindow(shot.captureId, { type: 'type_text', text: 'x' }),
 			).rejects.toThrow(/moved or changed size/)
@@ -1109,9 +1146,11 @@ describe('the factory and the adapter', () => {
 		})
 		const handle = createMacA11yHost({ spawnHelper: () => helper })
 		if (!handle) throw new Error('no handle')
+		const onPointer = vi.fn()
 		const adapter = await DarwinAdapter.create({
 			ax: handle,
 			scale: async () => 2,
+			onPointer,
 		})
 		expect(adapter.capabilities).toMatchObject({
 			windows: true,
@@ -1133,6 +1172,7 @@ describe('the factory and the adapter', () => {
 			y: 100,
 			amount: 5,
 		})
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'scroll', x: 200, y: 100 })
 	})
 
 	it('works as before when the helper cannot start, and says why', async () => {

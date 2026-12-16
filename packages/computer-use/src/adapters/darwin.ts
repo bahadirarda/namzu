@@ -24,7 +24,7 @@ import type { MacA11yHandle } from '../a11y/macos.js'
 import type { ForegroundLadder } from '../foreground/ladder.js'
 import { holdForPerson } from '../foreground/quiet.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
-import { MacAxSurface, type PickFileResult } from './darwin-ax.js'
+import { MacAxSurface, type MacPointer, type PickFileResult, reportPointer } from './darwin-ax.js'
 import { ActionCapabilityError, type Adapter, AdapterUnavailableError } from './types.js'
 
 // ---------------------------------------------------------------------------
@@ -198,6 +198,7 @@ async function probe(): Promise<ProbeResult> {
 // ---------------------------------------------------------------------------
 
 export interface DarwinAdapterOptions {
+	readonly onPointer?: (point: MacPointer) => void
 	/** The accessibility helper; absent, windows, the tree and scroll are not offered. */
 	readonly ax?: MacA11yHandle
 	/** The ladder that watches the person: a window action or a control press waits while they work in that window. */
@@ -230,7 +231,12 @@ export class DarwinAdapter implements Adapter {
 	readonly backend: string
 	readonly fallbackReason: string | undefined
 
-	private constructor(probeResult: ProbeResult, ax?: MacAxSurface, note?: string) {
+	private constructor(
+		probeResult: ProbeResult,
+		ax?: MacAxSurface,
+		note?: string,
+		private readonly onPointer?: (point: MacPointer) => void,
+	) {
 		this.hasCliclick = probeResult.hasCliclick
 		this.ax = ax
 		this.backend = ax ? 'osascript + namzu-helper' : 'osascript'
@@ -291,6 +297,7 @@ export class DarwinAdapter implements Adapter {
 				const adapterScale = options.scale
 				surface = new MacAxSurface({
 					host: options.ax.host,
+					onPointer: options.onPointer,
 					scale: adapterScale ?? (async () => (await readMainDisplay()).scaleFactor),
 					keyEvent: keyEventOf,
 					...(options.foreground
@@ -307,7 +314,7 @@ export class DarwinAdapter implements Adapter {
 				note = `the macOS accessibility helper is not in use: ${prepared.reason}`
 			}
 		}
-		const adapter = new DarwinAdapter(probeResult, surface, note)
+		const adapter = new DarwinAdapter(probeResult, surface, note, options.onPointer)
 		if (surface && !options.scale) surface.bindScale(() => adapter.scale())
 		return adapter
 	}
@@ -509,6 +516,7 @@ export class DarwinAdapter implements Adapter {
 		if (this.hasCliclick) {
 			const to = await this.toPoints(pixels)
 			await runCommandOrThrow('cliclick', [`m:${to.x},${to.y}`])
+			reportPointer(this.onPointer, 'move', to)
 			return
 		}
 		throw new ActionCapabilityError(
@@ -536,10 +544,11 @@ export class DarwinAdapter implements Adapter {
 		if (this.hasCliclick) {
 			const prefix = button === 'right' ? 'rc' : 'c'
 			await runCommandOrThrow('cliclick', [`${prefix}:${at.x},${at.y}`])
-			return
+		} else {
+			const script = `tell application "System Events" to click at {${at.x}, ${at.y}}`
+			await runCommandOrThrow('osascript', ['-e', script])
 		}
-		const script = `tell application "System Events" to click at {${at.x}, ${at.y}}`
-		await runCommandOrThrow('osascript', ['-e', script])
+		reportPointer(this.onPointer, 'click', at)
 	}
 
 	private async mouseDrag(fromPixels: Point, toPixels: Point) {
@@ -553,6 +562,7 @@ export class DarwinAdapter implements Adapter {
 		const from = await this.toPoints(fromPixels)
 		const to = await this.toPoints(toPixels)
 		await runCommandOrThrow('cliclick', [`dd:${from.x},${from.y}`, `du:${to.x},${to.y}`])
+		reportPointer(this.onPointer, 'drag', to)
 	}
 
 	// --- keyboard -----------------------------------------------------------

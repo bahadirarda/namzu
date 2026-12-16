@@ -378,6 +378,8 @@ export interface ComputerUseToolOptions {
 	 * debugging port, or a tab title alone does not establish a match.
 	 */
 	readonly browserAttachedToWindow?: (window: WindowInfo, signal: AbortSignal) => Promise<boolean>
+	/** Refuse window-scoped input unless that exact, non-minimized window is reported focused. Default false. */
+	readonly requireFocusedWindow?: boolean
 }
 
 /** `computerUse.browserWindows`: how far the tool works in a browser window. */
@@ -2320,6 +2322,43 @@ export function createComputerUseTool(
 			})
 	}
 
+	/** An opt-in host-side guard for tasks that must stay in the visible foreground. */
+	const requireFocusedWindow = async (windowId: string | undefined): Promise<void> => {
+		if (!options.requireFocusedWindow) return
+		if (windowId === undefined)
+			throw new StepFailure(
+				'computer_use cannot establish which window this action targets, so nothing was done.',
+			)
+		if (typeof host.listWindows !== 'function')
+			throw new StepFailure(
+				'computer_use cannot verify the target window is focused on this host, so nothing was done.',
+			)
+		let windows: readonly WindowInfo[]
+		try {
+			windows = rememberWindows(await host.listWindows(callSignal))
+		} catch (error) {
+			if (callSignal?.aborted) throw new StepFailure('cancelled')
+			throw new StepFailure(
+				`computer_use could not verify the target window is focused (${errorText(error)}), so nothing was done.`,
+			)
+		}
+		const target = windows.find((window) => window.id === windowId)
+		if (!target)
+			throw new StepFailure(
+				`computer_use cannot find target window ${visibleWindowId(windowId)}, so nothing was done.`,
+			)
+		if (target.minimized)
+			throw new StepFailure(
+				`computer_use will not act in minimized window ${visibleWindowId(windowId)}. Bring it to the front, then try again.`,
+			)
+		if (!target.focused) {
+			const front = windows.find((window) => window.focused && !window.minimized)
+			throw new StepFailure(
+				`computer_use will not act in unfocused window ${visibleWindowId(windowId)}${front ? `; window ${visibleWindowId(front.id)} is focused` : ''}. Bring the target to the front, verify it, then try again.`,
+			)
+		}
+	}
+
 	/** A fingerprint of each frame's picture, to tell a click that changed nothing from one that did. */
 	const frameDigest = new Map<string, string>()
 	/**
@@ -2535,6 +2574,7 @@ export function createComputerUseTool(
 				const frame = frameFor(frameId)
 				const at = mapPoint(frame, item.at, 'at')
 				return step(async () => {
+					await requireFocusedWindow(frame.window?.window.id)
 					await refuseMovedWindow(frame)
 					const outcome = await runHost(
 						{
@@ -2566,6 +2606,7 @@ export function createComputerUseTool(
 				const from = mapPoint(frame, item.from, 'from')
 				const to = mapPoint(frame, item.to, 'to')
 				return step(async () => {
+					await requireFocusedWindow(frame.window?.window.id)
 					await refuseMovedWindow(frame)
 					return runHost({ type: 'mouse_drag', from, to, button: item.button }, frame)
 				})
@@ -2582,6 +2623,7 @@ export function createComputerUseTool(
 					)
 				const at = mapPoint(frame, item.at, 'at')
 				return step(async () => {
+					await requireFocusedWindow(frame.window?.window.id)
 					await refuseMovedWindow(frame)
 					return runHost(
 						{
@@ -2607,16 +2649,17 @@ export function createComputerUseTool(
 					throw new StepFailure(
 						'computer_use never types into a terminal window; use the shell tool for a command',
 					)
-				return step(() =>
-					runHost(
+				return step(async () => {
+					await requireFocusedWindow(frame.window?.window.id)
+					return runHost(
 						{
 							type: 'type_text',
 							text: item.text,
 							...(item.delivery_mode ? { delivery_mode: item.delivery_mode } : {}),
 						},
 						frame,
-					),
-				)
+					)
+				})
 			}
 			case 'key': {
 				if (item.at)
@@ -2633,16 +2676,17 @@ export function createComputerUseTool(
 					throw new StepFailure(
 						'computer_use never sends keys to a terminal window; use the shell tool for a command',
 					)
-				return step(() =>
-					runHost(
+				return step(async () => {
+					await requireFocusedWindow(frame.window?.window.id)
+					return runHost(
 						{
 							type: 'key',
 							keys: item.keys,
 							...(item.delivery_mode ? { delivery_mode: item.delivery_mode } : {}),
 						},
 						frame,
-					),
-				)
+					)
+				})
 			}
 			case 'wait':
 				if (!hostActionAvailable(caps, 'screenshot') && !frames.latest() && !uiSnapshotWindowId)
@@ -2701,6 +2745,7 @@ export function createComputerUseTool(
 				if (item.action === 'set_value' && item.value === undefined)
 					throw new StepFailure('set_value needs value, the text to put in the control')
 				return step(async () => {
+					await requireFocusedWindow(entry.windowId)
 					// A second opinion on the model's own choice: asked beside the action, never waited for.
 					if (advisor && item.intent !== undefined) {
 						const candidates = advisedCandidates(entry.windowId)

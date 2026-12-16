@@ -161,6 +161,26 @@ export function keepFrames(
 export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
 export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
 
+/** A delivered action, in global desktop points. Never infer it from a thumbnail. */
+export const COMPUTER_POINTER_NOTIFICATION = 'namzu/session/computer-pointer'
+const POINTER_KINDS = ['move', 'click', 'drag', 'scroll', 'control'] as const
+export interface ComputerPointer {
+	kind: (typeof POINTER_KINDS)[number]
+	x: number
+	y: number
+}
+
+export function readComputerPointer(value: unknown) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return
+	const raw = value as Record<string, unknown>
+	const sessionId = plain(raw.sessionId, MAX_ID)
+	const kind = POINTER_KINDS.find((key) => key === raw.kind)
+	const { x, y } = raw
+	if (!sessionId || !kind || typeof x !== 'number' || typeof y !== 'number') return
+	if (!Number.isFinite(x) || !Number.isFinite(y)) return
+	return { sessionId, point: { kind, x, y } }
+}
+
 /** Steps kept per conversation for the "What I did" list; the oldest are let go first. */
 export const MAX_COMPUTER_STEPS = 200
 

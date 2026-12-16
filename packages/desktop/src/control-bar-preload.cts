@@ -13,10 +13,19 @@ function listen<T>(channel: string, listener: (value: T) => void) {
 	ipcRenderer.on(channel, handler)
 	return () => ipcRenderer.removeListener(channel, handler)
 }
+// A speech token is valid only for the listener's immediate decision. Ignored
+// speech (hidden window, draft, or stale session) must not block the next phrase.
+let offered: number | undefined
 const panel: ControlBarApi = {
 	state: () => call('state'),
 	onState: (listener) => listen('control-bar:state', listener),
-	send: (text, dictation) => call('send', text, dictation),
+	send: (text, dictation) => {
+		if (dictation !== undefined) {
+			if (dictation !== offered) return Promise.reject(new Error('Voice input stopped. Try again.'))
+			offered = undefined
+		}
+		return call('send', text, dictation)
+	},
 	close: () => ipcRenderer.send('control-bar:close'),
 	stop: () => ipcRenderer.send('control-bar:stop'),
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
@@ -30,9 +39,15 @@ const panel: ControlBarApi = {
 	voiceStop: () => call('voice-stop'),
 	voiceCancel: () => call('voice-cancel'),
 	onVoiceTranscript: (listener) =>
-		listen<{ text: string; dictation: number }>('control-bar:voice-transcript', (value) =>
-			listener(value.text, value.dictation),
-		),
+		listen<{ text: string; dictation: number }>('control-bar:voice-transcript', (value) => {
+			offered = value.dictation > 0 ? value.dictation : undefined
+			try {
+				listener(value.text, value.dictation)
+			} finally {
+				if (offered !== undefined) ipcRenderer.send('control-bar:voice-release', offered)
+				offered = undefined
+			}
+		}),
 	onVoiceFailed: (listener) => listen('control-bar:voice-failed', listener),
 	...(process.platform === 'darwin'
 		? {

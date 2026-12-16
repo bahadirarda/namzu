@@ -10,6 +10,7 @@ import {
 	session,
 	systemPreferences,
 } from 'electron'
+import type { ComputerPointer } from '../shared/computer-protocol.js'
 import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
@@ -19,6 +20,7 @@ import { ControlBarPosition } from './control-bar-position.js'
 import { ControlBarVoice } from './control-bar-voice.js'
 import { controlDrawing } from './control-drawing.js'
 import { ControlInk } from './control-ink.js'
+import { ControlPointer } from './control-pointer.js'
 import { ControlSession } from './control-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
@@ -27,6 +29,8 @@ import type { Operator } from './operator.js'
 import { PlanVoiceInput } from './plan-voice-input.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
+import { screenReply } from './screen-replies.js'
+import { showActionReply } from './screen-reply-window.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
 interface ControlOptions {
@@ -43,6 +47,51 @@ interface ControlOptions {
 	notch(): boolean
 }
 
+/** Keep coordinates in the detailed activity trail, outside the compact title. */
+export function activityTitle(view: PillView): string {
+	if (view.waiting) return 'Thinking…'
+	if (/^Double-click\b/.test(view.step)) return 'Double-clicking'
+	if (/^Triple-click\b/.test(view.step)) return 'Triple-clicking'
+	if (/^Click\b/.test(view.step)) return 'Clicking'
+	return view.step
+}
+
+// The renderer either sends from its transcript callback or releases the offer.
+// Expire the offer as well in case the panel stalls or has no listener.
+const DICTATION_TTL_MS = 2000
+
+export class DictationGate {
+	private sequence = 0
+	private pending?: { id: number; text: string; expires: number; timer: NodeJS.Timeout }
+
+	offer(text: string, blocked: boolean): number {
+		if (this.pending && performance.now() >= this.pending.expires) this.clear()
+		if (blocked || this.pending || !text.trim() || text.length > 4000) return 0
+		const id = ++this.sequence
+		const expires = performance.now() + DICTATION_TTL_MS
+		const timer = setTimeout(() => this.release(id), DICTATION_TTL_MS)
+		timer.unref()
+		this.pending = { id, text: text.trim(), expires, timer }
+		return id
+	}
+
+	claim(id: unknown, text: unknown): boolean {
+		const pending = this.pending
+		if (!pending || pending.id !== id) return false
+		this.clear()
+		return pending.text === text && performance.now() < pending.expires
+	}
+
+	release(id: unknown): void {
+		if (this.pending && this.pending.id === id) this.clear()
+	}
+
+	clear(): void {
+		clearTimeout(this.pending?.timer)
+		this.pending = undefined
+	}
+}
+
 interface Panel {
 	position: ControlBarPosition
 	window: BrowserWindow
@@ -55,14 +104,16 @@ interface Panel {
 	visible: boolean
 	ready: boolean
 	status?: PillView
-	dictation?: { id: number; text: string }
+	anchor?: { point: ComputerPointer; at: number }
+	reply?: { dismiss: () => void }
+	dictation: DictationGate
 }
 
 /** No web pages or normal chat windows share the panel's IPC or microphone permission. */
 export class ControlBar {
 	private panel?: Panel
-	private sequence = 0
 	private readonly ink = new ControlInk()
+	private readonly pointer = new ControlPointer()
 	private readonly url: string
 
 	constructor(private readonly options: ControlOptions) {
@@ -92,17 +143,15 @@ export class ControlBar {
 		call('state', (p) => this.snapshot(p, p.session.state))
 		call('send', (p, text, dictation) => {
 			if (dictation !== undefined) {
-				const token = p.dictation
-				p.dictation = undefined
 				if (
-					!token ||
-					token.id !== dictation ||
-					token.text !== text ||
+					!p.dictation.claim(dictation, text) ||
+					!p.visible ||
 					(!p.voice.continuous && !p.plan?.connected) ||
 					!options.continuous() ||
-					p.session.state.running
+					p.session.state.running ||
+					p.session.state.approval
 				)
-					throw new ExpectedHostAnswer('Review the request before sending.')
+					throw new ExpectedHostAnswer('Voice input stopped. Try again.')
 			}
 			if (!p.window.isVisible() || (p.voice.active && !p.voice.continuous))
 				throw new ExpectedHostAnswer('Finish speaking before sending your task.')
@@ -113,6 +162,7 @@ export class ControlBar {
 				!p.session.state.running
 			) {
 				const marks = controlDrawing(text)
+				this.clearPresentation(p)
 				this.ink.clear()
 				if (marks) {
 					if (marks.length) this.ink.show(screen.getDisplayMatching(p.window.getBounds()), marks)
@@ -142,7 +192,7 @@ export class ControlBar {
 				throw new ExpectedHostAnswer('Focus the control bar before speaking.')
 			if (continuous === true && !options.continuous())
 				throw new ExpectedHostAnswer('Voice input stopped.')
-			p.dictation = undefined
+			p.dictation.clear()
 			p.voice.noteTask(p.session.state.running || !!p.session.state.approval)
 			return p.voice.start(continuous === true).then(() => {
 				if (p.voice.active && this.panel === p && p.visible) p.session.prepare()
@@ -158,6 +208,7 @@ export class ControlBar {
 				helper.act(action, (item) => p.window.webContents.startDrag(item)),
 			)
 		}
+		on('voice-release', (p, id) => p.dictation.release(id))
 		on('close', () => this.close())
 		on('stop', () => this.stop())
 		on('hit-regions', (p, regions) => p.position.setHitRegions(regions))
@@ -181,7 +232,7 @@ export class ControlBar {
 	}
 
 	private cancelVoice(p: Panel) {
-		p.dictation = undefined
+		p.dictation.clear()
 		p.voice.cancel()
 		p.session.discardPreparation()
 		const plan = p.plan
@@ -198,9 +249,10 @@ export class ControlBar {
 			!this.options.continuous()
 		)
 			return
-		const dictation =
-			review || p.session.state.running || p.session.state.approval ? 0 : ++this.sequence
-		p.dictation = dictation ? { id: dictation, text: text.trim() } : undefined
+		const dictation = p.dictation.offer(
+			text,
+			review || p.session.state.running || !!p.session.state.approval,
+		)
 		p.window.webContents.send('control-bar:voice-transcript', { text, dictation })
 	}
 
@@ -218,8 +270,9 @@ export class ControlBar {
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
 		this.cancelVoice(p)
 		const input = new PlanVoiceInput(
-			() => {
-				if (!p.window.isDestroyed()) p.window.webContents.send('control-bar:plan-progress')
+			(final = false) => {
+				if (!p.window.isDestroyed())
+					p.window.webContents.send('control-bar:plan-progress', final === true)
 			},
 			(text, review) => this.transcript(p, text, review),
 			language,
@@ -277,21 +330,55 @@ export class ControlBar {
 		const status = state.running ? p.status : undefined
 		return {
 			...state,
+			...(p.reply ? { result: undefined } : {}),
 			continuous: this.options.continuous(),
 			docked,
 			...(status
 				? {
-						step: status.waiting ? 'Thinking…' : status.step,
+						step: activityTitle(status),
 						app: status.app === 'your computer' ? undefined : status.app,
 					}
 				: {}),
 		}
 	}
 
+	private clearPresentation(p: Panel) {
+		this.pointer.clear()
+		p.anchor = undefined
+		p.reply?.dismiss()
+		p.reply = undefined
+	}
+
+	/** A short answer follows a recent delivered action. General replies stay with the bar. */
+	private placeReply(p: Panel, result?: string) {
+		const anchor = p.anchor
+		p.anchor = undefined
+		const text = screenReply(result)
+		if (
+			!anchor ||
+			Date.now() - anchor.at > 12000 ||
+			!text ||
+			p.reply ||
+			!p.visible ||
+			p.window.isDestroyed()
+		)
+			return
+		try {
+			const dismiss = showActionReply(text, anchor.point, p.window.getBounds(), () => {
+				if (this.panel !== p || !p.reply || p.reply.dismiss !== dismiss) return
+				p.reply = undefined
+				this.showState(p, p.session.state)
+			})
+			if (dismiss) p.reply = { dismiss }
+		} catch {
+			// A display or window may have gone away. Leave the answer attached to the bar.
+		}
+	}
+
 	private showState(p: Panel, state: ControlBarState) {
 		p.voice.noteTask(state.running || !!state.approval)
 		p.plan?.input.noteTask(state.running || !!state.approval)
-		if (state.running || state.approval) p.dictation = undefined
+		if (state.running || state.approval) p.dictation.clear()
 		if (this.panel !== p || !p.ready || p.window.isDestroyed()) return
 		if (!state.running) p.status = undefined
 		p.window.webContents.send('control-bar:state', this.snapshot(p, state))
@@ -320,6 +407,36 @@ export class ControlBar {
 		if (event.kind === 'project-removed' && event.projectId === p.projectId) {
 			this.close()
 			return
+		}
+		if (event.kind === 'computer-pointer') {
+			const state = p.session.state
+			if (
+				p.session.id !== event.sessionId ||
+				!state.running ||
+				state.paused ||
+				state.approval ||
+				state.error ||
+				!p.visible ||
+				p.window.isDestroyed()
+			)
+				return
+			this.pointer.show(event.point)
+			p.anchor = { point: event.point, at: Date.now() }
+			return
+		}
+		if (event.kind === 'permission' && event.request.sessionId === p.session.id)
+			this.clearPresentation(p)
+		if ('sessionId' in event && event.sessionId === p.session.id) {
+			if (
+				event.kind === 'prompt' ||
+				(event.kind === 'activity' && event.phase === 'computer-paused')
+			)
+				this.clearPresentation(p)
+			if (event.kind === 'update' && event.update.kind === 'turn_ended') {
+				if (event.update.stopReason === 'end_turn' && !event.update.error && !p.session.state.error)
+					this.placeReply(p, event.update.result)
+				else this.clearPresentation(p)
+			}
 		}
 		p.session.observe(event)
 	}
@@ -399,6 +516,7 @@ export class ControlBar {
 			},
 		})
 		const panel: Panel = {
+			dictation: new DictationGate(),
 			position: new ControlBarPosition(win, screen, {
 				notch: this.options.notch,
 				interactive: process.platform === 'darwin',
@@ -441,6 +559,7 @@ export class ControlBar {
 		screen.on('display-removed', updatePosition)
 		owner.once('closed', ownerClosed)
 		win.once('closed', () => {
+			if (this.panel === panel) this.clearPresentation(panel)
 			panel.position.close()
 			owner.removeListener('closed', ownerClosed)
 			screen.removeListener('display-metrics-changed', updatePosition)
@@ -454,6 +573,7 @@ export class ControlBar {
 		})
 		win.on('show', () => panel.position.show())
 		win.on('hide', () => {
+			if (this.panel === panel) this.clearPresentation(panel)
 			panel.position.hide()
 			this.ink.clear()
 			if (this.panel === panel) this.interruptVoice()
@@ -482,6 +602,7 @@ export class ControlBar {
 	stop(id?: string) {
 		const p = this.panel
 		if (!p || (id !== undefined && id !== p.session.id)) return false
+		this.clearPresentation(p)
 		this.ink.clear()
 		this.interruptVoice()
 		p.session.stop()
@@ -501,6 +622,7 @@ export class ControlBar {
 		this.panel = undefined
 		this.ink.clear()
 		if (!p) return
+		this.clearPresentation(p)
 		this.cancelVoice(p)
 		p.session.close()
 		if (!p.window.isDestroyed()) p.window.destroy()

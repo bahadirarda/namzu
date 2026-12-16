@@ -219,70 +219,42 @@ describe('plan voice WebRTC', () => {
 })
 
 describe('listening after a voice connection opens', () => {
-	it('stops a connected microphone with sustained input and no transcript or RTC events', async () => {
+	it('keeps a healthy connection open despite sustained background audio without recognized speech', async () => {
 		vi.useFakeTimers()
-		const { pc, peer, track, options, channel } = setup()
-		let count = 0
-		pc.getStats.mockImplementation(async () => {
-			count++
-			return new Map([
-				[
-					'source',
-					{
-						type: 'media-source',
-						kind: 'audio',
-						totalAudioEnergy: count * 0.0025,
-						totalSamplesDuration: count * 0.25,
-					},
-				],
-			])
-		})
-		await peer.start()
-		await vi.advanceTimersByTimeAsync(15_749)
-		expect(options.failed).not.toHaveBeenCalled()
-		await vi.advanceTimersByTimeAsync(1)
-		expect(options.failed).toHaveBeenCalledExactlyOnceWith('no-transcript')
-		expect(channel.send).not.toHaveBeenCalled()
-		expect(track.stop).toHaveBeenCalledOnce()
-		expect(pc.close).toHaveBeenCalledOnce()
-		expect(vi.getTimerCount()).toBe(0)
-	})
-
-	it('keeps intentional silence open and ignores inbound audio and isolated level peaks', async () => {
-		vi.useFakeTimers()
-		const { pc, peer, track, options } = setup()
-		let peak = true
-		pc.getStats.mockImplementation(async () => {
-			const audioLevel = peak ? 0.3 : 0
-			peak = false
-			return new Map([
-				['local', { type: 'media-source', kind: 'audio', audioLevel }],
-				['remote', { type: 'inbound-rtp', kind: 'audio', audioLevel: 0.9 }],
-			])
-		})
+		const { pc, peer, track, channel, options } = setup()
+		pc.getStats.mockResolvedValue(
+			new Map([['local', { type: 'media-source', kind: 'audio', audioLevel: 0.2 }]]),
+		)
 		await peer.start()
 		await vi.advanceTimersByTimeAsync(60_000)
 		expect(options.failed).not.toHaveBeenCalled()
 		expect(track.stop).not.toHaveBeenCalled()
-		peer.close()
+		expect(channel.send).not.toHaveBeenCalled()
+		pc.connectionState = 'failed'
+		pc.onconnectionstatechange?.()
+		expect(options.failed).toHaveBeenCalledOnce()
+		expect(track.stop).toHaveBeenCalledOnce()
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
-	it('extends the deadline on a host preview and clears it on the final transcript', async () => {
+	it('extends the deadline on host progress and ignores late speech-start after a final', async () => {
 		vi.useFakeTimers()
-		const { pc, peer, options } = setup()
-		pc.getStats.mockResolvedValue(
-			new Map([['local', { type: 'media-source', kind: 'audio', audioLevel: 0.1 }]]),
-		)
+		const { peer, channel, options } = setup()
 		await peer.start()
+		const startSpeech = () =>
+			channel.onmessage?.({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) })
+		startSpeech()
 		await vi.advanceTimersByTimeAsync(14_000)
-		pc.getStats.mockResolvedValue(new Map())
 		peer.transcriptProgress(false)
 		await vi.advanceTimersByTimeAsync(14_000)
 		peer.transcriptProgress(true)
+		await vi.advanceTimersByTimeAsync(250)
+		startSpeech()
 		await vi.advanceTimersByTimeAsync(30_000)
 		expect(options.failed).not.toHaveBeenCalled()
-		peer.close()
+		startSpeech()
+		await vi.advanceTimersByTimeAsync(15_000)
+		expect(options.failed).toHaveBeenCalledExactlyOnceWith('no-transcript')
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
@@ -297,19 +269,16 @@ describe('listening after a voice connection opens', () => {
 		expect(options.failed).toHaveBeenCalledExactlyOnceWith('no-transcript')
 	})
 
-	it('honors peer speech notifications when stats are unavailable and discards late stats on mute', async () => {
+	it('clears a pending speech deadline when the host reports an empty final', async () => {
 		vi.useFakeTimers()
-		const { peer, options, channel, pc } = setup()
-		const stats = deferred<Map<string, Record<string, unknown>>>()
-		pc.getStats.mockReturnValueOnce(stats.promise)
+		const { peer, options, channel } = setup()
 		await peer.start()
-		await vi.advanceTimersByTimeAsync(400)
 		channel.onmessage?.({ data: JSON.stringify({ type: 'input_audio_buffer.speech_started' }) })
-		await vi.advanceTimersByTimeAsync(15_000)
-		expect(options.failed).toHaveBeenCalledExactlyOnceWith('no-transcript')
-		stats.resolve(new Map([['source', { type: 'media-source', kind: 'audio', audioLevel: 0.5 }]]))
-		await vi.advanceTimersByTimeAsync(15_000)
-		expect(options.failed).toHaveBeenCalledOnce()
+		await vi.advanceTimersByTimeAsync(12_000)
+		peer.transcriptProgress(true)
+		await vi.advanceTimersByTimeAsync(30_000)
+		expect(options.failed).not.toHaveBeenCalled()
+		peer.close()
 		expect(vi.getTimerCount()).toBe(0)
 	})
 

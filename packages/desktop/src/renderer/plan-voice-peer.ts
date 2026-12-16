@@ -8,8 +8,7 @@ interface PlanVoiceOptions {
 
 const OPEN_TIMEOUT_MS = 30_000
 const TRANSCRIPT_TIMEOUT_MS = 15_000
-const SAMPLE_MS = 250
-const MIN_VOICE_LEVEL = 0.015
+const LATE_VAD_GRACE_MS = 1000
 const MAX_EVENT_BYTES = 1024 * 1024
 
 function microphoneError(error: unknown): Error {
@@ -36,8 +35,7 @@ export class PlanVoicePeer {
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
-	private statsTimer?: ReturnType<typeof setInterval>
-	private revision = 0
+	private ignoreVadUntil = 0
 	private interrupt?: (reason: Error) => void
 
 	constructor(private readonly options: PlanVoiceOptions) {}
@@ -56,7 +54,6 @@ export class PlanVoicePeer {
 			await Promise.race([this.connect(), interrupted])
 			if (this.closed) throw new DOMException('Voice input stopped.', 'AbortError')
 			this.ready = true
-			if (this.connection) this.watchAudio(this.connection)
 		} catch (error) {
 			this.close()
 			throw error
@@ -140,10 +137,11 @@ export class PlanVoicePeer {
 	/** Only user transcript progress from the authenticated host can extend a pending deadline. */
 	transcriptProgress(final: boolean): void {
 		if (this.closed || !this.ready) return
-		this.revision++
 		clearTimeout(this.responseTimer)
 		this.responseTimer = undefined
-		if (!final) this.expectTranscript()
+		// The data channel and the host message stream can deliver in either order.
+		if (final) this.ignoreVadUntil = performance.now() + LATE_VAD_GRACE_MS
+		else this.expectTranscript()
 	}
 
 	private expectTranscript(): void {
@@ -151,49 +149,6 @@ export class PlanVoicePeer {
 		this.responseTimer = setTimeout(() => {
 			this.stop(new Error('No voice transcript arrived.'), 'no-transcript')
 		}, TRANSCRIPT_TIMEOUT_MS)
-	}
-
-	/** Use aggregate local audio levels, never remote playback or an idle connection.
-	 * Two consecutive samples avoid arming on an isolated click. No raw audio is read. */
-	private watchAudio(pc: RTCPeerConnection): void {
-		let previous: { energy: number; duration: number } | undefined
-		let voiced = 0
-		let reading = false
-		let observedRevision = this.revision
-		this.statsTimer = setInterval(async () => {
-			if (reading || this.closed) return
-			if (this.responseTimer !== undefined) return
-			if (observedRevision !== this.revision) {
-				previous = undefined
-				voiced = 0
-				observedRevision = this.revision
-			}
-			reading = true
-			try {
-				const report = await pc.getStats()
-				if (this.closed || observedRevision !== this.revision) return
-				let loud = false
-				for (const stat of report.values()) {
-					if (stat.type !== 'media-source' || stat.kind !== 'audio') continue
-					const { totalAudioEnergy: energy, totalSamplesDuration: duration } = stat
-					if (stat.audioLevel >= MIN_VOICE_LEVEL) loud = true
-					if (!Number.isFinite(energy) || !Number.isFinite(duration)) continue
-					if (
-						previous &&
-						duration > previous.duration &&
-						energy - previous.energy >= MIN_VOICE_LEVEL ** 2 * (duration - previous.duration)
-					)
-						loud = true
-					previous = { energy, duration }
-				}
-				voiced = loud ? voiced + 1 : 0
-				if (voiced >= 2) this.expectTranscript()
-			} catch {
-				// Some engines omit local audio stats. Peer state and channel signals still apply.
-			} finally {
-				reading = false
-			}
-		}, SAMPLE_MS)
 	}
 
 	private receive(data: unknown): void {
@@ -221,7 +176,13 @@ export class PlanVoicePeer {
 					this.lost()
 					return
 				}
-				if (event.type === 'input_audio_buffer.speech_started') this.expectTranscript()
+				// Background energy alone is not a speech signal. Wait for the service's
+				// speech detector or actual host progress before expecting a transcript.
+				if (
+					event.type === 'input_audio_buffer.speech_started' &&
+					performance.now() >= this.ignoreVadUntil
+				)
+					this.expectTranscript()
 			}
 			this.options.event(event)
 		} catch {
@@ -240,7 +201,6 @@ export class PlanVoicePeer {
 	private stop(error?: Error, reason?: 'no-transcript'): void {
 		if (this.closed) return
 		this.closed = true
-		clearInterval(this.statsTimer)
 		clearTimeout(this.responseTimer)
 		if (this.capture) {
 			release(this.capture)

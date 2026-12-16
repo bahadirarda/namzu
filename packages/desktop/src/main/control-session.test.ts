@@ -31,6 +31,28 @@ const done: DesktopEvent = {
 const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
 
 describe('floating computer task', () => {
+	it('shows only this turn’s named phases before screen work, never diagnostics', async () => {
+		const { task, host } = fixture()
+		await task.send('private request')
+		const activity = { kind: 'activity', at: 1, sessionId: 'own', line: 'private detail' } as const
+		task.observe({ ...activity, phase: 'model', sessionId: 'other' })
+		expect(task.state).toEqual({ running: true })
+		task.observe({ ...activity, phase: 'computer-start' })
+		expect(task.state.step).toBe('Starting the computer helper')
+		task.observe({ ...activity, phase: 'computer-paused' })
+		expect(task.state.paused).toBe(true)
+		task.observe({ ...activity, phase: 'model' })
+		expect(task.state).toMatchObject({ step: 'Thinking…', paused: false })
+		host.approval.mockReturnValue({ id: 'p1', title: 'Allow?', once: false })
+		task.observe(ask)
+		task.observe({ ...activity, phase: 'preparing' })
+		expect(task.state.approval?.id).toBe('p1')
+		task.observe(done)
+		task.observe({ ...activity, phase: 'model' })
+		expect(task.state).toEqual({ running: false, result: '3973' })
+		expect(JSON.stringify(host.paint.mock.calls)).not.toContain('private')
+	})
+
 	it('creates lazily, shows the settled result, and keeps follow-ups in the same session', async () => {
 		const { task, host } = fixture()
 		expect(host.create).not.toHaveBeenCalled()

@@ -213,6 +213,7 @@ import {
 	COMPUTER_BACKEND_NOTIFICATION,
 	COMPUTER_FRAME_JPEG_CAPABILITY,
 	COMPUTER_FRAME_NOTIFICATION,
+	COMPUTER_POINTER_NOTIFICATION,
 	COMPUTER_STEP_NOTIFICATION,
 } from './desktop-computer-feed.js'
 import {
@@ -1940,6 +1941,13 @@ export function createCliAcpRuntime(
 						? {
 								ephemeral: true,
 								standaloneComputer: true,
+								onComputerPointer: ({ x, y, kind }) =>
+									runtimeOptions.announce?.(COMPUTER_POINTER_NOTIFICATION, {
+										sessionId,
+										x,
+										y,
+										kind,
+									}),
 								toolLoading: 'eager' as const,
 								onlyTools: COMPUTER_SESSION_TOOLS,
 							}

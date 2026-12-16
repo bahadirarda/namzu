@@ -21,6 +21,7 @@ export interface ControlBarState {
 	running: boolean
 	continuous?: boolean
 	docked?: boolean
+	paused?: boolean
 	step?: string
 	app?: string
 	result?: string

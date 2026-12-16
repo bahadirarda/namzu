@@ -1008,6 +1008,122 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			expect(result.data).toHaveProperty('screenshot.window.id', '0x1a2b')
 		})
 
+		it('opt-in foreground guard refuses input to an unfocused window without sending it', async () => {
+			const { host } = makeHost({ windows, capabilities: { windows: true, windowCapture: true } })
+			const acted: unknown[] = []
+			Object.assign(host, {
+				captureWindow: async (id: string) => ({
+					data: cachedPng(1280, 800),
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: windows[0],
+					captureId: `window-${id}`,
+				}),
+				executeWindow: async (_captureId: string, action: unknown) => acted.push(action),
+			})
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			await run(tool, { type: 'screenshot', window_id: windows[0]?.id })
+			const result = await run(tool, { type: 'mouse_click', at: { x: 20, y: 30 }, button: 'left' })
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('unfocused window 0x1a2b')
+			expect(acted).toEqual([])
+		})
+
+		it('applies the foreground guard to controls read by ui_snapshot', async () => {
+			const { host } = makeHost({ windows, capabilities: { windows: true, uiTree: true } })
+			let acted = false
+			Object.assign(host, {
+				uiSnapshot: async (windowId?: string) => ({
+					windowId,
+					title: 'Chat | Microsoft Teams',
+					root: {
+						ref: '',
+						role: 'Window',
+						name: 'Chat | Microsoft Teams',
+						children: [{ ref: 'h:0', role: 'Button', name: 'Reply', actions: ['invoke'] }],
+					},
+				}),
+				uiAct: async () => {
+					acted = true
+					return { ok: true }
+				},
+			})
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			const snapshot = await run(tool, { type: 'ui_snapshot', window_id: '0x1a2b' })
+			expect(snapshot.success).toBe(true)
+			const result = await run(tool, { type: 'ui_act', ref: 'e1', action: 'invoke' })
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('unfocused window 0x1a2b')
+			expect(acted).toBe(false)
+		})
+
+		it('checks focus before every window-targeted batch step and fails closed without a window list', async () => {
+			const { host } = makeHost({ windows, capabilities: { windows: true, windowCapture: true } })
+			let listCount = 0
+			const acted: unknown[] = []
+			Object.assign(host, {
+				listWindows: async () => {
+					listCount++
+					return listCount === 1
+						? windows.map((window) => ({
+								...window,
+								focused: window.id === '0x1a2b',
+							}))
+						: windows
+				},
+				captureWindow: async (id: string) => ({
+					data: cachedPng(1280, 800),
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: windows[0],
+					captureId: `window-${id}`,
+				}),
+				executeWindow: async (_captureId: string, action: unknown) => acted.push(action),
+			})
+			const tool = createComputerUseTool(host, { ...FAST, requireFocusedWindow: true })
+			await run(tool, { type: 'screenshot', window_id: windows[0]?.id })
+			const result = await run(tool, {
+				type: 'batch',
+				actions: [
+					{ type: 'mouse_click', at: { x: 20, y: 30 }, button: 'left' },
+					{ type: 'type_text', text: 'hello' },
+				],
+			})
+
+			expect(result.success).toBe(false)
+			expect(result.error).toContain('unfocused window 0x1a2b')
+			expect(acted).toHaveLength(1)
+
+			const unavailable = makeHost({ capabilities: { windows: true, windowCapture: true } }).host
+			Object.assign(unavailable, {
+				captureWindow: async (id: string) => ({
+					data: cachedPng(1280, 800),
+					mimeType: 'image/png',
+					width: 1280,
+					height: 800,
+					window: windows[0],
+					captureId: `window-${id}`,
+				}),
+				executeWindow: async () => undefined,
+			})
+			const unavailableTool = createComputerUseTool(unavailable, {
+				...FAST,
+				requireFocusedWindow: true,
+			})
+			await run(unavailableTool, { type: 'screenshot', window_id: windows[0]?.id })
+			const refused = await run(unavailableTool, {
+				type: 'type_text',
+				text: 'hello',
+				delivery_mode: 'foreground',
+			})
+			expect(refused.success).toBe(false)
+			expect(refused.error).toContain('cannot verify the target window is focused')
+		})
+
 		it('captures only the named window and maps fitted image pixels into its PNG, never the desktop', async () => {
 			const { host, calls } = makeHost({
 				windows,

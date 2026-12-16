@@ -194,7 +194,8 @@ export class WorkingPill {
 		if (this.grace !== undefined) (this.host.clearTimer ?? clearTimeout)(this.grace as never)
 		this.grace = (this.host.setTimer ?? setTimeout)(() => {
 			this.grace = undefined
-			if (this.runState === 'active' && this.shown !== undefined) {
+			// An inline bar has no separate pill window, but still needs the quiet transition.
+			if (this.runState === 'active') {
 				this.setRun('waiting')
 				this.render()
 			}
@@ -252,10 +253,11 @@ export class WorkingPill {
 							entry.taskId = undefined
 						}
 					} else if (update.title === COMPUTER_TOOL) {
+						// A result is not another action. Late results must not restart a finished run.
+						if (update.status !== 'pending') return
 						const entry = this.touch(event.sessionId)
 						// Progress carries only the tool name and a result can contain arbitrary output.
 						if (
-							update.status === 'pending' &&
 							update.view.kind === 'generic' &&
 							update.view.label &&
 							update.view.label !== update.title
