@@ -1,5 +1,11 @@
 # @namzu/cli
 
+## 70.2.1
+
+### Patch Changes
+
+- d5457a1: The "Through your subscription" choice for the decision model now appears when your ChatGPT plan is connected through the Codex app's sign-in too, not only through a sign-in Namzu stored itself. Nothing to change on your side.
+
 ## 70.2.0
 
 ### Minor Changes
