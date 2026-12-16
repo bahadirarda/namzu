@@ -12,6 +12,8 @@ export interface PillView {
 	app: string
 	/** The last step in a few words. */
 	step: string
+	/** No new step for a moment. An approval always takes precedence. */
+	waiting?: boolean
 	/** A question waiting for the person; the pill grows to show it. */
 	approval?: PillApproval
 }
@@ -66,6 +68,8 @@ export const RUN_GRACE_MS = 1_500
 interface Active {
 	/** The newest computer step, until another kind of work or the end of the turn. */
 	computing: boolean
+	/** The parent call of a delegated screen task. */
+	taskId?: string
 	app?: string
 	step: string
 	/** The newest first. */
@@ -73,6 +77,9 @@ interface Active {
 }
 
 const YOUR_COMPUTER = 'your computer'
+const COMPUTER_TASK = 'computer_task'
+const STOP_FAILED = 'Couldn’t stop this reply'
+const WORKING = 'Working on screen'
 const STEP_MAX = 44
 
 /** A call's own label shortened to a few words: the first line, cut at a word. */
@@ -82,6 +89,36 @@ export function stepWords(label: string): string {
 	const cut = line.slice(0, STEP_MAX)
 	const space = cut.lastIndexOf(' ')
 	return `${(space > 20 ? cut.slice(0, space) : cut).trimEnd()}…`
+}
+
+/**
+ * The call and frame labels can contain typed text or control names. Trail rows use past
+ * tense. Only show a known action, even if a newer host sends a label we do not recognise.
+ */
+function screenStep(label: string): string {
+	if (
+		/^(?:Double-click|Triple-click|Click) (?:again|(?:left|right|middle) at \(\d{1,5}, \d{1,5}\))$/.test(
+			label,
+		)
+	)
+		return stepWords(label)
+	if (/^(?:Type|typed|Set|set)\b/.test(label)) return 'Typing'
+	if (/^(?:Click|clicked|right-clicked|double-|triple-|Double-|Triple-)/.test(label)) return 'Click'
+	if (/^(?:Capture|Zoom|Read|List|Open region|looked|read)\b/.test(label))
+		return 'Reading the screen'
+	if (/^(?:Scroll|scrolled)\b/.test(label)) return 'Scrolling'
+	if (/^(?:Drag|dragged)\b/.test(label)) return 'Dragging'
+	if (/^(?:Move pointer|moved the pointer)\b/.test(label)) return 'Moving the pointer'
+	if (/^(?:Press|pressed)\b/.test(label)) return 'Pressing a key or control'
+	if (
+		/^(?:Focus|Toggle|Select|Expand|Collapse|moved focus|switched|selected|opened|closed)\b/.test(
+			label,
+		)
+	)
+		return 'Using a control'
+	if (/^Wait\b/.test(label)) return 'Waiting for the screen'
+	if (/^\d+ desktop actions?:/.test(label)) return 'Running screen steps'
+	return WORKING
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -140,7 +177,10 @@ export class WorkingPill {
 		if (this.grace !== undefined) (this.host.clearTimer ?? clearTimeout)(this.grace as never)
 		this.grace = (this.host.setTimer ?? setTimeout)(() => {
 			this.grace = undefined
-			if (this.runState === 'active' && this.shown !== undefined) this.setRun('waiting')
+			if (this.runState === 'active' && this.shown !== undefined) {
+				this.setRun('waiting')
+				this.render()
+			}
 		}, RUN_GRACE_MS)
 		const timer = this.grace as { unref?: () => void }
 		timer.unref?.()
@@ -158,18 +198,32 @@ export class WorkingPill {
 			case 'update': {
 				const update = event.update
 				if (update.kind === 'tool_call') {
-					if (update.title === COMPUTER_TOOL) {
-						this.touched = true
-						const entry = this.entry(event.sessionId)
-						entry.computing = true
-						entry.order = ++this.counter
-						// A row that has not been worded yet carries only the tool's name; keep the last step then.
+					if (update.title === COMPUTER_TASK) {
+						// A parent may finish early when the person sends a message while the child runs.
+						if (update.status === 'pending') {
+							const entry = this.touch(event.sessionId)
+							// Its label is the goal or description. Only use known phases of the handoff.
+							if (entry.taskId !== update.toolCallId) entry.step = 'Preparing screen task'
+							entry.taskId = update.toolCallId
+							if (update.progress?.message === 'Writing a reply') entry.step = 'Writing a reply'
+							else if (update.childStatus === 'running') entry.step = WORKING
+						} else {
+							const entry = this.active.get(event.sessionId)
+							if (entry?.taskId !== update.toolCallId) break
+							if (update.status === 'completed' && update.childStatus === 'running') break
+							entry.computing = false
+							entry.taskId = undefined
+						}
+					} else if (update.title === COMPUTER_TOOL) {
+						const entry = this.touch(event.sessionId)
+						// Progress carries only the tool name and a result can contain arbitrary output.
 						if (
+							update.status === 'pending' &&
 							update.view.kind === 'generic' &&
 							update.view.label &&
 							update.view.label !== update.title
 						)
-							entry.step = stepWords(update.view.label)
+							entry.step = screenStep(update.view.label)
 					} else if (update.status === 'pending') {
 						// The agent went on to something else, in Namzu itself or in files and commands.
 						const entry = this.active.get(event.sessionId)
@@ -184,6 +238,17 @@ export class WorkingPill {
 			case 'computer-frame': {
 				const entry = this.entry(event.sessionId)
 				if (event.frame.app) entry.app = event.frame.app
+				if (entry.computing && entry.taskId)
+					this.touch(event.sessionId).step = screenStep(event.frame.action)
+				break
+			}
+			case 'computer-step': {
+				// The child runs in its own session, but the trail belongs to the parent.
+				// A late observation cannot start a run or bring a finished task back.
+				if (!this.active.get(event.sessionId)?.computing) break
+				const entry = this.touch(event.sessionId)
+				if (event.step.app) entry.app = event.step.app
+				entry.step = screenStep(event.step.action)
 				break
 			}
 			case 'permission': {
@@ -233,6 +298,14 @@ export class WorkingPill {
 			entry = { computing: false, step: 'Working', order: 0 }
 			this.active.set(sessionId, entry)
 		}
+		return entry
+	}
+
+	private touch(sessionId: string): Active {
+		this.touched = true
+		const entry = this.entry(sessionId)
+		entry.computing = true
+		entry.order = ++this.counter
 		return entry
 	}
 
@@ -289,7 +362,10 @@ export class WorkingPill {
 			return {
 				sessionId: waiting.sessionId,
 				app,
-				step: this.active.get(waiting.sessionId)?.step ?? 'Waiting for you',
+				step:
+					this.active.get(waiting.sessionId)?.step === STOP_FAILED
+						? STOP_FAILED
+						: 'Waiting for you',
 				approval: this.approvalOf(waiting),
 			}
 		}
@@ -300,7 +376,9 @@ export class WorkingPill {
 		const app = this.appFor(newest[0])
 		// Working in Namzu itself is not "using another application".
 		if (app !== YOUR_COMPUTER && this.host.own(app)) return undefined
-		return { sessionId: newest[0], app, step: newest[1].step }
+		const step = newest[1].step
+		const waitingOnModel = this.runState === 'waiting' && !this.touched && step !== STOP_FAILED
+		return { sessionId: newest[0], app, step, ...(waitingOnModel ? { waiting: true } : {}) }
 	}
 
 	/** The conversations using the computer now, the newest first. */
@@ -382,7 +460,7 @@ export class WorkingPill {
 			const entry = this.active.get(sessionId)
 			if (!entry) return
 			// The engine's own sentence is technical; the pill says it plainly.
-			entry.step = stepWords('Couldn’t stop this reply')
+			entry.step = STOP_FAILED
 			this.render()
 		}
 		try {

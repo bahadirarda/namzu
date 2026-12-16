@@ -2,18 +2,19 @@ import { describe, expect, it } from 'vitest'
 import type { DesktopEvent } from '../shared/protocol.js'
 import type { GlowRun } from './computer-glow.js'
 import type { ComputerRun } from './computer-stop-menu.js'
-import { type PillHost, RUN_GRACE_MS, WorkingPill } from './working-pill.js'
+import { type PillHost, type PillView, RUN_GRACE_MS, WorkingPill } from './working-pill.js'
 
 /** A pill with a clock the test turns by hand. */
 function setup(own: (app: string) => boolean = () => false) {
 	const runs: GlowRun[] = []
+	const views: PillView[] = []
 	const lists: ComputerRun[][] = []
 	const stopped: string[] = []
 	const timers = new Map<number, { at: number; fn: () => void }>()
 	let now = 0
 	let next = 1
 	const host: PillHost = {
-		create: () => ({ show: () => undefined, destroy: () => undefined }),
+		create: () => ({ show: (view) => views.push(view), destroy: () => undefined }),
 		stop: (id) => {
 			stopped.push(id)
 		},
@@ -33,6 +34,7 @@ function setup(own: (app: string) => boolean = () => false) {
 	return {
 		pill: new WorkingPill(host),
 		runs,
+		views,
 		lists,
 		stopped,
 		advance(ms: number) {
@@ -66,6 +68,41 @@ const turnEnded: DesktopEvent = {
 }
 
 describe('the working pill follows the run', () => {
+	it('redraws on the quiet transition and on the next step even when the label repeats', () => {
+		const { pill, views, advance } = setup()
+		pill.observe(step('Click'))
+		advance(RUN_GRACE_MS - 1)
+		expect(views).toHaveLength(1)
+		expect(views[0]).not.toHaveProperty('waiting')
+		advance(1)
+		expect(views.at(-1)).toMatchObject({ step: 'Click', waiting: true })
+		pill.observe(step('Click'))
+		expect(views).toHaveLength(3)
+		expect(views.at(-1)).not.toHaveProperty('waiting')
+		pill.observe(turnEnded)
+		advance(RUN_GRACE_MS)
+		expect(views).toHaveLength(3)
+	})
+
+	it('does not show the quiet state while waiting for a person', () => {
+		const { pill, views, advance } = setup()
+		pill.observe(step('Click'))
+		pill.observe({
+			kind: 'permission',
+			request: {
+				id: 'question',
+				sessionId: 's1',
+				projectId: 'p',
+				calls: [
+					{ id: 'c', name: 'computer_use', input: { type: 'screenshot' }, isDestructive: false },
+				],
+			},
+		})
+		advance(RUN_GRACE_MS)
+		expect(views.at(-1)?.approval?.requestId).toBe('question')
+		expect(views.at(-1)).not.toHaveProperty('waiting')
+	})
+
 	it('is active from the first computer step, waits between steps, and ends with the turn', () => {
 		const { pill, runs, advance } = setup()
 		pill.observe(step('Click left at (1, 2)'))
