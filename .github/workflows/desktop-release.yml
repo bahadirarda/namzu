@@ -8,10 +8,14 @@
 # installer artifact, install it on a Windows PC and let the app load the image, then dispatch again
 # without dry_run. The feed reaches every installed app, so a published image is never an experiment.
 #
-# Four jobs, the same split a local build uses, after the image job:
-#   image    (Linux, read-only token)  builds the light Pal computer image with docker
-#   stage    (Linux, read-only token)  builds the workspace and stages the installer project
-#   package  (Windows, read-only token) runs electron-builder on the staged copy
+# Five jobs, the same split a local build uses. image, updater and stage run side by side; package
+# joins them:
+#   image    (Linux, read-only token)  fetches the light Pal computer image from the feed when it was built
+#                                      from the same inputs (pal-image-inputs.mjs), else builds it with docker
+#   updater  (Windows, read-only token) builds the swap helper and the launcher
+#   stage    (Linux, read-only token)  builds the workspace and stages the installer project, without the
+#                                      image manifest and the swap helper (package places both)
+#   package  (Windows, read-only token) places the manifest and the helper, runs electron-builder
 #   publish  (Linux, the only job with contents: write) checks the files, then uploads them and
 #            sets the release's title and notes (packages/desktop/scripts/feed-release-notes.mjs)
 # stage-installer.mjs is a Linux/WSL script (it spawns npm and pnpm without a shell and extracts
@@ -30,6 +34,11 @@ on:
         description: Must equal the version in packages/desktop/package.json
         required: true
         type: string
+      rebuild_image:
+        description: Build the Pal computer image even when the feed already carries one built from the same inputs
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: Build and check everything but do not publish (the installer stays a seven-day artifact)
         required: false
@@ -65,6 +74,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,9 +88,24 @@ jobs:
         with:
           node-version: 24
 
+      # The archive is named after its own digest, which differs on every build (the base image and
+      # apt float), so the inputs get an address of their own: this repository's files that the build
+      # reads, plus the ISO week so upstream fixes still arrive. When the feed already carries an image
+      # whose manifest records this inputsHash, that archive is downloaded and checked against its
+      # manifest (size and SHA-256) instead of being built again. Any doubt builds.
+      - name: Address the image's inputs
+        id: inputs
+        run: echo "hash=$(node packages/desktop/scripts/pal-image-inputs.mjs hash --salt "$(date -u +%G-W%V)")" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse the image the feed already carries
+        id: reuse
+        if: ${{ !inputs.rebuild_image }}
+        run: node packages/desktop/scripts/reuse-pal-image.mjs --hash "${{ steps.inputs.outputs.hash }}" --out "$RUNNER_TEMP/pal-computer" --tag "$FEED_TAG"
+
       # The classic image store reports the config digest as the image id, which is what the app
       # compares after loading. Select it, then fail if the daemon is not using it.
       - name: Use Docker's classic image store
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           sudo mkdir -p /etc/docker
           if [ -s /etc/docker/daemon.json ]; then
@@ -97,6 +124,7 @@ jobs:
           echo "Base image: $(docker pull -q docker.io/library/node:22-bookworm-slim) $(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/node:22-bookworm-slim)"
 
       - name: Build and save the base stage
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           node packages/sandbox/local-computer/build-image.mjs --engine docker --stage base \
             --tag namzu-local-computer:2 --format zst --out "$RUNNER_TEMP/pal-computer"
@@ -105,12 +133,14 @@ jobs:
       # A different archive must never have the name of one already published: installed apps name
       # the archive they will download, and a release asset is never replaced.
       - name: Name the archive for the release
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           node packages/desktop/scripts/name-pal-image.mjs "$RUNNER_TEMP/pal-computer"
+          node packages/desktop/scripts/pal-image-inputs.mjs stamp "$RUNNER_TEMP/pal-computer" "${{ steps.inputs.outputs.hash }}"
           ls -l "$RUNNER_TEMP/pal-computer"
           cat "$RUNNER_TEMP/pal-computer/manifest.json"
 
-      # Read the archive back: one image, its config digest is manifest.imageId, its config carries
+      # Read the archive back (a reused one too): one image, its config digest is manifest.imageId, its config carries
       # manifest.protocol, and it is tagged namzu-local-computer:2. This is the check the app's own
       # load-time comparison would otherwise fail on a PC.
       - name: The saved archive is the image the manifest describes
@@ -126,6 +156,14 @@ jobs:
           if-no-files-found: error
           # The archive is already compressed.
           compression-level: 0
+
+      # The Windows job needs the manifest only; the archive (hundreds of MB) is for publish.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pal-computer-manifest
+          path: ${{ runner.temp }}/pal-computer/manifest.json
+          retention-days: 1
+          if-no-files-found: error
 
   # The swap helper the installer packs (resources\updater\namzu-updater.exe). Windows only: the
   # stage job below runs on Linux and takes the built file from this artifact. A copy of the helper build
@@ -143,6 +181,16 @@ jobs:
           persist-credentials: false
 
       - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy --target x86_64-pc-windows-msvc
+
+      # Dependencies and the build of the unchanged crates; keyed on the lockfile and the toolchain pin.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-updater-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-updater-${{ runner.os }}-
 
       - name: Build and test the swap helper and the launcher
         shell: pwsh
@@ -165,9 +213,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # Needs neither the image nor the helper: the Pal computer manifest and namzu-updater.exe are placed
+  # into the staged copy by the package job, so this (the slow part) runs while the image builds.
   stage:
     name: Stage the installer project
-    needs: [image, updater]
     # A dispatch from another branch would publish that branch's code to every install.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -205,28 +254,19 @@ jobs:
 
       - run: pnpm -r build
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # The document runtime's pinned downloads (CPython, wheels), each checked by hash when used.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: pal-computer-image
-          path: ${{ runner.temp }}/pal-computer
+          path: ${{ runner.temp }}/namzu-runtime-cache
+          key: runtime-cache-${{ runner.os }}-${{ hashFiles('scripts/runtime/pins.json', 'scripts/runtime/wheels.json', 'packages/desktop/scripts/stage-toolchain.mjs') }}
+          restore-keys: runtime-cache-${{ runner.os }}-
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: namzu-updater
-          path: ${{ runner.temp }}/updater
-
+      # Without the image manifest and the swap helper: the package job places both (the manifest is
+      # checked there, against the archive's own check in the image job).
       - name: Stage the installer project
-        run: |
-          node packages/desktop/scripts/stage-installer.mjs "$RUNNER_TEMP/stage" \
-            --updater "$RUNNER_TEMP/updater/namzu-updater.exe" \
-            --pal-computer-image "$(ls "$RUNNER_TEMP"/pal-computer/namzu-local-computer-*.tar.zst)" \
-            --pal-computer-manifest "$RUNNER_TEMP/pal-computer/manifest.json"
-
-      # stage-installer.mjs checks the manifest against the archive; this proves the staged folder
-      # that goes into the installer holds the manifest and nothing else (no archive, no README
-      # placeholder), with the fields the app checks its download against.
-      - name: The staged project carries the Pal computer image manifest only
-        run: node packages/desktop/scripts/check-pal-image.mjs manifest "$RUNNER_TEMP/stage/extra/pal-computer"
+        env:
+          NAMZU_RUNTIME_CACHE: ${{ runner.temp }}/namzu-runtime-cache
+        run: node packages/desktop/scripts/stage-installer.mjs "$RUNNER_TEMP/stage"
 
       # stage-installer.mjs builds the document runtime (CPython 3.12 and the document libraries, from
       # pinned downloads checked by hash) into extra/runtime/python; this proves the folder that goes
@@ -250,7 +290,7 @@ jobs:
 
   package:
     name: Windows installer
-    needs: stage
+    needs: [stage, image, updater]
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -266,6 +306,7 @@ jobs:
           # The Windows helper is built on this runner too (below), so the Rust workspace comes along.
           sparse-checkout: |
             packages/desktop/scripts/check-pal-image.mjs
+            packages/desktop/scripts/place-pal-manifest.mjs
             packages/desktop/scripts/pack-layout.mjs
             packages/desktop/scripts/check-app-update-feed.mjs
             packages/desktop/scripts/installer-after-pack.cjs
@@ -291,6 +332,19 @@ jobs:
           name: namzu-updater
           path: ${{ runner.temp }}/updater-build
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pal-computer-manifest
+          path: ${{ runner.temp }}/pal-computer
+
+      # electron-builder's downloads (the Electron runtime, the NSIS tools).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: electron-${{ runner.os }}-${{ needs.stage.outputs.electron }}-${{ env.ELECTRON_BUILDER_VERSION }}
+
       - name: Unpack the staged project and install electron-builder
         shell: pwsh
         run: |
@@ -306,9 +360,35 @@ jobs:
           node "$env:RUNNER_TEMP\stage\patch-installer-template.mjs" "$env:RUNNER_TEMP\tools"
           if ($LASTEXITCODE -ne 0) { throw 'patching the installer template failed' }
 
+      # What the stage job left out. The manifest is checked against the release name and the one image
+      # reference an installer may carry; the staged folder must then hold the manifest and nothing else
+      # (no archive, no README placeholder). The swap helper is the file the updater job built and
+      # self-tested.
+      - name: Put the Pal computer image manifest and the swap helper into the staged project
+        shell: pwsh
+        run: |
+          node packages\desktop\scripts\place-pal-manifest.mjs "$env:RUNNER_TEMP\stage" "$env:RUNNER_TEMP\pal-computer\manifest.json"
+          if ($LASTEXITCODE -ne 0) { throw 'placing the Pal computer manifest failed' }
+          node packages\desktop\scripts\check-pal-image.mjs manifest "$env:RUNNER_TEMP\stage\extra\pal-computer"
+          if ($LASTEXITCODE -ne 0) { throw 'the staged Pal computer folder is not the manifest alone' }
+          $updater = "$env:RUNNER_TEMP\stage\extra\updater"
+          Remove-Item -Force -ErrorAction SilentlyContinue "$updater\README.txt"
+          New-Item -ItemType Directory -Force -Path $updater | Out-Null
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP\updater-build\namzu-updater.exe" -Destination "$updater\namzu-updater.exe"
+          if ((Get-Item "$updater\namzu-updater.exe").Length -eq 0) { throw 'the swap helper is empty' }
+
       # crates/namzu-native, for the x64 installer: packed as resources\native\namzu-native.exe, which the
       # app hands the engine in NAMZU_NATIVE_HELPER so Windows computer use does not run PowerShell
       # scripts. It is asked hello and quit only; it is never asked to read or drive this runner's desktop.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}\cargo-home\registry
+            ${{ runner.temp }}\cargo-home\git
+            ${{ runner.temp }}\cargo-target
+          key: cargo-native-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-native-${{ runner.os }}-
+
       - name: Build the Windows helper and put it into the staged project
         shell: pwsh
         env:
