@@ -74,6 +74,7 @@ import {
 	SUBSCRIPTION_PRIVACY_LINE,
 	type SubscriptionRouteId,
 	isSubscriptionRouteId,
+	noDecisionSubscriptionReason,
 	resetSharedSubscriptionRoutes,
 	signedInDecisionSubscriptions,
 	subscriptionPausedLine,
@@ -356,6 +357,14 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				return []
 			}
 		})
+	const noSubscriptionReason = async (): Promise<string | undefined> => {
+		if (deps.subscriptions) return undefined
+		try {
+			return noDecisionSubscriptionReason(await discoverProviders({ env, skipProbes: true }))
+		} catch {
+			return undefined
+		}
+	}
 	const test = deps.test ?? testDecisionConnection
 	const pull = deps.pull ?? pullOllamaModel
 	const warm = deps.warm ?? warmDecisionConnection
@@ -439,6 +448,9 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			switchedOff,
 			// Declared by this engine: an older one sends no list, and the app then offers no such choice.
 			subscriptions: await subscriptionViews(),
+			...(await noSubscriptionReason().then((reason) =>
+				reason ? { subscriptionsUnavailable: reason } : {},
+			)),
 			local,
 			...(setup ? { setupRecipe: setup.id } : {}),
 		}

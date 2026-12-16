@@ -244,6 +244,7 @@ import {
 import { skillProposalStands } from '../integrations/decision/skill.js'
 import {
 	type SubscriptionRouteId as DecisionSubscriptionRoute,
+	noDecisionSubscriptionReason,
 	resetSharedSubscriptionRoutes,
 	signedInDecisionSubscriptions,
 } from '../integrations/decision/subscription.js'
@@ -11169,10 +11170,11 @@ function AppBody({
 		decisionRecordRef.current = 'pick'
 		setSelectedChoice(0)
 		const choices = decisionWhereChoices(signedInDecisionSubscriptions(detectedRef.current))
+		const why = noDecisionSubscriptionReason(detectedRef.current)
 		setChoicePicker({
 			kind: 'decision-setup',
 			step: 'where',
-			title: DECISION_WHERE_TITLE,
+			title: why ? `${DECISION_WHERE_TITLE}\n${why}` : DECISION_WHERE_TITLE,
 			values: [...choices.values],
 			options: choices.options,
 		})

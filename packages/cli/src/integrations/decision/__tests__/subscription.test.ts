@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import {
 	type SubscriptionTransport,
 	chooseSubscriptionRoute,
 	createSubscriptionRoute,
+	noDecisionSubscriptionReason,
 	rankSmallModels,
 	resetSharedSubscriptionRoutes,
 	sessionSubscriptionRoute,
@@ -265,7 +266,7 @@ describe('the ChatGPT plan route', () => {
 		const failure = (await route.complete(request()).catch((error: unknown) => error)) as {
 			safeReason?: string
 		}
-		expect(failure.safeReason).toBe('The ChatGPT sign-in Namzu stored is missing or out of date')
+		expect(failure.safeReason).toBe('The ChatGPT sign-in is missing or out of date')
 	})
 
 	it('switches off for the session on a 429 and never retries', async () => {
@@ -390,15 +391,51 @@ describe('which subscription', () => {
 		expect(signedInDecisionSubscriptions([entry('codex', 'env')])).toEqual([])
 		expect(signedInDecisionSubscriptions([])).toEqual([])
 	})
-	it("offers a sign-in only when Namzu stored it: another app's file is not what the route reads", () => {
-		expect(signedInDecisionSubscriptions([entry('codex', 'codex-file')])).toEqual([])
-		expect(signedInDecisionSubscriptions([entry('codex', 'keychain')])).toEqual([])
-		const alsoStored = {
+	it('offers a sign-in Namzu did not store itself, because the route now reads it the way chat does', () => {
+		expect(signedInDecisionSubscriptions([entry('codex', 'codex-file')])).toEqual(['codex'])
+		expect(signedInDecisionSubscriptions([entry('codex', 'keychain')])).toEqual(['codex'])
+		expect(signedInDecisionSubscriptions([entry('codex', 'stored')])).toEqual(['codex'])
+	})
+	it('says why nothing is offered only when another plan is connected for chat', () => {
+		expect(noDecisionSubscriptionReason([entry('codex', 'codex-file')])).toBeUndefined()
+		expect(noDecisionSubscriptionReason([])).toBeUndefined()
+		expect(noDecisionSubscriptionReason([entry('anthropic', 'claude-file')])).toMatch(
+			/ChatGPT plan/u,
+		)
+	})
+	it('gets its token for a codex-file sign-in by rereading the Codex file, as chat does', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'decision-codex-file-'))
+		roots.push(dir)
+		const path = join(dir, 'auth.json')
+		writeFileSync(
+			path,
+			JSON.stringify({ tokens: { access_token: 'file-token', account_id: 'acct-file' } }),
+		)
+		const t = fakeTransport({})
+		const found = {
 			entry: { id: 'codex', subscriptionLogin: 'device' },
-			source: { kind: 'codex-file' },
-			alternatives: [{ kind: 'stored' }],
+			source: { kind: 'codex-file', path },
+			alternatives: [],
+			apiKey: 'stale-token',
+			codex: { accountId: 'stale', origin: 'codex-file' },
 		} as never
-		expect(signedInDecisionSubscriptions([alsoStored])).toEqual(['codex'])
+		const route = createSubscriptionRoute({ detect: async () => [found], transport: t.make })
+		await route.complete(request())
+		expect(t.calls.tokens).toEqual(['file-token', 'file-token'].slice(0, t.calls.tokens.length))
+		expect(t.calls.tokens.length).toBeGreaterThan(0)
+	})
+	it('gets its token for a keychain sign-in from what discovery read, as chat does', async () => {
+		const t = fakeTransport({})
+		const found = {
+			entry: { id: 'codex', subscriptionLogin: 'device' },
+			source: { kind: 'keychain', service: 'x' },
+			alternatives: [],
+			apiKey: 'keychain-token',
+			codex: { accountId: 'acct-k', origin: 'codex-file' },
+		} as never
+		const route = createSubscriptionRoute({ detect: async () => [found], transport: t.make })
+		await route.complete(request())
+		expect(new Set(t.calls.tokens)).toEqual(new Set(['keychain-token']))
 	})
 	it('prefers the subscription the chat already runs on', () => {
 		expect(chooseSubscriptionRoute({ signedIn: ['codex'], activeProviderId: 'codex' })).toEqual({

@@ -15,12 +15,14 @@ import type {
 	SubscriptionCompleteResult,
 } from '@namzu/decision'
 
-import {
-	type StoredCodexRefreshOptions,
-	ensureFreshStoredCodexCredential,
-} from '../providers/codex-oauth.js'
+import { readCurrentCodexCredential } from '../providers/codex-current.js'
+import type { StoredCodexRefreshOptions } from '../providers/codex-oauth.js'
 import type { DetectedProvider } from '../providers/discover.js'
-import { signedInSubscriptionProviders } from '../providers/discover.js'
+import {
+	discoverProviders,
+	findDetected,
+	signedInSubscriptionProviders,
+} from '../providers/discover.js'
 
 /** The subscriptions a decision model can run through. The Claude subscription and Microsoft 365 are not offered. */
 export const SUBSCRIPTION_ROUTE_IDS = ['codex'] as const
@@ -63,9 +65,10 @@ export function subscriptionPlaceLabel(route: SubscriptionRouteId): string {
 }
 
 /**
- * The subscriptions a decision model can use now, in the order the providers were found. Only a
- * sign-in Namzu stored itself counts: it is the credential the route reads. A sign-in seen only
- * through another app's files can serve chat, but not this route, so it is not offered.
+ * The subscriptions a decision model can use now, in the order the providers were found. A plan
+ * counts whenever chat can use its sign-in, whichever way Namzu was signed in (its own stored
+ * sign-in, the Codex app's file, a keychain entry): the route gets its token through the same
+ * function chat does, so the two never disagree.
  */
 export function signedInDecisionSubscriptions(
 	detected: readonly DetectedProvider[],
@@ -74,12 +77,22 @@ export function signedInDecisionSubscriptions(
 	const found: SubscriptionRouteId[] = []
 	for (const provider of signedIn) {
 		const id = provider.entry.id
-		const stored = [provider.source, ...provider.alternatives].some(
-			(source) => source.kind === 'stored',
-		)
-		if (stored && isSubscriptionRouteId(id) && !found.includes(id)) found.push(id)
+		if (isSubscriptionRouteId(id) && !found.includes(id)) found.push(id)
 	}
 	return found
+}
+
+/**
+ * One plain line saying why "Through your subscription" is not offered although a subscription is
+ * connected for chat, or `undefined` when it is offered or nothing is connected. With every
+ * ChatGPT plan sign-in accepted this names the only remaining case: another plan is connected.
+ */
+export function noDecisionSubscriptionReason(
+	detected: readonly DetectedProvider[],
+): string | undefined {
+	if (signedInDecisionSubscriptions(detected).length > 0) return undefined
+	if (signedInSubscriptionProviders(detected).length === 0) return undefined
+	return 'Quick decisions can only run on a ChatGPT plan; the plan connected for chat cannot be used for them. Sign in to ChatGPT to use one.'
 }
 
 /**
@@ -248,10 +261,12 @@ export interface SubscriptionListingCache {
 export interface SubscriptionRouteDeps {
 	/** The listing this route reads and fills. Default: its own. */
 	readonly listing?: SubscriptionListingCache
-	/** A sign-in that is current now. Default: Namzu's own stored one, renewed under its lock. */
+	/** A sign-in that is current now. Default: the one chat uses, obtained the way chat obtains it. */
 	readonly credential?: (signal: AbortSignal) => Promise<SubscriptionCredential>
 	/** Where the stored sign-in lives and how it is renewed; a test points it at a scratch home. */
 	readonly refresh?: StoredCodexRefreshOptions
+	/** The providers found on this machine, read live. Default: a fresh discovery without network probes. */
+	readonly detect?: () => Promise<readonly DetectedProvider[]>
 	readonly transport?: (credential: SubscriptionCredential) => SubscriptionTransport
 	/** The model the connection saved, tried first while the plan still lists it. */
 	readonly savedModel?: string
@@ -302,8 +317,20 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	const readCredential =
 		deps.credential ??
 		(async (signal: AbortSignal): Promise<SubscriptionCredential> => {
-			const stored = await ensureFreshStoredCodexCredential(signal, deps.refresh)
-			return { accessToken: stored.accessToken, accountId: stored.accountId }
+			const detected = await (
+				deps.detect ??
+				(() =>
+					discoverProviders({
+						skipProbes: true,
+						...(deps.refresh?.home !== undefined ? { home: deps.refresh.home } : {}),
+					}))
+			)()
+			const found = findDetected(detected, 'codex')
+			const current = found
+				? await readCurrentCodexCredential(found, signal, deps.refresh)
+				: undefined
+			if (!current) throw new Error('No ChatGPT sign-in is available')
+			return current
 		})
 	const makeTransport = deps.transport ?? createCodexTransport
 	const now = deps.now ?? Date.now
@@ -326,7 +353,7 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 			const timer = setTimeout(() => own.abort(), 30_000)
 			renewing = readCredential(own.signal)
 				.catch((error: unknown) => {
-					throw withReason(error, 'The ChatGPT sign-in Namzu stored is missing or out of date')
+					throw withReason(error, 'The ChatGPT sign-in is missing or out of date')
 				})
 				.finally(() => {
 					clearTimeout(timer)
