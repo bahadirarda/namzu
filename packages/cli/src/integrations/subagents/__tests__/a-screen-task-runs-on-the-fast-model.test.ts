@@ -16,6 +16,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { removeTempDir } from '../../../__fixtures__/temp-dir.js'
+import { LOCAL_OLLAMA, localComputerProvider } from '../../computer-use/local-models.js'
 import { subagentParentFixture } from '../__fixtures__/parent.js'
 import { type ComputerOperatorHost, PICTURE_WITHHELD, createSubagentRuntime } from '../runtime.js'
 
@@ -165,6 +166,88 @@ async function build(over: {
 }
 
 describe('a screen task on the fast model', () => {
+	it('runs a local Ollama operator with tool review, pairing the screenshot with the call', async () => {
+		const model = 'qwen3-vl:4b'
+		const chats: {
+			messages: Record<string, unknown>[]
+			tools: { function: { name: string } }[]
+		}[] = []
+		const request: typeof fetch = async (url, init) => {
+			expect(init?.redirect).toBe('error')
+			if (String(url) === `${LOCAL_OLLAMA}/api/show`)
+				return Response.json({ capabilities: ['vision', 'tools'] })
+			expect(String(url)).toBe(`${LOCAL_OLLAMA}/api/chat`)
+			const body = JSON.parse(String(init?.body))
+			expect(body.model).toBe(model)
+			chats.push(body)
+			const message =
+				chats.length === 1
+					? {
+							content: '',
+							tool_calls: [
+								{
+									function: {
+										name: 'computer_use',
+										arguments: { type: 'screenshot' },
+									},
+								},
+							],
+						}
+					: { content: 'Settings is open.' }
+			return new Response(
+				`${JSON.stringify({
+					model,
+					message: { role: 'assistant', ...message },
+					done: true,
+					done_reason: 'stop',
+				})}\n`,
+			)
+		}
+		const { runtime, context, asked } = await build({
+			host: {
+				model: async () => ({ provider: 'ollama', model }),
+				buildProvider: (selection) => localComputerProvider(selection.model, request),
+				tools: () => [
+					toolset('computer-operator', [
+						{
+							...fakeScreenTool(() => {}),
+							execute: async () => ({
+								success: true,
+								output: 'Screen',
+								content: [PICTURE],
+							}),
+						},
+					]),
+				],
+			},
+		})
+		try {
+			const result = await runtime.computerTaskTool?.execute(
+				{ goal: 'Check Settings', done_when: 'Settings is open' },
+				context(),
+			)
+			expect(result?.output).toContain('Settings is open.')
+			expect(asked).toContain('computer_use')
+			expect(chats[0]?.tools.map((tool) => tool.function.name)).toEqual(['computer_use'])
+			const messages = chats[1]?.messages ?? []
+			const call = messages.find((m) => m.role === 'assistant' && m.tool_calls)
+			const image = messages.find((m) => m.role === 'tool')
+			expect(image).toMatchObject({
+				images: [PICTURE.data],
+				tool_name: 'computer_use',
+				tool_call_id: expect.any(String),
+			})
+			expect(call?.tool_calls).toMatchObject([
+				{
+					id: image?.tool_call_id,
+					function: { name: 'computer_use', arguments: { type: 'screenshot' } },
+				},
+			])
+		} finally {
+			await runtime.close()
+		}
+	})
+
 	it('runs the steps on the fast model with the computer tools and nothing else, and hands back the result and a picture', async () => {
 		const { runtime, provider, buildProvider, calls, context } = await build({
 			host: { finalPicture: async () => [{ type: 'text', text: 'screenshot s2' }, PICTURE] },

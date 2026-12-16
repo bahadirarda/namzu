@@ -1239,3 +1239,13 @@ describe('the storage and data rows', () => {
 		expect(page('about')).not.toContain('conversations and trust list')
 	})
 })
+
+it('places notch and continuous dictation under Computer use and explains how to start and mute', () => {
+	const html = page('capabilities')
+	expect(html).toContain('id="setting-screen-task-notch"')
+	expect(html).toContain('id="setting-screen-task-continuous-voice"')
+	expect(html).toContain('just below the camera')
+	expect(html).toContain('Click the microphone in the control bar to start.')
+	expect(html).toContain('Each pause sends your request.')
+	expect(html).toContain('mute it or close the bar')
+})

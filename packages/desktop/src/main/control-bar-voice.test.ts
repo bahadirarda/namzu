@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
 import type { LocalListeningState } from '../shared/local-listening-protocol.js'
 import { ControlBarVoice } from './control-bar-voice.js'
+import type { ListeningVadStream } from './local-listening-engine.js'
 import { MAX_SPOKEN_MESSAGE_CHARS } from './voice-endpointing.js'
 
 const audio = () => new Float32Array(1_600)
 
 function setup() {
+	const transcript = vi.fn()
 	const accepted = vi.fn(() => true)
 	const failed = vi.fn()
 	const closed = vi.fn()
@@ -14,7 +16,8 @@ function setup() {
 		state: vi.fn(
 			async (): Promise<Pick<LocalListeningState, 'installation'>> => ({ installation: 'ready' }),
 		),
-		openVad: vi.fn(async () => {
+		warmRecognizer: vi.fn(async (_signal: AbortSignal) => {}),
+		openVad: vi.fn(async (): Promise<ListeningVadStream> => {
 			let length = 0
 			return {
 				async feed(samples: Float32Array) {
@@ -36,8 +39,8 @@ function setup() {
 		}),
 		transcribe: vi.fn(async (_samples: Float32Array, _signal: AbortSignal) => 'pencereyi aç'),
 	}
-	const voice = new ControlBarVoice({ service, accepted, failed })
-	return { voice, accepted, failed, closed, service }
+	const voice = new ControlBarVoice({ service, accepted, failed, transcript })
+	return { voice, accepted, failed, closed, service, transcript }
 }
 
 describe('control bar dictation', () => {
@@ -51,9 +54,26 @@ describe('control bar dictation', () => {
 		expect(service.state).not.toHaveBeenCalled()
 		service.state.mockResolvedValueOnce({ installation: 'missing' })
 		await expect(voice.start()).rejects.toThrow(messages.setup)
+		expect(service.warmRecognizer).not.toHaveBeenCalled()
 		expect(service.openVad).not.toHaveBeenCalled()
 		expect(() => voice.push(audio())).toThrow(messages.ended)
 	})
+
+	it.each([false, true])(
+		'starts voice detection alongside optional warmup (continuous %s)',
+		async (continuous) => {
+			const { voice, service } = setup()
+			service.warmRecognizer.mockReturnValueOnce(new Promise(() => {}))
+			await voice.start(continuous)
+			expect(voice.active).toBe(true)
+			expect(service.warmRecognizer).toHaveBeenCalledOnce()
+			expect(service.transcribe).not.toHaveBeenCalled()
+			const signal = service.warmRecognizer.mock.calls[0]?.[0]
+			expect(signal?.aborted).toBe(false)
+			voice.cancel()
+			expect(signal?.aborted).toBe(true)
+		},
+	)
 
 	it('cancels a pending start without activating the mic or affecting a later start', async () => {
 		const { voice, service } = setup()
@@ -69,6 +89,7 @@ describe('control bar dictation', () => {
 
 	it('disables permission immediately on stop and returns every flushed segment once', async () => {
 		const { voice, service, closed } = setup()
+		service.warmRecognizer.mockRejectedValueOnce(new Error('cannot preload'))
 		service.transcribe.mockResolvedValueOnce(' lütfen ')
 		await voice.start()
 		await expect(voice.start()).rejects.toThrow(messages.busy)
@@ -157,6 +178,127 @@ describe('control bar dictation', () => {
 		await voice.start()
 		await expect(notice).resolves.toBe(messages.offline)
 		expect(failed).toHaveBeenCalledOnce()
+		expect(voice.active).toBe(false)
+	})
+})
+
+describe('continuous listening in the bar', () => {
+	afterEach(() => vi.useRealTimers())
+
+	async function continuous() {
+		vi.useFakeTimers()
+		const fixture = setup()
+		// One VAD segment per test chunk. Only the endpoint timer can finish an utterance.
+		fixture.service.openVad.mockImplementation(async () => {
+			let position = 0
+			return {
+				async feed(samples) {
+					const start = position
+					position += samples.length
+					return { detected: false, segments: [{ start, length: samples.length }] }
+				},
+				async flush() {
+					return { detected: false, segments: [] }
+				},
+				close: fixture.closed,
+			}
+		})
+		await fixture.voice.start(true)
+		return fixture
+	}
+
+	it('waits for complete utterances and continues until muted', async () => {
+		const { voice, transcript, service, closed } = await continuous()
+		expect(voice.continuous).toBe(true)
+		service.transcribe.mockResolvedValueOnce('önce').mockResolvedValueOnce('pencereyi aç')
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(450)
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(799)
+		expect(transcript).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(transcript).toHaveBeenCalledExactlyOnceWith('önce pencereyi aç', false)
+		expect(voice.active).toBe(true)
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(300)
+		voice.cancel()
+		await vi.advanceTimersByTimeAsync(2000)
+		expect(voice.continuous).toBe(false)
+		expect(transcript).toHaveBeenCalledOnce()
+		expect(closed).toHaveBeenCalledTimes(2)
+	})
+
+	it('holds speech recorded during a task even if it ends before VAD processes the audio', async () => {
+		const { voice, transcript } = await continuous()
+		voice.noteTask(true)
+		voice.push(audio())
+		voice.noteTask(false)
+		await vi.advanceTimersByTimeAsync(900)
+		expect(transcript).toHaveBeenCalledExactlyOnceWith('pencereyi aç', true)
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(900)
+		expect(transcript).toHaveBeenLastCalledWith('pencereyi aç', false)
+		voice.cancel()
+	})
+
+	it('holds speech if the task starts and ends during pending recognition', async () => {
+		const { voice, transcript, service } = await continuous()
+		let finish!: (text: string) => void
+		service.transcribe.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve
+				}),
+		)
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(100)
+		voice.noteTask(true)
+		voice.noteTask(false)
+		await vi.advanceTimersByTimeAsync(1100)
+		expect(transcript).not.toHaveBeenCalled()
+		finish('incele')
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(transcript).toHaveBeenCalledExactlyOnceWith('incele', true)
+		voice.cancel()
+	})
+
+	it('requires review when an approval appears between speech and the final callback', async () => {
+		const { voice, transcript } = await continuous()
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(400)
+		voice.noteTask(true)
+		voice.noteTask(false)
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(900)
+		expect(transcript).toHaveBeenCalledExactlyOnceWith('pencereyi aç pencereyi aç', true)
+		voice.cancel()
+	})
+
+	it('does not carry over a task that ended before recognized speech began', async () => {
+		const { voice, transcript, service } = await continuous()
+		service.transcribe.mockResolvedValueOnce('İzlediğiniz için teşekkürler')
+		voice.noteTask(true)
+		voice.push(audio())
+		voice.noteTask(false)
+		await vi.advanceTimersByTimeAsync(1100)
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(900)
+		expect(transcript).toHaveBeenCalledExactlyOnceWith('pencereyi aç', false)
+		voice.cancel()
+	})
+
+	it('does not emit hallucinated text or a pending utterance after permission is revoked', async () => {
+		const { voice, service, accepted, transcript, failed } = await continuous()
+		service.transcribe.mockResolvedValueOnce('İzlediğiniz için teşekkürler')
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(2000)
+		expect(transcript).not.toHaveBeenCalled()
+		voice.push(audio())
+		await vi.advanceTimersByTimeAsync(200)
+		accepted.mockReturnValue(false)
+		await vi.advanceTimersByTimeAsync(2000)
+		expect(transcript).not.toHaveBeenCalled()
+		expect(failed).toHaveBeenCalledWith(messages.consent)
 		expect(voice.active).toBe(false)
 	})
 })

@@ -1602,6 +1602,8 @@ export interface DesktopApi {
 		url: string,
 		kind: import('./link-preview-protocol.js').LinkPreviewImageKind,
 	): Promise<string | null>
+	voiceModels?: import('./model-library.js').ModelLibraryBridge['voiceModels']
+	voiceModelAction?: import('./model-library.js').ModelLibraryBridge['voiceModelAction']
 	localSpeechState?(): Promise<import('./local-speech-protocol.js').LocalSpeechState>
 	localSpeechConfigure?(
 		settings: Partial<import('./local-speech-protocol.js').LocalSpeechSettings>,

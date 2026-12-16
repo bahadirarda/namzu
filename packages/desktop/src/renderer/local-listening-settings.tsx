@@ -2,6 +2,7 @@ import { Download } from 'lucide-react'
 import { useState } from 'react'
 import { formatSize } from '../shared/format-size.js'
 import type { LocalListeningState } from '../shared/local-listening-protocol.js'
+import { languageLabel } from './model-language.js'
 import { Button } from './ui/button.js'
 import type { LocalListeningControls } from './use-local-listening.js'
 import './local-speech-settings.css'
@@ -52,8 +53,8 @@ export function LocalListeningSettingsContent({
 				<span className="local-speech-badge">On this device</span>
 			</header>
 			<p className="local-speech-help">
-				Talk to Namzu instead of typing. Available in Turkish for now. What you say is turned into
-				text on this computer and never sent away as audio.
+				Talk to Namzu instead of typing. Audio stays on this computer. Choose a model and language
+				in the local model library.
 			</p>
 			{!listening.supported ? (
 				<p className="local-speech-notice">Voice input is unavailable in this app.</p>
@@ -63,7 +64,7 @@ export function LocalListeningSettingsContent({
 			{state && !installed && (
 				<section className="local-speech-engine" aria-label="Download voice input">
 					<div>
-						<strong>Turkish voice input</strong>
+						<strong>{languageLabel(state.language ?? 'tr')} voice input</strong>
 						<span>
 							{downloading
 								? listeningDownloadStatus(state)
@@ -87,7 +88,7 @@ export function LocalListeningSettingsContent({
 			{installed && (
 				<>
 					<p className="local-speech-help local-speech-location">
-						Downloaded and ready. Stored on this device
+						Downloaded and ready. {languageLabel(state.language ?? 'tr')} · Stored on this device
 						{state.diskBytes ? `, ${formatSize(state.diskBytes)}` : ''}.
 					</p>
 					{onAcceptedChange && (

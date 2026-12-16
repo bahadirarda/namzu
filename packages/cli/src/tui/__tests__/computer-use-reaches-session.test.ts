@@ -10,6 +10,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { TrailRecorderOptions } from '@namzu/computer-use'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -36,13 +37,19 @@ const desktop = vi.hoisted(() => ({
 	dispose: vi.fn<() => Promise<void>>(),
 	execute: vi.fn(),
 	getDisplayGeometry: vi.fn(),
+	trail: undefined as TrailRecorderOptions | undefined,
+	createTrailStore: vi.fn(() => ({ record: async () => undefined })),
 }))
 
 vi.mock('@namzu/computer-use', () => ({
 	// The step trail keeps nothing in these tests.
-	createTrailStore: () => ({ record: async () => undefined }),
+	createTrailStore: desktop.createTrailStore,
 	SubprocessComputerUseHost: class {
 		readonly id = 'test-desktop'
+		constructor(options?: { trail?: TrailRecorderOptions }) {
+			desktop.trail = options?.trail
+		}
+
 		get capabilities() {
 			const on = !desktop.noControl
 			return {
@@ -186,6 +193,7 @@ vi.mock('../../config/user-config.js', async (importOriginal) => {
 let queryToolNames: readonly string[] = []
 let queryTools: readonly LLMToolSchema[] = []
 let enforcedToolNames: readonly string[] = []
+let queriedModel: string | undefined
 let querySystemPrompt = ''
 vi.mock('@namzu/sdk', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@namzu/sdk')>()
@@ -199,7 +207,12 @@ vi.mock('@namzu/sdk', async (importOriginal) => {
 			computerTools.options.push((options ?? {}) as never)
 			return actual.createComputerUseTool(host, options)
 		},
-		query: (params: { toolsets: readonly Toolset[]; systemPrompt?: string }) => {
+		query: (params: {
+			toolsets: readonly Toolset[]
+			systemPrompt?: string
+			turnConfig: { model: string }
+		}) => {
+			queriedModel = params.turnConfig.model
 			querySystemPrompt = params.systemPrompt ?? ''
 			const manager = new ToolManager({ toolsets: params.toolsets, messages: () => [] })
 			queryTools = manager.toLLMTools()
@@ -289,6 +302,8 @@ beforeEach(() => {
 	desktop.dispose.mockReset().mockResolvedValue(undefined)
 	desktop.execute.mockReset()
 	desktop.getDisplayGeometry.mockReset()
+	desktop.trail = undefined
+	desktop.createTrailStore.mockClear()
 	route.target = undefined
 })
 
@@ -362,6 +377,27 @@ async function createSession(
 }
 
 describe('computer use session reachability', () => {
+	it('forwards text steps from ephemeral computer sessions without creating a trail store', async () => {
+		const { createAgentSession } = await import('../agent.js')
+		const onComputerStep = vi.fn()
+		const session = await createAgentSession(prefs, detected, {
+			toolLoading: 'eager',
+			cwd: workDir,
+			enableComputerUse: true,
+			ephemeral: true,
+			onlyTools: ['computer_use', 'computer_task'],
+			readComputerTrail: () => 'pictures',
+			onComputerStep,
+		})
+		open.push(session)
+		const row = { at: '2026-12-16T00:00:00.000Z', action: 'looked', verdict: 'looked' as const }
+
+		expect(desktop.trail?.mode()).toBe('text')
+		await desktop.trail?.sink.record(row)
+		expect(onComputerStep).toHaveBeenCalledExactlyOnceWith(expect.any(String), row)
+		expect(desktop.createTrailStore).not.toHaveBeenCalled()
+	})
+
 	it('routes an existing browser window to computer_use only when both tools are ready', async () => {
 		const both = await createSession(true, 'anthropic', true)
 		for await (const _ of both.send(
@@ -870,6 +906,35 @@ describe('computer use on the fast model', () => {
 		model: 'tiny',
 		wire: 'decision',
 	} as const
+
+	it.each([
+		[0.99, 'claude-haiku-5-5'],
+		[0.1, 'claude-opus-5'],
+	] as const)('routes the bar before the first query for score %s', async (p, expected) => {
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockImplementation(async () => Response.json({ answers: { q: { noul: p } } }))
+		vi.stubEnv('NAMZU_NO_DECISION', undefined)
+		try {
+			const session = await open_({
+				ephemeral: true,
+				standaloneComputer: true,
+				onlyTools: ['computer_use', 'computer_task'],
+				readComputerModel: () => 'decision',
+				decision: localDecision,
+			})
+			await turn(session)
+			expect(fetch).toHaveBeenCalledTimes(1)
+			expect(queriedModel).toBe(expected)
+			expect(queryToolNames).toEqual(['computer_use'])
+			expect(querySystemPrompt).toContain('list_windows')
+			expect(querySystemPrompt).toContain('Batch predictable steps')
+			expect(querySystemPrompt).not.toContain('namzu mcp add')
+		} finally {
+			fetch.mockRestore()
+			vi.unstubAllEnvs()
+		}
+	})
 
 	it.each([undefined, 'decision'])(
 		'asks the connected local service once per screen task with computerUse.model set to %s',

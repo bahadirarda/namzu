@@ -1,13 +1,22 @@
-/** The bar can dictate one request. It has no access to conversations or voice settings. */
+/** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
-	voiceStart(): Promise<void>
+	planVoiceStart?(offer: string, confirmed: true, language?: string): Promise<string>
+	onPlanPreview?(listener: (text: string) => void): () => void
+	voiceStart(continuous?: boolean): Promise<void>
 	voiceAudio(samples: Float32Array): Promise<void>
 	voiceStop(): Promise<string>
 	voiceCancel(): Promise<void>
+	onVoiceTranscript?(listener: (text: string, dictation?: number) => void): () => void
 	onVoiceFailed(listener: (message: string) => void): () => void
 }
 
 export const BAR_VOICE_MESSAGES = {
+	plan: 'Couldn’t start subscription voice. Check your connection and try again.',
+	planCodex: 'Codex CLI was not found. Install Codex CLI to use subscription voice.',
+	planAccount: 'Sign in to Codex with a supported ChatGPT subscription to use voice.',
+	planTransport: 'The subscription voice connection was lost. Try again.',
+	planHandoff:
+		'The voice service started a separate task. Listening stopped to avoid running it twice.',
 	consent: 'Set up voice input and allow microphone access in Settings → Desktop.',
 	setup: 'Download voice input in Settings → Desktop to use the microphone.',
 	focus: 'Focus the control bar before speaking.',

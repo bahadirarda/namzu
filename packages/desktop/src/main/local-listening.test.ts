@@ -452,6 +452,57 @@ it('an already aborted signal opens nothing', async () => {
 	expect(engine.streams).toHaveLength(0)
 })
 
+it('warms without decoding and still unloads idle speech during an open voice stream', async () => {
+	vi.useFakeTimers()
+	const engine = Object.assign(new FakeEngine(), { warmRecognizer: vi.fn(async () => {}) })
+	const service = ready(engine, { idleUnloadMs: 1000 })
+	const stream = await service.openVad()
+	expect(engine.warmRecognizer).not.toHaveBeenCalled()
+	const signal = new AbortController().signal
+	await service.warmRecognizer(signal)
+	await vi.advanceTimersByTimeAsync(999)
+	await service.warmRecognizer(signal)
+	expect(engine.warmRecognizer).toHaveBeenCalledOnce()
+	expect(engine.inputs).toHaveLength(0)
+	expect((await service.state()).engine).toBe('ready')
+	await vi.advanceTimersByTimeAsync(999)
+	expect(engine.unloaded).toBe(0)
+	await vi.advanceTimersByTimeAsync(1)
+	expect(engine.unloaded).toBe(1)
+	expect(engine.disposed).toBe(0)
+	await service.warmRecognizer(signal)
+	expect(engine.warmRecognizer).toHaveBeenCalledTimes(2)
+	stream.close()
+	await service.dispose()
+})
+
+it.each([false, true])(
+	'only cancels a speculative load if no real decode took over (decode %s)',
+	async (decode) => {
+		let finish!: () => void
+		const pending = new Promise<void>((resolve) => {
+			finish = resolve
+		})
+		const engine = Object.assign(new FakeEngine(), { warmRecognizer: vi.fn(() => pending) })
+		const service = ready(engine)
+		await service.warmRecognizer(AbortSignal.abort())
+		expect(engine.warmRecognizer).not.toHaveBeenCalled()
+		const controller = new AbortController()
+		const warmup = service.warmRecognizer(controller.signal)
+		await service.warmRecognizer(controller.signal)
+		expect(engine.warmRecognizer).toHaveBeenCalledOnce()
+		const signal = new AbortController().signal
+		if (decode) await service.transcribe(new Float32Array(10), signal)
+		controller.abort()
+		expect(engine.unloaded).toBe(decode ? 0 : 1)
+		finish()
+		await warmup
+		await service.warmRecognizer(signal)
+		expect(engine.warmRecognizer).toHaveBeenCalledTimes(decode ? 1 : 2)
+		await service.dispose()
+	},
+)
+
 it('unloads the speech model, then the whole engine, after the idle time', async () => {
 	vi.useFakeTimers()
 	const engine = new FakeEngine()

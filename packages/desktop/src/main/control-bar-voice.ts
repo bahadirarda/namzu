@@ -2,17 +2,26 @@ import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { LocalListeningState } from '../shared/local-listening-protocol.js'
 import { VoiceChunkRateLimit, readVoiceChunk } from '../shared/voice-input-protocol.js'
+import { LocalSpeechRecognizer, LocalVoiceActivityDetector } from './local-listening.js'
 import { type NarrationService, RecordingNarration } from './recording/narration.js'
-import { MAX_SPOKEN_MESSAGE_CHARS } from './voice-endpointing.js'
+import { MAX_SPOKEN_MESSAGE_CHARS, isInventedTranscript } from './voice-endpointing.js'
+import { VoiceSession } from './voice-input.js'
 
 interface ControlBarVoiceOptions {
-	service: NarrationService & { state(): Promise<Pick<LocalListeningState, 'installation'>> }
+	service: NarrationService & {
+		state(): Promise<Pick<LocalListeningState, 'installation'>>
+		warmRecognizer?(signal: AbortSignal): Promise<void>
+	}
 	accepted(): boolean
 	failed(message: string): void
+	transcript?(text: string, review: boolean): void
 }
 
 interface Dictation {
 	narration?: RecordingNarration
+	session?: VoiceSession
+	samples: number
+	busyThrough: number
 	rate: VoiceChunkRateLimit
 	abort: AbortController
 	finishing: boolean
@@ -20,20 +29,37 @@ interface Dictation {
 	failure?: string
 }
 
-/** One button-delimited dictation, isolated from conversational voice input. */
+/** Dictation for just the bar. Neither mode can choose or send to a chat. */
 export class ControlBarVoice {
 	private current: Dictation | undefined
+	private taskRunning = false
 
 	constructor(private readonly options: ControlBarVoiceOptions) {}
 
 	get active(): boolean {
-		return !!this.current?.narration?.running && !this.current.finishing && this.options.accepted()
+		const run = this.current
+		return (
+			!!(run?.narration?.running || run?.session?.open) && !run.finishing && this.options.accepted()
+		)
 	}
 
-	async start(): Promise<void> {
+	get continuous(): boolean {
+		return !!this.current?.session?.open && this.active
+	}
+
+	// Both a running task and an open approval block automatic dispatch. Record the
+	// edge on the audio timeline, even when VAD or decoding is still catching up.
+	noteTask(running: boolean): void {
+		this.taskRunning = running
+		if (running && this.current) this.current.busyThrough = this.current.samples
+	}
+
+	async start(continuous = false): Promise<void> {
 		if (this.current) throw new ExpectedHostAnswer(messages.busy)
 		if (!this.options.accepted()) throw new ExpectedHostAnswer(messages.consent)
 		const run: Dictation = {
+			samples: 0,
+			busyThrough: 0,
 			rate: new VoiceChunkRateLimit(),
 			abort: new AbortController(),
 			finishing: false,
@@ -46,6 +72,14 @@ export class ControlBarVoice {
 			if (this.current !== run) throw new ExpectedHostAnswer(messages.ended)
 			if (!this.options.accepted()) throw new ExpectedHostAnswer(messages.consent)
 			if (state.installation !== 'ready') throw new ExpectedHostAnswer(messages.setup)
+			if (continuous === true && !this.options.transcript)
+				throw new ExpectedHostAnswer(messages.ended)
+			void service.warmRecognizer?.(run.abort.signal).catch(() => undefined)
+			if (continuous === true) {
+				run.session = this.continuousSession(run)
+				run.session.start()
+				return
+			}
 			run.narration = new RecordingNarration({
 				service: {
 					openVad: () => service.openVad(),
@@ -71,9 +105,59 @@ export class ControlBarVoice {
 		}
 	}
 
+	// The shared endpointer waits for the end of speech and all pending recognition.
+	// Only completed utterances reach the bar. No hypotheses are applied as commands.
+	private continuousSession(run: Dictation): VoiceSession {
+		const { service } = this.options
+		// Each completed VAD segment is decoded once, in order. Keep only its source
+		// offset, so silent or filtered segments don't taint the next utterance.
+		const starts: number[] = []
+		let firstSample = Number.POSITIVE_INFINITY
+		return new VoiceSession({
+			detector: new LocalVoiceActivityDetector(service),
+			recognizer: new LocalSpeechRecognizer({
+				openVad: async () => {
+					const vad = await service.openVad()
+					return {
+						feed: async (samples) => {
+							const result = await vad.feed(samples)
+							for (const segment of result.segments) starts.push(segment.start)
+							return result
+						},
+						close: () => vad.close(),
+						flush: () => vad.flush(),
+					}
+				},
+				transcribe: async (samples, signal) => {
+					const start = starts.shift() ?? 0
+					run.session?.recognition(true)
+					try {
+						const text = await service.transcribe(samples, signal)
+						if (text.trim() && !isInventedTranscript(text))
+							firstSample = Math.min(firstSample, start)
+						return text
+					} finally {
+						run.session?.recognition(false)
+					}
+				},
+			}),
+			onPhase: () => {},
+			onFailure: () => this.fail(run, messages.offline),
+			onUtterance: (text) => {
+				if (this.current !== run) return
+				if (!this.options.accepted()) return this.fail(run, messages.consent)
+				if (text.length > MAX_SPOKEN_MESSAGE_CHARS) return this.fail(run, messages.limit)
+				const review = this.taskRunning || firstSample < run.busyThrough
+				firstSample = Number.POSITIVE_INFINITY
+				this.options.transcript?.(text, review)
+			},
+		})
+	}
+
 	push(samples: unknown): void {
 		const run = this.current
-		if (!run?.narration?.running || run.finishing) throw new ExpectedHostAnswer(messages.ended)
+		const receiver = run?.session ?? run?.narration
+		if (!run || !receiver || run.finishing) throw new ExpectedHostAnswer(messages.ended)
 		if (!this.options.accepted()) {
 			this.cancel()
 			throw new ExpectedHostAnswer(messages.consent)
@@ -81,7 +165,9 @@ export class ControlBarVoice {
 		try {
 			const chunk = readVoiceChunk(samples)
 			if (run.rate.take(chunk.length)) {
-				run.narration.push(chunk)
+				run.samples += chunk.length
+				if (this.taskRunning) run.busyThrough = run.samples
+				receiver.push(chunk)
 				return
 			}
 		} catch {
@@ -93,6 +179,10 @@ export class ControlBarVoice {
 
 	async stop(): Promise<string> {
 		const run = this.current
+		if (run?.session) {
+			this.cancel()
+			return ''
+		}
 		if (!run?.narration?.running || run.finishing) throw new ExpectedHostAnswer(messages.ended)
 		if (!this.options.accepted()) {
 			this.cancel()
@@ -106,6 +196,7 @@ export class ControlBarVoice {
 			if (!run.text) throw new ExpectedHostAnswer(messages.silence)
 			return run.text
 		} finally {
+			run.abort.abort()
 			if (this.current === run) this.current = undefined
 		}
 	}
@@ -116,6 +207,7 @@ export class ControlBarVoice {
 		this.current = undefined
 		run.text = ''
 		run.abort.abort()
+		void run.session?.stop()
 		if (!run.finishing) void run.narration?.stop()
 	}
 

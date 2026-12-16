@@ -110,3 +110,12 @@ it('does not replace a new approval with a late snapshot or apply a snapshot aft
 		expect(off).toHaveBeenCalledOnce()
 	}
 })
+it('offers mute alongside stop during continuous tasks and does not open the mic on mount', () => {
+	const api = { ...bridge(), planVoiceStart: vi.fn() }
+	const html = render({ running: true, continuous: true }, api)
+	expect(html).toContain('aria-label="Unmute microphone"')
+	expect(html).toContain('aria-label="Stop task"')
+	expect(render({ running: false, continuous: true }, api)).toContain('Send after a pause.')
+	expect(api.voiceStart).not.toHaveBeenCalled()
+	expect(api.planVoiceStart).not.toHaveBeenCalled()
+})

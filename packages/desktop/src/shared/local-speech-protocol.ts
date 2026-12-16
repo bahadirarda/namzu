@@ -9,10 +9,41 @@ export const LOCAL_SPEECH_SAMPLE_RATE = 24_000
 export const LOCAL_SPEECH_IDLE_UNLOAD_SECONDS = [60, 300, 900, 0] as const
 export type LocalSpeechIdleUnloadSeconds = (typeof LOCAL_SPEECH_IDLE_UNLOAD_SECONDS)[number]
 
+export const LOCAL_SPEECH_LANGUAGES = {
+	'ema-lightning': 'tr',
+	'piper-en-us-ljspeech': 'en',
+	'piper-en-gb-alba': 'en',
+	'piper-de-de-thorsten': 'de',
+	'piper-es-es-davefx': 'es',
+	'piper-fr-fr-siwis': 'fr',
+	'piper-it-it-paola': 'it',
+	'piper-pt-br-faber': 'pt',
+} as const
+export type LocalSpeechEngine = keyof typeof LOCAL_SPEECH_LANGUAGES
+export type LocalSpeechLanguage = (typeof LOCAL_SPEECH_LANGUAGES)[LocalSpeechEngine]
+
+const samples: Record<LocalSpeechLanguage, string> = {
+	tr: LOCAL_SPEECH_PREVIEW_TEXT,
+	en: 'Hello! I’m Namzu. This voice is running on your device.',
+	de: 'Hallo! Ich bin Namzu. Diese Stimme läuft auf deinem Gerät.',
+	es: '¡Hola! Soy Namzu. Esta voz funciona en tu dispositivo.',
+	fr: 'Bonjour ! Je suis Namzu. Cette voix fonctionne sur votre appareil.',
+	it: 'Ciao! Sono Namzu. Questa voce funziona sul tuo dispositivo.',
+	pt: 'Olá! Eu sou Namzu. Esta voz funciona no seu dispositivo.',
+}
+export function localSpeechPreview(language: LocalSpeechLanguage): string {
+	return samples[language]
+}
+
+export function localSpeechEngine(value: unknown): LocalSpeechEngine {
+	if (typeof value !== 'string' || !Object.hasOwn(LOCAL_SPEECH_LANGUAGES, value))
+		throw new Error('Unsupported local speech engine.')
+	return value as LocalSpeechEngine
+}
 export interface LocalSpeechSettings {
 	enabled: boolean
-	language: 'tr'
-	engine: 'ema-lightning'
+	language: LocalSpeechLanguage
+	engine: LocalSpeechEngine
 	/** Zero keeps an already loaded model in memory. */
 	idleUnloadSeconds: LocalSpeechIdleUnloadSeconds
 }
@@ -57,7 +88,7 @@ export interface LocalSpeechSpeakInput {
 	/** Main verifies the conversation belongs to the requesting window. Absent only for preview. */
 	sessionId?: string
 	text: string
-	language: 'tr'
+	language: LocalSpeechLanguage
 }
 export type LocalSpeechEvent =
 	| { type: 'state'; state: LocalSpeechState }
@@ -85,10 +116,14 @@ export function localSpeechSettings(
 		throw new Error('Invalid local speech setting.')
 	if ('enabled' in record && typeof record.enabled !== 'boolean')
 		throw new Error('Invalid local speech preference.')
-	if ('language' in record && record.language !== 'tr')
-		throw new Error('EMA Lightning supports Turkish only.')
-	if ('engine' in record && record.engine !== 'ema-lightning')
-		throw new Error('Unsupported local speech engine.')
+	const engine = localSpeechEngine('engine' in record ? record.engine : base.engine)
+	const language = 'language' in record ? record.language : base.language
+	if (language !== LOCAL_SPEECH_LANGUAGES[engine])
+		throw new Error(
+			engine === 'ema-lightning'
+				? 'EMA Lightning supports Turkish only.'
+				: 'Choose a language supported by this voice.',
+		)
 	if (
 		'idleUnloadSeconds' in record &&
 		!(LOCAL_SPEECH_IDLE_UNLOAD_SECONDS as readonly unknown[]).includes(record.idleUnloadSeconds)

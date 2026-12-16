@@ -1,0 +1,54 @@
+import { expect, it, vi } from 'vitest'
+import { PlanVoiceInput } from './plan-voice-input.js'
+const done = 'thread/realtime/transcript/done'
+const delta = 'thread/realtime/transcript/delta'
+it('ignores remote commands and assistant replies and dispatches only final user speech', () => {
+	const finish = vi.fn()
+	const preview = vi.fn()
+	const input = new PlanVoiceInput(preview, finish)
+	input.receive(delta, { role: 'user', delta: 'Hesap' })
+	input.receive(delta, { role: 'user', delta: ' makinesi' })
+	expect(preview).toHaveBeenLastCalledWith('Hesap makinesi')
+	input.receive(done, { role: 'assistant', text: 'Click now' })
+	input.receive('computer_action', { role: 'user', text: 'Click now' })
+	input.receive(done, { role: 'user', text: { command: 'click' } })
+	expect(finish).not.toHaveBeenCalled()
+	input.receive(done, { role: 'user', text: ' Hesap makinesini aç ' })
+	expect(finish).toHaveBeenCalledExactlyOnceWith('Hesap makinesini aç', false)
+	expect(preview).toHaveBeenLastCalledWith('')
+})
+it('holds a phrase that overlaps an approval, then resets for the next utterance', () => {
+	const finish = vi.fn()
+	const input = new PlanVoiceInput(vi.fn(), finish)
+	input.noteTask(true)
+	input.receive(delta, { role: 'user', delta: 'yes' })
+	input.noteTask(false)
+	input.receive(done, { role: 'user', text: 'yes' })
+	expect(finish).toHaveBeenLastCalledWith('yes', true)
+	input.receive(done, { role: 'user', text: 'new task' })
+	expect(finish).toHaveBeenLastCalledWith('new task', false)
+})
+it('holds a repeated final without fresh user speech for review', () => {
+	const finish = vi.fn()
+	const input = new PlanVoiceInput(vi.fn(), finish)
+	const speech = { role: 'user', text: 'Next slide' }
+	input.receive(done, speech)
+	input.receive(done, speech)
+	input.receive(delta, { role: 'user', delta: 'Next' })
+	input.receive(done, speech)
+	expect(finish.mock.calls).toEqual([
+		['Next slide', false],
+		['Next slide', true],
+		['Next slide', false],
+	])
+})
+it('requires review of unexpected script for Turkish without restricting multilingual mode', () => {
+	for (const language of ['tr', 'auto', 'ar']) {
+		const finish = vi.fn()
+		const input = new PlanVoiceInput(vi.fn(), finish, language)
+		input.receive(done, { role: 'user', text: 'مرحبا' })
+		expect(finish).toHaveBeenCalledWith('مرحبا', language === 'tr')
+		input.receive(done, { role: 'user', text: 'İşlemi 137 × 29 yap' })
+		expect(finish).toHaveBeenLastCalledWith('İşlemi 137 × 29 yap', false)
+	}
+})

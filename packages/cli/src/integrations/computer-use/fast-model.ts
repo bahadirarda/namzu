@@ -158,8 +158,14 @@ function available(input: ComputerModelInput, target: SideModelTarget): boolean 
 export function resolveComputerModel(input: ComputerModelInput): ComputerModelChoice {
 	const word = input.setting?.trim() || (input.decisionAvailable ? 'decision' : 'same')
 	if (word === 'same') return { kind: 'same' }
+	// A local operator may have been installed since the conversation started.
+	// Never treat an offline Ollama tag as a model on the conversation's provider.
 	const named = (id: string) =>
-		parseSmallModel(id.trim(), input.active.providerId, input.isKnownProvider)
+		parseSmallModel(
+			id.trim(),
+			input.active.providerId,
+			(provider) => provider === 'ollama' || input.isKnownProvider(provider),
+		)
 	const fixed = (target: SideModelTarget, source: 'auto' | 'named'): ComputerModelChoice =>
 		sameTarget(target, input.active) || !available(input, target)
 			? { kind: 'same' }

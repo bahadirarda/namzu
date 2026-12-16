@@ -1,0 +1,172 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { watchControlBarPosition } from './control-bar-position.js'
+
+afterEach(() => vi.unstubAllGlobals())
+
+class Target {
+	focus = vi.fn()
+	constructor(
+		private readonly selectors: string[],
+		readonly value = '',
+	) {}
+	closest(selector: string) {
+		return selector.split(', ').some((token) => this.selectors.includes(token)) ? this : null
+	}
+}
+
+function surface(
+	name: string,
+	left: number,
+	top: number,
+	width: number,
+	height: number,
+	radius: string,
+) {
+	return {
+		name,
+		style: {
+			visibility: 'visible',
+			borderTopLeftRadius: radius,
+			borderBottomLeftRadius: radius,
+		},
+		matches: (selector: string) => selector === name,
+		getBoundingClientRect: () => ({
+			left,
+			top,
+			width,
+			height,
+			right: left + width,
+			bottom: top + height,
+		}),
+	}
+}
+
+function setup() {
+	const api = { hitRegions: vi.fn(), dragStart: vi.fn(), dragEnd: vi.fn(), pointerHeld: vi.fn() }
+	const pill = surface('.control-pill', 110, 0, 240, 36, '999px')
+	pill.style.borderTopLeftRadius = '0px'
+	const close = surface('.control-close', 96, 0, 22, 22, '50%')
+	const mark = surface('.control-mark', 200, 0, 56, 56, '0px')
+	const card = surface('.control-note', 20, 31, 100, 70, '10px')
+	const hidden = surface('.mac-helper', 0, 0, 0, 0, '0px')
+	const notes = {
+		...surface('.control-notes', 14, 36, 432, 100, '0px'),
+		contains: (item: unknown) => item === card,
+		clientHeight: 100,
+		scrollHeight: 140,
+		offsetWidth: 432,
+		clientWidth: 426,
+	}
+	const bar = Object.assign(new EventTarget(), {
+		dataset: { dragging: undefined as string | undefined },
+		setPointerCapture: vi.fn(),
+		hasPointerCapture: () => true,
+		releasePointerCapture: vi.fn(),
+		querySelector: () => notes,
+		querySelectorAll: (selector: string) =>
+			[pill, close, mark, card, hidden, notes].filter((item) => selector.includes(item.name)),
+	})
+	class Observer {
+		observe() {}
+		disconnect() {}
+	}
+	let frame: () => void
+	vi.stubGlobal('Element', Target)
+	vi.stubGlobal('ResizeObserver', Observer)
+	vi.stubGlobal('MutationObserver', Observer)
+	vi.stubGlobal('requestAnimationFrame', (fn: () => void) => {
+		frame = fn
+		return 1
+	})
+	vi.stubGlobal('cancelAnimationFrame', vi.fn())
+	vi.stubGlobal('window', new EventTarget())
+	vi.stubGlobal('document', new EventTarget())
+	vi.stubGlobal('innerWidth', 460)
+	vi.stubGlobal('innerHeight', 180)
+	vi.stubGlobal('getComputedStyle', (item: typeof pill) => item.style)
+	const stop = watchControlBarPosition(bar as unknown as HTMLElement, api)
+	const pointer = (type: string, target: Target, id = 9) => {
+		const event = Object.assign(new Event(type, { cancelable: true }), {
+			pointerId: id,
+			button: 0,
+			isPrimary: true,
+		})
+		Object.defineProperty(event, 'target', { value: target })
+		const receiver = type === 'pointerdown' || type === 'lostpointercapture' ? bar : window
+		receiver.dispatchEvent(event)
+		return event
+	}
+	return { bar, api, stop, pointer, card, flush: () => frame() }
+}
+
+it('reports only painted surfaces, with a square dock edge and clipped, scrollable notes', () => {
+	const { api, bar, card, flush, stop } = setup()
+	expect(api.hitRegions).toHaveBeenCalledWith([
+		{ x: 110, y: 0, width: 240, height: 36, radius: 18 },
+		{ x: 110, y: 0, width: 240, height: 18, radius: 0 },
+		{ x: 96, y: 0, width: 22, height: 22, radius: 11 },
+		{ x: 200, y: 0, width: 56, height: 56, radius: 28 },
+		{ x: 20, y: 36, width: 100, height: 65, radius: 10 },
+		{ x: 20, y: 36, width: 100, height: 10, radius: 0 },
+		{ x: 440, y: 36, width: 6, height: 100, radius: 0 },
+	])
+	bar.dispatchEvent(new Event('scroll'))
+	flush()
+	expect(api.hitRegions).toHaveBeenCalledOnce()
+	card.style.visibility = 'hidden'
+	bar.dispatchEvent(new Event('scroll'))
+	flush()
+	expect(api.hitRegions.mock.calls[1]?.[0]).toHaveLength(5)
+	stop()
+})
+
+it.each(['.control-mark', '.control-pill', 'textarea', '.control-status'])(
+	'drags the %s and ends capture exactly once',
+	(selector) => {
+		const { api, pointer, bar, stop } = setup()
+		const target = new Target(
+			selector === '.control-mark' ? [selector] : ['.control-pill', selector],
+		)
+		expect(pointer('pointerdown', target).defaultPrevented).toBe(true)
+		expect(bar.dataset.dragging).toBe('true')
+		expect(api.dragStart).toHaveBeenCalledOnce()
+		expect(api.pointerHeld).not.toHaveBeenCalled()
+		if (selector === 'textarea') expect(target.focus).toHaveBeenCalledOnce()
+		pointer('pointerup', target, 10)
+		expect(api.dragEnd).not.toHaveBeenCalled()
+		pointer('lostpointercapture', target)
+		pointer('pointerup', target)
+		expect(api.dragEnd).toHaveBeenCalledOnce()
+		expect(bar.dataset.dragging).toBeUndefined()
+		stop()
+	},
+)
+
+it.each([
+	['typed text', new Target(['textarea', '.control-pill'], 'draft')],
+	['button icon', new Target(['button', '.control-pill'])],
+	['status selection', new Target(['select', '.control-pill'])],
+	['reply', new Target(['.control-note'])],
+	['native file drag', new Target(['button', '[draggable="true"]'])],
+] as const)('preserves native %s gestures even across transparent gaps', (_name, target) => {
+	const { api, pointer, bar, stop } = setup()
+	expect(pointer('pointerdown', target).defaultPrevented).toBe(false)
+	expect(bar.setPointerCapture).not.toHaveBeenCalled()
+	expect(api.dragStart).not.toHaveBeenCalled()
+	pointer('pointercancel', target)
+	expect(api.pointerHeld.mock.calls).toEqual([[true], [false]])
+	stop()
+})
+
+it('releases an interrupted gesture on blur or teardown and removes listeners', () => {
+	const { api, pointer, stop } = setup()
+	const target = new Target(['.control-pill'])
+	pointer('pointerdown', target)
+	window.dispatchEvent(new Event('blur'))
+	expect(api.dragEnd).toHaveBeenCalledOnce()
+	pointer('pointerdown', target)
+	stop()
+	pointer('pointerdown', target)
+	expect(api.dragStart).toHaveBeenCalledTimes(2)
+	expect(api.dragEnd).toHaveBeenCalledTimes(2)
+})

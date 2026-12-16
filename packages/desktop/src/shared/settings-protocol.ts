@@ -61,6 +61,10 @@ export interface DesktopSettings {
 	screenRecordingVoice: boolean
 	/** Briefly show a short, settled screen task answer over other applications. */
 	screenTaskReplies: boolean
+	/** Dock the Computer Use bar and task indicator below the built-in Mac camera. */
+	screenTaskNotch: boolean
+	/** After an explicit mic click, send on pauses and keep listening until muted. */
+	screenTaskContinuousVoice: boolean
 	/**
 	 * Draw windows with the graphics card. Turn it off when windows flicker, go blank or crash at
 	 * start; it is read once, before the app is ready, so a change applies on the next start.

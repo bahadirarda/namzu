@@ -4,6 +4,7 @@ import { BrowserWindow, type Display, ipcMain, screen } from 'electron'
 import { brandName } from './brand.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { markProtectedByDefault } from './recording/protection.js'
+import { screenTaskTop } from './screen-task-placement.js'
 import {
 	PILL_APPROVAL_HEIGHT,
 	PILL_COLLAPSED_HEIGHT,
@@ -47,6 +48,7 @@ export function pillPlacement(
 export function createPillSurface(
 	act: (action: PillAction) => void,
 	diagnostics?: DesktopDiagnosticSink,
+	notch: () => boolean = () => false,
 ): PillSurface {
 	const window = new BrowserWindow({
 		show: false,
@@ -135,7 +137,11 @@ export function createPillSurface(
 			last = view
 			const cursor = screen.getCursorScreenPoint()
 			const display = screen.getDisplayNearestPoint(cursor)
-			window.setBounds(pillPlacement(display, pillHeight(view)))
+			const bounds = pillPlacement(display, pillHeight(view))
+			window.setBounds({
+				...bounds,
+				y: screenTaskTop(display, notch(), bounds.y - display.workArea.y),
+			})
 			push()
 		},
 		destroy,

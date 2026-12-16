@@ -40,6 +40,7 @@ function methods(over: Parameters<typeof createDecisionMethods>[0] = {}) {
 	return createDecisionMethods({
 		env: { ...process.env, NAMZU_HOME: home },
 		discover: async () => [OLLAMA],
+		computerReady: async () => false,
 		machine: async () => ({ gpu: { kind: 'nvidia', vramGb: 12 } }),
 		...over,
 	})
@@ -65,6 +66,58 @@ it('starts off, lists the curated models for this machine and marks the recommen
 	expect(answer.local.models.find((model) => model.id === 'clef-flash')).toMatchObject({
 		recommended: false,
 	})
+})
+
+it('offers compatible screen models separately with downloads restricted to approved local tags', async () => {
+	const id = 'computer-qwen3-vl-4b'
+	const disabled = await methods({ discover: async () => [] })['namzu/decision/read']({})
+	const offline = disabled.local.computerModels.find((item) => item.id === id)
+	expect(offline).toMatchObject({ model: 'qwen3-vl:4b', installed: false })
+	expect(offline).not.toHaveProperty('downloadOn')
+	const pull = vi.fn(async () => ({ ok: true as const }))
+	const host = methods({
+		discover: async () => [
+			{
+				...OLLAMA,
+				models: [
+					{ name: 'owner/vision:tiny', sizeBytes: 42 },
+					{ name: 'text' },
+					{ name: 'qwen3-vl:2b' },
+				],
+			},
+		],
+		computerReady: async (name) => name !== 'text',
+		pull,
+	})
+	const { local } = await host['namzu/decision/read']({})
+	expect(local.computerModels).toContainEqual(
+		expect.objectContaining({
+			model: 'owner/vision:tiny',
+			sizeBytes: 42,
+			installed: true,
+		}),
+	)
+	expect(local.computerModels).not.toContainEqual(expect.objectContaining({ model: 'text' }))
+	expect(local.computerModels.find((item) => item.model === 'qwen3-vl:2b')).not.toHaveProperty(
+		'downloadOn',
+	)
+	expect(local.computerModels.find((item) => item.id === id)).toMatchObject({
+		downloadOn: OLLAMA.url,
+	})
+	const get = host['namzu/decision/get']
+	const ask = { id, url: OLLAMA.url, confirmed: true }
+	await expect(get({ ...ask, confirmed: false })).rejects.toThrow('yes')
+	await expect(get({ ...ask, url: 'https://other.invalid' })).rejects.toThrow('this computer')
+	await expect(get({ ...ask, id: 'computer-installed:owner/vision:tiny' })).rejects.toThrow(
+		'cannot download',
+	)
+	expect(pull).not.toHaveBeenCalled()
+	await expect(get(ask)).resolves.toMatchObject({
+		ok: true,
+		name: 'qwen3-vl:4b',
+	})
+	expect(pull).toHaveBeenCalledExactlyOnceWith(OLLAMA.url, 'qwen3-vl:4b', expect.anything())
+	expect(existsSync(userConfigPath({ env: { NAMZU_HOME: home } }))).toBe(false)
 })
 
 it('connects a model on this computer, keeps a point the person changed, and turns it off', async () => {

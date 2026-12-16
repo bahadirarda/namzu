@@ -1935,7 +1935,14 @@ export function createCliAcpRuntime(
 					// Computer use, browser windows and image generation, from the host's descriptor and
 					// read live, so a change in Settings applies on the next turn.
 					...capabilityOptionsFromConfig(projectCtx.config, host, liveConfig),
-					...(computer ? { ephemeral: true, onlyTools: COMPUTER_SESSION_TOOLS } : {}),
+					...(computer
+						? {
+								ephemeral: true,
+								standaloneComputer: true,
+								toolLoading: 'eager' as const,
+								onlyTools: COMPUTER_SESSION_TOOLS,
+							}
+						: {}),
 					...(host === HOSTS.acpDesktop && runtimeOptions.announce
 						? {
 								onComputerStartup: (sessionId, starting) =>

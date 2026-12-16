@@ -162,6 +162,8 @@ it('keeps only a fresh published computer session in memory and applies normal r
 		expect(built).toMatchObject({
 			sessionId,
 			ephemeral: true,
+			standaloneComputer: true,
+			toolLoading: 'eager',
 			enableComputerUse: true,
 			onlyTools: ['computer_use', 'computer_task'],
 		})

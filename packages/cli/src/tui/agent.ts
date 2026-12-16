@@ -17,7 +17,9 @@ import {
 	resolveComputerModel,
 	suggestedFastModel,
 } from '../integrations/computer-use/fast-model.js'
+import { localComputerProvider } from '../integrations/computer-use/local-models.js'
 import {
+	COMPUTER_BAR_PROMPT,
 	COMPUTER_OPERATOR_PROMPT,
 	ScreenConsentSessions,
 	createCrossProviderDisclosure,
@@ -3245,6 +3247,8 @@ export interface AgentSessionOptions {
 	 * `--session`), whose history arrives with each call.
 	 */
 	readonly ephemeral?: boolean
+	/** The desktop control bar already supplies the entire task, without a chat planner. */
+	readonly standaloneComputer?: boolean
 	/** The session runs inside the desktop application, which shows written files in its Browser and Files panes. */
 	readonly desktop?: boolean
 	readonly hostName?: string
@@ -4825,7 +4829,10 @@ export async function createAgentSession(
 		if (turnComputerDecision?.provider !== 'subscription') return connectedDecision
 		return maybeCreateDecisionModel(turnComputerDecision, process.env, {
 			sessionId: decisionSession,
-			screenTask: options.decision ? {} : { expectedAccount: chatPlan?.codex?.accountId },
+			screenTask: {
+				...(!options.decision ? { expectedAccount: chatPlan?.codex?.accountId } : {}),
+				textOnly: options.standaloneComputer === true,
+			},
 		})
 	}
 	const readComputerSettings = () => ({
@@ -4889,7 +4896,11 @@ export async function createAgentSession(
 	})
 	const allowedComputerOperator = async (target: SideModelTarget, signal?: AbortSignal) => {
 		const active = computerActive()
-		if (findDetected(detected, target.providerId as ProviderId) == null) return undefined
+		if (
+			target.providerId !== 'ollama' &&
+			findDetected(detected, target.providerId as ProviderId) == null
+		)
+			return undefined
 		if (
 			target.providerId !== active.providerId &&
 			!(await crossProviderDisclosure.allowed(target, signal))
@@ -4899,7 +4910,7 @@ export async function createAgentSession(
 	}
 	const fastModelOffer = createFastModelOffer({
 		ask: () => elicitationHost.ask,
-		enabled: () => options.readSuggestFastModel?.() !== false,
+		enabled: () => !options.standaloneComputer && options.readSuggestFastModel?.() !== false,
 		suggestion: () => suggestedFastModel(computerModelInput()),
 		claim: () => claimSetupPrompt(String(scope.sessionId), 'fast-model'),
 		due: () =>
@@ -4995,7 +5006,16 @@ export async function createAgentSession(
 				},
 				windows: { onNotice: (notice) => computerUseNotices.push(notice) },
 				...(options.ephemeral
-					? {}
+					? options.onComputerStep
+						? {
+								trail: {
+									sink: {
+										record: (row: TrailRow) => options.onComputerStep?.(trailSessionId, row),
+									},
+									mode: () => 'text' as const,
+								},
+							}
+						: {}
 					: (() => {
 							const store = createTrailStore(
 								trailDirectory(paths.sessionDir({ sessionId: trailSessionId })),
@@ -6053,6 +6073,12 @@ export async function createAgentSession(
 			...(computerUseLive !== undefined
 				? {
 						computerOperator: {
+							buildProvider: (selection) =>
+								selection.provider === 'ollama'
+									? localComputerProvider(selection.model).then((client) =>
+											textOnlyModels.informing(client),
+										)
+									: undefined,
 							model: async (signal, task) => {
 								const choice = turnComputerChoice
 								if (!turnComputerOffered || computerUseTool === undefined) return undefined
@@ -9171,33 +9197,14 @@ export async function createAgentSession(
 						const smallTurn = opts?.smallModel
 							? await sideModel?.smallProvider(turnScope.sessionId, signal)
 							: undefined
-						const autoRoute = smallTurn
-							? { provider: smallTurn.provider, model: smallTurn.model }
-							: await autoRouteFor(messages, turnScope.sessionId, signal)
-						const turnWebSearch = autoRoute ? routedWebSearch(autoRoute) : nativeWebSearch
-						// The `workflow` tool is listed on every turn of a host that can run
-						// one, and the model is gated by wording: its description says when
-						// it may be called (the operator's keyword, hypermode on, their own
-						// words). A tool list that changes with the message would also change
-						// the cached prefix.
-						// `workflow.enabled: false` keeps it out of every turn of the session, so the
-						// list never changes mid-conversation and hypermode reads the no-tool text.
-						const workflowOffer =
-							workflowHost !== undefined &&
-							opts?.workflowReview !== undefined &&
-							options.workflow?.enabled !== false &&
-							toolOnOffer(options.onlyTools, 'workflow') &&
-							toolOnOffer(opts?.onlyTools, 'workflow')
-						// The skills that need the `workflow` tool are offered only on a turn that lists it.
-						const turnSkills = await turnSkillsFor(
-							autoRoute?.model ?? model,
-							workflowOffer ? [WORKFLOW_TOOL_NAME] : [],
-						)
-						const skillOffered = liveManager().has(SKILL_TOOL_NAME)
-						const turnProvider = autoRoute?.provider ?? providerForSession(turnScope.sessionId)
-						turnReadsImages = textOnlyModels.reads(turnProvider, autoRoute?.model ?? model)
-						turnModel = autoRoute?.model ?? model
-						// Which model runs the screen steps this turn, decided once the turn's own model is known.
+						const panel = options.standaloneComputer === true && options.ephemeral === true
+						if (panel) turnRouteTarget = undefined
+						let autoRoute = panel
+							? undefined
+							: smallTurn
+								? { provider: smallTurn.provider, model: smallTurn.model }
+								: await autoRouteFor(messages, turnScope.sessionId, signal)
+						// Which model runs the screen steps this turn, decided before building the tool list.
 						if (computerUseLive?.wanted() === true) {
 							const turnActive = {
 								providerId: autoRoute?.provider.id ?? primary.id,
@@ -9224,7 +9231,63 @@ export async function createAgentSession(
 							})
 							await primeComputerListing(turnActive, signal).catch(() => undefined)
 							turnComputerChoice = resolveComputerModel(computerModelInput(turnActive))
+							if (panel && turnComputerOffered && computerUseLive.ready() && computerUseTool) {
+								// The user already gave the bar a screen task. Skip the planning round trip
+								// only within one provider. A different provider still needs the operator's
+								// disclosure and isolation from the rest of the conversation.
+								const choice = turnComputerChoice
+								const direct =
+									choice.kind === 'decision'
+										? choice.fast.providerId === primary.id &&
+											choice.reasoning.providerId === primary.id
+										: choice.kind === 'other' && choice.target.providerId === primary.id
+								if (direct && choice.kind !== 'same') {
+									const target =
+										choice.kind === 'decision'
+											? await chooseScreenOperator(
+													choice,
+													{
+														goal: lastPromptText(messages),
+														done_when: 'Verify the requested result in the target application.',
+													},
+													screenDecision(),
+													turnComputerDecision?.provider,
+													signal,
+												)
+											: choice.target
+									signal.throwIfAborted()
+									if (target.model !== model) {
+										const pin = { provider: primary.id, model: target.model }
+										autoRoute = await pinnedResumeRoute(pin, turnScope.sessionId, signal)
+										turnRouteTarget = pin
+									}
+									turnComputerChoice = { kind: 'same' }
+								}
+							}
 						} else turnComputerChoice = { kind: 'same' }
+						const turnWebSearch = autoRoute ? routedWebSearch(autoRoute) : nativeWebSearch
+						// The `workflow` tool is listed on every turn of a host that can run
+						// one, and the model is gated by wording: its description says when
+						// it may be called (the operator's keyword, hypermode on, their own
+						// words). A tool list that changes with the message would also change
+						// the cached prefix.
+						// `workflow.enabled: false` keeps it out of every turn of the session, so the
+						// list never changes mid-conversation and hypermode reads the no-tool text.
+						const workflowOffer =
+							workflowHost !== undefined &&
+							opts?.workflowReview !== undefined &&
+							options.workflow?.enabled !== false &&
+							toolOnOffer(options.onlyTools, 'workflow') &&
+							toolOnOffer(opts?.onlyTools, 'workflow')
+						// The skills that need the `workflow` tool are offered only on a turn that lists it.
+						const turnSkills = await turnSkillsFor(
+							autoRoute?.model ?? model,
+							workflowOffer ? [WORKFLOW_TOOL_NAME] : [],
+						)
+						const skillOffered = liveManager().has(SKILL_TOOL_NAME)
+						const turnProvider = autoRoute?.provider ?? providerForSession(turnScope.sessionId)
+						turnReadsImages = textOnlyModels.reads(turnProvider, autoRoute?.model ?? model)
+						turnModel = autoRoute?.model ?? model
 						// `toolLoadingDeferred` is already baked into
 						// `sessionToolsets` (see its construction above) — availability
 						// is derived from the turn's own revealed-tool history now, not
@@ -9373,7 +9436,19 @@ export async function createAgentSession(
 									environment: environmentPrompt,
 									withheldTools: options.withheldTools,
 									onlyTools: opts?.onlyTools ?? options.onlyTools,
-									systemOverride: options.replaceSystem,
+									systemOverride: panel
+										? [
+												options.replaceSystem,
+												COMPUTER_BAR_PROMPT,
+												...(!computerUseLive?.ready()
+													? [
+															'The computer helper is unavailable. Explain that the user should check Computer use settings.',
+														]
+													: []),
+											]
+												.filter(Boolean)
+												.join('\n')
+										: options.replaceSystem,
 									memoryGuidance,
 									shellEscapeGuidance,
 									questionGuidance,

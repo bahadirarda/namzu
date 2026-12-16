@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { WHOLE_SCREEN } from '../shared/computer-protocol.js'
 import type { DesktopEvent, PermissionResponse, PermissionView } from '../shared/protocol.js'
 import {
 	type PillAction,
@@ -313,12 +314,76 @@ describe('the working pill', () => {
 		)
 		const approval = (shown.at(-1) as PillView).approval
 		expect(approval).toMatchObject({
-			detail: 'Press ALT+F4',
+			title: 'Allow Namzu to press ALT+F4?',
 			warning: 'This presses ALT+F4.',
 			choices: ['allow', 'deny'],
 		})
 		press({ type: 'answer', requestId: 'r1', choice: 'allow' })
 		expect(answers[0]?.response).toEqual({ outcome: 'approve' })
+	})
+
+	it.each([
+		[{ type: 'mouse_click' }, 'Allow Namzu to click?', false],
+		[{ type: 'screenshot', window_id: '4' }, 'Allow Namzu to capture a window?', false],
+		[
+			{ type: 'screenshot', window_id: '4', display_reason: 'Menu' },
+			'Allow Namzu to capture a window?',
+			false,
+		],
+		[{ type: 'screenshot' }, 'Allow Namzu to take a screenshot?', true],
+		[
+			{ type: 'screenshot', display_reason: 'Menu spans displays' },
+			'Allow Namzu to capture the whole screen?',
+			false,
+		],
+		[{ type: 'list_windows' }, 'Allow Namzu to list open windows?', false],
+	])(
+		'names the requested action and discloses screen sharing for %j',
+		(input, title, mayCaptureDisplay) => {
+			const { pill } = setup()
+			pill.observe(
+				ask('first', {
+					calls: [{ id: 'c', name: 'computer_use', input, isDestructive: false, alwaysAsk: true }],
+				}),
+			)
+			const approval = pill.approvalFor('s1')
+			expect(approval?.title).toBe(title)
+			expect(approval?.detail).toContain(
+				'share screen contents with the model for this conversation',
+			)
+			expect(approval?.detail?.includes('can include the whole screen')).toBe(mayCaptureDisplay)
+		},
+	)
+
+	it('names a whole-screen grant and its conversation scope', () => {
+		const { pill, press, answers } = setup()
+		pill.observe(ask('whole', { appRequest: { apps: [WHOLE_SCREEN] } }))
+		expect(pill.approvalFor('s1')?.title).toBe(
+			'Allow Namzu to use the whole screen in this conversation?',
+		)
+		press({ type: 'answer', requestId: 'whole', choice: 'allow' })
+		expect(answers[0]?.response).toEqual({ outcome: 'approve_all' })
+	})
+
+	it('describes the actions and the display capture in a combined approval', () => {
+		const { pill } = setup()
+		pill.observe(
+			ask('combined', {
+				calls: [
+					{ id: 'a', name: 'computer_use', input: { type: 'mouse_click' }, isDestructive: true },
+					{
+						id: 'b',
+						name: 'computer_use',
+						input: { type: 'screenshot', display_reason: 'Read menu' },
+						isDestructive: false,
+					},
+				],
+			}),
+		)
+		expect(pill.approvalFor('s1')).toMatchObject({
+			title: 'Allow Namzu to run these computer steps?',
+			detail: 'Click. Capture the whole screen.',
+		})
 	})
 
 	it('leaves a question about anything but the computer to the main window', () => {

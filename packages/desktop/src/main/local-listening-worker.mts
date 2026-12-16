@@ -96,26 +96,40 @@ const handle = (
 		case 'vad-close':
 			streams.delete(request.stream)
 			return {}
+		case 'warm-recognizer':
 		case 'transcribe': {
 			if (data.role !== 'recognizer') throw new Error('Wrong listening worker.')
+			const { encoder, decoder, joiner, tokens } = data.paths
 			recognizer ??= new (load().OfflineRecognizer)({
 				featConfig: { sampleRate: 16000, featureDim: 80 },
+				decodingMethod: 'greedy_search',
 				modelConfig: {
-					whisper: {
-						encoder: data.paths.encoder,
-						decoder: data.paths.decoder,
-						language: data.language,
-						task: 'transcribe',
-						tailPaddings: -1,
-					},
-					tokens: data.paths.tokens,
+					...(joiner
+						? {
+								modelType: 'nemo_transducer',
+								transducer: { encoder, decoder, joiner },
+							}
+						: {
+								whisper: {
+									encoder,
+									decoder,
+									language: data.language,
+									task: 'transcribe',
+									tailPaddings: -1,
+								},
+							}),
+					tokens,
 					numThreads: data.threads,
 					provider: 'cpu',
 					debug: 0,
 				},
 			})
+			if (request.type === 'warm-recognizer') return {}
 			const input = recognizer.createStream()
-			input.acceptWaveform({ sampleRate: 16000, samples: request.samples })
+			// ufakzeka-kulak's INT8 TDT export expects 8x gain only on the decoder input.
+			// The voice detector and every other model receive the original samples.
+			const samples = joiner ? request.samples.map((sample) => sample * 8) : request.samples
+			input.acceptWaveform({ sampleRate: 16000, samples })
 			recognizer.decode(input)
 			return { text: recognizer.getResult(input).text.trim() }
 		}

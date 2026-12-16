@@ -1,0 +1,136 @@
+.model-library {
+	display: grid;
+	gap: 12px;
+	min-width: 0;
+	padding: 16px;
+	color: var(--foreground);
+	font-size: var(--text-interface);
+	line-height: var(--leading-interface);
+}
+.library-tabs,
+.library-tools,
+.library-actions,
+.library-name,
+.library-filter,
+.library-active,
+.library-search {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.library-tabs {
+	padding: 4px;
+	border-radius: var(--radius-card);
+	background: var(--muted);
+	gap: 4px;
+}
+.library-tabs button {
+	flex: 1 1 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border-radius: var(--radius-control);
+	color: var(--muted-foreground);
+	font-weight: var(--weight-control);
+}
+.library-tabs button[aria-pressed="true"] {
+	color: var(--foreground);
+	background: var(--background);
+	box-shadow: var(--shadow-1);
+}
+.library-tabs small,
+.library-meta,
+.library-badge,
+.library-active {
+	color: var(--muted-foreground);
+	font-size: var(--text-caption);
+	line-height: var(--leading-caption);
+	font-weight: var(--weight-text);
+}
+.library-badge {
+	border: 1px solid var(--border);
+	border-radius: var(--radius-pill);
+	padding: 1px 6px;
+}
+.library-name {
+	font-weight: var(--weight-control);
+}
+.library-active {
+	gap: 4px;
+	color: var(--foreground);
+}
+.library-tools,
+.library-note,
+.library-actions,
+.model-library [role="alert"] {
+	font-size: var(--text-small);
+	line-height: var(--leading-small);
+}
+.library-note,
+.library-filter,
+.library-search {
+	color: var(--muted-foreground);
+}
+.library-search,
+.model-library select {
+	padding: 5px 8px;
+	border-radius: var(--radius-control);
+	border: 1px solid var(--border);
+	min-width: 0;
+	max-width: 100%;
+}
+.model-library select {
+	background: var(--background);
+	max-width: min(100%, 224px);
+}
+.library-search {
+	flex: 1 1 230px;
+	flex-wrap: nowrap;
+}
+.library-search input {
+	min-width: 0;
+	flex: 1;
+	color: var(--foreground);
+	outline: none;
+}
+.library-search:focus-within {
+	background: var(--focus-tint);
+}
+.library-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.library-list li {
+	display: flex;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px;
+	padding: 14px 0;
+	border-top: 1px solid var(--border);
+}
+.library-list li:last-child {
+	padding-bottom: 0;
+}
+.library-copy {
+	flex: 1 1 260px;
+	display: grid;
+	min-width: 0;
+	gap: 4px;
+	overflow-wrap: anywhere;
+}
+.library-actions {
+	gap: 4px;
+	max-width: 100%;
+}
+.library-copy progress {
+	max-width: 100%;
+	width: 100%;
+}
+.model-library [role="alert"] {
+	color: var(--destructive-foreground);
+}

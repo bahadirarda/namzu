@@ -53,7 +53,7 @@ describe('the Voice input card', () => {
 		const markup = render(controls())
 		expect(markup).toContain('<h3>Voice input</h3>')
 		expect(markup).toContain('On this device')
-		expect(markup).toContain('Available in Turkish for now.')
+		expect(markup).toContain('Choose a model and language')
 		expect(markup).toContain('about 1 GB to download, once.')
 		expect(markup).toContain('Download voice input')
 		expect(markup).not.toContain('Remove voice input')

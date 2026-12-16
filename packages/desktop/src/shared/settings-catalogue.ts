@@ -708,6 +708,38 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		keywords: ['computer use', 'bubble', 'overlay', 'answer'],
 	},
 	{
+		id: 'screen-task-notch',
+		key: 'screenTaskNotch',
+		owner: 'desktop',
+		label: 'Dock below the camera notch',
+		description:
+			'On supported Mac displays, place the control bar and task indicator just below the camera. Other displays keep their usual layout.',
+		control: toggle,
+		default: false,
+		appliesWhen: 'now',
+		keywords: ['computer use', 'MacBook', 'notch', 'camera', 'position', 'control bar'],
+	},
+	{
+		id: 'screen-task-continuous-voice',
+		key: 'screenTaskContinuousVoice',
+		owner: 'desktop',
+		label: 'Keep listening after each request',
+		description:
+			'Click the microphone in the control bar to start. Each pause sends your request. The microphone stays on until you mute it or close the bar. When off, click again to send.',
+		control: toggle,
+		default: true,
+		appliesWhen: 'now',
+		keywords: [
+			'computer use',
+			'voice',
+			'microphone',
+			'dictation',
+			'continuous',
+			'hands-free',
+			'pause',
+		],
+	},
+	{
 		id: 'screen-recording-voice',
 		key: 'screenRecordingVoice',
 		owner: 'desktop',
@@ -826,6 +858,28 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 	},
 
 	// Models
+	{
+		id: 'model-library',
+		owner: 'view',
+		label: 'Local model library',
+		description: 'Search, download and choose models for voice input, speech and computer use.',
+		control: panel,
+		appliesWhen: 'now',
+		keywords: [
+			'Hugging Face',
+			'Ollama',
+			'STT',
+			'TTS',
+			'SLM',
+			'Whisper',
+			'offline',
+			'Piper',
+			'language',
+			'speech recognition',
+			'download',
+			'Türkçe',
+		],
+	},
 	{
 		id: 'models',
 		owner: 'view',
@@ -1483,7 +1537,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Read replies aloud',
 		description:
-			'Namzu reads replies aloud in Turkish. The voice runs on this device, so nothing is sent away. Download, remove and options.',
+			'Namzu reads replies aloud in your selected voice. The voice runs on this device, so nothing is sent away. Download, remove and options.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [
@@ -1503,7 +1557,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		owner: 'view',
 		label: 'Voice input',
 		description:
-			'Talk to Namzu instead of typing, in Turkish. What you say is turned into text on this computer and never sent away as audio. Download, remove and microphone permission.',
+			'Talk to Namzu in the language you choose. What you say is turned into text on this computer and never sent away as audio. Download, remove and microphone permission.',
 		control: panel,
 		appliesWhen: 'now',
 		keywords: [

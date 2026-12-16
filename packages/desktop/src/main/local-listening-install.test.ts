@@ -405,3 +405,13 @@ it('gives the worker the four model paths under the models folder', () => {
 	)
 	expect(paths.encoder.replaceAll('\\', '/')).toContain('/models/turbo-encoder.int8.onnx')
 })
+
+it('rejects an otherwise valid receipt for a different model revision', async () => {
+	const root = await directory()
+	const revision = '0'.repeat(40)
+	await installLocalListening({ directory: root, assets, revision, fetch: fakeFetch() })
+	expect((await readLocalListeningInstallation(root, assets, revision))?.modelRevision).toBe(
+		revision,
+	)
+	await expect(readLocalListeningInstallation(root, assets)).rejects.toThrow(/incomplete/)
+})

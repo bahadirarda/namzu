@@ -659,6 +659,8 @@ export interface SubagentRuntimeOptions {
 
 /** What the host gives the runtime for the screen operator (see `SubagentRuntimeOptions.computerOperator`). */
 export interface ComputerOperatorHost {
+	/** A dedicated transport for a screen operator, or undefined to use the normal provider. */
+	readonly buildProvider?: (selection: DelegatedModel) => Promise<LLMProvider> | undefined
 	/** The model the screen steps run on now, or `undefined` when the operator cannot run (the task is refused). */
 	readonly model: (
 		signal: AbortSignal | undefined,
@@ -2490,7 +2492,12 @@ export async function createSubagentRuntime(
 				id,
 				'Screen operator',
 				operator.prompt,
-				opts,
+				{
+					...opts,
+					buildProvider: (owner, selection) =>
+						opts.computerOperator?.buildProvider?.(operator.selection) ??
+						opts.buildProvider(owner, selection),
+				},
 				operator.tools,
 				operator.selection.model,
 				operator.selection,

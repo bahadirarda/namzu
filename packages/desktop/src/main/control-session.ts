@@ -10,6 +10,7 @@ interface TaskHost {
 	release(id: string): Promise<void>
 	paint(state: ControlBarState): void
 	approval(id: string): ControlBarState['approval']
+	provider(id: string, request: string, selected: 'allow' | 'keep'): Promise<void>
 	answer(id: string, request: string, choice: 'allow' | 'once' | 'deny'): void
 }
 
@@ -19,6 +20,7 @@ export class ControlSession {
 	private epoch = 0
 	private closed = false
 	private session?: string
+	private reserved?: Promise<{ id: string }>
 
 	constructor(private readonly host: TaskHost) {}
 
@@ -35,6 +37,23 @@ export class ControlSession {
 		this.host.paint(next)
 	}
 
+	// Overlap the private session handshake with speech. A partial transcript never
+	// leaves the preview, calls a model or grants access to a desktop window.
+	prepare() {
+		if (this.closed || this.session || this.reserved || this.state.running) return
+		const reserved = this.host.create()
+		this.reserved = reserved
+		void reserved.catch(() => {
+			if (this.reserved === reserved) this.reserved = undefined
+		})
+	}
+
+	discardPreparation() {
+		const reserved = this.reserved
+		this.reserved = undefined
+		if (reserved) void reserved.then(({ id }) => this.host.release(id)).catch(() => undefined)
+	}
+
 	async send(input: unknown): Promise<void> {
 		if (this.closed || this.state.running)
 			throw new ExpectedHostAnswer('A computer task is already running.')
@@ -44,7 +63,9 @@ export class ControlSession {
 		this.paint({ running: true })
 		try {
 			if (!this.session) {
-				const { id } = await this.host.create()
+				const opening = this.reserved ?? this.host.create()
+				this.reserved = undefined
+				const { id } = await opening
 				if (epoch !== this.epoch) {
 					await this.host.release(id)
 					return
@@ -68,6 +89,31 @@ export class ControlSession {
 		if (!id || this.closed) return
 		if (event.kind === 'permission') {
 			if (event.request.sessionId !== id) return
+			const questions = event.request.question?.questions
+			const q = questions?.[0]
+			if (
+				questions?.length === 1 &&
+				q?.id === 'computer-use-other-provider' &&
+				!q.multiSelect &&
+				!q.allowFreeText &&
+				q.options.length === 2
+			) {
+				const allow = q.options.find((o) => o.id === 'allow')
+				const keep = q.options.find((o) => o.id === 'keep')
+				if (allow && keep) {
+					this.paint({
+						running: true,
+						approval: {
+							id: event.request.id,
+							title: q.question,
+							detail: [allow.description, keep.description].filter(Boolean).join(' '),
+							once: false,
+							provider: { allow: allow.label, keep: keep.label },
+						},
+					})
+					return
+				}
+			}
 			const approval = this.host.approval(id)
 			if (!approval) {
 				// A compact card cannot safely represent arbitrary commands or questions.
@@ -119,6 +165,8 @@ export class ControlSession {
 			(choice !== 'allow' && choice !== 'deny' && !(choice === 'once' && approval.once))
 		)
 			throw new ExpectedHostAnswer('This request is no longer available.')
+		if (approval.provider)
+			return this.host.provider(this.session, approval.id, choice === 'allow' ? 'allow' : 'keep')
 		this.host.answer(this.session, approval.id, choice)
 	}
 
@@ -139,6 +187,7 @@ export class ControlSession {
 	close() {
 		if (this.closed) return
 		this.closed = true
+		this.discardPreparation()
 		this.epoch++
 		if (this.session) void this.host.release(this.session).catch(() => undefined)
 	}

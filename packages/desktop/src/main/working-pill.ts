@@ -42,6 +42,8 @@ export interface PillSurface {
 }
 
 export interface PillHost {
+	/** A standalone bar keeps its own microphone and Stop visible throughout a task. */
+	inline?(view: PillView): boolean
 	/** Made on first use and kept; `act` is called for what the person presses. */
 	create(act: (action: PillAction) => void): PillSurface
 	/** Stops the conversation's turn, as its stop button does. */
@@ -139,13 +141,26 @@ function actionWords(call: PermissionView['calls'][number]): string {
 	}
 	const input = record(call.input) ? call.input : {}
 	const type = typeof input.type === 'string' ? input.type : ''
-	if (type === 'batch') return 'Several steps on the screen'
+	if (type === 'batch') return 'Run several computer steps'
 	if (type === 'type_text') return 'Type text'
 	if (type === 'key') return typeof input.keys === 'string' ? `Press ${input.keys}` : 'Press keys'
 	if (type === 'mouse_click') return 'Click'
+	if (type === 'mouse_move') return 'Move the pointer'
+	if (type === 'mouse_drag') return 'Drag'
+	if (type === 'scroll') return 'Scroll'
 	if (type === 'ui_act' || type === 'ui_do') return 'Use a control'
-	if (type === 'screenshot' || type === 'zoom' || type === 'list_windows' || type === 'ui_snapshot')
-		return 'Look at the screen'
+	if (type === 'focus_window') return 'Bring a window to the front'
+	if (type === 'screenshot')
+		return input.window_id != null
+			? 'Capture a window'
+			: input.display_reason
+				? 'Capture the whole screen'
+				: 'Take a screenshot'
+	if (type === 'zoom') return 'Zoom in on a screenshot'
+	if (type === 'list_windows') return 'List open windows'
+	if (type === 'ui_snapshot') return 'Read a window’s controls'
+	if (type === 'cursor_position') return 'Read the pointer position'
+	if (type === 'wait' || type === 'wait_for') return 'Wait for the screen'
 	return 'Act on the screen'
 }
 
@@ -347,7 +362,9 @@ export class WorkingPill {
 
 	private approvalOf(request: PermissionView): PillApproval {
 		if (request.appRequest) {
-			const apps = request.appRequest.apps.map((app) => (app === WHOLE_SCREEN ? 'the screen' : app))
+			const apps = request.appRequest.apps.map((app) =>
+				app === WHOLE_SCREEN ? 'the whole screen' : app,
+			)
 			// A browser is asked once, in its own words; a yes there covers the conversation, so there is no "once".
 			if (request.appRequest.browser)
 				return {
@@ -363,13 +380,38 @@ export class WorkingPill {
 		}
 		const first = request.calls[0]
 		const warning = request.calls.map((call) => call.computer?.consequence).find(Boolean)
-		const screen = request.calls.some(
+		// The first screen-sharing consent travels as alwaysAsk even when the
+		// current step is an action that may also return a screen observation.
+		const mayShareScreen = request.calls.some(
 			(call) => call.alwaysAsk === true && call.name === COMPUTER_TOOL,
 		)
+		const mayCaptureDisplay = request.calls.some(
+			(call) =>
+				call.name === COMPUTER_TOOL &&
+				record(call.input) &&
+				call.input.type === 'screenshot' &&
+				call.input.window_id == null &&
+				!call.input.display_reason,
+		)
+		const detail = [
+			request.calls.length > 1
+				? [...new Set(request.calls.map(actionWords))].map((action) => `${action}.`).join(' ')
+				: '',
+			mayCaptureDisplay ? 'The screenshot can include the whole screen.' : '',
+			mayShareScreen ? 'This can share screen contents with the model for this conversation.' : '',
+		]
+			.filter(Boolean)
+			.join(' ')
+		const action = first && actionWords(first)
 		return {
 			requestId: request.id,
-			title: screen ? 'Let Namzu look at your screen?' : 'Allow this step?',
-			...(first ? { detail: actionWords(first) } : {}),
+			title:
+				request.calls.length > 1
+					? 'Allow Namzu to run these computer steps?'
+					: action
+						? `Allow Namzu to ${action[0]?.toLowerCase()}${action.slice(1)}?`
+						: 'Allow this step?',
+			...(detail ? { detail } : {}),
 			...(warning ? { warning: `This ${warning}.` } : {}),
 			choices: ['allow', 'deny'],
 		}
@@ -463,6 +505,12 @@ export class WorkingPill {
 			this.touched = false
 			this.setRun('active')
 			this.armGrace()
+		}
+		if (this.host.inline?.(view)) {
+			this.shown = undefined
+			this.surface?.destroy()
+			this.surface = undefined
+			return
 		}
 		this.surface ??= this.host.create((action) => this.act(action))
 		const key = JSON.stringify(view)

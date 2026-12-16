@@ -182,6 +182,19 @@ describe('subscription model integration', () => {
 		expect(body).toContain('Open Settings')
 		expect(body).toContain('The settings panel appears')
 	})
+	it('sizes bar tasks on the plan without negotiating a second realtime session', async () => {
+		const { route, run } = fixture()
+		const model = maybeCreateDecisionModel(
+			{ provider: 'subscription', route: 'codex' },
+			{},
+			{ subscriptionRoute: route, screenTask: { textOnly: true, expectedAccount: 'fake-account' } },
+		)
+		await model?.yesno('short brief', 'simple?')
+		expect(peer).not.toHaveBeenCalled()
+		expect(run).toHaveBeenCalledTimes(1)
+		await expect(route.completeScreenTask?.(request(), 'other', true)).rejects.toThrow('changed')
+		expect(run).toHaveBeenCalledTimes(1)
+	})
 	it('uses realtime first for screen tasks and leaves ordinary decisions alone', async () => {
 		mockExchange([created, commands(yes.text)])
 		const { route, listModels, run, ask } = fixture()

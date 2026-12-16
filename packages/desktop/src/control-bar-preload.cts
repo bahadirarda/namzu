@@ -16,19 +16,32 @@ function listen<T>(channel: string, listener: (value: T) => void) {
 const panel: ControlBarApi = {
 	state: () => call('state'),
 	onState: (listener) => listen('control-bar:state', listener),
-	send: (text) => call('send', text),
+	send: (text, dictation) => call('send', text, dictation),
 	close: () => ipcRenderer.send('control-bar:close'),
 	stop: () => ipcRenderer.send('control-bar:stop'),
 	resize: (height) => ipcRenderer.send('control-bar:resize', height),
 	answer: (id, choice) => call('answer', id, choice),
 	settings: () => ipcRenderer.send('control-bar:settings'),
-	voiceStart: () => call('voice-start'),
+	planVoiceStart: (offer, confirmed, language) =>
+		call('plan-voice-start', offer, confirmed, language),
+	onPlanPreview: (listener) => listen('control-bar:plan-preview', listener),
+	voiceStart: (continuous) => call('voice-start', continuous === true),
 	voiceAudio: (samples) => call('voice-audio', samples),
 	voiceStop: () => call('voice-stop'),
 	voiceCancel: () => call('voice-cancel'),
+	onVoiceTranscript: (listener) =>
+		listen<{ text: string; dictation: number }>('control-bar:voice-transcript', (value) =>
+			listener(value.text, value.dictation),
+		),
 	onVoiceFailed: (listener) => listen('control-bar:voice-failed', listener),
 	...(process.platform === 'darwin'
 		? {
+				position: {
+					hitRegions: (regions) => ipcRenderer.send('control-bar:hit-regions', regions),
+					dragStart: () => ipcRenderer.send('control-bar:drag-start'),
+					dragEnd: () => ipcRenderer.send('control-bar:drag-end'),
+					pointerHeld: (held) => ipcRenderer.send('control-bar:pointer-held', held === true),
+				},
 				macHelperPermissions: () => call<MacHelperStatus>('helper-check'),
 				macHelperAction: (action) => call<void>('helper-action', action),
 			}

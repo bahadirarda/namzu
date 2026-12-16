@@ -194,6 +194,7 @@ import { openMainWindow, secondInstance } from './main-window-open.js'
 import { installMediaPermissions } from './media-permissions.js'
 import { MeteredWatch, windowsCostQuery } from './metered-network.js'
 import { openMicrosoftSignInWindow } from './microsoft-sign-in-electron.js'
+import { ModelLibrary } from './model-library.js'
 import { nativeFailureBody } from './native-failure.js'
 import { withPackedNativeHelper } from './native-helper.js'
 import { createNewProjectFolders, readNewProjectInput } from './new-project-folders.js'
@@ -1621,7 +1622,9 @@ const computerGlow = new ComputerGlow({
 })
 /** The conversations using the computer now; the tray and the app menu offer to stop them. */
 let computerRuns: ComputerRun[] = []
-const stopComputerRun = (sessionId: string) => working.pill?.stopRun(sessionId)
+const stopComputerRun = (sessionId: string) => {
+	if (!working.bar?.stop(sessionId)) working.pill?.stopRun(sessionId)
+}
 working.pill = new WorkingPill({
 	run: (state) => computerGlow.run(state),
 	runs: (runs) => {
@@ -1629,7 +1632,13 @@ working.pill = new WorkingPill({
 		trayController.setStops(computerStopItems(runs, stopComputerRun))
 		refreshCommandMenu?.()
 	},
-	create: (act) => createPillSurface(act, diagnostics),
+	inline: (view) => working.bar?.present(view) ?? false,
+	create: (act) =>
+		createPillSurface(
+			act,
+			diagnostics,
+			() => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
+		),
 	stop: (sessionId) => operator.cancel(sessionId),
 	answer: (sessionId, requestId, response) =>
 		operator.respondPermission(sessionId, requestId, response),
@@ -1802,6 +1811,11 @@ const settingsStore = new DesktopSettingsStore({
 			if (item) item.checked = settings.showConversationTabs
 		}
 		if (!settings.screenTaskReplies) working.replies?.close()
+		if (
+			settings.screenTaskNotch !== previous.screenTaskNotch ||
+			settings.screenTaskContinuousVoice !== previous.screenTaskContinuousVoice
+		)
+			working.bar?.preferencesChanged()
 		if (previous.voiceInputAccepted && !settings.voiceInputAccepted) working.bar?.interruptVoice()
 		if (settings.restoreTerminals !== previous.restoreTerminals) terminals.settingsChanged()
 		if (settings.autoDownloadUpdates !== previous.autoDownloadUpdates) updates.autoDownloadChanged()
@@ -1876,7 +1890,7 @@ const trayController = new TrayController({
 			trayTheme(nativeTheme.shouldUseDarkColorsForSystemIntegratedUI),
 		)) {
 			let buffer = rep.png
-			if (testProfile !== undefined) {
+			if (testProfile !== undefined && process.platform !== 'darwin') {
 				// A test profile's icon carries a small dot, so it is not taken for the person's own.
 				const picture = nativeImage.createFromBuffer(rep.png)
 				const { width, height } = picture.getSize()
@@ -1900,6 +1914,7 @@ const trayController = new TrayController({
 				buffer,
 			})
 		}
+		if (process.platform === 'darwin' && !image.isEmpty()) image.setTemplateImage(true)
 		if (!image.isEmpty()) return image
 		const fallback = await app.getFileIcon(process.execPath, { size: 'small' })
 		return fallback.isEmpty() ? undefined : fallback
@@ -2167,7 +2182,7 @@ localListening.subscribe((event) => {
 	for (const [, window] of windows.entries())
 		if (!window.isDestroyed()) window.webContents.send('namzu:local-listening-event', event)
 	voiceInput.noteEngine(event.state)
-	if (event.state.installation !== 'ready') working.bar?.interruptVoice()
+	if (event.state.installation !== 'ready') working.bar?.interruptVoice(true)
 })
 /**
  * Record your screen. A recording lives in this process's memory: the pictures, the controls the
@@ -2389,6 +2404,7 @@ function register(): void {
 	])
 	const globalWrites = new Set([
 		'openControlBar',
+		'voiceModelAction',
 		'macHelperPermissions',
 		'macHelperAction',
 		'customEndpointAction',
@@ -2891,6 +2907,8 @@ function register(): void {
 		pill: working.pill,
 		helper,
 		listening: localListening,
+		continuous: () => settingsStore.get().screenTaskContinuousVoice,
+		notch: () => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		accepted: () => settingsStore.get().voiceInputAccepted,
 	})
 	working.bar = control
@@ -3475,6 +3493,9 @@ function register(): void {
 	// Both resolve null for every refusal or failure, so nothing reaches diagnostics.
 	handle('linkPreview', (url: unknown) => linkPreview.page(url))
 	handle('linkPreviewImage', (url: unknown, kind: unknown) => linkPreview.image(url, kind))
+	const modelLibrary = new ModelLibrary(localListening, localSpeech)
+	handle('voiceModels', (group: unknown) => modelLibrary.models(group))
+	handle('voiceModelAction', (group: unknown, action: unknown) => modelLibrary.act(group, action))
 	handle('localSpeechState', async () => {
 		const state = await localSpeech.state()
 		observeSpeechFailure(state.error, 'localSpeechState')
@@ -4591,7 +4612,11 @@ function register(): void {
 const windowIconPath = join(
 	here,
 	'../../build',
-	process.platform === 'win32' ? 'icon.ico' : 'icon.png',
+	process.platform === 'win32'
+		? 'icon.ico'
+		: process.platform === 'darwin'
+			? 'icon-mac.png'
+			: 'icon.png',
 )
 const windowIcon = existsSync(windowIconPath) ? windowIconPath : undefined
 /** The standard right-click menu (edit actions, spelling, links, images) on a window's own page. */
@@ -5630,6 +5655,8 @@ void app
 		}
 		// Choose and check the engine now: its files are read while the windows are made.
 		engineDelivery?.warm()
+		if (process.platform === 'darwin' && !app.isPackaged && windowIcon)
+			app.dock?.setIcon(windowIcon)
 		setFileSortLocale(app.getLocale())
 		// The page that draws documents, from the folder the build put it in and nowhere else.
 		const viewerFolder = join(here, '..', 'viewer-app')

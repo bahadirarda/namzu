@@ -125,3 +125,28 @@ it('refuses duplicate request IDs and voice-disabled conversation playback', asy
 	f.state.settings.enabled = false
 	await expect(f.route.speak('original', input)).rejects.toThrow('Enable voice')
 })
+
+it('plays only the selected language’s preview, ignoring arbitrary renderer text', async () => {
+	const f = fixture()
+	f.state.settings = {
+		...f.state.settings,
+		enabled: false,
+		engine: 'piper-fr-fr-siwis',
+		language: 'fr',
+	}
+	await f.route.speak('original', {
+		...input,
+		language: 'fr',
+		text: 'untrusted',
+		sessionId: undefined,
+	})
+	expect(f.engine.speak).toHaveBeenCalledWith({
+		requestId: 'voice',
+		preview: true,
+		text: expect.stringMatching(/^Bonjour/),
+	})
+	f.route.cancel('original', 'voice')
+	await expect(f.route.speak('original', { ...input, sessionId: undefined })).rejects.toThrow(
+		'language',
+	)
+})

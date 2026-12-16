@@ -44,8 +44,8 @@ export interface DecisionBuildDeps {
 	readonly sessionId?: SessionSource
 	/** The deadline of one subscription call when it is not the quick-decision default. */
 	readonly subscriptionTimeoutMs?: number
-	/** Only the binary task-size question can use a realtime session. */
-	readonly screenTask?: { readonly expectedAccount?: string }
+	/** The standalone bar already owns its audio connection. Size completed tasks by text. */
+	readonly screenTask?: { readonly expectedAccount?: string; readonly textOnly?: boolean }
 }
 
 /** The route a subscription connection uses for the session; absent for any other connection. */
@@ -96,7 +96,8 @@ export function buildDecisionProviderConfig(
 		return {
 			provider: 'subscription',
 			complete: classify
-				? (request) => classify(request, deps.screenTask?.expectedAccount)
+				? (request) =>
+						classify(request, deps.screenTask?.expectedAccount, deps.screenTask?.textOnly)
 				: route.complete,
 			timeoutMs: deps.subscriptionTimeoutMs ?? SUBSCRIPTION_DEADLINE_MS,
 		}

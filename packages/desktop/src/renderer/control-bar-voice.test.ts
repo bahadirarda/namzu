@@ -4,6 +4,7 @@ import {
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import { ControlBarVoiceController } from './control-bar-voice.js'
+import { PlanVoicePeer } from './plan-voice-peer.js'
 import type { CaptureEnvironment, CaptureNode, CaptureTrack } from './voice-capture.js'
 
 function deferred<T>() {
@@ -14,7 +15,7 @@ function deferred<T>() {
 	return { promise, resolve }
 }
 
-function setup() {
+function setup(continuous = false) {
 	const node = (): CaptureNode => ({
 		port: { onmessage: null, close: vi.fn() },
 		connect: vi.fn(),
@@ -39,13 +40,16 @@ function setup() {
 	} satisfies CaptureEnvironment
 	const unsubscribe = vi.fn()
 	const api = {
+		planVoiceStart: vi.fn(async () => 'answer'),
+		onPlanPreview: vi.fn((_listener: (text: string) => void) => vi.fn()),
 		voiceStart: vi.fn(async () => {}),
 		voiceAudio: vi.fn(async (_samples: Float32Array) => {}),
 		voiceStop: vi.fn(async () => ' pencereyi aç '),
 		voiceCancel: vi.fn(async () => {}),
+		onVoiceTranscript: vi.fn((_listener: (text: string, dictation?: number) => void) => vi.fn()),
 		onVoiceFailed: vi.fn((_listener: (message: string) => void) => unsubscribe),
 	} satisfies ControlBarVoiceApi
-	const callbacks = { onTranscript: vi.fn(), onError: vi.fn(), onPhase: vi.fn() }
+	const callbacks = { continuous, onTranscript: vi.fn(), onError: vi.fn(), onPhase: vi.fn() }
 	const voice = new ControlBarVoiceController(api, callbacks, () => environment)
 	const disconnect = voice.connect()
 	const chunk = () => worklet.port.onmessage?.({ data: new Float32Array(2_000) })
@@ -171,4 +175,72 @@ describe('control bar microphone button', () => {
 		expect(callbacks.onTranscript).not.toHaveBeenCalled()
 		expect(callbacks.onError).not.toHaveBeenCalled()
 	})
+})
+
+describe('optional hands-free mode', () => {
+	it('starts on click and delivers finalized speech only while actively listening', async () => {
+		const { api, voice, track, callbacks, environment } = setup(true)
+		const receive = api.onVoiceTranscript.mock.calls[0]?.[0]
+		receive?.('ignored')
+		expect(environment.getUserMedia).not.toHaveBeenCalled()
+		await voice.toggle()
+		expect(api.voiceStart).toHaveBeenCalledWith(true)
+		receive?.('  ')
+		receive?.(' pencereyi aç ', 41)
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
+		await voice.toggle()
+		expect(api.voiceCancel).toHaveBeenCalledOnce()
+		expect(api.voiceStop).not.toHaveBeenCalled()
+		expect(track.stop).toHaveBeenCalledOnce()
+		receive?.('ignored')
+		expect(callbacks.onTranscript).toHaveBeenCalledExactlyOnceWith('pencereyi aç', 41)
+	})
+
+	it('immediately releases tracks on host mute and never auto-restarts', async () => {
+		const { api, voice, track, callbacks, environment } = setup(true)
+		await voice.toggle()
+		api.onVoiceFailed.mock.calls[0]?.[0]('Voice input stopped.')
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(callbacks.onError).not.toHaveBeenCalled()
+		expect(environment.getUserMedia).toHaveBeenCalledOnce()
+	})
+
+	it('ignores continuous messages during single-request dictation', async () => {
+		const { api, voice, callbacks } = setup()
+		await voice.toggle()
+		api.onVoiceTranscript.mock.calls[0]?.[0]('ignored')
+		expect(callbacks.onTranscript).not.toHaveBeenCalled()
+		await voice.toggle()
+		expect(callbacks.onTranscript).toHaveBeenCalledExactlyOnceWith('pencereyi aç')
+	})
+})
+
+it('uses host transcript progress only for the active remote peer and drops late results', async () => {
+	const started = vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
+	const progress = vi
+		.spyOn(PlanVoicePeer.prototype, 'transcriptProgress')
+		.mockImplementation(() => {})
+	try {
+		const { voice, api, callbacks, disconnect } = setup(true)
+		const preview = api.onPlanPreview.mock.calls[0]?.[0]
+		const final = api.onVoiceTranscript.mock.calls[0]?.[0]
+		await voice.toggle(true)
+		preview?.('mer')
+		preview?.('')
+		expect(progress).toHaveBeenCalledExactlyOnceWith(false)
+		expect(callbacks.onTranscript).not.toHaveBeenCalled()
+		final?.('merhaba', 7)
+		expect(progress).toHaveBeenLastCalledWith(true)
+		expect(callbacks.onTranscript).toHaveBeenCalledExactlyOnceWith('merhaba', 7)
+		voice.cancel()
+		preview?.('late')
+		final?.('late', 8)
+		expect(progress).toHaveBeenCalledTimes(2)
+		expect(callbacks.onTranscript).toHaveBeenCalledOnce()
+		disconnect()
+	} finally {
+		started.mockRestore()
+		progress.mockRestore()
+	}
 })

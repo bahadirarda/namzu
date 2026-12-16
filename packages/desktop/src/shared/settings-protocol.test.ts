@@ -24,6 +24,8 @@ it('accepts only known keys with valid values in a change', () => {
 		{ terminalShell: 'zsh' },
 		{ restoreTerminals: 'yes' },
 		{ voiceInputAccepted: 'yes' },
+		{ screenTaskContinuousVoice: 'false' },
+		{ screenTaskNotch: 1 },
 		{ unknown: 1 },
 		{ __proto__: { startup: 'home' }, constructor: 1 },
 	])
@@ -56,6 +58,8 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		screenRecording: true,
 		screenRecordingVoice: false,
 		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskContinuousVoice: true,
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -110,6 +114,8 @@ it('documents the defaults the spec names', () => {
 		screenRecording: true,
 		screenRecordingVoice: false,
 		screenTaskReplies: false,
+		screenTaskNotch: false,
+		screenTaskContinuousVoice: true,
 		hardwareAcceleration: true,
 		attentionSignals: true,
 		notifyPermission: 'banner',
@@ -358,4 +364,14 @@ it('keeps the built-in browser rows: files that open by themselves, how long sig
 
 it("keeps each conversation's sign-ins apart until the person picks another scope", () => {
 	expect(DEFAULT_DESKTOP_SETTINGS.browserCookies).toBe('conversation')
+})
+
+it('keeps microphone consent independent of Computer Use placement and listening mode', () => {
+	const patch = desktopSettingsPatch({ screenTaskNotch: true, screenTaskContinuousVoice: false })
+	expect(storedDesktopSettings(patch)).toMatchObject({
+		screenTaskNotch: true,
+		screenTaskContinuousVoice: false,
+		voiceInputAccepted: false,
+	})
+	expect(storedDesktopSettings({ screenTaskContinuousVoice: true }).voiceInputAccepted).toBe(false)
 })

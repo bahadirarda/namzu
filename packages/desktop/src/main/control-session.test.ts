@@ -13,6 +13,7 @@ function fixture() {
 		release: vi.fn(async (_id: string) => {}),
 		approval: vi.fn((): ControlBarState['approval'] => undefined),
 		answer: vi.fn(),
+		provider: vi.fn(async () => {}),
 		paint: vi.fn(),
 	}
 	return { task: new ControlSession(host), host }
@@ -53,6 +54,37 @@ describe('floating computer task', () => {
 		task.close()
 		expect(host.release).toHaveBeenCalledExactlyOnceWith('own')
 	})
+	it('overlaps voice and session setup without acting on a partial transcript', async () => {
+		const { task, host } = fixture()
+		task.prepare()
+		task.prepare()
+		expect(host.create).toHaveBeenCalledOnce()
+		expect(host.send).not.toHaveBeenCalled()
+		expect(task.id).toBeUndefined()
+		await task.send('Open the menu')
+		expect(host.create).toHaveBeenCalledOnce()
+		expect(host.send).toHaveBeenCalledOnce()
+		task.close()
+		expect(host.release).toHaveBeenCalledExactlyOnceWith('own')
+	})
+	it('releases unused voice preparation even when the bar closes during setup', async () => {
+		const { task, host } = fixture()
+		task.prepare()
+		task.discardPreparation()
+		task.close()
+		await Promise.resolve()
+		expect(host.release).toHaveBeenCalledExactlyOnceWith('own')
+		expect(host.send).not.toHaveBeenCalled()
+	})
+	it('retries preparation on the real request if an early handshake failed', async () => {
+		const { task, host } = fixture()
+		host.create.mockRejectedValueOnce(new Error('unavailable'))
+		task.prepare()
+		await Promise.resolve()
+		await task.send('Open the menu')
+		expect(host.create).toHaveBeenCalledTimes(2)
+		expect(host.send).toHaveBeenCalledOnce()
+	})
 	it.each(['stop', 'close'] as const)(
 		'releases a late session after %s without sending',
 		async (action) => {
@@ -79,6 +111,36 @@ describe('floating computer task', () => {
 		expect(host.answer).toHaveBeenCalledExactlyOnceWith('own', 'p1', 'deny')
 		task.observe({ kind: 'permission-cleared', sessionId: 'own', requestId: 'p1' })
 		expect(() => task.answer('p1', 'allow')).toThrow()
+	})
+	it('offers separate choices for sending screenshots to a different provider', async () => {
+		const { task, host } = fixture()
+		await task.send('look')
+		task.observe({
+			...ask,
+			request: {
+				...ask.request,
+				question: {
+					questions: [
+						{
+							id: 'computer-use-other-provider',
+							question: 'Where?',
+							multiSelect: false,
+							allowFreeText: false,
+							options: [
+								{ id: 'allow', label: 'To the chosen provider' },
+								{ id: 'keep', label: 'Keep current' },
+							],
+						},
+					],
+				},
+			},
+		})
+		expect(task.state.approval?.provider?.keep).toBe('Keep current')
+		expect(host.provider).not.toHaveBeenCalled()
+		expect(() => task.answer('p1', 'once')).toThrow()
+		await task.answer('p1', 'deny')
+		expect(host.provider).toHaveBeenCalledExactlyOnceWith('own', 'p1', 'keep')
+		expect(host.answer).not.toHaveBeenCalled()
 	})
 	it('stops an unsupported question instead of hiding it or consenting', async () => {
 		const { task, host } = fixture()

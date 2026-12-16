@@ -1,6 +1,7 @@
 import { mkdir, open, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { LOCAL_SPEECH_LANGUAGES, localSpeechEngine } from '../shared/local-speech-protocol.js'
 import {
 	EMA_MODEL_FILES,
 	EMA_MODEL_REVISION,
@@ -19,6 +20,7 @@ import {
 	windowsRuntimeRequirements,
 } from './local-speech-install.js'
 import { LocalSpeechInstallShutdownError } from './local-speech-process.js'
+import { piperWheel, speechVoice } from './local-speech-voices.js'
 import { tmpRoot } from './test-temp-root.js'
 
 const directories: string[] = []
@@ -278,4 +280,52 @@ it('copies only the runtime DLLs from the venv Scripts folder into torch lib', a
 	} finally {
 		await rm(venv, { recursive: true, force: true })
 	}
+})
+
+it('preserves existing EMA receipts and pins every other worker to both the model and config hashes', () => {
+	expect(LOCAL_SPEECH_WORKER_SHA256).toBe(
+		'21b2a73dfe79ac3718bc88b25d93be5d56a17a71695682cc4e4c01eb3f4e6838',
+	)
+	const hashes = new Set<string>()
+	for (const id of Object.keys(LOCAL_SPEECH_LANGUAGES).map(localSpeechEngine)) {
+		const voice = speechVoice(id)
+		expect(hashes.has(voice.workerSha256)).toBe(false)
+		hashes.add(voice.workerSha256)
+		for (const file of voice.files) {
+			expect(file.url).toContain(
+				`https://huggingface.co/${voice.repository}/resolve/${voice.modelRevision}/`,
+			)
+			expect(file.sha256).toMatch(/^[a-f0-9]{64}$/)
+			expect(voice.worker).toContain(file.sha256)
+		}
+		if (id !== 'ema-lightning') {
+			expect(voice.license).toContain('GPL-3.0-or-later')
+			expect(voice.worker).toContain('PiperVoice.load')
+			expect(voice.worker).not.toContain('torch')
+			expect(voice.files.map((file) => file.name)).toEqual(['voice.onnx', 'voice.onnx.json'])
+		}
+	}
+	for (const [os, arch] of [
+		['darwin', 'arm64'],
+		['win32', 'x64'],
+		['linux', 'x64'],
+	] as const) {
+		const wheel = piperWheel(os, arch)
+		expect(wheel.url).toMatch(/^https:\/\/files\.pythonhosted\.org\/.+\/piper_tts-1\.4\.2-.+\.whl$/)
+		expect(wheel.sha256).toMatch(/^[a-f0-9]{64}$/)
+	}
+})
+
+it('refuses a linked secondary voice folder before creating a runtime or contacting a host', async () => {
+	const folder = join(directory(), 'piper-de-de-thorsten')
+	const outside = directory()
+	await symlink(outside, folder, process.platform === 'win32' ? 'junction' : 'dir')
+	const run = vi.fn()
+	const network = vi.fn()
+	await expect(
+		installLocalSpeech({ directory: folder, engine: 'piper-de-de-thorsten', run, fetch: network }),
+	).rejects.toThrow('damaged')
+	expect(run).not.toHaveBeenCalled()
+	expect(network).not.toHaveBeenCalled()
+	expect(await readdir(outside)).toEqual([])
 })

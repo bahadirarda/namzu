@@ -8,17 +8,18 @@ import {
 	readdir,
 	realpath,
 	rmdir,
+	stat,
 	unlink,
 	writeFile,
 } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { renameResilient } from '@namzu/sdk'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
-import type { LocalSpeechInstallProgress } from '../shared/local-speech-protocol.js'
+import type {
+	LocalSpeechEngine,
+	LocalSpeechInstallProgress,
+} from '../shared/local-speech-protocol.js'
 import {
-	EMA_MODEL_FILES,
-	EMA_MODEL_REVISION,
-	EMA_SOURCE_REVISION,
 	EMA_WHEEL_SHA256,
 	EMA_WHEEL_URL,
 	LOCAL_SPEECH_WORKER_SOURCE,
@@ -27,6 +28,7 @@ import {
 	LocalSpeechInstallShutdownError,
 	LocalSpeechInstallerProcesses,
 } from './local-speech-process.js'
+import { type VoiceFile, piperWheel, speechVoice } from './local-speech-voices.js'
 
 export interface LocalSpeechPython {
 	program: string
@@ -36,7 +38,7 @@ export interface LocalSpeechInstallation {
 	v: 1
 	modelRevision: string
 	sourceRevision: string
-	engineVersion: '1.0.1'
+	engineVersion: '1.0.1' | '1.4.2'
 	runtimeDirectory: string
 	workerSha256: string
 	runtimeDownloadBytes: number
@@ -44,6 +46,7 @@ export interface LocalSpeechInstallation {
 	installedAt: string
 }
 export interface LocalSpeechInstallOptions {
+	engine?: LocalSpeechEngine
 	directory: string
 	python?: LocalSpeechPython
 	signal?: AbortSignal
@@ -62,6 +65,8 @@ export const VOICE_NEEDS_PYTHON =
 	'Voice setup needs Python 3.11 to 3.14. Install it, then try again.'
 export const VOICE_PARTIAL_FILES =
 	'Voice setup didn’t finish, and the partial files couldn’t be removed. Restart Namzu, then try again.'
+export const VOICE_RUNTIME_FAILED =
+	'Couldn’t prepare the voice runtime. Check Python 3.11 to 3.14, available disk space and access to the package servers, then try again.'
 export const VOICE_DAMAGED = 'The downloaded voice is damaged. Download it again.'
 
 export const LOCAL_SPEECH_WORKER_SHA256 = createHash('sha256')
@@ -120,9 +125,13 @@ async function verifyRegularFile(path: string, bytes?: number, sha256?: string):
 /** No subprocess, model loading or network access when reading the installed state. */
 export async function readLocalSpeechInstallation(
 	directory: string,
+	engine: LocalSpeechEngine = 'ema-lightning',
 ): Promise<LocalSpeechInstallation | undefined> {
+	const voice = speechVoice(engine)
 	let record: unknown
 	try {
+		if (engine !== 'ema-lightning' && !(await lstat(directory)).isDirectory())
+			throw new Error(VOICE_DAMAGED)
 		const raw = await readFile(join(directory, 'installation.json'), 'utf8')
 		if (raw.length > 8_192) throw new Error('The saved voice is incomplete. Download it again.')
 		record = JSON.parse(raw)
@@ -135,10 +144,10 @@ export async function readLocalSpeechInstallation(
 	const value = record as LocalSpeechInstallation
 	if (
 		value.v !== 1 ||
-		value.modelRevision !== EMA_MODEL_REVISION ||
-		value.sourceRevision !== EMA_SOURCE_REVISION ||
-		value.engineVersion !== '1.0.1' ||
-		value.workerSha256 !== LOCAL_SPEECH_WORKER_SHA256 ||
+		value.modelRevision !== voice.modelRevision ||
+		value.sourceRevision !== voice.sourceRevision ||
+		value.engineVersion !== voice.engineVersion ||
+		value.workerSha256 !== voice.workerSha256 ||
 		!Number.isSafeInteger(value.runtimeDownloadBytes) ||
 		value.runtimeDownloadBytes < 0 ||
 		!Number.isSafeInteger(value.diskBytes) ||
@@ -148,9 +157,9 @@ export async function readLocalSpeechInstallation(
 		throw new Error('The saved voice is incomplete. Download it again.')
 	const paths = localSpeechRuntimePaths(directory, value.runtimeDirectory)
 	await verifyRegularFile(paths.python)
-	await verifyRegularFile(paths.worker, undefined, LOCAL_SPEECH_WORKER_SHA256)
+	await verifyRegularFile(paths.worker, undefined, voice.workerSha256)
 	// Model hashing is repeated by the worker before restricted tensor loading; state only checks sizes.
-	for (const model of EMA_MODEL_FILES)
+	for (const model of voice.files)
 		await verifyRegularFile(join(paths.models, model.name), model.bytes)
 	return value
 }
@@ -173,7 +182,7 @@ async function treeBytes(root: string): Promise<number> {
 }
 
 async function downloadModel(
-	model: (typeof EMA_MODEL_FILES)[number],
+	model: VoiceFile,
 	path: string,
 	options: LocalSpeechInstallOptions,
 	before = 0,
@@ -181,10 +190,7 @@ async function downloadModel(
 ): Promise<void> {
 	let response: Response
 	try {
-		response = await (options.fetch ?? fetch)(
-			`https://huggingface.co/canberkkkkkk/ema-lightning/resolve/${EMA_MODEL_REVISION}/${model.name}`,
-			{ signal: options.signal },
-		)
+		response = await (options.fetch ?? fetch)(model.url, { signal: options.signal })
 	} catch {
 		throw new Error('The voice couldn’t be downloaded. Check the connection and try again.')
 	}
@@ -312,6 +318,26 @@ export async function bundledLocalSpeechPython(
 async function defaultPython(): Promise<LocalSpeechPython> {
 	const bundled = await bundledLocalSpeechPython()
 	if (bundled) return bundled
+	if (process.platform === 'darwin') {
+		// Finder does not inherit the shell’s PATH. Unversioned Homebrew Python may also be
+		// newer than the signed wheels. Prefer a supported version before trying PATH.
+		const prefixes =
+			process.arch === 'arm64'
+				? ['/opt/homebrew/bin', '/usr/local/bin']
+				: ['/usr/local/bin', '/opt/homebrew/bin']
+		for (const minor of [12, 13, 14, 11]) {
+			for (const prefix of prefixes) {
+				const program = join(prefix, `python3.${minor}`)
+				if (
+					await stat(program).then(
+						(s) => s.isFile(),
+						() => false,
+					)
+				)
+					return { program, args: [] }
+			}
+		}
+	}
 	if (process.platform !== 'win32') return { program: 'python3', args: [] }
 	const nativeData = process.env.LOCALAPPDATA
 	if (nativeData) {
@@ -340,8 +366,11 @@ const VC_RUNTIME_DLL = /^(?:msvcp|vcruntime|vcomp|concrt|vcamp|vccorlib)\d[\w]*\
  * failing with WinError 126, and this copy makes it load. A no-op where there is nothing to copy.
  */
 export async function copyVisualCRuntimeIntoTorch(venv: string): Promise<number> {
+	return copyRuntimeDlls(venv, 'torch', 'lib')
+}
+async function copyRuntimeDlls(venv: string, ...parts: string[]): Promise<number> {
 	const scripts = join(venv, 'Scripts')
-	const target = join(venv, 'Lib', 'site-packages', 'torch', 'lib')
+	const target = join(venv, 'Lib', 'site-packages', ...parts)
 	let names: string[]
 	try {
 		names = (await readdir(scripts)).filter((name) => VC_RUNTIME_DLL.test(name))
@@ -364,7 +393,9 @@ export async function installLocalSpeech(
 ): Promise<LocalSpeechInstallation> {
 	const directory = resolve(options.directory)
 	await mkdir(directory, { recursive: true, mode: 0o700 })
-	const existing = await readLocalSpeechInstallation(directory)
+	const engine = options.engine ?? 'ema-lightning'
+	const voice = speechVoice(engine)
+	const existing = await readLocalSpeechInstallation(directory, engine)
 	if (existing) return existing
 	options.onProgress?.({ step: 'preparing' })
 	const python = options.python ?? (await defaultPython())
@@ -379,7 +410,10 @@ export async function installLocalSpeech(
 				'import json,sys; print(json.dumps({"major":sys.version_info.major,"minor":sys.version_info.minor}))',
 			],
 			{ cwd: directory, signal: options.signal },
-		),
+		).catch((error) => {
+			if (error instanceof LocalSpeechInstallShutdownError || options.signal?.aborted) throw error
+			throw new ExpectedHostAnswer(VOICE_NEEDS_PYTHON)
+		}),
 	) as { major?: number; minor?: number }
 	if (metadata.major !== 3 || !metadata.minor || metadata.minor < 11 || metadata.minor > 14)
 		throw new ExpectedHostAnswer(VOICE_NEEDS_PYTHON)
@@ -395,39 +429,47 @@ export async function installLocalSpeech(
 	try {
 		await mkdir(paths.models, { mode: 0o700 })
 		await mkdir(wheels, { mode: 0o700 })
-		await writeFile(paths.worker, LOCAL_SPEECH_WORKER_SOURCE, { flag: 'wx', mode: 0o600 })
+		await writeFile(paths.worker, voice.worker, { flag: 'wx', mode: 0o600 })
 		await run(
 			python.program,
 			[...(python.args ?? []), '-I', '-m', 'venv', '--copies', join(paths.runtime, 'venv')],
 			{ cwd: directory, signal: options.signal },
 		)
+		const piper =
+			engine === 'ema-lightning' ? undefined : piperWheel(process.platform, process.arch)
 		const cpuWheel = process.platform !== 'darwin'
 		const torch = cpuWheel ? 'torch==2.14.1+cpu' : 'torch==2.14.1'
 		const numpy = metadata.minor === 11 ? 'numpy==2.3.5' : 'numpy==2.5.3'
-		// A clean Windows machine has no Visual C++ runtime, and torch then fails to load c10.dll.
-		// msvc-runtime puts the DLLs beside the venv's python.exe, so nothing is installed system-wide.
 		const runtimeDlls = windowsRuntimeRequirements(process.platform)
 		const pip = ['-I', '-m', 'pip', '--isolated', '--disable-pip-version-check']
-		await run(
-			paths.python,
-			[
-				...pip,
-				'download',
-				'--only-binary=:all:',
-				'--dest',
-				wheels,
-				'--index-url',
-				cpuWheel ? 'https://download.pytorch.org/whl/cpu' : 'https://pypi.org/simple',
-				torch,
-			],
-			{ cwd: directory, signal: options.signal },
-		)
+		const runOptions = { cwd: directory, signal: options.signal }
+		if (!piper)
+			await run(
+				paths.python,
+				[
+					...pip,
+					'download',
+					'--only-binary=:all:',
+					'--dest',
+					wheels,
+					'--index-url',
+					cpuWheel ? 'https://download.pytorch.org/whl/cpu' : 'https://pypi.org/simple',
+					torch,
+				],
+				runOptions,
+			)
+		const dependencies = piper
+			? [
+					metadata.minor === 14 ? 'onnxruntime==1.24.3' : 'onnxruntime==1.23.2',
+					'pathvalidate==3.3.1',
+				]
+			: ['huggingface-hub==2.1.1', 'normalizer-tr==0.4.0']
+		const required = [numpy, ...dependencies, ...runtimeDlls]
 		const constraints = join(paths.runtime, 'constraints.txt')
-		await writeFile(
-			constraints,
-			`${[torch, numpy, 'huggingface-hub==2.1.1', 'normalizer-tr==0.4.0', ...runtimeDlls].join('\n')}\n`,
-			{ mode: 0o600 },
-		)
+		await writeFile(constraints, `${[...(piper ? [] : [torch]), ...required].join('\n')}\n`, {
+			mode: 0o600,
+		})
+		const wheel = piper ?? { url: EMA_WHEEL_URL, sha256: EMA_WHEEL_SHA256 }
 		await run(
 			paths.python,
 			[
@@ -442,18 +484,15 @@ export async function installLocalSpeech(
 				constraints,
 				'--index-url',
 				'https://pypi.org/simple',
-				`${EMA_WHEEL_URL}#sha256=${EMA_WHEEL_SHA256}`,
-				numpy,
-				'huggingface-hub==2.1.1',
-				'normalizer-tr==0.4.0',
-				...runtimeDlls,
+				`${wheel.url}#sha256=${wheel.sha256}`,
+				...required,
 			],
-			{ cwd: directory, signal: options.signal },
+			runOptions,
 		)
 		await verifyRegularFile(
-			join(wheels, 'ema_lightning-1.0.1-py3-none-any.whl'),
+			join(wheels, new URL(wheel.url).pathname.split('/').at(-1) ?? ''),
 			undefined,
-			EMA_WHEEL_SHA256,
+			wheel.sha256,
 		)
 		const runtimeDownloadBytes = await treeBytes(wheels)
 		await run(
@@ -467,19 +506,21 @@ export async function installLocalSpeech(
 				'--only-binary=:all:',
 				'--constraint',
 				constraints,
-				'ema-lightning==1.0.1',
-				torch,
-				numpy,
-				'huggingface-hub==2.1.1',
-				'normalizer-tr==0.4.0',
-				...runtimeDlls,
+				...(piper ? ['piper-tts==1.4.2'] : ['ema-lightning==1.0.1', torch]),
+				...required,
 			],
-			{ cwd: directory, signal: options.signal },
+			runOptions,
 		)
-		if (runtimeDlls.length > 0) await copyVisualCRuntimeIntoTorch(join(paths.runtime, 'venv'))
-		const total = EMA_MODEL_FILES.reduce((sum, model) => sum + model.bytes, 0)
+		if (runtimeDlls.length > 0) {
+			const venv = join(paths.runtime, 'venv')
+			if (piper) {
+				await copyRuntimeDlls(venv, 'onnxruntime', 'capi')
+				await copyRuntimeDlls(venv, 'piper')
+			} else await copyVisualCRuntimeIntoTorch(venv)
+		}
+		const total = voice.downloadBytes
 		let before = 0
-		for (const model of EMA_MODEL_FILES) {
+		for (const model of voice.files) {
 			await downloadModel(model, join(paths.models, model.name), options, before, total)
 			before += model.bytes
 		}
@@ -489,21 +530,24 @@ export async function installLocalSpeech(
 			[
 				'-I',
 				'-c',
-				'import importlib.metadata as m; assert m.version("ema-lightning") == "1.0.1"; import numpy,torch; assert torch.__version__.startswith("2.14.1")',
+				piper
+					? 'import importlib.metadata as m; assert m.version("piper-tts") == "1.4.2"; import numpy,onnxruntime; from piper import PiperVoice'
+					: 'import importlib.metadata as m; assert m.version("ema-lightning") == "1.0.1"; import numpy,torch; assert torch.__version__.startswith("2.14.1")',
 			],
 			{ cwd: directory, signal: options.signal },
 		)
 		const installation: LocalSpeechInstallation = {
 			v: 1,
-			modelRevision: EMA_MODEL_REVISION,
-			sourceRevision: EMA_SOURCE_REVISION,
-			engineVersion: '1.0.1',
+			modelRevision: voice.modelRevision,
+			sourceRevision: voice.sourceRevision,
+			engineVersion: voice.engineVersion,
 			runtimeDirectory,
-			workerSha256: LOCAL_SPEECH_WORKER_SHA256,
+			workerSha256: voice.workerSha256,
 			runtimeDownloadBytes,
 			diskBytes: await treeBytes(paths.runtime),
 			installedAt: new Date().toISOString(),
 		}
+		options.signal?.throwIfAborted()
 		const temporary = join(directory, `installation-${randomUUID()}.tmp`)
 		await writeFile(temporary, JSON.stringify(installation), { flag: 'wx', mode: 0o600 })
 		await renameResilient(temporary, join(directory, 'installation.json'), { cleanup: true })

@@ -97,6 +97,7 @@ import { LocalSpeechSettingsContent } from './local-speech-settings.js'
 import { MacHelperCard } from './mac-helper-card.js'
 import { McpServersRows } from './mcp-servers-section.js'
 import { MemoryRows } from './memory-section.js'
+import { ModelLibrary } from './model-library.js'
 import { ModelsSection } from './models-section.js'
 import {
 	type ModelSettingsTarget,
@@ -668,18 +669,7 @@ function SectionRows(props: SectionProps) {
 							placement="settings"
 						/>
 					),
-					after: (
-						<CatalogueRow id="screen-task-replies">
-							<AppSwitch
-								settings={props.settings}
-								settingKey="screenTaskReplies"
-								label={labelOf('screen-task-replies')}
-								checked={props.settings.settings?.screenTaskReplies ?? false}
-								disabled={!props.settings.settings}
-								onChange={(value) => void props.settings.change({ screenTaskReplies: value })}
-							/>
-						</CatalogueRow>
-					),
+					after: <ScreenTaskRows settings={props.settings} />,
 				},
 			])
 		case 'notifications':
@@ -773,6 +763,22 @@ function ModelsPage(props: SectionProps) {
 							target={props.modelSettingsTarget}
 						/>
 					),
+				},
+				{
+					heading: 'Local model library',
+					before:
+						bridge?.voiceModels && bridge.voiceModelAction ? (
+							<ModelLibrary
+								api={bridge}
+								config={props.config}
+								decision={decision}
+								onSection={props.onSection}
+							/>
+						) : (
+							<p className="settings-note settings-section-note" id="setting-model-library">
+								The model library is unavailable in this window. Reopen Namzu Desktop to try again.
+							</p>
+						),
 				},
 				{
 					heading: 'Decision model',
@@ -1008,6 +1014,26 @@ function waitsForRestart(entry: CatalogueEntry): boolean {
  */
 function catalogueMeta(entry: CatalogueEntry): string {
 	return waitsForRestart(entry) ? '' : (entry.appliesNote ?? '')
+}
+
+function ScreenTaskRows({ settings }: { settings: DesktopSettingsControls }) {
+	const toggles = [
+		['screen-task-replies', 'screenTaskReplies'],
+		['screen-task-notch', 'screenTaskNotch'],
+		['screen-task-continuous-voice', 'screenTaskContinuousVoice'],
+	] as const
+	return toggles.map(([id, key]) => (
+		<CatalogueRow key={id} id={id}>
+			<AppSwitch
+				settings={settings}
+				settingKey={key}
+				label={labelOf(id)}
+				checked={settings.settings?.[key] ?? Boolean(catalogueEntry(id).default)}
+				disabled={!settings.settings}
+				onChange={(value) => void settings.change({ [key]: value })}
+			/>
+		</CatalogueRow>
+	))
 }
 
 /** A catalogue row's name, so a control's accessible name is the row's label. */
@@ -2387,9 +2413,19 @@ function PrivacySection({ settings }: SettingsPageProps) {
 	)
 }
 
-function SpeechSection({ speech, listening, settings }: SettingsPageProps) {
+function SpeechSection({ speech, listening, settings, onSection }: SettingsPageProps) {
 	return (
 		<div className="settings-speech">
+			{typeof window !== 'undefined' && window.namzu?.voiceModels && (
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					onClick={() => onSection('models', 'model-library')}
+				>
+					Browse voice models and languages
+				</Button>
+			)}
 			<div id="setting-voice">
 				<LocalSpeechSettingsContent speech={speech} embedded />
 			</div>

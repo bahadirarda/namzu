@@ -3,6 +3,7 @@ import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
+import { PlanVoicePeer } from './plan-voice-peer.js'
 import {
 	type CaptureEnvironment,
 	CaptureError,
@@ -13,17 +14,20 @@ import {
 export type ControlBarVoicePhase = 'off' | 'starting' | 'listening' | 'transcribing'
 
 interface VoiceCallbacks {
-	onTranscript(text: string): void
+	continuous?: boolean
+	onTranscript(text: string, dictation?: number): void
 	onError(message: string, needsSetup: boolean): void
 }
 
 interface CaptureRun {
+	continuous: boolean
 	capture?: VoiceCapture
+	peer?: PlanVoicePeer
 	pending: Set<Promise<void>>
 	listening: boolean
 }
 
-function failureMessage(error: unknown): string {
+function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
 		return error.kind === 'denied'
 			? 'Allow microphone access in your system settings, then try again.'
@@ -34,7 +38,7 @@ function failureMessage(error: unknown): string {
 		error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
 			? error.message
 			: ''
-	return Object.values(messages).find((message) => detail.endsWith(message)) ?? messages.ended
+	return Object.values(messages).find((message) => detail.endsWith(message)) ?? fallback
 }
 
 /** Mounting the bar only subscribes to failures. A button press starts one capture. */
@@ -49,18 +53,35 @@ export class ControlBarVoiceController {
 
 	connect(): () => void {
 		const unsubscribe = this.api.onVoiceFailed((message) => {
-			if (this.current) this.fail(this.current, message)
+			if (!message || message === 'Voice input stopped.') this.cancel()
+			else if (this.current) this.fail(this.current, message)
+		})
+		const unsubscribePreview = this.api.onPlanPreview?.((text) => {
+			// A cleared preview may still be missing its final transcript.
+			if (text.trim()) this.current?.peer?.transcriptProgress(false)
+		})
+		const unsubscribeText = this.api.onVoiceTranscript?.((text, dictation) => {
+			if (!this.current?.continuous || !this.current.listening || !text.trim()) return
+			this.current.peer?.transcriptProgress(true)
+			this.callbacks.onTranscript(text.trim(), dictation)
 		})
 		return () => {
+			unsubscribePreview?.()
+			unsubscribeText?.()
 			unsubscribe()
 			this.cancel()
 		}
+	}
+
+	disableContinuous(): void {
+		if (this.current?.continuous) this.cancel()
 	}
 
 	cancel = (): void => {
 		const run = this.current
 		if (!run) return
 		this.current = undefined
+		run.peer?.close()
 		run.capture?.stop()
 		void this.api.voiceCancel().catch(() => {})
 		this.callbacks.onPhase('off')
@@ -81,12 +102,37 @@ export class ControlBarVoiceController {
 		void sent.then(() => run.pending.delete(sent))
 	}
 
-	private async start(): Promise<void> {
-		const run: CaptureRun = { pending: new Set(), listening: false }
+	private async start(plan = false, language?: string): Promise<void> {
+		const run: CaptureRun = {
+			pending: new Set(),
+			listening: false,
+			continuous: this.callbacks.continuous === true,
+		}
 		this.current = run
 		this.callbacks.onPhase('starting')
 		try {
-			await this.api.voiceStart()
+			if (plan) {
+				const signal = this.api.planVoiceStart
+				if (!signal || !run.continuous) throw new Error(messages.plan)
+				// Only the authenticated host's user transcript events reach the task dispatcher.
+				run.peer = new PlanVoicePeer({
+					signal: (offer) => signal(offer, true, language),
+					event: () => {},
+					failed: (reason) =>
+						this.fail(
+							run,
+							reason === 'no-transcript'
+								? 'No transcript arrived. Try again or choose On this device.'
+								: 'The voice connection was interrupted. Try again or choose On this device.',
+						),
+				})
+				await run.peer.start()
+				if (this.current !== run) return
+				run.listening = true
+				this.callbacks.onPhase('listening')
+				return
+			}
+			await this.api.voiceStart(run.continuous)
 			if (this.current !== run) return
 			run.capture = new VoiceCapture(
 				this.environment(),
@@ -98,14 +144,21 @@ export class ControlBarVoiceController {
 			run.listening = true
 			this.callbacks.onPhase('listening')
 		} catch (error) {
-			this.fail(run, failureMessage(error))
+			this.fail(
+				run,
+				plan
+					? error instanceof Error && error.message.includes('microphone')
+						? error.message
+						: failureMessage(error, messages.plan)
+					: failureMessage(error),
+			)
 		}
 	}
 
-	toggle = async (): Promise<void> => {
+	toggle = async (plan = false, language?: string): Promise<void> => {
 		const run = this.current
-		if (!run) return this.start()
-		if (!run.listening) return this.cancel()
+		if (!run) return this.start(plan, language)
+		if (!run.listening || run.continuous) return this.cancel()
 		run.listening = false
 		run.capture?.stop()
 		this.callbacks.onPhase('transcribing')
@@ -132,12 +185,18 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	const voice = useMemo(
 		() =>
 			new ControlBarVoiceController(api, {
+				get continuous() {
+					return latest.current.continuous
+				},
 				onPhase: setPhase,
-				onTranscript: (text) => latest.current.onTranscript(text),
+				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
 				onError: (message, setup) => latest.current.onError(message, setup),
 			}),
 		[api],
 	)
 	useEffect(() => voice.connect(), [voice])
+	useEffect(() => {
+		if (!callbacks.continuous) voice.disableContinuous()
+	}, [voice, callbacks.continuous])
 	return { phase, toggle: voice.toggle, cancel: voice.cancel }
 }

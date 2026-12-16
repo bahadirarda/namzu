@@ -295,6 +295,7 @@ export interface SubscriptionRoute {
 	readonly completeScreenTask?: (
 		request: SubscriptionCompleteRequest,
 		expectedAccount?: string,
+		textOnly?: boolean,
 	) => Promise<SubscriptionCompleteResult>
 	/**
 	 * Reads the sign-in and lists the plan's models now, so the first decision does not pay for
@@ -468,7 +469,7 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 	let unsupported: { accountId: string; until: number } | undefined
 	const complete = async (
 		request: SubscriptionCompleteRequest,
-		screenTask?: { expectedAccount?: string },
+		screenTask?: { expectedAccount?: string; textOnly?: boolean },
 	): Promise<SubscriptionCompleteResult> => {
 		liftExpiredPause()
 		if (off) throw new SubscriptionRouteOffError(off, off === 'limit' ? 429 : undefined)
@@ -488,6 +489,7 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 			)
 				throw new Error('The active chat plan changed')
 			if (
+				!screenTask?.textOnly &&
 				plan &&
 				plan !== 'free' &&
 				!credential.baseURL &&
@@ -570,7 +572,8 @@ export function createSubscriptionRoute(deps: SubscriptionRouteDeps = {}): Subsc
 
 	return {
 		complete: (request) => complete(request),
-		completeScreenTask: (request, expectedAccount) => complete(request, { expectedAccount }),
+		completeScreenTask: (request, expectedAccount, textOnly) =>
+			complete(request, { expectedAccount, textOnly }),
 		warm,
 		status: () => {
 			liftExpiredPause()
@@ -656,9 +659,9 @@ export function sessionSubscriptionRoute(
 		})
 	return {
 		complete: (request) => own().complete(request),
-		completeScreenTask: (request, expectedAccount) => {
+		completeScreenTask: (request, expectedAccount, textOnly) => {
 			const route = own()
-			return (route.completeScreenTask ?? route.complete)(request, expectedAccount)
+			return (route.completeScreenTask ?? route.complete)(request, expectedAccount, textOnly)
 		},
 		warm: (signal) => own().warm(signal),
 		status: () => own().status(),

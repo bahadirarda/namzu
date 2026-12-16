@@ -1,0 +1,404 @@
+import { type ChildProcessByStdio, spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, isAbsolute, join } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
+import { BAR_VOICE_MESSAGES as messages } from '../shared/control-bar-voice.js'
+import { planLanguage, planLanguages } from '../shared/plan-voice-language.js'
+import { defaultTerminalEnvDeps, findProgram } from './terminal-env.js'
+
+const OPEN_TIMEOUT_MS = 15_000
+const KILL_TIMEOUT_MS = 500
+const MAX_FRAME_CHARS = 512 * 1024
+const MAX_SDP_CHARS = 128 * 1024
+const MAX_TRANSCRIPT_CHARS = 4000
+function transcriptionPrompt(value: unknown) {
+	const language = planLanguage(value)
+	const hint =
+		language === 'auto'
+			? 'Use the language spoken.'
+			: language === 'tr'
+				? 'The speaker is speaking Turkish (Türkçe, tr-TR). Transcribe in the Turkish Latin alphabet, preserving Turkish letters.'
+				: `The user speaks ${planLanguages[language]}. Preserve that language and its native script.`
+	return `${hint} You are a dictation input. Transcribe speech verbatim. Do not translate, answer, delegate, act or use tools. Keep silence silent.`
+}
+const PAID_PLANS = new Set([
+	'go',
+	'plus',
+	'pro',
+	'prolite',
+	'promax',
+	'team',
+	'self_serve_business_prolite',
+	'self_serve_business_usage_based',
+	'business',
+	'ent26',
+	'hc_consumption',
+	'law',
+	'finserv',
+	'enterprise_cbp_automation',
+	'enterprise_cbp_usage_based',
+	'enterprise',
+	'edu',
+	'edu_plus',
+	'edu_pro',
+	'sci',
+	'sci_plus',
+])
+
+type Child = ChildProcessByStdio<Writable, Readable, null>
+type VoiceMessage = (typeof messages)[keyof typeof messages]
+
+class PlanVoiceError extends Error {}
+
+interface Host {
+	failed(message: VoiceMessage): void
+	event(method: string, params: Record<string, unknown>): void
+}
+
+interface Pending<T> {
+	resolve(value: T): void
+	reject(error: Error): void
+}
+
+interface Run {
+	child: Child
+	thread?: string
+	interruption?: { turn: string; deadline: NodeJS.Timeout; final?: string }
+	sequence: number
+	request?: Pending<unknown> & { id: number }
+	answer?: Pending<string>
+	open: boolean
+	error?: PlanVoiceError
+	deadline: NodeJS.Timeout
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined
+}
+
+function isSdp(value: unknown): value is string {
+	return typeof value === 'string' && value.length <= MAX_SDP_CHARS && /^v=0\r?\n/u.test(value)
+}
+
+/** Owns the private app-server connection. No project or caller options cross this boundary. */
+export class PlanVoiceServer {
+	private current?: Run
+
+	constructor(private readonly host: Host) {}
+
+	async start(sdp: string, language?: string): Promise<string> {
+		if (this.current) throw new PlanVoiceError(messages.busy)
+		if (!isSdp(sdp)) throw new PlanVoiceError(messages.plan)
+		const deps = defaultTerminalEnvDeps()
+		const pathEntries = (deps.env.PATH ?? deps.env.Path ?? '').split(delimiter).filter(isAbsolute)
+		if (deps.platform === 'darwin')
+			pathEntries.push('/opt/homebrew/bin', '/usr/local/bin', join(deps.home, '.local', 'bin'))
+		const path = [...new Set(pathEntries)].join(delimiter)
+		const target = findProgram('codex', { ...deps, env: { ...deps.env, PATH: path } })
+		if (!target || target.shim || !isAbsolute(target.path))
+			throw new PlanVoiceError(messages.planCodex)
+
+		let cwd: string
+		try {
+			cwd = mkdtempSync(join(tmpdir(), 'namzu-plan-voice-'))
+		} catch {
+			throw new PlanVoiceError(messages.plan)
+		}
+		const remove = () => {
+			try {
+				rmSync(cwd, { recursive: true, force: true })
+			} catch {
+				// The child may still be closing on Windows.
+			}
+		}
+		let child: Child
+		try {
+			child = spawn(
+				target.path,
+				[
+					'app-server',
+					'--listen',
+					'stdio://',
+					'--disable',
+					'apps',
+					'--disable',
+					'computer_use',
+					'-c',
+					'mcp_servers={}',
+				],
+				{
+					cwd,
+					env: {
+						PATH: path,
+						HOME: deps.home,
+						CODEX_HOME: deps.env.CODEX_HOME,
+						USERPROFILE: deps.env.USERPROFILE,
+						SystemRoot: deps.env.SystemRoot,
+						TMPDIR: deps.env.TMPDIR,
+						TEMP: deps.env.TEMP,
+					},
+					shell: false,
+					windowsHide: true,
+					stdio: ['pipe', 'pipe', 'ignore'],
+				},
+			)
+		} catch {
+			remove()
+			throw new PlanVoiceError(messages.plan)
+		}
+
+		const run: Run = {
+			child,
+			sequence: 0,
+			open: false,
+			deadline: setTimeout(() => this.fail(run), OPEN_TIMEOUT_MS),
+		}
+		this.current = run
+		child.once('close', () => {
+			remove()
+			this.fail(run)
+		})
+		child.on('error', (error: NodeJS.ErrnoException) =>
+			this.fail(run, error.code === 'ENOENT' ? messages.planCodex : undefined),
+		)
+		child.stdin.on('error', () => this.fail(run))
+		child.stdout.on('error', () => this.fail(run))
+		this.read(run)
+
+		try {
+			await this.request(run, 'initialize', {
+				clientInfo: { name: 'namzu', title: 'Namzu', version: '0.1.0' },
+				capabilities: { experimentalApi: true },
+			})
+			this.write(run, { method: 'initialized' })
+			const account = object(
+				object(
+					await this.request(run, 'account/read', {
+						refreshToken: false,
+					}),
+				)?.account,
+			)
+			if (
+				account?.type !== 'chatgpt' ||
+				typeof account.planType !== 'string' ||
+				!PAID_PLANS.has(account.planType)
+			)
+				throw run.error ?? new PlanVoiceError(messages.planAccount)
+			const started = object(
+				await this.request(run, 'thread/start', {
+					ephemeral: true,
+					cwd,
+					sandbox: 'read-only',
+					approvalPolicy: 'untrusted',
+					dynamicTools: [],
+					baseInstructions:
+						'Transcribe speech only. Do not act, delegate, run commands or use tools.',
+					config: { 'tools.shell': false, web_search: 'disabled' },
+				}),
+			)
+			const thread = object(started?.thread)?.id
+			if (typeof thread !== 'string' || !thread || this.current !== run)
+				throw run.error ?? new PlanVoiceError(messages.plan)
+			run.thread = thread
+			const [answer] = await Promise.all([
+				new Promise<string>((resolve, reject) => {
+					run.answer = { resolve, reject }
+				}),
+				this.request(run, 'thread/realtime/start', {
+					threadId: thread,
+					version: 'v3',
+					transport: { type: 'webrtc', sdp },
+					outputModality: 'audio',
+					includeStartupContext: false,
+					clientManagedHandoffs: true,
+					flushTranscriptTailOnSessionEnd: false,
+					prompt: transcriptionPrompt(language),
+				}),
+			])
+			if (this.current !== run) throw run.error ?? new PlanVoiceError(messages.plan)
+			clearTimeout(run.deadline)
+			run.open = true
+			return answer
+		} catch (error) {
+			if (this.current === run) this.close()
+			throw error instanceof PlanVoiceError ? error : new PlanVoiceError(messages.plan)
+		}
+	}
+
+	close(): void {
+		const run = this.current
+		if (run) this.dispose(run, messages.ended)
+	}
+
+	private dispose(run: Run, message: VoiceMessage): void {
+		this.current = undefined
+		clearTimeout(run.interruption?.deadline)
+		clearTimeout(run.deadline)
+		run.error = new PlanVoiceError(message)
+		run.request?.reject(run.error)
+		run.answer?.reject(run.error)
+		if (run.thread && run.child.stdin.writable) {
+			this.write(run, {
+				id: ++run.sequence,
+				method: 'thread/realtime/stop',
+				params: { threadId: run.thread },
+			})
+		}
+		run.child.stdin.end()
+		if (run.child.exitCode !== null || run.child.signalCode !== null) return
+		const kill = setTimeout(() => run.child.kill('SIGKILL'), KILL_TIMEOUT_MS)
+		kill.unref()
+		run.child.once('close', () => clearTimeout(kill))
+		run.child.kill()
+	}
+
+	private fail(
+		run: Run,
+		message: VoiceMessage = run.open ? messages.planTransport : messages.plan,
+	): void {
+		if (this.current !== run) return
+		this.dispose(run, message)
+		if (run.open) this.host.failed(message)
+	}
+
+	private write(run: Run, message: Record<string, unknown>): void {
+		if (run.child.stdin.writable)
+			run.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
+	}
+
+	private request(run: Run, method: string, params: Record<string, unknown>): Promise<unknown> {
+		if (this.current !== run || !run.child.stdin.writable)
+			return Promise.reject(run.error ?? new PlanVoiceError(messages.plan))
+		const id = ++run.sequence
+		return new Promise((resolve, reject) => {
+			run.request = { id, resolve, reject }
+			this.write(run, { id, method, params })
+		})
+	}
+
+	private read(run: Run): void {
+		let buffered = ''
+		run.child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+			if (this.current !== run) return
+			buffered += chunk
+			let newline = buffered.indexOf('\n')
+			while (newline >= 0 && this.current === run) {
+				if (newline > MAX_FRAME_CHARS) return this.fail(run)
+				const line = buffered.slice(0, newline)
+				buffered = buffered.slice(newline + 1)
+				if (line.trim()) {
+					try {
+						this.receive(run, object(JSON.parse(line)))
+					} catch {
+						return this.fail(run)
+					}
+				}
+				newline = buffered.indexOf('\n')
+			}
+			if (buffered.length > MAX_FRAME_CHARS) this.fail(run)
+		})
+	}
+
+	private receive(run: Run, message: Record<string, unknown> | undefined): void {
+		if (!message) return
+		const { id, method } = message
+		if (typeof method !== 'string') {
+			const request = run.request
+			if (!request || id !== request.id) return
+			run.request = undefined
+			if ('error' in message) request.reject(new PlanVoiceError(messages.plan))
+			else request.resolve(message.result)
+			return
+		}
+		if ('id' in message) {
+			if (typeof id === 'string' || typeof id === 'number')
+				this.write(run, { id, error: { code: -32601, message: 'Not supported' } })
+			return
+		}
+		const params = object(message.params)
+		const ownThread = run.thread && params?.threadId === run.thread
+		// V3 may start an automatic Codex handoff even in a client-managed session.
+		// Interrupt that turn, not the microphone. Never run a tool here, and hold
+		// the user transcript until the same private turn confirms interruption.
+		if (ownThread && run.open && params && method === 'turn/started') {
+			const turn = object(params.turn)?.id
+			if (typeof turn !== 'string' || !turn || run.interruption || run.request) {
+				this.fail(run, messages.planHandoff)
+				return
+			}
+			run.interruption = {
+				turn,
+				deadline: setTimeout(() => this.fail(run, messages.planHandoff), 2500),
+			}
+			void this.request(run, 'turn/interrupt', { threadId: run.thread, turnId: turn }).catch(() =>
+				this.fail(run, messages.planHandoff),
+			)
+			return
+		}
+		const pending = run.interruption
+		if (ownThread && pending && params) {
+			if (method === 'turn/completed') {
+				const turn = object(params.turn)
+				if (turn?.id !== pending.turn || turn.status !== 'interrupted') {
+					this.fail(run, messages.planHandoff)
+					return
+				}
+				clearTimeout(pending.deadline)
+				run.interruption = undefined
+				if (pending.final !== undefined)
+					this.host.event('thread/realtime/transcript/done', { role: 'user', text: pending.final })
+				return
+			}
+			if (
+				method === 'item/started' &&
+				params.turnId === pending.turn &&
+				object(params.item)?.type === 'userMessage'
+			)
+				return
+		}
+		if (
+			method === 'turn/started' ||
+			method === 'item/started' ||
+			(ownThread &&
+				(method === 'thread/realtime/item/added' ||
+					method === 'thread/realtime/item/started' ||
+					method === 'thread/realtime/item/completed') &&
+				object(params?.item)?.type === 'turnInputAccepted')
+		) {
+			this.fail(run, messages.planHandoff)
+			return
+		}
+		if (!ownThread || !params) return
+		if (method === 'thread/realtime/error' || method === 'thread/realtime/closed') {
+			this.fail(run)
+			return
+		}
+		if (method === 'thread/realtime/sdp' && isSdp(params.sdp)) {
+			run.answer?.resolve(params.sdp)
+			run.answer = undefined
+			return
+		}
+		if (!run.open || params.role !== 'user') return
+		const field =
+			method === 'thread/realtime/transcript/delta'
+				? 'delta'
+				: method === 'thread/realtime/transcript/done'
+					? 'text'
+					: undefined
+		const text = field && params[field]
+		if (!field || typeof text !== 'string') return
+		if (text.length > MAX_TRANSCRIPT_CHARS) {
+			this.fail(run, messages.limit)
+			return
+		}
+		if (pending && field === 'text') {
+			if (pending.final !== undefined) this.fail(run, messages.planHandoff)
+			else pending.final = text
+			return
+		}
+		this.host.event(method, { role: 'user', [field]: text })
+	}
+}

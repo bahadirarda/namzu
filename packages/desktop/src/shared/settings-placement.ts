@@ -42,6 +42,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 			ids: ['new-conversation-model'],
 			paths: ['model', 'routing', 'smallModel', 'modelCatalogueRefresh'],
 		},
+		{ heading: 'Local model library', ids: ['model-library'] },
 		{ heading: 'Decision model', paths: ['decision'] },
 		{
 			heading: 'Reasoning and length',
@@ -132,7 +133,7 @@ export const SETTINGS_PAGES: Readonly<Record<SettingsSection, readonly PageBlock
 		},
 		{
 			heading: 'Computer use',
-			ids: ['screen-task-replies'],
+			ids: ['screen-task-replies', 'screen-task-notch', 'screen-task-continuous-voice'],
 			paths: [
 				'computerUse.enabled',
 				'computerUse.timings',

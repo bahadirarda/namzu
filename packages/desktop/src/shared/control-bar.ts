@@ -1,11 +1,37 @@
 import type { ControlBarVoiceApi } from './control-bar-voice.js'
 import type { DesktopApi } from './protocol.js'
 
+/** Viewport coordinates of an opaque part of the floating panel. */
+export interface ControlBarHitRegion {
+	x: number
+	y: number
+	width: number
+	height: number
+	radius: number
+}
+
+export interface ControlBarPositionApi {
+	hitRegions(regions: ControlBarHitRegion[]): void
+	dragStart(): void
+	dragEnd(): void
+	pointerHeld(held: boolean): void
+}
+
 export interface ControlBarState {
 	running: boolean
+	continuous?: boolean
+	docked?: boolean
+	step?: string
+	app?: string
 	result?: string
 	error?: string
-	approval?: { id: string; title: string; detail?: string; once: boolean }
+	approval?: {
+		id: string
+		title: string
+		detail?: string
+		once: boolean
+		provider?: { allow: string; keep: string }
+	}
 }
 
 export interface ControlBarApi
@@ -13,10 +39,11 @@ export interface ControlBarApi
 		Pick<DesktopApi, 'macHelperPermissions' | 'macHelperAction'> {
 	state(): Promise<ControlBarState>
 	onState(listener: (state: ControlBarState) => void): () => void
-	send(text: string): Promise<void>
+	send(text: string, dictation?: number): Promise<void>
 	close(): void
 	stop(): void
 	resize(height: number): void
+	position?: ControlBarPositionApi
 	answer(id: string, choice: 'allow' | 'once' | 'deny'): Promise<void>
 	settings(): void
 }

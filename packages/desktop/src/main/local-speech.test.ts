@@ -10,6 +10,7 @@ import {
 	LOCAL_SPEECH_MODEL_BYTES,
 	LOCAL_SPEECH_PREVIEW_TEXT,
 	type LocalSpeechEvent,
+	localSpeechPreview,
 } from '../shared/local-speech-protocol.js'
 import type { LocalSpeechInstallOptions, LocalSpeechInstallation } from './local-speech-install.js'
 import { LocalSpeechService, LocalSpeechSynthesizer } from './local-speech.js'
@@ -90,8 +91,10 @@ async function setup(
 	const service = new LocalSpeechService({
 		directory,
 		spawn: spawnWorker as unknown as typeof spawn,
-		readInstallation: vi.fn(
-			() => options.read ?? Promise.resolve(options.installed ? installation : undefined),
+		readInstallation: vi.fn((folder: string) =>
+			folder === directory
+				? (options.read ?? Promise.resolve(options.installed ? installation : undefined))
+				: Promise.resolve(undefined),
 		),
 		install,
 		onEvent: (event) => events.push(event),
@@ -453,4 +456,97 @@ it('reports how far the download is, once per whole percent, and clears it when 
 	)
 	expect(steps).toEqual(['preparing:', 'downloading:1', 'downloading:20', 'checking:'])
 	expect((await fixture.service.state()).progress).toBeUndefined()
+})
+
+it('installs without changing voices, saves an explicit choice and preserves the other runtime on removal', async () => {
+	const id = 'piper-en-us-ljspeech'
+	const { service, directory, install, spawnWorker, children } = await setup({
+		installed: true,
+		enabled: true,
+	})
+	const rows = await service.models()
+	expect(rows.filter((row) => row.selected).map((row) => row.id)).toEqual(['ema-lightning'])
+	expect(rows.find((row) => row.id === id)).toMatchObject({
+		language: 'en',
+		installation: 'missing',
+		repository: 'rhasspy/piper-voices',
+	})
+	expect(install).not.toHaveBeenCalled()
+	await expect(service.select(id)).rejects.toThrow('Download this voice')
+	await expect(service.configure({ engine: id, language: 'en' })).rejects.toThrow('installed voice')
+	await expect(service.install('../foreign')).rejects.toThrow('Unsupported')
+	await expect(service.uninstall('__proto__')).rejects.toThrow('Unsupported')
+	const prior = await service.install(id)
+	expect(prior.settings.engine).toBe('ema-lightning')
+	expect(install).toHaveBeenCalledWith(
+		expect.objectContaining({ engine: id, directory: join(directory, id) }),
+	)
+	await mkdir(join(directory, id))
+	await writeFile(join(directory, id, 'keep'), 'voice')
+	await expect(service.select(id, 'fr')).rejects.toThrow('language')
+	const result = await service.select(id, 'en')
+	expect(result.settings).toMatchObject({ engine: id, language: 'en', enabled: true })
+	expect(result.resources.modelDownloadBytes).toBe(rows.find((row) => row.id === id)?.downloadBytes)
+	expect(spawnWorker).not.toHaveBeenCalled()
+	await service.speak({ requestId: 'say', preview: true, text: localSpeechPreview('en') })
+	expect(spawnWorker).toHaveBeenCalledWith(
+		expect.stringContaining(join(directory, id)),
+		expect.any(Array),
+		expect.any(Object),
+	)
+	await expect(service.select('ema-lightning')).rejects.toThrow('Stop playback')
+	await service.uninstall('ema-lightning')
+	expect(children[0]?.kill).not.toHaveBeenCalled()
+	expect(await readFile(join(directory, id, 'keep'), 'utf8')).toBe('voice')
+	service.cancel('say')
+	const reopened = new LocalSpeechService({
+		directory,
+		readInstallation: async (_, engine) => (engine === id ? installation : undefined),
+	})
+	try {
+		expect(await reopened.state()).toMatchObject({
+			installation: 'ready',
+			settings: { engine: id, language: 'en' },
+		})
+		expect((await reopened.models()).filter((row) => row.selected).map((row) => row.id)).toEqual([
+			id,
+		])
+		expect((await reopened.uninstall()).installation).toBe('missing')
+		await expect(readFile(join(directory, id, 'keep'))).rejects.toMatchObject({ code: 'ENOENT' })
+	} finally {
+		await reopened.dispose()
+	}
+})
+
+it('isolates a cancelled download and its progress from the installed selection', async () => {
+	const { service, install } = await setup({ installed: true })
+	const id = 'piper-fr-fr-siwis'
+	const started = deferred<void>()
+	install.mockImplementationOnce(async (options) => {
+		options?.onProgress?.({ step: 'downloading', downloadedBytes: 70, totalBytes: 100 })
+		started.resolve()
+		return new Promise((_resolve, reject) =>
+			options?.signal?.addEventListener('abort', () => reject(new Error('cancelled'))),
+		)
+	})
+	const pending = service.install(id)
+	await started.promise
+	await expect(service.install('piper-en-gb-alba')).rejects.toThrow('cancel the current')
+	expect((await service.models()).find((row) => row.id === id)).toMatchObject({
+		installation: 'installing',
+		progress: { downloadedBytes: 70 },
+	})
+	expect((await service.state()).progress).toBeUndefined()
+	await service.cancelInstall()
+	expect((await pending).installation).toBe('ready')
+	expect((await service.models()).find((row) => row.id === id)).toMatchObject({
+		installation: 'missing',
+		error: undefined,
+	})
+	install.mockRejectedValueOnce(new Error('private path /user/secret'))
+	await service.install(id)
+	const row = (await service.models()).find((row) => row.id === id)
+	expect(row?.installation).toBe('failed')
+	expect(row?.error).not.toContain('secret')
+	expect((await service.state()).installation).toBe('ready')
 })

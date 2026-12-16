@@ -209,6 +209,8 @@ const OPERATIONS = new Set([
 	'settings',
 	'setSettings',
 	'openControlBar',
+	'voiceModelAction',
+	'voiceModels',
 	'macHelperPermissions',
 	'macHelperAction',
 	'configSettings',

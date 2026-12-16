@@ -20,6 +20,20 @@ function decision(answer: YesNoDecision) {
 afterEach(() => vi.useRealTimers())
 
 describe('which model runs a screen task', () => {
+	it('keeps a named local operator separate from chat even if Ollama was offline at startup', () => {
+		const local = { providerId: 'ollama', model: 'qwen3-vl:4b' }
+		const start = { ...input, isKnownProvider: () => false }
+		expect(resolveComputerModel({ ...start, fastModel: 'ollama/qwen3-vl:4b' })).toEqual({
+			kind: 'decision',
+			fast: local,
+			reasoning,
+		})
+		expect(resolveComputerModel({ ...start, setting: 'ollama/qwen3-vl:4b' })).toEqual({
+			kind: 'other',
+			target: local,
+			source: 'named',
+		})
+	})
 	it('resolves both tiers, including a local override, and respects fixed choices', () => {
 		expect(resolveComputerModel(input)).toEqual(choice)
 		expect(
