@@ -4,13 +4,71 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi } from '../shared/control-bar.js'
-import { DictationGate, activityTitle } from './control-bar-window.js'
+import { ControlBar, DictationGate, activityTitle } from './control-bar-window.js'
+import { ControlSession } from './control-session.js'
+import { PlanVoiceReplies } from './plan-voice-replies.js'
 
-vi.mock('electron', () => ({}))
+const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>())
+vi.mock('electron', () => ({
+	ipcMain: { handle: handlers.set.bind(handlers), on: vi.fn() },
+	screen: { removeListener: vi.fn() },
+}))
 
 afterEach(() => {
 	vi.useRealTimers()
 	vi.clearAllMocks()
+	handlers.clear()
+})
+
+it('resolves a typed or authenticated spoken search locally even when the term is a device instruction', async () => {
+	const bar = new ControlBar({
+		page: 'file:///app/index.html',
+		continuous: () => true,
+	} as ConstructorParameters<typeof ControlBar>[0])
+	const senderFrame = { url: 'file:///app/control-bar.html' }
+	const sender = { mainFrame: senderFrame }
+	const create = vi.fn()
+	const send = vi.fn()
+	const session = new ControlSession({
+		create,
+		send,
+		cancel: vi.fn(),
+		release: vi.fn(),
+		paint: vi.fn(),
+		approval: vi.fn(),
+		provider: vi.fn(),
+		answer: vi.fn(),
+	})
+	const replies = new PlanVoiceReplies(vi.fn(), (answer) => session.answers.add(answer))
+	const dictation = new DictationGate()
+	Object.assign(bar, {
+		panel: {
+			window: { isDestroyed: () => false, isVisible: () => true, webContents: sender },
+			session,
+			dictation,
+			visible: true,
+			voice: { active: false },
+			plan: { connected: true, replies },
+		},
+	})
+	const submit = handlers.get('control-bar:send')
+	if (!submit) throw new Error('The panel did not register a send handler')
+	await session.showReply(async () => 'Ekranı aç yazıyor.')
+	const text = 'Yanıtlarda ekranı aç ara'
+	const event = { sender, senderFrame }
+	await expect(submit(event, text, 0)).resolves.toMatchObject({ problem: expect.any(String) })
+	replies.observeUser(true)
+	replies.reply('Unclaimed response')
+	await expect(submit(event, text, dictation.offer(text, false))).resolves.toEqual({
+		value: undefined,
+	})
+	expect(session.state.result).toBe('Önceki yanıt · Ekranı aç yazıyor.')
+	expect(replies.view).toBeUndefined()
+	await submit(event, 'Son yanıtı tekrar göster')
+	expect(session.state.result).toBe('Önceki yanıt · Ekranı aç yazıyor.')
+	expect(create).not.toHaveBeenCalled()
+	expect(send).not.toHaveBeenCalled()
+	session.close()
 })
 
 it('uses a short current action in the floating title without pointer coordinates', () => {

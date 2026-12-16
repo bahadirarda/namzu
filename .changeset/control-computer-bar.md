@@ -14,3 +14,7 @@ The bar distinguishes finding a window and checking controls from capturing the 
 During continuous listening, say “dur” or “stop” to cancel the current computer task and keep the microphone ready for the next request. Spoken answers cannot grant a pending permission.
 
 While a task runs, open the task queue to write, edit and reorder follow-ups. Start a queued request with its play button when the bar is free. Closing the bar discards unsent drafts. For repeated editing keys in a verified field, the operator is instructed to batch them and check the result before continuing.
+
+The computer task model can use the last two short exchanges for follow-ups. It no longer replays earlier tool calls, screenshots or window listings. The bar skips automatic project memory selection and learning for these tasks.
+
+Say “Show the last answer” or “Search answers for total” to find the latest match among the last 12 short replies. You can also use “Son yanıtı tekrar göster” or “Yanıtlarda toplam ara”. The lookup runs locally and closing the bar clears these replies.

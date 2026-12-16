@@ -31,6 +31,7 @@ import {
 	type PanelEvidence,
 	createPanelActions,
 } from '../integrations/computer-use/panel-actions.js'
+import { PanelHistory } from '../integrations/computer-use/panel-history.js'
 import { observationTool } from '../integrations/computer-use/panel-observe.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
@@ -7453,7 +7454,8 @@ export async function createAgentSession(
 	void memoryLifecycle.start()
 	// Owns the background model-listing lookup below, so closing the session ends it.
 	const reasoningLookup = new AbortController()
-	// Keep the same log (and the SDK's log-owned memory checkpoints) across sends and resumes.
+	// The standalone panel keeps its follow-up context separately from screen evidence.
+	const panelHistory = panel ? new PanelHistory() : undefined
 	const ephemeralLogs = new Map<string, InMemorySessionLog>()
 	const ephemeralScopeKey = (value: SessionScope): string =>
 		JSON.stringify([value.tenantId, value.projectId, value.topicId, value.sessionId])
@@ -7498,6 +7500,7 @@ export async function createAgentSession(
 		])
 		directChildReports.clear()
 		ephemeralLogs.clear()
+		panelHistory?.clear()
 		const failures = results
 			.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
 			.map((result) => result.reason)
@@ -9077,9 +9080,11 @@ export async function createAgentSession(
 					}
 				: undefined
 		},
-		send: (messages, opts) =>
+		send: (input, opts) =>
 			operations.stream(opts?.signal, (signal) =>
 				(async function* () {
+					const panelTurn = panelHistory?.begin(input, ephemeralScopeKey(scope))
+					const messages = panelTurn?.messages ?? input
 					const selectTaskStore = beginTaskStoreReadout()
 					const turnLimits = resolveTurnGuards(options.limits, opts?.limits)
 					// A saved default effort stands only where nothing chose one: the caller's
@@ -9094,6 +9099,9 @@ export async function createAgentSession(
 							: undefined
 					const turnOpts: SendOptions = {
 						...opts,
+						// The panel owns its short history. Do not give the ACP server
+						// another copy of the screen observations and provider state.
+						...(panelTurn ? { onConversationMessages: undefined } : {}),
 						signal,
 						...(savedEffort !== undefined ? { effort: savedEffort } : {}),
 					}
@@ -9736,14 +9744,16 @@ export async function createAgentSession(
 								...(workflowGuidance !== undefined ? { guidance: workflowGuidance } : {}),
 							}),
 						})
-						// An ephemeral conversation retains one transient log across sends,
-						// including paused turns and their log-owned memory checkpoints.
+						// A new panel request needs its own log. Otherwise the SDK folds
+						// old screenshots back into the prompt even with a short input.
+						// Steps and resumes within a turn still use the same log. Other
+						// ephemeral conversations retain their log across sends.
 						// A durable one appends to `<session-id>.jsonl`, created first
 						// when this session is the one bringing it into existence.
 						let ephemeralLog: InMemorySessionLog | undefined
 						if (options.ephemeral) {
 							const key = ephemeralScopeKey(turnScope)
-							ephemeralLog = ephemeralLogs.get(key)
+							ephemeralLog = panelTurn ? undefined : ephemeralLogs.get(key)
 							if (!ephemeralLog) {
 								ephemeralLog = new InMemorySessionLog({ sessionId: turnScope.sessionId })
 								ephemeralLogs.set(key, ephemeralLog)
@@ -9964,6 +9974,14 @@ export async function createAgentSession(
 									runToolsets,
 								),
 								onSessionEvent: (event) => {
+									if (
+										panelTurn &&
+										event.type === 'turn_completed' &&
+										event.sessionId === turnScope.sessionId &&
+										event.stopReason === 'end_turn' &&
+										!signal.aborted
+									)
+										panelTurn.complete(event.result)
 									// A model that refused an image: remember it, so the next turn
 									// does not make the refused request again.
 									if (
@@ -9986,6 +10004,8 @@ export async function createAgentSession(
 								...(codeAnalysis ? { codeAnalysis } : {}),
 							})) {
 								if (event.kind === 'done' || event.kind === 'error') {
+									if (panelTurn && ephemeralLogs.get(ephemeralScopeKey(turnScope)) === ephemeralLog)
+										ephemeralLogs.delete(ephemeralScopeKey(turnScope))
 									routeHistory.settle(
 										turnScope.sessionId,
 										failedOnItsModel(event, signal?.aborted === true),

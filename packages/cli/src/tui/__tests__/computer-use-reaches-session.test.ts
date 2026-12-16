@@ -918,7 +918,7 @@ describe('computer use on the fast model', () => {
 		{ configured: false, deferred: true, failed: false },
 		{ configured: true, deferred: false, failed: true },
 	])(
-		'shares the panel plan catalogue with reasoning and decisions (%o)',
+		'uses the selected plan or a direct action without a separate decision request (%o)',
 		async ({ configured, deferred, failed }) => {
 			const { createAgentSession } = await import('../agent.js')
 			const sessionId = generateSessionId()
@@ -950,8 +950,7 @@ describe('computer use on the fast model', () => {
 				text: JSON.stringify({ answers: { q1: { answer: 'yes', confidence: 'high' } } }),
 			}))
 			vi.stubEnv('NAMZU_NO_DECISION', undefined)
-			// Bind this session to a fake plan before opening it. Both warm-up and task routing
-			// reach this same counter and can only ask this in-memory transport.
+			// An extra classifier or a second catalogue lookup would reach this transport.
 			const decisions = sessionSubscriptionRoute(cfg, sessionId, {
 				credential: async () => ({ accountId, accessToken }),
 				transport: () => ({ listModels: decisionList, run }),
@@ -975,11 +974,20 @@ describe('computer use on the fast model', () => {
 				)
 				open.push(session)
 				await turn(session)
-				expect(listModels).toHaveBeenCalledTimes(failed ? 2 : 1)
+				expect(queriedModel).toBe('large')
+				expect(queryToolNames).toEqual(['computer_use'])
+				for await (const _ of session.send([
+					{ role: 'user', content: 'Hesap Makinesi’nde 137 × 29 hesapla' },
+				])) {
+					// Drain the second request into the same query boundary.
+				}
+				expect(queriedModel).toBe('panel-actions')
+				expect(queryToolNames).toEqual(['computer_use'])
+				// A failed effort lookup does not delay either request with a retry.
+				expect(listModels).toHaveBeenCalledTimes(1)
 				expect(decisionList).not.toHaveBeenCalled()
-				expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'test-mini' }))
-				expect(decisions.status().calls).toBe(1)
-				expect(queriedModel).toBe('test-mini')
+				expect(run).not.toHaveBeenCalled()
+				expect(decisions.status().calls).toBe(0)
 			} finally {
 				create.mockRestore()
 				resetSharedSubscriptionRoutes()
@@ -1035,7 +1043,12 @@ describe('computer use on the fast model', () => {
 			})) {
 			}
 			expect(queryToolNames).toEqual(onlyTools.length ? ['computer_use'] : [])
-			if (!onlyTools.length) expect(querySystemPrompt).toContain('No device access')
+			if (!onlyTools.length) {
+				expect(querySystemPrompt).toContain(
+					'Do not use tools or make claims about missing permissions',
+				)
+				expect(querySystemPrompt).not.toContain('No device access')
+			}
 			if (onlyTools.length === 1) expect(querySystemPrompt).toContain('inspection only')
 		}
 	})

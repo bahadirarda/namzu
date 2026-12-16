@@ -1946,6 +1946,14 @@ export function createCliAcpRuntime(
 						? {
 								ephemeral: true,
 								standaloneComputer: true,
+								// A private task must not feed the project's long-term memory
+								// or trigger a separate model call to select old records.
+								memory: {
+									...projectCtx.config.memory,
+									recall: false,
+									fromConversations: false,
+									searchPastConversations: false,
+								},
 								...(computer === 'full' ? { computerFullAccess: true } : {}),
 								onComputerPointer: ({ x, y, kind }) =>
 									runtimeOptions.announce?.(COMPUTER_POINTER_NOTIFICATION, {

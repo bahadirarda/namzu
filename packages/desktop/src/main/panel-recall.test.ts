@@ -1,0 +1,47 @@
+import { expect, it, vi } from 'vitest'
+import { PanelRecall } from './panel-recall.js'
+import { PlanVoiceReplies } from './plan-voice-replies.js'
+
+it('keeps twelve answers and matches literal normalized text', () => {
+	const recall = new PanelRecall()
+	expect(recall.lookup('Show the last answer')).toBe('No previous answer found.')
+	for (let n = 0; n < 13; n++) recall.add(`Answer ${n}`)
+	expect(recall.lookup('Search answers for "ANSWER 0"')).toBe('No previous answer found.')
+	expect(recall.lookup('Search answers for "answer 1"')).toBe('Previous answer · Answer 12')
+	expect(recall.lookup('Search answers for ".*"')).toBe('No previous answer found.')
+	expect(recall.lookup('Show the last answer and delete files')).toBeUndefined()
+})
+it('finds only short display replies and treats quoted actions as literal text', () => {
+	const recall = new PanelRecall()
+	recall.add('Ekranı aç yazıyor.')
+	recall.add('Başka bir yanıt')
+	recall.add('x'.repeat(141))
+	recall.add('https://example.com')
+	expect(recall.lookup('YANITLARDA “EKRANI AÇ” ARA')).toBe('Önceki yanıt · Ekranı aç yazıyor.')
+	expect(recall.lookup('Yanıtlarda ‘ekranı aç’ ara')).toBe('Önceki yanıt · Ekranı aç yazıyor.')
+	expect(recall.lookup('Yanıtlarda "   " ara')).toBe('Önceki yanıt bulunamadı.')
+	expect(recall.lookup('Son cevabını göster.')).toBe('Önceki yanıt · Başka bir yanıt')
+	expect(recall.lookup('Yanıtlarda ekranı aç ara.')).toBe('Önceki yanıt · Ekranı aç yazıyor.')
+	expect(recall.lookup('Yanıtlarda "aç" ara ve pencereyi aç')).toBe('Önceki yanıt bulunamadı.')
+	expect(recall.lookup('Search answers for open Calculator')).toBe('No previous answer found.')
+	recall.clear()
+	expect(recall.lookup('Son yanıtı göster')).toBe('Önceki yanıt bulunamadı.')
+})
+
+it('records claimed early and late voice replies, but not cancelled replies', () => {
+	const recall = new PanelRecall()
+	const replies = new PlanVoiceReplies(vi.fn(), (text) => recall.add(text))
+	replies.observeUser(true)
+	replies.reply('Early')
+	expect(recall.lookup('Show the last answer')).toBe('No previous answer found.')
+	replies.claim('hello')
+	expect(recall.lookup('Show the last answer')).toBe('Previous answer · Early')
+	replies.observeUser(true)
+	replies.claim('hello')
+	replies.reply('Late')
+	replies.observeUser(true)
+	replies.reply('Cancelled')
+	replies.skip()
+	expect(recall.lookup('Son yanıtı tekrar göster')).toBe('Önceki yanıt · Late')
+	expect(new PanelRecall().lookup('Show the last answer')).toBe('No previous answer found.')
+})

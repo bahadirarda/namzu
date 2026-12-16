@@ -31,6 +31,36 @@ const done: DesktopEvent = {
 const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
 
 describe('floating computer task', () => {
+	it('remembers accepted replies once, ignores stale and cancelled results, and clears on close', async () => {
+		const { task } = fixture()
+		await task.send('inspect')
+		task.observe(done)
+		task.observe(done)
+		expect(task.answers.lookup('Son yanıtı tekrar göster')).toBe('Önceki yanıt · 3973')
+		await task.showReply(async () => 'local answer')
+		task.observe(done)
+		await task.showReply(async () => 'previous answer', false)
+		expect(task.answers.lookup('Show the last answer')).toContain('local answer')
+		await task.send('another')
+		task.stop()
+		task.observe(done)
+		expect(task.answers.lookup('Show the last answer')).toContain('local answer')
+		task.close()
+		expect(task.answers.lookup('Show the last answer')).not.toContain('local answer')
+	})
+	it('does not remember an interrupted local answer or an errored completion', async () => {
+		const { task } = fixture()
+		const pending = task.showReply(async () => 'stale')
+		task.stop()
+		await pending
+		await task.send('inspect')
+		task.observe({
+			...done,
+			update: { kind: 'turn_ended', stopReason: 'end_turn', result: 'bad', error: 'failed' },
+		})
+		expect(task.answers.lookup('Show the last answer')).toBe('No previous answer found.')
+	})
+
 	it('stops once during approval and ignores late permissions and results', async () => {
 		const { task, host } = fixture()
 		await task.send('inspect')

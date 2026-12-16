@@ -1,6 +1,7 @@
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
+import { PanelRecall } from './panel-recall.js'
 
 interface TaskHost {
 	create(): Promise<{ id: string }>
@@ -24,6 +25,8 @@ const activitySteps = {
 
 /** One panel owns a single private session. Opening the panel does not start a model. */
 export class ControlSession {
+	readonly answers = new PanelRecall()
+	private awaitingTurn = false
 	private current: ControlBarState = { running: false }
 	private epoch = 0
 	private phase: 'host' | 'local' | 'stopping' = 'host'
@@ -64,14 +67,16 @@ export class ControlSession {
 	}
 
 	/** Resolve a local answer without starting a model or computer task. */
-	async showReply(resolve: () => Promise<string>): Promise<void> {
+	async showReply(resolve: () => Promise<string>, remember = true): Promise<void> {
 		if (this.closed || this.state.running)
 			throw new ExpectedHostAnswer('A computer task is already running.')
 		const epoch = ++this.epoch
 		this.phase = 'local'
+		this.awaitingTurn = false
 		this.paint({ running: true, step: 'Checking…' })
 		const result = await resolve()
 		if (this.closed || epoch !== this.epoch) return
+		if (remember) this.answers.add(result)
 		this.paint({ running: false, result })
 	}
 
@@ -82,6 +87,7 @@ export class ControlSession {
 			throw new ExpectedHostAnswer('Enter a task of up to 4,000 characters.')
 		const epoch = ++this.epoch
 		this.phase = 'host'
+		this.awaitingTurn = true
 		this.paint({ running: true })
 		try {
 			if (!this.session) {
@@ -97,6 +103,7 @@ export class ControlSession {
 			await this.host.send(this.session, input.trim())
 		} catch (error) {
 			if (epoch !== this.epoch) return
+			this.awaitingTurn = false
 			const message =
 				error instanceof ExpectedHostAnswer
 					? error.message
@@ -111,6 +118,7 @@ export class ControlSession {
 		if (!id || this.closed) return
 		if (event.kind === 'conversation-removed' && event.sessionId === id) {
 			this.session = undefined
+			this.awaitingTurn = false
 			if (this.phase !== 'local')
 				this.paint({ running: false, error: 'The computer session has ended.' })
 			return
@@ -184,7 +192,10 @@ export class ControlSession {
 						}),
 			})
 		} else if (event.kind === 'update' && event.update.kind === 'turn_ended') {
+			if (!this.awaitingTurn) return
+			this.awaitingTurn = false
 			const { stopReason, result, error } = event.update
+			if (stopReason === 'end_turn' && !error && !this.current.error) this.answers.add(result)
 			this.paint({
 				running: false,
 				...(stopReason === 'end_turn'
@@ -217,6 +228,7 @@ export class ControlSession {
 	stop(reason = 'Task stopped.') {
 		if (this.closed || !this.current.running || this.phase === 'stopping') return
 		const epoch = ++this.epoch
+		this.awaitingTurn = false
 		if (!this.session || this.phase === 'local') {
 			this.paint({ running: false, error: reason })
 			return
@@ -233,6 +245,7 @@ export class ControlSession {
 	close() {
 		if (this.closed) return
 		this.closed = true
+		this.answers.clear()
 		this.discardPreparation()
 		this.epoch++
 		if (this.session) void this.host.release(this.session).catch(() => undefined)

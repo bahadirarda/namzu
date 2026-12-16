@@ -205,6 +205,7 @@ it.each([false, true])(
 				sessionId,
 				ephemeral: true,
 				standaloneComputer: true,
+				memory: { recall: false, fromConversations: false, searchPastConversations: false },
 				toolLoading: 'eager',
 				enableComputerUse: true,
 				onlyTools: ['computer_use', 'computer_task'],

@@ -17,7 +17,10 @@ export class PlanVoiceReplies {
 	private display?: ControlBarState
 	private early?: string
 
-	constructor(private readonly refresh: () => void) {}
+	constructor(
+		private readonly refresh: () => void,
+		private readonly completed: (text: string) => void = () => {},
+	) {}
 
 	get view() {
 		return this.display
@@ -82,6 +85,7 @@ export class PlanVoiceReplies {
 		this.early = undefined
 		this.phase = 'idle'
 		this.display = { running: false, result }
+		this.completed(result)
 		this.refresh()
 	}
 

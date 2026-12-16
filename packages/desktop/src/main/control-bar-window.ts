@@ -176,11 +176,13 @@ export class ControlBar {
 				text.length <= 4000 &&
 				!p.session.state.running
 			) {
-				const limitation = terminalEditReply(text)
-				if (limitation || isControlCapabilityQuestion(text)) {
+				const recalled = p.session.answers.lookup(text)
+				const limitation = recalled === undefined ? terminalEditReply(text) : undefined
+				if (recalled !== undefined || limitation || isControlCapabilityQuestion(text)) {
 					p.plan?.replies.skip()
 					this.clearPresentation(p)
 					this.ink.clear()
+					if (recalled !== undefined) return p.session.showReply(async () => recalled, false)
 					if (limitation) return p.session.showReply(async () => limitation)
 					return p.session.showReply(() =>
 						resolveControlCapability(
@@ -349,7 +351,10 @@ export class ControlBar {
 			() => this.spokenStop(p),
 		)
 		input.noteTask(p.session.state.running || !!p.session.state.approval)
-		const replies = new PlanVoiceReplies(() => this.showState(p, p.session.state))
+		const replies = new PlanVoiceReplies(
+			() => this.showState(p, p.session.state),
+			(text) => p.session.answers.add(text),
+		)
 		const server = new PlanVoiceServer({
 			failed: (message) => {
 				if (p.plan?.server !== server) return
