@@ -31,6 +31,32 @@ const done: DesktopEvent = {
 const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
 
 describe('floating computer task', () => {
+	it('shows a local answer without creating a session or sending a task', async () => {
+		const { task, host } = fixture()
+		await task.showReply(async () => 'Ready for a specific task.')
+		expect(task.state).toEqual({ running: false, result: 'Ready for a specific task.' })
+		expect(host.create).not.toHaveBeenCalled()
+		expect(host.send).not.toHaveBeenCalled()
+	})
+
+	it.each(['stop', 'close'] as const)(
+		'does not publish a local answer after %s',
+		async (action) => {
+			const { task, host } = fixture()
+			let finish!: (text: string) => void
+			const pending = task.showReply(
+				() =>
+					new Promise((resolve) => {
+						finish = resolve
+					}),
+			)
+			task[action]()
+			finish('stale')
+			await pending
+			expect(task.state.result).toBeUndefined()
+			expect(host.send).not.toHaveBeenCalled()
+		},
+	)
 	it('shows only this turn’s named phases before screen work, never diagnostics', async () => {
 		const { task, host } = fixture()
 		await task.send('private request')
@@ -42,7 +68,7 @@ describe('floating computer task', () => {
 		task.observe({ ...activity, phase: 'computer-paused' })
 		expect(task.state.paused).toBe(true)
 		task.observe({ ...activity, phase: 'model' })
-		expect(task.state).toMatchObject({ step: 'Thinking…', paused: false })
+		expect(task.state).toMatchObject({ step: 'Working…', paused: false })
 		host.approval.mockReturnValue({ id: 'p1', title: 'Allow?', once: false })
 		task.observe(ask)
 		task.observe({ ...activity, phase: 'preparing' })

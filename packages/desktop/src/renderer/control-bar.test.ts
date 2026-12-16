@@ -52,6 +52,25 @@ it('waits for a snapshot and replaces dictation with Stop while a task owns the 
 	expect(active).toMatch(/<textarea[^>]*disabled/)
 })
 
+it.each([28, 38, 56])('renders split notch controls at a %spx safe-area height', (height) => {
+	const idle = render({ running: false, docked: true, notch: { width: 221, height } })
+	expect(idle).toContain('data-notch="true"')
+	expect(idle).toContain(`--notch-width:221px;--notch-height:${height}px`)
+	expect(idle).toContain('class="control-primary"')
+	expect(idle).toContain('class="control-actions"')
+	expect(idle).toContain('aria-label="Control computer"')
+	const busy = render({
+		running: true,
+		docked: true,
+		notch: { width: 221, height },
+		step: 'Reading a long document',
+		fullAccess: true,
+	})
+	expect(busy).toContain('title="Reading a long document"')
+	expect(busy).toContain('aria-label="Stop task"')
+	expect(busy).toContain('aria-label="Full access is on"')
+})
+
 it('shows the Full access warning only when active and keeps the same controls', () => {
 	expect(render()).not.toContain('Full access')
 	for (const running of [false, true]) {

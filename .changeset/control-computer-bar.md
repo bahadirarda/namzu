@@ -3,8 +3,8 @@
 "@namzu/cli": minor
 ---
 
-Open Computer Use next to Settings to type or dictate a task in a floating bar. The bar prepares the session as you start typing or speaking. Follow-ups stay together until you close the bar and stay out of your chat list. With a subscription, the bar can reuse the same account's model list for routing and screen actions.
+Open Computer Use next to Settings to type or dictate a task in a floating bar. The bar prepares the session as you start typing or speaking. Follow-ups stay together until you close the bar and stay out of your chat list. On supported MacBooks, turn on Use the camera notch to place status and controls on either side of the camera.
 
 Settings now has a Computer use page, more compact controls, and expandable help. Confirm Full access there to skip action prompts in the bar. This optional mode requires a matching Desktop engine and leaves system permissions and chat approvals unchanged.
 
-Subscription voice can show a short greeting or a basic arithmetic answer directly from the live session. Only user speech can start computer actions. The bar asks you to repeat unclear speech and keeps the voice source in the input menu.
+Subscription voice can answer conversational questions directly in the live session. The bar checks computer access questions against project and system permissions. With a ChatGPT subscription and Decision enabled, supported requests such as a calculation in an open Calculator window can use its accessibility controls without sending screenshots or making a separate model request. Other tasks can use the selected model and may share screen content. Only user requests can start actions.

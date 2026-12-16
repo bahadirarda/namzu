@@ -23,6 +23,8 @@ export interface ControlBarState {
 	fullAccess?: boolean
 	continuous?: boolean
 	docked?: boolean
+	/** Physical gap in the camera strip, in logical screen points. */
+	notch?: { width: number; height: number }
 	paused?: boolean
 	step?: string
 	app?: string

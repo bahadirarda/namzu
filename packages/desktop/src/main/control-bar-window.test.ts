@@ -17,7 +17,7 @@ it('uses a short current action in the floating title without pointer coordinate
 	const view = { sessionId: 's', app: 'TextEdit', step: 'Click left at (300, 76)' }
 	expect(activityTitle(view)).toBe('Clicking')
 	expect(activityTitle({ ...view, step: 'Double-click left at (300, 76)' })).toBe('Double-clicking')
-	expect(activityTitle({ ...view, waiting: true })).toBe('Thinking…')
+	expect(activityTitle({ ...view, waiting: true })).toBe('Working…')
 	expect(activityTitle({ ...view, step: 'Typing' })).toBe('Typing')
 })
 

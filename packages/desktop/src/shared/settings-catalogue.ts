@@ -710,8 +710,9 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		id: 'screen-task-notch',
 		key: 'screenTaskNotch',
 		owner: 'desktop',
-		label: 'Dock below the camera notch',
-		description: 'Move the bar and task indicator below the camera on supported Mac displays.',
+		label: 'Use the camera notch',
+		description:
+			'Place status and controls on either side of the camera on supported Mac displays.',
 		control: toggle,
 		default: false,
 		appliesWhen: 'now',

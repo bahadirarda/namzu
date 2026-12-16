@@ -23,6 +23,7 @@ import {
 	SETTINGS_SECTION_TITLES,
 	aboutDetailsText,
 	entryIsDrawn,
+	supportsCameraNotch,
 } from './settings-model.js'
 import {
 	AgentSleepRows,
@@ -30,6 +31,7 @@ import {
 	GlobalShortcutRows,
 	KeepAwakeRows,
 	MeteredRow,
+	ScreenTaskRows,
 	SettingsPage,
 	type SettingsPageProps,
 	SettingsSidebar,
@@ -1270,15 +1272,41 @@ it('groups bar controls under a visible heading and keeps access and voice notic
 	expect(html.indexOf('>Computer Use bar</h2>')).toBeLessThan(
 		html.indexOf('id="setting-screen-task-replies"'),
 	)
-	expect(html).toContain('id="setting-screen-task-notch"')
+	expect(html).not.toContain('id="setting-screen-task-notch"')
 	expect(html).toContain('id="setting-screen-task-full-access"')
 	expect(html).not.toContain('aria-label="About Full access"')
 	expect(html).toContain('<p>Skip action prompts in the bar.')
 	expect(html).toContain('Screenshots may go to the current provider.')
 	expect(html).toContain('Changing this ends the current session.')
 	expect(html).toContain('id="setting-screen-task-continuous-voice"')
-	expect(html).toContain('below the camera')
 	expect(html).toContain('Pausing sends your request.')
 	expect(html).toContain('mute it or close the bar')
 	expect(page('capabilities')).not.toContain('id="setting-screen-task-full-access"')
+})
+
+it('offers the camera notch only when the host reports macOS', () => {
+	const settings = {
+		settings: { ...DEFAULT_DESKTOP_SETTINGS },
+		error: '',
+		change: vi.fn(),
+		confirmation: undefined,
+		confirm: vi.fn(),
+		dismiss: vi.fn(),
+	}
+	const mac: OsState = { platform: 'darwin', tray: { shown: true } }
+	const windows: OsState = { platform: 'win32', tray: { shown: true } }
+	const facts = { shells: null, hasAppUpdater: true, canFetchEngines: false }
+	const draw = (os?: OsState) =>
+		renderToStaticMarkup(createElement(ScreenTaskRows, { settings, os }))
+	expect(draw(mac)).toContain('id="setting-screen-task-notch"')
+	expect(draw(mac)).toContain('Use the camera notch')
+	expect(draw(mac)).toContain('Place status and controls on either side of the camera')
+	for (const os of [windows, undefined]) {
+		expect(draw(os)).not.toContain('id="setting-screen-task-notch"')
+		expect(draw(os)).toContain('id="setting-screen-task-continuous-voice"')
+		expect(supportsCameraNotch(os)).toBe(false)
+		expect(entryIsDrawn('screen-task-notch', { ...facts, os })).toBe(false)
+	}
+	expect(supportsCameraNotch(mac)).toBe(true)
+	expect(entryIsDrawn('screen-task-notch', { ...facts, os: mac })).toBe(true)
 })

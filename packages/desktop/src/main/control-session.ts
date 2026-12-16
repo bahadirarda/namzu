@@ -19,7 +19,7 @@ const activitySteps = {
 	'computer-start': 'Starting the computer helper',
 	'computer-paused': 'Paused for you',
 	preparing: 'Preparing…',
-	model: 'Thinking…',
+	model: 'Working…',
 } satisfies Record<Extract<DesktopEvent, { kind: 'activity' }>['phase'], string>
 
 /** One panel owns a single private session. Opening the panel does not start a model. */
@@ -60,6 +60,17 @@ export class ControlSession {
 		const reserved = this.reserved
 		this.reserved = undefined
 		if (reserved) void reserved.then(({ id }) => this.host.release(id)).catch(() => undefined)
+	}
+
+	/** Resolve a local answer without starting a model or computer task. */
+	async showReply(resolve: () => Promise<string>): Promise<void> {
+		if (this.closed || this.state.running)
+			throw new ExpectedHostAnswer('A computer task is already running.')
+		const epoch = ++this.epoch
+		this.paint({ running: true, step: 'Checking…' })
+		const result = await resolve()
+		if (this.closed || epoch !== this.epoch) return
+		this.paint({ running: false, result })
 	}
 
 	async send(input: unknown): Promise<void> {

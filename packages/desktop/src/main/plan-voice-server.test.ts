@@ -240,11 +240,13 @@ describe('PlanVoiceServer', () => {
 			prompt: expect.stringContaining('Expect conversational Turkish'),
 		})
 		expect(start?.params).toMatchObject({
-			prompt: expect.stringContaining('For a simple spoken question or greeting'),
+			prompt: expect.stringContaining('Answer spoken conversation and questions directly'),
 		})
 		const threadStart = child.messages.find((entry) => entry.method === 'thread/start')
 		expect(threadStart?.params).toMatchObject({
-			baseInstructions: expect.stringContaining('at most one short plain-text sentence'),
+			baseInstructions: expect.stringContaining(
+				'single natural plain-text sentence under 140 characters',
+			),
 		})
 		child.respond('thread/realtime/start', {})
 		child.receive({

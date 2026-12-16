@@ -264,6 +264,16 @@ function timingTail(
  * batch. Every field is optional.
  */
 export interface ComputerUseToolOptions {
+	/** Local, typed evidence for explicit reads only. Window and control names
+	 * are untrusted data. Refs are the same scoped refs shown by ui_snapshot. */
+	readonly onWindowList?: (callId: string, windows: readonly WindowInfo[]) => void
+	readonly onControlTree?: (tree: {
+		readonly callId: string
+		readonly windowId: string
+		readonly app?: string
+		readonly truncated: boolean
+		readonly rows: readonly ControlRow[]
+	}) => void
 	/** Operator-only timing report. Defaults to on. */
 	readonly timings?: boolean | (() => boolean)
 	/** Receives one timing record after each call, including failures. */
@@ -298,7 +308,7 @@ export interface ComputerUseToolOptions {
 	 * Default true. Off, a model has to ask for one — an extra round trip per
 	 * action, which is what this exists to remove.
 	 */
-	readonly screenshotAfterActions?: boolean
+	readonly screenshotAfterActions?: boolean | (() => boolean)
 	/**
 	 * How the pictures sent to the model are encoded. Default `png`, the lossless picture. `jpeg`
 	 * sends a JPEG at quality 80 when the PNG is over about 150 KB, has no real alpha channel and
@@ -434,6 +444,16 @@ export interface ComputerUseObservation {
 	readonly height: number
 	/** Where a click landed, as fractions of the picture (0 to 1), when the call clicked. */
 	readonly point?: { readonly x: number; readonly y: number }
+}
+
+interface ControlRow {
+	readonly role: string
+	readonly name: string
+	readonly depth: number
+	readonly ref?: string
+	readonly value?: string
+	readonly actions?: readonly string[]
+	readonly disabled?: boolean
 }
 
 /** The longest edge, in pixels, of the picture {@link ComputerUseToolOptions.onObservation} gets. */
@@ -1715,7 +1735,11 @@ function resolveSettings(options: ComputerUseToolOptions): ResolvedSettings {
 	return {
 		limits: () => check(typeof source === 'function' ? source() : source),
 		settleMs: count(options.settleMs, DEFAULT_SETTLE_MS, 0, 'settleMs'),
-		screenshotAfterActions: options.screenshotAfterActions ?? true,
+		get screenshotAfterActions() {
+			return typeof options.screenshotAfterActions === 'function'
+				? options.screenshotAfterActions()
+				: (options.screenshotAfterActions ?? true)
+		},
 		screenshotFormat: () => {
 			const format =
 				typeof options.screenshotFormat === 'function'
@@ -2917,6 +2941,7 @@ export function createComputerUseTool(
 	const uiSnapshot = async (
 		input: Extract<ActionInput, { type: 'ui_snapshot' }>,
 		observedTreeSequence?: number,
+		callId?: string,
 	): Promise<ToolResult> => {
 		let snapshot: UiSnapshot
 		let rootRef: UiRef | undefined
@@ -2945,6 +2970,7 @@ export function createComputerUseTool(
 			throw new StepFailure(errorText(error))
 		}
 		return showUiSnapshot(snapshot, windowId, [], input.root, {
+			...(callId ? { callId } : {}),
 			...(input.full === true ? { full: true } : {}),
 			...(input.query !== undefined || input.role !== undefined
 				? {
@@ -2963,7 +2989,7 @@ export function createComputerUseTool(
 		requestedWindowId: string | undefined,
 		preface: readonly string[] = [],
 		openedRef?: string,
-		mode: { readonly full?: boolean; readonly filter?: string } = {},
+		mode: { readonly full?: boolean; readonly filter?: string; readonly callId?: string } = {},
 	): ToolResult => {
 		uiSnapshots += 1
 		const id = `u${uiSnapshots}`
@@ -2983,7 +3009,10 @@ export function createComputerUseTool(
 		}[] = []
 		let focusedLine: string | undefined
 		let focusedSecretNow = false
-		const visit = (element: UiElement, depth: number): void => {
+		const rows: ControlRow[] | undefined = mode.callId && options.onControlTree ? [] : undefined
+		let incomplete = false
+		const visit = (element: UiElement, depth: number, secretParent = false): void => {
+			const secret = secretParent || (!!rows && isSecretElement(element))
 			total += 1
 			const actionable = element.ref.length > 0
 			const children = element.children ?? []
@@ -3000,6 +3029,19 @@ export function createComputerUseTool(
 					cut = true
 				} else {
 					lines.push(line)
+					if (rows && !secret)
+						rows.push({
+							depth,
+							role: element.role,
+							name: element.name,
+							...(ref ? { ref } : {}),
+							...(element.value !== undefined ? { value: element.value } : {}),
+							...(element.actions ? { actions: [...element.actions] } : {}),
+							...(element.states?.includes('disabled') ? { disabled: true } : {}),
+						})
+					// A closed macOS menu advertises its submenu as hidden on every
+					// read. It is outside the window's visible controls.
+					if (secret || (hidden > 0 && element.role !== 'AXMenuBarItem')) incomplete = true
 					entries.push({
 						hostRef: actionable ? element.ref : undefined,
 						text: line.trim(),
@@ -3019,7 +3061,7 @@ export function createComputerUseTool(
 					}
 				}
 			}
-			for (const child of children) visit(child, silent ? depth : depth + 1)
+			for (const child of children) visit(child, silent ? depth : depth + 1, secret)
 		}
 		visit(snapshot.root, 0)
 		// Refs shown now replace what they name; the rest stay as they were, so a
@@ -3169,6 +3211,21 @@ export function createComputerUseTool(
 					]),
 			...footer,
 		].join('\n')
+		if (rows && mode.callId && windowId && !callSignal?.aborted) {
+			options.onControlTree?.({
+				callId: mode.callId,
+				windowId,
+				rows,
+				...(snapshot.app ? { app: snapshot.app } : {}),
+				truncated:
+					incomplete ||
+					cut ||
+					!!snapshot.truncated ||
+					!!snapshot.outline ||
+					!!snapshot.region ||
+					!!mode.filter,
+			})
+		}
 		return {
 			success: true,
 			output: summaryLine,
@@ -4672,7 +4729,7 @@ export function createComputerUseTool(
 				case 'zoom':
 					return await timeStep(input.type, () => zoom(input))
 				case 'ui_snapshot':
-					return await timeStep(input.type, () => uiSnapshot(input))
+					return await timeStep(input.type, () => uiSnapshot(input, undefined, context.toolUseId))
 				case 'wait_for':
 					return await timeStep(input.type, () => waitFor(input, context))
 				case 'batch':
@@ -4843,6 +4900,18 @@ export function createComputerUseTool(
 				// Only what is already known: acting must not cost the host a call it would not make.
 				const app = appKnown(input)
 				const result = await runAction(input, context)
+				if (
+					input.type === 'list_windows' &&
+					knownWindows.length <= MAX_LISTED_WINDOWS &&
+					result.success &&
+					context.toolUseId &&
+					!context.abortSignal.aborted
+				) {
+					options.onWindowList?.(
+						context.toolUseId,
+						knownWindows.map((w) => ({ ...w, bounds: { ...w.bounds } })),
+					)
+				}
 				if (app && result.success !== false && !appsUsed.has(app) && !isReadOnlyInput(input)) {
 					appsUsed.add(app)
 					result.data = {

@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BrowserWindow, type Display, ipcMain, screen } from 'electron'
 import { brandName } from './brand.js'
+import { readControlNotch } from './control-notch.js'
 import type { DesktopDiagnosticSink } from './diagnostics.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenTaskTop } from './screen-task-placement.js'
@@ -130,6 +131,7 @@ export function createPillSurface(
 			destroy()
 			diagnostics?.record('renderer_load_failed', { operation: 'workingPill' })
 		})
+	let camera: { display: string; read: Promise<boolean>; confirmed?: boolean } | undefined
 	return {
 		show(shown) {
 			if (disposed || window.isDestroyed()) return
@@ -138,10 +140,30 @@ export function createPillSurface(
 			const cursor = screen.getCursorScreenPoint()
 			const display = screen.getDisplayNearestPoint(cursor)
 			const bounds = pillPlacement(display, pillHeight(view))
-			window.setBounds({
-				...bounds,
-				y: screenTaskTop(display, notch(), bounds.y - display.workArea.y),
-			})
+			if (notch() && display.internal && process.platform === 'darwin') {
+				const key = [
+					display.id,
+					display.bounds.x,
+					display.bounds.y,
+					display.bounds.width,
+					display.bounds.height,
+				].join('/')
+				if (camera?.display !== key)
+					camera = { display: key, read: readControlNotch(display).then(Boolean) }
+				const current = camera
+				const place = (confirmed: boolean) =>
+					window.setBounds({
+						...bounds,
+						y: screenTaskTop(display, confirmed, bounds.y - display.workArea.y),
+					})
+				place(current.confirmed === true)
+				if (current.confirmed === undefined)
+					void current.read.then((confirmed) => {
+						current.confirmed = confirmed
+						if (!confirmed || !notch() || last !== view || disposed || window.isDestroyed()) return
+						place(true)
+					})
+			} else window.setBounds(bounds)
 			push()
 		},
 		destroy,

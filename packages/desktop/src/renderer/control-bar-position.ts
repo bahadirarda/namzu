@@ -8,7 +8,7 @@ import type {
 // The close button extends beyond the pill. The notes column and source row are
 // transparent layout containers, so report only their individual cards and controls.
 const surfaces =
-	'.control-pill, .control-close, .control-mark, .control-note, .control-source > *, .mac-helper'
+	'.control-pill, .control-primary, .control-actions, .control-close, .control-mark, .control-note, .control-source > *, .mac-helper'
 
 function corner(value: string, max: number): number {
 	const number = Number.parseFloat(value)

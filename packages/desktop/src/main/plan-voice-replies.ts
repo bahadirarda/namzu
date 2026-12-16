@@ -1,46 +1,11 @@
+import { panelTools } from '@namzu/sdk'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { screenReply } from './screen-replies.js'
 
-// Closed grammar for standalone conversation. Unknown speech keeps the regular
-// task path, including its separate intent, permission and foreground checks.
+// The same guard limits the computer tools in the private task session. A
+// normal question (including one about software) needs no second model.
 export function quickQuestion(text: string): boolean {
-	if (!text.trim() || text.length > 160) return false
-	const words = text
-		.normalize('NFC')
-		.replaceAll('İ', 'i')
-		.toLowerCase()
-		.replace(/[.,?!…]+/gu, ' ')
-		.replace(/([+×÷*/=−-])/gu, ' $1 ')
-		.trim()
-		.split(/\s+/u)
-	const phrase = words.join(' ')
-	if (
-		/^(?:(?:hi|hello|hey|selam|merhaba|günaydın|iyi akşamlar)(?: namzu| kanka| kankacığım)? ?)?(?:nasılsın|beni duyuyor musun|sesim geliyor mu|how are you|can you hear me)?$/u.test(
-			phrase,
-		)
-	)
-		return !!phrase
-	if (/^(?:teşekkürler|teşekkür ederim|sağ ol|thanks|thank you)$/u.test(phrase)) return true
-
-	// Require numbers on both sides. Never match a prefix of a longer request.
-	const math = phrase
-		.replace(/^(?:what is |what's |how much is )/u, '')
-		.replace(
-			/(?: kaç| kaç eder| nedir| equals| =)?(?: sadece sonucu söyle| yalnızca sonucu söyle| just the answer)?$/u,
-			'',
-		)
-	const parts = math.split(' ')
-	const op = parts.findIndex((w) =>
-		/^(?:[+×÷*/−-]|artı|eksi|çarpı|bölü|plus|minus|times|over)$/u.test(w),
-	)
-	const number = (tokens: string[]) =>
-		tokens.length > 0 &&
-		tokens.every((w) =>
-			/^(?:\d+|sıfır|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz|kırk|elli|altmış|yetmiş|seksen|doksan|yüz|bin|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)$/u.test(
-				w,
-			),
-		)
-	return op > 0 && number(parts.slice(0, op)) && number(parts.slice(op + 1))
+	return !!text.trim() && text.length <= 4000 && panelTools(text).length === 0
 }
 
 /** One stream, no utterance IDs. Never associate a late response with a
@@ -73,7 +38,11 @@ export class PlanVoiceReplies {
 	// Called only after the renderer claimed the exact authenticated user text.
 	claim(text: string) {
 		this.display = undefined
-		if (this.phase !== 'offered' || !quickQuestion(text)) {
+		if (!quickQuestion(text)) {
+			this.skip()
+			return false
+		}
+		if (this.phase !== 'offered') {
 			this.retire()
 			return false
 		}
@@ -83,13 +52,16 @@ export class PlanVoiceReplies {
 			this.reply(this.early)
 			return true
 		}
-		this.display = { running: true, step: 'Thinking…' }
-		this.deadline = setTimeout(() => this.retire(), 5000)
+		this.display = { running: true, step: 'Replying…' }
+		this.deadline = setTimeout(() => this.retire(), 9000)
 		this.refresh()
 		return true
 	}
 
 	reply(text: string) {
+		// The host may have answered an access question or handled an action.
+		// An unsolicited assistant message cannot open another turn.
+		if (this.phase === 'idle') return
 		// IPC can take longer than an answer. Wait for the matching dictation
 		// claim before displaying it. A second final makes the pairing ambiguous.
 		if (this.phase === 'offered' && !this.early) {
@@ -122,6 +94,16 @@ export class PlanVoiceReplies {
 			this.display = { running: false, error: 'No clear reply. Please ask again.' }
 			this.refresh()
 		}
+	}
+
+	/** The final user utterance belongs to the local host. Discard any answer
+	 * that arrived before its claim without disabling the next conversation. */
+	skip() {
+		clearTimeout(this.deadline)
+		this.early = undefined
+		this.display = undefined
+		if (this.phase === 'offered') this.phase = 'idle'
+		else if (this.phase === 'waiting') this.phase = 'retired'
 	}
 
 	close() {

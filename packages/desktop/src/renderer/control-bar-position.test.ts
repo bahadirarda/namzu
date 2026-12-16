@@ -1,7 +1,21 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { watchControlBarPosition } from './control-bar-position.js'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('places the two controls flush against a non-interactive black camera strip', () => {
+	const css = readFileSync(new URL('./control-bar.css', import.meta.url), 'utf8')
+	expect(css).toMatch(
+		/\[data-notch="true"\]::before \{[^}]*grid-column: 2[^}]*background: #000[^}]*pointer-events: none/u,
+	)
+	expect(css).toMatch(
+		/\[data-notch="true"\] \.control-primary \{[^}]*grid-column: 1[^}]*justify-self: end/u,
+	)
+	expect(css).toMatch(
+		/\[data-notch="true"\] \.control-actions \{[^}]*grid-column: 3[^}]*justify-self: start/u,
+	)
+})
 
 class Target {
 	focus = vi.fn()
@@ -42,7 +56,7 @@ function surface(
 	}
 }
 
-function setup() {
+function setup(split = false) {
 	const api = { hitRegions: vi.fn(), dragStart: vi.fn(), dragEnd: vi.fn(), pointerHeld: vi.fn() }
 	const pill = surface('.control-pill', 110, 0, 240, 36, '999px')
 	pill.style.borderTopLeftRadius = '0px'
@@ -50,11 +64,13 @@ function setup() {
 	const mark = surface('.control-mark', 200, 0, 56, 56, '0px')
 	const card = surface('.control-note', 20, 31, 100, 70, '10px')
 	const hidden = surface('.mac-helper', 0, 0, 0, 0, '0px')
+	const leftWing = surface('.control-primary', 0, 0, split ? 158 : 0, 38, '0px')
+	const rightWing = surface('.control-actions', 379, 0, split ? 158 : 0, 38, '0px')
 	const notes = {
 		...surface('.control-notes', 14, 36, 432, 100, '0px'),
 		contains: (item: unknown) => item === card,
 		clientHeight: 100,
-		scrollHeight: 140,
+		scrollHeight: split ? 100 : 140,
 		offsetWidth: 432,
 		clientWidth: 426,
 	}
@@ -65,7 +81,10 @@ function setup() {
 		releasePointerCapture: vi.fn(),
 		querySelector: () => notes,
 		querySelectorAll: (selector: string) =>
-			[pill, close, mark, card, hidden, notes].filter((item) => selector.includes(item.name)),
+			(split
+				? [leftWing, rightWing, hidden, notes]
+				: [pill, close, mark, card, hidden, notes]
+			).filter((item) => selector.includes(item.name)),
 	})
 	class Observer {
 		observe() {}
@@ -82,7 +101,7 @@ function setup() {
 	vi.stubGlobal('cancelAnimationFrame', vi.fn())
 	vi.stubGlobal('window', new EventTarget())
 	vi.stubGlobal('document', new EventTarget())
-	vi.stubGlobal('innerWidth', 460)
+	vi.stubGlobal('innerWidth', split ? 537 : 460)
 	vi.stubGlobal('innerHeight', 180)
 	vi.stubGlobal('getComputedStyle', (item: typeof pill) => item.style)
 	const stop = watchControlBarPosition(bar as unknown as HTMLElement, api)
@@ -99,6 +118,16 @@ function setup() {
 	}
 	return { bar, api, stop, pointer, card, close, flush: () => frame() }
 }
+
+it('leaves the physical notch gap out of the reported hit regions', () => {
+	const { api, stop } = setup(true)
+	const regions = api.hitRegions.mock.calls[0]?.[0] as { x: number; y: number; width: number }[]
+	expect(regions.filter((region) => region.y < 38)).toEqual([
+		{ x: 0, y: 0, width: 158, height: 38, radius: 0 },
+		{ x: 379, y: 0, width: 158, height: 38, radius: 0 },
+	])
+	stop()
+})
 
 it('reports only painted surfaces, with a square dock edge and clipped, scrollable notes', () => {
 	const { api, bar, card, flush, stop } = setup()

@@ -34,6 +34,18 @@
 	box-shadow: inset 0 1px rgb(255 255 255 / 12%), inset 0 0 0 1px rgb(255 255 255 / 7%),
 		var(--shadow-2);
 }
+.control-primary {
+	display: flex;
+	align-items: center;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.control-actions {
+	display: flex;
+	align-items: center;
+	flex: none;
+	gap: 8px;
+}
 
 .control-pill textarea,
 .control-status {
@@ -206,17 +218,91 @@
 .control-pill textarea:placeholder-shown {
 	font-weight: 600;
 }
-.control-bar[data-docked="true"] {
-	padding-top: 0;
+/* The native housing has curved corners. Extend the black surface across
+   that gap without making the camera strip an input target. */
+.control-bar[data-notch="true"] {
+	display: grid;
+	position: relative;
+	grid-template-columns: minmax(0, 1fr) var(--notch-width) minmax(0, 1fr);
+	grid-template-rows: var(--notch-height) auto;
+	align-items: start;
+	padding: 0 0 16px;
 }
-.control-bar[data-docked="true"] .control-pill {
-	border-top-left-radius: 0;
-	border-top-right-radius: 0;
-	background: #111;
+.control-bar[data-notch="true"]::before {
+	content: "";
+	grid-column: 2;
+	grid-row: 1;
+	height: var(--notch-height);
+	margin-inline: -1px;
+	background: #000;
+	pointer-events: none;
 }
-.control-bar[data-docked="true"] .control-close {
-	top: 0;
-	left: -14px;
+.control-bar[data-notch="true"] .control-pill {
+	display: contents;
+}
+.control-bar[data-notch="true"] .control-primary,
+.control-bar[data-notch="true"] .control-actions {
+	box-sizing: border-box;
+	height: var(--notch-height);
+	min-width: 0;
+	background: #000;
+}
+.control-bar[data-notch="true"] .control-primary {
+	grid-column: 1;
+	grid-row: 1;
+	justify-self: end;
+	width: fit-content;
+	max-width: 100%;
+	gap: 5px;
+	padding: 0 8px 0 10px;
+	border-radius: 0 0 0 var(--radius-panel);
+}
+.control-bar[data-notch="true"] .control-actions {
+	grid-column: 3;
+	grid-row: 1;
+	position: relative;
+	justify-self: start;
+	width: fit-content;
+	padding: 0 10px 0 6px;
+	gap: 4px;
+	border-radius: 0 0 var(--radius-panel) 0;
+}
+.control-bar[data-notch="true"] .control-primary .control-mark {
+	position: static;
+	width: 22px;
+	height: 22px;
+	margin: 0;
+}
+.control-bar[data-notch="true"] .control-primary textarea {
+	max-width: 140px;
+	min-width: 122px;
+	max-height: calc(var(--notch-height) - 8px);
+	overflow-y: auto;
+}
+.control-bar[data-notch="true"] .control-status {
+	overflow: hidden;
+}
+.control-bar[data-notch="true"] .control-full-access {
+	position: static;
+	width: 18px;
+	height: 18px;
+	background: transparent;
+}
+.control-bar[data-notch="true"] .control-close {
+	position: absolute;
+	top: calc(var(--notch-height) / 2);
+	left: auto;
+	right: -18px;
+	transform: translateY(-50%);
+}
+.control-bar[data-notch="true"][data-busy="true"] .control-close {
+	display: grid;
+}
+.control-bar[data-notch="true"] .control-notes {
+	grid-column: 1 / -1;
+	grid-row: 2;
+	width: min(100%, 460px);
+	justify-self: center;
 }
 .control-mark {
 	width: 56px;
@@ -234,7 +320,7 @@
 	color: var(--warning-foreground);
 }
 /* The running pill fits its contents. Badge the mark so Stop stays in place. */
-.control-bar[data-busy="true"] .control-full-access {
+.control-bar:not([data-notch="true"])[data-busy="true"] .control-full-access {
 	position: absolute;
 	top: -18px;
 	left: calc(50% + 10px);

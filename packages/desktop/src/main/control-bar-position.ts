@@ -1,7 +1,7 @@
 import type { BrowserWindow, Display, Point, Rectangle, Screen } from 'electron'
-import { screenTaskTop } from './screen-task-placement.js'
 
 const WIDTH = 460
+const WING = 158
 const HEIGHT_MIN = 54
 const HEIGHT_MAX = 470
 const INSET = 6
@@ -22,6 +22,7 @@ type PositionScreen = Pick<
 
 interface PositionOptions {
 	notch(): boolean
+	readNotch?(display: Display): Promise<{ x: number; width: number; height: number } | undefined>
 	reducedMotion?(): boolean
 	changed?(): void
 	interactive?: boolean
@@ -99,6 +100,8 @@ export class ControlBarPosition {
 	private ignoring = false
 	private timer?: ReturnType<typeof setInterval>
 	private isDocked = false
+	private measurement?: { key: string; gap?: { x: number; width: number; height: number } }
+	private gap?: { width: number; height: number }
 
 	constructor(
 		private readonly window: PositionWindow,
@@ -108,6 +111,38 @@ export class ControlBarPosition {
 
 	get docked(): boolean {
 		return this.isDocked
+	}
+
+	get notch() {
+		return this.gap
+	}
+
+	private camera(display: Display) {
+		const { readNotch } = this.options
+		if (!readNotch || !this.options.notch() || !display.internal) {
+			this.measurement = undefined
+			return
+		}
+		const { x, y, width, height } = display.bounds
+		const key = [display.id, x, y, width, height, display.scaleFactor, display.workArea.y].join('/')
+		if (this.measurement?.key === key) return this.measurement.gap
+		const measurement: NonNullable<typeof this.measurement> = { key }
+		this.measurement = measurement
+		void readNotch(display)
+			.then((gap) => {
+				if (
+					!gap ||
+					this.measurement !== measurement ||
+					this.window.isDestroyed() ||
+					!this.options.notch() ||
+					gap.x - WING < x ||
+					gap.x + gap.width + WING > x + width
+				)
+					return
+				measurement.gap = gap
+				this.place(this.height)
+			})
+			.catch(() => undefined)
 	}
 
 	place(height: number): void {
@@ -144,6 +179,7 @@ export class ControlBarPosition {
 	}
 
 	close(): void {
+		this.measurement = undefined
 		this.hide()
 		this.regions = []
 	}
@@ -193,18 +229,23 @@ export class ControlBarPosition {
 		this.updateMouse(cursor)
 	}
 
-	private top(display: Display): number {
-		return screenTaskTop(display, this.options.notch(), INSET)
-	}
-
 	private destination(display: Display, anchor: Anchor): Rectangle {
+		const gap = this.camera(display)
+		if (gap)
+			return {
+				x: gap.x - WING,
+				y: display.bounds.y,
+				width: gap.width + 2 * WING,
+				height: this.height,
+			}
 		const area = display.workArea
 		const width = Math.min(WIDTH, area.width)
-		const top = this.top(display)
+		const top = area.y + INSET
 		const y = clamp(top, area.y, area.y + area.height - 1)
 		const height = Math.min(this.height, area.y + area.height - y)
-		const fraction = top === area.y ? 0.5 : anchor === 'left' ? 0 : anchor === 'right' ? 1 : 0.5
-		return { x: area.x + Math.round((area.width - width) * fraction), y, width, height }
+		const fraction = anchor === 'left' ? 0 : anchor === 'right' ? 1 : 0.5
+		const x = area.x + Math.round((area.width - width) * fraction)
+		return { x, y, width, height }
 	}
 
 	private apply(display: Display, bounds: Rectangle): void {
@@ -217,9 +258,22 @@ export class ControlBarPosition {
 			current.height !== bounds.height
 		)
 			this.window.setBounds(bounds)
-		const docked = this.top(display) === display.workArea.y
-		if (this.isDocked !== docked) {
+		const gap = this.measurement?.gap
+		// The camera strip is outside the ordinary workspace. Some window managers
+		// constrain even a floating window to the menu bar's lower edge.
+		if (gap && this.window.getBounds().y !== display.bounds.y) {
+			if (this.measurement) this.measurement.gap = undefined
+			this.apply(display, this.destination(display, this.anchor))
+			return
+		}
+		const docked = !!gap
+		if (
+			this.isDocked !== docked ||
+			this.gap?.width !== gap?.width ||
+			this.gap?.height !== gap?.height
+		) {
 			this.isDocked = docked
+			this.gap = gap ? { width: gap.width, height: gap.height } : undefined
 			this.options.changed?.()
 		}
 	}
@@ -234,7 +288,7 @@ export class ControlBarPosition {
 		const display = this.screen.getDisplayNearestPoint(cursor)
 		const bounds = this.destination(display, 'center')
 		const area = display.workArea
-		if (this.top(display) !== area.y) {
+		if (!this.measurement?.gap) {
 			bounds.x = clamp(drag.origin.x + dx, area.x, area.x + area.width - bounds.width)
 			bounds.y = clamp(drag.origin.y + dy, area.y, area.y + area.height - bounds.height)
 		}

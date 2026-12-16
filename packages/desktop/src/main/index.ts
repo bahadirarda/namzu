@@ -2914,6 +2914,7 @@ function register(): void {
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		notch: () => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		accepted: () => settingsStore.get().voiceInputAccepted,
+		computerAllowed: (projectId) => projectAccess.computerAllowed(projectId),
 	})
 	working.bar = control
 	handleWindow('openControlBar', ({ window, id }, projectId: unknown, source: unknown) => {

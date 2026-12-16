@@ -281,6 +281,7 @@ export {
 	screenshotLimitsForModel,
 	screenshotTargetSize,
 } from './tools/builtins/computer-use.js'
+export { panelTools } from './tools/builtins/panel-intent.js'
 // The browser contract: the two tools over a host a separate package
 // provides, and the canonicalisers a host and a site-rule compiler must share
 // with the tools so every party reads one spelling of an address.

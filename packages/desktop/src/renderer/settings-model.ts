@@ -167,8 +167,14 @@ export interface DrawnFacts {
  */
 export const DESKTOP_ASKS_QUESTIONS = true
 
+export function supportsCameraNotch(os: OsState | null | undefined): boolean {
+	return os?.platform === 'darwin'
+}
+
 export function entryIsDrawn(id: string, facts: DrawnFacts): boolean {
 	switch (id) {
+		case 'screen-task-notch':
+			return supportsCameraNotch(facts.os)
 		case 'notify-question':
 			return DESKTOP_ASKS_QUESTIONS
 		// Windows only: elsewhere the shell is the person's login shell and nothing is read.

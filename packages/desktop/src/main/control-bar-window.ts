@@ -18,8 +18,10 @@ import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.j
 import type { DesktopEvent } from '../shared/protocol.js'
 import { ControlBarPosition } from './control-bar-position.js'
 import { ControlBarVoice } from './control-bar-voice.js'
+import { isControlCapabilityQuestion, resolveControlCapability } from './control-capability.js'
 import { controlDrawing } from './control-drawing.js'
 import { ControlInk } from './control-ink.js'
+import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
 import { ControlSession } from './control-session.js'
 import type { LocalListeningService } from './local-listening.js'
@@ -27,7 +29,7 @@ import type { MacHelperSetup } from './mac-helper-setup.js'
 import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
 import type { Operator } from './operator.js'
 import { PlanVoiceInput } from './plan-voice-input.js'
-import { PlanVoiceReplies } from './plan-voice-replies.js'
+import { PlanVoiceReplies, quickQuestion } from './plan-voice-replies.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
@@ -44,6 +46,7 @@ interface ControlOptions {
 	helper?: MacHelperSetup
 	listening: LocalListeningService
 	accepted(): boolean
+	computerAllowed(projectId: string): boolean
 	continuous(): boolean
 	fullAccess?(): boolean
 	notch(): boolean
@@ -51,7 +54,7 @@ interface ControlOptions {
 
 /** Keep coordinates in the detailed activity trail, outside the compact title. */
 export function activityTitle(view: PillView): string {
-	if (view.waiting) return 'Thinking…'
+	if (view.waiting) return 'Working…'
 	if (/^Double-click\b/.test(view.step)) return 'Double-clicking'
 	if (/^Triple-click\b/.test(view.step)) return 'Triple-clicking'
 	if (/^Click\b/.test(view.step)) return 'Clicking'
@@ -169,11 +172,31 @@ export class ControlBar {
 				text.length <= 4000 &&
 				!p.session.state.running
 			) {
+				if (isControlCapabilityQuestion(text)) {
+					p.plan?.replies.skip()
+					this.clearPresentation(p)
+					this.ink.clear()
+					return p.session.showReply(() =>
+						resolveControlCapability(
+							text,
+							() => options.computerAllowed(p.projectId),
+							async () => {
+								const status = await options.helper?.permissions()
+								return status?.status === 'ready' ? status : undefined
+							},
+						),
+					)
+				}
 				const marks = controlDrawing(text)
 				this.clearPresentation(p)
 				this.ink.clear()
-				if (dictation !== undefined && p.plan?.connected && p.plan.replies.claim(text)) return
-				p.plan?.replies.close()
+				if (!marks && dictation !== undefined && p.plan?.connected && quickQuestion(text)) {
+					if (p.plan.replies.claim(text)) return
+					throw new ExpectedHostAnswer(
+						'Voice replies paused. Restart the microphone and ask again.',
+					)
+				}
+				p.plan?.replies.skip()
 				if (marks) {
 					this.showState(p, p.session.state)
 					if (marks.length) this.ink.show(screen.getDisplayMatching(p.window.getBounds()), marks)
@@ -362,6 +385,7 @@ export class ControlBar {
 			continuous: this.options.continuous(),
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,
+			...(p.position.notch ? { notch: p.position.notch } : {}),
 			...(status
 				? {
 						step: activityTitle(status),
@@ -493,6 +517,7 @@ export class ControlBar {
 			show: false,
 			frame: false,
 			transparent: true,
+			enableLargerThanScreen: process.platform === 'darwin',
 			resizable: false,
 			movable: false,
 			fullscreenable: false,
@@ -548,6 +573,7 @@ export class ControlBar {
 			dictation: new DictationGate(),
 			position: new ControlBarPosition(win, screen, {
 				notch: this.options.notch,
+				readNotch: readControlNotch,
 				interactive: process.platform === 'darwin',
 				reducedMotion: () => systemPreferences.getAnimationSettings().prefersReducedMotion,
 				changed: () => this.showState(panel, task.state),

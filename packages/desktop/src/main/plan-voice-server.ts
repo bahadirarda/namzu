@@ -21,7 +21,7 @@ function transcriptionPrompt(value: unknown, canReply: boolean) {
 				? 'Expect conversational Turkish (Türkçe, tr-TR), including informal speech and English app names. Use Turkish Latin letters ç, ğ, ı, İ, ö, ş, ü for Turkish. Preserve names and numbers. If the speaker clearly switches languages, follow them.'
 				: `Expect ${planLanguages[language]}. Follow the language actually spoken, including when it changes.`
 	const behavior = canReply
-		? 'You are a voice input. Transcribe the user verbatim without translating. For a simple spoken question or greeting unrelated to the computer, you may answer directly in at most one short plain-text sentence in the language spoken. Do not use tools, delegate, perform actions, or claim to have performed actions. For any request involving the computer, screen, or an app, remain silent so the application can handle the transcript. Keep silence silent.'
+		? 'Transcribe the user verbatim without translating. Answer spoken conversation and questions directly in the language spoken, including questions about software. Use a single natural plain-text sentence under 140 characters. When the user explicitly asks to inspect or operate a device, draw an annotation, or check device permissions, the host handles that utterance separately. Do not claim or deny device access, narrate an action, use tools or delegate. Ask for a target if unclear. Keep silence silent.'
 		: 'You are a dictation input. Transcribe speech verbatim. Do not translate, answer, delegate, act or use tools. Keep silence silent.'
 	return `${hint} ${behavior}`
 }
@@ -199,7 +199,7 @@ export class PlanVoiceServer {
 					approvalPolicy: 'untrusted',
 					dynamicTools: [],
 					baseInstructions: this.host.reply
-						? 'Transcribe the user verbatim. You may answer a simple greeting or question unrelated to the computer in at most one short plain-text sentence, in the language spoken. Do not use tools, delegate, perform actions, or claim actions. Stay silent for requests involving the computer, screen, or an app so the application can handle them.'
+						? transcriptionPrompt(language, true)
 						: 'Transcribe speech only. Do not act, delegate, run commands or use tools.',
 					config: { 'tools.shell': false, web_search: 'disabled' },
 				}),

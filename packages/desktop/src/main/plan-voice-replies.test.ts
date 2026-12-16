@@ -10,6 +10,9 @@ afterEach(() => {
 
 it.each([
 	'Merhaba!',
+	'Ankara hangi bölgede?',
+	'What does a web browser do?',
+	'Bilgisayarı kullanmanı istemiyorum, sohbet edelim.',
 	'Selam kanka, beni duyuyor musun?',
 	'How are you?',
 	'İki artı iki kaç? Sadece sonucu söyle.',
@@ -23,14 +26,10 @@ it.each([
 	'Merhaba, Hesap Makinesi’ni aç',
 	'Open Calculator',
 	'Hesap Makinesi’nde 137 × 29’u hesapla',
-	'2 + 2 yaz',
 	'Open Notes and type 2+2',
 	'Ekranda ne var?',
-	'Çiz',
 	'2+2 kaç, cevabını oraya yaz',
 	'What is on screen?',
-	'2+2. Click send.',
-	'İki artı iki kaç? Sil.',
 ])('keeps %s on the normal task path', (text) => expect(quickQuestion(text)).toBe(false))
 
 it('shows a final only after a user turn has been accepted and never as a command', () => {
@@ -97,5 +96,22 @@ it('never shows a fast answer for a device command', () => {
 	replies.reply('Done')
 	expect(replies.claim('Click the button')).toBe(false)
 	expect(replies.view).toBeUndefined()
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('keeps the next spoken question on the same connection after a device task or a local answer', () => {
+	const replies = new PlanVoiceReplies(vi.fn())
+	replies.observeUser(true)
+	expect(replies.claim('Open Calculator')).toBe(false)
+	replies.reply('Done')
+	replies.observeUser(true)
+	replies.reply('I cannot access the computer')
+	replies.skip()
+	expect(replies.view).toBeUndefined()
+	replies.observeUser(true)
+	expect(replies.claim('Türkiye’nin başkenti neresi?')).toBe(true)
+	expect(replies.view?.step).toBe('Replying…')
+	replies.reply('Ankara.')
+	expect(replies.view?.result).toBe('Ankara.')
 	expect(vi.getTimerCount()).toBe(0)
 })

@@ -127,6 +127,7 @@ import {
 	platformText,
 	projectTrustText,
 	searchSettings,
+	supportsCameraNotch,
 	updateStatusView,
 	visibleNavGroups,
 } from './settings-model.js'
@@ -672,7 +673,7 @@ function SectionRows(props: SectionProps) {
 			return rows([
 				{
 					heading: 'Computer Use bar',
-					after: <ScreenTaskRows settings={props.settings} />,
+					after: <ScreenTaskRows settings={props.settings} os={props.os} />,
 				},
 				{
 					heading: 'App permissions',
@@ -1061,7 +1062,10 @@ function optionalCatalogueHelp(entry: CatalogueEntry): boolean {
 	)
 }
 
-function ScreenTaskRows({ settings }: { settings: DesktopSettingsControls }) {
+export function ScreenTaskRows({
+	settings,
+	os,
+}: { settings: DesktopSettingsControls; os?: OsState | null }) {
 	const toggles = [
 		['screen-task-replies', 'screenTaskReplies'],
 		['screen-task-notch', 'screenTaskNotch'],
@@ -1083,18 +1087,20 @@ function ScreenTaskRows({ settings }: { settings: DesktopSettingsControls }) {
 					onCancel={settings.dismiss}
 				/>
 			)}
-			{toggles.map(([id, key]) => (
-				<CatalogueRow key={id} id={id}>
-					<AppSwitch
-						settings={settings}
-						settingKey={key}
-						label={labelOf(id)}
-						checked={settings.settings?.[key] ?? Boolean(catalogueEntry(id).default)}
-						disabled={!settings.settings}
-						onChange={(value) => void settings.change({ [key]: value })}
-					/>
-				</CatalogueRow>
-			))}
+			{toggles
+				.filter(([id]) => id !== 'screen-task-notch' || supportsCameraNotch(os))
+				.map(([id, key]) => (
+					<CatalogueRow key={id} id={id}>
+						<AppSwitch
+							settings={settings}
+							settingKey={key}
+							label={labelOf(id)}
+							checked={settings.settings?.[key] ?? Boolean(catalogueEntry(id).default)}
+							disabled={!settings.settings}
+							onChange={(value) => void settings.change({ [key]: value })}
+						/>
+					</CatalogueRow>
+				))}
 		</>
 	)
 }

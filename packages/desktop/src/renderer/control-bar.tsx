@@ -1,5 +1,5 @@
 import { MicOff } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
@@ -293,6 +293,46 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		issue && issue.message !== taskError && !(issue.sendFailed && taskError) ? issue : undefined
 	const working =
 		!!state?.running && !state.paused && !state.approval && !state.error && !state.result && !issue
+	const notch = state?.notch
+	const notchStyle = notch
+		? ({
+				'--notch-width': `${notch.width}px`,
+				'--notch-height': `${notch.height}px`,
+			} as CSSProperties)
+		: undefined
+
+	const mark = busy && (
+		<svg className="control-mark" data-working={working} viewBox="0 0 64 64" aria-hidden="true">
+			<defs>
+				<radialGradient id="bar-color" cx="40%" cy="24%" r="79%">
+					<stop stopColor="#b3f6ff" />
+					<stop offset=".47" stopColor="#62bcf5" />
+					<stop offset=".83" stopColor="#396de1" />
+					<stop offset="1" stopColor="#92d7ff" />
+				</radialGradient>
+				<linearGradient id="bar-edge" x2=".2" y2="1">
+					<stop stopColor="#effcff" />
+					<stop offset=".55" stopColor="#66a1df" />
+					<stop offset="1" stopColor="#acdfff" />
+				</linearGradient>
+			</defs>
+			<path
+				className="control-mark-shape"
+				d="M32 3 C38 3 42 6 45 11 C54 10 59 17 57 25 C56 28 56 30 58 34 C61 43 55 51 46 52 C42 59 38 61 32 61 C26 61 22 59 18 52 C9 51 3 43 6 34 C8 30 8 28 7 25 C5 17 10 10 19 11 C22 6 26 3 32 3 Z"
+				fill="url(#bar-color)"
+				stroke="url(#bar-edge)"
+				strokeWidth="1.5"
+			/>
+			<path
+				d="M23 42 V22 L41 42 V22"
+				fill="none"
+				stroke="#133f68"
+				strokeWidth="5"
+				strokeLinecap="round"
+				strokeLinejoin="round"
+			/>
+		</svg>
+	)
 
 	return (
 		<main
@@ -300,132 +340,109 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			className="control-bar"
 			data-busy={busy}
 			data-docked={state?.docked === true}
+			data-notch={notch ? 'true' : undefined}
+			style={notchStyle}
 			aria-label="Computer Use"
 		>
-			{busy && (
-				<svg className="control-mark" data-working={working} viewBox="0 0 64 64" aria-hidden="true">
-					<defs>
-						<radialGradient id="bar-color" cx="40%" cy="24%" r="79%">
-							<stop stopColor="#b3f6ff" />
-							<stop offset=".47" stopColor="#62bcf5" />
-							<stop offset=".83" stopColor="#396de1" />
-							<stop offset="1" stopColor="#92d7ff" />
-						</radialGradient>
-						<linearGradient id="bar-edge" x2=".2" y2="1">
-							<stop stopColor="#effcff" />
-							<stop offset=".55" stopColor="#66a1df" />
-							<stop offset="1" stopColor="#acdfff" />
-						</linearGradient>
-					</defs>
-					<path
-						className="control-mark-shape"
-						d="M32 3 C38 3 42 6 45 11 C54 10 59 17 57 25 C56 28 56 30 58 34 C61 43 55 51 46 52 C42 59 38 61 32 61 C26 61 22 59 18 52 C9 51 3 43 6 34 C8 30 8 28 7 25 C5 17 10 10 19 11 C22 6 26 3 32 3 Z"
-						fill="url(#bar-color)"
-						stroke="url(#bar-edge)"
-						strokeWidth="1.5"
-					/>
-					<path
-						d="M23 42 V22 L41 42 V22"
-						fill="none"
-						stroke="#133f68"
-						strokeWidth="5"
-						strokeLinecap="round"
-						strokeLinejoin="round"
-					/>
-				</svg>
-			)}
+			{!notch && mark}
 			<div className="control-pill">
-				<button
-					type="button"
-					aria-label="Close Computer Use"
-					title="Close Computer Use"
-					className="control-close"
-					onClick={() => {
-						voice.cancel()
-						api.close()
-					}}
-				>
-					<XIcon className="size-4" aria-hidden="true" />
-				</button>
-				{status && (
-					<output
-						className="control-status"
-						data-listening={!busy && !sending && voice.phase === 'listening'}
-						data-working={working}
-					>
-						<span>
-							{busy && state?.app ? `${state.app} · ` : ''}
-							{status}
-						</span>
-					</output>
-				)}
-				<textarea
-					ref={input}
-					rows={1}
-					hidden={!!status}
-					disabled={!canType}
-					aria-label="Control computer"
-					placeholder="Control computer"
-					maxLength={limit}
-					value={draft}
-					onChange={(event) => {
-						const value = event.target.value
-						if (!!value.trim() !== !!draft.trim()) api.draftPresence(!!value.trim())
-						setDraft(value)
-						setIssue(undefined)
-					}}
-					onKeyDown={(event) => {
-						if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
-						event.preventDefault()
-						if (canSend) void send(draft)
-					}}
-				/>
-				{state?.fullAccess === true && (
-					<span
-						className="control-full-access"
-						role="img"
-						aria-label="Full access is on"
-						title="Full access is on"
-					>
-						<TriangleAlertIcon width={14} height={14} />
-					</span>
-				)}
-				{busy && continuous && microphone}
-				{busy ? (
+				<div className="control-primary">
+					{notch && mark}
+					{status && (
+						<output
+							className="control-status"
+							title={notch ? [state?.app, status].filter(Boolean).join(' · ') : undefined}
+							data-listening={!busy && !sending && voice.phase === 'listening'}
+							data-working={working}
+						>
+							<span>
+								{busy && state?.app ? `${state.app} · ` : ''}
+								{status}
+							</span>
+						</output>
+					)}
+					<textarea
+						ref={input}
+						rows={1}
+						hidden={!!status}
+						disabled={!canType}
+						aria-label="Control computer"
+						placeholder="Control computer"
+						maxLength={limit}
+						value={draft}
+						onChange={(event) => {
+							const value = event.target.value
+							if (!!value.trim() !== !!draft.trim()) api.draftPresence(!!value.trim())
+							setDraft(value)
+							setIssue(undefined)
+						}}
+						onKeyDown={(event) => {
+							if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+							event.preventDefault()
+							if (canSend) void send(draft)
+						}}
+					/>
+				</div>
+				<div className="control-actions">
 					<button
 						type="button"
-						className="control-action control-stop"
-						aria-label="Stop task"
-						title="Stop task"
+						aria-label="Close Computer Use"
+						title="Close Computer Use"
+						className="control-close"
 						onClick={() => {
 							voice.cancel()
-							api.stop()
+							api.close()
 						}}
 					>
-						<span className="control-square" aria-hidden="true" />
+						<XIcon className="size-4" aria-hidden="true" />
 					</button>
-				) : canSend ? (
-					<button
-						type="button"
-						aria-label="Send request"
-						title="Send request"
-						className="control-action control-send"
-						onClick={() => void send(draft)}
-					>
-						<ArrowUpIcon className="size-4" aria-hidden="true" />
-					</button>
-				) : (
-					microphone
-				)}
+					{state?.fullAccess === true && (
+						<span
+							className="control-full-access"
+							role="img"
+							aria-label="Full access is on"
+							title="Full access is on"
+						>
+							<TriangleAlertIcon width={14} height={14} />
+						</span>
+					)}
+					{busy && continuous && microphone}
+					{busy ? (
+						<button
+							type="button"
+							className="control-action control-stop"
+							aria-label="Stop task"
+							title="Stop task"
+							onClick={() => {
+								voice.cancel()
+								api.stop()
+							}}
+						>
+							<span className="control-square" aria-hidden="true" />
+						</button>
+					) : canSend ? (
+						<button
+							type="button"
+							aria-label="Send request"
+							title="Send request"
+							className="control-action control-send"
+							onClick={() => void send(draft)}
+						>
+							<ArrowUpIcon className="size-4" aria-hidden="true" />
+						</button>
+					) : (
+						microphone
+					)}
+				</div>
 			</div>
 			<div className="control-notes" aria-live="polite">
 				{chooseVoice && (
 					<section className="control-note" aria-label="Voice input source">
 						<h2>Choose voice input</h2>
 						<p>
-							Subscription sends audio to ChatGPT Realtime through Codex and can answer short
-							questions directly. On this device uses a downloaded speech model. Computer tasks go
-							to your task model after a pause.
+							Subscription sends audio to ChatGPT Realtime through Codex and can answer questions
+							directly. On this device uses a downloaded speech model. After a pause, Namzu can act
+							on a request or send it to the selected task model.
 						</p>
 						<div className="control-choices">
 							<button type="button" onClick={() => setChooseVoice(false)}>

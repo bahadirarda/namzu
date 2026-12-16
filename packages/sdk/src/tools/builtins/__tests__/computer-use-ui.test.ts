@@ -1,5 +1,5 @@
 import { encode } from 'fast-png'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
 	ComputerUseAction,
 	ComputerUseCapabilities,
@@ -179,6 +179,87 @@ async function run(
 ): Promise<ToolResult> {
 	return tool.execute(tool.inputSchema.parse(input), context())
 }
+
+it('pairs explicit reads with the originating call, exposing scoped refs and omitting protected subtrees', async () => {
+	const { host, actions } = makeUiHost({
+		snapshot: () => ({
+			windowId: '42',
+			app: 'Calculator',
+			root: {
+				ref: '',
+				role: 'Window',
+				name: 'Calculator',
+				children: [
+					{ role: 'Button', ref: 'host-ref', name: '9', actions: ['invoke'] },
+					{
+						role: 'Edit',
+						ref: 'sensitive',
+						name: 'Password',
+						value: 'hidden',
+						children: [{ role: 'Text', ref: '', name: 'secret' }],
+					},
+				],
+			},
+		}),
+	})
+	const onWindowList = vi.fn()
+	const onControlTree = vi.fn()
+	const tool = createComputerUseTool(host, {
+		onWindowList,
+		onControlTree,
+		screenshotAfterActions: () => false,
+	})
+	const call = (input: unknown, toolUseId: string) =>
+		tool.execute(tool.inputSchema.parse(input), { ...context(), toolUseId })
+	await call({ type: 'list_windows' }, 'w')
+	expect(onWindowList).toHaveBeenCalledWith('w', [])
+	await call({ type: 'ui_snapshot', window_id: '42' }, 't')
+	expect(onControlTree).toHaveBeenCalledWith({
+		callId: 't',
+		windowId: '42',
+		app: 'Calculator',
+		truncated: true,
+		rows: [
+			{ role: 'Window', name: 'Calculator', depth: 0 },
+			{ role: 'Button', ref: 'e1', name: '9', actions: ['invoke'], depth: 1 },
+		],
+	})
+	await call({ type: 'focus_window', window_id: '42' }, 'f')
+	expect(onWindowList).toHaveBeenCalledTimes(1)
+	expect(onControlTree).toHaveBeenCalledTimes(1)
+	expect(actions).toEqual([])
+})
+
+it('distinguishes closed menu subtrees from missing window controls', async () => {
+	const onControlTree = vi.fn()
+	const { host } = makeUiHost({
+		snapshot: (generation) => ({
+			windowId: '42',
+			app: 'Calculator',
+			root: {
+				ref: '',
+				role: 'Window',
+				name: 'Calculator',
+				children: [
+					{
+						ref: 'file',
+						role: generation === 1 ? 'AXMenuBarItem' : 'AXGroup',
+						name: 'File',
+						hiddenChildren: 1,
+					},
+				],
+			},
+		}),
+	})
+	const tool = createComputerUseTool(host, { onControlTree })
+	for (const expected of [false, true]) {
+		await tool.execute(
+			tool.inputSchema.parse({ type: 'ui_snapshot', window_id: '42', full: true }),
+			{ ...context(), toolUseId: 'r' },
+		)
+		expect(onControlTree).toHaveBeenLastCalledWith(expect.objectContaining({ truncated: expected }))
+	}
+})
 
 function text(result: ToolResult): string {
 	const content = Array.isArray(result.content) ? result.content : []

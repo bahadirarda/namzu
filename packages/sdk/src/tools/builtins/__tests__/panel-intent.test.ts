@@ -2,6 +2,8 @@ import { expect, it } from 'vitest'
 import { panelTools } from '../panel-intent.js'
 it.each([
 	'Selam kankacığım nasılsın?',
+	'What does a web browser do?',
+	'What is a computer?',
 	'Beni duyuyor musun?',
 	'Bilgisayarımı kullan demedim.',
 	'2+2 kaç?',
@@ -21,6 +23,7 @@ it.each([
 	'Bir selam mesajı yazar mısın?',
 	'Buraya hiçbir şey yazma.',
 	'Fareyi nasıl hareket ettiririm?',
+	'Bilgisayarı kullanabiliyor musn?',
 	'Bu sohbette sadece konuşalım.',
 	'Do not type anything in the input.',
 	'Buraya yaz demedim',
