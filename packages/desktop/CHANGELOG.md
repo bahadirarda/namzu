@@ -1,5 +1,12 @@
 # @namzu/desktop
 
+## 0.8.104
+
+### Patch Changes
+
+- 77bba67: The Decision model section lists "OpenAI (your API key)" among the services you can connect through an API. The model and key are optional: a key Namzu already holds for OpenAI is reused.
+- 77bba67: Settings, Models, Decision model gains "Through your subscription", listing the subscriptions you are signed in with (the ChatGPT plan), and the computer-use offer asks "Use your ChatGPT plan for quick decisions?" when one is signed in, with no machine check. Both appear only when the engine declares it. Using the plan is tested first and saved only when it answers, and Settings shows a pause for the conversation in front.
+
 ## 0.8.103
 
 ### Patch Changes
