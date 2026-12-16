@@ -107,6 +107,13 @@ export const ALLOWED = [
 	},
 	{
 		source: "main",
+		files: ["decision-subscription.test.mjs"],
+		pattern: /Error occurred in handler for 'namzu:changeDecisionModel': Error: Your ChatGPT plan did not answer: The decision call failed\. Nothing was saved\./,
+		reason:
+			"The flow presses Use on a plan whose host the e2e world blocks (nothing outside this computer is reachable). The engine tests the plan before saving, refuses with this plain sentence and saves nothing, which is the behaviour under test; the page shows it as its own error.",
+	},
+	{
+		source: "main",
 		files: ["ux-pal-computer-row.test.mjs", "ux-pal-computer-setup-recovery.test.mjs"],
 		pattern: /Error occurred in handler for 'namzu:palScreen': Error: The e2e guest has no display\./,
 		reason:

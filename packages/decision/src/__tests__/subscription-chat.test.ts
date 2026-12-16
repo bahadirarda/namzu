@@ -65,7 +65,7 @@ describe('SubscriptionChatDecisionModel', () => {
 			reply({
 				q1: { answer: 'yes', confidence: 'high' },
 				q2: { choice: 'B', confidence: 'high' },
-				q3: { level: 2, confidence: 'medium' },
+				q3: { level: 'C', confidence: 'medium' },
 			}),
 		)
 		const [a, b, c] = await Promise.all([
@@ -106,12 +106,55 @@ describe('SubscriptionChatDecisionModel', () => {
 	})
 
 	it('score returns the index the model named', async () => {
-		const { model: m } = model(() => reply({ q1: { level: 1, confidence: 'medium' } }))
+		const { model: m } = model(() => reply({ q1: { level: 'B', confidence: 'medium' } }))
 		const answer = await m.score('s', 'how?', ['a', 'b', 'c'])
 		expect(answer.level).toBe(1)
 		expect(answer.score).toBe(1)
 		expect(answer.probabilities).toHaveLength(3)
 		expect(answer.calibrated).toBe('self-reported')
+	})
+
+	it('names levels by letter and reads a ten-level answer as the tenth, never as level 1', async () => {
+		const levels = Array.from({ length: 10 }, (_, i) => `level ${i}`)
+		const text = '{"answers":{"q1":{"level":"J","confidence":"high"}}}'
+		const { model: m, calls } = model(() => ({
+			text,
+			logprobs: [
+				{ token: '{"answers":{"q1":{"level":"', logprob: 0 },
+				{
+					token: 'J',
+					logprob: Math.log(0.8),
+					top: [
+						{ token: 'J', logprob: Math.log(0.8) },
+						{ token: 'A', logprob: Math.log(0.2) },
+					],
+				},
+				{ token: '","confidence":"high"}}}', logprob: 0 },
+			],
+		}))
+		const answer = await m.score('s', 'how?', levels)
+		const schema = (calls[0]?.schema as any).properties.answers.properties.q1.properties.level
+		expect(schema.enum).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'])
+		expect(calls[0]?.user).toContain('J: level 9')
+		expect(answer.level).toBe(9)
+		expect(answer.calibrated).toBe('logprobs')
+		expect(answer.probabilities[9]).toBeCloseTo(0.8)
+		expect(answer.probabilities[0]).toBeCloseTo(0.2)
+	})
+
+	it('reads more levels than letters as self-reported, even when probabilities come back', async () => {
+		const levels = Array.from({ length: 30 }, (_, i) => `level ${i}`)
+		const text = '{"answers":{"q1":{"level":"AB","confidence":"high"}}}'
+		const { model: m } = model(() => ({
+			text,
+			logprobs: [
+				{ token: '{"answers":{"q1":{"level":"A', logprob: 0, top: [{ token: 'A', logprob: 0 }] },
+				{ token: 'B","confidence":"high"}}}', logprob: 0 },
+			],
+		}))
+		const answer = await m.score('s', 'how?', levels)
+		expect(answer.calibrated).toBe('self-reported')
+		expect(answer.level).toBe(27)
 	})
 
 	it('refuses a choice with too few or too many options', async () => {
@@ -222,6 +265,22 @@ describe('SubscriptionChatDecisionModel', () => {
 			status: 429,
 			code: 'rate_limited',
 		})
+	})
+
+	it('never copies what the provider said into the error', async () => {
+		const { model: m } = model(() => {
+			throw Object.assign(new Error('account acct_123 for jane@example.com is over quota'), {
+				status: 500,
+			})
+		})
+		const failure = (await m.yesno('s', 'q?').catch((error: unknown) => error)) as Error
+		expect(failure).toBeInstanceOf(DecisionError)
+		expect(failure.message).toBe('The decision call failed')
+		expect(failure.message).not.toMatch(/acct_|jane/)
+		const safe = model(() => {
+			throw Object.assign(new Error('secret text'), { safeReason: 'The sign-in is out of date' })
+		})
+		await expect(safe.model.yesno('s', 'q?')).rejects.toThrow('The sign-in is out of date')
 	})
 
 	it('stops one question on its own signal without failing the others', async () => {

@@ -39,12 +39,12 @@ const provider = (source: DetectedProvider['source']): readonly DetectedProvider
 		entry: PROVIDER_REGISTRY.codex,
 		source,
 		apiKey: 'fixture-token',
-		codex: { accountId: 'fixture-account', origin: 'codex-file' },
+		codex: { accountId: 'fixture-account', origin: 'stored' },
 		alternatives: [],
 	},
 ]
 const keyOnly = provider({ kind: 'env', envName: 'OPENAI_API_KEY' })
-const signedInPlan = provider({ kind: 'codex-file', path: '/fixture/auth.json' })
+const signedInPlan = provider({ kind: 'stored', path: '/fixture/auth.json' })
 let detected: readonly DetectedProvider[] = keyOnly
 /** The provider the fixture chat session runs on. */
 let activeProviderId = 'anthropic'
@@ -553,9 +553,19 @@ const PLAN_OFFER = 'Use your ChatGPT plan for quick decisions?'
 const quickPlan = {
 	subscriptionRoute: {
 		status: () => ({ state: 'ready', calls: 0 }) as const,
+		warm: async () => true,
 		complete: async () => ({
 			text: JSON.stringify({ answers: { q1: { answer: 'yes', confidence: 'high' } } }),
 		}),
+	},
+}
+const brokenPlan = {
+	subscriptionRoute: {
+		status: () => ({ state: 'ready', calls: 0 }) as const,
+		warm: async () => false,
+		complete: async (): Promise<never> => {
+			throw Object.assign(new Error('raw provider text acct_999'), { status: 500 })
+		},
 	},
 }
 
@@ -585,6 +595,35 @@ it('connects without asking when the chat already runs on the plan, memory only 
 	await shows(screen, 'Connected · answered in')
 	expect(screen.viewport().join('\n')).not.toContain(PLAN_OFFER)
 	expect(readFileSync(join(home, '.namzu', 'config.yaml'), 'utf8')).toMatch(/memory: shadow/)
+})
+
+it('says what is sent before the first call when it connects without asking', async () => {
+	detected = signedInPlan
+	activeProviderId = 'codex'
+	const screen = await open(100, 'Type a message', {}, undefined, quickPlan)
+	await pickModel(screen, NEXT, 2)
+	await shows(screen, 'Connected · answered in')
+	const text = screen.viewport().join('\n')
+	const said = text.indexOf(
+		'Short excerpts of your chats are sent to your ChatGPT plan to answer quick',
+	)
+	expect(said).toBeGreaterThan(-1)
+	expect(said).toBeLessThan(text.indexOf('Connected · answered in'))
+	// Said once, not again after the connection.
+	expect(text.split('Short excerpts of your chats are sent').length).toBe(2)
+})
+
+it('saves nothing when the plan does not answer the test, and shows no raw provider text', async () => {
+	detected = signedInPlan
+	activeProviderId = 'codex'
+	const screen = await open(100, 'Type a message', {}, undefined, brokenPlan)
+	await pickModel(screen, NEXT, 2)
+	await shows(screen, 'Not connected')
+	const text = screen.viewport().join('\n')
+	expect(text).not.toContain('acct_999')
+	expect(text).not.toContain('raw provider text')
+	const config = join(home, '.namzu', 'config.yaml')
+	expect(existsSync(config) ? readFileSync(config, 'utf8') : '').not.toMatch(/subscription/)
 })
 
 it('the place choice lists "Through your ChatGPT plan" first only when it is signed in', async () => {

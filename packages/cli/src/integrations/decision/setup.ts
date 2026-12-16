@@ -15,7 +15,7 @@ import {
 	saveDecisionKey,
 	writeConnection,
 } from './connection.js'
-import { type DecisionBuildDeps, maybeCreateDecisionModel } from './model.js'
+import { type DecisionBuildDeps, maybeCreateDecisionModel, warmSubscriptionRoute } from './model.js'
 import { OPENROUTER_DECISION_URL, sanitizeServiceText } from './openrouter.js'
 import {
 	SUBSCRIPTION_PRIVACY_LINE,
@@ -121,6 +121,8 @@ export async function testDecisionConnection(
 		{ ...env, NAMZU_NO_DECISION: '' },
 		{
 			...deps,
+			// The test waits as long as the connection test does, not only as long as a quick decision.
+			subscriptionTimeoutMs: SUBSCRIPTION_TEST_TIMEOUT_MS,
 			fetch: async (input, init) => {
 				const res = await baseFetch(input, init)
 				try {
@@ -183,6 +185,10 @@ export async function warmDecisionConnection(
 		deps,
 	)
 	if (!model) return false
+	// The sign-in is read and the plan's models listed now, so the first decision pays for neither.
+	if (block.provider === 'subscription') {
+		return warmSubscriptionRoute(block as SavedConnection, { ...env, NAMZU_NO_DECISION: '' }, deps)
+	}
 	if (block.provider !== 'local') return true
 	if (!('warm' in model) || typeof model.warm !== 'function') return true
 	return (model as { warm: () => Promise<boolean> }).warm()
@@ -260,7 +266,13 @@ export interface SaveOutcome {
  * connection and the user config's `decision` block (with the default points). A key
  * is never written to a config file.
  */
-export function saveConnection(draft: SetupDraft, opts: ConnectionOptions = {}): SaveOutcome {
+export function saveConnection(
+	draft: SetupDraft,
+	opts: ConnectionOptions & {
+		/** Keep the routes a test just warmed: a subscription is tested before it is saved. */
+		readonly keepRoutes?: boolean
+	} = {},
+): SaveOutcome {
 	const connection = draftToConnection(draft)
 	if (!connection) throw new Error('The connection is missing its address.')
 	// No key typed means no key: one saved for an earlier connection must not carry over to this one.
@@ -268,7 +280,7 @@ export function saveConnection(draft: SetupDraft, opts: ConnectionOptions = {}):
 	else clearDecisionKey(opts)
 	writeConnection(connection, opts)
 	// A new connection counts its calls from zero.
-	resetSharedSubscriptionRoutes()
+	if (!opts.keepRoutes) resetSharedSubscriptionRoutes()
 	const configFile = setUserConfigValue(['decision'], connectionToBlock(connection), {
 		...(opts.home ? { home: opts.home } : {}),
 		...(opts.env ? { env: opts.env } : {}),

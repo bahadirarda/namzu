@@ -30,12 +30,12 @@ const provider = (source: DetectedProvider['source']): readonly DetectedProvider
 		entry: PROVIDER_REGISTRY.codex,
 		source,
 		apiKey: 'fixture-token',
-		codex: { accountId: 'fixture-account', origin: 'codex-file' },
+		codex: { accountId: 'fixture-account', origin: 'stored' },
 		alternatives: [],
 	},
 ]
 const keyOnly = provider({ kind: 'env', envName: 'OPENAI_API_KEY' })
-const signedInPlan = provider({ kind: 'codex-file', path: '/fixture/auth.json' })
+const signedInPlan = provider({ kind: 'stored', path: '/fixture/auth.json' })
 let detected: readonly DetectedProvider[] = keyOnly
 /** The provider the fixture chat session runs on. */
 let activeProviderId = 'anthropic'
@@ -545,6 +545,7 @@ const PLAN_OFFER = 'Use your ChatGPT plan for quick decisions?'
 const quickPlan = {
 	subscriptionRoute: {
 		status: () => ({ state: 'ready', calls: 0 }) as const,
+		warm: async () => true,
 		complete: async () => ({
 			text: JSON.stringify({ answers: { q1: { answer: 'yes', confidence: 'high' } } }),
 		}),
@@ -560,7 +561,7 @@ it('with a ChatGPT plan signed in, asks about the plan: no machine check, no dow
 	const text = screen.viewport().join('\n')
 	expect(text).toContain('Small calls, no extra key, no download.')
 	expect(text).toContain(
-		'Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.',
+		'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
 	)
 	expect(text).not.toContain(OFFER)
 	expect(text).not.toContain('Looking for a model server')

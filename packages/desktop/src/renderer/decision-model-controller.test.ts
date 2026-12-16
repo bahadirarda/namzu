@@ -330,3 +330,18 @@ describe('a download', () => {
 		expect(controller.state.getResult?.text).toContain('already downloading')
 	})
 })
+
+describe('the conversation in front', () => {
+	it('asks the engine about it, so a pause is shown for that one', async () => {
+		const read = vi.fn(async () => view())
+		const controller = new DecisionModelController({ decisionModel: read }, 'session-3')
+		controller.start()
+		await vi.waitFor(() => expect(read).toHaveBeenCalledWith({ sessionId: 'session-3' }))
+		controller.dispose()
+		const plain = vi.fn(async () => view())
+		const without = new DecisionModelController({ decisionModel: plain })
+		without.start()
+		await vi.waitFor(() => expect(plain).toHaveBeenCalledWith(undefined))
+		without.dispose()
+	})
+})

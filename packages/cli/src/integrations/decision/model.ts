@@ -10,9 +10,9 @@ import { readBoundDecisionKey } from './connection.js'
 import {
 	SUBSCRIPTION_DEADLINE_MS,
 	SUBSCRIPTION_DECIDE_DEADLINE_MS,
+	type SessionSource,
 	type SubscriptionRoute,
-	sharedSubscriptionRoute,
-	subscriptionRouteKey,
+	sessionSubscriptionRoute,
 } from './subscription.js'
 import { type RunAz, createAzureTokenSource } from './token.js'
 
@@ -30,6 +30,43 @@ export interface DecisionBuildDeps {
 	readonly findAz?: (env: NodeJS.ProcessEnv) => string | undefined
 	/** The route a subscription connection uses; default is the session's shared one on the stored plan sign-in. */
 	readonly subscriptionRoute?: SubscriptionRoute
+	/**
+	 * The session that asks, as an id or a function read at each call. A subscription route counts
+	 * its calls and keeps its pause per session; absent, the calls belong to one unnamed session.
+	 */
+	readonly sessionId?: SessionSource
+	/** The deadline of one subscription call when it is not the quick-decision default. */
+	readonly subscriptionTimeoutMs?: number
+}
+
+/** The route a subscription connection uses for the session; absent for any other connection. */
+export function subscriptionRouteFor(
+	cfg: DecisionConfig,
+	deps: DecisionBuildDeps = {},
+): SubscriptionRoute | undefined {
+	if (cfg.provider !== 'subscription') return undefined
+	return (
+		deps.subscriptionRoute ??
+		sessionSubscriptionRoute(cfg, deps.sessionId, {
+			...(cfg.model ? { savedModel: cfg.model } : {}),
+			...(cfg.maxCallsPerSession !== undefined ? { maxCalls: cfg.maxCallsPerSession } : {}),
+		})
+	)
+}
+
+/**
+ * Reads the stored sign-in and lists the plan's models when a subscription connection is made or a
+ * session starts, so the first decision does not spend its deadline on them. Nothing for any other
+ * connection, and nothing when the kill switch is set.
+ */
+export async function warmSubscriptionRoute(
+	cfg: DecisionConfig | undefined,
+	env: NodeJS.ProcessEnv,
+	deps: DecisionBuildDeps = {},
+): Promise<boolean> {
+	if (!cfg || decisionSwitchedOff(env)) return false
+	const route = subscriptionRouteFor(cfg, deps)
+	return route ? route.warm() : false
 }
 
 /**
@@ -45,16 +82,11 @@ export function buildDecisionProviderConfig(
 	deps: DecisionBuildDeps = {},
 ): DecisionProviderConfig {
 	if (cfg.provider === 'subscription') {
-		const route =
-			deps.subscriptionRoute ??
-			sharedSubscriptionRoute(subscriptionRouteKey(cfg), {
-				...(cfg.model ? { savedModel: cfg.model } : {}),
-				...(cfg.maxCallsPerSession !== undefined ? { maxCalls: cfg.maxCallsPerSession } : {}),
-			})
+		const route = subscriptionRouteFor(cfg, deps) as SubscriptionRoute
 		return {
 			provider: 'subscription',
 			complete: route.complete,
-			timeoutMs: SUBSCRIPTION_DEADLINE_MS,
+			timeoutMs: deps.subscriptionTimeoutMs ?? SUBSCRIPTION_DEADLINE_MS,
 		}
 	}
 	const address = cfg.provider === 'azure' ? cfg.endpoint : cfg.url

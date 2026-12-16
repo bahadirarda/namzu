@@ -312,6 +312,8 @@ export interface SettingsPageProps {
 	/** Where an engine update's terminal tab opens: this pane and the project in front. */
 	engineTarget?: EngineUpdateTarget
 	modelSettingsTarget?: ModelSettingsTarget
+	/** The conversation in front, so a paused subscription is shown for it. */
+	activeSessionId?: string
 	speech: LocalSpeechControls
 	/** The downloaded voice input engine (speech to text). */
 	listening: LocalListeningControls
@@ -727,7 +729,7 @@ function SectionRows(props: SectionProps) {
  */
 function ModelsPage(props: SectionProps) {
 	const bridge = typeof window === 'undefined' ? undefined : window.namzu
-	const decision = useDecisionModel(bridge)
+	const decision = useDecisionModel(bridge, props.activeSessionId)
 	const own = decision.loading || decision.view !== null
 	return (
 		<ConfigSettingsGroup

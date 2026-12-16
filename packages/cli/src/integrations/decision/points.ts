@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { type DecisionCalibration, type DecisionModel, SELF_REPORTED_P } from '@namzu/decision'
 import type { DecisionPointId, DecisionPointMode } from '../../config/schema.js'
 import { namzuHomePath } from '../state/home.js'
+import { SUBSCRIPTION_DEADLINE_MS } from './subscription.js'
 
 /** One line of the decision log. */
 export interface DecisionLogEntry {
@@ -161,12 +162,33 @@ export function mayAct(
 }
 
 const DEFAULT_TIMEOUT_MS = 1_500
+
+/**
+ * How long a point waits for the model of this provider. A typed service answers in well under two
+ * seconds; the plan route reads a token, may list models and then asks a general model, so it gets
+ * its own deadline (the driver's), not the typed one.
+ */
+export function decisionPointTimeoutMs(provider: string | undefined): number {
+	return provider === 'subscription' ? SUBSCRIPTION_DEADLINE_MS : DEFAULT_TIMEOUT_MS
+}
+
+/**
+ * A call that could only be recorded, never acted on, is not sent through a subscription: `memory`
+ * names a confidence itself there and never acts on it, so shadow mode would send text for nothing.
+ */
+function sendsNothing(
+	provider: string | undefined,
+	point: DecisionPointId,
+	mode: DecisionPointMode,
+): boolean {
+	return provider === 'subscription' && point === 'memory' && mode === 'shadow'
+}
 const LOG_ROTATE_BYTES = 1_000_000
 
 export function createDecisionPoints(options: DecisionPointsOptions): DecisionPoints {
 	const { model } = options
 	const now = options.now ?? Date.now
-	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+	const timeoutMs = options.timeoutMs ?? decisionPointTimeoutMs(options.provider)
 	const log = options.log ?? appendDecisionLog
 	const mode = (point: DecisionPointId): DecisionPointMode =>
 		model === undefined ||
@@ -188,8 +210,9 @@ export function createDecisionPoints(options: DecisionPointsOptions): DecisionPo
 		try {
 			const timedOut = new Promise<never>((_, reject) => {
 				timer = setTimeout(() => {
-					controller.abort()
+					// Say it timed out first: aborting settles the model's own call, which would otherwise win the race.
 					reject(new Error('timeout'))
+					controller.abort()
 				}, timeoutMs)
 			})
 			const value = await Promise.race([exec(model, controller.signal), timedOut])
@@ -216,6 +239,7 @@ export function createDecisionPoints(options: DecisionPointsOptions): DecisionPo
 		async ask(question, signal) {
 			const current = mode(question.point)
 			if (current === 'off' || model === undefined) return undefined
+			if (sendsNothing(options.provider, question.point, current)) return undefined
 			const startedAt = now()
 			const called = await timed(
 				(m, s) =>
@@ -259,6 +283,7 @@ export function createDecisionPoints(options: DecisionPointsOptions): DecisionPo
 		async choose(question, signal) {
 			const current = mode(question.point)
 			if (current === 'off' || model === undefined) return undefined
+			if (sendsNothing(options.provider, question.point, current)) return undefined
 			if (question.options.length < 2 || question.options.length > 255) return undefined
 			const startedAt = now()
 			const called = await timed(

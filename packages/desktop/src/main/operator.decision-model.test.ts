@@ -380,3 +380,23 @@ it('sends a subscription change only for the one route, and only to an engine th
 		old.owner.changeDecisionModel({ place: 'subscription', route: 'codex' }),
 	).rejects.toThrow('Invalid decision model change.')
 })
+
+it('asks about the conversation in front, so a pause is shown for that one, only of an engine that declared the subscription capability', async () => {
+	const declared = await setup({
+		FIXTURE_DECISION: JSON.stringify(WITH_PLAN),
+		FIXTURE_DECISION_SUBSCRIPTION: '1',
+	})
+	await declared.owner.decisionModel({ sessionId: 'session-9', extra: 'x' })
+	await declared.owner.decisionModel({ sessionId: 42 })
+	const reads = (await declared.requests()).filter(
+		(request) => request.method === 'namzu/decision/read',
+	)
+	expect(reads.at(-2)?.params).toEqual({ sessionId: 'session-9' })
+	expect(reads.at(-1)?.params).toEqual({})
+	const old = await setup({ FIXTURE_DECISION: JSON.stringify(WITH_PLAN) })
+	await old.owner.decisionModel({ sessionId: 'session-9' })
+	const oldReads = (await old.requests()).filter(
+		(request) => request.method === 'namzu/decision/read',
+	)
+	expect(oldReads.at(-1)?.params).toEqual({})
+})

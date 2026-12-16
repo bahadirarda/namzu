@@ -91,7 +91,7 @@ async function openDecision(world) {
 	return page.locator("#setting-decision-place");
 }
 
-test("offers the ChatGPT plan only when it is signed in, and connects it with one click", { timeout: 240000 }, async () => {
+test("offers the ChatGPT plan only when it is signed in, and tests it before saving", { timeout: 240000 }, async () => {
 	let world;
 	let failed = true;
 	try {
@@ -130,21 +130,74 @@ test("offers the ChatGPT plan only when it is signed in, and connects it with on
 		const rows = page.getByRole("list", { name: "Your subscriptions" });
 		await expect(rows.locator('[data-subscription="codex"]')).toContainText("ChatGPT plan");
 		await expect(rows.locator('[data-subscription="codex"]')).toContainText(
-			"Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.",
+			"Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.",
 		);
 		await expect(page.locator("#setting-decision-subscription")).toContainText("Small calls, no extra key, no download.");
 		await expect(page.locator("#setting-decision-test")).toHaveCount(0);
 		await shots(world, "02-subscription", "#setting-decision-subscription");
 
+		// Use tests the plan before anything is saved. Here the plan cannot be reached (the world blocks
+		// every outside host), so it says so, and nothing is written as connected.
 		await rows.locator('[data-subscription="codex"]').getByRole("button", { name: "Use" }).click();
-		await expect(section.getByText("Through your ChatGPT plan")).toBeVisible();
-		await expect(rows.locator('[data-subscription="codex"]').getByText("In use")).toBeVisible();
-		const config = readFileSync(join(world.home, "config.yaml"), "utf8");
-		assert.match(config, /provider: subscription/);
-		assert.match(config, /route: codex/);
-		assert.match(config, /pick: off/);
+		const refused = page.getByRole("alert").filter({ hasText: "did not answer" });
+		await expect(refused).toContainText("Nothing was saved");
+		await expect(rows.locator('[data-subscription="codex"]').getByText("In use")).toHaveCount(0);
+		assert.doesNotMatch(readFileSync(join(world.home, "config.yaml"), "utf8"), /provider: subscription/);
+		assert.ok(!existsSync(join(world.home, "decision-connection.json")), "nothing was connected");
 		assert.doesNotMatch(readFileSync(join(world.home, "credentials.json"), "utf8"), /decision/);
+		assert.deepEqual(world.faults, []);
+		failed = false;
+	} finally {
+		if (world) await dispose(world, { failed });
+	}
+});
 
+test("a connected ChatGPT plan shows what it helps with, and Off sends nothing", { timeout: 240000 }, async () => {
+	let world;
+	let failed = true;
+	try {
+		world = await createWorld({
+			seed: (ctx) => {
+				writeFileSync(
+					join(ctx.home, "config.yaml"),
+					[
+						"network:",
+						"  enabled: false",
+						"decision:",
+						"  provider: subscription",
+						"  route: codex",
+						"  points:",
+						"    notify: on",
+						"    memory: shadow",
+						"    skill: on",
+						"    goal: on",
+						"    pick: off",
+						"",
+					].join("\n"),
+				);
+				const expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+				writeFileSync(
+					join(ctx.home, "credentials.json"),
+					JSON.stringify({
+						version: 1,
+						codexSubscription: {
+							accessToken: fakeToken(expiresAt),
+							refreshToken: "refresh-e2e",
+							expiresAt,
+							accountId: "acct-e2e",
+						},
+					}),
+					{ mode: 0o600 },
+				);
+			},
+		});
+		await launch(world);
+		await openProject(world);
+		const { page } = world;
+		const section = await openDecision(world);
+		await expect(section.getByText("Through your ChatGPT plan")).toBeVisible();
+		const rows = page.getByRole("list", { name: "Your subscriptions" });
+		await expect(rows.locator('[data-subscription="codex"]').getByText("In use")).toBeVisible();
 		// What it helps with: the three quiet points and the goal check, never the click choice.
 		for (const label of ["Tell me when a reply needs me", "Remember what matters", "Offer to save a skill"])
 			await expect(page.getByRole("switch", { name: label })).toBeVisible();
@@ -242,7 +295,7 @@ test("the computer-use offer asks about the plan, with no machine check", { time
 
 		await expect(card).toContainText("Use your ChatGPT plan for quick decisions?", { timeout: 60000 });
 		await expect(card).toContainText("Small calls, no extra key, no download.");
-		await expect(card).toContainText("Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.");
+		await expect(card).toContainText("Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.");
 		for (const name of ["Yes", "On this computer instead", "Not now", "Don't ask again"])
 			await expect(card.getByRole("button", { name, exact: true })).toBeVisible();
 		await expect(card.getByRole("button", { name: "Yes, check this computer" })).toHaveCount(0);

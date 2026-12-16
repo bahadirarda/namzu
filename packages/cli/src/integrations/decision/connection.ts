@@ -21,7 +21,6 @@ import {
 	isSubscriptionRouteId,
 	subscriptionPausedLine,
 	subscriptionPlaceLabel,
-	subscriptionRouteKey,
 	subscriptionRouteStatus,
 } from './subscription.js'
 
@@ -420,6 +419,8 @@ export function decisionStatusLine(input: {
 	readonly config: DecisionConfig | undefined
 	readonly connected: boolean
 	readonly env: NodeJS.ProcessEnv
+	/** The session whose subscription calls are counted; a pause is shown for this session only. */
+	readonly sessionId?: string
 }): string {
 	if (input.env.NAMZU_NO_DECISION === '1') return 'Off (NAMZU_NO_DECISION)'
 	if (!input.config && !input.connected) return 'Not connected'
@@ -431,9 +432,7 @@ export function decisionStatusLine(input: {
 		.map(([name, mode]) => `${name} ${mode}`)
 	const place = input.config ? ` · ${decisionPlaceLabel(input.config)}` : ''
 	if (input.config?.provider === 'subscription') {
-		const paused = subscriptionPausedLine(
-			subscriptionRouteStatus(subscriptionRouteKey(input.config)),
-		)
+		const paused = subscriptionPausedLine(subscriptionRouteStatus(input.config, input.sessionId))
 		return `Connected · ${SUBSCRIPTION_STATUS_LABEL}${named.length > 0 ? ` · ${named.join(', ')}` : ' · no point is on'}${paused ? ` · ${paused}` : ''}`
 	}
 	return `Connected${place}${named.length > 0 ? ` · ${named.join(', ')}` : ' · no point is on'}`

@@ -11,6 +11,11 @@ import {
 import { readConnection } from '../../integrations/decision/connection.js'
 import type { FoundServer } from '../../integrations/decision/local-setup.js'
 import { setupPlaceOf } from '../../integrations/decision/setup-chat.js'
+import {
+	resetSharedSubscriptionRoutes,
+	sharedSubscriptionRoute,
+	subscriptionRouteKey,
+} from '../../integrations/decision/subscription.js'
 import { createDecisionMethods, decisionTestText } from '../desktop-host-decision.js'
 
 let home: string
@@ -953,7 +958,7 @@ describe('through your subscription', () => {
 				route: 'codex',
 				label: 'ChatGPT plan',
 				privacy:
-					'Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.',
+					'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.',
 			},
 		])
 		const none = (await methods({ subscriptions: async () => [] })['namzu/decision/read']({})) as {
@@ -963,7 +968,11 @@ describe('through your subscription', () => {
 	})
 
 	it('connects the signed-in plan with the quiet points and no key, and reads back as that place', async () => {
-		const host = methods({ subscriptions: signedIn })
+		const host = methods({
+			subscriptions: signedIn,
+			warm: async () => true,
+			test: async () => ({ ok: true, ms: 900 }),
+		})
 		const answer = (await host['namzu/decision/set']({
 			place: 'subscription',
 			route: 'codex',
@@ -1002,9 +1011,77 @@ describe('through your subscription', () => {
 		).rejects.toThrow(/Sign in/)
 	})
 
+	it('tests the plan before saving anything, and saves nothing when it does not answer', async () => {
+		const order: string[] = []
+		const failing = methods({
+			subscriptions: signedIn,
+			warm: async () => {
+				order.push('warm')
+				return true
+			},
+			test: async () => {
+				order.push('test')
+				return { ok: false, reason: 'no answer within 5 s' }
+			},
+		})
+		await expect(
+			failing['namzu/decision/set']({ place: 'subscription', route: 'codex' }),
+		).rejects.toThrow(/did not answer: no answer within 5 s\. Nothing was saved/)
+		expect(order).toEqual(['warm', 'test'])
+		expect(readConnection({ env: { NAMZU_HOME: home } })).toBeFalsy()
+		expect(((await failing['namzu/decision/read']({})) as { place: string }).place).toBe('off')
+		const working = methods({
+			subscriptions: signedIn,
+			warm: async () => true,
+			test: async () => ({ ok: true, ms: 700 }),
+		})
+		await working['namzu/decision/set']({ place: 'subscription', route: 'codex' })
+		expect(readConnection({ env: { NAMZU_HOME: home } })).toMatchObject({
+			provider: 'subscription',
+		})
+	})
+
+	it('shows a pause for the session asked about and for no other', async () => {
+		const host = methods({
+			subscriptions: signedIn,
+			warm: async () => true,
+			test: async () => ({ ok: true, ms: 700 }),
+		})
+		await host['namzu/decision/set']({ place: 'subscription', route: 'codex' })
+		const block = { route: 'codex' as const }
+		const route = sharedSubscriptionRoute(subscriptionRouteKey(block, 'session-1'), {
+			credential: async () => ({ accessToken: 't', accountId: 'a' }),
+			transport: () => ({
+				listModels: async () => [{ id: 'm' }],
+				run: async () => {
+					throw Object.assign(new Error('usage_limit_reached'), { status: 429 })
+				},
+			}),
+		})
+		await route
+			.complete({
+				system: 's',
+				user: 'u',
+				schema: {},
+				maxTokens: 8,
+				signal: new AbortController().signal,
+			})
+			.catch(() => {})
+		const read = (sessionId?: string) =>
+			host['namzu/decision/read'](sessionId ? { sessionId } : {}) as Promise<{
+				connection: { paused?: string }
+			}>
+		expect((await read('session-1')).connection.paused).toMatch(/the plan has no room/)
+		expect((await read('session-2')).connection.paused).toBeUndefined()
+		expect((await read()).connection.paused).toBeUndefined()
+		await expect(host['namzu/decision/read']({ sessionId: 7 })).rejects.toThrow(/Invalid sessionId/)
+		resetSharedSubscriptionRoutes()
+	})
+
 	it('says how long the test took in words', async () => {
 		const host = methods({
 			subscriptions: signedIn,
+			warm: async () => true,
 			test: async () => ({ ok: true, ms: 1800 }),
 		})
 		await host['namzu/decision/set']({ place: 'subscription', route: 'codex' })

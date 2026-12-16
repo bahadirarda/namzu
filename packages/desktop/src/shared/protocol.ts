@@ -1857,7 +1857,11 @@ export interface DesktopApi {
 	 * the engine cannot say. `otherGpu` asks for the fuller look at this computer (on Windows it starts
 	 * PowerShell), which only a person's yes to a check should do.
 	 */
-	decisionModel?(options?: { otherGpu?: boolean }): Promise<DecisionModelView | null>
+	decisionModel?(options?: {
+		otherGpu?: boolean
+		/** The conversation in front: a subscription pause is shown for this one only. */
+		sessionId?: string
+	}): Promise<DecisionModelView | null>
 	/** Changes where it runs, or one point's switch, and answers the new state. */
 	changeDecisionModel?(change: DecisionModelChange): Promise<DecisionModelView>
 	/** One cheap question to the chosen model; says in plain words how it went. `warm` only loads a model on this computer, with a long wait. */

@@ -75,6 +75,11 @@ function DecisionModelRows({
 								{view.connection.label}
 							</p>
 						)}
+						{view.connection?.paused && place === view.place && (
+							<p className="settings-note" data-paused>
+								{view.connection.paused}
+							</p>
+						)}
 						<p className="settings-note">{privacyLine(place, view.subscriptions?.[0]?.privacy)}</p>
 						{view.switchedOff && (
 							<p className="settings-note">

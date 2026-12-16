@@ -2534,9 +2534,23 @@ export class Operator {
 			options !== null &&
 			typeof options === 'object' &&
 			(options as { otherGpu?: unknown }).otherGpu === true
+		const sessionId =
+			options !== null && typeof options === 'object'
+				? (options as { sessionId?: unknown }).sessionId
+				: undefined
 		return this.decisionView(
 			client,
-			await client.request('namzu/decision/read', fuller ? { otherGpu: true } : {}, 15_000),
+			await client.request(
+				'namzu/decision/read',
+				{
+					...(fuller ? { otherGpu: true } : {}),
+					// The conversation in front, for an engine that keeps a pause per conversation.
+					...(client.supportsDecisionSubscription() && typeof sessionId === 'string'
+						? { sessionId }
+						: {}),
+				},
+				15_000,
+			),
 		)
 	}
 	private decisionView(client: RuntimeClient, answer: unknown): DecisionModelView | null {

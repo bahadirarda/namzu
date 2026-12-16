@@ -18,7 +18,7 @@ import { DecisionModelSection } from './decision-model-section.js'
 import type { DecisionModelControls } from './use-decision-model.js'
 
 const PRIVACY =
-	'Short excerpts of your chats are sent to your ChatGPT plan to answer yes/no questions.'
+	'Short excerpts of your chats are sent to your ChatGPT plan to answer quick questions about them.'
 const PLAN: DecisionSubscriptionView = { route: 'codex', label: 'ChatGPT plan', privacy: PRIVACY }
 
 const points = { notify: 'off', memory: 'off', skill: 'off', pick: 'off', goal: 'off' } as const
@@ -52,6 +52,48 @@ describe('what the engine says about subscriptions', () => {
 		)
 		expect(view?.place).toBe('subscription')
 		expect(view?.connection).toMatchObject({ kind: 'subscription', address: 'subscription:codex' })
+	})
+})
+
+describe('a pause is shown for the conversation asked about', () => {
+	const connection = {
+		kind: 'subscription',
+		label: 'Through your ChatGPT plan',
+		address: 'subscription:codex',
+		hasKey: false,
+	}
+	const line =
+		'Quick decisions paused for this session (the plan has no room, trying again in 9 min)'
+	it('reads the line the engine sends for a subscription, and drops it for any other connection', () => {
+		const paused = readDecisionModel(
+			raw({ place: 'subscription', connection: { ...connection, paused: line } }),
+		)
+		expect(paused?.connection?.paused).toBe(line)
+		const other = readDecisionModel(
+			raw({
+				place: 'local',
+				connection: { kind: 'local', label: 'On this computer', hasKey: false, paused: line },
+			}),
+		)
+		expect(other?.connection?.paused).toBeUndefined()
+	})
+	it('shows the line under the connection, and nothing when there is none', () => {
+		const base = {
+			place: 'subscription',
+			points,
+			switchedOff: false,
+			subscriptions: [PLAN],
+		} as DecisionModelView
+		const withLine = renderToStaticMarkup(
+			createElement(DecisionModelSection, {
+				control: controls({ ...base, connection: { ...connection, paused: line } } as never),
+			}),
+		)
+		expect(withLine).toContain(line)
+		const without = renderToStaticMarkup(
+			createElement(DecisionModelSection, { control: controls({ ...base, connection } as never) }),
+		)
+		expect(without).not.toContain('paused for this session')
 	})
 })
 

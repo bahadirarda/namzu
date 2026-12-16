@@ -10409,6 +10409,7 @@ export function App({
 						}}
 						focusId={settingsFocus}
 						request={settingsRequest}
+						activeSessionId={sessionId || undefined}
 						modelSettingsTarget={
 							!pal && project?.trusted && project.status === 'ready'
 								? {

@@ -396,6 +396,7 @@ import { gateMemoryPromotion } from '../integrations/decision/memory.js'
 import {
 	maybeCreateDecisionModel,
 	maybeCreateDecisionTool,
+	warmSubscriptionRoute,
 } from '../integrations/decision/model.js'
 import { createPickAdvisor } from '../integrations/decision/pick.js'
 import { createDecisionPoints } from '../integrations/decision/points.js'
@@ -4699,11 +4700,19 @@ export async function createAgentSession(
 	const capabilities = await startupTime('session_build.capabilities', () => probeCapabilities())
 	// One set of decision points for the session: the places a decision model may be asked beside the
 	// host's own rule (`decision.points`), none of them until named.
+	// A subscription route counts its calls and keeps its pause per session; the id is read at each
+	// call because `scope.sessionId` moves when the operator switches conversation.
+	const decisionSession = () => String(scope.sessionId)
 	const decisionPoints = createDecisionPoints({
-		model: maybeCreateDecisionModel(options.decision, process.env),
+		model: maybeCreateDecisionModel(options.decision, process.env, { sessionId: decisionSession }),
 		...(options.decision ? { provider: options.decision.provider } : {}),
 		modes: options.decision?.points,
 	})
+	// The sign-in is read and the plan's models listed now, in the background, so the first decision
+	// does not spend its deadline on them. Nothing happens for any other connection.
+	if (options.decision?.provider === 'subscription') {
+		void warmSubscriptionRoute(options.decision, process.env, { sessionId: decisionSession })
+	}
 	const computerUsePackage = capabilities.find((probe) => probe.specifier === '@namzu/computer-use')
 	// Who answers a question this turn; filled per turn. Read when computer use
 	// needs to ask whether it may use the screen, and when an MCP server asks.
@@ -6478,7 +6487,9 @@ export async function createAgentSession(
 	if (options.openUrl) toolsets.push(toolset('open-url', [createOpenUrlTool()]))
 	// Optional System-1 decision model. Always ready once configured: a model
 	// failure is absorbed inside the tool (fail-open), never a thrown error.
-	const decisionTool = maybeCreateDecisionTool(options.decision, process.env)
+	const decisionTool = maybeCreateDecisionTool(options.decision, process.env, {
+		sessionId: decisionSession,
+	})
 	if (decisionTool) toolsets.push(toolset('decide', [decisionTool]))
 	// The code index. Constructed here but inert: the package is imported, the
 	// cache directory made and the first database opened on the model's first
@@ -7397,7 +7408,7 @@ export async function createAgentSession(
 	// `model: auto`: the decision model that sizes a task, built once. Absent
 	// without a `decision` block, in which case every turn runs `routing.default`.
 	const routingDecisionModel = options.routing
-		? maybeCreateDecisionModel(options.decision, process.env)
+		? maybeCreateDecisionModel(options.decision, process.env, { sessionId: decisionSession })
 		: undefined
 	/**
 	 * Where a top-level turn runs under `model: auto`, or `undefined` to run on

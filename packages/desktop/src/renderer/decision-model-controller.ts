@@ -50,7 +50,11 @@ export class DecisionModelController {
 	/** Listens for download progress, only while a download runs. */
 	private stopListening?: () => void
 
-	constructor(private readonly bridge: Partial<DecisionModelBridge> | undefined) {
+	constructor(
+		private readonly bridge: Partial<DecisionModelBridge> | undefined,
+		/** The conversation in front, so a pause is shown for it. */
+		private readonly sessionId?: string,
+	) {
 		this.state = {
 			loading: Boolean(bridge?.decisionModel),
 			view: null,
@@ -106,7 +110,8 @@ export class DecisionModelController {
 		}
 		const mine = ++this.newest
 		this.set({ loading: true })
-		read().then(
+		const asking = this.sessionId ? { sessionId: this.sessionId } : undefined
+		read(asking).then(
 			(next) => {
 				if (!this.live || this.newest !== mine) return
 				this.set({ view: next, place: this.follow(next), error: undefined, loading: false })

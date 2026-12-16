@@ -185,7 +185,7 @@ export function privacyLine(place: DecisionPlace, subscriptionPrivacy?: string):
 	if (place === 'subscription')
 		return (
 			subscriptionPrivacy ||
-			'Short excerpts of your chats are sent to your subscription to answer yes/no questions.'
+			'Short excerpts of your chats are sent to your subscription to answer quick questions about them.'
 		)
 	if (place === 'off')
 		return 'Nothing is sent anywhere. Namzu decides these things by its own rules.'

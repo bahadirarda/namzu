@@ -73,8 +73,11 @@ import {
 	SUBSCRIPTION_PRIVACY_LINE,
 	type SubscriptionRouteId,
 	isSubscriptionRouteId,
+	resetSharedSubscriptionRoutes,
 	signedInDecisionSubscriptions,
+	subscriptionPausedLine,
 	subscriptionRouteLabel,
+	subscriptionRouteStatus,
 } from '../integrations/decision/subscription.js'
 import { discoverProviders } from '../integrations/providers/discover.js'
 
@@ -372,6 +375,15 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 		downloads.clear()
 	}
 
+	function pausedOf(
+		block: Extract<DecisionConfig, { provider: 'subscription' }>,
+		sessionId: string,
+		clock: () => number,
+	): { paused?: string } {
+		const line = subscriptionPausedLine(subscriptionRouteStatus(block, sessionId), clock())
+		return line ? { paused: line } : {}
+	}
+
 	async function subscriptionViews() {
 		return (await subscriptions()).map((route) => ({
 			route,
@@ -380,7 +392,7 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 		}))
 	}
 
-	async function read(otherGpu = false) {
+	async function read(otherGpu = false, sessionId?: string) {
 		const block = readBlock(env)
 		const [servers, facts] = await Promise.all([discover(), machine(otherGpu)])
 		const connection = block
@@ -396,6 +408,10 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 									...(block.model ? { model: block.model } : {}),
 								}),
 					hasKey: block.provider !== 'subscription' && readDecisionKey({ env }) !== null,
+					// A pause belongs to the session that hit it; the app asks for the one in front.
+					...(block.provider === 'subscription' && sessionId
+						? pausedOf(block, sessionId, deps.now ?? Date.now)
+						: {}),
 				}
 			: undefined
 		// One reading of the place for both hosts: the terminal's setup reads it the same way.
@@ -442,11 +458,11 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			: DEFAULT_CONNECTED_POINTS
 	}
 
-	function connect(draft: SetupDraft) {
+	function connect(draft: SetupDraft, extra: { readonly keepRoutes?: boolean } = {}) {
 		const previous = readBlock(env)?.points
 		const connection = draftToConnection(draft)
 		if (!connection) throw new Error('The connection is missing its address.')
-		const { connection: saved } = saveConnection(draft, { env })
+		const { connection: saved } = saveConnection(draft, { env, ...extra })
 		// saveConnection starts the points at their defaults; a person who already chose keeps their choice.
 		if (previous)
 			setUserConfigValue(['decision'], connectionToBlock(saved, keepPoints(previous, saved)), {
@@ -456,10 +472,15 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 
 	return {
 		[DECISION_READ_METHOD]: async (params: Record<string, unknown> = {}) => {
-			exact(params, ['otherGpu'])
+			exact(params, ['otherGpu', 'sessionId'])
 			if (params.otherGpu !== undefined && typeof params.otherGpu !== 'boolean')
 				throw new Error('Invalid otherGpu.')
-			return read(params.otherGpu === true)
+			if (
+				params.sessionId !== undefined &&
+				(typeof params.sessionId !== 'string' || params.sessionId.length > 200)
+			)
+				throw new Error('Invalid sessionId.')
+			return read(params.otherGpu === true, params.sessionId)
 		},
 		[DECISION_SUBSCRIPTIONS_METHOD]: async (params: Record<string, unknown> = {}) => {
 			exact(params, [])
@@ -612,7 +633,18 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				// Only a subscription that is signed in now is connected.
 				if (!isSubscriptionRouteId(route) || !(await subscriptions()).includes(route))
 					throw new Error('Sign in to that subscription first.')
-				connect({ kind: 'subscription', route })
+				// Tested before anything is saved: a plan that does not answer is never written as connected.
+				const draft: SetupDraft = { kind: 'subscription', route }
+				const candidate = draftToConnection(draft) as SavedConnection
+				resetSharedSubscriptionRoutes()
+				await warm(candidate, env)
+				const result = await test(candidate, env)
+				if (!result.ok) {
+					throw new Error(
+						`Your ${subscriptionRouteLabel(route)} did not answer: ${result.reason}. Nothing was saved.`,
+					)
+				}
+				connect(draft, { keepRoutes: true })
 				return read()
 			}
 			if (place === 'local') {

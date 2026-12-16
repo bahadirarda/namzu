@@ -44,6 +44,8 @@ export interface DecisionConnectionView {
 	kind: DecisionApiKind | 'local' | 'subscription'
 	/** Where it runs and which model, in plain words. */
 	label: string
+	/** A subscription whose quick decisions are paused for the conversation asked about, in one line. */
+	paused?: string
 	address?: string
 	model?: string
 	hasKey: boolean
@@ -233,6 +235,9 @@ export function readDecisionModel(value: unknown): DecisionModelView | null {
 				: {}),
 			...(short(connection.model, 200) ? { model: short(connection.model, 200) as string } : {}),
 			hasKey: connection.hasKey === true,
+			...(kind === 'subscription' && short(connection.paused, 300)
+				? { paused: short(connection.paused, 300) as string }
+				: {}),
 		}
 	if (Array.isArray(row.subscriptions)) {
 		const found: DecisionSubscriptionView[] = []

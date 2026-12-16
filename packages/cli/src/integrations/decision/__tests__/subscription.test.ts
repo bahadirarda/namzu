@@ -11,8 +11,11 @@ import {
 	chooseSubscriptionRoute,
 	createSubscriptionRoute,
 	rankSmallModels,
+	resetSharedSubscriptionRoutes,
+	sessionSubscriptionRoute,
 	signedInDecisionSubscriptions,
 	subscriptionPausedLine,
+	subscriptionRouteStatus,
 } from '../subscription.js'
 
 const roots: string[] = []
@@ -66,6 +69,22 @@ describe('rankSmallModels', () => {
 			]),
 		).toEqual(['tiny-nano', 'thing-luna', 'thing-mini', 'big-1', 'other'])
 	})
+	it('prefers a model meant for decisions or classification, by id or by listing metadata', () => {
+		expect(
+			rankSmallModels([{ id: 'thing-nano' }, { id: 'plain-big' }, { id: 'text-classifier-2' }]),
+		).toEqual(['text-classifier-2', 'thing-nano', 'plain-big'])
+		expect(
+			rankSmallModels([
+				{ id: 'thing-nano' },
+				{ id: 'odd-name', description: 'Built for routing and decision calls' },
+				{ id: 'plain-big' },
+			]),
+		).toEqual(['odd-name', 'thing-nano', 'plain-big'])
+		expect(rankSmallModels([{ id: 'thing-mini' }, { id: 'x1', name: 'Triage model' }])).toEqual([
+			'x1',
+			'thing-mini',
+		])
+	})
 	it('leaves out what is not a chat model and invents nothing', () => {
 		expect(rankSmallModels([{ id: 'x-image-1' }, { id: 'text-embed' }])).toEqual([])
 		expect(rankSmallModels([{ id: 'plain-model' }])).toEqual(['plain-model'])
@@ -80,7 +99,7 @@ describe('the ChatGPT plan route', () => {
 		await route.complete(request())
 		expect(t.calls.list).toBe(1)
 		expect(t.calls.run).toEqual(['gpt-nano-x', 'gpt-nano-x'])
-		expect(route.status()).toMatchObject({ state: 'ready', calls: 2, model: 'gpt-nano-x' })
+		expect(route.status()).toMatchObject({ state: 'ready', calls: 3, model: 'gpt-nano-x' })
 	})
 
 	it('names no model of its own: whatever the plan lists is what it uses', async () => {
@@ -168,7 +187,8 @@ describe('the ChatGPT plan route', () => {
 		const route = createSubscriptionRoute({
 			credential: freshCredential,
 			transport: t.make,
-			maxCalls: 2,
+			// One request lists the plan's models and two ask: the cap counts every request.
+			maxCalls: 3,
 			onOff: (_reason, sentence) => said.push(sentence),
 		})
 		await route.complete(request())
@@ -184,9 +204,68 @@ describe('the ChatGPT plan route', () => {
 	it('uses 60 calls unless told otherwise', async () => {
 		const t = fakeTransport({})
 		const route = createSubscriptionRoute({ credential: freshCredential, transport: t.make })
-		for (let i = 0; i < 60; i++) await route.complete(request())
+		// 60 requests: the model listing is one of them.
+		for (let i = 0; i < 59; i++) await route.complete(request())
 		await expect(route.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
-		expect(t.calls.run).toHaveLength(60)
+		expect(t.calls.run).toHaveLength(59)
+		expect(route.status()).toMatchObject({ state: 'capped', calls: 60 })
+	})
+
+	it('counts a retry on another model and the model listing against the cap', async () => {
+		const refuse = Object.assign(new Error('model not available'), { status: 404 })
+		const t = fakeTransport({ run: (model) => (model === 'gpt-nano-x' ? refuse : 'ok') })
+		const route = createSubscriptionRoute({
+			credential: freshCredential,
+			transport: t.make,
+			maxCalls: 3,
+		})
+		// list (1) + refused nano (2) + answered mini (3): one decision, three requests.
+		await route.complete(request())
+		expect(route.status()).toMatchObject({ state: 'ready', calls: 3 })
+		await expect(route.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
+		expect(t.calls.run).toEqual(['gpt-nano-x', 'gpt-mini'])
+		expect(route.status().state).toBe('capped')
+	})
+
+	it('warms up: reads the sign-in and lists the plan before the first decision', async () => {
+		const t = fakeTransport({})
+		let reads = 0
+		const route = createSubscriptionRoute({
+			credential: async () => {
+				reads += 1
+				return { accessToken: 't', accountId: 'a' }
+			},
+			transport: t.make,
+		})
+		expect(await route.warm()).toBe(true)
+		expect(reads).toBe(1)
+		expect(t.calls.list).toBe(1)
+		expect(t.calls.run).toEqual([])
+		await route.complete(request())
+		// The first decision lists nothing: the warm-up did.
+		expect(t.calls.list).toBe(1)
+		expect(t.calls.run).toEqual(['gpt-nano-x'])
+	})
+
+	it('a failed warm-up answers false and never throws', async () => {
+		const route = createSubscriptionRoute({
+			credential: async () => {
+				throw new Error('no sign-in')
+			},
+		})
+		expect(await route.warm()).toBe(false)
+	})
+
+	it('names a short plain reason when the stored sign-in cannot be read, never the raw message', async () => {
+		const route = createSubscriptionRoute({
+			credential: async () => {
+				throw new Error('ENOENT /home/someone/.namzu/secret-path')
+			},
+		})
+		const failure = (await route.complete(request()).catch((error: unknown) => error)) as {
+			safeReason?: string
+		}
+		expect(failure.safeReason).toBe('The ChatGPT sign-in Namzu stored is missing or out of date')
 	})
 
 	it('switches off for the session on a 429 and never retries', async () => {
@@ -203,6 +282,37 @@ describe('the ChatGPT plan route', () => {
 		expect(t.calls.run).toHaveLength(1)
 		expect(said).toHaveLength(1)
 		expect(route.status().state).toBe('limit')
+	})
+
+	it('lifts a pause the plan asked for after ten minutes, and tries again', async () => {
+		let clock = 1_000_000
+		let limited = true
+		const limit = Object.assign(new Error('usage_limit_reached'), { status: 429 })
+		const t = fakeTransport({ run: () => (limited ? limit : 'ok') })
+		const route = createSubscriptionRoute({
+			credential: freshCredential,
+			transport: t.make,
+			now: () => clock,
+		})
+		await expect(route.complete(request())).rejects.toMatchObject({ status: 429 })
+		expect(route.status()).toMatchObject({ state: 'limit', resumesAt: 1_000_000 + 600_000 })
+		clock += 599_000
+		await expect(route.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
+		expect(t.calls.run).toHaveLength(1)
+		clock += 2_000
+		limited = false
+		await route.complete(request())
+		expect(t.calls.run).toHaveLength(2)
+		expect(route.status().state).toBe('ready')
+	})
+
+	it('says when a paused route tries again', () => {
+		expect(
+			subscriptionPausedLine(
+				{ state: 'limit', calls: 3, resumesAt: 1_000_000 + 4 * 60_000 },
+				1_000_000,
+			),
+		).toBe('Quick decisions paused for this session (the plan has no room, trying again in 4 min)')
 	})
 
 	it('switches off on the plan limit even without a status', async () => {
@@ -233,6 +343,38 @@ describe('the ChatGPT plan route', () => {
 	})
 })
 
+describe('a route per session', () => {
+	const cfg = { route: 'codex' } as const
+	it('counts each session on its own and pauses one without touching another', async () => {
+		resetSharedSubscriptionRoutes()
+		const limit = Object.assign(new Error('usage_limit_reached'), { status: 429 })
+		let failFor: string | undefined
+		let current = 'a'
+		const t = fakeTransport({ run: () => (failFor === current ? limit : 'ok') })
+		const deps = { credential: freshCredential, transport: t.make, maxCalls: 3 }
+		const a = sessionSubscriptionRoute(cfg, 'a', deps)
+		const b = sessionSubscriptionRoute(cfg, () => current, deps)
+		await a.complete(request())
+		await a.complete(request())
+		await expect(a.complete(request())).rejects.toBeInstanceOf(SubscriptionRouteOffError)
+		expect(subscriptionRouteStatus(cfg, 'a')).toMatchObject({ state: 'capped' })
+		// Another session is untouched by the first one's cap.
+		current = 'b'
+		await b.complete(request())
+		expect(subscriptionRouteStatus(cfg, 'b')).toMatchObject({ state: 'ready', calls: 2 })
+		// A plan limit seen in one session pauses that one only.
+		failFor = 'b'
+		await expect(b.complete(request())).rejects.toMatchObject({ status: 429 })
+		expect(subscriptionRouteStatus(cfg, 'b')?.state).toBe('limit')
+		current = 'c'
+		failFor = undefined
+		await sessionSubscriptionRoute(cfg, 'c', deps).complete(request())
+		expect(subscriptionRouteStatus(cfg, 'c')?.state).toBe('ready')
+		expect(subscriptionRouteStatus(cfg, 'a')?.state).toBe('capped')
+		resetSharedSubscriptionRoutes()
+	})
+})
+
 describe('which subscription', () => {
 	const entry = (id: string, source: string) =>
 		({
@@ -246,6 +388,16 @@ describe('which subscription', () => {
 		).toEqual(['codex'])
 		expect(signedInDecisionSubscriptions([entry('codex', 'env')])).toEqual([])
 		expect(signedInDecisionSubscriptions([])).toEqual([])
+	})
+	it("offers a sign-in only when Namzu stored it: another app's file is not what the route reads", () => {
+		expect(signedInDecisionSubscriptions([entry('codex', 'codex-file')])).toEqual([])
+		expect(signedInDecisionSubscriptions([entry('codex', 'keychain')])).toEqual([])
+		const alsoStored = {
+			entry: { id: 'codex', subscriptionLogin: 'device' },
+			source: { kind: 'codex-file' },
+			alternatives: [{ kind: 'stored' }],
+		} as never
+		expect(signedInDecisionSubscriptions([alsoStored])).toEqual(['codex'])
 	})
 	it('prefers the subscription the chat already runs on', () => {
 		expect(chooseSubscriptionRoute({ signedIn: ['codex'], activeProviderId: 'codex' })).toEqual({

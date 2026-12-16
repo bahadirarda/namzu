@@ -149,7 +149,7 @@ function questionSchema(spec: QuestionSpec): Record<string, unknown> {
 	return {
 		type: 'object',
 		properties: {
-			level: { type: 'integer', enum: spec.levels.map((_, i) => i) },
+			level: { type: 'string', enum: spec.levels.map((_, i) => optionLabel(i)) },
 			confidence,
 		},
 		required: ['level', 'confidence'],
@@ -166,8 +166,8 @@ function describeQuestion(key: string, spec: QuestionSpec): string {
 		spec.options.forEach((option, i) => lines.push(`  ${optionLabel(i)}: ${option}`))
 		lines.push('  Reply {"choice": <the letter>, "confidence": "low", "medium" or "high"}.')
 	} else {
-		spec.levels.forEach((level, i) => lines.push(`  ${i}: ${level}`))
-		lines.push('  Reply {"level": <the number>, "confidence": "low", "medium" or "high"}.')
+		spec.levels.forEach((level, i) => lines.push(`  ${optionLabel(i)}: ${level}`))
+		lines.push('  Reply {"level": <the letter>, "confidence": "low", "medium" or "high"}.')
 	}
 	return lines.join('\n')
 }
@@ -248,6 +248,11 @@ function logprobsFor(
 	return undefined
 }
 
+/** Only a label that is one letter is one token; a longer one (`AA`) cannot be read from probabilities. */
+function singleTokenLabels(labels: readonly string[]): boolean {
+	return labels.every((label) => label.length === 1)
+}
+
 function confidenceOf(raw: Record<string, unknown>): SubscriptionConfidence {
 	const value = raw.confidence
 	if (typeof value === 'string') {
@@ -280,7 +285,9 @@ function readAnswer(
 		const said = typeof raw.choice === 'string' ? raw.choice.trim().toUpperCase() : ''
 		const picked = labels.indexOf(said)
 		if (picked < 0) throw new DecisionError('The decision answer named no option')
-		const measured = logprobsFor(text, logprobs, key, 'choice', labels)
+		const measured = singleTokenLabels(labels)
+			? logprobsFor(text, logprobs, key, 'choice', labels)
+			: undefined
 		const distribution =
 			measured ?? bucketDistribution(labels.length, picked, SELF_REPORTED_P[confidenceOf(raw)])
 		const top = distribution.reduce((best, p, i) => (p > (distribution[best] ?? -1) ? i : best), 0)
@@ -293,16 +300,15 @@ function readAnswer(
 			calibrated: measured ? 'logprobs' : 'self-reported',
 		}
 	}
-	const levels = spec.levels.map((_, i) => String(i))
-	const said =
-		typeof raw.level === 'number'
-			? String(raw.level)
-			: typeof raw.level === 'string'
-				? raw.level.trim()
-				: ''
+	// Levels are named by letter, like choices: a one-token label cannot be mistaken for a longer
+	// number's first digit ("1" inside "10"). More levels than letters are read as self-reported.
+	const levels = spec.levels.map((_, i) => optionLabel(i))
+	const said = typeof raw.level === 'string' ? raw.level.trim().toUpperCase() : ''
 	const picked = levels.indexOf(said)
 	if (picked < 0) throw new DecisionError('The decision answer named no level')
-	const measured = logprobsFor(text, logprobs, key, 'level', levels)
+	const measured = singleTokenLabels(levels)
+		? logprobsFor(text, logprobs, key, 'level', levels)
+		: undefined
 	const distribution =
 		measured ?? bucketDistribution(levels.length, picked, SELF_REPORTED_P[confidenceOf(raw)])
 	const top = distribution.reduce((best, p, i) => (p > (distribution[best] ?? -1) ? i : best), 0)
@@ -497,11 +503,19 @@ function toDecisionError(error: unknown): unknown {
 		typeof (error as { status?: unknown }).status === 'number'
 			? (error as { status: number }).status
 			: undefined
-	const message = error instanceof Error ? error.message : String(error)
+	// What the provider said is never copied into the error: it can carry account text or an id.
+	// The route may name a short, plain reason of its own (`safeReason`); nothing else is shown.
+	const safe = (error as { safeReason?: unknown } | null)?.safeReason
+	const reason =
+		typeof safe === 'string' && safe.length > 0 && safe.length <= 120 && !/[\r\n]/u.test(safe)
+			? safe
+			: undefined
 	return new DecisionError(
 		status === 429
 			? 'The plan has no room for another decision call'
-			: `Decision call failed: ${message}`,
+			: status === 401 || status === 403
+				? 'The plan refused the sign-in'
+				: (reason ?? 'The decision call failed'),
 		status,
 		status === 429 ? 'rate_limited' : undefined,
 	)
