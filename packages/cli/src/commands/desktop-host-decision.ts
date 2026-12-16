@@ -411,10 +411,10 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 										address: OPENAI_DECISION_ADDRESS,
 										...(block.model ? { model: block.model } : {}),
 									}
-							: {
-									address: block.url,
-									...(block.model ? { model: block.model } : {}),
-								}),
+								: {
+										address: block.url,
+										...(block.model ? { model: block.model } : {}),
+									}),
 					hasKey: block.provider !== 'subscription' && readDecisionKey({ env }) !== null,
 					// A pause belongs to the session that hit it; the app asks for the one in front.
 					...(block.provider === 'subscription' && sessionId

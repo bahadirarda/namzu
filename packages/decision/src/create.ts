@@ -2,11 +2,11 @@ import type { DecisionModel } from './contract.js'
 import { AzureFoundryDecisionModel } from './drivers/azure-foundry.js'
 import { HttpDecisionModel } from './drivers/http.js'
 import { LocalDecisionModel, type LocalWire } from './drivers/local.js'
+import { OpenAiDecisionModel } from './drivers/openai.js'
 import {
 	SubscriptionChatDecisionModel,
 	type SubscriptionComplete,
 } from './drivers/subscription-chat.js'
-import { OpenAiDecisionModel } from './drivers/openai.js'
 
 /**
  * Azure AI Foundry (hosted Microsoft-Decision-1). The host passes a `getToken`
