@@ -9,6 +9,7 @@ import {
 	DECISION_PLACE_LABELS,
 	DECISION_POINT_ROWS,
 	EMPTY_API_DRAFT,
+	OPENAI_PRIVACY_LINE,
 	apiDraftChange,
 	apiDraftProblem,
 	availablePlaces,
@@ -248,8 +249,17 @@ function PointRows({ view, control }: { view: DecisionModelView; control: Decisi
 	)
 }
 
-function ApiRows({ view, control }: { view: DecisionModelView; control: DecisionModelControls }) {
-	const [draft, setDraft] = useState<ApiDraft>(EMPTY_API_DRAFT)
+export function ApiRows({
+	view,
+	control,
+	initialDraft,
+}: {
+	view: DecisionModelView
+	control: DecisionModelControls
+	/** The service shown first; the first service by default. */
+	initialDraft?: Partial<ApiDraft>
+}) {
+	const [draft, setDraft] = useState<ApiDraft>({ ...EMPTY_API_DRAFT, ...initialDraft })
 	const [shown, setShown] = useState(false)
 	const set = (patch: Partial<ApiDraft>) => {
 		setDraft((current) => ({ ...current, ...patch }))
@@ -320,14 +330,21 @@ function ApiRows({ view, control }: { view: DecisionModelView; control: Decision
 					)}
 					{draft.kind !== 'azure' && (
 						<TextField
-							label="Model"
+							label={draft.kind === 'openai' ? 'Model (optional)' : 'Model'}
 							value={draft.model}
 							disabled={control.busy}
 							onChange={(model) => set({ model })}
 						/>
 					)}
+					{draft.kind === 'openai' && <p className="settings-note">{OPENAI_PRIVACY_LINE}</p>}
 					<TextField
-						label={draft.kind === 'azure' ? 'Key (optional, a sign-in works too)' : 'Key'}
+						label={
+							draft.kind === 'azure'
+								? 'Key (optional, a sign-in works too)'
+								: draft.kind === 'openai'
+									? 'API key (optional, one Namzu already has is reused)'
+									: 'Key'
+						}
 						value={draft.key}
 						secret
 						disabled={control.busy}

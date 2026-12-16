@@ -5,7 +5,9 @@ import {
 	DECISION_KIND_OPTIONS,
 	DECISION_KIND_VALUES,
 	advanceDecisionFlow,
+	connectedMessages,
 	decisionPrompt,
+	startOpenAi,
 	startOpenRouter,
 } from '../decision-setup-flow.js'
 
@@ -150,9 +152,13 @@ describe('the fields', () => {
 
 describe('the OpenRouter path', () => {
 	it('is the first choice, then Azure, then the own server', () => {
-		expect(DECISION_KIND_VALUES).toEqual(['openrouter', 'azure', 'http'])
+		expect(DECISION_KIND_VALUES).toEqual(['openrouter', 'openai', 'azure', 'http'])
+		expect(DECISION_KIND_OPTIONS.find((o) => o.label.startsWith('OpenAI'))?.description).toMatch(
+			/sent to OpenAI/u,
+		)
 		expect(DECISION_KIND_OPTIONS.map((o) => o.label)).toEqual([
 			'OpenRouter',
+			'OpenAI (your API key)',
 			'Azure AI Foundry',
 			'My own server (HTTP)',
 		])
@@ -199,4 +205,50 @@ it('rejects a typed OpenRouter model id that is not an id', () => {
 	for (const bad of ['has space', 'x'.repeat(129), 'a\u001b[2J', 'a"b']) {
 		expect(advanceDecisionFlow({ kind: 'openrouter' }, 'openrouter-model', bad).kind).toBe('retry')
 	}
+})
+
+describe('the OpenAI path', () => {
+	it('connects at once with a key Namzu has, naming the variable and never copying a saved key', () => {
+		expect(startOpenAi({ source: 'env', env: 'OPENAI_API_KEY' })).toEqual({
+			kind: 'done',
+			draft: { kind: 'openai', keyEnv: 'OPENAI_API_KEY' },
+		})
+		expect(startOpenAi({ source: 'store' })).toEqual({ kind: 'done', draft: { kind: 'openai' } })
+	})
+
+	it('asks for a key when there is none, masked, and keeps what is typed', () => {
+		const ask = startOpenAi(undefined)
+		expect(ask).toEqual({ kind: 'ask', draft: { kind: 'openai' }, step: 'openai-key' })
+		expect(decisionPrompt('openai-key')).toMatchObject({ mask: true, title: 'OpenAI API key' })
+		expect(advanceDecisionFlow({ kind: 'openai' }, 'openai-key', ' sk-typed ')).toEqual({
+			kind: 'done',
+			draft: { kind: 'openai', key: 'sk-typed' },
+		})
+		expect(advanceDecisionFlow({ kind: 'openai' }, 'openai-key', '  ')).toMatchObject({
+			kind: 'retry',
+		})
+	})
+})
+
+describe('the lines posted after a connection', () => {
+	const result = { ok: true, ms: 5 } as const
+	it('say where the questions go after an OpenAI connection', () => {
+		const lines = connectedMessages({
+			kind: 'openai',
+			connection: { provider: 'openai' },
+			result,
+		})
+		expect(lines).toHaveLength(3)
+		expect(lines[1]).toMatch(/sent to OpenAI/u)
+	})
+
+	it('say nothing of the kind after a connection that is neither local nor OpenAI', () => {
+		const lines = connectedMessages({
+			kind: 'http',
+			connection: { provider: 'http', url: 'https://x.example/d' },
+			result,
+		})
+		expect(lines).toHaveLength(2)
+		expect(lines.join('\n')).not.toMatch(/excerpts/u)
+	})
 })

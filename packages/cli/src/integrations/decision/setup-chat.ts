@@ -52,7 +52,12 @@ export interface SetupSystem {
 /** Where the saved connection points, in the words a recipe reads: nothing, an API, or this computer. */
 export function setupPlaceOf(connection: SavedConnection | undefined): SetupSnapshot['place'] {
 	if (!connection) return 'off'
-	if (connection.provider === 'azure' || connection.provider === 'subscription') return 'api'
+	if (
+		connection.provider === 'azure' ||
+		connection.provider === 'subscription' ||
+		connection.provider === 'openai'
+	)
+		return 'api'
 	return isLocalAddress(connection.url) ? 'local' : 'api'
 }
 
@@ -61,12 +66,7 @@ export function setupConnectionView(
 	opts: ConnectionOptions = {},
 ): Pick<SetupReadView, 'place' | 'connection'> {
 	const saved = readConnection(opts)
-	const model =
-		saved && saved.provider !== 'azure'
-			? saved.model
-			: saved?.provider === 'azure'
-				? saved.deployment
-				: undefined
+	const model = saved?.provider === 'azure' ? saved.deployment : saved ? saved.model : undefined
 	return {
 		place: setupPlaceOf(saved),
 		...(saved ? { connection: model ? { model } : {} } : {}),

@@ -1,3 +1,5 @@
+import { type SavedConnection, connectedPointsNotice } from '../integrations/decision/connection.js'
+import type { OpenAiKey } from '../integrations/decision/openai.js'
 import {
 	DEFAULT_OPENROUTER_DECISION_MODEL,
 	FALLBACK_OPENROUTER_DECISION_MODELS,
@@ -5,7 +7,12 @@ import {
 	isValidDecisionModelId,
 } from '../integrations/decision/openrouter.js'
 import { normalizeAzureEndpoint, parseAzurePaste } from '../integrations/decision/paste.js'
-import type { SetupDraft } from '../integrations/decision/setup.js'
+import {
+	type ConnectionTestResult,
+	type SetupDraft,
+	connectedNotice,
+	decisionPrivacyNote,
+} from '../integrations/decision/setup.js'
 import type { ChoicePickerOption } from './ChoicePicker.js'
 
 /**
@@ -33,11 +40,16 @@ export const DECISION_OFFER_OPTIONS: readonly ChoicePickerOption[] = [
 /** The privacy line for a decision model that runs on this computer (the API copy is above). */
 export const DECISION_LOCAL_PRIVACY = 'Runs on this computer. Nothing leaves it.'
 
-export const DECISION_KIND_VALUES = ['openrouter', 'azure', 'http'] as const
+export const DECISION_KIND_VALUES = ['openrouter', 'openai', 'azure', 'http'] as const
 export const DECISION_KIND_OPTIONS: readonly ChoicePickerOption[] = [
 	{
 		label: 'OpenRouter',
 		description: 'Pick from the decision models it lists, with prices. Uses your OpenRouter key.',
+	},
+	{
+		label: 'OpenAI (your API key)',
+		description:
+			'Uses an OpenAI API key, not your ChatGPT plan. Short excerpts of a turn are sent to OpenAI. Reuses the key Namzu already has, if any.',
 	},
 	{ label: 'Azure AI Foundry', description: 'Paste the Keys and Endpoint text from the portal.' },
 	{ label: 'My own server (HTTP)', description: 'An address, and a key if it wants one.' },
@@ -46,6 +58,7 @@ export const DECISION_KIND_OPTIONS: readonly ChoicePickerOption[] = [
 export type DecisionStep =
 	| 'openrouter-key'
 	| 'openrouter-model'
+	| 'openai-key'
 	| 'azure-paste'
 	| 'azure-endpoint'
 	| 'azure-key'
@@ -85,6 +98,16 @@ export function decisionPrompt(
 				placeholder: `Type one, for example ${FALLBACK_OPENROUTER_DECISION_MODELS.join(' or ')}`,
 				emptyNotice: 'A model is required. Press Esc to cancel.',
 				initialValue: DEFAULT_OPENROUTER_DECISION_MODEL,
+			}
+		case 'openai-key':
+			return {
+				step,
+				title: 'OpenAI API key',
+				placeholder:
+					'Paste an OpenAI API key (not a ChatGPT plan) · it is saved privately and never shown',
+				emptyNotice: 'A key is required. Press Esc to cancel.',
+				initialValue: '',
+				mask: true,
 			}
 		case 'azure-paste':
 			return {
@@ -189,6 +212,16 @@ export function startOpenRouter(found: OpenRouterKey | undefined): DecisionAdvan
 	}
 }
 
+/** Where the OpenAI path starts: reuse a key Namzu has (never copied), else ask for one. */
+export function startOpenAi(found: OpenAiKey | undefined): DecisionAdvance {
+	const draft: SetupDraft = { kind: 'openai' }
+	if (!found) return { kind: 'ask', draft, step: 'openai-key' }
+	return {
+		kind: 'done',
+		draft: found.source === 'env' ? { ...draft, keyEnv: found.env } : draft,
+	}
+}
+
 function azureNext(draft: SetupDraft): DecisionAdvance {
 	if (!draft.endpoint) return { kind: 'ask', draft, step: 'azure-endpoint' }
 	if (draft.key === undefined) return { kind: 'ask', draft, step: 'azure-key' }
@@ -211,6 +244,10 @@ export function advanceDecisionFlow(
 		case 'openrouter-key':
 			return text
 				? { kind: 'list-models', draft: { ...draft, key: text } }
+				: { kind: 'retry', draft, step, notice: 'A key is required. Press Esc to cancel.' }
+		case 'openai-key':
+			return text
+				? { kind: 'done', draft: { ...draft, key: text } }
 				: { kind: 'retry', draft, step, notice: 'A key is required. Press Esc to cancel.' }
 		case 'openrouter-model':
 			if (!text)
@@ -304,4 +341,23 @@ export function advanceDecisionFlow(
 		case 'http-model':
 			return { kind: 'done', draft: { ...draft, ...(text ? { model: text } : {}) } }
 	}
+}
+
+/**
+ * The lines posted after a connection was tested: the result, where its questions go (for a
+ * server on this computer and for OpenAI, which is a service), then which points act.
+ */
+export function connectedMessages(input: {
+	readonly kind: SetupDraft['kind']
+	readonly connection: SavedConnection
+	readonly result: ConnectionTestResult
+	readonly points?: Parameters<typeof connectedPointsNotice>[0]
+}): string[] {
+	return [
+		connectedNotice(input.result, input.connection),
+		...(input.kind === 'local' || input.kind === 'openai'
+			? [decisionPrivacyNote(input.connection)]
+			: []),
+		connectedPointsNotice(input.points),
+	]
 }

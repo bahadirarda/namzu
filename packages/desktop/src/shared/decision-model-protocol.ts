@@ -27,7 +27,7 @@ export const DECISION_POINTS = ['notify', 'memory', 'skill', 'pick', 'goal'] as 
 export type DecisionPoint = (typeof DECISION_POINTS)[number]
 export type DecisionPointMode = 'off' | 'shadow' | 'on'
 export type DecisionPlace = 'off' | 'api' | 'local' | 'subscription'
-export type DecisionApiKind = 'azure' | 'http' | 'openrouter'
+export type DecisionApiKind = 'azure' | 'http' | 'openrouter' | 'openai'
 /** The subscriptions a decision model can run through. */
 export type DecisionSubscriptionRoute = 'codex'
 
@@ -217,7 +217,7 @@ export function readDecisionModel(value: unknown): DecisionModelView | null {
 		points[point] = mode ?? 'off'
 	}
 	const connection = record(row.connection)
-	const kind = (['azure', 'http', 'openrouter', 'local', 'subscription'] as const).find(
+	const kind = (['azure', 'http', 'openrouter', 'openai', 'local', 'subscription'] as const).find(
 		(item) => item === connection?.kind,
 	)
 	const label = short(connection?.label, 300)

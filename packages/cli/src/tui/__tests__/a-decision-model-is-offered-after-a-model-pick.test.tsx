@@ -293,6 +293,7 @@ it('connects my own server in three fields, keeps the key out of the config, and
 	await shows(screen, 'My own server (HTTP)')
 	await press(screen, '\x1b[B')
 	await press(screen, '\x1b[B')
+	await press(screen, '\x1b[B')
 	await press(screen, '\r')
 	await shows(screen, 'Server address')
 	await submit(screen, 'http://127.0.0.1:8080/decide')

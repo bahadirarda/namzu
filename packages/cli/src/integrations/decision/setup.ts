@@ -25,7 +25,7 @@ import {
 
 /** What the person gave the connect flow; the paste and the form steps fill it in. */
 export interface SetupDraft {
-	readonly kind: 'azure' | 'http' | 'openrouter' | 'local' | 'subscription'
+	readonly kind: 'azure' | 'http' | 'openrouter' | 'local' | 'subscription' | 'openai'
 	/** For `subscription`: which signed-in subscription answers. */
 	readonly route?: SubscriptionRouteId
 	readonly endpoint?: string
@@ -247,6 +247,13 @@ export function draftToConnection(draft: SetupDraft): SavedConnection | undefine
 				}
 			: undefined
 	}
+	if (draft.kind === 'openai') {
+		return {
+			provider: 'openai',
+			...(draft.model ? { model: draft.model } : {}),
+			...(draft.keyEnv ? { apiKeyEnv: draft.keyEnv } : {}),
+		}
+	}
 	if (draft.kind === 'local') {
 		const url = draft.url ? normalizeDecisionAddress(draft.url) : undefined
 		return url && draft.model ? { provider: 'local', url, model: draft.model } : undefined
@@ -293,6 +300,9 @@ export function decisionPrivacyNote(conn: SavedConnection): string {
 	if (conn.provider === 'subscription') return SUBSCRIPTION_PRIVACY_LINE
 	if (conn.provider === 'local' && isThisComputer(conn.url)) {
 		return 'The decision model runs on this computer: nothing leaves it.'
+	}
+	if (conn.provider === 'openai') {
+		return 'The decision model sees short excerpts of a turn, sent to OpenAI with your API key.'
 	}
 	return 'The decision model sees short excerpts of a turn, sent to the address you connected.'
 }

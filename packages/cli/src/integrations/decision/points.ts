@@ -21,7 +21,12 @@
 
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { type DecisionCalibration, type DecisionModel, SELF_REPORTED_P } from '@namzu/decision'
+import {
+	type DecisionCalibration,
+	type DecisionModel,
+	OPENAI_DEFAULT_TIMEOUT_MS,
+	SELF_REPORTED_P,
+} from '@namzu/decision'
 import type { DecisionPointId, DecisionPointMode } from '../../config/schema.js'
 import { namzuHomePath } from '../state/home.js'
 import { SUBSCRIPTION_DEADLINE_MS } from './subscription.js'
@@ -169,7 +174,10 @@ const DEFAULT_TIMEOUT_MS = 1_500
  * its own deadline (the driver's), not the typed one.
  */
 export function decisionPointTimeoutMs(provider: string | undefined): number {
-	return provider === 'subscription' ? SUBSCRIPTION_DEADLINE_MS : DEFAULT_TIMEOUT_MS
+	if (provider === 'subscription') return SUBSCRIPTION_DEADLINE_MS
+	// The typed Decisions driver carries its own deadline; a shorter point timeout would cut it off.
+	if (provider === 'openai') return OPENAI_DEFAULT_TIMEOUT_MS
+	return DEFAULT_TIMEOUT_MS
 }
 
 /**

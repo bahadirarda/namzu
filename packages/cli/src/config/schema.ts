@@ -1615,6 +1615,20 @@ export type DecisionConfig =
 			/** Calls one session may make before decisions pause for it. Default 60. */
 			readonly maxCallsPerSession?: number
 	  }
+	| {
+			readonly points?: DecisionPointsConfig
+			readonly provider: 'openai'
+			/** The model id at the OpenAI Decisions API. Unset: `gpt-6-luna`, and if the service does not know that id, `gpt-5.6-luna` is tried once. A model id you set is used as written and never swapped. */
+			readonly model?: string
+			/**
+			 * Environment variable holding the OpenAI API key. Unset: `OPENAI_API_KEY`, then the key
+			 * Namzu already holds for the openai provider, then one saved for this connection. A
+			 * ChatGPT plan sign-in is never used.
+			 */
+			readonly apiKeyEnv?: string
+			/** Milliseconds one question may take before the point falls back. Default 6000. */
+			readonly timeoutMs?: number
+	  }
 
 /** A concrete model to run on: the provider that serves it and its exact id. */
 export interface RoutingTarget {

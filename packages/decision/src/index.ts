@@ -20,6 +20,7 @@ export {
 	type HttpDecisionProviderConfig,
 	type LocalDecisionProviderConfig,
 	type SubscriptionDecisionProviderConfig,
+	type OpenAiDecisionProviderConfig,
 } from './create.js'
 export { type AzureFoundryConfig, AzureFoundryDecisionModel } from './drivers/azure-foundry.js'
 export {
@@ -35,6 +36,18 @@ export {
 	type SubscriptionTokenLogprob,
 } from './drivers/subscription-chat.js'
 export { type HttpDecisionConfig, HttpDecisionModel } from './drivers/http.js'
+export {
+	alternateModel,
+	isKnownModel,
+	OPENAI_DEFAULT_COOLDOWN_MS,
+	OPENAI_ALTERNATE_MODEL,
+	OPENAI_DEFAULT_BASE_URL,
+	OPENAI_DEFAULT_TIMEOUT_MS,
+	OPENAI_DOCS_MODEL,
+	type OpenAiDecisionConfig,
+	OpenAiDecisionModel,
+} from './drivers/openai.js'
+export { OPENAI_MAX_QUESTIONS, type OpenAiQuestionSpec } from './drivers/openai-wire.js'
 export {
 	LOCAL_CHAT_MEMORY_MS,
 	LOCAL_DEFAULT_TIMEOUT_MS,

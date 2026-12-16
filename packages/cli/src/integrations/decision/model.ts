@@ -1,4 +1,5 @@
 import {
+	DecisionError,
 	type DecisionModel,
 	type DecisionProviderConfig,
 	createDecisionModel,
@@ -6,7 +7,9 @@ import {
 } from '@namzu/decision'
 import type { ToolDefinition } from '@namzu/sdk'
 import type { DecisionConfig } from '../../config/schema.js'
-import { readBoundDecisionKey } from './connection.js'
+import { readStoredApiKey } from '../credentials/index.js'
+import { readBoundDecisionKey, saveOpenAiModel } from './connection.js'
+import { OPENAI_DECISION_ADDRESS, OPENAI_KEY_ENV, OPENAI_PROVIDER_ID } from './openai.js'
 import {
 	SUBSCRIPTION_DEADLINE_MS,
 	SUBSCRIPTION_DECIDE_DEADLINE_MS,
@@ -26,6 +29,10 @@ export interface DecisionBuildDeps {
 	readonly readStoredKey?: (address: string) => string | null
 	readonly fetch?: typeof fetch
 	readonly now?: () => number
+	/** The key saved for the openai provider; defaults to the credential store. */
+	readonly readOpenAiKey?: () => string | null
+	/** Keeps the model id the OpenAI driver settled on; defaults to the saved connection. */
+	readonly saveModel?: (model: string) => void
 	readonly runAz?: RunAz
 	readonly findAz?: (env: NodeJS.ProcessEnv) => string | undefined
 	/** The route a subscription connection uses; default is the session's shared one on the stored plan sign-in. */
@@ -89,7 +96,12 @@ export function buildDecisionProviderConfig(
 			timeoutMs: deps.subscriptionTimeoutMs ?? SUBSCRIPTION_DEADLINE_MS,
 		}
 	}
-	const address = cfg.provider === 'azure' ? cfg.endpoint : cfg.url
+	const address =
+		cfg.provider === 'azure'
+			? cfg.endpoint
+			: cfg.provider === 'openai'
+				? OPENAI_DECISION_ADDRESS
+				: cfg.url
 	const readStored = deps.readStoredKey ?? readBoundDecisionKey
 	const read = () => readStored(address)
 	// One read of the private file per run: on Windows each read proves the file private.
@@ -124,6 +136,42 @@ export function buildDecisionProviderConfig(
 							...(deps.findAz ? { findAz: deps.findAz } : {}),
 						}),
 					}),
+		}
+	}
+	if (cfg.provider === 'openai') {
+		const named = cfg.apiKeyEnv
+		const readOpenAi = deps.readOpenAiKey ?? (() => readStoredApiKey(OPENAI_PROVIDER_ID))
+		return {
+			provider: 'openai',
+			...(cfg.model !== undefined ? { model: cfg.model } : {}),
+			...(cfg.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {}),
+			...fetchPart,
+			onModelChange: (model) => {
+				try {
+					;(deps.saveModel ?? saveOpenAiModel)(model)
+				} catch {
+					// A model id that could not be saved is asked again next run; the answer is not lost.
+				}
+			},
+			// Read at each call. A named variable is the only source; otherwise the variable the
+			// openai provider reads, the key saved for it, then one saved for this connection.
+			apiKey: () => {
+				let key: string | null | undefined
+				if (named) key = env[named]
+				else {
+					key = env[OPENAI_KEY_ENV]
+					if (!key) {
+						try {
+							key = readOpenAi()
+						} catch {
+							key = null
+						}
+					}
+					if (!key) key = storedKey()
+				}
+				if (!key) throw new DecisionError('No OpenAI API key is available for the decision model')
+				return key
+			},
 		}
 	}
 	if (cfg.provider === 'local') {

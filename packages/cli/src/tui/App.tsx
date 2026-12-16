@@ -182,7 +182,6 @@ import {
 } from '../integrations/clipboard/copy.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
-	connectedPointsNotice,
 	connectionToBlock,
 	decisionStatusLine,
 	readBoundDecisionKey,
@@ -210,6 +209,7 @@ import {
 } from '../integrations/decision/machine-profile.js'
 import { maybeCreateDecisionModel } from '../integrations/decision/model.js'
 import { notifyWorthyQuestion } from '../integrations/decision/notify.js'
+import { findOpenAiKey, openAiKeyNotice } from '../integrations/decision/openai.js'
 import {
 	type OpenRouterDecisionModel,
 	decisionModelOptions,
@@ -234,7 +234,6 @@ import {
 import {
 	type ConnectionTestDeps,
 	type SetupDraft,
-	connectedNotice,
 	decisionPrivacyNote,
 	draftToConnection,
 	listAzureDeployments,
@@ -705,7 +704,9 @@ import {
 	type DecisionAdvance,
 	type DecisionStep,
 	advanceDecisionFlow,
+	connectedMessages,
 	decisionPrompt,
+	startOpenAi,
 	startOpenRouter,
 } from './decision-setup-flow.js'
 import {
@@ -11074,9 +11075,14 @@ function AppBody({
 				openOpenRouterModelStep(draft)
 				return
 			}
-			pushMessage('system', connectedNotice(result, saved.connection))
-			if (draft.kind === 'local') pushMessage('system', decisionPrivacyNote(saved.connection))
-			pushMessage('system', connectedPointsNotice(block.points))
+			for (const line of connectedMessages({
+				kind: draft.kind,
+				connection: saved.connection,
+				result,
+				points: block.points,
+			})) {
+				pushMessage('system', line)
+			}
 			// The points start now; the decide tool joins the next conversation.
 			decisionPointsRef.current = createDecisionPoints({
 				model: maybeCreateDecisionModel(block, opts.env, deps),
@@ -11143,7 +11149,9 @@ function AppBody({
 				? 'http'
 				: step.startsWith('openrouter')
 					? 'openrouter'
-					: 'azure',
+					: step.startsWith('openai')
+						? 'openai'
+						: 'azure',
 		}
 		handleDecisionAdvance(advanceDecisionFlow(draft, step, value))
 	}
@@ -11475,6 +11483,13 @@ function AppBody({
 			decisionDraftRef.current = null
 			if (draft && isValidDecisionModelId(value))
 				void finishDecisionSetup({ ...draft, model: value })
+			return
+		}
+		if (value === 'openai') {
+			const opts = decisionOptions()
+			const found = findOpenAiKey(opts.env, opts.home)
+			if (found) pushMessage('system', openAiKeyNotice(found))
+			handleDecisionAdvance(startOpenAi(found))
 			return
 		}
 		if (value === 'openrouter') {

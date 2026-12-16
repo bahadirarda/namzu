@@ -2596,7 +2596,12 @@ export class Operator {
 			params.place = 'subscription'
 			params.route = row.route
 		} else if (row.place === 'api') {
-			if (row.kind !== 'azure' && row.kind !== 'http' && row.kind !== 'openrouter')
+			if (
+				row.kind !== 'azure' &&
+				row.kind !== 'http' &&
+				row.kind !== 'openrouter' &&
+				row.kind !== 'openai'
+			)
 				throw new Error('Invalid decision model change.')
 			params.place = 'api'
 			params.kind = row.kind

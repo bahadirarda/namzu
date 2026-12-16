@@ -6,6 +6,7 @@ import {
 	SubscriptionChatDecisionModel,
 	type SubscriptionComplete,
 } from './drivers/subscription-chat.js'
+import { OpenAiDecisionModel } from './drivers/openai.js'
 
 /**
  * Azure AI Foundry (hosted Microsoft-Decision-1). The host passes a `getToken`
@@ -58,11 +59,24 @@ export interface SubscriptionDecisionProviderConfig {
 	timeoutMs?: number
 }
 
+/** The OpenAI Decisions API, with an API key (not a ChatGPT plan sign-in). */
+export interface OpenAiDecisionProviderConfig {
+	provider: 'openai'
+	apiKey: string | (() => string | Promise<string>)
+	model?: string
+	baseUrl?: string
+	timeoutMs?: number
+	fetch?: typeof fetch
+	/** Called once when the other known model id answered, so a host may save it. */
+	onModelChange?: (model: string) => void
+}
+
 export type DecisionProviderConfig =
 	| AzureDecisionProviderConfig
 	| HttpDecisionProviderConfig
 	| LocalDecisionProviderConfig
 	| SubscriptionDecisionProviderConfig
+	| OpenAiDecisionProviderConfig
 
 /** The provider keys a host may configure. Grows by one case per new driver. */
 export type DecisionProvider = DecisionProviderConfig['provider']
@@ -103,6 +117,15 @@ export function createDecisionModel(config: DecisionProviderConfig): DecisionMod
 			return new SubscriptionChatDecisionModel({
 				complete: config.complete,
 				...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+			})
+		case 'openai':
+			return new OpenAiDecisionModel({
+				apiKey: config.apiKey,
+				...(config.model ? { model: config.model } : {}),
+				...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+				...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
+				...(config.fetch ? { fetch: config.fetch } : {}),
+				...(config.onModelChange ? { onModelChange: config.onModelChange } : {}),
 			})
 		default: {
 			const unknown: never = config
