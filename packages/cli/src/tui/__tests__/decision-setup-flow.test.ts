@@ -5,6 +5,7 @@ import {
 	DECISION_KIND_OPTIONS,
 	DECISION_KIND_VALUES,
 	advanceDecisionFlow,
+	connectedMessages,
 	decisionPrompt,
 	startOpenAi,
 	startOpenRouter,
@@ -226,5 +227,28 @@ describe('the OpenAI path', () => {
 		expect(advanceDecisionFlow({ kind: 'openai' }, 'openai-key', '  ')).toMatchObject({
 			kind: 'retry',
 		})
+	})
+})
+
+describe('the lines posted after a connection', () => {
+	const result = { ok: true, ms: 5 } as const
+	it('say where the questions go after an OpenAI connection', () => {
+		const lines = connectedMessages({
+			kind: 'openai',
+			connection: { provider: 'openai' },
+			result,
+		})
+		expect(lines).toHaveLength(3)
+		expect(lines[1]).toMatch(/sent to OpenAI/u)
+	})
+
+	it('say nothing of the kind after a connection that is neither local nor OpenAI', () => {
+		const lines = connectedMessages({
+			kind: 'http',
+			connection: { provider: 'http', url: 'https://x.example/d' },
+			result,
+		})
+		expect(lines).toHaveLength(2)
+		expect(lines.join('\n')).not.toMatch(/excerpts/u)
 	})
 })

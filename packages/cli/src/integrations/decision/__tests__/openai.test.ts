@@ -10,6 +10,7 @@ import {
 	readBoundDecisionKey,
 	readConnection,
 	readDecisionKey,
+	saveOpenAiModel,
 	writeConnection,
 } from '../connection.js'
 import { buildDecisionProviderConfig, maybeCreateDecisionModel } from '../model.js'
@@ -98,6 +99,51 @@ describe('buildDecisionProviderConfig for openai', () => {
 			{ readOpenAiKey: () => null, readStoredKey: () => null },
 		)
 		expect(() => key(none)).toThrow(/No OpenAI API key/)
+	})
+})
+
+describe('the model id the driver settled on', () => {
+	it('is handed to the host through onModelChange', () => {
+		const saved: string[] = []
+		const cfg = buildDecisionProviderConfig(
+			{ provider: 'openai' },
+			{},
+			{ saveModel: (m) => saved.push(m), readStoredKey: () => null },
+		)
+		if (cfg.provider !== 'openai') throw new Error('openai')
+		cfg.onModelChange?.('gpt-5.6-luna')
+		expect(saved).toEqual(['gpt-5.6-luna'])
+	})
+
+	it('does not let a failing save break the decision', () => {
+		const cfg = buildDecisionProviderConfig(
+			{ provider: 'openai' },
+			{},
+			{
+				saveModel: () => {
+					throw new Error('read-only')
+				},
+				readStoredKey: () => null,
+			},
+		)
+		if (cfg.provider !== 'openai') throw new Error('openai')
+		expect(() => cfg.onModelChange?.('gpt-5.6-luna')).not.toThrow()
+	})
+
+	it('is written into the saved OpenAI connection and nowhere else', () => {
+		const { opts } = scratch()
+		saveOpenAiModel('gpt-5.6-luna', opts)
+		expect(readConnection(opts)).toBeUndefined()
+		writeConnection({ provider: 'openai', apiKeyEnv: 'OPENAI_API_KEY' }, opts)
+		saveOpenAiModel('gpt-5.6-luna', opts)
+		expect(readConnection(opts)).toEqual({
+			provider: 'openai',
+			apiKeyEnv: 'OPENAI_API_KEY',
+			model: 'gpt-5.6-luna',
+		})
+		writeConnection({ provider: 'http', url: 'https://x.example/d' }, opts)
+		saveOpenAiModel('gpt-5.6-luna', opts)
+		expect(readConnection(opts)).toEqual({ provider: 'http', url: 'https://x.example/d' })
 	})
 })
 

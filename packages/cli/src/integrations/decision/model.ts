@@ -8,7 +8,7 @@ import {
 import type { ToolDefinition } from '@namzu/sdk'
 import type { DecisionConfig } from '../../config/schema.js'
 import { readStoredApiKey } from '../credentials/index.js'
-import { readBoundDecisionKey } from './connection.js'
+import { readBoundDecisionKey, saveOpenAiModel } from './connection.js'
 import { OPENAI_DECISION_ADDRESS, OPENAI_KEY_ENV, OPENAI_PROVIDER_ID } from './openai.js'
 import { type RunAz, createAzureTokenSource } from './token.js'
 
@@ -24,6 +24,8 @@ export interface DecisionBuildDeps {
 	readonly now?: () => number
 	/** The key saved for the openai provider; defaults to the credential store. */
 	readonly readOpenAiKey?: () => string | null
+	/** Keeps the model id the OpenAI driver settled on; defaults to the saved connection. */
+	readonly saveModel?: (model: string) => void
 	readonly runAz?: RunAz
 	readonly findAz?: (env: NodeJS.ProcessEnv) => string | undefined
 }
@@ -90,6 +92,13 @@ export function buildDecisionProviderConfig(
 			...(cfg.model !== undefined ? { model: cfg.model } : {}),
 			...(cfg.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {}),
 			...fetchPart,
+			onModelChange: (model) => {
+				try {
+					;(deps.saveModel ?? saveOpenAiModel)(model)
+				} catch {
+					// A model id that could not be saved is asked again next run; the answer is not lost.
+				}
+			},
 			// Read at each call. A named variable is the only source; otherwise the variable the
 			// openai provider reads, the key saved for it, then one saved for this connection.
 			apiKey: () => {

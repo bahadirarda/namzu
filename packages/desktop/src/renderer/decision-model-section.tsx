@@ -191,8 +191,17 @@ function PointRows({ view, control }: { view: DecisionModelView; control: Decisi
 	)
 }
 
-function ApiRows({ view, control }: { view: DecisionModelView; control: DecisionModelControls }) {
-	const [draft, setDraft] = useState<ApiDraft>(EMPTY_API_DRAFT)
+export function ApiRows({
+	view,
+	control,
+	initialDraft,
+}: {
+	view: DecisionModelView
+	control: DecisionModelControls
+	/** The service shown first; the first service by default. */
+	initialDraft?: Partial<ApiDraft>
+}) {
+	const [draft, setDraft] = useState<ApiDraft>({ ...EMPTY_API_DRAFT, ...initialDraft })
 	const [shown, setShown] = useState(false)
 	const set = (patch: Partial<ApiDraft>) => {
 		setDraft((current) => ({ ...current, ...patch }))

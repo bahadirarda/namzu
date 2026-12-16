@@ -55,23 +55,22 @@ export function alternateModel(model: string): string {
 	return model === OPENAI_DOCS_MODEL ? OPENAI_ALTERNATE_MODEL : OPENAI_DOCS_MODEL
 }
 
-/** A failure after some questions were already answered; `answered` holds those, in order. */
-export class OpenAiPartialError extends DecisionError {
-	constructor(
-		cause: DecisionError,
-		readonly answered: readonly OpenAiDecision[],
-	) {
-		super(cause.message, cause.status, cause.code)
-	}
-}
+/** The longest wait a Retry-After may ask for: fifteen minutes. */
+export const OPENAI_MAX_COOLDOWN_MS = 15 * 60_000
 
-/** The wait a Retry-After header asks for (seconds or an HTTP date), in ms, or undefined. */
+/**
+ * The wait a Retry-After header asks for (seconds or an HTTP date), in ms, capped at
+ * {@link OPENAI_MAX_COOLDOWN_MS}; undefined for a negative or unreadable value.
+ */
 function retryAfterMs(value: string | null, now: number): number | undefined {
 	if (value === null) return undefined
-	const seconds = Number(value.trim())
-	if (value.trim() !== '' && Number.isFinite(seconds) && seconds >= 0) return seconds * 1000
-	const date = Date.parse(value)
-	return Number.isNaN(date) ? undefined : Math.max(0, date - now)
+	const text = value.trim()
+	if (/^-?\d+(\.\d+)?$/u.test(text)) {
+		const seconds = Number(text)
+		return seconds >= 0 ? Math.min(seconds * 1000, OPENAI_MAX_COOLDOWN_MS) : undefined
+	}
+	const date = Date.parse(text)
+	return Number.isNaN(date) ? undefined : Math.min(Math.max(0, date - now), OPENAI_MAX_COOLDOWN_MS)
 }
 
 /**
@@ -80,7 +79,8 @@ function retryAfterMs(value: string | null, now: number): number | undefined {
  */
 export class OpenAiDecisionModel implements DecisionModel {
 	private model: string
-	private fellBack = false
+	/** While a 404 is being answered with the other id: resolves to the id that worked, or undefined. */
+	private switching: Promise<string | undefined> | undefined
 	/** After a 429: no request before this time (ms). */
 	private coolUntil = 0
 	/** After a 401: no request while the key is still this one. */
@@ -142,19 +142,8 @@ export class OpenAiDecisionModel implements DecisionModel {
 		const out: OpenAiDecision[] = []
 		let first = 0
 		for (const chunk of splitQuestions(specs)) {
-			try {
-				const answers = answersByName(await this.post(state, chunk, first, opts?.signal))
-				const parsed = chunk.map((spec, i) =>
-					parseAnswer(spec, answers.get(questionName(first + i))),
-				)
-				out.push(...parsed)
-			} catch (error) {
-				// Answers already paid for ride on the error, so a caller can keep them.
-				if (out.length > 0 && error instanceof DecisionError) {
-					throw new OpenAiPartialError(error, out)
-				}
-				throw error
-			}
+			const answers = answersByName(await this.post(state, chunk, first, opts?.signal))
+			out.push(...chunk.map((spec, i) => parseAnswer(spec, answers.get(questionName(first + i)))))
 			first += chunk.length
 		}
 		return out
@@ -173,18 +162,34 @@ export class OpenAiDecisionModel implements DecisionModel {
 		} catch (error) {
 			// A person's own id is never swapped for another one.
 			if (!isKnownModel(tried) || !isModelNotFound(error)) throw error
-			if (this.fellBack) {
-				// Another call already switched: use what it settled on, once.
-				if (this.model === tried) throw error
+			// Another call already switched: use what it settled on, once.
+			if (this.model !== tried)
 				return await this.request(buildBody(this.model, state, chunk, first), signal)
+			// Another call is switching now: wait for it, then use the id it settled on.
+			if (this.switching) {
+				const settled = await this.switching
+				if (settled === undefined) throw error
+				return await this.request(buildBody(settled, state, chunk, first), signal)
 			}
-			this.fellBack = true
 			const next = alternateModel(tried)
-			const json = await this.request(buildBody(next, state, chunk, first), signal)
-			// Kept for the life of this model, so each later call goes straight to the id that works.
-			this.model = next
-			this.config.onModelChange?.(next)
-			return json
+			let settle: (id: string | undefined) => void = () => {}
+			this.switching = new Promise((resolve) => {
+				settle = resolve
+			})
+			try {
+				const json = await this.request(buildBody(next, state, chunk, first), signal)
+				// Kept for the life of this model, so each later call goes straight to the id that works.
+				this.model = next
+				this.config.onModelChange?.(next)
+				settle(next)
+				return json
+			} catch (fallbackError) {
+				// A failed switch (a network error, say) leaves the way open for a later call.
+				settle(undefined)
+				throw fallbackError
+			} finally {
+				this.switching = undefined
+			}
 		}
 	}
 

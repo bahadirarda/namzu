@@ -190,6 +190,16 @@ export function connectionToBlock(
 	return { ...conn, points }
 }
 
+/**
+ * Keep the model id an OpenAI connection settled on (the other known id answered), so the next
+ * run asks it first. Changes nothing when no OpenAI connection is saved.
+ */
+export function saveOpenAiModel(model: string, opts: ConnectionOptions = {}): void {
+	const conn = readConnection(opts)
+	if (conn?.provider !== 'openai' || conn.model === model) return
+	writeConnection({ ...conn, model }, opts)
+}
+
 export function saveDecisionKey(key: string, opts: ConnectionOptions = {}): string {
 	const path = writeStoredApiKey(DECISION_KEY_ID, key, opts.home)
 	resetBoundKeyCache()

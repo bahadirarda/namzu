@@ -182,7 +182,6 @@ import {
 } from '../integrations/clipboard/copy.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
-	connectedPointsNotice,
 	connectionToBlock,
 	decisionStatusLine,
 	readBoundDecisionKey,
@@ -234,8 +233,6 @@ import {
 import {
 	type ConnectionTestDeps,
 	type SetupDraft,
-	connectedNotice,
-	decisionPrivacyNote,
 	listAzureDeployments,
 	saveConnection,
 	testDecisionConnection,
@@ -701,6 +698,7 @@ import {
 	type DecisionAdvance,
 	type DecisionStep,
 	advanceDecisionFlow,
+	connectedMessages,
 	decisionPrompt,
 	startOpenAi,
 	startOpenRouter,
@@ -11018,10 +11016,14 @@ function AppBody({
 				openOpenRouterModelStep(draft)
 				return
 			}
-			pushMessage('system', connectedNotice(result))
-			if (draft.kind === 'local' || draft.kind === 'openai')
-				pushMessage('system', decisionPrivacyNote(saved.connection))
-			pushMessage('system', connectedPointsNotice(block.points))
+			for (const line of connectedMessages({
+				kind: draft.kind,
+				connection: saved.connection,
+				result,
+				points: block.points,
+			})) {
+				pushMessage('system', line)
+			}
 			// The points start now; the decide tool joins the next conversation.
 			decisionPointsRef.current = createDecisionPoints({
 				model: maybeCreateDecisionModel(block, opts.env, deps),

@@ -1,3 +1,4 @@
+import { type SavedConnection, connectedPointsNotice } from '../integrations/decision/connection.js'
 import type { OpenAiKey } from '../integrations/decision/openai.js'
 import {
 	DEFAULT_OPENROUTER_DECISION_MODEL,
@@ -6,7 +7,12 @@ import {
 	isValidDecisionModelId,
 } from '../integrations/decision/openrouter.js'
 import { normalizeAzureEndpoint, parseAzurePaste } from '../integrations/decision/paste.js'
-import type { SetupDraft } from '../integrations/decision/setup.js'
+import {
+	type ConnectionTestResult,
+	type SetupDraft,
+	connectedNotice,
+	decisionPrivacyNote,
+} from '../integrations/decision/setup.js'
 import type { ChoicePickerOption } from './ChoicePicker.js'
 
 /**
@@ -335,4 +341,23 @@ export function advanceDecisionFlow(
 		case 'http-model':
 			return { kind: 'done', draft: { ...draft, ...(text ? { model: text } : {}) } }
 	}
+}
+
+/**
+ * The lines posted after a connection was tested: the result, where its questions go (for a
+ * server on this computer and for OpenAI, which is a service), then which points act.
+ */
+export function connectedMessages(input: {
+	readonly kind: SetupDraft['kind']
+	readonly connection: SavedConnection
+	readonly result: ConnectionTestResult
+	readonly points?: Parameters<typeof connectedPointsNotice>[0]
+}): string[] {
+	return [
+		connectedNotice(input.result),
+		...(input.kind === 'local' || input.kind === 'openai'
+			? [decisionPrivacyNote(input.connection)]
+			: []),
+		connectedPointsNotice(input.points),
+	]
 }

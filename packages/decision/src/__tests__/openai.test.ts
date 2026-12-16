@@ -282,7 +282,7 @@ describe('OpenAiDecisionModel failures', () => {
 		expect(calls).toHaveLength(2)
 	})
 
-	it('keeps the answers of earlier chunks when a later chunk fails', async () => {
+	it('fails the whole call when a later chunk fails, so no shifted list is read', async () => {
 		const total = OPENAI_MAX_QUESTIONS + 2
 		let n = 0
 		const f = (async (_u: string, init: RequestInit) => {
@@ -305,8 +305,148 @@ describe('OpenAiDecisionModel failures', () => {
 			)
 			.catch((e) => e)
 		expect(err).toBeInstanceOf(DecisionError)
-		expect(err.answered).toHaveLength(OPENAI_MAX_QUESTIONS)
+		expect(err.status).toBe(500)
+		expect(err.answered).toBeUndefined()
 	})
+
+	/** A fetch whose replies are released by hand, so two calls can be held in flight at once. */
+	function held() {
+		const calls: { model: string; release: (r: Response | Error) => void }[] = []
+		const f = ((_u: string, init: RequestInit) =>
+			new Promise<Response>((resolve, reject) => {
+				calls.push({
+					model: JSON.parse(String(init.body)).model,
+					release: (r) => (r instanceof Error ? reject(r) : resolve(r)),
+				})
+			})) as unknown as typeof fetch
+		return { calls, f }
+	}
+	const notFoundResponse = () => new Response(JSON.stringify(notFound.json), { status: 404 })
+	const answerResponse = () =>
+		new Response(JSON.stringify({ answers: [{ type: 'predicate', name: 'q0', probability: 0.6 }] }))
+	const tick = async () => {
+		for (let i = 0; i < 20; i++) await Promise.resolve()
+	}
+
+	it('makes a second 404 wait for the switch in flight, then use the id it settled on', async () => {
+		const { calls, f } = held()
+		const seen: string[] = []
+		const model = new OpenAiDecisionModel({
+			apiKey: KEY,
+			fetch: f,
+			onModelChange: (m) => seen.push(m),
+		})
+		const a = model.yesno('s', 'i')
+		const b = model.yesno('s', 'i')
+		await tick()
+		calls[0]!.release(notFoundResponse())
+		await tick()
+		// A is now asking with the other id; B's 404 arrives while that is in flight.
+		expect(calls.map((c) => c.model)).toEqual([
+			OPENAI_DOCS_MODEL,
+			OPENAI_DOCS_MODEL,
+			OPENAI_ALTERNATE_MODEL,
+		])
+		calls[1]!.release(notFoundResponse())
+		await tick()
+		expect(calls).toHaveLength(3)
+		calls[2]!.release(answerResponse())
+		await tick()
+		expect(calls.map((c) => c.model)).toEqual([
+			OPENAI_DOCS_MODEL,
+			OPENAI_DOCS_MODEL,
+			OPENAI_ALTERNATE_MODEL,
+			OPENAI_ALTERNATE_MODEL,
+		])
+		calls[3]!.release(answerResponse())
+		expect(await a).toEqual({ p: 0.6 })
+		expect(await b).toEqual({ p: 0.6 })
+		expect(seen).toEqual([OPENAI_ALTERNATE_MODEL])
+	})
+
+	it('retries once with the settled id when a 404 arrives after the switch finished', async () => {
+		const { calls, f } = held()
+		const model = new OpenAiDecisionModel({ apiKey: KEY, fetch: f })
+		const a = model.yesno('s', 'i')
+		const b = model.yesno('s', 'i')
+		await tick()
+		calls[0]!.release(notFoundResponse())
+		await tick()
+		calls[2]!.release(answerResponse())
+		expect(await a).toEqual({ p: 0.6 })
+		calls[1]!.release(notFoundResponse())
+		await tick()
+		expect(calls.map((c) => c.model)).toEqual([
+			OPENAI_DOCS_MODEL,
+			OPENAI_DOCS_MODEL,
+			OPENAI_ALTERNATE_MODEL,
+			OPENAI_ALTERNATE_MODEL,
+		])
+		calls[3]!.release(answerResponse())
+		expect(await b).toEqual({ p: 0.6 })
+	})
+
+	it('clears the switch when the other id cannot be reached, so a later call tries again', async () => {
+		const { calls, f } = held()
+		const model = new OpenAiDecisionModel({ apiKey: KEY, fetch: f })
+		const a = model.yesno('s', 'i').catch((e) => e)
+		const b = model.yesno('s', 'i').catch((e) => e)
+		await tick()
+		calls[0]!.release(notFoundResponse())
+		await tick()
+		calls[1]!.release(notFoundResponse())
+		await tick()
+		calls[2]!.release(new Error('offline'))
+		await tick()
+		expect(await a).toMatchObject({ code: 'network' })
+		expect(await b).toMatchObject({ status: 404 })
+		// Nothing settled: a later call asks the first id, gets 404 and tries the other again.
+		const c = model.yesno('s', 'i')
+		await tick()
+		expect(calls.map((x) => x.model).slice(3)).toEqual([OPENAI_DOCS_MODEL])
+		calls[3]!.release(notFoundResponse())
+		await tick()
+		expect(calls[4]!.model).toBe(OPENAI_ALTERNATE_MODEL)
+		calls[4]!.release(answerResponse())
+		expect(await c).toEqual({ p: 0.6 })
+	})
+
+	it('caps a long Retry-After at fifteen minutes', async () => {
+		let t = 0
+		let n = 0
+		const long = (async () => {
+			n++
+			return new Response('{}', { status: 429, headers: { 'retry-after': '86400' } })
+		}) as unknown as typeof fetch
+		const model = new OpenAiDecisionModel({ apiKey: KEY, fetch: long, now: () => t })
+		await model.yesno('s', 'i').catch(() => {})
+		t = 899_000
+		await model.yesno('s', 'i').catch(() => {})
+		expect(n).toBe(1)
+		t = 901_000
+		await model.yesno('s', 'i').catch(() => {})
+		expect(n).toBe(2)
+	})
+
+	it.each(['-30', 'soon', ''])(
+		'treats Retry-After %j as the five-minute default',
+		async (value) => {
+			let t = 0
+			let n = 0
+			const f = (async () => {
+				n++
+				return new Response('{}', { status: 429, headers: { 'retry-after': value } })
+			}) as unknown as typeof fetch
+			const model = new OpenAiDecisionModel({ apiKey: KEY, fetch: f, now: () => t })
+			await model.yesno('s', 'i').catch(() => {})
+			t = 299_000
+			await model.yesno('s', 'i').catch(() => {})
+			expect(n).toBe(1)
+			t = 301_000
+			await model.yesno('s', 'i').catch(() => {})
+			expect(n).toBe(2)
+		},
+	)
 
 	it('asks only twice when both ids are not found', async () => {
 		const { calls, f } = fake(notFound)

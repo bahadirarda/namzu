@@ -53,6 +53,8 @@ export interface OpenAiDecisionProviderConfig {
 	baseUrl?: string
 	timeoutMs?: number
 	fetch?: typeof fetch
+	/** Called once when the other known model id answered, so a host may save it. */
+	onModelChange?: (model: string) => void
 }
 
 export type DecisionProviderConfig =
@@ -103,6 +105,7 @@ export function createDecisionModel(config: DecisionProviderConfig): DecisionMod
 				...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
 				...(config.timeoutMs !== undefined ? { timeoutMs: config.timeoutMs } : {}),
 				...(config.fetch ? { fetch: config.fetch } : {}),
+				...(config.onModelChange ? { onModelChange: config.onModelChange } : {}),
 			})
 		default: {
 			const unknown: never = config
