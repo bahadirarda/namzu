@@ -57,10 +57,10 @@ import { ConnectedBrowsersRow } from './connected-browsers.js'
 import { copyPlainText } from './copy-button.js'
 import { DecisionModelSection } from './decision-model-section.js'
 import {
-	ENGINE_SWITCH_CONFIRM,
 	engineRowText,
 	engineSourceText,
 	engineStatusText,
+	engineSwitchConfirm,
 	engineSwitchText,
 	plainVersion,
 } from './engine-delivery-model.js'
@@ -2206,7 +2206,7 @@ function UpdatesRows({
 
 /** About: the installed engine when it is not the one running, and the button that switches to it now. */
 function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
-	const [asking, setAsking] = useState(false)
+	const [asking, setAsking] = useState<string[] | undefined>()
 	const [busy, setBusy] = useState(false)
 	const [failed, setFailed] = useState(false)
 	const text = engineSwitchText(delivery.view)
@@ -2217,7 +2217,7 @@ function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
 		delivery.switchNow(confirmed).then(
 			(answer) => {
 				setBusy(false)
-				setAsking(answer.needsConfirm)
+				setAsking(answer.needsConfirm ? (answer.running ?? []) : undefined)
 			},
 			() => {
 				setBusy(false)
@@ -2240,12 +2240,12 @@ function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
 			)}
 			{asking && (
 				<SettingsConfirmDialog
-					copy={ENGINE_SWITCH_CONFIRM}
+					copy={engineSwitchConfirm(asking)}
 					onConfirm={async () => {
-						setAsking(false)
+						setAsking(undefined)
 						run(true)
 					}}
-					onCancel={() => setAsking(false)}
+					onCancel={() => setAsking(undefined)}
 				/>
 			)}
 		</>

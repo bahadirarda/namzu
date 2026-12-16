@@ -14,7 +14,7 @@ function setup(over: { gaveUp?: boolean } = {}) {
 	const switcher = new EngineSwitcher({
 		target: () => state.target,
 		behind: (version) => state.hostVersion !== version,
-		busy: () => state.busy,
+		busy: async () => state.busy,
 		restart: async (version) => {
 			state.restarts++
 			if (state.startsOnNew && state.skipped === 0) state.hostVersion = version
@@ -85,5 +85,33 @@ describe('switching to a newly installed engine', () => {
 		expect(second).toBe(first)
 		await first
 		expect(state.restarts).toBe(1)
+	})
+})
+
+describe('a scheduled run or a Pal turn on the app-wide engine', () => {
+	it('holds the switch while the run is in progress, then switches once it ended', async () => {
+		const { state, switcher } = setup()
+		// The scheduled run is read from the engine on every look, the way the app does.
+		let scheduledRunning = true
+		state.busy = false
+		const held = new EngineSwitcher({
+			target: () => state.target,
+			behind: (version) => state.hostVersion !== version,
+			busy: async () => scheduledRunning,
+			restart: async (version) => {
+				state.restarts++
+				state.hostVersion = version
+				return { skipped: 0 }
+			},
+			gaveUp: () => false,
+			wentBack: () => undefined,
+		})
+		expect(await held.consider()).toBe('waiting')
+		expect(await held.consider()).toBe('waiting')
+		expect(state.restarts).toBe(0)
+		scheduledRunning = false
+		expect(await held.consider()).toBe('switched')
+		expect(state.restarts).toBe(1)
+		expect(switcher).toBeDefined()
 	})
 })

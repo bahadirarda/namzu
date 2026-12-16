@@ -8208,6 +8208,46 @@ export class Operator {
 	}
 
 	/**
+	 * Everything an engine switch would cut off, in the person's words: replies and questions, a Pal's
+	 * turn, background work the engines report, and a scheduled task running on the app-wide engine
+	 * (the one a switch restarts besides the projects'). Empty when nothing would be cut off. A
+	 * schedule that cannot be read is not a reason: an engine that does not answer is no use to wait on.
+	 */
+	async engineSwitchRunning(): Promise<string[]> {
+		const found: string[] = []
+		const live = (s: {
+			running: boolean
+			admitting?: unknown
+			queue: readonly unknown[]
+			permissions: ReadonlyMap<unknown, unknown>
+		}) => s.running || !!s.admitting || s.queue.length > 0 || s.permissions.size > 0
+		const sessions = [...this.conversations.values()]
+		if (sessions.some((s) => !s.view.palId && live(s))) found.push('a reply or a question')
+		if (sessions.some((s) => s.view.palId && live(s))) found.push('a Pal’s turn')
+		if (
+			Object.values(this.backgroundWork.snapshot()).some(
+				(status) => status.state === 'known' && status.runningCount > 0,
+			)
+		)
+			found.push('background work')
+		for (const name of await this.runningScheduledTasks())
+			found.push(`the scheduled task “${name}”`)
+		return found
+	}
+
+	/** The names of the scheduled tasks that have a run in progress (or waiting on approval) on the app-wide engine. */
+	private async runningScheduledTasks(): Promise<string[]> {
+		const client = this.registryClient
+		if (!client || this.closing || !client.supportsScheduleView()) return []
+		try {
+			const answer = readScheduleJobs(await client.request(SCHEDULE_METHODS.jobs, {}, 5_000))
+			return answer?.jobs.filter((job) => job.activeRun !== undefined).map((job) => job.name) ?? []
+		} catch {
+			return []
+		}
+	}
+
+	/**
 	 * Restarts the engine of every awake project whose engine is not `version`, so each starts on
 	 * the installed build. A project with a reply or a question open is left alone unless `force`;
 	 * a sleeping engine is left alone too: it picks its build when it wakes. Conversations and

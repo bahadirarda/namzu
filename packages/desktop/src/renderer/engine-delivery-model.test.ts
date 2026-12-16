@@ -5,6 +5,7 @@ import {
 	engineRowText,
 	engineSourceText,
 	engineStatusText,
+	engineSwitchConfirm,
 	engineSwitchText,
 	plainVersion,
 	shortDate,
@@ -187,5 +188,21 @@ describe('engineSwitchText', () => {
 			}),
 		).toBeUndefined()
 		expect(engineSwitchText({ runs: { source: 'bundled', commandLine: '70.2.0' } })).toBeUndefined()
+	})
+})
+
+describe('engineSwitchConfirm', () => {
+	it('names the scheduled run that a restart would stop', () => {
+		const copy = engineSwitchConfirm(['the scheduled task “Nightly report”'])
+		expect(copy.description).toBe(
+			'The scheduled task “Nightly report” is still running. Restarting the engine stops it. Your conversations stay.',
+		)
+		expect(copy.title).toBe('Restart the engine now?')
+	})
+	it('lists several things and keeps the old words when none is named', () => {
+		expect(engineSwitchConfirm(['a Pal’s turn', 'the scheduled task “A”']).description).toContain(
+			'A Pal’s turn and the scheduled task “A” are still running. Restarting the engine stops them.',
+		)
+		expect(engineSwitchConfirm().description).toContain('A reply or a question is still running.')
 	})
 })

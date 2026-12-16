@@ -142,11 +142,22 @@ export function engineSwitchText(
 	return `Version ${installed} is installed. It starts when nothing is running.`
 }
 
-/** The words of the question asked when "Use it now" would cut off a reply. */
-export const ENGINE_SWITCH_CONFIRM = {
-	title: 'Restart the engine now?',
-	description:
-		'A reply or a question is still open. Restarting the engine stops it. Your conversations stay.',
-	confirm: 'Restart now',
-	cancel: 'Wait',
-} as const
+/** The words of the question asked when "Use it now" would cut something off; `running` names what. */
+export function engineSwitchConfirm(running: readonly string[] = []) {
+	const what = running.length ? joinWords(running) : 'a reply or a question'
+	return {
+		title: 'Restart the engine now?',
+		description: `${capitalFirst(what)} ${running.length > 1 ? 'are' : 'is'} still running. Restarting the engine stops ${running.length > 1 ? 'them' : 'it'}. Your conversations stay.`,
+		confirm: 'Restart now',
+		cancel: 'Wait',
+	} as const
+}
+
+function joinWords(items: readonly string[]): string {
+	if (items.length <= 1) return items[0] ?? ''
+	return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
+function capitalFirst(text: string): string {
+	return text.charAt(0).toUpperCase() + text.slice(1)
+}

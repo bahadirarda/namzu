@@ -11,8 +11,8 @@ export interface EngineSwitchDeps {
 	target(): string | undefined
 	/** True when some host that is up runs another build than `version`. */
 	behind(version: string): boolean
-	/** True while a reply, a question, background work, a download or a setup is under way. */
-	busy(): boolean
+	/** True while a reply, a question, a Pal's turn, a scheduled run, background work, a download or a setup is under way. */
+	busy(): boolean | Promise<boolean>
 	/**
 	 * Restarts every idle host that is not on `version`; resolves when they are up again, with how
 	 * many were left alone because they had a reply or a question open.
@@ -58,7 +58,7 @@ export class EngineSwitcher {
 	private async look(): Promise<EngineSwitchOutcome> {
 		const version = this.deps.target()
 		if (!version || this.finished.has(version) || !this.deps.behind(version)) return 'nothing'
-		if (this.deps.busy()) return 'waiting'
+		if (await this.deps.busy()) return 'waiting'
 		return this.switchTo(version, false)
 	}
 

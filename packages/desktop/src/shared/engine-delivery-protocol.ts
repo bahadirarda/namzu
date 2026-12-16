@@ -65,6 +65,8 @@ export interface EngineSwitchAnswer {
 	switched: boolean
 	/** True when a reply or a question is open: ask again with `confirmed` after the person agrees. */
 	needsConfirm?: boolean
+	/** What the restart would stop, in words ("the scheduled task “Nightly”"), when `needsConfirm`. */
+	running?: string[]
 	view: EngineDeliveryView
 }
 

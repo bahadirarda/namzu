@@ -3358,8 +3358,10 @@ function register(): void {
 		const confirmed = (options as { confirmed?: unknown } | undefined)?.confirmed === true
 		const view = () => engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
 		if (!engineSwitcher) return { switched: false, view: view() }
-		if (!confirmed && operator.engineSwitchBlocked())
-			return { switched: false, needsConfirm: true, view: view() }
+		if (!confirmed) {
+			const running = await operator.engineSwitchRunning()
+			if (running.length > 0) return { switched: false, needsConfirm: true, running, view: view() }
+		}
 		const outcome = await engineSwitcher.now()
 		return { switched: outcome === 'switched', view: view() }
 	})
@@ -5348,11 +5350,12 @@ const engineSwitcher: EngineSwitcher | undefined = engineDelivery
 					? undefined
 					: engineDelivery.installedEngine()?.commandLine,
 			behind: (version) => engineDelivery.hostsBehind(version),
-			busy: () =>
-				operator.engineSwitchBlocked() ||
+			busy: async () =>
 				palComputerSetup.isRunning() ||
 				updates.state.status === 'downloading' ||
-				engineUpdates.state().items.some((item) => item.status === 'updating'),
+				engineUpdates.state().items.some((item) => item.status === 'updating') ||
+				operator.engineSwitchBlocked() ||
+				(await operator.engineSwitchRunning()).length > 0,
 			restart: (version, options) =>
 				operator.restartProjectsNotOn(version, { force: options.force }),
 			gaveUp: (version) => engineDelivery.gaveUp(version),

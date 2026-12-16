@@ -7,7 +7,9 @@ export interface EngineDeliveryControls {
 	/** "Use this app's own engine"; takes effect the next time a project opens. */
 	chooseOwn: () => Promise<void>
 	/** "Use it now": restart the engine on the installed build. `needsConfirm` when a reply is under way. */
-	switchNow: (confirmed: boolean) => Promise<{ switched: boolean; needsConfirm: boolean }>
+	switchNow: (
+		confirmed: boolean,
+	) => Promise<{ switched: boolean; needsConfirm: boolean; running?: string[] }>
 }
 
 export const EngineDeliveryContext = createContext<EngineDeliveryControls | undefined>(undefined)
@@ -70,7 +72,11 @@ export function useEngineDeliveryController(
 		async (confirmed: boolean) => {
 			const answer: EngineSwitchAnswer | undefined = await api?.switchEngineNow?.({ confirmed })
 			if (answer?.view) setView(answer.view)
-			return { switched: answer?.switched === true, needsConfirm: answer?.needsConfirm === true }
+			return {
+				switched: answer?.switched === true,
+				needsConfirm: answer?.needsConfirm === true,
+				...(answer?.running ? { running: answer.running } : {}),
+			}
 		},
 		[api],
 	)
