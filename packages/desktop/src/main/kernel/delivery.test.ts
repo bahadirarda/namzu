@@ -455,9 +455,20 @@ describe('starting a host on the chosen engine', () => {
 		await d.engine.check()
 		expect(d.engine.view().status.kind).toBe('ready')
 		expect(d.engine.view().runs.source).toBe('bundled')
+		// The installed engine is named beside the one that runs, so the screen can offer the switch.
+		expect(d.engine.view().installed).toMatchObject({ commandLine: '52.0.0' })
+		expect(runtime.engineCommandLine()).toBe('51.1.0')
+		expect(d.engine.hostsBehind('52.0.0')).toBe(true)
 		const next = client(d, h)
 		await next.runtime.start()
+		expect(next.runtime.engineCommandLine()).toBe('52.0.0')
+		// The older host is still up, so that is what runs as far as the screen is concerned.
+		expect(d.engine.view().runs.source).toBe('bundled')
+		expect(d.engine.hostsBehind('52.0.0')).toBe(true)
+		await runtime.close()
 		expect(d.engine.view().runs.source).toBe('managed')
+		expect(d.engine.view().installed).toBeUndefined()
+		expect(d.engine.hostsBehind('52.0.0')).toBe(false)
 	})
 
 	it('gives up an engine that fails to start, ends on the bundled one, and never tries it again', async () => {

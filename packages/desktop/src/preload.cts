@@ -557,6 +557,7 @@ const api: DesktopApi = {
 	},
 	engineDelivery: () => invoke('engineDelivery'),
 	useOwnEngine: () => invoke('useOwnEngine'),
+	switchEngineNow: (options?: { confirmed?: boolean }) => invoke('switchEngineNow', options),
 	onEngineDelivery: (listener) => {
 		const handler = (_event: unknown, view: EngineDeliveryView) => listener(view)
 		ipcRenderer.on('namzu:engine-delivery', handler)

@@ -249,6 +249,7 @@ const OPERATIONS = new Set([
 	'reportUiBusy',
 	'engineDelivery',
 	'useOwnEngine',
+	'switchEngineNow',
 	'engineUpdates',
 	'checkEngineUpdates',
 	'documentRuntimeStatus',

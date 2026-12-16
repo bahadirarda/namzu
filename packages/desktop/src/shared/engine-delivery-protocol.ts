@@ -52,6 +52,20 @@ export interface EngineDeliveryView {
 	status: EngineStatus
 	/** A fetched engine exists, so "Use this app's own engine" has something to do. */
 	canUseOwn: boolean
+	/**
+	 * The engine installed for the next start, set only when it is not the one running now (a newer
+	 * engine arrived while the app was open). The app switches to it when nothing is running.
+	 */
+	installed?: EngineVersions
+}
+
+/** The answer to "Use it now". */
+export interface EngineSwitchAnswer {
+	/** True when the engine was restarted on the installed build. */
+	switched: boolean
+	/** True when a reply or a question is open: ask again with `confirmed` after the person agrees. */
+	needsConfirm?: boolean
+	view: EngineDeliveryView
 }
 
 export const UNAVAILABLE_ENGINE_VIEW: EngineDeliveryView = {

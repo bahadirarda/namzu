@@ -57,9 +57,11 @@ import { ConnectedBrowsersRow } from './connected-browsers.js'
 import { copyPlainText } from './copy-button.js'
 import { DecisionModelSection } from './decision-model-section.js'
 import {
+	ENGINE_SWITCH_CONFIRM,
 	engineRowText,
 	engineSourceText,
 	engineStatusText,
+	engineSwitchText,
 	plainVersion,
 } from './engine-delivery-model.js'
 import { EngineUpdateRows, type EngineUpdateTarget } from './engine-updates-section.js'
@@ -137,7 +139,7 @@ import { type ConfigSettingsControls, useConfigSettings } from './use-config-set
 import { useDataExport } from './use-data-export.js'
 import { useDecisionModel } from './use-decision-model.js'
 import type { DesktopSettingsControls } from './use-desktop-settings.js'
-import { useEngineDelivery } from './use-engine-delivery.js'
+import { type EngineDeliveryControls, useEngineDelivery } from './use-engine-delivery.js'
 import { useEngineUpdates } from './use-engine-updates.js'
 import { useHooksView } from './use-hooks-view.js'
 import type { LocalListeningControls } from './use-local-listening.js'
@@ -2202,6 +2204,54 @@ function UpdatesRows({
 	)
 }
 
+/** About: the installed engine when it is not the one running, and the button that switches to it now. */
+function EngineSwitchNote({ delivery }: { delivery: EngineDeliveryControls }) {
+	const [asking, setAsking] = useState(false)
+	const [busy, setBusy] = useState(false)
+	const [failed, setFailed] = useState(false)
+	const text = engineSwitchText(delivery.view)
+	if (!text) return null
+	const run = (confirmed: boolean) => {
+		setFailed(false)
+		setBusy(true)
+		delivery.switchNow(confirmed).then(
+			(answer) => {
+				setBusy(false)
+				setAsking(answer.needsConfirm)
+			},
+			() => {
+				setBusy(false)
+				setFailed(true)
+			},
+		)
+	}
+	return (
+		<>
+			<dd className="settings-fact-note">{text}</dd>
+			<dd>
+				<Button size="sm" variant="outline" disabled={busy} onClick={() => run(false)}>
+					Use it now
+				</Button>
+			</dd>
+			{failed && (
+				<dd role="alert" className="settings-error">
+					Could not switch. Try again.
+				</dd>
+			)}
+			{asking && (
+				<SettingsConfirmDialog
+					copy={ENGINE_SWITCH_CONFIRM}
+					onConfirm={async () => {
+						setAsking(false)
+						run(true)
+					}}
+					onCancel={() => setAsking(false)}
+				/>
+			)}
+		</>
+	)
+}
+
 /**
  * The engine the app keeps current by itself: what the check found, the setting that turns it off
  * and the way back to this app's own engine. Draws nothing in a build that has no signing key.
@@ -2382,7 +2432,8 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 	// What the registry knows to be newer than what is bundled: live, since a check may finish after About opens.
 	const newer = useEngineUpdates()?.state.kernel ?? {}
 	// Which engine runs and where it came from; absent in a build that cannot fetch engines.
-	const delivery = useEngineDelivery()?.view
+	const deliveryControl = useEngineDelivery()
+	const delivery = deliveryControl?.view
 	if (!info)
 		return infoError ? (
 			<p role="alert" className="settings-error">
@@ -2412,6 +2463,7 @@ function AboutSection({ info, infoError, onOpenFolder, now, update }: SettingsPa
 								: 'Namzu command line (bundled with this app)'}
 						</dt>
 						<dd>{cliShown ?? 'Not found'}</dd>
+						{deliveryControl && <EngineSwitchNote delivery={deliveryControl} />}
 						{newer.cli && <dd className="settings-fact-note">{newerKernelText(newer.cli)}</dd>}
 					</div>
 					{fetched && delivery && (

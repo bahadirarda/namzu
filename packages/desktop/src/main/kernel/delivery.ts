@@ -10,7 +10,8 @@ import { type CheckDeps, type CheckResult, runCheck, singleFlight } from './chec
 import { type KernelManager, type ResolvedKernel, startWithFallback } from './manager.js'
 import { versionFolder } from './state.js'
 import type { KernelLog } from './store.js'
-import { buildEngineView } from './view.js'
+import { compareKernelVersions, isKernelVersion } from './version.js'
+import { buildEngineView, problemOf } from './view.js'
 
 /**
  * The engine delivery as the app runs it: the schedule of checks, the choice of engine at every
@@ -57,6 +58,8 @@ export interface DeliveryDeps {
 
 export class EngineDelivery {
 	private started?: { entry: string; run: EngineRun }
+	/** Every host that is up now, with the engine it runs: the app may have several, on different builds. */
+	private readonly live = new Set<{ entry: string; run: EngineRun }>()
 	private checking = false
 	/** Stops the check that runs now, when the setting is turned off or the app quits. */
 	private abort: AbortController | undefined
@@ -220,8 +223,24 @@ export class EngineDelivery {
 		return known
 	}
 
-	/** What runs: the last host started, or what the next start would use when none has. */
+	/**
+	 * What runs: the oldest build among the hosts that are up (the one a switch would replace), else
+	 * the last host started, or what the next start would use when none has.
+	 */
 	running(): EngineRun {
+		let oldest: EngineRun | undefined
+		for (const { run } of this.live) {
+			if (
+				!oldest ||
+				(run.commandLine &&
+					oldest.commandLine &&
+					isKernelVersion(run.commandLine) &&
+					isKernelVersion(oldest.commandLine) &&
+					compareKernelVersions(run.commandLine, oldest.commandLine) < 0)
+			)
+				oldest = run
+		}
+		if (oldest) return oldest
 		if (this.started) return this.started.run
 		const override = this.manager.options.override()
 		if (override) return { source: 'override', ...this.versionsOf(override) }
@@ -242,8 +261,43 @@ export class EngineDelivery {
 		return join(versionFolder(this.manager.store.paths, version), 'dist', 'bin.js')
 	}
 
+	/**
+	 * The engine a host started now would run, when it is a fetched one that is installed (stored
+	 * and checked, waiting or current). Undefined for a developer override, with the setting off,
+	 * and when nothing fetched is usable: the engines then do not change while the app runs.
+	 */
+	installedEngine(): { commandLine: string; engine?: string } | undefined {
+		if (!this.manager.active || this.manager.options.override()) return undefined
+		const state = this.manager.store.snapshot()
+		const version = state.pending ?? state.current
+		if (!version || !isKernelVersion(version) || state.bad[version]) return undefined
+		const { engine } = this.versionsOf(this.managedEntry(version))
+		return { commandLine: version, ...(engine ? { engine } : {}) }
+	}
+
+	/** True when some host that is up runs another build than `version`. */
+	hostsBehind(version: string): boolean {
+		for (const { run } of this.live) if (run.commandLine !== version) return true
+		return false
+	}
+
+	/** True when the installed engine was tried and given up for a real failure. */
+	gaveUp(version: string): boolean {
+		const entry = this.manager.store.snapshot().bad[version]
+		return entry !== undefined && problemOf(entry.reason) !== undefined
+	}
+
 	view(): EngineDeliveryView {
 		const options = this.manager.options
+		const view = this.baseView(options)
+		const running = view.runs.commandLine
+		const installed = this.installedEngine()
+		return installed && running && installed.commandLine !== running && this.live.size > 0
+			? { ...view, installed }
+			: view
+	}
+
+	private baseView(options: KernelManager['options']): EngineDeliveryView {
 		return buildEngineView({
 			available: true,
 			enabled: options.enabled(),
@@ -305,10 +359,15 @@ export class EngineDelivery {
 				} finally {
 					release()
 				}
-				this.started = { entry: kernel.entry, run: this.runOf(kernel) }
+				const record = { entry: kernel.entry, run: this.runOf(kernel) }
+				this.started = record
+				this.live.add(record)
 				this.publish()
 				const run: HostRun = {
+					...(record.run.commandLine ? { commandLine: record.run.commandLine } : {}),
 					exited: (unexpected) => {
+						this.live.delete(record)
+						this.publish()
 						void this.manager
 							.hostExited(token, { unexpected })
 							.then((gaveUp) => {

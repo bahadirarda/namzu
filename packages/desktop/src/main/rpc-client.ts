@@ -713,6 +713,10 @@ export class RuntimeClient extends EventEmitter {
 	isSleeping(): boolean {
 		return this.sleeping
 	}
+	/** The Namzu command line version of the engine this connection runs on, when it is known. */
+	engineCommandLine(): string | undefined {
+		return this.run?.commandLine
+	}
 	/** Requests sent and not yet answered. */
 	pendingCount(): number {
 		return this.pending.size

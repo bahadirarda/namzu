@@ -13,6 +13,8 @@ export interface SpawnSpec {
 
 /** A host that is up, held against its engine's folder being removed. */
 export interface HostRun {
+	/** The Namzu command line version this host runs, when it is known. */
+	commandLine?: string
 	/** The host ended. `unexpected` is false when the app asked for it (a close, a quit). */
 	exited(unexpected: boolean): void
 }

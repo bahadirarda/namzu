@@ -129,3 +129,24 @@ export function engineDetailsLines(
 	)
 	return lines
 }
+
+/**
+ * The line under the command line version when a newer engine is installed but the one running is
+ * older: says which is which and when the switch happens. Undefined when they are the same.
+ */
+export function engineSwitchText(
+	view: Pick<EngineDeliveryView, 'installed' | 'runs'>,
+): string | undefined {
+	const installed = plainVersion(view.installed?.commandLine)
+	if (!installed || installed === plainVersion(view.runs.commandLine)) return undefined
+	return `Version ${installed} is installed. It starts when nothing is running.`
+}
+
+/** The words of the question asked when "Use it now" would cut off a reply. */
+export const ENGINE_SWITCH_CONFIRM = {
+	title: 'Restart the engine now?',
+	description:
+		'A reply or a question is still open. Restarting the engine stops it. Your conversations stay.',
+	confirm: 'Restart now',
+	cancel: 'Wait',
+} as const

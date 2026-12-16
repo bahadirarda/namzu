@@ -78,7 +78,7 @@ import type {
 } from './decision-model-protocol.js'
 import type { PrintPage, ProjectDocument } from './document-preview-protocol.js'
 import type { DocumentRuntimeRequest, DocumentRuntimeStatus } from './document-runtime-protocol.js'
-import type { EngineDeliveryView } from './engine-delivery-protocol.js'
+import type { EngineDeliveryView, EngineSwitchAnswer } from './engine-delivery-protocol.js'
 import type {
 	EngineInstallRequest,
 	EngineUpdateAnnouncement,
@@ -2398,6 +2398,8 @@ export interface DesktopApi {
 	engineDelivery?(): Promise<EngineDeliveryView>
 	/** "Use this app's own engine": the next project open starts the engine inside the installer. */
 	useOwnEngine?(): Promise<EngineDeliveryView>
+	/** "Use it now": restart the engine on the installed build; `confirmed` when a reply is under way. */
+	switchEngineNow?(options?: { confirmed?: boolean }): Promise<EngineSwitchAnswer>
 	onEngineDelivery?(listener: (view: EngineDeliveryView) => void): () => void
 	/** The two external engines and a standalone Namzu CLI: versions and the update action. */
 	engineUpdates?(): Promise<EngineUpdatesState>

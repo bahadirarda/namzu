@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import type { EngineDeliveryView } from '../shared/engine-delivery-protocol.js'
+import type { EngineDeliveryView, EngineSwitchAnswer } from '../shared/engine-delivery-protocol.js'
 import type { DesktopApi } from '../shared/protocol.js'
 
 export interface EngineDeliveryControls {
 	view: EngineDeliveryView
 	/** "Use this app's own engine"; takes effect the next time a project opens. */
 	chooseOwn: () => Promise<void>
+	/** "Use it now": restart the engine on the installed build. `needsConfirm` when a reply is under way. */
+	switchNow: (confirmed: boolean) => Promise<{ switched: boolean; needsConfirm: boolean }>
 }
 
 export const EngineDeliveryContext = createContext<EngineDeliveryControls | undefined>(undefined)
@@ -44,8 +46,12 @@ export function connectEngineDelivery(
 export function deliveryControls(
 	view: EngineDeliveryView | undefined,
 	chooseOwn: () => Promise<void>,
+	switchNow: EngineDeliveryControls['switchNow'] = async () => ({
+		switched: false,
+		needsConfirm: false,
+	}),
 ): EngineDeliveryControls | undefined {
-	return view?.available ? { view, chooseOwn } : undefined
+	return view?.available ? { view, chooseOwn, switchNow } : undefined
 }
 
 export function useEngineDeliveryController(
@@ -60,5 +66,13 @@ export function useEngineDeliveryController(
 		const next = await api?.useOwnEngine?.()
 		if (next) setView(next)
 	}, [api])
-	return useMemo(() => deliveryControls(view, chooseOwn), [view, chooseOwn])
+	const switchNow = useCallback(
+		async (confirmed: boolean) => {
+			const answer: EngineSwitchAnswer | undefined = await api?.switchEngineNow?.({ confirmed })
+			if (answer?.view) setView(answer.view)
+			return { switched: answer?.switched === true, needsConfirm: answer?.needsConfirm === true }
+		},
+		[api],
+	)
+	return useMemo(() => deliveryControls(view, chooseOwn, switchNow), [view, chooseOwn, switchNow])
 }

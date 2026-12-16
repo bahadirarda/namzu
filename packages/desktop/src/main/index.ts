@@ -144,6 +144,7 @@ import { printDocumentPages } from './document-print.js'
 import { DocumentRuntimeKeeper, withDocumentRuntime } from './document-runtime.js'
 import { createEngineDelivery, webFetch } from './engine-delivery.js'
 import { type NetLike, netCall } from './engine-net.js'
+import { EngineSwitcher } from './engine-switch.js'
 import {
 	engineUpdateCacheFile,
 	quietRunner,
@@ -964,6 +965,8 @@ const engineDelivery = createEngineDelivery({
 		sendToWindow(undefined, 'namzu:engine-delivery', view)
 		// The command line row names what runs, so it is drawn again when that changes.
 		engineUpdates.refresh()
+		// A newer engine may have just been installed, or the hosts have just changed.
+		void engineSwitcher?.consider().catch(() => undefined)
 	},
 	...(!app.isPackaged &&
 	Number.isFinite(kernelFirstCheck) &&
@@ -3351,6 +3354,15 @@ function register(): void {
 		await engineDelivery?.useOwnEngine()
 		return engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
 	})
+	handle('switchEngineNow', async (options?: unknown) => {
+		const confirmed = (options as { confirmed?: unknown } | undefined)?.confirmed === true
+		const view = () => engineDelivery?.view() ?? UNAVAILABLE_ENGINE_VIEW
+		if (!engineSwitcher) return { switched: false, view: view() }
+		if (!confirmed && operator.engineSwitchBlocked())
+			return { switched: false, needsConfirm: true, view: view() }
+		const outcome = await engineSwitcher.now()
+		return { switched: outcome === 'switched', view: view() }
+	})
 	handle('engineUpdates', () => engineUpdates.state())
 	handle('documentRuntimeStatus', (request?: DocumentRuntimeRequest) =>
 		request?.recheck === true ? documentRuntime.recheck() : documentRuntime.status(),
@@ -5323,6 +5335,42 @@ const engineUpdates = new EngineUpdates({
 			error: details?.error,
 		}),
 })
+/**
+ * A newer engine installed while the app runs is put on the running hosts at the next quiet moment:
+ * no reply, question or background work, no engine or app download, no setup. Looked at when the
+ * engine view changes and every few seconds, so a long reply is waited for and not cut off.
+ */
+const engineSwitcher: EngineSwitcher | undefined = engineDelivery
+	? new EngineSwitcher({
+			target: () =>
+				// A test run keeps the old behaviour (the next start picks the engine) unless it asks.
+				!app.isPackaged && process.env.NAMZU_ENGINE_SWITCH !== '1'
+					? undefined
+					: engineDelivery.installedEngine()?.commandLine,
+			behind: (version) => engineDelivery.hostsBehind(version),
+			busy: () =>
+				operator.engineSwitchBlocked() ||
+				palComputerSetup.isRunning() ||
+				updates.state.status === 'downloading' ||
+				engineUpdates.state().items.some((item) => item.status === 'updating'),
+			restart: (version, options) =>
+				operator.restartProjectsNotOn(version, { force: options.force }),
+			gaveUp: (version) => engineDelivery.gaveUp(version),
+			wentBack: () => {
+				try {
+					if (Notification.isSupported())
+						new Notification({
+							title: brandName(),
+							body: brandWords(
+								'The newer engine did not start, so Namzu went back to the one it was using.',
+							),
+						}).show()
+				} catch {
+					// A notice that cannot be shown does not undo the way back.
+				}
+			},
+		})
+	: undefined
 let quitting = false
 let stopped = false
 const replyGuard = new RunningReplyGuard(dialog)
@@ -5874,6 +5922,15 @@ void app
 		})
 		canOpenMainWindow = true
 		operator.startEngineSleeper(sleepLookEveryMs)
+		if (engineSwitcher) {
+			const looking = setInterval(
+				() => void engineSwitcher.consider().catch(() => undefined),
+				app.isPackaged
+					? 15_000
+					: Math.max(200, Number(process.env.NAMZU_ENGINE_SWITCH_LOOK_MS) || 15_000),
+			)
+			looking.unref()
+		}
 		// Every window is made first and they load side by side; each is shown as soon as it paints.
 		if (saved.length)
 			await Promise.all(saved.map((layout) => createWindow(layout.id, layout.bounds)))

@@ -5,6 +5,7 @@ import {
 	engineRowText,
 	engineSourceText,
 	engineStatusText,
+	engineSwitchText,
 	plainVersion,
 	shortDate,
 } from './engine-delivery-model.js'
@@ -168,5 +169,23 @@ describe('the facts "Copy details" carries', () => {
 			'Namzu command line (this app’s own, used if the newer one cannot start) 51.1.0',
 			'Engine updates: The engine is up to date. Last checked: 12 Nov.',
 		])
+	})
+})
+
+describe('engineSwitchText', () => {
+	it('names the installed engine only when it is not the one running', () => {
+		expect(
+			engineSwitchText({
+				runs: { source: 'bundled', commandLine: '70.2.0' },
+				installed: { commandLine: '70.2.2' },
+			}),
+		).toBe('Version 70.2.2 is installed. It starts when nothing is running.')
+		expect(
+			engineSwitchText({
+				runs: { source: 'managed', commandLine: '70.2.2' },
+				installed: { commandLine: '70.2.2' },
+			}),
+		).toBeUndefined()
+		expect(engineSwitchText({ runs: { source: 'bundled', commandLine: '70.2.0' } })).toBeUndefined()
 	})
 })

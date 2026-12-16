@@ -8202,6 +8202,54 @@ export class Operator {
 		return { restarted, busy }
 	}
 
+	/** Whether a reply, a question, a queued message or background work is open anywhere (nothing may be cut off). */
+	engineSwitchBlocked(): boolean {
+		return this.updateBlockers().length > 0
+	}
+
+	/**
+	 * Restarts the engine of every awake project whose engine is not `version`, so each starts on
+	 * the installed build. A project with a reply or a question open is left alone unless `force`;
+	 * a sleeping engine is left alone too: it picks its build when it wakes. Conversations and
+	 * their history stay: the same restart a stuck engine gets.
+	 */
+	async restartProjectsNotOn(
+		version: string,
+		options: { force?: boolean } = {},
+	): Promise<{ restarted: number; skipped: number }> {
+		let restarted = 0
+		let skipped = 0
+		for (const [id, project] of [...this.projects]) {
+			if (project.view.status === 'connecting') continue
+			if (this.options.environment?.paused(id)) continue
+			if (project.client.isSleeping?.()) continue
+			if (project.client.engineCommandLine?.() === version) continue
+			const sessions = [...this.conversations.values()].filter(
+				(session) => session.view.projectId === id,
+			)
+			if (
+				options.force !== true &&
+				sessions.some((s) => s.running || !!s.admitting || s.permissions.size > 0 || s.queue.length)
+			) {
+				skipped++
+				continue
+			}
+			try {
+				await this.restartConnection(project)
+				restarted++
+			} catch {
+				// A start that failed is a try used up, not a busy project: the switch counts it.
+			}
+		}
+		// The engine that holds the app-wide settings, Pals and the scheduler is restarted the same way.
+		const registry = this.registryClient
+		if (registry && registry.engineCommandLine?.() !== version && !this.recoveringRegistry) {
+			await this.recoverStuckRegistry(registry)
+			restarted++
+		}
+		return { restarted, skipped }
+	}
+
 	private async restartConnection(project: Project): Promise<ProjectView> {
 		const { id } = project.view
 		const pending = this.restartingProjects.get(id)

@@ -178,7 +178,13 @@ function page(
 		delivery
 			? createElement(
 					EngineDeliveryContext.Provider,
-					{ value: { view: delivery, chooseOwn: async () => {} } },
+					{
+						value: {
+							view: delivery,
+							chooseOwn: async () => {},
+							switchNow: async () => ({ switched: false, needsConfirm: false }),
+						},
+					},
 					withKernel,
 				)
 			: withKernel,
@@ -751,6 +757,25 @@ describe('the engine the app keeps current', () => {
 		)
 		expect(override).toContain('Developer override.')
 		expect(override).toContain('<dt>Namzu command line</dt><dd>99.0.0</dd>')
+	})
+
+	it('About shows what runs, and the installed engine with "Use it now" when it differs', () => {
+		const behind = page(
+			'about',
+			{ now: NOW },
+			undefined,
+			view({
+				runs: { source: 'bundled', commandLine: '25.3.0', engine: '25.0.0' },
+				installed: { commandLine: '26.0.0', engine: '25.9.0' },
+			}),
+		)
+		expect(behind).toContain('<dd>25.3.0</dd>')
+		expect(behind).toContain('Version 26.0.0 is installed. It starts when nothing is running.')
+		expect(behind).toContain('Use it now')
+		// The same engine running and installed: no offer.
+		const same = page('about', { now: NOW }, undefined, fetched)
+		expect(same).not.toContain('Use it now')
+		expect(same).not.toContain('is installed.')
 	})
 
 	it('Copy details is a button that carries the same facts', () => {
