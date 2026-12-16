@@ -86,6 +86,15 @@ it('shows the Full access warning only when active and keeps the same controls',
 	}
 })
 
+it('offers an empty queue only during work and gives approval controls priority', () => {
+	expect(render({ running: true })).toContain('aria-label="Queue a task"')
+	expect(render({ running: false })).not.toContain('Queue a task')
+	expect(
+		render({ running: true, approval: { id: 'p1', title: 'Allow?', once: false } }),
+	).not.toContain('Queue a task')
+	expect(render({ running: true })).not.toContain('aria-label="Next task"')
+})
+
 it('marks only active work for the status shimmer', () => {
 	expect(render({ running: true, step: 'Opening app' })).toContain('data-working="true"')
 	expect(render({ running: true })).toContain('class="control-mark" data-working="true"')

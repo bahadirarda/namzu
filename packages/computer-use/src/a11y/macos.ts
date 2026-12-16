@@ -279,14 +279,22 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 	}
 
-	/** Brings a window forward; the window that is in front afterwards, as an id, or null. */
+	/** Bring a window forward, or only check the existing keyboard target. */
 	async focus(
 		windowId: string | number,
 		signal?: AbortSignal,
+		verifyOnly = false,
 	): Promise<{ ok: boolean; focusedId: string | null }> {
-		const reply = await this.request('focus', { hwnd: cgWindowId(windowId) }, 8_000, signal)
+		const hwnd = cgWindowId(windowId)
+		const reply = await this.request(
+			'focus',
+			{ hwnd, ...(verifyOnly ? { verifyOnly } : {}) },
+			8_000,
+			signal,
+		)
 		return {
-			ok: reply.ok === true,
+			// The socket's ok bit confirms the RPC completed, even if another window won focus.
+			ok: reply.ok === true && reply.focusedId === hwnd,
 			focusedId: typeof reply.focusedId === 'number' ? String(reply.focusedId) : null,
 		}
 	}

@@ -1102,6 +1102,15 @@ func actReply(_ req: Json) throws -> Json {
 func focusReply(_ req: Json) throws -> Json {
     guard let windowId = intOf(req["hwnd"]) else { throw HelperError(code: "bad_request", message: "hwnd is required") }
     let entry = try entryFor(windowId: windowId)
+    // Foreground typing checks this on every key. Skip activation and its
+    // settling delay only when AX confirms this exact window in the front app.
+    if frontmostPid() == entry.pid, AXIsProcessTrusted(),
+       focusedWindowId(pid: entry.pid) == windowId, frontmostPid() == entry.pid {
+        return ["focusedId": windowId]
+    }
+    // A key intended for an already focused field must not pull focus back
+    // if the person moved to another window while the request was in flight.
+    if req["verifyOnly"] as? Bool == true { return ["focusedId": NSNull()] }
     onMain {
         if let app = NSRunningApplication(processIdentifier: entry.pid) {
             app.activate(options: [.activateAllWindows])
@@ -1115,7 +1124,7 @@ func focusReply(_ req: Json) throws -> Json {
     let front = frontmostPid()
     var focused: Int?
     if let f = front { focused = focusedWindowId(pid: f) ?? listWindowEntries().first(where: { $0.pid == f })?.id }
-    return ["focusedId": focused as Any? ?? NSNull(), "ok": focused == windowId]
+    return ["focusedId": focused as Any? ?? NSNull()]
 }
 
 func scrollReply(_ req: Json) throws -> Json {

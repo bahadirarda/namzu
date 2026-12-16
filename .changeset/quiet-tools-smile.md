@@ -9,3 +9,5 @@ Foreground pointer actions now check focus and position from one fresh window li
 In foreground mode, Terminal screenshots no longer attach a control tree automatically. If the target window disappears, a follow-up capture stops without showing the rest of the desktop.
 
 Foreground batches stop before sending keys or text after a mouse click. Check the focused field before sending the remaining input. After typing, verify the draft before a separate click, button press or Enter key, including Shift+Enter. The result identifies completed steps so callers can continue without repeating them.
+
+The optional `onTiming` callback now reports when each step started relative to its tool call, whether it finished, and any delivery or retry verdict. For steps using the latest matching screenshot, `preparedFrameAgeMs` measures time since the SDK prepared that frame. These fields exclude text, key names and command arguments.

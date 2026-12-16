@@ -211,6 +211,14 @@ export interface ComputerUseTimingRecord {
 	readonly stages: ComputerUseStageTimes
 	readonly steps: readonly {
 		readonly action: string
+		/** Monotonic time from the start of this call until the SDK begins the step. */
+		readonly startOffsetMs?: number
+		/** Age at step start since the SDK prepared the matching screenshot. Native capture time is unknown. */
+		readonly preparedFrameAgeMs?: number
+		/** SDK step outcome. A completed step can still have unverified delivery. */
+		readonly status?: 'done' | 'failed'
+		readonly delivery?: ActionDelivery
+		readonly retrySafety?: ActionRetrySafety
 		readonly elapsedMs: number
 		readonly stages: ComputerUseStageTimes
 	}[]
@@ -2330,6 +2338,7 @@ export function createComputerUseTool(
 	let callSignal: AbortSignal | undefined
 
 	const timing = new AsyncLocalStorage<{
+		callStart: number
 		stages: ComputerUseStageTimes
 		steps: ComputerUseTimingRecord['steps'][number][]
 		checks: ComputerUseLocalCheck[]
@@ -2344,15 +2353,52 @@ export function createComputerUseTool(
 			store.stages[stage] = (store.stages[stage] ?? 0) + performance.now() - start
 		}
 	}
-	const timeStep = async <T>(action: string, run: () => Promise<T>): Promise<T> => {
+	const timeStep = async <T extends ToolResult | StepOutcome>(
+		action: string,
+		run: () => Promise<T>,
+		frameId?: string,
+	): Promise<T> => {
 		const store = timing.getStore()
 		if (!store) return run()
 		const stages: ComputerUseStageTimes = {}
 		const start = performance.now()
+		const preparedAt = frameLook && frameLook.id === frameId ? frameLook.preparedAt : undefined
+		let status: 'done' | 'failed' = 'failed'
+		let delivery: ActionDelivery | undefined
+		let retrySafety: ActionRetrySafety | undefined
 		try {
-			return await timing.run({ stages, steps: store.steps, checks: store.checks }, run)
+			const result = await timing.run({ ...store, stages }, run)
+			if ('success' in result) status = result.success ? 'done' : 'failed'
+			else {
+				status = 'done'
+				delivery = result.delivery
+				retrySafety = result.retrySafety
+			}
+			return result
+		} catch (error) {
+			if (error instanceof StepFailure) {
+				delivery = error.delivery
+				retrySafety = error.retrySafety ?? error.unknown?.retrySafety
+			}
+			throw error
 		} finally {
-			store.steps.push({ action, elapsedMs: performance.now() - start, stages })
+			// Keep only known verdicts. Never record host details, read-back text or command arguments.
+			store.steps.push({
+				action,
+				startOffsetMs: Math.max(0, start - store.callStart),
+				...(preparedAt !== undefined
+					? { preparedFrameAgeMs: Math.max(0, start - preparedAt) }
+					: {}),
+				status,
+				...(delivery === 'delivered_verified' ||
+				delivery === 'delivered_unverified' ||
+				delivery === 'not_delivered'
+					? { delivery }
+					: {}),
+				...(retrySafety === 'safe' || retrySafety === 'unsafe' ? { retrySafety } : {}),
+				elapsedMs: performance.now() - start,
+				stages,
+			})
 		}
 	}
 	const settle = (window: string | undefined, signal?: AbortSignal) =>
@@ -2508,7 +2554,7 @@ export function createComputerUseTool(
 	 * "before" of a check, so only its picture (and the capture's own bytes) is kept.
 	 */
 	let frameLook:
-		| { id: string; at: number; image: FittedImage; thumbnail?: GrayThumbnail }
+		| { id: string; at: number; preparedAt: number; image: FittedImage; thumbnail?: GrayThumbnail }
 		| undefined
 	/** What each recent frame was encoded as, for the `mimeType` its result data names. */
 	const frameMime = new Map<string, FittedImage['mediaType']>()
@@ -2518,6 +2564,7 @@ export function createComputerUseTool(
 		frameLook = {
 			id: frame.id,
 			at: Date.now(),
+			preparedAt: performance.now(),
 			image,
 			...(image.thumbnail ? { thumbnail: image.thumbnail } : {}),
 		}
@@ -3973,7 +4020,11 @@ export function createComputerUseTool(
 				break
 			}
 			try {
-				await timeStep(step.item.type, runStep)
+				await timeStep(
+					step.item.type,
+					runStep,
+					NEEDS_FRAME.has(step.item.type) ? actionFrame?.id : undefined,
+				)
 			} catch (error) {
 				const unknown = error instanceof StepFailure ? error.unknown : undefined
 				const delivery = error instanceof StepFailure ? error.delivery : undefined
@@ -3992,7 +4043,7 @@ export function createComputerUseTool(
 				break
 			}
 
-			async function runStep(): Promise<void> {
+			async function runStep(): Promise<StepOutcome> {
 				if (index === submitAt)
 					throw new StepFailure(
 						'Text input was already sent. Do not type it again. This action was not sent. Verify the draft and target before continuing.',
@@ -4048,6 +4099,7 @@ export function createComputerUseTool(
 				records.push({ label: step.label, status: 'done', ...outcome })
 				if (step.item.type === 'mouse_click') clicked = true
 				if (step.mutating) changed = true
+				return outcome
 			}
 		}
 		for (const step of planned.slice(records.length))
@@ -4876,7 +4928,11 @@ export function createComputerUseTool(
 							: display
 					})
 				case 'zoom':
-					return await timeStep(input.type, () => zoom(input))
+					return await timeStep(
+						input.type,
+						() => zoom(input),
+						input.screenshot_id ?? frames.latest()?.id,
+					)
 				case 'ui_snapshot':
 					return await timeStep(input.type, () => uiSnapshot(input, undefined, context.toolUseId))
 				case 'wait_for':
@@ -4978,7 +5034,7 @@ export function createComputerUseTool(
 			let result: ToolResult
 			try {
 				result = await timing.run(
-					{ stages, steps, checks },
+					{ callStart: start, stages, steps, checks },
 					() =>
 						host.withTiming?.((stage, ms) => {
 							const current = timing.getStore()?.stages

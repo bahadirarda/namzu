@@ -288,6 +288,8 @@ describe('the operator prompt', () => {
 			expect(prompt).toContain('one type_text action')
 			expect(prompt).toContain('Never batch typing and submission')
 			expect(prompt).toContain('If the user intervenes, pause and reassess')
+			expect(prompt).toContain('Put the exact key actions in one batch')
+			expect(prompt).toContain('Never replay a batch')
 			expect(prompt).toContain('cmd+right')
 			expect(prompt).toContain('never for a click')
 			expect(prompt).toContain('Never retry typing or undo blindly')

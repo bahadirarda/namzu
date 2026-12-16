@@ -363,6 +363,16 @@ describe('the host speaking to the helper', () => {
 })
 
 describe('the adapter views of a tree', () => {
+	it.each([502, null])(
+		'rejects successful RPCs reporting another focused window (%s)',
+		async (focusedId) => {
+			const { host } = setup({ focus: () => ({ focusedId }) })
+			expect(await host.focus('501')).toEqual({
+				ok: false,
+				focusedId: focusedId === null ? null : '502',
+			})
+		},
+	)
 	it('lists windows as the host contract wants and focuses by id', async () => {
 		const { surface } = setup({ focus: () => ({ ok: true, focusedId: 502 }) })
 		const windows = await surface.listWindows()
@@ -568,7 +578,7 @@ describe('acting on controls', () => {
 })
 
 describe('input to a captured window', () => {
-	async function captured() {
+	async function captured(handlers: Record<string, Handler> = {}) {
 		const dir = mkdtempSync(join(tmpdir(), 'mac-cap-'))
 		const png = Buffer.alloc(33)
 		png.writeUInt32BE(0x89504e47, 0)
@@ -587,6 +597,7 @@ describe('input to a captured window', () => {
 			scroll: () => ({ done: true }),
 			type: () => ({ done: true }),
 			key: () => ({ done: true }),
+			...handlers,
 		})
 		ctx.host.useCaptureDir(dir)
 		const shot = await ctx.surface.captureWindow('501')
@@ -612,6 +623,45 @@ describe('input to a captured window', () => {
 			button: 'left',
 		})
 		expect(onPointer).toHaveBeenLastCalledWith({ kind: 'drag', x: 300.5, y: 225 })
+	})
+
+	it('checks the target on each foreground key and stops on the first mismatched focus reply', async () => {
+		let checks = 0
+		const { surface, helper, shot } = await captured({
+			focus: () => ({ focusedId: ++checks < 3 ? 501 : 502 }),
+		})
+		const press = () =>
+			surface.executeWindow(shot.captureId, {
+				type: 'key',
+				keys: 'Backspace',
+				delivery_mode: 'foreground',
+			})
+		for (let i = 0; i < 2; i++) expect((await press())?.delivery).toBe('delivered_unverified')
+		expect(await press()).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+		expect(checks).toBe(3)
+		expect(
+			helper.asked.filter((item) => item.cmd === 'focus').map((item) => item.verifyOnly),
+		).toEqual([true, true, true])
+		expect(helper.asked.filter((item) => item.cmd === 'key')).toHaveLength(2)
+	})
+
+	it('does not type into a sibling window or reclaim a window the person left', async () => {
+		let active = true
+		const { surface, helper, shot } = await captured({
+			windows: () => ({ windows: WINDOWS.map((w) => ({ ...w, focused: active === w.focused })) }),
+			focus: () => ({ focusedId: 502 }),
+		})
+		const type = () =>
+			surface.executeWindow(shot.captureId, {
+				type: 'type_text',
+				text: 'Hello',
+				delivery_mode: 'foreground',
+			})
+		expect((await type())?.delivery).toBe('not_delivered')
+		active = false
+		expect((await type())?.delivery).toBe('not_delivered')
+		expect(helper.asked.filter((item) => item.cmd === 'focus')).toHaveLength(1)
+		expect(helper.asked.some((item) => item.cmd === 'type')).toBe(false)
 	})
 
 	it('scrolls, types and presses keys through the helper', async () => {

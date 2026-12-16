@@ -269,6 +269,27 @@ export class MacAxSurface {
 		if (held)
 			return { delivery: 'not_delivered' as ActionDelivery, retrySafety: 'safe', detail: held }
 		this.marks.set(windowId, await this.host.seq(windowId).catch(() => 0))
+		if (
+			(action.type === 'type_text' || action.type === 'key') &&
+			action.delivery_mode === 'foreground'
+		) {
+			if (frame.window.focused && !current.focused)
+				return {
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail: 'The target lost focus. Check the active window before continuing.',
+				}
+			const signal = currentCallSignal()
+			signal?.throwIfAborted()
+			const focus = await this.host.focus(windowId, signal, current.focused === true)
+			signal?.throwIfAborted()
+			if (!focus.ok || focus.focusedId !== windowId)
+				return {
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail: 'macOS did not confirm focus on the requested window.',
+				}
+		}
 		const unverified = (detail?: string): WindowInputResult => ({
 			delivery: 'delivered_unverified' as ActionDelivery,
 			retrySafety: 'unsafe',
@@ -305,12 +326,10 @@ export class MacAxSurface {
 				return unverified()
 			}
 			case 'type_text': {
-				if (action.delivery_mode === 'foreground') await this.host.focus(windowId)
 				await this.host.typeText({ windowId, text: action.text })
 				return unverified()
 			}
 			case 'key': {
-				if (action.delivery_mode === 'foreground') await this.host.focus(windowId)
 				const key = this.options.keyEvent(action.keys)
 				await this.host.pressKey({ windowId, code: key.code, flags: key.flags })
 				return unverified()

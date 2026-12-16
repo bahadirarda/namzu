@@ -19,6 +19,7 @@ import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
 import {
 	type ActionInput,
 	COMPUTER_USE_TOOL_NAME,
+	type ComputerUseTimingRecord,
 	type ComputerUseToolOptions,
 	HIGH_RES_SCREENSHOT_LIMITS,
 	STANDARD_SCREENSHOT_LIMITS,
@@ -556,6 +557,84 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 	})
 
 	describe('batch', () => {
+		it.each([undefined, 3])(
+			'times only started Backspace steps with a refusal at %s',
+			async (refusedAt) => {
+				let now = 100
+				const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+				try {
+					const { host, calls } = makeHost()
+					const execute = host.execute
+					let presses = 0
+					host.execute = async (action) => {
+						const result = await execute(action)
+						if (action.type !== 'key') return result
+						now += 7
+						presses++
+						return presses === refusedAt
+							? {
+									type: 'ok',
+									delivery: 'not_delivered',
+									retrySafety: 'safe',
+									detail: 'private refusal',
+								}
+							: {
+									type: 'ok',
+									delivery: 'delivered_verified',
+									retrySafety: 'unsafe',
+									detail: 'private confirmation',
+								}
+					}
+					const records: ComputerUseTimingRecord[] = []
+					const tool = createComputerUseTool(host, {
+						...FAST,
+						onTiming(record) {
+							records.push(record)
+						},
+					})
+					await run(tool, { type: 'screenshot' })
+					now += 40
+					const result = await run(tool, {
+						type: 'batch',
+						actions: Array.from({ length: 5 }, () => ({ type: 'key', keys: 'Backspace' })),
+					})
+					expect(result.success).toBe(refusedAt === undefined)
+					expect(records[0]?.steps[0]).not.toHaveProperty('preparedFrameAgeMs')
+					expect(presses).toBe(refusedAt ?? 5)
+					expect(calls.filter((call) => call.action.type === 'screenshot')).toHaveLength(2)
+					expect(records[1]?.steps).toMatchObject(
+						Array.from({ length: presses }, (_, index) => ({
+							action: 'key',
+							startOffsetMs: index * 7,
+							preparedFrameAgeMs: 40 + index * 7,
+							elapsedMs: 7,
+							...(index + 1 === refusedAt
+								? { status: 'failed', delivery: 'not_delivered', retrySafety: 'safe' }
+								: { status: 'done', delivery: 'delivered_verified', retrySafety: 'unsafe' }),
+						})),
+					)
+					expect(JSON.stringify(records)).not.toMatch(/Backspace|private/)
+				} finally {
+					clock.mockRestore()
+				}
+			},
+		)
+
+		it('does not attribute the latest frame age to an older display image', async () => {
+			const records: ComputerUseTimingRecord[] = []
+			const tool = createComputerUseTool(makeHost().host, {
+				...FAST,
+				onTiming(record) {
+					records.push(record)
+				},
+			})
+			await run(tool, { type: 'screenshot' })
+			await run(tool, { type: 'screenshot' })
+			const result = await run(tool, { type: 'key', keys: 'Left', screenshot_id: 's1' })
+			expect(result.success).toBe(true)
+			expect(records[2]?.steps[0]).not.toHaveProperty('preparedFrameAgeMs')
+		})
+
 		it('reports two executed steps for a batch that stops on its second action', async () => {
 			const { host } = makeHost({
 				fail: (action) => (action.type === 'type_text' ? new Error('input failed') : undefined),
@@ -579,6 +658,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 				'mouse_click',
 				'type_text',
 			])
+			expect(record.steps).toMatchObject([{ status: 'done' }, { status: 'failed' }])
 			expect(JSON.stringify(record)).not.toContain('private text')
 			expect(JSON.stringify(result.content)).not.toContain('took ')
 			expect(result.data).toMatchObject({ timingTail: expect.stringMatching(/^took /) })
@@ -715,7 +795,8 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 					return undefined
 				},
 			})
-			const tool = createComputerUseTool(host, FAST)
+			const onTiming = vi.fn()
+			const tool = createComputerUseTool(host, { ...FAST, onTiming })
 			await run(tool, { type: 'screenshot' })
 			const result = await run(
 				tool,
@@ -730,6 +811,7 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			)
 			expect(result.success).toBe(false)
 			expect(textOf(result)).toContain('2. Press B: failed — cancelled before it started')
+			expect(onTiming.mock.lastCall?.[0].steps).toMatchObject([{ action: 'key', status: 'done' }])
 			expect(calls.map((call) => call.action.type)).toEqual(['screenshot', 'key'])
 		})
 
@@ -2211,7 +2293,8 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			const { host, calls } = makeHost({
 				fail: (action) => (action.type === 'mouse_click' ? unknown : undefined),
 			})
-			const tool = createComputerUseTool(host, FAST)
+			const onTiming = vi.fn()
+			const tool = createComputerUseTool(host, { ...FAST, onTiming })
 			await run(tool, { type: 'screenshot' })
 			const result = await run(tool, {
 				type: 'mouse_click',
@@ -2220,6 +2303,9 @@ describe('createComputerUseTool', { timeout: 30_000 }, () => {
 			})
 			expect(result.success).toBe(false)
 			expect(result.error).toBe('The outcome is unknown. Do not automatically retry.')
+			expect(onTiming.mock.lastCall?.[0].steps).toMatchObject([
+				{ action: 'mouse_click', status: 'failed', retrySafety: 'unsafe' },
+			])
 			expect(result.data).toMatchObject({
 				code: 'computer_use_outcome_unknown',
 				action: 'mouse_click',

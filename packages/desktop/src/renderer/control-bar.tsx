@@ -5,13 +5,17 @@ import Markdown from 'react-markdown'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import { useControlBarVoice } from './control-bar-voice.js'
+import {
+	ControlTaskQueue,
+	QueueToggle,
+	REQUEST_LIMIT as limit,
+	useControlQueue,
+} from './control-task-queue.js'
 import { ArrowUpIcon, MicrophoneIcon, TriangleAlertIcon, XIcon } from './icons.js'
 import { MacHelperCard } from './mac-helper-card.js'
 import { TemporaryControlNote } from './temporary-control-note.js'
 import './theme.css'
 import './control-bar.css'
-
-const limit = 4000
 
 /** Subscribe before reading. A slow initial snapshot must never replace a newer approval. */
 export function watchControlBar(
@@ -117,6 +121,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const [chooseVoice, setChooseVoice] = useState(false)
 	const [source, setSource] = useState<'plan' | 'local'>()
 	const [sending, setSending] = useState(false)
+	const tasks = useControlQueue()
+	const { queue, dispatch } = tasks
 	const [issue, setIssue] = useState<{
 		message: string
 		setup?: boolean
@@ -128,12 +134,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const available = !!state && !busy && !sending
 	const inFlight = useRef(false)
 	const repeat = useRef(0)
-	const send = async (request: string, voiceRequest?: { dictation?: number }) => {
+	const send = async (request: string, voiceRequest?: { dictation?: number }): Promise<boolean> => {
 		const text = request.trim()
-		if (!available || !text || inFlight.current) return
+		if (!available || !text || inFlight.current) return false
 		if (text.length > limit) {
 			setIssue({ message: 'That request is too long. Try a shorter one.' })
-			return
+			return false
 		}
 		setIssue(undefined)
 		inFlight.current = true
@@ -141,8 +147,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		try {
 			await api.send(text, voiceRequest?.dictation)
 			if (!voiceRequest) setDraft((value) => (value.trim() === text ? '' : value))
+			return true
 		} catch {
 			setIssue({ message: 'Couldn’t send the request. Try again.', sendFailed: true })
+			return false
 		} finally {
 			inFlight.current = false
 			setSending(false)
@@ -163,7 +171,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			const allowed = continuous
 				? typeof dictation === 'number' && Number.isSafeInteger(dictation) && dictation > 0
 				: dictation === undefined
-			if (!allowed || !available || draft || inFlight.current) {
+			if (!allowed || !available || draft || (queue.open && queue.draft) || inFlight.current) {
 				askToRepeat()
 				return
 			}
@@ -176,6 +184,12 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	})
 	const dictating = voice.phase !== 'off'
 	const canType = available && !dictating && !chooseVoice
+	const queueAvailable =
+		!!state &&
+		!state.approval &&
+		!chooseVoice &&
+		(busy || queue.open || !!queue.tasks.length || !!queue.draft)
+	const queueVisible = queueAvailable && queue.open
 	const liveChoice = continuous && !!api.planVoiceStart
 	const startVoice = (mode: 'plan' | 'local') => {
 		setIssue(undefined)
@@ -210,19 +224,23 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 
 	useEffect(() => {
 		if (busy && !continuous) voice.cancel()
-		if (canType) input.current?.focus()
-	}, [busy, canType, continuous, voice.cancel])
+		if (canType && !queueVisible) input.current?.focus()
+	}, [busy, canType, continuous, voice.cancel, queueVisible])
 
 	useEffect(() => {
 		const visibility = () => {
 			if (document.hidden) voice.cancel()
-			else if (canType) input.current?.focus()
+			else if (canType && !queueVisible) input.current?.focus()
 		}
 		const key = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.isComposing) return
 			event.preventDefault()
 			if (chooseVoice) {
 				setChooseVoice(false)
+				return
+			}
+			if (queueVisible && !busy) {
+				dispatch({ type: 'toggle' })
 				return
 			}
 			if (busy) {
@@ -239,7 +257,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			window.removeEventListener('pagehide', voice.cancel)
 			window.removeEventListener('keydown', key)
 		}
-	}, [api, busy, sending, dictating, canType, voice.cancel, chooseVoice])
+	}, [api, busy, sending, dictating, canType, voice.cancel, chooseVoice, queueVisible, dispatch])
 
 	const status = state?.approval
 		? 'Waiting for permission'
@@ -406,6 +424,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<TriangleAlertIcon width={14} height={14} />
 						</span>
 					)}
+					{queueAvailable && <QueueToggle {...tasks} />}
 					{busy && continuous && microphone}
 					{busy ? (
 						<button
@@ -466,6 +485,14 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				)}
 				{state?.approval && (
 					<ControlBarApproval key={state.approval.id} approval={state.approval} api={api} />
+				)}
+				{queueVisible && (
+					<ControlTaskQueue
+						{...tasks}
+						ready={available && !draft && (!dictating || continuous)}
+						sending={sending}
+						start={send}
+					/>
 				)}
 				{taskError && (
 					<section className="control-note">

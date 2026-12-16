@@ -12,3 +12,5 @@ Subscription voice can answer conversational questions directly in the live sess
 The bar distinguishes finding a window and checking controls from capturing the screen. Short requests to focus an open app such as Terminal can use its window information alone. For recognized Terminal typing requests, the bar explains the keyboard restriction without inspecting the screen.
 
 During continuous listening, say “dur” or “stop” to cancel the current computer task and keep the microphone ready for the next request. Spoken answers cannot grant a pending permission.
+
+While a task runs, open the task queue to write, edit and reorder follow-ups. Start a queued request with its play button when the bar is free. Closing the bar discards unsent drafts. For repeated editing keys in a verified field, the operator is instructed to batch them and check the result before continuing.
