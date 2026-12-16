@@ -65,9 +65,12 @@ export function pointNote(mode: DecisionPointMode): string | undefined {
 		: undefined
 }
 
+/** The wire id of the keyed typed service. */
+const KEYED_KIND = 'openai' as const
+
 export const API_KIND_LABELS: Record<DecisionApiKind, string> = {
 	openrouter: 'OpenRouter',
-	openai: 'OpenAI (your API key)',
+	[KEYED_KIND]: 'OpenAI (your API key)',
 	azure: 'Azure AI Foundry',
 	http: 'Another service, by address',
 }
@@ -105,7 +108,7 @@ export function apiDraftProblem(draft: ApiDraft): string | undefined {
 		if (!/^https?:\/\//i.test(draft.url.trim())) return 'The address starts with https://.'
 		return undefined
 	}
-	// OpenAI has its own default model and reuses a key Namzu already holds, so both may stay empty.
+	// The typed service has its own default model and reuses a key Namzu already holds, so both may stay empty.
 	if (draft.kind === 'openai') return undefined
 	if (!draft.model.trim()) return 'Enter the model name.'
 	return undefined
@@ -196,8 +199,8 @@ export function privacyLine(place: DecisionPlace, subscriptionPrivacy?: string):
 	return 'Short excerpts of a conversation are sent to the service you connect. Nothing is sent until you connect one.'
 }
 
-/** The line shown when the OpenAI option is chosen: the excerpts leave this computer for OpenAI. */
-export const OPENAI_PRIVACY_LINE =
+/** The line shown when the keyed-service option is chosen: the excerpts leave this computer. */
+export const TYPED_SERVICE_PRIVACY_LINE =
 	'Short excerpts of a turn are sent to OpenAI, using your API key.'
 
 /** The line under a model that is downloading: how far, when the engine has said. */

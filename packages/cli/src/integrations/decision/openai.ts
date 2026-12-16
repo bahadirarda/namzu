@@ -11,7 +11,7 @@ export const OPENAI_KEY_ENV = 'OPENAI_API_KEY'
 /** The id the key has in the private credential store for the openai provider. */
 export const OPENAI_PROVIDER_ID = 'openai'
 
-export type OpenAiKey =
+export type ServiceKeyFound =
 	| { readonly source: 'env'; readonly env: string }
 	| { readonly source: 'store' }
 
@@ -23,7 +23,7 @@ export function findOpenAiKey(
 	env: NodeJS.ProcessEnv,
 	home?: string,
 	readStored: (providerId: string, home?: string) => string | null = readStoredApiKey,
-): OpenAiKey | undefined {
+): ServiceKeyFound | undefined {
 	if (env[OPENAI_KEY_ENV]) return { source: 'env', env: OPENAI_KEY_ENV }
 	try {
 		if (readStored(OPENAI_PROVIDER_ID, home)) return { source: 'store' }
@@ -33,7 +33,7 @@ export function findOpenAiKey(
 	return undefined
 }
 
-export function openAiKeyNotice(found: OpenAiKey): string {
+export function keyReuseNotice(found: ServiceKeyFound): string {
 	return found.source === 'env'
 		? `Using your OpenAI API key from ${found.env}.`
 		: 'Using the OpenAI API key you already saved. It is not copied.'

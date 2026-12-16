@@ -14,7 +14,7 @@ import {
 	writeConnection,
 } from '../connection.js'
 import { buildDecisionProviderConfig, maybeCreateDecisionModel } from '../model.js'
-import { OPENAI_DECISION_ADDRESS, findOpenAiKey, openAiKeyNotice } from '../openai.js'
+import { OPENAI_DECISION_ADDRESS, findOpenAiKey, keyReuseNotice } from '../openai.js'
 import { draftToConnection, saveConnection, testDecisionConnection } from '../setup.js'
 
 const answer = (p = 0.8) =>
@@ -44,8 +44,8 @@ describe('findOpenAiKey', () => {
 	})
 
 	it('says where the key came from without showing it', () => {
-		expect(openAiKeyNotice({ source: 'env', env: 'OPENAI_API_KEY' })).toContain('OPENAI_API_KEY')
-		expect(openAiKeyNotice({ source: 'store' })).toContain('not copied')
+		expect(keyReuseNotice({ source: 'env', env: 'OPENAI_API_KEY' })).toContain('OPENAI_API_KEY')
+		expect(keyReuseNotice({ source: 'store' })).toContain('not copied')
 	})
 })
 

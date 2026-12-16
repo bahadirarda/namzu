@@ -1,5 +1,5 @@
 // Settings, Models, Decision model, "Through your subscription": the section against the real
-// Electron app and the real CLI host, with a stand-in ChatGPT plan sign-in in the credential store (a
+// Electron app and the real CLI host, with a stand-in plan sign-in in the credential store (a
 // made-up token, never sent anywhere: this test never presses Test). The choice shows only because a
 // subscription is signed in; Use connects it with no key, and the click-choice point is not offered.
 // Pictures go to DECISION_SHOTS when it is set.
@@ -75,7 +75,7 @@ function fakeToken(expiresAt) {
 	const payload = Buffer.from(
 		JSON.stringify({
 			exp: Math.floor(expiresAt / 1000),
-			"https://api.openai.com/auth": { chatgpt_account_id: "acct-e2e" },
+			"https://api.openai.com/auth": { "chatgpt_account_id": "acct-e2e" },
 		}),
 	).toString("base64url");
 	return `header.${payload}.signature`;

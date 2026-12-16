@@ -1608,7 +1608,7 @@ export type DecisionConfig =
 	| {
 			readonly points?: DecisionPointsConfig
 			readonly provider: 'subscription'
-			/** The subscription that answers: `codex` is the ChatGPT plan the person signed in with. */
+			/** The subscription that answers: `codex` is the plan the person signed in with. */
 			readonly route: 'codex'
 			/** A model the plan lists, tried first. Absent: the smallest fast one the plan lists. */
 			readonly model?: string
@@ -1618,12 +1618,12 @@ export type DecisionConfig =
 	| {
 			readonly points?: DecisionPointsConfig
 			readonly provider: 'openai'
-			/** The model id at the OpenAI Decisions API. Unset: `gpt-6-luna`, and if the service does not know that id, `gpt-5.6-luna` is tried once. A model id you set is used as written and never swapped. */
+			/** The model id at the typed decision service. Unset: `gpt-6-luna`, and if the service does not know that id, `gpt-5.6-luna` is tried once. A model id you set is used as written and never swapped. */
 			readonly model?: string
 			/**
-			 * Environment variable holding the OpenAI API key. Unset: `OPENAI_API_KEY`, then the key
-			 * Namzu already holds for the openai provider, then one saved for this connection. A
-			 * ChatGPT plan sign-in is never used.
+			 * Environment variable holding the service API key. Unset: `OPENAI_API_KEY`, then the key
+			 * Namzu already holds for that provider, then one saved for this connection. A
+			 * plan sign-in is never used.
 			 */
 			readonly apiKeyEnv?: string
 			/** Milliseconds one question may take before the point falls back. Default 6000. */

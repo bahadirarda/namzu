@@ -209,7 +209,7 @@ import {
 } from '../integrations/decision/machine-profile.js'
 import { maybeCreateDecisionModel } from '../integrations/decision/model.js'
 import { notifyWorthyQuestion } from '../integrations/decision/notify.js'
-import { findOpenAiKey, openAiKeyNotice } from '../integrations/decision/openai.js'
+import { findOpenAiKey, keyReuseNotice } from '../integrations/decision/openai.js'
 import {
 	type OpenRouterDecisionModel,
 	decisionModelOptions,
@@ -706,7 +706,7 @@ import {
 	advanceDecisionFlow,
 	connectedMessages,
 	decisionPrompt,
-	startOpenAi,
+	startKeyedService,
 	startOpenRouter,
 } from './decision-setup-flow.js'
 import {
@@ -11488,8 +11488,8 @@ function AppBody({
 		if (value === 'openai') {
 			const opts = decisionOptions()
 			const found = findOpenAiKey(opts.env, opts.home)
-			if (found) pushMessage('system', openAiKeyNotice(found))
-			handleDecisionAdvance(startOpenAi(found))
+			if (found) pushMessage('system', keyReuseNotice(found))
+			handleDecisionAdvance(startKeyedService(found))
 			return
 		}
 		if (value === 'openrouter') {

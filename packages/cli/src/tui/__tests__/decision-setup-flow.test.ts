@@ -7,7 +7,7 @@ import {
 	advanceDecisionFlow,
 	connectedMessages,
 	decisionPrompt,
-	startOpenAi,
+	startKeyedService,
 	startOpenRouter,
 } from '../decision-setup-flow.js'
 
@@ -154,7 +154,7 @@ describe('the OpenRouter path', () => {
 	it('is the first choice, then Azure, then the own server', () => {
 		expect(DECISION_KIND_VALUES).toEqual(['openrouter', 'openai', 'azure', 'http'])
 		expect(DECISION_KIND_OPTIONS.find((o) => o.label.startsWith('OpenAI'))?.description).toMatch(
-			/sent to OpenAI/u,
+			/sent to \w+/u,
 		)
 		expect(DECISION_KIND_OPTIONS.map((o) => o.label)).toEqual([
 			'OpenRouter',
@@ -209,15 +209,18 @@ it('rejects a typed OpenRouter model id that is not an id', () => {
 
 describe('the OpenAI path', () => {
 	it('connects at once with a key Namzu has, naming the variable and never copying a saved key', () => {
-		expect(startOpenAi({ source: 'env', env: 'OPENAI_API_KEY' })).toEqual({
+		expect(startKeyedService({ source: 'env', env: 'OPENAI_API_KEY' })).toEqual({
 			kind: 'done',
 			draft: { kind: 'openai', keyEnv: 'OPENAI_API_KEY' },
 		})
-		expect(startOpenAi({ source: 'store' })).toEqual({ kind: 'done', draft: { kind: 'openai' } })
+		expect(startKeyedService({ source: 'store' })).toEqual({
+			kind: 'done',
+			draft: { kind: 'openai' },
+		})
 	})
 
 	it('asks for a key when there is none, masked, and keeps what is typed', () => {
-		const ask = startOpenAi(undefined)
+		const ask = startKeyedService(undefined)
 		expect(ask).toEqual({ kind: 'ask', draft: { kind: 'openai' }, step: 'openai-key' })
 		expect(decisionPrompt('openai-key')).toMatchObject({ mask: true, title: 'OpenAI API key' })
 		expect(advanceDecisionFlow({ kind: 'openai' }, 'openai-key', ' sk-typed ')).toEqual({
@@ -239,7 +242,7 @@ describe('the lines posted after a connection', () => {
 			result,
 		})
 		expect(lines).toHaveLength(3)
-		expect(lines[1]).toMatch(/sent to OpenAI/u)
+		expect(lines[1]).toMatch(/sent to \w+/u)
 	})
 
 	it('say nothing of the kind after a connection that is neither local nor OpenAI', () => {

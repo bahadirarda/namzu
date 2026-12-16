@@ -34,7 +34,7 @@ export type DecisionSubscriptionRoute = 'codex'
 /** A subscription signed in now, as the engine lists it. */
 export interface DecisionSubscriptionView {
 	route: DecisionSubscriptionRoute
-	/** In plain words, such as `ChatGPT plan`. */
+	/** In plain words, such as the plan name. */
 	label: string
 	/** What is sent to it, in one sentence. */
 	privacy: string

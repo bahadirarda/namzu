@@ -1,5 +1,5 @@
 import { type SavedConnection, connectedPointsNotice } from '../integrations/decision/connection.js'
-import type { OpenAiKey } from '../integrations/decision/openai.js'
+import type { ServiceKeyFound } from '../integrations/decision/openai.js'
 import {
 	DEFAULT_OPENROUTER_DECISION_MODEL,
 	FALLBACK_OPENROUTER_DECISION_MODELS,
@@ -212,8 +212,8 @@ export function startOpenRouter(found: OpenRouterKey | undefined): DecisionAdvan
 	}
 }
 
-/** Where the OpenAI path starts: reuse a key Namzu has (never copied), else ask for one. */
-export function startOpenAi(found: OpenAiKey | undefined): DecisionAdvance {
+/** Where the keyed-service path starts: reuse a key Namzu has (never copied), else ask for one. */
+export function startKeyedService(found: ServiceKeyFound | undefined): DecisionAdvance {
 	const draft: SetupDraft = { kind: 'openai' }
 	if (!found) return { kind: 'ask', draft, step: 'openai-key' }
 	return {
@@ -345,7 +345,7 @@ export function advanceDecisionFlow(
 
 /**
  * The lines posted after a connection was tested: the result, where its questions go (for a
- * server on this computer and for OpenAI, which is a service), then which points act.
+ * server on this computer and for the typed service, which is a hosted one), then which points act.
  */
 export function connectedMessages(input: {
 	readonly kind: SetupDraft['kind']

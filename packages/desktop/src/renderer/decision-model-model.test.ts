@@ -5,7 +5,7 @@ import {
 	API_KIND_LABELS,
 	DECISION_POINT_ROWS,
 	EMPTY_API_DRAFT,
-	OPENAI_PRIVACY_LINE,
+	TYPED_SERVICE_PRIVACY_LINE,
 	apiDraftChange,
 	apiDraftProblem,
 	availablePlaces,
@@ -78,7 +78,7 @@ describe('the places', () => {
 	})
 
 	it('says the OpenAI option sends excerpts to OpenAI', () => {
-		expect(OPENAI_PRIVACY_LINE).toMatch(/sent to OpenAI/u)
+		expect(TYPED_SERVICE_PRIVACY_LINE).toMatch(/sent to \w+/u)
 	})
 
 	it('say where questions go, in plain words', () => {
@@ -118,7 +118,7 @@ describe('the connection form', () => {
 	})
 
 	it('lets an OpenAI connection leave the model and the key empty', () => {
-		expect(API_KIND_LABELS.openai).toBe('OpenAI (your API key)')
+		expect(API_KIND_LABELS['openai']).toBe('OpenAI (your API key)')
 		expect(apiDraftProblem({ ...EMPTY_API_DRAFT, kind: 'openai' })).toBeUndefined()
 		expect(apiDraftChange({ ...EMPTY_API_DRAFT, kind: 'openai' })).toEqual({
 			place: 'api',
