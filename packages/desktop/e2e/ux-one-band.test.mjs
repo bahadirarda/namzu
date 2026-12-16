@@ -397,10 +397,33 @@ test("on macOS the header keeps the system menu bar and the traffic lights' inse
 		await settled(w);
 		const collapsed = await w.page.evaluate(() => {
 			const r = (s) => document.querySelector(s).getBoundingClientRect();
-			return { toggle: r('.window-titlebar [aria-label="Toggle sidebar"]').left, home: r(".rail-band > .rail-button").top, band: r(".rail-band").bottom, main: r(".topbar").left };
+			const home = r(".rail-band > .rail-button");
+			const search = r('.rail-stack-top [data-frame-control="search"]');
+			const projects = r('.rail-stack-top [data-frame-control="projects"]');
+			return {
+				toggle: r('.window-titlebar [aria-label="Toggle sidebar"]').left,
+				band: r(".rail-band").bottom,
+				main: r(".topbar").left,
+				homeTop: home.top,
+				homeBottom: home.bottom,
+				searchTop: search.top,
+				searchBottom: search.bottom,
+				projectsTop: projects.top,
+			};
 		});
-		assert.equal(collapsed.toggle - collapsed.main, 32 + 28 + 4, "the cluster starts at x 80 of the window (after the menu button's slot here)");
-		assert.equal(collapsed.home, collapsed.band, "Home is the first row under the band the lights cover");
+		// Changing the CSS platform doesn't remove the app menu button rendered by non-Mac hosts.
+		const menuSlot = process.platform === "darwin" ? 0 : 28 + 4;
+		assert.equal(collapsed.toggle - collapsed.main, 32 + menuSlot, "the cluster starts at x 80 of the window");
+		assert.equal(collapsed.homeTop, collapsed.band, "Home is the first row under the band the lights cover");
+		assert.ok(collapsed.searchTop >= collapsed.homeBottom, "Search has a separate row below Home");
+		assert.ok(collapsed.projectsTop >= collapsed.searchBottom, "Projects has a separate row below Search");
+		await size(w, 820, 740);
+		await settled(w);
+		const rail = w.page.getByRole("navigation", { name: "Main navigation" });
+		await rail.getByRole("button", { name: "Search", exact: true }).click();
+		await w.page.getByRole("combobox", { name: /Search conversations/ }).waitFor();
+		await w.page.keyboard.press("Escape");
+		await rail.getByRole("button", { name: "New conversation", exact: true }).click();
 		failed = false;
 	} finally {
 		await dispose(w, { failed });

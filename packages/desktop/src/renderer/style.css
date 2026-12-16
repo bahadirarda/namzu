@@ -263,6 +263,10 @@ pre {
 .rail-band {
 	height: var(--frame-header-height);
 }
+:root[data-chrome-platform="darwin"] .rail-band {
+	/* Reserve Home's row below the traffic lights before laying out the rest of the stack. */
+	margin-block-end: var(--frame-foot-button);
+}
 :root[data-chrome-platform="darwin"] .rail-band > .rail-button {
 	/* The traffic lights are drawn over the band: the button moves to the first row under it. */
 	top: calc(var(--frame-header-height) - var(--frame-row-first) / 2);
