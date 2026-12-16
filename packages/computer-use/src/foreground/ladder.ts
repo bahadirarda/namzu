@@ -1,6 +1,7 @@
 import { type PauseReason, notSentText, pausedLine } from '../presence/notice.js'
 import { CallAbortedError, abortable } from '../util/call-scope.js'
 import { timeStage } from '../util/stage-timing.js'
+import { HumanIntervention } from './intervention.js'
 import { type LeaseAttempt, ScreenLease } from './lease.js'
 import {
 	type BurstContext,
@@ -243,6 +244,10 @@ export interface LadderRequest {
 	readonly settle?: () => Promise<void>
 }
 
+type MonitorAvailability =
+	| { readonly ok: true; readonly monitor: ForegroundMonitor }
+	| { readonly ok: false; readonly reason: string }
+
 /**
  * The foreground ladder. `run` takes a burst (a function that sends input
  * which can only be delivered in the foreground) through:
@@ -262,6 +267,16 @@ export class ForegroundLadder {
 	private readonly clock: LadderClock
 	private readonly lease: ScreenLease
 	private monitor: ForegroundMonitor | undefined
+	private monitorStart: Promise<MonitorAvailability> | undefined
+	private readonly intervention = new HumanIntervention(async () => {
+		const result = await this.ensureMonitor()
+		if (!result.ok) return undefined
+		const state = await result.monitor.state()
+		return {
+			idleMs: state.userIdleMs,
+			...(state.inputRevision !== undefined ? { inputRevision: state.inputRevision } : {}),
+		}
+	})
 	private queue: Promise<unknown> = Promise.resolve()
 	/** The restore of a cancelled burst, which runs after its caller has been answered. */
 	private background: Promise<void> = Promise.resolve()
@@ -443,8 +458,25 @@ export class ForegroundLadder {
 		return monitor.ok ? { ok: true } : { ok: false, reason: monitor.reason }
 	}
 
+	/** Watches a turn for physical input, including while the model is thinking. */
+	watchIntervention(onIntervene: () => void): () => void {
+		return this.intervention.start(onIntervene)
+	}
+
+	/** Gets a fresh reading before dispatching an action that was planned this turn. */
+	checkIntervention(): Promise<void> {
+		return this.intervention.check()
+	}
+
+	/** Giving permission in a Namzu prompt is part of the current turn. */
+	duringInterventionPrompt<T>(work: () => Promise<T>): Promise<T> {
+		return this.intervention.duringPrompt(work)
+	}
+
 	/** The model's turn ended or was interrupted: nothing stays watched or held. */
 	async endTurn(): Promise<void> {
+		this.intervention.stop()
+		await this.monitorStart
 		this.denied.clear()
 		this.unanswered.clear()
 		this.refused.clear()
@@ -490,7 +522,11 @@ export class ForegroundLadder {
 			}
 		// The person is working: the screen is not taken until they stop, with no new wait.
 		const held = await this.stillPaused(monitor.monitor)
-		if (held) return { kind: 'blocked', block: BLOCKS.paused(held.app, this.canResumeByWords) }
+		if (held)
+			return {
+				kind: 'blocked',
+				block: BLOCKS.paused(held.app, this.canResumeByWords),
+			}
 
 		const leaseStart = this.clock.now()
 		const token = await this.acquireLease(signal)
@@ -786,9 +822,18 @@ export class ForegroundLadder {
 		return this.runOne(request, burst, attempt, restarted)
 	}
 
-	private async ensureMonitor(): Promise<
-		{ readonly ok: true; readonly monitor: ForegroundMonitor } | { ok: false; reason: string }
-	> {
+	private async ensureMonitor(): Promise<MonitorAvailability> {
+		if (this.monitorStart) return this.monitorStart
+		const start = this.startMonitor()
+		this.monitorStart = start
+		try {
+			return await start
+		} finally {
+			this.monitorStart = undefined
+		}
+	}
+
+	private async startMonitor(): Promise<MonitorAvailability> {
 		if (this.monitor) {
 			if (this.monitor.running !== false) return { ok: true, monitor: this.monitor }
 			// The helper ended since it was last used: it is replaced, not reported.
@@ -882,7 +927,9 @@ export class ForegroundLadder {
 							? 'allow'
 							: this.unanswered.has(key)
 								? 'unavailable'
-								: ((await this.options.approve?.(who, signal)) ?? 'unavailable')
+								: ((await this.duringInterventionPrompt(async () =>
+										this.options.approve?.(who, signal),
+									)) ?? 'unavailable')
 					// Nobody can answer in this run: say so at once, with the approver's own words.
 					if (typeof given === 'object') {
 						this.refused.set(key, given.reason)

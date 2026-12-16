@@ -607,11 +607,23 @@ export interface ComputerUseHost {
 	 * moved forward.
 	 */
 	endTurn?(): void | Promise<void>
+	/** Monotonic revision advanced when the person intervenes during a computer-use turn. */
+	readonly interventionRevision?: number
+	/** Recheck physical intervention before using a frame to continue. */
+	checkIntervention?(): Promise<void>
+	/** Exclude interaction with a Namzu permission prompt from intervention detection. */
+	duringInterventionPrompt?<T>(work: () => Promise<T>): Promise<T>
 	/** Capture a named window. Never silently replace a failed capture with the desktop. */
 	captureWindow?(
 		id: string,
 		signal?: AbortSignal,
 		options?: WindowCaptureOptions,
+	): Promise<WindowScreenshotResult>
+	/** Return a named window frame started after the given Date.now() timestamp, or capture immediately. */
+	freshWindowFrame?(
+		id: string,
+		after: number,
+		signal?: AbortSignal,
 	): Promise<WindowScreenshotResult>
 	/**
 	 * Act in the PNG pixel space of `captureId`. The host must verify the

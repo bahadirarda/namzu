@@ -48,6 +48,9 @@ export interface Adapter {
 	focusWindow?(id: string): Promise<FocusWindowResult>
 	/** With `capabilities.windowCapture`. */
 	captureWindow?(id: string): Promise<WindowScreenshotResult>
+	/** Optional passive capture; the callback publishes its input token only when used. */
+	sampleFocusedWindow?(window: WindowInfo): Promise<(() => WindowScreenshotResult) | undefined>
+	isFocusedWindow?(window: WindowInfo): Promise<boolean>
 	/** With `capabilities.windowCapture`. Forward any observed tree through `uiSnapshot`. */
 	executeWindow?(
 		captureId: string,

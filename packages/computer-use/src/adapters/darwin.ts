@@ -198,6 +198,7 @@ async function probe(): Promise<ProbeResult> {
 // ---------------------------------------------------------------------------
 
 export interface DarwinAdapterOptions {
+	readonly verifyPointerOwner?: boolean
 	readonly onPointer?: (point: MacPointer) => void
 	/** The accessibility helper; absent, windows, the tree and scroll are not offered. */
 	readonly ax?: MacA11yHandle
@@ -297,6 +298,7 @@ export class DarwinAdapter implements Adapter {
 				const adapterScale = options.scale
 				surface = new MacAxSurface({
 					host: options.ax.host,
+					...(options.verifyPointerOwner ? { verifyPointerOwner: true } : {}),
 					onPointer: options.onPointer,
 					scale: adapterScale ?? (async () => (await readMainDisplay()).scaleFactor),
 					keyEvent: keyEventOf,
@@ -337,6 +339,14 @@ export class DarwinAdapter implements Adapter {
 
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		return this.requireAx().captureWindow(id)
+	}
+
+	isFocusedWindow(window: WindowInfo): Promise<boolean> {
+		return this.requireAx().isFocusedWindow(window)
+	}
+
+	sampleFocusedWindow(window: WindowInfo): Promise<(() => WindowScreenshotResult) | undefined> {
+		return this.requireAx().sampleFocusedWindow(window)
 	}
 
 	async executeWindow(

@@ -49,7 +49,7 @@ it('waits for a snapshot and replaces dictation with Stop while a task owns the 
 	expect(active).toContain('aria-label="Stop task"')
 	expect(active).toContain('Working…')
 	expect(active).not.toContain('Dictate')
-	expect(active).toMatch(/<textarea[^>]*disabled/)
+	expect(active).not.toMatch(/<textarea[^>]*disabled/)
 })
 
 it.each([28, 38, 56])('renders split notch controls at a %spx safe-area height', (height) => {
@@ -233,6 +233,21 @@ describe('private dictation', () => {
 			expect(html).toContain('Could you repeat that?')
 		},
 	)
+
+	it('keeps an interrupted correction as an editable draft without sending it', () => {
+		vi.stubGlobal('document', { hidden: false })
+		const api = bridge()
+		const listening = { phase: 'listening', toggle: vi.fn(), cancel: vi.fn() } as const
+		vi.spyOn(voice, 'useControlBarVoice')
+			.mockReturnValue(listening)
+			.mockImplementationOnce((_bridge, callbacks) => {
+				callbacks.onTranscript('No, not that window', -1)
+				return listening
+			})
+		const html = render({ running: true, continuous: true }, api)
+		expect(html).toContain('No, not that window')
+		expect(api.send).not.toHaveBeenCalled()
+	})
 
 	it('does not turn a failed spoken request into an editable draft', () => {
 		const api = bridge()

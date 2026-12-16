@@ -26,7 +26,7 @@ export interface ComputerUseLive {
 	/** Why the host did not start, while `state` is `failed`. */
 	readonly failure: Error | undefined
 	/** Follow the setting; starts the host the first time it is on. Never throws. */
-	refresh(): Promise<void>
+	refresh(needsHost?: () => Promise<boolean>): Promise<void>
 	/**
 	 * The setting was just written with this value. It takes effect at once, and the next
 	 * `refresh()` skips reading the file. The file stays the source of truth after that.
@@ -75,7 +75,7 @@ export function createComputerUseLive(options: ComputerUseLiveOptions): Computer
 		get failure() {
 			return failure
 		},
-		async refresh() {
+		async refresh(needsHost) {
 			if (reported) {
 				reported = false
 			} else {
@@ -96,6 +96,9 @@ export function createComputerUseLive(options: ComputerUseLiveOptions): Computer
 				}
 				return
 			}
+			// An app-only turn can be handled by LaunchServices without a capture host.
+			// Always read the live switch before resolving a target on the device.
+			if (needsHost && (!(await needsHost()) || !wanted)) return
 			if (state === 'idle') await begin()
 			else if (starting) await starting
 		},

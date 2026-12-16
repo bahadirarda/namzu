@@ -1258,6 +1258,10 @@ function computerUseAction(
 			return fields('ms') && Number.isInteger(item.ms)
 				? { line: `Wait ${formatSpan(item.ms as number)}`, coordinates: false }
 				: null
+		case 'launch_app':
+			return Object.keys(item).length === 2 && text(item.app) && item.app.trim().length > 0
+				? { line: `Open the ${JSON.stringify(item.app)} application`, coordinates: false }
+				: null
 		case 'focus_window':
 			return fields('window_id') && text(item.window_id)
 				? {

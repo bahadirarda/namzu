@@ -2,6 +2,7 @@ import { MicOff } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
+import { isControlCorrection, isControlStop } from '../main/voice-endpointing.js'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import { useControlBarVoice } from './control-bar-voice.js'
@@ -136,7 +137,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const repeat = useRef(0)
 	const send = async (request: string, voiceRequest?: { dictation?: number }): Promise<boolean> => {
 		const text = request.trim()
-		if (!available || !text || inFlight.current) return false
+		if (
+			(!available &&
+				!(busy && !voiceRequest && (isControlStop(text) || isControlCorrection(text)))) ||
+			!text ||
+			inFlight.current
+		)
+			return false
 		if (text.length > limit) {
 			setIssue({ message: 'That request is too long. Try a shorter one.' })
 			return false
@@ -146,7 +153,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		setSending(true)
 		try {
 			await api.send(text, voiceRequest?.dictation)
-			if (!voiceRequest) setDraft((value) => (value.trim() === text ? '' : value))
+			if (!voiceRequest && !isControlCorrection(text))
+				setDraft((value) => (value.trim() === text ? '' : value))
 			return true
 		} catch {
 			setIssue({ message: 'Couldn’t send the request. Try again.', sendFailed: true })
@@ -166,6 +174,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		},
 		onTranscript: (text, dictation) => {
 			if (document.hidden) return
+			if (dictation === -1 && isControlCorrection(text)) {
+				if (!draft && !(queue.open && queue.draft)) {
+					setDraft(text)
+					api.draftPresence(true)
+				} else askToRepeat()
+				return
+			}
 			// A zero token means speech overlapped another task or could not be trusted.
 			// Never put microphone text in the editor, including after a failed send.
 			const allowed = continuous
@@ -183,7 +198,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		},
 	})
 	const dictating = voice.phase !== 'off'
-	const canType = available && !dictating && !chooseVoice
+	const canType =
+		!!state && !sending && !state.approval && (!dictating || continuous) && !chooseVoice
 	const queueAvailable =
 		!!state &&
 		!state.approval &&
@@ -203,7 +219,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			setSource(undefined)
 		}
 	}, [continuous])
-	const canSend = canType && !!draft.trim()
+	const canSend =
+		canType && !!draft.trim() && (!busy || isControlStop(draft) || isControlCorrection(draft))
 
 	useLayoutEffect(() => {
 		const element = bar.current
@@ -382,7 +399,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					<textarea
 						ref={input}
 						rows={1}
-						hidden={!!status}
+						hidden={!!status && !busy && !draft}
 						disabled={!canType}
 						aria-label="Control computer"
 						placeholder="Control computer"
@@ -433,7 +450,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							aria-label="Stop task"
 							title="Stop task"
 							onClick={() => {
-								voice.cancel()
 								api.stop()
 							}}
 						>

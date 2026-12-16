@@ -444,7 +444,7 @@ export async function launchMacHelper(
 ): Promise<void> {
 	const result = await run(
 		'open',
-		['-g', '-a', paths.bundle, '--args', '--socket', paths.socket, '--build', paths.hash],
+		['-g', '-n', '-a', paths.bundle, '--args', '--socket', paths.socket, '--build', paths.hash],
 		{ timeoutMs: 20_000, env: cleanEnv(env) },
 	)
 	if (result.exitCode !== 0) {
@@ -481,17 +481,30 @@ export interface ConnectMacHelperOptions {
 export async function connectMacHelper(options: ConnectMacHelperOptions): Promise<Socket> {
 	const first = await tryConnect(options.paths.socket)
 	if (first) return first
-	await launchMacHelper(options.paths, options.env, options.run)
-	const deadline = Date.now() + (options.waitMs ?? 15_000)
-	for (;;) {
-		const socket = await tryConnect(options.paths.socket)
-		if (socket) return socket
-		if (Date.now() > deadline)
-			throw new A11yError(
-				'helper_not_listening',
-				`${MAC_HELPER_NAME} was started but did not open its socket`,
-			)
-		await new Promise((resolve) => setTimeout(resolve, 150))
+	// LaunchServices otherwise reactivates the previous build, whose socket
+	// belongs to another hash. Serialize cold starts with builds and recheck
+	// after acquiring the lock so two clients cannot replace a live socket.
+	const release = await takeBuildLock(options.paths.root, () => false)
+	try {
+		const existing = await tryConnect(options.paths.socket)
+		if (existing) return existing
+		const state = readState(options.paths.state)
+		if (!release || (state && state.hash !== options.paths.hash))
+			throw new A11yError('launch_failed', 'The helper build changed during startup. Try again.')
+		await launchMacHelper(options.paths, options.env, options.run)
+		const deadline = Date.now() + (options.waitMs ?? 15_000)
+		for (;;) {
+			const socket = await tryConnect(options.paths.socket)
+			if (socket) return socket
+			if (Date.now() > deadline)
+				throw new A11yError(
+					'helper_not_listening',
+					`${MAC_HELPER_NAME} was started but did not open its socket`,
+				)
+			await new Promise((resolve) => setTimeout(resolve, 150))
+		}
+	} finally {
+		release?.()
 	}
 }
 

@@ -37,6 +37,8 @@ export interface MonitorState {
 	readonly userIdleMs: number
 	/** Count of real keyboard and mouse events since the monitor started. Only goes up. */
 	readonly userInputs: number
+	/** The hardware input counter from the desktop, when available. */
+	readonly inputRevision?: number
 	/** Count of real Escape key presses since the monitor started. */
 	readonly escapes: number
 	readonly foreground: {

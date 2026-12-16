@@ -1,0 +1,12 @@
+---
+"@namzu/sdk": minor
+"@namzu/computer-use": minor
+"@namzu/cli": minor
+"@namzu/desktop": patch
+---
+
+The standalone macOS panel can open a uniquely matched application without starting screen capture. It checks the foreground application before reporting that it is in front. Review settings and application exclusions still apply.
+
+Hosts may opt into foreground pointer checks, intervention monitoring and latest-frame sampling of a selected focus window. A rebuilt helper can start while the previous version is still running. macOS may request renewed permissions after a helper update.
+
+With a per-turn computer command prefix, an explicit `more` before a navigation key or backspace lets a model propose consecutive edits in one answer. Each step still goes through review and must produce a new verified frame of the same focused window. Focus changes and clicks end the sequence. Interrupted corrections stay in the control bar for review.

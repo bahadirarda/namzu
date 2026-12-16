@@ -38,6 +38,7 @@ import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
+import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
 interface ControlOptions {
@@ -156,6 +157,16 @@ export class ControlBar {
 		}
 		call('state', (p) => this.snapshot(p, p.session.state))
 		call('send', (p, text, dictation) => {
+			if (
+				dictation === undefined &&
+				typeof text === 'string' &&
+				(isControlStop(text) || isControlCorrection(text)) &&
+				p.session.state.running
+			) {
+				p.dictation.clear()
+				p.session.stop()
+				return
+			}
 			if (p.plan?.replies.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (dictation !== undefined) {
 				if (
@@ -320,10 +331,11 @@ export class ControlBar {
 			!this.options.continuous()
 		)
 			return
-		const dictation = p.dictation.offer(
-			text,
-			review || p.session.state.running || !!p.session.state.approval,
-		)
+		const correction = p.session.state.running && isControlCorrection(text)
+		if (correction) p.session.stop()
+		const dictation = correction
+			? -1
+			: p.dictation.offer(text, review || p.session.state.running || !!p.session.state.approval)
 		p.window.webContents.send('control-bar:voice-transcript', { text, dictation })
 	}
 
@@ -701,7 +713,6 @@ export class ControlBar {
 		if (!p || (id !== undefined && id !== p.session.id)) return false
 		this.clearPresentation(p)
 		this.ink.clear()
-		this.interruptVoice()
 		p.session.stop()
 		return true
 	}

@@ -93,6 +93,12 @@ export function isControlStop(text: string): boolean {
 	)
 }
 
+/** Explicit corrections interrupt the current task but are never dispatched automatically. */
+export function isControlCorrection(text: string): boolean {
+	const phrase = foldSpoken(text)
+	return /^(?:no|hayir) (?:not |dont |do not |onu degil|yanlis |bunu degil)/u.test(phrase)
+}
+
 export function endsWithConnective(text: string): boolean {
 	const folded = foldSpoken(text)
 	if (!folded) return false

@@ -2,10 +2,21 @@ import type { ChatCompletionParams, StreamChunk } from '../../../types/provider/
 import { generateToolCallId } from '../../../utils/id.js'
 import { parseComputerCommand } from './computer-command.js'
 
-/** Only the first model text item can speak the bar's per-turn protocol.
- * A newline commits one observation boundary. Neither a trailing snapshot
- * nor a second proposed operation can revise an already committed action. */
-export function computerLineReader(params: ChatCompletionParams, prefix?: string) {
+export interface ComputerTail {
+	readonly sourceFrame: string
+	readonly frame: string
+	readonly part: string
+	readonly callId: string
+	readonly buffered?: StreamChunk
+}
+
+/** A newline commits a single reviewed action. Only an explicit "more"
+ * from a measured editor sequence can keep this same text item open. */
+export function computerLineReader(
+	params: ChatCompletionParams,
+	prefix?: string,
+	resume?: ComputerTail,
+) {
 	if (
 		!prefix ||
 		!/^@cu-[a-f0-9]{8,32}$/u.test(prefix) ||
@@ -18,11 +29,11 @@ export function computerLineReader(params: ChatCompletionParams, prefix?: string
 		return
 	const marker = `${prefix} `
 	let pending = ''
-	let part: string | undefined
+	let part: string | undefined = resume?.part
 	let passed = false
 	return (
 		chunk: StreamChunk,
-	): 'wait' | 'invalid' | { chunk: StreamChunk; committedChars?: number } => {
+	): 'wait' | 'invalid' | { chunk: StreamChunk; committedChars?: number; more?: ComputerTail } => {
 		if (passed) return { chunk }
 		const { delta } = chunk
 		if (
@@ -57,11 +68,50 @@ export function computerLineReader(params: ChatCompletionParams, prefix?: string
 			pending = content
 			return 'wait'
 		}
-		const action = parseComputerCommand(content.slice(marker.length, end).replace(/\r$/u, ''))
+		const line = content.slice(marker.length, end).replace(/\r$/u, '')
+		const more = line.startsWith('more ')
+		const action = parseComputerCommand(more ? line.slice(5) : line)
 		if (!action) return 'invalid'
+		const sourceFrame = 'screenshot_id' in action ? action.screenshot_id : undefined
+		// A click or focus can change the recipient of text. Always return to the
+		// model after either. Only navigation/deletion may precede another edit.
+		if (more || resume) {
+			if (
+				!sourceFrame ||
+				(resume && sourceFrame !== resume.sourceFrame) ||
+				!(
+					action.type === 'key' ||
+					action.type === 'batch' ||
+					(!more && action.type === 'type_text')
+				)
+			)
+				return 'invalid'
+		}
 		const id = generateToolCallId()
+		const rest = content.slice(end + 1)
+		if (more && (rest.length > 8192 || (chunk.finishReason && !rest.includes('\n'))))
+			return 'invalid'
+		const next =
+			more && sourceFrame
+				? {
+						sourceFrame,
+						frame: resume?.frame ?? sourceFrame,
+						part: identity,
+						callId: id,
+						...(rest
+							? {
+									buffered: {
+										id: chunk.id,
+										delta: { textPart: delta.textPart, content: rest },
+										finishReason: chunk.finishReason,
+									},
+								}
+							: {}),
+					}
+				: undefined
 		return {
-			committedChars: content.length,
+			committedChars: more ? end + 1 : content.length,
+			...(next ? { more: next } : {}),
 			chunk: {
 				id: chunk.id,
 				delta: {
@@ -70,7 +120,12 @@ export function computerLineReader(params: ChatCompletionParams, prefix?: string
 							index: 0,
 							id,
 							type: 'function',
-							function: { name: 'computer_use', arguments: JSON.stringify(action) },
+							function: {
+								name: 'computer_use',
+								arguments: JSON.stringify(
+									resume ? { ...action, screenshot_id: resume.frame } : action,
+								),
+							},
 						},
 					],
 					toolCallEnd: { index: 0, id },

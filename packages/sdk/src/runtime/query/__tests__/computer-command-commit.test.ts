@@ -73,12 +73,12 @@ class CommandProvider implements LLMProvider {
 
 function run(
 	command: (string | StreamChunk)[],
-	decision: 'allow' | 'deny' | 'review' = 'allow',
+	decision: 'allow' | 'deny' | 'review' | 'stale' | 'error' = 'allow',
 	...remaining: (string | StreamChunk)[][]
 ) {
 	const provider = new CommandProvider([command, ...remaining])
 	const execute = vi.fn(async (_input: Record<string, unknown>) => ({
-		success: true,
+		success: decision !== 'error',
 		output: 'window receipt',
 	}))
 	const review = vi.fn(async () => ({
@@ -98,7 +98,14 @@ function run(
 	})
 	const finished = drainQuery({
 		provider,
-		toolsets: [testToolset(tool)],
+		toolsets: [
+			testToolset(
+				Object.assign(tool, {
+					continuationFrame: (previous: string) =>
+						decision === 'stale' ? undefined : `s${Number(previous.slice(1)) + 1}`,
+				}),
+			),
+		],
 		turnConfig: {
 			model: 'mock',
 			timeoutMs: 20_000,
@@ -143,6 +150,46 @@ function run(
 }
 
 describe('computer command commits', () => {
+	it('resumes the same answer after each receipt, binding the next edit to its new frame', async () => {
+		const h = run([
+			`${prefix} more key s1 cmd+right\n${prefix} mo`,
+			're backspace s1 1\n',
+			`${prefix} text s1 Merhaba!\n.`,
+		])
+		await h.finished
+		expect(h.execute.mock.calls.map(([i]) => [i.type, i.screenshot_id])).toEqual([
+			['key', 's1'],
+			['key', 's2'],
+			['type_text', 's3'],
+		])
+		expect(h.provider.requests).toHaveLength(2)
+		const receipts = h.provider.requests[1]?.filter((m) => m.role === 'tool')
+		expect(new Set(receipts?.map((m) => m.toolCallId)).size).toBe(3)
+		expect(h.provider.signal?.aborted).toBe(true)
+	})
+
+	it.each(['stale', 'deny', 'error'] as const)('drops buffered edits on %s', async (decision) => {
+		const h = run([`${prefix} more key s1 end\n${prefix} text s1 Merhaba\n.`], decision)
+		await h.finished
+		expect(h.execute.mock.calls.map(([i]) => i.type)).toEqual(decision === 'deny' ? [] : ['key'])
+		expect(h.provider.signal?.aborted).toBe(true)
+	})
+
+	it.each(['text s2 Hello', 'click s1 12,34', 'windows', 'focus 123', 'more text s1 Hello'])(
+		'refuses a redirected tail %s',
+		async (tail) => {
+			const h = run([`${prefix} more key s1 end\n${prefix} ${tail}\n.`])
+			await h.finished
+			expect(h.execute.mock.calls.map(([i]) => i.type)).toEqual(['key'])
+		},
+	)
+
+	it('never streams a click through to subsequent text', async () => {
+		const h = run([`${prefix} more click s1 2,3\n${prefix} text s1 Hello\n.`])
+		await h.finished
+		expect(h.execute).not.toHaveBeenCalled()
+	})
+
 	it('continues with a fresh command only after the previous tool receipt', async () => {
 		const h = run(
 			[`${prefix} front TextEdit|Example\n.`],

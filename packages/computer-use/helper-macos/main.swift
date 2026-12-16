@@ -145,19 +145,12 @@ func permissionsReply(prompt: Bool) -> Json {
 
 final class ProcessInfoCache {
     private let lock = NSLock()
-    private var starts: [pid_t: Double] = [:]
     private var chromium: [pid_t: Bool] = [:]
     private var activated: Set<pid_t> = []
 
     func start(_ pid: pid_t) -> Double {
-        lock.lock(); defer { lock.unlock() }
-        if let s = starts[pid] { return s }
-        var value: Double = 0
-        if let d = NSRunningApplication(processIdentifier: pid)?.launchDate {
-            value = (d.timeIntervalSince1970 * 1000).rounded()
-        }
-        starts[pid] = value
-        return value
+        guard let date = NSRunningApplication(processIdentifier: pid)?.launchDate else { return 0 }
+        return (date.timeIntervalSince1970 * 1000).rounded()
     }
 
     func isChromium(_ pid: pid_t) -> Bool {
@@ -315,14 +308,15 @@ final class EscapeWatcher {
 
 let escapeWatcher = EscapeWatcher()
 
+let personInputKinds: [CGEventType] = [
+    .keyDown, .flagsChanged, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel,
+]
+
 /// Seconds since the person last used the keyboard, the mouse or a trackpad, from the HID counters.
 func secondsSincePersonInput() -> Double {
-    let kinds: [CGEventType] = [
-        .keyDown, .flagsChanged, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-        .leftMouseDragged, .rightMouseDragged, .scrollWheel,
-    ]
     var least = Double.greatestFiniteMagnitude
-    for kind in kinds {
+    for kind in personInputKinds {
         let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
         if seconds >= 0 && seconds < least { least = seconds }
     }
@@ -338,6 +332,9 @@ func presenceReply() -> Json {
     var out: Json = [
         "idleMs": idle >= Double(Int.max) / 1000 ? Int(Int32.max) : Int((idle * 1000).rounded()),
         "escapes": escapeWatcher.count,
+        "inputRevision": personInputKinds.reduce(UInt64(0)) { total, kind in
+            total + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
+        },
     ]
     if let pid = frontmostPid(), let id = focusedWindowId(pid: pid) {
         let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
@@ -380,14 +377,20 @@ func displaysReply() -> Json {
 
 final class ElementRegistry {
     private let lock = NSLock()
-    private var byRuntime: [String: AXUIElement] = [:]
+    struct Entry {
+        let element: AXUIElement
+        let title: String
+    }
+
+    private var byRuntime: [String: Entry] = [:]
     private var order: [String] = []
     private let cap = 30_000
 
-    func put(_ id: String, _ el: AXUIElement) {
+    func put(_ id: String, _ el: AXUIElement, window: WindowEntry) {
+        let id = "\(window.id):\(id)"
         lock.lock(); defer { lock.unlock() }
         if byRuntime[id] == nil { order.append(id) }
-        byRuntime[id] = el
+        byRuntime[id] = Entry(element: el, title: window.title)
         if order.count > cap {
             let drop = order.prefix(order.count - cap)
             for k in drop { byRuntime.removeValue(forKey: k) }
@@ -395,7 +398,8 @@ final class ElementRegistry {
         }
     }
 
-    func get(_ id: String) -> AXUIElement? {
+    func get(_ id: String, windowId: Int) -> Entry? {
+        let id = "\(windowId):\(id)"
         lock.lock(); defer { lock.unlock() }
         return byRuntime[id]
     }
@@ -467,6 +471,7 @@ struct Snapshot {
     var total: Int
     var truncated: Bool
     var readMs: Int
+    var axRequests: Int // AX reads in the initial window lookup and tree traversal.
     var selectedText: String?
     var app: String
     var title: String
@@ -511,37 +516,89 @@ func isSettable(_ el: AXUIElement, _ name: String) -> Bool {
     return AXUIElementIsAttributeSettable(el, name as CFString, &s) == .success && s.boolValue
 }
 
-func readNode(_ node: ReadNode, expandChildren: Bool) -> [AXUIElement] {
-    let el = node.element
-    var raw: CFArray?
-    let err = AXUIElementCopyMultipleAttributeValues(
-        el, batchNames as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
-    var values: [CFTypeRef?] = Array(repeating: nil, count: batchNames.count)
-    if err == .success, let arr = raw as? [AnyObject] {
-        for (i, v) in arr.enumerated() where i < values.count {
-            let ref = v as CFTypeRef
-            // A missing attribute comes back as an AXValue of type .axError.
-            if CFGetTypeID(ref) == AXValueGetTypeID(), AXValueGetType(ref as! AXValue) == .axError { continue }
-            values[i] = ref
-        }
+struct AXRead {
+    private(set) var requests = 0
+
+    mutating func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+        requests += 1
+        return attr(el, name)
     }
+
+    mutating func attributes(_ el: AXUIElement, _ names: [String], fallback: Bool = false) -> [CFTypeRef?] {
+        requests += 1
+        var raw: CFArray?
+        let error = AXUIElementCopyMultipleAttributeValues(
+            el, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw)
+        if fallback, error != .success || raw == nil {
+            return names.map { attribute(el, $0) }
+        }
+        var values: [CFTypeRef?] = Array(repeating: nil, count: names.count)
+        if error == .success, let arr = raw as? [AnyObject] {
+            for (i, v) in arr.enumerated() where i < values.count {
+                let ref = v as CFTypeRef
+                // A missing attribute comes back as an AXValue of type .axError.
+                if CFGetTypeID(ref) == AXValueGetTypeID(), AXValueGetType(ref as! AXValue) == .axError { continue }
+                values[i] = ref
+            }
+        }
+        return values
+    }
+
+    mutating func windowId(_ el: CFTypeRef) -> Int? {
+        requests += 1
+        return nativeWindowId(el)
+    }
+
+    mutating func actions(_ el: AXUIElement) -> [String] {
+        requests += 1
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(el, &names) == .success else { return [] }
+        return (names as? [String]) ?? []
+    }
+
+    mutating func settable(_ el: AXUIElement, _ name: String) -> Bool {
+        requests += 1
+        return isSettable(el, name)
+    }
+}
+
+let valueActionRolesWithoutSettable: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch"]
+
+func needsValueProbe(role: String, actions: [String]) -> Bool {
+    !actions.contains("value") && !valueActionRolesWithoutSettable.contains(role)
+}
+
+func offersSelection(role: String, selected: Bool?, probe: () -> Bool) -> Bool {
+    role == "AXRadioButton" || role == "AXTab" ||
+        (selected != nil && (role == "AXRow" || probe()))
+}
+
+func nodeValue(_ value: CFTypeRef?) -> String? {
+    guard let value = value else { return nil }
+    if let text = cfString(value) { return text }
+    if CFGetTypeID(value) == CFNumberGetTypeID() { return (value as! NSNumber).stringValue }
+    if let on = cfBool(value) { return on ? "1" : "0" }
+    return nil
+}
+
+func nodeName(role: String, title: String, desc: String, placeholder: String, value: String?) -> String {
+    if !title.isEmpty { return title }
+    if !desc.isEmpty { return desc }
+    if role == "AXStaticText" { return value ?? "" }
+    return placeholder
+}
+
+func readNode(_ node: ReadNode, expandChildren: Bool, ax: inout AXRead) -> [AXUIElement] {
+    let el = node.element
+    let values = ax.attributes(el, batchNames)
     node.role = cfString(values[0]) ?? ""
     node.subrole = cfString(values[1]) ?? ""
     let title = cfString(values[2]) ?? ""
     let desc = cfString(values[3]) ?? ""
     let placeholder = cfString(values[14]) ?? ""
     node.identifier = cfString(values[5]) ?? ""
-    var valueText: String?
-    if let v = values[4] {
-        if let s = cfString(v) { valueText = s }
-        else if CFGetTypeID(v) == CFNumberGetTypeID() { valueText = (v as! NSNumber).stringValue }
-        else if let b = cfBool(v) { valueText = b ? "1" : "0" }
-    }
-    if node.role == "AXStaticText" {
-        node.name = !title.isEmpty ? title : (!desc.isEmpty ? desc : (valueText ?? ""))
-    } else {
-        node.name = !title.isEmpty ? title : (!desc.isEmpty ? desc : placeholder)
-    }
+    let valueText = nodeValue(values[4])
+    node.name = nodeName(role: node.role, title: title, desc: desc, placeholder: placeholder, value: valueText)
     if let p = axPoint(values[6]), let s = axSize(values[7]) { node.rect = CGRect(origin: p, size: s) }
     node.enabled = cfBool(values[8]) ?? true
     node.focused = cfBool(values[9]) ?? false
@@ -560,25 +617,19 @@ func readNode(_ node: ReadNode, expandChildren: Bool) -> [AXUIElement] {
     if let e = cfBool(values[12]) ?? cfBool(values[13]) { node.expand = e ? "expanded" : "collapsed" }
 
     if !noActionRoles.contains(node.role) {
-        var names: CFArray?
-        if AXUIElementCopyActionNames(el, &names) == .success, let list = names as? [String] {
-            if list.contains("AXPress") || list.contains("AXOpen") || list.contains("AXConfirm") || list.contains("AXPick") {
-                node.actions.append("invoke")
-            }
-            if list.contains("AXIncrement") || list.contains("AXDecrement") { node.actions.append("value") }
-            if list.contains("AXShowMenu") && node.actions.isEmpty { /* context menu only: not a plain action */ }
+        let list = ax.actions(el)
+        if list.contains("AXPress") || list.contains("AXOpen") || list.contains("AXConfirm") || list.contains("AXPick") {
+            node.actions.append("invoke")
         }
-        if isSettable(el, kAXValueAttribute as String), !node.actions.contains("value"),
-           node.role != "AXCheckBox", node.role != "AXRadioButton", node.role != "AXSwitch" {
+        if list.contains("AXIncrement") || list.contains("AXDecrement") { node.actions.append("value") }
+        if needsValueProbe(role: node.role, actions: node.actions), ax.settable(el, kAXValueAttribute as String) {
             node.actions.append("value")
         }
         if node.toggle != nil, !node.actions.contains("toggle") { node.actions.append("toggle") }
         if node.expand != nil || node.role == "AXDisclosureTriangle" {
             if !node.actions.contains("expandCollapse") { node.actions.append("expandCollapse") }
         }
-        if node.selected != nil, isSettable(el, kAXSelectedAttribute as String) || node.role == "AXRadioButton" || node.role == "AXTab" {
-            node.actions.append("selectionItem")
-        } else if node.role == "AXRadioButton" || node.role == "AXTab" || node.role == "AXRow" && node.selected != nil {
+        if offersSelection(role: node.role, selected: node.selected, probe: { ax.settable(el, kAXSelectedAttribute as String) }) {
             node.actions.append("selectionItem")
         }
         if node.role == "AXScrollArea" || node.role == "AXScrollBar" { node.actions.append("scroll") }
@@ -596,33 +647,47 @@ func readNode(_ node: ReadNode, expandChildren: Bool) -> [AXUIElement] {
     return kids
 }
 
-func fingerprintFor(_ nodes: [ReadNode], at i: Int, pid: pid_t) -> Fingerprint {
-    let n = nodes[i]
-    let label = n.name.isEmpty ? (n.value ?? "") : n.name
-    var chain: [String] = []
-    var p = n.parent
-    while p >= 0 && chain.count < 8 {
-        let a = nodes[p]
-        chain.append("\(a.role)|\(fnv(a.name))")
-        p = a.parent
-    }
-    var ordinal = 0
-    if n.parent >= 0 {
-        for sib in nodes[n.parent].children {
-            if sib == i { break }
-            let s = nodes[sib]
-            if s.role == n.role && fnv(s.name) == fnv(n.name) { ordinal += 1 }
+/// Form sibling ordinals in one pass so wide tables and long lists do not rehash each preceding sibling.
+func fingerprintsFor(_ nodes: [ReadNode], pid: pid_t, processStart: Double) -> [Fingerprint] {
+    let nameHashes = nodes.map { fnv($0.name) }
+    let pathParts = nodes.indices.map { "\(nodes[$0].role)|\(nameHashes[$0])" }
+    var siblings: [Int: [String: Int]] = [:]
+    return nodes.indices.map { i in
+        let n = nodes[i]
+        var chain: [String] = []
+        var p = n.parent
+        while p >= 0 && chain.count < 8 {
+            chain.append(pathParts[p])
+            p = nodes[p].parent
         }
+        let ordinal = n.parent >= 0 ? siblings[n.parent]?[pathParts[i]] ?? 0 : 0
+        if n.parent >= 0 { siblings[n.parent, default: [:]][pathParts[i]] = ordinal + 1 }
+        return Fingerprint(
+            runtimeId: runtimeId(n.element, pid: pid), automationId: n.identifier, role: n.role,
+            nameHash: nameHashes[i], parentPath: chain.reversed().joined(separator: "/"),
+            ordinal: ordinal, processStart: processStart)
     }
-    return Fingerprint(
-        runtimeId: runtimeId(n.element, pid: pid), automationId: n.identifier, role: n.role,
-        nameHash: fnv(label.isEmpty ? "" : (n.name.isEmpty ? "" : n.name)), parentPath: chain.reversed().joined(separator: "/"),
-        ordinal: ordinal, processStart: procInfo.start(pid))
+}
+
+// Indexes exist to resolve old node numbers. Every snapshot reads the live AX tree.
+struct SnapshotIndex {
+    let revision: Int
+    let pid: pid_t
+    let title: String
+    let fingerprints: [Fingerprint?]
+
+    init(_ snapshot: Snapshot) {
+        revision = snapshot.revision
+        pid = snapshot.pid
+        title = snapshot.title
+        fingerprints = snapshot.nodes.map { $0.fingerprint }
+    }
 }
 
 final class SnapshotCache {
     private let lock = NSLock()
-    private var byWindow: [Int: Snapshot] = [:]
+    private var byWindow: [Int: SnapshotIndex] = [:]
+    private var invalidatedThrough: [Int: Int] = [:]
     private var revision = 0
 
     func nextRevision() -> Int {
@@ -632,11 +697,21 @@ final class SnapshotCache {
     }
 
     func put(_ s: Snapshot) {
+        let index = SnapshotIndex(s)
         lock.lock(); defer { lock.unlock() }
-        byWindow[s.windowId] = s
+        let latest = max(byWindow[s.windowId]?.revision ?? 0, invalidatedThrough[s.windowId] ?? 0)
+        guard latest < s.revision else { return }
+        byWindow[s.windowId] = index
+        invalidatedThrough.removeValue(forKey: s.windowId)
     }
 
-    func get(_ w: Int) -> Snapshot? {
+    func invalidate(_ windowId: Int) {
+        lock.lock(); defer { lock.unlock() }
+        byWindow.removeValue(forKey: windowId)
+        invalidatedThrough[windowId] = revision
+    }
+
+    func get(_ w: Int) -> SnapshotIndex? {
         lock.lock(); defer { lock.unlock() }
         return byWindow[w]
     }
@@ -644,27 +719,56 @@ final class SnapshotCache {
 
 let snapshots = SnapshotCache()
 
-func axWindowElement(windowId: Int, pid: pid_t) -> AXUIElement? {
-    let app = appElement(pid)
-    guard let list = attr(app, kAXWindowsAttribute as String), CFGetTypeID(list) == CFArrayGetTypeID() else { return nil }
-    let all = (list as! [AnyObject]).map { $0 as! AXUIElement }
+func nativeWindowId(_ value: CFTypeRef?) -> Int? {
+    guard let value = value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    var id: CGWindowID = 0
+    return _AXUIElementGetWindow(value as! AXUIElement, &id) == .success && id != 0 ? Int(id) : nil
+}
+
+func findAXWindow(_ entry: WindowEntry, app: AXUIElement, ax: inout AXRead, preferFocused: Bool)
+    -> (element: AXUIElement?, count: Int)
+{
+    if preferFocused, let focused = ax.attribute(app, kAXFocusedWindowAttribute as String),
+       ax.windowId(focused) == entry.id {
+        return ((focused as! AXUIElement), -1)
+    }
+    guard let list = ax.attribute(app, kAXWindowsAttribute as String), CFGetTypeID(list) == CFArrayGetTypeID() else {
+        return (nil, -1)
+    }
+    let all = (list as! [AnyObject]).compactMap { value -> AXUIElement? in
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+    var unidentified: [AXUIElement] = []
     for el in all {
-        var id: CGWindowID = 0
-        if _AXUIElementGetWindow(el, &id) == .success, Int(id) == windowId { return el }
+        if let id = ax.windowId(el) {
+            if id == entry.id { return (el, all.count) }
+        } else {
+            unidentified.append(el)
+        }
     }
-    // The private call is not answered for every window; the window's own place and size name it as well.
-    guard let entry = listWindowEntries().first(where: { $0.id == windowId }) else { return nil }
-    let sameFrame = all.filter { el in
-        guard let p = axPoint(attr(el, kAXPositionAttribute as String)), let s = axSize(attr(el, kAXSizeAttribute as String)) else { return false }
-        return abs(p.x - entry.bounds.origin.x) < 2 && abs(p.y - entry.bounds.origin.y) < 2
-            && abs(s.width - entry.bounds.width) < 2 && abs(s.height - entry.bounds.height) < 2
+
+    // Geometry is a fallback only when AX did not provide an ID. Read title in the same request.
+    var matches: [(AXUIElement, String)] = []
+    for el in unidentified {
+        let values = ax.attributes(el, [kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute], fallback: true)
+        guard let p = axPoint(values[0]), let s = axSize(values[1]) else { continue }
+        if abs(p.x - entry.bounds.origin.x) < 2 && abs(p.y - entry.bounds.origin.y) < 2 &&
+            abs(s.width - entry.bounds.width) < 2 && abs(s.height - entry.bounds.height) < 2 {
+            matches.append((el, cfString(values[2]) ?? ""))
+        }
     }
-    if sameFrame.count == 1 { return sameFrame[0] }
-    if sameFrame.count > 1, !entry.title.isEmpty,
-       let titled = sameFrame.first(where: { cfString(attr($0, kAXTitleAttribute as String)) == entry.title }) {
-        return titled
+    if matches.count == 1 { return (matches[0].0, all.count) }
+    if !entry.title.isEmpty {
+        let titled = matches.filter { $0.1 == entry.title }
+        if titled.count == 1 { return (titled[0].0, all.count) }
     }
-    return nil
+    return (nil, all.count)
+}
+
+func axWindowElement(_ entry: WindowEntry) -> AXUIElement? {
+    var ax = AXRead()
+    return findAXWindow(entry, app: appElement(entry.pid), ax: &ax, preferFocused: false).element
 }
 
 func entryFor(windowId: Int) throws -> WindowEntry {
@@ -685,10 +789,12 @@ func requireAccessibility(pid: pid_t? = nil) throws {
 }
 
 func readTree(
-    rootElement: AXUIElement, rootParent: Int = -1, windowId: Int, pid: pid_t, windowTitle: String,
-    appName: String, maxNodes: Int, maxDepth: Int, deadline: Date, includeMenuBar: Bool, drillRoot: Bool
+    rootElement: AXUIElement, windowRoot: AXUIElement, entry: WindowEntry, app: AXUIElement, ax: inout AXRead,
+    maxNodes: Int, maxDepth: Int, deadline: Date, includeMenuBar: Bool, drillRoot: Bool
 ) -> Snapshot {
     let started = Date()
+    let revision = snapshots.nextRevision()
+    let processStart = procInfo.start(entry.pid)
     var nodes: [ReadNode] = []
     let root = ReadNode(rootElement, parent: -1, depth: 0)
     nodes.append(root)
@@ -700,7 +806,7 @@ func readTree(
         let i = queue[head]; head += 1
         if Date() > deadline { truncated = true; break }
         let node = nodes[i]
-        let kids = readNode(node, expandChildren: drillRoot && !expandedRoot)
+        let kids = readNode(node, expandChildren: drillRoot && !expandedRoot, ax: &ax)
         if i == 0 { expandedRoot = true }
         if node.depth >= maxDepth { if !kids.isEmpty { truncated = true }; continue }
         for k in kids {
@@ -715,21 +821,20 @@ func readTree(
     if head < queue.count {
         for j in head..<queue.count where nodes[j].role.isEmpty {
             if Date() > deadline.addingTimeInterval(1.5) { break }
-            _ = readNode(nodes[j], expandChildren: false)
+            _ = readNode(nodes[j], expandChildren: false, ax: &ax)
         }
     }
     if includeMenuBar, !truncated || nodes.count < maxNodes {
-        let app = appElement(pid)
-        if let mb = attr(app, kAXMenuBarAttribute as String) {
+        if let mb = ax.attribute(app, kAXMenuBarAttribute as String) {
             let bar = ReadNode(mb as! AXUIElement, parent: 0, depth: 1)
-            let kids = readNode(bar, expandChildren: true)
+            let kids = readNode(bar, expandChildren: true, ax: &ax)
             nodes.append(bar)
             nodes[0].children.append(nodes.count - 1)
             let barIndex = nodes.count - 1
             for k in kids {
                 if nodes.count >= maxNodes + 40 { break }
                 let item = ReadNode(k, parent: barIndex, depth: 2)
-                _ = readNode(item, expandChildren: false)
+                _ = readNode(item, expandChildren: false, ax: &ax)
                 nodes.append(item)
                 nodes[barIndex].children.append(nodes.count - 1)
             }
@@ -751,23 +856,28 @@ func readTree(
         n.children = n.children.compactMap { remap[$0] }
         sorted.append(n)
     }
-    for i in sorted.indices {
-        let fp = fingerprintFor(sorted, at: i, pid: pid)
+    for (i, fp) in fingerprintsFor(sorted, pid: entry.pid, processStart: processStart).enumerated() {
         sorted[i].fingerprint = fp
-        registry.put(fp.runtimeId, sorted[i].element)
+        registry.put(fp.runtimeId, sorted[i].element, window: entry)
     }
     var hidden = 0
     for n in sorted where n.children.isEmpty { hidden += n.childCount ?? 0 }
     var selectedText: String?
-    let app = appElement(pid)
-    if let focused = attr(app, kAXFocusedUIElementAttribute as String),
-       let t = cfString(attr(focused as! AXUIElement, kAXSelectedTextAttribute as String)), !t.isEmpty {
-        selectedText = String(t.prefix(2000))
+    if let focused = ax.attribute(app, kAXFocusedUIElementAttribute as String),
+       CFGetTypeID(focused) == AXUIElementGetTypeID() {
+        let focusedEl = focused as! AXUIElement
+        if let window = ax.attribute(focusedEl, kAXWindowAttribute as String),
+           CFGetTypeID(window) == AXUIElementGetTypeID(),
+           ax.windowId(window).map({ $0 == entry.id }) ?? CFEqual(window, windowRoot),
+           let text = cfString(ax.attribute(focusedEl, kAXSelectedTextAttribute as String)), !text.isEmpty {
+            selectedText = String(text.prefix(2000))
+        }
     }
     return Snapshot(
-        revision: snapshots.nextRevision(), windowId: windowId, pid: pid, nodes: sorted,
+        revision: revision, windowId: entry.id, pid: entry.pid, nodes: sorted,
         total: sorted.count + hidden, truncated: truncated,
-        readMs: Int(Date().timeIntervalSince(started) * 1000), selectedText: selectedText, app: appName, title: windowTitle)
+        readMs: Int(Date().timeIntervalSince(started) * 1000), axRequests: ax.requests,
+        selectedText: selectedText, app: entry.owner, title: entry.title)
 }
 
 func nodeJson(_ n: ReadNode, index: Int, scale: Double, window: CGRect) -> Json {
@@ -806,12 +916,12 @@ func snapshotReply(_ req: Json) throws -> Json {
         }
         procInfo.activateChromium(entry.pid, app: app)
     }
-    guard let windowElement = axWindowElement(windowId: windowId, pid: entry.pid) else {
-        var probe: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &probe)
+    var ax = AXRead()
+    let found = findAXWindow(entry, app: app, ax: &ax, preferFocused: frontmostPid() == entry.pid)
+    guard let windowElement = found.element else {
         throw HelperError(
             code: "no_ax_window",
-            message: "\(entry.owner) did not expose that window to accessibility (\(axErrorText(err)), \((probe as? [AnyObject])?.count ?? -1) windows)")
+            message: "\(entry.owner) did not expose that window to accessibility (\(found.count) windows)")
     }
     let maxNodes = max(1, intOf(req["maxNodes"]) ?? 400)
     let maxDepth = max(1, intOf(req["maxDepth"]) ?? 12)
@@ -823,7 +933,7 @@ func snapshotReply(_ req: Json) throws -> Json {
     var includeMenu = !skeleton
     if let rootFp = req["root"] as? Json {
         let fp = Fingerprint.from(rootFp)
-        guard let el = try locate(fp, windowId: windowId, pid: entry.pid, allowFresh: false).element else {
+        guard let el = try locate(fp, entry: entry, allowFresh: false).element else {
             throw HelperError(code: "not_found", message: "the region is no longer in the window")
         }
         rootEl = el
@@ -831,7 +941,7 @@ func snapshotReply(_ req: Json) throws -> Json {
         includeMenu = false
     }
     let snap = readTree(
-        rootElement: rootEl, windowId: windowId, pid: entry.pid, windowTitle: entry.title, appName: entry.owner,
+        rootElement: rootEl, windowRoot: windowElement, entry: entry, app: app, ax: &ax,
         maxNodes: skeleton ? min(maxNodes, 60) : maxNodes, maxDepth: skeleton ? 2 : maxDepth, deadline: deadline,
         includeMenuBar: includeMenu, drillRoot: drill)
     if !drill { snapshots.put(snap) }
@@ -844,7 +954,7 @@ func snapshotReply(_ req: Json) throws -> Json {
     }
     var reply: Json = [
         "rev": snap.revision, "nodes": nodes, "total": snap.total, "truncated": snap.truncated,
-        "skeleton": skeleton, "readMs": snap.readMs, "app": snap.app, "title": snap.title, "pid": Int(snap.pid),
+        "skeleton": skeleton, "readMs": snap.readMs, "axRequests": snap.axRequests, "app": snap.app, "title": snap.title, "pid": Int(snap.pid),
     ]
     if let t = snap.selectedText { reply["selectedText"] = t }
     return reply
@@ -861,31 +971,51 @@ struct Located {
     var revision: Int?
 }
 
-func elementIsLive(_ el: AXUIElement) -> Bool {
-    var v: CFTypeRef?
-    let err = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &v)
-    return err == .success
+func matchesLiveReference(_ el: AXUIElement, fp: Fingerprint, entry: WindowEntry, allowAppMenu: Bool) -> Bool {
+    var ax = AXRead()
+    let values = ax.attributes(el, [
+        kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
+        kAXPlaceholderValueAttribute, "AXIdentifier", kAXWindowAttribute,
+    ], fallback: true)
+    guard let role = cfString(values[0]), !role.isEmpty, role == fp.role else { return false }
+    let title = cfString(values[1]) ?? ""
+    let desc = cfString(values[2]) ?? ""
+    let placeholder = cfString(values[4]) ?? ""
+    let name = nodeName(role: role, title: title, desc: desc, placeholder: placeholder, value: nodeValue(values[3]))
+    guard fnv(name) == fp.nameHash, (cfString(values[5]) ?? "") == fp.automationId else { return false }
+    if let id = nativeWindowId(values[6]) ?? nativeWindowId(el) { return id == entry.id }
+    // App menus are deliberately attached to a window snapshot even though they have no AXWindow.
+    // Reading a menu subtree is harmless, but acting through an app's menu requires that window in front.
+    if role.hasPrefix("AXMenu") { return allowAppMenu || isVerifiedKeyboardWindow(entry.id, entry.pid) }
+    // Some AX responders do not return a CGWindowID. Check the live AXWindow against
+    // the uniquely resolved root, rather than trusting the runtime ID of the control.
+    guard let window = values[6], CFGetTypeID(window) == AXUIElementGetTypeID(),
+          let expected = axWindowElement(entry) else { return false }
+    return CFEqual(window, expected)
 }
 
-func locate(_ fp: Fingerprint, windowId: Int, pid: pid_t, allowFresh: Bool) throws -> Located {
-    if fp.processStart != 0, procInfo.start(pid) != fp.processStart {
+func locate(_ fp: Fingerprint, entry: WindowEntry, allowFresh: Bool) throws -> Located {
+    if fp.processStart != 0, procInfo.start(entry.pid) != fp.processStart {
         return Located(element: nil, via: "", code: "not_found", candidates: nil, index: nil, revision: nil)
     }
-    if let el = registry.get(fp.runtimeId), elementIsLive(el) {
-        let role = cfString(attr(el, kAXRoleAttribute as String)) ?? ""
-        if fp.role.isEmpty || role == fp.role {
-            return Located(element: el, via: "runtimeId", code: nil, candidates: nil, index: nil, revision: nil)
+    if let cached = registry.get(fp.runtimeId, windowId: entry.id) {
+        guard cached.title == entry.title else {
+            return Located(element: nil, via: "", code: "not_found", candidates: nil, index: nil, revision: nil)
+        }
+        if matchesLiveReference(cached.element, fp: fp, entry: entry, allowAppMenu: !allowFresh) {
+            return Located(element: cached.element, via: "runtimeId", code: nil, candidates: nil, index: nil, revision: nil)
         }
     }
     guard allowFresh else {
         return Located(element: nil, via: "", code: "not_found", candidates: nil, index: nil, revision: nil)
     }
-    let entry = try entryFor(windowId: windowId)
-    guard let win = axWindowElement(windowId: windowId, pid: pid) else {
+    let app = appElement(entry.pid)
+    var ax = AXRead()
+    guard let win = findAXWindow(entry, app: app, ax: &ax, preferFocused: frontmostPid() == entry.pid).element else {
         return Located(element: nil, via: "", code: "not_found", candidates: nil, index: nil, revision: nil)
     }
     let snap = readTree(
-        rootElement: win, windowId: windowId, pid: pid, windowTitle: entry.title, appName: entry.owner,
+        rootElement: win, windowRoot: win, entry: entry, app: app, ax: &ax,
         maxNodes: 3000, maxDepth: 16, deadline: Date().addingTimeInterval(6), includeMenuBar: true, drillRoot: false)
     snapshots.put(snap)
     func result(_ idx: [Int], _ via: String) -> Located? {
@@ -917,24 +1047,26 @@ func locate(_ fp: Fingerprint, windowId: Int, pid: pid_t, allowFresh: Bool) thro
     return Located(element: nil, via: "", code: "not_found", candidates: nil, index: nil, revision: snap.revision)
 }
 
-func fingerprintFromRequest(_ req: Json) throws -> (Fingerprint, Int, pid_t) {
+func fingerprintFromRequest(_ req: Json) throws -> (Fingerprint, WindowEntry) {
     guard let windowId = intOf(req["hwnd"]) else { throw HelperError(code: "bad_request", message: "hwnd is required") }
     let entry = try entryFor(windowId: windowId)
-    if let f = req["fingerprint"] as? Json { return (Fingerprint.from(f), windowId, entry.pid) }
+    if let f = req["fingerprint"] as? Json { return (Fingerprint.from(f), entry) }
     if let index = intOf(req["index"]) {
-        guard let snap = snapshots.get(windowId), index >= 0, index < snap.nodes.count, let fp = snap.nodes[index].fingerprint else {
+        guard let snap = snapshots.get(windowId), snap.pid == entry.pid, snap.title == entry.title,
+              index >= 0, index < snap.fingerprints.count,
+              let fp = snap.fingerprints[index] else {
             throw HelperError(code: "stale_snapshot", message: "that read of the window is gone; take a new snapshot")
         }
         if let rev = intOf(req["rev"]), rev != snap.revision {
             throw HelperError(code: "stale_snapshot", message: "the window was read again since that snapshot")
         }
-        return (fp, windowId, entry.pid)
+        return (fp, entry)
     }
     throw HelperError(code: "bad_request", message: "index or fingerprint is required")
 }
 
 func identityReply(_ req: Json) throws -> Json {
-    let (fp, _, _) = try fingerprintFromRequest(req)
+    let (fp, _) = try fingerprintFromRequest(req)
     return ["fingerprint": fp.json]
 }
 
@@ -944,14 +1076,14 @@ func resolveReply(_ req: Json) throws -> Json {
     }
     let entry = try entryFor(windowId: windowId)
     try requireAccessibility(pid: entry.pid)
-    let loc = try locate(Fingerprint.from(fpj), windowId: windowId, pid: entry.pid, allowFresh: true)
+    let loc = try locate(Fingerprint.from(fpj), entry: entry, allowFresh: true)
     if loc.element != nil {
         // A runtime-id hit did not read the window; the index is in the latest read when there is one.
         var idx = loc.index
         var rev = loc.revision
-        if idx == nil, let snap = snapshots.get(windowId) {
+        if idx == nil, let snap = snapshots.get(windowId), snap.pid == entry.pid, snap.title == entry.title {
             let rid = Fingerprint.from(fpj).runtimeId
-            idx = snap.nodes.firstIndex { $0.fingerprint?.runtimeId == rid }
+            idx = snap.fingerprints.firstIndex { $0?.runtimeId == rid }
             rev = snap.revision
         }
         return ["found": true, "index": idx ?? -1, "via": loc.via, "rev": rev ?? 0]
@@ -1016,9 +1148,9 @@ func pressLike(_ el: AXUIElement) -> AXError {
 }
 
 func actReply(_ req: Json) throws -> Json {
-    let (fp, windowId, pid) = try fingerprintFromRequest(req)
-    try requireAccessibility(pid: pid)
-    let loc = try locate(fp, windowId: windowId, pid: pid, allowFresh: true)
+    let (fp, entry) = try fingerprintFromRequest(req)
+    try requireAccessibility(pid: entry.pid)
+    let loc = try locate(fp, entry: entry, allowFresh: true)
     guard let el = loc.element else {
         let code = loc.code == "ambiguous" ? "AMBIGUOUS_TARGET" : "STALE_REF"
         throw HelperError(code: code, message: loc.code == "ambiguous"
@@ -1028,6 +1160,15 @@ func actReply(_ req: Json) throws -> Json {
     let action = (req["action"] as? String) ?? "invoke"
     let value = req["value"] as? String
     let before = readState(el)
+    guard let current = try? entryFor(windowId: entry.id), current.pid == entry.pid,
+          current.title == entry.title,
+          fp.processStart == 0 || procInfo.start(current.pid) == fp.processStart,
+          matchesLiveReference(el, fp: fp, entry: current, allowAppMenu: false) else {
+        throw HelperError(code: "STALE_REF", message: "the control or window changed; take a new snapshot")
+    }
+    // Even a failed operation can leave controls changed. Exclude snapshots read
+    // concurrently with an attempted mutation from subsequent index-based requests.
+    defer { snapshots.invalidate(current.id) }
     var expected: String?
     var err: AXError = .success
     switch action {
@@ -1116,7 +1257,7 @@ func focusReply(_ req: Json) throws -> Json {
             app.activate(options: [.activateAllWindows])
         }
     }
-    if AXIsProcessTrusted(), let win = axWindowElement(windowId: windowId, pid: entry.pid) {
+    if AXIsProcessTrusted(), let win = axWindowElement(entry) {
         _ = perform(win, "AXRaise")
         _ = AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
     }
@@ -1179,19 +1320,68 @@ func flagsOf(_ names: [String]) -> CGEventFlags {
     return f
 }
 
-func clickReply(_ req: Json) throws -> Json {
+/// A system-wide hit test uses only the owner PID of the accessibility element.
+func pointerOwner(_ point: CGPoint) -> pid_t? {
+    let desktop = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(desktop, 0.2)
+    var element: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &element) == .success,
+          let element else { return nil }
+    var hitPid: pid_t = 0
+    return AXUIElementGetPid(element, &hitPid) == .success && hitPid > 0 ? hitPid : nil
+}
+
+/// For an inaccessible canvas, accept only the exact target as the topmost window covering the point.
+func windowCoversPointer(_ point: CGPoint, target: WindowEntry) -> Bool {
+    let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let windows = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else {
+        return false
+    }
+    for window in windows {
+        if let alpha = window[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+        guard let bounds = window[kCGWindowBounds as String] as? [String: Any] else { return false }
+        let rect = CGRect(x: num(bounds["X"]), y: num(bounds["Y"]),
+                          width: num(bounds["Width"]), height: num(bounds["Height"]))
+        if !rect.contains(point) { continue }
+        return window[kCGWindowNumber as String] as? Int == target.id &&
+               window[kCGWindowOwnerPID as String] as? Int == Int(target.pid)
+    }
+    return false
+}
+
+func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
     try requireAccessibility()
     guard let x = req["x"] as? NSNumber, let y = req["y"] as? NSNumber else {
         throw HelperError(code: "bad_request", message: "x and y are required")
     }
-    let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
+    let target = try intOf(req["hwnd"]).map { try entryFor(windowId: $0) }
+    let pid = target?.pid
     let at = CGPoint(x: x.doubleValue, y: y.doubleValue)
+    func verifyPoint(_ point: CGPoint) throws {
+        guard verifyPointOwner else { return }
+        guard let target, point.x.isFinite, point.y.isFinite else {
+            throw HelperError(code: "bad_request", message: "a foreground pointer action requires a window and finite coordinates")
+        }
+        guard target.bounds.contains(point) else {
+            throw HelperError(code: "pointer_target_unverified", message: "The pointer target is outside the verified window.")
+        }
+        if let owner = pointerOwner(point) {
+            if owner != target.pid {
+                throw HelperError(code: "pointer_target_obscured", message: "Another application covers the target point. Check the window before continuing.")
+            }
+        } else if !windowCoversPointer(point, target: target) {
+            throw HelperError(code: "pointer_target_unverified", message: "macOS could not confirm that the target window covers this point.")
+        }
+    }
     let button = (req["button"] as? String) ?? "left"
     let count = max(1, min(3, intOf(req["count"]) ?? 1))
     let (downType, upType, cgButton): (CGEventType, CGEventType, CGMouseButton) =
         button == "right" ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
     if let to = req["to"] as? Json, let tx = to["x"] as? NSNumber, let ty = to["y"] as? NSNumber {
         let dragType: CGEventType = button == "right" ? .rightMouseDragged : .leftMouseDragged
+        let destination = CGPoint(x: tx.doubleValue, y: ty.doubleValue)
+        try verifyPoint(destination)
+        try verifyPoint(at)
         post(CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton), pid: pid)
         let steps = 12
         for i in 1...steps {
@@ -1200,9 +1390,10 @@ func clickReply(_ req: Json) throws -> Json {
             post(CGEvent(mouseEventSource: nil, mouseType: dragType, mouseCursorPosition: p, mouseButton: cgButton), pid: pid)
             Thread.sleep(forTimeInterval: 0.012)
         }
-        post(CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: CGPoint(x: tx.doubleValue, y: ty.doubleValue), mouseButton: cgButton), pid: pid)
+        post(CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: destination, mouseButton: cgButton), pid: pid)
         return ["done": true]
     }
+    try verifyPoint(at)
     for n in 1...count {
         let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton)
         down?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
@@ -1253,7 +1444,7 @@ func pngData(_ image: CGImage) -> Data? {
     return rep.representation(using: .png, properties: [:])
 }
 
-func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect) -> (CGImage?, String?) {
+func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect, verifiedPid: pid_t? = nil) -> (CGImage?, String?) {
     var result: CGImage?
     var failure: String?
     let sem = DispatchSemaphore(value: 0)
@@ -1270,6 +1461,10 @@ func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect) -> 
             cfg.height = max(1, Int((rect.height * scale).rounded()))
             cfg.showsCursor = false
             cfg.capturesAudio = false
+            if let pid = verifiedPid, !isVerifiedKeyboardWindow(windowId, pid) {
+                failure = "the window lost keyboard focus"
+                sem.signal(); return
+            }
             result = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         } catch {
             failure = "\(error)"
@@ -1278,6 +1473,32 @@ func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect) -> 
     }
     if sem.wait(timeout: .now() + 12) == .timedOut { return (nil, "screen capture timed out") }
     return (result, failure)
+}
+
+func isVerifiedKeyboardWindow(_ windowId: Int, _ pid: pid_t) -> Bool {
+    return frontmostPid() == pid && AXIsProcessTrusted() &&
+        focusedWindowId(pid: pid) == windowId && frontmostPid() == pid
+}
+
+func sampleFocusedWindowReply(_ req: Json) throws -> Json {
+    guard let windowId = intOf(req["hwnd"]) else {
+        throw HelperError(code: "bad_request", message: "hwnd is required")
+    }
+    let entry = try entryFor(windowId: windowId)
+    guard CGPreflightScreenCaptureAccess(), intOf(req["pid"]) == Int(entry.pid),
+          req["title"] as? String == entry.title, isVerifiedKeyboardWindow(windowId, entry.pid) else {
+        return [:]
+    }
+    let (image, _) = captureWithScreenCaptureKit(
+        windowId: windowId, scale: mainScale(), rect: entry.bounds, verifiedPid: entry.pid)
+    guard let image = image, isVerifiedKeyboardWindow(windowId, entry.pid),
+          let data = pngData(image), data.count <= 8 * 1024 * 1024,
+          let current = try? entryFor(windowId: windowId), current.pid == entry.pid,
+          current.title == entry.title, current.bounds == entry.bounds,
+          isVerifiedKeyboardWindow(windowId, entry.pid) else {
+        return [:]
+    }
+    return ["png": data.base64EncodedString(), "width": image.width, "height": image.height]
 }
 
 func captureReply(_ req: Json) throws -> Json {
@@ -1396,7 +1617,7 @@ func seqReply(_ req: Json) throws -> Json {
     if let windowId = intOf(req["hwnd"]) {
         let entry = try entryFor(windowId: windowId)
         try requireAccessibility(pid: entry.pid)
-        armObserver(pid: entry.pid, windowElement: axWindowElement(windowId: windowId, pid: entry.pid))
+        armObserver(pid: entry.pid, windowElement: axWindowElement(entry))
         eventLog.cond.lock()
         eventLog.known[windowId] = windowIdsOf(pid: entry.pid)
         eventLog.cond.unlock()
@@ -1409,7 +1630,7 @@ func waitReply(_ req: Json) throws -> Json {
     let entry = try entryFor(windowId: windowId)
     try requireAccessibility(pid: entry.pid)
     let pid = entry.pid
-    armObserver(pid: pid, windowElement: axWindowElement(windowId: windowId, pid: pid))
+    armObserver(pid: pid, windowElement: axWindowElement(entry))
     let timeoutMs = Double(min(intOf(req["timeoutMs"]) ?? 2000, 10_000))
     let quietMs = Double(intOf(req["quietMs"]) ?? 120)
     var kinds: Set<String> = ["structure", "property", "location"]
@@ -1633,7 +1854,7 @@ func selftestReply() -> Json {
 // MARK: - Server
 
 /// Commands that read or act on one window's controls. For a window of the helper's own they run on the main thread.
-let controlCommands: Set<String> = ["snapshot", "act", "resolve", "identity", "scroll", "click", "type", "key"]
+let controlCommands: Set<String> = ["snapshot", "act", "resolve", "identity", "scroll", "click", "click_foreground_window", "type", "key"]
 
 func dispatch(_ cmd: String, _ req: Json) throws -> Json {
     if controlCommands.contains(cmd), ownWindows.contains(intOf(req["hwnd"])) {
@@ -1657,9 +1878,11 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
     case "click": return try clickReply(req)
+    case "click_foreground_window": return try clickReply(req, verifyPointOwner: true)
     case "type": return try typeReply(req)
     case "key": return try keyReply(req)
     case "capture_window": return try captureReply(req)
+    case "sample_focused_window": return try sampleFocusedWindowReply(req)
     case "selfcheck": return selfcheckReply()
     case "selftest": return selftestReply()
     default: throw HelperError(code: "unknown_command", message: "unknown command \(cmd)")
@@ -1683,7 +1906,7 @@ func opLimitSeconds(_ cmd: String, _ req: Json) -> Double {
     switch cmd {
     case "wait_change": return Double(min(intOf(req["timeoutMs"]) ?? 2000, 10_000)) / 1000 + 8
     case "selftest": return 20
-    case "capture_window": return 25
+    case "capture_window", "sample_focused_window": return 25
     case "type": return 15 + Double((req["text"] as? String)?.count ?? 0) * 0.01
     default: return 12
     }
@@ -1823,6 +2046,57 @@ func startServer() {
 
 // MARK: - Main
 
+#if AX_HELPER_TEST
+func testAXSnapshotPlanning() {
+    precondition(!needsValueProbe(role: "AXSlider", actions: ["value"]))
+    precondition(!needsValueProbe(role: "AXCheckBox", actions: []))
+    precondition(needsValueProbe(role: "AXTextField", actions: []))
+    var selectionProbes = 0
+    func canSelect() -> Bool { selectionProbes += 1; return true }
+    precondition(offersSelection(role: "AXRow", selected: false, probe: canSelect))
+    precondition(offersSelection(role: "AXTab", selected: nil, probe: canSelect))
+    precondition(!offersSelection(role: "AXRow", selected: nil, probe: canSelect))
+    precondition(!offersSelection(role: "AXButton", selected: nil, probe: canSelect))
+    precondition(selectionProbes == 0)
+    precondition(offersSelection(role: "AXCell", selected: false, probe: canSelect))
+    precondition(selectionProbes == 1)
+
+    // Creating an opaque AX handle does not read any application or start a GUI session.
+    let pid = getpid()
+    let handle = AXUIElementCreateApplication(pid)
+    let nodes = [-1, 0, 1, 0, 0].map { ReadNode(handle, parent: $0, depth: 0) }
+    for (i, name) in ["Root", "OK", "OK", "Cancel", "OK"].enumerated() {
+        nodes[i].role = i == 0 ? "AXWindow" : "AXButton"
+        nodes[i].name = name
+    }
+    let fingerprints = fingerprintsFor(nodes, pid: pid, processStart: 42)
+    precondition(fingerprints.map(\.ordinal) == [0, 0, 0, 0, 1])
+    precondition(fingerprints[1].parentPath == fingerprints[4].parentPath)
+    precondition(fingerprints[1].parentPath != fingerprints[2].parentPath)
+    precondition(fingerprints.allSatisfy { $0.processStart == 42 })
+    nodes[0].fingerprint = fingerprints[0]
+
+    let cache = SnapshotCache()
+    func index(_ revision: Int) -> Snapshot {
+        Snapshot(revision: revision, windowId: 5, pid: pid, nodes: nodes,
+                 total: nodes.count, truncated: false, readMs: 0, axRequests: 0,
+                 selectedText: nil, app: "Test", title: "Root")
+    }
+    let older = cache.nextRevision()
+    let newer = cache.nextRevision()
+    cache.put(index(newer))
+    cache.put(index(older))
+    precondition(cache.get(5)?.revision == newer)
+    cache.invalidate(5)
+    cache.put(index(newer))
+    precondition(cache.get(5) == nil)
+    let next = cache.nextRevision()
+    cache.put(index(next))
+    precondition(cache.get(5)?.revision == next)
+    print("AX snapshot planning tests passed")
+}
+testAXSnapshotPlanning()
+#else
 if CommandLine.arguments.contains("--selfcheck") {
     let r = selfcheckReply()
     if let d = try? JSONSerialization.data(withJSONObject: r, options: [.prettyPrinted]), let s = String(data: d, encoding: .utf8) { print(s) }
@@ -1835,3 +2109,4 @@ let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 startServer()
 application.run()
+#endif

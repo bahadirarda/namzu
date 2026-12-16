@@ -11102,7 +11102,7 @@ export class Operator {
 				// Release and hand off in one synchronous span; new admission cannot
 				// race the previous run's status read or consume its authored queue.
 				if (
-					(completed || released) &&
+					((completed && !session.turn.stopRequested) || released) &&
 					!session.computerClosing &&
 					!this.restartingProjects.has(session.view.projectId) &&
 					!this.closing &&
@@ -11191,12 +11191,13 @@ export class Operator {
 		// Written before the request goes, so a stop the engine answers before this call returns is
 		// still known to have been asked for.
 		session.turn.noteStopRequest()
+		// Fence admission and close approval cards before awaiting the engine.
+		this.withdrawPermissions(session)
 		await session.client.request('session/cancel', {
 			sessionId: session.runtimeSessionId,
 		})
 		// The engine stops waiting for an answer the moment it is told to stop. A card left on
 		// screen would offer an answer to nothing, so it goes now, not when the reply settles.
-		this.withdrawPermissions(session)
 	}
 	/** Closes every open approval card of a conversation without sending an answer (a stopped reply). */
 	private withdrawPermissions(session: Conversation): void {

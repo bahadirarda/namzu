@@ -23,9 +23,14 @@ export function createMacProbe(host: Pick<MacA11yHost, 'presence'>): UnixDesktop
 			const p = await host.presence()
 			return {
 				idleMs: p.idleMs,
+				...(p.inputRevision !== undefined ? { inputRevision: p.inputRevision } : {}),
 				escapes: p.escapes,
 				front: p.front
-					? { hwnd: String(p.front.windowId), pid: p.front.pid, exe: p.front.app }
+					? {
+							hwnd: String(p.front.windowId),
+							pid: p.front.pid,
+							exe: p.front.app,
+						}
 					: null,
 				...(p.cursor ? { cursor: p.cursor } : {}),
 			}

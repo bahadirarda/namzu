@@ -61,7 +61,13 @@ import {
 	screenSignalDisabledByEnv,
 } from './presence/index.js'
 import { TrailRecorder, type TrailRecorderOptions } from './trail/index.js'
-import { CallAbortedError, abortable, inCallScope, markSent } from './util/call-scope.js'
+import {
+	CallAbortedError,
+	abortable,
+	currentCallSignal,
+	inCallScope,
+	markSent,
+} from './util/call-scope.js'
 import { SpawnError } from './util/spawn.js'
 import { timeStage, withTiming } from './util/stage-timing.js'
 
@@ -84,6 +90,14 @@ const UNSAFE_TO_REPLAY_AFTER_START = new Set<ComputerUseAction['type']>([
 
 /** How long an unused host keeps its adapter's process (see `idleReleaseMs`). */
 const DEFAULT_IDLE_RELEASE_MS = 60_000
+const WINDOW_SAMPLE_INTERVAL_MS = 750
+
+interface WindowSampling {
+	readonly window: WindowInfo
+	readonly controller: AbortController
+	timer?: NodeJS.Timeout
+	frame: { started: number; publish: () => WindowScreenshotResult } | undefined
+}
 
 export interface ComputerUseBackendNotice {
 	readonly backend: string
@@ -97,6 +111,12 @@ export interface ComputerUseBackendNotice {
 }
 
 export interface SubprocessComputerUseHostOptions {
+	/** macOS only. Keep the latest verified foreground window frame in memory during a turn. */
+	readonly continuousWindowCapture?: boolean
+	/** macOS only. Check the visible process at each foreground window pointer target. */
+	readonly verifyForegroundPointer?: boolean
+	/** macOS only. Stop the current turn when the person physically takes over. */
+	readonly onIntervention?: () => void
 	/**
 	 * Text marks for windows that have no accessibility tree: the text in a
 	 * window picture is read on this machine (Windows.Media.Ocr through the
@@ -264,6 +284,17 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private busy = 0
 	/** Counts every call start, so a release can tell that one began while it was winding down. */
 	private useEpoch = 0
+
+	private activeTurn: string | undefined
+	private windowSampling: WindowSampling | undefined
+	private authorizedSampleWindow: WindowInfo | undefined
+	private samplingInFlight = false
+	private windowSamplingEpoch = 0
+	private watchedSignals = new Set<AbortSignal>()
+	private unwatchIntervention: (() => void) | undefined
+	private intervened = false
+	private interventionAbort: AbortController | undefined
+	private revision = 0
 
 	constructor(private readonly options: SubprocessComputerUseHostOptions = {}) {
 		const displayServer = detectDisplayServer(options.env, options.platform)
@@ -507,6 +538,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	async execute(action: ComputerUseAction, signal?: AbortSignal): Promise<ComputerUseResult> {
 		const adapter = this.requireAdapter()
+		if (action.type === 'screenshot') this.stopWindowSampling()
 		const read = action.type === 'screenshot' || action.type === 'cursor_position'
 		return this.trailed(
 			(result, failed) =>
@@ -546,6 +578,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						detail: LOCKED_TEXT,
 					}
 				}
+				if (!read && this.interventionAbort) await this.checkDispatch()
 				try {
 					const result =
 						action.type === 'cursor_position'
@@ -590,10 +623,21 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		})
 	}
 
+	/** Check the same desktop constraints immediately before a reviewed app activation. */
+	async canActivateApplication(signal: AbortSignal): Promise<boolean> {
+		this.requireAdapter()
+		return this.scoped(signal, async () => {
+			if (this.neverTakeInput() || (await this.locked())) return false
+			await this.checkDispatch()
+			return !this.neverTakeInput() && !signal.aborted
+		})
+	}
+
 	/** Offered to the model only when `capabilities.windows` is true. */
 	async focusWindow(id: string, signal?: AbortSignal): Promise<FocusWindowResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.focusWindow) throw unsupported('focusWindow', this._capabilities.displayServer)
+		this.stopWindowSampling()
 		return this.scoped(
 			signal,
 			async () => {
@@ -614,6 +658,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						retrySafety: 'safe',
 						detail: LOCKED_TEXT,
 					}
+				if (this.interventionAbort) await this.checkDispatch()
 				return timeStage('input_delivery', () =>
 					(adapter.focusWindow as NonNullable<Adapter['focusWindow']>)(id),
 				)
@@ -632,19 +677,160 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		signal?: AbortSignal,
 		options?: WindowCaptureOptions,
 	): Promise<WindowScreenshotResult> {
+		this.authorizedSampleWindow = undefined
+		this.stopWindowSampling()
+		const shot = await this.readWindowCapture(id, signal, true)
+		return options?.marks ? this.withMarks(shot, signal) : shot
+	}
+
+	private async readWindowCapture(
+		id: string,
+		signal: AbortSignal | undefined,
+		explicit: boolean,
+	): Promise<WindowScreenshotResult> {
 		const adapter = this.requireAdapter()
 		if (!adapter.captureWindow) throw unsupported('captureWindow', this._capabilities.displayServer)
+		const expected = this.authorizedSampleWindow
+		const epoch = this.windowSamplingEpoch
 		const shot = await this.scoped(signal, async () => {
 			await this.refuseWhenLocked()
 			const taken = await timeStage('capture_encode', () =>
 				(adapter.captureWindow as NonNullable<Adapter['captureWindow']>)(id),
 			)
 			await this.notCapturedLocked()
+			if (
+				expected?.id === id &&
+				(taken.window.pid !== expected.pid || taken.window.title !== expected.title)
+			)
+				throw new Error('The captured window changed. Select the window again before continuing.')
+			if (explicit && taken.window.focused && !taken.window.minimized && !signal?.aborted)
+				await this.startWindowSampling(adapter, taken.window, epoch)
 			return taken
 		})
+		this.noteWindowCapture(shot)
+		return shot
+	}
+
+	/** Use a verified sample that started after the input, or capture immediately. */
+	async freshWindowFrame(
+		id: string,
+		after: number,
+		signal?: AbortSignal,
+	): Promise<WindowScreenshotResult> {
+		const adapter = this.requireAdapter()
+		const sampling = this.windowSampling
+		const frame = sampling?.frame
+		if (sampling?.window.id === id && frame && frame.started > after) {
+			const shot = await this.scoped(signal, async () => {
+				await this.refuseWhenLocked()
+				const focused = await adapter.isFocusedWindow?.(sampling.window).catch(() => false)
+				if (!focused) {
+					if (sampling === this.windowSampling) this.stopWindowSampling()
+					return undefined
+				}
+				await this.notCapturedLocked()
+				if (
+					sampling === this.windowSampling &&
+					sampling.frame === frame &&
+					!currentCallSignal()?.aborted
+				)
+					return frame.publish()
+				return undefined
+			})
+			if (shot) {
+				this.noteWindowCapture(shot)
+				return shot
+			}
+		}
+		if (sampling && sampling.window.id !== id) this.stopWindowSampling()
+		return this.readWindowCapture(id, signal, false)
+	}
+
+	private noteWindowCapture(shot: WindowScreenshotResult): void {
 		this.trailRecorder?.noteCapture(shot.captureId, shot.window)
 		this.trailRecorder?.capture(shot.window, shot.data)
-		return options?.marks ? this.withMarks(shot, signal) : shot
+	}
+
+	private async startWindowSampling(
+		adapter: Adapter,
+		window: WindowInfo,
+		epoch: number,
+	): Promise<void> {
+		if (
+			!this.options.continuousWindowCapture ||
+			this._capabilities.displayServer !== 'darwin' ||
+			!this.activeTurn ||
+			!adapter.sampleFocusedWindow ||
+			!adapter.isFocusedWindow
+		)
+			return
+		const focused = await adapter.isFocusedWindow(window).catch(() => false)
+		if (!focused || epoch !== this.windowSamplingEpoch || this.intervened) return
+		const sampling: WindowSampling = { window, controller: new AbortController(), frame: undefined }
+		this.authorizedSampleWindow = window
+		this.windowSampling = sampling
+		this.scheduleWindowSample(adapter, sampling)
+	}
+
+	private scheduleWindowSample(adapter: Adapter, sampling: WindowSampling): void {
+		sampling.timer = setTimeout(() => {
+			void this.sampleWindow(adapter, sampling)
+		}, WINDOW_SAMPLE_INTERVAL_MS)
+		sampling.timer.unref()
+	}
+
+	private async sampleWindow(adapter: Adapter, sampling: WindowSampling): Promise<void> {
+		if (this.windowSampling !== sampling) return
+		if (!this.samplingInFlight && this.busy === 0) {
+			this.samplingInFlight = true
+			try {
+				await inCallScope(sampling.controller.signal, async () => {
+					if ((await this.locked()) || this.ladder?.stopped || this.ladder?.paused) {
+						if (this.windowSampling === sampling) this.stopWindowSampling()
+						return
+					}
+					if (this.windowSampling !== sampling) return
+					const started = Date.now()
+					const publish = await adapter.sampleFocusedWindow?.(sampling.window)
+					if (this.windowSampling !== sampling) return
+					if (!publish || (await this.locked())) {
+						if (this.windowSampling === sampling) this.stopWindowSampling()
+					} else if (this.windowSampling === sampling) {
+						sampling.frame = { started, publish }
+					}
+				})
+			} catch {
+				if (this.windowSampling === sampling) this.stopWindowSampling()
+			} finally {
+				this.samplingInFlight = false
+			}
+		}
+		if (this.windowSampling === sampling) this.scheduleWindowSample(adapter, sampling)
+	}
+
+	private stopWindowSampling(): void {
+		this.windowSamplingEpoch += 1
+		const sampling = this.windowSampling
+		this.windowSampling = undefined
+		if (!sampling) return
+		clearTimeout(sampling.timer)
+		sampling.frame = undefined
+		sampling.controller.abort()
+	}
+
+	private readonly turnAborted = (): void => this.clearTurn()
+
+	private clearTurn(): void {
+		this.activeTurn = undefined
+		this.authorizedSampleWindow = undefined
+		this.stopWindowSampling()
+		this.unwatchIntervention?.()
+		this.unwatchIntervention = undefined
+		for (const signal of this.watchedSignals) signal.removeEventListener('abort', this.turnAborted)
+		this.watchedSignals.clear()
+		this.intervened = false
+		this.interventionAbort?.abort()
+		this.interventionAbort = undefined
 	}
 
 	/**
@@ -724,6 +910,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						retrySafety: 'safe',
 						detail: LOCKED_TEXT,
 					}
+				if (this.interventionAbort) await this.checkDispatch()
 				try {
 					return await timeStage('input_delivery', () =>
 						stoppable(adapter, action.type, true, () =>
@@ -831,6 +1018,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						retrySafety: 'safe',
 						detail: LOCKED_TEXT,
 					}
+				if (this.interventionAbort) await this.checkDispatch()
 				try {
 					return await timeStage('input_delivery', () =>
 						stoppable(adapter, 'ui_act', true, () =>
@@ -854,6 +1042,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	/** Stops whatever the adapter keeps running (the Windows cua-driver process). */
 	async dispose(): Promise<void> {
+		this.clearTurn()
 		if (this.idleTimer) clearTimeout(this.idleTimer)
 		this.idleTimer = undefined
 		this.run.end('dispose')
@@ -870,6 +1059,43 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 */
 	beginTurn(turnId: string): void {
 		this.ladder?.beginTurn(turnId)
+		if (turnId === this.activeTurn) return
+		this.clearTurn()
+		this.activeTurn = turnId
+		if (this._capabilities.displayServer === 'darwin' && this.options.onIntervention) {
+			if (this.ladder) this.interventionAbort = new AbortController()
+			this.unwatchIntervention = this.ladder?.watchIntervention(() => {
+				this.revision += 1
+				this.intervened = true
+				this.interventionAbort?.abort()
+				this.stopWindowSampling()
+				this.options.onIntervention?.()
+			})
+		}
+	}
+
+	get interventionRevision(): number {
+		return this.revision
+	}
+
+	async checkIntervention(): Promise<void> {
+		if (this.activeTurn && this.unwatchIntervention) await this.ladder?.checkIntervention()
+	}
+
+	duringInterventionPrompt<T>(work: () => Promise<T>): Promise<T> {
+		this.stopWindowSampling()
+		return this._capabilities.displayServer === 'darwin' && this.ladder
+			? this.ladder.duringInterventionPrompt(work)
+			: work()
+	}
+
+	private async checkDispatch(): Promise<void> {
+		await this.checkIntervention()
+		if (this.intervened)
+			throw new Error(
+				'The user took control of the computer. Computer use is stopped for this turn.',
+			)
+		if (currentCallSignal()?.aborted) throw new CallAbortedError('computer use', false)
 	}
 
 	/** The person said to go on: a pause for their own use of the computer ends. True when there was one. */
@@ -884,6 +1110,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	/** The turn ended or was interrupted: the input monitor and any lease are released. */
 	async endTurn(): Promise<void> {
+		this.clearTurn()
 		this.run.end('turn')
 		await this.ladder?.endTurn()
 		this.presence?.hide()
@@ -916,11 +1143,27 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		run: () => Promise<T>,
 		onAbort?: (sent: boolean) => T,
 	): Promise<T> {
+		const trackTurn = this.options.continuousWindowCapture || this.options.onIntervention
+		if (trackTurn && signal?.aborted) {
+			this.clearTurn()
+			if (onAbort) return onAbort(false)
+			throw new CallAbortedError('computer use', false)
+		}
+		if (trackTurn && signal && this.activeTurn && !this.watchedSignals.has(signal)) {
+			this.watchedSignals.add(signal)
+			signal.addEventListener('abort', this.turnAborted, { once: true })
+		}
+		const interventionSignal = this.interventionAbort?.signal
+		const callSignal =
+			signal && interventionSignal
+				? AbortSignal.any([signal, interventionSignal])
+				: (signal ?? interventionSignal)
 		this.busy += 1
 		this.run.callStarted()
 		try {
-			return await inCallScope(signal, async (scope) => {
+			return await inCallScope(callSignal, async (scope) => {
 				try {
+					if (this.interventionAbort) await this.checkDispatch()
 					return await run()
 				} catch (error) {
 					if (!(error instanceof CallAbortedError)) throw error
@@ -931,7 +1174,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		} finally {
 			this.busy -= 1
 			// An Escape stop ends the run where it stands; the model is told to stop, so no glow stays on.
-			if (this.ladder?.stopped) this.run.end('stop')
+			if (this.ladder?.stopped) {
+				this.stopWindowSampling()
+				this.run.end('stop')
+			}
 			this.run.callFinished()
 			this.armIdleRelease()
 		}
@@ -951,6 +1197,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			}
 			const epoch = this.useEpoch
 			// The helper is about to be let go, and its glow with it.
+			this.stopWindowSampling()
 			this.run.end('idle')
 			void this.adapter
 				?.release?.(() => this.busy === 0 && this.useEpoch === epoch)
@@ -1060,6 +1307,7 @@ async function loadAdapter(
 			const { DarwinAdapter } = await import('./adapters/darwin.js')
 			return DarwinAdapter.create({
 				...(macHelper ? { ax: macHelper } : {}),
+				...(options.verifyForegroundPointer ? { verifyPointerOwner: true } : {}),
 				...(ladder ? { foreground: ladder } : {}),
 				...(options.onPointer
 					? {

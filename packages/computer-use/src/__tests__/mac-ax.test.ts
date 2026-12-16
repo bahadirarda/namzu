@@ -251,7 +251,7 @@ const WINDOWS = [
 	},
 ]
 
-function setup(handlers: Record<string, Handler>) {
+function setup(handlers: Record<string, Handler>, verifyPointerOwner = false) {
 	const helper = new ScriptedHelper({
 		windows: () => ({ windows: WINDOWS }),
 		seq: () => ({ seq: 4 }),
@@ -261,6 +261,7 @@ function setup(handlers: Record<string, Handler>) {
 	const onPointer = vi.fn()
 	const surface = new MacAxSurface({
 		host,
+		verifyPointerOwner,
 		onPointer,
 		scale: async () => 2,
 		keyEvent: keyEventOf,
@@ -578,7 +579,7 @@ describe('acting on controls', () => {
 })
 
 describe('input to a captured window', () => {
-	async function captured(handlers: Record<string, Handler> = {}) {
+	async function captured(handlers: Record<string, Handler> = {}, verifyPointerOwner = false) {
 		const dir = mkdtempSync(join(tmpdir(), 'mac-cap-'))
 		const png = Buffer.alloc(33)
 		png.writeUInt32BE(0x89504e47, 0)
@@ -586,19 +587,22 @@ describe('input to a captured window', () => {
 		png.writeUInt32BE(800, 20)
 		const file = join(dir, 'w.png')
 		writeFileSync(file, png)
-		const ctx = setup({
-			capture_window: () => ({
-				path: file,
-				width: 1200,
-				height: 800,
-				via: 'screencapturekit',
-			}),
-			click: () => ({ done: true }),
-			scroll: () => ({ done: true }),
-			type: () => ({ done: true }),
-			key: () => ({ done: true }),
-			...handlers,
-		})
+		const ctx = setup(
+			{
+				capture_window: () => ({
+					path: file,
+					width: 1200,
+					height: 800,
+					via: 'screencapturekit',
+				}),
+				click: () => ({ done: true }),
+				scroll: () => ({ done: true }),
+				type: () => ({ done: true }),
+				key: () => ({ done: true }),
+				...handlers,
+			},
+			verifyPointerOwner,
+		)
 		ctx.host.useCaptureDir(dir)
 		const shot = await ctx.surface.captureWindow('501')
 		return { ...ctx, shot }
@@ -690,6 +694,57 @@ describe('input to a captured window', () => {
 		})
 		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'scroll', x: 50, y: 50 })
 	})
+
+	it('routes only opted-in window pointer actions through the foreground owner check', async () => {
+		const { surface, helper, shot, onPointer } = await captured(
+			{
+				click_foreground_window: () => ({ done: true }),
+			},
+			true,
+		)
+		const drag = await surface.executeWindow(shot.captureId, {
+			type: 'mouse_drag',
+			from: { x: 200, y: 100 },
+			to: { x: 501, y: 350 },
+			button: 'left',
+		})
+		expect(drag?.delivery).toBe('delivered_unverified')
+		expect(helper.asked.find((r) => r.cmd === 'click_foreground_window')).toMatchObject({
+			hwnd: 501,
+			x: 150,
+			y: 100,
+			to: { x: 300.5, y: 225 },
+		})
+		expect(helper.asked.some((r) => r.cmd === 'click')).toBe(false)
+		expect(onPointer).toHaveBeenCalledOnce()
+	})
+
+	it.each(['pointer_target_obscured', 'pointer_target_unverified', 'unknown_command'])(
+		'blocks pointer delivery and its pointer signal after %s',
+		async (code) => {
+			const { surface, helper, shot, onPointer } = await captured(
+				code === 'unknown_command'
+					? {}
+					: {
+							click_foreground_window: () => ({
+								ok: false,
+								code,
+								message: 'Target point unavailable',
+							}),
+						},
+				true,
+			)
+			const click = await surface.executeWindow(shot.captureId, {
+				type: 'mouse_click',
+				at: { x: 40, y: 60 },
+				button: 'left',
+			})
+			expect(click).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
+			expect(helper.asked.filter((r) => r.cmd === 'click_foreground_window')).toHaveLength(1)
+			expect(helper.asked.some((r) => r.cmd === 'click')).toBe(false)
+			expect(onPointer).not.toHaveBeenCalled()
+		},
+	)
 
 	it('skips a click the helper rejects or finishes after cancellation', async () => {
 		const { surface, shot, host, onPointer } = await captured()
@@ -799,6 +854,26 @@ function toolbox(
 }
 
 describe('the helper build', () => {
+	it('requests a new process for a disconnected build instead of reopening an older helper', async () => {
+		const paths = macHelperPaths({ NAMZU_HOME: '/example' }, 'test1234')
+		const { calls, run } = toolbox()
+		await macHelper.launchMacHelper(paths, {}, run)
+		expect(calls).toEqual([
+			[
+				'open',
+				'-g',
+				'-n',
+				'-a',
+				paths.bundle,
+				'--args',
+				'--socket',
+				paths.socket,
+				'--build',
+				paths.hash,
+			],
+		])
+	})
+
 	it('keys the helper by a digest of its source and keeps the socket path short', () => {
 		const a = macHelperSourceHash('one')
 		expect(a).toHaveLength(16)

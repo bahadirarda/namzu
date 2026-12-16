@@ -1,0 +1,345 @@
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { lstat, readdir, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { type LLMProvider, type ToolDefinition, defineTool, mcpJsonSchemaToZod } from '@namzu/sdk'
+
+const run = promisify(execFile)
+const roots = ['/Applications', '/System/Applications', '/System/Applications/Utilities'] as const
+const localizedNamesScript = `ObjC.import('Foundation'); function run(argv) { const paths = JSON.parse(argv[0]); const fm = $.NSFileManager.defaultManager; return JSON.stringify(paths.map(p => ObjC.unwrap(fm.displayNameAtPath($(p))))); }`
+const toolName = 'computer_use'
+
+function appKey(name: string): string {
+	return name
+		.normalize('NFC')
+		.toLowerCase()
+		.replace(/\u0307/gu, '')
+		.replace(/\s+/gu, ' ')
+		.trim()
+}
+
+function parse(text: string): { app: string; tr: boolean } | undefined {
+	if (text.length > 160 || /[\p{Cc}\p{Cf}]/u.test(text)) return
+	const question = /\?\s*$/u.test(text)
+	const normalized = appKey(text)
+	if (
+		question &&
+		!/^(?:can|could|would) you /u.test(normalized) &&
+		!/ (?:açar mısın|açabilir misin)[?! .]*$/u.test(normalized)
+	)
+		return
+	const line = normalized
+		.replace(/[’‘]/gu, "'")
+		.replace(/[.!?]+$/u, '')
+		.replace(/^(?:lütfen|please|(?:can|could|would) you(?: please)?) /u, '')
+		.replace(/ (?:lütfen|please)$/u, '')
+	const turkish = /^(.+?) (?:aç|açar mısın|açabilir misin)$/u.exec(line)
+	const english = /^open (?:the )?(.+)$/u.exec(line)
+	const app = turkish
+		? turkish[1].replace(/ uygulamasını$/u, '').replace(/(?:[' ]y?n?[ıiuü])$/u, '')
+		: english?.[1].replace(/ (?:app|application)$/u, '')
+	if (
+		!app ||
+		app.length > 64 ||
+		!/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*$/u.test(app) ||
+		/(?:^|[ -])(?:and|then|or|not|never|without|instead|with|ve|veya|sonra|sakın|açma|açmadan)(?:$|[ -])/u.test(
+			app,
+		)
+	)
+		return
+	return { app, tr: Boolean(turkish) }
+}
+
+interface Bundle {
+	readonly name: string
+	readonly path: string
+	readonly dev: number
+	readonly ino: number
+}
+
+// Generic labels can identify an app by its full name, but are poor shorthand for another app.
+const genericSuffixes = new Set([
+	'app',
+	'application',
+	'assistant',
+	'browser',
+	'desktop',
+	'editor',
+	'helper',
+	'installer',
+	'manager',
+	'preview',
+	'settings',
+	'setup',
+	'store',
+	'tool',
+	'update',
+	'updater',
+	'utility',
+	'window',
+])
+
+function shortNameOf(name: string, canonical: string): boolean {
+	return name.length >= 3 && !genericSuffixes.has(name) && canonical.endsWith(` ${name}`)
+}
+
+function deniedAppName(name: string): string {
+	return appKey(name)
+		.replace(/\.(?:app|exe)$/u, '')
+		.replace(/[-_]+/gu, ' ')
+}
+
+function isDenied(requested: string, canonical: string, deniedApps: readonly string[]): boolean {
+	const keys = [deniedAppName(requested), deniedAppName(canonical)]
+	return deniedApps.some((entry) => {
+		const key = deniedAppName(entry)
+		return key.length > 0 && (keys.includes(key) || keys[1].endsWith(` ${key}`))
+	})
+}
+
+async function bundleAt(path: string, name: string): Promise<Bundle | undefined> {
+	try {
+		const stat = await lstat(path)
+		if (!stat.isDirectory() || (await realpath(path)) !== path) return
+		const plist = join(path, 'Contents', 'Info.plist')
+		if (!(await lstat(plist)).isFile() || (await realpath(plist)) !== plist) return
+		return { name, path, dev: stat.dev, ino: stat.ino }
+	} catch {
+		return
+	}
+}
+
+async function deniedByBundleIdentity(
+	bundle: Bundle,
+	deniedApps: readonly string[],
+	signal: AbortSignal,
+): Promise<boolean> {
+	if (!deniedApps.length) return false
+	const plist = join(bundle.path, 'Contents', 'Info.plist')
+	const denied = deniedApps.map(deniedAppName)
+	try {
+		const identities = await Promise.all(
+			['CFBundleExecutable', 'CFBundleIdentifier'].map(async (key) => {
+				const result = await run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist], {
+					signal,
+					timeout: 2_000,
+				})
+				return deniedAppName(result.stdout)
+			}),
+		)
+		return identities.some((identity) => !identity || denied.includes(identity))
+	} catch {
+		// With active denials, an unidentified executable must not be launched.
+		return true
+	}
+}
+
+async function installedApp(requested: string, signal: AbortSignal): Promise<Bundle | undefined> {
+	const listings = await Promise.all(
+		roots.map(async (root) => {
+			try {
+				return { root, names: await readdir(root) }
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { root, names: [] }
+				throw error
+			}
+		}),
+	)
+	const candidates = listings.flatMap(({ root, names }) =>
+		names
+			.filter((entry) => entry.endsWith('.app'))
+			.map((entry) => {
+				const name = entry.slice(0, -4)
+				return { key: appKey(name), name, path: join(root, entry) }
+			}),
+	)
+	const exact = candidates.filter(({ key }) => key === requested)
+	// An invalid or duplicate exact match must not silently select a different app by suffix.
+	const matches = exact.length ? exact : candidates.filter(({ key }) => shortNameOf(requested, key))
+	if (matches.length)
+		return matches.length === 1 ? bundleAt(matches[0].path, matches[0].name) : undefined
+	if (candidates.length > 300) return
+	const verified = (
+		await Promise.all(candidates.map(({ path, name }) => bundleAt(path, name)))
+	).filter((bundle): bundle is Bundle => bundle !== undefined)
+	if (!verified.length) return
+	try {
+		const { stdout } = await run(
+			'/usr/bin/osascript',
+			[
+				'-l',
+				'JavaScript',
+				'-e',
+				localizedNamesScript,
+				JSON.stringify(verified.map(({ path }) => path)),
+			],
+			{ signal, timeout: 2_000, maxBuffer: 65_536 },
+		)
+		const labels: unknown = JSON.parse(stdout)
+		if (
+			!Array.isArray(labels) ||
+			labels.length !== verified.length ||
+			!labels.every((label) => typeof label === 'string')
+		)
+			return
+		const localized = verified.filter(
+			(_, index) => appKey(labels[index].replace(/\.app$/iu, '')) === requested,
+		)
+		return localized.length === 1 ? localized[0] : undefined
+	} catch {
+		signal.throwIfAborted()
+		return
+	}
+}
+
+export async function panelLaunch(
+	text: string,
+	deniedApps: readonly string[],
+	signal: AbortSignal,
+	verifyFrontmost?: (bundlePath: string, signal: AbortSignal) => Promise<boolean>,
+	mayActivate?: (signal: AbortSignal) => Promise<boolean>,
+): Promise<{ tool: ToolDefinition; provider: LLMProvider } | undefined> {
+	if (process.platform !== 'darwin') return
+	const request = parse(text)
+	if (!request) return
+	signal.throwIfAborted()
+	if (isDenied(request.app, request.app, deniedApps)) return
+	const bundle = await installedApp(request.app, signal).catch(() => undefined)
+	signal.throwIfAborted()
+	if (!bundle) return
+
+	const { name, path } = bundle
+	const denied = () => isDenied(request.app, name, deniedApps)
+	if (denied() || (await deniedByBundleIdentity(bundle, deniedApps, signal))) {
+		signal.throwIfAborted()
+		return
+	}
+	const action = { type: 'launch_app', app: name }
+	const schema = {
+		type: 'object' as const,
+		properties: {
+			type: { type: 'string', enum: [action.type] },
+			app: { type: 'string', enum: [action.app] },
+		},
+		required: ['type', 'app'],
+		additionalProperties: false,
+	}
+	const isAction = (value: Record<string, unknown>) =>
+		Object.keys(value).length === 2 && value.type === action.type && value.app === action.app
+	const stopped = request.tr
+		? `${name} açma işlemi tamamlanmadı.`
+		: `Opening ${name} did not complete.`
+	const submitted = request.tr
+		? `${name} için açma isteğini macOS’a gönderdim.`
+		: `macOS accepted the request to open ${name}.`
+	const unavailable = request.tr ? 'Bilgisayar kullanımı kapalı.' : 'Computer use is unavailable.'
+	let pending: string | undefined
+	let attempted = false
+	let accepted: string | undefined
+	let done: string | undefined
+	const tool: ToolDefinition = defineTool({
+		name: toolName,
+		description: `Open the installed ${name} application.`,
+		modelInputSchema: schema,
+		inputSchema: mcpJsonSchemaToZod({ ...schema, additionalProperties: true }).refine(isAction),
+		category: 'custom',
+		permissions: [],
+		readOnly: false,
+		destructive: false,
+		concurrencySafe: false,
+		capturesScreen: false,
+		presentCall: () => ({
+			kind: 'generic',
+			label: request.tr ? `${name} uygulamasını aç` : `Open ${name}`,
+			presentation: 'activity',
+		}),
+		async execute(input, context) {
+			const failure = { success: false, output: '', error: stopped }
+			if (
+				!isAction(input) ||
+				denied() ||
+				done ||
+				!pending ||
+				pending !== context.toolUseId ||
+				attempted
+			)
+				return failure
+			attempted = true
+			const launchSignal = AbortSignal.any([signal, context.abortSignal])
+			launchSignal.throwIfAborted()
+			const current = await installedApp(request.app, launchSignal).catch(() => undefined)
+			if (
+				!current ||
+				current.path !== path ||
+				current.dev !== bundle.dev ||
+				current.ino !== bundle.ino ||
+				denied()
+			)
+				return failure
+			if (await deniedByBundleIdentity(current, deniedApps, launchSignal)) return failure
+			if (mayActivate && !(await mayActivate(launchSignal))) return failure
+			launchSignal.throwIfAborted()
+			await run('/usr/bin/open', ['-a', path], { signal: launchSignal, timeout: 10_000 })
+			let frontmost = false
+			try {
+				frontmost = (await verifyFrontmost?.(path, launchSignal)) === true
+			} catch {
+				// A failed verification does not erase macOS's successful launch receipt.
+			}
+			accepted = frontmost
+				? request.tr
+					? `${name} öne geldi.`
+					: `${name} is in front.`
+				: submitted
+			return { success: true, output: accepted }
+		},
+	})
+	const provider: LLMProvider = {
+		id: 'panel-launch',
+		name: 'Computer Use',
+		async *chatStream({ messages, signal: requestSignal, tools, toolChoice }) {
+			signal.throwIfAborted()
+			requestSignal?.throwIfAborted()
+			const id = randomUUID()
+			const usage = {
+				promptTokens: 0,
+				completionTokens: 0,
+				totalTokens: 0,
+				cachedTokens: 0,
+				cacheWriteTokens: 0,
+			}
+			if (pending && !done) {
+				const replies = messages.filter((m) => m.role === 'tool' && m.toolCallId === pending)
+				const reply = replies[0]
+				done =
+					accepted &&
+					replies.length === 1 &&
+					reply?.role === 'tool' &&
+					reply.isError === false &&
+					reply.outcome === undefined
+						? accepted
+						: stopped
+			}
+			if (
+				!done &&
+				toolChoice !== 'none' &&
+				(typeof toolChoice !== 'object' || toolChoice.function.name === toolName) &&
+				(!tools || tools.some((tool) => tool.function.name === toolName))
+			) {
+				pending = id
+				const call = {
+					index: 0,
+					id,
+					type: 'function' as const,
+					function: { name: toolName, arguments: JSON.stringify(action) },
+				}
+				yield { id, delta: { toolCalls: [call] }, finishReason: 'tool_calls', usage }
+				return
+			}
+			done ??= unavailable
+			yield { id, delta: { content: done }, finishReason: 'stop', usage }
+		},
+	}
+	return { tool, provider }
+}

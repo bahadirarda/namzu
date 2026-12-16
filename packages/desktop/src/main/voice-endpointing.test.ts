@@ -4,6 +4,7 @@ import {
 	endpointDelayMs,
 	endsWithConnective,
 	foldSpoken,
+	isControlCorrection,
 	isControlStop,
 	isInventedTranscript,
 	isStopCommand,
@@ -24,6 +25,11 @@ describe('invented transcripts', () => {
 })
 
 describe('computer bar interruptions', () => {
+	it('recognizes explicit corrections without treating ordinary requests as corrections', () => {
+		expect(isControlCorrection('No, not that window')).toBe(true)
+		expect(isControlCorrection('Hayır, yanlış pencere')).toBe(true)
+		expect(isControlCorrection('Teams’i aç')).toBe(false)
+	})
 	it.each([
 		'Dur, dur!',
 		'Lütfen dur.',

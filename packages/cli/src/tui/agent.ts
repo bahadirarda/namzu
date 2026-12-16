@@ -32,7 +32,9 @@ import {
 	type PanelEvidence,
 	createPanelActions,
 } from '../integrations/computer-use/panel-actions.js'
+import { activeDesktop, verifyFrontmost } from '../integrations/computer-use/panel-frontmost.js'
 import { PanelHistory } from '../integrations/computer-use/panel-history.js'
+import { panelLaunch } from '../integrations/computer-use/panel-launch.js'
 import { observationTool } from '../integrations/computer-use/panel-observe.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
@@ -4919,6 +4921,9 @@ export async function createAgentSession(
 	// The operator's own session ids, so what the person answered for this conversation covers them.
 	const operatorSessions = new Set<string>()
 	let panelEvidence: PanelEvidence | undefined
+	let turnLaunch: Awaited<ReturnType<typeof panelLaunch>>
+	let panelInterrupt: AbortController | undefined
+	let refreshPanelTool: (() => void) | undefined
 	let inspectOnly = false
 	let turnComputerOffered = true
 	const computerToolsOffered = (turnOnly: readonly string[] | undefined): boolean =>
@@ -5013,6 +5018,16 @@ export async function createAgentSession(
 			const publishedSessions = new Set<string>()
 			const trailSessionId = scope.sessionId
 			const candidate = new SubprocessComputerUseHost({
+				...(panel
+					? {
+							continuousWindowCapture: true,
+							verifyForegroundPointer: true,
+							onIntervention: () =>
+								panelInterrupt?.abort(
+									new DOMException('User took control of the computer', 'AbortError'),
+								),
+						}
+					: {}),
 				onBackend: (notice) => {
 					backend = notice
 					cliLogger().info('Computer use backend started', {
@@ -5201,9 +5216,17 @@ export async function createAgentSession(
 			}
 			return offeredTool ?? tool
 		}
+		refreshPanelTool = () => {
+			for (const listener of changeListeners) listener()
+		}
 		const liveToolset: Toolset = {
 			...toolset('computer-use', []),
-			tools: () => (current ? [inspectOnly ? observationTool(current) : offered(current)] : []),
+			tools: () =>
+				turnLaunch
+					? [turnLaunch.tool]
+					: current
+						? [inspectOnly ? observationTool(current) : offered(current)]
+						: [],
 			onChange: (listener) => {
 				changeListeners.add(listener)
 				return () => {
@@ -5215,15 +5238,15 @@ export async function createAgentSession(
 		// the host reports a control (one that loaded but reports no screenshot, mouse, keyboard,
 		// clipboard or window access would answer every call with its limitation).
 		toolsets.push(
-			readyWhen(
-				liveToolset,
-				() =>
-					live.ready() &&
-					turnReadsImages &&
-					computerUseHost !== undefined &&
-					computerUseHasControl(computerUseHost.capabilities) &&
-					// With the executor on, the conversation hands screen tasks over instead.
-					!computerExecutorActive(),
+			readyWhen(liveToolset, () =>
+				turnLaunch
+					? live.wanted()
+					: live.ready() &&
+						turnReadsImages &&
+						computerUseHost !== undefined &&
+						computerUseHasControl(computerUseHost.capabilities) &&
+						// With the executor on, the conversation hands screen tasks over instead.
+						!computerExecutorActive(),
 			),
 		)
 		// The one-step offer: while the switch is off and somebody can answer, the model may ask the
@@ -9083,8 +9106,12 @@ export async function createAgentSession(
 				: undefined
 		},
 		send: (input, opts) =>
-			operations.stream(opts?.signal, (signal) =>
+			operations.stream(opts?.signal, (incomingSignal) =>
 				(async function* () {
+					const interruption = panel ? new AbortController() : undefined
+					const signal = interruption
+						? AbortSignal.any([incomingSignal, interruption.signal])
+						: incomingSignal
 					const panelTurn = panelHistory?.begin(input, ephemeralScopeKey(scope))
 					const messages = panelTurn?.messages ?? input
 					const selectTaskStore = beginTaskStoreReadout()
@@ -9119,7 +9146,37 @@ export async function createAgentSession(
 					const turnOnlyTools = opts?.onlyTools ?? (panel ? (options.onlyTools ?? []) : undefined)
 					const conversationOnly = panel && !turnOnlyTools?.includes(COMPUTER_USE_TOOL_NAME)
 					inspectOnly = panel && !conversationOnly && !turnOnlyTools?.includes('computer_task')
-					if (!conversationOnly) await computerUseLive?.refresh()
+					const prompt = opts?.onPermission
+					const panelPrompt: PermissionFn | undefined =
+						panel && prompt
+							? (request) =>
+									computerUseHost?.duringInterventionPrompt?.(() => prompt(request)) ??
+									prompt(request)
+							: prompt
+					let launch: Awaited<ReturnType<typeof panelLaunch>>
+					const allowsActivation = () =>
+						computerUseLive?.wanted() === true &&
+						(options.readForegroundPolicy?.() ?? options.foregroundPolicy) !== 'never'
+					if (!conversationOnly)
+						await computerUseLive?.refresh(
+							panel && !inspectOnly && computerToolsOffered(turnOnlyTools)
+								? async () => {
+										if (!allowsActivation()) return true
+										launch = await panelLaunch(
+											lastPromptText(messages),
+											options.deniedComputerApps ?? [],
+											signal,
+											verifyFrontmost,
+											async (activationSignal) =>
+												allowsActivation() &&
+												(await (computerUseHost?.canActivateApplication(activationSignal) ??
+													activeDesktop(activationSignal))) &&
+												allowsActivation(),
+										)
+										return !launch
+									}
+								: undefined,
+						)
 					for (const text of computerBackendNotices.splice(0))
 						yield { kind: 'computer-backend-notice', text }
 					liveManager()
@@ -9196,7 +9253,7 @@ export async function createAgentSession(
 									)
 								: makeResumeHandler(
 										approval,
-										opts?.onPermission,
+										panelPrompt,
 										mode,
 										reviewExemptionFor(
 											mode,
@@ -9255,9 +9312,14 @@ export async function createAgentSession(
 						}
 					}
 					try {
-						// Renew a lapsed OAuth token before the turn runs (no-op for valid
-						// tokens and non-subscription credentials).
-						await prepareProviderCredential(signal)
+						if (!conversationOnly) panelInterrupt = interruption
+						// A single, unambiguous application launch needs no view of the screen.
+						// Keep it on the ordinary tool review and receipt path.
+						turnLaunch = launch
+						if (turnLaunch) {
+							computerUseHost?.beginTurn?.(turnId)
+							refreshPanelTool?.()
+						} else await prepareProviderCredential(signal)
 						// namzu identity first (so it establishes who the agent is even when
 						// the credential layer prepends whatever prefix its token requires),
 						// then memory and per-turn extra context. Project instructions are a
@@ -9269,9 +9331,10 @@ export async function createAgentSession(
 						// runs — midnight passes, and the agent checks out a branch itself.
 						// Its text only changes when a fact changes, so it costs a prompt-cache
 						// miss exactly when a hit would have been a stale claim.
-						const smallTurn = opts?.smallModel
-							? await sideModel?.smallProvider(turnScope.sessionId, signal)
-							: undefined
+						const smallTurn =
+							opts?.smallModel && !turnLaunch
+								? await sideModel?.smallProvider(turnScope.sessionId, signal)
+								: undefined
 						if (panel) turnRouteTarget = undefined
 						let autoRoute = panel
 							? undefined
@@ -9279,7 +9342,11 @@ export async function createAgentSession(
 								? { provider: smallTurn.provider, model: smallTurn.model }
 								: await autoRouteFor(messages, turnScope.sessionId, signal)
 						// Which model runs the screen steps this turn, decided before building the tool list.
-						if (!conversationOnly && !inspectOnly && computerUseLive?.wanted() === true) {
+						if (turnLaunch) {
+							turnComputerChoice = { kind: 'same' }
+							turnComputerOffered = false
+							autoRoute = { provider: turnLaunch.provider, model: turnLaunch.provider.id }
+						} else if (!conversationOnly && !inspectOnly && computerUseLive?.wanted() === true) {
 							const turnActive = {
 								providerId: autoRoute?.provider.id ?? primary.id,
 								model: autoRoute?.model ?? model,
@@ -9391,11 +9458,13 @@ export async function createAgentSession(
 						const skillOffered = liveManager().has(SKILL_TOOL_NAME)
 						const turnProvider = autoRoute?.provider ?? providerForSession(turnScope.sessionId)
 						turnReadsImages =
+							turnLaunch !== undefined ||
 							panelEvidence !== undefined ||
 							textOnlyModels.reads(turnProvider, autoRoute?.model ?? model)
 						turnModel = autoRoute?.model ?? model
 						const computerCommandPrefix =
 							panel &&
+							!turnLaunch &&
 							!conversationOnly &&
 							!inspectOnly &&
 							!panelEvidence &&
@@ -10061,8 +10130,14 @@ export async function createAgentSession(
 						}
 					} finally {
 						panelEvidence = undefined
+						panelInterrupt = undefined
+						if (turnLaunch) {
+							turnLaunch = undefined
+							refreshPanelTool?.()
+						}
 						// The turn is over: the screen lease and the input monitor go with it.
-						void computerUseHost?.endTurn?.()
+						if (panel) await computerUseHost?.endTurn?.()
+						else void computerUseHost?.endTurn?.()
 						if (runManager !== manager) runManager.dispose()
 						liveModeControls.delete(modeControl)
 						recordedModes.set(String(turnScope.sessionId), modeControl.current())

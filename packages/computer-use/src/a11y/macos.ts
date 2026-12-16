@@ -85,9 +85,14 @@ export interface MacActResult {
 
 /** What the helper reads of the person: see {@link MacA11yHost.presence}. */
 export interface MacPresence {
+	readonly inputRevision?: number
 	readonly idleMs: number
 	readonly escapes: number
-	readonly front: { readonly windowId: number; readonly pid: number; readonly app: string } | null
+	readonly front: {
+		readonly windowId: number
+		readonly pid: number
+		readonly app: string
+	} | null
 	readonly cursor?: { readonly x: number; readonly y: number }
 }
 
@@ -268,10 +273,17 @@ export class MacA11yHost extends WindowsA11yHost {
 		const cursor = reply.cursor as Record<string, unknown> | null | undefined
 		return {
 			idleMs: num(reply.idleMs, Number.MAX_SAFE_INTEGER),
+			...(typeof reply.inputRevision === 'number' && Number.isSafeInteger(reply.inputRevision)
+				? { inputRevision: reply.inputRevision }
+				: {}),
 			escapes: num(reply.escapes),
 			front:
 				front && typeof front === 'object' && num(front.windowId) > 0
-					? { windowId: num(front.windowId), pid: num(front.pid), app: str(front.app) }
+					? {
+							windowId: num(front.windowId),
+							pid: num(front.pid),
+							app: str(front.app),
+						}
 					: null,
 			...(cursor && typeof cursor === 'object'
 				? { cursor: { x: num(cursor.x), y: num(cursor.y) } }
@@ -331,12 +343,13 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly y: number
 			readonly button?: 'left' | 'right'
 			readonly count?: number
+			readonly verifyPointOwner?: boolean
 			readonly to?: { readonly x: number; readonly y: number }
 		},
 		signal?: AbortSignal,
 	): Promise<void> {
 		await this.request(
-			'click',
+			request.verifyPointOwner ? 'click_foreground_window' : 'click',
 			{
 				...(request.windowId ? { hwnd: cgWindowId(request.windowId) } : {}),
 				x: request.x,
@@ -407,6 +420,27 @@ export class MacA11yHost extends WindowsA11yHost {
 			}
 		} finally {
 			await unlink(path).catch(() => undefined)
+		}
+	}
+
+	/** A verified foreground sample stays in memory and never falls back to a display capture. */
+	async sampleFocusedWindow(
+		windowId: string,
+		pid: number,
+		title: string,
+	): Promise<MacCapture | undefined> {
+		const reply = await this.request(
+			'sample_focused_window',
+			{ hwnd: cgWindowId(windowId), pid, title },
+			15_000,
+		)
+		const png = str(reply.png)
+		if (!png || png.length > Math.ceil((8 * 1024 * 1024) / 3) * 4) return undefined
+		return {
+			data: Buffer.from(png, 'base64'),
+			width: num(reply.width),
+			height: num(reply.height),
+			via: 'screencapturekit',
 		}
 	}
 

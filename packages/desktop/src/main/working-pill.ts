@@ -176,6 +176,10 @@ function actionWords(call: PermissionView['calls'][number]): string {
 			return `Bring ${JSON.stringify(input.title)} in ${appLabel(app)} to the front`
 		return 'Bring a named window to the front'
 	}
+	if (type === 'launch_app') {
+		const app = typeof input.app === 'string' ? input.app : call.computer?.app
+		return app ? `Open ${appLabel(app)}` : 'Open an application'
+	}
 	if (type === 'focus_window') return 'Bring a window to the front'
 	if (type === 'screenshot')
 		return input.window_id != null

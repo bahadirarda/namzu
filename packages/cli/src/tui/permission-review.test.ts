@@ -518,6 +518,15 @@ describe('buildPermissionSummary — desktop actions', () => {
 		return buildPermissionSummary(review.text)
 	}
 
+	it('names the application to launch and leaves additional inputs for exact review', () => {
+		const action = { type: 'launch_app', app: 'Microsoft Teams' }
+		const summary = summarize(action)
+		expect(summary.complete).toBe(true)
+		expect(summary.text).toContain('Open the "Microsoft Teams" application')
+		expect(summarize({ ...action, args: ['--args'] }).complete).toBe(false)
+		expect(summarize({ ...action, screenshot_id: 's4' }).complete).toBe(false)
+	})
+
 	it('shows the exact app and document requested by a title-based focus', () => {
 		const summary = summarize({ type: 'focus_window_by_title', app: 'TextEdit', title: 'Draft' })
 		expect(summary.complete).toBe(true)

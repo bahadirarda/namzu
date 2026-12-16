@@ -91,6 +91,8 @@ export function reportPointer(
 
 export interface MacAxSurfaceOptions {
 	readonly host: MacA11yHost
+	/** Panel window pointer actions must verify the visible point's process before delivery. */
+	readonly verifyPointerOwner?: boolean
 	readonly onPointer?: (point: MacPointer) => void
 	/** Captured pixels per point of the main display; the adapter binds its own after construction. */
 	readonly scale: () => Promise<number>
@@ -224,9 +226,49 @@ export class MacAxSurface {
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		const window = await this.windowById(id)
 		const shot = await this.host.captureWindow(window.id)
-		const size = decodePngSize(shot.data) ?? { width: shot.width, height: shot.height }
+		return this.publishCapture(window, shot)
+	}
+
+	async isFocusedWindow(expected: WindowInfo): Promise<boolean> {
+		const current = await this.windowById(expected.id)
+		const a = expected.bounds
+		const b = current.bounds
+		return (
+			current.focused &&
+			!current.minimized &&
+			current.pid === expected.pid &&
+			current.title === expected.title &&
+			a.x === b.x &&
+			a.y === b.y &&
+			a.width === b.width &&
+			a.height === b.height &&
+			(await this.host.focus(expected.id, undefined, true)).ok
+		)
+	}
+
+	async sampleFocusedWindow(
+		window: WindowInfo,
+	): Promise<(() => WindowScreenshotResult) | undefined> {
+		if (!(await this.isFocusedWindow(window)) || currentCallSignal()?.aborted) return undefined
+		const shot = await this.host.sampleFocusedWindow(window.id, window.pid, window.title)
+		return shot ? () => this.publishCapture(window, shot) : undefined
+	}
+
+	private publishCapture(
+		window: WindowInfo,
+		shot: Awaited<ReturnType<MacA11yHost['captureWindow']>>,
+	): WindowScreenshotResult {
+		const size = decodePngSize(shot.data) ?? {
+			width: shot.width,
+			height: shot.height,
+		}
 		const captureId = `mac-${window.id}-${++this.captureCounter}`
-		this.frames.set(window.id, { captureId, window, width: size.width, height: size.height })
+		this.frames.set(window.id, {
+			captureId,
+			window,
+			width: size.width,
+			height: size.height,
+		})
 		return {
 			data: shot.data,
 			mimeType: 'image/png',
@@ -250,6 +292,36 @@ export class MacAxSurface {
 		const ratioX = frame.width > 0 ? b.width / frame.width : 1
 		const ratioY = frame.height > 0 ? b.height / frame.height : 1
 		return { x: (b.x + x * ratioX) / scale, y: (b.y + y * ratioY) / scale }
+	}
+
+	private async clickWindow(
+		request: Parameters<MacA11yHost['click']>[0],
+	): Promise<WindowInputResult | undefined> {
+		if (!this.options.verifyPointerOwner) {
+			await this.host.click(request)
+			return undefined
+		}
+		try {
+			await this.host.click({ ...request, verifyPointOwner: true }, currentCallSignal())
+		} catch (error) {
+			if (!(error instanceof A11yError)) throw error
+			if (
+				error.code === 'pointer_target_obscured' ||
+				error.code === 'pointer_target_unverified' ||
+				error.code === 'unknown_command'
+			) {
+				return {
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail:
+						error.code === 'unknown_command'
+							? 'The macOS helper cannot verify the pointer target for foreground window input.'
+							: error.message,
+				}
+			}
+			throw error
+		}
+		return undefined
 	}
 
 	async executeWindow(
@@ -298,19 +370,21 @@ export class MacAxSurface {
 		switch (action.type) {
 			case 'mouse_click': {
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
-				await this.host.click({
+				const refused = await this.clickWindow({
 					windowId,
 					...at,
 					...(action.button === 'right' ? { button: 'right' as const } : {}),
 					...(action.count ? { count: action.count } : {}),
 				})
+				if (refused) return refused
 				reportPointer(this.options.onPointer, 'click', at)
 				return unverified()
 			}
 			case 'mouse_drag': {
 				const from = await this.pointOf(frame, action.from.x, action.from.y)
 				const to = await this.pointOf(frame, action.to.x, action.to.y)
-				await this.host.click({ windowId, ...from, to })
+				const refused = await this.clickWindow({ windowId, ...from, to })
+				if (refused) return refused
 				reportPointer(this.options.onPointer, 'drag', to)
 				return unverified()
 			}

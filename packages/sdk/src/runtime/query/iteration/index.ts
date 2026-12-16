@@ -107,6 +107,7 @@ import {
 	isSetAsideTool,
 	reasoningCapChars,
 } from '../turn/stall-monitor.js'
+import { ComputerContinuation } from './computer-continuation.js'
 import { effortForModel } from './effort-clamp.js'
 import { parseNativeCandidate } from './native-output.js'
 import {
@@ -713,6 +714,7 @@ export class IterationOrchestrator {
 		// The output cap a provider told us fits beside this prompt. One request's
 		// worth: it is cleared by a call that went through.
 		let outputCapOverride: number | undefined
+		const sequence = turnConfig.computerCommandPrefix ? new ComputerContinuation() : undefined
 
 		// A `finally` rather than a line at each exit, for the reason written
 		// beside `iterSpan.end()` below: this loop leaves by eight `break`s,
@@ -1429,6 +1431,7 @@ export class IterationOrchestrator {
 						// Not on a step that forces the final answer: no call survives it.
 						this.streamingStartsFor(forceFinalize || llmTools.length === 0),
 						forceFinalize ? undefined : turnConfig.computerCommandPrefix,
+						sequence?.forInput(operatorInputAtDispatch),
 					)
 					stepResponse = response
 					this.cappedStreak = reasoningCapped ? this.cappedStreak + 1 : 0
@@ -2227,6 +2230,11 @@ export class IterationOrchestrator {
 
 					await this.outcomeBefore(response)
 					const reviewOutcome = yield* runToolReview(this.ctx, response, iterationNum)
+					sequence?.acknowledge(
+						reviewOutcome.results,
+						this.ctx.tools.get('computer_use'),
+						operatorInputAtDispatch,
+					)
 
 					// The step record is built even for a rejected batch: a turn that
 					// spent a turn getting its tools refused still spent the tokens,
@@ -2772,6 +2780,7 @@ export class IterationOrchestrator {
 				}
 			}
 		} finally {
+			sequence?.discard()
 			settleOutstandingWork(this.ctx)
 		}
 	}

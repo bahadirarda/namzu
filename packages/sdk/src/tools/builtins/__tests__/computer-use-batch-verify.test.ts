@@ -402,6 +402,15 @@ describe('foreground visual input', () => {
 		expect(fixture.events).toEqual(['tree', 'capture', 'capture', 'capture'])
 	})
 
+	it('never moves the pointer using an unscoped display frame in the focused panel', async () => {
+		const { host, fixture } = makeHost()
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		const view = await run(tool, { type: 'screenshot', display_reason: 'check windows' })
+		expect(view.success).toBe(true)
+		expect((await run(tool, { type: 'mouse_move', to: { x: 1, y: 1 } })).success).toBe(false)
+		expect(fixture.events).not.toContain('display:mouse_move')
+	})
+
 	it('keeps protected-field checks in editable windows and never clicks for a move', async () => {
 		const { host, fixture } = makeHost({
 			tree: [
@@ -772,5 +781,118 @@ describe('a window that opened during a batch', () => {
 		})
 		expect(text(result)).toContain('Really delete?')
 		expect(text(result)).not.toContain('Secret')
+	})
+})
+
+describe('focused window frames', () => {
+	it('uses a frame started after dispatch and preserves the floor on a later explicit look', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] })
+		try {
+			const { host, fixture } = makeHost()
+			const raw = host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>
+			const floors: number[] = []
+			vi.setSystemTime(10_000)
+			host.freshWindowFrame = async (id, after, signal) => {
+				floors.push(after)
+				return raw(id, signal)
+			}
+			host.executeWindow = async (_id, action) => {
+				fixture.sent.push(action.type)
+				vi.setSystemTime(10_100)
+			}
+			host.settle = async () => {
+				vi.setSystemTime(10_150)
+				return { waitedMs: 50, changed: true }
+			}
+			const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 100 })
+			await run(tool, { type: 'screenshot', window_id: BASE.id })
+			expect(floors).toEqual([])
+			expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(true)
+			expect(floors).toEqual([10_100])
+			await run(tool, { type: 'screenshot', window_id: BASE.id })
+			expect(floors).toEqual([10_100, 10_100])
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('starts sampling with the authorized post-focus image before using the latest frame', async () => {
+		const { host } = makeHost()
+		const raw = vi.fn(host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)
+		const fresh = vi.fn(async (id: string) => raw(id))
+		const tool = createComputerUseTool(
+			{ ...host, captureWindow: raw, freshWindowFrame: fresh },
+			{ requireFocusedWindow: true, settleMs: 0 },
+		)
+		expect((await run(tool, { type: 'focus_window', window_id: BASE.id })).success).toBe(true)
+		expect(raw).toHaveBeenCalledOnce()
+		expect(fresh).not.toHaveBeenCalled()
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		expect(fresh).toHaveBeenCalledOnce()
+	})
+
+	it('keeps marked screenshots on the original capture path', async () => {
+		const { host } = makeHost()
+		const raw = vi.fn(host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)
+		const fresh = vi.fn<NonNullable<ComputerUseHost['freshWindowFrame']>>()
+		const tool = createComputerUseTool(
+			{
+				...host,
+				capabilities: { ...host.capabilities, ocrMarks: true },
+				captureWindow: raw,
+				freshWindowFrame: fresh,
+			},
+			{ requireFocusedWindow: true, settleMs: 0 },
+		)
+		await run(tool, { type: 'screenshot', window_id: BASE.id, marks: true })
+		await run(tool, { ...click, screenshot_id: 's1' })
+		expect(fresh).not.toHaveBeenCalled()
+		expect(raw).toHaveBeenCalledWith(BASE.id, expect.any(AbortSignal), { marks: true })
+		expect(raw.mock.calls.filter((call) => call[2]?.marks)).toHaveLength(2)
+	})
+
+	it('returns to explicit capture after a failed sampled observation', async () => {
+		const { host } = makeHost()
+		const fresh = vi
+			.fn<NonNullable<ComputerUseHost['freshWindowFrame']>>()
+			.mockRejectedValue(new Error('Target changed'))
+		const tool = createComputerUseTool(
+			{ ...host, freshWindowFrame: fresh },
+			{ requireFocusedWindow: true, settleMs: 0 },
+		)
+		const take = () => run(tool, { type: 'screenshot', window_id: BASE.id })
+		expect((await take()).success).toBe(true)
+		expect((await take()).success).toBe(false)
+		expect((await take()).success).toBe(true)
+		expect(fresh).toHaveBeenCalledOnce()
+	})
+
+	it('provides a continuation only for a verified new frame and invalidates it on intervention', async () => {
+		const { host } = makeHost()
+		let revision = 0
+		const watched = Object.assign(Object.create(host) as ComputerUseHost, {
+			checkIntervention: async () => {},
+		})
+		Object.defineProperty(watched, 'interventionRevision', { get: () => revision })
+		const tool = createComputerUseTool(watched, { requireFocusedWindow: true, settleMs: 0 })
+		expect((await run(tool, { type: 'screenshot', window_id: BASE.id })).success).toBe(true)
+		expect(tool.continuationFrame?.('s1')).toBeUndefined()
+		expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(true)
+		expect(tool.continuationFrame?.('s1')).toBe('s2')
+		expect(tool.continuationFrame?.('s2')).toBeUndefined()
+		revision += 1
+		expect(tool.continuationFrame?.('s1')).toBeUndefined()
+	})
+
+	it('does not continue when an action changes the target document', async () => {
+		const { host, fixture } = makeHost()
+		const watched = { ...host, interventionRevision: 0 }
+		watched.executeWindow = async () => {
+			fixture.listed = [{ ...BASE, title: 'Another document' }]
+		}
+		const tool = createComputerUseTool(watched, { requireFocusedWindow: true, settleMs: 0 })
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(true)
+		expect(tool.continuationFrame?.('s1')).toBeUndefined()
 	})
 })

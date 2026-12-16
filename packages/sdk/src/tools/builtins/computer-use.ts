@@ -80,6 +80,7 @@ export const COMPUTER_USE_TOOL_NAME = 'computer_use' as const
 export const COMPUTER_TASK_TOOL_NAME = 'computer_task' as const
 
 const DEFAULT_SETTLE_MS = 500
+const MAX_RECENT_WINDOW_SAMPLE_MS = 1_000
 /** What the model's pictures are encoded as unless the host says `png`. */
 export const DEFAULT_SCREENSHOT_FORMAT: ScreenshotFormat = 'png'
 const DEFAULT_LOCAL_CHECK_RECENT_MS = 5_000
@@ -1995,11 +1996,31 @@ interface UiRef {
 	readonly windowId: string | undefined
 }
 
+function sameFocusedWindow(first: WindowInfo, second: WindowInfo): boolean {
+	return (
+		first.focused &&
+		second.focused &&
+		!first.minimized &&
+		!second.minimized &&
+		first.id === second.id &&
+		first.pid > 0 &&
+		first.pid === second.pid &&
+		first.app === second.app &&
+		first.title === second.title &&
+		first.bounds.x === second.bounds.x &&
+		first.bounds.y === second.bounds.y &&
+		first.bounds.width === second.bounds.width &&
+		first.bounds.height === second.bounds.height
+	)
+}
+
 /**
  * The `computer_use` tool, with one question a host's review screen can ask
  * of it.
  */
 export interface ComputerUseTool extends ToolDefinition<ActionInput> {
+	/** The latest verified same-window frame produced after acting on the supplied frame. */
+	continuationFrame?(previousId: string): string | undefined
 	/**
 	 * What a `ui_act` ref names in the latest `ui_snapshot` — `Button "Beş"
 	 * (e30)` — or undefined for a ref it does not hold. For a host that shows
@@ -2412,8 +2433,15 @@ export function createComputerUseTool(
 
 	/** Windows the model asked to see numbered text for: later pictures of them carry it too. */
 	const markedWindows = new Set<string>()
+	let samplingTurn: string | undefined
+	let sampledWindowId: string | undefined
+	let lastInputAt: number | undefined
 	/** Capture the display or one explicitly named window, fit it, and number it. */
-	const capture = async (windowId?: string, wantMarks?: boolean): Promise<Capture> => {
+	const capture = async (
+		windowId?: string,
+		wantMarks?: boolean,
+		after?: number,
+	): Promise<Capture> => {
 		if (windowId !== undefined) {
 			if (!windowCaptureAvailable(host, caps))
 				throw new StepFailure(
@@ -2421,11 +2449,26 @@ export function createComputerUseTool(
 				)
 			const marks = caps.ocrMarks === true && (wantMarks ?? markedWindows.has(windowId))
 			if (marks && wantMarks) markedWindows.add(windowId)
-			const shot = await (host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
-				windowId,
-				callSignal,
-				marks ? { marks: true } : undefined,
-			)
+			const useSample =
+				options.requireFocusedWindow &&
+				!marks &&
+				after !== undefined &&
+				sampledWindowId === windowId &&
+				host.freshWindowFrame
+			const shot = useSample
+				? await useSample.call(host, windowId, after, callSignal).catch((error) => {
+						if (sampledWindowId === windowId) sampledWindowId = undefined
+						throw error
+					})
+				: await (host.captureWindow as NonNullable<ComputerUseHost['captureWindow']>)(
+						windowId,
+						callSignal,
+						marks ? { marks: true } : undefined,
+					)
+			if (options.requireFocusedWindow) {
+				if (!shot.window.focused || shot.window.minimized) sampledWindowId = undefined
+				else if (!useSample) sampledWindowId = windowId
+			}
 			usageCounts.windowScreenshots++
 			const image = await measure('capture_encode', () =>
 				fitPng(shot.data, settings.limits(), settings.screenshotFormat()),
@@ -2442,6 +2485,7 @@ export function createComputerUseTool(
 			throw new StepFailure(
 				'this host requires window_id for screenshots; no display screenshot was taken',
 			)
+		sampledWindowId = undefined
 		const result = await host.execute({ type: 'screenshot' }, callSignal)
 		usageCounts.displayScreenshots++
 		if (result.type !== 'screenshot')
@@ -2740,7 +2784,7 @@ export function createComputerUseTool(
 			}
 			case 'mouse_move': {
 				const frame = frameFor(frameId)
-				if (frame.window)
+				if (frame.window || options.requireFocusedWindow)
 					throw new StepFailure(
 						options.requireFocusedWindow
 							? 'mouse_move is unavailable for a window. Only use mouse_click if a click was requested. Stay in the verified window.'
@@ -3886,6 +3930,9 @@ export function createComputerUseTool(
 	}
 
 	/** Run actions in order, stop at the first failure, then show the screen once. */
+	let continuation:
+		| { previousId: string; nextId: string; revision: number; signal: AbortSignal }
+		| undefined
 	const runSteps = async (
 		items: readonly BatchItem[],
 		frameId: string | undefined,
@@ -4039,6 +4086,7 @@ export function createComputerUseTool(
 					...(delivery ? { delivery } : {}),
 					...(retrySafety ? { retrySafety } : {}),
 				})
+				if (step.mutating) lastInputAt = Date.now()
 				if (delivery === 'delivered_unverified' || unknown) changed = true
 				break
 			}
@@ -4072,10 +4120,12 @@ export function createComputerUseTool(
 				}
 				if (step.item.type !== 'type_text') frontChecked = false
 				const ran = await step.run(signal, beforeLook?.rechecked)
+				if (step.mutating) lastInputAt = Date.now()
 				const outcome: StepOutcome = typeof ran === 'string' ? { note: ran } : ran
-				if (step.item.type === 'focus_window' && windowCaptureAvailable(host, caps))
+				if (step.item.type === 'focus_window' && windowCaptureAvailable(host, caps)) {
+					sampledWindowId = undefined
 					postWindowId = step.item.window_id
-				else if (
+				} else if (
 					(step.item.type === 'ui_act' || step.item.type === 'ui_do') &&
 					uiSnapshotWindowId &&
 					!explicitDisplayFrame &&
@@ -4112,11 +4162,12 @@ export function createComputerUseTool(
 		let frameShot: Capture | undefined
 		if (unsent.length > 0 && !failure && !signal?.aborted) {
 			try {
+				const after = lastInputAt ?? Date.now()
 				if (changed) await settle(undefined, signal)
 				// A window already being worked in is the frame, not the person's whole screen.
 				const readWindow = backgroundTarget()
 				frameShot = readWindow
-					? await capture(readWindow).catch((error) => {
+					? await capture(readWindow, undefined, after).catch((error) => {
 							if (signal?.aborted || options.requireFocusedWindow) throw error
 							return capture()
 						})
@@ -4226,8 +4277,9 @@ export function createComputerUseTool(
 		}
 		if (looks && treeText === undefined && windowClosed === undefined) {
 			try {
+				const after = lastInputAt ?? Date.now()
 				await settle(postWindowId, signal)
-				shot = await capture(postWindowId)
+				shot = await capture(postWindowId, undefined, after)
 			} catch (error) {
 				shotError = signal?.aborted ? 'cancelled' : errorText(error)
 				if (!signal?.aborted && postWindowId !== undefined && (await isGone(postWindowId)))
@@ -4766,14 +4818,16 @@ export function createComputerUseTool(
 		if (!browserActionsAllowed(window)) {
 			if (readBrowserSetting() === 'look')
 				return `Browser windows is set to Only look, so computer_use only observes ${name} window ${id}. No action ran. The person can change Browser windows in Settings (computerUse.browserWindows) to Ask me, or click there themselves while you guide them from screenshots; the browser tool can act only if it is attached to this window.`
-			if (!options.askBrowserWindow)
+			const ask = options.askBrowserWindow
+			if (!ask)
 				return `Acting in ${name} window ${id} requires approval, and nobody can be asked in this session. No action ran.`
 			const turn = String(context.turnId)
 			if (browserDeclined.get(key) === turn)
 				return `Approval for ${name} window ${id} is unavailable this turn. Do not ask again this turn.`
 			let answer: BrowserWindowAnswer
 			try {
-				answer = await options.askBrowserWindow({ app, name, windowId: id }, context.abortSignal)
+				const work = () => ask({ app, name, windowId: id }, context.abortSignal)
+				answer = await (host.duringInterventionPrompt?.(work) ?? work())
 			} catch {
 				answer = 'unavailable'
 			}
@@ -4876,6 +4930,11 @@ export function createComputerUseTool(
 		if (denied) return { success: false, output: '', error: denied }
 		// The host keeps per-turn state (an Escape stop, refused permissions); it
 		// is told which turn this is and released when the turn is cut short.
+		if (samplingTurn !== context.turnId) {
+			samplingTurn = context.turnId
+			sampledWindowId = undefined
+			lastInputAt = undefined
+		}
 		host.beginTurn?.(context.turnId)
 		callSignal = context.abortSignal
 		if (host.endTurn) {
@@ -4908,7 +4967,11 @@ export function createComputerUseTool(
 								// The window is gone or cannot be captured: the display is what is left.
 							}
 						}
-						const shot = await capture(input.window_id, input.marks).catch((error) => {
+						const after =
+							input.window_id !== undefined && input.window_id === sampledWindowId
+								? Math.max(lastInputAt ?? 0, Date.now() - MAX_RECENT_WINDOW_SAMPLE_MS)
+								: undefined
+						const shot = await capture(input.window_id, input.marks, after).catch((error) => {
 							if (
 								callSignal?.aborted ||
 								!options.requireFocusedWindow ||
@@ -5023,6 +5086,7 @@ export function createComputerUseTool(
 
 		async execute(requested, context): Promise<ToolResult> {
 			let input = requested
+			continuation = undefined
 			const show =
 				typeof options.timings === 'function' ? options.timings() : options.timings !== false
 			if (!options.onTiming && (!show || !host.withTiming)) return execute()
@@ -5116,10 +5180,52 @@ export function createComputerUseTool(
 				const tiered = await appTierRefusal(input, context)
 				if (tiered) return { success: false, output: '', error: tiered }
 				const shotId = 'screenshot_id' in input ? input.screenshot_id : undefined
-				const before = shotId ? frames.get(shotId) : frames.latest()
+				const latest = frames.latest()
+				const before = shotId ? frames.get(shotId) : latest
 				// Only what is already known: acting must not cost the host a call it would not make.
 				const app = appKnown(input)
+				const revision = host.interventionRevision
 				const result = await runAction(input, context)
+				const next = frames.latest()
+				const nextShot =
+					isRecord(result.data) && isRecord(result.data.screenshot)
+						? result.data.screenshot.id
+						: undefined
+				if (
+					options.requireFocusedWindow &&
+					revision !== undefined &&
+					result.success &&
+					!isReadOnlyInput(input) &&
+					before === latest &&
+					before?.window &&
+					next?.window &&
+					before.id !== next.id &&
+					next.id === nextShot &&
+					sameFocusedWindow(before.window.window, next.window.window) &&
+					host.listWindows &&
+					!context.abortSignal.aborted
+				) {
+					try {
+						const shown = next.window.window
+						const windows = await host.listWindows(context.abortSignal)
+						const current = windows.find((window) => window.id === shown.id)
+						await host.checkIntervention?.()
+						if (
+							current &&
+							sameFocusedWindow(shown, current) &&
+							host.interventionRevision === revision &&
+							!context.abortSignal.aborted
+						)
+							continuation = {
+								previousId: before.id,
+								nextId: next.id,
+								revision,
+								signal: context.abortSignal,
+							}
+					} catch {
+						// There is no verified frame for a continuation.
+					}
+				}
 				if (
 					input.type === 'list_windows' &&
 					knownWindows.length <= MAX_LISTED_WINDOWS &&
@@ -5152,6 +5258,16 @@ export function createComputerUseTool(
 			(window) => browserKey(window.app) === browserKey(app),
 		)
 	return Object.assign(tool, {
+		continuationFrame(previousId: string): string | undefined {
+			if (
+				continuation?.previousId === previousId &&
+				frames.latest()?.id === continuation.nextId &&
+				host.interventionRevision === continuation.revision &&
+				!continuation.signal.aborted
+			)
+				return continuation.nextId
+			return undefined
+		},
 		describeUiRef,
 		usage: (): Readonly<ComputerUseUsage> => ({ ...usageCounts }),
 		appOf,

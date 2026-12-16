@@ -51,7 +51,8 @@ import type { Logger } from '../../../utils/logger.js'
 import type { EmitEvent } from '../events.js'
 import type { RequestImageIdentity } from '../request-rich-content.js'
 import type { StreamingStarts } from '../streaming-starts.js'
-import { computerLineReader } from './computer-line.js'
+import type { ComputerContinuation } from './computer-continuation.js'
+import { type ComputerTail, computerLineReader } from './computer-line.js'
 import {
 	type TextOnlyModelRecovery,
 	streamWithProviderRejectedImageRecovery,
@@ -271,6 +272,7 @@ export async function* streamProviderTurn(
 	/** Starts the calls that need no question as their blocks close; see `ToolExecutor.beginStreamingStarts`. */
 	starts?: StreamingStarts,
 	computerCommandPrefix?: string,
+	sequence?: ComputerContinuation,
 ): AsyncGenerator<SessionEvent, StreamingTurnResult> {
 	assertNativeStructuredOutputSupported(provider, params)
 	assertHostedWebSearchSupported(provider, params)
@@ -385,6 +387,8 @@ export async function* streamProviderTurn(
 		computerLineReader(params, forceFinalize ? undefined : computerCommandPrefix)
 	let commandLine = readLine()
 	let committedChars: number | undefined
+	let more: ComputerTail | undefined
+	let retained = false
 	let reasoningCapped = false
 	let reasoningStreamed = 0
 	const streamParams = {
@@ -405,9 +409,15 @@ export async function* streamProviderTurn(
 				requestMessages = structuredClone(messages)
 			}
 		: undefined
-	if (!imageRecovery) observeRequest?.(streamParams.messages)
-	const stream = (
-		imageRecovery
+	const resumed = sequence?.resume(
+		provider,
+		params,
+		commandLine ? computerCommandPrefix : undefined,
+	)
+	if (!imageRecovery && !resumed) observeRequest?.(streamParams.messages)
+	const stream =
+		resumed ??
+		((imageRecovery
 			? streamWithProviderRejectedImageRecovery(
 					provider,
 					streamParams,
@@ -416,8 +426,7 @@ export async function* streamProviderTurn(
 					imageRecovery.textOnly,
 					imageRecovery.repair,
 				)
-			: provider.chatStream(streamParams)
-	) as AsyncIterable<StreamChunk>
+			: provider.chatStream(streamParams)) as AsyncIterable<StreamChunk>)
 
 	// Drive the stream manually so each `.next()` can be RACED against the turn
 	// abort: a Stop tears the in-flight model request down (the provider got
@@ -552,6 +561,7 @@ export async function* streamProviderTurn(
 				if (decoded.committedChars !== undefined) {
 					signal?.throwIfAborted()
 					committedChars = streamedLength + decoded.committedChars
+					more = decoded.more
 					if (chunk.usage) usage = mergeTokenUsage(usage, chunk.usage)
 				}
 				chunk = decoded.chunk
@@ -903,7 +913,18 @@ export async function* streamProviderTurn(
 					completionTokens,
 					totalTokens: Math.max(usage.totalTokens, promptTokens + completionTokens),
 				}
-				stepStop.abort(new StepStopped(usage))
+				if (more && sequence && computerCommandPrefix) {
+					sequence.hold({
+						tail: more,
+						usage,
+						stop: stepStop,
+						it,
+						provider,
+						model: params.model,
+						prefix: computerCommandPrefix,
+					})
+					retained = true
+				} else stepStop.abort(new StepStopped(usage))
 				break
 			}
 		}
@@ -949,7 +970,7 @@ export async function* streamProviderTurn(
 		// awaiting it would undo the cancellation race above. Provider metering
 		// independently records cancellation and any already-issued late receipt.
 		try {
-			void it.return?.().catch(() => {})
+			if (!retained) void it.return?.().catch(() => {})
 		} catch {
 			// Cleanup cannot replace the original stream outcome.
 		}

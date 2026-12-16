@@ -398,6 +398,24 @@ describe('the working pill', () => {
 		},
 	)
 
+	it('names the application in launch permission', () => {
+		const { pill } = setup()
+		pill.observe(
+			ask('launch', {
+				calls: [
+					{
+						id: 'c',
+						name: 'computer_use',
+						input: { type: 'launch_app', app: 'TextEdit' },
+						isDestructive: false,
+						alwaysAsk: true,
+					},
+				],
+			}),
+		)
+		expect(pill.approvalFor('s1')?.title).toBe('Allow Namzu to open TextEdit?')
+	})
+
 	it('names the document and the verified application on first screen consent', () => {
 		const { pill } = setup()
 		pill.observe(
