@@ -4,6 +4,21 @@ import { markProtectedByDefault } from './recording/protection.js'
 const MAX_MARKS = 24
 const LOAD_TIMEOUT_MS = 3000
 const VISIBLE_MS = 5000
+const LABEL_HEIGHT = 26
+const LABEL_PADDING = 10
+const LABEL_FONT = 13
+const EDGE = 8
+const GAP = 10
+// The unstyled SVG is the final frame, including when motion is reduced.
+const INK_STYLE = `<style>
+@media (prefers-reduced-motion: no-preference) {
+  .ink > g > * { stroke-dasharray: 1 1; animation: trace 200ms ease-out backwards }
+  .ink .tip { animation-duration: 75ms; animation-delay: 145ms }
+  .label { transform-box: fill-box; transform-origin: center; animation: appear 135ms 90ms ease-out backwards }
+}
+@keyframes trace { from { stroke-dashoffset: 1; opacity: 0 } 18% { opacity: 1 } to { stroke-dashoffset: 0 } }
+@keyframes appear { from { opacity: 0; transform: scale(.95) } }
+</style>`
 const COLORS = {
 	black: '#000000',
 	blue: '#42c7ff',
@@ -43,16 +58,66 @@ function escapeText(text: string): string {
 	return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
-function labelSvg(label: unknown, x: number, y: number, width: number, height: number): string {
+// Estimate a single line in display points, then let SVG fit the actual glyphs
+// to that length. This surface has no scripts or layout callbacks.
+function glyphWidth(char: string): number {
+	if (/\p{M}/u.test(char)) return 0
+	if (/[ilıİj|!.,:;'\s]/u.test(char)) return LABEL_FONT * 0.3
+	if (
+		/[MWmw\p{Extended_Pictographic}\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(
+			char,
+		)
+	)
+		return LABEL_FONT
+	return LABEL_FONT * (/\p{Lu}/u.test(char) ? 0.69 : 0.56)
+}
+
+interface Anchor {
+	x: number
+	y: number
+	rx: number
+	ry: number
+}
+
+function labelSvg(label: unknown, anchor: Anchor, width: number, height: number): string {
 	if (typeof label !== 'string') return ''
-	const text = Array.from(label.replace(/[\p{Cc}\p{Cf}\uFFFE\uFFFF]/gu, ' ').trim())
-		.slice(0, 48)
-		.join('')
-	if (!text) return ''
-	const right = x > width / 2
-	const tx = Math.max(10, Math.min(width - 10, x + (right ? -10 : 10)))
-	const ty = Math.max(17, Math.min(height - 7, y >= 30 ? y - 11 : y + 23))
-	return `<text x="${tx}" y="${ty}" text-anchor="${right ? 'end' : 'start'}" font-family="system-ui,sans-serif" font-size="17" font-weight="650" fill="#fff" stroke="#131720" stroke-width="5" stroke-linejoin="round" paint-order="stroke">${escapeText(text)}</text>`
+	const room = width - 2 * (EDGE + LABEL_PADDING)
+	if (room < 2 * LABEL_FONT || height < 2 * EDGE + LABEL_HEIGHT) return ''
+	const chars = Array.from(
+		label.replace(/[\p{Cc}\p{Cf}\p{Cs}\uFFFE\uFFFF\s]+/gu, ' ').trim(),
+	).slice(0, 48)
+	let length = Math.ceil(chars.reduce((sum, char) => sum + glyphWidth(char), 0))
+	if (!length) return ''
+	if (length > room) {
+		while (length + LABEL_FONT > room) {
+			const last = chars.pop()
+			if (!last) break
+			length -= glyphWidth(last)
+		}
+		chars.push('…')
+		length = Math.floor(length + LABEL_FONT)
+	}
+
+	const { x, y, rx, ry } = anchor
+	const w = length + 2 * LABEL_PADDING
+	const right = width - w - EDGE
+	const bottom = height - LABEL_HEIGHT - EDGE
+	const cx = Math.max(EDGE, Math.min(right, x - w / 2))
+	const cy = Math.max(EDGE, Math.min(bottom, y - LABEL_HEIGHT / 2))
+	// Prefer a clear side perpendicular to the stroke, then the opposite side.
+	const vertical = [
+		[cx, y - ry - GAP - LABEL_HEIGHT],
+		[cx, y + ry + GAP],
+	]
+	const horizontal = [
+		[x + rx + GAP, cy],
+		[x - rx - GAP - w, cy],
+	]
+	const positions = ry > rx ? [...horizontal, ...vertical] : [...vertical, ...horizontal]
+	const [left, top] = positions.find(
+		([a, b]) => a >= EDGE && b >= EDGE && a <= right && b <= bottom,
+	) ?? [cx, y > height / 2 ? EDGE : bottom]
+	return `<g class="label"><rect x="${left}" y="${top}" width="${w}" height="${LABEL_HEIGHT}" rx="${LABEL_HEIGHT / 2}" fill="#ffffff" stroke="#111318" stroke-opacity=".16"/><text x="${left + w / 2}" y="${top + LABEL_HEIGHT / 2}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="${LABEL_FONT}" font-weight="500" fill="#111318" textLength="${length}" lengthAdjust="spacingAndGlyphs">${escapeText(chars.join(''))}</text></g>`
 }
 
 function markSvg(mark: ControlMark, width: number, height: number): string {
@@ -60,20 +125,28 @@ function markSvg(mark: ControlMark, width: number, height: number): string {
 	const x = (mark.x * width) / 1000
 	const y = (mark.y * height) / 1000
 	let path: string
+	let anchor: Anchor
 	if (mark.kind === 'circle') {
 		if (mark.radius !== undefined && !validCoordinate(mark.radius)) return ''
 		const radius = Math.max(4, ((mark.radius ?? 35) * Math.min(width, height)) / 1000)
-		path = `<circle cx="${x}" cy="${y}" r="${radius}"/>`
+		anchor = { x, y, rx: radius, ry: radius }
+		path = `<circle cx="${x}" cy="${y}" r="${radius}" pathLength="1"/>`
 	} else {
 		if (!validCoordinate(mark.x2) || !validCoordinate(mark.y2)) return ''
 		const x2 = (mark.x2 * width) / 1000
 		const y2 = (mark.y2 * height) / 1000
+		anchor = {
+			x: (x + x2) / 2,
+			y: (y + y2) / 2,
+			rx: Math.abs(x2 - x) / 2,
+			ry: Math.abs(y2 - y) / 2,
+		}
 		switch (mark.kind) {
 			case 'box':
-				path = `<rect x="${Math.min(x, x2)}" y="${Math.min(y, y2)}" width="${Math.abs(x2 - x)}" height="${Math.abs(y2 - y)}" rx="4"/>`
+				path = `<rect x="${Math.min(x, x2)}" y="${Math.min(y, y2)}" width="${Math.abs(x2 - x)}" height="${Math.abs(y2 - y)}" rx="4" pathLength="1"/>`
 				break
 			case 'line':
-				path = `<path d="M ${x} ${y} L ${x2} ${y2}"/>`
+				path = `<path d="M ${x} ${y} L ${x2} ${y2}" pathLength="1"/>`
 				break
 			case 'arrow': {
 				const distance = Math.hypot(x2 - x, y2 - y)
@@ -81,7 +154,13 @@ function markSvg(mark: ControlMark, width: number, height: number): string {
 				const tip = Math.min(18, distance * 0.44)
 				const dx = ((x2 - x) / distance) * tip
 				const dy = ((y2 - y) / distance) * tip
-				path = `<path d="M ${x} ${y} L ${x2} ${y2} M ${x2 - dx + dy * 0.55} ${y2 - dy - dx * 0.55} L ${x2} ${y2} L ${x2 - dx - dy * 0.55} ${y2 - dy + dx * 0.55}"/>`
+				anchor = {
+					x: x2,
+					y: y2,
+					rx: Math.abs(dx) + Math.abs(dy) * 0.55,
+					ry: Math.abs(dy) + Math.abs(dx) * 0.55,
+				}
+				path = `<path d="M ${x} ${y} L ${x2} ${y2}" pathLength="1"/><path class="tip" d="M ${x2 - dx + dy * 0.55} ${y2 - dy - dx * 0.55} L ${x2} ${y2} L ${x2 - dx - dy * 0.55} ${y2 - dy + dx * 0.55}" pathLength="1"/>`
 				break
 			}
 			default:
@@ -93,7 +172,7 @@ function markSvg(mark: ControlMark, width: number, height: number): string {
 			? COLORS[mark.color]
 			: COLORS.blue
 	const outline = color === COLORS.black ? COLORS.white : '#131720'
-	return `<g fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="${outline}" stroke-width="7">${path}</g><g stroke="${color}" stroke-width="4">${path}</g></g>${labelSvg(mark.label, x, y, width, height)}`
+	return `<g class="ink" fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="${outline}" stroke-width="7">${path}</g><g stroke="${color}" stroke-width="4">${path}</g></g>${labelSvg(mark.label, anchor, width, height)}`
 }
 
 /** A temporary, inert drawing surface. A subsequent drawing replaces the one on that display. */
@@ -109,7 +188,7 @@ export class ControlInk {
 			.map((mark) => markSvg(mark, width, height))
 			.join('')
 		if (!illustration) return
-		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 ${width} ${height}">${illustration}</svg>`
+		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 ${width} ${height}">${INK_STYLE}${illustration}</svg>`
 		const url = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
 		let overlay: Overlay | undefined
 		try {

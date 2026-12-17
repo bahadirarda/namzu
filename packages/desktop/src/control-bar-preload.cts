@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ScreenInspection } from './shared/control-bar-voice.js'
 import type { ControlBarApi } from './shared/control-bar.js'
 import type { MacHelperStatus } from './shared/protocol.js'
 
@@ -56,6 +57,8 @@ const panel: ControlBarApi = {
 				screenAccessAction: (action: 'settings' | 'reveal' | 'drag') =>
 					call<void>('screen-access-action', action),
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
+				onScreenInspect: (listener) =>
+					listen<ScreenInspection>('control-bar:screen-inspect', listener),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
 				screenQuestionStart: (offer: string, question: string) =>
 					call<string>('screen-question-start', offer, question),

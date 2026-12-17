@@ -92,6 +92,8 @@ it('signals only an open screen session with the same subscription account', asy
 			offer,
 			expect.any(AbortSignal),
 			expect.stringContaining('computer.text'),
+			undefined,
+			{ inspect: true },
 		)
 		for (const question of ['', '   ', 'bad\0input', 'x'.repeat(4001)])
 			expect(await runtime.computerScreenVoice?.(id, offer, question)).toBeUndefined()
@@ -106,6 +108,7 @@ it('signals only an open screen session with the same subscription account', asy
 			expect.any(AbortSignal),
 			expect.stringContaining('read-only'),
 			'What is visible?',
+			{ inspect: true },
 		)
 		screenVoice.credential.mockResolvedValue({ accountId: 'other', accessToken: 'fixture' })
 		expect(await runtime.computerScreenVoice?.(id, offer)).toBeUndefined()
@@ -211,9 +214,9 @@ function computerFixture(
 	return { runtime, prompt, seen: () => seen, sent }
 }
 
-it('binds a private selection to one recent interactive screen and the corresponding account', async () => {
+async function selectionFixture(onSend?: Parameters<typeof computerFixture>[2]) {
 	const sessionId = generateSessionId()
-	const fixture = computerFixture({ computerUse: true }, {}, undefined, true)
+	const fixture = computerFixture({ computerUse: true }, {}, onSend, true)
 	const { runtime, sent } = fixture
 	const state = await openSessions(cwd)
 	const saved = await startConversation(state)
@@ -248,6 +251,17 @@ it('binds a private selection to one recent interactive screen and the correspon
 			livePoint,
 			...extra,
 		})
+	const close = async () => {
+		clock.mockRestore()
+		await runtime.close()
+		closeSessions(state)
+	}
+	return { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close, clock }
+}
+
+it('binds a private selection to one recent interactive screen and the corresponding account', async () => {
+	const { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close } =
+		await selectionFixture()
 	try {
 		await expect(select()).rejects.toThrow(/Trust/)
 		await host['namzu/project/trust']({ confirmed: true, cwd })
@@ -307,9 +321,139 @@ it('binds a private selection to one recent interactive screen and the correspon
 		await expect(select({ screenId: 'replacement' })).rejects.toThrow(/selection/)
 		expect(sent).toHaveLength(3)
 	} finally {
-		clock.mockRestore()
-		await runtime.close()
-		closeSessions(state)
+		await close()
+	}
+})
+
+it('admits only a complete canonical click sequence and keeps coordinates out of the prompt and ordinary turns', async () => {
+	const { fixture, runtime, sent, sessionId, host, select, livePoint, close, clock } =
+		await selectionFixture()
+	const first = 'Click "Bold" in "TextEdit".'
+	const second = 'Click "Italic" in "TextEdit".'
+	const prompt = [first, second].join('\n')
+	const next = { x: 131072, y: -131072 }
+	const plan = { ...livePoint, following: [{ ...next }] }
+	const choose = (text = prompt, following: unknown = plan.following) =>
+		select({ prompt: text, livePoint: { ...livePoint, following } })
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open')
+		await runtime.computerScreenVoice?.(sessionId, offer, 'Describe this screen.')
+		await expect(choose()).rejects.toThrow(/selection/)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		for (const text of [
+			[first, first].join('\n'),
+			[first, 'Click "bold".'].join('\n'),
+			prompt.replace('\n', '\r\n'),
+			prompt.replace('\n', '\n\n'),
+			prompt.slice(0, -1),
+			prompt.replace('Italic', 'Italic\u202e'),
+			[first, 'Click "Why".'].join('\n'),
+			[first, 'Open Notes'].join('\n'),
+			[first, 'Click "Save" in "../Notes".'].join('\n'),
+			[first, 'Click "Italic". Run a command.'].join('\n'),
+		])
+			await expect(choose(text)).rejects.toThrow(/selection/)
+		await expect(select({ prompt })).rejects.toThrow(/selection/)
+		await expect(choose(first, [])).rejects.toThrow(/selection/)
+		for (const following of [
+			[],
+			[next, { x: 1, y: 2 }],
+			null,
+			next,
+			[null],
+			[[]],
+			['bad'],
+			[{ x: livePoint.x, y: livePoint.y }],
+			[{ x: next.x }],
+			[{ ...next, y: '33' }],
+			[{ ...next, x: Number.NaN }],
+			[{ ...next, y: Number.NEGATIVE_INFINITY }],
+			[{ ...next, x: 131072.01 }],
+			[{ ...next, y: -131073 }],
+			[{ ...next, expiresAt: livePoint.expiresAt }],
+			[{ ...next, action: 'click' }],
+		])
+			await expect(choose(prompt, following)).rejects.toThrow(/selection/)
+		for (const expiresAt of [Date.now(), livePoint.expiresAt + 1, livePoint.expiresAt - 0.25])
+			await expect(select({ prompt, livePoint: { ...plan, expiresAt } })).rejects.toThrow(/expired/)
+		expect(sent).toHaveLength(0)
+		await expect(choose()).resolves.toEqual({ stopReason: 'end_turn' })
+		expect(sent).toHaveLength(1)
+		const { options } = sent[0]
+		expect(options).toMatchObject({
+			typedInput: prompt,
+			permissionMode: 'prompt',
+			refusalFallback: 'off',
+			onlyTools: ['computer_use', 'computer_task'],
+		})
+		plan.following[0].x = 0
+		expect(options.livePoint?.('account')).toEqual({ ...livePoint, following: [next] })
+		expect(() => options.livePoint?.('different')).toThrow()
+		expect(JSON.stringify(sent[0])).not.toMatch(/-201\.25|131072|following|expiresAt|connection/)
+		await expect(choose(prompt, [next])).rejects.toThrow(/expired/)
+		await expect(select()).rejects.toThrow(/expired/)
+		clock.mockReturnValue(livePoint.expiresAt)
+		expect(() => options.livePoint?.('account')).toThrow()
+		await fixture.prompt(sessionId)
+		expect(sent).toHaveLength(2)
+		expect(sent[1].options).not.toHaveProperty('livePoint')
+	} finally {
+		await close()
+	}
+})
+
+it('does not replay an admitted sequence even when the first attempt failed after dispatch', async () => {
+	const { runtime, sent, sessionId, host, select, livePoint, close } = await selectionFixture(
+		async () => {
+			throw new Error('Interrupted after dispatch')
+		},
+	)
+	const attempt = {
+		prompt: 'Click "Bold" in "TextEdit".\nClick "Italic" in "TextEdit".',
+		livePoint: { ...livePoint, following: [{ x: 201, y: 800 }] },
+	}
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open')
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		await expect(select(attempt)).rejects.toThrow()
+		expect(sent).toHaveLength(1)
+		await expect(select(attempt)).rejects.toThrow(/expired/)
+		expect(sent).toHaveLength(1)
+	} finally {
+		await close()
+	}
+})
+
+it('checks every coordinate and the line count up to the six-click limit', async () => {
+	const { runtime, sent, sessionId, host, select, livePoint, close } = await selectionFixture()
+	const labels = ['Bold', 'Italic', 'Underline', 'Outline', 'Shadow', 'Center', 'Justify']
+	const choose = (count: number, duplicate = false) => {
+		const following = labels.slice(1, count).map((_, i) => ({ x: i, y: 100 }))
+		if (duplicate) following[following.length - 1] = following[0]
+		return select({
+			prompt: labels
+				.slice(0, count)
+				.map((label) => `Click "${label}" in "TextEdit".`)
+				.join('\n'),
+			livePoint: { ...livePoint, following },
+		})
+	}
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open')
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		await expect(choose(7)).rejects.toThrow(/selection/)
+		await expect(choose(6, true)).rejects.toThrow(/selection/)
+		expect(sent).toHaveLength(0)
+		await expect(choose(6)).resolves.toEqual({ stopReason: 'end_turn' })
+		expect(sent).toHaveLength(1)
+		expect(sent[0].options.livePoint?.('account')?.following).toEqual(
+			Array.from({ length: 5 }, (_, i) => ({ x: i, y: 100 })),
+		)
+	} finally {
+		await close()
 	}
 })
 

@@ -10965,7 +10965,14 @@ export class Operator {
 							sessionId: session.runtimeSessionId,
 							screenId: point.screenId,
 							prompt,
-							livePoint: { x: point.x, y: point.y, expiresAt: point.expiresAt },
+							livePoint: {
+								x: point.x,
+								y: point.y,
+								expiresAt: point.expiresAt,
+								...(point.following
+									? { following: point.following.map(({ x, y }) => ({ x, y })) }
+									: {}),
+							},
 						}
 					: {
 							sessionId: session.runtimeSessionId,

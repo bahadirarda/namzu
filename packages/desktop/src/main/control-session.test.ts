@@ -3,6 +3,7 @@ import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { ControlSession } from './control-session.js'
+import { LiveScreenSession } from './live-screen-session.js'
 
 function fixture() {
 	const host = {
@@ -31,6 +32,85 @@ const done = {
 	update: { kind: 'turn_ended', stopReason: 'end_turn', result: ' 3973 ' },
 } as const satisfies DesktopEvent
 const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
+const reported = {
+	...done,
+	update: { ...done.update, turnId: 'abc', panelReport: 'window', panelEffect: 'opened' },
+} as const satisfies DesktopEvent
+
+describe('releasing a live follow-up', () => {
+	it.each(['receipt first', 'idle first'])(
+		'requires both events exactly once (%s)',
+		async (order) => {
+			const { task, host } = fixture()
+			const expired = vi.fn()
+			const live = new LiveScreenSession({
+				current: () => true,
+				sameTarget: () => true,
+				reviewing: () => false,
+				busy: () => task.state.running,
+				run: (text, point) => task.send(text, point),
+				halt: () => task.stop(),
+				expired,
+			})
+			host.finished.mockImplementation((outcome) => live.settled(outcome))
+			const point = { x: 1, y: 2, screenId: 's', expiresAt: Date.now() + 4000, current: () => true }
+			expect(live.submit('Click "Bold".')).toBe(true)
+			await Promise.resolve()
+			task.observe({ ...idle, running: true })
+			expect(live.submit('Click "Italic".', false, point)).toBe(true)
+			if (order === 'receipt first') {
+				task.observe(reported)
+				task.observe({ ...idle, sessionId: 'other' })
+				task.observe({ ...idle, running: true })
+				expect(task.state.result).toBe('3973')
+				expect(host.settled).toHaveBeenCalledExactlyOnceWith('3973')
+			} else task.observe(idle)
+			await Promise.resolve()
+			expect(host.finished).not.toHaveBeenCalled()
+			expect(host.send).toHaveBeenCalledTimes(1)
+			task.observe(order === 'receipt first' ? idle : reported)
+			task.observe(reported)
+			task.observe(idle)
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith('reported')
+			expect(host.send).toHaveBeenCalledTimes(1)
+			await Promise.resolve()
+			expect(host.send).toHaveBeenCalledTimes(2)
+			expect(host.send).toHaveBeenLastCalledWith('own', 'Click "Italic".', point)
+			expect(expired).not.toHaveBeenCalled()
+			// An earlier receipt cannot release the new turn.
+			task.observe(reported)
+			expect(task.state.running).toBe(true)
+			expect(host.finished).toHaveBeenCalledTimes(1)
+		},
+	)
+
+	it.each(['stop', 'closed', 'removed', 'error', 'queued'])(
+		'drops a reported effect before handoff on %s',
+		async (reason) => {
+			const { task, host } = fixture()
+			await task.send('click')
+			task.observe(reported)
+			await expect(task.send('already')).rejects.toThrow(/already running/)
+			if (reason === 'stop') task.stop()
+			if (reason === 'closed') task.close()
+			if (reason === 'removed')
+				task.observe({
+					kind: 'conversation-removed',
+					sessionId: 'own',
+					projectId: 'project',
+					archived: false,
+				})
+			if (reason === 'error') task.observe({ ...idle, error: 'Disconnected' })
+			if (reason === 'queued') task.observe({ ...idle, queued: ['Other work'] })
+			task.observe(idle)
+			task.observe(reported)
+			expect(host.finished).not.toHaveBeenCalledWith('reported')
+			if (reason === 'closed') expect(host.finished).not.toHaveBeenCalled()
+			else expect(host.finished).toHaveBeenCalledExactlyOnceWith('failed')
+			expect(host.send).toHaveBeenCalledTimes(1)
+		},
+	)
+})
 
 describe('floating computer task', () => {
 	it('does not invite a second click when an interrupted live press may already have landed', async () => {
@@ -72,16 +152,60 @@ describe('floating computer task', () => {
 		expect(host.finished).not.toHaveBeenCalled()
 		task.observe(event)
 		task.observe(event)
+		expect(host.finished).not.toHaveBeenCalled()
+		task.observe(idle)
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('reported')
 		await task.send('again')
 		task.observe({ ...event, update: { ...event.update, turnId: 'next', panelEffect: undefined } })
 		expect(host.finished).toHaveBeenLastCalledWith('unverified')
 	})
+	it('requires a matching completed window turn to report a live switch turning off', async () => {
+		const { host, task } = fixture()
+		const event = {
+			...done,
+			update: {
+				...done.update,
+				turnId: 'toggle',
+				result: 'Control turned off.',
+				panelReport: 'window',
+				panelToggleOff: true,
+			},
+		} as const
+		await task.send('Click "Wrap".')
+		task.observe({ ...event, sessionId: 'other' })
+		expect(host.finished).not.toHaveBeenCalled()
+		task.observe(event)
+		task.observe(idle)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('reported')
+		await task.send('again')
+		task.observe({
+			...event,
+			update: { ...event.update, turnId: 'next', panelToggleOff: undefined },
+		})
+		expect(host.finished).toHaveBeenLastCalledWith('unverified')
+		await task.send('again')
+		task.observe({
+			...event,
+			update: { ...event.update, turnId: 'launch', panelReport: 'app' },
+		})
+		expect(host.finished).toHaveBeenLastCalledWith('unverified')
+		await task.send('again')
+		task.observe({
+			...event,
+			update: { ...event.update, turnId: 'cancelled', stopReason: 'cancelled' },
+		})
+		expect(host.finished).toHaveBeenLastCalledWith('failed')
+	})
+
 	it('distinguishes an explicit cancellation from losing the host while stopping', async () => {
 		const { host, task } = fixture()
 		await task.send('click')
 		task.stop()
 		task.observe({ ...done, update: { ...done.update, turnId: 'abc', stopReason: 'cancelled' } })
+		task.observe({ ...idle, sessionId: 'other' })
+		expect(host.finished).not.toHaveBeenCalled()
+		task.observe(idle)
+		task.observe(idle)
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('cancelled')
 		await task.send('second')
 		task.stop()

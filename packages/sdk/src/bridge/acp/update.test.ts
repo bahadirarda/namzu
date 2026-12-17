@@ -371,6 +371,37 @@ describe('what this protocol has a word for', () => {
 		},
 	)
 
+	it('only forwards explicit off evidence for its completed, unambiguous window turn', () => {
+		const event = {
+			type: 'turn_completed',
+			sessionId: SID,
+			turnId: TID,
+			stopReason: 'end_turn',
+			result: 'Control turned off.',
+			panelReport: 'window',
+			panelToggleOff: true,
+		} as SessionEvent
+		expect(toAcpSessionUpdate(event, presenter)).toMatchObject({
+			kind: 'turn_ended',
+			panelReport: 'window',
+			panelToggleOff: true,
+		})
+		for (const patch of [
+			{ stopReason: 'cancelled' },
+			{ turnId: undefined },
+			{ panelReport: undefined },
+			{ panelReport: 'app' },
+			{ panelEffect: 'selected' },
+			{ panelToggleOff: false },
+			{ panelToggleOff: undefined },
+			{ panelToggleOff: 'true' },
+		]) {
+			expect(
+				toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter),
+			).not.toHaveProperty('panelToggleOff')
+		}
+	})
+
 	it('maps a failed turn to a turn boundary of error', () => {
 		expect(
 			toAcpSessionUpdate(

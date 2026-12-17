@@ -343,6 +343,81 @@ describe('typed screen requests', () => {
 	})
 })
 
+describe('negotiated screen detail', () => {
+	it.each([true, false])(
+		'uses one sender and only host-approved requests (screen only %s)',
+		async (screenOnly) => {
+			vi.useFakeTimers()
+			const selected = Object.assign(screenTrack(), {
+				getSettings: () => ({ width: 2720, height: 766 }),
+			})
+			const { peer, channel, video, mic, track, options } = setup(screenWith(selected), screenOnly)
+			Object.assign(video.sender, { track: selected })
+			let scale = 1
+			video.sender.getParameters.mockImplementation(() => ({
+				transactionId: 'test',
+				encodings: [{ scaleResolutionDownBy: scale }],
+			}))
+			video.sender.setParameters.mockImplementation(async (parameters) => {
+				scale = (parameters as RTCRtpSendParameters).encodings[0].scaleResolutionDownBy ?? 1
+			})
+			video.sender.getStats.mockResolvedValue(picture({ frameWidth: 2720, frameHeight: 766 }))
+			await peer.start()
+			const ntp = () => Date.now() + 2_208_988_800_000
+			const message = (event: unknown) => channel.onmessage?.({ data: JSON.stringify(event) })
+			const request = (commandId: string) => ({ sessionId: 'peer', commandId, captureNtp: ntp() })
+			peer.inspect(request('before-handshake'))
+			await vi.advanceTimersByTimeAsync(1)
+			expect(scale).toBe(1)
+			message({ type: 'session.created', session: { id: 'peer', computer: { inspect: true } } })
+			message({ type: 'computer.inspect.started', input_video_capture_ntp_ms: ntp() })
+			expect(scale).toBe(1)
+			peer.inspect({ ...request('other'), sessionId: 'old-peer' })
+			expect(channel.send).not.toHaveBeenCalled()
+			const first = request('first')
+			peer.inspect(first)
+			peer.inspect(first)
+			expect(channel.send).toHaveBeenCalledOnce()
+			expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+				type: 'computer.command.results',
+				event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+				results: [{ command_id: 'first', status: 'skipped', code: 'no_more_detail' }],
+			})
+			await vi.advanceTimersByTimeAsync(1)
+			expect(scale).toBe(1)
+			expect(video.sender.getStats).toHaveBeenCalledTimes(screenOnly ? 0 : 1)
+			// Full detail is retained unless the sender itself negotiates a smaller frame.
+			scale = 2
+			message({ type: 'computer.inspect.started', input_video_capture_ntp_ms: ntp() })
+			expect(scale).toBe(2)
+			peer.inspect(request('new'))
+			await vi.advanceTimersByTimeAsync(1)
+			expect(scale).toBe(1)
+			peer.inspect(request('overlap'))
+			expect(channel.send).toHaveBeenCalledTimes(2)
+			const skipped = JSON.parse(channel.send.mock.calls[1][0])
+			expect(skipped.results).toEqual([
+				{ command_id: 'overlap', status: 'skipped', code: 'inspection_pending' },
+			])
+			expect(skipped.event_id).not.toBe(JSON.parse(channel.send.mock.calls[0][0]).event_id)
+			message({ type: 'computer.input.nack' })
+			await vi.advanceTimersByTimeAsync(1)
+			expect(scale).toBe(2)
+			peer.inspect(request('second'))
+			await vi.advanceTimersByTimeAsync(1)
+			expect(scale).toBe(1)
+			peer.close()
+			expect(vi.getTimerCount()).toBe(0)
+			expect(selected.stop).toHaveBeenCalledOnce()
+			expect(mic).toHaveBeenCalledTimes(screenOnly ? 0 : 1)
+			expect(track.stop).toHaveBeenCalledTimes(screenOnly ? 0 : 1)
+			expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+			expect(channel.send).toHaveBeenCalledTimes(2)
+			expect(options.failed).not.toHaveBeenCalled()
+		},
+	)
+})
+
 describe('microphone readiness on a shared display', () => {
 	it('sends a real display before listening, accepting the first frame on a static desktop', async () => {
 		vi.useFakeTimers()

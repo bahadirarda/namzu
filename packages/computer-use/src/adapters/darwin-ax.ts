@@ -163,12 +163,13 @@ function pressableAt(nodes: readonly MacNode[], x: number, y: number): MacNode |
 	return undefined
 }
 
-function statesOf(node: MacNode): string[] {
+function statesOf(node: MacNode, live: boolean): string[] {
 	const states: string[] = []
 	if (!node.enabled) states.push('disabled')
 	if (node.focused) states.push('focused')
 	if (node.selected) states.push('selected')
 	if (node.toggle === 'on') states.push('checked')
+	else if (live && node.toggle === 'off') states.push('unchecked')
 	else if (node.toggle === 'mixed') states.push('mixed')
 	if (node.expand === 'expanded' || node.expand === 'collapsed') states.push(node.expand)
 	return states
@@ -763,7 +764,7 @@ export class MacAxSurface {
 				node.index !== 0
 			)
 				return kids
-			const states = statesOf(node)
+			const states = statesOf(node, this.options.verifyPointerOwner === true)
 			const r = node.bounds
 			const bounds: Rect | undefined =
 				r.width > 0 && r.height > 0 && !node.offscreen

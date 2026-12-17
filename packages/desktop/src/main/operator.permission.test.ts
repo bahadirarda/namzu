@@ -247,11 +247,33 @@ it('sends a scoped center only to the live computer extension and never reuses i
 		0,
 	)
 	expect(rpc.mock.calls.some(([m]) => m === 'session/prompt')).toBe(false)
+	const pair = 'Click "Bold".\nClick "Italic".'
+	const second = { x: -20, y: 139 }
+	const paired = done()
+	rpc.mockResolvedValueOnce({ stopReason: 'end_turn' })
+	await owner.send(
+		control.id,
+		pair,
+		{ permissionMode: 'prompt' },
+		{ ...point, following: [second] },
+	)
+	await paired
+	second.y = 0
+	expect(rpc).toHaveBeenCalledWith(
+		'namzu/computer/live-select',
+		{
+			sessionId: control.id,
+			screenId: 'remote',
+			prompt: pair,
+			livePoint: { x: -64, y: 132, expiresAt: point.expiresAt, following: [{ x: -20, y: 139 }] },
+		},
+		0,
+	)
 	const next = done()
 	rpc.mockResolvedValueOnce({ stopReason: 'end_turn' })
 	await owner.send(control.id, 'Open Notes.')
 	await next
-	expect(rpc.mock.calls.filter(([m]) => m === 'namzu/computer/live-select')).toHaveLength(1)
+	expect(rpc.mock.calls.filter(([m]) => m === 'namzu/computer/live-select')).toHaveLength(2)
 	const ordinary = rpc.mock.calls.find(([m]) => m === 'session/prompt')?.[1]
 	expect(ordinary).toMatchObject({ prompt: 'Open Notes.' })
 	expect(ordinary).not.toHaveProperty('livePoint')

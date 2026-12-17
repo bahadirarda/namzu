@@ -50,6 +50,136 @@ function fixture() {
 }
 
 describe('screen voice data channel', () => {
+	it.each([true, false])('rejects extra fields on detail commands (streaming=%s)', (streaming) => {
+		const { events, result, failed } = fixture()
+		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		const updates = streaming ? [begin('extra', 'computer.inspect')] : []
+		events.receive(batch(1, ...updates, ready('Click', 'extra', 'computer.inspect')))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(result).not.toHaveBeenCalled()
+	})
+	it('only requests more detail for fresh frames of a negotiated, uninterrupted session', () => {
+		const inspect = vi.fn()
+		const result = vi.fn()
+		const failed = vi.fn()
+		const open = (enabled: unknown) => {
+			const events = new ScreenVoiceEvents({
+				id: created.session.id,
+				inspect,
+				result,
+				failed,
+				interrupted: vi.fn(),
+			})
+			events.receive({
+				type: created.type,
+				session: { ...created.session, computer: { inspect: enabled } },
+			})
+			return events
+		}
+		const stamp = Date.now() + 2_208_988_800_000
+		let index = 0
+		const detail = (input_video_capture_ntp_ms: unknown) =>
+			batch(++index, {
+				op: 'ready',
+				command_id: `detail-${index}`,
+				command: { type: 'computer.inspect' },
+				input_video_capture_ntp_ms,
+			})
+		for (const option of [false, 'true', undefined]) {
+			index = 0
+			open(option).receive(detail(stamp))
+		}
+		expect(inspect).not.toHaveBeenCalled()
+		index = 0
+		const events = open(true)
+		expect(inspect).not.toHaveBeenCalled()
+		events.receive({ type: 'computer.inspect.started', input_video_capture_ntp_ms: stamp })
+		for (const t of [undefined, Number.NaN, stamp + 60000, stamp - 5000, stamp - 0.5])
+			events.receive(detail(t))
+		events.receive(detail(stamp - 100))
+		events.receive(detail(stamp - 100))
+		events.receive(detail(stamp - 101))
+		events.receive({ type: 'computer.input.nack' })
+		events.receive(detail(stamp - 1))
+		events.receive({ type: 'computer.safety.started' })
+		events.receive(detail(Date.now() + 2_208_988_800_000))
+		events.close()
+		events.receive(detail(Date.now() + 2_208_988_800_000))
+		expect(inspect).toHaveBeenCalledExactlyOnceWith({
+			sessionId: created.session.id,
+			commandId: 'detail-6',
+			captureNtp: stamp - 100,
+		})
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
+	it('waits for the matching detail command and a newer picture before accepting a selection', () => {
+		const inspect = vi.fn()
+		const result = vi.fn()
+		const failed = vi.fn()
+		const invalidate = vi.fn()
+		const unrecognized = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			inspect,
+			result,
+			failed,
+			invalidate,
+			unrecognized,
+		})
+		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		const stamp = Date.now() + 2_208_988_800_000 - 120
+		const start = (id: string) => ({
+			...begin(id, 'computer.inspect'),
+			input_video_capture_ntp_ms: stamp,
+		})
+		const end = (command_id: string, input_video_capture_ntp_ms = stamp) => ({
+			op: 'ready',
+			command_id,
+			input_video_capture_ntp_ms,
+			command: { type: 'computer.inspect' },
+		})
+		events.receive(batch(1, start('old'), end('old', stamp - 1)))
+		events.receive(batch(2, start('zoom')))
+		expect(inspect).not.toHaveBeenCalled()
+		events.receive(batch(3, end('zoom')))
+		expect(inspect).toHaveBeenCalledExactlyOnceWith({
+			sessionId: created.session.id,
+			commandId: 'zoom',
+			captureNtp: stamp,
+		})
+		expect(invalidate).not.toHaveBeenCalled()
+		events.receive(located(4, stamp))
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).toHaveBeenCalledOnce()
+		events.receive(located(5, stamp + 1))
+		expect(result).toHaveBeenCalledOnce()
+		events.receive(batch(6, end('zoom', stamp + 2)))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+	it('does not dispatch a click or boost quality when a detail command shares a batch with a task', () => {
+		const inspect = vi.fn()
+		const result = vi.fn()
+		const failed = vi.fn()
+		const events = new ScreenVoiceEvents({ id: created.session.id, inspect, result, failed })
+		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		events.receive(
+			batch(
+				1,
+				{
+					op: 'ready',
+					command_id: 'detail',
+					command: { type: 'computer.inspect' },
+					input_video_capture_ntp_ms: Date.now() + 2_208_988_800_000,
+				},
+				begin(),
+				ready(),
+			),
+		)
+		expect(result).not.toHaveBeenCalled()
+		expect(inspect).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
 	const located = (seq: number, first: unknown, last: unknown = first) => {
 		const id = `select-${seq}`
 		const body = JSON.stringify({ kind: 'select', text: 'Overview', at: '510,242' })

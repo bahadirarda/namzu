@@ -1,3 +1,5 @@
+import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import { ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
 interface PlanVoiceOptions {
@@ -49,22 +51,6 @@ function pictureUnavailable(): Error {
 	return new Error('Could not verify screen sharing. Try again.')
 }
 
-function sentPicture(report: RTCStatsReport): boolean {
-	for (const entry of report.values()) {
-		const stats: RTCOutboundRtpStreamStats = entry
-		if (
-			stats.type === 'outbound-rtp' &&
-			stats.kind === 'video' &&
-			stats.active !== false &&
-			(stats.framesSent ?? 0) > 0 &&
-			(stats.frameWidth ?? 0) > 0 &&
-			(stats.frameHeight ?? 0) > 0
-		)
-			return true
-	}
-	return false
-}
-
 /** One voice session with optional selected-display video. Only signaling crosses the host bridge. */
 export class PlanVoicePeer {
 	private connection?: RTCPeerConnection
@@ -72,6 +58,8 @@ export class PlanVoicePeer {
 	private capture?: MediaStream
 	private screen: MediaStream | undefined
 	private readonly screenOnly: boolean
+	private detail?: ScreenVideoDetail
+	private screenSession?: string
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
@@ -102,6 +90,10 @@ export class PlanVoicePeer {
 			if (this.closed) throw new DOMException('Voice input stopped.', 'AbortError')
 			if (videoTrack) this.requireScreenReady(videoTrack, this.capture?.getAudioTracks()[0])
 			this.ready = true
+			if (videoTrack) {
+				videoTrack.onmute = () => this.detail?.interrupt()
+				this.detail?.start()
+			}
 		} catch (error) {
 			this.close()
 			throw error
@@ -168,6 +160,13 @@ export class PlanVoicePeer {
 		})
 		if (this.closed || !local) return
 		const { pc, audio, video, channel, opened, sdp } = local
+		if (video && videoTrack) {
+			this.detail = new ScreenVideoDetail(
+				video.sender,
+				videoTrack,
+				() => !this.closed && channel.readyState === 'open' && !this.screenUnavailable(pc),
+			)
+		}
 		const answer = await this.options.signal(sdp)
 		if (this.closed) return
 		try {
@@ -301,7 +300,7 @@ export class PlanVoicePeer {
 			}
 			if (this.closed) return
 			this.requireScreenReady(video, mic)
-			if (sentPicture(report)) return
+			if (sentVideoEdge(report)) return
 			await new Promise<void>((resolve) => {
 				const resume = () => {
 					clearTimeout(timer)
@@ -330,6 +329,34 @@ export class PlanVoicePeer {
 			} catch {
 				// The existing video sender is still usable.
 			}
+		}
+	}
+
+	/** Only the original peer can answer this inspect request. A change in
+	 * encoder settings does not prove that a particular frame was received. */
+	inspect(request: ScreenInspection): void {
+		if (
+			!this.screenSession ||
+			request.sessionId !== this.screenSession ||
+			!this.detail ||
+			this.closed ||
+			this.channel?.readyState !== 'open'
+		)
+			return
+		this.detail.inspect(null)
+		const code = this.detail.inspect(request.captureNtp)
+		if (!code) return
+		try {
+			this.channel.send(
+				JSON.stringify({
+					type: 'computer.command.results',
+					event_id: crypto.randomUUID(),
+					results: [{ command_id: request.commandId, status: 'skipped', code }],
+				}),
+			)
+		} catch {
+			// No retries on another channel or on a later session.
+			this.lost()
 		}
 	}
 
@@ -364,6 +391,7 @@ export class PlanVoicePeer {
 			return
 		}
 		if (connection === 'disconnected' || ice === 'disconnected') {
+			this.detail?.interrupt()
 			// The host cannot safely complete an older partial command across an outage.
 			if (this.screenCommandPending) {
 				this.lost()
@@ -421,6 +449,22 @@ export class PlanVoicePeer {
 					this.lost()
 					return
 				}
+				if (
+					event.type === 'session.created' &&
+					'session' in event &&
+					event.session &&
+					typeof event.session === 'object' &&
+					'id' in event.session &&
+					typeof event.session.id === 'string' &&
+					event.session.id
+				)
+					this.screenSession = event.session.id
+				if (
+					event.type === 'computer.command.cancelled' ||
+					event.type === 'computer.input.nack' ||
+					event.type === 'computer.safety.started'
+				)
+					this.detail?.interrupt()
 				if (event.type === 'computer.command.cancelled') {
 					this.screenCommandPending = false
 				} else if (event.type === 'computer.commands') {
@@ -471,6 +515,8 @@ export class PlanVoicePeer {
 	private stop(error?: Error, reason?: 'no-transcript'): void {
 		if (this.closed) return
 		this.closed = true
+		this.detail?.close()
+		this.detail = undefined
 		clearTimeout(this.pictureDeadline)
 		this.cancelPictureWait?.()
 		clearTimeout(this.responseTimer)

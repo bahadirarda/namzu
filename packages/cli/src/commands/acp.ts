@@ -3236,16 +3236,19 @@ export function createCliAcpRuntime(
 				request.attachments?.length ||
 				request.pasted?.length ||
 				typeof prompt !== 'string' ||
-				!/^Click "[^"\r\n]+"(?: in "[^"\r\n]+")?\.$/u.test(prompt) ||
-				!liveSelectionPrompt(prompt) ||
+				!liveSelectionPrompt(prompt, true) ||
+				!prompt.split('\n').every((line) => panelTools(line).includes('computer_task')) ||
 				!panelTools(prompt).includes('computer_task') ||
 				!point ||
 				typeof point !== 'object' ||
 				Array.isArray(point) ||
-				Object.keys(point).length !== 3
+				Object.keys(point).length !== ('following' in point ? 4 : 3)
 			)
 				throw new Error('Invalid live screen selection.')
-			const { x, y, expiresAt } = point as Record<string, unknown>
+			const { x, y, expiresAt, following: rest } = point as Record<string, unknown>
+			const count = prompt.split('\n').length
+			if (count === 1 ? 'following' in point : !Array.isArray(rest) || rest.length !== count - 1)
+				throw new Error('Invalid live screen selection.')
 			const now = Date.now()
 			if (
 				typeof x !== 'number' ||
@@ -3260,6 +3263,26 @@ export function createCliAcpRuntime(
 				expiresAt <= screen.lastExpiry
 			)
 				throw new Error('Invalid or expired live screen selection.')
+			// Copy and validate the entire plan before admitting the first action.
+			const following: { x: number; y: number }[] = []
+			const seen = new Set([`${x},${y}`])
+			if (Array.isArray(rest)) {
+				for (const p of rest) {
+					if (
+						!p ||
+						typeof p !== 'object' ||
+						Array.isArray(p) ||
+						Object.keys(p).length !== 2 ||
+						!Number.isFinite(p.x) ||
+						!Number.isFinite(p.y) ||
+						Math.max(Math.abs(p.x), Math.abs(p.y)) > 131072 ||
+						seen.has(`${p.x},${p.y}`)
+					)
+						throw new Error('Invalid live screen selection.')
+					seen.add(`${p.x},${p.y}`)
+					following.push({ x: p.x, y: p.y })
+				}
+			}
 			// Consume before admission to the turn so even a failed attempt cannot be replayed.
 			screen.lastExpiry = expiresAt
 			const signal = AbortSignal.any([
@@ -3276,7 +3299,7 @@ export function createCliAcpRuntime(
 					Date.now() >= expiresAt
 				)
 					throw new Error('This screen selection is no longer available.')
-				return { x, y, expiresAt }
+				return { x, y, expiresAt, ...(following.length ? { following } : {}) }
 			})
 		},
 		async computerScreenVoice(sessionId, sdp, question) {
@@ -3327,13 +3350,21 @@ export function createCliAcpRuntime(
 					return
 				const result = await Promise.race([
 					question === undefined
-						? signalScreenSession(credential, sdp, controller.signal, screenVoiceInstructions)
+						? signalScreenSession(
+								credential,
+								sdp,
+								controller.signal,
+								screenVoiceInstructions,
+								undefined,
+								{ inspect: true },
+							)
 						: signalScreenSession(
 								credential,
 								sdp,
 								controller.signal,
 								screenQuestionInstructions,
 								question,
+								{ inspect: true },
 							),
 					stopped,
 				])

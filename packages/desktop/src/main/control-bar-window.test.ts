@@ -253,7 +253,12 @@ describe('screen and microphone on a private panel', () => {
 				selected: true,
 				clear: vi.fn(),
 				taskContext: vi.fn(() => '42:current'),
-				controlPoint: vi.fn((): { x: number; y: number } | undefined => ({ x: 1500, y: 800 })),
+				controlPoint: vi.fn(
+					(_at: { x: number; y: number }): { x: number; y: number } | undefined => ({
+						x: 1500,
+						y: 800,
+					}),
+				),
 			},
 			session,
 			dictation: new DictationGate(),
@@ -304,6 +309,84 @@ describe('screen and microphone on a private panel', () => {
 			display: panel.display,
 		}
 	}
+	it.each(['screen-question', 'screen-voice'])(
+		'keeps detail requests on the same selected display during %s',
+		async (op) => {
+			const { call, wire, questionEvent, event, display, send } = setup(true)
+			const typed = op === 'screen-question'
+			const receive = typed ? questionEvent : wire
+			expect(await call(`${op}-start`, 'offer', ...(typed ? [screenQuestion] : []))).toEqual({
+				value: 'answer',
+			})
+			receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+			const stamp = Date.now() + 2_208_988_800_000 - 20
+			const inspect = (seq: number) =>
+				receive({
+					type: 'computer.commands',
+					batch_seq: seq,
+					updates: [
+						{
+							op: 'ready',
+							command_id: `detail-${seq}`,
+							input_video_capture_ntp_ms: stamp + seq,
+							command: { type: 'computer.inspect' },
+						},
+					],
+				})
+			inspect(1)
+			display.taskContext.mockReturnValue('43:other')
+			inspect(2)
+			expect(
+				event.sender.send.mock.calls.filter(
+					([channel]) => channel === 'control-bar:screen-inspect',
+				),
+			).toEqual([
+				[
+					'control-bar:screen-inspect',
+					{ sessionId: 'private', commandId: 'detail-1', captureNtp: stamp + 1 },
+				],
+			])
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
+	it.each([true, false])(
+		'keeps one review decision for a verified set of display points (direct=%s)',
+		async (direct) => {
+			const { start, wire, send, display, call } = setup(direct)
+			await start()
+			display.controlPoint.mockImplementation(({ x, y }) => ({ x: x * 2, y: y * 2 }))
+			wire(
+				batch({
+					kind: 'sequence',
+					steps: [
+						{ text: 'Bold', at: '17,28' },
+						{ text: 'Italic', at: '39,28' },
+					],
+				}),
+				1,
+			)
+			if (!direct) {
+				const { value } = (await call('state')) as {
+					value: { approval: { id: string; detail: string } }
+				}
+				expect(value.approval.detail).toBe('Click "Bold".\nClick "Italic".')
+				expect(send).not.toHaveBeenCalled()
+				await call('answer', value.approval.id, 'allow')
+				await call('answer', value.approval.id, 'allow')
+			}
+			await vi.advanceTimersByTimeAsync(0)
+			expect(send).toHaveBeenCalledExactlyOnceWith(
+				'reserved',
+				'Click "Bold".\nClick "Italic".',
+				expect.objectContaining({
+					x: 34,
+					y: 56,
+					following: [{ x: 78, y: 56 }],
+					screenId: 'private',
+				}),
+			)
+		},
+	)
 	describe('typed screen questions', () => {
 		it.each([
 			{ kind: 'reply', text: 'Sağ üstte iki düğme görüyorum.' },
@@ -334,6 +417,8 @@ describe('screen and microphone on a private panel', () => {
 		it.each([
 			{ kind: 'task', text: 'Open Calculator.' },
 			{ kind: 'point', text: '300,600' },
+			{ kind: 'mark', shape: 'clear' },
+			{ kind: 'mark', shape: 'box', at: '500,500', to: '700,700' },
 			{ kind: 'select', text: 'Save' },
 			{ kind: 'reply', text: 'I clicked Save.' },
 			{ kind: 'reply', text: 'https://example.com/' },

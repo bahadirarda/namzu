@@ -76,12 +76,14 @@ export async function signalScreenSession(
 	signal: AbortSignal,
 	context: string,
 	brief?: string,
+	options?: { inspect: true },
 ) {
 	signal.throwIfAborted()
 	if (credential.baseURL || !sdp.trim() || sdp.length > MAX_ANSWER_BYTES) invalid()
 	const session = {
 		type: 'skydive',
 		computer: {
+			...(options?.inspect ? { inspect: true } : {}),
 			platform:
 				process.platform === 'darwin'
 					? 'macos'

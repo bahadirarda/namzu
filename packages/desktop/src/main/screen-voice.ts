@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
+import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
+import type { ControlMark } from './control-ink.js'
 import {
 	type DisplayPoint,
 	type LiveScreenPoint,
@@ -16,6 +18,7 @@ import {
 import type { LiveIntent } from './voice-intent.js'
 
 interface Output {
+	inspect?(request: ScreenInspection): void
 	available(): boolean
 	refresh(): void
 	failed(reason: ScreenVoiceFailure): void
@@ -29,6 +32,7 @@ interface Output {
 	locate?(at: DisplayPoint, expiresAt: number): LiveScreenPoint | undefined
 	interrupt?(): void
 	point?(x: number, y: number): boolean
+	mark?(mark: ControlMark | 'clear'): boolean
 	completed(answer: string): void
 }
 
@@ -55,6 +59,7 @@ export class ScreenVoice {
 			id,
 			connected: () => clearTimeout(this.timer),
 			issue: (code) => this.host.issue?.(code),
+			inspect: (request) => this.host.inspect?.(request),
 			failed: (reason) => this.fail(reason),
 			interrupted: () => {
 				this.consumeTurn()
@@ -122,6 +127,24 @@ export class ScreenVoice {
 			const now = Date.now()
 			const expires = Math.min(now + remaining, (value.capturedAt ?? 0) + selectionLifetimeMs)
 			if (expires > now) point = this.host.locate?.(value.at, expires)
+			if (point && value.following) {
+				const first = point
+				const rest: LiveScreenPoint[] = []
+				for (const at of value.following) {
+					const next = this.host.locate?.(at, expires)
+					if (!next || next.screenId !== first.screenId || next.expiresAt !== first.expiresAt) {
+						point = undefined
+						break
+					}
+					rest.push(next)
+				}
+				if (point)
+					point = {
+						...first,
+						following: rest.map(({ x, y }) => ({ x, y })),
+						current: () => first.current() && rest.every((p) => p.current()),
+					}
+			}
 			// A failed placement must not turn into an unscoped desktop search.
 			if (!point || !selectionCurrent(point)) {
 				this.host.issue?.('screenTaskBlocked')
@@ -158,8 +181,13 @@ export class ScreenVoice {
 			this.host.refresh()
 			return
 		}
-		if (value.kind === 'point') {
-			if ((this.host.direct && !fresh) || !this.host.point?.(value.x, value.y))
+		if (value.kind === 'point' || value.kind === 'mark') {
+			const shown =
+				(!this.host.direct || fresh) &&
+				(value.kind === 'point'
+					? this.host.point?.(value.x, value.y)
+					: this.host.mark?.(value.mark))
+			if (!shown)
 				this.view = { running: false, error: 'I couldn’t locate that on the shared screen.' }
 			this.host.refresh()
 			return

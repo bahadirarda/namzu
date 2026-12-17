@@ -3,7 +3,7 @@ import { chooseScreenOperator, computerDecisionConfig } from '../../computer-use
 import { PROVIDER_REGISTRY } from '../../providers/registry.js'
 import { maybeCreateDecisionModel } from '../model.js'
 import { exchangeDataChannel } from '../realtime-peer.js'
-import { ScreenTaskDeclined, classifyScreenTask } from '../realtime-screen.js'
+import { ScreenTaskDeclined, classifyScreenTask, signalScreenSession } from '../realtime-screen.js'
 import { createSubscriptionRoute } from '../subscription.js'
 
 vi.mock('../realtime-peer.js', () => ({ exchangeDataChannel: vi.fn() }))
@@ -46,6 +46,33 @@ afterEach(() => {
 	vi.useRealTimers()
 })
 
+it.each([undefined, 'What is visible?'])(
+	'signals inspect only for an explicitly enabled screen session (brief=%s)',
+	async (brief) => {
+		const post = vi.fn(async (_url: string, _init: RequestInit) =>
+			Response.json(answer, { status: 201 }),
+		)
+		vi.stubGlobal('fetch', post)
+		const signal = new AbortController().signal
+		for (const options of [{ inspect: true } as const, undefined]) {
+			await expect(
+				signalScreenSession(credential(), 'offer', signal, 'Computer controls', brief, options),
+			).resolves.toEqual({ id: 'session1', sdp: 'answer' })
+			const body = JSON.parse(String(post.mock.calls.at(-1)?.[1].body))
+			expect(body.transport).toEqual({ type: 'webrtc', dcid: 0, sdp: 'offer' })
+			expect(body.session.input).toEqual(
+				brief
+					? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: brief }] }]
+					: [],
+			)
+			if (options) expect(body.session.computer).toHaveProperty('inspect', true)
+			else expect(body.session.computer).not.toHaveProperty('inspect')
+		}
+		expect(post).toHaveBeenCalledTimes(2)
+		expect(peer).not.toHaveBeenCalled()
+	},
+)
+
 describe('the isolated screen sizing session', () => {
 	it('sends one offer with a bounded brief, takes only text from the matching session and keeps auth in Node', async () => {
 		const post = mockExchange([
@@ -69,6 +96,7 @@ describe('the isolated screen sizing session', () => {
 		)
 		const raw = String(post.mock.calls[0]?.[1].body)
 		expect(raw).not.toContain(credential().accessToken)
+		expect(JSON.parse(raw).session.computer).not.toHaveProperty('inspect')
 		expect(JSON.parse(raw)).toMatchObject({
 			session: {
 				type: 'skydive',

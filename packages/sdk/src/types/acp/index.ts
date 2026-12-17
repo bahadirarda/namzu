@@ -402,6 +402,8 @@ export type AcpSessionUpdate =
 			readonly panelReport?: 'app' | 'window'
 			/** A live control's observed effect. Absent for unverified actions and app launches. */
 			readonly panelEffect?: 'selected' | 'opened'
+			/** Explicit live on-to-off transition, never inferred from an absent check mark. */
+			readonly panelToggleOff?: true
 			readonly stopReason: AcpStopReason
 			readonly error?: string
 			readonly turnId?: string

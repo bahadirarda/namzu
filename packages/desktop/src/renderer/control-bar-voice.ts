@@ -283,6 +283,12 @@ export class ControlBarVoiceController {
 						once: true,
 						signal: run.screenEvents.signal,
 					})
+					const unsubscribe = this.api.onScreenInspect?.((detailRequest) => {
+						if (this.current === run && canShare() && !document.hidden)
+							run.peer?.inspect(detailRequest)
+					})
+					if (unsubscribe)
+						run.screenEvents.signal.addEventListener('abort', () => unsubscribe(), { once: true })
 					this.callbacks.onScreenShare?.(true)
 				}
 				if (this.current !== run) return

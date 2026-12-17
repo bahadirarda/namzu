@@ -1,3 +1,10 @@
+/** A detail request checked by the host, bound to the originating media peer. */
+export interface ScreenInspection {
+	readonly sessionId: string
+	readonly commandId: string
+	readonly captureNtp: number
+}
+
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
 	screenAccess?(): Promise<{ appName: string; granted: boolean }>
@@ -5,6 +12,7 @@ export interface ControlBarVoiceApi {
 	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceEvent?(data: unknown, microphoneTurn?: number): void
+	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>
 	screenQuestionEvent?(data: unknown): void
 	onScreenQuestionEnded?(listener: (success: boolean) => void): () => void

@@ -33,6 +33,8 @@ const activitySteps = {
 export class ControlSession {
 	readonly answers = new PanelRecall()
 	private awaitingTurn = false
+	private hostIdle = false
+	private continuation?: 'reported' | 'cancelled'
 	private selection?: 'pending' | 'pointing' | 'uncertain'
 	private lastTurn?: string
 	private current: ControlBarState = { running: false }
@@ -57,6 +59,18 @@ export class ControlSession {
 		this.host.paint(next)
 	}
 
+	// The streamed turn_ended can precede the operator releasing its turn.
+	// Paint the answer immediately. A follow-up or correction needs both a
+	// terminal receipt and an idle host before it can be admitted.
+	private finish(outcome: TaskOutcome) {
+		if (!this.hostIdle && (outcome === 'reported' || outcome === 'cancelled')) {
+			this.continuation = outcome
+			return
+		}
+		this.continuation = undefined
+		this.host.finished?.(outcome)
+	}
+
 	// Overlap the private session handshake with speech. A partial transcript never
 	// leaves the preview, calls a model or grants access to a desktop window.
 	prepare() {
@@ -70,7 +84,7 @@ export class ControlSession {
 
 	/** Borrow the reservation without consuming it or adding a conversation turn. */
 	async preparedId(): Promise<string | undefined> {
-		if (this.closed || this.state.running) return
+		if (this.closed || this.state.running || this.continuation) return
 		if (this.session) return this.session
 		this.prepare()
 		const pending = this.reserved
@@ -86,7 +100,7 @@ export class ControlSession {
 
 	/** Resolve a local answer without starting a model or computer task. */
 	async showReply(resolve: () => Promise<string>, remember = true): Promise<void> {
-		if (this.closed || this.state.running)
+		if (this.closed || this.state.running || this.continuation)
 			throw new ExpectedHostAnswer('A computer task is already running.')
 		const epoch = ++this.epoch
 		this.phase = 'local'
@@ -99,13 +113,14 @@ export class ControlSession {
 	}
 
 	async send(input: unknown, point?: LiveScreenPoint): Promise<void> {
-		if (this.closed || this.state.running)
+		if (this.closed || this.state.running || this.continuation)
 			throw new ExpectedHostAnswer('A computer task is already running.')
 		if (typeof input !== 'string' || !input.trim() || input.length > 4000)
 			throw new ExpectedHostAnswer('Enter a task of up to 4,000 characters.')
 		const epoch = ++this.epoch
 		this.phase = 'host'
 		this.awaitingTurn = true
+		this.hostIdle = false
 		this.selection = point ? 'pending' : undefined
 		this.paint({ running: true })
 		try {
@@ -142,14 +157,25 @@ export class ControlSession {
 		if (event.kind === 'conversation-removed' && event.sessionId === id) {
 			this.session = undefined
 			this.awaitingTurn = false
-			this.host.finished?.('failed')
 			if (this.phase !== 'local')
 				this.paint({ running: false, error: 'The computer session has ended.' })
+			this.finish('failed')
 			return
 		}
 		// The private session is reused. A late permission or answer must not
 		// revive a stopped turn or overwrite a local reply.
 		if (this.phase === 'local') return
+		if (this.continuation) {
+			if (event.kind !== 'state' || event.sessionId !== id) return
+			if (event.error || event.queued.length) {
+				if (event.error) this.paint({ ...this.current, error: event.error })
+				this.finish('failed')
+			} else if (!event.running) {
+				this.hostIdle = true
+				this.finish(this.continuation)
+			}
+			return
+		}
 		if (this.phase === 'stopping') {
 			if (
 				this.current.running &&
@@ -163,7 +189,7 @@ export class ControlSession {
 				if (terminal?.turnId && this.lastTurn === terminal.turnId) return
 				if (terminal?.turnId) this.lastTurn = terminal.turnId
 				this.paint({ running: false, error: this.current.error })
-				this.host.finished?.(
+				this.finish(
 					terminal?.stopReason === 'cancelled' && !terminal.error ? 'cancelled' : 'failed',
 				)
 			}
@@ -220,6 +246,7 @@ export class ControlSession {
 		} else if (event.kind === 'state') {
 			// A generic late "try again" from the host could undo a toggle.
 			if (this.selection === 'uncertain') return
+			this.hostIdle = !event.running && !event.queued.length
 			this.paint({
 				running: event.running,
 				...(event.running
@@ -229,7 +256,10 @@ export class ControlSession {
 							error: event.error || this.current.error,
 						}),
 			})
-			if (!event.running && this.current.error) this.host.finished?.('failed')
+			if (!event.running && this.awaitingTurn && (this.current.error || event.queued.length)) {
+				this.awaitingTurn = false
+				this.finish('failed')
+			}
 		} else if (event.kind === 'update' && event.update.kind === 'turn_ended') {
 			const { turnId, stopReason, result, error, panelReport } = event.update
 			if (!this.awaitingTurn || (turnId && turnId === this.lastTurn)) return
@@ -264,11 +294,13 @@ export class ControlSession {
 			this.answers.add(answer)
 			this.host.settled?.(answer)
 			this.paint({ running: false, result: answer })
-			this.host.finished?.(
+			this.finish(
 				local &&
 					panelReport === 'window' &&
 					answer &&
-					(event.update.panelEffect === 'selected' || event.update.panelEffect === 'opened')
+					(event.update.panelEffect === 'selected' ||
+						event.update.panelEffect === 'opened' ||
+						(event.update.panelEffect === undefined && event.update.panelToggleOff === true))
 					? 'reported'
 					: 'unverified',
 			)
@@ -290,6 +322,7 @@ export class ControlSession {
 	}
 
 	stop(reason = 'Task stopped.') {
+		if (!this.closed && this.continuation) return this.finish('failed')
 		if (this.closed || !this.current.running || this.phase === 'stopping') return
 		const epoch = ++this.epoch
 		this.awaitingTurn = false
@@ -310,6 +343,7 @@ export class ControlSession {
 	close() {
 		if (this.closed) return
 		this.closed = true
+		this.continuation = undefined
 		this.answers.clear()
 		this.discardPreparation()
 		this.epoch++

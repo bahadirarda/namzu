@@ -888,6 +888,8 @@ type CoreSessionEvent =
 			panelReport?: 'app' | 'window'
 			/** Positive postcondition verified by the live control handler for this window turn. */
 			panelEffect?: 'selected' | 'opened'
+			/** The live handler observed the same toggle change from on to off. */
+			panelToggleOff?: true
 			budget?: SessionTokenBudgetSummary
 			sessionId: SessionId
 			turnId: TurnId

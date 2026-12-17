@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { LiveScreenPoint } from './live-screen-point.js'
 import { ScreenVoice } from './screen-voice.js'
 
 const session = 'screen-session'
@@ -34,6 +35,78 @@ beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('screen voice presentation', () => {
+	it.each(['ready', 'different screen', 'not located', 'expired'] as const)(
+		'locates every step on the same current display before the first click (%s)',
+		(scenario) => {
+			const dispatch = vi.fn((_task: string, _point?: LiveScreenPoint) => true)
+			let secondValid = true
+			const now = Date.now()
+			const voice = new ScreenVoice({
+				direct: true,
+				dispatch,
+				refresh: vi.fn(),
+				available: () => true,
+				completed: vi.fn(),
+				failed: vi.fn(),
+				locate: ({ x, y }, expiresAt) => {
+					if (x === 50 && scenario === 'not located') return
+					return {
+						x: x + 1010,
+						y: y - 120,
+						expiresAt,
+						current: () => x !== 50 || secondValid,
+						screenId: x === 50 && scenario === 'different screen' ? 'other' : session,
+					}
+				},
+			})
+			voice.attach(session)
+			voice.receive(created)
+			const text = JSON.stringify({
+				kind: 'sequence',
+				steps: [
+					{ text: 'New', at: '30,40' },
+					{ text: 'More', at: '50,60' },
+				],
+			})
+			const send = (seq: number) => {
+				const base = {
+					command_id: `c${seq}`,
+					input_video_capture_ntp_ms: now + 2_208_988_800_000 - 200 + seq,
+				}
+				voice.receive(
+					{
+						type: 'computer.commands',
+						batch_seq: seq,
+						updates: [
+							{ ...base, op: 'begin', command_type: 'computer.text' },
+							{ ...base, op: 'ready', command: { type: 'computer.text', text } },
+						],
+					},
+					1,
+				)
+			}
+			if (scenario === 'expired') vi.advanceTimersByTime(5000)
+			send(1)
+			if (scenario === 'ready') {
+				expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+					'Click "New".\nClick "More".',
+					expect.objectContaining({
+						screenId: session,
+						expiresAt: now + 4801,
+						x: 1040,
+						y: -80,
+						following: [{ x: 1060, y: -60 }],
+					}),
+				)
+				const [, selection] = dispatch.mock.calls[0]
+				secondValid = false
+				expect(selection?.current()).toBe(false)
+				send(2)
+				expect(dispatch).toHaveBeenCalledTimes(1)
+			} else expect(dispatch).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
 	it('closes terminally on a handshake timeout and ignores a late connection and reply', () => {
 		const { voice, host, complete } = fixture(false)
 		expect(voice.signaled).toBe(true)
@@ -216,6 +289,7 @@ describe('ongoing live work', () => {
 			steer: vi.fn(() => true),
 			dispatch: vi.fn(() => true),
 			point: vi.fn(() => true),
+			mark: vi.fn(() => true),
 			interrupt: vi.fn(),
 			refresh: vi.fn(),
 			failed: vi.fn(),
@@ -239,6 +313,36 @@ describe('ongoing live work', () => {
 		}
 		return { host, voice, push, begin, ready, receive }
 	}
+	it('keeps a voiced mark on one fresh picture, never invoking a tool', () => {
+		const { host, receive, begin, ready, push } = harness()
+		const mark = { kind: 'mark', shape: 'arrow', at: '100,800', to: '330,271', color: 'cyan' }
+		const send = (id: string, turn: number, age = 0) => {
+			const input_video_capture_ntp_ms = Date.now() + 2_208_988_800_000 - age
+			receive(
+				turn,
+				{ ...begin(id), input_video_capture_ntp_ms },
+				{ ...ready(id, mark), input_video_capture_ntp_ms },
+			)
+		}
+		send('old', 1, 6000)
+		expect(host.mark).not.toHaveBeenCalled()
+		send('draw', 2, 30)
+		send('same', 2, 20)
+		send('replay', 3, 30)
+		expect(host.mark).toHaveBeenCalledExactlyOnceWith({
+			kind: 'arrow',
+			x: 100,
+			y: 800,
+			x2: 330,
+			y2: 271,
+			color: 'cyan',
+		})
+		push(4, { kind: 'mark', shape: 'clear' })
+		expect(host.mark).toHaveBeenLastCalledWith('clear')
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.steer).not.toHaveBeenCalled()
+		expect(host.completed).not.toHaveBeenCalled()
+	})
 	it('points without dispatching and binds a spoken label to an optional application', () => {
 		const { host, push } = harness()
 		push(1, { kind: 'point', text: '0,1000' })

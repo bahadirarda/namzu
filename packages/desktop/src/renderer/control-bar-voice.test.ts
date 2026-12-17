@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
@@ -49,6 +50,7 @@ function setup(continuous = false) {
 		screenVoicePrepare: vi.fn(async () => {}),
 		screenVoiceStart: vi.fn(async (_offer: string) => 'screen answer'),
 		screenVoiceEvent: vi.fn(),
+		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
 		onPlanProgress: vi.fn((_listener: (final?: boolean | 'handled') => void) => vi.fn()),
 		voiceStart: vi.fn(async () => {}),
 		voiceAudio: vi.fn(async (_samples: Float32Array) => {}),
@@ -299,6 +301,24 @@ afterEach(() => {
 })
 
 describe('automatic display sharing', () => {
+	it('routes approved inspections only to the active shared peer and unsubscribes on cancel', async () => {
+		vi.stubGlobal('document', { hidden: false })
+		displayCapture()
+		vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
+		const inspect = vi.spyOn(PlanVoicePeer.prototype, 'inspect')
+		const { voice, api } = setup(true)
+		await voice.toggle(true, 'auto', false)
+		expect(api.onScreenInspect).not.toHaveBeenCalled()
+		voice.cancel()
+		await voice.toggle(true, 'auto', true)
+		const notify = api.onScreenInspect.mock.calls[0]?.[0]
+		const request = { sessionId: 'peer', commandId: 'inspect-1', captureNtp: 21 }
+		notify?.(request)
+		voice.cancel()
+		notify?.({ ...request, commandId: 'late' })
+		expect(inspect.mock.calls).toEqual([[request]])
+		expect(api.onScreenInspect.mock.results[0]?.value).toHaveBeenCalledOnce()
+	})
 	it('requests a low-rate, audio-free display after arming access and waits before starting voice', async () => {
 		const { track, stream, getDisplayMedia } = displayCapture()
 		const selected = deferred<MediaStream>()

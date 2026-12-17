@@ -1,4 +1,6 @@
 import { panelTools } from '@namzu/sdk'
+import type { ControlMark } from './control-ink.js'
+import { parseLiveMark } from './live-mark.js'
 import type { DisplayPoint } from './live-screen-point.js'
 
 /** A voice intent is data. The host decides what the current session permits. */
@@ -10,10 +12,28 @@ export type VoiceIntent =
 /** The live session can steer an existing run. Ordinary dictation cannot. */
 export type LiveIntent =
 	| Exclude<VoiceIntent, { kind: 'task' }>
-	| { kind: 'task'; task: string; at?: DisplayPoint; capturedAt?: number }
+	| {
+			kind: 'task'
+			task: string
+			at?: DisplayPoint
+			following?: readonly DisplayPoint[]
+			capturedAt?: number
+	  }
 	| { kind: 'stop' }
 	| { kind: 'correct'; task: string }
 	| { kind: 'point'; x: number; y: number }
+	| { kind: 'mark'; mark: ControlMark | 'clear' }
+
+/** The live peer already sees the screen. A description or a request for
+ * better detail must never turn into a second, executable operator turn. */
+function liveTask(text: unknown) {
+	const intent = parseVoiceIntent(JSON.stringify({ kind: 'task', text }))
+	if (intent?.kind !== 'task') return
+	// English is the internal action format regardless of the spoken language.
+	// "Use" alone can describe an observation. Require a separate action.
+	const action = intent.task.replace(/\b(?:use|using)\b/giu, ' ')
+	if (panelTools(action).includes('computer_task')) return intent
+}
 
 export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	if (typeof raw !== 'string' || raw.length > 4096) return
@@ -22,6 +42,35 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		message = JSON.parse(raw)
 	} catch {
 		return
+	}
+	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'mark') {
+		const mark = parseLiveMark(message)
+		return mark ? { kind: 'mark', mark } : undefined
+	}
+	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'sequence') {
+		if (Object.keys(message).length !== 2 || !('steps' in message) || !Array.isArray(message.steps))
+			return
+		if (message.steps.length < 2 || message.steps.length > 6) return
+		const labels = new Set<string>()
+		const lines: string[] = []
+		const points: DisplayPoint[] = []
+		for (const step of message.steps) {
+			if (!step || typeof step !== 'object' || Array.isArray(step) || 'kind' in step) return
+			const next = parseLiveIntent(JSON.stringify({ ...step, kind: 'select' }))
+			if (next?.kind !== 'task' || !next.at) return
+			if (typeof step.text !== 'string') return
+			const label = step.text
+				.normalize('NFC')
+				.toLowerCase()
+				.replace(/\u0307/gu, '')
+			if (labels.has(label)) return
+			labels.add(label)
+			const { x, y } = next.at
+			if (points.some((p) => p.x === x && p.y === y)) return
+			points.push(next.at)
+			lines.push(next.task)
+		}
+		return { kind: 'task', task: lines.join('\n'), at: points[0], following: points.slice(1) }
 	}
 	if (
 		!message ||
@@ -50,8 +99,9 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		if (x > 1000 || y > 1000) return
 		return { kind, x, y }
 	}
+	if (kind === 'task') return liveTask(text)
 	if (kind === 'correct') {
-		const intent = parseVoiceIntent(JSON.stringify({ kind: 'task', text }))
+		const intent = liveTask(text)
 		return intent?.kind === 'task' ? { kind: 'correct', task: intent.task } : undefined
 	}
 	if (kind !== 'select') return parseVoiceIntent(raw)

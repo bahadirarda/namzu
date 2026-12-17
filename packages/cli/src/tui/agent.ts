@@ -1339,6 +1339,7 @@ export interface SendOptions {
 		readonly x: number
 		readonly y: number
 		readonly expiresAt: number
+		readonly following?: readonly { readonly x: number; readonly y: number }[]
 	}
 	/** Host-owned durable peer input; the SDK records and acknowledges it at safe boundaries. */
 	readonly durableInbound?: import('@namzu/sdk').DurableInboundSource
@@ -9365,7 +9366,7 @@ export async function createAgentSession(
 								!computerUseLive.ready() ||
 								!computerUseTool ||
 								!computerToolsOffered(turnOnlyTools) ||
-								!liveSelectionPrompt(lastPromptText(messages)))
+								!liveSelectionPrompt(lastPromptText(messages), true))
 						)
 							throw new Error('Live screen selection is unavailable.')
 						// A single, unambiguous application launch needs no view of the screen.
@@ -10165,6 +10166,11 @@ export async function createAgentSession(
 												panelReport: report,
 												...(report === 'window' && panelEvidence?.panelEffect
 													? { panelEffect: panelEvidence.panelEffect }
+													: {}),
+												...(report === 'window' &&
+												panelEvidence?.panelToggleOff === true &&
+												panelEvidence.panelEffect === undefined
+													? { panelToggleOff: true as const }
 													: {}),
 											}
 										panelTurn.complete(

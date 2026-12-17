@@ -313,6 +313,53 @@ it('pairs explicit reads with the originating call, exposing scoped refs and omi
 	expect(actions).toEqual([])
 })
 
+it.each([true, false])(
+	'exposes an explicit unchecked row only in the live control tree (live=%s)',
+	async (live) => {
+		const onControlTree = vi.fn()
+		const { host } = makeUiHost({
+			snapshot: () => ({
+				windowId: '42',
+				app: 'Editor',
+				root: {
+					ref: '',
+					role: 'AXWindow',
+					name: 'Draft',
+					children: [['checked'], ['unchecked'], ['mixed'], undefined, ['unchecked', 'mixed']].map(
+						(states, index) => ({
+							ref: `h${index}`,
+							role: 'AXCheckBox',
+							name: `Setting ${index}`,
+							states,
+						}),
+					),
+				},
+			}),
+		})
+		const tool = createComputerUseTool(host, {
+			onControlTree,
+			requireFocusedWindow: live,
+			allowVisibleControlPress: live,
+		})
+		await tool.execute(
+			tool.inputSchema.parse({
+				type: 'ui_snapshot',
+				window_id: '42',
+				full: true,
+			}),
+			{ ...context(), toolUseId: 'toggle' },
+		)
+		const rows = onControlTree.mock.calls[0]?.[0].rows as { checked?: boolean }[] | undefined
+		expect(rows?.slice(1).map((row) => row.checked)).toEqual([
+			true,
+			live ? false : undefined,
+			undefined,
+			undefined,
+			undefined,
+		])
+	},
+)
+
 it('reports query completeness only for an untruncated text search without other filters', async () => {
 	const onControlTree = vi.fn()
 	const { host } = makeUiHost({

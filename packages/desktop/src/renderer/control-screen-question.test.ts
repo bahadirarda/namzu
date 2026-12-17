@@ -1,10 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import { SCREEN_CAPTURE } from './control-bar-voice.js'
 import { ScreenQuestionController } from './control-screen-question.js'
+import { PlanVoicePeer } from './plan-voice-peer.js'
 
 function setup() {
 	vi.useFakeTimers()
@@ -44,6 +46,7 @@ function setup() {
 		screenVoicePrepare: vi.fn(async () => {}),
 		screenQuestionStart: vi.fn(async () => 'answer'),
 		screenQuestionEvent: vi.fn(),
+		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
 		onScreenQuestionEnded: vi.fn((_cb: (success: boolean) => void) => unsubscribe),
 		screenVoiceStart: vi.fn(),
 		screenVoiceEvent: vi.fn(),
@@ -70,8 +73,24 @@ function setup() {
 }
 
 afterEach(() => {
+	vi.restoreAllMocks()
 	vi.useRealTimers()
 	vi.unstubAllGlobals()
+})
+
+it('forwards inspection only to the active screen question and drops late approvals', async () => {
+	const { controller, api, devices } = setup()
+	const inspect = vi.spyOn(PlanVoicePeer.prototype, 'inspect')
+	await controller.ask('question')
+	const notify = api.onScreenInspect.mock.calls[0]?.[0]
+	const request = { sessionId: 'peer', commandId: 'inspect-1', captureNtp: 31 }
+	notify?.(request)
+	api.onScreenQuestionEnded.mock.calls[0]?.[0](true)
+	notify?.({ ...request, commandId: 'late' })
+	expect(inspect.mock.calls).toEqual([[request]])
+	expect(api.onScreenInspect.mock.results[0]?.value).toHaveBeenCalledOnce()
+	expect(devices.getDisplayMedia).toHaveBeenCalledOnce()
+	expect(devices.getUserMedia).not.toHaveBeenCalled()
 })
 
 it('uses a single constrained display and the question bridge only, until the host replies', async () => {

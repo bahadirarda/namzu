@@ -1,4 +1,5 @@
-import { selectionCapture } from './live-screen-point.js'
+import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import { recentScreenCapture, selectionCapture } from './live-screen-point.js'
 import { type LiveIntent, parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
 
 const MAX_EVENT_LENGTH = 65_536
@@ -6,6 +7,7 @@ const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
 const MAX_COMMANDS = 1024
 const COMMAND_TYPE = 'computer.text'
+const INSPECT_TYPE = 'computer.inspect'
 // Accept only the framing of these commands. Their body never reaches a tool.
 const inertTypes = new Set(['computer.click', 'computer.move', 'computer.task.activate'])
 
@@ -65,6 +67,7 @@ interface ScreenVoiceEventsOptions {
 	readonly unrecognized?: () => void
 	readonly invalidate?: () => void
 	readonly connected?: () => void
+	readonly inspect?: (request: ScreenInspection) => void
 }
 
 interface ActiveCommand {
@@ -77,6 +80,7 @@ interface ActiveCommand {
 }
 
 interface CommandBatch {
+	inspect?: { id: string; capture: unknown }
 	began: boolean
 	completed: number
 	inert: boolean
@@ -92,6 +96,7 @@ export class ScreenVoiceEvents {
 	private readonly seen = new Set<string>()
 	private active?: ActiveCommand
 	private pictureFloor = 0
+	private inspectAvailable = false
 	private reviewing = false
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
@@ -116,10 +121,14 @@ export class ScreenVoiceEvents {
 				return this.fail('handshake')
 			}
 			this.phase = 'ready'
+			const computer = event.session.computer
+			this.inspectAvailable = record(computer) && computer.inspect === true
 			this.options.connected?.()
 			return
 		}
 		if (event.type === 'session.created') return this.protocol('screenReplay')
+		// A notification about a picture is neither a request nor an action receipt.
+		if (event.type === 'computer.inspect.started') return
 		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled') {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			if (this.reviewing || !this.options.interrupted) return this.fail('interrupted')
@@ -177,6 +186,27 @@ export class ScreenVoiceEvents {
 			this.options.interrupted?.()
 			return
 		}
+		// Only a standalone ready request can affect the current sender. It
+		// cannot consume a local utterance or authorize a neighboring command.
+		if (
+			batch.inspect &&
+			batch.completed === 1 &&
+			!this.active &&
+			!batch.unrecognized &&
+			!batch.inert
+		) {
+			const ntp = batch.inspect.capture
+			if (this.reviewing || !this.inspectAvailable || typeof ntp !== 'number') return
+			const captured = recentScreenCapture(ntp, this.pictureFloor)
+			if (captured === undefined) return
+			this.pictureFloor = captured
+			this.options.inspect?.({
+				sessionId: this.options.id,
+				commandId: batch.inspect.id,
+				captureNtp: ntp,
+			})
+			return
+		}
 		// A task must stand alone, including when a neighboring command crosses
 		// the batch boundary. Never dispatch it before checking the whole batch.
 		const mixedTask =
@@ -213,6 +243,21 @@ export class ScreenVoiceEvents {
 		)
 			return 'screenCommandId'
 		const id = update.command_id
+		// Non-streamed commands can arrive in a single ready update.
+		if (
+			update.op === 'ready' &&
+			!this.active &&
+			record(update.command) &&
+			update.command.type === INSPECT_TYPE
+		) {
+			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'
+			if (this.seen.has(id)) return 'screenReplay'
+			if (this.seen.size >= MAX_COMMANDS) return 'limit'
+			this.seen.add(id)
+			batch.completed++
+			batch.inspect = { id, capture: update.input_video_capture_ntp_ms }
+			return
+		}
 		// A display label can arrive atomically, with no begin/delta sequence.
 		// It is untrusted *display text* only. Ignore remote positioning and style.
 		// In particular, a label containing an intent must never submit a task.
@@ -245,7 +290,10 @@ export class ScreenVoiceEvents {
 			if (this.seen.has(id)) return 'screenReplay'
 			if (this.active) return 'screenCommandState'
 			const type = update.command_type
-			if (typeof type !== 'string' || (type !== COMMAND_TYPE && !inertTypes.has(type)))
+			if (
+				typeof type !== 'string' ||
+				(type !== COMMAND_TYPE && type !== INSPECT_TYPE && !inertTypes.has(type))
+			)
 				return 'screenCommandType'
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			this.seen.add(id)
@@ -257,8 +305,10 @@ export class ScreenVoiceEvents {
 				discard: this.reviewing,
 				beganAfterResult: batch.completed > 0,
 			}
-			batch.began = true
-			if (type !== COMMAND_TYPE) batch.inert = true
+			if (type !== INSPECT_TYPE) {
+				batch.began = true
+				if (type !== COMMAND_TYPE) batch.inert = true
+			}
 			return
 		}
 		if (update.op !== 'delta' && update.op !== 'ready' && update.op !== 'cancelled')
@@ -288,6 +338,13 @@ export class ScreenVoiceEvents {
 		if (update.command.type !== active.type) return 'screenCommandType'
 		this.active = undefined
 		batch.completed++
+		if (active.type === INSPECT_TYPE) {
+			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'
+			const capture = update.input_video_capture_ntp_ms
+			const same = active.captureNtp === undefined || active.captureNtp === capture
+			batch.inspect = { id, capture: !active.discard && same ? capture : undefined }
+			return
+		}
 		if (active.type !== COMMAND_TYPE) {
 			batch.inert = true
 			if (!active.discard) batch.unrecognized = true
@@ -299,7 +356,10 @@ export class ScreenVoiceEvents {
 		if (active.discard) return
 
 		const result = parseLiveIntent(update.command.text)
-		if (result?.kind === 'task' && result.at) {
+		if (
+			(result?.kind === 'task' && result.at) ||
+			(result?.kind === 'mark' && result.mark !== 'clear')
+		) {
 			const capturedAt = selectionCapture(
 				active.captureNtp,
 				update.input_video_capture_ntp_ms,
@@ -311,7 +371,7 @@ export class ScreenVoiceEvents {
 			}
 			// Claim this frame before publishing. Another ID must not reuse it.
 			this.pictureFloor = capturedAt
-			result.capturedAt = capturedAt
+			if (result.kind === 'task') result.capturedAt = capturedAt
 		}
 		if (
 			!result ||

@@ -966,6 +966,178 @@ describe('live bar targets', () => {
 			expect(await f.next()).toMatch(/Which control/)
 		},
 	)
+	describe('successive live clicks bound to the same observation', () => {
+		const first = 'Click "Bold" in "TextEdit".'
+		const second = 'Click "Italic" in "TextEdit".'
+		const sequence = [first, second].join('\n')
+		const unavailable = 'I couldn’t verify the requested controls.'
+		const incomplete = 'I verified 1 of 2 clicks. Check the remaining controls.'
+		const origin = { x: 100, y: 110 }
+		const nextPoint = { x: 275, y: 110 }
+		const expiresAt = 5000
+		const point = { ...origin, expiresAt, following: [nextPoint] }
+		const owner = { ...windowAt(1), app: 'TextEdit' }
+		const windows = [windowAt(), owner]
+		const bold = {
+			...item(1),
+			role: 'AXCheckBox',
+			name: 'Bold',
+			actions: ['invoke', 'toggle'],
+			checked: true,
+		}
+		const italic = {
+			...bold,
+			name: 'Italic',
+			ref: 'e38',
+			bounds: { ...bold.bounds, x: 250 },
+			checked: false,
+		}
+		type Fixture = ReturnType<typeof driver>
+		const begin = () => driver(sequence, { ...live, livePoint: point })
+		const snapshot = (name: string) => ({ ...read(1), query: name.toLowerCase() })
+		const report = (f: Fixture, row: typeof bold, checked: boolean | undefined) =>
+			f.tree({
+				...tree(1, [{ ...row, checked }]),
+				app: owner.app,
+				query: row.name.toLowerCase(),
+			})
+		function pending(f: Fixture) {
+			expect(f.evidence.panelToggleOff).toBeUndefined()
+			expect(f.evidence.panelEffect).toBeUndefined()
+			expect(f.evidence.settledResult).toBeUndefined()
+		}
+		async function stopped(f: Fixture, expected = unavailable) {
+			const result = await f.next()
+			expect(result).toBe(expected)
+			expect(f.evidence.settledResult).toBe(expected)
+			expect(f.evidence.panelToggleOff).toBeUndefined()
+			expect(f.evidence.panelEffect).toBeUndefined()
+			expect(await f.next()).toBe(result)
+		}
+		async function prepare(f: Fixture, row: typeof bold, refreshed = row) {
+			for (const control of [row, refreshed]) {
+				expect(await f.next()).toEqual(list)
+				pending(f)
+				f.windows(windows)
+				expect(await f.next()).toEqual(snapshot(row.name))
+				report(f, control, control.checked)
+			}
+		}
+		async function press(f: Fixture, row: typeof bold) {
+			await prepare(f, row)
+			expect(await f.next()).toEqual({ ...invoke, ref: row.ref })
+			pending(f)
+			expect(await f.next()).toEqual(list)
+			f.windows(windows)
+			expect(await f.next()).toEqual(snapshot(row.name))
+			pending(f)
+		}
+		beforeEach(() => {
+			vi.useFakeTimers({ toFake: ['Date'] })
+			vi.setSystemTime(1000)
+		})
+		afterEach(() => {
+			vi.useRealTimers()
+		})
+
+		it('observes both controls afresh, presses each once and reports only the last verified effect', async () => {
+			const f = begin()
+			await press(f, bold)
+			report(f, bold, false)
+			await press(f, italic)
+			report(f, italic, true)
+			const result = await f.next()
+			expect(result).toBe('Verified all 2 clicks.')
+			expect(f.evidence.settledResult).toBe(result)
+			expect(f.evidence.panelEffect).toBe('selected')
+			expect(f.evidence.panelToggleOff).toBeUndefined()
+			expect(await f.next()).toBe(result)
+		})
+		it.each(['first', 'second'])(
+			'requires confirmation of the %s press to settle successfully',
+			async (stage) => {
+				const f = begin()
+				await press(f, bold)
+				if (stage === 'first') report(f, bold, undefined)
+				else {
+					report(f, bold, false)
+					await press(f, italic)
+					report(f, italic, undefined)
+				}
+				await stopped(f, stage === 'first' ? unavailable : incomplete)
+			},
+		)
+		it('does not carry an earlier effect through an interruption before the second press', async () => {
+			const f = begin()
+			await press(f, bold)
+			report(f, bold, false)
+			expect(await f.next()).toEqual(list)
+			pending(f)
+			f.windows(windows)
+			await expect(f.next({ signal: AbortSignal.abort() })).rejects.toThrow()
+			await stopped(f, 'The action stopped.')
+		})
+		it('does not count a newly selected checkbox in a different document as the second effect', async () => {
+			const f = begin()
+			await press(f, bold)
+			report(f, bold, false)
+			await prepare(f, italic)
+			expect(await f.next()).toEqual({ ...invoke, ref: italic.ref })
+			expect(await f.next()).toEqual(list)
+			f.windows([windows[0], { ...owner, title: 'Different document' }])
+			await stopped(f, incomplete)
+		})
+		it.each(['between steps', 'at dispatch'])('rejects an expired follow-up %s', async (stage) => {
+			const f = begin()
+			await press(f, bold)
+			report(f, bold, false)
+			if (stage === 'at dispatch') await prepare(f, italic)
+			vi.setSystemTime(expiresAt)
+			await stopped(f, incomplete)
+		})
+		it('does not press a shifted second control even if its name and ref are unchanged', async () => {
+			const f = begin()
+			await press(f, bold)
+			report(f, bold, false)
+			await prepare(f, italic, { ...italic, bounds: { ...italic.bounds, x: 260 } })
+			await stopped(f, incomplete)
+		})
+		it.each(['covered', 'different owner', 'different window', 'different document'])(
+			'rejects a changed second target before reading its tree (%s)',
+			async (reason) => {
+				const f = begin()
+				await press(f, bold)
+				report(f, bold, false)
+				expect(await f.next()).toEqual(list)
+				pending(f)
+				f.windows([
+					reason === 'covered' ? { ...windowAt(), bounds: italic.bounds } : windows[0],
+					{
+						...owner,
+						...(reason === 'different owner' ? { pid: 99 } : {}),
+						...(reason === 'different window' ? { id: '945' } : {}),
+						...(reason === 'different document' ? { title: 'Elsewhere' } : {}),
+					},
+				])
+				await stopped(f, incomplete)
+			},
+		)
+		it('binds every point on the first read before allowing any press', async () => {
+			const f = begin()
+			expect(await f.next()).toEqual(list)
+			f.windows([{ ...windowAt(), bounds: italic.bounds }, owner])
+			await stopped(f)
+		})
+		it.each([
+			{ reason: 'missing point', text: sequence, following: undefined },
+			{ reason: 'extra point', text: first, following: [nextPoint] },
+			{ reason: 'duplicate label', text: [first, first].join('\n'), following: [nextPoint] },
+			{ reason: 'duplicate point', text: sequence, following: [origin] },
+			{ reason: 'invalid point', text: sequence, following: [{ ...nextPoint, y: Number.NaN }] },
+		])('refuses an unbound sequence before any tools ($reason)', async ({ text, following }) => {
+			await stopped(driver(text, { ...live, livePoint: { ...point, following } }))
+		})
+	})
 	describe('live selection verification after one invoke', () => {
 		const windows = [windowAt(), windowAt(1)]
 		const checkbox = { ...item(1), role: 'AXCheckBox', actions: ['invoke', 'toggle'] }
@@ -1001,7 +1173,68 @@ describe('live bar targets', () => {
 			await vi.advanceTimersByTimeAsync(120)
 			expect(await pending).toEqual(list)
 			expect(f.evidence.panelEffect).toBeUndefined()
+			expect(f.evidence.panelToggleOff).toBeUndefined()
 		}
+		it.each([
+			['AXCheckBox', 'first'],
+			['AXSwitch', 'first'],
+			['AXToggle', 'late'],
+			['AXCheckBox', 'late'],
+		])('reports an explicit %s on to off transition on the %s read only', async (role, when) => {
+			const row = { ...checkbox, role, checked: true }
+			const f = await pressedOnce(row)
+			if (when === 'late') {
+				f.tree(tree(1, [row]))
+				await waitForRead(f)
+				f.windows(windows)
+				expect(await f.next()).toEqual(read(1))
+			}
+			f.tree(tree(1, [{ ...row, checked: false }]))
+			expect(await f.next()).toBe('Control turned off.')
+			expect(f.evidence.panelToggleOff).toBe(true)
+			expect(f.evidence.panelEffect).toBeUndefined()
+			expect(await f.next()).toBe('Control turned off.')
+			createPanelActions(request, f.evidence, live)
+			expect(f.evidence.panelToggleOff).toBeUndefined()
+		})
+		it.each([
+			'unknown before',
+			'radio',
+			'selected',
+			'changed ref',
+			'late missing',
+			'late unchanged',
+			'late owner',
+			'late stale',
+		])('never records an unproven switch transition (%s)', async (reason) => {
+			const row = {
+				...checkbox,
+				role: reason === 'radio' ? 'AXRadioButton' : checkbox.role,
+				checked: reason === 'unknown before' ? undefined : true,
+			}
+			const f = await pressedOnce(row)
+			if (reason.startsWith('late')) {
+				f.tree(tree(1, [row]))
+				await waitForRead(f)
+				f.windows(reason === 'late owner' ? [windows[0], { ...windows[1], pid: 99 }] : windows)
+				if (reason !== 'late owner') expect(await f.next()).toEqual(read(1))
+			}
+			if (reason !== 'late owner')
+				f.tree({
+					...tree(1, [
+						{
+							...row,
+							ref: reason === 'changed ref' ? 'e99' : row.ref,
+							checked: reason === 'late missing' ? undefined : reason === 'late unchanged',
+							...(reason === 'selected' ? { selected: true } : {}),
+						},
+					]),
+					...(reason === 'late stale' ? { callId: 'prior' } : {}),
+				})
+			expect(await f.next()).toBe(unverified)
+			expect(f.evidence.panelToggleOff).toBeUndefined()
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
 		it('does not toggle over a change between the two pre-press reads', async () => {
 			const f = await ready(checkbox, { ...checkbox, checked: true })
 			expect(await f.next()).toMatch(/Which control/)
@@ -1076,6 +1309,7 @@ describe('live bar targets', () => {
 			f.tree(tree(1, [checkbox]))
 			expect(await f.next()).toBe(unverified)
 			expect(f.evidence.panelEffect).toBeUndefined()
+			expect(f.evidence.panelToggleOff).toBeUndefined()
 		})
 		it.each([{ failed: true }, { rejected: true }])(
 			'does not proceed after a failed tool receipt (%j)',

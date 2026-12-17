@@ -3389,7 +3389,16 @@ export function createComputerUseTool(
 							...(element.value !== undefined ? { value: element.value } : {}),
 							...(element.actions ? { actions: [...element.actions] } : {}),
 							...(element.states?.includes('disabled') ? { disabled: true } : {}),
-							...(element.states?.includes('checked') ? { checked: true } : {}),
+							// Only the live host distinguishes an explicit off state
+							// from an absent or indeterminate accessibility attribute.
+							...(element.states?.includes('checked')
+								? { checked: true }
+								: options.requireFocusedWindow &&
+										options.allowVisibleControlPress &&
+										element.states?.includes('unchecked') &&
+										!element.states.includes('mixed')
+									? { checked: false }
+									: {}),
 							...(element.states?.includes('selected') ? { selected: true } : {}),
 						})
 					// A closed macOS menu advertises its submenu as hidden on every

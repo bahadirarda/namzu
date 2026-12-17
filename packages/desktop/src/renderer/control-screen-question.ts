@@ -20,6 +20,7 @@ interface Question {
 	selecting?: MediaStream
 	peer?: PlanVoicePeer
 	unsubscribe?: () => void
+	unsubscribeInspect?: () => void
 }
 
 const retry = 'Couldn’t answer from your screen. Try again.'
@@ -42,6 +43,7 @@ export class ScreenQuestionController {
 		this.current = undefined
 		clearTimeout(run.timer)
 		run.unsubscribe?.()
+		run.unsubscribeInspect?.()
 		run.peer?.close()
 		for (const track of run.selecting?.getTracks() ?? []) track.stop()
 		if (cancelHost) void this.api.voiceCancel().catch(() => {})
@@ -122,6 +124,9 @@ export class ScreenQuestionController {
 				failed: () => this.finish(run, true, retry),
 			})
 			run.selecting = undefined
+			run.unsubscribeInspect = this.api.onScreenInspect?.((detailRequest) => {
+				if (this.active(run)) run.peer?.inspect(detailRequest)
+			})
 			await run.peer.start()
 			if (this.active(run)) this.callbacks.onPhase('sharing')
 		} catch (error) {

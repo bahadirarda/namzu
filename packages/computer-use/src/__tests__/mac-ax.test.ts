@@ -367,6 +367,35 @@ describe('the host speaking to the helper', () => {
 })
 
 describe('the adapter views of a tree', () => {
+	it.each([
+		[true, 'on', ['checked']],
+		[true, 'off', ['unchecked']],
+		[true, 'mixed', ['mixed']],
+		[true, undefined, undefined],
+		[false, 'off', undefined],
+	] as const)(
+		'preserves explicit off evidence only on live snapshots (live=%s, toggle=%s)',
+		async (live, toggle, states) => {
+			const { surface } = setup(
+				{
+					snapshot: () =>
+						simpleTree({
+							nodes: [
+								node(0, -1, 'AXWindow', 'Untitled'),
+								node(1, 0, 'AXCheckBox', 'Wrap', {
+									actions: ['invoke', 'toggle'],
+									toggle,
+								}),
+							],
+						}),
+				},
+				live,
+			)
+			const snap = await surface.uiSnapshot('501')
+			expect(snap.root.children?.[0]?.name).toBe('Wrap')
+			expect(snap.root.children?.[0]?.states).toEqual(states)
+		},
+	)
 	it.each([502, null])(
 		'rejects successful RPCs reporting another focused window (%s)',
 		async (focusedId) => {

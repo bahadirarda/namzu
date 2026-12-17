@@ -26,7 +26,7 @@ import {
 } from './control-capability.js'
 import { ControlDisplay } from './control-display.js'
 import { controlDrawing } from './control-drawing.js'
-import { ControlInk } from './control-ink.js'
+import { ControlInk, type ControlMark } from './control-ink.js'
 import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
 import { ControlScreenAccess } from './control-screen-access.js'
@@ -548,6 +548,10 @@ export class ControlBar {
 			if (!answer || !query.current()) throw new Error()
 			query.events = new ScreenVoiceEvents({
 				id: answer.id,
+				inspect: (detailRequest) => {
+					if (query.current())
+						p.window.webContents.send('control-bar:screen-inspect', detailRequest)
+				},
 				issue: this.options.screenIssue,
 				failed: () => query.finish(),
 				unrecognized: () => query.finish(),
@@ -618,8 +622,20 @@ export class ControlBar {
 		})
 		p.live = live
 		let screenId: string | undefined
+		const mark = (item: ControlMark | 'clear') => {
+			if (!visible() || !p.sharedTaskTarget?.current()) return false
+			const target = screen.getDisplayMatching(p.window.getBounds())
+			if (target.id !== display.id) return false
+			if (item === 'clear') this.ink.clear()
+			else this.ink.show(target, [item])
+			return true
+		}
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
+			inspect: (detailRequest) => {
+				if (visible() && p.shared === shared && p.sharedTaskTarget?.current())
+					p.window.webContents.send('control-bar:screen-inspect', detailRequest)
+			},
 			issue: this.options.screenIssue,
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
@@ -661,13 +677,8 @@ export class ControlBar {
 				this.clearPresentation(p)
 				this.ink.clear()
 			},
-			point: (x, y) => {
-				if (!visible() || !p.sharedTaskTarget?.current()) return false
-				const target = screen.getDisplayMatching(p.window.getBounds())
-				if (target.id !== display.id) return false
-				this.ink.show(target, [{ kind: 'circle', x, y, radius: 24, color: 'cyan' }])
-				return true
-			},
+			point: (x, y) => mark({ kind: 'circle', x, y, radius: 24, color: 'cyan' }),
+			mark,
 			failed: (reason) => {
 				if (p.shared !== shared) return
 				this.cancelVoice(p)

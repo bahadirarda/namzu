@@ -10,6 +10,8 @@ export interface PanelEvidence {
 	settledResult?: string
 	/** Present only for a verified live AX press from this turn. */
 	panelEffect?: 'selected' | 'opened'
+	/** Explicit on → off transition, never inferred from a missing state. */
+	panelToggleOff?: true
 	windowsCallId?: string
 	windows?: readonly {
 		bounds?: Box
@@ -197,8 +199,20 @@ function quotedClick(text: string): Extract<Request, { label: string }> | undefi
 }
 
 /** A point can only narrow the explicitly named live control. */
-export function liveSelectionPrompt(text: string): boolean {
-	return typeof text === 'string' && quotedClick(text) !== undefined
+export function liveSelectionPrompt(text: string, sequence = false): boolean {
+	if (typeof text !== 'string') return false
+	if (!sequence) return quotedClick(text) !== undefined
+	const lines = text.split('\n')
+	const labels = new Set<string>()
+	if (lines.length > 6) return false
+	for (const line of lines) {
+		const click = quotedClick(line)
+		if (!click || !/^Click "[^"\r\n]+"(?: in "[^"\r\n]+")?\.$/u.test(line)) return false
+		const label = normal(click.label)
+		if (labels.has(label)) return false
+		labels.add(label)
+	}
+	return true
 }
 
 // Recognize a complete instruction, never a fragment of a transcript or screen contents.
@@ -416,7 +430,8 @@ function isWindowInFront(
 	)
 }
 
-type LivePoint = { readonly x: number; readonly y: number; readonly expiresAt: number }
+type Center = { readonly x: number; readonly y: number }
+type LivePoint = Center & { readonly expiresAt: number; readonly following?: readonly Center[] }
 type PanelActionOptions = {
 	visiblePress?: boolean
 	liveTargets?: boolean
@@ -736,7 +751,11 @@ function* invokeVisible(
 	live: boolean,
 	scope?: string,
 	point?: LivePoint,
-): Generator<ActionInput, 'selected' | 'opened' | 'unverified' | undefined, PanelEvidence> {
+): Generator<
+	ActionInput,
+	'selected' | 'opened' | 'unchecked' | 'unverified' | undefined,
+	PanelEvidence
+> {
 	const candidates = visibleWindows(windows, exclude, live, point)
 	if (!candidates) return
 	const label = normal(query)
@@ -845,6 +864,15 @@ function* invokeVisible(
 			: 'unverified'
 	}
 	if (same.length === 1 && sameWindowIdentity(same[0], target)) {
+		// A new document can reuse the same checkbox, role, reference and
+		// geometry. Its state cannot verify a press in the old document.
+		if (
+			point &&
+			stateful &&
+			!/^(?:AX)?Tab$/iu.test(item.role) &&
+			!sameLiveTitle(same[0].title, target.title)
+		)
+			return 'unverified'
 		if (live && !tab && matchingWindowOpened(windows, after, target, label)) return 'opened'
 		const updated = rowsFor(yield readTarget, target, readTarget.query)
 		if (tab)
@@ -870,10 +898,21 @@ function* invokeVisible(
 			)
 				return row
 		}
-		const becameSelected = (row: Rows[number] | undefined) =>
-			(row?.checked === true && !before.checked) || (row?.selected === true && !before.selected)
+		const watchingOff =
+			live && before.checked === true && /^(?:AX)?(?:CheckBox|Switch|Toggle)$/iu.test(before.role)
+		const observedEffect = (
+			row: Rows[number] | undefined,
+		): 'unchecked' | 'selected' | undefined => {
+			if (!row) return
+			if (watchingOff)
+				return row.checked === false && row.selected === before.selected ? 'unchecked' : undefined
+			if ((row.checked === true && !before.checked) || (row.selected === true && !before.selected))
+				return 'selected'
+		}
 		const pressed = sameControl(updated, same[0], after)
-		if (becameSelected(pressed)) return 'selected'
+		const effect = observedEffect(pressed)
+		if (effect === 'unchecked') return sameWindows(after) ? effect : 'unverified'
+		if (effect) return effect
 		if (live && updated && matchingSurfaceOpened(refreshed, updated, same[0], after, label))
 			return 'opened'
 		// The invoke has already returned. Allow just one more observation of
@@ -881,8 +920,7 @@ function* invokeVisible(
 		if (
 			stateful &&
 			pressed &&
-			!before.checked &&
-			!before.selected &&
+			(watchingOff || (!before.checked && !before.selected)) &&
 			sameState(before, pressed) &&
 			sameWindows(after)
 		) {
@@ -891,7 +929,7 @@ function* invokeVisible(
 			const owner = settled[windows.indexOf(target)]
 			if (!exposed(before.bounds, owner, settled)) return 'unverified'
 			const rows = rowsFor(yield readTarget, owner, readTarget.query)
-			if (becameSelected(sameControl(rows, owner, settled))) return 'selected'
+			return observedEffect(sameControl(rows, owner, settled)) ?? 'unverified'
 		}
 	}
 	return 'unverified'
@@ -901,7 +939,7 @@ function* invokeVisible(
 function* actions(
 	request: Request | undefined,
 	options: PanelActionOptions,
-	receipt: Pick<PanelEvidence, 'panelEffect'>,
+	receipt: Pick<PanelEvidence, 'panelEffect' | 'panelToggleOff'>,
 ): Generator<ActionInput, string, PanelEvidence> {
 	if (!request || (options.livePoint && !freshPoint(options.livePoint)))
 		return 'I couldn’t verify a visible control at that point.'
@@ -931,6 +969,10 @@ function* actions(
 		)
 		if (options.liveTargets && (result === 'selected' || result === 'opened'))
 			receipt.panelEffect = result
+		if (options.liveTargets && result === 'unchecked') {
+			receipt.panelToggleOff = true
+			return tr ? 'Seçenek kapatıldı.' : 'Control turned off.'
+		}
 		if (result === 'selected') return tr ? 'Öğe seçildi.' : 'Control selected.'
 		if (result === 'opened') return tr ? 'İstenen görünüm açıldı.' : 'A matching view opened.'
 		return result === 'unverified' ? clickUnverified : unclear
@@ -1076,6 +1118,64 @@ function* actions(
 	return tr ? `Sonuç ${value}.` : `The result is ${value}.`
 }
 
+/** Bind every target to the original screen, but resolve each control again
+ * after the previous effect. A partial receipt must not release queued work. */
+function* clickSequence(
+	text: string,
+	point: LivePoint,
+	evidence: PanelEvidence,
+): Generator<ActionInput, string, PanelEvidence> {
+	const unavailable = 'I couldn’t verify the requested controls.'
+	if (!point.following?.length || !liveSelectionPrompt(text, true)) return unavailable
+	const clicks = text.split('\n').map(quotedClick)
+	const points = [point, ...point.following].map(({ x, y }) => ({
+		x,
+		y,
+		expiresAt: point.expiresAt,
+	}))
+	if (
+		clicks.length !== points.length ||
+		!points.every(freshPoint) ||
+		new Set(points.map(({ x, y }) => `${x},${y}`)).size !== points.length
+	)
+		return unavailable
+
+	const { windows: initial } = yield { type: 'list_windows' }
+	if (!initial) return unavailable
+	const owners = points.map((p) => visibleWindows(initial, undefined, true, p)?.[0])
+	if (
+		owners.some((owner, i) => !owner || (clicks[i]?.scope && normal(owner.app) !== clicks[i].scope))
+	)
+		return unavailable
+	for (const [i, p] of points.entries()) {
+		const incomplete =
+			i === 0
+				? unavailable
+				: `I verified ${i} of ${points.length} clicks. Check the remaining controls.`
+		if (!freshPoint(p)) return incomplete
+		const windows = i === 0 ? initial : (yield { type: 'list_windows' }).windows
+		const owner = windows && visibleWindows(windows, undefined, true, p)?.[0]
+		const before = owners[i]
+		const click = clicks[i]
+		if (
+			!click ||
+			!windows ||
+			!owner ||
+			!before ||
+			!sameWindowIdentity(owner, before) ||
+			!sameLiveTitle(owner.title, before.title)
+		)
+			return incomplete
+		const result = yield* invokeVisible(click.label, windows, undefined, true, click.scope, p)
+		if (!result || result === 'unverified') return incomplete
+		if (i === points.length - 1) {
+			if (result === 'unchecked') evidence.panelToggleOff = true
+			else evidence.panelEffect = result
+		}
+	}
+	return `Verified all ${points.length} clicks.`
+}
+
 export function createPanelActions(
 	text: string,
 	evidence: PanelEvidence,
@@ -1088,7 +1188,11 @@ export function createPanelActions(
 	const request = point ? (live ? quotedClick(text) : undefined) : parse(text, live)
 	if (!request && !point) return
 	evidence.panelEffect = undefined
-	const steps = actions(request, point ? { ...options, livePoint: point } : options, evidence)
+	if ('panelToggleOff' in evidence) evidence.panelToggleOff = undefined
+	const steps =
+		live && point && (point.following !== undefined || text.includes('\n'))
+			? clickSequence(text, point, evidence)
+			: actions(request, point ? { ...options, livePoint: point } : options, evidence)
 	const stopped = request?.tr ? 'İşlem durdu.' : 'The action stopped.'
 	let pending: string | undefined
 	let done: string | undefined
@@ -1154,6 +1258,7 @@ export function createPanelActions(
 					// the other hand, verifies an already dispatched action.
 					if (point && step.value === coldWindowCheck && !freshPoint(point)) done = stopped
 					else {
+						if (step.value.type === 'ui_act') coldRetry = 0
 						const call = {
 							index: 0,
 							id,

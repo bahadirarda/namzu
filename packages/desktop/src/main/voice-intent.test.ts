@@ -4,6 +4,53 @@ import { parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
 const result = (kind: string, text: string) => JSON.stringify({ kind, text })
 
 describe('voice intent suggestions', () => {
+	it.each([
+		'Read the code from the screen.',
+		'Use the inspect tool to examine the small on-screen text, then read the code in the center aloud.',
+		'Describe the window.',
+	])('keeps an observation in the current voice session: %s', (text) => {
+		expect(parseLiveIntent(result('task', text))).toBeUndefined()
+		expect(parseLiveIntent(result('correct', text))).toBeUndefined()
+		expect(parseVoiceIntent(result('task', text))?.kind).toBe('task')
+	})
+	it('preserves a complete compound operation that explicitly requests input', () => {
+		const text = 'Use the mouse to click the first visible button in this window.'
+		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
+	})
+	it('keeps ordered visual targets in a single screen-only intent', () => {
+		const a = { text: 'Bold', at: '33,56', app: 'TextEdit' }
+		const b = { text: 'İtalik', at: '68,56' }
+		const sequence = (...steps: unknown[]) => JSON.stringify({ kind: 'sequence', steps })
+		expect(parseLiveIntent(sequence(a, b))).toEqual({
+			kind: 'task',
+			task: 'Click "Bold" in "TextEdit".\nClick "İtalik".',
+			at: { x: 33, y: 56 },
+			following: [{ x: 68, y: 56 }],
+		})
+		expect(parseVoiceIntent(sequence(a, b))).toBeUndefined()
+		expect(parseLiveIntent(sequence(a, { ...b, text: 'Bold', app: 'Other' }))).toBeUndefined()
+		for (const step of [
+			null,
+			[],
+			{},
+			{ ...b, at: a.at },
+			{ ...b, at: undefined },
+			{ ...b, at: '11,1000' },
+			{ ...a, text: 'bold', at: b.at },
+			{ ...b, kind: 'select' },
+			{ ...b, mode: 'direct' },
+			{ ...b, text: 'click\nStop' },
+		]) {
+			expect(parseLiveIntent(sequence(a, step))).toBeUndefined()
+		}
+		const many = Array.from({ length: 7 }, (_, i) => ({ text: `Panel ${i}`, at: `${i},19` }))
+		expect(parseLiveIntent(sequence(...many.slice(0, 6)))?.kind).toBe('task')
+		expect(parseLiveIntent(sequence(...many))).toBeUndefined()
+		expect(parseLiveIntent(sequence(a))).toBeUndefined()
+		expect(
+			parseLiveIntent(JSON.stringify({ kind: 'sequence', steps: [a, b], text: 'Go' })),
+		).toBeUndefined()
+	})
 	it('allows a control center only on a named selection', () => {
 		const select = { kind: 'select', text: 'Öneriler', app: 'Editor', at: '999,0' }
 		expect(parseLiveIntent(JSON.stringify(select))).toEqual({

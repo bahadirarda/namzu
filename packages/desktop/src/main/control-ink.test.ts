@@ -47,6 +47,20 @@ function image(at = 0): string {
 	return Buffer.from(url.split(',')[1], 'base64').toString()
 }
 
+function bubbles(svg: string) {
+	return Array.from(
+		svg.matchAll(
+			/<g class="label"><rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/gu,
+		),
+		([, x, y, w, h]) => ({
+			x: Number(x),
+			y: Number(y),
+			width: Number(w),
+			height: Number(h),
+		}),
+	)
+}
+
 beforeEach(() => {
 	fake.windows.length = 0
 	fake.load.mockReset().mockResolvedValue(undefined)
@@ -118,9 +132,9 @@ describe('ControlInk', () => {
 		expect(preventDefault).toHaveBeenCalledOnce()
 		const svg = image()
 		expect(svg).toContain('viewBox="0 0 1000 800"')
-		expect(svg).toContain('<circle cx="100" cy="80" r="16"/>')
+		expect(svg).toContain('<circle cx="100" cy="80" r="16" pathLength="1"/>')
 		expect(svg).toContain('M 0 0 L 1000 800')
-		expect(svg).toContain('M 200 300 L 800 300 M')
+		expect(svg).toContain('M 200 300 L 800 300" pathLength="1"/><path class="tip"')
 		expect(svg).toContain('<rect x="100" y="80" width="700" height="320"')
 		expect(svg).toContain('&lt;/text&gt;&lt;script&gt;')
 		expect(svg).not.toMatch(/<script|<image|<animate/u)
@@ -129,6 +143,99 @@ describe('ControlInk', () => {
 		await vi.advanceTimersByTimeAsync(5000)
 		expect(window?.destroy).toHaveBeenCalledOnce()
 		expect(screen.listenerCount('display-removed')).toBe(0)
+	})
+
+	it('reveals strokes only when motion is permitted, with a delayed arrowhead and label', () => {
+		const ink = new ControlInk()
+		ink.show(display, [
+			{ ...circle, label: 'Örnek' },
+			{ kind: 'line', x: 100, y: 200, x2: 300, y2: 200 },
+			{ kind: 'arrow', x: 200, y: 375, x2: 800, y2: 375 },
+			{ kind: 'box', x: 800, y: 500, x2: 100, y2: 100 },
+		])
+		const svg = image()
+		const motion = svg.match(
+			/@media \(prefers-reduced-motion: no-preference\) \{([\s\S]*?)\n\}/u,
+		)?.[1]
+		expect(motion).toContain('animation: trace')
+		expect(motion).toContain('.ink .tip')
+		expect(motion).toContain('animation-delay:')
+		expect(motion).toContain('animation: appear')
+		expect(svg).toContain('stroke-dashoffset: 1')
+		expect(svg).toContain('stroke-dashoffset: 0')
+		expect(svg.match(/pathLength="1"/gu)).toHaveLength(10)
+		expect(svg.replace(/<style>[\s\S]*?<\/style>/u, '')).not.toMatch(
+			/animation|stroke-dash|opacity="0"/u,
+		)
+		expect(svg).not.toMatch(/@import|url\(|<script|<animate|<foreignObject|<image|href=/u)
+		ink.clear()
+	})
+
+	it('fits text to a compact high-contrast bubble near the arrow tip, clear of the object', () => {
+		const ink = new ControlInk()
+		ink.show(display, [
+			{ kind: 'arrow', x: 100, y: 375, x2: 800, y2: 375, label: 'Aç' },
+			{ ...circle, label: 'Yeni görüşme' },
+			{ kind: 'box', x: 300, y: 0, x2: 500, y2: 100, label: 'Hitap' },
+		])
+		const svg = image()
+		const [arrow, round, box] = bubbles(svg)
+		expect(arrow.x + arrow.width / 2).toBe(800)
+		expect(arrow.y + arrow.height).toBeLessThan(300)
+		expect(arrow.width).toBeLessThan(round.width)
+		expect(round.y + round.height).toBeLessThan(80 - 16)
+		expect(box.y).toBeGreaterThan(80)
+		expect(svg).toContain('height="26" rx="13" fill="#ffffff"')
+		expect(svg).toContain('font-size="13" font-weight="500" fill="#111318"')
+		expect(svg).toContain('lengthAdjust="spacingAndGlyphs">Yeni görüşme</text>')
+		ink.clear()
+	})
+
+	it('keeps wide labels inside small displays and omits labels when even one line cannot fit', () => {
+		const ink = new ControlInk()
+		const small = { ...display, bounds: { ...display.bounds, width: 140, height: 80 } }
+		const corners = [
+			[0, 0],
+			[0, 1000],
+			[1000, 0],
+			[1000, 1000],
+		]
+		ink.show(
+			small,
+			corners.map(([x, y]) => ({ ...circle, x, y, label: '東京🌍'.repeat(24) })),
+		)
+		const svg = image()
+		expect(svg.match(/…<\/text>/gu)).toHaveLength(4)
+		expect(bubbles(svg)).toHaveLength(4)
+		for (const bubble of bubbles(svg)) {
+			expect(bubble.x).toBeGreaterThanOrEqual(8)
+			expect(bubble.y).toBeGreaterThanOrEqual(8)
+			expect(bubble.x + bubble.width).toBeLessThanOrEqual(132)
+			expect(bubble.y + bubble.height).toBeLessThanOrEqual(72)
+		}
+		ink.show({ ...small, bounds: { ...small.bounds, height: 20 } }, [{ ...circle, label: 'Name' }])
+		expect(image(1)).toContain('<circle')
+		expect(image(1)).not.toContain('<text')
+		ink.clear()
+	})
+
+	it('limits the mark count and label code points, keeping supplied markup and control characters inert', () => {
+		const ink = new ControlInk()
+		const label = '🌱'.repeat(48)
+		ink.show(
+			display,
+			Array.from({ length: 30 }, (_, i) => ({
+				...circle,
+				label: i ? `${label}hidden` : '\u202e</style>\u0000&<svg onload="bad"/>',
+			})),
+		)
+		const svg = image()
+		expect(bubbles(svg)).toHaveLength(24)
+		expect(svg).toContain(`>${label}</text>`)
+		expect(svg).toContain('&lt;/style&gt; &amp;&lt;svg onload="bad"/&gt;')
+		expect(svg).not.toMatch(/hidden|\u202e|<svg onload/u)
+		expect(svg.match(/<\/style>/gu)).toHaveLength(1)
+		ink.clear()
 	})
 
 	it('dismisses stalled loads and replaces only the matching display overlay', async () => {

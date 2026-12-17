@@ -1455,7 +1455,7 @@ export function createDesktopHostExtensions(
 						)
 							throw new Error('Invalid live screen selection.')
 						const screenId = text(params, 'screenId', 256)
-						const prompt = text(params, 'prompt', 240)
+						const prompt = text(params, 'prompt', 6 * 241)
 						const id = await withReadScope(async (state) => {
 							const owner = await liveOwner(params, state)
 							if (await state.store.getSession(asSessionId(owner), state.tenantId))

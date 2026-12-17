@@ -292,6 +292,11 @@ export function toAcpSessionUpdate(
 							(event.panelEffect === 'selected' || event.panelEffect === 'opened')
 								? { panelEffect: event.panelEffect }
 								: {}),
+							...(event.panelReport === 'window' &&
+							event.panelEffect === undefined &&
+							event.panelToggleOff === true
+								? { panelToggleOff: true as const }
+								: {}),
 						}
 					: {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
