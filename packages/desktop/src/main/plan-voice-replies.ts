@@ -1,11 +1,30 @@
-import { panelTools } from '@namzu/sdk'
+import { panelActionWarning, panelTools } from '@namzu/sdk'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { screenReply } from './screen-replies.js'
 
 // The same guard limits the computer tools in the private task session. A
 // normal question (including one about software) needs no second model.
 export function quickQuestion(text: string): boolean {
-	return !!text.trim() && text.length <= 4000 && panelTools(text).length === 0
+	const trimmed = text.trim()
+	if (!trimmed || text.length > 4000 || panelTools(text).length !== 0) return false
+	return !ambiguousSpokenLaunch(trimmed)
+}
+
+// A question mark can be added by dictation. Do not silently change an
+// ambiguous question into permission to operate the device.
+export function ambiguousSpokenLaunch(text: string): string | undefined {
+	const trimmed = text.trim()
+	const withoutQuestion = trimmed.replace(/\?+$/u, '')
+	if (
+		withoutQuestion !== trimmed &&
+		/(?:\bopen\s+.+|aç(?:\s+lütfen)?)$/iu.test(withoutQuestion) &&
+		panelTools(trimmed).length === 0 &&
+		panelTools(withoutQuestion).length > 0
+	)
+		return /aç(?:\s+lütfen)?$/iu.test(withoutQuestion)
+			? 'Bunu soru olarak duydum. Açmamı istiyorsan uygulamanın adını söyleyip “açar mısın” de.'
+			: 'I heard a question. To open an app, say “Can you open” followed by the app name.'
+	return undefined
 }
 
 /** One stream, no utterance IDs. Never associate a late response with a
@@ -84,8 +103,10 @@ export class PlanVoiceReplies {
 		clearTimeout(this.deadline)
 		this.early = undefined
 		this.phase = 'idle'
-		this.display = { running: false, result }
-		this.completed(result)
+		// This stream has no tools. An unverified claim must never enter recall.
+		const error = panelActionWarning(result)
+		this.display = error ? { running: false, error } : { running: false, result }
+		if (!error) this.completed(result)
 		this.refresh()
 	}
 

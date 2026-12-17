@@ -1,7 +1,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MockLLMProvider, ProviderRegistry, createUserMessage } from '@namzu/sdk'
+import { MockLLMProvider, ProviderRegistry, type SessionEvent, createUserMessage } from '@namzu/sdk'
 import { expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import { PROVIDER_REGISTRY } from '../../integrations/providers/index.js'
@@ -28,12 +28,22 @@ vi.mock('@namzu/computer-use', () => ({
 		getDisplayGeometry = async () => ({ width: 100, height: 100 })
 	},
 }))
-vi.mock('../../integrations/computer-use/panel-launch.js', async () => {
+vi.mock('../../integrations/computer-use/panel-launch.js', async (actual) => {
 	const { MockLLMProvider, defineTool, mcpJsonSchemaToZod } = await import('@namzu/sdk')
 	return {
-		panelLaunch: async (text: string) => {
+		...(await actual<object>()),
+		panelLaunch: async (
+			text: string,
+			_denied: unknown,
+			_signal: unknown,
+			_front: unknown,
+			_may: unknown,
+			clarify: (message: string) => void,
+		) => {
+			if (text === 'Timsi aç') clarify('Microsoft Teams mi?')
 			if (text !== 'Teams’i aç') return undefined
 			return {
+				settledResult: () => 'Launch requested.',
 				tool: defineTool({
 					name: 'computer_use',
 					description: 'Open Teams',
@@ -71,7 +81,8 @@ vi.mock('../../integrations/computer-use/panel-launch.js', async () => {
 
 it('routes a panel launch through review without model or screen, then restores the regular tool', async () => {
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-panel-launch-session-'))
-	const provider = new MockLLMProvider({ turns: [{ text: 'Hello.' }, { text: 'Ready.' }] })
+	const provider = new MockLLMProvider({ turns: [{ text: 'Teams’i açtım.' }, { text: 'Ready.' }] })
+	const ended: Extract<SessionEvent, { type: 'turn_completed' }>[] = []
 	vi.spyOn(ProviderRegistry, 'create').mockReturnValue({ provider } as never)
 	fixture.initialize.mockResolvedValue(undefined)
 	fixture.launch.mockResolvedValue({ success: true, output: 'Launch requested.' })
@@ -91,6 +102,9 @@ it('routes a panel launch through review without model or screen, then restores 
 			stateRoot: join(cwd, 'state'),
 			ephemeral: true,
 			standaloneComputer: true,
+			onSessionEvent: (event) => {
+				if (event.type === 'turn_completed') ended.push(event)
+			},
 			enableComputerUse: true,
 			deferEffortCatalogue: true,
 			sandbox: { enabled: false },
@@ -109,7 +123,14 @@ it('routes a panel launch through review without model or screen, then restores 
 		return events
 	}
 	try {
+		await send('Timsi aç', ['computer_use', 'computer_task'])
+		expect(ended.at(-1)?.result).toBe('Microsoft Teams mi?')
+		expect(ended.at(-1)?.panelReport).toBeUndefined()
+		expect(fixture.initialize).not.toHaveBeenCalled()
+		expect(fixture.launch).not.toHaveBeenCalled()
+		expect(review).not.toHaveBeenCalled()
 		await send('Teams’i aç', ['computer_use', 'computer_task'])
+		expect(ended.at(-1)).toMatchObject({ panelReport: 'app', result: 'Launch requested.' })
 		expect(provider.requests).toHaveLength(0)
 		expect(fixture.initialize).not.toHaveBeenCalled()
 		expect(fixture.execute).not.toHaveBeenCalled()
@@ -126,14 +147,21 @@ it('routes a panel launch through review without model or screen, then restores 
 		)
 		expect(fixture.launch).toHaveBeenCalledOnce()
 		await send('Hello', [])
+		expect(ended.at(-1)?.panelReport).toBeUndefined()
 		expect(provider.requests).toHaveLength(1)
 		expect(fixture.launch).toHaveBeenCalledOnce()
 		await send('Inspect the screen', ['computer_use'])
+		expect(JSON.stringify(provider.requests[1]?.messages)).not.toContain('Teams’i açtım.')
 		expect(fixture.initialize).toHaveBeenCalledOnce()
 		expect(provider.requests).toHaveLength(2)
 		const restored = provider.requests[1]?.tools?.find((t) => t.function.name === 'computer_use')
 		expect(restored).toBeDefined()
 		expect(restored?.function.description).not.toBe('Open Teams')
+		await send('Timsi aç', ['computer_use', 'computer_task'])
+		expect(ended.at(-1)?.result).toBe('Microsoft Teams mi?')
+		expect(fixture.execute).not.toHaveBeenCalled()
+		expect(fixture.launch).toHaveBeenCalledOnce()
+		expect(provider.requests).toHaveLength(2)
 	} finally {
 		await session.close()
 		vi.restoreAllMocks()

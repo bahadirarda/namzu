@@ -9,6 +9,29 @@ const run = promisify(execFile)
 const roots = ['/Applications', '/System/Applications', '/System/Applications/Utilities'] as const
 const localizedNamesScript = `ObjC.import('Foundation'); function run(argv) { const paths = JSON.parse(argv[0]); const fm = $.NSFileManager.defaultManager; return JSON.stringify(paths.map(p => ObjC.unwrap(fm.displayNameAtPath($(p))))); }`
 const toolName = 'computer_use'
+const localUsage = {
+	promptTokens: 0,
+	completionTokens: 0,
+	totalTokens: 0,
+	cachedTokens: 0,
+	cacheWriteTokens: 0,
+}
+
+export function panelLaunchClarificationProvider(message: string): LLMProvider {
+	return {
+		id: 'panel-launch-clarification',
+		name: 'Computer Use',
+		async *chatStream({ signal }) {
+			signal?.throwIfAborted()
+			yield {
+				id: randomUUID(),
+				delta: { content: message },
+				finishReason: 'stop',
+				usage: localUsage,
+			}
+		},
+	}
+}
 
 function appKey(name: string): string {
 	return name
@@ -69,6 +92,31 @@ interface Bundle {
 	readonly path: string
 	readonly dev: number
 	readonly ino: number
+}
+
+/** A failed app lookup must not be retried as a window operation. Only
+ * classify short app requests, leaving explicit document/UI targets alone. */
+export function unresolvedPanelLaunch(
+	text: string,
+	activationAllowed: boolean,
+): string | undefined {
+	if (process.platform !== 'darwin') return
+	const request = parse(text)
+	if (
+		!request ||
+		request.app.split(' ').length > 4 ||
+		/(?:^| )(?:file|folder|window|tab|menu|button|link|document|in|on|dosya\p{L}*|klasör\p{L}*|pencere\p{L}*|sekme\p{L}*|belge\p{L}*|menü\p{L}*|düğme\p{L}*|bağlantı\p{L}*)(?: |$)/u.test(
+			request.app,
+		)
+	)
+		return
+	if (!activationAllowed)
+		return request.tr
+			? 'Uygulamaları öne getirme ayarı kapalı.'
+			: 'Bringing apps to the front is disabled.'
+	return request.tr
+		? 'Uygulamayı belirleyemedim. Tam adını söyleyip “uygulamasını aç” diye tekrar dener misin?'
+		: 'I couldn’t identify the app. Try “Open” followed by its full name.'
 }
 
 // Generic labels can identify an app by its full name, but are poor shorthand for another app.
@@ -148,9 +196,18 @@ async function deniedByBundleIdentity(
 	}
 }
 
+/** A mismatch is only a suggestion. Never use a pronunciation match as an executable target. */
+function pronouncedLike(name: string, heard: string): boolean {
+	const terminal = appKey(name).split(' ').at(-1) ?? ''
+	return (
+		/^[a-z]{4,}$/u.test(heard) && terminal !== heard && terminal.replace(/ee|ea/gu, 'i') === heard
+	)
+}
+
 async function installedApp(
-	{ app: requested, stem }: LaunchRequest,
+	{ app: requested, stem, tr }: LaunchRequest,
 	signal: AbortSignal,
+	onSuggestion?: (bundle: Bundle, localizedLabel: string) => void,
 ): Promise<Bundle | undefined> {
 	const listings = await Promise.all(
 		roots.map(async (root) => {
@@ -202,12 +259,24 @@ async function installedApp(
 			!labels.every((label) => typeof label === 'string')
 		)
 			return
+		const displayNames = labels.map((label) => label.replace(/\.app$/iu, ''))
 		for (const name of names) {
-			const localized = verified.filter(
-				(_, index) => appKey(labels[index].replace(/\.app$/iu, '')) === name,
-			)
+			const localized = verified.filter((_, index) => appKey(displayNames[index]) === name)
 			if (localized.length) return localized.length === 1 ? localized[0] : undefined
 		}
+		if (!tr || !onSuggestion) return
+		// Count every matching name before filtering denials or invalid bundles. Neither
+		// an ambiguous name nor a denied alternative may turn into a suggestion.
+		const labelsByPath = new Map(verified.map(({ path }, index) => [path, displayNames[index]]))
+		const matches = candidates.filter(({ name, path }) => {
+			const displayName = labelsByPath.get(path)
+			return names.some(
+				(heard) => pronouncedLike(name, heard) || pronouncedLike(displayName ?? '', heard),
+			)
+		})
+		if (matches.length !== 1) return
+		const selected = verified.findIndex(({ path }) => path === matches[0].path)
+		if (selected >= 0) onSuggestion(verified[selected], displayNames[selected])
 	} catch {
 		signal.throwIfAborted()
 		return
@@ -220,20 +289,52 @@ export async function panelLaunch(
 	signal: AbortSignal,
 	verifyFrontmost?: (bundlePath: string, signal: AbortSignal) => Promise<boolean>,
 	mayActivate?: (signal: AbortSignal) => Promise<boolean>,
-): Promise<{ tool: ToolDefinition; provider: LLMProvider } | undefined> {
+	onClarification?: (message: string) => void,
+): Promise<
+	| { tool: ToolDefinition; provider: LLMProvider; settledResult: () => string | undefined }
+	| undefined
+> {
 	if (process.platform !== 'darwin') return
 	const request = parse(text)
 	if (!request) return
 	signal.throwIfAborted()
 	if (isDenied(request.app, request.app, deniedApps)) return
-	const bundle = await installedApp(request, signal).catch(() => undefined)
-	signal.throwIfAborted()
-	if (!bundle) return
-
-	const { name, path } = bundle
-	const denied = () =>
+	const deniedName = (name: string) =>
 		isDenied(request.app, name, deniedApps) ||
 		(request.stem !== undefined && isDenied(request.stem, name, deniedApps))
+	let suggestion: { bundle: Bundle; displayName: string } | undefined
+	const bundle = await installedApp(
+		request,
+		signal,
+		onClarification
+			? (bundle, displayName) => {
+					suggestion = { bundle, displayName }
+				}
+			: undefined,
+	).catch(() => undefined)
+	signal.throwIfAborted()
+	if (!bundle) {
+		if (suggestion && onClarification) {
+			const { bundle: suggested, displayName } = suggestion
+			const retry = `${suggested.name} uygulamasını aç`
+			if (
+				parse(retry)?.app === appKey(suggested.name) &&
+				!deniedName(suggested.name) &&
+				(!displayName || !deniedName(displayName)) &&
+				!(await deniedByBundleIdentity(suggested, deniedApps, signal))
+			) {
+				signal.throwIfAborted()
+				onClarification(
+					`${suggested.name} uygulamasını mı kastettiniz? Açmak için “${retry}” deyin.`,
+				)
+			}
+			signal.throwIfAborted()
+		}
+		return
+	}
+
+	const { name, path } = bundle
+	const denied = () => deniedName(name)
 	if (denied() || (await deniedByBundleIdentity(bundle, deniedApps, signal))) {
 		signal.throwIfAborted()
 		return
@@ -325,13 +426,6 @@ export async function panelLaunch(
 			signal.throwIfAborted()
 			requestSignal?.throwIfAborted()
 			const id = randomUUID()
-			const usage = {
-				promptTokens: 0,
-				completionTokens: 0,
-				totalTokens: 0,
-				cachedTokens: 0,
-				cacheWriteTokens: 0,
-			}
 			if (pending && !done) {
 				const replies = messages.filter((m) => m.role === 'tool' && m.toolCallId === pending)
 				const reply = replies[0]
@@ -357,12 +451,12 @@ export async function panelLaunch(
 					type: 'function' as const,
 					function: { name: toolName, arguments: JSON.stringify(action) },
 				}
-				yield { id, delta: { toolCalls: [call] }, finishReason: 'tool_calls', usage }
+				yield { id, delta: { toolCalls: [call] }, finishReason: 'tool_calls', usage: localUsage }
 				return
 			}
 			done ??= unavailable
-			yield { id, delta: { content: done }, finishReason: 'stop', usage }
+			yield { id, delta: { content: done }, finishReason: 'stop', usage: localUsage }
 		},
 	}
-	return { tool, provider }
+	return { tool, provider, settledResult: () => done }
 }

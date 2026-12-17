@@ -884,6 +884,8 @@ type CoreSessionEvent =
 	 */
 	| {
 			type: 'turn_completed'
+			/** Origin of the exact bounded response from a standalone computer handler. */
+			panelReport?: 'app' | 'window'
 			budget?: SessionTokenBudgetSummary
 			sessionId: SessionId
 			turnId: TurnId

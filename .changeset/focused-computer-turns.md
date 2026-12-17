@@ -9,6 +9,8 @@ The standalone macOS panel can open a uniquely matched application without start
 
 Turkish dictation can join the object suffix to an app name. The panel now recognizes forms such as `Teamsi aç` when the full name has no match and the shortened name identifies a single app.
 
+Unclear macOS app requests now ask for the full name instead of searching open windows. The panel checks focus after switching windows and flags unsupported completion claims in voice replies and task results. The SDK carries the origin of the local app or window report on the settled turn.
+
 Hosts may opt into foreground pointer checks, intervention monitoring and latest-frame sampling of a selected focus window. A rebuilt helper can start while the previous version is still running. macOS may request renewed permissions after a helper update.
 
 With a per-turn computer command prefix, an explicit `more` before a navigation key or backspace lets a model propose consecutive edits in one answer. Each step still goes through review and must produce a new verified frame of the same focused window. Focus changes and clicks end the sequence. Interrupted corrections stay in the control bar for review.

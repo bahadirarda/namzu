@@ -66,6 +66,15 @@ it('resolves a typed or authenticated spoken search locally even when the term i
 	expect(replies.view).toBeUndefined()
 	await submit(event, 'Son yanıtı tekrar göster')
 	expect(session.state.result).toBe('Önceki yanıt · Ekranı aç yazıyor.')
+	const ambiguous = 'Teams’i aç?'
+	replies.observeUser(true)
+	replies.reply('Teams’i açtım.')
+	await submit(event, ambiguous, dictation.offer(ambiguous, false))
+	expect(session.state.result).toContain('soru olarak')
+	expect(replies.view).toBeUndefined()
+	expect(session.answers.lookup('Son yanıtı tekrar göster')).toBe(
+		'Önceki yanıt · Ekranı aç yazıyor.',
+	)
 	expect(create).not.toHaveBeenCalled()
 	expect(send).not.toHaveBeenCalled()
 	session.close()

@@ -3,9 +3,11 @@ import type { ActionInput, LLMProvider } from '@namzu/sdk'
 
 /** One turn only. The local tool supplies these observations after its own checks. */
 export interface PanelEvidence {
+	settledResult?: string
 	windowsCallId?: string
 	windows?: readonly {
 		id: string
+		pid?: number
 		app: string
 		title: string
 		focused?: boolean
@@ -245,7 +247,25 @@ function verifiedResult(rows: Rows, math: Calculation): string | undefined {
 	return
 }
 
-/** At most five tool calls. The kernel still validates, authorizes and executes each call. */
+type WindowEvidence = NonNullable<PanelEvidence['windows']>[number]
+
+function isWindowInFront(
+	windows: readonly WindowEvidence[] | undefined,
+	target: WindowEvidence,
+): boolean {
+	const focused = windows?.filter((window) => window.focused === true)
+	const front = focused?.[0]
+	return Boolean(
+		focused?.length === 1 &&
+			front?.id === target.id &&
+			normal(front.app) === normal(target.app) &&
+			!front.minimized &&
+			(target.pid === undefined || front.pid === target.pid) &&
+			windows?.filter((window) => window.id === target.id).length === 1,
+	)
+}
+
+/** At most six tool calls. The kernel still validates, authorizes and executes each call. */
 function* actions(request: Request): Generator<ActionInput, string, PanelEvidence> {
 	const { app, tr, calculation: math, button } = request
 	const failed = tr ? 'İşlemi doğrulayamadım.' : 'I couldn’t verify the action.'
@@ -266,7 +286,14 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 		return tr
 			? 'Tek bir açık hedef penceresi bulamadım.'
 			: 'I couldn’t identify one open target window.'
-	if (!target.focused) yield { type: 'focus_window', window_id: target.id }
+	if (!isWindowInFront(windows, target)) {
+		yield { type: 'focus_window', window_id: target.id }
+		const { windows: afterFocus } = yield { type: 'list_windows' }
+		if (!isWindowInFront(afterFocus, target))
+			return tr
+				? 'Pencerenin öne geldiğini doğrulayamadım.'
+				: 'I couldn’t verify that the window came to the front.'
+	}
 	if (!math && !button) return tr ? 'Pencere önde.' : 'The window is in front.'
 	const read = { type: 'ui_snapshot', window_id: target.id, full: true } as const
 	const trustedTarget = ({ tree }: PanelEvidence) =>
@@ -283,9 +310,15 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 		const ref = buttonRef(rows, [button])
 		if (!ref) return failed
 		yield { type: 'ui_act', ref, action: 'invoke' }
-		return tr ? 'Düğmeye bastım.' : 'I pressed the button.'
+		// This receipt confirms that the tool returned, but does not carry the control's delivery verdict.
+		return tr ? 'Düğmenin basıldığını doğrulayamadım.' : 'I couldn’t verify the button press.'
 	}
 	if (!math) return failed
+	const alreadyShown = verifiedResult(rows, math)
+	if (alreadyShown)
+		return tr
+			? `Hesap Makinesi’nde sonuç zaten ${alreadyShown} olarak görünüyor.`
+			: `Calculator already shows ${alreadyShown}.`
 	const batch = keysFor(rows, math)
 	if (!batch) return failed
 	yield batch
@@ -356,6 +389,7 @@ export function createPanelActions(text: string, evidence: PanelEvidence): LLMPr
 					return
 				} else done = request.tr ? 'Bilgisayar kullanımı kapalı.' : 'Computer use is unavailable.'
 			}
+			evidence.settledResult = done
 			yield { id, delta: { content: done }, finishReason: 'stop', usage }
 		},
 	}

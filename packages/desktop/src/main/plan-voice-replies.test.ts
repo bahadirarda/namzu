@@ -1,3 +1,4 @@
+import { panelActionWarning } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PlanVoiceReplies, quickQuestion } from './plan-voice-replies.js'
 
@@ -30,7 +31,54 @@ it.each([
 	'Ekranda ne var?',
 	'2+2 kaç, cevabını oraya yaz',
 	'What is on screen?',
+	'Teams’i aç?',
+	'Open Teams?',
 ])('keeps %s on the normal task path', (text) => expect(quickQuestion(text)).toBe(false))
+
+it.each([
+	'Teams’i açtım.',
+	'**Teams açıldı.**',
+	'Microsoft Teams öne geldi.',
+	'Yaptım.',
+	'I opened Teams.',
+	'I did it.',
+	'Done.',
+	'Erledigt.',
+	'Hecho.',
+	'Teams’i öne getirdim.',
+	'Uygulamayı başlattım.',
+	'I brought Teams to the front.',
+	'I started the application.',
+])('rejects ungrounded action claim %s', (answer) => {
+	const completed = vi.fn()
+	const replies = new PlanVoiceReplies(vi.fn(), completed)
+	replies.observeUser(true)
+	expect(replies.claim('Merhaba')).toBe(true)
+	replies.reply(answer)
+	expect(replies.view?.error).toMatch(/could not verify|doğrulayamadım/i)
+	expect(completed).not.toHaveBeenCalled()
+})
+
+it('replaces an early ungrounded claim with an unverified notice', () => {
+	const completed = vi.fn()
+	const replies = new PlanVoiceReplies(vi.fn(), completed)
+	replies.observeUser(true)
+	replies.reply('Teams’i açtım.')
+	expect(replies.claim('Merhaba')).toBe(true)
+	expect(replies.view?.error).toMatch(/doğrulayamadım/i)
+	expect(completed).not.toHaveBeenCalled()
+})
+
+it.each([
+	'I did not open Teams.',
+	'Teams’i açmadım.',
+	'I cannot launch apps.',
+	'Bu nasıl yapılır?',
+	'Yes.',
+	'Ankara.',
+])('does not classify a denial or normal answer as an action claim: %s', (text) => {
+	expect(panelActionWarning(text)).toBeUndefined()
+})
 
 it('shows a final only after a user turn has been accepted and never as a command', () => {
 	const refresh = vi.fn()

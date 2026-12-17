@@ -398,6 +398,8 @@ export type AcpSessionUpdate =
 	/** The turn is over. Carries the same reason the prompt result will. */
 	| {
 			readonly kind: 'turn_ended'
+			/** Only a computer handler can attest its own result, including failures. */
+			readonly panelReport?: 'app' | 'window'
 			readonly stopReason: AcpStopReason
 			readonly error?: string
 			readonly turnId?: string

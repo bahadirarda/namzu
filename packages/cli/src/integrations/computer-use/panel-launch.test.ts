@@ -1,6 +1,10 @@
 import type { LLMProvider, Message, StreamChunk, ToolContext } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { panelLaunch } from './panel-launch.js'
+import {
+	panelLaunch,
+	panelLaunchClarificationProvider,
+	unresolvedPanelLaunch,
+} from './panel-launch.js'
 
 const fs = vi.hoisted(() => ({
 	readdir: vi.fn<(path: string) => Promise<string[]>>(),
@@ -75,9 +79,14 @@ afterEach(() => {
 	if (platform) Object.defineProperty(process, 'platform', platform)
 })
 
+async function take(chunks: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
+	const result: StreamChunk[] = []
+	for await (const chunk of chunks) result.push(chunk)
+	return result
+}
+
 async function reply(provider: LLMProvider, messages: Message[] = []) {
-	const chunks: StreamChunk[] = []
-	for await (const chunk of provider.chatStream({ messages, model: 'local' })) chunks.push(chunk)
+	const chunks = await take(provider.chatStream({ messages, model: 'local' }))
 	expect(chunks).toHaveLength(1)
 	return chunks[0]
 }
@@ -104,6 +113,23 @@ async function prepare(
 }
 
 describe('panel app launch', () => {
+	it('does not turn an unresolved application launch into a window scan', () => {
+		expect(unresolvedPanelLaunch('Temsi aç', true)).toContain('Tam adını')
+		expect(unresolvedPanelLaunch('Teams’i aç', false)).toContain('ayarı kapalı')
+		expect(unresolvedPanelLaunch('Open Music', true)).toContain('full name')
+		for (const text of [
+			'Teams’i açma',
+			'Sekmeyi aç',
+			'Open the file',
+			'Teams’i öne getir',
+			'Open a new window',
+			'Ekranı oku',
+		]) {
+			expect(unresolvedPanelLaunch(text, true)).toBeUndefined()
+		}
+		Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+		expect(unresolvedPanelLaunch('Open Music', true)).toBeUndefined()
+	})
 	it.each([
 		'Teams’i aç',
 		"Teams'i aç",
@@ -213,6 +239,69 @@ describe('panel app launch', () => {
 		expect(launch).not.toHaveBeenCalled()
 	})
 
+	it.each(["Tims'i aç", 'Tims’i aç', 'Timsi aç'])(
+		'asks for a new explicit request without offering a tool for %s',
+		async (text) => {
+			const clarified = vi.fn<(message: string) => void>()
+			expect(await panelLaunch(text, [], signal(), undefined, undefined, clarified)).toBeUndefined()
+			expect(clarified).toHaveBeenCalledExactlyOnceWith(
+				'Microsoft Teams uygulamasını mı kastettiniz? Açmak için “Microsoft Teams uygulamasını aç” deyin.',
+			)
+			const provider = panelLaunchClarificationProvider(clarified.mock.calls[0][0])
+			const [event] = await take(
+				provider.chatStream({ model: 'local', messages: [], toolChoice: 'required' }),
+			)
+			expect(event.finishReason).toBe('stop')
+			expect(event.delta.toolCalls).toBeUndefined()
+			expect(event.delta.content).toContain('Microsoft Teams uygulamasını mı kastettiniz?')
+			expect(launch).not.toHaveBeenCalled()
+		},
+	)
+
+	it('checks exact names first and suppresses denied or ambiguous phonetic matches', async () => {
+		const clarified = vi.fn()
+		const resolve = (text: string, denied: string[] = []) =>
+			panelLaunch(text, denied, signal(), undefined, undefined, clarified)
+		expect(await resolve("Tims'i aç", ['MSTeams'])).toBeUndefined()
+		expect(await resolve("Tims'i aç", ['com.microsoft.teams2'])).toBeUndefined()
+		expect(await resolve("Tims'i aç", ['Microsoft Teams'])).toBeUndefined()
+		expect(await resolve("Tims'i aç", ['Teams'])).toBeUndefined()
+		expect(await resolve('Open Tims')).toBeUndefined()
+		expect(await resolve("Tims'i açma")).toBeUndefined()
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Microsoft Teams.app', 'Example Teems.app'] : [],
+		)
+		expect(await resolve("Tims'i aç")).toBeUndefined()
+		expect(await resolve("Tims'i aç", ['Example Teems'])).toBeUndefined()
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Microsoft Teams.app', 'Tims.app'] : [],
+		)
+		expect((await resolve("Tims'i aç"))?.tool.description).toBe(
+			'Open the installed Tims application.',
+		)
+		expect(await resolve("Tims'i aç", ['Tims'])).toBeUndefined()
+		expect(clarified).not.toHaveBeenCalled()
+		expect(launch).not.toHaveBeenCalled()
+	})
+
+	it('uses phonetic matching for other names only if a single real bundle matches', async () => {
+		const clarified = vi.fn()
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Acme Stream.app'] : [],
+		)
+		expect(
+			await panelLaunch("Strim'i aç", [], signal(), undefined, undefined, clarified),
+		).toBeUndefined()
+		expect(clarified).toHaveBeenCalledWith(expect.stringContaining('Acme Stream uygulamasını'))
+		clarified.mockClear()
+		fs.realpath.mockResolvedValue('/private/tmp/Acme Stream.app')
+		expect(
+			await panelLaunch("Strim'i aç", [], signal(), undefined, undefined, clarified),
+		).toBeUndefined()
+		expect(clarified).not.toHaveBeenCalled()
+		expect(launch).not.toHaveBeenCalled()
+	})
+
 	it('checks denial against the executable and bundle ID without launching anything', async () => {
 		expect(await panelLaunch('Open Teams', [' MSTeams '], signal())).toBeUndefined()
 		expect(
@@ -263,7 +352,7 @@ describe('panel app launch', () => {
 	})
 
 	it('passes one exact authorized app bundle directly to open and requires the paired receipt', async () => {
-		const { tool, provider, id, context } = await prepare('Open Teams')
+		const { tool, provider, id, context, settledResult } = await prepare('Open Teams')
 		const extra = { ...action, args: ['--args'] }
 		expect(tool.isReadOnly?.(action)).toBe(false)
 		expect(tool.capturesScreen?.(action)).toBe(false)
@@ -279,9 +368,11 @@ describe('panel app launch', () => {
 			expect.any(Function),
 		)
 		expect((await tool.execute(action, context)).success).toBe(false)
+		expect(settledResult()).toBeUndefined()
 		const last = await reply(provider, [resultMessage(id)])
 		expect(last.delta.toolCalls).toBeUndefined()
 		expect(last.delta.content).toBe('macOS accepted the request to open Microsoft Teams.')
+		expect(settledResult()).toBe(last.delta.content)
 	})
 
 	it('reports failure in Turkish when Launch Services refuses the request', async () => {

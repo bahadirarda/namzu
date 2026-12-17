@@ -34,7 +34,11 @@ import {
 } from '../integrations/computer-use/panel-actions.js'
 import { activeDesktop, verifyFrontmost } from '../integrations/computer-use/panel-frontmost.js'
 import { PanelHistory } from '../integrations/computer-use/panel-history.js'
-import { panelLaunch } from '../integrations/computer-use/panel-launch.js'
+import {
+	panelLaunch,
+	panelLaunchClarificationProvider,
+	unresolvedPanelLaunch,
+} from '../integrations/computer-use/panel-launch.js'
 import { observationTool } from '../integrations/computer-use/panel-observe.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
 import {
@@ -294,6 +298,7 @@ import {
 	lastPromptText,
 	mapTools,
 	modeReviewsAllowedCalls,
+	panelActionWarning,
 	query,
 	readyWhen,
 	releasePreparedSummary,
@@ -9143,8 +9148,8 @@ export async function createAgentSession(
 					// Computer use follows its setting between messages: read it before anything
 					// below builds a request, and let the session's tool list adopt a tool that
 					// has just been started.
-					const turnOnlyTools = opts?.onlyTools ?? (panel ? (options.onlyTools ?? []) : undefined)
-					const conversationOnly = panel && !turnOnlyTools?.includes(COMPUTER_USE_TOOL_NAME)
+					let turnOnlyTools = opts?.onlyTools ?? (panel ? (options.onlyTools ?? []) : undefined)
+					let conversationOnly = panel && !turnOnlyTools?.includes(COMPUTER_USE_TOOL_NAME)
 					inspectOnly = panel && !conversationOnly && !turnOnlyTools?.includes('computer_task')
 					const prompt = opts?.onPermission
 					const panelPrompt: PermissionFn | undefined =
@@ -9154,6 +9159,7 @@ export async function createAgentSession(
 									prompt(request)
 							: prompt
 					let launch: Awaited<ReturnType<typeof panelLaunch>>
+					let clarification: string | undefined
 					const allowsActivation = () =>
 						computerUseLive?.wanted() === true &&
 						(options.readForegroundPolicy?.() ?? options.foregroundPolicy) !== 'never'
@@ -9161,9 +9167,13 @@ export async function createAgentSession(
 						await computerUseLive?.refresh(
 							panel && !inspectOnly && computerToolsOffered(turnOnlyTools)
 								? async () => {
-										if (!allowsActivation()) return true
+										const text = lastPromptText(messages)
+										if (!allowsActivation()) {
+											clarification = unresolvedPanelLaunch(text, false)
+											return !clarification
+										}
 										launch = await panelLaunch(
-											lastPromptText(messages),
+											text,
 											options.deniedComputerApps ?? [],
 											signal,
 											verifyFrontmost,
@@ -9172,11 +9182,21 @@ export async function createAgentSession(
 												(await (computerUseHost?.canActivateApplication(activationSignal) ??
 													activeDesktop(activationSignal))) &&
 												allowsActivation(),
+											(message) => {
+												clarification = message
+											},
 										)
-										return !launch
+										if (!launch) clarification ??= unresolvedPanelLaunch(text, true)
+										return !launch && !clarification
 									}
 								: undefined,
 						)
+					// An approximate name can only produce a question. This also applies
+					// when a previous turn already started the computer host.
+					if (clarification) {
+						turnOnlyTools = []
+						conversationOnly = true
+					}
 					for (const text of computerBackendNotices.splice(0))
 						yield { kind: 'computer-backend-notice', text }
 					liveManager()
@@ -9319,7 +9339,7 @@ export async function createAgentSession(
 						if (turnLaunch) {
 							computerUseHost?.beginTurn?.(turnId)
 							refreshPanelTool?.()
-						} else await prepareProviderCredential(signal)
+						} else if (!clarification) await prepareProviderCredential(signal)
 						// namzu identity first (so it establishes who the agent is even when
 						// the credential layer prepends whatever prefix its token requires),
 						// then memory and per-turn extra context. Project instructions are a
@@ -9332,7 +9352,7 @@ export async function createAgentSession(
 						// Its text only changes when a fact changes, so it costs a prompt-cache
 						// miss exactly when a hit would have been a stale claim.
 						const smallTurn =
-							opts?.smallModel && !turnLaunch
+							opts?.smallModel && !turnLaunch && !clarification
 								? await sideModel?.smallProvider(turnScope.sessionId, signal)
 								: undefined
 						if (panel) turnRouteTarget = undefined
@@ -9342,7 +9362,12 @@ export async function createAgentSession(
 								? { provider: smallTurn.provider, model: smallTurn.model }
 								: await autoRouteFor(messages, turnScope.sessionId, signal)
 						// Which model runs the screen steps this turn, decided before building the tool list.
-						if (turnLaunch) {
+						if (clarification) {
+							const provider = panelLaunchClarificationProvider(clarification)
+							turnComputerChoice = { kind: 'same' }
+							turnComputerOffered = false
+							autoRoute = { provider, model: provider.id }
+						} else if (turnLaunch) {
 							turnComputerChoice = { kind: 'same' }
 							turnComputerOffered = false
 							autoRoute = { provider: turnLaunch.provider, model: turnLaunch.provider.id }
@@ -10065,14 +10090,29 @@ export async function createAgentSession(
 									runToolsets,
 								),
 								onSessionEvent: (event) => {
+									let outbound = event
 									if (
 										panelTurn &&
 										event.type === 'turn_completed' &&
 										event.sessionId === turnScope.sessionId &&
+										event.turnId === turnId &&
 										event.stopReason === 'end_turn' &&
 										!signal.aborted
-									)
-										panelTurn.complete(event.result)
+									) {
+										// Only the handler which checked this call's receipts can
+										// attest its exact final text. Tool completion alone proves
+										// neither an action nor its effect on the computer.
+										const report =
+											turnLaunch?.settledResult() === event.result
+												? 'app'
+												: panelEvidence?.settledResult === event.result
+													? 'window'
+													: undefined
+										if (report) outbound = { ...event, panelReport: report }
+										panelTurn.complete(
+											report || !panelActionWarning(event.result) ? event.result : '',
+										)
+									}
 									// A model that refused an image: remember it, so the next turn
 									// does not make the refused request again.
 									if (
@@ -10084,7 +10124,7 @@ export async function createAgentSession(
 									}
 									// A review or a question waiting on the person is not work.
 									quietStretch?.observe(event)
-									options.onSessionEvent?.(event)
+									options.onSessionEvent?.(outbound)
 								},
 								...(sandbox.provider ? { sandboxProvider: sandbox.provider } : {}),
 								...(options.sandbox?.teardownTimeoutMs !== undefined

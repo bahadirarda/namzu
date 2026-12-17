@@ -1,3 +1,4 @@
+import { panelActionWarning } from '@namzu/sdk'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
@@ -9,6 +10,7 @@ interface TaskHost {
 	cancel(id: string): Promise<void>
 	release(id: string): Promise<void>
 	paint(state: ControlBarState): void
+	settled?(answer?: string): void
 	approval(id: string): ControlBarState['approval']
 	provider(id: string, request: string, selected: 'allow' | 'keep'): Promise<void>
 	answer(id: string, request: string, choice: 'allow' | 'once' | 'deny'): void
@@ -27,6 +29,7 @@ const activitySteps = {
 export class ControlSession {
 	readonly answers = new PanelRecall()
 	private awaitingTurn = false
+	private lastTurn?: string
 	private current: ControlBarState = { running: false }
 	private epoch = 0
 	private phase: 'host' | 'local' | 'stopping' = 'host'
@@ -192,22 +195,31 @@ export class ControlSession {
 						}),
 			})
 		} else if (event.kind === 'update' && event.update.kind === 'turn_ended') {
-			if (!this.awaitingTurn) return
+			const { turnId, stopReason, result, error, panelReport } = event.update
+			if (!this.awaitingTurn || (turnId && turnId === this.lastTurn)) return
+			this.lastTurn = turnId
 			this.awaitingTurn = false
-			const { stopReason, result, error } = event.update
-			if (stopReason === 'end_turn' && !error && !this.current.error) this.answers.add(result)
-			this.paint({
-				running: false,
-				...(stopReason === 'end_turn'
-					? { result: result?.trim() }
-					: {
-							error:
-								this.current.error ??
-								(stopReason === 'cancelled'
-									? 'Task stopped.'
-									: error || 'The task could not finish.'),
-						}),
-			})
+			const answer = result?.trim()
+			const local = turnId && (panelReport === 'app' || panelReport === 'window')
+			const issue =
+				this.current.error ||
+				error ||
+				(stopReason === 'cancelled'
+					? 'Task stopped.'
+					: stopReason !== 'end_turn'
+						? 'The task could not finish.'
+						: !local && answer
+							? panelActionWarning(answer)
+							: undefined)
+			// Cursor, inline result and recall share one admission decision.
+			if (issue) {
+				this.host.settled?.()
+				this.paint({ running: false, error: issue })
+				return
+			}
+			this.answers.add(answer)
+			this.host.settled?.(answer)
+			this.paint({ running: false, result: answer })
 		}
 	}
 

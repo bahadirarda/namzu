@@ -14,6 +14,7 @@ function fixture() {
 		answer: vi.fn(),
 		provider: vi.fn(async () => {}),
 		paint: vi.fn(),
+		settled: vi.fn(),
 	}
 	return { task: new ControlSession(host), host }
 }
@@ -31,6 +32,60 @@ const done: DesktopEvent = {
 const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
 
 describe('floating computer task', () => {
+	it('only accepts a local action report on the exact settled turn, once', async () => {
+		const { task, host } = fixture()
+		const report = {
+			...done,
+			update: {
+				kind: 'turn_ended',
+				stopReason: 'end_turn',
+				panelReport: 'app',
+				turnId: 'launch',
+				result: 'Microsoft Teams öne geldi.',
+			},
+		} as const
+		await task.send('Teams’i aç')
+		task.observe({ ...report, sessionId: 'other' })
+		expect(host.settled).not.toHaveBeenCalled()
+		task.observe(report)
+		expect(task.state.result).toBe(report.update.result)
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith(report.update.result)
+		await task.send('Metni yaz')
+		task.observe(report)
+		expect(task.state.running).toBe(true)
+		task.observe({
+			...done,
+			update: { kind: 'turn_ended', stopReason: 'end_turn', turnId: 'type', result: 'Yazdım.' },
+		})
+		expect(task.state.error).toContain('doğrulayamadım')
+		expect(task.state.result).toBeUndefined()
+		expect(host.settled).toHaveBeenLastCalledWith()
+		expect(task.answers.lookup('Son yanıtı tekrar göster')).toContain(report.update.result)
+	})
+
+	it('rejects unsubstantiated success in the bubble, inline answer and recall', async () => {
+		const { task, host } = fixture()
+		await task.send('Teams’i aç')
+		task.observe({
+			...done,
+			update: {
+				kind: 'turn_ended',
+				stopReason: 'end_turn',
+				panelReport: 'app',
+				result: 'Teams’i açtım.',
+			},
+		})
+		expect(task.state.error).toContain('doğrulayamadım')
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith()
+		expect(task.answers.lookup('Show the last answer')).toBe('No previous answer found.')
+		await task.send('Inspect')
+		task.observe({
+			...done,
+			update: { kind: 'turn_ended', stopReason: 'end_turn', error: 'failed', result: '3973' },
+		})
+		expect(task.state).toEqual({ running: false, error: 'failed' })
+		expect(host.settled).toHaveBeenLastCalledWith()
+	})
 	it('remembers accepted replies once, ignores stale and cancelled results, and clears on close', async () => {
 		const { task } = fixture()
 		await task.send('inspect')

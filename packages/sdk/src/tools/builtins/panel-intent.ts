@@ -99,3 +99,34 @@ export function panelTools(text: string): readonly string[] {
 		return ['computer_use']
 	return []
 }
+
+/** A narrow guard for assertions that the assistant performed an action. */
+export function panelActionWarning(text: string): string | undefined {
+	const words = text
+		.normalize('NFC')
+		.toLowerCase()
+		.replace(/\u0307/gu, '')
+		.replace(/[*_\x60]/gu, '')
+		.trim()
+		.replace(/[’‘]/gu, "'")
+	if (
+		/^(?:done|all done|completed|finished|i did it|i've done it|yaptım|tamamladım|hallettim|açtım|bitti|hazır|erledigt|fait|hecho)[.!\s]*$/iu.test(
+			words,
+		) ||
+		/(?:^|[^\p{L}])(?:i(?:'ve| have| did| just)?\s+(?:opened|clicked|launched|started|closed|sent|typed|saved|deleted|completed|finished|done)|açtım|başlattım|kapattım|tıklattım|tıkladım|gönderdim|yazdım|kaydettim|sildim|yaptım|tamamladım|hallettim|öne getirdim|öne geldi|ön planda|açıldı|başlatıldı|gönderildi|tıklandı|tamamlandı|işlem başarılı)(?=$|[^\p{L}])/iu.test(
+			words,
+		) ||
+		/(?:^|[^\p{L}])(?:is (?:now )?(?:in front|open)|was (?:opened|launched|sent|clicked)|has been (?:opened|launched|sent|clicked))(?=$|[^\p{L}])/iu.test(
+			words,
+		) ||
+		/(?:^|[^\p{L}])i (?:have |just )?brought .{1,100} (?:to the front|forward)(?=$|[^\p{L}])/iu.test(
+			words,
+		)
+	)
+		return /[çğıöşü]|(?:^|\s)(?:bitti|sildim|kaydettim|hallettim|gönderdim)(?=$|[.!?\s])/u.test(
+			words,
+		)
+			? 'İşlemin gerçekleştiğini doğrulayamadım.'
+			: 'I could not verify that an action was performed.'
+	return undefined
+}

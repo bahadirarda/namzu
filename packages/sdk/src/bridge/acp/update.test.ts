@@ -316,6 +316,28 @@ describe('what this protocol has a word for', () => {
 		).toEqual({ kind: 'turn_ended', stopReason: 'end_turn', reason: 'end_turn', turnId: TID })
 	})
 
+	it('keeps the panel report with its own settled turn only', () => {
+		const event = {
+			type: 'turn_completed',
+			sessionId: SID,
+			turnId: TID,
+			stopReason: 'end_turn',
+			result: 'App is in front.',
+			panelReport: 'app',
+		} as SessionEvent
+		expect(toAcpSessionUpdate(event, presenter)).toMatchObject({
+			kind: 'turn_ended',
+			turnId: TID,
+			panelReport: 'app',
+			result: 'App is in front.',
+		})
+		for (const patch of [{ stopReason: 'cancelled' }, { turnId: undefined }]) {
+			expect(
+				toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter),
+			).not.toHaveProperty('panelReport')
+		}
+	})
+
 	it('maps a failed turn to a turn boundary of error', () => {
 		expect(
 			toAcpSessionUpdate(

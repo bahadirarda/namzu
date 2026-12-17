@@ -33,7 +33,7 @@ import type { MacHelperSetup } from './mac-helper-setup.js'
 import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
 import type { Operator } from './operator.js'
 import { PlanVoiceInput } from './plan-voice-input.js'
-import { PlanVoiceReplies, quickQuestion } from './plan-voice-replies.js'
+import { PlanVoiceReplies, ambiguousSpokenLaunch, quickQuestion } from './plan-voice-replies.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
@@ -209,6 +209,11 @@ export class ControlBar {
 				const marks = controlDrawing(text)
 				this.clearPresentation(p)
 				this.ink.clear()
+				const clarification = dictation !== undefined && ambiguousSpokenLaunch(text)
+				if (clarification) {
+					p.plan?.replies.skip()
+					return p.session.showReply(async () => clarification, false)
+				}
 				if (!marks && dictation !== undefined && p.plan?.connected && quickQuestion(text)) {
 					if (p.plan.replies.claim(text)) return
 					throw new ExpectedHostAnswer(
@@ -538,11 +543,6 @@ export class ControlBar {
 				(event.kind === 'activity' && event.phase === 'computer-paused')
 			)
 				this.clearPresentation(p)
-			if (event.kind === 'update' && event.update.kind === 'turn_ended') {
-				if (event.update.stopReason === 'end_turn' && !event.update.error && !p.session.state.error)
-					this.placeReply(p, event.update.result)
-				else this.clearPresentation(p)
-			}
 		}
 		p.session.observe(event)
 	}
@@ -612,6 +612,8 @@ export class ControlBar {
 					answers: [{ questionId: 'computer-use-other-provider', selectedOptionIds: [selected] }],
 				}),
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
+			settled: (answer) =>
+				answer ? this.placeReply(panel, answer) : this.clearPresentation(panel),
 			paint: (state) => this.showState(panel, state),
 		})
 		const voice = new ControlBarVoice({

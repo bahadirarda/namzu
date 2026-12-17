@@ -285,6 +285,9 @@ export function toAcpSessionUpdate(
 			return {
 				kind: 'turn_ended',
 				stopReason: toAcpStopReason(event.stopReason),
+				...(event.panelReport && event.turnId && event.stopReason === 'end_turn'
+					? { panelReport: event.panelReport }
+					: {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 				...(event.settlement?.resultMessageId === undefined
 					? {}
