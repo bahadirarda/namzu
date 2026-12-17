@@ -147,7 +147,7 @@ function computerFixture(
 		probe: async () => ({
 			preferences: {
 				version: 3,
-				providers: [{ id: 'mock' }],
+				providers: [subscription ? { id: 'codex', model: 'fixture' } : { id: 'mock' }],
 				subagents: { active: [] },
 			},
 			detected: [
@@ -160,10 +160,24 @@ function computerFixture(
 		resolveSession: async (sessionId: string) => ({ sessionId }),
 		createSession: async (_p: unknown, _d: unknown, options: Record<string, unknown>) => {
 			seen = options
+			let ready = !options.deferEffortCatalogue
 			return {
 				hasProvider: true,
 				errorHint: null,
 				mcpFailed: [],
+				get reasoningSettled() {
+					if (ready) return undefined
+					return Promise.resolve().then(() => {
+						ready = true
+					})
+				},
+				get reasoningEffortLevels() {
+					return ready ? ['low'] : undefined
+				},
+				speedTiersFor() {
+					if (!ready) throw new Error('The catalogue is not ready.')
+					return []
+				},
 				send: async function* (messages: unknown, options: { onPermission: PermissionFn }) {
 					sent.push({ messages, options })
 					await onSend?.(options.onPermission)
@@ -263,6 +277,10 @@ it('binds a private selection to one recent interactive screen and the correspon
 		expect(sent).toHaveLength(0)
 		await expect(select()).resolves.toEqual({ stopReason: 'end_turn' })
 		expect(sent).toHaveLength(1)
+		expect(fixture.seen().deferEffortCatalogue).toBe(true)
+		await expect(runtime.modelSettings('codex', 'fixture', sessionId)).resolves.toMatchObject({
+			effortLevels: ['low'],
+		})
 		expect(sent[0].options).toMatchObject({
 			onlyTools: ['computer_use', 'computer_task'],
 			permissionMode: 'prompt',
@@ -419,6 +437,8 @@ it.each([false, true])(
 				onlyTools: ['computer_use', 'computer_task'],
 			})
 			expect(built).not.toHaveProperty('conversationSessions')
+			expect(built).not.toHaveProperty('browser')
+			expect(built).not.toHaveProperty('deferEffortCatalogue')
 			const point = { x: -14, y: 101, kind: 'click' }
 			;(built as { onComputerPointer(point: unknown): void }).onComputerPointer({
 				...point,
@@ -756,6 +776,28 @@ it('mounts the browser tools for the desktop with the config the terminal reads'
 it('mounts the browser tools for the desktop with no browser config at all, asking about every site', async () => {
 	const seen = await optionsSeen({ computerUse: true })
 	expect(seen.browser).toMatchObject({ sites: { '*': 'ask' } })
+	expect(seen).not.toHaveProperty('deferEffortCatalogue')
+})
+
+it('keeps browser permissions for private screen turns without mounting browser tools', async () => {
+	const config = {
+		browser: { enabled: true, sites: { 'https://bank.example': 'deny' } },
+		computerUse: { enabled: true, browserWindows: 'look' },
+	}
+	const desktop = await optionsSeen({ computerUse: true }, config)
+	const fixture = computerFixture({ computerUse: true }, config, undefined, true)
+	const id = generateSessionId()
+	try {
+		await fixture.runtime.computerSession?.(id, 'open')
+		await fixture.prompt(id)
+		const bar = fixture.seen()
+		expect(bar).not.toHaveProperty('browser')
+		expect(bar).not.toHaveProperty('deferEffortCatalogue')
+		expect(bar.rules).toEqual(desktop.rules)
+		expect((bar.readBrowserWindows as () => string)()).toBe('look')
+	} finally {
+		await fixture.runtime.close()
+	}
 })
 
 it('leaves a bare ACP client and a switched-off browser without them', async () => {

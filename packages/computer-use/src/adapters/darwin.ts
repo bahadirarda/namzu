@@ -218,8 +218,9 @@ export interface DarwinAdapterOptions {
  * Pixels-per-point is learned from a capture (its width over the display's
  * width in points), so it is the backing store's own ratio whatever "Looks
  * like" resolution is chosen; `system_profiler`'s panel pixels are not the
- * backing store in a scaled mode. Before the first capture the adapter uses
- * `system_profiler`'s ratio, read once.
+ * backing store in a scaled mode. Before the first capture the live panel
+ * reads the primary backing scale from its helper. Other callers and older
+ * helpers use `system_profiler`'s ratio, read once.
  */
 export class DarwinAdapter implements Adapter {
 	readonly capabilities: ComputerUseCapabilities
@@ -238,6 +239,7 @@ export class DarwinAdapter implements Adapter {
 		note?: string,
 		private readonly onPointer?: (point: MacPointer) => void,
 		private readonly verifyPointerOwner = false,
+		private readonly liveAx?: MacA11yHandle,
 	) {
 		this.hasCliclick = probeResult.hasCliclick
 		this.ax = ax
@@ -344,6 +346,7 @@ export class DarwinAdapter implements Adapter {
 			note,
 			options.onPointer,
 			options.verifyPointerOwner,
+			options.verifyPointerOwner && surface ? options.ax : undefined,
 		)
 		if (surface && !options.scale) surface.bindScale(() => adapter.scale())
 		return adapter
@@ -433,7 +436,7 @@ export class DarwinAdapter implements Adapter {
 	/** The main display in pixels and in points, read once; a failed read is retried next time. */
 	private readGeometry(): Promise<MainDisplay> {
 		if (!this.geometry) {
-			this.geometry = readMainDisplay().catch((error: unknown) => {
+			this.geometry = readMainDisplay(this.liveAx).catch((error: unknown) => {
 				this.geometry = undefined
 				throw error
 			})
@@ -656,15 +659,40 @@ interface Size {
 	readonly height: number
 }
 
-/** The main display as `system_profiler` describes it: panel pixels, points, and their ratio. */
+/** The main display in pixels and points, with the corresponding scale. */
 interface MainDisplay {
 	readonly physical: Size
 	readonly logical: Size
 	readonly scaleFactor: number
 }
 
-/** The main display from `system_profiler`: its pixels, its points, and their ratio. */
-async function readMainDisplay(): Promise<MainDisplay> {
+/** The helper uses primary backing pixels for all AX bounds. A second
+ * display's own scale must never enter that conversion. */
+async function primaryBackingDisplay(ax: MacA11yHandle): Promise<MainDisplay | undefined> {
+	const primary = (await ax.host.listDisplays()).filter((d) => d.primary)
+	if (primary.length !== 1 || !primary[0]) return
+	const { scale, bounds } = primary[0]
+	const { width, height } = bounds
+	if (
+		bounds.x !== 0 ||
+		bounds.y !== 0 ||
+		!Number.isFinite(scale) ||
+		scale <= 0 ||
+		![width, height, width / scale, height / scale].every((n) => Number.isSafeInteger(n) && n > 0)
+	)
+		return
+	return {
+		physical: { width, height },
+		logical: { width: width / scale, height: height / scale },
+		scaleFactor: scale,
+	}
+}
+
+async function readMainDisplay(liveAx?: MacA11yHandle): Promise<MainDisplay> {
+	if (liveAx) {
+		const display = await primaryBackingDisplay(liveAx).catch(() => undefined)
+		if (display) return display
+	}
 	const result = await runCommandOrThrow('system_profiler', ['-json', 'SPDisplaysDataType'])
 	const parsed = JSON.parse(result.stdout.toString('utf8')) as {
 		SPDisplaysDataType?: readonly {

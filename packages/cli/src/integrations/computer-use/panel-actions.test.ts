@@ -966,6 +966,138 @@ describe('live bar targets', () => {
 			expect(await f.next()).toMatch(/Which control/)
 		},
 	)
+	describe('live selection verification after one invoke', () => {
+		const windows = [windowAt(), windowAt(1)]
+		const checkbox = { ...item(1), role: 'AXCheckBox', actions: ['invoke', 'toggle'] }
+		const unverified = 'I couldn’t verify the effect of the click.'
+		beforeEach(() => {
+			vi.useFakeTimers()
+			vi.setSystemTime(1000)
+		})
+		afterEach(() => {
+			vi.useRealTimers()
+		})
+
+		async function ready(first: Tree['rows'][number], refreshed = first) {
+			const f = driver(request, { ...live, livePoint: { x: 100, y: 110, expiresAt: 1050 } })
+			for (const row of [first, refreshed]) {
+				expect(await f.next()).toEqual(list)
+				f.windows(windows)
+				expect(await f.next()).toEqual(read(1))
+				f.tree(tree(1, [row]))
+			}
+			return f
+		}
+		async function pressedOnce(row: Tree['rows'][number] = checkbox) {
+			const f = await ready(row)
+			expect(await f.next()).toEqual(invoke)
+			expect(await f.next()).toEqual(list)
+			f.windows(windows)
+			expect(await f.next()).toEqual(read(1))
+			return f
+		}
+		async function waitForRead(f: Awaited<ReturnType<typeof pressedOnce>>) {
+			const pending = f.next()
+			await vi.advanceTimersByTimeAsync(120)
+			expect(await pending).toEqual(list)
+			expect(f.evidence.panelEffect).toBeUndefined()
+		}
+		it('does not toggle over a change between the two pre-press reads', async () => {
+			const f = await ready(checkbox, { ...checkbox, checked: true })
+			expect(await f.next()).toMatch(/Which control/)
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+		it.each(['first', 'late', 'radio'])(
+			'reports a positive transition on the %s reading without repeating the press',
+			async (mode) => {
+				const row =
+					mode === 'radio'
+						? { ...checkbox, role: 'AXRadioButton', actions: ['invoke', 'select'] }
+						: checkbox
+				const f = await pressedOnce(row)
+				if (mode !== 'first') {
+					f.tree(tree(1, [row]))
+					await waitForRead(f)
+					f.windows(windows)
+					expect(await f.next()).toEqual(read(1))
+				}
+				f.tree(
+					tree(1, [{ ...row, ...(mode === 'radio' ? { selected: true } : { checked: true }) }]),
+				)
+				expect(await f.next()).toBe('Control selected.')
+				expect(f.evidence.panelEffect).toBe('selected')
+				expect(await f.next()).toBe('Control selected.')
+			},
+		)
+		it.each([
+			'unchanged',
+			'owner',
+			'document',
+			'moved',
+			'different ref',
+			'duplicate',
+			'truncated',
+			'missing',
+			'stale',
+		])('rejects an inconclusive or changed final observation (%s)', async (reason) => {
+			const f = await pressedOnce()
+			f.tree(tree(1, [checkbox]))
+			await waitForRead(f)
+			const target = windows[1]
+			f.windows([
+				windows[0],
+				{
+					...target,
+					pid: reason === 'owner' ? 99 : target.pid,
+					title: reason === 'document' ? 'Another' : target.title,
+				},
+			])
+			if (reason !== 'owner' && reason !== 'document') {
+				expect(await f.next()).toEqual(read(1))
+				const row = {
+					...checkbox,
+					...(reason === 'unchanged' ? {} : { checked: true }),
+					ref: reason === 'different ref' ? 'e75' : checkbox.ref,
+					bounds: reason === 'moved' ? { ...checkbox.bounds, x: 91 } : checkbox.bounds,
+				}
+				if (reason !== 'missing')
+					f.tree({
+						...tree(1, [row, ...(reason === 'duplicate' ? [{ ...checkbox, ref: 'e63' }] : [])]),
+						truncated: reason === 'truncated',
+						...(reason === 'stale' ? { callId: 'prior' } : {}),
+					})
+			}
+			expect(await f.next()).toBe(unverified)
+			expect(await f.next()).toBe(unverified)
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+		it('does not infer a cleared checkbox from missing state or probe after a changed read', async () => {
+			const f = await pressedOnce({ ...checkbox, checked: true })
+			f.tree(tree(1, [checkbox]))
+			expect(await f.next()).toBe(unverified)
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+		it.each([{ failed: true }, { rejected: true }])(
+			'does not proceed after a failed tool receipt (%j)',
+			async (failure) => {
+				const f = await ready(checkbox)
+				expect(await f.next()).toEqual(invoke)
+				expect(await f.next(failure)).toBe('The action stopped.')
+				expect(await f.next()).toBe('The action stopped.')
+				expect(f.evidence.panelEffect).toBeUndefined()
+			},
+		)
+		it('cancels the delayed read before asking for another window list', async () => {
+			const f = await pressedOnce()
+			f.tree(tree(1, [checkbox]))
+			const controller = new AbortController()
+			const pending = f.next({ signal: controller.signal })
+			controller.abort()
+			await expect(pending).rejects.toThrow()
+			expect(await f.next()).toBe('The action stopped.')
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+	})
 	async function pressed(extra: Tree['rows'] = []) {
 		const f = driver(request, live)
 		for (let step = 0; step < 2; step++) {

@@ -1648,6 +1648,7 @@ export function createCliAcpRuntime(
 		sessionId: string,
 		requestedCwd: string,
 		signal: AbortSignal,
+		liveSelection = false,
 	): Promise<AcpRuntimeRecord> => {
 		signal.throwIfAborted()
 		if (closed)
@@ -1918,7 +1919,9 @@ export function createCliAcpRuntime(
 					rules: browserSites
 						? withBrowserSiteRules(permissions.rules, browserSites.rules)
 						: permissions.rules,
-					...(browserSites
+					// The private bar offers only COMPUTER_SESSION_TOOLS. Keep the site
+					// rules and live browser-window policy, but don't load the browser driver.
+					...(browserSites && !computer
 						? {
 								browser: {
 									...(browserConfig?.defaultProfile
@@ -1978,6 +1981,9 @@ export function createCliAcpRuntime(
 						? {
 								ephemeral: true,
 								standaloneComputer: true,
+								// A local, point-bound first turn has no model effort to select. Let
+								// the normal catalogue lookup finish alongside it, once per session.
+								...(liveSelection && primary.id === 'codex' ? { deferEffortCatalogue: true } : {}),
 								// A private task must not feed the project's long-term memory
 								// or trigger a separate model call to select old records.
 								memory: {
@@ -2283,7 +2289,7 @@ export function createCliAcpRuntime(
 						'run-service-signed-out',
 						`This task ran on ${serviceLabel(ran.provider)}, which needs signing in. Sign in to ${serviceLabel(ran.provider)} in Settings, or choose another model, then send again.`,
 					)
-				record = await ensureSession(sessionId, cwd, signal)
+				record = await ensureSession(sessionId, cwd, signal, livePoint !== undefined)
 			} catch (error) {
 				if (signal.aborted) return { stopReason: 'cancelled' }
 				throw error
@@ -3641,6 +3647,13 @@ export function createCliAcpRuntime(
 					? { hypermodeDefault: true as const }
 					: {}
 			const live = record?.provider === provider && record.model === model ? record : undefined
+			// An explicit settings request still gets the settled effort and tier menus.
+			const pending = live?.session.reasoningSettled
+			if (sessionId && computerSessions.has(sessionId) && pending) {
+				await pending
+				if (closed || records.get(sessionId) !== live)
+					throw new Error('This computer session has ended.')
+			}
 			let advertised = live?.session.speedTiersFor?.(model)
 			// Subscription tiers are confirmed by the account's model listing.
 			if (provider === 'codex' && advertised === undefined) {

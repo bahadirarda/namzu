@@ -379,8 +379,8 @@ function verifiedResult(rows: Rows, math: Calculation): string | undefined {
 
 const coldActionDelays = [120, 310, 680, 890] as const
 const coldWindowCheck = { type: 'list_windows' } as const
-// Tabbed windows can change their window ID at the end of the transition.
-const tabWindowCheck = { type: 'list_windows' } as const
+// A tab can change its window ID and a toggle can publish its state late.
+const postActionCheck = { type: 'list_windows' } as const
 const isCold = (row: Rows[number]) =>
 	!row.actions?.includes('invoke') &&
 	(row.actions?.includes('expand') || row.actions?.includes('collapse'))
@@ -769,6 +769,24 @@ function* invokeVisible(
 	}
 	if (!match) return
 	const { target, item, ref } = match
+	const stateful =
+		live &&
+		(/^(?:AX)?(?:CheckBox|RadioButton|Switch|Toggle|Tab)$/iu.test(item.role) ||
+			item.actions?.some((action) => action === 'toggle' || action === 'select'))
+	const sameState = (a: Rows[number], b: Rows[number]) =>
+		a.checked === b.checked && a.selected === b.selected
+	const sameWindows = (latest: readonly WindowEvidence[]) =>
+		latest.length === windows.length &&
+		latest.every(
+			(w, index) =>
+				w.focused === windows[index].focused &&
+				sameWindowIdentity(w, windows[index]) &&
+				// A window outside an explicit app scope contributes geometry
+				// and occlusion only. Its changing document title is unrelated.
+				(live
+					? (scope && normal(w.app) !== scope) || sameLiveTitle(w.title, windows[index].title)
+					: w.title === windows[index].title),
+		)
 	const tab = live && /^(?:AX)?Button$/iu.test(item.role) ? tabLabels.get(label) : undefined
 	const readTarget = read(target, tab?.[0])
 	let refreshed: Rows | undefined
@@ -776,21 +794,7 @@ function* invokeVisible(
 	for (let attempt = 0; ; attempt++) {
 		if (point && !freshPoint(point)) return
 		const { windows: latest } = yield attempt === 0 ? { type: 'list_windows' } : coldWindowCheck
-		if (
-			!latest ||
-			latest.length !== windows.length ||
-			latest.some(
-				(w, index) =>
-					w.focused !== windows[index].focused ||
-					!sameWindowIdentity(w, windows[index]) ||
-					// A window outside an explicit app scope contributes geometry
-					// and occlusion only. Its changing document title is unrelated.
-					(live
-						? (!scope || normal(w.app) === scope) && !sameLiveTitle(w.title, windows[index].title)
-						: w.title !== windows[index].title),
-			)
-		)
-			return
+		if (!latest || !sameWindows(latest)) return
 		const refreshedTarget = latest[windows.indexOf(target)]
 		if (point && visibleWindows(latest, exclude, live, point)?.[0] !== refreshedTarget) return
 		refreshed = rowsFor(yield readTarget, target, readTarget.query)
@@ -802,6 +806,7 @@ function* invokeVisible(
 			current.name !== item.name ||
 			current.role !== item.role ||
 			current.depth !== item.depth ||
+			(stateful && !sameState(item, current)) ||
 			!sameBox(current.bounds, item.bounds) ||
 			!exposed(current.bounds, refreshedTarget, latest)
 		)
@@ -811,7 +816,7 @@ function* invokeVisible(
 	}
 	if (point && !freshPoint(point)) return
 	yield { type: 'ui_act', ref, action: 'invoke' }
-	const { windows: after } = yield tab ? tabWindowCheck : { type: 'list_windows' }
+	const { windows: after } = yield tab ? postActionCheck : { type: 'list_windows' }
 	if (!after) return 'unverified'
 	const same = after.filter((w) => w.id === target.id)
 	if (tab && same.length === 0) {
@@ -846,21 +851,48 @@ function* invokeVisible(
 			return updated && selectedTabAdded(refreshed, updated, current, same[0], after, tab[1])
 				? 'opened'
 				: 'unverified'
-		const pressed = updated?.find((row) => row.ref === ref)
-		if (
-			updated &&
-			pressed &&
-			controlRef(updated, [label], true, false, role, point) === ref &&
-			pressed.role === current.role &&
-			pressed.name === current.name &&
-			pressed.depth === current.depth &&
-			sameBox(pressed.bounds, current.bounds) &&
-			(!live || exposed(pressed.bounds, same[0], after)) &&
-			((pressed.checked && !current.checked) || (pressed.selected && !current.selected))
-		)
-			return 'selected'
+		const before = current
+		const sameControl = (
+			rows: Rows | undefined,
+			owner: WindowEvidence,
+			list: readonly WindowEvidence[],
+		) => {
+			const row = rows?.find((r) => r.ref === ref)
+			if (
+				rows &&
+				row &&
+				controlRef(rows, [label], true, false, role, point) === ref &&
+				row.role === before.role &&
+				row.name === before.name &&
+				row.depth === before.depth &&
+				sameBox(row.bounds, before.bounds) &&
+				(!live || exposed(row.bounds, owner, list))
+			)
+				return row
+		}
+		const becameSelected = (row: Rows[number] | undefined) =>
+			(row?.checked === true && !before.checked) || (row?.selected === true && !before.selected)
+		const pressed = sameControl(updated, same[0], after)
+		if (becameSelected(pressed)) return 'selected'
 		if (live && updated && matchingSurfaceOpened(refreshed, updated, same[0], after, label))
 			return 'opened'
+		// The invoke has already returned. Allow just one more observation of
+		// an unchanged, still exposed control. Missing flags never prove "off".
+		if (
+			stateful &&
+			pressed &&
+			!before.checked &&
+			!before.selected &&
+			sameState(before, pressed) &&
+			sameWindows(after)
+		) {
+			const { windows: settled } = yield postActionCheck
+			if (!settled || !sameWindows(settled)) return 'unverified'
+			const owner = settled[windows.indexOf(target)]
+			if (!exposed(before.bounds, owner, settled)) return 'unverified'
+			const rows = rowsFor(yield readTarget, owner, readTarget.query)
+			if (becameSelected(sameControl(rows, owner, settled))) return 'selected'
+		}
 	}
 	return 'unverified'
 }
@@ -1105,10 +1137,10 @@ export function createPanelActions(
 					(typeof toolChoice !== 'object' || toolChoice.function.name === 'computer_use') &&
 					(!tools || tools.some((tool) => tool.function.name === 'computer_use'))
 				) {
-					if (step.value === coldWindowCheck || step.value === tabWindowCheck) {
+					if (step.value === coldWindowCheck || step.value === postActionCheck) {
 						try {
 							await delay(
-								step.value === tabWindowCheck ? 120 : coldActionDelays[coldRetry++],
+								step.value === postActionCheck ? 120 : coldActionDelays[coldRetry++],
 								undefined,
 								{ signal },
 							)
@@ -1118,7 +1150,7 @@ export function createPanelActions(
 							throw error
 						}
 					}
-					// A pre-press wait can outlive the observation. A tab check, on
+					// A pre-press wait can outlive the observation. A post-action check, on
 					// the other hand, verifies an already dispatched action.
 					if (point && step.value === coldWindowCheck && !freshPoint(point)) done = stopped
 					else {

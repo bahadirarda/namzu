@@ -12,6 +12,7 @@ import {
 } from '@namzu/sdk'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SubprocessComputerUseHost } from '../SubprocessComputerUseHost.js'
+import { MacA11yHost } from '../a11y/macos.js'
 
 const spawn = vi.hoisted(() => ({
 	commands: [] as Array<{ command: string; args: readonly string[] }>,
@@ -83,6 +84,61 @@ function context(): ToolContext {
 		log: () => {},
 	}
 }
+
+describe('live panel display geometry', () => {
+	const bounds = { x: 0, y: 0, width: 3360, height: 2100 }
+	const primary = { id: '1', bounds, workArea: bounds, primary: true, scale: 2 }
+	function helper() {
+		const host = new MacA11yHost({
+			spawnHelper: () => {
+				throw new Error('unexpected native call')
+			},
+		})
+		vi.spyOn(host, 'permissions').mockResolvedValue({
+			accessibility: true,
+			screenCapture: true,
+			app: 'Test',
+			bundleId: 'test',
+			path: '',
+			steps: [],
+		})
+		const list = vi.spyOn(host, 'listDisplays')
+		return { ax: { host, prepare: async () => ({ ok: true as const }) }, list }
+	}
+	it('uses primary backing pixels before a capture without starting another process', async () => {
+		const { ax, list } = helper()
+		list.mockResolvedValue([{ ...primary, id: '2', scale: 1, primary: false }, primary])
+		const adapter = await DarwinAdapter.create({ verifyPointerOwner: true, ax })
+		const geometry = { width: 3360, height: 2100, scaleFactor: 2 }
+		await expect(adapter.getDisplayGeometry()).resolves.toEqual(geometry)
+		await expect(adapter.getDisplayGeometry()).resolves.toEqual(geometry)
+		expect(list).toHaveBeenCalledTimes(1)
+		expect(spawn.commands).toEqual([])
+	})
+	it('keeps ordinary Computer Use on its existing geometry path', async () => {
+		const { ax, list } = helper()
+		const adapter = await DarwinAdapter.create({ ax })
+		await expect(adapter.getDisplayGeometry()).resolves.toMatchObject({ width: 2880 })
+		expect(list).not.toHaveBeenCalled()
+	})
+	it.each(['missing', 'duplicate', 'invalid', 'unsupported'])(
+		'falls back on %s geometry',
+		async (kind) => {
+			const { ax, list } = helper()
+			if (kind === 'unsupported') list.mockRejectedValue(new Error('unsupported'))
+			else if (kind === 'duplicate') list.mockResolvedValue([primary, primary])
+			else if (kind === 'invalid') list.mockResolvedValue([{ ...primary, scale: 0 }])
+			else list.mockResolvedValue([])
+			const adapter = await DarwinAdapter.create({ verifyPointerOwner: true, ax })
+			await expect(adapter.getDisplayGeometry()).resolves.toEqual({
+				width: 2880,
+				height: 1800,
+				scaleFactor: 2,
+			})
+			expect(spawn.commands.map((call) => call.command)).toEqual(['system_profiler'])
+		},
+	)
+})
 
 describe('DarwinAdapter on a Retina display', () => {
 	it('reports the capture in physical pixels with its display and scale factor', async () => {
