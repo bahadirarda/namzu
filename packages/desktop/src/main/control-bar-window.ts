@@ -28,6 +28,7 @@ import { controlDrawing } from './control-drawing.js'
 import { ControlInk } from './control-ink.js'
 import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
+import { ControlScreenAccess } from './control-screen-access.js'
 import { ControlSession } from './control-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
@@ -127,6 +128,7 @@ interface Panel {
 	session: ControlSession
 	voice: ControlBarVoice
 	display?: ControlDisplay
+	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
 	plan?: {
 		server: PlanVoiceServer
@@ -277,8 +279,29 @@ export class ControlBar {
 			}
 			return
 		})
+		call('screen-access', (p) => {
+			if (!p.screenAccess || !p.visible || !p.window.isVisible())
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.ended)
+			return p.screenAccess.read()
+		})
+		call('screen-access-action', (p, action) => {
+			if (
+				!p.screenAccess ||
+				!p.visible ||
+				!p.window.isVisible() ||
+				p.shared ||
+				p.plan ||
+				p.voice.active
+			)
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.ended)
+			return p.screenAccess.act(action, (item) => p.window.webContents.startDrag(item))
+		})
 		call('screen-voice-prepare', (p) => {
 			if (!p.display?.prepare()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
+			if (p.screenAccess?.blocked()) {
+				p.display.clear()
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenAccess)
+			}
 		})
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
 		on('screen-voice-event', (p, raw) => {
@@ -766,6 +789,7 @@ export class ControlBar {
 					(!!panel.shared?.signaled && this.canShare(panel))),
 		}
 		if (process.platform === 'darwin') {
+			panel.screenAccess = new ControlScreenAccess()
 			panel.display = new ControlDisplay(
 				win,
 				this.url,

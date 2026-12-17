@@ -188,6 +188,13 @@ describe('one-shot voice offers', () => {
 		off?.()
 		await api.screenVoicePrepare?.()
 		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('control-bar:screen-voice-prepare')
+		await api.screenAccess?.()
+		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('control-bar:screen-access')
+		await api.screenAccessAction?.('settings')
+		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(
+			'control-bar:screen-access-action',
+			'settings',
+		)
 	})
 })
 

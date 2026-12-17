@@ -12,6 +12,7 @@ interface HelperHost {
 }
 
 const PRIVACY = 'x-apple.systempreferences:com.apple.preference.security?Privacy_'
+export const SCREEN_RECORDING_SETTINGS = `${PRIVACY}ScreenCapture`
 
 /** Refuse a moved, replaced or symlinked app, including after a helper rebuild. */
 function identity(path: string): string | undefined {
@@ -63,9 +64,10 @@ export class MacHelperSetup {
 		drag: (item: { file: string; icon: NativeImage }) => void,
 	): Promise<void> {
 		if (action === 'accessibility' || action === 'screenCapture') {
-			const pane = action === 'accessibility' ? 'Accessibility' : 'ScreenCapture'
+			const pane =
+				action === 'accessibility' ? `${PRIVACY}Accessibility` : SCREEN_RECORDING_SETTINGS
 			try {
-				await this.host.open(PRIVACY + pane)
+				await this.host.open(pane)
 			} catch {
 				throw new ExpectedHostAnswer('Open Privacy & Security in System Settings.')
 			}

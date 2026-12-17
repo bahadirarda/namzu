@@ -52,6 +52,9 @@ const panel: ControlBarApi = {
 	onVoiceFailed: (listener) => listen('control-bar:voice-failed', listener),
 	...(process.platform === 'darwin'
 		? {
+				screenAccess: () => call<{ appName: string; granted: boolean }>('screen-access'),
+				screenAccessAction: (action: 'settings' | 'reveal' | 'drag') =>
+					call<void>('screen-access-action', action),
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
 				screenVoiceEvent: (data: unknown) =>

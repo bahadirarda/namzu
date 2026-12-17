@@ -3,7 +3,9 @@ import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
 import { isControlCorrection, isControlStop } from '../main/voice-endpointing.js'
+import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
+import { ControlBarAccess } from './control-bar-access.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import { useControlBarVoice } from './control-bar-voice.js'
 import {
@@ -536,21 +538,25 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<p role="alert">{taskError}</p>
 					</section>
 				)}
-				{transientIssue && (
-					<TemporaryControlNote
-						key={transientIssue.repeat ?? transientIssue.message}
-						label="Notice"
-						durationMs={transientIssue.repeat ? 3200 : 12000}
-					>
-						<section className="control-note">
-							<p role="alert">{transientIssue.message}</p>
-							{transientIssue.setup && (
-								<button type="button" className="control-link" onClick={() => api.settings()}>
-									Open Speech settings
-								</button>
-							)}
-						</section>
-					</TemporaryControlNote>
+				{transientIssue?.message === BAR_VOICE_MESSAGES.screenAccess && api.screenAccess ? (
+					<ControlBarAccess api={api} dismiss={() => setIssue(undefined)} />
+				) : (
+					transientIssue && (
+						<TemporaryControlNote
+							key={transientIssue.repeat ?? transientIssue.message}
+							label="Notice"
+							durationMs={transientIssue.repeat ? 3200 : 12000}
+						>
+							<section className="control-note">
+								<p role="alert">{transientIssue.message}</p>
+								{transientIssue.setup && (
+									<button type="button" className="control-link" onClick={() => api.settings()}>
+										Open Speech settings
+									</button>
+								)}
+							</section>
+						</TemporaryControlNote>
+					)
 				)}
 				{!busy && !sending && state?.result && (
 					<TemporaryControlNote key={state.result} label="Task result" durationMs={10000}>

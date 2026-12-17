@@ -1,5 +1,7 @@
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
+	screenAccess?(): Promise<{ appName: string; granted: boolean }>
+	screenAccessAction?(action: 'settings' | 'reveal' | 'drag'): Promise<void>
 	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceEvent?(data: unknown): void
@@ -14,6 +16,8 @@ export interface ControlBarVoiceApi {
 }
 
 export const BAR_VOICE_MESSAGES = {
+	screenAccess: 'Allow Screen & System Audio Recording in macOS Settings.',
+	screenUnavailable: 'Could not start screen sharing. Focus the control bar and try again.',
 	plan: 'Couldn’t start subscription voice. Check your connection and try again.',
 	planCodex: 'Codex CLI was not found. Install Codex CLI to use subscription voice.',
 	planAccount: 'Sign in to Codex with a supported ChatGPT subscription to use voice.',

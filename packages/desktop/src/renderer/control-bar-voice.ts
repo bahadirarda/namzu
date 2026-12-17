@@ -42,9 +42,6 @@ const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
 }
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
 
-const SCREEN_ACCESS =
-	'Could not share the screen. Check Screen & System Audio Recording access in macOS Settings.'
-
 function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
 		return error.kind === 'denied'
@@ -176,7 +173,13 @@ export class ControlBarVoiceController {
 					try {
 						screen = await navigator.mediaDevices.getDisplayMedia(SCREEN_CAPTURE)
 					} catch {
-						this.fail(run, SCREEN_ACCESS)
+						if (this.current !== run) return
+						// Electron can also reject on lost focus, an unplugged display or a stale gesture.
+						const access = await this.api.screenAccess?.().catch(() => undefined)
+						this.fail(
+							run,
+							access?.granted === false ? messages.screenAccess : messages.screenUnavailable,
+						)
 						return
 					}
 					if (this.current !== run || !canShare()) {

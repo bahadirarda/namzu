@@ -41,6 +41,7 @@ function setup(continuous = false) {
 	const unsubscribe = vi.fn()
 	const api = {
 		planVoiceStart: vi.fn(async () => 'answer'),
+		screenAccess: vi.fn(async () => ({ appName: 'Namzu', granted: false })),
 		screenVoicePrepare: vi.fn(async () => {}),
 		screenVoiceStart: vi.fn(async (_offer: string) => 'screen answer'),
 		screenVoiceEvent: vi.fn(),
@@ -385,13 +386,30 @@ describe('automatic display sharing', () => {
 			expect(peer).not.toHaveBeenCalled()
 			expect(api.planVoiceStart).not.toHaveBeenCalled()
 			expect(api.voiceCancel).toHaveBeenCalledOnce()
-			expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(
-				'Could not share the screen. Check Screen & System Audio Recording access in macOS Settings.',
-				false,
-			)
+			expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.screenAccess, false)
 			expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
 		},
 	)
+
+	it('offers screen access setup before requesting media when the app is blocked', async () => {
+		const { getDisplayMedia } = displayCapture()
+		const { voice, callbacks, api } = setup(true)
+		api.screenVoicePrepare.mockRejectedValueOnce({ message: messages.screenAccess })
+		await voice.toggle(true, 'auto', true)
+		expect(getDisplayMedia).not.toHaveBeenCalled()
+		expect(api.screenVoiceStart).not.toHaveBeenCalled()
+		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.screenAccess, false)
+	})
+
+	it('does not blame permissions for a failed display request if macOS allows recording', async () => {
+		const { getDisplayMedia } = displayCapture()
+		getDisplayMedia.mockRejectedValueOnce(new DOMException('private native detail', 'AbortError'))
+		const { voice, callbacks, api } = setup(true)
+		api.screenAccess.mockResolvedValueOnce({ appName: 'Namzu', granted: true })
+		await voice.toggle(true, 'auto', true)
+		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.screenUnavailable, false)
+		expect(api.screenVoiceStart).not.toHaveBeenCalled()
+	})
 
 	it('stops a display capture that arrives after cancellation', async () => {
 		const { track, stream, getDisplayMedia } = displayCapture()
