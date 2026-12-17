@@ -95,6 +95,10 @@ it('signals only an open screen session with the same subscription account', asy
 			undefined,
 			{ inspect: true },
 		)
+		const instructions = screenVoice.signal.mock.calls[0]?.[3]
+		expect(instructions).toMatch(/target, select and every step of a sequence.*exact visible label/)
+		expect(instructions).toMatch(/icon-only control.*interface language from nearby controls/)
+		expect(instructions).toMatch(/sequence:.*each control in its own interface language/)
 		for (const question of ['', '   ', 'bad\0input', 'x'.repeat(4001)])
 			expect(await runtime.computerScreenVoice?.(id, offer, question)).toBeUndefined()
 		expect(screenVoice.signal).toHaveBeenCalledOnce()
