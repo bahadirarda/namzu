@@ -867,6 +867,85 @@ describe('focused window frames', () => {
 		expect(fresh).toHaveBeenCalledOnce()
 	})
 
+	it.each([123, 122])(
+		'never authorizes continuation on a repeated or older sample at %i',
+		async (time) => {
+			const { host } = makeHost()
+			let sample = 123
+			const tool = createComputerUseTool(
+				{
+					...host,
+					interventionRevision: 0,
+					checkIntervention: async () => {},
+					captureWindow: async (id, signal) => ({
+						...(await host.captureWindow!(id, signal)),
+						capturedAtMs: sample,
+					}),
+				},
+				{ requireFocusedWindow: true, visualWindowObservations: true, settleMs: 0 },
+			)
+			await run(tool, { type: 'screenshot', window_id: BASE.id })
+			sample = time
+			const clicked = await run(tool, { ...click, screenshot_id: 's1' })
+			expect(clicked.success).toBe(true)
+			expect(text(clicked)).toMatch(/mouse_click@\d+ \((returned|delivered_unverified)\)/u)
+			expect(tool.continuationFrame?.('s1')).toBeUndefined()
+		},
+	)
+
+	it('requires a new explicit frame after user intervention, including during capture', async () => {
+		const { host, fixture } = makeHost()
+		let revision = 0
+		let interrupt = false
+		const tool = createComputerUseTool(
+			{
+				...host,
+				get interventionRevision() {
+					return revision
+				},
+				captureWindow: async (id, signal) => {
+					const image = await host.captureWindow!(id, signal)
+					if (interrupt) revision++
+					return image
+				},
+			},
+			{
+				requireFocusedWindow: true,
+				visualWindowObservations: true,
+				settleMs: 0,
+				screenshotAfterActions: false,
+			},
+		)
+		const shot = { type: 'screenshot', window_id: BASE.id }
+		await run(tool, shot)
+		revision++
+		const old = await run(tool, { ...click, screenshot_id: 's1' })
+		expect(old.success).toBe(false)
+		expect(old.error).toContain('intervened')
+		interrupt = true
+		expect((await run(tool, shot)).success).toBe(false)
+		expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(false)
+		expect(fixture.sent).toEqual([])
+		interrupt = false
+		expect((await run(tool, shot)).success).toBe(true)
+		expect((await run(tool, { ...click, screenshot_id: 's2' })).success).toBe(true)
+		expect(fixture.sent).toEqual(['mouse_click'])
+	})
+
+	it('never broadens a visual wait to a display screenshot when focus changes', async () => {
+		const { host, fixture } = makeHost()
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			visualWindowObservations: true,
+			settleMs: 0,
+		})
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		fixture.listed = [{ ...BASE, focused: false }]
+		fixture.events.length = 0
+		expect((await run(tool, { type: 'wait', ms: 0 })).success).toBe(false)
+		expect(fixture.events).toEqual([])
+	})
+
 	it('provides a continuation only for a verified new frame and invalidates it on intervention', async () => {
 		const { host } = makeHost()
 		let revision = 0

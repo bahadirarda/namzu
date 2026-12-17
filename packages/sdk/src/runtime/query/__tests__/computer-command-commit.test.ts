@@ -101,6 +101,11 @@ function run(
 		toolsets: [
 			testToolset(
 				Object.assign(tool, {
+					commandProfile: {
+						maxWaitMs: 100,
+						mouseClickButtons: ['left', 'right'],
+						namedKeys: ['pageup', 'enter'],
+					},
 					continuationFrame: (previous: string) =>
 						decision === 'stale' ? undefined : `s${Number(previous.slice(1)) + 1}`,
 				}),
@@ -150,6 +155,22 @@ function run(
 }
 
 describe('computer command commits', () => {
+	it('uses the registered tool’s capabilities on each stream without waiting for the tail', async () => {
+		const h = run(
+			[`${prefix} move20,30 s1\n${prefix} click ri`, 'ght\n.'],
+			'allow',
+			[`${prefix} sleep\n.`],
+			[`${prefix} key s2 pageup\n.`],
+		)
+		await h.finished
+		expect(h.provider.tailReleased).toBe(false)
+		expect(h.execute.mock.calls.map(([input]) => input)).toEqual([
+			{ type: 'mouse_click', button: 'right', at: { x: 20, y: 30 }, screenshot_id: 's1' },
+			{ type: 'wait', ms: 32 },
+			{ type: 'key', keys: 'page_up', screenshot_id: 's2', delivery_mode: 'foreground' },
+		])
+	})
+
 	it('resumes the same answer after each receipt, binding the next edit to its new frame', async () => {
 		const h = run([
 			`${prefix} more key s1 cmd+right\n${prefix} mo`,
@@ -175,14 +196,18 @@ describe('computer command commits', () => {
 		expect(h.provider.signal?.aborted).toBe(true)
 	})
 
-	it.each(['text s2 Hello', 'click s1 12,34', 'windows', 'focus 123', 'more text s1 Hello'])(
-		'refuses a redirected tail %s',
-		async (tail) => {
-			const h = run([`${prefix} more key s1 end\n${prefix} ${tail}\n.`])
-			await h.finished
-			expect(h.execute.mock.calls.map(([i]) => i.type)).toEqual(['key'])
-		},
-	)
+	it.each([
+		'text s2 Hello',
+		'click s1 12,34',
+		'windows',
+		'focus 123',
+		'more text s1 Hello',
+		'key s1 enter',
+	])('refuses a redirected tail %s', async (tail) => {
+		const h = run([`${prefix} more key s1 end\n${prefix} ${tail}\n.`])
+		await h.finished
+		expect(h.execute.mock.calls.map(([i]) => i.type)).toEqual(['key'])
+	})
 
 	it('never streams a click through to subsequent text', async () => {
 		const h = run([`${prefix} more click s1 2,3\n${prefix} text s1 Hello\n.`])

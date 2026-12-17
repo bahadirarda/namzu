@@ -18,8 +18,35 @@ it('draws only explicit, unambiguous display-relative marks', () => {
 	})
 	expect(controlDrawing('Draw a line')?.[0]?.kind).toBe('line')
 	expect(controlDrawing('Çizimleri temizle')).toEqual([])
+	expect(controlDrawing('Clear annotations')).toEqual([])
+	expect(controlDrawing('annotations.clear')).toEqual([])
+	expect(controlDrawing('  annotations.clear  ')).toEqual([])
 })
 it.each([
+	['black', 'siyah'],
+	['blue', 'mavi'],
+	['cyan', 'camgöbeği'],
+	['gray', 'gri'],
+	['green', 'yeşil'],
+	['orange', 'turuncu'],
+	['primary', 'birincil'],
+	['purple', 'mor'],
+	['red', 'kırmızı'],
+	['secondary', 'ikincil'],
+	['white', 'beyaz'],
+	['yellow', 'sarı'],
+])('recognizes %s in English and Turkish', (color, word) => {
+	expect(controlDrawing(`Draw a ${color} line`)?.[0]?.color).toBe(color)
+	expect(controlDrawing(`${word} renkli bir çizgi çiz`)?.[0]?.color).toBe(color)
+})
+it.each([
+	'annotations.clear; open Mail',
+	'annotations.clear\ndraw a red line',
+	'Do not use annotations.clear',
+	'annotations.clear<img src="x">',
+	'draw a red purple line',
+	'draw a line with url(external)',
+	'draw a constructor circle',
 	'Bana nasıl daire çizilir anlat',
 	'Daire çiz demedim',
 	'Do not draw a circle',

@@ -1445,6 +1445,7 @@ describe('the factory and the adapter', () => {
 	it('offers windows, the tree and scroll only with the helper, and says what is still off', async () => {
 		const plain = await DarwinAdapter.create()
 		expect(plain.capabilities.uiTree).toBeUndefined()
+		expect(plain.capabilities).not.toHaveProperty('windowNamedKeys')
 		expect(plain.capabilities.supportedActions).not.toContain('scroll')
 
 		const helper = new ScriptedHelper({
@@ -1470,6 +1471,24 @@ describe('the factory and the adapter', () => {
 			uiTree: true,
 			maxClickCount: 3,
 		})
+		const namedKeys = [
+			['pageup', 'page_up', 116],
+			['pagedown', 'page_down', 121],
+			['tab', 'tab', 48],
+			['escape', 'escape', 53],
+			['backspace', 'backspace', 51],
+			['space', 'space', 49],
+			['enter', 'enter', 76],
+			...[122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111].map(
+				(code, index) => [`f${index + 1}`, `f${index + 1}`, code] as const,
+			),
+		] as const
+		expect(adapter.capabilities).toMatchObject({
+			windowNamedKeys: namedKeys.map(([name]) => name),
+		})
+		for (const [, key, code] of namedKeys) {
+			expect(keyEventOf(key)).toEqual({ code, flags: [] })
+		}
 		expect(adapter.capabilities.supportedActions).toContain('scroll')
 		expect(adapter.backend).toContain('namzu-helper')
 		expect(adapter.fallbackReason).toContain('Namzu Computer Use still needs permission')

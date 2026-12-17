@@ -58,6 +58,34 @@ afterEach(() => {
 })
 
 describe('ControlInk', () => {
+	it('renders the extended palette and outlines black marks for dark backgrounds', () => {
+		const ink = new ControlInk()
+		const colors = ['black', 'cyan', 'gray', 'orange', 'primary', 'purple', 'secondary'] as const
+		ink.show(
+			display,
+			colors.map((color) => ({ ...circle, color })),
+		)
+		const svg = image()
+		expect(svg).toContain('stroke="#ffffff" stroke-width="7"')
+		expect(svg).toContain('stroke="#000000" stroke-width="4"')
+		const strokes = svg.match(/stroke="#[0-9a-f]{6}" stroke-width="4"/gu)
+		expect(new Set(strokes).size).toBe(colors.length)
+		ink.clear()
+	})
+
+	it('never interpolates a supplied color or inherited property into SVG', () => {
+		const ink = new ControlInk()
+		const inputs = ['constructor', '__proto__', 'url(external)', 'red"/><script/>', ['black']]
+		ink.show(
+			display,
+			inputs.map((color) => ({ ...circle, color: color as 'blue' })),
+		)
+		const svg = image()
+		expect(svg.match(/stroke="#42c7ff" stroke-width="4"/gu)).toHaveLength(inputs.length)
+		expect(svg).not.toMatch(/constructor|__proto__|external|<script|function/u)
+		ink.clear()
+	})
+
 	it('draws only inert SVG on the requested display and lets mouse clicks through', async () => {
 		const ink = new ControlInk()
 		ink.show(display, [

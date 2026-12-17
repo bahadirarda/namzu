@@ -1,5 +1,5 @@
 import { encode } from 'fast-png'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
 	ComputerUseAction,
 	ComputerUseHost,
@@ -128,7 +128,13 @@ describe('visual panel observations', () => {
 		})
 		const host: ComputerUseHost = {
 			...base,
-			capabilities: { ...base.capabilities, windowCapture: true },
+			capabilities: {
+				...base.capabilities,
+				windowCapture: true,
+				windowNamedKeys: ['tab', 'pageup', 'fn', 'cmd+q'],
+				mouseClickButtons: ['left', 'right'],
+				mouseDragButtons: [],
+			},
 			captureWindow: grab,
 			async freshWindowFrame() {
 				throw Error('inspect must not reuse a sampled frame')
@@ -152,6 +158,45 @@ describe('visual panel observations', () => {
 		})
 		return { tool, sent, counts: () => ({ grabs, trees }) }
 	}
+	it('advertises only scoped input and bounded waits on a visual window host', () => {
+		expect(panel().tool.commandProfile).toEqual({
+			maxCoordinate: 32768,
+			maxWaitMs: 10000,
+			namedKeys: ['tab', 'pageup'],
+			mouseClickButtons: ['left', 'right'],
+			mouseDragButtons: [],
+			scroll: true,
+			controls: true,
+			inspect: true,
+		})
+		expect(
+			createComputerUseTool(makeHost(), {
+				requireFocusedWindow: true,
+				visualWindowObservations: true,
+			}).commandProfile,
+		).toBeUndefined()
+	})
+	it('binds waits to the current turn and subtracts time already spent in review', async () => {
+		vi.useFakeTimers()
+		try {
+			const { tool, counts } = panel()
+			const wait = { type: 'wait', ms: 25, until_ms: 25 }
+			expect((await run(tool, wait)).success).toBe(false)
+			expect(counts().grabs).toBe(0)
+			await run(tool, { type: 'screenshot', window_id: '1' })
+			expect((await run(tool, { ...wait, until_ms: 500 })).success).toBe(false)
+			await vi.advanceTimersByTimeAsync(30)
+			const result = await run(tool, wait)
+			expect(result.success, result.error).toBe(true)
+			expect(performance.now()).toBe(30)
+			const otherTurn = { ...context(), turnId: 'next' as never }
+			const stale = await tool.execute(tool.inputSchema.parse(wait), otherTurn)
+			expect(stale.success).toBe(false)
+			expect(counts().grabs).toBe(1)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
 	it('inspects a new image without a tree, rebases pixels and rejects the preceding frame', async () => {
 		const { tool, sent, counts } = panel()
 		const view = { type: 'screenshot', window_id: '1' }
@@ -162,10 +207,16 @@ describe('visual panel observations', () => {
 		expect(meta(initial).width).toBeLessThan(meta(detail).width)
 		expect(meta(detail)).toMatchObject({
 			id: 's2',
+			preparedUtc: expect.stringMatching(/Z$/u),
+			repeatedSample: true,
 			capturedAtMs: 1024.5,
 			modifiers: ['option', 'shift'],
 			receivedAtMs: expect.any(Number),
 			preparedAtMs: expect.any(Number),
+		})
+		expect(Array.isArray(detail.content) && detail.content[0]).toMatchObject({
+			type: 'text',
+			text: expect.stringContaining('Repeated source sample'),
 		})
 		expect(counts()).toEqual({ grabs: 2, trees: 0 })
 		const click = {

@@ -5,9 +5,16 @@ const MAX_MARKS = 24
 const LOAD_TIMEOUT_MS = 3000
 const VISIBLE_MS = 5000
 const COLORS = {
+	black: '#000000',
 	blue: '#42c7ff',
-	red: '#ff6a76',
+	cyan: '#41f4ff',
+	gray: '#a4acb8',
 	green: '#55eea1',
+	orange: '#ffa24e',
+	primary: '#f6f8ff',
+	purple: '#bf8aff',
+	red: '#ff6a76',
+	secondary: '#c8cdd9',
 	white: '#ffffff',
 	yellow: '#ffe264',
 } as const
@@ -81,8 +88,12 @@ function markSvg(mark: ControlMark, width: number, height: number): string {
 				return ''
 		}
 	}
-	const color = mark.color && Object.hasOwn(COLORS, mark.color) ? COLORS[mark.color] : COLORS.blue
-	return `<g fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="#131720" stroke-width="7">${path}</g><g stroke="${color}" stroke-width="4">${path}</g></g>${labelSvg(mark.label, x, y, width, height)}`
+	const color =
+		typeof mark.color === 'string' && Object.hasOwn(COLORS, mark.color)
+			? COLORS[mark.color]
+			: COLORS.blue
+	const outline = color === COLORS.black ? COLORS.white : '#131720'
+	return `<g fill="none" stroke-linecap="round" stroke-linejoin="round"><g stroke="${outline}" stroke-width="7">${path}</g><g stroke="${color}" stroke-width="4">${path}</g></g>${labelSvg(mark.label, x, y, width, height)}`
 }
 
 /** A temporary, inert drawing surface. A subsequent drawing replaces the one on that display. */

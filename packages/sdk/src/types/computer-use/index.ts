@@ -66,6 +66,8 @@ export interface ComputerUseCapabilities {
 	 * refuses it before a batch starts; absent retains host-defined behavior.
 	 */
 	readonly windowScroll?: boolean
+	/** Additional single-key commands the window input backend can deliver by name. */
+	readonly windowNamedKeys?: readonly string[]
 	/**
 	 * The host implements {@link ComputerUseHost.captureRegion}. Absent or
 	 * false, `zoom` still works: the tool crops a full capture instead, which

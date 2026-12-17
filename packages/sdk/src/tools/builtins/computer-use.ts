@@ -13,6 +13,7 @@ import type {
 	ComputerUseCapabilities,
 	ComputerUseHost,
 	ComputerUseOutcomeUnknown,
+	MouseButton,
 	Point,
 	Rect,
 	ScreenshotResult,
@@ -578,6 +579,8 @@ const windowIdSchema = z.preprocess(coerceWindowId, z.string().min(1))
 const waitSchema = z.object({
 	type: z.literal('wait'),
 	ms: z.number().int().nonnegative(),
+	/** Optional process-monotonic deadline. The reviewed relative budget still applies. */
+	until_ms: z.number().int().nonnegative().safe().optional(),
 })
 const listWindowsSchema = z.object({ type: z.literal('list_windows') })
 const focusWindowSchema = z.object({
@@ -2048,6 +2051,17 @@ function sameFocusedWindow(first: WindowInfo, second: WindowInfo): boolean {
  * of it.
  */
 export interface ComputerUseTool extends ToolDefinition<ActionInput> {
+	/** Compact operator capabilities. These describe the selected local host only. */
+	readonly commandProfile?: {
+		readonly maxCoordinate: number
+		readonly maxWaitMs: number
+		readonly mouseClickButtons: readonly MouseButton[]
+		readonly mouseDragButtons: readonly MouseButton[]
+		readonly namedKeys: readonly string[]
+		readonly scroll: boolean
+		readonly controls: boolean
+		readonly inspect: boolean
+	}
 	/** Resolve signed desktop-point axes on the current verified window, before tool review. */
 	resolveGesturePoint?(
 		frame: string,
@@ -2473,6 +2487,15 @@ export function createComputerUseTool(
 	let sampledWindowId: string | undefined
 	let lastInputAt: number | undefined
 	const visualWindow = options.requireFocusedWindow && options.visualWindowObservations
+	// A host revision tracks local intervention, not a remote NACK or its scope.
+	const requireCurrentRevision = (revision?: number) => {
+		if (visualWindow && revision !== undefined && revision !== host.interventionRevision) {
+			sampledWindowId = undefined
+			throw new StepFailure(
+				'The user intervened. Stop this turn. After the user resumes, verify the target on a new window frame before acting.',
+			)
+		}
+	}
 	/** Capture the display or one explicitly named window, fit it, and number it. */
 	const capture = async (
 		windowId?: string,
@@ -2488,8 +2511,10 @@ export function createComputerUseTool(
 			const marks =
 				caps.ocrMarks === true && (wantMarks ?? (!highDetail && markedWindows.has(windowId)))
 			if (marks && wantMarks) markedWindows.add(windowId)
+			const revision = visualWindow ? host.interventionRevision : undefined
 			const useSample =
 				options.requireFocusedWindow &&
+				(!visualWindow || frameLook?.revision === revision) &&
 				!marks &&
 				!highDetail &&
 				after !== undefined &&
@@ -2536,6 +2561,7 @@ export function createComputerUseTool(
 				throw new StepFailure(
 					'the window PNG dimensions changed during capture; take a new screenshot',
 				)
+			requireCurrentRevision(revision)
 			const frame = frames.recordWindow(image, shot)
 			noteDigest(frame, image, receivedAt)
 			return { frame, image }
@@ -2661,6 +2687,9 @@ export function createComputerUseTool(
 				id: string
 				at: number
 				preparedAt: number
+				turn?: string
+				revision?: number
+				repeatedSample?: boolean
 				receivedAt?: number
 				image: FittedImage
 				thumbnail?: GrayThumbnail
@@ -2671,9 +2700,19 @@ export function createComputerUseTool(
 	const noteDigest = (frame: ScreenshotFrame, image: FittedImage, receivedAt?: number): void => {
 		frameDigest.set(frame.id, createHash('sha1').update(image.data).digest('hex'))
 		frameMime.set(frame.id, image.mediaType)
+		const previous =
+			frameLook && frameLook.turn === samplingTurn ? frames.get(frameLook.id)?.window : undefined
+		const repeatedSample =
+			previous?.capturedAtMs !== undefined &&
+			frame.window?.capturedAtMs === previous.capturedAtMs &&
+			previous.window.id === frame.window.window.id &&
+			previous.window.pid === frame.window.window.pid
 		frameLook = {
 			id: frame.id,
 			at: Date.now(),
+			turn: samplingTurn,
+			revision: visualWindow ? host.interventionRevision : undefined,
+			repeatedSample,
 			preparedAt: performance.now(),
 			receivedAt,
 			image,
@@ -2801,6 +2840,7 @@ export function createComputerUseTool(
 					)
 				if (frames.latest() !== frame)
 					throw new StepFailure(`window screenshot ${frame.id} is stale; capture the window again`)
+				requireCurrentRevision(frameLook?.revision)
 				const verdict = await (host.executeWindow as NonNullable<ComputerUseHost['executeWindow']>)(
 					rechecked?.frame === frame ? rechecked.captureId : frame.window.captureId,
 					action as WindowInputAction,
@@ -3003,15 +3043,38 @@ export function createComputerUseTool(
 					)
 				})
 			}
-			case 'wait':
+			case 'wait': {
+				const prior = frames.latest()
+				const bound = prior?.window?.window
+				if (
+					visualWindow &&
+					(!bound || frameLook?.turn !== samplingTurn || (frameId && prior?.id !== frameId))
+				)
+					throw new StepFailure(
+						'Observe the focused window before waiting. No display screenshot was taken.',
+					)
+				if (
+					item.until_ms !== undefined &&
+					(!visualWindow || item.until_ms - performance.now() > item.ms)
+				)
+					throw new StepFailure(
+						'The wait deadline exceeds its reviewed time budget or uses a different clock.',
+					)
 				if (!hostActionAvailable(caps, 'screenshot') && !frames.latest() && !uiSnapshotWindowId)
 					throw new StepFailure(
 						'this host has no display screenshot; capture or inspect a named window before waiting',
 					)
 				return step(async (signal) => {
-					await sleep(item.ms, signal)
+					const ms =
+						item.until_ms === undefined
+							? item.ms
+							: Math.max(0, Math.ceil(item.until_ms - performance.now()))
+					if (ms > 0) await sleep(ms, signal)
+					if (visualWindow && bound) await requireFocusedWindow(bound.id, bound)
+					requireCurrentRevision(frameLook?.revision)
 					return 'done'
 				})
+			}
 			case 'list_windows':
 				return step(() => listWindows())
 			case 'focus_window':
@@ -3760,6 +3823,8 @@ export function createComputerUseTool(
 	const observationClock = (frame: ScreenshotFrame) =>
 		visualWindow && frame.window && frameLook?.id === frame.id && frameLook.receivedAt !== undefined
 			? {
+					preparedUtc: new Date(frameLook.at).toISOString(),
+					...(frameLook.repeatedSample ? { repeatedSample: true } : {}),
 					receivedAtMs: Math.round(frameLook.receivedAt),
 					preparedAtMs: Math.round(frameLook.preparedAt),
 					...(frame.window.capturedAtMs !== undefined
@@ -3768,19 +3833,22 @@ export function createComputerUseTool(
 					...(frame.window.modifiers ? { modifiers: frame.window.modifiers } : {}),
 				}
 			: undefined
-	const observationTiming = (frame: ScreenshotFrame, starts: number[] = []): string[] => {
+	const observationTiming = (frame: ScreenshotFrame, starts: string[] = []): string[] => {
 		const time = observationClock(frame)
 		if (!time) return []
 		const steps = starts.length
-			? ` Successful step starts (ms): ${starts.join(', ')}. Check the image for the intended effect before reporting success.`
+			? ` Local command starts (ms): ${starts.join(', ')}. Check the image for the intended effect before reporting success.`
 			: ''
 		const capture =
 			time.capturedAtMs === undefined
 				? ''
 				: ` Host sample (uptime ms): ${Math.round(time.capturedAtMs)}.`
 		const held = time.modifiers ? ` Modifiers: ${time.modifiers.join('+') || 'none'}.` : ''
+		const repeated = time.repeatedSample
+			? ' Repeated source sample. This does not verify a new effect.'
+			: ''
 		return [
-			`Local monotonic ms: frame received ${time.receivedAtMs}, prepared ${time.preparedAtMs}.${capture}${held}${steps}`,
+			`UTC ${time.preparedUtc}. Local monotonic ms: frame received ${time.receivedAtMs}, prepared ${time.preparedAtMs}.${capture}${repeated}${held}${steps}`,
 		]
 	}
 	const describeFrame = (frame: ScreenshotFrame): string => {
@@ -4148,6 +4216,8 @@ export function createComputerUseTool(
 
 		const signal = context?.abortSignal
 		// How the screen looked just before the first input, to tell afterwards whether it changed.
+		if (actionFrame?.window && planned.some((step) => NEEDS_FRAME.has(step.item.type)))
+			requireCurrentRevision(frameLook?.revision)
 		const beforeLook =
 			settings.localCheck &&
 			frameBefore !== undefined &&
@@ -4162,7 +4232,7 @@ export function createComputerUseTool(
 					})
 				: undefined
 		const records: StepRecord[] = []
-		const starts: number[] = []
+		const starts: string[] = []
 		let changed = false
 		let clicked = false
 		let failure: { index: number; error: string; unknown?: ComputerUseOutcomeUnknown } | undefined
@@ -4257,9 +4327,12 @@ export function createComputerUseTool(
 				if (step.item.type !== 'type_text') frontChecked = false
 				const started = performance.now()
 				const ran = await step.run(signal, beforeLook?.rechecked)
-				if (visualWindow && step.mutating) starts.push(Math.round(started))
 				if (step.mutating) lastInputAt = Date.now()
 				const outcome: StepOutcome = typeof ran === 'string' ? { note: ran } : ran
+				if (visualWindow && step.mutating)
+					starts.push(
+						`${step.item.type}@${Math.round(started)} (${outcome.delivery ?? 'returned'})`,
+					)
 				if (step.item.type === 'focus_window' && windowCaptureAvailable(host, caps)) {
 					sampledWindowId = undefined
 					postWindowId = step.item.window_id
@@ -4272,6 +4345,7 @@ export function createComputerUseTool(
 					postWindowId = uiSnapshotWindowId
 				else if (
 					step.item.type === 'wait' &&
+					!visualWindow &&
 					!changed &&
 					uiSnapshotWindowId &&
 					uiSnapshotFrame === frames.latest() &&
@@ -4334,7 +4408,8 @@ export function createComputerUseTool(
 			!(
 				options.requireFocusedWindow &&
 				failure &&
-				planned[failure.index]?.item.type === 'focus_window'
+				(planned[failure.index]?.item.type === 'focus_window' ||
+					(visualWindow && planned[failure.index]?.item.type === 'wait'))
 			) &&
 			settings.screenshotAfterActions &&
 			available.has('screenshot') &&
@@ -4415,8 +4490,11 @@ export function createComputerUseTool(
 		}
 		if (looks && treeText === undefined && windowClosed === undefined) {
 			try {
-				const after = lastInputAt ?? Date.now()
-				await settle(postWindowId, signal)
+				const waitedForFrame = visualWindow && executed.at(-1)?.item.type === 'wait'
+				const after = waitedForFrame ? Date.now() : (lastInputAt ?? Date.now())
+				// An explicit visual wait already consumed its requested interval.
+				if (!visualWindow || changed || !single || planned[0]?.item.type !== 'wait')
+					await settle(postWindowId, signal)
 				shot = await capture(postWindowId, undefined, after)
 			} catch (error) {
 				shotError = signal?.aborted ? 'cancelled' : errorText(error)
@@ -5346,6 +5424,9 @@ export function createComputerUseTool(
 					before?.window &&
 					next?.window &&
 					before.id !== next.id &&
+					(before.window.capturedAtMs === undefined ||
+						next.window.capturedAtMs === undefined ||
+						next.window.capturedAtMs > before.window.capturedAtMs) &&
 					next.id === nextShot &&
 					sameFocusedWindow(before.window.window, next.window.window) &&
 					host.listWindows &&
@@ -5429,6 +5510,28 @@ export function createComputerUseTool(
 			(window) => browserKey(window.app) === browserKey(app),
 		)
 	return Object.assign(tool, {
+		...(visualWindow && windowCaptureAvailable(host, caps) && available.has('list_windows')
+			? {
+					commandProfile: {
+						maxCoordinate: 32768,
+						namedKeys: (caps.windowNamedKeys ?? []).filter((key) =>
+							/^(?:pageup|pagedown|tab|escape|backspace|space|enter|f(?:[1-9]|1[0-2]))$/u.test(key),
+						),
+						maxWaitMs: available.has('wait')
+							? Math.min(DEFAULT_MAX_WAIT_MS, settings.maxWaitMs)
+							: 0,
+						mouseClickButtons: available.has('mouse_click')
+							? (caps.mouseClickButtons ?? ['left' as const])
+							: [],
+						mouseDragButtons: available.has('mouse_drag')
+							? (caps.mouseDragButtons ?? ['left' as const])
+							: [],
+						scroll: available.has('scroll') && caps.windowScroll !== false,
+						controls: available.has('ui_snapshot'),
+						inspect: windowCaptureAvailable(host, caps),
+					},
+				}
+			: {}),
 		resolveGesturePoint(
 			id: string,
 			from: Point | undefined,

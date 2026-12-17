@@ -389,6 +389,7 @@ export async function* streamProviderTurn(
 			forceFinalize ? undefined : computerCommandPrefix,
 			undefined,
 			sequence?.resolvePoint,
+			sequence?.commandOptions,
 		)
 	let commandLine = readLine()
 	let committedChars: number | undefined

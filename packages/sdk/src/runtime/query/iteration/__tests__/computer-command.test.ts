@@ -2,6 +2,148 @@ import { describe, expect, it, vi } from 'vitest'
 import { parseComputerCommand, parseComputerGesture } from '../computer-command.js'
 
 describe('parseComputerCommand', () => {
+	it('applies the session limit to every coordinate and keeps the old default without it', () => {
+		const options = { maxCoordinate: 32_768, scroll: true }
+		for (const line of [
+			'click s1 32769,0',
+			'scroll s1 0,32769 down 1',
+			'scroll+1 s1 32769,0',
+			'zoom s1 1,2,32769,4',
+		]) {
+			expect(parseComputerCommand(line, options)).toBeUndefined()
+			expect(parseComputerCommand(line, { scroll: true })).toBeDefined()
+		}
+		expect(parseComputerCommand('click s7 32768,32768', options)).toMatchObject({
+			at: { x: 32_768, y: 32_768 },
+		})
+		for (const maxCoordinate of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])
+			expect(parseComputerCommand('click s1 0,0', { maxCoordinate })).toBeUndefined()
+	})
+
+	it('requires an advertised click button and supports no held states', () => {
+		const options = { mouseClickButtons: ['left', 'right'] as const }
+		expect(parseComputerCommand('click s2 4,8 right', options)).toEqual({
+			type: 'mouse_click',
+			button: 'right',
+			screenshot_id: 's2',
+			at: { x: 4, y: 8 },
+		})
+		expect(parseComputerCommand('click s2 4,8 left', options)).toMatchObject({ button: 'left' })
+		expect(parseComputerCommand('click s2 4,8 right')).toBeUndefined()
+		expect(parseComputerCommand('click s2 4,8 left')).toBeUndefined()
+		expect(parseComputerCommand('click s2 4,8', { mouseClickButtons: [] })).toBeUndefined()
+		for (const line of [
+			'click s2 4,8 middle',
+			'clickright s2 4,8',
+			'click s2 4,8 right down',
+			'click s2 4,8 hold',
+			'press right',
+			'release right',
+		])
+			expect(parseComputerCommand(line, options)).toBeUndefined()
+	})
+
+	it('converts signed ticks on one advertised wheel axis into one action', () => {
+		for (const [ticks, direction] of [
+			['+5', 'up'],
+			['5,0', 'up'],
+			['-5', 'down'],
+			['0,5', 'right'],
+			['0,+5', 'right'],
+			['0,-5', 'left'],
+		]) {
+			const line = `scroll${ticks} s3 10,20`
+			expect(parseComputerCommand(line, { scroll: true })).toEqual({
+				type: 'scroll',
+				screenshot_id: 's3',
+				at: { x: 10, y: 20 },
+				amount: 5,
+				direction,
+			})
+			expect(parseComputerCommand(line, { scroll: false })).toBeUndefined()
+			expect(parseComputerCommand(line)).toBeUndefined()
+		}
+		expect(parseComputerCommand('scroll s1 1,2 right 2', { scroll: false })).toBeUndefined()
+		for (const line of [
+			'scroll3,-1 s3 10,20',
+			'scroll0 s3 10,20',
+			'scroll0,0 s3 10,20',
+			'scroll-51 s3 10,20',
+			'scroll0,+51 s3 10,20',
+			'scroll-01 s3 10,20',
+			'scroll1, s3 10,20',
+			'scroll,2 s3 10,20',
+			'scroll+ s3 10,20',
+			'scroll1.5 s3 10,20',
+			'scroll1 s0 10,20',
+			'scroll1 s3 10,-1',
+		])
+			expect(parseComputerCommand(line, { scroll: true })).toBeUndefined()
+	})
+
+	it('keeps bounded sleeps relative and preserves an absolute monotonic deadline', () => {
+		const now = vi.fn(() => 987.25)
+		const options = { now, maxWaitMs: 50 }
+		expect(parseComputerCommand('sleep', options)).toEqual({ type: 'wait', ms: 32 })
+		expect(parseComputerCommand('sleep0', options)).toEqual({ type: 'wait', ms: 0 })
+		expect(parseComputerCommand('sleep50', options)).toEqual({ type: 'wait', ms: 50 })
+		expect(now).not.toHaveBeenCalled()
+		expect(parseComputerCommand('wait 1037', options)).toEqual({
+			type: 'wait',
+			ms: 50,
+			until_ms: 1037,
+		})
+		expect(now).toHaveBeenCalledOnce()
+		expect(parseComputerCommand('wait 1038', options)).toBeUndefined()
+		expect(parseComputerCommand('sleep', { maxWaitMs: 31 })).toBeUndefined()
+	})
+
+	it('refuses invalid timing, stale deadlines or unknown wait support', () => {
+		const options = { maxWaitMs: 50, now: () => 100 }
+		for (const line of [
+			'sleep-1',
+			'sleep 20',
+			'sleep51',
+			'sleep0.1',
+			'sleep02',
+			'sleepNaN',
+			'sleep20ms',
+			'wait',
+			'wait 1',
+			'wait 100',
+			'wait -1',
+			'wait +101',
+			'wait 101.5',
+			'wait 0101',
+			'wait 1e2',
+			'wait 101ms',
+			'wait Infinity',
+			'wait 1700000000000',
+			'wait 9007199254740993',
+		])
+			expect(parseComputerCommand(line, options)).toBeUndefined()
+		expect(parseComputerCommand('sleep')).toBeUndefined()
+		expect(parseComputerCommand('sleep0', { maxWaitMs: 0 })).toBeUndefined()
+		expect(parseComputerCommand('wait 101', { maxWaitMs: 50 })).toBeUndefined()
+		for (const n of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+			expect(parseComputerCommand('sleep', { maxWaitMs: n })).toBeUndefined()
+			expect(parseComputerCommand('wait 101', { maxWaitMs: 200, now: () => n })).toBeUndefined()
+		}
+		expect(
+			parseComputerCommand('wait 101', {
+				maxWaitMs: 50,
+				now: () => {
+					throw new Error('clock unavailable')
+				},
+			}),
+		).toBeUndefined()
+	})
+
+	it('honors unavailable inspection and control reads without switching modes', () => {
+		expect(parseComputerCommand('controls 7', { controls: false })).toBeUndefined()
+		expect(parseComputerCommand('inspect 7', { inspect: false })).toBeUndefined()
+	})
+
 	it.each([
 		['windows', { type: 'list_windows' }],
 		[
@@ -75,6 +217,59 @@ describe('parseComputerCommand', () => {
 		},
 	)
 
+	it('binds each additional named key to its own capability and screenshot', () => {
+		for (const key of [
+			'pageup',
+			'pagedown',
+			'tab',
+			'escape',
+			'backspace',
+			'space',
+			'enter',
+			...Array.from({ length: 12 }, (_, i) => `f${i + 1}`),
+		]) {
+			const line = `key s7 ${key}`
+			expect(parseComputerCommand(line)).toBeUndefined()
+			expect(
+				parseComputerCommand(line, { namedKeys: [key === 'tab' ? 'enter' : 'tab'] }),
+			).toBeUndefined()
+			expect(parseComputerCommand(line, { namedKeys: [key] })).toEqual({
+				type: 'key',
+				screenshot_id: 's7',
+				keys: key.replace(/^page/u, 'page_'),
+				delivery_mode: 'foreground',
+			})
+		}
+		expect(parseComputerCommand('key s7 cmd+right', { namedKeys: [] })).toEqual(
+			parseComputerCommand('key s7 cmd+right'),
+		)
+	})
+
+	it('never extends named keys to arbitrary capabilities, chords, aliases or unbound input', () => {
+		const namedKeys = [
+			'cmd+enter',
+			'shift+tab',
+			'a',
+			'page_up',
+			'f0',
+			'f01',
+			'f13',
+			'ENTER',
+			'return',
+			'enter enter',
+		]
+		const options = { namedKeys: [...namedKeys, 'enter'] }
+		for (const line of [
+			...namedKeys.map((key) => `key s7 ${key}`),
+			'press s7 enter',
+			'hold s7 enter',
+			'key enter',
+			'key s0 enter',
+			'key s07 enter',
+		])
+			expect(parseComputerCommand(line, options)).toBeUndefined()
+	})
+
 	it('makes repeated backspaces an ordered foreground batch', () => {
 		expect(parseComputerCommand('backspace s1 3')).toEqual({
 			type: 'batch',
@@ -147,6 +342,38 @@ describe('parseComputerCommand', () => {
 })
 
 describe('parseComputerGesture', () => {
+	it('checks buttons per gesture and bounds raw and resolved coordinates', () => {
+		const options = {
+			maxCoordinate: 90,
+			mouseClickButtons: ['middle'] as const,
+			mouseDragButtons: ['left', 'right'] as const,
+		}
+		const first = 'move s1 90,0'
+		const drag = [first, 'drag right', 'move5,5 s1', 'release']
+		expect(parseComputerGesture(drag, undefined, options)).toMatchObject({
+			type: 'mouse_drag',
+			button: 'right',
+		})
+		expect(parseComputerGesture(drag)).toBeUndefined()
+		expect(parseComputerGesture([first, 'click middle'], undefined, options)).toMatchObject({
+			button: 'middle',
+		})
+		for (const lines of [
+			[first, 'click'],
+			[first, 'click right'],
+			[first, 'drag middle'],
+			[first, 'dragright'],
+			['move91,0 s1', 'click middle'],
+			[first, 'drag', 'move0,91 s1', 'release'],
+		])
+			expect(parseComputerGesture(lines, undefined, options)).toBeUndefined()
+		const resolve = vi.fn(() => ({ x: 91, y: 1 }))
+		expect(parseComputerGesture(['move-91,0 s1', 'click middle'], resolve, options)).toBeUndefined()
+		expect(resolve).not.toHaveBeenCalled()
+		expect(parseComputerGesture(['move+1,0 s1', 'click middle'], resolve, options)).toBeUndefined()
+		expect(resolve).toHaveBeenCalledOnce()
+	})
+
 	it('resolves only a signed destination against the absolute start on the same image', () => {
 		const resolve = vi.fn(() => ({ x: 15, y: 10 }))
 		const lines = ['move s3 5,20', 'drag', 'move+10,-10 s3', 'release']

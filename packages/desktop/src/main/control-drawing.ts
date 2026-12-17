@@ -1,8 +1,31 @@
 import type { ControlMark } from './control-ink.js'
 
+type InkColor = NonNullable<ControlMark['color']>
+const colorWords: Record<InkColor, readonly string[]> = {
+	black: ['siyah'],
+	blue: ['mavi'],
+	cyan: ['camgöbeği', 'turkuaz'],
+	gray: ['gri', 'grey'],
+	green: ['yeşil'],
+	orange: ['turuncu'],
+	primary: ['birincil'],
+	purple: ['mor'],
+	red: ['kırmızı'],
+	secondary: ['ikincil'],
+	white: ['beyaz'],
+	yellow: ['sarı'],
+}
+const colors = new Map<string, InkColor>()
+for (const color of Object.keys(colorWords) as InkColor[]) {
+	colors.set(color, color)
+	for (const word of colorWords[color]) colors.set(word, color)
+}
+
 // Position-only drawing is local. No screen capture, application focus or model
 // round trip is needed for a request such as “draw a red circle in the center”.
 export function controlDrawing(text: string): ControlMark[] | undefined {
+	// Check the standalone command before punctuation is stripped from natural speech.
+	if (/annotations\.clear/iu.test(text)) return text.trim() === 'annotations.clear' ? [] : undefined
 	const words = text
 		.toLowerCase()
 		.replace(/i\u0307/gu, 'i')
@@ -36,10 +59,12 @@ export function controlDrawing(text: string): ControlMark[] | undefined {
 	if (!any('çiz', 'çizer', 'çizebilir', 'draw')) return
 	// Never guess the position of an actual app control or act in a drawing program.
 	if (
-		!words.every((w) =>
-			/^(?:çiz|çizer|çizebilir|misin|mısın|bir|bana|lütfen|kanka|ekran[aı]?|ekranın|ekranda|ortasına|ortada|ortaya|sağ|sağa|sol|sola|üst|üste|alt|alta|köşeye|köşede|köşesine|kırmızı|yeşil|sarı|beyaz|mavi|daire|çember|ok|çizgi|dikdörtgen|kutu|çerçeve|draw|please|a|an|the|can|could|you|me|in|at|on|of|my|screen|top|bottom|left|right|corner|center|middle|blue|red|yellow|green|white|circle|line|arrow|rectangle|box)$/u.test(
-				w,
-			),
+		!words.every(
+			(w) =>
+				colors.has(w) ||
+				/^(?:çiz|çizer|çizebilir|misin|mısın|bir|bana|lütfen|kanka|ekran[aı]?|ekranın|ekranda|ortasına|ortada|ortaya|sağ|sağa|sol|sola|üst|üste|alt|alta|köşeye|köşede|köşesine|renkli|renkte|daire|çember|ok|çizgi|dikdörtgen|kutu|çerçeve|draw|please|a|an|the|can|could|you|me|in|at|on|of|my|screen|top|bottom|left|right|corner|center|middle|circle|line|arrow|rectangle|box)$/u.test(
+					w,
+				),
 		)
 	)
 		return
@@ -50,15 +75,11 @@ export function controlDrawing(text: string): ControlMark[] | undefined {
 		any('dikdörtgen', 'kutu', 'çerçeve', 'rectangle', 'box'),
 	]
 	if (kinds.filter(Boolean).length !== 1) return
-	const color: ControlMark['color'] = any('red', 'kırmızı')
-		? 'red'
-		: any('yeşil', 'green')
-			? 'green'
-			: any('sarı', 'yellow')
-				? 'yellow'
-				: any('white', 'beyaz')
-					? 'white'
-					: 'blue'
+	const requested = new Set(
+		words.map((word) => colors.get(word)).filter((color) => color !== undefined),
+	)
+	if (requested.size > 1) return
+	const color = requested.values().next().value ?? 'blue'
 	const x = any('sol', 'sola', 'left') ? 140 : any('sağ', 'sağa', 'right') ? 860 : 500
 	const y = any('üst', 'üste', 'top') ? 160 : any('alt', 'alta', 'bottom') ? 840 : 500
 	if (kinds[0]) return [{ kind: 'circle', x, y, radius: 65, color }]

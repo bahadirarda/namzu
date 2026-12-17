@@ -7,7 +7,7 @@ import type {
 	StreamChunk,
 } from '../../../types/provider/index.js'
 import type { ToolCallOutcome } from '../executor.js'
-import type { ComputerPointResolver } from './computer-command.js'
+import type { ComputerCommandOptions, ComputerPointResolver } from './computer-command.js'
 import { type ComputerTail, computerLineReader } from './computer-line.js'
 
 interface Pending {
@@ -32,6 +32,7 @@ export class ComputerContinuation {
 	private owner?: unknown
 	private pointOwner?: unknown
 	resolvePoint?: ComputerPointResolver
+	commandOptions?: ComputerCommandOptions
 
 	hold(pending: Pending) {
 		this.discard()
@@ -67,7 +68,9 @@ export class ComputerContinuation {
 		this.pending = { ...p, tail: { ...p.tail, frame } }
 	}
 
-	forInput(input: unknown) {
+	forInput(input: unknown, tool?: unknown) {
+		const profile = (tool as Partial<ComputerUseTool> | undefined)?.commandProfile
+		this.commandOptions = profile ? { ...profile, now: () => performance.now() } : undefined
 		if (input !== this.pointOwner) this.resolvePoint = undefined
 		if (this.pending && (!this.ready || this.owner !== input)) this.discard()
 		return this
@@ -76,7 +79,7 @@ export class ComputerContinuation {
 	resume(provider: LLMProvider, params: ChatCompletionParams, prefix?: string) {
 		const p = this.pending
 		if (!p) return
-		const read = computerLineReader(params, prefix, p.tail)
+		const read = computerLineReader(params, prefix, p.tail, undefined, this.commandOptions)
 		if (
 			!read ||
 			!this.ready ||

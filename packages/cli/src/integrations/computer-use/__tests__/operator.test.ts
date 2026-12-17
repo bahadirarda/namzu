@@ -6,6 +6,7 @@ import {
 	COMPUTER_OPERATOR_PROMPT,
 	FAST_MODEL_QUESTION_ID,
 	ScreenConsentSessions,
+	computerCommandInstructions,
 	createCrossProviderDisclosure,
 	createFastModelOffer,
 	fastModelUnusableNotice,
@@ -19,6 +20,43 @@ import {
 } from '../setup-prompt.js'
 
 const target = { providerId: 'anthropic', model: 'claude-haiku-5-5' }
+
+describe('compact computer capability instructions', () => {
+	const profile = {
+		maxCoordinate: 32768,
+		maxWaitMs: 10000,
+		namedKeys: ['pageup', 'tab'],
+		mouseClickButtons: ['left', 'right'] as const,
+		mouseDragButtons: [],
+		scroll: true,
+		inspect: true,
+		controls: false,
+	}
+	it('offers only the selected window backend’s buttons, keys and clock', () => {
+		const prompt = computerCommandInstructions('@local', profile)
+		expect(prompt).toContain('Click buttons: left, right')
+		expect(prompt).toContain('pageup, tab')
+		expect(prompt).toContain('inspect W')
+		expect(prompt).toContain('sleep alone waits 32 ms')
+		expect(prompt).toContain('wait TIMESTAMP')
+		expect(prompt).toContain('scroll0,+3 s1 300,200')
+		expect(prompt).not.toMatch(/controls W|accessibility snapshot|drag \[button\]|middle/u)
+	})
+	it('removes unavailable shorthand including examples and legacy button suffixes', () => {
+		const prompt = computerCommandInstructions('@local', {
+			...profile,
+			maxWaitMs: 0,
+			scroll: false,
+			inspect: false,
+			namedKeys: [],
+			mouseClickButtons: [],
+		})
+		expect(prompt).not.toMatch(/sleep|wait TIMESTAMP|scroll|inspect W|moveX|pageup|\[button\]/u)
+		const legacy = computerCommandInstructions('@local')
+		expect(legacy).toContain('click S X,Y')
+		expect(legacy).not.toMatch(/\[button\]|wait TIMESTAMP/u)
+	})
+})
 
 function deps(over: Partial<Parameters<typeof createFastModelOffer>[0]> = {}) {
 	const asked: { questionId: string; question: string }[] = []

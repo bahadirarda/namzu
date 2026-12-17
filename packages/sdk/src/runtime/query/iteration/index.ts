@@ -1431,7 +1431,7 @@ export class IterationOrchestrator {
 						// Not on a step that forces the final answer: no call survives it.
 						this.streamingStartsFor(forceFinalize || llmTools.length === 0),
 						forceFinalize ? undefined : turnConfig.computerCommandPrefix,
-						sequence?.forInput(operatorInputAtDispatch),
+						sequence?.forInput(operatorInputAtDispatch, this.ctx.tools.get('computer_use')),
 					)
 					stepResponse = response
 					this.cappedStreak = reasoningCapped ? this.cappedStreak + 1 : 0

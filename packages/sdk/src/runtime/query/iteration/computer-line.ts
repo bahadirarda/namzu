@@ -1,6 +1,7 @@
 import type { ChatCompletionParams, StreamChunk } from '../../../types/provider/index.js'
 import { generateToolCallId } from '../../../utils/id.js'
 import {
+	type ComputerCommandOptions,
 	type ComputerPointResolver,
 	parseComputerCommand,
 	parseComputerGesture,
@@ -16,7 +17,12 @@ export interface ComputerTail {
 
 /** Keep a gesture in this text item until every marked line has arrived.
  * A partial line may still be receiving the turn prefix. */
-function readGesture(content: string, marker: string, resolve?: ComputerPointResolver) {
+function readGesture(
+	content: string,
+	marker: string,
+	resolve?: ComputerPointResolver,
+	options?: ComputerCommandOptions,
+) {
 	if (content.length > 4 * (marker.length + 4002)) return
 	// The command prompt permits a final line containing only a period.
 	// Treat it as a terminator only after a complete gesture.
@@ -32,6 +38,7 @@ function readGesture(content: string, marker: string, resolve?: ComputerPointRes
 	const action = parseComputerGesture(
 		lines.map((line) => line.slice(marker.length).replace(/\r$/u, '')),
 		resolve,
+		options,
 	)
 	if (action === 'wait') return body === content ? action : undefined
 	return tail ? undefined : action
@@ -44,6 +51,7 @@ export function computerLineReader(
 	prefix?: string,
 	resume?: ComputerTail,
 	resolve?: ComputerPointResolver,
+	options?: ComputerCommandOptions,
 ) {
 	if (
 		!prefix ||
@@ -106,10 +114,13 @@ export function computerLineReader(
 		}
 		const line = content.slice(marker.length, end).replace(/\r$/u, '')
 		const more = line.startsWith('more ')
+		// Named keys can submit a draft or move focus. Disable their syntax even
+		// on the last resumed line, before key actions lose their source syntax.
+		const commands = more || resume ? { ...options, namedKeys: [] } : options
 		const action =
 			!resume && line.startsWith('move')
-				? readGesture(content, marker, resolve)
-				: parseComputerCommand(more ? line.slice(5) : line)
+				? readGesture(content, marker, resolve, options)
+				: parseComputerCommand(more ? line.slice(5) : line, commands)
 		if (action === 'wait') {
 			if (chunk.finishReason) return invalid()
 			pending = content

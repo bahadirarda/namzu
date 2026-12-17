@@ -24,6 +24,54 @@ function chunk(content: string, extra: Partial<StreamChunk> = {}): StreamChunk {
 }
 
 describe('computerLineReader', () => {
+	it('uses the clock at the committing newline and retains the absolute execution deadline', () => {
+		let current = 100
+		const now = vi.fn(() => current)
+		const read = computerLineReader(params, prefix, undefined, undefined, { maxWaitMs: 50, now })!
+		expect(read(chunk(marked('wait 180')))).toBe('wait')
+		expect(now).not.toHaveBeenCalled()
+		current = 140.75
+		const result = read(chunk('\n'))
+		if (typeof result === 'string') throw new Error('expected a bounded wait')
+		expect(now).toHaveBeenCalledOnce()
+		expect(JSON.parse(result.chunk.delta.toolCalls?.[0]?.function?.arguments ?? '{}')).toEqual({
+			type: 'wait',
+			ms: 40,
+			until_ms: 180,
+		})
+	})
+
+	it('applies the per-turn capabilities to standalone and streamed pointer commands', () => {
+		const options = {
+			maxCoordinate: 10,
+			mouseClickButtons: ['right'] as const,
+			mouseDragButtons: ['middle'] as const,
+			scroll: true,
+		}
+		const parse = (lines: string[]) => {
+			const read = computerLineReader(params, prefix, undefined, undefined, options)!
+			const result = read(chunk([...lines.map(marked), ''].join('\n')))
+			return typeof result === 'string'
+				? result
+				: JSON.parse(result.chunk.delta.toolCalls?.[0]?.function?.arguments ?? '{}')
+		}
+		expect(parse(['move s4 8,2', 'click right'])).toEqual(parse(['click s4 8,2 right']))
+		expect(parse(['move s4 8,2', 'click right'])).toMatchObject({
+			type: 'mouse_click',
+			button: 'right',
+		})
+		expect(parse(['move s4 8,2', 'drag middle', 'move10,10 s4', 'release'])).toMatchObject({
+			type: 'mouse_drag',
+			button: 'middle',
+		})
+		expect(parse(['scroll0,-5 s4 8,2'])).toMatchObject({ type: 'scroll', direction: 'left' })
+		expect(parse(['move s4 8,2', 'drag right', 'move10,10 s4', 'release'])).toBe('invalid')
+		expect(parse(['move s4 8,2', 'drag middle', 'move10,11 s4', 'release'])).toBe('invalid')
+		expect(parse(['more scroll+3 s4 8,2'])).toBe('invalid')
+		expect(parse(['move s4 8,2', 'click middle'])).toBe('invalid')
+		expect(parse(['move s4 8,2', 'click right', 'sleep'])).toBe('invalid')
+	})
+
 	it('resolves signed axes only when the whole same-frame drag has arrived', () => {
 		const resolve = vi
 			.fn()
@@ -265,6 +313,50 @@ describe('computerLineReader', () => {
 			expect(read(next)).toBe('invalid')
 			expect(read(chunk(content))).toBe('invalid')
 		}
+	})
+
+	it('rejects advertised standalone keys at every position in an editor chain', () => {
+		const options = {
+			namedKeys: [
+				'pageup',
+				'pagedown',
+				'tab',
+				'escape',
+				'backspace',
+				'space',
+				'enter',
+				...Array.from({ length: 12 }, (_, i) => `f${i + 1}`),
+			],
+		}
+		const read = () => computerLineReader(params, prefix, undefined, undefined, options)!
+		const command = (line: string) => chunk(`${marked(line)}\n`)
+		const first = read()(command('more key s1 left'))
+		if (typeof first === 'string' || !first.more) throw new Error('expected an editor continuation')
+		for (const key of options.namedKeys) {
+			const line = `key s1 ${key}`
+			const single = command(line)
+			const continued = command(`more ${line}`)
+			expect(read()(single)).toMatchObject({
+				chunk: { delta: { toolCalls: [{ type: 'function' }] } },
+			})
+			expect(read()(continued)).toBe('invalid')
+			for (const next of [continued, single]) {
+				const resume = computerLineReader(params, prefix, first.more, undefined, options)!
+				expect(resume(next)).toBe('invalid')
+			}
+		}
+	})
+
+	it('keeps counted deletion but rejects even a buffered final Enter', () => {
+		const options = { namedKeys: ['backspace', 'enter'] }
+		const read = computerLineReader(params, prefix, undefined, undefined, options)!
+		const first = read(
+			chunk([marked('more backspace s1 1'), marked('key s1 enter'), ''].join('\n')),
+		)
+		if (typeof first === 'string' || !first.more?.buffered)
+			throw new Error('expected a buffered continuation')
+		const resume = computerLineReader(params, prefix, first.more, undefined, options)!
+		expect(resume(first.more.buffered)).toBe('invalid')
 	})
 
 	it('keeps gesture and scroll input out of editor continuations', () => {
