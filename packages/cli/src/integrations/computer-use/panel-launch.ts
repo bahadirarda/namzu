@@ -19,7 +19,13 @@ function appKey(name: string): string {
 		.trim()
 }
 
-function parse(text: string): { app: string; tr: boolean } | undefined {
+interface LaunchRequest {
+	readonly app: string
+	readonly tr: boolean
+	readonly stem?: string
+}
+
+function parse(text: string): LaunchRequest | undefined {
 	if (text.length > 160 || /[\p{Cc}\p{Cf}]/u.test(text)) return
 	const question = /\?\s*$/u.test(text)
 	const normalized = appKey(text)
@@ -48,7 +54,14 @@ function parse(text: string): { app: string; tr: boolean } | undefined {
 		)
 	)
 		return
-	return { app, tr: Boolean(turkish) }
+	// Dictation may join the accusative to the application name. Never
+	// shorten an English request or strip a second suffix from an explicit form.
+	const stem =
+		turkish?.[1] === app
+			? (/^(.{3,}[aeıioöuü])y[ıiuü]$/u.exec(app)?.[1] ??
+				/^(.{3,}[^aeıioöuü ])[ıiuü]$/u.exec(app)?.[1])
+			: undefined
+	return { app, tr: Boolean(turkish), ...(stem ? { stem } : {}) }
 }
 
 interface Bundle {
@@ -135,7 +148,10 @@ async function deniedByBundleIdentity(
 	}
 }
 
-async function installedApp(requested: string, signal: AbortSignal): Promise<Bundle | undefined> {
+async function installedApp(
+	{ app: requested, stem }: LaunchRequest,
+	signal: AbortSignal,
+): Promise<Bundle | undefined> {
 	const listings = await Promise.all(
 		roots.map(async (root) => {
 			try {
@@ -154,11 +170,14 @@ async function installedApp(requested: string, signal: AbortSignal): Promise<Bun
 				return { key: appKey(name), name, path: join(root, entry) }
 			}),
 	)
-	const exact = candidates.filter(({ key }) => key === requested)
-	// An invalid or duplicate exact match must not silently select a different app by suffix.
-	const matches = exact.length ? exact : candidates.filter(({ key }) => shortNameOf(requested, key))
-	if (matches.length)
-		return matches.length === 1 ? bundleAt(matches[0].path, matches[0].name) : undefined
+	const names = stem ? [requested, stem] : [requested]
+	for (const name of names) {
+		const exact = candidates.filter(({ key }) => key === name)
+		// Never choose a different application after an ambiguous match.
+		const matches = exact.length ? exact : candidates.filter(({ key }) => shortNameOf(name, key))
+		if (matches.length)
+			return matches.length === 1 ? bundleAt(matches[0].path, matches[0].name) : undefined
+	}
 	if (candidates.length > 300) return
 	const verified = (
 		await Promise.all(candidates.map(({ path, name }) => bundleAt(path, name)))
@@ -183,10 +202,12 @@ async function installedApp(requested: string, signal: AbortSignal): Promise<Bun
 			!labels.every((label) => typeof label === 'string')
 		)
 			return
-		const localized = verified.filter(
-			(_, index) => appKey(labels[index].replace(/\.app$/iu, '')) === requested,
-		)
-		return localized.length === 1 ? localized[0] : undefined
+		for (const name of names) {
+			const localized = verified.filter(
+				(_, index) => appKey(labels[index].replace(/\.app$/iu, '')) === name,
+			)
+			if (localized.length) return localized.length === 1 ? localized[0] : undefined
+		}
 	} catch {
 		signal.throwIfAborted()
 		return
@@ -205,12 +226,14 @@ export async function panelLaunch(
 	if (!request) return
 	signal.throwIfAborted()
 	if (isDenied(request.app, request.app, deniedApps)) return
-	const bundle = await installedApp(request.app, signal).catch(() => undefined)
+	const bundle = await installedApp(request, signal).catch(() => undefined)
 	signal.throwIfAborted()
 	if (!bundle) return
 
 	const { name, path } = bundle
-	const denied = () => isDenied(request.app, name, deniedApps)
+	const denied = () =>
+		isDenied(request.app, name, deniedApps) ||
+		(request.stem !== undefined && isDenied(request.stem, name, deniedApps))
 	if (denied() || (await deniedByBundleIdentity(bundle, deniedApps, signal))) {
 		signal.throwIfAborted()
 		return
@@ -268,7 +291,7 @@ export async function panelLaunch(
 			attempted = true
 			const launchSignal = AbortSignal.any([signal, context.abortSignal])
 			launchSignal.throwIfAborted()
-			const current = await installedApp(request.app, launchSignal).catch(() => undefined)
+			const current = await installedApp(request, launchSignal).catch(() => undefined)
 			if (
 				!current ||
 				current.path !== path ||

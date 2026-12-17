@@ -108,6 +108,8 @@ describe('panel app launch', () => {
 		'Teams’i aç',
 		"Teams'i aç",
 		'Teams i aç',
+		'Teamsi aç.',
+		'Microsoft Teamsi açar mısın?',
 		'Microsoft Teams uygulamasını aç',
 		'Open Teams',
 		'Could you open Teams?',
@@ -142,6 +144,24 @@ describe('panel app launch', () => {
 		expect(await panelLaunch('Open Microsoft Teams', [' Teams '], signal())).toBeUndefined()
 		fs.readdir.mockResolvedValue(['Microsoft Teams.app'])
 		expect(await panelLaunch('Open Teams', [], signal())).toBeUndefined()
+		expect(launch).not.toHaveBeenCalled()
+	})
+
+	it('only tries a joined Turkish suffix after the unmodified name misses', async () => {
+		expect(await panelLaunch('Open Teamsi', [], signal())).toBeUndefined()
+		expect(await panelLaunch('Teamsi aç', ['Teams'], signal())).toBeUndefined()
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications'
+				? ['Teamsi.app', 'Microsoft Teams.app', 'Safari.app', 'Safar.app']
+				: [],
+		)
+		expect((await prepare('Teamsi aç')).args.app).toBe('Teamsi')
+		expect((await prepare('Safari aç')).args.app).toBe('Safari')
+		expect((await prepare('Safariyi aç')).args.app).toBe('Safari')
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Other Teams.app', 'Microsoft Teams.app'] : [],
+		)
+		expect(await panelLaunch('Teamsi aç', [], signal())).toBeUndefined()
 		expect(launch).not.toHaveBeenCalled()
 	})
 
