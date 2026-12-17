@@ -275,7 +275,13 @@ export class ControlSession {
 			if (!this.awaitingTurn || (turnId && turnId === this.lastTurn)) return
 			this.lastTurn = turnId
 			this.awaitingTurn = false
-			if (this.selection === 'pointing' && stopReason !== 'end_turn') {
+			// The engine can interrupt a live selection before its first pointer
+			// event reaches the bar. Its generic retry advice is unsafe for a toggle.
+			if (
+				stopReason !== 'end_turn' &&
+				(this.selection === 'pointing' ||
+					(this.selection === 'pending' && event.update.reason === 'stopped_by_engine' && !error))
+			) {
 				this.selection = 'uncertain'
 				this.host.settled?.()
 				this.paint({ running: false, error: uncertainPress })

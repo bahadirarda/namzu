@@ -134,6 +134,31 @@ describe('releasing a live follow-up', () => {
 })
 
 describe('floating computer task', () => {
+	it('keeps the check-control advice if the engine stops before the first cursor update', async () => {
+		const { task, host } = fixture()
+		const interrupted = {
+			...done,
+			update: { kind: 'turn_ended', stopReason: 'error', reason: 'stopped_by_engine' },
+		} as const
+		await task.send('Click "Wrap".', {
+			x: 30,
+			y: 40,
+			screenId: 'live',
+			expiresAt: Date.now() + 3000,
+			current: () => true,
+		})
+		task.observe(interrupted)
+		task.observe({ ...idle, error: 'Try sending it again.' })
+		expect(task.state).toMatchObject({
+			running: false,
+			error: expect.stringContaining('Check the control'),
+		})
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(host.send).toHaveBeenCalledOnce()
+		await task.send('Inspect')
+		task.observe(interrupted)
+		expect(task.state.error).toBe('The task could not finish.')
+	})
 	it('does not invite a second click when an interrupted live press may already have landed', async () => {
 		const { task, host } = fixture()
 		await task.send('Click "Bold".', {
