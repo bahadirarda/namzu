@@ -6,6 +6,7 @@ const MAX_EVENT_LENGTH = 65_536
 const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
 const MAX_COMMANDS = 1024
+const PARTIAL_TIMEOUT_MS = 15_000
 const COMMAND_TYPE = 'computer.text'
 const INSPECT_TYPE = 'computer.inspect'
 // Accept only the framing of these commands. Their body never reaches a tool.
@@ -67,6 +68,7 @@ interface ScreenVoiceEventsOptions {
 	readonly unrecognized?: () => void
 	readonly invalidate?: () => void
 	readonly connected?: () => void
+	readonly accepted?: (id: string) => void
 	readonly inspect?: (request: ScreenInspection) => void
 }
 
@@ -77,6 +79,8 @@ interface ActiveCommand {
 	readonly beganAfterResult: boolean
 	text: string
 	discard: boolean
+	deadline?: number
+	timer?: ReturnType<typeof setTimeout>
 }
 
 interface CommandBatch {
@@ -86,14 +90,14 @@ interface CommandBatch {
 	inert: boolean
 	unrecognized: boolean
 	cancelled?: boolean
-	results: LiveIntent[]
+	results: { id: string; value: LiveIntent }[]
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
 export class ScreenVoiceEvents {
 	private phase: 'opening' | 'ready' | 'closed' = 'opening'
 	private nextBatch = 1
-	private readonly seen = new Set<string>()
+	private readonly seen = new Map<string, 'reserved' | 'publishedAnswer'>()
 	private active?: ActiveCommand
 	private pictureFloor = 0
 	private inspectAvailable = false
@@ -101,8 +105,15 @@ export class ScreenVoiceEvents {
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
 
+	get idle() {
+		return this.isReady() && !this.active && !this.reviewing
+	}
+
 	receive(raw: unknown) {
 		if (this.phase === 'closed') return
+		// An overdue ready update can reach the event loop before its timer.
+		if (this.active?.deadline !== undefined && performance.now() >= this.active.deadline)
+			return this.fail('interrupted')
 		if (typeof raw === 'string' && raw.length > MAX_EVENT_LENGTH) return this.fail('limit')
 		const event = decode(raw)
 		if (!event || typeof event.type !== 'string') {
@@ -127,16 +138,37 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (event.type === 'session.created') return this.protocol('screenReplay')
+		if (event.type === 'input.accepted') {
+			// A delivery acknowledgement is not a reply or permission to perform work.
+			if (
+				event.delivery === 'inference_transport' &&
+				typeof event.client_event_id === 'string' &&
+				event.client_event_id.trim()
+			)
+				this.options.accepted?.(event.client_event_id)
+			return
+		}
 		// A notification about a picture is neither a request nor an action receipt.
 		if (event.type === 'computer.inspect.started') return
 		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled') {
-			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			if (this.reviewing || !this.options.interrupted) return this.fail('interrupted')
+			// A late terminal notice for a published answer cannot revoke a new
+			// utterance. Keep its id reserved. A task may still be awaiting review
+			// or execution, so it is never treated as a retired answer.
+			if (
+				event.type === 'computer.command.cancelled' &&
+				typeof event.command_id === 'string' &&
+				this.seen.get(event.command_id) === 'publishedAnswer'
+			) {
+				this.seen.set(event.command_id, 'reserved')
+				return
+			}
+			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.
 			if (event.type === 'computer.command.cancelled') {
 				if (event.command_id !== undefined && event.command_id !== this.active?.id)
 					return this.protocol('screenCommandId')
-				this.active = undefined
+				this.clearActive()
 			} else this.discardActive()
 			this.options.interrupted()
 			return
@@ -180,6 +212,7 @@ export class ScreenVoiceEvents {
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
 		}
+		this.watchPartial()
 		if (batch.cancelled) {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
@@ -211,7 +244,7 @@ export class ScreenVoiceEvents {
 		// the batch boundary. Never dispatch it before checking the whole batch.
 		const mixedTask =
 			(batch.completed > 1 || this.active !== undefined) &&
-			batch.results.some((value) => value.kind !== 'reply' && value.kind !== 'clarify')
+			batch.results.some(({ value }) => value.kind !== 'reply' && value.kind !== 'clarify')
 		if (batch.inert || batch.unrecognized || mixedTask) {
 			// Drain an adjacent partial without publishing it. An inert command split
 			// across batches is reported only after its matching ready arrives.
@@ -222,14 +255,31 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (batch.began) this.options.invalidate?.()
-		for (const result of batch.results) {
+		for (const { id, value } of batch.results) {
 			if (!this.isReady()) return
-			this.options.result(result)
+			if (value.kind === 'reply' || value.kind === 'clarify') this.seen.set(id, 'publishedAnswer')
+			this.options.result(value)
 		}
 	}
 
 	private isReady(): boolean {
 		return this.phase === 'ready'
+	}
+
+	/** Only continuous sessions can wait indefinitely. Typed questions already
+	 * have a whole-request deadline. Deltas never extend the original budget. */
+	private watchPartial() {
+		const active = this.active
+		if (!active || !this.options.interrupted || active.timer !== undefined) return
+		active.deadline = performance.now() + PARTIAL_TIMEOUT_MS
+		active.timer = setTimeout(() => {
+			if (this.active === active) this.fail('interrupted')
+		}, PARTIAL_TIMEOUT_MS)
+	}
+
+	private clearActive() {
+		clearTimeout(this.active?.timer)
+		this.active = undefined
 	}
 
 	private update(
@@ -253,7 +303,7 @@ export class ScreenVoiceEvents {
 			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'
 			if (this.seen.has(id)) return 'screenReplay'
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
-			this.seen.add(id)
+			this.seen.set(id, 'reserved')
 			batch.completed++
 			batch.inspect = { id, capture: update.input_video_capture_ntp_ms }
 			return
@@ -277,12 +327,13 @@ export class ScreenVoiceEvents {
 				!at.every((n) => Number.isFinite(n) && Math.abs(n) <= 32768)
 			)
 				return 'screenEnvelope'
-			this.seen.add(id)
+			this.seen.set(id, 'reserved')
 			batch.completed++
 			batch.began = true
 			if (this.reviewing) return
 			const reply = parseVoiceIntent(JSON.stringify({ kind: 'reply', text }))
-			if (reply?.kind === 'reply' && !/^[\[{]/u.test(reply.text)) batch.results.push(reply)
+			if (reply?.kind === 'reply' && !/^[\[{]/u.test(reply.text))
+				batch.results.push({ id, value: reply })
 			else batch.unrecognized = true
 			return
 		}
@@ -296,7 +347,7 @@ export class ScreenVoiceEvents {
 			)
 				return 'screenCommandType'
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
-			this.seen.add(id)
+			this.seen.set(id, 'reserved')
 			this.active = {
 				id,
 				type,
@@ -318,7 +369,7 @@ export class ScreenVoiceEvents {
 		if (active.id !== id) return 'screenCommandId'
 		if (update.op === 'cancelled') {
 			if (this.reviewing || !this.options.interrupted) return 'interrupted'
-			this.active = undefined
+			this.clearActive()
 			batch.cancelled = true
 			return
 		}
@@ -336,7 +387,7 @@ export class ScreenVoiceEvents {
 		}
 		if (!record(update.command)) return 'screenEnvelope'
 		if (update.command.type !== active.type) return 'screenCommandType'
-		this.active = undefined
+		this.clearActive()
 		batch.completed++
 		if (active.type === INSPECT_TYPE) {
 			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'
@@ -378,7 +429,7 @@ export class ScreenVoiceEvents {
 			(result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
 		)
 			batch.unrecognized = true
-		else batch.results.push(result)
+		else batch.results.push({ id, value: result })
 	}
 
 	private protocol(code: ScreenProtocolIssue) {
@@ -403,7 +454,7 @@ export class ScreenVoiceEvents {
 
 	close(): void {
 		this.phase = 'closed'
-		this.active = undefined
+		this.clearActive()
 		this.seen.clear()
 	}
 }

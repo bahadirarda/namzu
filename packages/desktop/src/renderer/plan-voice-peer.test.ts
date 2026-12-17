@@ -345,6 +345,45 @@ describe('typed screen requests', () => {
 
 describe('negotiated screen detail', () => {
 	it.each([true, false])(
+		'sends typed questions only on the same live peer (screen only %s)',
+		async (screenOnly) => {
+			const selected = screenTrack()
+			const { peer, channel, mic, options } = setup(screenWith(selected), screenOnly)
+			const request = { sessionId: 'peer', eventId: 'input', text: 'What is visible?' }
+			expect(peer.ask(request)).toBe(false)
+			await peer.start()
+			expect(peer.ask(request)).toBe(false)
+			channel.onmessage?.({
+				data: JSON.stringify({ type: 'session.created', session: { id: 'peer' } }),
+			})
+			expect(peer.ask({ ...request, sessionId: 'previous' })).toBe(false)
+			expect(peer.ask(request)).toBe(!screenOnly)
+			if (!screenOnly)
+				expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+					type: 'input.text.append',
+					event_id: 'input',
+					submission_id: 'input',
+					source: 'typed',
+					text: request.text,
+				})
+			selected.muted = true
+			expect(peer.ask(request)).toBe(false)
+			selected.muted = false
+			channel.onmessage?.({
+				data: JSON.stringify({
+					type: 'computer.commands',
+					updates: [{ op: 'begin', command_id: 'partial' }],
+				}),
+			})
+			expect(peer.ask(request)).toBe(false)
+			peer.close()
+			expect(peer.ask(request)).toBe(false)
+			expect(channel.send).toHaveBeenCalledTimes(screenOnly ? 0 : 1)
+			expect(options.signal).toHaveBeenCalledOnce()
+			expect(mic).toHaveBeenCalledTimes(screenOnly ? 0 : 1)
+		},
+	)
+	it.each([true, false])(
 		'uses one sender and only host-approved requests (screen only %s)',
 		async (screenOnly) => {
 			vi.useFakeTimers()
@@ -823,6 +862,23 @@ describe('selected-screen sharing', () => {
 			expect(track.stop).not.toHaveBeenCalled()
 			expect(options.failed).not.toHaveBeenCalled()
 			peer.close()
+		},
+	)
+
+	it.each(['old', undefined, true])(
+		'never relaxes the partial disconnect guard for an unrelated or ambiguous cancellation (%#)',
+		async (command_id) => {
+			const { peer, pc, channel, options } = setup(screenWith(screenTrack()))
+			await peer.start()
+			const send = (event: unknown) => channel.onmessage?.({ data: JSON.stringify(event) })
+			send({ type: 'computer.commands', updates: [{ op: 'ready', command_id: 'old' }] })
+			send({ type: 'computer.commands', updates: [{ op: 'begin', command_id: 'current' }] })
+			send({ type: 'computer.commands', updates: [{ op: 'delta', command_id: 'current' }] })
+			send({ type: 'computer.command.cancelled', command_id })
+			expect(options.failed).not.toHaveBeenCalled()
+			pc.connectionState = 'disconnected'
+			pc.onconnectionstatechange?.()
+			expect(options.failed).toHaveBeenCalledOnce()
 		},
 	)
 

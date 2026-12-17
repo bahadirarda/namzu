@@ -4,6 +4,7 @@ import {
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import { prepareMicrophoneObserver } from './control-bar-turns.js'
+import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import {
 	type CaptureEnvironment,
@@ -35,6 +36,7 @@ interface CaptureRun {
 	hostStarted: boolean
 	pending: Set<Promise<void>>
 	listening: boolean
+	asking?: boolean
 }
 
 export const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
@@ -170,6 +172,73 @@ export class ControlBarVoiceController {
 		if (run !== this.current) return
 		this.cancel()
 		this.callbacks.onError(message, message === messages.consent || message === messages.setup)
+	}
+
+	/** A typed question can use only the original, still-visible microphone and display peer. */
+	ask = async (draft: string): Promise<boolean> => {
+		const run = this.current
+		const signal = run?.screenEvents?.signal
+		const subscribe = this.api.onScreenVoiceAnswer
+		const text = draft.trim()
+		const active = () =>
+			run?.listening === true &&
+			run.shareScreen &&
+			this.callbacks.continuous === true &&
+			this.callbacks.screenShareAvailable === true &&
+			!document.hidden
+		if (
+			!run?.peer ||
+			!signal ||
+			signal.aborted ||
+			!subscribe ||
+			run.asking ||
+			!active() ||
+			!this.api.screenVoiceAsk ||
+			!text ||
+			text.length > REQUEST_LIMIT ||
+			text.includes('\0')
+		)
+			return false
+		run.asking = true
+		let accepted = false
+		let unsubscribe: (() => void) | undefined
+		let finish!: (displayed: boolean) => void
+		const answer = new Promise<boolean>((resolve) => {
+			finish = resolve
+		})
+		const abort = () => finish(false)
+		signal.addEventListener('abort', abort, { once: true })
+		try {
+			// Until a request ID is assigned, only cancellation can settle the answer.
+			const request = await Promise.race([this.api.screenVoiceAsk(text), answer])
+			if (typeof request === 'boolean' || this.current !== run) return false
+			accepted = true
+			if (!active()) {
+				this.cancel()
+				return false
+			}
+			unsubscribe = subscribe((result) => {
+				if (result.eventId === request.eventId) finish(result.answered === true)
+			})
+			if (request.text === text && run.peer.ask(request)) {
+				const displayed = await answer
+				return displayed && this.current === run && active()
+			}
+			this.fail(run, messages.planTransport)
+		} catch (error) {
+			// Once the host is waiting, a failed send must release that run. Never retry.
+			if (accepted) this.fail(run, messages.planTransport)
+			else if (this.current === run && active())
+				this.callbacks.onError(
+					failureMessage(error, 'Couldn’t send the screen question. Try again.'),
+					false,
+				)
+		} finally {
+			run.asking = false
+			signal.removeEventListener('abort', abort)
+			unsubscribe?.()
+		}
+		return false
 	}
 
 	private send(run: CaptureRun, samples: Float32Array): void {
@@ -378,5 +447,5 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	useEffect(() => {
 		if (callbacks.screenShareAvailable === false) voice.disableScreenShare()
 	}, [voice, callbacks.screenShareAvailable])
-	return { phase, sharingScreen, toggle: voice.toggle, cancel: voice.cancel }
+	return { phase, sharingScreen, toggle: voice.toggle, cancel: voice.cancel, ask: voice.ask }
 }

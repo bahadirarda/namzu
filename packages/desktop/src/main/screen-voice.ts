@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
-import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import type { ScreenInput, ScreenInspection } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import type { ControlMark } from './control-ink.js'
 import {
@@ -18,6 +18,7 @@ import {
 import type { LiveIntent } from './voice-intent.js'
 
 interface Output {
+	answered?(eventId: string, answered: boolean): void
 	inspect?(request: ScreenInspection): void
 	available(): boolean
 	refresh(): void
@@ -39,6 +40,8 @@ interface Output {
 /** One verified session and at most one automatic task per local microphone turn. */
 export class ScreenVoice {
 	private events?: ScreenVoiceEvents
+	private sessionId?: string
+	private question?: { id: string; accepted: boolean; deadline: number }
 	private timer?: ReturnType<typeof setTimeout>
 	private proposal?: { id: string; task: string; expires: number; point?: LiveScreenPoint }
 	private selectionDeadline = 0
@@ -54,20 +57,30 @@ export class ScreenVoice {
 	}
 	attach(id: string) {
 		if (this.closed || this.events) throw new Error('Voice session changed.')
+		this.sessionId = id
 		this.timer = setTimeout(() => this.fail('handshake'), 12000)
 		this.events = new ScreenVoiceEvents({
 			id,
 			connected: () => clearTimeout(this.timer),
+			accepted: (eventId) => {
+				if (this.question?.id !== eventId || this.question.accepted) return
+				// An older partial can race admission. Drain it without letting it
+				// answer this question or execute when the ready packet arrives.
+				this.events?.discardActive()
+				this.question.accepted = true
+			},
 			issue: (code) => this.host.issue?.(code),
 			inspect: (request) => this.host.inspect?.(request),
 			failed: (reason) => this.fail(reason),
 			interrupted: () => {
+				if (this.question) return this.fail('interrupted')
 				this.consumeTurn()
 				this.startedTurn = 0
 				this.host.interrupt?.()
 				this.clearPresentation()
 			},
 			unrecognized: () => {
+				if (this.question) return this.finishQuestion()
 				this.host.issue?.('screenIntent')
 				this.consumeTurn()
 				this.reset()
@@ -84,7 +97,49 @@ export class ScreenVoice {
 			result: (value) => this.present(value),
 		})
 	}
+	/** The acknowledgement identifies the input, not any later action. Keep this
+	 * turn read-only even if a microphone turn overlaps the reply. */
+	ask(text: string): ScreenInput | undefined {
+		if (
+			this.closed ||
+			!this.sessionId ||
+			!this.events?.idle ||
+			this.question ||
+			this.proposal ||
+			!this.host.available() ||
+			this.host.working?.() ||
+			this.host.targetIssue?.()
+		)
+			return
+		this.consumeTurn()
+		this.startedTurn = 0
+		this.last = undefined
+		const eventId = randomUUID()
+		this.question = { id: eventId, accepted: false, deadline: performance.now() + 15000 }
+		this.view = { running: true, step: 'Reading the screen…' }
+		this.timer = setTimeout(() => this.fail('interrupted'), 15000)
+		this.host.refresh()
+		return { sessionId: this.sessionId, eventId, text }
+	}
+
+	private finishQuestion(value?: LiveIntent) {
+		this.consumeTurn()
+		this.startedTurn = 0
+		if (!this.question?.accepted) return
+		const { id } = this.question
+		clearTimeout(this.timer)
+		this.question = undefined
+		const error = this.host.targetIssue?.()
+		if (!this.host.available()) this.view = undefined
+		else if (!error && (value?.kind === 'reply' || value?.kind === 'clarify'))
+			this.showAnswer(value)
+		else this.view = { running: false, error: error || 'No answer received. No action was taken.' }
+		this.host.refresh()
+		this.host.answered?.(id, !!this.view?.result)
+	}
 	receive(raw: unknown, microphoneTurn?: unknown) {
+		if (this.question && performance.now() >= this.question.deadline)
+			return this.fail('interrupted')
 		// Local media metadata is passed separately from the untrusted peer message.
 		this.currentTurn =
 			typeof microphoneTurn === 'number' &&
@@ -92,6 +147,7 @@ export class ScreenVoice {
 			microphoneTurn > 0
 				? microphoneTurn
 				: 0
+		if (this.question) this.consumeTurn()
 		this.events?.receive(raw)
 	}
 	private consumeTurn() {
@@ -100,6 +156,7 @@ export class ScreenVoice {
 		return true
 	}
 	private present(value: LiveIntent) {
+		if (this.question) return this.finishQuestion(value)
 		const fresh = this.consumeTurn() && this.startedTurn === this.currentTurn
 		if (this.closed) return
 		if (value.kind === 'stop') {
@@ -225,35 +282,35 @@ export class ScreenVoice {
 					provider: { allow: 'Run', keep: 'Dismiss' },
 				},
 			}
+		} else this.showAnswer(value)
+		this.host.refresh()
+	}
+
+	private showAnswer(value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>) {
+		const text = screenReply(value.kind === 'reply' ? value.text : value.question)
+		const error = text && panelActionWarning(text)
+		if (!text || error) {
+			this.last = undefined
+			this.view = { running: false, error: error || 'Please ask again.' }
+		} else if (value.kind === 'clarify') {
+			this.last = undefined
+			this.view = { running: false, result: text }
 		} else {
-			const text = screenReply(value.kind === 'reply' ? value.text : value.question)
-			const error = text && panelActionWarning(text)
-			if (!text || error) {
+			const at = performance.now()
+			// The service can return separate text commands for parts of one answer.
+			const joined =
+				this.last && at - this.last.at < 700 ? screenReply(`${this.last.text} ${text}`) : undefined
+			const result = joined || text
+			const warning = joined && panelActionWarning(joined)
+			if (warning) {
 				this.last = undefined
-				this.view = { running: false, error: error || 'Please ask again.' }
-			} else if (value.kind === 'clarify') {
-				this.last = undefined
-				this.view = { running: false, result: text }
+				this.view = { running: false, error: warning }
 			} else {
-				const at = performance.now()
-				// The service can return separate text commands for parts of one answer.
-				const joined =
-					this.last && at - this.last.at < 700
-						? screenReply(`${this.last.text} ${text}`)
-						: undefined
-				const result = joined || text
-				const warning = joined && panelActionWarning(joined)
-				if (warning) {
-					this.last = undefined
-					this.view = { running: false, error: warning }
-				} else {
-					this.last = { at, text: result }
-					this.view = { running: false, result }
-					this.host.completed(result)
-				}
+				this.last = { at, text: result }
+				this.view = { running: false, result }
+				this.host.completed(result)
 			}
 		}
-		this.host.refresh()
 	}
 	takeProposal(id: string, allow: boolean) {
 		const offer = this.proposal
@@ -270,6 +327,7 @@ export class ScreenVoice {
 		this.view = undefined
 	}
 	skip() {
+		if (this.question) return this.fail('interrupted')
 		this.consumeTurn()
 		this.events?.discardActive()
 		this.clearPresentation()
@@ -288,6 +346,7 @@ export class ScreenVoice {
 	}
 	close() {
 		this.closed = true
+		this.question = undefined
 		this.events?.close()
 		clearTimeout(this.timer)
 		this.last = undefined

@@ -1331,6 +1331,14 @@ func visiblePressPoint(_ el: AXUIElement, in window: WindowEntry, expected: CGPo
     return point
 }
 
+/// A visible invoke reports delivery only. The live panel checks the effect
+/// against fresh windows and controls after this reply.
+func waitBeforeActionRead(_ action: String, visibleOnly: Bool,
+                          pause: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:)) {
+    if visibleOnly && action == "invoke" { return }
+    pause(0.12)
+}
+
 func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
     let action = (req["action"] as? String) ?? "invoke"
     var expectedPoint: CGPoint?
@@ -1438,8 +1446,7 @@ func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
             "done": false, "delivery": "not_delivered", "detail": axErrorText(err), "axError": Int(err.rawValue),
         ]
     }
-    // Let the app apply it, then read it back.
-    Thread.sleep(forTimeInterval: 0.12)
+    waitBeforeActionRead(action, visibleOnly: visibleOnly)
     var after = readState(el)
     if action == "toggle" || action == "invoke" || action == "press" || action == "select" {
         if after == before && (action == "toggle" || action == "select") {
@@ -2330,6 +2337,17 @@ func startServer() {
 // MARK: - Main
 
 #if AX_HELPER_TEST
+func testActionReadWaits() {
+    var waits: [TimeInterval] = []
+    waitBeforeActionRead("invoke", visibleOnly: true) { waits.append($0) }
+    precondition(waits.isEmpty)
+    for action in ["invoke", "press", "toggle", "select", "set_value"] {
+        waits.removeAll()
+        waitBeforeActionRead(action, visibleOnly: false) { waits.append($0) }
+        precondition(waits == [0.12])
+    }
+}
+
 func testAXSnapshotPlanning() {
     precondition(!needsValueProbe(role: "AXSlider", actions: ["value"]))
     precondition(!needsValueProbe(role: "AXCheckBox", actions: []))
@@ -2401,6 +2419,7 @@ func testAXSnapshotPlanning() {
     }
     print("AX snapshot planning tests passed")
 }
+testActionReadWaits()
 testAXSnapshotPlanning()
 #else
 if CommandLine.arguments.contains("--selfcheck") {

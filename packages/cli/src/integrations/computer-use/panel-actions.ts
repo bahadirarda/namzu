@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import type { ActionInput, LLMProvider } from '@namzu/sdk'
 
 type Box = { x: number; y: number; width: number; height: number }
@@ -393,7 +394,7 @@ function verifiedResult(rows: Rows, math: Calculation): string | undefined {
 
 const coldActionDelays = [120, 310, 680, 890] as const
 const coldWindowCheck = { type: 'list_windows' } as const
-// A tab can change its window ID and a toggle can publish its state late.
+// A window, sheet, tab or toggle can publish its state late.
 const postActionCheck = { type: 'list_windows' } as const
 const isCold = (row: Rows[number]) =>
 	!row.actions?.includes('invoke') &&
@@ -665,6 +666,50 @@ function sameLiveTitle(a: string, b: string): boolean {
 	return spinner.test(a) && spinner.test(b) && a.replace(spinner, '⠋') === b.replace(spinner, '⠋')
 }
 
+function inTabBar(
+	row: Rows[number],
+	button: Rows[number],
+	target: WindowEvidence,
+	windows: readonly WindowEvidence[],
+) {
+	const anchor = button.bounds
+	return (
+		anchor &&
+		row.bounds &&
+		row.visible === true &&
+		row.bounds.y < anchor.y + anchor.height &&
+		row.bounds.y + row.bounds.height > anchor.y &&
+		exposed(row.bounds, target, windows)
+	)
+}
+
+// Only a complete, unchanged observation warrants waiting once. In particular,
+// two equally empty strips provide no evidence about the active tab.
+function unchangedTabStrip(
+	before: Rows,
+	after: Rows,
+	button: Rows[number],
+	target: WindowEvidence,
+	windows: readonly WindowEvidence[],
+	closeLabel: string,
+) {
+	if (!isDeepStrictEqual(before, after) || !exposed(button.bounds, target, windows)) return false
+	const refs = after.flatMap((row) => (row.ref ? [row.ref] : []))
+	if (new Set(refs).size !== refs.length) return false
+	const tabs = after.filter((_, index) => isTab(after, index, closeLabel))
+	return (
+		tabs.filter((row) => row.checked || row.selected).length === 1 &&
+		tabs.every(
+			(row) =>
+				row.ref &&
+				/^e[1-9]\d{0,7}$/u.test(row.ref) &&
+				(row.checked === undefined || row.selected === undefined || row.checked === row.selected) &&
+				!row.disabled &&
+				inTabBar(row, button, target, windows),
+		)
+	)
+}
+
 function selectedTabAdded(
 	before: Rows,
 	after: Rows,
@@ -682,14 +727,7 @@ function selectedTabAdded(
 				r.actions?.includes('invoke')
 			: r.ref === button.ref,
 	)
-	const anchor = button.bounds
-	const sameBar = (row: Rows[number]) =>
-		anchor &&
-		row.bounds &&
-		row.visible === true &&
-		row.bounds.y < anchor.y + anchor.height &&
-		row.bounds.y + row.bounds.height > anchor.y &&
-		exposed(row.bounds, target, windows)
+	const sameBar = (row: Rows[number]) => inTabBar(row, button, target, windows)
 	if (
 		open.length !== 1 ||
 		open[0].role !== button.role ||
@@ -835,8 +873,24 @@ function* invokeVisible(
 	}
 	if (point && !freshPoint(point)) return
 	yield { type: 'ui_act', ref, action: 'invoke' }
-	const { windows: after } = yield tab ? postActionCheck : { type: 'list_windows' }
+	let { windows: after } = yield tab && !point ? postActionCheck : { type: 'list_windows' }
 	if (!after) return 'unverified'
+	// A point-bound press has already waited for native dispatch. Check now,
+	// then allow a single delayed observation only while nothing has changed.
+	if (tab && point && sameWindows(after)) {
+		const owner = after[windows.indexOf(target)]
+		const rows = rowsFor(yield readTarget, owner, readTarget.query)
+		if (!rows) return 'unverified'
+		if (selectedTabAdded(refreshed, rows, current, owner, after, tab[1])) return 'opened'
+		if (
+			!isDeepStrictEqual(windows, after) ||
+			controlRef(rows, [label], true, true, role, point) !== ref ||
+			!unchangedTabStrip(refreshed, rows, current, owner, after, tab[1])
+		)
+			return 'unverified'
+		after = (yield postActionCheck).windows
+		if (!after) return 'unverified'
+	}
 	const same = after.filter((w) => w.id === target.id)
 	if (tab && same.length === 0) {
 		const added = after.filter((w) => !windows.some((old) => old.id === w.id))
@@ -898,15 +952,18 @@ function* invokeVisible(
 			)
 				return row
 		}
-		const watchingOff =
-			live && before.checked === true && /^(?:AX)?(?:CheckBox|Switch|Toggle)$/iu.test(before.role)
+		const toggle = live && /^(?:AX)?(?:CheckBox|Switch|Toggle)$/iu.test(before.role)
+		const watchingOff = toggle && before.checked === true
 		const observedEffect = (
 			row: Rows[number] | undefined,
 		): 'unchecked' | 'selected' | undefined => {
 			if (!row) return
 			if (watchingOff)
 				return row.checked === false && row.selected === before.selected ? 'unchecked' : undefined
-			if ((row.checked === true && !before.checked) || (row.selected === true && !before.selected))
+			if (
+				(row.checked === true && !before.checked) ||
+				(!toggle && row.selected === true && !before.selected)
+			)
 				return 'selected'
 		}
 		const pressed = sameControl(updated, same[0], after)
@@ -915,20 +972,45 @@ function* invokeVisible(
 		if (effect) return effect
 		if (live && updated && matchingSurfaceOpened(refreshed, updated, same[0], after, label))
 			return 'opened'
+		if (!pressed || !sameWindows(after)) return 'unverified'
+		const visibleButton =
+			live &&
+			!stateful &&
+			target.focused === false &&
+			/^(?:AX)?Button$/iu.test(before.role) &&
+			pressed.actions?.includes('invoke') &&
+			isDeepStrictEqual(windows, after) &&
+			isDeepStrictEqual(refreshed, updated)
+		// Selection may arrive before a checkbox's explicit on state. Selection
+		// itself cannot prove that the value changed.
+		const awaitingCheck =
+			toggle &&
+			before.checked === false &&
+			!before.selected &&
+			pressed.selected === true &&
+			isDeepStrictEqual({ ...before, selected: true }, pressed)
 		// The invoke has already returned. Allow just one more observation of
 		// an unchanged, still exposed control. Missing flags never prove "off".
 		if (
-			stateful &&
-			pressed &&
-			(watchingOff || (!before.checked && !before.selected)) &&
-			sameState(before, pressed) &&
-			sameWindows(after)
+			visibleButton ||
+			awaitingCheck ||
+			(stateful &&
+				(watchingOff || (!before.checked && !before.selected)) &&
+				sameState(before, pressed))
 		) {
 			const { windows: settled } = yield postActionCheck
-			if (!settled || !sameWindows(settled)) return 'unverified'
+			if (!settled) return 'unverified'
+			if (visibleButton && matchingWindowOpened(windows, settled, target, label)) {
+				const owners = settled.filter((window) => window.id === target.id)
+				return owners.length === 1 && isDeepStrictEqual(owners[0], target) ? 'opened' : 'unverified'
+			}
+			if (!sameWindows(settled) || (visibleButton && !isDeepStrictEqual(windows, settled)))
+				return 'unverified'
 			const owner = settled[windows.indexOf(target)]
 			if (!exposed(before.bounds, owner, settled)) return 'unverified'
 			const rows = rowsFor(yield readTarget, owner, readTarget.query)
+			if (visibleButton && rows && matchingSurfaceOpened(refreshed, rows, owner, settled, label))
+				return 'opened'
 			return observedEffect(sameControl(rows, owner, settled)) ?? 'unverified'
 		}
 	}

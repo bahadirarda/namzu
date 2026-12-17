@@ -343,6 +343,23 @@ export class ControlBar {
 			}
 		})
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
+		call('screen-voice-ask', (p, text) => {
+			if (
+				!p.shared?.signaled ||
+				!p.display?.selected ||
+				!p.sharedTaskTarget?.current() ||
+				typeof text !== 'string' ||
+				!text.trim() ||
+				text.length > 4000 ||
+				text.includes('\0')
+			)
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+			const request = p.shared.ask(text.trim())
+			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			this.clearPresentation(p)
+			this.ink.clear()
+			return request
+		})
 		call('screen-question-start', (p, sdp, text) => this.askScreen(p, sdp, text))
 		on('screen-question-event', (p, event) => {
 			const query = p.question
@@ -632,6 +649,10 @@ export class ControlBar {
 		}
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
+			answered: (eventId, answered) => {
+				if (p.shared === shared && !p.window.isDestroyed())
+					p.window.webContents.send('control-bar:screen-voice-answer', { eventId, answered })
+			},
 			inspect: (detailRequest) => {
 				if (visible() && p.shared === shared && p.sharedTaskTarget?.current())
 					p.window.webContents.send('control-bar:screen-inspect', detailRequest)

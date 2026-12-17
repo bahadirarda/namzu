@@ -188,6 +188,11 @@ describe('one-shot voice offers', () => {
 		off?.()
 		await api.screenVoicePrepare?.()
 		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('control-bar:screen-voice-prepare')
+		await api.screenVoiceAsk?.('What is visible?')
+		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(
+			'control-bar:screen-voice-ask',
+			'What is visible?',
+		)
 		await api.screenAccess?.()
 		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('control-bar:screen-access')
 		await api.screenAccessAction?.('settings')
@@ -309,6 +314,36 @@ describe('screen and microphone on a private panel', () => {
 			display: panel.display,
 		}
 	}
+	it('binds a read-only typed question to the current live display without new signaling', async () => {
+		const { call, start, wire, send, computerScreenVoice, display, event } = setup(true)
+		const ask = (text: unknown) => call('screen-voice-ask', text)
+		expect(await ask(screenQuestion)).toHaveProperty('problem')
+		await start()
+		for (const invalid of [null, '   ', 'a\0b', 'x'.repeat(4001)])
+			expect(await ask(invalid)).toHaveProperty('problem')
+		const response = (await ask(` ${screenQuestion} `)) as { value: { eventId: string } }
+		expect(response).toEqual({
+			value: { sessionId: 'private', eventId: expect.any(String), text: screenQuestion },
+		})
+		expect(await ask('other')).toHaveProperty('problem')
+		wire({
+			type: 'input.accepted',
+			client_event_id: response.value.eventId,
+			delivery: 'inference_transport',
+		})
+		wire(batch({ kind: 'reply', text: 'Visible text.' }))
+		expect(event.sender.send).toHaveBeenCalledWith('control-bar:screen-voice-answer', {
+			eventId: response.value.eventId,
+			answered: true,
+		})
+		expect(await call('state')).toMatchObject({
+			value: { running: false, result: 'Visible text.' },
+		})
+		display.taskContext.mockReturnValue('new')
+		expect(await ask(screenQuestion)).toHaveProperty('problem')
+		expect(computerScreenVoice).toHaveBeenCalledOnce()
+		expect(send).not.toHaveBeenCalled()
+	})
 	it.each(['screen-question', 'screen-voice'])(
 		'keeps detail requests on the same selected display during %s',
 		async (op) => {

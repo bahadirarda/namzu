@@ -111,6 +111,8 @@ const voiceStatus = {
 	transcribing: 'Transcribing…',
 }
 
+const emptyDraft = { text: '', typed: false }
+
 function ControlBar({ api }: { api: ControlBarApi }) {
 	const [state, setState] = useState<ControlBarState>()
 	useEffect(() => watchControlBar(api, setState), [api])
@@ -121,7 +123,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const bar = useRef<HTMLElement>(null)
 	useControlBarPosition(bar, api)
 	const input = useRef<HTMLTextAreaElement>(null)
-	const [draft, setDraft] = useState('')
+	const [editor, setEditor] = useState(emptyDraft)
+	const draft = editor.text
+	const clearDraft = (text: string) =>
+		setEditor((value) => (value.text.trim() === text ? emptyDraft : value))
 	const hasDraft = !!draft.trim()
 	useEffect(() => api.draftPresence(hasDraft), [api, hasDraft])
 	const [chooseVoice, setChooseVoice] = useState(false)
@@ -143,10 +148,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		!!api.onScreenQuestionEnded
 	const question = useScreenQuestion(api, {
 		enabled: questionAvailable,
-		onAnswer: (text) => setDraft((value) => (value.trim() === text ? '' : value)),
+		onAnswer: clearDraft,
 		onError: (message) => setIssue({ message }),
 	})
-	const asking = !!question.phase
+	const [liveQuestion, setLiveQuestion] = useState(false)
+	const asking = !!question.phase || liveQuestion
 	const busy = !!(asking || state?.running || state?.approval)
 	const continuous = state?.continuous === true
 	const available = !!state && !busy && !sending
@@ -170,8 +176,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		setSending(true)
 		try {
 			await api.send(text, voiceRequest?.dictation)
-			if (!voiceRequest && !isControlCorrection(text))
-				setDraft((value) => (value.trim() === text ? '' : value))
+			if (!voiceRequest && !isControlCorrection(text)) clearDraft(text)
 			return true
 		} catch {
 			setIssue({ message: 'Couldn’t send the request. Try again.', sendFailed: true })
@@ -202,7 +207,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			if (document.hidden) return
 			if (dictation === -1 && isControlCorrection(text)) {
 				if (!draft && !(queue.open && queue.draft)) {
-					setDraft(text)
+					setEditor({ text, typed: false })
 				} else askToRepeat()
 				return
 			}
@@ -248,7 +253,37 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	}, [continuous])
 	const canSend =
 		canType && !!draft.trim() && (!busy || isControlStop(draft) || isControlCorrection(draft))
-	const canAsk = questionAvailable && canSend && !busy && !dictating && !queueVisible
+	const liveAsk =
+		editor.typed &&
+		voice.phase === 'listening' &&
+		voice.sharingScreen &&
+		shareScreenAvailable &&
+		!!api.screenVoiceAsk &&
+		!!api.onScreenVoiceAnswer
+	const canAsk =
+		canSend &&
+		!busy &&
+		!queueVisible &&
+		(liveAsk || (!dictating && !voice.sharingScreen && questionAvailable))
+	const ask = async () => {
+		if (!canAsk || inFlight.current || document.hidden) return
+		setIssue(undefined)
+		if (!liveAsk) return question.ask(draft)
+		inFlight.current = true
+		setLiveQuestion(true)
+		try {
+			if (await voice.ask(draft)) setEditor((value) => (value === editor ? emptyDraft : value))
+		} finally {
+			inFlight.current = false
+			setLiveQuestion(false)
+		}
+	}
+	const cancelQuestion = liveQuestion ? voice.cancel : question.cancel
+	const stopLabel = liveQuestion
+		? 'Cancel question and stop sharing'
+		: asking
+			? 'Cancel screen question'
+			: 'Stop task'
 
 	useLayoutEffect(() => {
 		const element = bar.current
@@ -284,7 +319,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		const key = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.isComposing) return
 			event.preventDefault()
-			if (asking) return question.cancel()
+			if (asking) return cancelQuestion()
 			if (chooseVoice) {
 				setChooseVoice(false)
 				return
@@ -315,6 +350,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		canType,
 		voice.cancel,
 		asking,
+		cancelQuestion,
 		question.cancel,
 		chooseVoice,
 		queueVisible,
@@ -338,7 +374,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const showStatus = !!status && (!draft || !canType)
 	const statusTitle = busy && state?.app ? `${state.app} · ${status}` : status
-	const sharing = asking
+	const sharing = question.phase
 		? question.phase === 'starting'
 			? 'Starting display sharing with ChatGPT…'
 			: 'Sharing your entire display with ChatGPT'
@@ -479,8 +515,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						maxLength={limit}
 						value={draft}
 						onChange={(event) => {
-							const value = event.target.value
-							setDraft(value)
+							setEditor({ text: event.target.value, typed: true })
 							setIssue(undefined)
 						}}
 						onKeyDown={(event) => {
@@ -532,13 +567,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<button
 							type="button"
 							aria-label="Ask about screen"
-							title="Ask about screen · Shares your entire display with ChatGPT for this question. No microphone."
+							title={
+								liveAsk
+									? 'Ask in this live session · Uses the display already shared. Microphone stays on.'
+									: 'Ask about screen · Shares your entire display with ChatGPT for this question. No microphone.'
+							}
 							className="control-action"
-							onClick={() => {
-								if (inFlight.current) return
-								setIssue(undefined)
-								void question.ask(draft)
-							}}
+							onClick={() => void ask()}
 						>
 							<ScreenShare size={16} aria-hidden="true" />
 						</button>
@@ -547,10 +582,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<button
 							type="button"
 							className="control-action control-stop"
-							aria-label={asking ? 'Cancel screen question' : 'Stop task'}
-							title={asking ? 'Cancel screen question' : 'Stop task'}
+							aria-label={stopLabel}
+							title={stopLabel}
 							onClick={() => {
-								if (asking) question.cancel()
+								if (asking) cancelQuestion()
 								else api.stop()
 							}}
 						>

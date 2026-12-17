@@ -8,6 +8,7 @@ const created = { type: 'session.created', session: { id: session } }
 function fixture(connected = true) {
 	const host = {
 		available: vi.fn(() => true),
+		answered: vi.fn(),
 		direct: false,
 		dispatch: vi.fn((_task: string) => false),
 		refresh: vi.fn(),
@@ -33,6 +34,102 @@ function fixture(connected = true) {
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
+
+describe('a question on the existing display share', () => {
+	const accepted = (id: string) => ({
+		type: 'input.accepted',
+		client_event_id: id,
+		delivery: 'inference_transport',
+	})
+
+	it('requires a ready idle peer and a matching acknowledgement before showing an answer', () => {
+		const { voice, host, complete, updates, begin, ready } = fixture(false)
+		expect(voice.ask('before')).toBeUndefined()
+		voice.receive(created)
+		updates(begin('older'))
+		expect(voice.ask('pending')).toBeUndefined()
+		updates(ready('older', 'reply', 'Earlier answer.'))
+		const request = voice.ask('What is visible?')
+		expect(request).toEqual({
+			sessionId: session,
+			text: 'What is visible?',
+			eventId: expect.any(String),
+		})
+		expect(voice.ask('second')).toBeUndefined()
+		voice.receive(accepted('wrong'))
+		complete('late', 'reply', 'Out of date.')
+		expect(voice.view?.running).toBe(true)
+		voice.receive(accepted(request!.eventId))
+		complete('current', 'reply', 'This is visible.')
+		expect(voice.view).toEqual({ running: false, result: 'This is visible.' })
+		expect(host.completed.mock.calls).toEqual([['Earlier answer.'], ['This is visible.']])
+		vi.advanceTimersByTime(16000)
+		expect(host.failed).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it('drains an older reply that started between admission and acknowledgement', () => {
+		const { voice, host, updates, begin, ready } = fixture()
+		const request = voice.ask('Question')!
+		updates(begin('before'))
+		voice.receive(accepted(request.eventId))
+		updates(ready('before', 'reply', 'Before.'))
+		expect(host.answered).not.toHaveBeenCalled()
+		expect(voice.view?.running).toBe(true)
+		updates(begin('current'))
+		voice.receive(accepted(request.eventId))
+		updates(ready('current', 'reply', 'After.'))
+		expect(host.completed).toHaveBeenCalledExactlyOnceWith('After.')
+		expect(host.answered).toHaveBeenCalledExactlyOnceWith(request.eventId, true)
+		voice.close()
+	})
+	it.each([true, false])(
+		'cannot authorize a task even with overlapping audio (direct %s)',
+		(direct) => {
+			const { voice, host, begin, ready } = fixture()
+			host.direct = direct
+			host.dispatch.mockReturnValue(true)
+			const question = voice.ask('What is this?')!
+			voice.receive(accepted(question.eventId), 4)
+			const command = (i: number, turn: number) =>
+				voice.receive(
+					{
+						type: 'computer.commands',
+						batch_seq: i,
+						updates: [begin(String(i)), ready(String(i), 'task', 'Open Notes.')],
+					},
+					turn,
+				)
+			command(1, 5)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(voice.view?.approval).toBeUndefined()
+			expect(voice.view?.error).toContain('No action')
+			expect(host.answered).toHaveBeenCalledExactlyOnceWith(question.eventId, false)
+			if (direct) {
+				command(2, 5)
+				expect(host.dispatch).not.toHaveBeenCalled()
+				command(3, 6)
+				expect(host.dispatch).toHaveBeenCalledOnce()
+			}
+			voice.close()
+		},
+	)
+	it.each(['cancel', 'timeout', 'nack'])(
+		'fails closed on %s without replaying any later responses',
+		(reason) => {
+			const { voice, host, complete } = fixture()
+			const question = voice.ask('Question')!
+			if (reason === 'cancel') voice.skip()
+			else if (reason === 'nack') voice.receive({ type: 'computer.input.nack' })
+			else vi.advanceTimersByTime(15000)
+			voice.receive(accepted(question.eventId))
+			complete('stale', 'reply', 'Old answer')
+			expect(voice.view).toBeUndefined()
+			expect(host.failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+			expect(host.completed).not.toHaveBeenCalled()
+			expect(voice.ask('new question')).toBeUndefined()
+		},
+	)
+})
 
 describe('screen voice presentation', () => {
 	it.each(['ready', 'different screen', 'not located', 'expired'] as const)(

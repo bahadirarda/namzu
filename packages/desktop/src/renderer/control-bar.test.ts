@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { type ReactNode, createElement, isValidElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
@@ -117,6 +117,7 @@ it('marks only active work for the status shimmer', () => {
 	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
 		phase: 'listening',
 		sharingScreen: false,
+		ask: vi.fn(),
 		toggle: vi.fn(),
 		cancel: vi.fn(),
 	})
@@ -213,6 +214,7 @@ it('shows the active screen share and lets the user stop it alongside a busy tas
 	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
 		phase: 'listening',
 		sharingScreen: true,
+		ask: vi.fn(),
 		toggle: vi.fn(),
 		cancel: vi.fn(),
 	})
@@ -264,6 +266,7 @@ it('labels display sharing pending capture and requires a choice when idle', () 
 	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
 		phase: 'starting',
 		sharingScreen: true,
+		ask: vi.fn(),
 		toggle: vi.fn(),
 		cancel: vi.fn(),
 	})
@@ -299,7 +302,13 @@ describe('typed screen questions', () => {
 		vi.stubGlobal('document', { hidden: false })
 		const hook = vi.spyOn(voice, 'useControlBarVoice')
 		function withDraft(snapshot: ControlBarState, phase: 'listening' | 'off' = 'off') {
-			const session = { phase, sharingScreen: false, toggle: vi.fn(), cancel: vi.fn() }
+			const session = {
+				phase,
+				sharingScreen: false,
+				toggle: vi.fn(),
+				cancel: vi.fn(),
+				ask: vi.fn(),
+			}
 			hook.mockReturnValue(session).mockImplementationOnce((_bridge, callbacks) => {
 				callbacks.onTranscript('No, not that window', -1)
 				return session
@@ -314,6 +323,139 @@ describe('typed screen questions', () => {
 		expect(withDraft({ ...state, shareScreenAvailable: false })).not.toContain('Ask about screen')
 		expect(api.screenVoicePrepare).not.toHaveBeenCalled()
 		expect(api.send).not.toHaveBeenCalled()
+	})
+
+	// Exercise the real editor and button callbacks in the server renderer, without a DOM.
+	function typed(snapshot: ControlBarState, api: ControlBarApi, submit = false) {
+		const buttons = new Map<string, () => void>()
+		let entered = false
+		function visit(node: ReactNode) {
+			if (Array.isArray(node)) return node.forEach(visit)
+			if (!isValidElement<Record<string, unknown>>(node)) return
+			if (node.type === 'textarea' && !entered) {
+				entered = true
+				const change = node.props.onChange as (event: { target: { value: string } }) => void
+				change({ target: { value: 'What is on screen?' } })
+			}
+			if (node.type === 'button' && typeof node.props['aria-label'] === 'string')
+				buttons.set(node.props['aria-label'], node.props.onClick as () => void)
+			visit(node.props.children as ReactNode)
+		}
+		function Editor() {
+			const view = ControlBarView({ state: snapshot, api })
+			buttons.clear()
+			visit(view)
+			if (submit) buttons.get('Ask about screen')?.()
+			return view
+		}
+		const html = renderToStaticMarkup(createElement(Editor))
+		return { html, buttons }
+	}
+
+	function live() {
+		vi.stubGlobal('document', { hidden: false })
+		const api = {
+			...screenApi(),
+			planVoiceStart: vi.fn(),
+			screenVoiceStart: vi.fn(),
+			screenVoiceEvent: vi.fn(),
+			screenVoiceAsk: vi.fn(),
+			onScreenVoiceAnswer: vi.fn(),
+		}
+		const session = {
+			phase: 'listening',
+			sharingScreen: true,
+			toggle: vi.fn(),
+			cancel: vi.fn(),
+			ask: vi.fn(),
+		} as const
+		const hook = vi.spyOn(voice, 'useControlBarVoice').mockReturnValue(session)
+		const oneShot = vi.fn()
+		vi.spyOn(questions, 'useScreenQuestion').mockReturnValue({
+			phase: undefined,
+			ask: oneShot,
+			cancel: vi.fn(),
+		})
+		return { api, session, hook, oneShot }
+	}
+
+	it('uses only the listening peer after a typed draft and an explicit Ask click', async () => {
+		const { api, session, oneShot } = live()
+		expect(render(state, api)).not.toContain('Ask about screen')
+		const { html, buttons } = typed(state, api)
+		expect(html).toContain(
+			'Ask in this live session · Uses the display already shared. Microphone stays on.',
+		)
+		expect(html).toContain('Mute microphone and stop screen sharing')
+		expect(html).toContain('Send request')
+		expect(session.ask).not.toHaveBeenCalled()
+		session.ask.mockResolvedValueOnce(false)
+		buttons.get('Ask about screen')?.()
+		buttons.get('Ask about screen')?.()
+		buttons.get('Send request')?.()
+		expect(session.ask).toHaveBeenCalledExactlyOnceWith('What is on screen?')
+		expect(api.send).not.toHaveBeenCalled()
+		await Promise.resolve()
+		expect(oneShot).not.toHaveBeenCalled()
+		expect(session.toggle).not.toHaveBeenCalled()
+		expect(api.screenVoicePrepare).not.toHaveBeenCalled()
+		expect(api.send).not.toHaveBeenCalled()
+		buttons.get('Send request')?.()
+		expect(api.send).toHaveBeenCalledExactlyOnceWith('What is on screen?', undefined)
+	})
+
+	it('never substitutes an idle screen share when the live path is unavailable', () => {
+		const { api, session, hook, oneShot } = live()
+		const { buttons } = typed(state, api)
+		vi.stubGlobal('document', { hidden: true })
+		buttons.get('Ask about screen')?.()
+		expect(session.ask).not.toHaveBeenCalled()
+		expect(oneShot).not.toHaveBeenCalled()
+		vi.stubGlobal('document', { hidden: false })
+		expect(typed({ ...state, running: true }, api).html).not.toContain('Ask about screen')
+		expect(typed({ ...state, shareScreenAvailable: false }, api).html).not.toContain(
+			'Ask about screen',
+		)
+		expect(typed(state, { ...api, screenVoiceAsk: undefined }).html).not.toContain(
+			'Ask about screen',
+		)
+		expect(typed(state, { ...api, onScreenVoiceAnswer: undefined }).html).not.toContain(
+			'Ask about screen',
+		)
+		hook.mockReturnValue({ ...session, phase: 'starting' })
+		expect(typed(state, api).html).not.toContain('Ask about screen')
+		hook.mockReturnValue({ ...session, sharingScreen: false })
+		expect(typed(state, api).html).not.toContain('Ask about screen')
+	})
+
+	it('locks the draft and cancels the live share instead of stopping a desktop task while awaiting a reply', () => {
+		const { api, session, oneShot } = live()
+		const release = new Promise<boolean>((resolve) => {
+			session.cancel.mockImplementation(() => resolve(false))
+		})
+		session.ask.mockReturnValue(release)
+		const { html, buttons } = typed(state, api, true)
+		expect(session.ask).toHaveBeenCalledExactlyOnceWith('What is on screen?')
+		expect(html).toContain('Sharing your entire display and microphone with ChatGPT')
+		expect(html).toContain('Reading screen…')
+		expect(html).toMatch(/<textarea[^>]*disabled[^>]*>What is on screen\?<\/textarea>/)
+		expect(html).not.toMatch(/Stop task|Send request|Ask about screen|Queue a task/)
+		buttons.get('Cancel question and stop sharing')?.()
+		expect(session.cancel).toHaveBeenCalledOnce()
+		expect(api.stop).not.toHaveBeenCalled()
+		expect(oneShot).not.toHaveBeenCalled()
+	})
+
+	it('never offers an interrupted spoken correction as a typed live question', () => {
+		const { api, session, hook } = live()
+		hook.mockImplementationOnce((_bridge, callbacks) => {
+			callbacks.onTranscript('No, not that window', -1)
+			return session
+		})
+		const html = render(state, api)
+		expect(html).toContain('No, not that window')
+		expect(html).not.toContain('Ask about screen')
+		expect(session.ask).not.toHaveBeenCalled()
 	})
 
 	it.each(['starting', 'sharing'] as const)(
@@ -344,6 +486,7 @@ describe('private dictation', () => {
 		const listening = {
 			phase: 'listening',
 			sharingScreen: false,
+			ask: vi.fn(),
 			toggle: vi.fn(),
 			cancel: vi.fn(),
 		} as const
@@ -380,6 +523,7 @@ describe('private dictation', () => {
 		const listening = {
 			phase: 'listening',
 			sharingScreen: false,
+			ask: vi.fn(),
 			toggle: vi.fn(),
 			cancel: vi.fn(),
 		} as const

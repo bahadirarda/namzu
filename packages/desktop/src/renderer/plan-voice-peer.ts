@@ -1,4 +1,4 @@
-import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import type { ScreenInput, ScreenInspection } from '../shared/control-bar-voice.js'
 import { ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
@@ -64,7 +64,8 @@ export class PlanVoicePeer {
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
 	private screenDisconnectTimer?: ReturnType<typeof setTimeout>
-	private screenCommandPending = false
+	/** A missing id on a partial stays pending across ambiguous cancellations. */
+	private screenCommandPending: string | boolean = false
 	private ignoreVadUntil = 0
 	private interrupt?: (reason: Error) => void
 	private pictureDeadline?: ReturnType<typeof setTimeout>
@@ -332,6 +333,39 @@ export class PlanVoicePeer {
 		}
 	}
 
+	/** One attempt on the already visible live share. Never retry or switch peers. */
+	ask(request: ScreenInput): boolean {
+		if (
+			!this.ready ||
+			this.closed ||
+			this.screenOnly ||
+			!this.screenSession ||
+			request.sessionId !== this.screenSession ||
+			!request.eventId ||
+			this.screenCommandPending ||
+			this.channel?.readyState !== 'open'
+		)
+			return false
+		const video = this.screen?.getTracks()[0]
+		const mic = this.capture?.getAudioTracks()[0]
+		if (video?.kind !== 'video' || !mic) return false
+		try {
+			this.requireScreenReady(video, mic)
+			this.channel.send(
+				JSON.stringify({
+					type: 'input.text.append',
+					event_id: request.eventId,
+					submission_id: request.eventId,
+					source: 'typed',
+					text: request.text,
+				}),
+			)
+			return true
+		} catch {
+			return false
+		}
+	}
+
 	/** Only the original peer can answer this inspect request. A change in
 	 * encoder settings does not prove that a particular frame was received. */
 	inspect(request: ScreenInspection): void {
@@ -466,17 +500,25 @@ export class PlanVoicePeer {
 				)
 					this.detail?.interrupt()
 				if (event.type === 'computer.command.cancelled') {
-					this.screenCommandPending = false
+					// A late cancellation for a retired answer cannot clear a newer
+					// partial's protection against resuming across a disconnect.
+					if (
+						'command_id' in event &&
+						typeof event.command_id === 'string' &&
+						event.command_id === this.screenCommandPending
+					)
+						this.screenCommandPending = false
 				} else if (event.type === 'computer.commands') {
 					const updates = 'updates' in event ? event.updates : undefined
 					const last: unknown = Array.isArray(updates) ? updates.at(-1) : undefined
 					// Main validates every update. A NACK can still require a partial to drain.
-					this.screenCommandPending = !(
-						last &&
-						typeof last === 'object' &&
-						'op' in last &&
-						(last.op === 'ready' || last.op === 'cancelled')
-					)
+					if (!last || typeof last !== 'object' || !('op' in last)) this.screenCommandPending = true
+					else if (last.op === 'ready' || last.op === 'cancelled') this.screenCommandPending = false
+					else
+						this.screenCommandPending =
+							'command_id' in last && typeof last.command_id === 'string' && last.command_id
+								? last.command_id
+								: true
 				}
 				this.options.event(event)
 				return

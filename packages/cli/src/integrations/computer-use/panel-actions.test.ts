@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Message, StreamChunk } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -6,6 +7,8 @@ import {
 	liveControlLabel,
 	liveSelectionPrompt,
 } from './panel-actions.js'
+
+vi.mock('node:timers/promises', { spy: true })
 
 const request = 'Hesap Makinesi’nde 137 × 29’u hesapla ve sonucu bana söyle.'
 const calculator = { id: '34597', title: 'Calculator', app: 'Calculator', focused: true }
@@ -1138,6 +1141,25 @@ describe('live bar targets', () => {
 			await stopped(driver(text, { ...live, livePoint: { ...point, following } }))
 		})
 	})
+	// The native promise timer was imported before the fake clock. Drive
+	// only the expected observation delays with this clock.
+	function virtualDelay() {
+		vi.mocked(delay).mockImplementationOnce(
+			(ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms)),
+		)
+	}
+	async function lateList(f: ReturnType<typeof driver>) {
+		virtualDelay()
+		const received = vi.fn()
+		const pending = f.next().then(received)
+		await vi.advanceTimersByTimeAsync(119)
+		expect(received).not.toHaveBeenCalled()
+		expect(f.evidence.panelEffect).toBeUndefined()
+		await vi.advanceTimersByTimeAsync(1)
+		await pending
+		expect(delay).toHaveBeenCalledExactlyOnceWith(120, undefined, expect.anything())
+		expect(received).toHaveBeenCalledExactlyOnceWith(list)
+	}
 	describe('live selection verification after one invoke', () => {
 		const windows = [windowAt(), windowAt(1)]
 		const checkbox = { ...item(1), role: 'AXCheckBox', actions: ['invoke', 'toggle'] }
@@ -1145,23 +1167,31 @@ describe('live bar targets', () => {
 		beforeEach(() => {
 			vi.useFakeTimers()
 			vi.setSystemTime(1000)
+			vi.mocked(delay).mockClear()
 		})
 		afterEach(() => {
 			vi.useRealTimers()
 		})
 
-		async function ready(first: Tree['rows'][number], refreshed = first) {
-			const f = driver(request, { ...live, livePoint: { x: 100, y: 110, expiresAt: 1050 } })
-			for (const row of [first, refreshed]) {
+		async function ready(first: Tree['rows'][number], refreshed = first, placed = true) {
+			const f = driver(
+				request,
+				placed ? { ...live, livePoint: { x: 100, y: 110, expiresAt: 1050 } } : live,
+			)
+			for (const [i, row] of [first, refreshed].entries()) {
 				expect(await f.next()).toEqual(list)
 				f.windows(windows)
+				if (!placed && !i) {
+					expect(await f.next()).toEqual(read())
+					f.tree(tree(0, []))
+				}
 				expect(await f.next()).toEqual(read(1))
 				f.tree(tree(1, [row]))
 			}
 			return f
 		}
-		async function pressedOnce(row: Tree['rows'][number] = checkbox) {
-			const f = await ready(row)
+		async function pressedOnce(row: Tree['rows'][number] = checkbox, placed = true) {
+			const f = await ready(row, row, placed)
 			expect(await f.next()).toEqual(invoke)
 			expect(await f.next()).toEqual(list)
 			f.windows(windows)
@@ -1169,12 +1199,144 @@ describe('live bar targets', () => {
 			return f
 		}
 		async function waitForRead(f: Awaited<ReturnType<typeof pressedOnce>>) {
-			const pending = f.next()
-			await vi.advanceTimersByTimeAsync(120)
-			expect(await pending).toEqual(list)
-			expect(f.evidence.panelEffect).toBeUndefined()
+			await lateList(f)
 			expect(f.evidence.panelToggleOff).toBeUndefined()
 		}
+		it.each(['AXCheckBox', 'AXToggle', 'AXSwitch'])(
+			'never confirms %s from selection alone',
+			async (role) => {
+				const row = { ...checkbox, role, checked: false }
+				const f = await pressedOnce(row)
+				const selected = tree(1, [{ ...row, selected: true }])
+				f.tree(selected)
+				await waitForRead(f)
+				f.windows(windows)
+				expect(await f.next()).toEqual(read(1))
+				f.tree(selected)
+				expect(await f.next()).toBe(unverified)
+				expect(f.evidence.panelEffect).toBeUndefined()
+			},
+		)
+		it('waits for explicit checked after a selection-only checkbox transition', async () => {
+			const row = { ...checkbox, checked: false }
+			const f = await pressedOnce(row)
+			f.tree(tree(1, [{ ...row, selected: true }]))
+			await waitForRead(f)
+			f.windows(windows)
+			expect(await f.next()).toEqual(read(1))
+			f.tree(tree(1, [{ ...row, selected: true, checked: true }]))
+			expect(await f.next()).toBe('Control selected.')
+			expect(f.evidence.panelEffect).toBe('selected')
+		})
+		it.each(['missing checked', 'changed actions'])(
+			'does not probe a selected checkbox with %s',
+			async (reason) => {
+				const f = await pressedOnce({ ...checkbox, checked: false })
+				f.tree(
+					tree(1, [
+						{
+							...checkbox,
+							selected: true,
+							...(reason === 'changed actions' ? { checked: false, actions: ['toggle'] } : {}),
+						},
+					]),
+				)
+				expect(await f.next()).toBe(unverified)
+				expect(delay).not.toHaveBeenCalled()
+			},
+		)
+		it.each(['AXTab', 'AXRadioButton'])(
+			'preserves %s selection without an on state',
+			async (role) => {
+				const row = { ...checkbox, role, actions: ['invoke', 'select'], checked: false }
+				const f = await pressedOnce(row)
+				f.tree(tree(1, [{ ...row, selected: true }]))
+				expect(await f.next()).toBe('Control selected.')
+				expect(delay).not.toHaveBeenCalled()
+			},
+		)
+		it.each([
+			'point',
+			'without point',
+			'new window',
+			'replaced owner',
+			'renamed owner',
+			'truncated',
+			'no effect',
+		])('verifies an unfocused button once after unchanged evidence (%s)', async (mode) => {
+			const f = await pressedOnce(item(1), mode !== 'without point')
+			f.tree(tree(1))
+			await waitForRead(f)
+			if (mode === 'new window' || mode.endsWith('owner')) {
+				f.windows([
+					{ ...windowAt(2), focused: true, title: label },
+					{ ...windows[0], focused: false },
+					{
+						...windows[1],
+						...(mode === 'replaced owner'
+							? { pid: 99 }
+							: mode === 'renamed owner'
+								? { title: 'Elsewhere' }
+								: {}),
+					},
+				])
+			} else {
+				f.windows(windows)
+				expect(await f.next()).toEqual(read(1))
+				const sheet = { ...item(1), role: 'AXSheet', ref: 'e59', actions: [] }
+				f.tree({
+					...tree(1, mode === 'no effect' ? [item(1)] : [sheet]),
+					truncated: mode === 'truncated',
+				})
+			}
+			const success = ['point', 'without point', 'new window'].includes(mode)
+			const reply = success ? 'A matching view opened.' : unverified
+			expect(await f.next()).toBe(reply)
+			expect(await f.next()).toBe(reply)
+			expect(f.evidence.panelEffect).toBe(success ? 'opened' : undefined)
+			expect(delay).toHaveBeenCalledTimes(1)
+		})
+		it.each([
+			'truncated',
+			'stale',
+			'unavailable',
+			'ambiguous',
+			'moved',
+			'changed tree',
+			'changed focus',
+			'covered',
+		])('skips the late button read after %s', async (mode) => {
+			const f = await ready(item(1))
+			expect(await f.next()).toEqual(invoke)
+			expect(await f.next()).toEqual(list)
+			f.windows(
+				mode === 'changed focus'
+					? windows.map((w) => ({ ...w, focused: !w.focused }))
+					: mode === 'covered'
+						? [{ ...windows[0], bounds: item(1).bounds }, windows[1]]
+						: windows,
+			)
+			expect(await f.next()).toEqual(read(1))
+			const button = {
+				...item(1),
+				...(mode === 'unavailable' ? { actions: [] } : {}),
+				...(mode === 'moved' ? { bounds: { ...item(1).bounds, x: 95 } } : {}),
+			}
+			const extra =
+				mode === 'ambiguous'
+					? [{ ...item(1), ref: 'e91' }]
+					: mode === 'changed tree'
+						? [{ ...item(1), role: 'AXGroup', name: 'New', ref: 'e91', actions: [] }]
+						: []
+			f.tree({
+				...tree(1, [button, ...extra]),
+				truncated: mode === 'truncated',
+				...(mode === 'stale' ? { callId: 'older' } : {}),
+			})
+			expect(await f.next()).toBe(unverified)
+			expect(f.evidence.panelEffect).toBeUndefined()
+			expect(delay).not.toHaveBeenCalled()
+		})
 		it.each([
 			['AXCheckBox', 'first'],
 			['AXSwitch', 'first'],
@@ -1401,6 +1563,159 @@ describe('live bar targets', () => {
 			expect(f.evidence.panelEffect).toBe(mode === 'matched' ? 'opened' : undefined)
 		},
 	)
+	describe('point-bound live tab observation', () => {
+		const button = { ...item(), name: 'New Tab' }
+		const page = {
+			...item(),
+			name: 'Draft',
+			role: 'AXTab',
+			ref: 'e44',
+			selected: true,
+			actions: ['select'],
+			bounds: { ...item().bounds, x: -285 },
+		}
+		const added = { ...page, name: 'Blank', ref: 'e46', bounds: { ...page.bounds, x: -145 } }
+		const before = [page, button]
+		const after = [{ ...page, selected: false }, added, button]
+		const windows = [windowAt()]
+		const failed = 'I couldn’t verify the effect of the click.'
+		const strip = (rows: Tree['rows'], windowId = windows[0].id) => ({
+			...tree(0, rows),
+			query: 'tab',
+			windowId,
+		})
+		beforeEach(() => {
+			vi.useFakeTimers()
+			vi.setSystemTime(1000)
+			vi.mocked(delay).mockClear()
+		})
+		afterEach(() => {
+			vi.useRealTimers()
+		})
+
+		async function pressedTab(rows: Tree['rows'] = before, placed = true) {
+			const f = driver('Click "New Tab".', {
+				...live,
+				...(placed ? { livePoint: { x: -400, y: 110, expiresAt: 5000 } } : {}),
+			})
+			for (const query of ['new tab', 'tab']) {
+				expect(await f.next()).toEqual(list)
+				f.windows(windows)
+				expect(await f.next()).toEqual({ ...read(), query })
+				f.tree({ ...tree(0, query === 'tab' ? rows : [button]), query })
+			}
+			expect(await f.next()).toEqual(invoke)
+			if (!placed) virtualDelay()
+			const received = vi.fn()
+			const pending = f.next().then(received)
+			await vi.advanceTimersByTimeAsync(0)
+			if (!placed) {
+				expect(received).not.toHaveBeenCalled()
+				await vi.advanceTimersByTimeAsync(120)
+				await pending
+			}
+			expect(received).toHaveBeenCalledExactlyOnceWith(list)
+			if (placed) expect(delay).not.toHaveBeenCalled()
+			return f
+		}
+		it.each(['immediate', 'late', 'immediate replacement', 'late replacement', 'without point'])(
+			'checks the actual strip and reports once (%s)',
+			async (mode) => {
+				const f = await pressedTab(before, mode !== 'without point')
+				if (mode.startsWith('late')) {
+					f.windows(windows)
+					expect(await f.next()).toEqual({ ...read(), query: 'tab' })
+					f.tree(strip(before))
+					await lateList(f)
+				}
+				const replaced = mode.endsWith('replacement')
+				const id = replaced ? '405' : windows[0].id
+				f.windows([{ ...windows[0], id }])
+				expect(await f.next()).toEqual({ ...read(), window_id: id, query: 'tab' })
+				f.tree(strip(replaced ? after.map((row, i) => ({ ...row, ref: `e${80 + i}` })) : after, id))
+				expect(await f.next()).toBe('A matching view opened.')
+				expect(f.evidence.panelEffect).toBe('opened')
+				expect(await f.next()).toBe('A matching view opened.')
+			},
+		)
+		it.each([
+			'missing',
+			'stale',
+			'truncated',
+			'different title',
+			'different focus',
+			'different pid',
+			'button moved',
+			'button ambiguous',
+			'no prior strip',
+			'no selection',
+			'changed tab',
+			'changed selection',
+			'ambiguous selection',
+			'duplicate ref',
+		])('never requests a delayed observation on %s', async (reason) => {
+			const initial: Record<string, Tree['rows']> = {
+				'no prior strip': [button],
+				'no selection': [{ ...page, selected: false }, button],
+				'ambiguous selection': [page, added, button],
+				'duplicate ref': [page, { ...added, ref: page.ref, selected: false }, button],
+			}
+			const baseline = initial[reason] ?? before
+			const f = await pressedTab(baseline)
+			f.windows([
+				{
+					...windows[0],
+					...(reason === 'different title' ? { title: 'Another document' } : {}),
+					...(reason === 'different focus' ? { focused: false } : {}),
+					...(reason === 'different pid' ? { pid: 987 } : {}),
+				},
+			])
+			if (reason !== 'different pid') {
+				expect(await f.next()).toEqual({ ...read(), query: 'tab' })
+				const changed: Record<string, Tree['rows']> = {
+					'button moved': [page, { ...button, bounds: { ...button.bounds, x: -421 } }],
+					'button ambiguous': [...before, { ...button, ref: 'e80' }],
+					'changed tab': [{ ...page, name: 'Another' }, button],
+					'changed selection': [{ ...page, selected: false }, button],
+				}
+				if (reason !== 'missing')
+					f.tree({
+						...strip(changed[reason] ?? baseline),
+						truncated: reason === 'truncated',
+						...(reason === 'stale' ? { callId: 'stale' } : {}),
+					})
+			}
+			expect(await f.next()).toBe(failed)
+			expect(delay).not.toHaveBeenCalled()
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+		it.each(['unchanged', 'replacement', 'old selection', 'cancel'])(
+			'stops after one deferred observation at most (%s)',
+			async (reason) => {
+				const f = await pressedTab()
+				f.windows(windows)
+				expect(await f.next()).toEqual({ ...read(), query: 'tab' })
+				f.tree(strip(before))
+				if (reason === 'cancel') {
+					const controller = new AbortController()
+					const pending = f.next({ signal: controller.signal })
+					controller.abort()
+					await expect(pending).rejects.toThrow()
+					expect(await f.next()).toBe('The action stopped.')
+				} else {
+					await lateList(f)
+					if (reason === 'replacement') f.windows([{ ...windows[0], id: '903', pid: 987 }])
+					else {
+						f.windows(windows)
+						expect(await f.next()).toEqual({ ...read(), query: 'tab' })
+						f.tree(strip(reason === 'unchanged' ? before : [page, added, button]))
+					}
+					expect(await f.next()).toBe(failed)
+				}
+				expect(f.evidence.panelEffect).toBeUndefined()
+			},
+		)
+	})
 	it.each([
 		'selected tab',
 		'checked tab with close action',

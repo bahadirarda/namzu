@@ -5,12 +5,23 @@ export interface ScreenInspection {
 	readonly captureNtp: number
 }
 
+/** One explicit question for the display already being shared, never an action grant. */
+export interface ScreenInput {
+	readonly sessionId: string
+	readonly eventId: string
+	readonly text: string
+}
+
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
 	screenAccess?(): Promise<{ appName: string; granted: boolean }>
 	screenAccessAction?(action: 'settings' | 'reveal' | 'drag'): Promise<void>
 	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
+	screenVoiceAsk?(text: string): Promise<ScreenInput>
+	onScreenVoiceAnswer?(
+		listener: (result: { eventId: string; answered: boolean }) => void,
+	): () => void
 	screenVoiceEvent?(data: unknown, microphoneTurn?: number): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>

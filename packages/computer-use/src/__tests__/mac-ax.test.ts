@@ -547,7 +547,12 @@ describe('acting on controls', () => {
 						}),
 					...(supported
 						? {
-								invoke_visible: () => ({ done: true, controlPoint: { hwnd: 501, x: 175, y: 110 } }),
+								invoke_visible: () => ({
+									done: true,
+									before: '0',
+									after: '1',
+									controlPoint: { hwnd: 501, x: 175, y: 110 },
+								}),
 							}
 						: {}),
 				},
@@ -556,7 +561,14 @@ describe('acting on controls', () => {
 			const snap = await surface.uiSnapshot('501')
 			const result = await surface.invokeVisible(snap.root.children?.[0]?.ref ?? '')
 			expect(result.ok).toBe(supported)
-			if (!supported)
+			// Even a changed immediate read-back cannot establish the requested effect.
+			if (supported)
+				expect(result).toMatchObject({
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+					readBack: { observed: '1' },
+				})
+			else
 				expect(result).toEqual({
 					ok: false,
 					delivery: 'not_delivered',

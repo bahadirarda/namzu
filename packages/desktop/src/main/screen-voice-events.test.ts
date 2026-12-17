@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ScreenVoiceEvents } from './screen-voice-events.js'
 
 const created = { type: 'session.created', session: { id: 'screen-session' } }
@@ -32,7 +32,7 @@ const batch = (seq: unknown, ...updates: unknown[]) => ({
 })
 const complete = (seq: number, id = 'cmd-1') => batch(seq, begin(id), ready(text, id))
 
-function fixture() {
+function fixture(interrupted?: () => void) {
 	const result = vi.fn()
 	const failed = vi.fn()
 	const issue = vi.fn()
@@ -45,11 +45,162 @@ function fixture() {
 		issue,
 		unrecognized,
 		invalidate,
+		interrupted,
 	})
 	return { events, result, failed, issue, unrecognized, invalidate }
 }
 
+describe('continuous screen command deadline', () => {
+	beforeEach(() => vi.useFakeTimers())
+	afterEach(() => {
+		vi.restoreAllMocks()
+		vi.useRealTimers()
+	})
+
+	it('bounds an incomplete command even with deltas, then ignores late completions and replays', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		expect(vi.getTimerCount()).toBe(0)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(14_999)
+		events.receive(batch(2, delta(text)))
+		expect(failed).not.toHaveBeenCalled()
+		vi.advanceTimersByTime(1)
+		events.receive(batch(3, ready()))
+		events.receive(complete(4))
+		events.receive(complete(5, 'new'))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+		expect(result).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('rejects an overdue completion even if queued ahead of the timeout callback', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.spyOn(performance, 'now').mockReturnValueOnce(performance.now() + 15_000)
+		events.receive(batch(2, ready()))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+		expect(result).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('gives the next partial its own deadline when one batch ends an answer and begins another', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(14_000)
+		events.receive(batch(2, ready(reply), begin('next')))
+		expect(vi.getTimerCount()).toBe(1)
+		vi.advanceTimersByTime(14_999)
+		events.receive(batch(3, ready(reply, 'next')))
+		expect(vi.getTimerCount()).toBe(0)
+		vi.advanceTimersByTime(30_000)
+		expect(result).toHaveBeenCalledTimes(2)
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		{ type: 'computer.command.cancelled', command_id: 'cmd-1' },
+		batch(2, { op: 'cancelled', command_id: 'cmd-1' }),
+	])('clears the timer on terminal cancellation and permits a fresh command %#', (cancel) => {
+		const interrupted = vi.fn()
+		const { events, result, failed } = fixture(interrupted)
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		events.receive(cancel)
+		expect(vi.getTimerCount()).toBe(0)
+		vi.advanceTimersByTime(15_000)
+		events.receive(complete('batch_seq' in cancel ? 3 : 2, 'fresh'))
+		expect(interrupted).toHaveBeenCalledOnce()
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('never lets a discarded partial block a continuous channel forever', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(14_000)
+		events.receive({ type: 'computer.input.nack' })
+		vi.advanceTimersByTime(1_000)
+		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+		expect(result).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('releases partial timers on local close or protocol failure and never arms one for typed input', () => {
+		const local = fixture(vi.fn())
+		const broken = fixture(vi.fn())
+		const typed = fixture()
+		for (const { events } of [local, broken, typed]) {
+			events.receive(created)
+			events.receive(batch(1, begin()))
+		}
+		expect(vi.getTimerCount()).toBe(2)
+		local.events.close()
+		broken.events.receive(batch(2, begin('other')))
+		expect(vi.getTimerCount()).toBe(0)
+		vi.advanceTimersByTime(15_000)
+		typed.events.receive(batch(2, ready(reply)))
+		expect(typed.result).toHaveBeenCalledOnce()
+		expect(typed.failed).not.toHaveBeenCalled()
+		expect(local.failed).not.toHaveBeenCalled()
+		expect(broken.failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+})
+
 describe('screen voice data channel', () => {
+	it('reports only an inference delivery acknowledgement after the session handshake', () => {
+		const accepted = vi.fn()
+		const result = vi.fn()
+		const failed = vi.fn()
+		const options = { id: created.session.id, accepted, result, failed }
+		const ack = {
+			type: 'input.accepted',
+			client_event_id: 'typed-01',
+			delivery: 'inference_transport',
+		}
+		const early = new ScreenVoiceEvents(options)
+		early.receive(ack)
+		expect(failed).toHaveBeenCalledExactlyOnceWith('handshake')
+		const events = new ScreenVoiceEvents(options)
+		events.receive(created)
+		for (const client_event_id of [undefined, '', ' ', 42, null, ['typed-01']])
+			events.receive({ ...ack, client_event_id })
+		for (const delivery of [undefined, 'queued', 'Inference_Transport', true])
+			events.receive({ ...ack, delivery })
+		events.receive({ ...ack, type: 'other.accepted' })
+		expect(accepted).not.toHaveBeenCalled()
+		events.receive(JSON.stringify(ack))
+		events.close()
+		events.receive(ack)
+		expect(accepted).toHaveBeenCalledExactlyOnceWith('typed-01')
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).toHaveBeenCalledOnce()
+	})
+
+	it('is idle only after a matching handshake with no unfinished command or safety review', () => {
+		const { events, failed } = fixture()
+		expect(events.idle).toBe(false)
+		events.receive(created)
+		expect(events.idle).toBe(true)
+		events.receive(batch(1, begin()))
+		expect(events.idle).toBe(false)
+		events.receive(batch(2, delta(reply)))
+		expect(events.idle).toBe(false)
+		events.receive(batch(3, ready(reply)))
+		expect(events.idle).toBe(true)
+		events.receive({ type: 'computer.safety.started' })
+		expect(events.idle).toBe(false)
+		events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+		expect(events.idle).toBe(true)
+		events.close()
+		expect(events.idle).toBe(false)
+		expect(failed).not.toHaveBeenCalled()
+	})
+
 	it.each([true, false])('rejects extra fields on detail commands (streaming=%s)', (streaming) => {
 		const { events, result, failed } = fixture()
 		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
@@ -242,6 +393,78 @@ describe('screen voice data channel', () => {
 		events.receive(located(1, before))
 		expect(result).not.toHaveBeenCalled()
 	})
+	it.each([reply, '{"kind":"clarify","text":"Which one?"}'])(
+		'keeps a newer partial and its picture valid after a late cancellation of a published answer %#',
+		(answer) => {
+			const interrupted = vi.fn()
+			const { events, failed, result, invalidate } = fixture(interrupted)
+			events.receive(created)
+			events.receive(batch(1, begin('old'), ready(answer, 'old')))
+			const [start, chunk, end] = located(2, Date.now() + 2_208_988_800_000 - 100).updates
+			events.receive(batch(2, start, chunk))
+			events.receive({ type: 'computer.command.cancelled', command_id: 'old' })
+			events.receive(batch(3, end))
+			expect(failed).not.toHaveBeenCalled()
+			expect(interrupted).not.toHaveBeenCalled()
+			expect(invalidate).toHaveBeenCalledTimes(2)
+			expect(result).toHaveBeenCalledTimes(2)
+			expect(result).toHaveBeenLastCalledWith(
+				expect.objectContaining({ kind: 'task', task: 'Click "Overview".' }),
+			)
+			events.receive(complete(4, 'old'))
+			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			expect(result).toHaveBeenCalledTimes(2)
+		},
+	)
+	it('allows only one terminal notice for a published answer, without replaying it', () => {
+		const interrupted = vi.fn()
+		const { events, result, failed } = fixture(interrupted)
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(reply)))
+		const notice = { type: 'computer.command.cancelled', command_id: 'cmd-1' }
+		events.receive(notice)
+		expect(interrupted).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		events.receive(notice)
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(result).toHaveBeenCalledOnce()
+	})
+	it.each([
+		complete(1),
+		batch(1, begin(), ready(reply), begin('bad'), ready('invalid', 'bad')),
+		batch(1, begin('another'), ready(reply, 'another')),
+	])('never retires a task, discarded answer or unknown id as a safe reply %#', (first) => {
+		const { events, failed, issue } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(first)
+		events.receive({ type: 'computer.command.cancelled', command_id: 'cmd-1' })
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenCommandId')
+	})
+	it('preserves user intervention and active cancellation after a published reply', () => {
+		const interrupted = vi.fn()
+		const { events, failed, result } = fixture(interrupted)
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(reply)))
+		events.receive({ type: 'computer.input.nack', command_id: 'cmd-1' })
+		events.receive(batch(2, begin('current')))
+		events.receive({ type: 'computer.command.cancelled', command_id: 'current' })
+		events.receive(complete(3, 'next'))
+		expect(interrupted).toHaveBeenCalledTimes(2)
+		expect(failed).not.toHaveBeenCalled()
+		expect(result).toHaveBeenCalledTimes(2)
+	})
+	it.each([true, false])(
+		'fails closed for cancellation in typed or review mode (typed=%s)',
+		(typed) => {
+			const { events, failed } = fixture(typed ? undefined : vi.fn())
+			events.receive(created)
+			events.receive(batch(1, begin(), ready(reply)))
+			if (!typed) events.receive({ type: 'computer.safety.started' })
+			events.receive({ type: 'computer.command.cancelled', command_id: 'cmd-1' })
+			expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+		},
+	)
 	it('matches the negotiated session and publishes only a complete result with matching chunks', () => {
 		const { events, result, failed } = fixture()
 		events.receive(JSON.stringify(created))

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import type { ScreenInput, ScreenInspection } from '../shared/control-bar-voice.js'
 import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
@@ -49,6 +49,10 @@ function setup(continuous = false) {
 		screenAccess: vi.fn(async () => ({ appName: 'Namzu', granted: false })),
 		screenVoicePrepare: vi.fn(async () => {}),
 		screenVoiceStart: vi.fn(async (_offer: string) => 'screen answer'),
+		screenVoiceAsk: vi.fn(async (text: string) => ({ sessionId: 'peer', eventId: 'typed', text })),
+		onScreenVoiceAnswer: vi.fn(
+			(_listener: (result: { eventId: string; answered: boolean }) => void) => vi.fn(),
+		),
 		screenVoiceEvent: vi.fn(),
 		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
 		onPlanProgress: vi.fn((_listener: (final?: boolean | 'handled') => void) => vi.fn()),
@@ -61,6 +65,7 @@ function setup(continuous = false) {
 	} satisfies ControlBarVoiceApi
 	const callbacks = {
 		continuous,
+		screenShareAvailable: true,
 		onTranscript: vi.fn(),
 		onRepeat: vi.fn(),
 		onScreenShare: vi.fn(),
@@ -298,6 +303,188 @@ function displayCapture() {
 afterEach(() => {
 	vi.restoreAllMocks()
 	vi.unstubAllGlobals()
+})
+
+describe('typed questions in a live share', () => {
+	function session() {
+		vi.stubGlobal('document', { hidden: false })
+		const { getDisplayMedia, track } = displayCapture()
+		const start = vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
+		const sent = deferred<void>()
+		const ask = vi.spyOn(PlanVoicePeer.prototype, 'ask').mockImplementation(() => {
+			sent.resolve()
+			return true
+		})
+		return { ...setup(true), start, ask, sent: sent.promise, getDisplayMedia, track }
+	}
+
+	it('uses one existing peer, sends only the admitted draft and blocks concurrent asks', async () => {
+		const { voice, api, getDisplayMedia, start, ask, track, callbacks, sent } = session()
+		await voice.toggle(true, 'auto', true)
+		const input = deferred<ScreenInput>()
+		api.screenVoiceAsk.mockReturnValueOnce(input.promise)
+		const pending = voice.ask('  Ekranda ne var?  ')
+		expect(await voice.ask('second')).toBe(false)
+		expect(api.screenVoiceAsk).toHaveBeenCalledExactlyOnceWith('Ekranda ne var?')
+		expect(ask).not.toHaveBeenCalled()
+		const request = { sessionId: 'peer', eventId: 'typed', text: 'Ekranda ne var?' }
+		input.resolve(request)
+		await sent
+		const answer = api.onScreenVoiceAnswer.mock.calls[0]?.[0]
+		const unsubscribe = api.onScreenVoiceAnswer.mock.results[0]?.value
+		expect(api.onScreenVoiceAnswer).toHaveBeenCalledBefore(ask)
+		answer?.({ eventId: 'unrelated', answered: true })
+		expect(await voice.ask('still waiting')).toBe(false)
+		expect(unsubscribe).not.toHaveBeenCalled()
+		answer?.({ eventId: 'typed', answered: true })
+		expect(await pending).toBe(true)
+		expect(unsubscribe).toHaveBeenCalledOnce()
+		expect(ask).toHaveBeenCalledExactlyOnceWith(request)
+		expect(ask.mock.contexts[0]).toBe(start.mock.contexts[0])
+		expect(start).toHaveBeenCalledOnce()
+		expect(getDisplayMedia).toHaveBeenCalledOnce()
+		expect(api.screenVoicePrepare).toHaveBeenCalledOnce()
+		expect(api.voiceStart).not.toHaveBeenCalled()
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		expect(track.stop).not.toHaveBeenCalled()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
+		voice.cancel()
+		expect(unsubscribe).toHaveBeenCalledOnce()
+	})
+
+	it('retains the draft when the host reports no displayed reply, even on a synchronous result', async () => {
+		const { voice, api, ask } = session()
+		await voice.toggle(true, 'auto', true)
+		ask.mockImplementationOnce((request) => {
+			api.onScreenVoiceAnswer.mock.calls[0]?.[0]({ eventId: request.eventId, answered: false })
+			return true
+		})
+		expect(await voice.ask('question')).toBe(false)
+		expect(api.onScreenVoiceAnswer.mock.results[0]?.value).toHaveBeenCalledOnce()
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		voice.cancel()
+	})
+
+	it('releases the question on cancel even if the host has not admitted it yet', async () => {
+		const { voice, api, ask } = session()
+		await voice.toggle(true, 'auto', true)
+		const input = deferred<ScreenInput>()
+		api.screenVoiceAsk.mockReturnValueOnce(input.promise)
+		const pending = voice.ask('draft')
+		voice.cancel()
+		expect(await pending).toBe(false)
+		input.resolve({ sessionId: 'peer', eventId: 'typed', text: 'draft' })
+		expect(ask).not.toHaveBeenCalled()
+		expect(api.onScreenVoiceAnswer).not.toHaveBeenCalled()
+	})
+
+	it.each(['cancel', 'timeout', 'display ended'])('drops late replies after %s', async (reason) => {
+		const { voice, api, sent, track } = session()
+		await voice.toggle(true, 'auto', true)
+		const pending = voice.ask('draft')
+		await sent
+		const answer = api.onScreenVoiceAnswer.mock.calls[0]?.[0]
+		if (reason === 'cancel') voice.cancel()
+		else if (reason === 'timeout') api.onVoiceFailed.mock.calls[0]?.[0](messages.ended)
+		else track.dispatchEvent(new Event('ended'))
+		expect(await pending).toBe(false)
+		expect(api.onScreenVoiceAnswer.mock.results[0]?.value).toHaveBeenCalledOnce()
+		answer?.({ eventId: 'typed', answered: true })
+		expect(api.voiceCancel).toHaveBeenCalledOnce()
+	})
+
+	it('requires a visible, listening, shared session and a valid question before admission', async () => {
+		const { voice, api, start, ask } = session()
+		expect(await voice.ask('idle')).toBe(false)
+		await voice.toggle(true, 'auto', false)
+		expect(await voice.ask('voice only')).toBe(false)
+		voice.cancel()
+		const connecting = deferred<void>()
+		const ready = deferred<void>()
+		start.mockImplementationOnce(() => {
+			connecting.resolve()
+			return ready.promise
+		})
+		const starting = voice.toggle(true, 'auto', true)
+		await connecting.promise
+		expect(await voice.ask('still starting')).toBe(false)
+		ready.resolve()
+		await starting
+		for (const draft of ['  ', 'bad\0draft', 'x'.repeat(4001)])
+			expect(await voice.ask(draft)).toBe(false)
+		vi.stubGlobal('document', { hidden: true })
+		expect(await voice.ask('hidden')).toBe(false)
+		expect(api.screenVoiceAsk).not.toHaveBeenCalled()
+		expect(ask).not.toHaveBeenCalled()
+		voice.cancel()
+	})
+
+	it.each(['replaced', 'hidden', 'disabled'])(
+		'drops a late admission if the share is %s and never cancels a new session',
+		async (reason) => {
+			const { voice, api, callbacks, ask } = session()
+			await voice.toggle(true, 'auto', true)
+			const input = deferred<ScreenInput>()
+			api.screenVoiceAsk.mockReturnValueOnce(input.promise)
+			const pending = voice.ask('old')
+			if (reason === 'replaced') {
+				voice.cancel()
+				await voice.toggle(true, 'auto', true)
+			} else if (reason === 'hidden') vi.stubGlobal('document', { hidden: true })
+			else callbacks.screenShareAvailable = false
+			input.resolve({ sessionId: 'peer', eventId: 'typed', text: 'old' })
+			expect(await pending).toBe(false)
+			expect(ask).not.toHaveBeenCalled()
+			expect(api.voiceCancel).toHaveBeenCalledOnce()
+			expect(callbacks.onError).not.toHaveBeenCalled()
+			expect(callbacks.onPhase).toHaveBeenLastCalledWith(
+				reason === 'replaced' ? 'listening' : 'off',
+			)
+			voice.cancel()
+		},
+	)
+
+	it('keeps listening after a host refusal and does not send until another explicit ask', async () => {
+		const { voice, api, callbacks, ask, sent } = session()
+		await voice.toggle(true, 'auto', true)
+		api.screenVoiceAsk.mockRejectedValueOnce(new Error(messages.busy))
+		expect(await voice.ask('first')).toBe(false)
+		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.busy, false)
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		expect(ask).not.toHaveBeenCalled()
+		const pending = voice.ask('second')
+		await sent
+		api.onScreenVoiceAnswer.mock.calls[0]?.[0]({ eventId: 'typed', answered: true })
+		expect(await pending).toBe(true)
+		expect(ask).toHaveBeenCalledOnce()
+		voice.cancel()
+	})
+
+	it.each(['closed', 'throw', 'mismatch'])(
+		'releases a waiting host on a failed transmission (%s) without a second attempt',
+		async (reason) => {
+			const { voice, api, callbacks, ask } = session()
+			await voice.toggle(true, 'auto', true)
+			if (reason === 'mismatch')
+				api.screenVoiceAsk.mockResolvedValueOnce({
+					sessionId: 'peer',
+					eventId: 'typed',
+					text: 'other',
+				})
+			else if (reason === 'throw')
+				ask.mockImplementationOnce(() => {
+					throw new Error('private error')
+				})
+			else ask.mockReturnValueOnce(false)
+			expect(await voice.ask('typed')).toBe(false)
+			expect(api.voiceCancel).toHaveBeenCalledOnce()
+			expect(api.onScreenVoiceAnswer.mock.results[0]?.value).toHaveBeenCalledOnce()
+			expect(api.screenVoiceAsk).toHaveBeenCalledOnce()
+			expect(ask).toHaveBeenCalledTimes(reason === 'mismatch' ? 0 : 1)
+			expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.planTransport, false)
+			expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		},
+	)
 })
 
 describe('automatic display sharing', () => {
