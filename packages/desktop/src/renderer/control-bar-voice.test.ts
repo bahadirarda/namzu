@@ -41,6 +41,7 @@ function setup(continuous = false) {
 	const unsubscribe = vi.fn()
 	const api = {
 		planVoiceStart: vi.fn(async () => 'answer'),
+		screenVoicePrepare: vi.fn(async () => {}),
 		screenVoiceStart: vi.fn(async (_offer: string) => 'screen answer'),
 		screenVoiceEvent: vi.fn(),
 		onPlanProgress: vi.fn((_listener: (final?: boolean | 'handled') => void) => vi.fn()),
@@ -55,6 +56,7 @@ function setup(continuous = false) {
 		continuous,
 		onTranscript: vi.fn(),
 		onRepeat: vi.fn(),
+		onScreenShare: vi.fn(),
 		onError: vi.fn(),
 		onPhase: vi.fn(),
 	}
@@ -260,7 +262,7 @@ it('uses host transcript progress only for the active remote peer and drops late
 	}
 })
 
-function displayPicker() {
+function displayCapture() {
 	const track = Object.assign(new EventTarget(), {
 		kind: 'video',
 		readyState: 'live',
@@ -280,29 +282,37 @@ afterEach(() => {
 	vi.unstubAllGlobals()
 })
 
-describe('optional screen picker', () => {
-	it('requests a low-rate, audio-free display synchronously and waits before starting voice', async () => {
-		const { track, stream, getDisplayMedia } = displayPicker()
+describe('automatic display sharing', () => {
+	it('requests a low-rate, audio-free display after arming access and waits before starting voice', async () => {
+		const { track, stream, getDisplayMedia } = displayCapture()
 		const selected = deferred<MediaStream>()
 		getDisplayMedia.mockReturnValueOnce(selected.promise)
-		const peer = vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
-		const { voice, callbacks } = setup(true)
+		const peerReady = deferred<void>()
+		const peer = vi.spyOn(PlanVoicePeer.prototype, 'start').mockReturnValue(peerReady.promise)
+		const { voice, api, callbacks } = setup(true)
 		const starting = voice.toggle(true, 'tr', true)
+		expect(api.screenVoicePrepare).toHaveBeenCalledOnce()
+		expect(getDisplayMedia).not.toHaveBeenCalled()
+		await Promise.resolve()
 		expect(getDisplayMedia).toHaveBeenCalledExactlyOnceWith({
 			audio: false,
 			video: { width: { ideal: 1024, max: 1440 }, frameRate: { ideal: 3, max: 5 } },
 		})
 		expect(peer).not.toHaveBeenCalled()
 		selected.resolve(stream)
-		await starting
+		await Promise.resolve()
 		expect(peer).toHaveBeenCalledOnce()
+		expect(callbacks.onScreenShare).toHaveBeenCalledExactlyOnceWith(true)
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('starting')
+		peerReady.resolve()
+		await starting
 		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
 		voice.cancel()
 		expect(track.stop).toHaveBeenCalledOnce()
 	})
 
 	it('uses the dedicated screen bridge and drops voice transcripts', async () => {
-		const { getDisplayMedia, track } = displayPicker()
+		const { getDisplayMedia, track } = displayCapture()
 		const microphone = { readyState: 'live', onended: null, stop: vi.fn() }
 		vi.stubGlobal('navigator', {
 			mediaDevices: {
@@ -350,7 +360,7 @@ describe('optional screen picker', () => {
 	})
 
 	it('never requests a display during local dictation or ordinary subscription voice', async () => {
-		const { getDisplayMedia } = displayPicker()
+		const { getDisplayMedia } = displayCapture()
 		vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
 		const local = setup(true)
 		await local.voice.toggle(false, 'tr', true)
@@ -364,31 +374,34 @@ describe('optional screen picker', () => {
 		plan.voice.cancel()
 	})
 
-	it('does not start voice when the picker is denied or cancelled', async () => {
-		const { getDisplayMedia } = displayPicker()
-		getDisplayMedia.mockRejectedValueOnce(
-			new DOMException('private native detail', 'NotAllowedError'),
-		)
-		const peer = vi.spyOn(PlanVoicePeer.prototype, 'start')
-		const { voice, callbacks, api } = setup(true)
-		await voice.toggle(true, 'tr', true)
-		expect(peer).not.toHaveBeenCalled()
-		expect(api.planVoiceStart).not.toHaveBeenCalled()
-		expect(api.voiceCancel).not.toHaveBeenCalled()
-		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(
-			'Screen sharing was not started. Choose a screen to use this mode.',
-			false,
-		)
-		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
-	})
+	it.each(['NotAllowedError', 'AbortError'])(
+		'does not start voice when macOS denies display capture (%s)',
+		async (name) => {
+			const { getDisplayMedia } = displayCapture()
+			getDisplayMedia.mockRejectedValueOnce(new DOMException('private native detail', name))
+			const peer = vi.spyOn(PlanVoicePeer.prototype, 'start')
+			const { voice, callbacks, api } = setup(true)
+			await voice.toggle(true, 'tr', true)
+			expect(peer).not.toHaveBeenCalled()
+			expect(api.planVoiceStart).not.toHaveBeenCalled()
+			expect(api.voiceCancel).toHaveBeenCalledOnce()
+			expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(
+				'Could not share the screen. Check Screen & System Audio Recording access in macOS Settings.',
+				false,
+			)
+			expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		},
+	)
 
-	it('stops a selection that arrives after cancellation', async () => {
-		const { track, stream, getDisplayMedia } = displayPicker()
+	it('stops a display capture that arrives after cancellation', async () => {
+		const { track, stream, getDisplayMedia } = displayCapture()
 		const selected = deferred<MediaStream>()
 		getDisplayMedia.mockReturnValueOnce(selected.promise)
 		const peer = vi.spyOn(PlanVoicePeer.prototype, 'start')
 		const { voice, callbacks, disconnect } = setup(true)
 		const starting = voice.toggle(true, 'tr', true)
+		await Promise.resolve()
+		expect(getDisplayMedia).toHaveBeenCalledOnce()
 		disconnect()
 		selected.resolve(stream)
 		await starting
@@ -398,8 +411,23 @@ describe('optional screen picker', () => {
 		expect(callbacks.onError).not.toHaveBeenCalled()
 	})
 
+	it('revokes access on cancellation during the grant without requesting a display', async () => {
+		const { getDisplayMedia } = displayCapture()
+		const prepared = deferred<void>()
+		const { voice, api, callbacks } = setup(true)
+		api.screenVoicePrepare.mockReturnValueOnce(prepared.promise)
+		const starting = voice.toggle(true, 'tr', true)
+		voice.disableScreenShare()
+		prepared.resolve()
+		await starting
+		expect(api.voiceCancel).toHaveBeenCalledOnce()
+		expect(getDisplayMedia).not.toHaveBeenCalled()
+		expect(api.screenVoiceStart).not.toHaveBeenCalled()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+	})
+
 	it('leaves listening when the screen stops and reports the reason once', async () => {
-		const { track } = displayPicker()
+		const { track } = displayCapture()
 		vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
 		const { voice, callbacks, api } = setup(true)
 		await voice.toggle(true, 'tr', true)

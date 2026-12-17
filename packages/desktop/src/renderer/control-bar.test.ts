@@ -210,14 +210,42 @@ it('shows the active screen share and lets the user stop it alongside a busy tas
 		const api = {
 			...bridge(),
 			planVoiceStart: vi.fn(),
+			screenVoicePrepare: vi.fn(),
 			screenVoiceStart: vi.fn(),
 			screenVoiceEvent: vi.fn(),
 		}
 		const html = render({ running: true, continuous: true, shareScreenAvailable: true }, api)
-		expect(html).toContain('Sharing screen and microphone with ChatGPT')
+		expect(html).toContain('Sharing your entire display and microphone with ChatGPT')
 		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
 		expect(html).toContain('aria-label="Stop task"')
 		expect(api.screenVoiceStart).not.toHaveBeenCalled()
+	} finally {
+		vi.restoreAllMocks()
+	}
+})
+
+it('labels display sharing pending capture and requires a choice when idle', () => {
+	const api = {
+		...bridge(),
+		planVoiceStart: vi.fn(),
+		screenVoicePrepare: vi.fn(),
+		screenVoiceStart: vi.fn(),
+		screenVoiceEvent: vi.fn(),
+	}
+	const state = { running: false, continuous: true, shareScreenAvailable: true }
+	const idle = render(state, api)
+	expect(idle).toContain('aria-label="Choose voice input"')
+	expect(api.screenVoicePrepare).not.toHaveBeenCalled()
+	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
+		phase: 'starting',
+		sharingScreen: true,
+		toggle: vi.fn(),
+		cancel: vi.fn(),
+	})
+	try {
+		const pending = render(state, api)
+		expect(pending).toContain('Starting display and microphone sharing with ChatGPT')
+		expect(pending).toContain('aria-label="Mute microphone and stop screen sharing"')
 	} finally {
 		vi.restoreAllMocks()
 	}

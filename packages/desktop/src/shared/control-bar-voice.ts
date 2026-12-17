@@ -1,5 +1,6 @@
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
+	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceEvent?(data: unknown): void
 	planVoiceStart?(offer: string, confirmed: true, language?: string): Promise<string>

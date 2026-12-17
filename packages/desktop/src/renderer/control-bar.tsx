@@ -165,10 +165,18 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		}
 	}
 
+	const liveChoice = continuous && !!api.planVoiceStart
+	const shareScreenAvailable =
+		liveChoice &&
+		state?.shareScreenAvailable === true &&
+		!!api.screenVoicePrepare &&
+		!!api.screenVoiceStart &&
+		!!api.screenVoiceEvent
 	const askToRepeat = () =>
 		setIssue({ message: 'Could you repeat that?', repeat: ++repeat.current })
 	const voice = useControlBarVoice(api, {
 		continuous,
+		screenShareAvailable: shareScreenAvailable,
 		onRepeat: () => {
 			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
 		},
@@ -206,22 +214,14 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		!chooseVoice &&
 		(busy || queue.open || !!queue.tasks.length || !!queue.draft)
 	const queueVisible = queueAvailable && queue.open
-	const liveChoice = continuous && !!api.planVoiceStart
-	const shareScreenAvailable =
-		liveChoice &&
-		state?.shareScreenAvailable === true &&
-		!!api.screenVoiceStart &&
-		!!api.screenVoiceEvent
-	const startVoice = (mode: 'plan' | 'local') => {
-		const withScreen = mode === 'plan' && shareScreenAvailable
+	// Screen consent is per start. A remembered microphone-only preference cannot grant it.
+	const chooseSource = liveChoice && (!source || (source === 'plan' && shareScreenAvailable))
+	const startVoice = (mode: 'plan' | 'local', withScreen = false) => {
 		setIssue(undefined)
-		setSource(mode)
+		setSource(withScreen ? undefined : mode)
 		setChooseVoice(false)
 		void voice.toggle(mode === 'plan', 'auto', withScreen)
 	}
-	useEffect(() => {
-		if (voice.sharingScreen && !shareScreenAvailable) voice.cancel()
-	}, [shareScreenAvailable, voice.sharingScreen, voice.cancel])
 	useEffect(() => {
 		if (!continuous) {
 			setChooseVoice(false)
@@ -299,9 +299,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		: continuous
 			? dictating
 				? 'Mute microphone'
-				: busy
-					? 'Unmute microphone'
-					: 'Start listening. Send after a pause.'
+				: shareScreenAvailable && chooseSource
+					? 'Choose voice input'
+					: busy
+						? 'Unmute microphone'
+						: 'Start listening. Send after a pause.'
 			: voiceLabels[voice.phase]
 	const microphone = (
 		<button
@@ -318,7 +320,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					void voice.toggle()
 					return
 				}
-				if (liveChoice && !source) {
+				if (chooseSource) {
 					setChooseVoice(!chooseVoice)
 					return
 				}
@@ -483,14 +485,18 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			</div>
 			<div className="control-notes" aria-live="polite">
 				{voice.sharingScreen && (
-					<p className="control-screen-sharing">Sharing screen and microphone with ChatGPT</p>
+					<p className="control-screen-sharing">
+						{voice.phase === 'starting'
+							? 'Starting display and microphone sharing with ChatGPT…'
+							: 'Sharing your entire display and microphone with ChatGPT'}
+					</p>
 				)}
 				{chooseVoice && (
 					<section className="control-note" aria-label="Voice input source">
 						<h2>Choose voice input</h2>
 						<p>
 							{shareScreenAvailable
-								? 'Subscription shares your selected window or display and microphone live with ChatGPT. Mute stops both.'
+								? 'Subscription shares your entire display, including everything visible, and your microphone live with ChatGPT. Mute stops both.'
 								: 'Subscription sends microphone audio to ChatGPT.'}
 						</p>
 						<p>On this device uses a downloaded speech model. Tasks use your selected model.</p>
@@ -501,7 +507,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<button type="button" onClick={() => startVoice('local')}>
 								On this device
 							</button>
-							<button type="button" onClick={() => startVoice('plan')}>
+							<button type="button" onClick={() => startVoice('plan', shareScreenAvailable)}>
 								Subscription
 							</button>
 						</div>

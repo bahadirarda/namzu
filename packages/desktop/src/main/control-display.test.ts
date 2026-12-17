@@ -1,0 +1,165 @@
+import type {
+	BrowserWindow,
+	DisplayMediaRequestHandlerHandlerRequest as Request,
+	Streams,
+} from 'electron'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ControlDisplay } from './control-display.js'
+
+const mac = vi.hoisted(() => ({
+	getSources: vi.fn(),
+	getDisplayMatching: vi.fn(),
+	getDisplayNearestPoint: vi.fn(),
+	getCursorScreenPoint: vi.fn(),
+	getMediaAccessStatus: vi.fn(),
+}))
+vi.mock('electron', () => ({ screen: mac, desktopCapturer: mac, systemPreferences: mac }))
+
+const page = 'file:///namzu/control-bar.html'
+const display = { id: 'screen:987:0', display_id: '42' }
+const first = { id: 'screen:42:0', display_id: '13' }
+
+afterEach(() => {
+	vi.useRealTimers()
+	vi.resetAllMocks()
+})
+
+function setup() {
+	const frame = { url: page }
+	const win = {
+		webContents: { mainFrame: frame },
+		isDestroyed: () => false,
+		isFocused: () => true,
+		isVisible: () => true,
+		getBounds: () => ({ x: 1024, y: 0, width: 460, height: 220 }),
+	}
+	const allowed = vi.fn(() => true)
+	const control = new ControlDisplay(win as unknown as BrowserWindow, page, allowed)
+	mac.getCursorScreenPoint.mockReturnValue({ x: 1440, y: 140 })
+	mac.getDisplayMatching.mockReturnValue({ id: 42 })
+	mac.getDisplayNearestPoint.mockReturnValue({ id: 42 })
+	mac.getMediaAccessStatus.mockReturnValue('granted')
+	mac.getSources.mockResolvedValue([first, display])
+	const request = (extra = {}) =>
+		new Promise<Streams | null>((resolve) => {
+			control.handle(
+				{
+					frame,
+					videoRequested: true,
+					audioRequested: false,
+					userGesture: true,
+					...extra,
+				} as unknown as Request,
+				resolve,
+			)
+		})
+	return { control, request, allowed, win }
+}
+
+describe('Subscription display selection', () => {
+	it('uses the clicked display id exactly once, without thumbnails, windows or system audio', async () => {
+		const { control, request } = setup()
+		expect(await request()).toBeNull()
+		expect(control.prepare()).toBe(true)
+		expect(mac.getDisplayNearestPoint).toHaveBeenCalledWith({ x: 1440, y: 140 })
+		expect(control.canRequest()).toBe(true)
+		const capture = request()
+		expect(control.canRequest()).toBe(false)
+		expect(await request()).toBeNull()
+		expect(await capture).toEqual({ video: display })
+		expect(control.selected).toBe(true)
+		expect(control.prepare()).toBe(false)
+		expect(await request()).toBeNull()
+		expect(mac.getSources).toHaveBeenCalledExactlyOnceWith({
+			types: ['screen'],
+			thumbnailSize: { width: 0, height: 0 },
+			fetchWindowIcons: false,
+		})
+		control.clear()
+		expect(control.id).toBeUndefined()
+		expect(await request()).toBeNull()
+	})
+
+	it('keeps keyboard activation on the bar display when the pointer is elsewhere', async () => {
+		const { control, request } = setup()
+		mac.getCursorScreenPoint.mockReturnValue({ x: 10, y: 10 })
+		mac.getDisplayNearestPoint.mockReturnValue({ id: 13 })
+		control.prepare()
+		expect(await request()).toEqual({ video: display })
+	})
+
+	it.each([
+		{ frame: null },
+		{ frame: { url: page } },
+		{ userGesture: false },
+		{ audioRequested: true },
+		{ videoRequested: false },
+	])('rejects unrelated media requests %j', async (extra) => {
+		const { control, request } = setup()
+		control.prepare()
+		expect(await request(extra)).toBeNull()
+		expect(mac.getSources).not.toHaveBeenCalled()
+	})
+
+	it('expires a grant even if the bar stays focused', async () => {
+		vi.useFakeTimers()
+		const { control, request } = setup()
+		control.prepare()
+		vi.advanceTimersByTime(5001)
+		expect(await request()).toBeNull()
+		expect(mac.getSources).not.toHaveBeenCalled()
+	})
+
+	it.each(['restricted', 'denied'])('respects macOS %s access', async (status) => {
+		const { control, request } = setup()
+		mac.getMediaAccessStatus.mockReturnValue(status)
+		control.prepare()
+		expect(await request()).toBeNull()
+		expect(mac.getSources).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		{ sources: [first] },
+		{ sources: [{ ...display, display_id: '' }] },
+		{ sources: [display, display] },
+		{ sources: [{ ...display, id: 'window:56:0' }] },
+	])('never substitutes a different display or window for $sources', async ({ sources }) => {
+		const { control, request } = setup()
+		mac.getSources.mockResolvedValue(sources)
+		control.prepare()
+		expect(await request()).toBeNull()
+		expect(control.selected).toBe(false)
+	})
+
+	it.each([
+		'permission',
+		'system',
+		'focus',
+		'display',
+		'hide',
+		'frame',
+		'navigation',
+		'restart',
+		'close',
+		'error',
+	])('rechecks the grant after enumeration (%s)', async (reason) => {
+		const { control, request, allowed, win } = setup()
+		control.prepare()
+		if (reason === 'error') mac.getSources.mockRejectedValue(new Error('unavailable'))
+		const pending = request()
+		if (reason === 'permission') allowed.mockReturnValue(false)
+		if (reason === 'system') mac.getMediaAccessStatus.mockReturnValue('denied')
+		if (reason === 'focus') win.isFocused = () => false
+		if (reason === 'display') mac.getDisplayMatching.mockReturnValue({ id: 13 })
+		if (reason === 'hide') win.isVisible = () => false
+		if (reason === 'close') win.isDestroyed = () => true
+		if (reason === 'frame') win.webContents.mainFrame = { url: page }
+		if (reason === 'navigation') win.webContents.mainFrame.url = 'file:///other.html'
+		if (reason === 'restart') {
+			control.clear()
+			control.prepare()
+		}
+		expect(await pending).toBeNull()
+		expect(control.selected).toBe(false)
+	})
+})

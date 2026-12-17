@@ -1,0 +1,119 @@
+import {
+	type BrowserWindow,
+	type DisplayMediaRequestHandlerHandlerRequest,
+	type Streams,
+	desktopCapturer,
+	screen,
+	systemPreferences,
+} from 'electron'
+
+function canRecordScreen() {
+	const status = systemPreferences.getMediaAccessStatus('screen')
+	// macOS can request access when the first user-initiated capture starts.
+	return status === 'granted' || status === 'not-determined'
+}
+
+interface Selection {
+	id: number
+	expires: number
+	phase: 'prepared' | 'selecting' | 'selected'
+}
+
+/** One Subscription click, one display. Never follow the pointer onto another
+ * monitor once the person has chosen to share this one. */
+export class ControlDisplay {
+	private selection?: Selection
+
+	constructor(
+		private readonly window: BrowserWindow,
+		private readonly page: string,
+		private readonly allowed: () => boolean,
+	) {}
+
+	get id() {
+		return this.selection?.id
+	}
+
+	get selected() {
+		return this.selection?.phase === 'selected'
+	}
+
+	clear() {
+		this.selection = undefined
+	}
+
+	prepare() {
+		if (!this.ready() || this.selection) return false
+		const bounds = this.window.getBounds()
+		const point = screen.getCursorScreenPoint()
+		// Keyboard activation may leave the pointer away from the sharing notice.
+		const overBar =
+			point.x >= bounds.x &&
+			point.x < bounds.x + bounds.width &&
+			point.y >= bounds.y &&
+			point.y < bounds.y + bounds.height
+		const bar = screen.getDisplayMatching(bounds)
+		const display = overBar ? screen.getDisplayNearestPoint(point) : bar
+		if (display.id <= 0 || display.id !== bar.id) return false
+		this.selection = { id: display.id, expires: performance.now() + 5000, phase: 'prepared' }
+		return true
+	}
+
+	private ready() {
+		const win = this.window
+		return (
+			!win.isDestroyed() &&
+			win.isVisible() &&
+			win.isFocused() &&
+			win.webContents.mainFrame.url === this.page &&
+			this.allowed()
+		)
+	}
+
+	canRequest() {
+		const selection = this.selection
+		return selection?.phase === 'prepared' && selection.expires > performance.now() && this.ready()
+	}
+
+	private async select(request: DisplayMediaRequestHandlerHandlerRequest): Promise<Streams | null> {
+		const selection = this.selection
+		if (
+			!selection ||
+			!this.canRequest() ||
+			!request.userGesture ||
+			!request.videoRequested ||
+			request.audioRequested ||
+			request.frame !== this.window.webContents.mainFrame
+		)
+			return null
+		selection.phase = 'selecting'
+		if (!canRecordScreen()) return null
+		const sources = await desktopCapturer.getSources({
+			types: ['screen'],
+			thumbnailSize: { width: 0, height: 0 },
+			fetchWindowIcons: false,
+		})
+		if (
+			this.selection !== selection ||
+			!canRecordScreen() ||
+			!this.ready() ||
+			request.frame !== this.window.webContents.mainFrame ||
+			screen.getDisplayMatching(this.window.getBounds()).id !== selection.id
+		)
+			return null
+		const matches = sources.filter(
+			(s) => s.id.startsWith('screen:') && s.display_id === String(selection.id),
+		)
+		if (matches.length !== 1) return null
+		selection.phase = 'selected'
+		return { video: matches[0] }
+	}
+
+	handle = (
+		request: DisplayMediaRequestHandlerHandlerRequest,
+		reply: (streams: Streams | null) => void,
+	) => {
+		// Electron 44 expects null on denial. An empty object throws for video requests.
+		void this.select(request).then(reply, () => reply(null))
+	}
+}

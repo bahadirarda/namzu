@@ -23,6 +23,7 @@ import {
 	resolveControlCapability,
 	terminalEditReply,
 } from './control-capability.js'
+import { ControlDisplay } from './control-display.js'
 import { controlDrawing } from './control-drawing.js'
 import { ControlInk } from './control-ink.js'
 import { readControlNotch } from './control-notch.js'
@@ -63,10 +64,9 @@ interface ControlOptions {
 	notch(): boolean
 }
 
-/** Electron 44 on macOS reports the system display picker as a media
- * request with an explicitly empty device list. Camera requests contain video.
- * This only opens the chooser. The native selection still controls the source. */
-export function isScreenPickerRequest(permission: string, details: object) {
+/** Electron 44 on macOS reports getDisplayMedia as a media request with
+ * an explicitly empty device list. Camera requests contain video. */
+export function isDisplayRequest(permission: string, details: object) {
 	return (
 		permission === 'display-capture' ||
 		(permission === 'media' &&
@@ -126,6 +126,7 @@ interface Panel {
 	window: BrowserWindow
 	session: ControlSession
 	voice: ControlBarVoice
+	display?: ControlDisplay
 	shared?: ScreenVoice
 	plan?: {
 		server: PlanVoiceServer
@@ -276,6 +277,9 @@ export class ControlBar {
 			}
 			return
 		})
+		call('screen-voice-prepare', (p) => {
+			if (!p.display?.prepare()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
+		})
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
 		on('screen-voice-event', (p, raw) => {
 			if (!p.shared?.signaled) return
@@ -347,6 +351,7 @@ export class ControlBar {
 	}
 
 	private cancelVoice(p: Panel) {
+		p.display?.clear()
 		p.dictation.clear()
 		p.voice.cancel()
 		p.session.discardPreparation()
@@ -413,7 +418,7 @@ export class ControlBar {
 			!p.window.isDestroyed() &&
 			p.window.isVisible() &&
 			this.canShare(p)
-		if (!visible() || typeof sdp !== 'string' || sdp.length > 65536)
+		if (!visible() || !p.display?.selected || typeof sdp !== 'string' || sdp.length > 65536)
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
 		if (p.voice.active || p.plan || p.shared || p.session.state.running || p.session.state.approval)
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
@@ -609,7 +614,7 @@ export class ControlBar {
 		const p = this.panel
 		if (!p || p.window.isDestroyed()) return
 		if (
-			(p.shared && !this.canShare(p)) ||
+			((p.shared || p.display?.id !== undefined) && !this.canShare(p)) ||
 			(!this.options.continuous() && (p.voice.continuous || p.plan))
 		)
 			this.interruptVoice()
@@ -760,34 +765,40 @@ export class ControlBar {
 					(!!panel.plan?.connected && this.options.continuous()) ||
 					(!!panel.shared?.signaled && this.canShare(panel))),
 		}
-		// Only the native picker may grant an individual selection. No fallback to the first display.
-		if (process.platform === 'darwin')
-			partition.setDisplayMediaRequestHandler((_request, deny) => deny({}), {
-				useSystemPicker: true,
-			})
-		const allowPicker = (wc: unknown, details: { isMainFrame?: boolean; requestingUrl?: string }) =>
-			this.panel === panel &&
+		if (process.platform === 'darwin') {
+			panel.display = new ControlDisplay(
+				win,
+				this.url,
+				() =>
+					this.panel === panel &&
+					panel.visible &&
+					this.canShare(panel) &&
+					!voice.active &&
+					!panel.plan &&
+					!panel.shared &&
+					!task.state.running &&
+					!task.state.approval,
+			)
+			partition.setDisplayMediaRequestHandler(panel.display.handle, { useSystemPicker: false })
+		}
+		const allowDisplay = (
+			wc: unknown,
+			details: { isMainFrame?: boolean; requestingUrl?: string },
+		) =>
 			media.isOwnWindow(wc) &&
-			panel.visible &&
-			win.isVisible() &&
-			win.isFocused() &&
-			this.canShare(panel) &&
-			!voice.active &&
-			!panel.plan &&
-			!panel.shared &&
-			!panel.session.state.running &&
+			panel.display?.canRequest() === true &&
 			details.isMainFrame === true &&
 			details.requestingUrl === this.url
 		partition.setPermissionRequestHandler((wc, permission, reply, details) =>
 			reply(
-				isScreenPickerRequest(permission, details)
-					? allowPicker(wc, details)
+				isDisplayRequest(permission, details)
+					? allowDisplay(wc, details)
 					: permission === 'media' && decideMediaRequest(media, wc, permission, details),
 			),
 		)
 		partition.setPermissionCheckHandler((wc, permission, _origin, details) =>
 			permission === 'display-capture'
-				? allowPicker(wc, details)
+				? allowDisplay(wc, details)
 				: permission === 'media' && decideMediaCheck(media, wc, permission, details),
 		)
 		const ownerClosed = () => {
@@ -796,15 +807,19 @@ export class ControlBar {
 		const updatePosition = () => {
 			if (this.panel === panel) this.preferencesChanged()
 		}
+		const displayRemoved = (_event: unknown, display: Electron.Display) => {
+			if (this.panel === panel && panel.display?.id === display.id) this.interruptVoice()
+			updatePosition()
+		}
 		screen.on('display-metrics-changed', updatePosition)
-		screen.on('display-removed', updatePosition)
+		screen.on('display-removed', displayRemoved)
 		owner.once('closed', ownerClosed)
 		win.once('closed', () => {
 			if (this.panel === panel) this.clearPresentation(panel)
 			panel.position.close()
 			owner.removeListener('closed', ownerClosed)
 			screen.removeListener('display-metrics-changed', updatePosition)
-			screen.removeListener('display-removed', updatePosition)
+			screen.removeListener('display-removed', displayRemoved)
 			if (this.panel === panel) {
 				this.panel = undefined
 				this.ink.clear()

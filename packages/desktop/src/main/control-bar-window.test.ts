@@ -4,12 +4,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi } from '../shared/control-bar.js'
-import {
-	ControlBar,
-	DictationGate,
-	activityTitle,
-	isScreenPickerRequest,
-} from './control-bar-window.js'
+import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
 import { ControlSession } from './control-session.js'
 import { PlanVoiceReplies } from './plan-voice-replies.js'
 
@@ -191,6 +186,8 @@ describe('one-shot voice offers', () => {
 		await api.send('typed')
 		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('control-bar:send', 'typed', undefined)
 		off?.()
+		await api.screenVoicePrepare?.()
+		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('control-bar:screen-voice-prepare')
 	})
 })
 
@@ -223,6 +220,7 @@ describe('screen and microphone on a private panel', () => {
 		const panel = {
 			window: { isDestroyed: () => false, isVisible: () => true, webContents: sender },
 			voice: { active: false, noteTask: vi.fn(), cancel: vi.fn() },
+			display: { selected: true, clear: vi.fn() },
 			session,
 			dictation: new DictationGate(),
 			position: { docked: false },
@@ -231,7 +229,7 @@ describe('screen and microphone on a private panel', () => {
 		}
 		Object.assign(bar, { panel })
 		const call = (method: string, ...args: unknown[]) =>
-			handlers.get('control-bar:' + method)!(event, ...args)
+			handlers.get(`control-bar:${method}`)!(event, ...args)
 		const wire = (data: unknown) => listeners.get('control-bar:screen-voice-event')!(event, data)
 		const start = async () => {
 			expect(await call('screen-voice-start', 'offer')).toEqual({ value: 'answer' })
@@ -257,7 +255,18 @@ describe('screen and microphone on a private panel', () => {
 			allowed = false
 			bar.interruptVoice()
 		}
-		return { event, call, wire, start, task, revoke, send, computerScreenVoice, bar }
+		return {
+			event,
+			call,
+			wire,
+			start,
+			task,
+			revoke,
+			send,
+			computerScreenVoice,
+			bar,
+			display: panel.display,
+		}
 	}
 	it('keeps the server id private and only runs a reviewed task once', async () => {
 		const { start, call, task, send, computerScreenVoice } = setup()
@@ -290,6 +299,14 @@ describe('screen and microphone on a private panel', () => {
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
+	it('rejects the offer until the requested screen has been selected', async () => {
+		const { call, computerScreenVoice, display } = setup()
+		display.selected = false
+		await expect(call('screen-voice-start', 'offer')).resolves.toHaveProperty('problem')
+		expect(computerScreenVoice).not.toHaveBeenCalled()
+		await call('voice-cancel')
+		expect(display.clear).toHaveBeenCalledOnce()
+	})
 	it('checks the active panel and project before signaling', async () => {
 		const { event, call, revoke, computerScreenVoice } = setup()
 		const start = handlers.get('control-bar:screen-voice-start')!
@@ -302,9 +319,9 @@ describe('screen and microphone on a private panel', () => {
 	})
 })
 
-it('recognizes the macOS picker without granting camera or microphone requests', () => {
-	expect(isScreenPickerRequest('media', { mediaTypes: [] })).toBe(true)
-	expect(isScreenPickerRequest('display-capture', {})).toBe(true)
+it('recognizes macOS display requests without granting camera or microphone requests', () => {
+	expect(isDisplayRequest('media', { mediaTypes: [] })).toBe(true)
+	expect(isDisplayRequest('display-capture', {})).toBe(true)
 	for (const details of [
 		{},
 		{ mediaTypes: undefined },
@@ -312,7 +329,7 @@ it('recognizes the macOS picker without granting camera or microphone requests',
 		{ mediaTypes: ['video'] },
 		{ mediaTypes: ['video', 'audio'] },
 	]) {
-		expect(isScreenPickerRequest('media', details)).toBe(false)
+		expect(isDisplayRequest('media', details)).toBe(false)
 	}
-	expect(isScreenPickerRequest('notifications', { mediaTypes: [] })).toBe(false)
+	expect(isDisplayRequest('notifications', { mediaTypes: [] })).toBe(false)
 })

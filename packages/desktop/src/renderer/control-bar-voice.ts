@@ -15,6 +15,7 @@ export type ControlBarVoicePhase = 'off' | 'starting' | 'listening' | 'transcrib
 
 interface VoiceCallbacks {
 	continuous?: boolean
+	screenShareAvailable?: boolean
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
 	onScreenShare?(active: boolean): void
@@ -41,12 +42,8 @@ const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
 }
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
 
-function screenCaptureMessage(error: unknown): string {
-	const name = error && typeof error === 'object' && 'name' in error ? error.name : undefined
-	return name === 'NotAllowedError' || name === 'AbortError'
-		? 'Screen sharing was not started. Choose a screen to use this mode.'
-		: 'Could not share the screen. Check Screen & System Audio Recording access and try again.'
-}
+const SCREEN_ACCESS =
+	'Could not share the screen. Check Screen & System Audio Recording access in macOS Settings.'
 
 function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
@@ -106,6 +103,10 @@ export class ControlBarVoiceController {
 		if (this.current?.continuous) this.cancel()
 	}
 
+	disableScreenShare(): void {
+		if (this.current?.shareScreen) this.cancel()
+	}
+
 	cancel = (): void => {
 		const run = this.current
 		if (!run) return
@@ -151,22 +152,36 @@ export class ControlBarVoiceController {
 			if (plan) {
 				const planSignal = this.api.planVoiceStart
 				const screenEvent = this.api.screenVoiceEvent
+				const prepareScreen = this.api.screenVoicePrepare
+				const canShare = () => this.callbacks.screenShareAvailable !== false
 				const signal = run.shareScreen
 					? this.api.screenVoiceStart
 					: planSignal && ((offer: string) => planSignal(offer, true, language))
-				if (!run.continuous || !signal || (run.shareScreen && !screenEvent))
+				if (
+					!run.continuous ||
+					!signal ||
+					(run.shareScreen && (!screenEvent || !prepareScreen || !canShare()))
+				)
 					throw new Error(messages.plan)
 				let screen: MediaStream | undefined
-				if (run.shareScreen) {
-					try {
-						// The picker must be requested directly in the button's activation.
-						screen = await navigator.mediaDevices.getDisplayMedia(SCREEN_CAPTURE)
-					} catch (error) {
-						this.fail(run, screenCaptureMessage(error))
+				if (run.shareScreen && prepareScreen) {
+					// The host arms one display request for this explicit Subscription click.
+					run.hostStarted = true
+					await prepareScreen()
+					if (this.current !== run) return
+					if (!canShare()) {
+						this.cancel()
 						return
 					}
-					if (this.current !== run) {
+					try {
+						screen = await navigator.mediaDevices.getDisplayMedia(SCREEN_CAPTURE)
+					} catch {
+						this.fail(run, SCREEN_ACCESS)
+						return
+					}
+					if (this.current !== run || !canShare()) {
 						for (const track of screen.getTracks()) track.stop()
+						if (this.current === run) this.cancel()
 						return
 					}
 				}
@@ -191,16 +206,17 @@ export class ControlBarVoiceController {
 				if (screen) {
 					run.screenEvents = new AbortController()
 					const video = screen.getVideoTracks()[0]
-					if (video?.readyState === 'ended') throw new Error(SCREEN_ENDED)
-					video?.addEventListener('ended', () => this.fail(run, SCREEN_ENDED), {
+					if (!video || video.readyState === 'ended') throw new Error(SCREEN_ENDED)
+					video.addEventListener('ended', () => this.fail(run, SCREEN_ENDED), {
 						once: true,
 						signal: run.screenEvents.signal,
 					})
+					this.callbacks.onScreenShare?.(true)
 				}
+				if (this.current !== run) return
 				await run.peer.start()
 				if (this.current !== run) return
 				run.listening = true
-				if (run.shareScreen) this.callbacks.onScreenShare?.(true)
 				this.callbacks.onPhase('listening')
 				return
 			}
@@ -263,6 +279,9 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				get continuous() {
 					return latest.current.continuous
 				},
+				get screenShareAvailable() {
+					return latest.current.screenShareAvailable
+				},
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
@@ -275,5 +294,8 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	useEffect(() => {
 		if (!callbacks.continuous) voice.disableContinuous()
 	}, [voice, callbacks.continuous])
+	useEffect(() => {
+		if (callbacks.screenShareAvailable === false) voice.disableScreenShare()
+	}, [voice, callbacks.screenShareAvailable])
 	return { phase, sharingScreen, toggle: voice.toggle, cancel: voice.cancel }
 }
