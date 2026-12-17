@@ -16,6 +16,8 @@ interface PlanVoiceOptions {
 const OPEN_TIMEOUT_MS = 30_000
 const FIRST_PICTURE_TIMEOUT_MS = 3_000
 const PICTURE_STATS_INTERVAL_MS = 50
+const PICTURE_CHECK_MS = 250
+const MAX_PICTURE_CHECK_AGE_MS = 2 * PICTURE_CHECK_MS
 const TRANSCRIPT_TIMEOUT_MS = 15_000
 const SCREEN_DISCONNECT_GRACE_MS = 2_000
 const LATE_VAD_GRACE_MS = 1000
@@ -51,6 +53,49 @@ function pictureUnavailable(): Error {
 	return new Error('Could not verify screen sharing. Try again.')
 }
 
+interface PictureSize {
+	width: number
+	height: number
+}
+
+interface PictureBinding {
+	video: RTCRtpTransceiver
+	sender: RTCRtpSender
+	track: MediaStreamTrack
+	mic: MediaStreamTrack
+	sent: NonNullable<ReturnType<typeof sentPicture>>
+	checkedAt: number
+}
+
+/** Multiple outbound rasters cannot be disambiguated by an absolute pointer command. */
+function sentPicture(report: RTCStatsReport) {
+	let video: RTCOutboundRtpStreamStats | undefined
+	for (const entry of report.values()) {
+		if (entry.type !== 'outbound-rtp' || entry.kind !== 'video') continue
+		if (video || entry.active === false) return
+		video = entry
+	}
+	if (!video) return
+	const { frameWidth: width = 0, frameHeight: height = 0, framesSent = 0 } = video
+	if (
+		!Number.isSafeInteger(width) ||
+		width < 1 ||
+		!Number.isSafeInteger(height) ||
+		height < 1 ||
+		!Number.isSafeInteger(framesSent) ||
+		framesSent < 1
+	)
+		return
+	return {
+		width,
+		height,
+		framesSent,
+		source: video.mediaSourceId,
+		ssrc: video.ssrc,
+		resizes: video.qualityLimitationResolutionChanges,
+	}
+}
+
 /** One voice session with optional selected-display video. Only signaling crosses the host bridge. */
 export class PlanVoicePeer {
 	private connection?: RTCPeerConnection
@@ -70,6 +115,8 @@ export class PlanVoicePeer {
 	private interrupt?: (reason: Error) => void
 	private pictureDeadline?: ReturnType<typeof setTimeout>
 	private cancelPictureWait?: () => void
+	private picture?: PictureBinding
+	private pictureCheck?: ReturnType<typeof setTimeout>
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
@@ -92,8 +139,12 @@ export class PlanVoicePeer {
 			if (videoTrack) this.requireScreenReady(videoTrack, this.capture?.getAudioTracks()[0])
 			this.ready = true
 			if (videoTrack) {
-				videoTrack.onmute = () => this.detail?.interrupt()
+				videoTrack.onmute = () => {
+					this.discardPicture()
+					this.detail?.interrupt()
+				}
 				this.detail?.start()
+				if (this.picture) this.schedulePictureCheck(this.picture)
 			}
 		} catch (error) {
 			this.close()
@@ -275,7 +326,7 @@ export class PlanVoicePeer {
 		if (this.closed) return
 		this.requireScreenReady(videoTrack, mic?.track)
 		if (!mic) return
-		await this.waitForPicture(video.sender, videoTrack, mic.track)
+		await this.waitForPicture(video, videoTrack, mic.track)
 		if (this.closed) return
 		clearTimeout(this.pictureDeadline)
 		this.options.microphone?.(mic.track)
@@ -288,12 +339,14 @@ export class PlanVoicePeer {
 	/** This sender has only ever carried the current, enabled display. One sent
 	 * picture is enough even for a static desktop. It does not prove receipt. */
 	private async waitForPicture(
-		sender: RTCRtpSender,
+		transceiver: RTCRtpTransceiver,
 		video: MediaStreamTrack,
 		mic: MediaStreamTrack,
 	) {
+		const sender = transceiver.sender
 		while (!this.closed) {
 			let report: RTCStatsReport
+			const checkedAt = performance.now()
 			try {
 				report = await sender.getStats()
 			} catch {
@@ -301,7 +354,15 @@ export class PlanVoicePeer {
 			}
 			if (this.closed) return
 			this.requireScreenReady(video, mic)
-			if (sentVideoEdge(report)) return
+			if (sentVideoEdge(report)) {
+				// A smaller frame still permits speech, but not pixel-based actions.
+				const sent = sentPicture(report)
+				if (sent) {
+					const binding = { video: transceiver, sender, track: video, mic, sent, checkedAt }
+					if (this.samePictureSource(binding)) this.picture = binding
+				}
+				return
+			}
 			await new Promise<void>((resolve) => {
 				const resume = () => {
 					clearTimeout(timer)
@@ -312,6 +373,93 @@ export class PlanVoicePeer {
 				this.cancelPictureWait = resume
 			})
 		}
+	}
+
+	private samePictureSource({ video, sender, track, sent }: PictureBinding): boolean {
+		try {
+			requireVideoSender(video)
+			const tracks = this.screen?.getTracks()
+			const { width, height, displaySurface } = track.getSettings()
+			const { encodings } = sender.getParameters()
+			return (
+				tracks?.length === 1 &&
+				tracks[0] === track &&
+				video.sender === sender &&
+				sender.track === track &&
+				(displaySurface === undefined || displaySurface === 'monitor') &&
+				width === sent.width &&
+				height === sent.height &&
+				encodings.length === 1 &&
+				encodings[0].active === true &&
+				(encodings[0].scaleResolutionDownBy ?? 1) === 1
+			)
+		} catch {
+			return false
+		}
+	}
+
+	private discardPicture() {
+		clearTimeout(this.pictureCheck)
+		this.picture = undefined
+	}
+
+	/** A local measurement only. The host separately checks target and capture time.
+	 * Never wait for stats in the ordered data-channel event handler. */
+	pictureSize(): PictureSize | undefined {
+		const binding = this.picture
+		if (!binding || !this.ready || this.closed || this.screenOnly || !this.screenSession) return
+		const pc = this.connection
+		const { track, mic, sent, checkedAt } = binding
+		if (
+			!pc ||
+			pc.signalingState !== 'stable' ||
+			pc.connectionState !== 'connected' ||
+			(pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') ||
+			this.channel?.readyState !== 'open' ||
+			this.screenUnavailable(pc) ||
+			this.capture?.getAudioTracks()[0] !== mic ||
+			!mic.enabled ||
+			mic.muted ||
+			mic.readyState !== 'live' ||
+			!track.enabled ||
+			track.muted ||
+			track.readyState !== 'live' ||
+			performance.now() - checkedAt > MAX_PICTURE_CHECK_AGE_MS ||
+			!this.samePictureSource(binding)
+		) {
+			this.discardPicture()
+			return
+		}
+		return { width: sent.width, height: sent.height }
+	}
+
+	private schedulePictureCheck(binding: PictureBinding) {
+		this.pictureCheck = setTimeout(async () => {
+			if (this.picture !== binding) return
+			const checkedAt = performance.now()
+			try {
+				const sent = sentPicture(await binding.sender.getStats())
+				if (this.picture !== binding) return
+				const previous = binding.sent
+				if (
+					!sent ||
+					sent.width !== previous.width ||
+					sent.height !== previous.height ||
+					sent.source !== previous.source ||
+					sent.ssrc !== previous.ssrc ||
+					sent.resizes !== previous.resizes ||
+					sent.framesSent < previous.framesSent ||
+					performance.now() - binding.checkedAt > MAX_PICTURE_CHECK_AGE_MS ||
+					!this.samePictureSource(binding)
+				)
+					return this.discardPicture()
+				binding.sent = sent
+				binding.checkedAt = checkedAt
+				this.schedulePictureCheck(binding)
+			} catch {
+				this.discardPicture()
+			}
+		}, PICTURE_CHECK_MS)
 	}
 
 	private async attachVideo(video: RTCRtpTransceiver, videoTrack: MediaStreamTrack) {
@@ -377,6 +525,8 @@ export class PlanVoicePeer {
 			this.channel?.readyState !== 'open'
 		)
 			return
+		// Do not let a temporary inspect boost mask a lower-resolution source.
+		if (this.picture && !this.samePictureSource(this.picture)) this.discardPicture()
 		this.detail.inspect(null)
 		const code = this.detail.inspect(request.captureNtp)
 		if (!code) return
@@ -425,6 +575,7 @@ export class PlanVoicePeer {
 			return
 		}
 		if (connection === 'disconnected' || ice === 'disconnected') {
+			this.discardPicture()
 			this.detail?.interrupt()
 			// The host cannot safely complete an older partial command across an outage.
 			if (this.screenCommandPending) {
@@ -491,8 +642,10 @@ export class PlanVoicePeer {
 					'id' in event.session &&
 					typeof event.session.id === 'string' &&
 					event.session.id
-				)
+				) {
+					if (this.screenSession) this.discardPicture()
 					this.screenSession = event.session.id
+				}
 				if (
 					event.type === 'computer.command.cancelled' ||
 					event.type === 'computer.input.nack' ||
@@ -557,6 +710,7 @@ export class PlanVoicePeer {
 	private stop(error?: Error, reason?: 'no-transcript'): void {
 		if (this.closed) return
 		this.closed = true
+		this.discardPicture()
 		this.detail?.close()
 		this.detail = undefined
 		clearTimeout(this.pictureDeadline)

@@ -333,7 +333,19 @@ export class ControlBarVoiceController {
 					event: (event) => {
 						if (!run.shareScreen || this.current !== run) return
 						const turn = run.listening ? microphoneTurn?.() : undefined
-						if (turn) screenEvent?.(event, turn)
+						// Keep the command stream synchronous. Only the current sender
+						// can supply its dimensions, never the incoming message.
+						const size =
+							run.listening &&
+							!run.asking &&
+							event &&
+							typeof event === 'object' &&
+							'type' in event &&
+							event.type === 'computer.commands'
+								? run.peer?.pictureSize?.()
+								: undefined
+						if (size) screenEvent?.(event, turn, size)
+						else if (turn) screenEvent?.(event, turn)
 						else screenEvent?.(event)
 					},
 					failed: (reason) =>

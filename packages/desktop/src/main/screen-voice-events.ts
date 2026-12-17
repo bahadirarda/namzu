@@ -1,4 +1,5 @@
 import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import { type LivePictureSize, livePointerPair } from './live-pointer-pair.js'
 import { recentScreenCapture, selectionCapture } from './live-screen-point.js'
 import { type LiveIntent, parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
 
@@ -83,6 +84,40 @@ interface ActiveCommand {
 	timer?: ReturnType<typeof setTimeout>
 }
 
+interface PictureContext {
+	readonly size: LivePictureSize
+	readonly turn: number
+}
+
+interface PointerHint {
+	readonly deadline: number
+	context: PictureContext | undefined
+	move?: Record<string, unknown>
+	pair?: ReturnType<typeof livePointerPair>
+	timer: ReturnType<typeof setTimeout>
+}
+
+/** Only the name of one visible control can complete a point. No task supplied by
+ * the peer is executable through this route. Reuse the named-control validator. */
+function namedPointer(text: string, hint: PointerHint) {
+	let value: unknown
+	try {
+		value = JSON.parse(text)
+	} catch {
+		return
+	}
+	if (
+		!record(value) ||
+		value.kind !== 'target' ||
+		Object.keys(value).length !== 2 ||
+		typeof value.text !== 'string'
+	)
+		return
+	if (!hint.pair) return
+	const { x, y } = hint.pair.at
+	return parseLiveIntent(JSON.stringify({ kind: 'select', text: value.text, at: `${x},${y}` }))
+}
+
 interface CommandBatch {
 	inspect?: { id: string; capture: unknown }
 	began: boolean
@@ -99,6 +134,7 @@ export class ScreenVoiceEvents {
 	private nextBatch = 1
 	private readonly seen = new Map<string, 'reserved' | 'publishedAnswer'>()
 	private active?: ActiveCommand
+	private pointer?: PointerHint
 	private pictureFloor = 0
 	private inspectAvailable = false
 	private reviewing = false
@@ -106,11 +142,12 @@ export class ScreenVoiceEvents {
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
 
 	get idle() {
-		return this.isReady() && !this.active && !this.reviewing
+		return this.isReady() && !this.active && !this.reviewing && !this.pointer
 	}
 
-	receive(raw: unknown) {
+	receive(raw: unknown, picture?: PictureContext) {
 		if (this.phase === 'closed') return
+		if (this.pointer && performance.now() >= this.pointer.deadline) return this.fail('interrupted')
 		// An overdue ready update can reach the event loop before its timer.
 		if (this.active?.deadline !== undefined && performance.now() >= this.active.deadline)
 			return this.fail('interrupted')
@@ -168,6 +205,7 @@ export class ScreenVoiceEvents {
 			if (event.type === 'computer.command.cancelled') {
 				if (event.command_id !== undefined && event.command_id !== this.active?.id)
 					return this.protocol('screenCommandId')
+				this.clearPointer()
 				this.clearActive()
 			} else this.discardActive()
 			this.options.interrupted()
@@ -197,6 +235,8 @@ export class ScreenVoiceEvents {
 			return this.protocol('screenEnvelope')
 		if (event.updates.length > MAX_UPDATES) return this.fail('limit')
 		this.nextBatch++
+		const updates = this.pointerPrefix(event.updates, picture)
+		if (!updates?.length) return
 
 		// Even after an unrecognized intent, check every envelope and advance the wire
 		// state. A later protocol error or replay still closes the session.
@@ -207,7 +247,7 @@ export class ScreenVoiceEvents {
 			unrecognized: false,
 			results: [],
 		}
-		for (const update of event.updates) {
+		for (const update of updates) {
 			const failure = this.update(update, batch)
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
@@ -262,6 +302,89 @@ export class ScreenVoiceEvents {
 		}
 	}
 
+	/** Move, click and a streamed name can straddle any number of packets.
+	 * Only the text parser can publish an intent, after the entire packet
+	 * passes validation. Reserve each pointer ID even if its picture is unusable. */
+	private pointerPrefix(updates: unknown[], picture?: PictureContext): unknown[] | undefined {
+		let i = 0
+		const first = updates[0]
+		if (
+			!this.active &&
+			!this.pointer &&
+			record(first) &&
+			first.op === 'ready' &&
+			record(first.command) &&
+			first.command.type === 'computer.move'
+		) {
+			if (!this.reservePointer(first)) return
+			this.pointer = {
+				deadline: performance.now() + PARTIAL_TIMEOUT_MS,
+				context: this.options.interrupted && !this.reviewing ? picture : undefined,
+				move: first,
+				timer: setTimeout(() => this.fail('interrupted'), PARTIAL_TIMEOUT_MS),
+			}
+			this.options.invalidate?.()
+			i++
+		}
+		const hint = this.pointer
+		if (!hint) return updates
+		const original = hint.context
+		if (
+			!picture ||
+			!original ||
+			original.turn !== picture.turn ||
+			original.size.width !== picture.size.width ||
+			original.size.height !== picture.size.height ||
+			this.reviewing
+		) {
+			hint.context = undefined
+			hint.pair = undefined
+		}
+		if (i === updates.length) return
+		if (hint.move) {
+			const click = updates[i++]
+			if (
+				!record(click) ||
+				click.op !== 'ready' ||
+				!record(click.command) ||
+				click.command.type !== 'computer.click'
+			) {
+				this.protocol('screenCommandState')
+				return
+			}
+			if (!this.reservePointer(click)) return
+			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
+			hint.move = undefined
+		}
+		if (i === updates.length) return
+		const name = updates.slice(i)
+		const head = name[0]
+		if (
+			!record(head) ||
+			!name.every(
+				(u, index) =>
+					record(u) &&
+					u.command_id === head.command_id &&
+					(index === 0 && !this.active
+						? u.op === 'begin' && u.command_type === COMMAND_TYPE
+						: u.op === 'delta' || u.op === 'ready' || u.op === 'cancelled'),
+			)
+		) {
+			this.protocol('screenCommandState')
+			return
+		}
+		return name
+	}
+	private reservePointer(update: Record<string, unknown>) {
+		const id = update.command_id
+		if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id))
+			return this.protocol('screenCommandId')
+		if (this.seen.has(id)) return this.protocol('screenReplay')
+		if (this.seen.size >= MAX_COMMANDS) return this.fail('limit')
+		this.seen.set(id, 'reserved')
+		return true
+	}
+
 	private isReady(): boolean {
 		return this.phase === 'ready'
 	}
@@ -280,6 +403,11 @@ export class ScreenVoiceEvents {
 	private clearActive() {
 		clearTimeout(this.active?.timer)
 		this.active = undefined
+	}
+
+	private clearPointer() {
+		clearTimeout(this.pointer?.timer)
+		this.pointer = undefined
 	}
 
 	private update(
@@ -370,6 +498,7 @@ export class ScreenVoiceEvents {
 		if (update.op === 'cancelled') {
 			if (this.reviewing || !this.options.interrupted) return 'interrupted'
 			this.clearActive()
+			this.clearPointer()
 			batch.cancelled = true
 			return
 		}
@@ -404,9 +533,16 @@ export class ScreenVoiceEvents {
 		if (typeof update.command.text !== 'string' || !update.command.text) return 'screenEnvelope'
 		if (update.command.text.length > MAX_TEXT_LENGTH) return 'limit'
 		if (active.text && active.text !== update.command.text) return 'screenMismatch'
+		const hint = this.pointer
+		this.clearPointer()
 		if (active.discard) return
-
-		const result = parseLiveIntent(update.command.text)
+		const result = hint
+			? hint.pair &&
+				hint.pair.captureNtp === active.captureNtp &&
+				Object.keys(update.command).length === 2
+				? namedPointer(update.command.text, hint)
+				: undefined
+			: parseLiveIntent(update.command.text)
 		if (
 			(result?.kind === 'task' && result.at) ||
 			(result?.kind === 'mark' && result.mark !== 'clear')
@@ -449,11 +585,13 @@ export class ScreenVoiceEvents {
 
 	/** Stop displaying the active command while still consuming its remaining wire updates. */
 	discardActive(): void {
+		this.clearPointer()
 		if (this.active) this.active.discard = true
 	}
 
 	close(): void {
 		this.phase = 'closed'
+		this.clearPointer()
 		this.clearActive()
 		this.seen.clear()
 	}

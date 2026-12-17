@@ -65,6 +65,25 @@ function setup() {
 }
 
 describe('Subscription display selection', () => {
+	it('only accepts measured dimensions proportional to the same selected display', async () => {
+		const { control, request } = setup()
+		const picture = { width: 1920, height: 1080 }
+		expect(control.pictureSize(picture)).toBeUndefined()
+		expect(control.prepare()).toBe(true)
+		await request()
+		expect(control.pictureSize(picture)).toEqual(picture)
+		expect(control.pictureSize({ width: 1632, height: 918 })).toEqual({ width: 1632, height: 918 })
+		for (const raw of [
+			null,
+			{},
+			{ width: 100, height: 99 },
+			{ width: 1920, height: 1080.2 },
+			{ width: 3840, height: 2160 },
+		])
+			expect(control.pictureSize(raw)).toBeUndefined()
+		mac.getDisplayMatching.mockReturnValue({ ...geometry, id: 45 })
+		expect(control.pictureSize(picture)).toBeUndefined()
+	})
 	it('maps a live center from a mixed-scale display with a negative origin using primary backing pixels', async () => {
 		vi.stubGlobal('process', { ...process, platform: 'darwin' })
 		const { control, request } = setup()

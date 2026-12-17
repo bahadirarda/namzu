@@ -457,6 +457,184 @@ describe('negotiated screen detail', () => {
 	)
 })
 
+describe('local picture dimensions for live pointer commands', () => {
+	function display(screenOnly = false) {
+		vi.useFakeTimers()
+		const settings = { width: 1632, height: 458 }
+		const selected = Object.assign(screenTrack(), { getSettings: () => settings })
+		const f = setup(screenWith(selected), screenOnly)
+		const pc = Object.assign(f.pc, { connectionState: 'connected', signalingState: 'stable' })
+		const sender = Object.assign(f.video.sender, { track: selected })
+		const encodings = [{ active: true, scaleResolutionDownBy: 1 }]
+		sender.getParameters.mockImplementation(() => ({ transactionId: 'local', encodings }))
+		const connect = () =>
+			f.channel.onmessage?.({
+				data: JSON.stringify({ type: 'session.created', session: { id: 'peer' } }),
+			})
+		return { ...f, pc, sender, selected, settings, encodings, connect }
+	}
+
+	it('binds a single sent frame to the negotiated source without waiting on the event path', async () => {
+		const { peer, connect, settings, sender, options, channel, mic } = display()
+		expect(peer.pictureSize()).toBeUndefined()
+		await peer.start()
+		expect(peer.pictureSize()).toBeUndefined()
+		connect()
+		expect(peer.pictureSize()).toEqual(settings)
+		const copy = peer.pictureSize()
+		if (copy) copy.width = 10
+		expect(peer.pictureSize()).toEqual(settings)
+		expect(sender.getStats).toHaveBeenCalledOnce()
+		// A static desktop can legitimately have the same frame counter.
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(peer.pictureSize()).toEqual(settings)
+		const refresh = deferred<ReturnType<typeof picture>>()
+		sender.getStats.mockReturnValueOnce(refresh.promise)
+		await vi.advanceTimersByTimeAsync(250)
+		channel.onmessage?.({ data: '{"type":"computer.commands","updates":[]}' })
+		expect(options.event).toHaveBeenLastCalledWith({ type: 'computer.commands', updates: [] })
+		expect(mic).toHaveBeenCalledOnce()
+		expect(sender.replaceTrack).toHaveBeenCalledOnce()
+		expect(channel.send).not.toHaveBeenCalled()
+		peer.close()
+		refresh.resolve(picture())
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(peer.pictureSize()).toBeUndefined()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('does not use capture settings for a one-shot or microphone-only session', async () => {
+		const { peer, connect, sender } = display(true)
+		await peer.start()
+		connect()
+		expect(peer.pictureSize()).toBeUndefined()
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(sender.getStats).not.toHaveBeenCalled()
+		peer.close()
+		const audio = setup()
+		await audio.peer.start()
+		expect(audio.peer.pictureSize()).toBeUndefined()
+		audio.peer.close()
+	})
+
+	it.each([
+		'missing settings',
+		'missing encoding',
+		'unknown activity',
+		'fractional count',
+		'downscaled',
+		'ambiguous',
+	])('keeps listening without coordinates for an initially %s sender', async (reason) => {
+		const { peer, connect, sender, encodings, selected, options } = display()
+		const report = picture()
+		if (reason === 'missing settings') Reflect.deleteProperty(selected, 'getSettings')
+		if (reason === 'missing encoding') encodings.length = 0
+		if (reason === 'unknown activity') Reflect.deleteProperty(encodings[0], 'active')
+		if (reason === 'fractional count') report.get('out')!.framesSent = 0.5
+		if (reason === 'downscaled') report.get('out')!.frameHeight = 457
+		if (reason === 'ambiguous') report.set('second', { ...report.get('out'), frameWidth: 800 })
+		sender.getStats.mockResolvedValueOnce(report)
+		await peer.start()
+		connect()
+		expect(peer.pictureSize()).toBeUndefined()
+		expect(options.failed).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+		peer.close()
+	})
+
+	it.each([
+		'new source',
+		'window surface',
+		'resized',
+		'scale',
+		'inactive',
+		'simulcast',
+		'direction',
+		'negotiation',
+		'muted video',
+		'ended video',
+		'muted mic',
+		'closed channel',
+		'disconnected',
+		'changed session',
+	])('checks the local binding synchronously after %s', async (reason) => {
+		const { peer, connect, sender, settings, video, selected, track, pc, channel, encodings } =
+			display()
+		await peer.start()
+		connect()
+		expect(peer.pictureSize()).toEqual(settings)
+		if (reason === 'new source') sender.track = { ...selected }
+		if (reason === 'window surface') Object.assign(settings, { displaySurface: 'window' })
+		if (reason === 'resized') settings.height++
+		if (reason === 'scale') encodings[0].scaleResolutionDownBy = 2
+		if (reason === 'inactive') encodings[0].active = false
+		if (reason === 'simulcast') encodings.push({ ...encodings[0] })
+		if (reason === 'direction') video.currentDirection = 'recvonly'
+		if (reason === 'negotiation') pc.signalingState = 'have-local-offer'
+		if (reason === 'muted video') selected.muted = true
+		if (reason === 'ended video') selected.readyState = 'ended'
+		if (reason === 'muted mic') track.muted = true
+		if (reason === 'closed channel') channel.readyState = 'closing'
+		if (reason === 'disconnected') pc.connectionState = 'disconnected'
+		if (reason === 'changed session') connect()
+		expect(peer.pictureSize()).toBeUndefined()
+		expect(sender.getStats).toHaveBeenCalledOnce()
+		expect(vi.getTimerCount()).toBe(0)
+		peer.close()
+	})
+
+	it('does not revive coordinates when inspect returns a downscaled sender to full size', async () => {
+		const { peer, connect, encodings } = display()
+		await peer.start()
+		connect()
+		expect(peer.pictureSize()).toBeDefined()
+		encodings[0].scaleResolutionDownBy = 2
+		peer.inspect({
+			sessionId: 'peer',
+			commandId: 'detail',
+			captureNtp: Date.now() + 2_208_988_800_000,
+		})
+		expect(encodings[0].scaleResolutionDownBy).toBe(1)
+		expect(peer.pictureSize()).toBeUndefined()
+		peer.close()
+	})
+
+	it.each([
+		'missing',
+		'inactive',
+		'downscaled',
+		'source changed',
+		'counter reset',
+		'rescaled',
+		'failed',
+		'stalled',
+	])('retires coordinates on a %s sender report, leaving speech alone', async (reason) => {
+		const { peer, connect, sender, settings, options } = display()
+		await peer.start()
+		connect()
+		expect(peer.pictureSize()).toEqual(settings)
+		if (reason === 'missing') sender.getStats.mockResolvedValueOnce(new Map())
+		if (reason === 'inactive') sender.getStats.mockResolvedValueOnce(picture({ active: false }))
+		if (reason === 'downscaled')
+			sender.getStats.mockResolvedValueOnce(picture({ frameWidth: 1280 }))
+		if (reason === 'source changed')
+			sender.getStats.mockResolvedValueOnce(picture({ mediaSourceId: 'new' }))
+		if (reason === 'counter reset')
+			sender.getStats.mockResolvedValueOnce(picture({ framesSent: 0 }))
+		if (reason === 'rescaled')
+			sender.getStats.mockResolvedValueOnce(picture({ qualityLimitationResolutionChanges: 1 }))
+		if (reason === 'failed') sender.getStats.mockRejectedValueOnce(new Error('private details'))
+		if (reason === 'stalled')
+			sender.getStats.mockReturnValueOnce(deferred<ReturnType<typeof picture>>().promise)
+		await vi.advanceTimersByTimeAsync(750)
+		expect(peer.pictureSize()).toBeUndefined()
+		expect(sender.getStats).toHaveBeenCalledTimes(2)
+		expect(options.failed).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+		peer.close()
+	})
+})
+
 describe('microphone readiness on a shared display', () => {
 	it('sends a real display before listening, accepting the first frame on a static desktop', async () => {
 		vi.useFakeTimers()

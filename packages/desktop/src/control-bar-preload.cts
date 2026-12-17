@@ -71,8 +71,12 @@ const panel: ControlBarApi = {
 				screenQuestionEvent: (data: unknown) =>
 					ipcRenderer.send('control-bar:screen-question-event', data),
 				onScreenQuestionEnded: (listener) => listen('control-bar:screen-question-ended', listener),
-				screenVoiceEvent: (data: unknown, turn?: number) =>
-					ipcRenderer.send('control-bar:screen-voice-event', data, turn),
+				screenVoiceEvent: (data, turn, size) =>
+					ipcRenderer.send(
+						'control-bar:screen-voice-event',
+						data,
+						...(size ? [turn, size] : turn === undefined ? [] : [turn]),
+					),
 				position: {
 					hitRegions: (regions) => ipcRenderer.send('control-bar:hit-regions', regions),
 					dragStart: () => ipcRenderer.send('control-bar:drag-start'),

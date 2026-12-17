@@ -3,6 +3,7 @@ import { panelActionWarning } from '@namzu/sdk'
 import type { ScreenInput, ScreenInspection } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import type { ControlMark } from './control-ink.js'
+import type { LivePictureSize } from './live-pointer-pair.js'
 import {
 	type DisplayPoint,
 	type LiveScreenPoint,
@@ -137,7 +138,7 @@ export class ScreenVoice {
 		this.host.refresh()
 		this.host.answered?.(id, !!this.view?.result)
 	}
-	receive(raw: unknown, microphoneTurn?: unknown) {
+	receive(raw: unknown, microphoneTurn?: unknown, size?: LivePictureSize) {
 		if (this.question && performance.now() >= this.question.deadline)
 			return this.fail('interrupted')
 		// Local media metadata is passed separately from the untrusted peer message.
@@ -148,7 +149,11 @@ export class ScreenVoice {
 				? microphoneTurn
 				: 0
 		if (this.question) this.consumeTurn()
-		this.events?.receive(raw)
+		const picture =
+			size && !this.question && (!this.host.direct || this.currentTurn > this.lastTurn)
+				? { size, turn: this.currentTurn }
+				: undefined
+		this.events?.receive(raw, picture)
 	}
 	private consumeTurn() {
 		if (this.currentTurn <= this.lastTurn) return false

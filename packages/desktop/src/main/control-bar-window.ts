@@ -366,10 +366,14 @@ export class ControlBar {
 			if (!query?.current()) return query?.finish()
 			query.events?.receive(event)
 		})
-		on('screen-voice-event', (p, raw, turn) => {
+		on('screen-voice-event', (p, raw, turn, size) => {
 			if (!p.shared?.signaled) return
 			if (!this.canShare(p) || !p.visible || !p.window.isVisible()) return this.interruptVoice()
-			p.shared.receive(raw, turn)
+			const picture =
+				size && !p.drafting && p.sharedTaskTarget?.current()
+					? p.display?.pictureSize(size)
+					: undefined
+			p.shared.receive(raw, turn, picture)
 		})
 		call('plan-voice-start', (p, sdp, confirmed, language) =>
 			this.connectPlan(

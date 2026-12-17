@@ -258,6 +258,7 @@ describe('screen and microphone on a private panel', () => {
 				selected: true,
 				clear: vi.fn(),
 				taskContext: vi.fn(() => '42:current'),
+				pictureSize: vi.fn((size: unknown) => size),
 				controlPoint: vi.fn(
 					(_at: { x: number; y: number }): { x: number; y: number } | undefined => ({
 						x: 1500,
@@ -274,8 +275,8 @@ describe('screen and microphone on a private panel', () => {
 		Object.assign(bar, { panel })
 		const call = (method: string, ...args: unknown[]) =>
 			handlers.get(`control-bar:${method}`)!(event, ...args)
-		const wire = (data: unknown, turn?: number) =>
-			listeners.get('control-bar:screen-voice-event')!(event, data, turn)
+		const wire = (data: unknown, turn?: number, size?: unknown) =>
+			listeners.get('control-bar:screen-voice-event')!(event, data, turn, size)
 		const start = async () => {
 			expect(await call('screen-voice-start', 'offer')).toEqual({ value: 'answer' })
 			wire(created)
@@ -343,6 +344,77 @@ describe('screen and microphone on a private panel', () => {
 		expect(await ask(screenQuestion)).toHaveProperty('problem')
 		expect(computerScreenVoice).toHaveBeenCalledOnce()
 		expect(send).not.toHaveBeenCalled()
+	})
+	it.each([
+		'valid',
+		'no audio',
+		'different turn',
+		'different display',
+		'typed',
+		'review',
+		'no local size',
+	])('binds a streamed pointer and name to one authorized intent (%s)', async (scenario) => {
+		const { start, wire, send, display, call } = setup(scenario !== 'review')
+		await start()
+		const size = { width: 2720, height: 900 }
+		const ntp = Date.now() + 2_208_988_800_000 - 100
+		const input = scenario === 'no audio' ? undefined : 7
+		let seq = 0
+		if (scenario === 'typed') {
+			const response = (await call('screen-voice-ask', 'Which one?')) as {
+				value: { eventId: string }
+			}
+			wire({
+				type: 'input.accepted',
+				client_event_id: response.value.eventId,
+				delivery: 'inference_transport',
+			})
+		}
+		function part(update: object, turn = input) {
+			wire(
+				{
+					type: 'computer.commands',
+					batch_seq: ++seq,
+					size,
+					updates: [{ input_video_capture_ntp_ms: ntp, ...update }],
+				},
+				turn,
+				scenario === 'no local size' ? undefined : size,
+			)
+		}
+		part({
+			op: 'ready',
+			command_id: 'location',
+			command: { type: 'computer.move', x: { absolute: 2140 }, y: { absolute: 610 } },
+		})
+		part({ op: 'ready', command_id: 'press', command: { type: 'computer.click', button: 'left' } })
+		expect(send).not.toHaveBeenCalled()
+		if (scenario === 'different display') display.taskContext.mockReturnValue('other')
+		const turn = scenario === 'different turn' ? 8 : input
+		part({ op: 'begin', command_type: 'computer.text', command_id: 'name' }, turn)
+		part(
+			{
+				op: 'ready',
+				command_id: 'name',
+				command: { type: 'computer.text', text: JSON.stringify({ kind: 'target', text: 'Vento' }) },
+			},
+			turn,
+		)
+		await vi.advanceTimersByTimeAsync(0)
+		if (scenario === 'valid') {
+			expect(display.controlPoint).toHaveBeenCalledWith({ x: 787, y: 678 })
+			expect(send).toHaveBeenCalledExactlyOnceWith(
+				'reserved',
+				'Click "Vento".',
+				expect.objectContaining({ x: 1500, y: 800, screenId: 'private' }),
+			)
+		} else {
+			expect(send).not.toHaveBeenCalled()
+			if (scenario === 'review')
+				expect(await call('state')).toMatchObject({
+					value: { approval: { detail: 'Click "Vento".' } },
+				})
+		}
 	})
 	it.each(['screen-question', 'screen-voice'])(
 		'keeps detail requests on the same selected display during %s',

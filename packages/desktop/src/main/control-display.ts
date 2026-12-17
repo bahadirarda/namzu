@@ -40,6 +40,41 @@ export class ControlDisplay {
 		return this.selection?.phase === 'selected'
 	}
 
+	/** A point in video pixels is useful only for an uncropped picture of the selected display. */
+	pictureSize(raw: unknown) {
+		if (
+			!raw ||
+			typeof raw !== 'object' ||
+			!('width' in raw) ||
+			!('height' in raw) ||
+			!this.selected ||
+			this.window.isDestroyed()
+		)
+			return
+		const { width, height } = raw
+		if (
+			typeof width !== 'number' ||
+			typeof height !== 'number' ||
+			!Number.isSafeInteger(width) ||
+			!Number.isSafeInteger(height) ||
+			width < 1 ||
+			height < 1 ||
+			Math.max(width, height) > 2720
+		)
+			return
+		const display = screen.getDisplayMatching(this.window.getBounds())
+		if (display.id !== this.id) return
+		const bounds = display.bounds
+		// The codec may round a dimension to even pixels. Never stretch a crop.
+		if (
+			!(bounds.width > 0 && bounds.height > 0) ||
+			Math.abs(width * bounds.height - height * bounds.width) >
+				2 * Math.max(bounds.width, bounds.height)
+		)
+			return
+		return { width, height }
+	}
+
 	/** The Mac helper reports all windows in primary-display backing pixels.
 	 * Translate the chosen display's global point origin before scaling. */
 	controlPoint(at: DisplayPoint): DisplayPoint | undefined {

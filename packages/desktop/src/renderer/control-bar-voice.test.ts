@@ -4,6 +4,7 @@ import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
+import * as turns from './control-bar-turns.js'
 import {
 	ControlBarVoiceController,
 	constrainScreenCapture,
@@ -538,21 +539,18 @@ describe('automatic display sharing', () => {
 		expect(track.stop).toHaveBeenCalledOnce()
 	})
 
-	it('uses the dedicated screen bridge and drops voice transcripts', async () => {
+	function screenBridge() {
 		const { getDisplayMedia, track } = displayCapture()
 		const microphone = { readyState: 'live', enabled: true, onended: null, stop: vi.fn() }
-		vi.stubGlobal('navigator', {
-			mediaDevices: {
-				getDisplayMedia,
-				getUserMedia: async () => ({
-					getAudioTracks: () => [microphone],
-					getTracks: () => [microphone],
-				}),
-			},
-		})
+		const getUserMedia = vi.fn(async () => ({
+			getAudioTracks: () => [microphone],
+			getTracks: () => [microphone],
+		}))
+		vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia, getUserMedia } })
 		const channel = {
 			readyState: 'open',
 			onmessage: null as ((event: { data: unknown }) => void) | null,
+			send: vi.fn(),
 			close: vi.fn(),
 		}
 		const pc = {
@@ -585,6 +583,12 @@ describe('automatic display sharing', () => {
 		vi.stubGlobal('RTCPeerConnection', function FakeConnection() {
 			return pc
 		})
+		const receive = (data: unknown) => channel.onmessage?.({ data: JSON.stringify(data) })
+		return { getDisplayMedia, getUserMedia, microphone, track, channel, pc, receive }
+	}
+
+	it('uses the dedicated screen bridge and drops voice transcripts', async () => {
+		const { channel, track, microphone } = screenBridge()
 		const { voice, callbacks, api } = setup(true)
 		await voice.toggle(true, 'tr', true)
 		expect(api.screenVoiceStart).toHaveBeenCalledExactlyOnceWith('screen offer')
@@ -599,6 +603,80 @@ describe('automatic display sharing', () => {
 		track.dispatchEvent(new Event('ended'))
 		expect(api.voiceCancel).toHaveBeenCalledOnce()
 		expect(microphone.stop).toHaveBeenCalledOnce()
+	})
+
+	it.each([false, true])(
+		'attaches only the local picture to live commands in order (microphone turn %s)',
+		async (fullAccess) => {
+			const { getDisplayMedia, getUserMedia, channel, receive, pc } = screenBridge()
+			const local = { width: 1632, height: 458 }
+			const size = vi
+				.spyOn(PlanVoicePeer.prototype, 'pictureSize')
+				.mockReturnValueOnce(local)
+				.mockReturnValue(undefined)
+			vi.spyOn(turns, 'prepareMicrophoneObserver').mockReturnValue(() => () => 7)
+			const { voice, callbacks, api } = setup(true)
+			Object.assign(callbacks, { fullAccess })
+			const command = {
+				type: 'computer.commands',
+				updates: [{ op: 'ready' }],
+				size: { width: 1, height: 2 },
+			}
+			const label = { type: 'computer.label.updated', label: 'test' }
+			pc.setRemoteDescription.mockImplementationOnce(async () => {
+				receive(command)
+			})
+			await voice.toggle(true, 'auto', true)
+			expect(size).not.toHaveBeenCalled()
+			receive(label)
+			receive(command)
+			receive(command)
+			const late = channel.onmessage
+			voice.cancel()
+			late?.({ data: JSON.stringify(command) })
+			expect(size).toHaveBeenCalledTimes(2)
+			expect(api.screenVoiceEvent.mock.calls).toEqual([
+				[command],
+				fullAccess ? [label, 7] : [label],
+				[command, fullAccess ? 7 : undefined, local],
+				fullAccess ? [command, 7] : [command],
+			])
+			expect(getDisplayMedia).toHaveBeenCalledOnce()
+			expect(getUserMedia).toHaveBeenCalledOnce()
+			expect(channel.send).not.toHaveBeenCalled()
+		},
+	)
+
+	it('omits picture metadata throughout a typed ask on the shared peer', async () => {
+		vi.stubGlobal('document', { hidden: false })
+		const { getDisplayMedia, getUserMedia, channel, receive } = screenBridge()
+		const local = { width: 1632, height: 458 }
+		const size = vi.spyOn(PlanVoicePeer.prototype, 'pictureSize').mockReturnValue(local)
+		const { voice, api } = setup(true)
+		await voice.toggle(true, 'auto', true)
+		const session = { type: 'session.created', session: { id: 'peer' } }
+		const command = { type: 'computer.commands', updates: [{ op: 'ready' }] }
+		receive(session)
+		const sent = deferred<void>()
+		channel.send.mockImplementationOnce(() => sent.resolve())
+		const pending = voice.ask('Ekranda ne var?')
+		receive(command)
+		await sent.promise
+		receive(command)
+		expect(size).not.toHaveBeenCalled()
+		api.onScreenVoiceAnswer.mock.calls[0]?.[0]({ eventId: 'typed', answered: true })
+		expect(await pending).toBe(true)
+		receive(command)
+		expect(api.screenVoiceEvent.mock.calls).toEqual([
+			[session],
+			[command],
+			[command],
+			[command, undefined, local],
+		])
+		expect(channel.send).toHaveBeenCalledOnce()
+		expect(getDisplayMedia).toHaveBeenCalledOnce()
+		expect(getUserMedia).toHaveBeenCalledOnce()
+		voice.cancel()
 	})
 
 	it('never requests a display during local dictation or ordinary subscription voice', async () => {

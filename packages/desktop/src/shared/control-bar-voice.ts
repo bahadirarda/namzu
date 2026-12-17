@@ -22,7 +22,12 @@ export interface ControlBarVoiceApi {
 	onScreenVoiceAnswer?(
 		listener: (result: { eventId: string; answered: boolean }) => void,
 	): () => void
-	screenVoiceEvent?(data: unknown, microphoneTurn?: number): void
+	/** Optional locally measured picture dimensions, separate from the remote event. */
+	screenVoiceEvent?(
+		data: unknown,
+		microphoneTurn?: number,
+		size?: { width: number; height: number },
+	): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>
 	screenQuestionEvent?(data: unknown): void
