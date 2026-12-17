@@ -38,6 +38,7 @@ import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
+import { ScreenVoice } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
@@ -45,7 +46,12 @@ interface ControlOptions {
 	page: string
 	operator: Pick<
 		Operator,
-		'newComputerSession' | 'closeComputerSession' | 'cancel' | 'send' | 'answerQuestion'
+		| 'newComputerSession'
+		| 'closeComputerSession'
+		| 'cancel'
+		| 'send'
+		| 'answerQuestion'
+		| 'computerScreenVoice'
 	>
 	pill: WorkingPill
 	helper?: MacHelperSetup
@@ -55,6 +61,19 @@ interface ControlOptions {
 	continuous(): boolean
 	fullAccess?(): boolean
 	notch(): boolean
+}
+
+/** Electron 44 on macOS reports the system display picker as a media
+ * request with an explicitly empty device list. Camera requests contain video.
+ * This only opens the chooser. The native selection still controls the source. */
+export function isScreenPickerRequest(permission: string, details: object) {
+	return (
+		permission === 'display-capture' ||
+		(permission === 'media' &&
+			'mediaTypes' in details &&
+			Array.isArray(details.mediaTypes) &&
+			details.mediaTypes.length === 0)
+	)
 }
 
 /** Keep coordinates in the detailed activity trail, outside the compact title. */
@@ -107,6 +126,7 @@ interface Panel {
 	window: BrowserWindow
 	session: ControlSession
 	voice: ControlBarVoice
+	shared?: ScreenVoice
 	plan?: {
 		server: PlanVoiceServer
 		input: PlanVoiceInput
@@ -161,12 +181,14 @@ export class ControlBar {
 				dictation === undefined &&
 				typeof text === 'string' &&
 				(isControlStop(text) || isControlCorrection(text)) &&
-				p.session.state.running
+				(p.session.state.running || p.plan?.replies.view?.running || p.shared?.view?.running)
 			) {
 				p.dictation.clear()
-				p.session.stop()
+				this.stop()
 				return
 			}
+			if (p.shared?.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			if (dictation === undefined) p.shared?.skip()
 			if (p.plan?.replies.view?.running) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (dictation !== undefined) {
 				if (
@@ -229,7 +251,37 @@ export class ControlBar {
 			}
 			return p.session.send(text)
 		})
-		call('answer', (p, id, choice) => p.session.answer(id, choice))
+		call('answer', (p, id, choice) => {
+			if (typeof id !== 'string' || !id.startsWith('voice-proposal:'))
+				return p.session.answer(id, choice)
+			const replies = p.shared
+			if (
+				!p.visible ||
+				!p.window.isVisible() ||
+				!replies?.signaled ||
+				!this.canShare(p) ||
+				replies.view?.approval?.id !== id ||
+				p.session.state.running ||
+				p.session.state.approval ||
+				(choice !== 'allow' && choice !== 'deny')
+			) {
+				throw new ExpectedHostAnswer('This request is no longer available.')
+			}
+			const task = replies.takeProposal(id, choice === 'allow')
+			if (task) {
+				// The user selected this exact proposal. Tool review still applies.
+				this.clearPresentation(p)
+				this.ink.clear()
+				return p.session.send(task)
+			}
+			return
+		})
+		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
+		on('screen-voice-event', (p, raw) => {
+			if (!p.shared?.signaled) return
+			if (!this.canShare(p) || !p.visible || !p.window.isVisible()) return this.interruptVoice()
+			p.shared.receive(raw)
+		})
 		call('plan-voice-start', (p, sdp, confirmed, language) =>
 			this.connectPlan(
 				p,
@@ -241,7 +293,7 @@ export class ControlBar {
 			),
 		)
 		call('voice-start', (p, continuous) => {
-			if (p.plan) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			if (p.plan || p.shared) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (
 				!p.window.isVisible() ||
 				(p.session.state.running && (!options.continuous() || continuous !== true)) ||
@@ -270,7 +322,7 @@ export class ControlBar {
 		on('draft-presence', (p, present) => {
 			if (!p.visible || !p.window.isVisible() || typeof present !== 'boolean') return
 			if (present) p.session.prepare()
-			else if (!p.voice.active && !p.plan) p.session.discardPreparation()
+			else if (!p.voice.active && !p.plan && !p.shared) p.session.discardPreparation()
 		})
 		on('close', () => this.close())
 		on('stop', () => this.stop())
@@ -300,7 +352,9 @@ export class ControlBar {
 		p.session.discardPreparation()
 		const plan = p.plan
 		p.plan = undefined
-		const hadReply = !!plan?.replies.view
+		const hadReply = !!plan?.replies.view || !!p.shared?.view
+		p.shared?.close()
+		p.shared = undefined
 		plan?.replies.close()
 		plan?.server.close()
 		if (hadReply) this.showState(p, p.session.state)
@@ -344,10 +398,56 @@ export class ControlBar {
 		p.window.webContents.send('control-bar:voice-transcript', { text, dictation })
 	}
 
+	private canShare(p: Panel) {
+		return (
+			process.platform === 'darwin' &&
+			Number.parseInt(process.getSystemVersion?.() ?? '0', 10) >= 15 &&
+			this.options.continuous() &&
+			this.options.computerAllowed?.(p.projectId) === true
+		)
+	}
+	private async connectScreen(p: Panel, sdp: unknown) {
+		const visible = () =>
+			this.panel === p &&
+			p.visible &&
+			!p.window.isDestroyed() &&
+			p.window.isVisible() &&
+			this.canShare(p)
+		if (!visible() || typeof sdp !== 'string' || sdp.length > 65536)
+			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
+		if (p.voice.active || p.plan || p.shared || p.session.state.running || p.session.state.approval)
+			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+		p.dictation.clear()
+		this.clearPresentation(p)
+		const shared: ScreenVoice = new ScreenVoice({
+			available: (): boolean =>
+				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
+			refresh: () => this.showState(p, p.session.state),
+			completed: (text) => p.session.answers.add(text),
+			failed: () => {
+				if (p.shared !== shared) return
+				this.cancelVoice(p)
+				if (!p.window.isDestroyed())
+					p.window.webContents.send('control-bar:voice-failed', BAR_VOICE_MESSAGES.planTransport)
+			},
+		})
+		p.shared = shared
+		try {
+			const id = await p.session.preparedId()
+			if (!id || !visible() || p.shared !== shared) throw new Error()
+			const answer = await this.options.operator.computerScreenVoice(id, sdp)
+			if (!answer || !visible() || p.shared !== shared || p.session.state.running) throw new Error()
+			shared.attach(answer.id)
+			return answer.sdp
+		} catch {
+			if (p.shared === shared) this.cancelVoice(p)
+			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
+		}
+	}
 	/** Remote voice is explicitly chosen for this bar. It does not read the local speech model. */
 	private async connectPlan(p: Panel, sdp: unknown, confirmed: unknown, language: string) {
 		if (!p.window.isFocused()) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.focus)
-		if (p.voice.active || p.plan) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+		if (p.voice.active || p.plan || p.shared) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 		if (
 			confirmed !== true ||
 			typeof sdp !== 'string' ||
@@ -434,13 +534,14 @@ export class ControlBar {
 	}
 
 	private snapshot(p: Panel, session: ControlBarState): ControlBarState {
-		const state = p.plan?.replies.view ?? session
+		const state = p.shared?.view ?? p.plan?.replies.view ?? session
 		const docked = p.position.docked
 		const status = state.running ? p.status : undefined
 		return {
 			...state,
 			...(p.reply ? { result: undefined } : {}),
 			continuous: this.options.continuous(),
+			shareScreenAvailable: this.canShare(p),
 			fullAccess: this.options.fullAccess?.() === true,
 			docked,
 			...(p.position.notch ? { notch: p.position.notch } : {}),
@@ -507,7 +608,11 @@ export class ControlBar {
 	preferencesChanged() {
 		const p = this.panel
 		if (!p || p.window.isDestroyed()) return
-		if (!this.options.continuous() && (p.voice.continuous || p.plan)) this.interruptVoice()
+		if (
+			(p.shared && !this.canShare(p)) ||
+			(!this.options.continuous() && (p.voice.continuous || p.plan))
+		)
+			this.interruptVoice()
 		p.position.place(p.window.getBounds().height)
 		this.showState(p, p.session.state)
 	}
@@ -651,14 +756,39 @@ export class ControlBar {
 				this.panel === panel &&
 				panel.visible &&
 				win.isVisible() &&
-				((voice.active && accepted()) || (!!panel.plan?.connected && this.options.continuous())),
+				((voice.active && accepted()) ||
+					(!!panel.plan?.connected && this.options.continuous()) ||
+					(!!panel.shared?.signaled && this.canShare(panel))),
 		}
+		// Only the native picker may grant an individual selection. No fallback to the first display.
+		if (process.platform === 'darwin')
+			partition.setDisplayMediaRequestHandler((_request, deny) => deny({}), {
+				useSystemPicker: true,
+			})
+		const allowPicker = (wc: unknown, details: { isMainFrame?: boolean; requestingUrl?: string }) =>
+			this.panel === panel &&
+			media.isOwnWindow(wc) &&
+			panel.visible &&
+			win.isVisible() &&
+			win.isFocused() &&
+			this.canShare(panel) &&
+			!voice.active &&
+			!panel.plan &&
+			!panel.shared &&
+			!panel.session.state.running &&
+			details.isMainFrame === true &&
+			details.requestingUrl === this.url
 		partition.setPermissionRequestHandler((wc, permission, reply, details) =>
-			reply(permission === 'media' && decideMediaRequest(media, wc, permission, details)),
+			reply(
+				isScreenPickerRequest(permission, details)
+					? allowPicker(wc, details)
+					: permission === 'media' && decideMediaRequest(media, wc, permission, details),
+			),
 		)
-		partition.setPermissionCheckHandler(
-			(wc, permission, _origin, details) =>
-				permission === 'media' && decideMediaCheck(media, wc, permission, details),
+		partition.setPermissionCheckHandler((wc, permission, _origin, details) =>
+			permission === 'display-capture'
+				? allowPicker(wc, details)
+				: permission === 'media' && decideMediaCheck(media, wc, permission, details),
 		)
 		const ownerClosed = () => {
 			if (this.panel === panel) this.close()
@@ -715,13 +845,18 @@ export class ControlBar {
 		if (!p || (id !== undefined && id !== p.session.id)) return false
 		this.clearPresentation(p)
 		this.ink.clear()
+		p.shared?.skip()
+		if (p.plan?.replies.view?.running) {
+			p.plan.replies.skip()
+			this.showState(p, p.session.state)
+		}
 		p.session.stop()
 		return true
 	}
 
 	interruptVoice(localOnly = false) {
 		const p = this.panel
-		if (!p || (localOnly && p.plan)) return
+		if (!p || (localOnly && (p.plan || p.shared))) return
 		this.cancelVoice(p)
 		if (!p.window.isDestroyed())
 			p.window.webContents.send('control-bar:voice-failed', 'Voice input stopped.')

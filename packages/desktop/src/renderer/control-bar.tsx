@@ -207,12 +207,21 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		(busy || queue.open || !!queue.tasks.length || !!queue.draft)
 	const queueVisible = queueAvailable && queue.open
 	const liveChoice = continuous && !!api.planVoiceStart
+	const shareScreenAvailable =
+		liveChoice &&
+		state?.shareScreenAvailable === true &&
+		!!api.screenVoiceStart &&
+		!!api.screenVoiceEvent
 	const startVoice = (mode: 'plan' | 'local') => {
+		const withScreen = mode === 'plan' && shareScreenAvailable
 		setIssue(undefined)
 		setSource(mode)
 		setChooseVoice(false)
-		void voice.toggle(mode === 'plan', 'auto')
+		void voice.toggle(mode === 'plan', 'auto', withScreen)
 	}
+	useEffect(() => {
+		if (voice.sharingScreen && !shareScreenAvailable) voice.cancel()
+	}, [shareScreenAvailable, voice.sharingScreen, voice.cancel])
 	useEffect(() => {
 		if (!continuous) {
 			setChooseVoice(false)
@@ -285,13 +294,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				: continuous && voice.phase === 'listening'
 					? 'Listening'
 					: voiceStatus[voice.phase]
-	const mic = continuous
-		? dictating
-			? 'Mute microphone'
-			: busy
-				? 'Unmute microphone'
-				: 'Start listening. Send after a pause.'
-		: voiceLabels[voice.phase]
+	const mic = voice.sharingScreen
+		? 'Mute microphone and stop screen sharing'
+		: continuous
+			? dictating
+				? 'Mute microphone'
+				: busy
+					? 'Unmute microphone'
+					: 'Start listening. Send after a pause.'
+			: voiceLabels[voice.phase]
 	const microphone = (
 		<button
 			type="button"
@@ -300,7 +311,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			title={mic}
 			className="control-action control-mic"
 			data-active={dictating}
-			disabled={!state || sending}
+			disabled={!state || (sending && !voice.sharingScreen)}
 			onClick={() => {
 				setIssue(undefined)
 				if (dictating) {
@@ -442,7 +453,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</span>
 					)}
 					{queueAvailable && <QueueToggle {...tasks} />}
-					{busy && continuous && microphone}
+					{((busy && continuous) || (!busy && voice.sharingScreen && canSend)) && microphone}
 					{busy ? (
 						<button
 							type="button"
@@ -471,14 +482,18 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				</div>
 			</div>
 			<div className="control-notes" aria-live="polite">
+				{voice.sharingScreen && (
+					<p className="control-screen-sharing">Sharing screen and microphone with ChatGPT</p>
+				)}
 				{chooseVoice && (
 					<section className="control-note" aria-label="Voice input source">
 						<h2>Choose voice input</h2>
 						<p>
-							Subscription sends audio to ChatGPT Realtime through Codex and can answer questions
-							directly. On this device uses a downloaded speech model. After a pause, Namzu can act
-							on a request or send it to the selected task model.
+							{shareScreenAvailable
+								? 'Subscription shares your selected window or display and microphone live with ChatGPT. Mute stops both.'
+								: 'Subscription sends microphone audio to ChatGPT.'}
 						</p>
+						<p>On this device uses a downloaded speech model. Tasks use your selected model.</p>
 						<div className="control-choices">
 							<button type="button" onClick={() => setChooseVoice(false)}>
 								Cancel

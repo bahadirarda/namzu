@@ -110,6 +110,7 @@ it('marks only active work for the status shimmer', () => {
 	).not.toContain('data-working="true"')
 	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
 		phase: 'listening',
+		sharingScreen: false,
 		toggle: vi.fn(),
 		cancel: vi.fn(),
 	})
@@ -198,6 +199,30 @@ it('offers mute alongside stop during continuous tasks and does not open the mic
 	expect(api.planVoiceStart).not.toHaveBeenCalled()
 })
 
+it('shows the active screen share and lets the user stop it alongside a busy task', () => {
+	vi.spyOn(voice, 'useControlBarVoice').mockReturnValue({
+		phase: 'listening',
+		sharingScreen: true,
+		toggle: vi.fn(),
+		cancel: vi.fn(),
+	})
+	try {
+		const api = {
+			...bridge(),
+			planVoiceStart: vi.fn(),
+			screenVoiceStart: vi.fn(),
+			screenVoiceEvent: vi.fn(),
+		}
+		const html = render({ running: true, continuous: true, shareScreenAvailable: true }, api)
+		expect(html).toContain('Sharing screen and microphone with ChatGPT')
+		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
+		expect(html).toContain('aria-label="Stop task"')
+		expect(api.screenVoiceStart).not.toHaveBeenCalled()
+	} finally {
+		vi.restoreAllMocks()
+	}
+})
+
 describe('private dictation', () => {
 	afterEach(() => {
 		vi.restoreAllMocks()
@@ -206,7 +231,12 @@ describe('private dictation', () => {
 
 	function spoken(state: ControlBarState, token?: number, hidden = false, api = bridge()) {
 		vi.stubGlobal('document', { hidden })
-		const listening = { phase: 'listening', toggle: vi.fn(), cancel: vi.fn() } as const
+		const listening = {
+			phase: 'listening',
+			sharingScreen: false,
+			toggle: vi.fn(),
+			cancel: vi.fn(),
+		} as const
 		vi.spyOn(voice, 'useControlBarVoice')
 			.mockReturnValue(listening)
 			.mockImplementationOnce((_bridge, callbacks) => {
@@ -237,7 +267,12 @@ describe('private dictation', () => {
 	it('keeps an interrupted correction as an editable draft without sending it', () => {
 		vi.stubGlobal('document', { hidden: false })
 		const api = bridge()
-		const listening = { phase: 'listening', toggle: vi.fn(), cancel: vi.fn() } as const
+		const listening = {
+			phase: 'listening',
+			sharingScreen: false,
+			toggle: vi.fn(),
+			cancel: vi.fn(),
+		} as const
 		vi.spyOn(voice, 'useControlBarVoice')
 			.mockReturnValue(listening)
 			.mockImplementationOnce((_bridge, callbacks) => {

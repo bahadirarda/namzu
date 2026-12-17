@@ -4,13 +4,19 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi } from '../shared/control-bar.js'
-import { ControlBar, DictationGate, activityTitle } from './control-bar-window.js'
+import {
+	ControlBar,
+	DictationGate,
+	activityTitle,
+	isScreenPickerRequest,
+} from './control-bar-window.js'
 import { ControlSession } from './control-session.js'
 import { PlanVoiceReplies } from './plan-voice-replies.js'
 
 const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>())
+const listeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => void>())
 vi.mock('electron', () => ({
-	ipcMain: { handle: handlers.set.bind(handlers), on: vi.fn() },
+	ipcMain: { handle: handlers.set.bind(handlers), on: listeners.set.bind(listeners) },
 	screen: { removeListener: vi.fn() },
 }))
 
@@ -18,6 +24,8 @@ afterEach(() => {
 	vi.useRealTimers()
 	vi.clearAllMocks()
 	handlers.clear()
+	listeners.clear()
+	vi.unstubAllGlobals()
 })
 
 it('resolves a typed or authenticated spoken search locally even when the term is a device instruction', async () => {
@@ -184,4 +192,127 @@ describe('one-shot voice offers', () => {
 		expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('control-bar:send', 'typed', undefined)
 		off?.()
 	})
+})
+
+describe('screen and microphone on a private panel', () => {
+	function setup() {
+		vi.useFakeTimers()
+		vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
+		const frame = { url: 'file:///app/control-bar.html' }
+		const sender = { mainFrame: frame, send: vi.fn() }
+		const event = { sender, senderFrame: frame }
+		let allowed = true
+		const computerScreenVoice = vi.fn(async () => ({ id: 'private', sdp: 'answer' }))
+		const send = vi.fn()
+		const bar = new ControlBar({
+			page: 'file:///app/index.html',
+			continuous: () => true,
+			computerAllowed: () => allowed,
+			operator: { computerScreenVoice },
+		} as unknown as ConstructorParameters<typeof ControlBar>[0])
+		const session = new ControlSession({
+			create: async () => ({ id: 'reserved' }),
+			send,
+			cancel: vi.fn(),
+			release: vi.fn(),
+			paint: vi.fn(),
+			approval: vi.fn(),
+			provider: vi.fn(),
+			answer: vi.fn(),
+		})
+		const panel = {
+			window: { isDestroyed: () => false, isVisible: () => true, webContents: sender },
+			voice: { active: false, noteTask: vi.fn(), cancel: vi.fn() },
+			session,
+			dictation: new DictationGate(),
+			position: { docked: false },
+			visible: true,
+			ready: true,
+		}
+		Object.assign(bar, { panel })
+		const call = (method: string, ...args: unknown[]) =>
+			handlers.get('control-bar:' + method)!(event, ...args)
+		const wire = (data: unknown) => listeners.get('control-bar:screen-voice-event')!(event, data)
+		const start = async () => {
+			expect(await call('screen-voice-start', 'offer')).toEqual({ value: 'answer' })
+			wire({ type: 'session.created', session: { id: 'private' } })
+		}
+		const task = () =>
+			wire({
+				type: 'computer.commands',
+				batch_seq: 1,
+				updates: [
+					{ op: 'begin', command_id: 'c', command_type: 'computer.text' },
+					{
+						op: 'ready',
+						command_id: 'c',
+						command: {
+							type: 'computer.text',
+							text: JSON.stringify({ kind: 'task', text: 'Open Calculator.' }),
+						},
+					},
+				],
+			})
+		const revoke = () => {
+			allowed = false
+			bar.interruptVoice()
+		}
+		return { event, call, wire, start, task, revoke, send, computerScreenVoice, bar }
+	}
+	it('keeps the server id private and only runs a reviewed task once', async () => {
+		const { start, call, task, send, computerScreenVoice } = setup()
+		await start()
+		expect(computerScreenVoice).toHaveBeenCalledExactlyOnceWith('reserved', 'offer')
+		task()
+		expect(send).not.toHaveBeenCalled()
+		const state = (await call('state')) as { value: { approval: { id: string } } }
+		const id = state.value.approval.id
+		expect(id).toMatch(/^voice-proposal:/)
+		await expect(call('answer', id, 'once')).resolves.toHaveProperty('problem')
+		await call('answer', id, 'allow')
+		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Open Calculator.')
+		await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
+		expect(send).toHaveBeenCalledOnce()
+	})
+	it.each(['stop', 'cancel', 'revoke', 'deny'])(
+		'invalidates an old Run button on %s',
+		async (reason) => {
+			const { start, call, task, send, revoke, bar } = setup()
+			await start()
+			task()
+			const state = (await call('state')) as { value: { approval: { id: string } } }
+			const id = state.value.approval.id
+			if (reason === 'stop') bar.stop()
+			if (reason === 'cancel') await call('voice-cancel')
+			if (reason === 'revoke') revoke()
+			if (reason === 'deny') await call('answer', id, 'deny')
+			await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
+	it('checks the active panel and project before signaling', async () => {
+		const { event, call, revoke, computerScreenVoice } = setup()
+		const start = handlers.get('control-bar:screen-voice-start')!
+		await expect(
+			start({ ...event, senderFrame: { ...event.senderFrame } }, 'offer'),
+		).resolves.toHaveProperty('problem')
+		revoke()
+		await expect(call('screen-voice-start', 'offer')).resolves.toHaveProperty('problem')
+		expect(computerScreenVoice).not.toHaveBeenCalled()
+	})
+})
+
+it('recognizes the macOS picker without granting camera or microphone requests', () => {
+	expect(isScreenPickerRequest('media', { mediaTypes: [] })).toBe(true)
+	expect(isScreenPickerRequest('display-capture', {})).toBe(true)
+	for (const details of [
+		{},
+		{ mediaTypes: undefined },
+		{ mediaTypes: ['audio'] },
+		{ mediaTypes: ['video'] },
+		{ mediaTypes: ['video', 'audio'] },
+	]) {
+		expect(isScreenPickerRequest('media', details)).toBe(false)
+	}
+	expect(isScreenPickerRequest('notifications', { mediaTypes: [] })).toBe(false)
 })

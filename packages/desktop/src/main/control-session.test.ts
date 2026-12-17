@@ -231,6 +231,75 @@ describe('floating computer task', () => {
 		task.close()
 		expect(host.release).toHaveBeenCalledExactlyOnceWith('own')
 	})
+	it('borrows a single private reservation without consuming it or sending a task', async () => {
+		const { task, host } = fixture()
+		const first = task.preparedId()
+		const second = task.preparedId()
+		expect(host.create).toHaveBeenCalledOnce()
+		await expect(first).resolves.toBe('own')
+		await expect(second).resolves.toBe('own')
+		expect(task.id).toBeUndefined()
+		expect(task.state).toEqual({ running: false })
+		expect(host.send).not.toHaveBeenCalled()
+		await task.send('Open TextEdit')
+		expect(host.create).toHaveBeenCalledOnce()
+		expect(host.send).toHaveBeenCalledExactlyOnceWith('own', 'Open TextEdit')
+		await expect(task.preparedId()).resolves.toBeUndefined()
+		task.observe(done)
+		await expect(task.preparedId()).resolves.toBe('own')
+		task.close()
+		expect(host.release).toHaveBeenCalledExactlyOnceWith('own')
+	})
+
+	it('does not lend an old reservation after it has been replaced', async () => {
+		const { task, host } = fixture()
+		let resolve!: (value: { id: string }) => void
+		host.create.mockImplementationOnce(
+			() =>
+				new Promise((finish) => {
+					resolve = finish
+				}),
+		)
+		const old = task.preparedId()
+		task.discardPreparation()
+		const next = task.preparedId()
+		resolve({ id: 'stale' })
+		await expect(old).resolves.toBeUndefined()
+		await expect(next).resolves.toBe('own')
+		expect(host.release).toHaveBeenCalledExactlyOnceWith('stale')
+		expect(host.send).not.toHaveBeenCalled()
+		task.close()
+		await Promise.resolve()
+		expect(host.release.mock.calls).toEqual([['stale'], ['own']])
+	})
+
+	it.each(['send', 'close'] as const)(
+		'does not lend a reservation after %s wins the race',
+		async (method) => {
+			const { task, host } = fixture()
+			let resolve!: (value: { id: string }) => void
+			host.create.mockImplementationOnce(
+				() =>
+					new Promise((finish) => {
+						resolve = finish
+					}),
+			)
+			const prepared = task.preparedId()
+			let sending: Promise<void> | undefined
+			if (method === 'send') sending = task.send('Open TextEdit')
+			else task.close()
+			resolve({ id: 'in-flight' })
+			await expect(prepared).resolves.toBeUndefined()
+			await sending
+			expect(host.create).toHaveBeenCalledOnce()
+			if (method === 'send') {
+				expect(host.send).toHaveBeenCalledExactlyOnceWith('in-flight', 'Open TextEdit')
+				task.close()
+			} else expect(host.send).not.toHaveBeenCalled()
+			expect(host.release).toHaveBeenCalledExactlyOnceWith('in-flight')
+		},
+	)
+
 	it('overlaps voice and session setup without acting on a partial transcript', async () => {
 		const { task, host } = fixture()
 		task.prepare()

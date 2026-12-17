@@ -22,6 +22,7 @@ export interface ControlBarState {
 	/** The permission mode currently in effect for this panel. */
 	fullAccess?: boolean
 	continuous?: boolean
+	shareScreenAvailable?: boolean
 	docked?: boolean
 	/** Physical gap in the camera strip, in logical screen points. */
 	notch?: { width: number; height: number }

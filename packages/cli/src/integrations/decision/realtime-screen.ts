@@ -10,7 +10,7 @@ export type ScreenTaskExchange = (
 
 const ENDPOINT = 'https://chatgpt.com/realtime/sd'
 const MAX_ANSWER_BYTES = 128 * 1024
-const NEGOTIATION_MS = 2000
+const NEGOTIATION_MS = 3000
 
 function record(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -48,9 +48,11 @@ async function readAnswer(response: Response) {
 	if (
 		typeof id !== 'string' ||
 		!id.trim() ||
+		id.length > 256 ||
 		type !== 'webrtc' ||
 		typeof sdp !== 'string' ||
-		!sdp.trim()
+		!sdp.trim() ||
+		sdp.length > MAX_ANSWER_BYTES
 	)
 		invalid()
 	return { id, sdp }
@@ -67,8 +69,62 @@ function classification(text: string): string {
 	return JSON.stringify({ answers: { q1: { answer, confidence } } })
 }
 
-/** Experimental, data-only session. A successful offer alone does not establish support.
- * The service must return a matching session and a complete answer to the sizing question. */
+/** Signaling only. The local peer owns all media and the credential stays here. */
+export async function signalScreenSession(
+	credential: SubscriptionCredential,
+	sdp: string,
+	signal: AbortSignal,
+	context: string,
+	brief?: string,
+) {
+	signal.throwIfAborted()
+	if (credential.baseURL || !sdp.trim() || sdp.length > MAX_ANSWER_BYTES) invalid()
+	const session = {
+		type: 'skydive',
+		computer: {
+			platform:
+				process.platform === 'darwin'
+					? 'macos'
+					: process.platform === 'win32'
+						? 'windows'
+						: 'linux',
+			keyboard: { keys: [], symbolic_hotkeys: [] },
+			drawing: { supported: [] },
+			previews: [],
+			timing: { sleep_mode: 'relative', client_monotonic: true, client_action_freshness: true },
+			command_extensions: [],
+		},
+		context,
+		input:
+			brief === undefined
+				? []
+				: [
+						{
+							type: 'message',
+							role: 'user',
+							content: [{ type: 'input_text', text: brief }],
+						},
+					],
+	}
+
+	const response = await fetch(ENDPOINT, {
+		method: 'POST',
+		redirect: 'error',
+		signal,
+		headers: {
+			'Content-Type': 'application/json',
+			Authorization: `Bearer ${credential.accessToken}`,
+			'ChatGPT-Account-ID': credential.accountId,
+		},
+		body: JSON.stringify({
+			session,
+			transport: { type: 'webrtc', dcid: 0, sdp },
+		}),
+	})
+	return readAnswer(response)
+}
+
+/** This isolated classifier has only synthetic media and never executes commands. */
 export const classifyScreenTask: ScreenTaskExchange = async (credential, request, spend) => {
 	const timer = new AbortController()
 	const deadline = setTimeout(() => timer.abort(), NEGOTIATION_MS)
@@ -80,47 +136,15 @@ export const classifyScreenTask: ScreenTaskExchange = async (credential, request
 			signal,
 			async signalOffer(sdp) {
 				signal.throwIfAborted()
-				if (!sdp.trim() || sdp.length > MAX_ANSWER_BYTES) invalid()
-				const session = {
-					type: 'skydive',
-					computer: {
-						platform:
-							process.platform === 'darwin'
-								? 'macos'
-								: process.platform === 'win32'
-									? 'windows'
-									: 'linux',
-						keyboard: { keys: [], symbolic_hotkeys: [] },
-						drawing: { supported: false },
-						previews: false,
-						timing: { sleep_mode: 'relative' },
-						command_extensions: [],
-					},
-					context: `${request.system} This is a classification only. Return the JSON as one text command. No screen or tools are available.`,
-					input: [
-						{
-							type: 'message',
-							role: 'user',
-							content: [{ type: 'input_text', text: request.user }],
-						},
-					],
-				}
+				if (credential.baseURL || !sdp.trim() || sdp.length > MAX_ANSWER_BYTES) invalid()
 				spend()
-				const response = await fetch(ENDPOINT, {
-					method: 'POST',
-					redirect: 'error',
+				const answer = await signalScreenSession(
+					credential,
+					sdp,
 					signal,
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${credential.accessToken}`,
-						'ChatGPT-Account-ID': credential.accountId,
-					},
-					body: JSON.stringify({
-						session,
-						transport: { type: 'webrtc', dcid: 0, sdp },
-					}),
-				})
-				const answer = await readAnswer(response)
+					`${request.system} This is a classification only. Return the JSON as one text command. No screen or tools are available.`,
+					request.user,
+				)
 				expected = answer.id
 				return answer.sdp
 			},
@@ -145,7 +169,7 @@ export const classifyScreenTask: ScreenTaskExchange = async (credential, request
 					if (
 						update.op !== 'ready' ||
 						!record(command) ||
-						command.type !== 'text' ||
+						command.type !== 'computer.text' ||
 						typeof command.text !== 'string' ||
 						answer !== undefined
 					)

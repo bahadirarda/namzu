@@ -52,6 +52,9 @@ const panel: ControlBarApi = {
 	onVoiceFailed: (listener) => listen('control-bar:voice-failed', listener),
 	...(process.platform === 'darwin'
 		? {
+				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
+				screenVoiceEvent: (data: unknown) =>
+					ipcRenderer.send('control-bar:screen-voice-event', data),
 				position: {
 					hitRegions: (regions) => ipcRenderer.send('control-bar:hit-regions', regions),
 					dragStart: () => ipcRenderer.send('control-bar:drag-start'),

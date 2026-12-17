@@ -11,7 +11,19 @@ function deferred<T>() {
 }
 
 /** No network, audio devices or live WebRTC stack. */
-function setup() {
+const screenTrack = () => ({
+	kind: 'video',
+	contentHint: '',
+	readyState: 'live',
+	stop: vi.fn(),
+	onended: null as (() => void) | null,
+})
+
+function screenWith(...tracks: ReturnType<typeof screenTrack>[]): MediaStream {
+	return { getTracks: () => tracks } as unknown as MediaStream
+}
+
+function setup(screen?: MediaStream) {
 	const channel = {
 		readyState: 'connecting',
 		binaryType: 'blob',
@@ -26,6 +38,10 @@ function setup() {
 	const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
 	const mic = vi.fn(async () => stream)
 	const sender = { replaceTrack: vi.fn(async (_track: unknown) => {}) }
+	const video = {
+		sender: { replaceTrack: vi.fn(async (_track: unknown) => {}) },
+		currentDirection: 'sendonly' as RTCRtpTransceiverDirection | null,
+	}
 	const remote = deferred<void>()
 	const pc = {
 		connectionState: 'new',
@@ -33,7 +49,9 @@ function setup() {
 		oniceconnectionstatechange: null as (() => void) | null,
 		getStats: vi.fn(async (): Promise<Map<string, Record<string, unknown>>> => new Map()),
 		onconnectionstatechange: null as (() => void) | null,
-		addTransceiver: vi.fn(() => ({ sender, currentDirection: 'sendrecv' })),
+		addTransceiver: vi.fn((kind: string) =>
+			kind === 'video' ? video : { sender, currentDirection: 'sendrecv' },
+		),
 		createDataChannel: vi.fn(() => channel),
 		createOffer: vi.fn(async () => ({ type: 'offer', sdp: 'raw' })),
 		setLocalDescription: vi.fn(async () => {}),
@@ -55,9 +73,10 @@ function setup() {
 		signal: vi.fn(async (_sdp: string) => 'answer'),
 		event: vi.fn(),
 		failed: vi.fn(),
+		...(screen ? { screen } : {}),
 	}
 	const peer = new PlanVoicePeer(options)
-	return { peer, pc, channel, stream, track, mic, sender, created, options, remote }
+	return { peer, pc, channel, stream, track, mic, sender, video, created, options, remote }
 }
 
 afterEach(() => {
@@ -216,6 +235,176 @@ describe('plan voice WebRTC', () => {
 			expect(pc.close).toHaveBeenCalledOnce()
 		},
 	)
+})
+
+describe('selected-screen sharing', () => {
+	it.each(['sendonly', 'sendrecv'] as const)(
+		'attaches one video track only after negotiation accepts %s',
+		async (direction) => {
+			const selected = screenTrack()
+			const { peer, pc, channel, options, mic, video, track } = setup(screenWith(selected))
+			const offered = deferred<void>()
+			const answer = deferred<string>()
+			video.currentDirection = direction
+			options.signal.mockImplementationOnce(async () => {
+				offered.resolve()
+				return answer.promise
+			})
+			const start = peer.start()
+			await offered.promise
+			expect(pc.addTransceiver.mock.calls).toEqual([
+				['audio', { direction: 'sendrecv' }],
+				['video', { direction: 'sendrecv' }],
+			])
+			expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+			expect(mic).not.toHaveBeenCalled()
+			answer.resolve('answer')
+			await start
+			expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+			expect(selected.contentHint).toBe('detail')
+			expect(pc.createDataChannel).toHaveBeenCalledExactlyOnceWith('', {
+				negotiated: true,
+				ordered: true,
+				id: 0,
+			})
+			expect(channel.send).not.toHaveBeenCalled()
+			selected.onended?.()
+			expect(selected.stop).toHaveBeenCalledOnce()
+			expect(track.stop).toHaveBeenCalledOnce()
+			expect(options.failed).toHaveBeenCalledOnce()
+			expect(pc.close).toHaveBeenCalledOnce()
+		},
+	)
+
+	it.each(['inactive', 'recvonly', null] as const)(
+		'cleans up when the negotiated video sender direction is %s',
+		async (direction) => {
+			const selected = screenTrack()
+			const { peer, video, pc, mic, options } = setup(screenWith(selected))
+			video.currentDirection = direction
+			await expect(peer.start()).rejects.toThrow('did not accept screen sharing')
+			expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+			expect(mic).not.toHaveBeenCalled()
+			expect(selected.stop).toHaveBeenCalledOnce()
+			expect(pc.close).toHaveBeenCalledOnce()
+			expect(options.failed).not.toHaveBeenCalled()
+		},
+	)
+
+	it('forwards typed screen events without starting a transcript deadline', async () => {
+		vi.useFakeTimers()
+		const { peer, channel, options } = setup(screenWith(screenTrack()))
+		await peer.start()
+		channel.onmessage?.({ data: '{"type":"computer.commands","updates":[]}' })
+		channel.onmessage?.({ data: '{"type":"input_audio_buffer.speech_started"}' })
+		peer.transcriptProgress(false)
+		await vi.advanceTimersByTimeAsync(20_000)
+		expect(options.event.mock.calls).toEqual([
+			[{ type: 'computer.commands', updates: [] }],
+			[{ type: 'input_audio_buffer.speech_started' }],
+		])
+		expect(options.failed).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it.each([
+		'{',
+		'null',
+		'[]',
+		'{}',
+		'{"type":""}',
+		'{"type":"space event"}',
+		'x'.repeat(1_048_577),
+	])('stops when the screen event is invalid (%#)', async (data) => {
+		const { peer, channel, options } = setup(screenWith(screenTrack()))
+		await peer.start()
+		channel.onmessage?.({ data })
+		expect(options.event).not.toHaveBeenCalled()
+		expect(options.failed).toHaveBeenCalledOnce()
+	})
+
+	it('never attaches a stream that also contains audio', async () => {
+		const selected = screenTrack()
+		const systemAudio = { ...screenTrack(), kind: 'audio' }
+		const { peer, mic, created, options } = setup(screenWith(selected, systemAudio))
+		await expect(peer.start()).rejects.toThrow('without system audio')
+		expect(options.signal).not.toHaveBeenCalled()
+		expect(created).not.toHaveBeenCalled()
+		expect(mic).not.toHaveBeenCalled()
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(systemAudio.stop).toHaveBeenCalledOnce()
+	})
+
+	it('releases a screen selected before the voice connection starts', () => {
+		const selected = screenTrack()
+		const { peer, created } = setup(screenWith(selected))
+		peer.close()
+		peer.close()
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(created).not.toHaveBeenCalled()
+	})
+
+	it('stops pending signaling if the screen ends and ignores the late answer', async () => {
+		const selected = screenTrack()
+		const { peer, pc, mic, options } = setup(screenWith(selected))
+		const called = deferred<void>()
+		const answer = deferred<string>()
+		options.signal.mockImplementationOnce(async () => {
+			called.resolve()
+			return answer.promise
+		})
+		const start = peer.start()
+		await called.promise
+		selected.onended?.()
+		await expect(start).rejects.toThrow('Screen sharing ended')
+		answer.resolve('late')
+		await answer.promise
+		expect(pc.setRemoteDescription).not.toHaveBeenCalled()
+		expect(mic).not.toHaveBeenCalled()
+		expect(selected.stop).toHaveBeenCalledOnce()
+	})
+
+	it('never attaches a microphone granted after the screen share ends', async () => {
+		const selected = screenTrack()
+		const { peer, mic, stream, track, sender, video, pc } = setup(screenWith(selected))
+		const pending = deferred<void>()
+		const allowed = deferred<typeof stream>()
+		mic.mockImplementationOnce(() => {
+			pending.resolve()
+			return allowed.promise
+		})
+		const start = peer.start()
+		await pending.promise
+		selected.onended?.()
+		await expect(start).rejects.toThrow('Screen sharing ended')
+		allowed.resolve(stream)
+		await allowed.promise
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(sender.replaceTrack).not.toHaveBeenCalled()
+		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+		expect(pc.close).toHaveBeenCalledOnce()
+	})
+
+	it('stops both tracks without disclosing details if video attachment fails', async () => {
+		const selected = screenTrack()
+		const { peer, track, video, pc, options } = setup(screenWith(selected))
+		video.sender.replaceTrack.mockRejectedValueOnce(new Error('private media details'))
+		await expect(peer.start()).rejects.toThrow('Could not share the selected screen')
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(pc.close).toHaveBeenCalledOnce()
+		expect(options.failed).not.toHaveBeenCalled()
+	})
+
+	it('releases the selected screen on signaling failure', async () => {
+		const selected = screenTrack()
+		const { peer, options, mic } = setup(screenWith(selected))
+		options.signal.mockRejectedValueOnce(new Error('Could not connect'))
+		await expect(peer.start()).rejects.toThrow('Could not connect')
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(mic).not.toHaveBeenCalled()
+	})
 })
 
 describe('listening after a voice connection opens', () => {

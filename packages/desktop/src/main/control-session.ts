@@ -63,6 +63,16 @@ export class ControlSession {
 		})
 	}
 
+	/** Borrow the reservation without consuming it or adding a conversation turn. */
+	async preparedId(): Promise<string | undefined> {
+		if (this.closed || this.state.running) return
+		if (this.session) return this.session
+		this.prepare()
+		const pending = this.reserved
+		const ready = await pending
+		return !this.closed && !this.state.running && this.reserved === pending ? ready?.id : undefined
+	}
+
 	discardPreparation() {
 		const reserved = this.reserved
 		this.reserved = undefined

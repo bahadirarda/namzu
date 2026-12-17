@@ -24,7 +24,7 @@ const created = { type: 'session.created', session: answer.session }
 const yes = { text: JSON.stringify({ answers: { q1: { answer: 'yes', confidence: 'high' } } }) }
 const commands = (text: string) => ({
 	type: 'computer.commands',
-	updates: [{ op: 'ready', command: { type: 'text', text } }],
+	updates: [{ op: 'ready', command: { type: 'computer.text', text } }],
 })
 
 function mockExchange(events: unknown[], status = 201, body: unknown = answer) {
@@ -46,7 +46,7 @@ afterEach(() => {
 	vi.useRealTimers()
 })
 
-describe('the data-only screen sizing session', () => {
+describe('the isolated screen sizing session', () => {
 	it('sends one offer with a bounded brief, takes only text from the matching session and keeps auth in Node', async () => {
 		const post = mockExchange([
 			created,
@@ -72,6 +72,11 @@ describe('the data-only screen sizing session', () => {
 		expect(JSON.parse(raw)).toMatchObject({
 			session: {
 				type: 'skydive',
+				computer: {
+					drawing: { supported: [] },
+					previews: [],
+					timing: { client_monotonic: true, client_action_freshness: true },
+				},
 				input: [
 					{ role: 'user', type: 'message', content: [{ type: 'input_text', text: 'short brief' }] },
 				],
@@ -120,7 +125,7 @@ describe('the data-only screen sizing session', () => {
 		const failed = expect(
 			classifyScreenTask(credential(), request(), vi.fn()),
 		).rejects.toMatchObject({ name: 'AbortError' })
-		await vi.advanceTimersByTimeAsync(2000)
+		await vi.advanceTimersByTimeAsync(3000)
 		await failed
 		expect(vi.getTimerCount()).toBe(0)
 	})

@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ScreenVoice } from './screen-voice.js'
+
+const session = 'screen-session'
+const created = { type: 'session.created', session: { id: session } }
+
+function fixture(connected = true) {
+	const host = {
+		available: vi.fn(() => true),
+		refresh: vi.fn(),
+		failed: vi.fn(),
+		completed: vi.fn(),
+	}
+	const voice = new ScreenVoice(host)
+	voice.attach(session)
+	if (connected) voice.receive(created)
+	let seq = 0
+	const updates = (...items: unknown[]) =>
+		voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates: items })
+	const begin = (id: string) => ({ op: 'begin', command_id: id, command_type: 'computer.text' })
+	const ready = (id: string, kind: 'reply' | 'task' | 'clarify', text: string) => ({
+		op: 'ready',
+		command_id: id,
+		command: { type: 'computer.text', text: JSON.stringify({ kind, text }) },
+	})
+	const complete = (id: string, kind: 'reply' | 'task' | 'clarify', text: string) =>
+		updates(begin(id), ready(id, kind, text))
+	return { voice, host, begin, ready, updates, complete }
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => vi.useRealTimers())
+
+describe('screen voice presentation', () => {
+	it('closes terminally on a handshake timeout and ignores a late connection and reply', () => {
+		const { voice, host, complete } = fixture(false)
+		expect(voice.signaled).toBe(true)
+		vi.advanceTimersByTime(12_000)
+		expect(host.failed).toHaveBeenCalledOnce()
+		expect(voice.signaled).toBe(false)
+		voice.receive(created)
+		complete('late', 'reply', 'Ankara.')
+		expect(voice.view).toBeUndefined()
+		expect(host.completed).not.toHaveBeenCalled()
+		expect(host.failed).toHaveBeenCalledOnce()
+	})
+
+	it('clears the handshake timeout only for a valid matching session', () => {
+		const connected = fixture()
+		const wrong = fixture(false)
+		wrong.voice.receive({ type: 'session.created', session: { id: 'other' } })
+		vi.advanceTimersByTime(12_000)
+		expect(connected.host.failed).not.toHaveBeenCalled()
+		expect(wrong.host.failed).toHaveBeenCalledOnce()
+		expect(wrong.voice.signaled).toBe(false)
+		expect(connected.voice.signaled).toBe(true)
+	})
+
+	it('requires the exact Run choice and exposes each task at most once', () => {
+		const { voice, host, complete } = fixture()
+		complete('first', 'task', 'Open TextEdit')
+		const id = voice.view?.approval?.id
+		if (!id) throw new Error('Expected the task proposal')
+		expect(voice.view?.approval).toEqual({
+			id: expect.stringMatching(/^voice-proposal:/u),
+			title: 'Run this task?',
+			detail: 'Open TextEdit',
+			once: false,
+			provider: { allow: 'Run', keep: 'Dismiss' },
+		})
+		expect(voice.takeProposal('voice-proposal:other', true)).toBeUndefined()
+		expect(voice.takeProposal(id, true)).toBe('Open TextEdit')
+		expect(voice.takeProposal(id, true)).toBeUndefined()
+		expect(voice.view).toBeUndefined()
+		expect(host.completed).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		'dismissal',
+		'expiry',
+		'unavailable',
+		'safety',
+		'next command',
+		'wire failure',
+		'close',
+	])('invalidates an outstanding proposal on %s', (reason) => {
+		const { voice, host, begin, updates, complete } = fixture()
+		complete('first', 'task', 'Open TextEdit')
+		const id = voice.view?.approval?.id
+		if (!id) throw new Error('Expected the task proposal')
+		if (reason === 'dismissal') expect(voice.takeProposal(id, false)).toBeUndefined()
+		if (reason === 'expiry') vi.advanceTimersByTime(30_000)
+		if (reason === 'unavailable') host.available.mockReturnValue(false)
+		if (reason === 'safety') voice.receive({ type: 'computer.safety.started' })
+		if (reason === 'next command') updates(begin('second'))
+		if (reason === 'wire failure') voice.receive({ type: 'error' })
+		if (reason === 'close') voice.close()
+		if (reason !== 'unavailable') expect(voice.view?.approval).toBeUndefined()
+		expect(voice.takeProposal(id, true)).toBeUndefined()
+		expect(host.completed).not.toHaveBeenCalled()
+	})
+
+	it('never records a proposal or an unverified action claim as a completed reply', () => {
+		const { voice, host, complete } = fixture()
+		complete('first', 'reply', 'I opened TextEdit.')
+		expect(voice.view?.error).toMatch(/could not verify/u)
+		complete('second', 'task', 'Open TextEdit')
+		expect(voice.view?.approval).toBeDefined()
+		expect(host.completed).not.toHaveBeenCalled()
+	})
+
+	it('does not merge a reply with stale presentation after a skip or the stitching window', () => {
+		const { voice, host, complete } = fixture()
+		complete('first', 'reply', 'A new')
+		vi.advanceTimersByTime(100)
+		complete('second', 'reply', 'answer.')
+		expect(voice.view?.result).toBe('A new answer.')
+		voice.skip()
+		complete('third', 'reply', 'Separate answer.')
+		expect(voice.view?.result).toBe('Separate answer.')
+		vi.advanceTimersByTime(700)
+		complete('fourth', 'reply', 'Later answer.')
+		expect(voice.view?.result).toBe('Later answer.')
+		expect(host.completed).toHaveBeenLastCalledWith('Later answer.')
+	})
+
+	it('discards a ready after local Stop while accepting a fresh command', () => {
+		const { voice, host, begin, ready, updates, complete } = fixture()
+		updates(begin('stopped'))
+		voice.skip()
+		updates(ready('stopped', 'task', 'Open TextEdit'))
+		expect(voice.view).toBeUndefined()
+		expect(host.completed).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
+		complete('next', 'reply', 'Fresh answer.')
+		expect(voice.view?.result).toBe('Fresh answer.')
+	})
+
+	it('rejects an unverified claim assembled from individually harmless replies', () => {
+		const { voice, host, complete } = fixture()
+		complete('first', 'reply', 'I brought TextEdit')
+		complete('second', 'reply', 'to the front.')
+		expect(voice.view?.error).toMatch(/could not verify/u)
+		expect(host.completed).not.toHaveBeenCalledWith('I brought TextEdit to the front.')
+	})
+
+	it('shows a clarification on its own and does not add it to recall', () => {
+		const { voice, host, complete } = fixture()
+		complete('first', 'reply', 'Home.')
+		complete('second', 'clarify', 'Which application?')
+		expect(voice.view?.result).toBe('Which application?')
+		expect(host.completed).toHaveBeenCalledExactlyOnceWith('Home.')
+	})
+})

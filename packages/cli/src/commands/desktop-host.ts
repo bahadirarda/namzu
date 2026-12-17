@@ -1330,6 +1330,7 @@ export function createDesktopHostExtensions(
 	const liveInputStatus = runtime.liveInputStatus?.bind(runtime)
 	const liveInput = runtime.liveInput?.bind(runtime)
 	const computerSession = runtime.computerSession?.bind(runtime)
+	const computerScreenVoice = runtime.computerScreenVoice?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1420,6 +1421,18 @@ export function createDesktopHostExtensions(
 	}
 	return {
 		...createMemoryHost(cwd, pal),
+		...(computerScreenVoice && publishedSessionCwd
+			? {
+					'namzu/computer/screen_voice': async (params: Record<string, unknown>) =>
+						withReadScope(async (state) => {
+							const id = await liveOwner(params, state)
+							if (await state.store.getSession(asSessionId(id), state.tenantId))
+								throw new Error('A saved conversation cannot use this request.')
+							if (typeof params.sdp !== 'string') throw new Error('Invalid screen voice offer.')
+							return (await computerScreenVoice(id, params.sdp)) ?? {}
+						}),
+				}
+			: {}),
 		...(computerSession && publishedSessionCwd
 			? {
 					'namzu/computer/session': async (params: Record<string, unknown>) => {

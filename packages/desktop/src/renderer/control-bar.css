@@ -517,6 +517,18 @@
 	}
 }
 
+.control-screen-sharing {
+	margin: 6px auto 0;
+	width: fit-content;
+	padding: 3px 10px;
+	border: 1px solid rgb(234 179 8 / 38%);
+	border-radius: var(--radius-pill);
+	background: #332b19;
+	color: #ffe299;
+	font-size: var(--text-caption);
+	text-align: center;
+}
+
 .control-source {
 	display: flex;
 	justify-content: center;

@@ -29,10 +29,19 @@ import {
 	openSessionIndex,
 	resolveWorkflowLimits,
 } from '@namzu/sdk'
+import {
+	isScreenVoiceOffer,
+	screenVoiceInstructions,
+	screenVoicePlans,
+} from '../integrations/computer-use/screen-voice.js'
+import { signalScreenSession } from '../integrations/decision/realtime-screen.js'
+import { usesChatGPTService } from '../integrations/decision/subscription.js'
 import { limitsSources } from '../integrations/limits/sources.js'
 import { probeAccounts } from '../integrations/limits/usage-probe.js'
 import type { McpServerSpec } from '../integrations/mcp/servers.js'
 import { runsInsideSession } from '../integrations/peers/process-ancestry.js'
+import { readCurrentCodexCredential } from '../integrations/providers/codex-current.js'
+import { codexPlanType } from '../integrations/providers/harness-credentials.js'
 import {
 	THREAD_ONLY_PREFIX,
 	type ThreadRowFields,
@@ -775,6 +784,10 @@ export interface CliAcpRuntime {
 		action: 'open' | 'close',
 		fullAccess?: boolean,
 	): Promise<'full' | undefined>
+	computerScreenVoice?(
+		sessionId: string,
+		sdp: string,
+	): Promise<{ id: string; sdp: string } | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
 	/** Live operator text for this connection's current ordinary Namzu prompt only. */
@@ -1164,6 +1177,7 @@ export function createCliAcpRuntime(
 	const records = new Map<string, AcpRuntimeRecord>()
 	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
 	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
+	const screenVoiceCalls = new Map<string, AbortController>()
 	/**
 	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
 	 * its threads: they are read from the saved records, and nothing is started. A thread that was
@@ -3172,6 +3186,62 @@ export function createCliAcpRuntime(
 		repeatFailedPrompt: (request) => prompts.run(request, true),
 		presenter,
 		turnUndo,
+		async computerScreenVoice(sessionId, sdp) {
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
+				!isScreenVoiceOffer(sdp) ||
+				screenVoiceCalls.has(sessionId)
+			)
+				return
+			const controller = new AbortController()
+			screenVoiceCalls.set(sessionId, controller)
+			const timer = setTimeout(() => controller.abort(), 12_000)
+			const stopped = new Promise<never>((_, reject) =>
+				controller.signal.addEventListener(
+					'abort',
+					() => reject(new Error('Screen voice ended.')),
+					{ once: true },
+				),
+			)
+			try {
+				const probe = await Promise.race([sharedProbe(), stopped])
+				const found = probe.detected.find(
+					(item) => item.entry.id === 'codex' && usesChatGPTService(item),
+				)
+				const expected = found?.codex?.accountId
+				if (!found || !expected) return
+				const credential = await Promise.race([
+					readCurrentCodexCredential(found, controller.signal),
+					stopped,
+				])
+				const plan = credential && codexPlanType(credential.accessToken)
+				if (
+					!credential ||
+					credential.accountId !== expected ||
+					!plan ||
+					!screenVoicePlans.has(plan) ||
+					controller.signal.aborted ||
+					!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
+				)
+					return
+				const result = await Promise.race([
+					signalScreenSession(credential, sdp, controller.signal, screenVoiceInstructions),
+					stopped,
+				])
+				if (
+					!controller.signal.aborted &&
+					['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
+				)
+					return result
+			} catch {
+				return
+			} finally {
+				clearTimeout(timer)
+				screenVoiceCalls.delete(sessionId)
+			}
+		},
 		async computerSession(sessionId, action, fullAccess) {
 			if (closed || !runtimeOptions.computerUse)
 				throw new Error('Computer sessions require the Desktop engine.')
@@ -3189,6 +3259,7 @@ export function createCliAcpRuntime(
 			if (!computerSessions.has(sessionId)) throw new Error('This is not a computer session.')
 			if (record?.route) throw new Error('Stop this computer session before closing it.')
 			computerSessions.set(sessionId, 'closed')
+			screenVoiceCalls.get(sessionId)?.abort()
 			records.delete(sessionId)
 			selections.delete(sessionId)
 			autoChoices.delete(sessionId)
@@ -4055,6 +4126,7 @@ export function createCliAcpRuntime(
 		},
 		close: async () => {
 			closed = true
+			for (const controller of screenVoiceCalls.values()) controller.abort()
 			for (const inbox of liveInputs.values()) inbox.close()
 			liveInputs.clear()
 			pluginOverrides.clear()

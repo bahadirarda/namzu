@@ -1,6 +1,8 @@
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
 interface PlanVoiceOptions {
+	/** The display the person selected. The peer owns its tracks, even before it starts. */
+	screen?: MediaStream
 	signal(offer: string): Promise<string>
 	event(event: unknown): void
 	failed(reason?: 'no-transcript'): void
@@ -27,18 +29,30 @@ function release(stream: MediaStream) {
 	}
 }
 
-/** A single, explicitly started microphone session. Only signaling crosses the host bridge. */
+function requireVideoSender(video: RTCRtpTransceiver): void {
+	if (video.currentDirection !== 'sendonly' && video.currentDirection !== 'sendrecv')
+		throw new Error('The voice service did not accept screen sharing.')
+}
+
+function screenEnded(): Error {
+	return new Error('Screen sharing ended. Start voice input again.')
+}
+
+/** One voice session with optional selected-display video. Only signaling crosses the host bridge. */
 export class PlanVoicePeer {
 	private connection?: RTCPeerConnection
 	private channel?: RTCDataChannel
 	private capture?: MediaStream
+	private screen: MediaStream | undefined
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
 	private ignoreVadUntil = 0
 	private interrupt?: (reason: Error) => void
 
-	constructor(private readonly options: PlanVoiceOptions) {}
+	constructor(private readonly options: PlanVoiceOptions) {
+		this.screen = options.screen
+	}
 
 	async start(): Promise<void> {
 		if (this.closed) throw new DOMException('Voice input stopped.', 'AbortError')
@@ -51,8 +65,9 @@ export class PlanVoicePeer {
 			OPEN_TIMEOUT_MS,
 		)
 		try {
-			await Promise.race([this.connect(), interrupted])
+			const videoTrack = await Promise.race([this.connect(), interrupted])
 			if (this.closed) throw new DOMException('Voice input stopped.', 'AbortError')
+			if (videoTrack && videoTrack.readyState !== 'live') throw screenEnded()
 			this.ready = true
 		} catch (error) {
 			this.close()
@@ -63,7 +78,18 @@ export class PlanVoicePeer {
 		}
 	}
 
-	private async prepare() {
+	private takeScreenTrack(): MediaStreamTrack | undefined {
+		if (!this.screen) return undefined
+		const tracks = this.screen.getTracks()
+		const video = tracks[0]
+		if (tracks.length !== 1 || video?.kind !== 'video' || video.readyState !== 'live')
+			throw new Error('Select one screen without system audio and try again.')
+		video.contentHint = 'detail'
+		video.onended = () => this.stop(screenEnded())
+		return video
+	}
+
+	private async prepare(withScreen: boolean) {
 		const pc = new RTCPeerConnection({ iceServers: [] })
 		this.connection = pc
 		pc.onconnectionstatechange = () => {
@@ -74,7 +100,11 @@ export class PlanVoicePeer {
 		}
 		// The service negotiates bidirectional audio. Never attach remote tracks to a player.
 		const audio = pc.addTransceiver('audio', { direction: 'sendrecv' })
-		const channel = pc.createDataChannel('oai-events')
+		// Negotiate an empty sender. The selected display stays local until the peer is ready.
+		const video = withScreen ? pc.addTransceiver('video', { direction: 'sendrecv' }) : undefined
+		const channel = withScreen
+			? pc.createDataChannel('', { negotiated: true, ordered: true, id: 0 })
+			: pc.createDataChannel('oai-events')
 		this.channel = channel
 		channel.binaryType = 'arraybuffer'
 		channel.onerror = channel.onclose = () => this.lost()
@@ -89,15 +119,16 @@ export class PlanVoicePeer {
 		if (this.closed) return
 		const sdp = pc.localDescription?.sdp
 		if (!sdp) throw new Error('Could not prepare the voice connection.')
-		return { pc, audio, channel, opened, sdp }
+		return { pc, audio, video, channel, opened, sdp }
 	}
 
-	private async connect(): Promise<void> {
-		const local = await this.prepare().catch(() => {
+	private async connect(): Promise<MediaStreamTrack | undefined> {
+		const videoTrack = this.takeScreenTrack()
+		const local = await this.prepare(videoTrack !== undefined).catch(() => {
 			throw new Error('Could not prepare the voice connection.')
 		})
 		if (this.closed || !local) return
-		const { pc, audio, channel, opened, sdp } = local
+		const { pc, audio, video, channel, opened, sdp } = local
 		const answer = await this.options.signal(sdp)
 		if (this.closed) return
 		try {
@@ -112,6 +143,10 @@ export class PlanVoicePeer {
 
 		if (audio.currentDirection === 'recvonly' || audio.currentDirection === 'inactive')
 			throw new Error('The voice service did not accept audio input.')
+		if (video) {
+			requireVideoSender(video)
+			if (videoTrack?.readyState !== 'live') throw screenEnded()
+		}
 		let stream: MediaStream
 		try {
 			stream = await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS)
@@ -132,11 +167,20 @@ export class PlanVoicePeer {
 		} catch {
 			throw new Error(captureMessage('unavailable'))
 		}
+		if (this.closed || !video || !videoTrack) return
+		requireVideoSender(video)
+		if (videoTrack.readyState !== 'live') throw screenEnded()
+		try {
+			await video.sender.replaceTrack(videoTrack)
+		} catch {
+			throw new Error('Could not share the selected screen. Try again.')
+		}
+		return videoTrack
 	}
 
 	/** Only user transcript progress from the authenticated host can extend a pending deadline. */
 	transcriptProgress(final: boolean): void {
-		if (this.closed || !this.ready) return
+		if (this.closed || !this.ready || this.screen) return
 		clearTimeout(this.responseTimer)
 		this.responseTimer = undefined
 		// The data channel and the host message stream can deliver in either order.
@@ -168,6 +212,21 @@ export class PlanVoicePeer {
 				return
 			}
 			const event: unknown = JSON.parse(text)
+			if (this.screen) {
+				if (
+					!event ||
+					typeof event !== 'object' ||
+					Array.isArray(event) ||
+					!('type' in event) ||
+					typeof event.type !== 'string' ||
+					!/^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(event.type)
+				) {
+					this.lost()
+					return
+				}
+				this.options.event(event)
+				return
+			}
 			if (event && typeof event === 'object' && 'type' in event) {
 				if (
 					event.type === 'error' ||
@@ -203,6 +262,10 @@ export class PlanVoicePeer {
 		if (this.closed) return
 		this.closed = true
 		clearTimeout(this.responseTimer)
+		if (this.screen) {
+			release(this.screen)
+			this.screen = undefined
+		}
 		if (this.capture) {
 			release(this.capture)
 			this.capture = undefined

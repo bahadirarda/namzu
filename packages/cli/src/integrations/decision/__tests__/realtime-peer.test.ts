@@ -7,15 +7,24 @@ vi.mock('@namzu/browser', () => ({ detectBrowserEnvironment: detect }))
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('playwright-core', () => ({ chromium: { launch } }))
 
-// Run the exact page script against a data-only peer, without launching a browser.
+// The page has a blank canvas but no navigator or real devices.
 function fakeBrowser(messages: (string | Uint8Array)[]) {
 	const close = vi.fn(async () => {})
 	const channel = { binaryType: '', onmessage: (_: { data: unknown }) => {} }
 	const createDataChannel = vi.fn(() => channel)
+	const addTransceiver = vi.fn()
+	const track = { kind: 'video' }
+	const document = {
+		createElement: () => ({
+			getContext: () => ({ fillRect: vi.fn() }),
+			captureStream: () => ({ getVideoTracks: () => [track] }),
+		}),
+	}
 	const setRemoteDescription = vi.fn(async () => {
 		for (const data of messages) channel.onmessage({ data })
 	})
 	class RTCPeerConnection {
+		addTransceiver = addTransceiver
 		localDescription = { sdp: 'test offer' }
 		iceGatheringState = 'complete'
 		createDataChannel = createDataChannel
@@ -25,14 +34,20 @@ function fakeBrowser(messages: (string | Uint8Array)[]) {
 	}
 	const page = {
 		async evaluateHandle(script: string) {
-			const peer = await runInNewContext(script, { RTCPeerConnection, TextDecoder, TextEncoder })
+			const peer = await runInNewContext(script, {
+				RTCPeerConnection,
+				TextDecoder,
+				TextEncoder,
+				document,
+				setInterval: vi.fn(),
+			})
 			return {
 				evaluate: (fn: (p: unknown, arg: unknown) => unknown, arg: unknown) => fn(peer, arg),
 			}
 		},
 	}
 	launch.mockResolvedValueOnce({ newPage: async () => page, close })
-	return { close, createDataChannel, setRemoteDescription }
+	return { close, createDataChannel, setRemoteDescription, addTransceiver, track }
 }
 
 describe('realtime decision peer', () => {
@@ -40,13 +55,17 @@ describe('realtime decision peer', () => {
 		'uses a fresh headless local browser with channel %s',
 		async (channel) => {
 			detect.mockReturnValueOnce({ engine: 'local', browser: channel ?? 'chromium', channel })
-			fakeBrowser(['{}'])
+			const peer = fakeBrowser(['{}'])
 			await exchangeDataChannel({
 				signal: new AbortController().signal,
 				signalOffer: async () => 'test answer',
 				onEvent: () => 'ok',
 			})
 			expect(detect.mock.lastCall?.[3]).toMatchObject({ engine: 'local', headless: 'always' })
+			expect(peer.addTransceiver.mock.calls).toEqual([
+				['audio', { direction: 'sendrecv' }],
+				[peer.track, { direction: 'sendrecv' }],
+			])
 			expect(launch.mock.lastCall?.[0]).toEqual({
 				...(channel ? { channel } : {}),
 				headless: true,

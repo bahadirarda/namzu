@@ -7288,6 +7288,44 @@ export class Operator {
 			throw error
 		}
 	}
+	/** Signal only for an idle, private computer session. No service credential crosses IPC. */
+	async computerScreenVoice(
+		id: string,
+		sdp: string,
+	): Promise<{ id: string; sdp: string } | undefined> {
+		const session = this.conversations.get(id)
+		if (
+			!session?.computerSession ||
+			session.computerClosing ||
+			session.needsLoad ||
+			session.running ||
+			!sdp ||
+			sdp.length > 65536
+		)
+			return
+		const answer = await session.client.request(
+			'namzu/computer/screen_voice',
+			{ sessionId: session.runtimeSessionId, sdp },
+			14000,
+		)
+		if (
+			session.computerClosing ||
+			session.running ||
+			this.conversations.get(id) !== session ||
+			!answer ||
+			typeof answer !== 'object' ||
+			!('id' in answer) ||
+			typeof answer.id !== 'string' ||
+			!answer.id ||
+			answer.id.length > 256 ||
+			!('sdp' in answer) ||
+			typeof answer.sdp !== 'string' ||
+			answer.sdp.length > 131072 ||
+			!/^v=0\r?\n/u.test(answer.sdp)
+		)
+			return
+		return { id: answer.id, sdp: answer.sdp }
+	}
 	async closeComputerSession(id: string): Promise<void> {
 		const session = this.conversations.get(id)
 		if (!session?.computerSession) return

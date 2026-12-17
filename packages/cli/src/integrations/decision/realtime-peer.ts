@@ -9,7 +9,18 @@ interface Peer {
 // A fixed script for the blank page. No DOM types or bundler helpers cross the
 // Node boundary. Both SDP and incoming messages cross as data, never as source.
 const CREATE_PEER = `(async () => {
-	const pc = new RTCPeerConnection({ iceServers: [] })
+	const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', iceCandidatePoolSize: 1 })
+	// The session requires both media sections and waits for a frame. The
+	// sizing peer can only see this blank canvas. Never request device access.
+	pc.addTransceiver('audio', { direction: 'sendrecv' })
+	const canvas = document.createElement('canvas')
+	canvas.width = canvas.height = 64
+	const ctx = canvas.getContext('2d')
+	const draw = () => ctx.fillRect(0, 0, 64, 64)
+	draw()
+	const track = canvas.captureStream(2).getVideoTracks()[0]
+	pc.addTransceiver(track, { direction: 'sendrecv' })
+	setInterval(draw, 500)
 	const channel = pc.createDataChannel('oai-events', { negotiated: true, ordered: true, id: 0 })
 	channel.binaryType = 'arraybuffer'
 

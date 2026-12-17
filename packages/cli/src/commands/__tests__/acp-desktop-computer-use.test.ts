@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { type AcpPermissionAsker, generateSessionId } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import { isScreenVoiceOffer } from '../../integrations/computer-use/screen-voice.js'
 import {
 	closeSessions,
 	openSessions,
@@ -13,6 +14,34 @@ import type { PermissionFn } from '../../tui/agent.js'
 import { BROWSER_PANE_CAPABILITY, createAcpPaneLink } from '../acp-browser-pane.js'
 import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
+
+const screenVoice = vi.hoisted(() => ({ signal: vi.fn(), credential: vi.fn() }))
+vi.mock('../../integrations/decision/realtime-screen.js', async (original) => ({
+	...(await original<object>()),
+	signalScreenSession: screenVoice.signal,
+}))
+vi.mock('../../integrations/providers/codex-current.js', async (original) => ({
+	...(await original<object>()),
+	readCurrentCodexCredential: screenVoice.credential,
+}))
+vi.mock('../../integrations/providers/harness-credentials.js', async (original) => ({
+	...(await original<object>()),
+	codexPlanType: () => 'plus',
+}))
+const offer =
+	'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
+
+it('accepts only bounded three-media offers', () => {
+	expect(isScreenVoiceOffer(offer)).toBe(true)
+	for (const invalid of [
+		offer.replace('m=video', 'm=audio'),
+		`${offer}m=video 9 RTP/AVP 1\r\n`,
+		`${offer}\0`,
+		offer.replace('v=0', 'v=1'),
+		`v=0\n${'x'.repeat(65_537)}`,
+	])
+		expect(isScreenVoiceOffer(invalid)).toBe(false)
+})
 
 /**
  * The desktop runs `namzu acp --desktop`; the host `computer_use` tool is only
@@ -24,12 +53,64 @@ import { createDesktopHostExtensions } from '../desktop-host.js'
 let root: string
 let cwd: string
 beforeEach(() => {
+	screenVoice.signal.mockReset()
+	screenVoice.credential.mockReset()
 	root = mkdtempSync(join(tmpdir(), 'namzu-acp-desktop-cu-'))
 	cwd = join(root, 'project')
 	mkdirSync(cwd)
 	mkdirSync(join(root, 'state'))
 	vi.stubEnv('NAMZU_HOME', join(root, 'state'))
 })
+
+it('signals only an open screen session with the same subscription account', async () => {
+	const id = generateSessionId()
+	const probe = vi.fn(async () => ({
+		preferences: { version: 3, providers: [], subagents: { active: [] } },
+		detected: [{ entry: { id: 'codex' }, codex: { accountId: 'account' } }],
+	}))
+	const runtime = createCliAcpRuntime(
+		{ config: {}, formatter: { name: 'text', print() {}, info() {}, error() {} } },
+		{ probe } as unknown as AcpRuntimeDependencies,
+		{ computerUse: true },
+	)
+	screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
+	screenVoice.signal.mockResolvedValue({ id: 'connection', sdp: 'answer' })
+	try {
+		expect(await runtime.computerScreenVoice?.(id, offer)).toBeUndefined()
+		await runtime.computerSession?.(id, 'open')
+		expect(await runtime.computerScreenVoice?.(id, 'v=0\r\nm=audio 9 X 1\r\n')).toBeUndefined()
+		expect(await runtime.computerScreenVoice?.(id, offer)).toEqual({
+			id: 'connection',
+			sdp: 'answer',
+		})
+		expect(screenVoice.signal).toHaveBeenCalledWith(
+			expect.objectContaining({ accountId: 'account' }),
+			offer,
+			expect.any(AbortSignal),
+			expect.stringContaining('computer.text'),
+		)
+		screenVoice.credential.mockResolvedValue({ accountId: 'other', accessToken: 'fixture' })
+		expect(await runtime.computerScreenVoice?.(id, offer)).toBeUndefined()
+		screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
+		let started!: () => void
+		const began = new Promise<void>((resolve) => {
+			started = resolve
+		})
+		screenVoice.signal.mockImplementationOnce(() => {
+			started()
+			return new Promise(() => {})
+		})
+		const pending = runtime.computerScreenVoice?.(id, offer)
+		await began
+		expect(await runtime.computerScreenVoice?.(id, offer)).toBeUndefined()
+		await runtime.computerSession?.(id, 'close')
+		expect(await pending).toBeUndefined()
+		expect(await runtime.computerScreenVoice?.(id, offer)).toBeUndefined()
+	} finally {
+		await runtime.close()
+	}
+})
+
 afterEach(() => {
 	vi.restoreAllMocks()
 	vi.unstubAllEnvs()
@@ -158,6 +239,7 @@ it.each([false, true])(
 			id === sessionId || id === saved ? cwd : undefined,
 		)
 		const control = host['namzu/computer/session']
+		const screenVoiceMethod = host['namzu/computer/screen_voice']
 		const prompt = (text = 'Inspect Notes') =>
 			runtime.gateway.prompt({
 				sessionId,
@@ -172,6 +254,8 @@ it.each([false, true])(
 			})
 		try {
 			if (!control) throw new Error('Missing computer session method')
+			if (!screenVoiceMethod) throw new Error('Missing screen voice method')
+			await expect(screenVoiceMethod({ sessionId, sdp: offer })).rejects.toThrow(/Trust/)
 			await expect(control({ sessionId, action: 'open' })).rejects.toThrow(/Trust/)
 			host['namzu/project/trust']({ confirmed: true, cwd })
 			await expect(control({ sessionId: generateSessionId(), action: 'open' })).rejects.toThrow(
@@ -190,6 +274,8 @@ it.each([false, true])(
 				ephemeral: true,
 				...grant,
 			})
+			await expect(screenVoiceMethod({ sessionId, sdp: offer })).resolves.toEqual({})
+			await expect(screenVoiceMethod({ sessionId, sdp: 1 })).rejects.toThrow(/Invalid/)
 			expect(probe).toHaveBeenCalledTimes(1)
 			expect(createSession).not.toHaveBeenCalled()
 			await prompt('Open Notes')
