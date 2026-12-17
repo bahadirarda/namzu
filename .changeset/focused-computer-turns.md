@@ -30,3 +30,5 @@ The visual operator uses compact window images by default. `inspect` takes a fre
 The macOS helper is now named Namzu Computer Use. macOS may require granting Accessibility and Screen Recording again. A verified single left click in foreground mode can move the system pointer. The helper checks the target and physical input again before pressing. Background delivery is unchanged.
 
 The compact operator now lists supported mouse buttons, single-step keys and bounded waits for the selected window backend. Absolute deadlines account for time spent in review. Repeated or older capture timestamps cannot authorize the next buffered edit. The desktop drawing overlay accepts twelve named colors and a standalone `annotations.clear` command.
+
+The Mac permissions card shows Accessibility and Screen Recording above a full-width Namzu Computer Use drag area. Use the info button for instructions or click the drag area to reveal the app in Finder.

@@ -1,8 +1,9 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import type { ComputerBackendView } from '../shared/computer-protocol.js'
 import type { DesktopApi, MacHelperAction, MacHelperStatus } from '../shared/protocol.js'
-import { ArrowUpRightIcon, CheckIcon, ShieldCheckIcon, XIcon } from './icons.js'
+import { ArrowUpRightIcon, CheckIcon, InfoIcon, ShieldCheckIcon, XIcon } from './icons.js'
 import { Button } from './ui/button.js'
+import { Tooltip, TooltipPopup, TooltipTrigger } from './ui/tooltip.js'
 import './mac-helper-card.css'
 
 type Bridge = Pick<DesktopApi, 'macHelperAction' | 'macHelperPermissions'>
@@ -46,6 +47,9 @@ const grants = [
 	{ action: 'screenCapture', label: 'Screen Recording' },
 ] as const
 
+const dragHelp =
+	'Choose a permission marked Needed. Drag Namzu Computer Use into the list in System Settings and turn it on.'
+
 const unavailable = {
 	compiler: 'Install the Xcode Command Line Tools to build Namzu Computer Use, then check again.',
 	disabled: 'Namzu Computer Use is disabled on this Mac. Enable it before checking again.',
@@ -74,18 +78,7 @@ function HelperChip({ act, hint }: { act: (action: MacHelperAction) => void; hin
 				if (!dragged.current || event.detail === 0) act('reveal')
 			}}
 		>
-			<span className="mac-helper-tile" aria-hidden="true">
-				<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" width="16" height="16">
-					<path
-						d="M4 18V6h3l7 8V6h5v4"
-						stroke="currentColor"
-						strokeWidth="2.6"
-						strokeLinecap="round"
-						strokeLinejoin="round"
-					/>
-					<path d="M13 13l9 3-4 2-2 4z" fill="currentColor" />
-				</svg>
-			</span>
+			<span className="mac-helper-tile" aria-hidden="true" />
 			<span>
 				Namzu Computer Use<span className="mac-helper-sub">Show in Finder</span>
 			</span>
@@ -123,12 +116,28 @@ export function MacHelperView({
 			? unavailable[status.reason]
 			: allowed
 				? 'Accessibility and Screen Recording are on for Namzu Computer Use.'
-				: 'Open each setting marked Needed. Drag Namzu Computer Use into the list and turn it on.'
+				: undefined
 	return (
 		<section className="mac-helper" data-placement={placement} aria-labelledby={label}>
 			<div className="mac-helper-head">
 				<ShieldCheckIcon aria-hidden="true" className="size-4" />
 				<h3 id={label}>Mac permissions</h3>
+				{ready && !allowed && (
+					<Tooltip>
+						<TooltipTrigger
+							render={
+								<Button
+									variant="ghost-muted"
+									size="icon-xs"
+									aria-label="How to grant Mac permissions"
+								/>
+							}
+						>
+							<InfoIcon aria-hidden="true" />
+						</TooltipTrigger>
+						<TooltipPopup side="bottom">{dragHelp}</TooltipPopup>
+					</Tooltip>
+				)}
 				<Button size="xs" variant="outline" disabled={busy} onClick={check}>
 					{busy ? 'Checking…' : status ? 'Check again' : 'Prepare helper'}
 				</Button>
@@ -143,10 +152,9 @@ export function MacHelperView({
 					</Button>
 				)}
 			</div>
-			<output id={hint}>{message}</output>
+			{message && <output>{message}</output>}
 			{ready && !allowed && (
 				<div className="mac-helper-controls">
-					<HelperChip act={act} hint={hint} />
 					<div className="mac-helper-grants">
 						{grants.map(({ action, label }) => (
 							<button
@@ -168,6 +176,10 @@ export function MacHelperView({
 							</button>
 						))}
 					</div>
+					<span id={hint} hidden>
+						{dragHelp}
+					</span>
+					<HelperChip act={act} hint={hint} />
 				</div>
 			)}
 			{error && <p role="alert">{error}</p>}

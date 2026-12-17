@@ -16,10 +16,14 @@ afterEach(() => vi.unstubAllGlobals())
 const missing: MacHelperStatus = { status: 'ready', accessibility: false, screenCapture: false }
 const granted: MacHelperStatus = { status: 'ready', accessibility: true, screenCapture: true }
 
-function card(status: MacHelperStatus, busy = false) {
+function card(
+	status: MacHelperStatus,
+	busy = false,
+	placement: 'settings' | 'first-run' | 'chat' = 'settings',
+) {
 	return renderToStaticMarkup(
 		createElement(MacHelperView, {
-			placement: 'settings',
+			placement,
 			status,
 			busy,
 			check: vi.fn(),
@@ -34,6 +38,7 @@ it('requires a native bridge, and waits for Prepare on first run and in Settings
 		const html = renderToStaticMarkup(createElement(MacHelperCard, { api, placement }))
 		expect(html).toContain('Prepare helper')
 		expect(html).not.toContain('draggable')
+		expect(html).not.toContain('How to grant Mac permissions')
 		expect(renderToStaticMarkup(createElement(MacHelperCard, { placement }))).toBe('')
 	}
 	expect(
@@ -45,15 +50,29 @@ it('requires a native bridge, and waits for Prepare on first run and in Settings
 	expect(api.macHelperAction).not.toHaveBeenCalled()
 })
 
-it('offers exactly one draggable helper, a keyboard fallback and the two distinct permission panes', () => {
+it.each(['settings', 'first-run', 'chat'] as const)(
+	'puts both permission rows above a single draggable Finder button in %s',
+	(placement) => {
+		const html = card(missing, false, placement)
+		expect(html.match(/draggable="true"/g)).toHaveLength(1)
+		expect(html).toMatch(
+			/Open Accessibility in System Settings, needed.*Open Screen Recording in System Settings, needed.*draggable="true".*Show in Finder/,
+		)
+		expect(html).toContain('Check again')
+		expect(html).not.toContain('.app')
+	},
+)
+
+it('offers drag instructions on demand and describes the keyboard-accessible Finder action', () => {
 	const html = card(missing)
-	expect(html.match(/draggable="true"/g)).toHaveLength(1)
-	expect(html).toContain('Show in Finder')
-	expect(html).toContain('Drag Namzu Computer Use into the list')
-	expect(html).toContain('Open Accessibility in System Settings, needed')
-	expect(html).toContain('Open Screen Recording in System Settings, needed')
-	expect(html).toContain('Check again')
-	expect(html).not.toContain('.app')
+	expect(html).not.toContain('Open each')
+	expect(html).toContain('How to grant Mac permissions')
+	const description = html.match(
+		/<button[^>]*class="mac-helper-chip"[^>]*aria-describedby="([^"]+)"/,
+	)?.[1]
+	expect(html).toContain(
+		`<span id="${description}" hidden="">Choose a permission marked Needed. Drag Namzu Computer Use into the list`,
+	)
 })
 
 it('keeps the chip usable during a focus refresh and distinguishes partial permission from completion', () => {
@@ -68,6 +87,7 @@ it('keeps the chip usable during a focus refresh and distinguishes partial permi
 	expect(macHelperAllowed(partial)).toBe(false)
 	expect(macHelperAllowed(granted)).toBe(true)
 	expect(card(granted)).not.toContain('draggable')
+	expect(card(granted)).not.toContain('How to grant Mac permissions')
 	expect(card(granted)).toContain('are on for Namzu Computer Use')
 })
 

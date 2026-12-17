@@ -18,7 +18,6 @@
 	overflow: auto;
 }
 .mac-helper-head,
-.mac-helper-controls,
 .mac-helper-grant,
 .mac-helper-grant > span {
 	display: flex;
@@ -43,17 +42,19 @@
 	color: var(--destructive-foreground);
 }
 .mac-helper-controls {
-	flex-wrap: wrap;
-	margin-top: 10px;
-	gap: 12px;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+	margin-top: 6px;
 }
 .mac-helper-chip {
-	display: inline-flex;
+	display: flex;
+	width: 100%;
 	min-width: 0;
 	align-items: center;
-	gap: 10px;
-	padding: 8px 10px;
-	border: 1px solid var(--border);
+	gap: 8px;
+	padding: 6px 12px 6px 6px;
+	border: 1px dashed var(--input);
 	border-radius: var(--settings-control-radius);
 	color: inherit;
 	background: var(--background);
@@ -67,14 +68,10 @@
 	cursor: grabbing;
 }
 .mac-helper-tile {
-	display: grid;
-	place-items: center;
-	width: 32px;
-	height: 32px;
+	width: 40px;
+	height: 40px;
 	flex: none;
-	border-radius: var(--settings-control-radius);
-	color: var(--background);
-	background: linear-gradient(150deg, var(--muted-foreground), var(--foreground));
+	background: url("../../../computer-use/helper-macos/ComputerUse.svg") center / contain no-repeat;
 }
 .mac-helper-sub {
 	display: block;
@@ -84,14 +81,11 @@
 	line-height: var(--leading-caption);
 }
 .mac-helper-grip {
+	margin-inline-start: auto;
 	width: 8px;
 	height: 16px;
 	flex: none;
 	background: radial-gradient(circle, var(--muted-foreground) 1px, transparent 1.2px) 0 0 / 4px 4px;
-}
-.mac-helper-grants {
-	flex: 1 1 208px;
-	min-width: 0;
 }
 .mac-helper-grant {
 	width: 100%;
