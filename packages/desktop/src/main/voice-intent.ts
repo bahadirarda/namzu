@@ -1,12 +1,12 @@
 import { panelTools } from '@namzu/sdk'
 
-/** A suggestion for review, never authorization to operate the computer. */
+/** A voice intent is data. The host decides what the current session permits. */
 export type VoiceIntent =
 	| { kind: 'reply'; text: string }
 	| { kind: 'task'; task: string }
 	| { kind: 'clarify'; question: string }
 
-/** Validate syntax and device scope; semantic correctness still requires review. */
+/** Validate syntax and device scope before passing an intent to the host. */
 export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 	if (typeof raw !== 'string' || raw.length > 4096) return
 	let value: unknown

@@ -3,6 +3,7 @@ import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
+import { observeMicrophone } from './control-bar-turns.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import {
 	type CaptureEnvironment,
@@ -16,6 +17,7 @@ export type ControlBarVoicePhase = 'off' | 'starting' | 'listening' | 'transcrib
 interface VoiceCallbacks {
 	continuous?: boolean
 	screenShareAvailable?: boolean
+	fullAccess?: boolean
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
 	onScreenShare?(active: boolean): void
@@ -189,14 +191,22 @@ export class ControlBarVoiceController {
 					}
 				}
 				// Audio dictation and screen events use separate host handlers.
+				let microphoneTurn: (() => number | undefined) | undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
+					microphone: (track) => {
+						if (this.current === run && run.screenEvents && this.callbacks.fullAccess)
+							microphoneTurn = observeMicrophone(track, run.screenEvents.signal)
+					},
 					signal: (offer) => {
 						run.hostStarted = true
 						return signal(offer)
 					},
 					event: (event) => {
-						if (run.shareScreen && this.current === run) screenEvent?.(event)
+						if (!run.shareScreen || this.current !== run) return
+						const turn = run.listening ? microphoneTurn?.() : undefined
+						if (turn) screenEvent?.(event, turn)
+						else screenEvent?.(event)
 					},
 					failed: (reason) =>
 						this.fail(
@@ -284,6 +294,9 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				},
 				get screenShareAvailable() {
 					return latest.current.screenShareAvailable
+				},
+				get fullAccess() {
+					return latest.current.fullAccess
 				},
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,

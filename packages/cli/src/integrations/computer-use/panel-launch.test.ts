@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { LLMProvider, Message, StreamChunk, ToolContext } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -68,7 +70,7 @@ beforeEach(() => {
 	}))
 	launch.mockImplementation((_path, _args, _options, cb) => cb(null, '', ''))
 	localized.mockImplementation((_path, args, _options, cb) =>
-		cb(null, JSON.stringify(JSON.parse(args.at(-1)).map(() => '')), ''),
+		cb(null, JSON.stringify(JSON.parse(args.at(-1)).map(() => [])), ''),
 	)
 	plutil.mockImplementation((_path, args, _options, cb) =>
 		cb(null, args[1] === 'CFBundleExecutable' ? 'MSTeams\n' : 'com.microsoft.teams2\n', ''),
@@ -114,9 +116,9 @@ async function prepare(
 
 describe('panel app launch', () => {
 	it('does not turn an unresolved application launch into a window scan', () => {
-		expect(unresolvedPanelLaunch('Temsi aç', true)).toContain('Tam adını')
+		expect(unresolvedPanelLaunch('Temsi aç', true)).toContain('Hangi uygulamayı')
 		expect(unresolvedPanelLaunch('Teams’i aç', false)).toContain('ayarı kapalı')
-		expect(unresolvedPanelLaunch('Open Music', true)).toContain('full name')
+		expect(unresolvedPanelLaunch('Open Music', true)).toContain('Which app')
 		for (const text of [
 			'Teams’i açma',
 			'Sekmeyi aç',
@@ -213,12 +215,92 @@ describe('panel app launch', () => {
 		expect(await panelLaunch('Open Microsoft Word', ['Word'], signal())).toBeUndefined()
 	})
 
+	it('resolves a product name by a complete word and refuses browser variants', async () => {
+		const userApplications = join(homedir(), 'Applications')
+		fs.readdir.mockImplementation(async (root) =>
+			root === userApplications ? ['Example Browser.app'] : [],
+		)
+		for (const text of ["Example'i aç", 'Open Example', 'Open Example Browser']) {
+			expect((await prepare(text)).args.app).toBe('Example Browser')
+		}
+		expect(await panelLaunch('Open Examp', [], signal())).toBeUndefined()
+		expect(await panelLaunch('Open Browser', [], signal())).toBeUndefined()
+		expect(await panelLaunch('Open Example Browser', ['Example'], signal())).toBeUndefined()
+		fs.readdir.mockImplementation(async (root) =>
+			root === userApplications ? ['Example Browser.app', 'Example Browser Beta.app'] : [],
+		)
+		localized.mockImplementation((_path, _args, _options, cb) =>
+			cb(null, JSON.stringify([['Example'], ['Example Browser Beta']]), ''),
+		)
+		expect(await panelLaunch('Open Example', [], signal())).toBeUndefined()
+		expect((await prepare('Open Example Browser')).args.app).toBe('Example Browser')
+		expect(launch).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		'Open the first result',
+		'İlk sonucu aç',
+		'Open Settings in the browser',
+		'Open the selected tab',
+		'Click the first result, Blue, in Results.',
+	])(
+		'leaves %s to the active screen tools without listing apps or requesting a name',
+		async (text) => {
+			expect(await panelLaunch(text, [], signal())).toBeUndefined()
+			expect(unresolvedPanelLaunch(text, true)).toBeUndefined()
+			expect(fs.readdir).not.toHaveBeenCalled()
+		},
+	)
+
+	it('resolves split and joined speech or initials plus a product word only if unique', async () => {
+		const names = ['TextEdit.app', 'Visual Studio Code.app', 'Sound Wave.app']
+		fs.readdir.mockImplementation(async (root) => (root === '/Applications' ? names : []))
+		for (const text of ['Open VS Code', 'VS Code’u aç', 'Launch vscode', 'Open V S Code'])
+			expect((await prepare(text)).args.app).toBe('Visual Studio Code')
+		expect((await prepare('Open Text Edit')).args.app).toBe('TextEdit')
+		expect((await prepare('Open SoundWave')).args.app).toBe('Sound Wave')
+		expect(await panelLaunch('Open Visual Studio Code', ['VS Code'], signal())).toBeUndefined()
+		expect(await panelLaunch('Open TextEdit', ['Text Edit'], signal())).toBeUndefined()
+		for (const text of ['Open VSC', 'Open Text Ed', 'Launch SoundW', 'Launch VS Code?'])
+			expect(await panelLaunch(text, [], signal())).toBeUndefined()
+		names.push('Video Studio Code.app', 'Sound-Wave.app')
+		expect(await panelLaunch('Open VS Code', [], signal())).toBeUndefined()
+		expect(await panelLaunch('Open SoundWave', [], signal())).toBeUndefined()
+		expect(launch).not.toHaveBeenCalled()
+	})
+
+	it('matches metadata names and rechecks aliases against denials before dispatch', async () => {
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Product Shell.app'] : [],
+		)
+		localized.mockImplementation((_path, _args, _options, cb) =>
+			cb(null, JSON.stringify([['Localized Label', 'Canonical', 'Vendor Product']]), ''),
+		)
+		for (const text of ['Open Canonical', 'Open Vendor Product', 'Open Localized Label']) {
+			expect((await prepare(text)).args.app).toBe('Product Shell')
+		}
+		expect(await panelLaunch('Open Product Shell', ['Vendor Product'], signal())).toBeUndefined()
+		const operation = await panelLaunch('Open Canonical', ['Other Label'], signal())
+		if (!operation) throw new Error('Expected launch operation')
+		const event = await reply(operation.provider)
+		const toolUseId = event.delta.toolCalls?.[0]?.id
+		localized.mockImplementation((_path, _args, _options, cb) =>
+			cb(null, JSON.stringify([['Other Label', 'Canonical']]), ''),
+		)
+		const result = await operation.tool.execute({ type: 'launch_app', app: 'Product Shell' }, {
+			toolUseId,
+			abortSignal: signal(),
+		} as ToolContext)
+		expect(result.success).toBe(false)
+		expect(launch).not.toHaveBeenCalled()
+	})
+
 	it('resolves a unique localized name and revalidates before dispatch', async () => {
 		fs.readdir.mockImplementation(async (root) =>
 			root === '/System/Applications/Utilities' ? ['Terminal.app'] : [],
 		)
 		localized.mockImplementation((_path, _args, _options, cb) =>
-			cb(null, JSON.stringify(['Uçbirim']), ''),
+			cb(null, JSON.stringify([['Uçbirim']]), ''),
 		)
 		const { tool, args, context } = await prepare('Uçbirim aç')
 		expect(args).toEqual({ type: 'launch_app', app: 'Terminal' })
@@ -232,7 +314,7 @@ describe('panel app launch', () => {
 			root === '/Applications' ? ['One.app', 'Two.app'] : [],
 		)
 		localized.mockImplementation((_path, _args, _options, cb) =>
-			cb(null, JSON.stringify(['Uçbirim', 'Uçbirim']), ''),
+			cb(null, JSON.stringify([['Uçbirim'], ['Uçbirim']]), ''),
 		)
 		expect(await panelLaunch('Uçbirim aç', [], signal())).toBeUndefined()
 		expect(await panelLaunch('Uçbirim aç', ['Uçbirim'], signal())).toBeUndefined()
@@ -245,7 +327,7 @@ describe('panel app launch', () => {
 			const clarified = vi.fn<(message: string) => void>()
 			expect(await panelLaunch(text, [], signal(), undefined, undefined, clarified)).toBeUndefined()
 			expect(clarified).toHaveBeenCalledExactlyOnceWith(
-				'Microsoft Teams uygulamasını mı kastettiniz? Açmak için “Microsoft Teams uygulamasını aç” deyin.',
+				'Microsoft Teams uygulamasını mı kastettiniz?',
 			)
 			const provider = panelLaunchClarificationProvider(clarified.mock.calls[0][0])
 			const [event] = await take(

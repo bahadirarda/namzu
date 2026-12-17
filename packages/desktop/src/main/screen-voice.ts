@@ -2,22 +2,33 @@ import { randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { screenReply } from './screen-replies.js'
-import { ScreenVoiceEvents } from './screen-voice-events.js'
+import {
+	type ScreenProtocolIssue,
+	ScreenVoiceEvents,
+	type ScreenVoiceFailure,
+} from './screen-voice-events.js'
 import type { VoiceIntent } from './voice-intent.js'
 
 interface Output {
 	available(): boolean
 	refresh(): void
-	failed(): void
+	failed(reason: ScreenVoiceFailure): void
+	issue?(code: ScreenProtocolIssue | 'screenNoTurn' | 'screenTaskBlocked' | 'screenIntent'): void
+	/** The host owns the permission policy. No command field can select it. */
+	direct?: boolean
+	dispatch?(task: string): boolean
 	completed(answer: string): void
 }
 
-/** The peer may propose work. Only an explicit choice can turn it into a panel task. */
+/** One verified session and at most one automatic task per local microphone turn. */
 export class ScreenVoice {
 	private events?: ScreenVoiceEvents
 	private timer?: ReturnType<typeof setTimeout>
 	private proposal?: { id: string; task: string; expires: number }
 	private closed = false
+	private lastTurn = 0
+	private currentTurn = 0
+	private startedTurn = 0
 	private last?: { at: number; text: string }
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
@@ -26,25 +37,62 @@ export class ScreenVoice {
 	}
 	attach(id: string) {
 		if (this.closed || this.events) throw new Error('Voice session changed.')
-		this.timer = setTimeout(() => this.fail(), 12000)
+		this.timer = setTimeout(() => this.fail('handshake'), 12000)
 		this.events = new ScreenVoiceEvents({
 			id,
 			connected: () => clearTimeout(this.timer),
-			failed: () => this.fail(),
+			issue: (code) => this.host.issue?.(code),
+			failed: (reason) => this.fail(reason),
+			unrecognized: () => {
+				this.host.issue?.('screenIntent')
+				this.consumeTurn()
+				this.reset()
+				this.last = undefined
+				if (this.host.available()) this.view = { running: false, error: 'Could you repeat that?' }
+				this.host.refresh()
+			},
 			invalidate: () => {
+				// An old partial command cannot attach itself to the next utterance.
+				this.startedTurn = this.host.available() ? this.currentTurn : 0
 				if (this.proposal) this.clearPresentation()
 			},
 			result: (value) => this.present(value),
 		})
 	}
-	receive(raw: unknown) {
+	receive(raw: unknown, microphoneTurn?: unknown) {
+		// Local media metadata is passed separately from the untrusted peer message.
+		this.currentTurn =
+			typeof microphoneTurn === 'number' &&
+			Number.isSafeInteger(microphoneTurn) &&
+			microphoneTurn > 0
+				? microphoneTurn
+				: 0
 		this.events?.receive(raw)
 	}
+	private consumeTurn() {
+		if (this.currentTurn <= this.lastTurn) return false
+		this.lastTurn = this.currentTurn
+		return true
+	}
 	private present(value: VoiceIntent) {
+		const fresh = this.consumeTurn() && this.startedTurn === this.currentTurn
 		if (this.closed || !this.host.available()) return
 		this.reset()
 		if (value.kind === 'task') {
 			this.last = undefined
+			if (this.host.direct) {
+				if (fresh && this.host.dispatch?.(value.task)) return
+				// Never offer a stale or uncorroborated command for execution.
+				this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
+				this.view = {
+					running: false,
+					error: fresh
+						? 'Finish editing or check Computer Use access, then try again.'
+						: 'No recent microphone input. Please repeat the request.',
+				}
+				this.host.refresh()
+				return
+			}
 			const id = `voice-proposal:${randomUUID()}`
 			this.proposal = { id, task: value.task, expires: performance.now() + 30000 }
 			this.timer = setTimeout(() => this.skip(), 30000)
@@ -101,6 +149,7 @@ export class ScreenVoice {
 		this.view = undefined
 	}
 	skip() {
+		this.consumeTurn()
 		this.events?.discardActive()
 		this.clearPresentation()
 	}
@@ -109,12 +158,12 @@ export class ScreenVoice {
 		this.last = undefined
 		this.host.refresh()
 	}
-	private fail() {
+	private fail(reason: ScreenVoiceFailure) {
 		if (this.closed) return
 		const wasShowing = this.view !== undefined
 		this.close()
 		if (wasShowing) this.host.refresh()
-		this.host.failed()
+		this.host.failed(reason)
 	}
 	close() {
 		this.closed = true

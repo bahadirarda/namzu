@@ -5,8 +5,30 @@ const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
 const MAX_COMMANDS = 1024
 const COMMAND_TYPE = 'computer.text'
+// Accept only the framing of these commands. Their body never reaches a tool.
+const inertTypes = new Set(['computer.click', 'computer.move', 'computer.task.activate'])
 
-const terminal = new Set([
+export type ScreenVoiceFailure =
+	| 'handshake'
+	| 'transport'
+	| 'protocol'
+	| 'safety'
+	| 'interrupted'
+	| 'limit'
+
+/** Closed diagnostic codes only. Never send event fields or payloads to diagnostics. */
+export type ScreenProtocolIssue =
+	| 'screenEnvelope'
+	| 'screenSequence'
+	| 'screenReplay'
+	| 'screenCommandType'
+	| 'screenCommandId'
+	| 'screenCommandState'
+	| 'screenOperation'
+	| 'screenDelta'
+	| 'screenMismatch'
+
+const transportEnded = new Set([
 	'error',
 	'hangup',
 	'session.closed',
@@ -14,8 +36,6 @@ const terminal = new Set([
 	'session.cancelled',
 	'session.hangup',
 	'computer.error',
-	'computer.input.nack',
-	'computer.command.cancelled',
 	'computer.hangup',
 ])
 
@@ -27,7 +47,6 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function decode(raw: unknown): Record<string, unknown> | undefined {
 	if (typeof raw !== 'string') return record(raw) ? raw : undefined
-	if (raw.length > MAX_EVENT_LENGTH) return
 	try {
 		const parsed: unknown = JSON.parse(raw)
 		return record(parsed) ? parsed : undefined
@@ -39,15 +58,27 @@ function decode(raw: unknown): Record<string, unknown> | undefined {
 interface ScreenVoiceEventsOptions {
 	readonly id: string
 	readonly result: (value: VoiceIntent) => void
-	readonly failed: () => void
+	readonly failed: (reason: ScreenVoiceFailure) => void
+	readonly issue?: (code: ScreenProtocolIssue) => void
+	readonly unrecognized?: () => void
 	readonly invalidate?: () => void
 	readonly connected?: () => void
 }
 
 interface ActiveCommand {
 	readonly id: string
+	readonly type: string
+	readonly beganAfterResult: boolean
 	text: string
 	discard: boolean
+}
+
+interface CommandBatch {
+	began: boolean
+	completed: number
+	inert: boolean
+	unrecognized: boolean
+	results: VoiceIntent[]
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
@@ -60,13 +91,15 @@ export class ScreenVoiceEvents {
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
 
-	receive(raw: unknown): void {
+	receive(raw: unknown) {
 		if (this.phase === 'closed') return
+		if (typeof raw === 'string' && raw.length > MAX_EVENT_LENGTH) return this.fail('limit')
 		const event = decode(raw)
 		if (!event || typeof event.type !== 'string') {
-			this.fail()
-			return
+			if (this.phase === 'opening') return this.fail('handshake')
+			return this.protocol('screenEnvelope')
 		}
+		if (transportEnded.has(event.type)) return this.fail('transport')
 
 		if (this.phase === 'opening') {
 			if (
@@ -75,23 +108,18 @@ export class ScreenVoiceEvents {
 				event.session.id !== this.options.id ||
 				!this.options.id
 			) {
-				this.fail()
-				return
+				return this.fail('handshake')
 			}
 			this.phase = 'ready'
 			this.options.connected?.()
 			return
 		}
-		if (event.type === 'session.created' || terminal.has(event.type)) {
-			this.fail()
-			return
-		}
+		if (event.type === 'session.created') return this.protocol('screenReplay')
+		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled')
+			return this.fail('interrupted')
 
 		if (event.type === 'computer.safety.started') {
-			if (this.reviewing) {
-				this.fail()
-				return
-			}
+			if (this.reviewing) return this.fail('safety')
 			this.reviewing = true
 			this.discardActive()
 			this.options.invalidate?.()
@@ -99,33 +127,52 @@ export class ScreenVoiceEvents {
 		}
 		if (event.type === 'computer.safety.finished') {
 			if (event.outcome === 'allowed') this.reviewing = false
-			else this.fail()
+			else this.fail('safety')
 			return
 		}
 		if (event.type !== 'computer.commands') return
-		if (
-			!Number.isSafeInteger(event.batch_seq) ||
-			event.batch_seq !== this.nextBatch ||
-			!Array.isArray(event.updates) ||
-			event.updates.length === 0 ||
-			event.updates.length > MAX_UPDATES
-		) {
-			this.fail()
-			return
-		}
+		const seq = event.batch_seq
+		if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1)
+			return this.protocol('screenSequence')
+		if (seq !== this.nextBatch)
+			return this.protocol(seq < this.nextBatch ? 'screenReplay' : 'screenSequence')
+		if (!Array.isArray(event.updates) || event.updates.length === 0)
+			return this.protocol('screenEnvelope')
+		if (event.updates.length > MAX_UPDATES) return this.fail('limit')
 		this.nextBatch++
 
-		// A malformed update invalidates the entire batch before it can publish anything.
-		const notifications: (() => void)[] = []
-		for (const update of event.updates) {
-			if (!this.update(update, notifications)) {
-				this.fail()
-				return
-			}
+		// Even after an unrecognized intent, check every envelope and advance the wire
+		// state. A later protocol error or replay still closes the session.
+		const batch: CommandBatch = {
+			began: false,
+			completed: 0,
+			inert: false,
+			unrecognized: false,
+			results: [],
 		}
-		for (const notify of notifications) {
+		for (const update of event.updates) {
+			const failure = this.update(update, batch)
+			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
+			if (failure) return this.protocol(failure)
+		}
+		// A task must stand alone, including when a neighboring command crosses
+		// the batch boundary. Never dispatch it before checking the whole batch.
+		const mixedTask =
+			(batch.completed > 1 || this.active !== undefined) &&
+			batch.results.some((value) => value.kind === 'task')
+		if (batch.inert || batch.unrecognized || mixedTask) {
+			// Drain an adjacent partial without publishing it. An inert command split
+			// across batches is reported only after its matching ready arrives.
+			if (this.active?.type === COMMAND_TYPE) this.discardActive()
+			this.options.invalidate?.()
+			if (this.isReady() && (batch.unrecognized || (mixedTask && !batch.inert)))
+				this.options.unrecognized?.()
+			return
+		}
+		if (batch.began) this.options.invalidate?.()
+		for (const result of batch.results) {
 			if (!this.isReady()) return
-			notify()
+			this.options.result(result)
 		}
 	}
 
@@ -133,62 +180,86 @@ export class ScreenVoiceEvents {
 		return this.phase === 'ready'
 	}
 
-	private update(update: unknown, notifications: (() => void)[]): boolean {
+	private update(
+		update: unknown,
+		batch: CommandBatch,
+	): ScreenProtocolIssue | 'limit' | 'interrupted' | undefined {
+		if (!record(update)) return 'screenEnvelope'
 		if (
-			!record(update) ||
 			typeof update.command_id !== 'string' ||
 			!/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(update.command_id)
 		)
-			return false
+			return 'screenCommandId'
 		const id = update.command_id
 		if (update.op === 'begin') {
-			if (
-				this.active ||
-				this.seen.has(id) ||
-				this.seen.size >= MAX_COMMANDS ||
-				update.command_type !== COMMAND_TYPE
-			)
-				return false
+			if (this.seen.has(id)) return 'screenReplay'
+			if (this.active) return 'screenCommandState'
+			const type = update.command_type
+			if (typeof type !== 'string' || (type !== COMMAND_TYPE && !inertTypes.has(type)))
+				return 'screenCommandType'
+			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			this.seen.add(id)
-			this.active = { id, text: '', discard: this.reviewing }
-			notifications.push(() => this.options.invalidate?.())
-			return true
+			this.active = {
+				id,
+				type,
+				text: '',
+				discard: this.reviewing,
+				beganAfterResult: batch.completed > 0,
+			}
+			batch.began = true
+			if (type !== COMMAND_TYPE) batch.inert = true
+			return
 		}
+		if (update.op !== 'delta' && update.op !== 'ready' && update.op !== 'cancelled')
+			return 'screenOperation'
 		const active = this.active
-		if (!active || active.id !== id) return false
+		if (!active) return this.seen.has(id) ? 'screenReplay' : 'screenCommandState'
+		if (active.id !== id) return 'screenCommandId'
+		if (update.op === 'cancelled') return 'interrupted'
 		if (update.op === 'delta') {
 			if (
+				active.type !== COMMAND_TYPE ||
 				update.field !== 'text' ||
 				typeof update.append !== 'string' ||
-				!update.append ||
-				active.text.length + update.append.length > MAX_TEXT_LENGTH
+				!update.append
 			)
-				return false
+				return 'screenDelta'
+			if (active.text.length + update.append.length > MAX_TEXT_LENGTH) return 'limit'
 			active.text += update.append
-			return true
+			return
 		}
-		if (
-			update.op !== 'ready' ||
-			!record(update.command) ||
-			update.command.type !== COMMAND_TYPE ||
-			typeof update.command.text !== 'string' ||
-			!update.command.text ||
-			update.command.text.length > MAX_TEXT_LENGTH ||
-			(active.text && active.text !== update.command.text)
-		)
-			return false
+		if (!record(update.command)) return 'screenEnvelope'
+		if (update.command.type !== active.type) return 'screenCommandType'
 		this.active = undefined
-		if (active.discard) return true
+		batch.completed++
+		if (active.type !== COMMAND_TYPE) {
+			batch.inert = true
+			if (!active.discard) batch.unrecognized = true
+			return
+		}
+		if (typeof update.command.text !== 'string' || !update.command.text) return 'screenEnvelope'
+		if (update.command.text.length > MAX_TEXT_LENGTH) return 'limit'
+		if (active.text && active.text !== update.command.text) return 'screenMismatch'
+		if (active.discard) return
 
 		const result = parseVoiceIntent(update.command.text)
-		if (!result) return false
-		notifications.push(() => this.options.result(result))
-		return true
+		if (!result || (result.kind === 'task' && active.beganAfterResult)) batch.unrecognized = true
+		else batch.results.push(result)
 	}
 
-	private fail() {
+	private protocol(code: ScreenProtocolIssue) {
 		this.close()
-		this.options.failed()
+		try {
+			this.options.issue?.(code)
+		} catch {
+			// A diagnostic failure cannot prevent the host from releasing media.
+		}
+		this.options.failed('protocol')
+	}
+
+	private fail(reason: Exclude<ScreenVoiceFailure, 'protocol'>) {
+		this.close()
+		this.options.failed(reason)
 	}
 
 	/** Stop displaying the active command while still consuming its remaining wire updates. */

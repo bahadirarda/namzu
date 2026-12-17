@@ -1,13 +1,25 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lstat, readdir, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { type LLMProvider, type ToolDefinition, defineTool, mcpJsonSchemaToZod } from '@namzu/sdk'
 
 const run = promisify(execFile)
-const roots = ['/Applications', '/System/Applications', '/System/Applications/Utilities'] as const
-const localizedNamesScript = `ObjC.import('Foundation'); function run(argv) { const paths = JSON.parse(argv[0]); const fm = $.NSFileManager.defaultManager; return JSON.stringify(paths.map(p => ObjC.unwrap(fm.displayNameAtPath($(p))))); }`
+const appNamesScript = `
+ObjC.import('Foundation');
+function run(argv) {
+  const fm = $.NSFileManager.defaultManager;
+  const keys = ['CFBundleDisplayName', 'CFBundleName', 'CFBundleSpokenName'];
+  const label = value => ObjC.unwrap(value) || '';
+  return JSON.stringify(JSON.parse(argv[0]).map(path => {
+    const bundle = $.NSBundle.bundleWithPath($(path));
+    return [label(fm.displayNameAtPath($(path))), ...keys.map(key =>
+      label(bundle.infoDictionary.objectForKey($(key)))), ...keys.map(key =>
+      label(bundle.objectForInfoDictionaryKey($(key))))];
+  }));
+}`
 const toolName = 'computer_use'
 const localUsage = {
 	promptTokens: 0,
@@ -48,6 +60,19 @@ interface LaunchRequest {
 	readonly stem?: string
 }
 
+// A visible target needs current window evidence. Neither an app lookup nor
+// an app-name clarification should consume "open the first result".
+function refersToInterface(name: string): boolean {
+	return (
+		/(?:^| )(?:file|folder|window|tab|menu|button|link|document|result|row|item|icon|panel|in|on|from|dosya\p{L}*|klasör\p{L}*|pencere\p{L}*|sekme\p{L}*|belge\p{L}*|menü\p{L}*|düğme\p{L}*|buton\p{L}*|bağlantı\p{L}*|sonu[çc]\p{L}*|satır\p{L}*|simge\p{L}*)(?: |$)/u.test(
+			name,
+		) ||
+		/^(?:first|last|next|previous|selected|highlighted|visible|ilk|son|seçili|ekrandaki) /u.test(
+			name,
+		)
+	)
+}
+
 function parse(text: string): LaunchRequest | undefined {
 	if (text.length > 160 || /[\p{Cc}\p{Cf}]/u.test(text)) return
 	const question = /\?\s*$/u.test(text)
@@ -64,13 +89,16 @@ function parse(text: string): LaunchRequest | undefined {
 		.replace(/^(?:lütfen|please|(?:can|could|would) you(?: please)?) /u, '')
 		.replace(/ (?:lütfen|please)$/u, '')
 	const turkish = /^(.+?) (?:aç|açar mısın|açabilir misin)$/u.exec(line)
-	const english = /^open (?:the )?(.+)$/u.exec(line)
+	const english = /^(?:open|launch) (?:the )?(.+)$/u.exec(line)
 	const app = turkish
 		? turkish[1].replace(/ uygulamasını$/u, '').replace(/(?:[' ]y?n?[ıiuü])$/u, '')
 		: english?.[1].replace(/ (?:app|application)$/u, '')
 	if (
 		!app ||
 		app.length > 64 ||
+		(!/(?: app| application)$/u.test(english?.[1] ?? '') &&
+			!turkish?.[1].endsWith(' uygulamasını') &&
+			refersToInterface(app)) ||
 		!/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*$/u.test(app) ||
 		/(?:^|[ -])(?:and|then|or|not|never|without|instead|with|ve|veya|sonra|sakın|açma|açmadan)(?:$|[ -])/u.test(
 			app,
@@ -92,6 +120,7 @@ interface Bundle {
 	readonly path: string
 	readonly dev: number
 	readonly ino: number
+	readonly aliases?: readonly string[]
 }
 
 /** A failed app lookup must not be retried as a window operation. Only
@@ -102,21 +131,14 @@ export function unresolvedPanelLaunch(
 ): string | undefined {
 	if (process.platform !== 'darwin') return
 	const request = parse(text)
-	if (
-		!request ||
-		request.app.split(' ').length > 4 ||
-		/(?:^| )(?:file|folder|window|tab|menu|button|link|document|in|on|dosya\p{L}*|klasör\p{L}*|pencere\p{L}*|sekme\p{L}*|belge\p{L}*|menü\p{L}*|düğme\p{L}*|bağlantı\p{L}*)(?: |$)/u.test(
-			request.app,
-		)
-	)
-		return
+	if (!request || request.app.split(' ').length > 4) return
 	if (!activationAllowed)
 		return request.tr
 			? 'Uygulamaları öne getirme ayarı kapalı.'
 			: 'Bringing apps to the front is disabled.'
 	return request.tr
-		? 'Uygulamayı belirleyemedim. Tam adını söyleyip “uygulamasını aç” diye tekrar dener misin?'
-		: 'I couldn’t identify the app. Try “Open” followed by its full name.'
+		? 'Hangi uygulamayı açayım? Ayırt eden bir sözcük söyleyebilir misin?'
+		: 'Which app should I open? Try a more distinctive word from its name.'
 }
 
 // Generic labels can identify an app by its full name, but are poor shorthand for another app.
@@ -142,7 +164,22 @@ const genericSuffixes = new Set([
 ])
 
 function shortNameOf(name: string, canonical: string): boolean {
-	return name.length >= 3 && !genericSuffixes.has(name) && canonical.endsWith(` ${name}`)
+	// Voice can join or separate words. Require whole product words, never
+	// an arbitrary prefix or edit distance. The caller checks uniqueness.
+	const compact = name.replace(/[ -]/gu, '')
+	if (compact.length < 3 || genericSuffixes.has(compact)) return false
+	const words = canonical.split(/[ -]+/u)
+	if (words.includes(compact) || words.join('') === compact) return true
+	if (name.includes(' ') && canonical.endsWith(` ${name}`)) return true
+	// Initials followed by a complete product word, as in "VS Code".
+	const product = words.at(-1)
+	if (words.length < 3 || !product || product.length < 3 || genericSuffixes.has(product))
+		return false
+	const initials = words
+		.slice(0, -1)
+		.map((word) => Array.from(word)[0])
+		.join('')
+	return initials + product === compact
 }
 
 function deniedAppName(name: string): string {
@@ -155,7 +192,10 @@ function isDenied(requested: string, canonical: string, deniedApps: readonly str
 	const keys = [deniedAppName(requested), deniedAppName(canonical)]
 	return deniedApps.some((entry) => {
 		const key = deniedAppName(entry)
-		return key.length > 0 && (keys.includes(key) || keys[1].endsWith(` ${key}`))
+		return (
+			key.length > 0 &&
+			(keys.includes(key) || shortNameOf(key, keys[1]) || keys[1].endsWith(` ${key}`))
+		)
 	})
 }
 
@@ -210,7 +250,12 @@ async function installedApp(
 	onSuggestion?: (bundle: Bundle, localizedLabel: string) => void,
 ): Promise<Bundle | undefined> {
 	const listings = await Promise.all(
-		roots.map(async (root) => {
+		[
+			'/Applications',
+			'/System/Applications',
+			'/System/Applications/Utilities',
+			join(homedir(), 'Applications'),
+		].map(async (root) => {
 			try {
 				return { root, names: await readdir(root) }
 			} catch (error) {
@@ -228,59 +273,74 @@ async function installedApp(
 			}),
 	)
 	const names = stem ? [requested, stem] : [requested]
-	for (const name of names) {
-		const exact = candidates.filter(({ key }) => key === name)
-		// Never choose a different application after an ambiguous match.
-		const matches = exact.length ? exact : candidates.filter(({ key }) => shortNameOf(name, key))
-		if (matches.length)
-			return matches.length === 1 ? bundleAt(matches[0].path, matches[0].name) : undefined
-	}
-	if (candidates.length > 300) return
-	const verified = (
-		await Promise.all(candidates.map(({ path, name }) => bundleAt(path, name)))
-	).filter((bundle): bundle is Bundle => bundle !== undefined)
-	if (!verified.length) return
-	try {
-		const { stdout } = await run(
-			'/usr/bin/osascript',
-			[
-				'-l',
-				'JavaScript',
-				'-e',
-				localizedNamesScript,
-				JSON.stringify(verified.map(({ path }) => path)),
-			],
-			{ signal, timeout: 2_000, maxBuffer: 65_536 },
-		)
-		const labels: unknown = JSON.parse(stdout)
-		if (
-			!Array.isArray(labels) ||
-			labels.length !== verified.length ||
-			!labels.every((label) => typeof label === 'string')
-		)
-			return
-		const displayNames = labels.map((label) => label.replace(/\.app$/iu, ''))
-		for (const name of names) {
-			const localized = verified.filter((_, index) => appKey(displayNames[index]) === name)
-			if (localized.length) return localized.length === 1 ? localized[0] : undefined
+	// Keep canonical filenames in the match set even when the bundle fails validation.
+	// An invalid or redirected bundle must not resolve an ambiguous request by elimination.
+	const verified = new Map<string, Bundle>()
+	if (candidates.length <= 300) {
+		const bundles = (
+			await Promise.all(candidates.map(({ path, name }) => bundleAt(path, name)))
+		).filter((bundle): bundle is Bundle => bundle !== undefined)
+		for (const bundle of bundles) verified.set(bundle.path, bundle)
+		if (bundles.length) {
+			try {
+				const { stdout } = await run(
+					'/usr/bin/osascript',
+					[
+						'-l',
+						'JavaScript',
+						'-e',
+						appNamesScript,
+						JSON.stringify(bundles.map(({ path }) => path)),
+					],
+					{ signal, timeout: 2_000, maxBuffer: 65_536 },
+				)
+				const labels: unknown = JSON.parse(stdout)
+				if (
+					Array.isArray(labels) &&
+					labels.length === bundles.length &&
+					labels.every(
+						(row): row is string[] =>
+							Array.isArray(row) && row.every((label) => typeof label === 'string'),
+					)
+				) {
+					for (const [index, bundle] of bundles.entries()) {
+						const aliases = labels[index]
+							.map((label) => label.replace(/\.app$/iu, ''))
+							.filter(Boolean)
+						verified.set(bundle.path, { ...bundle, aliases })
+					}
+				}
+			} catch {
+				signal.throwIfAborted()
+			}
 		}
-		if (!tr || !onSuggestion) return
-		// Count every matching name before filtering denials or invalid bundles. Neither
-		// an ambiguous name nor a denied alternative may turn into a suggestion.
-		const labelsByPath = new Map(verified.map(({ path }, index) => [path, displayNames[index]]))
-		const matches = candidates.filter(({ name, path }) => {
-			const displayName = labelsByPath.get(path)
-			return names.some(
-				(heard) => pronouncedLike(name, heard) || pronouncedLike(displayName ?? '', heard),
-			)
-		})
-		if (matches.length !== 1) return
-		const selected = verified.findIndex(({ path }) => path === matches[0].path)
-		if (selected >= 0) onSuggestion(verified[selected], displayNames[selected])
-	} catch {
-		signal.throwIfAborted()
-		return
 	}
+	const searchable = candidates.map((candidate) => ({
+		...candidate,
+		aliases: (verified.get(candidate.path)?.aliases ?? []).map(appKey),
+	}))
+	for (const name of names) {
+		const exact = searchable.filter(({ key }) => key === name)
+		const matches = exact.length
+			? exact
+			: searchable.filter(
+					({ key, aliases }) =>
+						aliases.includes(name) ||
+						[key, ...aliases].some((candidate) => shortNameOf(name, candidate)),
+				)
+		if (matches.length) {
+			if (matches.length !== 1) return
+			const [{ path, name }] = matches
+			return candidates.length <= 300 ? verified.get(path) : bundleAt(path, name)
+		}
+	}
+	if (!tr || !onSuggestion) return
+	const matches = searchable.filter(({ key, aliases }) =>
+		names.some((heard) => [key, ...aliases].some((name) => pronouncedLike(name, heard))),
+	)
+	if (matches.length !== 1) return
+	const bundle = verified.get(matches[0].path)
+	if (bundle) onSuggestion(bundle, bundle.aliases?.[0] ?? '')
 }
 
 export async function panelLaunch(
@@ -320,13 +380,12 @@ export async function panelLaunch(
 			if (
 				parse(retry)?.app === appKey(suggested.name) &&
 				!deniedName(suggested.name) &&
+				(deniedApps.length === 0 || (suggested.aliases && !suggested.aliases.some(deniedName))) &&
 				(!displayName || !deniedName(displayName)) &&
 				!(await deniedByBundleIdentity(suggested, deniedApps, signal))
 			) {
 				signal.throwIfAborted()
-				onClarification(
-					`${suggested.name} uygulamasını mı kastettiniz? Açmak için “${retry}” deyin.`,
-				)
+				onClarification(`${suggested.name} uygulamasını mı kastettiniz?`)
 			}
 			signal.throwIfAborted()
 		}
@@ -334,8 +393,9 @@ export async function panelLaunch(
 	}
 
 	const { name, path } = bundle
-	const denied = () => deniedName(name)
-	if (denied() || (await deniedByBundleIdentity(bundle, deniedApps, signal))) {
+	const denied = ({ name, aliases }: Bundle) =>
+		deniedName(name) || (deniedApps.length > 0 && (!aliases || aliases.some(deniedName)))
+	if (denied(bundle) || (await deniedByBundleIdentity(bundle, deniedApps, signal))) {
 		signal.throwIfAborted()
 		return
 	}
@@ -382,7 +442,7 @@ export async function panelLaunch(
 			const failure = { success: false, output: '', error: stopped }
 			if (
 				!isAction(input) ||
-				denied() ||
+				denied(bundle) ||
 				done ||
 				!pending ||
 				pending !== context.toolUseId ||
@@ -398,7 +458,7 @@ export async function panelLaunch(
 				current.path !== path ||
 				current.dev !== bundle.dev ||
 				current.ino !== bundle.ino ||
-				denied()
+				denied(current)
 			)
 				return failure
 			if (await deniedByBundleIdentity(current, deniedApps, launchSignal)) return failure

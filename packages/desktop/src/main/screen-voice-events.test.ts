@@ -3,6 +3,7 @@ import { ScreenVoiceEvents } from './screen-voice-events.js'
 
 const created = { type: 'session.created', session: { id: 'screen-session' } }
 const text = '{"kind":"task","text":"Open TextEdit"}'
+const reply = '{"kind":"reply","text":"Hello."}'
 const begin = (id = 'cmd-1', type = 'computer.text') => ({
 	op: 'begin',
 	command_id: id,
@@ -19,6 +20,11 @@ const ready = (value: unknown = text, id = 'cmd-1', type = 'computer.text') => (
 	command_id: id,
 	command: { type, text: value },
 })
+const inertReady = (id: string, type: string) => ({
+	op: 'ready',
+	command_id: id,
+	command: { type, x: 12, y: 13 },
+})
 const batch = (seq: unknown, ...updates: unknown[]) => ({
 	type: 'computer.commands',
 	batch_seq: seq,
@@ -29,8 +35,18 @@ const complete = (seq: number, id = 'cmd-1') => batch(seq, begin(id), ready(text
 function fixture() {
 	const result = vi.fn()
 	const failed = vi.fn()
-	const events = new ScreenVoiceEvents({ id: created.session.id, result, failed })
-	return { events, result, failed }
+	const issue = vi.fn()
+	const unrecognized = vi.fn()
+	const invalidate = vi.fn()
+	const events = new ScreenVoiceEvents({
+		id: created.session.id,
+		result,
+		failed,
+		issue,
+		unrecognized,
+		invalidate,
+	})
+	return { events, result, failed, issue, unrecognized, invalidate }
 }
 
 describe('screen voice data channel', () => {
@@ -81,57 +97,229 @@ describe('screen voice data channel', () => {
 		complete(1),
 		[],
 		'not json',
-		'x'.repeat(65_537),
 	])('requires an exact first handshake before accepting any commands %#', (event) => {
-		const { events, result, failed } = fixture()
+		const { events, result, failed, issue } = fixture()
 		events.receive(event)
 		events.receive(created)
 		events.receive(complete(1))
 		expect(result).not.toHaveBeenCalled()
-		expect(failed).toHaveBeenCalledOnce()
+		expect(failed).toHaveBeenCalledExactlyOnceWith('handshake')
+		expect(issue).not.toHaveBeenCalled()
 	})
 
 	it.each([
-		created,
-		batch(0, begin()),
-		batch(2, begin()),
-		batch('1', begin()),
-		batch(1.5, begin()),
-		batch(1),
+		'x'.repeat(65_537),
 		batch(1, ...Array.from({ length: 65 }, () => begin())),
-		batch(1, ready()),
-		batch(1, delta(text)),
-		batch(1, begin('cmd-1', 'computer.click')),
-		batch(1, begin(), begin('cmd-2')),
-		batch(1, begin(), delta(text, 'other')),
-		batch(1, begin(), delta(text, 'cmd-1', 'command')),
 		batch(1, begin(), delta('x'.repeat(4097))),
-		batch(1, begin(), delta('different'), ready()),
-		batch(1, begin(), ready(text, 'other')),
-		batch(1, begin(), ready(text, 'cmd-1', 'computer.click')),
-		batch(1, begin(), ready('not a validated intent')),
-		batch(1, begin(), ready({ kind: 'task', text: 'Open TextEdit' })),
-		batch(1, begin(), { op: 'cancelled', command_id: 'cmd-1' }),
-		batch(1, begin(), ready(), { op: 'unknown', command_id: 'cmd-2' }),
-	])('fails closed before publishing a malformed batch %#', (event) => {
-		const { events, result, failed } = fixture()
+		batch(1, begin(), ready('x'.repeat(4097))),
+	])('closes once on a wire size limit %#', (event) => {
+		const { events, result, failed, issue, unrecognized } = fixture()
 		events.receive(created)
 		events.receive(event)
 		events.receive(complete(2))
 		expect(result).not.toHaveBeenCalled()
-		expect(failed).toHaveBeenCalledOnce()
+		expect(unrecognized).not.toHaveBeenCalled()
+		expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
+		expect(issue).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		['screenReplay', created],
+		['screenSequence', batch(0, begin())],
+		['screenSequence', batch(2, begin())],
+		['screenSequence', batch('1', begin())],
+		['screenSequence', batch(1.5, begin())],
+		['screenEnvelope', 'not json'],
+		['screenEnvelope', batch(1)],
+		['screenEnvelope', batch(1, null)],
+		['screenCommandState', batch(1, ready())],
+		['screenCommandState', batch(1, delta(text))],
+		['screenCommandType', batch(1, begin('cmd-1', 'computer.unknown'))],
+		['screenCommandState', batch(1, begin(), begin('cmd-2'))],
+		['screenCommandId', batch(1, begin('invalid id'))],
+		['screenCommandId', batch(1, begin(), delta(text, 'other'))],
+		['screenDelta', batch(1, begin(), delta(text, 'cmd-1', 'command'))],
+		['screenMismatch', batch(1, begin(), delta('different'), ready())],
+		['screenCommandId', batch(1, begin(), ready(text, 'other'))],
+		['screenCommandType', batch(1, begin(), ready(text, 'cmd-1', 'computer.click'))],
+		['screenEnvelope', batch(1, begin(), ready(''))],
+		['screenEnvelope', batch(1, begin(), ready({ kind: 'task', text: 'Open TextEdit' }))],
+		['screenOperation', batch(1, begin(), ready(), { op: 'unknown', command_id: 'cmd-2' })],
+		['screenOperation', batch(1, begin(), { op: 'failed', command_id: 'cmd-1' })],
+		['screenReplay', batch(1, begin(), ready('bad intent'), begin())],
+		['screenCommandType', batch(1, begin(), ready('bad intent'), begin('cmd-2', 'other'))],
+		['screenCommandType', batch(1, begin('a', 'computer.move'), inertReady('a', 'computer.click'))],
+		['screenCommandType', batch(1, begin('a', 'computer.move'), ready(text, 'a'))],
+		['screenCommandId', batch(1, begin('a', 'computer.move'), inertReady('b', 'computer.move'))],
+		['screenDelta', batch(1, begin('a', 'computer.move'), delta(text, 'a'))],
+	])('closes on %s without publishing a malformed batch %#', (code, event) => {
+		const { events, result, failed, issue, unrecognized } = fixture()
+		events.receive(created)
+		events.receive(event)
+		events.receive(complete(2))
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(issue).toHaveBeenCalledExactlyOnceWith(code)
+		expect(unrecognized).not.toHaveBeenCalled()
+	})
+
+	it('still releases the session if the diagnostic callback fails', () => {
+		const { events, issue, failed } = fixture()
+		issue.mockImplementation(() => {
+			throw new Error('unavailable')
+		})
+		events.receive(created)
+		events.receive(batch(3, begin()))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it.each(['computer.click', 'computer.move', 'computer.task.activate'])(
+		'discards every result around an inert %s, including a pending text command',
+		(type) => {
+			const { events, result, failed, issue, unrecognized, invalidate } = fixture()
+			events.receive(created)
+			events.receive(
+				batch(
+					1,
+					begin('a'),
+					ready(reply, 'a'),
+					begin('inert', type),
+					inertReady('inert', type),
+					begin('b'),
+					ready(text, 'b'),
+					begin('partial'),
+					delta(text, 'partial'),
+				),
+			)
+			expect(invalidate).toHaveBeenCalledOnce()
+			expect(unrecognized).toHaveBeenCalledOnce()
+			events.receive(batch(2, ready(text, 'partial')))
+			expect(result).not.toHaveBeenCalled()
+			events.receive(complete(3, 'fresh'))
+			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(failed).not.toHaveBeenCalled()
+			expect(issue).not.toHaveBeenCalled()
+		},
+	)
+
+	it('discards both halves of a split non-text command and disallows replay', () => {
+		const { events, result, failed, issue, unrecognized } = fixture()
+		events.receive(created)
+		events.receive(batch(1, begin('a'), ready(reply, 'a'), begin('b', 'computer.click')))
+		expect(unrecognized).not.toHaveBeenCalled()
+		events.receive(batch(2, inertReady('b', 'computer.click'), begin('c'), ready(reply, 'c')))
+		expect(unrecognized).toHaveBeenCalledOnce()
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		events.receive(complete(3, 'b'))
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenReplay')
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it('does not read text embedded in a non-text command as an intent', () => {
+		const { events, result, failed } = fixture()
+		events.receive(created)
+		events.receive(
+			batch(1, begin('a', 'computer.task.activate'), ready(text, 'a', 'computer.task.activate')),
+		)
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('rejects an unrecognized batch atomically, invalidates prior work and drains its partial', () => {
+		const { events, result, failed, invalidate, unrecognized } = fixture()
+		events.receive(created)
+		events.receive(complete(1, 'previous'))
+		result.mockClear()
+		invalidate.mockClear()
+		events.receive(
+			batch(
+				2,
+				begin('a'),
+				ready(reply, 'a'),
+				begin('b'),
+				ready('not a validated intent', 'b'),
+				begin('c'),
+				ready('also invalid', 'c'),
+				begin('d'),
+				delta(text, 'd'),
+			),
+		)
+		expect(invalidate).toHaveBeenCalledOnce()
+		expect(unrecognized).toHaveBeenCalledOnce()
+		events.receive(batch(3, ready(text, 'd')))
+		expect(result).not.toHaveBeenCalled()
+		events.receive(batch(4, begin('fresh'), ready(reply, 'fresh')))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(unrecognized).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it.each([complete(1, 'other'), complete(2), complete(3, 'other')])(
+		'keeps sequence and id checks after an unsupported intent %#',
+		(event) => {
+			const { events, result, failed, unrecognized } = fixture()
+			events.receive(created)
+			events.receive(batch(1, begin(), ready('{"kind":"task","text":"How are you?"}')))
+			expect(unrecognized).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
+			events.receive(event)
+			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			expect(result).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each([
+		batch(1, begin(), ready(), begin('b'), ready(text, 'b')),
+		batch(1, begin(), ready(), begin('b'), ready(reply, 'b')),
+		batch(1, begin(), ready(reply), begin('b'), ready(text, 'b')),
+		batch(1, begin(), ready(), begin('b'), ready('bad intent', 'b')),
+		batch(1, begin(), ready('bad intent'), begin('b'), ready(text, 'b')),
+	])('never publishes a task or its neighbors in a mixed batch %#', (event) => {
+		const { events, result, failed, unrecognized } = fixture()
+		events.receive(created)
+		events.receive(event)
+		expect(unrecognized).toHaveBeenCalledOnce()
+		expect(result).not.toHaveBeenCalled()
+		events.receive(complete(2, 'fresh'))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('rejects a task followed by a partial and discards the continuation', () => {
+		const { events, result, failed, unrecognized } = fixture()
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(), begin('partial')))
+		expect(unrecognized).toHaveBeenCalledOnce()
+		events.receive(batch(2, ready(text, 'partial')))
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('accepts multiple replies but rejects a task begun alongside an earlier reply', () => {
+		const { events, result, failed, unrecognized } = fixture()
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(reply), begin('b'), ready(reply, 'b'), begin('c')))
+		expect(result).toHaveBeenCalledTimes(2)
+		events.receive(batch(2, ready(text, 'c')))
+		expect(unrecognized).toHaveBeenCalledOnce()
+		expect(result).toHaveBeenCalledTimes(2)
+		expect(failed).not.toHaveBeenCalled()
 	})
 
 	it.each([complete(1, 'another'), complete(2), complete(3, 'another')])(
 		'fails once on sequence gaps, batch replays or command-id replays %#',
 		(replay) => {
-			const { events, result, failed } = fixture()
+			const { events, result, failed, issue } = fixture()
 			events.receive(created)
 			events.receive(complete(1))
 			events.receive(replay)
 			events.receive(complete(2, 'fresh'))
 			expect(result).toHaveBeenCalledOnce()
-			expect(failed).toHaveBeenCalledOnce()
+			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			expect(issue).toHaveBeenCalledExactlyOnceWith(
+				replay.batch_seq === 3 ? 'screenSequence' : 'screenReplay',
+			)
 		},
 	)
 
@@ -142,7 +330,7 @@ describe('screen voice data channel', () => {
 		expect(result).toHaveBeenCalledTimes(1024)
 		events.receive(complete(1025, 'outside-cap'))
 		expect(result).toHaveBeenCalledTimes(1024)
-		expect(failed).toHaveBeenCalledOnce()
+		expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
 	})
 
 	it('discards commands active during safety review and accepts fresh commands after allowance', () => {
@@ -161,18 +349,21 @@ describe('screen voice data channel', () => {
 	})
 
 	it.each([
-		{ type: 'computer.safety.finished', outcome: 'denied' },
-		{ type: 'computer.safety.finished', allowed: true },
-		{ type: 'computer.safety.started' },
-		{ type: 'computer.input.nack' },
-		{ type: 'computer.command.cancelled' },
-		{ type: 'session.closed' },
-		{ type: 'hangup' },
-		{ type: 'error' },
+		['safety', { type: 'computer.safety.finished', outcome: 'denied' }],
+		['safety', { type: 'computer.safety.finished', allowed: true }],
+		['safety', { type: 'computer.safety.started' }],
+		['interrupted', { type: 'computer.input.nack' }],
+		['interrupted', { type: 'computer.command.cancelled' }],
+		['interrupted', batch(2, { op: 'cancelled', command_id: 'cmd-1' })],
+		['transport', { type: 'session.closed' }],
+		['transport', { type: 'session.error' }],
+		['transport', { type: 'computer.hangup' }],
+		['transport', { type: 'hangup' }],
+		['transport', { type: 'error' }],
 	])(
 		'treats a denied review, duplicate review, cancellation, error or hangup as terminal %#',
-		(event) => {
-			const { events, result, failed } = fixture()
+		(reason, event) => {
+			const { events, result, failed, issue } = fixture()
 			events.receive(created)
 			events.receive(batch(1, begin()))
 			events.receive({ type: 'computer.safety.started' })
@@ -180,7 +371,8 @@ describe('screen voice data channel', () => {
 			events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
 			events.receive(batch(2, ready()))
 			expect(result).not.toHaveBeenCalled()
-			expect(failed).toHaveBeenCalledOnce()
+			expect(failed).toHaveBeenCalledExactlyOnceWith(reason)
+			expect(issue).not.toHaveBeenCalled()
 		},
 	)
 

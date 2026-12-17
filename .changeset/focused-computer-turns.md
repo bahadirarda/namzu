@@ -15,6 +15,10 @@ Hosts may opt into foreground pointer checks, intervention monitoring and latest
 
 With a per-turn computer command prefix, an explicit `more` before a navigation key or backspace lets a model propose consecutive edits in one answer. Each step still goes through review and must produce a new verified frame of the same focused window. Focus changes and clicks end the sequence. Interrupted corrections stay in the control bar for review.
 
-On macOS 15 or later, choosing Subscription in Computer Use shares the entire display containing the control bar and your microphone live with ChatGPT. macOS may ask for screen recording permission. Muting ends both streams. Review a proposed task before Namzu hands it to the computer tools. This experimental option requires a supported subscription. On other systems, subscription voice uses audio only.
+On macOS 15 or later, choosing Subscription in Computer Use shares the entire display containing the control bar and your microphone live with ChatGPT. macOS may ask for screen recording permission. Muting ends both streams. This experimental option requires a supported subscription. On other systems, subscription voice uses audio only.
 
 If macOS blocks screen sharing, the control bar shows which app needs Screen Recording access. Open System Settings from the card, drag the app into the list if needed, then check again. The desktop app and Namzu Helper have separate permissions.
+
+With Full access on, a validated spoken task can start without the extra Run card during a live screen session. Namzu checks for recent microphone activity and uses the current project and computer permissions. Background voices can trigger tasks. Turn off Full access to review each proposed task. If the input is stale or unclear, repeat the request without reopening the microphone.
+
+On macOS, the panel matches short and localized names, initials followed by a product name, and words split during dictation. It also checks your Applications folder. If several apps match, use a word that distinguishes them. Requests to open a visible result or tab go to the screen tools. Diagnostic logs now distinguish interrupted connections and rejected command sequences without recording speech or screen contents.

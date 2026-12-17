@@ -26,3 +26,26 @@ class NamzuVoiceCapture extends AudioWorkletProcessor {
 	}
 }
 registerProcessor('namzu-voice-capture', NamzuVoiceCapture)
+
+// The computer bar only needs to know whether the existing microphone was
+// active. Send a level and audio-clock time every 32 ms, never the samples.
+class NamzuMicrophoneLevel extends AudioWorkletProcessor {
+	constructor() {
+		super()
+		this.energy = 0
+		this.count = 0
+	}
+	process(inputs) {
+		const channel = inputs[0]?.[0]
+		if (!channel) return true
+		for (const value of channel) this.energy += value * value
+		this.count += channel.length
+		if (this.count >= sampleRate * 0.032) {
+			this.port.postMessage([Math.sqrt(this.energy / this.count), currentTime])
+			this.energy = 0
+			this.count = 0
+		}
+		return true
+	}
+}
+registerProcessor('namzu-microphone-level', NamzuMicrophoneLevel)

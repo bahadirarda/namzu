@@ -57,8 +57,8 @@ const panel: ControlBarApi = {
 					call<void>('screen-access-action', action),
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
-				screenVoiceEvent: (data: unknown) =>
-					ipcRenderer.send('control-bar:screen-voice-event', data),
+				screenVoiceEvent: (data: unknown, turn?: number) =>
+					ipcRenderer.send('control-bar:screen-voice-event', data, turn),
 				position: {
 					hitRegions: (regions) => ipcRenderer.send('control-bar:hit-regions', regions),
 					dragStart: () => ipcRenderer.send('control-bar:drag-start'),

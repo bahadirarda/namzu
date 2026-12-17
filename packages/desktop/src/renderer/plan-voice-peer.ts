@@ -5,11 +5,13 @@ interface PlanVoiceOptions {
 	screen?: MediaStream
 	signal(offer: string): Promise<string>
 	event(event: unknown): void
+	microphone?(track: MediaStreamTrack): void
 	failed(reason?: 'no-transcript'): void
 }
 
 const OPEN_TIMEOUT_MS = 30_000
 const TRANSCRIPT_TIMEOUT_MS = 15_000
+const SCREEN_DISCONNECT_GRACE_MS = 2_000
 const LATE_VAD_GRACE_MS = 1000
 const MAX_EVENT_BYTES = 1024 * 1024
 
@@ -47,6 +49,8 @@ export class PlanVoicePeer {
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
+	private screenDisconnectTimer?: ReturnType<typeof setTimeout>
+	private screenCommandPending = false
 	private ignoreVadUntil = 0
 	private interrupt?: (reason: Error) => void
 
@@ -92,11 +96,16 @@ export class PlanVoicePeer {
 	private async prepare(withScreen: boolean) {
 		const pc = new RTCPeerConnection({ iceServers: [] })
 		this.connection = pc
-		pc.onconnectionstatechange = () => {
-			if (['closed', 'failed', 'disconnected'].includes(pc.connectionState)) this.lost()
-		}
-		pc.oniceconnectionstatechange = () => {
-			if (['closed', 'failed', 'disconnected'].includes(pc.iceConnectionState)) this.lost()
+		if (withScreen) {
+			pc.onconnectionstatechange = pc.oniceconnectionstatechange = () =>
+				this.screenConnectionChanged(pc)
+		} else {
+			pc.onconnectionstatechange = () => {
+				if (['closed', 'failed', 'disconnected'].includes(pc.connectionState)) this.lost()
+			}
+			pc.oniceconnectionstatechange = () => {
+				if (['closed', 'failed', 'disconnected'].includes(pc.iceConnectionState)) this.lost()
+			}
 		}
 		// The service negotiates bidirectional audio. Never attach remote tracks to a player.
 		const audio = pc.addTransceiver('audio', { direction: 'sendrecv' })
@@ -175,6 +184,7 @@ export class PlanVoicePeer {
 		} catch {
 			throw new Error('Could not share the selected screen. Try again.')
 		}
+		if (!this.closed) this.options.microphone?.(track)
 		return videoTrack
 	}
 
@@ -195,8 +205,48 @@ export class PlanVoicePeer {
 		}, TRANSCRIPT_TIMEOUT_MS)
 	}
 
+	private screenConnectionChanged(pc: RTCPeerConnection): void {
+		if (this.closed) return
+		const connection = pc.connectionState
+		const ice = pc.iceConnectionState
+		if (
+			connection === 'failed' ||
+			connection === 'closed' ||
+			ice === 'failed' ||
+			ice === 'closed'
+		) {
+			this.lost()
+			return
+		}
+		if (connection === 'disconnected' || ice === 'disconnected') {
+			// The host cannot safely complete an older partial command across an outage.
+			if (this.screenCommandPending) {
+				this.lost()
+				return
+			}
+			this.screenDisconnectTimer ??= setTimeout(() => this.lost(), SCREEN_DISCONNECT_GRACE_MS)
+			return
+		}
+		if (connection === 'connected' && (ice === 'connected' || ice === 'completed')) {
+			clearTimeout(this.screenDisconnectTimer)
+			this.screenDisconnectTimer = undefined
+		}
+	}
+
 	private receive(data: unknown): void {
 		if (this.closed) return
+		const pc = this.connection
+		if (
+			this.screen &&
+			pc &&
+			(this.screenDisconnectTimer !== undefined ||
+				['disconnected', 'failed', 'closed'].includes(pc.connectionState) ||
+				['disconnected', 'failed', 'closed'].includes(pc.iceConnectionState))
+		) {
+			// Do not queue or drop individual data messages and then resume a sequence.
+			this.lost()
+			return
+		}
 		try {
 			let text: string
 			if (
@@ -223,6 +273,17 @@ export class PlanVoicePeer {
 				) {
 					this.lost()
 					return
+				}
+				if (event.type === 'computer.commands') {
+					const updates = 'updates' in event ? event.updates : undefined
+					const last: unknown = Array.isArray(updates) ? updates.at(-1) : undefined
+					// Main validates every update. In a valid batch, a final ready ends the active command.
+					this.screenCommandPending = !(
+						last &&
+						typeof last === 'object' &&
+						'op' in last &&
+						last.op === 'ready'
+					)
 				}
 				this.options.event(event)
 				return
@@ -262,6 +323,7 @@ export class PlanVoicePeer {
 		if (this.closed) return
 		this.closed = true
 		clearTimeout(this.responseTimer)
+		clearTimeout(this.screenDisconnectTimer)
 		if (this.screen) {
 			release(this.screen)
 			this.screen = undefined

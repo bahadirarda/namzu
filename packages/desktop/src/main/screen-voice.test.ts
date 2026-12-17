@@ -7,6 +7,8 @@ const created = { type: 'session.created', session: { id: session } }
 function fixture(connected = true) {
 	const host = {
 		available: vi.fn(() => true),
+		direct: false,
+		dispatch: vi.fn((_task: string) => false),
 		refresh: vi.fn(),
 		failed: vi.fn(),
 		completed: vi.fn(),
@@ -56,6 +58,58 @@ describe('screen voice presentation', () => {
 		expect(connected.voice.signaled).toBe(true)
 	})
 
+	it('never trusts a remote microphone turn, and consumes a local turn only once', () => {
+		const { voice, host, begin, ready } = fixture()
+		host.direct = true
+		host.dispatch.mockReturnValue(true)
+		const task = (seq: number, turn?: number) =>
+			voice.receive(
+				{
+					type: 'computer.commands',
+					batch_seq: seq,
+					microphoneTurn: 99,
+					updates: [begin(`c${seq}`), ready(`c${seq}`, 'task', 'Open Calculator.')],
+				},
+				turn,
+			)
+		task(1)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		task(2, 1)
+		expect(voice.view).toBeUndefined()
+		task(3, 1)
+		expect(host.dispatch).toHaveBeenCalledTimes(1)
+		task(4, 2)
+		expect(host.dispatch).toHaveBeenCalledTimes(2)
+	})
+	it('never uses a later utterance to authorize an earlier partial task', () => {
+		const { voice, host, begin, ready } = fixture()
+		host.direct = true
+		host.dispatch.mockReturnValue(true)
+		voice.receive({ type: 'computer.commands', batch_seq: 1, updates: [begin('first')] }, 1)
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 2,
+				updates: [ready('first', 'task', 'Open Calculator.')],
+			},
+			2,
+		)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(voice.view?.approval).toBeUndefined()
+		expect(voice.view?.error).toContain('repeat')
+	})
+
+	it('clears a stale offer after an invalid intent and accepts the next utterance', () => {
+		const { voice, host, complete } = fixture()
+		complete('a', 'task', 'Open Calculator.')
+		const id = voice.view?.approval?.id ?? ''
+		complete('b', 'task', 'What is the weather?')
+		expect(voice.takeProposal(id, true)).toBeUndefined()
+		expect(voice.view?.error).toContain('repeat')
+		expect(host.failed).not.toHaveBeenCalled()
+		complete('c', 'reply', 'Hello')
+		expect(voice.view?.result).toBe('Hello')
+	})
 	it('requires the exact Run choice and exposes each task at most once', () => {
 		const { voice, host, complete } = fixture()
 		complete('first', 'task', 'Open TextEdit')

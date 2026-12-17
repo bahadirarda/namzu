@@ -140,9 +140,10 @@ function parse(text: string): Request | undefined {
 		/^(.+?)'?(?:nde|nda|da|de|ta|te) (.+?) (?:düğmesine|butonuna) (?:tıkla|bas)$/u.exec(line)
 	const focusEn =
 		/^(?:focus|switch to) (?:the )?(?!on )(.+?)(?: window)?$/u.exec(line) ??
-		/^bring (?:the )?(.+?)(?: window)? to (?:the )?front$/u.exec(line) ??
-		/^open (.+)$/u.exec(line)
-	const focusTr = /^(.+?)(?:'n?[ıiuü]| penceresini)? (?:öne getir|ön plana getir|aç)$/u.exec(line)
+		/^bring (?:the )?(.+?)(?: window)? to (?:the )?front$/u.exec(line)
+	// Launches are resolved before this provider. Remaining "open" requests
+	// can refer to arbitrary UI targets. Never reinterpret them as window names.
+	const focusTr = /^(.+?)(?:'n?[ıiuü]| penceresini)? (?:öne getir|ön plana getir)$/u.exec(line)
 	// Dictation can omit the apostrophe in “Terminal’i”. Don't strip a final vowel
 	// from arbitrary application names.
 	const app =

@@ -72,6 +72,7 @@ function setup(screen?: MediaStream) {
 	const options = {
 		signal: vi.fn(async (_sdp: string) => 'answer'),
 		event: vi.fn(),
+		microphone: vi.fn(),
 		failed: vi.fn(),
 		...(screen ? { screen } : {}),
 	}
@@ -290,6 +291,144 @@ describe('selected-screen sharing', () => {
 			expect(options.failed).not.toHaveBeenCalled()
 		},
 	)
+
+	it('reports the attached microphone only for a successfully attached screen session', async () => {
+		const selected = screenTrack()
+		const f = setup(screenWith(selected))
+		const attached = deferred<void>()
+		const attaching = deferred<void>()
+		f.video.sender.replaceTrack.mockImplementationOnce(async () => {
+			attaching.resolve()
+			await attached.promise
+		})
+		const start = f.peer.start()
+		await attaching.promise
+		expect(f.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(f.track)
+		expect(f.options.microphone).not.toHaveBeenCalled()
+		attached.resolve()
+		await start
+		expect(f.options.microphone).toHaveBeenCalledExactlyOnceWith(f.track)
+		f.peer.close()
+
+		const audio = setup()
+		await audio.peer.start()
+		expect(audio.options.microphone).not.toHaveBeenCalled()
+		audio.peer.close()
+	})
+
+	it('keeps the same tracks and channel when ICE and the peer recover within the grace period', async () => {
+		vi.useFakeTimers()
+		const selected = screenTrack()
+		const { peer, pc, channel, track, options, mic, created, sender, video } = setup(
+			screenWith(selected),
+		)
+		await peer.start()
+		pc.connectionState = 'connected'
+		channel.onmessage?.({ data: '{"type":"computer.commands","updates":[{"op":"ready"}]}' })
+		pc.iceConnectionState = 'disconnected'
+		pc.oniceconnectionstatechange?.()
+		await vi.advanceTimersByTimeAsync(1000)
+		pc.connectionState = 'disconnected'
+		pc.onconnectionstatechange?.()
+		pc.iceConnectionState = 'completed'
+		pc.oniceconnectionstatechange?.()
+		expect(vi.getTimerCount()).toBe(1)
+		pc.connectionState = 'connected'
+		pc.onconnectionstatechange?.()
+		expect(vi.getTimerCount()).toBe(0)
+		await vi.advanceTimersByTimeAsync(2500)
+		channel.onmessage?.({ data: '{"type":"computer.inspect.started"}' })
+		expect(options.event).toHaveBeenCalledTimes(2)
+		expect(options.failed).not.toHaveBeenCalled()
+		expect(options.signal).toHaveBeenCalledOnce()
+		expect(created).toHaveBeenCalledOnce()
+		expect(mic).toHaveBeenCalledOnce()
+		expect(sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(track)
+		expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+		expect(track.stop).not.toHaveBeenCalled()
+		expect(selected.stop).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it('bounds the grace period from the first disconnect even if another state changes', async () => {
+		vi.useFakeTimers()
+		const selected = screenTrack()
+		const { peer, pc, track, options } = setup(screenWith(selected))
+		await peer.start()
+		pc.connectionState = 'disconnected'
+		pc.onconnectionstatechange?.()
+		await vi.advanceTimersByTimeAsync(1500)
+		pc.iceConnectionState = 'disconnected'
+		pc.oniceconnectionstatechange?.()
+		await vi.advanceTimersByTimeAsync(499)
+		expect(options.failed).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(options.failed).toHaveBeenCalledOnce()
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it.each(['failed', 'closed'] as const)(
+		'fails immediately on terminal ICE state %s during grace',
+		async (state) => {
+			vi.useFakeTimers()
+			const { peer, pc, options } = setup(screenWith(screenTrack()))
+			await peer.start()
+			pc.connectionState = 'disconnected'
+			pc.onconnectionstatechange?.()
+			pc.iceConnectionState = state
+			pc.oniceconnectionstatechange?.()
+			expect(options.failed).toHaveBeenCalledOnce()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it.each(['during grace', 'before the ICE callback'])(
+		'fails closed on data arriving %s',
+		async (when) => {
+			vi.useFakeTimers()
+			const { peer, pc, channel, options } = setup(screenWith(screenTrack()))
+			await peer.start()
+			const receive = channel.onmessage
+			pc.iceConnectionState = 'disconnected'
+			if (when === 'during grace') pc.oniceconnectionstatechange?.()
+			receive?.({ data: '{"type":"computer.commands","updates":[{"op":"ready"}]}' })
+			pc.iceConnectionState = 'connected'
+			receive?.({ data: '{"type":"computer.commands","updates":[{"op":"begin"}]}' })
+			expect(options.event).not.toHaveBeenCalled()
+			expect(options.failed).toHaveBeenCalledOnce()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it('does not carry a partially delivered screen command across a disconnect', async () => {
+		vi.useFakeTimers()
+		const { peer, pc, channel, options } = setup(screenWith(screenTrack()))
+		await peer.start()
+		const receive = channel.onmessage
+		receive?.({ data: '{"type":"computer.commands","updates":[{"op":"begin"}]}' })
+		pc.connectionState = 'disconnected'
+		pc.onconnectionstatechange?.()
+		pc.connectionState = 'connected'
+		receive?.({ data: '{"type":"computer.commands","updates":[{"op":"ready"}]}' })
+		expect(options.event).toHaveBeenCalledTimes(1)
+		expect(options.failed).toHaveBeenCalledOnce()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('clears a pending grace period when the user closes sharing', async () => {
+		vi.useFakeTimers()
+		const { peer, pc, options } = setup(screenWith(screenTrack()))
+		await peer.start()
+		pc.connectionState = 'disconnected'
+		pc.onconnectionstatechange?.()
+		expect(vi.getTimerCount()).toBe(1)
+		peer.close()
+		expect(vi.getTimerCount()).toBe(0)
+		await vi.advanceTimersByTimeAsync(2500)
+		expect(options.failed).not.toHaveBeenCalled()
+	})
 
 	it('forwards typed screen events without starting a transcript deadline', async () => {
 		vi.useFakeTimers()

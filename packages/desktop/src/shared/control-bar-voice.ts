@@ -4,7 +4,7 @@ export interface ControlBarVoiceApi {
 	screenAccessAction?(action: 'settings' | 'reveal' | 'drag'): Promise<void>
 	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
-	screenVoiceEvent?(data: unknown): void
+	screenVoiceEvent?(data: unknown, microphoneTurn?: number): void
 	planVoiceStart?(offer: string, confirmed: true, language?: string): Promise<string>
 	onPlanProgress?(listener: (final?: boolean | 'handled') => void): () => void
 	voiceStart(continuous?: boolean): Promise<void>

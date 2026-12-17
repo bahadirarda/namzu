@@ -199,7 +199,7 @@ describe('one-shot voice offers', () => {
 })
 
 describe('screen and microphone on a private panel', () => {
-	function setup() {
+	function setup(fullAccess = false) {
 		vi.useFakeTimers()
 		vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
 		const frame = { url: 'file:///app/control-bar.html' }
@@ -212,6 +212,7 @@ describe('screen and microphone on a private panel', () => {
 			page: 'file:///app/index.html',
 			continuous: () => true,
 			computerAllowed: () => allowed,
+			fullAccess: () => fullAccess,
 			operator: { computerScreenVoice },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
 		const session = new ControlSession({
@@ -237,27 +238,31 @@ describe('screen and microphone on a private panel', () => {
 		Object.assign(bar, { panel })
 		const call = (method: string, ...args: unknown[]) =>
 			handlers.get(`control-bar:${method}`)!(event, ...args)
-		const wire = (data: unknown) => listeners.get('control-bar:screen-voice-event')!(event, data)
+		const wire = (data: unknown, turn?: number) =>
+			listeners.get('control-bar:screen-voice-event')!(event, data, turn)
 		const start = async () => {
 			expect(await call('screen-voice-start', 'offer')).toEqual({ value: 'answer' })
 			wire({ type: 'session.created', session: { id: 'private' } })
 		}
-		const task = () =>
-			wire({
-				type: 'computer.commands',
-				batch_seq: 1,
-				updates: [
-					{ op: 'begin', command_id: 'c', command_type: 'computer.text' },
-					{
-						op: 'ready',
-						command_id: 'c',
-						command: {
-							type: 'computer.text',
-							text: JSON.stringify({ kind: 'task', text: 'Open Calculator.' }),
+		const task = (turn?: number) =>
+			wire(
+				{
+					type: 'computer.commands',
+					batch_seq: 1,
+					updates: [
+						{ op: 'begin', command_id: 'c', command_type: 'computer.text' },
+						{
+							op: 'ready',
+							command_id: 'c',
+							command: {
+								type: 'computer.text',
+								text: JSON.stringify({ kind: 'task', text: 'Open Calculator.' }),
+							},
 						},
-					},
-				],
-			})
+					],
+				},
+				turn,
+			)
 		const revoke = () => {
 			allowed = false
 			bar.interruptVoice()
@@ -275,6 +280,35 @@ describe('screen and microphone on a private panel', () => {
 			display: panel.display,
 		}
 	}
+	it('sends a fresh spoken task straight to the private session only in Full access', async () => {
+		const { start, task, send, call } = setup(true)
+		await start()
+		task(1)
+		await Promise.resolve()
+		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Open Calculator.')
+		const state = (await call('state')) as { value: { running: boolean; approval?: unknown } }
+		expect(state.value.running).toBe(true)
+		expect(state.value.approval).toBeUndefined()
+	})
+	it.each(['prompt', 'quiet', 'draft'])('does not auto-run %s input', async (mode) => {
+		const { start, task, send, call, event } = setup(mode !== 'prompt')
+		await start()
+		if (mode === 'draft') listeners.get('control-bar:draft-presence')!(event, true)
+		task(mode === 'quiet' ? undefined : 1)
+		const state = (await call('state')) as { value: { approval?: { id: string } } }
+		if (mode === 'prompt') expect(state.value.approval?.id).toMatch(/^voice-proposal:/)
+		else expect(state.value.approval).toBeUndefined()
+		expect(send).not.toHaveBeenCalled()
+	})
+	it('does not report a command sequence problem as a network failure', async () => {
+		const { start, wire, event } = setup(true)
+		await start()
+		wire({ type: 'computer.commands', batch_seq: 3, updates: [] }, 1)
+		expect(event.sender.send).toHaveBeenCalledWith(
+			'control-bar:voice-failed',
+			expect.stringContaining('out of sync'),
+		)
+	})
 	it('keeps the server id private and only runs a reviewed task once', async () => {
 		const { start, call, task, send, computerScreenVoice } = setup()
 		await start()

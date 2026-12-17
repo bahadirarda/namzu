@@ -121,6 +121,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	useControlBarPosition(bar, api)
 	const input = useRef<HTMLTextAreaElement>(null)
 	const [draft, setDraft] = useState('')
+	const hasDraft = !!draft.trim()
+	useEffect(() => api.draftPresence(hasDraft), [api, hasDraft])
 	const [chooseVoice, setChooseVoice] = useState(false)
 	const [source, setSource] = useState<'plan' | 'local'>()
 	const [sending, setSending] = useState(false)
@@ -179,6 +181,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const voice = useControlBarVoice(api, {
 		continuous,
 		screenShareAvailable: shareScreenAvailable,
+		fullAccess: state?.fullAccess,
 		onRepeat: () => {
 			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
 		},
@@ -187,7 +190,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			if (dictation === -1 && isControlCorrection(text)) {
 				if (!draft && !(queue.open && queue.draft)) {
 					setDraft(text)
-					api.draftPresence(true)
 				} else askToRepeat()
 				return
 			}
@@ -422,7 +424,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						value={draft}
 						onChange={(event) => {
 							const value = event.target.value
-							if (!!value.trim() !== !!draft.trim()) api.draftPresence(!!value.trim())
 							setDraft(value)
 							setIssue(undefined)
 						}}
@@ -500,6 +501,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							{shareScreenAvailable
 								? 'Subscription shares your entire display, including everything visible, and your microphone live with ChatGPT. Mute stops both.'
 								: 'Subscription sends microphone audio to ChatGPT.'}
+							{shareScreenAvailable &&
+								state?.fullAccess &&
+								' Full access is on. Spoken tasks can run immediately.'}
 						</p>
 						<p>On this device uses a downloaded speech model. Tasks use your selected model.</p>
 						<div className="control-choices">

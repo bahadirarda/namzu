@@ -40,9 +40,19 @@ import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
+import type { ScreenVoiceFailure } from './screen-voice-events.js'
 import { ScreenVoice } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
+
+const screenFailure = {
+	handshake: 'Could not verify the screen session. Start voice input again.',
+	transport: BAR_VOICE_MESSAGES.planTransport,
+	protocol: 'Screen commands were out of sync. Start voice input again.',
+	safety: 'Screen sharing stopped during a safety check.',
+	interrupted: 'The screen command was interrupted. Start voice input again.',
+	limit: 'Screen session limit reached. Start voice input again.',
+} satisfies Record<ScreenVoiceFailure, string>
 
 interface ControlOptions {
 	page: string
@@ -62,6 +72,7 @@ interface ControlOptions {
 	computerAllowed(projectId: string): boolean
 	continuous(): boolean
 	fullAccess?(): boolean
+	screenIssue?(code: string): void
 	notch(): boolean
 }
 
@@ -130,6 +141,7 @@ interface Panel {
 	display?: ControlDisplay
 	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
+	drafting?: boolean
 	plan?: {
 		server: PlanVoiceServer
 		input: PlanVoiceInput
@@ -304,10 +316,10 @@ export class ControlBar {
 			}
 		})
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
-		on('screen-voice-event', (p, raw) => {
+		on('screen-voice-event', (p, raw, turn) => {
 			if (!p.shared?.signaled) return
 			if (!this.canShare(p) || !p.visible || !p.window.isVisible()) return this.interruptVoice()
-			p.shared.receive(raw)
+			p.shared.receive(raw, turn)
 		})
 		call('plan-voice-start', (p, sdp, confirmed, language) =>
 			this.connectPlan(
@@ -348,6 +360,7 @@ export class ControlBar {
 		on('voice-release', (p, id) => p.dictation.release(id))
 		on('draft-presence', (p, present) => {
 			if (!p.visible || !p.window.isVisible() || typeof present !== 'boolean') return
+			p.drafting = present
 			if (present) p.session.prepare()
 			else if (!p.voice.active && !p.plan && !p.shared) p.session.discardPreparation()
 		})
@@ -447,16 +460,29 @@ export class ControlBar {
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 		p.dictation.clear()
 		this.clearPresentation(p)
+		const direct = this.options.fullAccess?.() === true
 		const shared: ScreenVoice = new ScreenVoice({
+			direct,
+			issue: this.options.screenIssue,
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
 			refresh: () => this.showState(p, p.session.state),
 			completed: (text) => p.session.answers.add(text),
-			failed: () => {
+			dispatch: (task) => {
+				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
+					return false
+				// Same private task path and tool permissions as a typed request.
+				// send paints running synchronously and presents its own failures.
+				this.clearPresentation(p)
+				this.ink.clear()
+				void p.session.send(task).catch(() => {})
+				return true
+			},
+			failed: (reason) => {
 				if (p.shared !== shared) return
 				this.cancelVoice(p)
 				if (!p.window.isDestroyed())
-					p.window.webContents.send('control-bar:voice-failed', BAR_VOICE_MESSAGES.planTransport)
+					p.window.webContents.send('control-bar:voice-failed', screenFailure[reason])
 			},
 		})
 		p.shared = shared
