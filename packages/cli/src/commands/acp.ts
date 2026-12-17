@@ -29,6 +29,7 @@ import {
 	openSessionIndex,
 	resolveWorkflowLimits,
 } from '@namzu/sdk'
+import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
 import {
 	isScreenVoiceOffer,
 	screenQuestionInstructions,
@@ -748,6 +749,11 @@ export interface CliTurnUndo {
 export interface CliAcpRuntime {
 	readonly gateway: AcpAgentGateway
 	readonly repeatFailedPrompt?: AcpAgentGateway['prompt']
+	computerLiveSelect?(
+		request: Parameters<AcpAgentGateway['prompt']>[0],
+		screenId: string,
+		livePoint: unknown,
+	): ReturnType<AcpAgentGateway['prompt']>
 	/**
 	 * The small model's commit message for a conversation's changed files, or undefined when it has
 	 * none or cannot answer. Counted like any side request; never asked without a person's click.
@@ -1180,6 +1186,16 @@ export function createCliAcpRuntime(
 	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
 	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
 	const screenVoiceCalls = new Map<string, AbortController>()
+	// Only a successful two-way negotiation can authorize a point. Never cache a target
+	// or a coordinate, and invalidate in-flight requests on replacement or close.
+	const liveScreens = new Map<
+		string,
+		{ id: string; accountId: string; lastExpiry: number; stop: AbortController }
+	>()
+	function clearLiveScreen(id: string) {
+		liveScreens.get(id)?.stop.abort()
+		liveScreens.delete(id)
+	}
 	/**
 	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
 	 * its threads: they are read from the saved records, and nothing is started. A thread that was
@@ -2227,10 +2243,14 @@ export function createCliAcpRuntime(
 				reading.close()
 			}
 		},
-		run: async (request: Parameters<AcpAgentGateway['prompt']>[0], repeatFailed = false) => {
+		run: async (
+			request: Parameters<AcpAgentGateway['prompt']>[0],
+			repeatFailed = false,
+			livePoint?: SendOptions['livePoint'],
+		) => {
 			const began = { turn: false }
 			try {
-				return await prompts.runTurn(request, repeatFailed, began)
+				return await prompts.runTurn(request, repeatFailed, began, livePoint)
 			} catch (error) {
 				if (began.turn || repeatFailed || request.signal.aborted) throw error
 				throw markNotSent(error)
@@ -2251,6 +2271,7 @@ export function createCliAcpRuntime(
 			}: Parameters<AcpAgentGateway['prompt']>[0],
 			repeatFailed: boolean,
 			began: { turn: boolean },
+			livePoint?: SendOptions['livePoint'],
 		) => {
 			let record: AcpRuntimeRecord
 			try {
@@ -2271,6 +2292,8 @@ export function createCliAcpRuntime(
 			// that is the Overview of a project, with the setting on, may run it.
 			const access = computerSessions.get(sessionId)
 			const standalone = access === 'open' || access === 'full'
+			if (livePoint && (!standalone || repeatFailed || signal.aborted))
+				throw new Error('This screen selection is no longer available.')
 			// Full access is a grant held by the desktop for its screen tools only.
 			// It does not enable the general bypass mode or override managed restrictions.
 			if (access === 'full') {
@@ -2364,6 +2387,7 @@ export function createCliAcpRuntime(
 			let jobWakeSettled = prompt !== WORK_WAKE_PREFIX
 			// A conversation with no name is asked for one beside each turn until it has one.
 			if (
+				!livePoint &&
 				!repeatFailed &&
 				prompt.trim().length > 0 &&
 				wakeRunOf(prompt) === undefined &&
@@ -2442,7 +2466,11 @@ export function createCliAcpRuntime(
 					const outcome = await ask({
 						sessionId,
 						...(teammate ? { teammate } : {}),
-						...(request.signal ? { signal: request.signal } : {}),
+						...(livePoint
+							? { signal: request.signal ? AbortSignal.any([request.signal, signal]) : signal }
+							: request.signal
+								? { signal: request.signal }
+								: {}),
 						toolCalls: await withPreviews(request.toolCalls, [record.workspace], {
 							askEveryCall: request.screenConsent === true,
 							...(request.reason ? { reason: request.reason } : {}),
@@ -2633,9 +2661,10 @@ export function createCliAcpRuntime(
 					...(standalone
 						? { onlyTools: panelTools(prompt), permissionMode: 'prompt' as const }
 						: {}),
+					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.
-					...(record.workflowsOff
+					...(record.workflowsOff || livePoint
 						? { hypermode: undefined }
 						: settings.hypermode !== undefined
 							? { hypermode: settings.hypermode }
@@ -3188,6 +3217,62 @@ export function createCliAcpRuntime(
 		repeatFailedPrompt: (request) => prompts.run(request, true),
 		presenter,
 		turnUndo,
+		async computerLiveSelect(request, screenId, point) {
+			const { sessionId, prompt } = request
+			const screen = liveScreens.get(sessionId)
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
+				!screen ||
+				screen.id !== screenId ||
+				request.signal.aborted ||
+				request.attachments?.length ||
+				request.pasted?.length ||
+				typeof prompt !== 'string' ||
+				!/^Click "[^"\r\n]+"(?: in "[^"\r\n]+")?\.$/u.test(prompt) ||
+				!liveSelectionPrompt(prompt) ||
+				!panelTools(prompt).includes('computer_task') ||
+				!point ||
+				typeof point !== 'object' ||
+				Array.isArray(point) ||
+				Object.keys(point).length !== 3
+			)
+				throw new Error('Invalid live screen selection.')
+			const { x, y, expiresAt } = point as Record<string, unknown>
+			const now = Date.now()
+			if (
+				typeof x !== 'number' ||
+				typeof y !== 'number' ||
+				!Number.isFinite(x) ||
+				!Number.isFinite(y) ||
+				Math.max(Math.abs(x), Math.abs(y)) > 131072 ||
+				typeof expiresAt !== 'number' ||
+				!Number.isSafeInteger(expiresAt) ||
+				expiresAt <= now ||
+				expiresAt > now + 5000 ||
+				expiresAt <= screen.lastExpiry
+			)
+				throw new Error('Invalid or expired live screen selection.')
+			// Consume before admission to the turn so even a failed attempt cannot be replayed.
+			screen.lastExpiry = expiresAt
+			const signal = AbortSignal.any([
+				request.signal,
+				screen.stop.signal,
+				AbortSignal.timeout(expiresAt - now),
+			])
+			return prompts.run({ ...request, signal }, false, (account) => {
+				if (
+					signal.aborted ||
+					account !== screen.accountId ||
+					liveScreens.get(sessionId) !== screen ||
+					screen.lastExpiry !== expiresAt ||
+					Date.now() >= expiresAt
+				)
+					throw new Error('This screen selection is no longer available.')
+				return { x, y, expiresAt }
+			})
+		},
 		async computerScreenVoice(sessionId, sdp, question) {
 			if (
 				closed ||
@@ -3203,6 +3288,7 @@ export function createCliAcpRuntime(
 			)
 				return
 			const controller = new AbortController()
+			clearLiveScreen(sessionId)
 			screenVoiceCalls.set(sessionId, controller)
 			const timer = setTimeout(() => controller.abort(), 12_000)
 			const stopped = new Promise<never>((_, reject) =>
@@ -3248,8 +3334,16 @@ export function createCliAcpRuntime(
 				if (
 					!controller.signal.aborted &&
 					['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
-				)
+				) {
+					if (question === undefined && result?.id)
+						liveScreens.set(sessionId, {
+							id: result.id,
+							accountId: expected,
+							lastExpiry: 0,
+							stop: new AbortController(),
+						})
 					return result
+				}
 			} catch {
 				return
 			} finally {
@@ -3274,6 +3368,7 @@ export function createCliAcpRuntime(
 			if (!computerSessions.has(sessionId)) throw new Error('This is not a computer session.')
 			if (record?.route) throw new Error('Stop this computer session before closing it.')
 			computerSessions.set(sessionId, 'closed')
+			clearLiveScreen(sessionId)
 			screenVoiceCalls.get(sessionId)?.abort()
 			records.delete(sessionId)
 			selections.delete(sessionId)
@@ -4142,6 +4237,7 @@ export function createCliAcpRuntime(
 		close: async () => {
 			closed = true
 			for (const controller of screenVoiceCalls.values()) controller.abort()
+			for (const id of liveScreens.keys()) clearLiveScreen(id)
 			for (const inbox of liveInputs.values()) inbox.close()
 			liveInputs.clear()
 			pluginOverrides.clear()
@@ -4253,6 +4349,7 @@ export function desktopServerExtensions(
 				? (id, options) => runHostPrompt(id, options, repeatFailedPrompt)
 				: undefined,
 			(capability) => server.clientOffers?.(capability) ?? false,
+			runHostPrompt,
 		),
 		...terminals?.extensions,
 		...(projectContext ?? createProjectContextHolder()).extensions,

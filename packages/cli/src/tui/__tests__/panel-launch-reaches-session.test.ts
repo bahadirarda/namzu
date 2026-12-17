@@ -162,6 +162,24 @@ it('routes a panel launch through review without model or screen, then restores 
 		expect(fixture.execute).not.toHaveBeenCalled()
 		expect(fixture.launch).toHaveBeenCalledOnce()
 		expect(provider.requests).toHaveLength(2)
+		// A private live selection is bound to the matching subscription route.
+		// An unsupported provider must never turn it into a launch or an ordinary prompt.
+		const livePoint = vi.fn(() => ({ x: 12, y: 45, expiresAt: Date.now() + 5000 }))
+		const select = async () => {
+			for await (const _event of session.send([createUserMessage('Click "New tab".')], {
+				livePoint,
+				onlyTools: ['computer_use', 'computer_task'],
+				permissionMode: 'prompt',
+				onPermission: review,
+			})) {
+				// Drain the host events up to the expected refusal.
+			}
+		}
+		await expect(select()).rejects.toThrow(/Live screen selection is unavailable/)
+		expect(livePoint).not.toHaveBeenCalled()
+		expect(fixture.execute).not.toHaveBeenCalled()
+		expect(fixture.launch).toHaveBeenCalledOnce()
+		expect(provider.requests).toHaveLength(2)
 	} finally {
 		await session.close()
 		vi.restoreAllMocks()

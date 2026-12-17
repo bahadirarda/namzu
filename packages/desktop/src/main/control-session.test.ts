@@ -33,6 +33,34 @@ const done = {
 const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
 
 describe('floating computer task', () => {
+	it('does not invite a second click when an interrupted live press may already have landed', async () => {
+		const { task, host } = fixture()
+		await task.send('Click "Bold".', {
+			x: 20,
+			y: 30,
+			screenId: 's',
+			expiresAt: Date.now() + 4000,
+			current: () => true,
+		})
+		const pointer = {
+			kind: 'computer-pointer',
+			sessionId: 'own',
+			point: { kind: 'move', x: 20, y: 30 },
+		} as const
+		task.observe(pointer)
+		task.observe({ ...done, update: { kind: 'turn_ended', stopReason: 'error' } })
+		task.observe({ ...idle, error: 'Try again.' })
+		expect(task.state.error).toContain('Check the control')
+		expect(task.state.result).toBeUndefined()
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith()
+		expect(host.send).toHaveBeenCalledTimes(1)
+		await task.send('Inspect')
+		task.observe(pointer)
+		task.observe({ ...done, update: { kind: 'turn_ended', stopReason: 'error' } })
+		expect(task.state.error).toBe('The task could not finish.')
+	})
+
 	it('continues only when the same turn reports a positive local effect', async () => {
 		const { host, task } = fixture()
 		const event = {

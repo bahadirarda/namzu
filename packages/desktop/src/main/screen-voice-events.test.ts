@@ -50,6 +50,68 @@ function fixture() {
 }
 
 describe('screen voice data channel', () => {
+	const located = (seq: number, first: unknown, last: unknown = first) => {
+		const id = `select-${seq}`
+		const body = JSON.stringify({ kind: 'select', text: 'Overview', at: '510,242' })
+		return batch(seq, { ...begin(id), input_video_capture_ntp_ms: first }, delta(body, id), {
+			...ready(body, id),
+			input_video_capture_ntp_ms: last,
+		})
+	}
+	it('matches a position to one picture, converting only NTP milliseconds', () => {
+		const { events, result, unrecognized, failed } = fixture()
+		events.receive(created)
+		const now = Date.now()
+		const capture = now + 2208988800000 - 325
+		events.receive(located(1, capture))
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'task',
+			task: 'Click "Overview".',
+			at: { x: 510, y: 242 },
+			capturedAt: now - 325,
+		})
+		events.receive(located(2, capture))
+		events.receive(located(3, capture - 1))
+		expect(unrecognized).toHaveBeenCalledTimes(2)
+		events.receive(located(4, capture + 1))
+		expect(result).toHaveBeenCalledTimes(2)
+		expect(failed).not.toHaveBeenCalled()
+	})
+	it('never converts a missing, mixed or stale picture into a global label search', () => {
+		const { events, result, unrecognized, failed } = fixture()
+		events.receive(created)
+		const ntp = Date.now() + 2208988800000
+		const values = [
+			0,
+			undefined,
+			Number.NaN,
+			'',
+			ntp - 5001,
+			ntp + 60000,
+			ntp - 0.5,
+			Date.now(),
+			null,
+		]
+		for (const [i, v] of values.entries()) events.receive(located(i + 1, v))
+		events.receive(located(values.length + 1, ntp - 40, ntp - 30))
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).toHaveBeenCalledTimes(values.length + 1)
+		expect(failed).not.toHaveBeenCalled()
+	})
+	it('requires a picture captured after a user interruption', () => {
+		const result = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result,
+			interrupted: vi.fn(),
+			failed: vi.fn(),
+		})
+		events.receive(created)
+		const before = Date.now() + 2208988800000 - 1
+		events.receive({ type: 'computer.input.nack' })
+		events.receive(located(1, before))
+		expect(result).not.toHaveBeenCalled()
+	})
 	it('matches the negotiated session and publishes only a complete result with matching chunks', () => {
 		const { events, result, failed } = fixture()
 		events.receive(JSON.stringify(created))

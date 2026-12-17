@@ -306,14 +306,15 @@ export class ControlBar {
 			) {
 				throw new ExpectedHostAnswer('This request is no longer available.')
 			}
-			const task = replies.takeProposal(id, choice === 'allow')
+			const offer = replies.takeProposal(id, choice === 'allow')
+			const task = typeof offer === 'string' ? offer : offer?.task
 			if (task) {
 				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current())
 					throw new ExpectedHostAnswer(changedScreenTarget)
 				// The user selected this exact proposal. Tool review still applies.
 				this.clearPresentation(p)
 				this.ink.clear()
-				return p.session.send(task)
+				return p.session.send(task, typeof offer === 'object' ? offer.point : undefined)
 			}
 			return
 		})
@@ -601,14 +602,14 @@ export class ControlBar {
 			sameTarget: () => p.sharedTaskTarget?.current() === true,
 			busy: () => taskSession.state.running,
 			reviewing: () => !!taskSession.state.approval,
-			run: (task) => {
+			run: (task, point) => {
 				this.clearPresentation(p)
 				this.ink.clear()
-				return taskSession.send(task)
+				return taskSession.send(task, point)
 			},
 			halt: () => taskSession.stop(),
 			expired: () => {
-				if (p.live === live && visible() && !taskSession.state.running)
+				if (p.live === live && visible() && !taskSession.state.running && !taskSession.state.error)
 					this.showState(p, {
 						running: false,
 						error: 'The screen or task changed. Please repeat the next request.',
@@ -616,6 +617,7 @@ export class ControlBar {
 			},
 		})
 		p.live = live
+		let screenId: string | undefined
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			issue: this.options.screenIssue,
@@ -624,13 +626,36 @@ export class ControlBar {
 			targetIssue: () => (p.sharedTaskTarget?.current() ? undefined : changedScreenTarget),
 			refresh: () => this.showState(p, p.session.state),
 			completed: (text) => p.session.answers.add(text),
-			dispatch: (task) => {
+			locate: (at, expiresAt) => {
+				const peer = screenId
+				const point = display.controlPoint(at)
+				if (!peer || !point) return
+				const deadline = performance.now() + (expiresAt - Date.now())
+				return {
+					...point,
+					expiresAt,
+					screenId: peer,
+					current: () => {
+						if (
+							!visible() ||
+							p.shared !== shared ||
+							!shared.signaled ||
+							!p.sharedTaskTarget?.current() ||
+							performance.now() >= deadline
+						)
+							return false
+						const current = display.controlPoint(at)
+						return current?.x === point.x && current.y === point.y
+					},
+				}
+			},
+			dispatch: (task, point) => {
 				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
 					return false
-				return live.submit(task)
+				return live.submit(task, false, point)
 			},
 			working: () => live.working,
-			steer: (task, replace) => live.submit(task, replace),
+			steer: (task, replace, point) => live.submit(task, replace, point),
 			interrupt: () => {
 				live.interrupt()
 				this.clearPresentation(p)
@@ -666,6 +691,7 @@ export class ControlBar {
 					context !== undefined &&
 					display.taskContext() === context,
 			}
+			screenId = answer.id
 			shared.attach(answer.id)
 			return answer.sdp
 		} catch {
@@ -869,6 +895,7 @@ export class ControlBar {
 				p.window.isDestroyed()
 			)
 				return
+			p.session.observe(event)
 			this.pointer.show(event.point)
 			// A preview is not a delivery receipt. Do not attach a reply to it.
 			p.anchor = event.point.kind === 'move' ? undefined : { point: event.point, at: Date.now() }
@@ -941,7 +968,10 @@ export class ControlBar {
 		const { operator, pill, accepted, listening } = this.options
 		const task = new ControlSession({
 			create: () => operator.newComputerSession(projectId, source),
-			send: (id, text) => operator.send(id, text, { permissionMode: 'prompt' }),
+			send: (id, text, point) =>
+				point
+					? operator.send(id, text, { permissionMode: 'prompt' }, point)
+					: operator.send(id, text, { permissionMode: 'prompt' }),
 			cancel: (id) => operator.cancel(id),
 			release: (id) => operator.closeComputerSession(id),
 			approval: (id) => {

@@ -205,10 +205,16 @@ describe('screen and microphone on a private panel', () => {
 		type: 'computer.commands',
 		batch_seq: 1,
 		updates: [
-			{ op: 'begin', command_id: 'c', command_type: 'computer.text' },
+			{
+				op: 'begin',
+				command_id: 'c',
+				command_type: 'computer.text',
+				input_video_capture_ntp_ms: Date.now() + 2208988800000,
+			},
 			{
 				op: 'ready',
 				command_id: 'c',
+				input_video_capture_ntp_ms: Date.now() + 2208988800000,
 				command: { type: 'computer.text', text: JSON.stringify(intent) },
 			},
 		],
@@ -243,7 +249,12 @@ describe('screen and microphone on a private panel', () => {
 		const panel = {
 			window: { isDestroyed: () => false, isVisible: () => true, webContents: sender },
 			voice: { active: false, noteTask: vi.fn(), cancel: vi.fn() },
-			display: { selected: true, clear: vi.fn(), taskContext: vi.fn(() => '42:current') },
+			display: {
+				selected: true,
+				clear: vi.fn(),
+				taskContext: vi.fn(() => '42:current'),
+				controlPoint: vi.fn((): { x: number; y: number } | undefined => ({ x: 1500, y: 800 })),
+			},
 			session,
 			dictation: new DictationGate(),
 			position: { docked: false },
@@ -420,6 +431,55 @@ describe('screen and microphone on a private panel', () => {
 		else expect(state.value.approval).toBeUndefined()
 		expect(send).not.toHaveBeenCalled()
 	})
+	it.each([true, false])(
+		'keeps a live control location private and tied to the screen peer (direct=%s)',
+		async (direct) => {
+			const { start, wire, send, display, call } = setup(direct)
+			await start()
+			const before = Date.now()
+			wire(batch({ kind: 'select', text: 'Overview', app: 'Editor', at: '510,242' }), 1)
+			if (!direct) {
+				const { value } = (await call('state')) as {
+					value: { approval: { id: string; detail: string } }
+				}
+				expect(value.approval.detail).toBe('Click "Overview" in "Editor".')
+				expect(value.approval).not.toHaveProperty('point')
+				expect(send).not.toHaveBeenCalled()
+				await call('answer', value.approval.id, 'allow')
+				await call('answer', value.approval.id, 'allow')
+			}
+			await vi.advanceTimersByTimeAsync(0)
+			expect(display.controlPoint).toHaveBeenCalledWith({ x: 510, y: 242 })
+			expect(send).toHaveBeenCalledExactlyOnceWith(
+				'reserved',
+				'Click "Overview" in "Editor".',
+				expect.objectContaining({ x: 1500, y: 800, screenId: 'private', expiresAt: before + 5000 }),
+			)
+			const point = send.mock.calls[0][2]
+			expect(point.current()).toBe(true)
+			display.taskContext.mockReturnValue('43:other')
+			expect(point.current()).toBe(false)
+		},
+	)
+	it.each(['unmapped', 'expired', 'interrupted', 'moved'])(
+		'does not retry a %s point as an unscoped search',
+		async (reason) => {
+			const { start, wire, send, display, call } = setup(false)
+			await start()
+			if (reason === 'unmapped') display.controlPoint.mockReturnValue(undefined)
+			wire(batch({ kind: 'select', text: 'Overview', at: '510,242' }), 1)
+			const { value } = (await call('state')) as { value: { approval?: { id: string } } }
+			if (reason === 'unmapped') expect(value.approval).toBeUndefined()
+			else {
+				expect(value.approval).toBeDefined()
+				if (reason === 'expired') await vi.advanceTimersByTimeAsync(5001)
+				if (reason === 'interrupted') wire({ type: 'computer.input.nack' }, 1)
+				if (reason === 'moved') display.controlPoint.mockReturnValue({ x: 122, y: 426 })
+				await call('answer', value.approval?.id, 'allow')
+			}
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
 	it('runs a reviewed implicit click only once while the shared target is unchanged', async () => {
 		const { start, task, call, send } = setup()
 		await start()

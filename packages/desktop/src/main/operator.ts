@@ -365,6 +365,7 @@ import { type SleepPolicy, defaultSleepPolicy, lowOnMemory, planSleep } from './
 import { homeChange, homeChangeText, readSavedHome } from './home-change.js'
 import { jobRows, jobTail } from './job-view.js'
 import { scrub } from './kernel/log.js'
+import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { type MadeFile, madeSince, reportedCandidates, scanFolder } from './made-files.js'
 import { ModelListStore, type StoredModelList, modelListKey } from './model-list-store.js'
 import { ModelMemoryStore } from './model-memory-store.js'
@@ -9429,8 +9430,27 @@ export class Operator {
 			calls.delete(operation)
 		}
 	}
-	send(sessionId: string, prompt: string, options?: DesktopSendOptions): void | Promise<void> {
+	send(
+		sessionId: string,
+		prompt: string,
+		options?: DesktopSendOptions,
+		point?: LiveScreenPoint,
+	): void | Promise<void> {
 		const session = this.session(sessionId)
+		// Only the main-process control bar can supply a point. Never put it in
+		// composer options, an editable queue item, a saved draft or a retry.
+		if (
+			point &&
+			(!session.computerSession ||
+				session.running ||
+				!selectionCurrent(point) ||
+				options?.attachmentIds?.length ||
+				options?.pasted?.length ||
+				(session.view.harness && session.view.harness !== 'namzu'))
+		)
+			throw new ExpectedHostAnswer(
+				'The screen target is no longer available. Please repeat the request.',
+			)
 		if (session.computerClosing || (session.computerSession && session.needsLoad))
 			throw new ExpectedHostAnswer('Start a new computer session.')
 		if (session.computerFullAccess && this.options.screenTaskFullAccess?.() !== true)
@@ -9592,16 +9612,20 @@ export class Operator {
 			throw new ExpectedHostAnswer(
 				'This reply is paused. Your draft is kept. Update Namzu to try it again.',
 			)
-		this.admitMessage(session, captured)
+		this.admitMessage(session, captured, point)
 	}
-	private admitMessage(session: Conversation, captured: PendingMessage): void {
+	private admitMessage(
+		session: Conversation,
+		captured: PendingMessage,
+		point?: LiveScreenPoint,
+	): void {
 		const { prompt, files } = captured
 		for (const file of files) {
 			file.draft = false
 			file.ownerId = session.view.id
 		}
 		if (session.draft === prompt) session.draft = ''
-		this.startRun(session, captured)
+		this.startRun(session, captured, point)
 	}
 	private async refreshRetry(session: Conversation): Promise<DesktopRetryStatus> {
 		const client = session.client
@@ -10826,19 +10850,23 @@ export class Operator {
 				: {}),
 		})
 	}
-	private startRun(session: Conversation, item: PendingMessage): void {
+	private startRun(session: Conversation, item: PendingMessage, point?: LiveScreenPoint): void {
 		session.executionRevision = (session.executionRevision ?? 0) + 1
 		session.turn.clearReceipts()
 		session.turn.clearSteerAttempt()
 		session.liveInputReadOnNextUpdate = false
-		const running = this.run(session, item)
+		const running = this.run(session, item, point)
 		session.runSettled = running
 		const clear = () => {
 			if (session.runSettled === running) session.runSettled = undefined
 		}
 		void running.then(clear, clear)
 	}
-	private async run(session: Conversation, item: PendingMessage): Promise<void> {
+	private async run(
+		session: Conversation,
+		item: PendingMessage,
+		point?: LiveScreenPoint,
+	): Promise<void> {
 		const { prompt, files, options, pasted, repeatFailed, wake } = item
 		if (!wake && options) session.lastSendOptions = options
 		const hadPrompted =
@@ -10917,16 +10945,36 @@ export class Operator {
 				file.images ? file.images : file.image ? [file.image] : [],
 			)
 			if (session.computerClosing) return
+			if (
+				point &&
+				(!session.computerSession ||
+					!selectionCurrent(point) ||
+					(session.computerFullAccess && this.options.screenTaskFullAccess?.() !== true))
+			)
+				throw new ExpectedHostAnswer(
+					'The shared screen changed before the click. Please repeat the request.',
+				)
 			const result = (await session.client.request(
-				repeatFailed ? 'namzu/sessions/retry-last-turn' : 'session/prompt',
-				{
-					sessionId: session.runtimeSessionId,
-					...(!repeatFailed ? { prompt: content } : {}),
-					...(images.length ? { attachments: images } : {}),
-					...(options && session.client.supportsPromptOptions() ? { options } : {}),
-					// `prompt` leads `content`, so its offsets still hold.
-					...(pasted?.length && session.client.supportsPromptPasted() ? { pasted } : {}),
-				},
+				point
+					? 'namzu/computer/live-select'
+					: repeatFailed
+						? 'namzu/sessions/retry-last-turn'
+						: 'session/prompt',
+				point
+					? {
+							sessionId: session.runtimeSessionId,
+							screenId: point.screenId,
+							prompt,
+							livePoint: { x: point.x, y: point.y, expiresAt: point.expiresAt },
+						}
+					: {
+							sessionId: session.runtimeSessionId,
+							...(!repeatFailed ? { prompt: content } : {}),
+							...(images.length ? { attachments: images } : {}),
+							...(options && session.client.supportsPromptOptions() ? { options } : {}),
+							// `prompt` leads `content`, so its offsets still hold.
+							...(pasted?.length && session.client.supportsPromptPasted() ? { pasted } : {}),
+						},
 				0,
 			)) as AcpSessionPromptResult
 			// Preparation can stop before the runtime emits a terminal update.

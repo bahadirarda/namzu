@@ -31,6 +31,7 @@ import {
 import {
 	type PanelEvidence,
 	createPanelActions,
+	liveSelectionPrompt,
 } from '../integrations/computer-use/panel-actions.js'
 import { activeDesktop, verifyFrontmost } from '../integrations/computer-use/panel-frontmost.js'
 import { PanelHistory } from '../integrations/computer-use/panel-history.js'
@@ -1333,6 +1334,12 @@ export type QuestionAnswer =
 export type QuestionFn = (question: UserQuestion, signal?: AbortSignal) => Promise<QuestionAnswer>
 
 export interface SendOptions {
+	/** Private desktop selection, resolved only on the signed-in standalone screen route. */
+	readonly livePoint?: (accountId: string | undefined) => {
+		readonly x: number
+		readonly y: number
+		readonly expiresAt: number
+	}
 	/** Host-owned durable peer input; the SDK records and acknowledges it at safe boundaries. */
 	readonly durableInbound?: import('@namzu/sdk').DurableInboundSource
 	/** Current host consent for an explicitly dispatched Pal turn; ordinary sessions do not mount it. */
@@ -9140,8 +9147,9 @@ export async function createAgentSession(
 						reasoningEffortLevels?.includes(options.savedEffort)
 							? options.savedEffort
 							: undefined
+					const { livePoint: resolvePoint, ...forwarded } = opts ?? {}
 					const turnOpts: SendOptions = {
-						...opts,
+						...forwarded,
 						// The panel owns its short history. Do not give the ACP server
 						// another copy of the screen observations and provider state.
 						...(panelTurn ? { onConversationMessages: undefined } : {}),
@@ -9175,7 +9183,7 @@ export async function createAgentSession(
 						(options.readForegroundPolicy?.() ?? options.foregroundPolicy) !== 'never'
 					if (!conversationOnly)
 						await computerUseLive?.refresh(
-							panel && !inspectOnly && computerToolsOffered(turnOnlyTools)
+							panel && !resolvePoint && !inspectOnly && computerToolsOffered(turnOnlyTools)
 								? async () => {
 										const text = lastPromptText(messages)
 										if (!allowsActivation()) {
@@ -9347,6 +9355,19 @@ export async function createAgentSession(
 					}
 					try {
 						if (!conversationOnly) panelInterrupt = interruption
+						if (
+							resolvePoint &&
+							(!panelPlan ||
+								process.platform !== 'darwin' ||
+								conversationOnly ||
+								inspectOnly ||
+								!computerUseLive?.wanted() ||
+								!computerUseLive.ready() ||
+								!computerUseTool ||
+								!computerToolsOffered(turnOnlyTools) ||
+								!liveSelectionPrompt(lastPromptText(messages)))
+						)
+							throw new Error('Live screen selection is unavailable.')
 						// A single, unambiguous application launch needs no view of the screen.
 						// Keep it on the ordinary tool review and receipt path.
 						turnLaunch = launch
@@ -9366,7 +9387,7 @@ export async function createAgentSession(
 						// Its text only changes when a fact changes, so it costs a prompt-cache
 						// miss exactly when a hit would have been a stale claim.
 						const smallTurn =
-							opts?.smallModel && !turnLaunch && !clarification
+							opts?.smallModel && !resolvePoint && !turnLaunch && !clarification
 								? await sideModel?.smallProvider(turnScope.sessionId, signal)
 								: undefined
 						if (panel) turnRouteTarget = undefined
@@ -9420,10 +9441,14 @@ export async function createAgentSession(
 								// the kernel directly. Other instructions use the selected subscription
 								// model without a classifier, another operator, or a fallback chain.
 								const observed: PanelEvidence = {}
+								const point = resolvePoint?.(currentCodex?.accountId)
+								if (resolvePoint && !point) throw new Error('Missing live screen selection.')
 								const direct = createPanelActions(lastPromptText(messages), observed, {
 									visiblePress: process.platform === 'darwin',
 									liveTargets: process.platform === 'darwin',
+									...(point ? { livePoint: point } : {}),
 								})
+								if (resolvePoint && !direct) throw new Error('Invalid live screen selection.')
 								panelEvidence = direct ? observed : undefined
 								autoRoute = direct
 									? { provider: direct, model: direct.id }
@@ -9431,6 +9456,7 @@ export async function createAgentSession(
 								turnComputerChoice = { kind: 'same' }
 								turnComputerOffered = false
 							} else {
+								if (resolvePoint) throw new Error('Live screen selection is unavailable.')
 								await primeComputerListing(turnActive, signal).catch(() => undefined)
 								turnComputerChoice = resolveComputerModel(computerModelInput(turnActive))
 								if (panel && turnComputerOffered && computerUseLive.ready() && computerUseTool) {
@@ -9471,6 +9497,8 @@ export async function createAgentSession(
 							turnComputerOffered = false
 							turnComputerChoice = { kind: 'same' }
 						}
+						if (resolvePoint && !panelEvidence)
+							throw new Error('Live screen selection is unavailable.')
 						// A computer action is scoped to the device. A provider-hosted
 						// search should not run alongside it or receive screen content.
 						const turnWebSearch =
@@ -10089,7 +10117,7 @@ export async function createAgentSession(
 										tenantId: turnScope.tenantId,
 										jobs: runningJobsFor(turnScope.sessionId),
 									}),
-								...(summaryRouteFor(turnScope.sessionId)
+								...(!resolvePoint && summaryRouteFor(turnScope.sessionId)
 									? { compactionSummaryRoute: summaryRouteFor(turnScope.sessionId) }
 									: {}),
 								opts: turnOpts,

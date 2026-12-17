@@ -352,7 +352,22 @@ describe('automatic display sharing', () => {
 			createDataChannel: vi.fn(() => channel),
 			addTransceiver: vi.fn(() => ({
 				currentDirection: 'sendrecv',
-				sender: { replaceTrack: vi.fn(async () => {}) },
+				sender: {
+					replaceTrack: vi.fn(async () => {}),
+					getStats: async () =>
+						new Map([
+							[
+								'out',
+								{
+									type: 'outbound-rtp',
+									kind: 'video',
+									framesSent: 1,
+									frameWidth: 1632,
+									frameHeight: 458,
+								},
+							],
+						]),
+				},
 			})),
 			createOffer: vi.fn(async () => ({ sdp: 'offer' })),
 			setLocalDescription: vi.fn(async () => {}),

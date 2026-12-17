@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
 import type { ControlBarState } from '../shared/control-bar.js'
+import {
+	type DisplayPoint,
+	type LiveScreenPoint,
+	selectionCurrent,
+	selectionLifetimeMs,
+} from './live-screen-point.js'
 import { screenReply } from './screen-replies.js'
 import {
 	type ScreenProtocolIssue,
@@ -16,10 +22,11 @@ interface Output {
 	issue?(code: ScreenProtocolIssue | 'screenNoTurn' | 'screenTaskBlocked' | 'screenIntent'): void
 	/** The host owns the permission policy. No command field can select it. */
 	direct?: boolean
-	dispatch?(task: string): boolean
+	dispatch?(task: string, point?: LiveScreenPoint): boolean
 	working?(): boolean
 	targetIssue?(): string | undefined
-	steer?(task: string, replace: boolean): boolean
+	steer?(task: string, replace: boolean, point?: LiveScreenPoint): boolean
+	locate?(at: DisplayPoint, expiresAt: number): LiveScreenPoint | undefined
 	interrupt?(): void
 	point?(x: number, y: number): boolean
 	completed(answer: string): void
@@ -29,7 +36,8 @@ interface Output {
 export class ScreenVoice {
 	private events?: ScreenVoiceEvents
 	private timer?: ReturnType<typeof setTimeout>
-	private proposal?: { id: string; task: string; expires: number }
+	private proposal?: { id: string; task: string; expires: number; point?: LiveScreenPoint }
+	private selectionDeadline = 0
 	private closed = false
 	private lastTurn = 0
 	private currentTurn = 0
@@ -63,6 +71,7 @@ export class ScreenVoice {
 				this.host.refresh()
 			},
 			invalidate: () => {
+				this.selectionDeadline = performance.now() + selectionLifetimeMs
 				// An old partial command cannot attach itself to the next utterance.
 				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
 				if (this.proposal) this.clearPresentation()
@@ -107,11 +116,34 @@ export class ScreenVoice {
 				return
 			}
 		}
+		let point: LiveScreenPoint | undefined
+		if (value.kind === 'task' && value.at) {
+			const remaining = Math.floor(this.selectionDeadline - performance.now())
+			const now = Date.now()
+			const expires = Math.min(now + remaining, (value.capturedAt ?? 0) + selectionLifetimeMs)
+			if (expires > now) point = this.host.locate?.(value.at, expires)
+			// A failed placement must not turn into an unscoped desktop search.
+			if (!point || !selectionCurrent(point)) {
+				this.host.issue?.('screenTaskBlocked')
+				this.reset()
+				if (this.host.available())
+					this.view = {
+						running: false,
+						error: 'The screen target expired. Please repeat the request.',
+					}
+				this.host.refresh()
+				return
+			}
+		}
 		if (this.host.working?.()) {
 			// A correction replaces the outstanding step only after the host
 			// has acknowledged cancellation. Never run a late partial.
 			if (fresh && this.host.direct && (value.kind === 'task' || value.kind === 'correct')) {
-				if (!this.host.steer?.(value.task, value.kind === 'correct'))
+				if (
+					!(point
+						? this.host.steer?.(value.task, false, point)
+						: this.host.steer?.(value.task, value.kind === 'correct'))
+				)
 					this.host.issue?.('screenTaskBlocked')
 			}
 			return
@@ -135,7 +167,11 @@ export class ScreenVoice {
 		if (value.kind === 'task') {
 			this.last = undefined
 			if (this.host.direct) {
-				if (fresh && this.host.dispatch?.(value.task)) return
+				if (
+					fresh &&
+					(point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task))
+				)
+					return
 				// Never offer a stale or uncorroborated command for execution.
 				this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
 				this.view = {
@@ -148,8 +184,9 @@ export class ScreenVoice {
 				return
 			}
 			const id = `voice-proposal:${randomUUID()}`
-			this.proposal = { id, task: value.task, expires: performance.now() + 30000 }
-			this.timer = setTimeout(() => this.skip(), 30000)
+			const expires = performance.now() + (point ? point.expiresAt - Date.now() : 30000)
+			this.proposal = { id, task: value.task, expires, point }
+			this.timer = setTimeout(() => this.skip(), expires - performance.now())
 			this.view = {
 				running: true,
 				approval: {
@@ -194,8 +231,10 @@ export class ScreenVoice {
 		const offer = this.proposal
 		if (!offer || offer.id !== id) return
 		this.skip()
-		if (allow === true && performance.now() < offer.expires && this.host.available())
-			return offer.task
+		if (allow === true && performance.now() < offer.expires && this.host.available()) {
+			if (!offer.point) return offer.task
+			if (selectionCurrent(offer.point)) return { task: offer.task, point: offer.point }
+		}
 	}
 	private reset() {
 		if (this.proposal) clearTimeout(this.timer)

@@ -2,13 +2,15 @@ import { panelActionWarning } from '@namzu/sdk'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
+import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { PanelRecall } from './panel-recall.js'
 
 export type TaskOutcome = 'reported' | 'cancelled' | 'failed' | 'unverified'
+const uncertainPress = 'I couldn’t verify the click. Check the control before trying again.'
 interface TaskHost {
 	finished?(outcome: TaskOutcome): void
 	create(): Promise<{ id: string }>
-	send(id: string, text: string): void | Promise<void>
+	send(id: string, text: string, point?: LiveScreenPoint): void | Promise<void>
 	cancel(id: string): Promise<void>
 	release(id: string): Promise<void>
 	paint(state: ControlBarState): void
@@ -31,6 +33,7 @@ const activitySteps = {
 export class ControlSession {
 	readonly answers = new PanelRecall()
 	private awaitingTurn = false
+	private selection?: 'pending' | 'pointing' | 'uncertain'
 	private lastTurn?: string
 	private current: ControlBarState = { running: false }
 	private epoch = 0
@@ -95,7 +98,7 @@ export class ControlSession {
 		this.paint({ running: false, result })
 	}
 
-	async send(input: unknown): Promise<void> {
+	async send(input: unknown, point?: LiveScreenPoint): Promise<void> {
 		if (this.closed || this.state.running)
 			throw new ExpectedHostAnswer('A computer task is already running.')
 		if (typeof input !== 'string' || !input.trim() || input.length > 4000)
@@ -103,6 +106,7 @@ export class ControlSession {
 		const epoch = ++this.epoch
 		this.phase = 'host'
 		this.awaitingTurn = true
+		this.selection = point ? 'pending' : undefined
 		this.paint({ running: true })
 		try {
 			if (!this.session) {
@@ -115,7 +119,11 @@ export class ControlSession {
 				}
 				this.session = id
 			}
-			await this.host.send(this.session, input.trim())
+			if (point) {
+				if (!selectionCurrent(point))
+					throw new ExpectedHostAnswer('The display changed. Please repeat the request.')
+				await this.host.send(this.session, input.trim(), point)
+			} else await this.host.send(this.session, input.trim())
 		} catch (error) {
 			if (epoch !== this.epoch) return
 			this.awaitingTurn = false
@@ -198,7 +206,11 @@ export class ControlSession {
 			return
 		}
 		if (!('sessionId' in event) || event.sessionId !== id) return
-		if (event.kind === 'activity') {
+		if (event.kind === 'computer-pointer') {
+			// AXPress may take effect before the native receipt arrives. The
+			// preview marks this risk, but never proves that the click landed.
+			if (this.awaitingTurn && this.selection === 'pending') this.selection = 'pointing'
+		} else if (event.kind === 'activity') {
 			if (!this.current.running || this.current.approval || this.current.error) return
 			const step = activitySteps[event.phase]
 			if (step !== this.current.step)
@@ -206,6 +218,8 @@ export class ControlSession {
 		} else if (event.kind === 'permission-cleared') {
 			this.paint({ ...this.current, approval: this.host.approval(id) })
 		} else if (event.kind === 'state') {
+			// A generic late "try again" from the host could undo a toggle.
+			if (this.selection === 'uncertain') return
 			this.paint({
 				running: event.running,
 				...(event.running
@@ -221,6 +235,13 @@ export class ControlSession {
 			if (!this.awaitingTurn || (turnId && turnId === this.lastTurn)) return
 			this.lastTurn = turnId
 			this.awaitingTurn = false
+			if (this.selection === 'pointing' && stopReason !== 'end_turn') {
+				this.selection = 'uncertain'
+				this.host.settled?.()
+				this.paint({ running: false, error: uncertainPress })
+				this.host.finished?.('unverified')
+				return
+			}
 			const answer = result?.trim()
 			const local = turnId && (panelReport === 'app' || panelReport === 'window')
 			const issue =

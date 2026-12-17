@@ -16,12 +16,30 @@ const screenTrack = () => ({
 	contentHint: '',
 	readyState: 'live',
 	enabled: true,
+	muted: false,
+	onmute: null as (() => void) | null,
 	stop: vi.fn(),
 	onended: null as (() => void) | null,
 })
 
 function screenWith(...tracks: ReturnType<typeof screenTrack>[]): MediaStream {
 	return { getTracks: () => tracks } as unknown as MediaStream
+}
+
+function picture(overrides: Record<string, unknown> = {}) {
+	return new Map<string, Record<string, unknown>>([
+		[
+			'out',
+			{
+				type: 'outbound-rtp',
+				kind: 'video',
+				framesSent: 1,
+				frameWidth: 1632,
+				frameHeight: 458,
+				...overrides,
+			},
+		],
+	])
 }
 
 function setup(screen?: MediaStream, screenOnly = false) {
@@ -38,6 +56,8 @@ function setup(screen?: MediaStream, screenOnly = false) {
 	const track = {
 		readyState: 'live',
 		enabled: true,
+		muted: false,
+		onmute: null as (() => void) | null,
 		stop: vi.fn(),
 		onended: null as (() => void) | null,
 	}
@@ -47,6 +67,7 @@ function setup(screen?: MediaStream, screenOnly = false) {
 	const video = {
 		sender: {
 			replaceTrack: vi.fn(async (_track: unknown) => {}),
+			getStats: vi.fn(async () => picture()),
 			getParameters: vi.fn(() => ({ transactionId: 'existing' })),
 			setParameters: vi.fn(async (_parameters: unknown) => {}),
 		},
@@ -271,6 +292,7 @@ describe('typed screen requests', () => {
 		channel.onopen?.()
 		await start
 		expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+		expect(video.sender.getStats).not.toHaveBeenCalled()
 		expect(selected.enabled).toBe(true)
 		channel.onmessage?.({ data: '{"type":"session.created"}' })
 		expect(options.event).toHaveBeenCalledExactlyOnceWith({ type: 'session.created' })
@@ -319,6 +341,112 @@ describe('typed screen requests', () => {
 		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
 		expect(selected.stop).toHaveBeenCalledOnce()
 	})
+})
+
+describe('microphone readiness on a shared display', () => {
+	it('sends a real display before listening, accepting the first frame on a static desktop', async () => {
+		vi.useFakeTimers()
+		const selected = screenTrack()
+		const { peer, track, video, options } = setup(screenWith(selected))
+		let enabledWhenAttached: boolean | undefined
+		video.sender.replaceTrack.mockImplementationOnce(async () => {
+			enabledWhenAttached = selected.enabled
+		})
+		video.sender.getStats
+			.mockResolvedValueOnce(new Map())
+			.mockResolvedValueOnce(picture({ kind: 'audio' }))
+			.mockResolvedValueOnce(picture({ type: 'inbound-rtp' }))
+			.mockResolvedValueOnce(picture({ framesSent: 0, framesEncoded: 1 }))
+			.mockResolvedValueOnce(picture({ frameWidth: 0 }))
+			.mockResolvedValueOnce(picture({ frameHeight: undefined }))
+			.mockResolvedValueOnce(picture({ active: false }))
+		const start = peer.start()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(enabledWhenAttached).toBe(true)
+		for (let probe = 1; probe <= 7; probe++) {
+			expect(video.sender.getStats).toHaveBeenCalledTimes(probe)
+			expect(track.enabled).toBe(false)
+			expect(options.microphone).not.toHaveBeenCalled()
+			await vi.advanceTimersByTimeAsync(50)
+		}
+		await start
+		expect(track.enabled).toBe(true)
+		expect(options.microphone).toHaveBeenCalledExactlyOnceWith(track)
+		expect(vi.getTimerCount()).toBe(0)
+		peer.close()
+	})
+
+	it.each(['cancel', 'mute display', 'mute microphone', 'end display'])(
+		'never opens speech after %s while a frame report is pending',
+		async (action) => {
+			vi.useFakeTimers()
+			const selected = screenTrack()
+			const { peer, track, video, options, pc } = setup(screenWith(selected))
+			const pending = deferred<ReturnType<typeof picture>>()
+			video.sender.getStats.mockReturnValueOnce(pending.promise)
+			const stopped = expect(peer.start()).rejects.toThrow()
+			await vi.advanceTimersByTimeAsync(0)
+			expect(video.sender.getStats).toHaveBeenCalledOnce()
+			if (action === 'cancel') peer.close()
+			else if (action === 'mute display') selected.onmute?.()
+			else if (action === 'mute microphone') track.onmute?.()
+			else selected.onended?.()
+			await stopped
+			expect(vi.getTimerCount()).toBe(0)
+			pending.resolve(picture())
+			await vi.advanceTimersByTimeAsync(3000)
+			expect(options.microphone).not.toHaveBeenCalled()
+			expect(track.enabled).toBe(false)
+			expect(track.stop).toHaveBeenCalledOnce()
+			expect(selected.stop).toHaveBeenCalledOnce()
+			expect(pc.close).toHaveBeenCalledOnce()
+			expect(selected.onmute).toBeNull()
+			expect(track.onmute).toBeNull()
+		},
+	)
+
+	it.each(['muted', 'disabled', 'ended'])(
+		'checks for a %s display on the latest stats even before browser events arrive',
+		async (state) => {
+			const selected = screenTrack()
+			const { peer, track, video, options } = setup(screenWith(selected))
+			video.sender.getStats.mockImplementationOnce(async () => {
+				if (state === 'muted') selected.muted = true
+				else if (state === 'disabled') selected.enabled = false
+				else selected.readyState = 'ended'
+				return picture()
+			})
+			await expect(peer.start()).rejects.toThrow()
+			expect(track.enabled).toBe(false)
+			expect(options.microphone).not.toHaveBeenCalled()
+			expect(selected.stop).toHaveBeenCalledOnce()
+		},
+	)
+
+	it.each(['no frames', 'stuck sender', 'stuck stats', 'rejected stats', 'missing stats'])(
+		'fails closed with %s, even if the channel stays open',
+		async (failure) => {
+			vi.useFakeTimers()
+			const selected = screenTrack()
+			const { peer, track, video, options } = setup(screenWith(selected))
+			if (failure === 'no frames')
+				video.sender.getStats.mockResolvedValue(picture({ framesSent: 0 }))
+			else if (failure === 'stuck sender')
+				video.sender.setParameters.mockReturnValueOnce(deferred<void>().promise)
+			else if (failure === 'stuck stats')
+				video.sender.getStats.mockReturnValueOnce(deferred<ReturnType<typeof picture>>().promise)
+			else if (failure === 'missing stats') Reflect.deleteProperty(video.sender, 'getStats')
+			else video.sender.getStats.mockRejectedValueOnce(new Error('private native details'))
+			const stopped = expect(peer.start()).rejects.toThrow('Could not verify screen sharing')
+			await vi.advanceTimersByTimeAsync(3000)
+			await stopped
+			expect(track.enabled).toBe(false)
+			expect(track.stop).toHaveBeenCalledOnce()
+			expect(selected.stop).toHaveBeenCalledOnce()
+			expect(options.microphone).not.toHaveBeenCalled()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
 })
 
 describe('selected-screen sharing', () => {
@@ -381,7 +509,7 @@ describe('selected-screen sharing', () => {
 	})
 
 	it.each(['cancel', 'continue'])(
-		'attaches both tracks concurrently without leaking one first (%s)',
+		'holds video locally until the silent microphone attaches (%s)',
 		async (mode) => {
 			const selected = screenTrack()
 			const { peer, track, options, sender, video } = setup(screenWith(selected))
@@ -393,9 +521,9 @@ describe('selected-screen sharing', () => {
 			})
 			const start = peer.start()
 			await attaching.promise
-			expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+			expect(video.sender.replaceTrack).not.toHaveBeenCalled()
 			expect(track.enabled).toBe(false)
-			expect(selected.enabled).toBe(false)
+			expect(selected.enabled).toBe(true)
 			expect(options.microphone).not.toHaveBeenCalled()
 			if (mode === 'cancel') peer.close()
 			attached.resolve()
@@ -403,9 +531,10 @@ describe('selected-screen sharing', () => {
 				await expect(start).rejects.toMatchObject({ name: 'AbortError' })
 				expect(options.microphone).not.toHaveBeenCalled()
 				expect(track.enabled).toBe(false)
-				expect(selected.enabled).toBe(false)
+				expect(video.sender.replaceTrack).not.toHaveBeenCalled()
 			} else {
 				await start
+				expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
 				expect(options.microphone).toHaveBeenCalledExactlyOnceWith(track)
 				expect(track.enabled).toBe(true)
 				expect(selected.enabled).toBe(true)
@@ -746,7 +875,7 @@ describe('selected-screen sharing', () => {
 		video.sender.replaceTrack.mockRejectedValueOnce(new Error('private media details'))
 		await expect(peer.start()).rejects.toThrow('Could not share the selected screen')
 		expect(track.enabled).toBe(false)
-		expect(selected.enabled).toBe(false)
+		expect(video.sender.getStats).not.toHaveBeenCalled()
 		expect(selected.stop).toHaveBeenCalledOnce()
 		expect(track.stop).toHaveBeenCalledOnce()
 		expect(pc.close).toHaveBeenCalledOnce()

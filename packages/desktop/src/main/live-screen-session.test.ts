@@ -26,6 +26,22 @@ function fixture() {
 describe('live turn ownership', () => {
 	beforeEach(() => vi.useFakeTimers())
 	afterEach(() => vi.useRealTimers())
+	it('keeps a queued location bound to its picture without extending its lifetime', async () => {
+		const { live, finish, host } = fixture()
+		const point = {
+			x: 12,
+			y: 42,
+			screenId: 'screen',
+			expiresAt: Date.now() + 500,
+			current: () => true,
+		}
+		live.submit('First')
+		expect(live.submit('Second', false, point)).toBe(true)
+		vi.advanceTimersByTime(501)
+		await finish('reported')
+		expect(host.run).toHaveBeenCalledTimes(1)
+		expect(host.expired).toHaveBeenCalledOnce()
+	})
 	it('checks the display context even on the first submission', () => {
 		const { live, host } = fixture()
 		host.sameTarget.mockReturnValue(false)

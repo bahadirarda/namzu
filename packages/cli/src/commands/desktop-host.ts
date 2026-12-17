@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+	type ACPServer,
 	type AcpSessionPromptParams,
 	type AcpSessionPromptResult,
 	type Citation,
@@ -1109,6 +1110,7 @@ export function createDesktopHostExtensions(
 	) => Promise<AcpSessionPromptResult>,
 	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
 	clientOffers: (capability: string) => boolean = () => false,
+	runHostPrompt?: ACPServer['runHostPrompt'],
 ) {
 	const cwd = canonicalProjectPath(directory)
 	const pal = () => palAtWorkspace(cwd)
@@ -1331,6 +1333,7 @@ export function createDesktopHostExtensions(
 	const liveInput = runtime.liveInput?.bind(runtime)
 	const computerSession = runtime.computerSession?.bind(runtime)
 	const computerScreenVoice = runtime.computerScreenVoice?.bind(runtime)
+	const computerLiveSelect = runtime.computerLiveSelect?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1440,6 +1443,31 @@ export function createDesktopHostExtensions(
 							}
 							return (await computerScreenVoice(id, params.sdp)) ?? {}
 						}),
+				}
+			: {}),
+		...(computerLiveSelect && runHostPrompt && publishedSessionCwd
+			? {
+					'namzu/computer/live-select': async (params: Record<string, unknown>) => {
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'screenId', 'prompt', 'livePoint'].includes(key),
+							)
+						)
+							throw new Error('Invalid live screen selection.')
+						const screenId = text(params, 'screenId', 256)
+						const prompt = text(params, 'prompt', 240)
+						const id = await withReadScope(async (state) => {
+							const owner = await liveOwner(params, state)
+							if (await state.store.getSession(asSessionId(owner), state.tenantId))
+								throw new Error('A saved conversation cannot use this request.')
+							return owner
+						})
+						// Same permission, cancellation and single-turn admission as a normal host
+						// prompt, without adding a coordinate field to general ACP prompts.
+						return runHostPrompt(id, { permissionMode: 'prompt' }, (request) =>
+							computerLiveSelect({ ...request, prompt }, screenId, params.livePoint),
+						)
+					},
 				}
 			: {}),
 		...(computerSession && publishedSessionCwd

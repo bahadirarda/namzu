@@ -12,6 +12,8 @@ interface PlanVoiceOptions {
 }
 
 const OPEN_TIMEOUT_MS = 30_000
+const FIRST_PICTURE_TIMEOUT_MS = 3_000
+const PICTURE_STATS_INTERVAL_MS = 50
 const TRANSCRIPT_TIMEOUT_MS = 15_000
 const SCREEN_DISCONNECT_GRACE_MS = 2_000
 const LATE_VAD_GRACE_MS = 1000
@@ -29,6 +31,7 @@ function microphoneError(error: unknown): Error {
 function release(stream: MediaStream) {
 	for (const track of stream.getTracks()) {
 		track.onended = null
+		track.onmute = null
 		track.stop()
 	}
 }
@@ -40,6 +43,26 @@ function requireVideoSender(video: RTCRtpTransceiver): void {
 
 function screenEnded(): Error {
 	return new Error('Screen sharing ended. Start voice input again.')
+}
+
+function pictureUnavailable(): Error {
+	return new Error('Could not verify screen sharing. Try again.')
+}
+
+function sentPicture(report: RTCStatsReport): boolean {
+	for (const entry of report.values()) {
+		const stats: RTCOutboundRtpStreamStats = entry
+		if (
+			stats.type === 'outbound-rtp' &&
+			stats.kind === 'video' &&
+			stats.active !== false &&
+			(stats.framesSent ?? 0) > 0 &&
+			(stats.frameWidth ?? 0) > 0 &&
+			(stats.frameHeight ?? 0) > 0
+		)
+			return true
+	}
+	return false
 }
 
 /** One voice session with optional selected-display video. Only signaling crosses the host bridge. */
@@ -56,6 +79,8 @@ export class PlanVoicePeer {
 	private screenCommandPending = false
 	private ignoreVadUntil = 0
 	private interrupt?: (reason: Error) => void
+	private pictureDeadline?: ReturnType<typeof setTimeout>
+	private cancelPictureWait?: () => void
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
@@ -75,7 +100,7 @@ export class PlanVoicePeer {
 		try {
 			const videoTrack = await Promise.race([this.connect(), interrupted])
 			if (this.closed) throw new DOMException('Voice input stopped.', 'AbortError')
-			if (videoTrack && videoTrack.readyState !== 'live') throw screenEnded()
+			if (videoTrack) this.requireScreenReady(videoTrack, this.capture?.getAudioTracks()[0])
 			this.ready = true
 		} catch (error) {
 			this.close()
@@ -217,8 +242,10 @@ export class PlanVoicePeer {
 		const pc = this.connection
 		if (!pc || this.channel?.readyState !== 'open' || this.screenUnavailable(pc))
 			throw new Error('The voice connection was interrupted. Try again.')
-		if (videoTrack.readyState !== 'live') throw screenEnded()
-		if (track && track.readyState !== 'live') throw new Error(captureMessage('missing'))
+		if (videoTrack.readyState !== 'live' || videoTrack.muted || !videoTrack.enabled)
+			throw screenEnded()
+		if (track && (track.readyState !== 'live' || track.muted))
+			throw new Error(captureMessage('missing'))
 	}
 
 	private async attachScreen(
@@ -227,25 +254,64 @@ export class PlanVoicePeer {
 		mic?: { audio: RTCRtpTransceiver; track: MediaStreamTrack },
 	) {
 		this.requireScreenReady(videoTrack, mic?.track)
-		if (mic && !mic.track.enabled) throw new Error(captureMessage('unavailable'))
-		if (!videoTrack.enabled) throw screenEnded()
-		// Keep paired tracks silent/blank until both senders can carry media.
-		// A screen-only request can start with its first real picture.
+		// A disabled video track produces black frames. Keep its sender empty until
+		// we can attach the enabled display, with any microphone already silent.
 		if (mic) {
+			if (!mic.track.enabled) throw new Error(captureMessage('unavailable'))
 			mic.track.enabled = false
-			videoTrack.enabled = false
+			mic.track.onmute = () => this.stop(new Error(captureMessage('missing')))
+			videoTrack.onmute = () => this.stop(screenEnded())
+			await this.attachMicrophone(mic.audio, mic.track)
+			if (this.closed) return
+			this.requireScreenReady(videoTrack, mic.track)
+			// Bound the time the screen can be live before listening, including a
+			// sender that stalls while attaching the track or configuring its codec.
+			this.pictureDeadline = setTimeout(
+				() => this.stop(pictureUnavailable()),
+				FIRST_PICTURE_TIMEOUT_MS,
+			)
 		}
-		await Promise.all([
-			mic && this.attachMicrophone(mic.audio, mic.track),
-			this.attachVideo(video, videoTrack),
-		])
+		await this.attachVideo(video, videoTrack)
 		if (this.closed) return
 		this.requireScreenReady(videoTrack, mic?.track)
 		if (!mic) return
+		await this.waitForPicture(video.sender, videoTrack, mic.track)
+		if (this.closed) return
+		clearTimeout(this.pictureDeadline)
 		this.options.microphone?.(mic.track)
 		if (this.closed) return
-		videoTrack.enabled = true
+		this.requireScreenReady(videoTrack, mic.track)
+		videoTrack.onmute = mic.track.onmute = null
 		mic.track.enabled = true
+	}
+
+	/** This sender has only ever carried the current, enabled display. One sent
+	 * picture is enough even for a static desktop. It does not prove receipt. */
+	private async waitForPicture(
+		sender: RTCRtpSender,
+		video: MediaStreamTrack,
+		mic: MediaStreamTrack,
+	) {
+		while (!this.closed) {
+			let report: RTCStatsReport
+			try {
+				report = await sender.getStats()
+			} catch {
+				throw pictureUnavailable()
+			}
+			if (this.closed) return
+			this.requireScreenReady(video, mic)
+			if (sentPicture(report)) return
+			await new Promise<void>((resolve) => {
+				const resume = () => {
+					clearTimeout(timer)
+					this.cancelPictureWait = undefined
+					resolve()
+				}
+				const timer = setTimeout(resume, PICTURE_STATS_INTERVAL_MS)
+				this.cancelPictureWait = resume
+			})
+		}
 	}
 
 	private async attachVideo(video: RTCRtpTransceiver, videoTrack: MediaStreamTrack) {
@@ -405,6 +471,8 @@ export class PlanVoicePeer {
 	private stop(error?: Error, reason?: 'no-transcript'): void {
 		if (this.closed) return
 		this.closed = true
+		clearTimeout(this.pictureDeadline)
+		this.cancelPictureWait?.()
 		clearTimeout(this.responseTimer)
 		clearTimeout(this.screenDisconnectTimer)
 		if (this.screen) {

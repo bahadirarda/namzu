@@ -1,4 +1,5 @@
 import { panelTools } from '@namzu/sdk'
+import type { DisplayPoint } from './live-screen-point.js'
 
 /** A voice intent is data. The host decides what the current session permits. */
 export type VoiceIntent =
@@ -8,7 +9,8 @@ export type VoiceIntent =
 
 /** The live session can steer an existing run. Ordinary dictation cannot. */
 export type LiveIntent =
-	| VoiceIntent
+	| Exclude<VoiceIntent, { kind: 'task' }>
+	| { kind: 'task'; task: string; at?: DisplayPoint; capturedAt?: number }
 	| { kind: 'stop' }
 	| { kind: 'correct'; task: string }
 	| { kind: 'point'; x: number; y: number }
@@ -31,7 +33,8 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		return
 	const { kind, text } = message
 	const scoped = kind === 'select' && 'app' in message
-	if (Object.keys(message).length !== (scoped ? 3 : 2)) return
+	const placed = kind === 'select' && 'at' in message
+	if (Object.keys(message).length !== 2 + Number(scoped) + Number(placed)) return
 	const app = 'app' in message ? message.app : undefined
 	if (
 		scoped &&
@@ -60,12 +63,22 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		!/^\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]*$/u.test(text)
 	)
 		return
-	return parseVoiceIntent(
+	const intent = parseVoiceIntent(
 		JSON.stringify({
 			kind: 'task',
 			text: app ? `Click "${text}" in "${app}".` : `Click "${text}".`,
 		}),
 	)
+	if (!placed) return intent
+	if (
+		intent?.kind !== 'task' ||
+		!('at' in message) ||
+		typeof message.at !== 'string' ||
+		!/^\d{1,3},\d{1,3}$/u.test(message.at)
+	)
+		return
+	const [x, y] = message.at.split(',').map(Number)
+	return { ...intent, at: { x, y } }
 }
 
 /** Validate syntax and device scope before passing an intent to the host. */

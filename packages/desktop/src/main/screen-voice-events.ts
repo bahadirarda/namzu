@@ -1,3 +1,4 @@
+import { selectionCapture } from './live-screen-point.js'
 import { type LiveIntent, parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
 
 const MAX_EVENT_LENGTH = 65_536
@@ -67,6 +68,7 @@ interface ScreenVoiceEventsOptions {
 }
 
 interface ActiveCommand {
+	readonly captureNtp: unknown
 	readonly id: string
 	readonly type: string
 	readonly beganAfterResult: boolean
@@ -89,6 +91,7 @@ export class ScreenVoiceEvents {
 	private nextBatch = 1
 	private readonly seen = new Set<string>()
 	private active?: ActiveCommand
+	private pictureFloor = 0
 	private reviewing = false
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
@@ -118,6 +121,7 @@ export class ScreenVoiceEvents {
 		}
 		if (event.type === 'session.created') return this.protocol('screenReplay')
 		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled') {
+			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			if (this.reviewing || !this.options.interrupted) return this.fail('interrupted')
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.
 			if (event.type === 'computer.command.cancelled') {
@@ -132,6 +136,7 @@ export class ScreenVoiceEvents {
 		if (event.type === 'computer.safety.started') {
 			if (this.reviewing) return this.fail('safety')
 			this.reviewing = true
+			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
 			this.options.invalidate?.()
 			return
@@ -167,6 +172,7 @@ export class ScreenVoiceEvents {
 			if (failure) return this.protocol(failure)
 		}
 		if (batch.cancelled) {
+			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
 			this.options.interrupted?.()
 			return
@@ -246,6 +252,7 @@ export class ScreenVoiceEvents {
 			this.active = {
 				id,
 				type,
+				captureNtp: update.input_video_capture_ntp_ms,
 				text: '',
 				discard: this.reviewing,
 				beganAfterResult: batch.completed > 0,
@@ -292,6 +299,20 @@ export class ScreenVoiceEvents {
 		if (active.discard) return
 
 		const result = parseLiveIntent(update.command.text)
+		if (result?.kind === 'task' && result.at) {
+			const capturedAt = selectionCapture(
+				active.captureNtp,
+				update.input_video_capture_ntp_ms,
+				this.pictureFloor,
+			)
+			if (capturedAt === undefined) {
+				batch.unrecognized = true
+				return
+			}
+			// Claim this frame before publishing. Another ID must not reuse it.
+			this.pictureFloor = capturedAt
+			result.capturedAt = capturedAt
+		}
 		if (
 			!result ||
 			(result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)

@@ -213,6 +213,51 @@ it('isolates a computer session from chat, drafts and earlier app grants, sharin
 	expect(owner.computerApps(chat.id).granted).toEqual(['Notepad'])
 })
 
+it('sends a scoped center only to the live computer extension and never reuses it on another turn', async () => {
+	const { owner, wait } = harness({ FIXTURE_COMPUTER_SESSION: '1' })
+	const project = await owner.openProject(process.cwd())
+	const control = await owner.newComputerSession(project.id)
+	const chat = await owner.newConversation(project.id)
+	const point = {
+		x: -64,
+		y: 132,
+		expiresAt: Date.now() + 5000,
+		screenId: 'remote',
+		current: () => true,
+	}
+	const prompt = 'Click "Overview".'
+	const rpc = vi.spyOn(RuntimeClient.prototype, 'request')
+	expect(() => owner.send(chat.id, prompt, undefined, point)).toThrow(/screen target/)
+	expect(() =>
+		owner.send(control.id, prompt, undefined, { ...point, current: () => false }),
+	).toThrow(/screen target/)
+	const done = () => wait((e) => e.kind === 'state' && e.sessionId === control.id && !e.running)
+	const finished = done()
+	rpc.mockResolvedValueOnce({ stopReason: 'end_turn' })
+	await owner.send(control.id, prompt, { permissionMode: 'prompt' }, point)
+	await finished
+	expect(rpc).toHaveBeenCalledWith(
+		'namzu/computer/live-select',
+		{
+			sessionId: control.id,
+			screenId: 'remote',
+			prompt,
+			livePoint: { x: -64, y: 132, expiresAt: point.expiresAt },
+		},
+		0,
+	)
+	expect(rpc.mock.calls.some(([m]) => m === 'session/prompt')).toBe(false)
+	const next = done()
+	rpc.mockResolvedValueOnce({ stopReason: 'end_turn' })
+	await owner.send(control.id, 'Open Notes.')
+	await next
+	expect(rpc.mock.calls.filter(([m]) => m === 'namzu/computer/live-select')).toHaveLength(1)
+	const ordinary = rpc.mock.calls.find(([m]) => m === 'session/prompt')?.[1]
+	expect(ordinary).toMatchObject({ prompt: 'Open Notes.' })
+	expect(ordinary).not.toHaveProperty('livePoint')
+	expect(ordinary).not.toHaveProperty('screenId')
+})
+
 it('honours a confirmed full access session for the bar only and checks revocation on every turn', async () => {
 	let enabled = true
 	const { owner, events, wait, permission } = harness(

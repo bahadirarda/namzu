@@ -10,9 +10,13 @@ import {
 	openSessions,
 	startConversation,
 } from '../../integrations/sessions/store.js'
-import type { PermissionFn } from '../../tui/agent.js'
+import type { PermissionFn, SendOptions } from '../../tui/agent.js'
 import { BROWSER_PANE_CAPABILITY, createAcpPaneLink } from '../acp-browser-pane.js'
-import { type AcpRuntimeDependencies, createCliAcpRuntime } from '../acp.js'
+import {
+	type AcpRuntimeDependencies,
+	createCliAcpRuntime,
+	desktopServerExtensions,
+} from '../acp.js'
 import { createDesktopHostExtensions } from '../desktop-host.js'
 
 const screenVoice = vi.hoisted(() => ({ signal: vi.fn(), credential: vi.fn() }))
@@ -135,8 +139,10 @@ function computerFixture(
 	runtimeOptions?: Parameters<typeof createCliAcpRuntime>[2],
 	config: Record<string, unknown> = {},
 	onSend?: (review: PermissionFn) => Promise<void>,
+	subscription = false,
 ) {
 	let seen: Record<string, unknown> = {}
+	const sent: { messages: unknown; options: SendOptions }[] = []
 	const deps = {
 		probe: async () => ({
 			preferences: {
@@ -144,7 +150,10 @@ function computerFixture(
 				providers: [{ id: 'mock' }],
 				subagents: { active: [] },
 			},
-			detected: [{ entry: { id: 'mock' } }],
+			detected: [
+				{ entry: { id: 'mock' } },
+				...(subscription ? [{ entry: { id: 'codex' }, codex: { accountId: 'account' } }] : []),
+			],
 		}),
 		decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
 		resolveProjectContext: (value: unknown) => value,
@@ -155,7 +164,8 @@ function computerFixture(
 				hasProvider: true,
 				errorHint: null,
 				mcpFailed: [],
-				send: async function* (_messages: unknown, options: { onPermission: PermissionFn }) {
+				send: async function* (messages: unknown, options: { onPermission: PermissionFn }) {
+					sent.push({ messages, options })
 					await onSend?.(options.onPermission)
 					yield { kind: 'done', stopReason: 'end_turn' }
 				},
@@ -184,8 +194,106 @@ function computerFixture(
 			ask,
 			filesystem: undefined,
 		})
-	return { runtime, prompt, seen: () => seen }
+	return { runtime, prompt, seen: () => seen, sent }
 }
+
+it('binds a private selection to one recent interactive screen and the corresponding account', async () => {
+	const sessionId = generateSessionId()
+	const fixture = computerFixture({ computerUse: true }, {}, undefined, true)
+	const { runtime, sent } = fixture
+	const state = await openSessions(cwd)
+	const saved = await startConversation(state)
+	const host = desktopServerExtensions(runtime, cwd, {
+		getSessionCwd: (id) => (id === sessionId || id === saved ? cwd : undefined),
+		retrySession: vi.fn(),
+		async runHostPrompt(id, options, run) {
+			expect(options).toEqual({ permissionMode: 'prompt' })
+			await run({
+				sessionId: id,
+				cwd,
+				prompt: '',
+				options,
+				history: [],
+				signal: new AbortController().signal,
+				onEvent() {},
+				ask: async () => ({ kind: 'reject' }),
+				filesystem: undefined,
+			})
+			return { stopReason: 'end_turn' }
+		},
+	})
+	screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
+	screenVoice.signal.mockResolvedValue({ id: 'connection', sdp: 'answer' })
+	const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+	const livePoint = { x: -201.25, y: 801, expiresAt: Date.now() + 5000 }
+	const select = async (extra: Record<string, unknown> = {}) =>
+		host['namzu/computer/live-select']({
+			sessionId,
+			screenId: 'connection',
+			prompt: 'Click "Yeni sekme" in "Browser".',
+			livePoint,
+			...extra,
+		})
+	try {
+		await expect(select()).rejects.toThrow(/Trust/)
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await expect(select({ sessionId: saved })).rejects.toThrow(/saved conversation/)
+		await expect(select({ sessionId: generateSessionId() })).rejects.toThrow(/belong/)
+		await expect(select()).rejects.toThrow(/selection/)
+		await runtime.computerSession?.(sessionId, 'open')
+		await expect(select()).rejects.toThrow(/selection/)
+		await runtime.computerScreenVoice?.(sessionId, offer, 'Describe the screen.')
+		await expect(select()).rejects.toThrow(/selection/)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		for (const invalid of [
+			{ screenId: 'other' },
+			{ options: { permissionMode: 'bypass' } },
+			{ prompt: 'Open Notes' },
+			{ prompt: 'Click "a". Click "b".' },
+			{ prompt: 'Click "button".\n' },
+			{ prompt: 'Click "Save" in "../Documents".' },
+			{ livePoint: undefined },
+			{ livePoint: { ...livePoint, hint: 1 } },
+			{ livePoint: { ...livePoint, x: Number.NaN } },
+			{ livePoint: { ...livePoint, y: 131073 } },
+			{ livePoint: { ...livePoint, expiresAt: Date.now() - 1 } },
+			{ livePoint: { ...livePoint, expiresAt: Date.now() + 5001 } },
+		])
+			await expect(select(invalid)).rejects.toThrow()
+		expect(sent).toHaveLength(0)
+		await expect(select()).resolves.toEqual({ stopReason: 'end_turn' })
+		expect(sent).toHaveLength(1)
+		expect(sent[0].options).toMatchObject({
+			onlyTools: ['computer_use', 'computer_task'],
+			permissionMode: 'prompt',
+		})
+		const resolve = sent[0].options.livePoint
+		expect(resolve?.('account')).toEqual(livePoint)
+		expect(() => resolve?.('wrong')).toThrow()
+		expect(JSON.stringify(sent[0])).not.toMatch(/-201\.25|expiresAt|connection/)
+		await expect(select()).rejects.toThrow(/expired/)
+		await expect(
+			select({ livePoint: { ...livePoint, expiresAt: livePoint.expiresAt - 1 } }),
+		).rejects.toThrow(/expired/)
+		await fixture.prompt(sessionId)
+		expect(sent[1].options).not.toHaveProperty('livePoint')
+		screenVoice.signal.mockResolvedValue({ id: 'replacement', sdp: 'answer' })
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		expect(() => resolve?.('account')).toThrow()
+		await expect(select()).rejects.toThrow(/selection/)
+		await expect(select({ screenId: 'replacement', prompt: 'Click "検索".' })).resolves.toEqual({
+			stopReason: 'end_turn',
+		})
+		await runtime.computerSession?.(sessionId, 'close')
+		expect(() => sent[2].options.livePoint?.('account')).toThrow()
+		await expect(select({ screenId: 'replacement' })).rejects.toThrow(/selection/)
+		expect(sent).toHaveLength(3)
+	} finally {
+		clock.mockRestore()
+		await runtime.close()
+		closeSessions(state)
+	}
+})
 
 async function optionsSeen(
 	runtimeOptions?: Parameters<typeof createCliAcpRuntime>[2],

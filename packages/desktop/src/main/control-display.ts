@@ -6,6 +6,7 @@ import {
 	screen,
 	systemPreferences,
 } from 'electron'
+import type { DisplayPoint } from './live-screen-point.js'
 
 function canRecordScreen() {
 	const status = systemPreferences.getMediaAccessStatus('screen')
@@ -37,6 +38,28 @@ export class ControlDisplay {
 
 	get selected() {
 		return this.selection?.phase === 'selected'
+	}
+
+	/** The Mac helper reports all windows in primary-display backing pixels.
+	 * Translate the chosen display's global point origin before scaling. */
+	controlPoint(at: DisplayPoint): DisplayPoint | undefined {
+		if (process.platform !== 'darwin' || !this.selected || this.window.isDestroyed()) return
+		const display = screen.getDisplayMatching(this.window.getBounds())
+		if (display.id !== this.id) return
+		const { x, y, width, height } = display.bounds
+		const scale = screen.getPrimaryDisplay().scaleFactor
+		if (
+			![x, y, width, height, scale].every(Number.isFinite) ||
+			width <= 0 ||
+			height <= 0 ||
+			scale <= 0 ||
+			![at.x, at.y].every((n) => Number.isInteger(n) && n >= 0 && n < 1000)
+		)
+			return
+		return {
+			x: (x + (width * at.x) / 1000) * scale,
+			y: (y + (height * at.y) / 1000) * scale,
+		}
 	}
 
 	/** Continuity of the shared display, independent of whether the bar has focus. */

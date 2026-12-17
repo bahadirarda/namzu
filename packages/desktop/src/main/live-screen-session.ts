@@ -1,4 +1,5 @@
 import type { TaskOutcome } from './control-session.js'
+import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 
 /**
  * Single owner for work started by a live screen session. No executable payloads
@@ -10,7 +11,7 @@ interface LiveHost {
 	sameTarget(): boolean
 	busy(): boolean
 	reviewing(): boolean
-	run(task: string): Promise<void>
+	run(task: string, point?: LiveScreenPoint): Promise<void>
 	halt(): void
 	expired(): void
 }
@@ -18,7 +19,13 @@ export class LiveScreenSession {
 	private running = false
 	private closed = false
 	private revision = 0
-	private next?: { task: string; deadline: number; revision: number; replace: boolean }
+	private next?: {
+		task: string
+		deadline: number
+		revision: number
+		replace: boolean
+		point?: LiveScreenPoint
+	}
 
 	constructor(private readonly host: LiveHost) {}
 
@@ -27,12 +34,19 @@ export class LiveScreenSession {
 	}
 
 	/** Only one *new* utterance may wait. Never drop a user request to make room. */
-	submit(task: string, replace = false): boolean {
+	submit(task: string, replace = false, point?: LiveScreenPoint): boolean {
+		if (point && !selectionCurrent(point)) return false
 		if (this.closed || !this.host.current() || !this.host.sameTarget() || this.host.reviewing())
 			return false
 		if (this.running) {
 			if (this.next && !replace) return false
-			this.next = { task, deadline: performance.now() + 4000, revision: this.revision, replace }
+			this.next = {
+				task,
+				deadline: performance.now() + 4000,
+				revision: this.revision,
+				replace,
+				point,
+			}
 			if (replace) this.host.halt()
 			return true
 		}
@@ -41,7 +55,7 @@ export class LiveScreenSession {
 		// run() paints running synchronously. Its promise acknowledges dispatch,
 		// never completion or success. Only the private host can settle this turn.
 		const token = ++this.revision
-		void this.host.run(task).catch(() => {
+		void (point ? this.host.run(task, point) : this.host.run(task)).catch(() => {
 			if (this.revision === token) this.reset()
 		})
 		return true
@@ -57,7 +71,11 @@ export class LiveScreenSession {
 		queueMicrotask(() => {
 			if (this.closed || next.revision !== this.revision) return
 			const expected = next.replace ? 'cancelled' : 'reported'
-			if (outcome !== expected || performance.now() >= next.deadline || !this.submit(next.task))
+			if (
+				outcome !== expected ||
+				performance.now() >= next.deadline ||
+				!this.submit(next.task, false, next.point)
+			)
 				this.host.expired()
 		})
 	}

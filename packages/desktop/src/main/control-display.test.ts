@@ -9,6 +9,7 @@ import { ControlDisplay } from './control-display.js'
 const mac = vi.hoisted(() => ({
 	getSources: vi.fn(),
 	getDisplayMatching: vi.fn(),
+	getPrimaryDisplay: vi.fn(),
 	getDisplayNearestPoint: vi.fn(),
 	getCursorScreenPoint: vi.fn(),
 	getMediaAccessStatus: vi.fn(),
@@ -26,6 +27,7 @@ const geometry = {
 }
 
 afterEach(() => {
+	vi.unstubAllGlobals()
 	vi.useRealTimers()
 	vi.resetAllMocks()
 })
@@ -63,6 +65,26 @@ function setup() {
 }
 
 describe('Subscription display selection', () => {
+	it('maps a live center from a mixed-scale display with a negative origin using primary backing pixels', async () => {
+		vi.stubGlobal('process', { ...process, platform: 'darwin' })
+		const { control, request } = setup()
+		const left = {
+			...geometry,
+			scaleFactor: 1,
+			bounds: { x: -1920, y: -540, width: 1920, height: 1080 },
+		}
+		mac.getDisplayMatching.mockReturnValue(left)
+		mac.getPrimaryDisplay.mockReturnValue({ scaleFactor: 2 })
+		expect(control.controlPoint({ x: 500, y: 500 })).toBeUndefined()
+		expect(control.prepare()).toBe(true)
+		await request()
+		expect(control.controlPoint({ x: 500, y: 500 })).toEqual({ x: -1920, y: 0 })
+		expect(control.controlPoint({ x: 0, y: 0 })).toEqual({ x: -3840, y: -1080 })
+		for (const x of [-1, 0.5, 1000, Number.NaN, Number.POSITIVE_INFINITY])
+			expect(control.controlPoint({ x, y: 500 })).toBeUndefined()
+		mac.getDisplayMatching.mockReturnValue({ ...left, id: 77 })
+		expect(control.controlPoint({ x: 500, y: 500 })).toBeUndefined()
+	})
 	it('uses the clicked display id exactly once, without thumbnails, windows or system audio', async () => {
 		const { control, request } = setup()
 		expect(await request()).toBeNull()

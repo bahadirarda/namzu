@@ -1,6 +1,11 @@
 import type { Message, StreamChunk } from '@namzu/sdk'
-import { describe, expect, it, vi } from 'vitest'
-import { type PanelEvidence, createPanelActions, liveControlLabel } from './panel-actions.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+	type PanelEvidence,
+	createPanelActions,
+	liveControlLabel,
+	liveSelectionPrompt,
+} from './panel-actions.js'
 
 const request = 'Hesap Makinesi’nde 137 × 29’u hesapla ve sonucu bana söyle.'
 const calculator = { id: '34597', title: 'Calculator', app: 'Calculator', focused: true }
@@ -714,6 +719,220 @@ describe('live bar targets', () => {
 		await f.next()
 		f.windows(Array.from({ length: 9 }, (_, n) => windowAt(n)))
 		expect(await f.next()).toMatch(/Which control/)
+	})
+	describe('a live screen point', () => {
+		const expiresAt = 5000
+		const pointAt = (n = 0) => ({ x: item(n).bounds.x + 20.5, y: 110, expiresAt })
+		const at = (n = 0) => ({ ...live, livePoint: pointAt(n) })
+		const scoped = 'Click "Ayarlar & Gizlilik…" in "Editor".'
+		beforeEach(() => {
+			vi.useFakeTimers({ toFake: ['Date'] })
+			vi.setSystemTime(1000)
+		})
+		afterEach(() => {
+			vi.useRealTimers()
+		})
+
+		it('reads only the window under the point among twelve windows, then verifies one press', async () => {
+			const f = driver(request, at(10))
+			const windows = Array.from({ length: 12 }, (_, n) => windowAt(n))
+			const other = { ...item(10), ref: 'e49', bounds: { ...item(10).bounds, y: 180 } }
+			for (let i = 0; i < 2; i++) {
+				expect(await f.next()).toEqual(list)
+				f.windows(windows)
+				expect(await f.next()).toEqual(read(10))
+				f.tree(tree(10, [other, item(10)]))
+			}
+			expect(await f.next()).toEqual(invoke)
+			expect(f.evidence.panelEffect).toBeUndefined()
+			// Expiry after dispatch must not suppress verification or repeat the press.
+			vi.setSystemTime(expiresAt)
+			expect(await f.next()).toEqual(list)
+			f.windows(windows)
+			expect(await f.next()).toEqual(read(10))
+			f.tree(tree(10, [other, { ...item(10), selected: true }]))
+			expect(await f.next()).toBe('Control selected.')
+			expect(f.evidence.panelEffect).toBe('selected')
+		})
+
+		it('handles negative global coordinates and skips minimized windows without changing the scope', async () => {
+			const f = driver(scoped, at())
+			const windows = [
+				{ ...windowAt(1), minimized: true, app: 'Other', bounds: windowAt().bounds },
+				windowAt(),
+			]
+			expect(liveSelectionPrompt(scoped)).toBe(true)
+			for (let i = 0; i < 2; i++) {
+				expect(await f.next()).toEqual(list)
+				f.windows(windows)
+				expect(await f.next()).toEqual(read())
+				f.tree(tree())
+			}
+			expect(await f.next()).toEqual(invoke)
+			expect(await f.next({ rejected: true })).toBe('The action stopped.')
+			expect(await f.next()).toBe('The action stopped.')
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+
+		it.each([
+			'Click Suggestion.',
+			'Click "Save".',
+			'Click "Suggestion" then type hi.',
+			'Click "Suggestion" in Editor.',
+			'Focus Editor.',
+			'What do you see?',
+		])('keeps invalid point request %s local without a tool call', async (text) => {
+			expect(liveSelectionPrompt(text)).toBe(false)
+			const f = driver(text, at())
+			expect(await f.next()).toMatch(/verify a visible control/)
+			expect(await f.next()).toMatch(/verify a visible control/)
+		})
+		it.each([
+			{ ...at(), liveTargets: false },
+			{ ...at(), visiblePress: false },
+			{ ...live, livePoint: { ...pointAt(), expiresAt: 1000 } },
+			{ ...live, livePoint: { ...pointAt(), expiresAt: Number.POSITIVE_INFINITY } },
+			{ ...live, livePoint: { ...pointAt(), x: Number.NaN } },
+			{ ...live, livePoint: { ...pointAt(), y: Number.POSITIVE_INFINITY } },
+		])('rejects a disabled or unusable point before listing windows (%#)', async (options) => {
+			expect(await driver(request, options).next()).toMatch(/verify a visible control/)
+		})
+		it.each([
+			'wrong scope',
+			'panel',
+			'missing bounds',
+			'invalid bounds',
+			'duplicate id',
+			'no window',
+			'owner',
+			'two focused',
+		])('refuses a target before reading a tree (%s)', async (reason) => {
+			const f = driver(scoped, at())
+			const front = { ...windowAt(1), bounds: windowAt().bounds }
+			const windows: NonNullable<PanelEvidence['windows']> =
+				reason === 'no window'
+					? [windowAt(1)]
+					: [
+							{
+								...front,
+								app:
+									reason === 'wrong scope'
+										? 'Editor Beta'
+										: reason === 'panel'
+											? 'Namzu'
+											: 'Editor',
+								bounds:
+									reason === 'missing bounds'
+										? undefined
+										: reason === 'invalid bounds'
+											? { ...front.bounds, width: Number.NaN }
+											: front.bounds,
+								id: reason === 'duplicate id' ? windowAt().id : front.id,
+								pid: reason === 'owner' ? undefined : 321,
+								focused: reason === 'two focused',
+							},
+							windowAt(),
+						]
+			expect(await f.next()).toEqual(list)
+			f.windows(windows)
+			expect(await f.next()).toMatch(/Which control/)
+		})
+
+		it.each([
+			'outside',
+			'right edge',
+			'disabled',
+			'overlap',
+			'overlapping other label',
+			'duplicate ref',
+			'missing bounds',
+			'partially covered',
+			'wrong label',
+			'offscreen',
+			'truncated',
+		])(
+			'does not switch to a different label or window after unsafe evidence (%s)',
+			async (reason) => {
+				const point = pointAt()
+				if (reason === 'outside') point.y = 140
+				if (reason === 'right edge') point.x = item().bounds.x + item().bounds.width
+				const f = driver(request, { ...live, livePoint: point })
+				expect(await f.next()).toEqual(list)
+				const overlay = { ...windowAt(2), app: 'Namzu', bounds: { ...item().bounds, width: 10 } }
+				f.windows([...(reason === 'partially covered' ? [overlay] : []), windowAt(), windowAt(1)])
+				expect(await f.next()).toEqual(read())
+				const rows: Tree['rows'] = [
+					{
+						...item(),
+						disabled: reason === 'disabled',
+						visible: reason !== 'offscreen',
+						bounds: reason === 'missing bounds' ? undefined : item().bounds,
+						name: reason === 'wrong label' ? 'Other' : label,
+					},
+					...(reason === 'overlap' ? [{ ...item(), ref: 'e51' }] : []),
+					...(reason === 'overlapping other label'
+						? [{ ...item(), ref: 'e52', name: `${label} more` }]
+						: []),
+					...(reason === 'duplicate ref' ? [{ ...item(), name: 'Other' }] : []),
+				]
+				f.tree({ ...tree(0, rows), truncated: reason === 'truncated' })
+				expect(await f.next()).toMatch(/Which control/)
+				expect(f.evidence.panelEffect).toBeUndefined()
+			},
+		)
+		it('discards a point that expires while waiting for the control actions', async () => {
+			const f = driver(request, at())
+			for (let i = 0; i < 2; i++) {
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt()])
+				expect(await f.next()).toEqual(read())
+				f.tree(tree(0, [{ ...item(), actions: ['expand'] }]))
+			}
+			const refresh = f.next()
+			vi.setSystemTime(expiresAt)
+			expect(await refresh).toBe('The action stopped.')
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+		it.each([
+			'expired',
+			'window moved',
+			'window replaced',
+			'control moved',
+			'duplicate label appeared',
+			'stale answer',
+			'tool disabled',
+		])('never presses after the target changes (%s)', async (reason) => {
+			const f = driver(request, at())
+			expect(await f.next()).toEqual(list)
+			f.windows([windowAt()])
+			expect(await f.next()).toEqual(read())
+			f.tree(tree())
+			expect(await f.next()).toEqual(list)
+			f.windows([
+				{
+					...windowAt(),
+					pid: reason === 'window replaced' ? 789 : 321,
+					bounds: reason === 'window moved' ? { ...windowAt().bounds, y: 21 } : windowAt().bounds,
+				},
+			])
+			if (reason !== 'window moved' && reason !== 'window replaced') {
+				expect(await f.next()).toEqual(read())
+				f.tree({
+					...tree(0, [
+						reason === 'control moved'
+							? { ...item(), bounds: { ...item().bounds, y: 101 } }
+							: item(),
+						...(reason === 'duplicate label appeared' ? [{ ...item(), ref: 'e99' }] : []),
+					]),
+					...(reason === 'stale answer' ? { callId: 'stale' } : {}),
+				})
+			}
+			if (reason === 'expired') vi.setSystemTime(expiresAt)
+			expect(await f.next({ noTools: reason === 'tool disabled' })).toMatch(
+				/Which control|unavailable/,
+			)
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
 	})
 	it.each(['covered', 'changed owner', 'stale read', 'offscreen', 'different label', 'moved'])(
 		'stops before dispatch on unsafe live evidence (%s)',

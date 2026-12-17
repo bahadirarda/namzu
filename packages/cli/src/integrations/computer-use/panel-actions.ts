@@ -182,21 +182,29 @@ function foregroundClick(text: string): Request | undefined {
 	return { label, tr: !!tr }
 }
 
+function quotedClick(text: string): Extract<Request, { label: string }> | undefined {
+	if (text.length > 240 || /[\r\n]/u.test(text)) return
+	const scoped = /^(click "[^"“”]+") in "([\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63})"\.?$/iu.exec(
+		text,
+	)
+	const label = liveControlLabel(scoped?.[1] ?? text)
+	if (scoped) {
+		if (!label || scoped[2].trim() !== scoped[2]) return
+		return { label: label.toLowerCase(), tr: false, scope: normal(scoped[2]) }
+	}
+	// Match the host's substring filter, which lowercases without stripping marks.
+	return label ? { label: label.toLowerCase(), tr: false } : undefined
+}
+
+/** A point can only narrow the explicitly named live control. */
+export function liveSelectionPrompt(text: string): boolean {
+	return typeof text === 'string' && quotedClick(text) !== undefined
+}
+
 // Recognize a complete instruction, never a fragment of a transcript or screen contents.
 function parse(text: string, live: boolean): Request | undefined {
 	if (text.length > 240 || /[\r\n]/u.test(text)) return
-	if (live && /^click ["“]/iu.test(text.trim())) {
-		const scoped = /^(click "[^"“”]+") in "([\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63})"\.?$/iu.exec(
-			text,
-		)
-		const label = liveControlLabel(scoped?.[1] ?? text)
-		if (scoped) {
-			if (!label || scoped[2].trim() !== scoped[2]) return
-			return { label: label.toLowerCase(), tr: false, scope: normal(scoped[2]) }
-		}
-		// Match the host's substring filter, which lowercases without stripping marks.
-		return label ? { label: label.toLowerCase(), tr: false } : undefined
-	}
+	if (live && /^click ["“]/iu.test(text.trim())) return quotedClick(text)
 	const line = normal(text)
 		.replace(/[’‘]/gu, "'")
 		.replace(/\s+/gu, ' ')
@@ -276,15 +284,33 @@ function controlRef(
 	foreground = false,
 	requireInvoke = true,
 	role = foreground ? foregroundRole : /^(?:AX)?Button$/iu,
+	point?: LivePoint,
 ): string | undefined {
-	const matches = rows.filter(
+	const named = rows.filter(
 		(r) =>
 			(role.test(r.role) || (foreground && r.actions?.length)) && names.includes(normal(r.name)),
 	)
+	if (point && named.some((r) => !validPointBox(r.bounds))) return
+	const matches = point ? named.filter((r) => atPoint(r.bounds, point)) : named
 	const hit = matches[0]
+	// A substring query can also return a distinct control with a longer
+	// name. Never resolve a point shared by two interactive rows.
+	if (
+		point &&
+		rows.some(
+			(r) =>
+				r !== hit &&
+				r.visible === true &&
+				(role.test(r.role) || r.actions?.includes('invoke')) &&
+				atPoint(r.bounds, point),
+		)
+	)
+		return
 	if (
 		matches.length !== 1 ||
 		!hit?.ref ||
+		(point &&
+			named.some((r) => r !== hit && r.bounds && hit.bounds && overlaps(r.bounds, hit.bounds))) ||
 		!role.test(hit.role) ||
 		(foreground && hit.visible !== true) ||
 		!/^e[1-9]\d{0,7}$/u.test(hit.ref) ||
@@ -390,7 +416,41 @@ function isWindowInFront(
 	)
 }
 
-type PanelActionOptions = { visiblePress?: boolean; liveTargets?: boolean }
+type LivePoint = { readonly x: number; readonly y: number; readonly expiresAt: number }
+type PanelActionOptions = {
+	visiblePress?: boolean
+	liveTargets?: boolean
+	/** Global window-list coordinates, valid only until this epoch millisecond. */
+	livePoint?: LivePoint
+}
+
+function freshPoint(point: LivePoint): boolean {
+	return (
+		Number.isFinite(point.x) &&
+		Number.isFinite(point.y) &&
+		Number.isSafeInteger(point.expiresAt) &&
+		point.expiresAt > Date.now()
+	)
+}
+
+function validPointBox(box: Box | undefined): box is Box {
+	return (
+		!!box &&
+		sameBox(box, box) &&
+		Number.isFinite(box.x + box.width) &&
+		Number.isFinite(box.y + box.height)
+	)
+}
+
+function atPoint(box: Box | undefined, point: LivePoint): boolean {
+	return (
+		validPointBox(box) &&
+		point.x >= box.x &&
+		point.x < box.x + box.width &&
+		point.y >= box.y &&
+		point.y < box.y + box.height
+	)
+}
 
 const panelApp = (app: string) => /^(?:namzu|electron)(?:\b|$)/iu.test(app.trim())
 
@@ -441,10 +501,16 @@ function visibleWindows(
 	windows: readonly WindowEvidence[],
 	exclude: WindowEvidence | undefined,
 	live: boolean,
+	point?: LivePoint,
 ): WindowEvidence[] | undefined {
 	const front: Box[] = []
 	const candidates: WindowEvidence[] = []
 	if (live && windows.filter((w) => w.focused).length > 1) return
+	if (
+		point &&
+		(!freshPoint(point) || windows.some((w) => !w.minimized && !validPointBox(w.bounds)))
+	)
+		return
 	for (const target of windows) {
 		if (target.minimized) continue
 		const box = target.bounds
@@ -452,9 +518,16 @@ function visibleWindows(
 			if (live) return
 			continue
 		}
-		if (live ? fullyCovered(box, front) : front.some((b) => contains(b, box))) continue
-		front.push(box)
-		if (target === exclude || panelApp(target.app)) continue
+		if (point) {
+			// Ordered front to back. Never look through a panel or a different
+			// application for a more convenient label in a window behind it.
+			if (!atPoint(box, point)) continue
+			if (target === exclude || panelApp(target.app)) return
+		} else {
+			if (live ? fullyCovered(box, front) : front.some((b) => contains(b, box))) continue
+			front.push(box)
+			if (target === exclude || panelApp(target.app)) continue
+		}
 		if (
 			!Number.isSafeInteger(target.pid) ||
 			(target.pid ?? 0) <= 0 ||
@@ -466,6 +539,7 @@ function visibleWindows(
 			if (live) return
 			continue
 		}
+		if (point) return [target]
 		candidates.push(target)
 		// Never search a prefix and claim a unique match on the desktop.
 		if (candidates.length > (live ? 8 : 3)) return
@@ -661,8 +735,9 @@ function* invokeVisible(
 	exclude: WindowEvidence | undefined,
 	live: boolean,
 	scope?: string,
+	point?: LivePoint,
 ): Generator<ActionInput, 'selected' | 'opened' | 'unverified' | undefined, PanelEvidence> {
-	const candidates = visibleWindows(windows, exclude, live)
+	const candidates = visibleWindows(windows, exclude, live, point)
 	if (!candidates) return
 	const label = normal(query)
 	const role = live ? liveRole : foregroundRole
@@ -684,9 +759,11 @@ function* invokeVisible(
 		if (!rows) return
 		const named = rows.filter((row) => namedControl(row, label, role) && row.visible === true)
 		if (named.some((row) => !row.bounds || !sameBox(row.bounds, row.bounds))) return
-		const visible = named.filter((row) => exposed(row.bounds, target, windows))
+		const visible = named.filter(
+			(row) => (!point || atPoint(row.bounds, point)) && exposed(row.bounds, target, windows),
+		)
 		if (!visible.length) continue
-		const ref = controlRef(rows, [label], true, !(live && isCold(visible[0])), role)
+		const ref = controlRef(rows, [label], true, !(live && isCold(visible[0])), role, point)
 		if (match || !ref || visible.length !== 1 || visible[0].ref !== ref) return
 		match = { target, item: visible[0], ref }
 	}
@@ -697,6 +774,7 @@ function* invokeVisible(
 	let refreshed: Rows | undefined
 	let current: Rows[number] | undefined
 	for (let attempt = 0; ; attempt++) {
+		if (point && !freshPoint(point)) return
 		const { windows: latest } = yield attempt === 0 ? { type: 'list_windows' } : coldWindowCheck
 		if (
 			!latest ||
@@ -714,12 +792,13 @@ function* invokeVisible(
 		)
 			return
 		const refreshedTarget = latest[windows.indexOf(target)]
+		if (point && visibleWindows(latest, exclude, live, point)?.[0] !== refreshedTarget) return
 		refreshed = rowsFor(yield readTarget, target, readTarget.query)
 		current = refreshed?.find((row) => row.ref === ref)
 		if (
 			!refreshed ||
 			!current ||
-			controlRef(refreshed, [label], true, false, role) !== ref ||
+			controlRef(refreshed, [label], true, false, role, point) !== ref ||
 			current.name !== item.name ||
 			current.role !== item.role ||
 			current.depth !== item.depth ||
@@ -730,6 +809,7 @@ function* invokeVisible(
 		if (current.actions?.includes('invoke')) break
 		if (!live || !isCold(item) || !isCold(current) || attempt >= coldActionDelays.length) return
 	}
+	if (point && !freshPoint(point)) return
 	yield { type: 'ui_act', ref, action: 'invoke' }
 	const { windows: after } = yield tab ? tabWindowCheck : { type: 'list_windows' }
 	if (!after) return 'unverified'
@@ -770,7 +850,7 @@ function* invokeVisible(
 		if (
 			updated &&
 			pressed &&
-			controlRef(updated, [label], true, false, role) === ref &&
+			controlRef(updated, [label], true, false, role, point) === ref &&
 			pressed.role === current.role &&
 			pressed.name === current.name &&
 			pressed.depth === current.depth &&
@@ -787,12 +867,15 @@ function* invokeVisible(
 
 /** The kernel still validates, authorizes and executes each call. */
 function* actions(
-	request: Request,
+	request: Request | undefined,
 	options: PanelActionOptions,
 	receipt: Pick<PanelEvidence, 'panelEffect'>,
 ): Generator<ActionInput, string, PanelEvidence> {
+	if (!request || (options.livePoint && !freshPoint(options.livePoint)))
+		return 'I couldn’t verify a visible control at that point.'
 	const { tr } = request
 	const foreground = 'label' in request
+	const scope = foreground ? request.scope : undefined
 	const math = foreground ? undefined : request.calculation
 	const button = foreground ? request.label : request.button
 	const failed = tr ? 'İşlemi doğrulayamadım.' : 'I couldn’t verify the action.'
@@ -811,7 +894,8 @@ function* actions(
 			candidates,
 			exclude,
 			options.liveTargets === true,
-			'label' in request ? request.scope : undefined,
+			scope,
+			options.livePoint,
 		)
 		if (options.liveTargets && (result === 'selected' || result === 'opened'))
 			receipt.panelEffect = result
@@ -965,11 +1049,15 @@ export function createPanelActions(
 	evidence: PanelEvidence,
 	options: PanelActionOptions = {},
 ): LLMProvider | undefined {
-	const request = parse(text, options.visiblePress === true && options.liveTargets === true)
-	if (!request) return
+	const live = options.visiblePress === true && options.liveTargets === true
+	const point = options.livePoint === undefined ? undefined : { ...options.livePoint }
+	// A supplied point binds this turn. Even an invalid request gets a local
+	// refusal instead of falling back to an unscoped search or another model.
+	const request = point ? (live ? quotedClick(text) : undefined) : parse(text, live)
+	if (!request && !point) return
 	evidence.panelEffect = undefined
-	const steps = actions(request, options, evidence)
-	const stopped = request.tr ? 'İşlem durdu.' : 'The action stopped.'
+	const steps = actions(request, point ? { ...options, livePoint: point } : options, evidence)
+	const stopped = request?.tr ? 'İşlem durdu.' : 'The action stopped.'
 	let pending: string | undefined
 	let done: string | undefined
 	let coldRetry = 0
@@ -1030,16 +1118,21 @@ export function createPanelActions(
 							throw error
 						}
 					}
-					const call = {
-						index: 0,
-						id,
-						type: 'function' as const,
-						function: { name: 'computer_use', arguments: JSON.stringify(step.value) },
+					// A pre-press wait can outlive the observation. A tab check, on
+					// the other hand, verifies an already dispatched action.
+					if (point && step.value === coldWindowCheck && !freshPoint(point)) done = stopped
+					else {
+						const call = {
+							index: 0,
+							id,
+							type: 'function' as const,
+							function: { name: 'computer_use', arguments: JSON.stringify(step.value) },
+						}
+						pending = id
+						yield { id, delta: { toolCalls: [call] }, finishReason: 'tool_calls', usage }
+						return
 					}
-					pending = id
-					yield { id, delta: { toolCalls: [call] }, finishReason: 'tool_calls', usage }
-					return
-				} else done = request.tr ? 'Bilgisayar kullanımı kapalı.' : 'Computer use is unavailable.'
+				} else done = request?.tr ? 'Bilgisayar kullanımı kapalı.' : 'Computer use is unavailable.'
 			}
 			evidence.settledResult = done
 			yield { id, delta: { content: done }, finishReason: 'stop', usage }
