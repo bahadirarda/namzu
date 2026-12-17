@@ -80,6 +80,8 @@ it('rejects input before permission review and advertises only visual actions', 
 	const { wrapped } = fixture()
 	const schema = wrapped.modelInputSchema?.properties as { type: { enum: string[] } }
 	expect(schema.type.enum).toContain('screenshot')
+	expect(wrapped.description).toContain('Do not capture each listed window')
+	expect(wrapped.description).toContain('ui_snapshot with query')
 	expect(schema.type.enum).not.toContain('mouse_click')
 	expect(wrapped.inputSchema.safeParse({ type: 'screenshot' }).success).toBe(true)
 	expect(wrapped.inputSchema.safeParse({ type: 'mouse_click', at: { x: 2, y: 3 } }).success).toBe(

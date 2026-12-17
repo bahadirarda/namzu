@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron'
 
 let last: { x: number; y: number } | undefined
+let arrival = 0
 let hide: ReturnType<typeof setTimeout> | undefined
 
 ipcRenderer.on('control-pointer', (_event, x: number, y: number, kind: string) => {
@@ -13,41 +14,48 @@ ipcRenderer.on('control-pointer', (_event, x: number, y: number, kind: string) =
 	if (!pointer || !mark || !arrow || !ring) return
 
 	const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+	const now = performance.now()
+	const first = !last
 	const delta = last ? Math.hypot(x - last.x, y - last.y) : 0
-	const travel = reduced || delta < 3 ? 0 : Math.min(165, 45 + delta * 0.16)
-	const flipX = x > innerWidth - 22 ? -1 : 1
-	const flipY = y > innerHeight - 22 ? -1 : 1
-	const lean = last ? Math.sign(x - last.x) * flipX * flipY * 10 : 0
-	last = { x, y }
-	clearTimeout(hide)
-	pointer.style.setProperty('--travel', `${travel}ms`)
-	pointer.style.transform = `translate3d(${x}px,${y}px,0)`
-	mark.style.transform = `scale(${flipX},${flipY})`
+	if (first || delta > 0) {
+		const travel = reduced || delta < 3 ? 0 : Math.min(180, 55 + delta * 0.17)
+		const flipX = x > innerWidth - 34 ? -1 : 1
+		const flipY = y > innerHeight - 34 ? -1 : 1
+		arrival = now + travel
+		last = { x, y }
+		pointer.style.setProperty('--travel', `${travel}ms`)
+		pointer.style.transform = `translate3d(${x}px,${y}px,0)`
+		mark.style.transform = `scale(${flipX},${flipY})`
+		for (const animation of ring.getAnimations()) animation.cancel()
+	}
 	pointer.classList.add('visible')
-	for (const animation of [...arrow.getAnimations(), ...ring.getAnimations()]) animation.cancel()
-
-	const press = kind === 'click' || kind === 'control'
-	if (!reduced) {
+	if (first && !reduced) {
 		arrow.animate(
 			[
-				{ transform: `rotate(${lean}deg) scale(${delta ? 1 : 0.8})` },
-				{ transform: `rotate(0deg) scale(${press ? 0.83 : 1.03})`, offset: 0.5 },
-				{ transform: 'rotate(0deg) scale(1)' },
+				{ transform: 'scale(.72)' },
+				{ transform: 'scale(1.07)', offset: 0.64 },
+				{ transform: 'scale(1)' },
 			],
-			{ duration: 180 + travel, easing: 'ease-out' },
+			{ duration: 220, easing: 'ease-out' },
 		)
 	}
-	if (press) {
+	if (kind === 'click' || kind === 'control') {
+		for (const animation of ring.getAnimations()) animation.cancel()
 		ring.animate(
 			[
-				{ opacity: 0.85, transform: reduced ? 'none' : 'scale(0.4)' },
-				{ opacity: 0, transform: reduced ? 'none' : 'scale(2.1)' },
+				{ opacity: 0.95, transform: reduced ? 'none' : 'scale(.55)' },
+				{ opacity: 0, transform: reduced ? 'none' : 'scale(2.15)' },
 			],
-			{ delay: travel, duration: reduced ? 170 : 380, easing: 'ease-out' },
+			{
+				delay: reduced ? 0 : Math.max(0, arrival - now),
+				duration: reduced ? 220 : 430,
+				easing: 'ease-out',
+			},
 		)
 	}
+	clearTimeout(hide)
 	hide = setTimeout(() => {
 		pointer.classList.remove('visible')
 		last = undefined
-	}, 2050)
+	}, 2750)
 })

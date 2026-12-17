@@ -1167,7 +1167,80 @@ func foregroundControlPoint(_ el: AXUIElement, in entry: WindowEntry) -> CGPoint
     return point
 }
 
-func actReply(_ req: Json) throws -> Json {
+/// Strictly admit the exact element or a bounded chain of its hit descendants.
+func hitsControl(_ point: CGPoint, element: AXUIElement, window: WindowEntry) -> Bool {
+    let desktop = AXUIElementCreateSystemWide()
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success,
+          var node = hit else { return false }
+
+    for _ in 0..<16 {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(node, &pid) == .success, pid == window.pid else { return false }
+        if let id = nativeWindowId(attr(node, kAXWindowAttribute as String)) ?? nativeWindowId(node),
+           id != window.id { return false }
+        if CFEqual(node, element) { return true }
+        guard let parent = attr(node, kAXParentAttribute as String),
+              CFGetTypeID(parent) == AXUIElementGetTypeID(), !CFEqual(node, parent) else { return false }
+        node = parent as! AXUIElement
+    }
+    return false
+}
+
+func visiblePressPoint(_ el: AXUIElement, in window: WindowEntry, expected: CGPoint) throws -> CGPoint {
+    var ax = AXRead()
+    func rect() -> CGRect? {
+        let values = ax.attributes(el, [kAXPositionAttribute, kAXSizeAttribute], fallback: true)
+        guard let position = axPoint(values[0]), let size = axSize(values[1]),
+              size.width > 0, size.height > 0 else { return nil }
+        let bounds = CGRect(origin: position, size: size)
+        return [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy { $0.isFinite } ? bounds : nil
+    }
+
+    var offered: CFArray?
+    guard cfBool(attr(el, kAXEnabledAttribute as String)) == true,
+          AXUIElementCopyActionNames(el, &offered) == .success,
+          (offered as? [String])?.contains(kAXPressAction) == true else {
+        throw HelperError(code: "pointer_target_unverified", message: "The control does not offer an enabled press.")
+    }
+
+    guard let bounds = rect() else {
+        throw HelperError(code: "pointer_target_unverified", message: "The control has no current screen position.")
+    }
+    let point = CGPoint(x: bounds.midX, y: bounds.midY)
+    guard hypot(point.x - expected.x, point.y - expected.y) <= 1,
+          window.bounds.contains(point),
+          hitsControl(point, element: el, window: window),
+          rect() == bounds,
+          // The click-through cursor overlay covers the display at a floating layer.
+          // AX verifies the actual hit through it, including sheets and interactive panels.
+          // Also require this to be the first regular window under the control.
+          let latest = listWindowEntries().first(where: { $0.bounds.contains(point) }),
+          latest.id == window.id, latest.pid == window.pid,
+          latest.title == window.title, latest.bounds == window.bounds else {
+        throw HelperError(code: "pointer_target_unverified", message: "The control moved or is covered. Check the target before continuing.")
+    }
+    return point
+}
+
+func actReply(_ req: Json, visibleOnly: Bool = false) throws -> Json {
+    let action = (req["action"] as? String) ?? "invoke"
+    var expectedPoint: CGPoint?
+    var inputRevision: UInt64?
+    var escapes: Int?
+    if visibleOnly {
+        guard req["action"] as? String == "invoke",
+              let point = req["expectedPoint"] as? Json,
+              let x = point["x"] as? NSNumber, let y = point["y"] as? NSNumber,
+              CFGetTypeID(x) != CFBooleanGetTypeID(), CFGetTypeID(y) != CFBooleanGetTypeID(),
+              x.doubleValue.isFinite, y.doubleValue.isFinite else {
+            throw HelperError(code: "bad_request", message: "A visible invoke requires finite expected coordinates.")
+        }
+        expectedPoint = CGPoint(x: x.doubleValue, y: y.doubleValue)
+        escapeWatcher.start()
+        inputRevision = physicalInputRevision()
+        escapes = escapeWatcher.count
+    }
     let (fp, entry) = try fingerprintFromRequest(req)
     try requireAccessibility(pid: entry.pid)
     let loc = try locate(fp, entry: entry, allowFresh: true)
@@ -1177,10 +1250,9 @@ func actReply(_ req: Json) throws -> Json {
             ? "\(loc.candidates ?? 2) controls fit that reference; take a new snapshot"
             : "the control is no longer in the window; take a new snapshot")
     }
-    let action = (req["action"] as? String) ?? "invoke"
     let value = req["value"] as? String
     let before = readState(el)
-    var controlPoint = req["reportControlPoint"] as? Bool == true ? foregroundControlPoint(el, in: entry) : nil
+    var controlPoint = !visibleOnly && req["reportControlPoint"] as? Bool == true ? foregroundControlPoint(el, in: entry) : nil
     guard let current = try? entryFor(windowId: entry.id), current.pid == entry.pid,
           current.title == entry.title,
           fp.processStart == 0 || procInfo.start(current.pid) == fp.processStart,
@@ -1193,6 +1265,25 @@ func actReply(_ req: Json) throws -> Json {
     var expected: String?
     var err: AXError = .success
     switch action {
+    case "invoke" where visibleOnly:
+        guard let expectedPoint, current.bounds == entry.bounds else {
+            throw HelperError(code: "pointer_target_unverified", message: "The window moved. Check the target before continuing.")
+        }
+        controlPoint = try visiblePressPoint(el, in: current, expected: expectedPoint)
+        guard inputRevision == physicalInputRevision(), escapes == escapeWatcher.count,
+              !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53)),
+              !CGEventSource.buttonState(.hidSystemState, button: .left),
+              !CGEventSource.buttonState(.hidSystemState, button: .right),
+              !CGEventSource.buttonState(.hidSystemState, button: .center),
+              heldModifiers().isEmpty else {
+            throw HelperError(code: "pointer_target_unverified", message: "Physical input changed. Check the target before continuing.")
+        }
+        AXUIElementSetMessagingTimeout(el, 2.0)
+        err = perform(el, kAXPressAction)
+        if err == .cannotComplete {
+            // The other process may have accepted AXPress before the reply timed out.
+            return ["done": true, "verified": false, "detail": "Check the control before any further action."]
+        }
     case "invoke", "press":
         err = pressLike(el)
     case "show_menu": err = perform(el, "AXShowMenu")
@@ -1930,7 +2021,7 @@ func selftestReply() -> Json {
 // MARK: - Server
 
 /// Commands that read or act on one window's controls. For a window of the helper's own they run on the main thread.
-let controlCommands: Set<String> = ["snapshot", "act", "resolve", "identity", "scroll", "click", "click_foreground_window", "type", "key"]
+let controlCommands: Set<String> = ["snapshot", "act", "invoke_visible", "resolve", "identity", "scroll", "click", "click_foreground_window", "type", "key"]
 
 func dispatch(_ cmd: String, _ req: Json) throws -> Json {
     if controlCommands.contains(cmd), ownWindows.contains(intOf(req["hwnd"])) {
@@ -1951,6 +2042,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "identity": return try identityReply(req)
     case "resolve": return try resolveReply(req)
     case "act": return try actReply(req)
+    case "invoke_visible": return try actReply(req, visibleOnly: true)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
     case "click": return try clickReply(req)
@@ -2169,6 +2261,17 @@ func testAXSnapshotPlanning() {
     let next = cache.nextRevision()
     cache.put(index(next))
     precondition(cache.get(5)?.revision == next)
+    // Invalid requests fail before any window lookup or accessibility read.
+    for invalid in [["action": "toggle"], ["action": "invoke"],
+                    ["action": "invoke", "expectedPoint": ["x": true, "y": 1]],
+                    ["action": "invoke", "expectedPoint": ["x": 1.0, "y": Double.infinity]]] as [Json] {
+        do {
+            _ = try dispatchNow("invoke_visible", invalid)
+            preconditionFailure("unsafe visible press")
+        } catch let e as HelperError {
+            precondition(e.code == "bad_request")
+        } catch { preconditionFailure("unexpected error") }
+    }
     print("AX snapshot planning tests passed")
 }
 testAXSnapshotPlanning()

@@ -290,6 +290,8 @@ export interface ComputerUseToolOptions {
 		readonly callId: string
 		readonly windowId: string
 		readonly app?: string
+		/** If present, completeness is scoped to this exact query, not the whole tree. */
+		readonly query?: string
 		readonly truncated: boolean
 		readonly rows: readonly ControlRow[]
 	}) => void
@@ -409,6 +411,8 @@ export interface ComputerUseToolOptions {
 	readonly browserAttachedToWindow?: (window: WindowInfo, signal: AbortSignal) => Promise<boolean>
 	/** Refuse window-scoped input unless that exact, non-minimized window is reported focused. Default false. */
 	readonly requireFocusedWindow?: boolean
+	/** Allow a single visible control press through a host that can verify it without focus. Default false. */
+	readonly allowVisibleControlPress?: boolean
 	/** Compact foreground frames by default. A high-detail look keeps the model's full budget.
 	 * Control trees are only exposed to the model when explicitly requested. */
 	readonly visualWindowObservations?: boolean
@@ -1087,8 +1091,10 @@ function buildDescription(
 	advisor?: ComputerUseAdvisor,
 	browser: BrowserWindowsSetting = 'look',
 	requireFocusedWindow = false,
+	allowVisibleControlPress = false,
 ): string {
 	const available = availableActions(host, caps, advisor, requireFocusedWindow)
+	const visiblePress = requireFocusedWindow && allowVisibleControlPress && !!host.invokeVisible
 	const unavailable = unavailableHostActions(host, caps)
 	const intro = hostActionAvailable(caps, 'screenshot')
 		? `Controls the user's desktop on a ${caps.displayServer} host: screenshots, mouse and keyboard, for GUI tasks.`
@@ -1175,7 +1181,7 @@ function buildDescription(
 	if (windowCaptureAvailable(host, caps))
 		lines.push(
 			requireFocusedWindow
-				? `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows once to identify it' : 'use a host-provided window id'}. Use screenshot {window_id} only for missing visual evidence. Reuse current controls or the returned image when sufficient. Before every window-targeted input, the tool verifies the exact window is focused and not minimized; it refuses input otherwise. Do not rely on background delivery, switch to a display screenshot to reach another window, or retry with a different delivery mode. ${caps.windowScroll === false ? 'Window pixel scrolling is unavailable on this host. ' : ''}${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh screenshot of the focused window. Reuse the focus image if present. ${available.includes('ui_snapshot') ? 'The controls tree is also scoped to the named window.' : ''}`
+				? `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows once to identify it' : 'use a host-provided window id'}. Use screenshot {window_id} only for missing visual evidence. Reuse current controls or the returned image when sufficient. ${visiblePress ? 'The only exception to focused window input is a single visibility-checked control press.' : 'Before every window-targeted input, the tool verifies the exact window is focused and not minimized; it refuses input otherwise.'} Do not rely on background delivery, switch to a display screenshot to reach another window, or retry with a different delivery mode. ${caps.windowScroll === false ? 'Window pixel scrolling is unavailable on this host. ' : ''}${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh screenshot of the focused window. Reuse the focus image if present. ${available.includes('ui_snapshot') ? 'The controls tree is also scoped to the named window.' : ''}`
 				: `When the user names an application or window, ${available.includes('list_windows') ? 'use list_windows then screenshot {window_id}' : 'use screenshot {window_id} with a host-provided window id'} to capture pixels for that window. Its x/y are pixels of that window image; clicks, drags, typing and keys target that window. Window pointer input is sent in the background first. If a click or drag is refused, inspect a fresh image before any other action; where the host can use the screen it may repeat a refused click once on the screen, and the result says so. ${caps.windowScroll === false ? `Window pixel scrolling is unavailable on this host; ${hostActionAvailable(caps, 'screenshot') ? 'deliberately take a display screenshot for display scrolling' : 'scroll by another means'}. ` : ''}Foreground text may briefly bring the verified window to the front: the host waits until the user has been still for a moment, puts their window back afterwards, and reports it as not delivered (safe to try again later) when the screen stays busy. A result that starts "Not sent: the user is using" means they are working in that window: nothing was done there, so work in another window or read it again later and do not repeat the action blind. A result that starts "Not sent: the setting" means the person turned off use of their real keyboard and mouse: do not repeat it or add delivery_mode:"foreground"; use a control by ref or a background action, or tell them in one sentence what needs their hands. ${host.beginTurn ? 'A result that says the user pressed Escape means stop: end your turn and say what is left undone. ' : ''}${browserWindowsGuidance(browser)} A stale or moved window is refused; take a fresh window screenshot. ${hostActionAvailable(caps, 'screenshot') ? (available.includes('ui_snapshot') ? 'After you have read a window, a plain screenshot returns that window, not the whole screen the person is using; display_reason (why the whole screen is needed) asks for the display. ' : 'Plain screenshot still shows the display. ') : 'screenshot requires window_id on this host. '}Browser permission bubbles outside the window may be absent. If the window image is blank or shows another window, do not click it; focus the target and capture it again.`,
 		)
 	if (available.includes('ui_snapshot'))
@@ -1198,7 +1204,9 @@ function buildDescription(
 	lines.push(
 		windowCaptureAvailable(host, caps)
 			? requireFocusedWindow
-				? 'With foreground-only input, typing, keys, clicks and control actions are sent only when the named target window is the focused, non-minimized window. Use the image actually returned by focus_window, screenshot or the latest action. A focus confirmation without an image provides no coordinates.'
+				? visiblePress
+					? 'This host offers a visibility-checked press. For one exposed control in a visible unfocused window use ui_snapshot with its window_id and query, then a single ui_act invoke on the exact ref. Never raise a window merely to press a visible control. If the host refuses, check again without replaying the press. Typing, keyboard, pixel input and batches require the focused window.'
+					: 'With foreground-only input, typing, keys, clicks and control actions are sent only when the named target window is the focused, non-minimized window. Use the image actually returned by focus_window, screenshot or the latest action. A focus confirmation without an image provides no coordinates.'
 				: 'After a display screenshot, typing and keys go to whichever window has focus: confirm on that screenshot that the right window is in front before type_text or key. After a named-window screenshot, input targets the captured window.'
 			: 'Typing and keys go to whichever window has focus: confirm on a screenshot that the right window is in front before type_text or key.',
 	)
@@ -2026,6 +2034,7 @@ interface UiRef {
 	readonly element: UiElement
 	/** The window the snapshot that showed it was of. */
 	readonly windowId: string | undefined
+	readonly observedWindow?: WindowInfo
 }
 
 function sameFocusedWindow(first: WindowInfo, second: WindowInfo): boolean {
@@ -2628,6 +2637,7 @@ export function createComputerUseTool(
 	const requireFocusedWindow = async (
 		windowId: string | undefined,
 		expected?: WindowInfo,
+		allowUnfocused = false,
 	): Promise<WindowInfo | undefined> => {
 		if (!options.requireFocusedWindow) return
 		if (windowId === undefined)
@@ -2667,7 +2677,7 @@ export function createComputerUseTool(
 			throw new StepFailure(
 				`computer_use will not act in minimized window ${visibleWindowId(windowId)}. Bring it to the front, then try again.`,
 			)
-		if (!target.focused) {
+		if (!target.focused && (!allowUnfocused || expected?.focused)) {
 			const front = windows.find((window) => window.focused && !window.minimized)
 			throw new StepFailure(
 				`computer_use will not act in unfocused window ${visibleWindowId(windowId)}${front ? `; window ${visibleWindowId(front.id)} is focused` : ''}. Bring the target to the front, verify it, then try again.`,
@@ -2870,7 +2880,7 @@ export function createComputerUseTool(
 		}
 	}
 
-	const plan = (item: BatchItem, frameId: string | undefined): PlannedStep => {
+	const plan = (item: BatchItem, frameId: string | undefined, single = false): PlannedStep => {
 		const denied = refusal(item.type)
 		if (denied) throw new StepFailure(denied)
 		const mutating = !READ_ONLY_ACTIONS.has(item.type)
@@ -3133,8 +3143,30 @@ export function createComputerUseTool(
 					)
 				if (item.action === 'set_value' && item.value === undefined)
 					throw new StepFailure('set_value needs value, the text to put in the control')
+				const bounds = entry.element.bounds
+				const visibleInvoke =
+					single &&
+					options.requireFocusedWindow === true &&
+					options.allowVisibleControlPress === true &&
+					item.action === 'invoke' &&
+					action === 'invoke' &&
+					offered?.includes('invoke') &&
+					item.value === undefined &&
+					!entry.element.states?.includes('disabled') &&
+					!entry.element.states?.includes('offscreen') &&
+					bounds &&
+					[bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) &&
+					bounds.width > 0 &&
+					bounds.height > 0
+						? host.invokeVisible?.bind(host)
+						: undefined
+				const reviewedWindow = knownWindows.find((window) => window.id === entry.windowId)
 				return step(async () => {
-					await requireFocusedWindow(entry.windowId)
+					const window = await requireFocusedWindow(
+						entry.windowId,
+						visibleInvoke ? (entry.observedWindow ?? reviewedWindow) : undefined,
+						visibleInvoke !== undefined && reviewedWindow?.focused === false,
+					)
 					// A second opinion on the model's own choice: asked beside the action, never waited for.
 					if (advisor && item.intent !== undefined) {
 						const candidates = advisedCandidates(entry.windowId)
@@ -3145,12 +3177,15 @@ export function createComputerUseTool(
 					}
 					let outcome: UiActResult
 					try {
-						outcome = await (host.uiAct as NonNullable<ComputerUseHost['uiAct']>)(
-							entry.hostRef,
-							action ?? item.action,
-							item.value,
-							callSignal,
-						)
+						outcome =
+							visibleInvoke && window?.focused === false
+								? await visibleInvoke(entry.hostRef, callSignal)
+								: await (host.uiAct as NonNullable<ComputerUseHost['uiAct']>)(
+										entry.hostRef,
+										action ?? item.action,
+										item.value,
+										callSignal,
+									)
 					} catch (error) {
 						throw new StepFailure(errorText(error))
 					}
@@ -3271,6 +3306,7 @@ export function createComputerUseTool(
 		}
 		return showUiSnapshot(snapshot, windowId, [], input.root, {
 			...(callId ? { callId } : {}),
+			...(input.query && !input.role && !input.root ? { query: input.query } : {}),
 			...(input.full === true ? { full: true } : {}),
 			...(input.query !== undefined || input.role !== undefined
 				? {
@@ -3289,7 +3325,12 @@ export function createComputerUseTool(
 		requestedWindowId: string | undefined,
 		preface: readonly string[] = [],
 		openedRef?: string,
-		mode: { readonly full?: boolean; readonly filter?: string; readonly callId?: string } = {},
+		mode: {
+			readonly full?: boolean
+			readonly filter?: string
+			readonly query?: string
+			readonly callId?: string
+		} = {},
 	): ToolResult => {
 		uiSnapshots += 1
 		const id = `u${uiSnapshots}`
@@ -3369,7 +3410,17 @@ export function createComputerUseTool(
 							uiRefCount += 1
 							uiRefByHost.set(element.ref, ref)
 						}
-						refs.set(ref, { hostRef: element.ref, element, windowId })
+						const pictured = latest?.window?.window
+						const observedWindow =
+							pictured?.id === windowId
+								? pictured
+								: knownWindows.find((window) => window.id === windowId)
+						refs.set(ref, {
+							hostRef: element.ref,
+							element,
+							windowId,
+							...(observedWindow ? { observedWindow } : {}),
+						})
 					}
 				}
 			}
@@ -3528,6 +3579,7 @@ export function createComputerUseTool(
 				callId: mode.callId,
 				windowId,
 				rows,
+				...(mode.query ? { query: mode.query } : {}),
 				...(snapshot.app ? { app: snapshot.app } : {}),
 				truncated:
 					incomplete ||
@@ -3535,7 +3587,7 @@ export function createComputerUseTool(
 					!!snapshot.truncated ||
 					!!snapshot.outline ||
 					!!snapshot.region ||
-					!!mode.filter,
+					(!!mode.filter && !mode.query),
 			})
 		}
 		return {
@@ -4201,7 +4253,7 @@ export function createComputerUseTool(
 			(!hostActionAvailable(caps, 'screenshot') ? uiSnapshotWindowId : undefined)
 		for (const [index, item] of toPlan.entries()) {
 			try {
-				planned.push(plan(item, frameId))
+				planned.push(plan(item, frameId, single))
 			} catch (error) {
 				const message = errorText(error)
 				return {
@@ -5079,7 +5131,15 @@ export function createComputerUseTool(
 			const frame = id ? frames.get(id) : frames.latest()
 			return !frame?.window
 		})
-		if (unbound && typeof host.listWindows === 'function') {
+		const visibleControlNeedsWindow =
+			options.requireFocusedWindow === true &&
+			options.allowVisibleControlPress === true &&
+			typeof host.invokeVisible === 'function' &&
+			input.type === 'ui_act' &&
+			input.action === 'invoke' &&
+			input.value === undefined &&
+			!knownWindows.some((window) => window.id === uiRefs.get(input.ref)?.windowId)
+		if ((unbound || visibleControlNeedsWindow) && typeof host.listWindows === 'function') {
 			try {
 				rememberWindows(await host.listWindows(context.abortSignal))
 			} catch {
@@ -5253,6 +5313,7 @@ export function createComputerUseTool(
 			options.advisor,
 			browserSetting,
 			options.requireFocusedWindow === true,
+			options.allowVisibleControlPress === true,
 		),
 		inputSchema: aliasedActionSchema,
 		modelInputSchema: hostModelSchema(

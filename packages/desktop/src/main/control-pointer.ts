@@ -10,19 +10,24 @@ const PAGE = `<!doctype html><meta http-equiv="Content-Security-Policy" content=
 html,body{margin:0;background:transparent;overflow:hidden;pointer-events:none;user-select:none}
 #pointer{position:absolute;left:0;top:0;opacity:0;will-change:transform;transition:opacity 140ms ease-out}
 #pointer.visible{opacity:1;transition:opacity 70ms ease-out,transform var(--travel,0ms) cubic-bezier(.2,.76,.25,1)}
-#mark,#arrow{position:absolute;width:22px;height:22px;transform-origin:3px 3px}
-#mark{left:-3px;top:-3px;filter:drop-shadow(0 1px 1.7px #0008)}
-#ripple{position:absolute;top:-8px;left:-8px;width:16px;height:16px;border-radius:50%;box-sizing:border-box;border:1px solid #fff;box-shadow:0 0 2px #1118;opacity:0}
+#mark,#arrow{position:absolute;width:34px;height:34px;transform-origin:4px 4px}
+#mark{left:-4px;top:-4px;filter:drop-shadow(0 2px 3px #071325b3) drop-shadow(0 0 5px #3488ff8c)}
+#ripple{position:absolute;top:-9px;left:-9px;width:18px;height:18px;border-radius:50%;box-sizing:border-box;border:2px solid #76bbff;box-shadow:0 0 0 1px #142b48,0 0 6px #3a93ff99;opacity:0}
 @media(prefers-reduced-motion:reduce){#pointer,#pointer.visible{transition:none}}
 </style>
 <div id="pointer" aria-hidden="true"><div id="ripple"></div><div id="mark">
-<svg id="arrow" viewBox="0 0 22 22">
-<path d="M2.3 5.75C1.5 3.38 3.66 1.47 5.94 2.36L18.02 7.15C20.62 8.18 20.36 11.69 17.71 12.35L14.27 13.22Q12.98 13.55 12.61 14.87L11.82 17.67C11.04 20.54 7.41 20.61 6.48 17.82Z"
- fill="#080809" stroke="#fff" stroke-width="1.45" stroke-linejoin="round"/>
+<svg id="arrow" viewBox="0 0 34 34">
+<path d="M4 4 28 16 17.9 18.5 22.4 27.3 17.3 30 12.8 21.1 6.4 28.2Z"
+ fill="#101827" stroke="#f5faff" stroke-width="2" stroke-linejoin="round"/>
+<path d="m10 11 11 5-5.4 1.3" fill="none" stroke="#79bdff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
 </svg></div></div>`
-const VISIBLE_MS = 2300
+const VISIBLE_MS = 3000
 const LOAD_TIMEOUT_MS = 4000
-type Point = { x: number; y: number; kind: 'move' | 'click' | 'drag' | 'scroll' | 'control' }
+type Point = {
+	x: number
+	y: number
+	kind: 'move' | 'click' | 'drag' | 'scroll' | 'control'
+}
 
 /** A protected, click-through visual indication of an actual computer action. */
 export class ControlPointer {
@@ -30,7 +35,7 @@ export class ControlPointer {
 	private displayId?: number
 	private ready = false
 	private timer?: ReturnType<typeof setTimeout>
-	private pending?: Point
+	private pending: Point[] = []
 
 	show(point: Point): void {
 		if (process.platform !== 'darwin' || !Number.isFinite(point.x) || !Number.isFinite(point.y))
@@ -102,7 +107,8 @@ export class ControlPointer {
 						if (this.window === created) this.clear()
 					})
 			}
-			this.pending = point
+			if (point.kind === 'move' && this.pending.at(-1)?.kind === 'move') this.pending.pop()
+			this.pending.push(point)
 			this.paint()
 			if (!this.ready) this.expire(LOAD_TIMEOUT_MS)
 		} catch {
@@ -117,18 +123,19 @@ export class ControlPointer {
 	}
 
 	private paint(): void {
-		if (!this.ready || !this.window || this.window.isDestroyed() || !this.pending) return
+		if (!this.ready || !this.window || this.window.isDestroyed() || this.pending.length === 0)
+			return
 		this.window.showInactive()
 		// macOS can move a borderless window below the menu bar when it appears.
 		// Use the actual content origin, including on displays with a negative origin.
 		const bounds = this.window.getContentBounds()
-		const x = this.pending.x - bounds.x
-		const y = this.pending.y - bounds.y
-		if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) {
-			this.clear()
-			return
+		for (const point of this.pending) {
+			const x = point.x - bounds.x
+			const y = point.y - bounds.y
+			if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) continue
+			this.window.webContents.send('control-pointer', x, y, point.kind)
 		}
-		this.window.webContents.send('control-pointer', x, y, this.pending.kind)
+		this.pending = []
 		// Cold renderer startup must not use up the visible interval.
 		this.expire(VISIBLE_MS)
 	}
@@ -137,7 +144,7 @@ export class ControlPointer {
 	}
 	clear(): void {
 		clearTimeout(this.timer)
-		this.pending = undefined
+		this.pending = []
 		const window = this.window
 		this.window = undefined
 		this.displayId = undefined

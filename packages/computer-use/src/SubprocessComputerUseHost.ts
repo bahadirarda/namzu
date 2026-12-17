@@ -161,7 +161,7 @@ export interface SubprocessComputerUseHostOptions {
 	 * affected.
 	 */
 	readonly screenSignal?: boolean | (() => boolean)
-	/** macOS only. The delivered target in global screen points, while the screen signal is enabled. */
+	/** macOS only. Virtual moves and delivered targets in desktop points while the screen signal is enabled. */
 	readonly onPointer?: (point: MacPointer) => void
 	/**
 	 * Told when a run begins (the first computer call of a turn), when it waits for the model between
@@ -1001,12 +1001,24 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		)
 	}
 
+	/** Same stop, lock and intervention checks as uiAct, with a distinct native delivery path. */
+	async invokeVisible(ref: string, signal?: AbortSignal): Promise<UiActResult> {
+		const adapter = this.requireAdapter()
+		if (!adapter.invokeVisible) throw unsupported('invokeVisible', this._capabilities.displayServer)
+		return this.trailed(
+			(result, failed) =>
+				this.trailRecorder?.control(ref, 'invoke', undefined, failed ? undefined : result),
+			() => this.uiActUntrailed(adapter, ref, 'invoke', undefined, signal, true),
+		)
+	}
+
 	private uiActUntrailed(
 		adapter: Adapter,
 		ref: string,
 		action: UiElementAction,
 		value: string | undefined,
 		signal: AbortSignal | undefined,
+		visibleOnly = false,
 	): Promise<UiActResult> {
 		return this.scoped(
 			signal,
@@ -1022,7 +1034,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				try {
 					return await timeStage('input_delivery', () =>
 						stoppable(adapter, 'ui_act', true, () =>
-							(adapter.uiAct as NonNullable<Adapter['uiAct']>)(ref, action, value),
+							visibleOnly
+								? (adapter.invokeVisible as NonNullable<Adapter['invokeVisible']>)(ref)
+								: (adapter.uiAct as NonNullable<Adapter['uiAct']>)(ref, action, value),
 						),
 					)
 				} catch (error) {

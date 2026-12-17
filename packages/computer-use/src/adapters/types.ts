@@ -70,6 +70,8 @@ export interface Adapter {
 	uiSnapshot?(windowId?: string, options?: UiSnapshotOptions): Promise<UiSnapshot>
 	/** With `capabilities.uiTree`. */
 	uiAct?(ref: string, action: UiElementAction, value?: string): Promise<UiActResult>
+	/** Single native hit-tested press. Must never fall through to ordinary input. */
+	invokeVisible?(ref: string): Promise<UiActResult>
 	dispose?(): Promise<void>
 	/**
 	 * Lets go of what the adapter keeps running while nobody uses it; the next call starts it again.

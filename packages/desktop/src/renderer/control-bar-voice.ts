@@ -25,6 +25,8 @@ interface VoiceCallbacks {
 }
 
 interface CaptureRun {
+	/** A selected stream is ours to release until ownership passes to PlanVoicePeer. */
+	selecting?: MediaStream
 	continuous: boolean
 	shareScreen: boolean
 	capture?: VoiceCapture
@@ -39,9 +41,24 @@ const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
 	audio: false,
 	video: {
 		frameRate: { ideal: 3, max: 5 },
-		width: { ideal: 1024, max: 1440 },
+		width: { ideal: 2720 },
+		height: { ideal: 2720 },
 	},
 }
+/** Preserve the source aspect ratio while keeping the capture affordable to encode. */
+export function screenCaptureSize(
+	width: number,
+	height: number,
+): { width: number; height: number } | undefined {
+	if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+		return undefined
+	const scale = Math.min(1, 2720 / Math.max(width, height), Math.sqrt(2_500_000 / (width * height)))
+	return {
+		width: Math.max(1, Math.floor(width * scale)),
+		height: Math.max(1, Math.floor(height * scale)),
+	}
+}
+
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
 
 function failureMessage(error: unknown, fallback: string = messages.ended): string {
@@ -64,7 +81,9 @@ export class ControlBarVoiceController {
 
 	constructor(
 		private readonly api: ControlBarVoiceApi,
-		private readonly callbacks: VoiceCallbacks & { onPhase(phase: ControlBarVoicePhase): void },
+		private readonly callbacks: VoiceCallbacks & {
+			onPhase(phase: ControlBarVoicePhase): void
+		},
 		private readonly environment: () => CaptureEnvironment = browserEnvironment,
 	) {}
 
@@ -111,6 +130,8 @@ export class ControlBarVoiceController {
 		if (!run) return
 		this.current = undefined
 		run.screenEvents?.abort()
+		for (const track of run.selecting?.getTracks() ?? []) track.stop()
+		run.selecting = undefined
 		run.peer?.close()
 		run.capture?.stop()
 		if (run.shareScreen) this.callbacks.onScreenShare?.(false)
@@ -174,6 +195,28 @@ export class ControlBarVoiceController {
 					}
 					try {
 						screen = await navigator.mediaDevices.getDisplayMedia(SCREEN_CAPTURE)
+						if (this.current !== run) {
+							for (const track of screen.getTracks()) track.stop()
+							return
+						}
+						run.selecting = screen
+						const track = screen.getVideoTracks()[0]
+						const settings = track?.getSettings?.()
+						const display = typeof window === 'undefined' ? undefined : window.screen
+						const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
+						const size = screenCaptureSize(
+							settings?.width || (display?.width ?? 0) * ratio,
+							settings?.height || (display?.height ?? 0) * ratio,
+						)
+						if (size && track?.applyConstraints) {
+							await track
+								.applyConstraints({
+									width: { ideal: size.width },
+									height: { ideal: size.height },
+									frameRate: { ideal: 3, max: 5 },
+								})
+								.catch(() => {})
+						}
 					} catch {
 						if (this.current !== run) return
 						// Electron can also reject on lost focus, an unplugged display or a stale gesture.
@@ -184,9 +227,9 @@ export class ControlBarVoiceController {
 						)
 						return
 					}
-					if (this.current !== run || !canShare()) {
-						for (const track of screen.getTracks()) track.stop()
-						if (this.current === run) this.cancel()
+					if (this.current !== run) return
+					if (!canShare()) {
+						this.cancel()
 						return
 					}
 				}
@@ -216,6 +259,7 @@ export class ControlBarVoiceController {
 								: 'The voice connection was interrupted. Try again or choose On this device.',
 						),
 				})
+				run.selecting = undefined
 				if (screen) {
 					run.screenEvents = new AbortController()
 					const video = screen.getVideoTracks()[0]

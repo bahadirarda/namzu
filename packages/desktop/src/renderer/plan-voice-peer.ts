@@ -184,6 +184,17 @@ export class PlanVoicePeer {
 		} catch {
 			throw new Error('Could not share the selected screen. Try again.')
 		}
+		// Prefer readable UI text when the encoder has to trade detail for frame rate.
+		// Some browsers expose the parameter but reject it for a negotiated codec.
+		if (!this.closed && video.sender.getParameters && video.sender.setParameters) {
+			try {
+				const parameters = video.sender.getParameters()
+				parameters.degradationPreference = 'maintain-resolution'
+				await video.sender.setParameters(parameters)
+			} catch {
+				// The existing video sender is still usable.
+			}
+		}
 		if (!this.closed) this.options.microphone?.(track)
 		return videoTrack
 	}

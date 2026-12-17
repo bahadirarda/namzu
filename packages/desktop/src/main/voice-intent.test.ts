@@ -27,9 +27,11 @@ describe('voice intent suggestions', () => {
 		'Open Notes\u202e',
 		'Open Notes 🚀',
 		' Open Notes',
-		'x'.repeat(140),
 	])('rejects unsafe or oversized text %j', (text) => {
 		expect(parseVoiceIntent(result('task', text))).toBeUndefined()
 		expect(parseVoiceIntent(result('clarify', text))).toBeUndefined()
+	})
+	it.each(['reply', 'clarify'])('keeps %s under 140 characters', (kind) => {
+		expect(parseVoiceIntent(result(kind, 'x'.repeat(140)))).toBeUndefined()
 	})
 })

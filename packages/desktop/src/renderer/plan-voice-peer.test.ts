@@ -39,7 +39,11 @@ function setup(screen?: MediaStream) {
 	const mic = vi.fn(async () => stream)
 	const sender = { replaceTrack: vi.fn(async (_track: unknown) => {}) }
 	const video = {
-		sender: { replaceTrack: vi.fn(async (_track: unknown) => {}) },
+		sender: {
+			replaceTrack: vi.fn(async (_track: unknown) => {}),
+			getParameters: vi.fn(() => ({ transactionId: 'existing' })),
+			setParameters: vi.fn(async (_parameters: unknown) => {}),
+		},
 		currentDirection: 'sendonly' as RTCRtpTransceiverDirection | null,
 	}
 	const remote = deferred<void>()
@@ -263,6 +267,10 @@ describe('selected-screen sharing', () => {
 			await start
 			expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
 			expect(selected.contentHint).toBe('detail')
+			expect(video.sender.setParameters).toHaveBeenCalledExactlyOnceWith({
+				transactionId: 'existing',
+				degradationPreference: 'maintain-resolution',
+			})
 			expect(pc.createDataChannel).toHaveBeenCalledExactlyOnceWith('', {
 				negotiated: true,
 				ordered: true,

@@ -27,9 +27,9 @@ const result = (value = '\u200e3.973', expression = '\u200e137\u200e×\u200e29')
 	{ role: 'AXStaticText', name: value, depth: 2 },
 ]
 type Tree = NonNullable<PanelEvidence['tree']>
-function driver(text = request) {
+function driver(text = request, options?: Parameters<typeof createPanelActions>[2]) {
 	const evidence: PanelEvidence = {}
-	const provider = createPanelActions(text, evidence)
+	const provider = createPanelActions(text, evidence, options)
 	if (!provider) throw new Error('Expected a local action')
 	let id = ''
 	const next = async (
@@ -101,10 +101,7 @@ function driver(text = request) {
 			...over,
 		}
 	}
-	const frame = (image: Omit<NonNullable<PanelEvidence['frame']>, 'callId'>) => {
-		evidence.frame = { ...image, callId: id }
-	}
-	return { evidence, next, windows, tree, frame }
+	return { evidence, next, windows, tree }
 }
 
 describe('foreground label clicks', () => {
@@ -126,53 +123,6 @@ describe('foreground label clicks', () => {
 		expect(await f.next()).toEqual(snapshot)
 		return f
 	}
-	it.each(['stable', 'moved', 'stale', 'wrong PID', 'different control'])(
-		'uses one fitted-frame click only for stable geometry (%s)',
-		async (mode) => {
-			const window = { ...browser, pid: 70, bounds: { x: -960, y: 50, width: 800, height: 500 } }
-			const f = await inspecting("Suggestion'a bas", window)
-			const item = {
-				...target,
-				actions: ['expand', 'collapse'],
-				bounds: { x: -900, y: 100, width: 80, height: 50 },
-			}
-			const show = (r: typeof item) => f.tree({ windowId: window.id, app: window.app, rows: [r] })
-			show(item)
-			expect(await f.next()).toEqual({ type: 'screenshot', window_id: window.id })
-			f.frame({
-				window: { ...window, pid: mode === 'wrong PID' ? 71 : 70 },
-				width: 480,
-				height: 298,
-				id: 's5',
-			})
-			if (mode === 'stale' && f.evidence.frame) f.evidence.frame.callId = 'old'
-			if (mode === 'stale' || mode === 'wrong PID') {
-				expect(await f.next()).toBeTypeOf('string')
-				return
-			}
-			expect(await f.next()).toEqual(snapshot)
-			show({
-				...item,
-				ref: mode === 'different control' ? 'e10' : item.ref,
-				bounds: { ...item.bounds, x: mode === 'moved' ? -895 : -900 },
-			})
-			if (mode !== 'stable') {
-				expect(await f.next()).toBeTypeOf('string')
-				return
-			}
-			expect(await f.next()).toEqual({
-				type: 'mouse_click',
-				at: { x: 60, y: 44 },
-				button: 'left',
-				screenshot_id: 's5',
-			})
-			expect(await f.next()).toEqual({ type: 'list_windows' })
-			f.windows([window])
-			expect(await f.next()).toEqual(snapshot)
-			show(item)
-			expect(await f.next()).toContain('doğrulayamadım')
-		},
-	)
 	it.each([
 		['Click "Suggestion".', 'Suggestion', 'AXLink', browser.app],
 		['Click Suggestion.', 'Suggestion', 'AXButton', browser.app],
@@ -182,6 +132,8 @@ describe('foreground label clicks', () => {
 		['Harita’ya tıkla.', 'Harita', 'Link', 'Maps'],
 		['Galeri’ye bas.', 'Galeri', 'Tab', 'Photos'],
 		['Click “Release Notes”.', 'Release Notes', 'AXButton', 'Editor'],
+		['Click "New Tab".', 'new tab', 'AXButton', 'Terminal'],
+		['Click "Duplicate Window".', 'Duplicate Window', 'AXButton', 'Editor'],
 		['Click Help Center.', 'Help Center', 'AXLink', 'Browser'],
 	])('invokes only the literal foreground control for %s', async (text, name, role, app) => {
 		const f = await inspecting(text, { ...browser, app })
@@ -216,46 +168,92 @@ describe('foreground label clicks', () => {
 			else expect(await f.next()).toMatch(/Hangi öğeyi/)
 		}
 	})
-	it.each(['ready', 'unavailable', 'changed window', 'ambiguous'])(
-		'handles a cold control across bounded reads (%s)',
-		async (outcome) => {
-			vi.useFakeTimers()
-			try {
-				const window = { ...browser, pid: 123 }
-				const f = await inspecting('Click "Suggestion".', window)
-				const cold = { ...target, role: 'AXCheckBox', actions: ['expand'] }
-				const report = (rows = [cold]) => f.tree({ windowId: window.id, app: window.app, rows })
-				report()
-				for (const [attempt, ms] of [120, 310, 680].entries()) {
-					const pending = f.next()
-					await vi.advanceTimersByTimeAsync(ms)
-					expect(await pending).toEqual({ type: 'list_windows' })
-					f.windows([outcome === 'changed window' ? { ...window, title: 'Different' } : window])
-					if (outcome === 'changed window') {
-						expect(await f.next()).toMatch(/Which control/)
-						return
-					}
-					expect(await f.next()).toEqual(snapshot)
-					if (outcome === 'ambiguous') {
-						report([cold, { ...cold, ref: 'e38' }])
-						expect(await f.next()).toMatch(/Which control/)
-						return
-					}
-					if (outcome === 'ready' && attempt === 2) {
-						report([{ ...cold, actions: ['invoke'] }])
-						expect(await f.next()).toEqual(invoke)
-						expect(await f.next()).toEqual({ type: 'list_windows' })
-						expect(typeof (await f.next())).toBe('string')
-						return
-					}
-					report()
-				}
-				expect(await f.next()).toContain('wasn’t ready to activate')
-			} finally {
-				vi.useRealTimers()
+	it.each([
+		'ready',
+		'unavailable',
+		'changed title',
+		'changed PID',
+		'moved window',
+		'moved control',
+		'missing bounds',
+		'ambiguous',
+		'cancelled',
+	])('handles a cold control across bounded reads (%s)', async (outcome) => {
+		vi.useFakeTimers()
+		try {
+			const window = {
+				...browser,
+				pid: 123,
+				bounds: { x: -960, y: 50, width: 800, height: 500 },
 			}
-		},
-	)
+			const f = await inspecting('Click "Suggestion".', window)
+			const cold: Tree['rows'][number] = {
+				...target,
+				role: 'AXCheckBox',
+				actions: ['expand', 'collapse'],
+				bounds: { x: -900, y: 100, width: 80, height: 50 },
+			}
+			const report = (rows = [cold]) => f.tree({ windowId: window.id, app: window.app, rows })
+			report()
+			for (const [attempt, ms] of [120, 310, 680, 890].entries()) {
+				const controller = new AbortController()
+				const pending = f.next({ signal: controller.signal })
+				if (outcome === 'cancelled') {
+					controller.abort()
+					await expect(pending).rejects.toThrow()
+					expect(await f.next()).toBe('The action stopped.')
+					return
+				}
+				await vi.advanceTimersByTimeAsync(ms)
+				expect(await pending).toEqual({ type: 'list_windows' })
+				const windowChanges: Record<string, Partial<typeof window>> = {
+					'changed title': { title: 'Different' },
+					'changed PID': { pid: 456 },
+					'moved window': { bounds: { ...window.bounds, x: -940 } },
+				}
+				const changedWindow = windowChanges[outcome]
+				f.windows([{ ...window, ...changedWindow }])
+				if (changedWindow) {
+					expect(await f.next()).toMatch(/Which control/)
+					return
+				}
+				expect(await f.next()).toEqual(snapshot)
+				if (outcome === 'ambiguous') {
+					report([cold, { ...cold, ref: 'e38' }])
+					expect(await f.next()).toMatch(/Which control/)
+					return
+				}
+				if (outcome === 'moved control' || outcome === 'missing bounds') {
+					report([
+						{
+							...cold,
+							actions: ['invoke'],
+							bounds:
+								outcome === 'moved control'
+									? { x: -895, y: 100, width: 80, height: 50 }
+									: undefined,
+						},
+					])
+					expect(await f.next()).toMatch(/Which control/)
+					return
+				}
+				if (outcome === 'ready' && attempt === 3) {
+					report([{ ...cold, actions: ['invoke'] }])
+					expect(await f.next()).toEqual(invoke)
+					expect(await f.next()).toEqual({ type: 'list_windows' })
+					f.windows([window])
+					expect(await f.next()).toEqual(snapshot)
+					report([{ ...cold, actions: ['invoke'], checked: true }])
+					expect(await f.next()).toBe('Control selected.')
+					return
+				}
+				report()
+			}
+			expect(await f.next()).toContain('wasn’t ready to activate')
+		} finally {
+			vi.useRealTimers()
+		}
+	})
 	it('confirms only the same toggle in the still-focused window after a press', async () => {
 		for (const ref of ['e37', 'e38']) {
 			const item = { ...target, role: 'AXCheckBox' }
@@ -275,6 +273,8 @@ describe('foreground label clicks', () => {
 		'Click "Send".',
 		'Click Delete Account.',
 		'Click "Approve".',
+		'Click "Close Tab".',
+		'Click "Send Button".',
 		'Click Buy Now.',
 		'Click the first result.',
 		'Click "the next suggestion".',
@@ -344,6 +344,162 @@ describe('foreground label clicks', () => {
 		f.tree({ windowId: browser.id, app: browser.app, rows: [target], ...over })
 		expect(await f.next()).toMatch(/Which control/u)
 		expect(f.evidence.tree).toBeUndefined()
+	})
+	it.each(['title changed', 'PID changed', 'missing label', 'truncated', 'wrong query'])(
+		'uses scoped evidence for New Conversation in the foreground (%s)',
+		async (mode) => {
+			const f = driver('Click "New Conversation".', { visiblePress: true })
+			const window = {
+				...browser,
+				pid: 800,
+				bounds: { x: 0, y: 0, width: 800, height: 600 },
+			}
+			const item = {
+				...target,
+				name: 'New Conversation',
+				role: 'AXCheckBox',
+				bounds: { x: 120, y: 140, width: 100, height: 25 },
+			}
+			const list = { type: 'list_windows' }
+			const query = 'new conversation'
+			const read = { ...snapshot, query }
+			expect(await f.next()).toEqual(list)
+			f.windows([window])
+			expect(await f.next()).toEqual(read)
+			f.tree({
+				windowId: browser.id,
+				app: browser.app,
+				query: mode === 'wrong query' ? 'other' : query,
+				truncated: mode === 'truncated',
+				rows: mode === 'missing label' ? [] : [item],
+			})
+			if (mode !== 'title changed' && mode !== 'PID changed') {
+				expect(await f.next()).toMatch(/Which control/)
+				return
+			}
+			expect(await f.next()).toEqual(invoke)
+			expect(await f.next()).toEqual(list)
+			f.windows([{ ...window, title: 'New Draft', pid: mode === 'PID changed' ? 900 : window.pid }])
+			if (mode === 'PID changed') {
+				expect(await f.next()).toBe('I couldn’t verify the effect of the click.')
+				return
+			}
+			expect(await f.next()).toEqual(read)
+			f.tree({ windowId: browser.id, app: browser.app, query, rows: [{ ...item, checked: true }] })
+			expect(await f.next()).toBe('Control selected.')
+		},
+	)
+
+	it('asks for clarification without scanning more than three exposed windows', async () => {
+		const f = driver('Click "Suggestion".', { visiblePress: true })
+		expect(await f.next()).toEqual({ type: 'list_windows' })
+		f.windows(
+			[0, 1, 2, 3].map((index) => ({
+				...browser,
+				id: String(800 + index),
+				pid: 900 + index,
+				focused: false,
+				bounds: { x: index * 250, y: 0, width: 250, height: 500 },
+			})),
+		)
+		expect(await f.next()).toMatch(/Which control/)
+	})
+
+	it.each([
+		'ready',
+		'ambiguous',
+		'covered',
+		'moved',
+		'truncated',
+		'focused elsewhere',
+		'changed title',
+		'changed app',
+	])('checks exposed windows without activating them (%s)', async (mode) => {
+		const article = {
+			...browser,
+			focused: false,
+			pid: 800,
+			bounds: { x: 0, y: 0, width: 800, height: 600 },
+		}
+		const editor = {
+			id: '801',
+			app: 'Editor',
+			title: 'Draft',
+			focused: mode === 'focused elsewhere',
+			pid: 900,
+			bounds: { x: 800, y: 0, width: 600, height: 600 },
+		}
+		const bar = {
+			id: '800',
+			app: 'Electron',
+			title: 'Bar',
+			focused: false,
+			pid: 500,
+			bounds: { x: 0, y: mode === 'covered' ? 135 : 0, width: 250, height: 40 },
+		}
+		const item = { ...target, bounds: { x: 120, y: 140, width: 100, height: 25 } }
+		const windows =
+			mode === 'ambiguous' || mode === 'focused elsewhere' ? [bar, editor, article] : [bar, article]
+		const f = driver('Click "Suggestion".', { visiblePress: true })
+		const list = { type: 'list_windows' }
+		const search = (windowId: string) => ({
+			type: 'ui_snapshot',
+			window_id: windowId,
+			query: 'suggestion',
+			full: true,
+		})
+		expect(await f.next()).toEqual(list)
+		f.windows(windows)
+		if (mode === 'focused elsewhere') {
+			expect(await f.next()).toEqual(search(editor.id))
+			f.tree({ windowId: editor.id, app: editor.app, query: 'suggestion', rows: [] })
+		}
+		if (mode === 'ambiguous') {
+			expect(await f.next()).toEqual(search(editor.id))
+			f.tree({
+				windowId: editor.id,
+				app: editor.app,
+				query: 'suggestion',
+				rows: [{ ...item, bounds: { ...item.bounds, x: 900 } }],
+			})
+		}
+		expect(await f.next()).toEqual(search(article.id))
+		const report = (rows: Tree['rows'] = [item]) =>
+			f.tree({
+				windowId: article.id,
+				app: article.app,
+				query: 'suggestion',
+				rows,
+				truncated: mode === 'truncated',
+			})
+		report()
+		if (['ambiguous', 'covered', 'truncated'].includes(mode)) {
+			expect(await f.next()).toMatch(/Which control/)
+			return
+		}
+		expect(await f.next()).toEqual(list)
+		f.windows(windows)
+		expect(await f.next()).toEqual(search(article.id))
+		report(mode === 'moved' ? [{ ...item, bounds: { ...item.bounds, x: 130 } }] : [item])
+		if (mode === 'moved') {
+			expect(await f.next()).toMatch(/Which control/)
+			return
+		}
+		expect(await f.next()).toEqual(invoke)
+		expect(await f.next()).toEqual(list)
+		const after = {
+			...article,
+			title: 'Updated Article',
+			app: mode === 'changed app' ? 'Other Browser' : article.app,
+		}
+		f.windows(windows.map((window) => (window === article ? after : window)))
+		if (mode !== 'changed app') {
+			expect(await f.next()).toEqual(search(article.id))
+			report([{ ...item, checked: mode === 'changed title' }])
+		}
+		expect(await f.next()).toBe(
+			mode === 'changed title' ? 'Control selected.' : 'I couldn’t verify the effect of the click.',
+		)
 	})
 	it('stops after a rejected observation or invoke and cannot replay the action', async () => {
 		for (const stage of ['read', 'invoke']) {

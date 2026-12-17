@@ -35,7 +35,7 @@ function refusal(): ToolResult {
 /** Restrict an existing computer-use tool to visual observation for a panel inspection turn. */
 export function observationTool(tool: ComputerUseTool): ComputerUseTool {
 	const description =
-		'Inspect only. Use list_windows to identify a window, screenshot or ui_snapshot to observe it, and zoom for details. No clicks, typing, focus changes, clipboard or batches.'
+		'Inspect only. For a general question about the visible desktop, use one current display screenshot if available. Do not capture each listed window. A listing can include covered windows. For a specific window, use list_windows and observe only that target. For a named control use ui_snapshot with query. For tiny details use zoom or a focused window screenshot with detail high. No clicks, typing, focus changes, clipboard or batches.'
 	const schema = tool.modelInputSchema
 	const fields = (schema?.properties ?? {}) as Record<string, unknown>
 	const choices = (fields.type as { enum?: unknown })?.enum
@@ -56,6 +56,8 @@ export function observationTool(tool: ComputerUseTool): ComputerUseTool {
 								Object.entries(fields).filter(([field]) =>
 									[
 										'window_id',
+										'detail',
+										'display_reason',
 										'screenshot_id',
 										'ms',
 										'region',

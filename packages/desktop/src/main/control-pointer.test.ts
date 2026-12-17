@@ -39,13 +39,19 @@ vi.doMock('electron', () => ({
 const { ControlPointer } = await import('./control-pointer.js')
 const platform = process.platform
 beforeEach(() => {
-	Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+	Object.defineProperty(process, 'platform', {
+		value: 'darwin',
+		configurable: true,
+	})
 	vi.useFakeTimers()
 	fake.windows.length = 0
 	fake.load.mockReset().mockResolvedValue(undefined)
 })
 afterEach(() => {
-	Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+	Object.defineProperty(process, 'platform', {
+		value: platform,
+		configurable: true,
+	})
 	vi.useRealTimers()
 	vi.unstubAllGlobals()
 	screen.removeAllListeners()
@@ -61,7 +67,11 @@ it('protects, reuses, positions inside the selected display and hides the pointe
 		width: 1000,
 		height: 800,
 		focusable: false,
-		webPreferences: { nodeIntegration: false, sandbox: true, contextIsolation: true },
+		webPreferences: {
+			nodeIntegration: false,
+			sandbox: true,
+			contextIsolation: true,
+		},
 	})
 	expect(window.setIgnoreMouseEvents).toHaveBeenCalledWith(true)
 	expect(window.setContentProtection).toHaveBeenCalledWith(true)
@@ -76,7 +86,7 @@ it('protects, reuses, positions inside the selected display and hides the pointe
 	expect(fake.windows).toHaveLength(2)
 	await Promise.resolve()
 	expect(fake.windows[1].webContents.send).toHaveBeenCalledWith('control-pointer', 799, 599, 'move')
-	vi.advanceTimersByTime(2300)
+	vi.advanceTimersByTime(3000)
 	expect(fake.windows[1].destroy).toHaveBeenCalledOnce()
 })
 
@@ -95,17 +105,35 @@ it('counts visible time from renderer readiness even on a slow first load', asyn
 	ready()
 	await Promise.resolve()
 	expect(window.webContents.send).toHaveBeenCalledWith('control-pointer', 44, 55, 'click')
-	vi.advanceTimersByTime(2100)
+	vi.advanceTimersByTime(2800)
 	expect(window.destroy).not.toHaveBeenCalled()
 	vi.advanceTimersByTime(200)
 	expect(window.destroy).toHaveBeenCalledOnce()
+})
+
+it('preserves a confirmation received while loading even when followed by another move', async () => {
+	const pointer = new ControlPointer()
+	pointer.show({ x: 44, y: 55, kind: 'move' })
+	pointer.show({ x: 44, y: 55, kind: 'control' })
+	pointer.show({ x: 50, y: 60, kind: 'move' })
+	await Promise.resolve()
+	expect(fake.windows[0].webContents.send.mock.calls).toEqual([
+		['control-pointer', 44, 55, 'move'],
+		['control-pointer', 44, 55, 'control'],
+		['control-pointer', 50, 60, 'move'],
+	])
 })
 
 it('subtracts the actual menu bar offset from the delivered desktop point', async () => {
 	const pointer = new ControlPointer()
 	pointer.show({ x: 314, y: 154, kind: 'click' })
 	const window = fake.windows[0]
-	window.getContentBounds.mockReturnValue({ x: 0, y: 33, width: 800, height: 600 })
+	window.getContentBounds.mockReturnValue({
+		x: 0,
+		y: 33,
+		width: 800,
+		height: 600,
+	})
 	await Promise.resolve()
 	expect(window.webContents.send).toHaveBeenCalledWith('control-pointer', 314, 121, 'click')
 	pointer.clear()

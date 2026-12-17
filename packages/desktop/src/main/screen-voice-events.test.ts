@@ -62,6 +62,20 @@ describe('screen voice data channel', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
+	it.each([
+		'Click "New Conversation".',
+		'Click "Suggestion".',
+		'Click "New Conversation" in the current window, type "Bring the signed estimate and the updated production schedule to the review meeting" into the message box, and stop without sending.',
+	])('preserves the complete task %j', (task) => {
+		const { events, result, failed } = fixture()
+		const command = JSON.stringify({ kind: 'task', text: task })
+		events.receive(created)
+		events.receive(batch(1, begin(), delta(command.slice(0, 32))))
+		events.receive(batch(2, delta(command.slice(32)), ready(command)))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task })
+		expect(failed).not.toHaveBeenCalled()
+	})
+
 	it('acknowledges the exact handshake and invalidates proposals before newer commands or safety', () => {
 		const seen: string[] = []
 		const events = new ScreenVoiceEvents({

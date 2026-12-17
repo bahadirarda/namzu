@@ -29,7 +29,7 @@ export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 	if (
 		!text ||
 		text !== text.trim() ||
-		text.length >= 140 ||
+		(kind !== 'task' && text.length >= 140) ||
 		/[\p{Cc}\p{Cf}\p{Extended_Pictographic}]/u.test(text) ||
 		/(?:https?:\/\/|www\.|\b[a-z][a-z0-9+.-]*:\/\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#]|\b)|\[[^\]]+\]\([^)]*\))/iu.test(
 			text,

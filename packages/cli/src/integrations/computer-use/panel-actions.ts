@@ -23,6 +23,7 @@ export interface PanelEvidence {
 		windowId: string
 		app?: string
 		truncated: boolean
+		query?: string
 		rows: readonly {
 			bounds?: Box
 			role: string
@@ -152,7 +153,14 @@ function foregroundClick(text: string): Request | undefined {
 	if (words.length > (quoted ? 5 : 3)) return
 	if (
 		words.some(
-			(word) => reviewWords.has(word) || /^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
+			(word) =>
+				(reviewWords.has(word) &&
+					!(
+						quoted &&
+						words.length > 1 &&
+						/^(?:tab|window|button|link|item|sekme|düğme|buton)$/u.test(word)
+					)) ||
+				/^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
 		)
 	)
 		return
@@ -228,15 +236,18 @@ function parse(text: string): Request | undefined {
 	return { app: app === 'notlar' ? 'notes' : app, tr: !!(clickTr || focusTr), button }
 }
 
+const foregroundRole = /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
+
+const namedControl = (row: Rows[number], label: string) =>
+	(foregroundRole.test(row.role) || row.actions?.length) && normal(row.name) === label
+
 function controlRef(
 	rows: Rows,
 	names: string[],
 	foreground = false,
 	requireInvoke = true,
 ): string | undefined {
-	const role = foreground
-		? /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
-		: /^(?:AX)?Button$/iu
+	const role = foreground ? foregroundRole : /^(?:AX)?Button$/iu
 	const matches = rows.filter(
 		(r) =>
 			(role.test(r.role) || (foreground && r.actions?.length)) && names.includes(normal(r.name)),
@@ -311,14 +322,15 @@ function verifiedResult(rows: Rows, math: Calculation): string | undefined {
 	return
 }
 
-const coldActionDelays = [120, 310, 680] as const
+const coldActionDelays = [120, 310, 680, 890] as const
+const coldWindowCheck = { type: 'list_windows' } as const
 
 type WindowEvidence = NonNullable<PanelEvidence['windows']>[number]
 
-function sameBox(a: Box | undefined, b: Box | undefined): a is Box {
+function sameBox(a: Box | undefined, b: Box | undefined): boolean {
+	if (!a || !b) return a === b
 	return (
-		!!a &&
-		!!b &&
+		[a.x, a.y, a.width, a.height].every(Number.isFinite) &&
 		a.width > 0 &&
 		a.height > 0 &&
 		a.x === b.x &&
@@ -326,41 +338,6 @@ function sameBox(a: Box | undefined, b: Box | undefined): a is Box {
 		a.width === b.width &&
 		a.height === b.height
 	)
-}
-
-/** Convert global physical bounds to pixels of this exact fitted window image. */
-function imageClick(
-	target: WindowEvidence,
-	frame: PanelEvidence['frame'],
-	box: Box,
-): ActionInput | undefined {
-	const b = target.bounds
-	if (
-		!frame ||
-		!/^s[1-9][0-9]*$/u.test(frame.id) ||
-		!sameBox(b, frame.window.bounds) ||
-		!target.pid ||
-		frame.window.title !== target.title ||
-		!isWindowInFront([frame.window], target) ||
-		![frame.width, frame.height].every((n) => Number.isSafeInteger(n) && n > 0) ||
-		box.x < b.x ||
-		box.y < b.y ||
-		box.x + box.width > b.x + b.width ||
-		box.y + box.height > b.y + b.height
-	)
-		return
-	const x = Math.floor(((box.x - b.x + box.width / 2) * frame.width) / b.width)
-	const y = Math.floor(((box.y - b.y + box.height / 2) * frame.height) / b.height)
-	if (
-		!Number.isSafeInteger(x) ||
-		!Number.isSafeInteger(y) ||
-		x < 0 ||
-		x >= frame.width ||
-		y < 0 ||
-		y >= frame.height
-	)
-		return
-	return { type: 'mouse_click', button: 'left', at: { x, y }, screenshot_id: frame.id }
 }
 
 function isWindowInFront(
@@ -379,8 +356,142 @@ function isWindowInFront(
 	)
 }
 
+type PanelActionOptions = { visiblePress?: boolean }
+
+const panelApp = (app: string) => /^(?:namzu|electron)(?:\b|$)/iu.test(app.trim())
+
+function contains(outer: Box, inner: Box): boolean {
+	return (
+		inner.x >= outer.x &&
+		inner.y >= outer.y &&
+		inner.x + inner.width <= outer.x + outer.width &&
+		inner.y + inner.height <= outer.y + outer.height
+	)
+}
+
+function overlaps(a: Box, b: Box): boolean {
+	return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+function sameWindowIdentity(window: WindowEvidence, prior: WindowEvidence): boolean {
+	return (
+		window.id === prior.id &&
+		window.pid === prior.pid &&
+		window.app === prior.app &&
+		window.minimized === prior.minimized &&
+		sameBox(window.bounds, prior.bounds)
+	)
+}
+
+function* invokeVisible(
+	label: string,
+	windows: readonly WindowEvidence[],
+	exclude: WindowEvidence | undefined,
+): Generator<ActionInput, 'selected' | 'unverified' | undefined, PanelEvidence> {
+	const candidates = windows.filter((target, index) => {
+		const bounds = target.bounds
+		return (
+			target !== exclude &&
+			!target.minimized &&
+			Number.isSafeInteger(target.pid) &&
+			(target.pid ?? 0) > 0 &&
+			/^[\w.:-]{1,64}$/u.test(target.id) &&
+			target.title.trim() &&
+			target.app.trim() &&
+			!panelApp(target.app) &&
+			windows.filter((w) => w.id === target.id).length === 1 &&
+			bounds &&
+			sameBox(bounds, bounds) &&
+			!windows.slice(0, index).some((w) => !w.minimized && w.bounds && contains(w.bounds, bounds))
+		)
+	})
+	// Querying only a subset could hide a second visible match.
+	if (candidates.length > 3) return
+	const read = (target: WindowEvidence) =>
+		({ type: 'ui_snapshot', window_id: target.id, query: label, full: true }) as const
+	const rowsFor = ({ tree }: PanelEvidence, target: WindowEvidence) =>
+		tree?.truncated === false &&
+		tree.query === label &&
+		tree.windowId === target.id &&
+		tree.app &&
+		normal(tree.app) === normal(target.app)
+			? tree.rows
+			: undefined
+	const exposed = (box: Box | undefined, target: WindowEvidence, list: readonly WindowEvidence[]) =>
+		box &&
+		sameBox(box, box) &&
+		target.bounds &&
+		contains(target.bounds, box) &&
+		!list
+			.slice(0, list.indexOf(target))
+			.some((w) => !w.minimized && (!w.bounds || overlaps(w.bounds, box)))
+	let match: { target: WindowEvidence; item: Rows[number]; ref: string } | undefined
+	for (const target of candidates) {
+		const rows = rowsFor(yield read(target), target)
+		if (!rows) return
+		const named = rows.filter((row) => namedControl(row, label) && row.visible === true)
+		if (named.some((row) => !row.bounds || !sameBox(row.bounds, row.bounds))) return
+		const visible = named.filter((row) => exposed(row.bounds, target, windows))
+		if (!visible.length) continue
+		const ref = controlRef(rows, [label], true)
+		if (match || !ref || visible.length !== 1 || visible[0].ref !== ref) return
+		match = { target, item: visible[0], ref }
+	}
+	if (!match) return
+	const { target, item, ref } = match
+	const { windows: latest } = yield { type: 'list_windows' }
+	if (
+		!latest ||
+		latest.length !== windows.length ||
+		latest.some(
+			(w, index) =>
+				w.focused !== windows[index].focused ||
+				w.title !== windows[index].title ||
+				!sameWindowIdentity(w, windows[index]),
+		)
+	)
+		return
+	const refreshedTarget = latest[windows.indexOf(target)]
+	const readTarget = read(target)
+	const refreshed = rowsFor(yield readTarget, target)
+	const current = refreshed?.find((row) => row.ref === ref)
+	if (
+		!refreshed ||
+		!current ||
+		controlRef(refreshed, [label], true) !== ref ||
+		current.name !== item.name ||
+		current.role !== item.role ||
+		current.depth !== item.depth ||
+		!sameBox(current.bounds, item.bounds) ||
+		!exposed(current.bounds, refreshedTarget, latest)
+	)
+		return
+	yield { type: 'ui_act', ref, action: 'invoke' }
+	const { windows: after } = yield { type: 'list_windows' }
+	const same = after?.filter((w) => w.id === target.id)
+	if (same?.length === 1 && sameWindowIdentity(same[0], target)) {
+		const updated = rowsFor(yield readTarget, target)
+		const pressed = updated?.find((row) => row.ref === ref)
+		if (
+			updated &&
+			pressed &&
+			controlRef(updated, [label], true, false) === ref &&
+			pressed.role === current.role &&
+			pressed.name === current.name &&
+			pressed.depth === current.depth &&
+			sameBox(pressed.bounds, current.bounds) &&
+			((pressed.checked && !current.checked) || (pressed.selected && !current.selected))
+		)
+			return 'selected'
+	}
+	return 'unverified'
+}
+
 /** The kernel still validates, authorizes and executes each call. */
-function* actions(request: Request): Generator<ActionInput, string, PanelEvidence> {
+function* actions(
+	request: Request,
+	options: PanelActionOptions,
+): Generator<ActionInput, string, PanelEvidence> {
 	const { tr } = request
 	const foreground = 'label' in request
 	const math = foreground ? undefined : request.calculation
@@ -391,11 +502,22 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 		: 'I couldn’t find a single visible match. Which control do you mean?'
 	const { windows } = yield { type: 'list_windows' }
 	if (!windows) return failed
+	const visibleSearch = foreground && options.visiblePress === true
+	const clickUnverified = tr
+		? 'Tıklamanın sonucunu doğrulayamadım.'
+		: 'I couldn’t verify the effect of the click.'
+	function* search(label: string, candidates: readonly WindowEvidence[], exclude?: WindowEvidence) {
+		const result = yield* invokeVisible(label, candidates, exclude)
+		if (result === 'selected') return tr ? 'Öğe seçildi.' : 'Control selected.'
+		return result === 'unverified' ? clickUnverified : unclear
+	}
 	const targets = windows.filter((w) => {
 		if (foreground) return w.focused === true
 		return calculator(request.app) ? calculator(w.app) : normal(w.app) === request.app
 	})
 	const target = targets[0]
+	if (visibleSearch && (!target || (targets.length === 1 && panelApp(target.app))))
+		return yield* search(request.label, windows, target)
 	if (
 		targets.length !== 1 ||
 		!target ||
@@ -419,10 +541,17 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 				: 'I couldn’t verify that the window came to the front.'
 	}
 	if (!math && !button) return tr ? 'Pencere önde.' : 'The window is in front.'
-	const read = { type: 'ui_snapshot', window_id: target.id, full: true } as const
+	const query = visibleSearch ? request.label : undefined
+	const read = {
+		type: 'ui_snapshot',
+		window_id: target.id,
+		full: true,
+		...(query === undefined ? {} : { query }),
+	} as const
 	const trustedTarget = ({ tree }: PanelEvidence) =>
 		tree &&
 		tree.truncated === false &&
+		(query === undefined || tree.query === query) &&
 		tree.windowId === target.id &&
 		tree.app &&
 		normal(tree.app) === normal(target.app)
@@ -430,94 +559,75 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 			: undefined
 	let rows = trustedTarget(yield read)
 	if (!rows) return foreground ? unclear : failed
+	if (visibleSearch && !rows.some((row) => namedControl(row, request.label)))
+		return yield* search(request.label, windows, target)
 	if (button) {
-		let pointer: ActionInput | undefined
 		// A newly enabled Chromium tree can expose the control before AXPress.
 		// Re-read only the same control, before the single invocation.
 		if (foreground) {
-			const role = /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
-			const matching = (items: Rows) =>
-				items.filter((r) => (role.test(r.role) || r.actions?.length) && normal(r.name) === button)
-			const hits = matching(rows)
-			const hit = hits[0]
-			if (
-				hits.length === 1 &&
-				hit?.ref &&
-				/^e[1-9]\d{0,7}$/u.test(hit.ref) &&
-				rows.filter((r) => r.ref === hit.ref).length === 1 &&
-				hit.visible === true &&
-				!hit.disabled &&
-				role.test(hit.role) &&
-				hit.actions?.includes('expand') &&
-				!hit.actions.includes('invoke')
-			) {
+			const initialRef = controlRef(rows, [button], true, false)
+			const hit = rows.find((row) => row.ref === initialRef)
+			const isCold = (row: Rows[number]) =>
+				!row.actions?.includes('invoke') &&
+				(row.actions?.includes('expand') || row.actions?.includes('collapse'))
+			if (initialRef && hit && isCold(hit)) {
 				const unavailable = tr
 					? 'Öğeyi buldum ancak henüz etkinleştiremedim.'
 					: 'I found the control, but it wasn’t ready to activate.'
-				if (hit.bounds && target.bounds && target.pid) {
-					const { frame } = yield { type: 'screenshot', window_id: target.id }
-					const aimed = imageClick(target, frame, hit.bounds)
-					if (!aimed) return unavailable
-					const latest = trustedTarget(yield read)
-					const same = latest?.find((r) => r.ref === hit.ref)
-					if (
-						!latest ||
-						!same ||
-						same.role !== hit.role ||
-						same.name !== hit.name ||
-						controlRef(latest, [button], true, false) !== hit.ref ||
-						!sameBox(hit.bounds, same.bounds)
-					)
-						return unclear
-					rows = latest
-					pointer = aimed
-				}
-				for (let attempt = 0; !pointer && attempt < coldActionDelays.length; attempt++) {
-					const { windows: current } = yield { type: 'list_windows' }
+				for (let attempt = 0; attempt < coldActionDelays.length; attempt++) {
+					const { windows: current } = yield coldWindowCheck
 					const window = current?.find((entry) => entry.id === target.id)
 					if (
+						!window ||
 						!isWindowInFront(current, target) ||
-						window?.title !== target.title ||
-						window?.pid !== target.pid
+						window.title !== target.title ||
+						window.pid !== target.pid ||
+						!sameBox(target.bounds, window.bounds)
 					)
 						return unclear
 					const refreshed = trustedTarget(yield read)
-					if (!refreshed) return unclear
-					const matches = matching(refreshed)
-					const next = matches[0]
+					if (!refreshed || controlRef(refreshed, [button], true, false) !== initialRef)
+						return unclear
+					const next = refreshed.find((row) => row.ref === initialRef)
 					if (
-						matches.length !== 1 ||
-						next?.ref !== hit.ref ||
+						!next ||
 						next.name !== hit.name ||
 						next.role !== hit.role ||
-						next.visible !== true ||
-						next.disabled ||
-						refreshed.filter((r) => r.ref === hit.ref).length !== 1
+						next.depth !== hit.depth ||
+						!sameBox(hit.bounds, next.bounds)
 					)
 						return unclear
 					rows = refreshed
 					if (next.actions?.includes('invoke')) break
-					if (!next.actions?.includes('expand') || attempt === coldActionDelays.length - 1)
-						return unavailable
+					if (!isCold(next) || attempt === coldActionDelays.length - 1) return unavailable
 				}
 			}
 		}
 
-		const ref = controlRef(rows, [button], foreground, !pointer)
+		const ref = controlRef(rows, [button], foreground)
 		if (!ref) return foreground ? unclear : failed
-		yield pointer ?? { type: 'ui_act', ref, action: 'invoke' }
+		yield { type: 'ui_act', ref, action: 'invoke' }
 		// A browser can expose a pressed button as a checkbox. Verify the
 		// same scoped control after delivery, without ever pressing twice.
 		if (foreground) {
 			const prior = rows.find((item) => item.ref === ref)
 			const { windows: after } = yield { type: 'list_windows' }
-			if (prior && isWindowInFront(after, target)) {
+			const currentWindow = after?.find((window) => window.id === target.id)
+			if (
+				prior &&
+				isWindowInFront(after, target) &&
+				(!visibleSearch || (currentWindow && sameWindowIdentity(currentWindow, target)))
+			) {
 				const updated = trustedTarget(yield read)
 				const current = updated?.find((item) => item.ref === ref)
 				if (
 					updated &&
 					current &&
 					current.role === prior.role &&
+					(!visibleSearch ||
+						(current.name === prior.name &&
+							current.depth === prior.depth &&
+							sameBox(current.bounds, prior.bounds))) &&
 					controlRef(updated, [button], true, false) === ref &&
 					((current.checked && !prior.checked) || (current.selected && !prior.selected))
 				)
@@ -525,10 +635,7 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 			}
 		}
 		// This receipt confirms that the tool returned, but does not carry the control's delivery verdict.
-		if (foreground)
-			return tr
-				? 'Tıklamanın sonucunu doğrulayamadım.'
-				: 'I couldn’t verify the effect of the click.'
+		if (foreground) return clickUnverified
 		return tr ? 'Düğmenin basıldığını doğrulayamadım.' : 'I couldn’t verify the button press.'
 	}
 	if (!math) return failed
@@ -546,10 +653,14 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 	return tr ? `Sonuç ${value}.` : `The result is ${value}.`
 }
 
-export function createPanelActions(text: string, evidence: PanelEvidence): LLMProvider | undefined {
+export function createPanelActions(
+	text: string,
+	evidence: PanelEvidence,
+	options: PanelActionOptions = {},
+): LLMProvider | undefined {
 	const request = parse(text)
 	if (!request) return
-	const steps = actions(request)
+	const steps = actions(request, options)
 	const stopped = request.tr ? 'İşlem durdu.' : 'The action stopped.'
 	let pending: string | undefined
 	let done: string | undefined
@@ -559,7 +670,6 @@ export function createPanelActions(text: string, evidence: PanelEvidence): LLMPr
 		name: 'Computer Use',
 		async *chatStream({ messages, signal, tools, toolChoice }) {
 			const observed: PanelEvidence = {
-				frame: pending && evidence.frame?.callId === pending ? evidence.frame : undefined,
 				windows: pending && evidence.windowsCallId === pending ? evidence.windows : undefined,
 				tree: pending && evidence.tree?.callId === pending ? evidence.tree : undefined,
 			}
@@ -599,11 +709,14 @@ export function createPanelActions(text: string, evidence: PanelEvidence): LLMPr
 					(typeof toolChoice !== 'object' || toolChoice.function.name === 'computer_use') &&
 					(!tools || tools.some((tool) => tool.function.name === 'computer_use'))
 				) {
-					// Only an incomplete pre-invocation snapshot asks to recheck focus.
-					const retryDelay = coldActionDelays[coldRetry]
-					if (observed.tree && step.value.type === 'list_windows' && retryDelay !== undefined) {
-						coldRetry++
-						await delay(retryDelay, undefined, { signal })
+					if (step.value === coldWindowCheck) {
+						try {
+							await delay(coldActionDelays[coldRetry++], undefined, { signal })
+							signal?.throwIfAborted()
+						} catch (error) {
+							done = stopped
+							throw error
+						}
 					}
 					const call = {
 						index: 0,

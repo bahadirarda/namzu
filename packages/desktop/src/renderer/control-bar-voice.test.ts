@@ -3,7 +3,7 @@ import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
-import { ControlBarVoiceController } from './control-bar-voice.js'
+import { ControlBarVoiceController, screenCaptureSize } from './control-bar-voice.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import type { CaptureEnvironment, CaptureNode, CaptureTrack } from './voice-capture.js'
 
@@ -64,7 +64,17 @@ function setup(continuous = false) {
 	const voice = new ControlBarVoiceController(api, callbacks, () => environment)
 	const disconnect = voice.connect()
 	const chunk = () => worklet.port.onmessage?.({ data: new Float32Array(2_000) })
-	return { voice, disconnect, track, stream, chunk, api, callbacks, unsubscribe, environment }
+	return {
+		voice,
+		disconnect,
+		track,
+		stream,
+		chunk,
+		api,
+		callbacks,
+		unsubscribe,
+		environment,
+	}
 }
 
 describe('control bar microphone button', () => {
@@ -297,7 +307,11 @@ describe('automatic display sharing', () => {
 		await Promise.resolve()
 		expect(getDisplayMedia).toHaveBeenCalledExactlyOnceWith({
 			audio: false,
-			video: { width: { ideal: 1024, max: 1440 }, frameRate: { ideal: 3, max: 5 } },
+			video: {
+				width: { ideal: 2720 },
+				height: { ideal: 2720 },
+				frameRate: { ideal: 3, max: 5 },
+			},
 		})
 		expect(peer).not.toHaveBeenCalled()
 		selected.resolve(stream)
@@ -394,7 +408,9 @@ describe('automatic display sharing', () => {
 	it('offers screen access setup before requesting media when the app is blocked', async () => {
 		const { getDisplayMedia } = displayCapture()
 		const { voice, callbacks, api } = setup(true)
-		api.screenVoicePrepare.mockRejectedValueOnce({ message: messages.screenAccess })
+		api.screenVoicePrepare.mockRejectedValueOnce({
+			message: messages.screenAccess,
+		})
 		await voice.toggle(true, 'auto', true)
 		expect(getDisplayMedia).not.toHaveBeenCalled()
 		expect(api.screenVoiceStart).not.toHaveBeenCalled()
@@ -409,6 +425,32 @@ describe('automatic display sharing', () => {
 		await voice.toggle(true, 'auto', true)
 		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.screenUnavailable, false)
 		expect(api.screenVoiceStart).not.toHaveBeenCalled()
+	})
+
+	it('stops the display immediately if cancelled while sizing a Retina source', async () => {
+		const { track } = displayCapture()
+		const sizing = deferred<void>()
+		const applying = deferred<void>()
+		const applyConstraints = vi.fn((_: MediaTrackConstraints) => {
+			applying.resolve()
+			return sizing.promise
+		})
+		Object.assign(track, { getSettings: () => ({ width: 5440, height: 1532 }), applyConstraints })
+		const peer = vi.spyOn(PlanVoicePeer.prototype, 'start')
+		const { voice, disconnect } = setup(true)
+		const starting = voice.toggle(true, 'auto', true)
+		await applying.promise
+		expect(applyConstraints).toHaveBeenCalledExactlyOnceWith({
+			width: { ideal: 2720 },
+			height: { ideal: 766 },
+			frameRate: { ideal: 3, max: 5 },
+		})
+		disconnect()
+		expect(track.stop).toHaveBeenCalledOnce()
+		sizing.resolve()
+		await starting
+		expect(peer).not.toHaveBeenCalled()
+		expect(track.stop).toHaveBeenCalledOnce()
 	})
 
 	it('stops a display capture that arrives after cancellation', async () => {
@@ -459,5 +501,23 @@ describe('automatic display sharing', () => {
 			false,
 		)
 		expect(callbacks.onTranscript).not.toHaveBeenCalled()
+	})
+})
+
+describe('screen capture dimensions', () => {
+	it('bounds landscape, ultrawide and portrait sources without changing their aspect ratio', () => {
+		for (const [width, height] of [
+			[5120, 2880],
+			[5120, 1440],
+			[1440, 2560],
+			[800, 600],
+		]) {
+			const size = screenCaptureSize(width, height)
+			if (!size) throw new Error('Expected valid capture dimensions')
+			expect(Math.max(size.width, size.height)).toBeLessThanOrEqual(2720)
+			expect(size.width * size.height).toBeLessThanOrEqual(2_500_000)
+			expect(size.width / size.height).toBeCloseTo(width / height, 2)
+		}
+		expect(screenCaptureSize(0, 100)).toBeUndefined()
 	})
 })

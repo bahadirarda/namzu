@@ -728,7 +728,8 @@ export class ControlBar {
 			)
 				return
 			this.pointer.show(event.point)
-			p.anchor = { point: event.point, at: Date.now() }
+			// A preview is not a delivery receipt. Do not attach a reply to it.
+			p.anchor = event.point.kind === 'move' ? undefined : { point: event.point, at: Date.now() }
 			return
 		}
 		if (event.kind === 'permission' && event.request.sessionId === p.session.id)
@@ -752,8 +753,10 @@ export class ControlBar {
 			}
 			if (prior.projectId === projectId && prior.source === source && prior.owner === owner) {
 				prior.visible = !prior.visible
-				if (prior.visible && prior.ready) prior.window.show()
-				else {
+				if (prior.visible && prior.ready) {
+					if (process.platform === 'darwin') prior.window.showInactive()
+					else prior.window.show()
+				} else {
 					this.interruptVoice()
 					prior.window.hide()
 				}
@@ -763,6 +766,9 @@ export class ControlBar {
 		}
 		const partition = session.fromPartition('computer-control')
 		const win = new BrowserWindow({
+			// A nonactivating Mac panel can take keyboard focus for its text field
+			// without bringing the main Namzu window over the user's target.
+			...(process.platform === 'darwin' ? { type: 'panel' as const, acceptFirstMouse: true } : {}),
 			show: false,
 			frame: false,
 			transparent: true,
@@ -942,7 +948,10 @@ export class ControlBar {
 			await win.loadURL(this.url)
 			if (this.panel !== panel) return
 			panel.ready = true
-			if (panel.visible) win.show()
+			if (panel.visible) {
+				if (process.platform === 'darwin') win.showInactive()
+				else win.show()
+			}
 		} catch {
 			if (this.panel !== panel) return
 			this.close()

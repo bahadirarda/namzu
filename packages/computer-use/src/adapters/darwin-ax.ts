@@ -74,7 +74,7 @@ export interface MacPointer {
 	readonly y: number
 }
 
-/** Report only the location already sent. Never await the overlay or fail a step on its errors. */
+/** A move previews a target. Press feedback is reserved for actual delivery. */
 export function reportPointer(
 	listener: ((point: MacPointer) => void) | undefined,
 	kind: MacPointer['kind'],
@@ -85,7 +85,7 @@ export function reportPointer(
 	try {
 		void Promise.resolve(listener({ kind, x, y })).catch(() => undefined)
 	} catch {
-		// The input is already delivered even if the display cannot show it.
+		// A display failure must never change an input's outcome.
 	}
 }
 
@@ -126,6 +126,10 @@ function windowInfo(w: A11yWindow): WindowInfo {
 
 function failure(code: UiActFailureCode, detail: string): UiActResult {
 	return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', code, detail }
+}
+
+function contains(b: Rect, x: number, y: number): boolean {
+	return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
 }
 
 function statesOf(node: MacNode): string[] {
@@ -300,6 +304,92 @@ export class MacAxSurface {
 		return { x: (b.x + x * ratioX) / scale, y: (b.y + y * ratioY) / scale }
 	}
 
+	/**
+	 * A single left click in older helpers posts a system-wide mouse move.
+	 * Resolve the requested pixel to one pressable control in the same window
+	 * instead. Never fall through to a global click or retry a press.
+	 */
+	private async virtualPress(
+		frame: CaptureFrame,
+		x: number,
+		y: number,
+	): Promise<WindowInputResult> {
+		const target = frame.window
+		const refuse = (detail: string): WindowInputResult => ({
+			delivery: 'not_delivered',
+			retrySafety: 'safe',
+			detail,
+		})
+		const changed = 'The target changed or is covered. Check the foreground window again.'
+		if (
+			!target.focused ||
+			target.minimized ||
+			!target.pid ||
+			!contains({ x: 0, y: 0, width: frame.width, height: frame.height }, x, y)
+		)
+			return refuse(changed)
+		const signal = currentCallSignal()
+		const tree = await this.host.readTree(
+			{
+				windowId: target.id,
+				maxNodes: READ_MAX_NODES,
+				maxDepth: READ_MAX_DEPTH,
+				allowChromium: true,
+			},
+			signal,
+		)
+		if (
+			tree.truncated ||
+			tree.pid !== target.pid ||
+			tree.title !== target.title ||
+			tree.windowId !== target.id ||
+			tree.app !== target.app
+		)
+			return refuse(changed)
+		const b = target.bounds
+		const px = b.x + (x * b.width) / frame.width
+		const py = b.y + (y * b.height) / frame.height
+		const matches = tree.nodes.filter(
+			(n) =>
+				!n.offscreen &&
+				contains(n.bounds, px, py) &&
+				(n.actions.includes('invoke') ||
+					/^AX(Button|Link|CheckBox|RadioButton|Tab|MenuItem|PopUpButton)$/u.test(n.role)),
+		)
+		const hit = matches[0]
+		if (
+			matches.length !== 1 ||
+			!hit?.enabled ||
+			!hit.fingerprint.runtimeId ||
+			!hit.actions.includes('invoke')
+		)
+			return refuse('No unique pressable control at this point. The virtual pointer did not click.')
+		const windows = await this.host.listWindows({ includeOwned: true })
+		const top = windows
+			.filter((w) => !w.minimized && contains(w.bounds, px, py))
+			.sort((a, b) => a.z - b.z)[0]
+		if (
+			!top?.focused ||
+			String(cgWindowId(top.windowId)) !== target.id ||
+			top.processId !== target.pid ||
+			top.title !== target.title ||
+			top.bounds.x !== b.x ||
+			top.bounds.y !== b.y ||
+			top.bounds.width !== b.width ||
+			top.bounds.height !== b.height ||
+			this.frames.get(target.id)?.captureId !== frame.captureId
+		)
+			return refuse(changed)
+		signal?.throwIfAborted()
+		const result = await this.uiAct(this.remember(target.id, hit, false), 'invoke')
+		return {
+			delivery: result.delivery ?? 'delivered_unverified',
+			retrySafety: result.retrySafety ?? 'unsafe',
+			...(result.detail ? { detail: result.detail } : {}),
+			...(result.readBack ? { readBack: result.readBack } : {}),
+		}
+	}
+
 	private async clickWindow(
 		request: Parameters<MacA11yHost['click']>[0],
 	): Promise<WindowInputResult | undefined> {
@@ -375,6 +465,16 @@ export class MacAxSurface {
 		})
 		switch (action.type) {
 			case 'mouse_click': {
+				if (this.options.verifyPointerOwner) {
+					if (action.button === 'middle' || ![1, 2, 3].includes(action.count ?? 1))
+						return {
+							delivery: 'not_delivered',
+							retrySafety: 'safe',
+							detail: 'Unsupported virtual click.',
+						}
+					if (action.button !== 'right' && (action.count ?? 1) === 1)
+						return this.virtualPress(frame, action.at.x, action.at.y)
+				}
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
 				const refused = await this.clickWindow({
 					windowId,
@@ -613,7 +713,20 @@ export class MacAxSurface {
 		return walk(root)
 	}
 
+	invokeVisible(ref: string): Promise<UiActResult> {
+		return this.actOnControl(ref, 'invoke', undefined, true)
+	}
+
 	async uiAct(ref: string, action: UiElementAction, value?: string): Promise<UiActResult> {
+		return this.actOnControl(ref, action, value, false)
+	}
+
+	private async actOnControl(
+		ref: string,
+		action: UiElementAction,
+		value: string | undefined,
+		visibleOnly: boolean,
+	): Promise<UiActResult> {
 		const entry = this.refs.get(ref)
 		if (!entry)
 			return failure(
@@ -625,6 +738,17 @@ export class MacAxSurface {
 				'STALE_REF',
 				`${ref} names a region, not a control. Open it with ui_snapshot root.`,
 			)
+		if (
+			visibleOnly &&
+			(!this.options.verifyPointerOwner ||
+				action !== 'invoke' ||
+				!entry.node.enabled ||
+				entry.node.offscreen ||
+				!entry.node.fingerprint.runtimeId ||
+				!entry.node.actions.includes('invoke'))
+		) {
+			return failure('STALE_REF', 'A visible press needs an enabled, identifiable control.')
+		}
 		const mapped: Record<UiElementAction, MacControlAction> = {
 			invoke: 'invoke',
 			focus: 'focus',
@@ -644,14 +768,58 @@ export class MacAxSurface {
 		if (held) return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: held }
 		this.marks.set(entry.windowId, await this.host.seq(entry.windowId).catch(() => 0))
 		const onPointer = this.options.verifyPointerOwner ? this.options.onPointer : undefined
+		let expectedPoint: { x: number; y: number } | undefined
 		try {
-			const result = await this.host.act({
-				windowId: entry.windowId,
-				fingerprint: entry.node.fingerprint,
-				action: mapped[action],
-				...(value !== undefined ? { value } : {}),
-				...(onPointer ? { reportControlPoint: true } : {}),
-			})
+			const signal = currentCallSignal()
+			if (
+				this.options.verifyPointerOwner &&
+				['invoke', 'toggle', 'select', 'expand', 'collapse'].includes(action)
+			) {
+				const win = await this.windowById(entry.windowId)
+				const rect = entry.node.bounds
+				const x = rect.x + rect.width / 2
+				const y = rect.y + rect.height / 2
+				const scale = onPointer || visibleOnly ? await this.scaleOf() : 1
+				if (visibleOnly) {
+					if (
+						win.minimized ||
+						!win.pid ||
+						this.apps.get(win.id) !== win.app ||
+						!(rect.width > 0 && rect.height > 0 && contains(win.bounds, x, y)) ||
+						!Number.isFinite(scale) ||
+						scale <= 0
+					)
+						return failure('STALE_REF', 'The control is outside its visible window.')
+					expectedPoint = { x: x / scale, y: y / scale }
+				} else if (
+					!win.focused ||
+					win.minimized ||
+					!(await this.host.focus(entry.windowId, signal, true)).ok
+				)
+					return failure('STALE_REF', 'The control is no longer in the focused window.')
+				if (
+					onPointer &&
+					entry.node.enabled &&
+					!entry.node.offscreen &&
+					rect.width > 0 &&
+					rect.height > 0 &&
+					contains(win.bounds, x, y) &&
+					scale > 0
+				)
+					reportPointer(onPointer, 'move', { x: x / scale, y: y / scale })
+			}
+			signal?.throwIfAborted()
+			const result = await this.host.act(
+				{
+					windowId: entry.windowId,
+					fingerprint: entry.node.fingerprint,
+					action: mapped[action],
+					...(expectedPoint ? { expectedPoint } : {}),
+					...(value !== undefined ? { value } : {}),
+					...(onPointer ? { reportControlPoint: true } : {}),
+				},
+				signal,
+			)
 			if (!result.done)
 				return {
 					ok: false,

@@ -161,7 +161,7 @@ export function keepFrames(
 export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
 export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
 
-/** A delivered action, in global desktop points. Never infer it from a thumbnail. */
+/** A virtual move previews a target. A click or control reports delivery in global desktop points. */
 export const COMPUTER_POINTER_NOTIFICATION = 'namzu/session/computer-pointer'
 const POINTER_KINDS = ['move', 'click', 'drag', 'scroll', 'control'] as const
 export interface ComputerPointer {

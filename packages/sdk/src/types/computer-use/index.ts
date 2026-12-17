@@ -678,6 +678,15 @@ export interface ComputerUseHost {
 	): Promise<UiActResult>
 
 	/**
+	 * Invoke a visible control without changing window focus. Immediately before dispatch,
+	 * the host must freshly hit-test the control's position and verify the exact referenced
+	 * control and its window. If it cannot establish that match it must refuse the action.
+	 *
+	 * @experimental
+	 */
+	invokeVisible?(ref: string, signal?: AbortSignal): Promise<UiActResult>
+
+	/**
 	 * Wait until the window the last action went to has stopped changing,
 	 * instead of the tool sleeping a fixed {@link ComputerUseSettleRequest.budgetMs}
 	 * before it takes the screenshot it returns. A host that is told by the

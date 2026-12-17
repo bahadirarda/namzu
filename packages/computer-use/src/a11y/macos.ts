@@ -268,16 +268,19 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly action: MacControlAction
 			readonly value?: string
 			readonly reportControlPoint?: boolean
+			/** Requires the exact live AX hit. Older helpers must refuse this command. */
+			readonly expectedPoint?: { readonly x: number; readonly y: number }
 		},
 		signal?: AbortSignal,
 	): Promise<MacActResult> {
 		const hwnd = cgWindowId(request.windowId)
 		const reply = await this.request(
-			'act',
+			request.expectedPoint ? 'invoke_visible' : 'act',
 			{
 				hwnd,
 				fingerprint: request.fingerprint,
 				action: request.action,
+				...(request.expectedPoint ? { expectedPoint: request.expectedPoint } : {}),
 				...(request.value !== undefined ? { value: request.value } : {}),
 				...(request.reportControlPoint ? { reportControlPoint: true } : {}),
 			},

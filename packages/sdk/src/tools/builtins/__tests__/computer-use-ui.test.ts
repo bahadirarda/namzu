@@ -180,6 +180,75 @@ async function run(
 	return tool.execute(tool.inputSchema.parse(input), context())
 }
 
+describe('visible control presses', () => {
+	const invoke = { type: 'ui_act', ref: 'e2', action: 'invoke' }
+
+	async function fixture(focused: boolean, allowVisibleControlPress = true) {
+		const { host, acts } = makeUiHost()
+		const target = vi.fn(async (): Promise<UiActResult> => ({ ok: true }))
+		host.invokeVisible = target
+		const window: WindowInfo = {
+			id: '0x261206',
+			pid: 42,
+			app: 'ApplicationFrameHost',
+			title: 'Hesap Makinesi',
+			focused,
+			minimized: false,
+			bounds: { x: 0, y: 0, width: 500, height: 600 },
+		}
+		const listed = vi.fn(async () => [window])
+		host.listWindows = listed
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			allowVisibleControlPress,
+			screenshotAfterActions: false,
+		})
+		await run(tool, { type: 'list_windows' })
+		await run(tool, { type: 'ui_snapshot', window_id: window.id })
+		return { tool, acts, target, listed, window }
+	}
+
+	it('uses the guarded host method once even when the host refuses the press', async () => {
+		const { tool, acts, target } = await fixture(false)
+		target.mockResolvedValueOnce({ ok: false, detail: 'control is covered' })
+		const result = await run(tool, invoke)
+		expect(result.error).toContain('control is covered')
+		expect(target).toHaveBeenCalledExactlyOnceWith('h1:Beş', expect.any(AbortSignal))
+		expect(acts).toEqual([])
+	})
+
+	it('requires focus to be retained after it was observed', async () => {
+		const { tool, acts, target, listed, window } = await fixture(true)
+		expect((await run(tool, invoke)).success).toBe(true)
+		listed.mockResolvedValue([{ ...window, focused: false }])
+		expect((await run(tool, invoke)).error).toContain('unfocused')
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([{ ref: 'h1:Beş', action: 'invoke' }])
+	})
+
+	it('keeps ineligible actions and single-step batches behind the focus check', async () => {
+		const { tool, acts, target } = await fixture(false)
+		for (const input of [
+			{ ...invoke, ref: 'e1' },
+			{ ...invoke, ref: 'e3' },
+			{ ...invoke, action: 'toggle' },
+			{ ...invoke, value: 'hello' },
+			{ type: 'batch', actions: [invoke] },
+		]) {
+			expect((await run(tool, input)).error).toContain('unfocused')
+		}
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it('requires the explicit opt-in', async () => {
+		const { tool, acts, target } = await fixture(false, false)
+		expect((await run(tool, invoke)).error).toContain('unfocused')
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+})
+
 it('pairs explicit reads with the originating call, exposing scoped refs and omitting protected subtrees', async () => {
 	const { host, actions } = makeUiHost({
 		snapshot: () => ({
@@ -242,6 +311,35 @@ it('pairs explicit reads with the originating call, exposing scoped refs and omi
 	expect(onWindowList).toHaveBeenCalledTimes(1)
 	expect(onControlTree).toHaveBeenCalledTimes(1)
 	expect(actions).toEqual([])
+})
+
+it('reports query completeness only for an untruncated text search without other filters', async () => {
+	const onControlTree = vi.fn()
+	const { host } = makeUiHost({
+		snapshot: (generation) => ({
+			windowId: '42',
+			app: 'Editor',
+			truncated: generation === 2,
+			root: { ref: '', role: 'Window', name: 'Editor' },
+		}),
+	})
+	const tool = createComputerUseTool(host, { onControlTree })
+	for (const extra of [{}, {}, { role: 'Button' }]) {
+		await tool.execute(
+			tool.inputSchema.parse({
+				type: 'ui_snapshot',
+				window_id: '42',
+				query: 'New conversation',
+				...extra,
+			}),
+			{ ...context(), toolUseId: 'query' },
+		)
+	}
+	expect(onControlTree.mock.calls.map(([tree]) => [tree.query, tree.truncated])).toEqual([
+		['New conversation', false],
+		['New conversation', true],
+		[undefined, true],
+	])
 })
 
 it('distinguishes closed menu subtrees from missing window controls', async () => {

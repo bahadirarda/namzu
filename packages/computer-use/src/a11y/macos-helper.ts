@@ -264,6 +264,20 @@ async function buildMacHelper(
 ): Promise<MacHelperPaths> {
 	const state = readState(paths.state)
 	const haveApp = existsSync(paths.executable) && state?.hash === paths.hash
+	// A manually provisioned signed build has no Namzu-managed signing key.
+	// Never silently replace it with an unrelated identity or an ad hoc build.
+	if (
+		!haveApp &&
+		state?.signing === 'identity' &&
+		!state.identity &&
+		/^[0-9a-f]{16}$/u.test(state.hash) &&
+		existsSync(paths.executable)
+	) {
+		options.onNotice?.(
+			'Keeping the externally signed Namzu Computer Use app. Rebuild it with the same signing identity to enable new controls.',
+		)
+		return macHelperPaths(options.env, state.hash)
+	}
 	// Built ad hoc earlier: the identity is tried again once a day, and the app is replaced only if it signs with it.
 	const retrying = haveApp
 	const giveUp = (error: A11yError): MacHelperPaths => {

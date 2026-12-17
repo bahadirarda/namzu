@@ -254,6 +254,7 @@ const WINDOWS = [
 function setup(handlers: Record<string, Handler>, verifyPointerOwner = false) {
 	const helper = new ScriptedHelper({
 		windows: () => ({ windows: WINDOWS }),
+		focus: () => ({ focusedId: 501 }),
 		seq: () => ({ seq: 4 }),
 		...handlers,
 	})
@@ -499,6 +500,56 @@ describe('the adapter views of a tree', () => {
 })
 
 describe('acting on controls', () => {
+	it.each([true, false])(
+		'requires native hit testing for an exposed control without focus (supported %s)',
+		async (supported) => {
+			const { surface, helper, onPointer } = setup(
+				{
+					windows: () => ({ windows: [{ ...WINDOWS[0], focused: false }] }),
+					snapshot: () =>
+						simpleTree({
+							nodes: [
+								node(0, -1, 'AXWindow', 'Untitled'),
+								node(1, 0, 'AXButton', 'Example', {
+									rect: [300, 200, 100, 40],
+									actions: ['invoke'],
+								}),
+							],
+						}),
+					...(supported
+						? {
+								invoke_visible: () => ({ done: true, controlPoint: { hwnd: 501, x: 175, y: 110 } }),
+							}
+						: {}),
+				},
+				true,
+			)
+			const snap = await surface.uiSnapshot('501')
+			const result = await surface.invokeVisible(snap.root.children?.[0]?.ref ?? '')
+			expect(result.ok).toBe(supported)
+			expect(helper.asked.filter((r) => r.cmd === 'invoke_visible')).toEqual([
+				expect.objectContaining({
+					action: 'invoke',
+					hwnd: 501,
+					expectedPoint: { x: 175, y: 110 },
+				}),
+			])
+			expect(
+				helper.asked.some((r) =>
+					['act', 'focus', 'click', 'click_foreground_window'].includes(String(r.cmd)),
+				),
+			).toBe(false)
+			expect(onPointer).toHaveBeenCalledTimes(supported ? 2 : 1)
+		},
+	)
+	it('cannot opt an ordinary background host into virtual presses through a ref', async () => {
+		const { surface, helper } = setup({ snapshot: () => simpleTree() })
+		const snap = await surface.uiSnapshot('501')
+		expect(await surface.invokeVisible(snap.root.children?.[0]?.ref ?? '')).toMatchObject({
+			ok: false,
+		})
+		expect(helper.asked.some((r) => r.cmd === 'invoke_visible')).toBe(false)
+	})
 	it('reports the live foreground AX target in global points, even when it moved since the snapshot', async () => {
 		const { surface, helper, onPointer } = setup(
 			{
@@ -873,7 +924,7 @@ describe('input to a captured window', () => {
 	})
 
 	it.each(['pointer_target_obscured', 'pointer_target_unverified', 'unknown_command'])(
-		'blocks pointer delivery and its pointer signal after %s',
+		'blocks secondary pointer delivery and its pointer signal after %s',
 		async (code) => {
 			const { surface, helper, shot, onPointer } = await captured(
 				code === 'unknown_command'
@@ -890,12 +941,81 @@ describe('input to a captured window', () => {
 			const click = await surface.executeWindow(shot.captureId, {
 				type: 'mouse_click',
 				at: { x: 40, y: 60 },
-				button: 'left',
+				button: 'right',
 			})
 			expect(click).toMatchObject({ delivery: 'not_delivered', retrySafety: 'safe' })
 			expect(helper.asked.filter((r) => r.cmd === 'click_foreground_window')).toHaveLength(1)
 			expect(helper.asked.some((r) => r.cmd === 'click')).toBe(false)
 			expect(onPointer).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each([
+		'ready',
+		'covered',
+		'focus',
+		'wrong process',
+		'truncated',
+		'ambiguous',
+		'blank',
+		'refused',
+	] as const)(
+		'uses only a virtual control press at the requested foreground pixel (%s)',
+		async (scenario) => {
+			const control = (index: number) =>
+				node(index, 0, 'AXButton', 'OK', {
+					rect: [260, 180, 80, 40],
+					actions: ['invoke'],
+				})
+			const { surface, helper, shot, onPointer } = await captured(
+				{
+					windows: () => ({
+						windows:
+							scenario === 'covered'
+								? [
+										{ ...WINDOWS[1], x: 0, y: 0, z: 0 },
+										{ ...WINDOWS[0], z: 1 },
+									]
+								: WINDOWS,
+					}),
+					focus: () => ({ focusedId: scenario === 'focus' ? null : 501 }),
+					snapshot: () =>
+						simpleTree({
+							pid: scenario === 'wrong process' ? 42 : 7,
+							truncated: scenario === 'truncated',
+							nodes: [
+								node(0, -1, 'AXWindow', 'Untitled'),
+								...(scenario === 'blank' ? [] : [control(1)]),
+								...(scenario === 'ambiguous' ? [control(2)] : []),
+							],
+						}),
+					act: () => ({
+						done: scenario !== 'refused',
+						controlPoint: { hwnd: 501, x: 150, y: 100 },
+					}),
+				},
+				true,
+			)
+			const result = await surface.executeWindow(shot.captureId, {
+				type: 'mouse_click',
+				at: { x: 200, y: 100 },
+				button: 'left',
+			})
+			expect(
+				helper.asked.some((r) => r.cmd === 'click' || r.cmd === 'click_foreground_window'),
+			).toBe(false)
+			const attempted = scenario === 'ready' || scenario === 'refused'
+			expect(helper.asked.filter((r) => r.cmd === 'act')).toHaveLength(attempted ? 1 : 0)
+			expect(result?.delivery).toBe(scenario === 'ready' ? 'delivered_unverified' : 'not_delivered')
+			if (attempted) {
+				expect(helper.asked).toContainEqual(
+					expect.objectContaining({ cmd: 'focus', hwnd: 501, verifyOnly: true }),
+				)
+				expect(onPointer).toHaveBeenNthCalledWith(1, { kind: 'move', x: 150, y: 100 })
+			}
+			if (scenario === 'ready')
+				expect(onPointer).toHaveBeenNthCalledWith(2, { kind: 'control', x: 150, y: 100 })
+			expect(onPointer).toHaveBeenCalledTimes(scenario === 'ready' ? 2 : attempted ? 1 : 0)
 		},
 	)
 
@@ -1062,6 +1182,12 @@ describe('the helper build', () => {
 		expect(run).not.toHaveBeenCalled()
 		expect(readFileSync(paths.executable, 'utf8')).toBe('existing signed program')
 		expect(existsSync(join(paths.bundle, 'Contents', 'Resources'))).toBe(false)
+		writeFileSync(sourcePath, 'changed')
+		const notice = vi.fn()
+		expect(await ensureMacHelper({ env, sourcePath, run, onNotice: notice })).toEqual(paths)
+		expect(notice).toHaveBeenCalledWith(expect.stringContaining('externally signed'))
+		expect(run).not.toHaveBeenCalled()
+		expect(readFileSync(paths.executable, 'utf8')).toBe('existing signed program')
 	})
 
 	it('ships Swift source that names every command the host sends', () => {
@@ -1076,6 +1202,7 @@ describe('the helper build', () => {
 			'identity',
 			'resolve',
 			'act',
+			'invoke_visible',
 			'focus',
 			'scroll',
 			'click',

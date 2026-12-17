@@ -23,11 +23,15 @@ With Full access on, a validated spoken task can start without the extra Run car
 
 On macOS, the panel matches short and localized names, initials followed by a product name, and words split during dictation. It also checks your Applications folder. If several apps match, use a word that distinguishes them. Requests to open a visible result or tab go to the screen tools. Diagnostic logs now distinguish interrupted connections and rejected command sequences without recording speech or screen contents.
 
-The control bar keeps the active task on one line. A pointer overlay shows where a click landed and lets you click through it. A short request to press a named control stays in the foreground window. The panel checks the result before reporting a selection and stops if the shared display changes while a single-label voice task is awaiting review.
+The control bar keeps the active task on one line. The virtual pointer previews a target and shows feedback after delivery. Its overlay lets you click through it. The panel checks the result before reporting a selection and stops if the shared display changes while a single-label voice task is awaiting review.
 
 The visual operator uses compact window images by default. `inspect` takes a fresh detailed image with its own pixel coordinates, while `controls` requests an accessibility snapshot. New line commands support pointer gestures and scrolling. A complete click or drag goes through review as one action. Signed movement needs a known desktop scale and a verified origin. The host reports available capture times and held modifiers separately from local step times.
 
-The macOS helper is now named Namzu Computer Use. macOS may require granting Accessibility and Screen Recording again. A verified single left click in foreground mode can move the system pointer. The helper checks the target and physical input again before pressing. Background delivery is unchanged.
+The macOS helper is now named Namzu Computer Use. macOS may require granting Accessibility and Screen Recording again. The panel uses a verified accessibility press for a single left click without moving your system pointer. Unsupported controls stop the action. A separately signed helper without a managed signing key stays installed until you update it with the same identity.
+
+On Mac, the panel checks a named control in the focused window first. When needed it can search up to three other exposed windows for a unique label. Hosts that opt into visible control presses must verify the exact hit before activating the control without raising the window. Covered controls, typing and batches do not qualify. Update Namzu Computer Use to use this feature.
+
+Subscription screen sharing requests more detail for small labels, preserves the screen’s aspect ratio and prioritizes resolution when the encoder supports it. Spoken tasks can use the existing 4,096-character message budget. Replies stay short. A general desktop question asks for one current view instead of capturing every open window.
 
 The compact operator now lists supported mouse buttons, single-step keys and bounded waits for the selected window backend. Absolute deadlines account for time spent in review. Repeated or older capture timestamps cannot authorize the next buffered edit. The desktop drawing overlay accepts twelve named colors and a standalone `annotations.clear` command.
 

@@ -237,6 +237,7 @@ export class DarwinAdapter implements Adapter {
 		ax?: MacAxSurface,
 		note?: string,
 		private readonly onPointer?: (point: MacPointer) => void,
+		private readonly verifyPointerOwner = false,
 	) {
 		this.hasCliclick = probeResult.hasCliclick
 		this.ax = ax
@@ -337,7 +338,13 @@ export class DarwinAdapter implements Adapter {
 				note = `the macOS accessibility helper is not in use: ${prepared.reason}`
 			}
 		}
-		const adapter = new DarwinAdapter(probeResult, surface, note, options.onPointer)
+		const adapter = new DarwinAdapter(
+			probeResult,
+			surface,
+			note,
+			options.onPointer,
+			options.verifyPointerOwner,
+		)
 		if (surface && !options.scale) surface.bindScale(() => adapter.scale())
 		return adapter
 	}
@@ -390,6 +397,10 @@ export class DarwinAdapter implements Adapter {
 
 	async uiAct(ref: string, action: UiElementAction, value?: string): Promise<UiActResult> {
 		return this.requireAx().uiAct(ref, action, value)
+	}
+
+	async invokeVisible(ref: string): Promise<UiActResult> {
+		return this.requireAx().invokeVisible(ref)
 	}
 
 	/** Picks a file in the open or save panel in front, through its accessibility tree. macOS only. */
@@ -446,6 +457,18 @@ export class DarwinAdapter implements Adapter {
 	}
 
 	async execute(action: ComputerUseAction): Promise<ComputerUseResult> {
+		if (
+			this.verifyPointerOwner &&
+			(action.type === 'mouse_move' ||
+				action.type === 'mouse_click' ||
+				action.type === 'mouse_drag')
+		) {
+			throw new ActionCapabilityError(
+				action.type,
+				'mouse',
+				'display pointer actions require a verified window target',
+			)
+		}
 		switch (action.type) {
 			case 'screenshot':
 				return { type: 'screenshot', result: await this.screenshot() }
