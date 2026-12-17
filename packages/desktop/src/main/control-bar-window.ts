@@ -1,5 +1,6 @@
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { panelActionWarning } from '@namzu/sdk'
 import {
 	BrowserWindow,
 	type IpcMainEvent,
@@ -30,6 +31,7 @@ import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
 import { ControlScreenAccess } from './control-screen-access.js'
 import { ControlSession } from './control-session.js'
+import { LiveScreenSession } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
 import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
@@ -40,16 +42,28 @@ import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
-import type { ScreenVoiceFailure } from './screen-voice-events.js'
+import { ScreenVoiceEvents, type ScreenVoiceFailure } from './screen-voice-events.js'
 import { ScreenVoice } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
-// This is the screen-intent protocol's single-label form. Named destinations
-// and multi-step tasks still go through the operator's own targeting rules.
-const isSharedLabelClick = (task: string) => /^click (?:"[^"\r\n]+"|“[^”\r\n]+”)\.?$/iu.test(task)
+// Recheck a pending review at acceptance. The operator can also resolve an
+// unquoted control locally. A separately named destination in an ordinary
+// reviewed task continues through the operator's own targeting rules.
+function isSharedLabelClick(task: string) {
+	const line = task
+		.normalize('NFC')
+		.toLowerCase()
+		.replace(/\u0307/gu, '')
+		.replace(/[.!]$/u, '')
+	return (
+		/^click (?:"[^"\r\n]+"|“[^”\r\n]+”)(?: in "[^"\r\n]+")?$/u.test(line) ||
+		/^click [\p{L}\p{M}\p{N} -]+$/u.test(line) ||
+		/['’‘]y?[ae] (?:bas|tıkla)$/u.test(line)
+	)
+}
 const changedScreenTarget =
-	'The shared display or task session changed. Restart screen sharing and repeat the click request.'
+	'The shared display or task session changed. Restart screen sharing and repeat the request.'
 
 const screenFailure = {
 	handshake: 'Could not verify the screen session. Start voice input again.',
@@ -147,6 +161,8 @@ interface Panel {
 	display?: ControlDisplay
 	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
+	question?: { events?: ScreenVoiceEvents; finish(text?: string): void; current(): boolean }
+	live?: LiveScreenSession
 	sharedTaskTarget?: { sessionId: string; current: () => boolean }
 	drafting?: boolean
 	plan?: {
@@ -199,6 +215,7 @@ export class ControlBar {
 		}
 		call('state', (p) => this.snapshot(p, p.session.state))
 		call('send', (p, text, dictation) => {
+			if (p.question) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (
 				dictation === undefined &&
 				typeof text === 'string' &&
@@ -325,6 +342,12 @@ export class ControlBar {
 			}
 		})
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
+		call('screen-question-start', (p, sdp, text) => this.askScreen(p, sdp, text))
+		on('screen-question-event', (p, event) => {
+			const query = p.question
+			if (!query?.current()) return query?.finish()
+			query.events?.receive(event)
+		})
 		on('screen-voice-event', (p, raw, turn) => {
 			if (!p.shared?.signaled) return
 			if (!this.canShare(p) || !p.visible || !p.window.isVisible()) return this.interruptVoice()
@@ -341,7 +364,7 @@ export class ControlBar {
 			),
 		)
 		call('voice-start', (p, continuous) => {
-			if (p.plan || p.shared) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+			if (p.plan || p.shared || p.question) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			if (
 				!p.window.isVisible() ||
 				(p.session.state.running && (!options.continuous() || continuous !== true)) ||
@@ -371,7 +394,8 @@ export class ControlBar {
 			if (!p.visible || !p.window.isVisible() || typeof present !== 'boolean') return
 			p.drafting = present
 			if (present) p.session.prepare()
-			else if (!p.voice.active && !p.plan && !p.shared) p.session.discardPreparation()
+			else if (!p.voice.active && !p.plan && !p.shared && !p.question)
+				p.session.discardPreparation()
 		})
 		on('close', () => this.close())
 		on('stop', () => this.stop())
@@ -396,6 +420,7 @@ export class ControlBar {
 	}
 
 	private cancelVoice(p: Panel) {
+		p.question?.finish()
 		p.display?.clear()
 		p.dictation.clear()
 		p.voice.cancel()
@@ -403,6 +428,8 @@ export class ControlBar {
 		const plan = p.plan
 		p.plan = undefined
 		const hadReply = !!plan?.replies.view || !!p.shared?.view
+		p.live?.close()
+		p.live = undefined
 		p.shared?.close()
 		p.shared = undefined
 		p.sharedTaskTarget = undefined
@@ -457,6 +484,88 @@ export class ControlBar {
 			this.options.computerAllowed?.(p.projectId) === true
 		)
 	}
+	/** A typed screen question never has a microphone token or a dispatch callback. */
+	private async askScreen(p: Panel, sdp: unknown, request: unknown) {
+		const display = p.display
+		const context = display?.taskContext()
+		if (
+			!display?.selected ||
+			!context ||
+			!this.canShare(p) ||
+			typeof request !== 'string' ||
+			!request.trim() ||
+			request.length > 4000 ||
+			request.includes('\0') ||
+			typeof sdp !== 'string' ||
+			!sdp ||
+			sdp.length > 65536
+		)
+			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+		if (
+			p.question ||
+			p.voice.active ||
+			p.shared ||
+			p.plan ||
+			p.session.state.running ||
+			p.session.state.approval
+		)
+			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
+		this.clearPresentation(p)
+		this.ink.clear()
+		const query: NonNullable<Panel['question']> = {
+			current: () =>
+				this.panel === p &&
+				p.question === query &&
+				p.visible &&
+				!p.window.isDestroyed() &&
+				p.window.isVisible() &&
+				this.canShare(p) &&
+				display === p.display &&
+				display.taskContext() === context &&
+				!p.session.state.running,
+			finish: (answer) => {
+				if (p.question !== query) return
+				clearTimeout(timer)
+				const valid = answer && query.current() ? screenReply(answer) : undefined
+				const reply = valid && !panelActionWarning(valid) ? valid : undefined
+				p.question = undefined
+				query.events?.close()
+				display.clear()
+				if (p.window.isDestroyed()) return
+				p.window.webContents.send('control-bar:screen-question-ended', !!reply)
+				if (reply) void p.session.showReply(async () => reply).catch(() => {})
+				else this.showState(p, p.session.state)
+			},
+		}
+		const timer = setTimeout(() => query.finish(), 25000)
+		p.question = query
+		this.showState(p, p.session.state)
+		try {
+			const id = await p.session.preparedId()
+			if (!id || !query.current()) throw new Error()
+			const answer = await this.options.operator.computerScreenVoice(id, sdp, request.trim())
+			if (!answer || !query.current()) throw new Error()
+			query.events = new ScreenVoiceEvents({
+				id: answer.id,
+				issue: this.options.screenIssue,
+				failed: () => query.finish(),
+				unrecognized: () => query.finish(),
+				result: (result) =>
+					query.finish(
+						result.kind === 'reply'
+							? result.text
+							: result.kind === 'clarify'
+								? result.question
+								: undefined,
+					),
+			})
+			return answer.sdp
+		} catch {
+			query.finish()
+			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+		}
+	}
+
 	private async connectScreen(p: Panel, sdp: unknown) {
 		const visible = () =>
 			this.panel === p &&
@@ -466,7 +575,14 @@ export class ControlBar {
 			this.canShare(p)
 		if (!visible() || !p.display?.selected || typeof sdp !== 'string' || sdp.length > 65536)
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.plan)
-		if (p.voice.active || p.plan || p.shared || p.session.state.running || p.session.state.approval)
+		if (
+			p.voice.active ||
+			p.plan ||
+			p.shared ||
+			p.question ||
+			p.session.state.running ||
+			p.session.state.approval
+		)
 			throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 		p.dictation.clear()
 		this.clearPresentation(p)
@@ -474,33 +590,57 @@ export class ControlBar {
 		const display = p.display
 		const context = display.taskContext()
 		const taskSession = p.session
-		let targetBlocked = false
+		const live = new LiveScreenSession({
+			current: () =>
+				visible() &&
+				this.options.fullAccess?.() === true &&
+				!p.drafting &&
+				p.display === display &&
+				display.selected &&
+				p.session === taskSession,
+			sameTarget: () => p.sharedTaskTarget?.current() === true,
+			busy: () => taskSession.state.running,
+			reviewing: () => !!taskSession.state.approval,
+			run: (task) => {
+				this.clearPresentation(p)
+				this.ink.clear()
+				return taskSession.send(task)
+			},
+			halt: () => taskSession.stop(),
+			expired: () => {
+				if (p.live === live && visible() && !taskSession.state.running)
+					this.showState(p, {
+						running: false,
+						error: 'The screen or task changed. Please repeat the next request.',
+					})
+			},
+		})
+		p.live = live
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			issue: this.options.screenIssue,
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
-			refresh: () => {
-				const task = shared.view?.approval?.detail
-				if (targetBlocked || (task && isSharedLabelClick(task) && !p.sharedTaskTarget?.current())) {
-					targetBlocked = false
-					shared.view = { running: false, error: changedScreenTarget }
-				}
-				this.showState(p, p.session.state)
-			},
+			targetIssue: () => (p.sharedTaskTarget?.current() ? undefined : changedScreenTarget),
+			refresh: () => this.showState(p, p.session.state),
 			completed: (text) => p.session.answers.add(text),
 			dispatch: (task) => {
 				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
 					return false
-				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current()) {
-					targetBlocked = true
-					return false
-				}
-				// Same private task path and tool permissions as a typed request.
-				// send paints running synchronously and presents its own failures.
+				return live.submit(task)
+			},
+			working: () => live.working,
+			steer: (task, replace) => live.submit(task, replace),
+			interrupt: () => {
+				live.interrupt()
 				this.clearPresentation(p)
 				this.ink.clear()
-				void p.session.send(task).catch(() => {})
+			},
+			point: (x, y) => {
+				if (!visible() || !p.sharedTaskTarget?.current()) return false
+				const target = screen.getDisplayMatching(p.window.getBounds())
+				if (target.id !== display.id) return false
+				this.ink.show(target, [{ kind: 'circle', x, y, radius: 24, color: 'cyan' }])
 				return true
 			},
 			failed: (reason) => {
@@ -623,7 +763,9 @@ export class ControlBar {
 	}
 
 	private snapshot(p: Panel, session: ControlBarState): ControlBarState {
-		const state = p.shared?.view ?? p.plan?.replies.view ?? session
+		const state: ControlBarState = p.question
+			? { running: true, step: 'Reading the screen…' }
+			: (p.shared?.view ?? p.plan?.replies.view ?? session)
 		const docked = p.position.docked
 		const status = state.running ? p.status : undefined
 		return {
@@ -732,14 +874,18 @@ export class ControlBar {
 			p.anchor = event.point.kind === 'move' ? undefined : { point: event.point, at: Date.now() }
 			return
 		}
-		if (event.kind === 'permission' && event.request.sessionId === p.session.id)
+		if (event.kind === 'permission' && event.request.sessionId === p.session.id) {
+			p.live?.clearPending()
 			this.clearPresentation(p)
+		}
 		if ('sessionId' in event && event.sessionId === p.session.id) {
 			if (
 				event.kind === 'prompt' ||
 				(event.kind === 'activity' && event.phase === 'computer-paused')
-			)
+			) {
+				if (event.kind === 'activity') p.live?.clearPending()
 				this.clearPresentation(p)
+			}
 		}
 		p.session.observe(event)
 	}
@@ -814,6 +960,7 @@ export class ControlBar {
 					answers: [{ questionId: 'computer-use-other-provider', selectedOptionIds: [selected] }],
 				}),
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
+			finished: (outcome) => panel.live?.settled(outcome),
 			settled: (answer) =>
 				answer ? this.placeReply(panel, answer) : this.clearPresentation(panel),
 			paint: (state) => this.showState(panel, state),
@@ -869,6 +1016,7 @@ export class ControlBar {
 					!voice.active &&
 					!panel.plan &&
 					!panel.shared &&
+					!panel.question &&
 					!task.state.running &&
 					!task.state.approval,
 			)
@@ -962,8 +1110,10 @@ export class ControlBar {
 	stop(id?: string) {
 		const p = this.panel
 		if (!p || (id !== undefined && id !== p.session.id)) return false
+		p.question?.finish()
 		this.clearPresentation(p)
 		this.ink.clear()
+		p.live?.interrupt()
 		p.shared?.skip()
 		if (p.plan?.replies.view?.running) {
 			p.plan.replies.skip()

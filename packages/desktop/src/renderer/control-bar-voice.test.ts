@@ -3,7 +3,11 @@ import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
-import { ControlBarVoiceController, screenCaptureSize } from './control-bar-voice.js'
+import {
+	ControlBarVoiceController,
+	constrainScreenCapture,
+	screenCaptureSize,
+} from './control-bar-voice.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import type { CaptureEnvironment, CaptureNode, CaptureTrack } from './voice-capture.js'
 
@@ -277,6 +281,7 @@ function displayCapture() {
 	const track = Object.assign(new EventTarget(), {
 		kind: 'video',
 		readyState: 'live',
+		enabled: true,
 		stop: vi.fn(),
 	})
 	const stream = {
@@ -328,7 +333,7 @@ describe('automatic display sharing', () => {
 
 	it('uses the dedicated screen bridge and drops voice transcripts', async () => {
 		const { getDisplayMedia, track } = displayCapture()
-		const microphone = { readyState: 'live', onended: null, stop: vi.fn() }
+		const microphone = { readyState: 'live', enabled: true, onended: null, stop: vi.fn() }
 		vi.stubGlobal('navigator', {
 			mediaDevices: {
 				getDisplayMedia,
@@ -441,8 +446,8 @@ describe('automatic display sharing', () => {
 		const starting = voice.toggle(true, 'auto', true)
 		await applying.promise
 		expect(applyConstraints).toHaveBeenCalledExactlyOnceWith({
-			width: { ideal: 2720 },
-			height: { ideal: 766 },
+			width: { ideal: 2720, max: 2720 },
+			height: { ideal: 766, max: 766 },
 			frameRate: { ideal: 3, max: 5 },
 		})
 		disconnect()
@@ -520,4 +525,21 @@ describe('screen capture dimensions', () => {
 		}
 		expect(screenCaptureSize(0, 100)).toBeUndefined()
 	})
+})
+
+it('uses the selected ultra-wide display when Chromium echoes the pre-frame square ideals', async () => {
+	vi.stubGlobal('window', { screen: { width: 5120, height: 1440 }, devicePixelRatio: 1 })
+	try {
+		const applyConstraints = vi.fn(async () => {})
+		const video = { applyConstraints, getSettings: () => ({ width: 2720, height: 2720 }) }
+		await constrainScreenCapture({ getVideoTracks: () => [video] } as unknown as MediaStream)
+		expect(applyConstraints).toHaveBeenCalledWith(
+			expect.objectContaining({
+				width: { ideal: 2720, max: 2720 },
+				height: { ideal: 765, max: 765 },
+			}),
+		)
+	} finally {
+		vi.unstubAllGlobals()
+	}
 })

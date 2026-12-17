@@ -31,6 +31,7 @@ import {
 } from '@namzu/sdk'
 import {
 	isScreenVoiceOffer,
+	screenQuestionInstructions,
 	screenVoiceInstructions,
 	screenVoicePlans,
 } from '../integrations/computer-use/screen-voice.js'
@@ -787,6 +788,7 @@ export interface CliAcpRuntime {
 	computerScreenVoice?(
 		sessionId: string,
 		sdp: string,
+		question?: string,
 	): Promise<{ id: string; sdp: string } | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
@@ -3186,12 +3188,17 @@ export function createCliAcpRuntime(
 		repeatFailedPrompt: (request) => prompts.run(request, true),
 		presenter,
 		turnUndo,
-		async computerScreenVoice(sessionId, sdp) {
+		async computerScreenVoice(sessionId, sdp, question) {
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
 				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
 				!isScreenVoiceOffer(sdp) ||
+				(question !== undefined &&
+					(typeof question !== 'string' ||
+						!question.trim() ||
+						question.length > 4000 ||
+						question.includes('\0'))) ||
 				screenVoiceCalls.has(sessionId)
 			)
 				return
@@ -3227,7 +3234,15 @@ export function createCliAcpRuntime(
 				)
 					return
 				const result = await Promise.race([
-					signalScreenSession(credential, sdp, controller.signal, screenVoiceInstructions),
+					question === undefined
+						? signalScreenSession(credential, sdp, controller.signal, screenVoiceInstructions)
+						: signalScreenSession(
+								credential,
+								sdp,
+								controller.signal,
+								screenQuestionInstructions,
+								question,
+							),
 					stopped,
 				])
 				if (

@@ -7292,6 +7292,7 @@ export class Operator {
 	async computerScreenVoice(
 		id: string,
 		sdp: string,
+		question?: string,
 	): Promise<{ id: string; sdp: string } | undefined> {
 		const session = this.conversations.get(id)
 		if (
@@ -7305,7 +7306,7 @@ export class Operator {
 			return
 		const answer = await session.client.request(
 			'namzu/computer/screen_voice',
-			{ sessionId: session.runtimeSessionId, sdp },
+			{ sessionId: session.runtimeSessionId, sdp, ...(question !== undefined ? { question } : {}) },
 			14000,
 		)
 		if (

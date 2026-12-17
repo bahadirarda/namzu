@@ -8,6 +8,7 @@ import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
 import { ControlBarAccess } from './control-bar-access.js'
 import { useControlBarPosition } from './control-bar-position.js'
 import { useControlBarVoice } from './control-bar-voice.js'
+import { useScreenQuestion } from './control-screen-question.js'
 import {
 	ControlTaskQueue,
 	QueueToggle,
@@ -134,7 +135,19 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		sendFailed?: boolean
 		repeat?: number
 	}>()
-	const busy = !!(state?.running || state?.approval)
+	const questionAvailable =
+		state?.shareScreenAvailable === true &&
+		!!api.screenVoicePrepare &&
+		!!api.screenQuestionStart &&
+		!!api.screenQuestionEvent &&
+		!!api.onScreenQuestionEnded
+	const question = useScreenQuestion(api, {
+		enabled: questionAvailable,
+		onAnswer: (text) => setDraft((value) => (value.trim() === text ? '' : value)),
+		onError: (message) => setIssue({ message }),
+	})
+	const asking = !!question.phase
+	const busy = !!(asking || state?.running || state?.approval)
 	const continuous = state?.continuous === true
 	const available = !!state && !busy && !sending
 	const inFlight = useRef(false)
@@ -211,9 +224,10 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	})
 	const dictating = voice.phase !== 'off'
 	const canType =
-		!!state && !sending && !state.approval && (!dictating || continuous) && !chooseVoice
+		!!state && !asking && !sending && !state.approval && (!dictating || continuous) && !chooseVoice
 	const queueAvailable =
 		!!state &&
+		!asking &&
 		!state.approval &&
 		!chooseVoice &&
 		(busy || queue.open || !!queue.tasks.length || !!queue.draft)
@@ -234,6 +248,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	}, [continuous])
 	const canSend =
 		canType && !!draft.trim() && (!busy || isControlStop(draft) || isControlCorrection(draft))
+	const canAsk = questionAvailable && canSend && !busy && !dictating && !queueVisible
 
 	useLayoutEffect(() => {
 		const element = bar.current
@@ -258,13 +273,18 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	}, [busy, canType, continuous, voice.cancel, queueVisible])
 
 	useEffect(() => {
+		const hide = () => {
+			voice.cancel()
+			question.cancel()
+		}
 		const visibility = () => {
-			if (document.hidden) voice.cancel()
+			if (document.hidden) hide()
 			else if (canType && !queueVisible) input.current?.focus()
 		}
 		const key = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.isComposing) return
 			event.preventDefault()
+			if (asking) return question.cancel()
 			if (chooseVoice) {
 				setChooseVoice(false)
 				return
@@ -280,33 +300,53 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			else if (!sending) api.close()
 		}
 		document.addEventListener('visibilitychange', visibility)
-		window.addEventListener('pagehide', voice.cancel)
+		window.addEventListener('pagehide', hide)
 		window.addEventListener('keydown', key)
 		return () => {
 			document.removeEventListener('visibilitychange', visibility)
-			window.removeEventListener('pagehide', voice.cancel)
+			window.removeEventListener('pagehide', hide)
 			window.removeEventListener('keydown', key)
 		}
-	}, [api, busy, sending, dictating, canType, voice.cancel, chooseVoice, queueVisible, dispatch])
+	}, [
+		api,
+		busy,
+		sending,
+		dictating,
+		canType,
+		voice.cancel,
+		asking,
+		question.cancel,
+		chooseVoice,
+		queueVisible,
+		dispatch,
+	])
 
-	const status = state?.approval
-		? 'Waiting for permission'
-		: busy
-			? state?.step?.trim() || 'Working…'
-			: sending
-				? 'Sending…'
-				: continuous && voice.phase === 'listening'
-					? 'Listening'
-					: voiceStatus[voice.phase]
+	const status = asking
+		? question.phase === 'starting'
+			? 'Starting screen share…'
+			: 'Reading screen…'
+		: state?.approval
+			? 'Waiting for permission'
+			: busy
+				? state?.step?.trim() || 'Working…'
+				: sending
+					? 'Sending…'
+					: continuous && voice.phase === 'listening'
+						? 'Listening'
+						: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const showStatus = !!status && (!draft || !canType)
 	const statusTitle = busy && state?.app ? `${state.app} · ${status}` : status
-	const sharing = voice.sharingScreen
-		? voice.phase === 'starting'
-			? 'Starting display and microphone sharing with ChatGPT…'
-			: 'Sharing your entire display and microphone with ChatGPT'
-		: undefined
+	const sharing = asking
+		? question.phase === 'starting'
+			? 'Starting display sharing with ChatGPT…'
+			: 'Sharing your entire display with ChatGPT'
+		: voice.sharingScreen
+			? voice.phase === 'starting'
+				? 'Starting display and microphone sharing with ChatGPT…'
+				: 'Sharing your entire display and microphone with ChatGPT'
+			: undefined
 	const mic = voice.sharingScreen
 		? 'Mute microphone and stop screen sharing'
 		: continuous
@@ -353,7 +393,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const transientIssue =
 		issue && issue.message !== taskError && !(issue.sendFailed && taskError) ? issue : undefined
 	const working =
-		!!state?.running && !state.paused && !state.approval && !state.error && !state.result && !issue
+		asking ||
+		(!!state?.running &&
+			!state.paused &&
+			!state.approval &&
+			!state.error &&
+			!state.result &&
+			!issue)
 	const notch = state?.notch
 	const notchStyle = notch
 		? ({
@@ -452,6 +498,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						className="control-close"
 						onClick={() => {
 							voice.cancel()
+							question.cancel()
 							api.close()
 						}}
 					>
@@ -478,15 +525,33 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							<ScreenShare size={14} aria-hidden="true" />
 						</span>
 					)}
-					{((busy && continuous) || (!busy && voice.sharingScreen && canSend)) && microphone}
+					{!asking &&
+						((busy && continuous) || (!busy && voice.sharingScreen && canSend)) &&
+						microphone}
+					{canAsk && (
+						<button
+							type="button"
+							aria-label="Ask about screen"
+							title="Ask about screen · Shares your entire display with ChatGPT for this question. No microphone."
+							className="control-action"
+							onClick={() => {
+								if (inFlight.current) return
+								setIssue(undefined)
+								void question.ask(draft)
+							}}
+						>
+							<ScreenShare size={16} aria-hidden="true" />
+						</button>
+					)}
 					{busy ? (
 						<button
 							type="button"
 							className="control-action control-stop"
-							aria-label="Stop task"
-							title="Stop task"
+							aria-label={asking ? 'Cancel screen question' : 'Stop task'}
+							title={asking ? 'Cancel screen question' : 'Stop task'}
 							onClick={() => {
-								api.stop()
+								if (asking) question.cancel()
+								else api.stop()
 							}}
 						>
 							<span className="control-square" aria-hidden="true" />

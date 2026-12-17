@@ -89,6 +89,20 @@ it('signals only an open screen session with the same subscription account', asy
 			expect.any(AbortSignal),
 			expect.stringContaining('computer.text'),
 		)
+		for (const question of ['', '   ', 'bad\0input', 'x'.repeat(4001)])
+			expect(await runtime.computerScreenVoice?.(id, offer, question)).toBeUndefined()
+		expect(screenVoice.signal).toHaveBeenCalledOnce()
+		expect(await runtime.computerScreenVoice?.(id, offer, 'What is visible?')).toEqual({
+			id: 'connection',
+			sdp: 'answer',
+		})
+		expect(screenVoice.signal).toHaveBeenLastCalledWith(
+			expect.objectContaining({ accountId: 'account' }),
+			offer,
+			expect.any(AbortSignal),
+			expect.stringContaining('read-only'),
+			'What is visible?',
+		)
 		screenVoice.credential.mockResolvedValue({ accountId: 'other', accessToken: 'fixture' })
 		expect(await runtime.computerScreenVoice?.(id, offer)).toBeUndefined()
 		screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })

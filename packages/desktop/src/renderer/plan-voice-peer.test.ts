@@ -15,6 +15,7 @@ const screenTrack = () => ({
 	kind: 'video',
 	contentHint: '',
 	readyState: 'live',
+	enabled: true,
 	stop: vi.fn(),
 	onended: null as (() => void) | null,
 })
@@ -23,7 +24,7 @@ function screenWith(...tracks: ReturnType<typeof screenTrack>[]): MediaStream {
 	return { getTracks: () => tracks } as unknown as MediaStream
 }
 
-function setup(screen?: MediaStream) {
+function setup(screen?: MediaStream, screenOnly = false) {
 	const channel = {
 		readyState: 'connecting',
 		binaryType: 'blob',
@@ -34,7 +35,12 @@ function setup(screen?: MediaStream) {
 		send: vi.fn(),
 		close: vi.fn(),
 	}
-	const track = { readyState: 'live', stop: vi.fn(), onended: null as (() => void) | null }
+	const track = {
+		readyState: 'live',
+		enabled: true,
+		stop: vi.fn(),
+		onended: null as (() => void) | null,
+	}
 	const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
 	const mic = vi.fn(async () => stream)
 	const sender = { replaceTrack: vi.fn(async (_track: unknown) => {}) }
@@ -74,6 +80,7 @@ function setup(screen?: MediaStream) {
 	})
 	vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: mic } })
 	const options = {
+		screenOnly,
 		signal: vi.fn(async (_sdp: string) => 'answer'),
 		event: vi.fn(),
 		microphone: vi.fn(),
@@ -242,7 +249,173 @@ describe('plan voice WebRTC', () => {
 	)
 })
 
+describe('typed screen requests', () => {
+	it('keeps the negotiated audio section empty and attaches video only once the channel opens', async () => {
+		const selected = screenTrack()
+		const { peer, pc, mic, sender, video, channel, options, remote } = setup(
+			screenWith(selected),
+			true,
+		)
+		pc.setRemoteDescription.mockImplementationOnce(async () => {
+			remote.resolve()
+		})
+		const start = peer.start()
+		await remote.promise
+		expect(pc.addTransceiver.mock.calls).toEqual([
+			['audio', { direction: 'sendrecv' }],
+			['video', { direction: 'sendrecv' }],
+		])
+		expect(channel.readyState).toBe('connecting')
+		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+		channel.readyState = 'open'
+		channel.onopen?.()
+		await start
+		expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+		expect(selected.enabled).toBe(true)
+		channel.onmessage?.({ data: '{"type":"session.created"}' })
+		expect(options.event).toHaveBeenCalledExactlyOnceWith({ type: 'session.created' })
+		peer.close()
+		peer.close()
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(sender.replaceTrack).not.toHaveBeenCalled()
+		expect(options.microphone).not.toHaveBeenCalled()
+		expect(mic).not.toHaveBeenCalled()
+		expect(pc.close).toHaveBeenCalledOnce()
+	})
+
+	it('refuses to fall back to audio when no screen is supplied', async () => {
+		const { peer, created, mic, options } = setup(undefined, true)
+		await expect(peer.start()).rejects.toThrow(/screen/i)
+		expect(created).not.toHaveBeenCalled()
+		expect(options.signal).not.toHaveBeenCalled()
+		expect(mic).not.toHaveBeenCalled()
+	})
+
+	it('stops a pending display grant if the typed request is cancelled', async () => {
+		const selected = screenTrack()
+		const { peer, pc, remote, channel, video, sender, mic } = setup(screenWith(selected), true)
+		pc.setRemoteDescription.mockImplementationOnce(async () => {
+			remote.resolve()
+		})
+		const start = peer.start()
+		await remote.promise
+		const opened = channel.onopen
+		peer.close()
+		opened?.()
+		await expect(start).rejects.toMatchObject({ name: 'AbortError' })
+		expect(selected.stop).toHaveBeenCalledOnce()
+		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+		expect(sender.replaceTrack).not.toHaveBeenCalled()
+		expect(mic).not.toHaveBeenCalled()
+	})
+
+	it('does not request audio on a rejected screen track', async () => {
+		const selected = screenTrack()
+		const { peer, mic, video, sender } = setup(screenWith(selected), true)
+		video.currentDirection = 'inactive'
+		await expect(peer.start()).rejects.toThrow('did not accept screen sharing')
+		expect(mic).not.toHaveBeenCalled()
+		expect(sender.replaceTrack).not.toHaveBeenCalled()
+		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+		expect(selected.stop).toHaveBeenCalledOnce()
+	})
+})
+
 describe('selected-screen sharing', () => {
+	it('prepares a microphone after a negotiated answer while waiting for the channel', async () => {
+		const selected = screenTrack()
+		const { peer, pc, mic, stream, track, channel, sender, video } = setup(screenWith(selected))
+		const opening = deferred<void>()
+		pc.setRemoteDescription.mockResolvedValueOnce(undefined)
+		mic.mockImplementationOnce(async () => {
+			opening.resolve()
+			return stream
+		})
+		const start = peer.start()
+		await opening.promise
+		expect(pc.setRemoteDescription).toHaveBeenCalledOnce()
+		expect(channel.readyState).toBe('connecting')
+		expect(sender.replaceTrack).not.toHaveBeenCalled()
+		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+		channel.readyState = 'open'
+		channel.onopen?.()
+		await start
+		expect(sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(track)
+		expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+		peer.close()
+	})
+
+	it('stops prepared tracks if cancelled before the channel opens', async () => {
+		const selected = screenTrack()
+		const { peer, pc, mic, stream, track, channel, sender, video } = setup(screenWith(selected))
+		const opening = deferred<void>()
+		pc.setRemoteDescription.mockResolvedValueOnce(undefined)
+		mic.mockImplementationOnce(async () => {
+			opening.resolve()
+			return stream
+		})
+		const start = peer.start()
+		await opening.promise
+		const open = channel.onopen
+		peer.close()
+		open?.()
+		await expect(start).rejects.toMatchObject({ name: 'AbortError' })
+		expect(sender.replaceTrack).not.toHaveBeenCalled()
+		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(selected.stop).toHaveBeenCalledOnce()
+	})
+
+	it('does not share a newly granted microphone when ICE already lost connectivity', async () => {
+		const selected = screenTrack()
+		const { peer, pc, mic, stream, track, sender, video } = setup(screenWith(selected))
+		mic.mockImplementationOnce(async () => {
+			pc.iceConnectionState = 'disconnected'
+			return stream
+		})
+		await expect(peer.start()).rejects.toThrow(/interrupted/)
+		expect(sender.replaceTrack).not.toHaveBeenCalled()
+		expect(video.sender.replaceTrack).not.toHaveBeenCalled()
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(selected.stop).toHaveBeenCalledOnce()
+	})
+
+	it.each(['cancel', 'continue'])(
+		'attaches both tracks concurrently without leaking one first (%s)',
+		async (mode) => {
+			const selected = screenTrack()
+			const { peer, track, options, sender, video } = setup(screenWith(selected))
+			const attaching = deferred<void>()
+			const attached = deferred<void>()
+			sender.replaceTrack.mockImplementationOnce(async () => {
+				attaching.resolve()
+				await attached.promise
+			})
+			const start = peer.start()
+			await attaching.promise
+			expect(video.sender.replaceTrack).toHaveBeenCalledExactlyOnceWith(selected)
+			expect(track.enabled).toBe(false)
+			expect(selected.enabled).toBe(false)
+			expect(options.microphone).not.toHaveBeenCalled()
+			if (mode === 'cancel') peer.close()
+			attached.resolve()
+			if (mode === 'cancel') {
+				await expect(start).rejects.toMatchObject({ name: 'AbortError' })
+				expect(options.microphone).not.toHaveBeenCalled()
+				expect(track.enabled).toBe(false)
+				expect(selected.enabled).toBe(false)
+			} else {
+				await start
+				expect(options.microphone).toHaveBeenCalledExactlyOnceWith(track)
+				expect(track.enabled).toBe(true)
+				expect(selected.enabled).toBe(true)
+				peer.close()
+			}
+			expect(track.stop).toHaveBeenCalledOnce()
+			expect(selected.stop).toHaveBeenCalledOnce()
+		},
+	)
+
 	it.each(['sendonly', 'sendrecv'] as const)(
 		'attaches one video track only after negotiation accepts %s',
 		async (direction) => {
@@ -425,6 +598,40 @@ describe('selected-screen sharing', () => {
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
+	it.each([
+		{ type: 'computer.command.cancelled', command_id: 'a' },
+		{ type: 'computer.commands', updates: [{ command_id: 'a', op: 'cancelled' }] },
+	])(
+		'keeps listening across a transient disconnect after a terminal cancellation (%#)',
+		async (event) => {
+			vi.useFakeTimers()
+			const { peer, pc, channel, track, options } = setup(screenWith(screenTrack()))
+			await peer.start()
+			channel.onmessage?.({
+				data: '{"type":"computer.commands","updates":[{"command_id":"a","op":"begin"}]}',
+			})
+			channel.onmessage?.({ data: JSON.stringify(event) })
+			pc.connectionState = 'disconnected'
+			pc.onconnectionstatechange?.()
+			pc.connectionState = 'connected'
+			pc.onconnectionstatechange?.()
+			expect(options.event).toHaveBeenLastCalledWith(event)
+			expect(track.stop).not.toHaveBeenCalled()
+			expect(options.failed).not.toHaveBeenCalled()
+			peer.close()
+		},
+	)
+
+	it('never resumes a NACKed partial command across an outage', async () => {
+		const { peer, pc, channel, options } = setup(screenWith(screenTrack()))
+		await peer.start()
+		channel.onmessage?.({ data: '{"type":"computer.commands","updates":[{"op":"begin"}]}' })
+		channel.onmessage?.({ data: '{"type":"computer.input.nack"}' })
+		pc.connectionState = 'disconnected'
+		pc.onconnectionstatechange?.()
+		expect(options.failed).toHaveBeenCalledOnce()
+	})
+
 	it('clears a pending grace period when the user closes sharing', async () => {
 		vi.useFakeTimers()
 		const { peer, pc, options } = setup(screenWith(screenTrack()))
@@ -538,6 +745,8 @@ describe('selected-screen sharing', () => {
 		const { peer, track, video, pc, options } = setup(screenWith(selected))
 		video.sender.replaceTrack.mockRejectedValueOnce(new Error('private media details'))
 		await expect(peer.start()).rejects.toThrow('Could not share the selected screen')
+		expect(track.enabled).toBe(false)
+		expect(selected.enabled).toBe(false)
 		expect(selected.stop).toHaveBeenCalledOnce()
 		expect(track.stop).toHaveBeenCalledOnce()
 		expect(pc.close).toHaveBeenCalledOnce()

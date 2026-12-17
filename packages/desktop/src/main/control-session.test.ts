@@ -15,6 +15,7 @@ function fixture() {
 		provider: vi.fn(async () => {}),
 		paint: vi.fn(),
 		settled: vi.fn(),
+		finished: vi.fn(),
 	}
 	return { task: new ControlSession(host), host }
 }
@@ -23,15 +24,42 @@ const ask: DesktopEvent = {
 	kind: 'permission',
 	request: { id: 'p1', sessionId: 'own', projectId: 'project', calls: [] },
 }
-const done: DesktopEvent = {
+const done = {
 	kind: 'update',
 	sessionId: 'own',
 	projectId: 'project',
 	update: { kind: 'turn_ended', stopReason: 'end_turn', result: ' 3973 ' },
-}
+} as const satisfies DesktopEvent
 const idle: DesktopEvent = { kind: 'state', sessionId: 'own', running: false, queued: [] }
 
 describe('floating computer task', () => {
+	it('continues only when the same turn reports a positive local effect', async () => {
+		const { host, task } = fixture()
+		const event = {
+			...done,
+			update: { ...done.update, turnId: 'abc', panelReport: 'window', panelEffect: 'opened' },
+		} as const
+		await task.send('click')
+		task.observe({ ...event, sessionId: 'other' })
+		expect(host.finished).not.toHaveBeenCalled()
+		task.observe(event)
+		task.observe(event)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('reported')
+		await task.send('again')
+		task.observe({ ...event, update: { ...event.update, turnId: 'next', panelEffect: undefined } })
+		expect(host.finished).toHaveBeenLastCalledWith('unverified')
+	})
+	it('distinguishes an explicit cancellation from losing the host while stopping', async () => {
+		const { host, task } = fixture()
+		await task.send('click')
+		task.stop()
+		task.observe({ ...done, update: { ...done.update, turnId: 'abc', stopReason: 'cancelled' } })
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('cancelled')
+		await task.send('second')
+		task.stop()
+		task.observe(idle)
+		expect(host.finished).toHaveBeenLastCalledWith('failed')
+	})
 	it('only accepts a local action report on the exact settled turn, once', async () => {
 		const { task, host } = fixture()
 		const report = {

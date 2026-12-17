@@ -4,7 +4,9 @@ import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
 import { PanelRecall } from './panel-recall.js'
 
+export type TaskOutcome = 'reported' | 'cancelled' | 'failed' | 'unverified'
 interface TaskHost {
+	finished?(outcome: TaskOutcome): void
 	create(): Promise<{ id: string }>
 	send(id: string, text: string): void | Promise<void>
 	cancel(id: string): Promise<void>
@@ -132,6 +134,7 @@ export class ControlSession {
 		if (event.kind === 'conversation-removed' && event.sessionId === id) {
 			this.session = undefined
 			this.awaitingTurn = false
+			this.host.finished?.('failed')
 			if (this.phase !== 'local')
 				this.paint({ running: false, error: 'The computer session has ended.' })
 			return
@@ -146,8 +149,16 @@ export class ControlSession {
 				event.sessionId === id &&
 				((event.kind === 'state' && !event.running) ||
 					(event.kind === 'update' && event.update.kind === 'turn_ended'))
-			)
+			) {
+				const terminal =
+					event.kind === 'update' && event.update.kind === 'turn_ended' ? event.update : undefined
+				if (terminal?.turnId && this.lastTurn === terminal.turnId) return
+				if (terminal?.turnId) this.lastTurn = terminal.turnId
 				this.paint({ running: false, error: this.current.error })
+				this.host.finished?.(
+					terminal?.stopReason === 'cancelled' && !terminal.error ? 'cancelled' : 'failed',
+				)
+			}
 			return
 		}
 		if (event.kind === 'permission') {
@@ -204,6 +215,7 @@ export class ControlSession {
 							error: event.error || this.current.error,
 						}),
 			})
+			if (!event.running && this.current.error) this.host.finished?.('failed')
 		} else if (event.kind === 'update' && event.update.kind === 'turn_ended') {
 			const { turnId, stopReason, result, error, panelReport } = event.update
 			if (!this.awaitingTurn || (turnId && turnId === this.lastTurn)) return
@@ -225,11 +237,20 @@ export class ControlSession {
 			if (issue) {
 				this.host.settled?.()
 				this.paint({ running: false, error: issue })
+				this.host.finished?.('failed')
 				return
 			}
 			this.answers.add(answer)
 			this.host.settled?.(answer)
 			this.paint({ running: false, result: answer })
+			this.host.finished?.(
+				local &&
+					panelReport === 'window' &&
+					answer &&
+					(event.update.panelEffect === 'selected' || event.update.panelEffect === 'opened')
+					? 'reported'
+					: 'unverified',
+			)
 		}
 	}
 
@@ -253,6 +274,7 @@ export class ControlSession {
 		this.awaitingTurn = false
 		if (!this.session || this.phase === 'local') {
 			this.paint({ running: false, error: reason })
+			this.host.finished?.('failed')
 			return
 		}
 		this.phase = 'stopping'

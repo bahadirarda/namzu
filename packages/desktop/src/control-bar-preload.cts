@@ -57,6 +57,11 @@ const panel: ControlBarApi = {
 					call<void>('screen-access-action', action),
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
+				screenQuestionStart: (offer: string, question: string) =>
+					call<string>('screen-question-start', offer, question),
+				screenQuestionEvent: (data: unknown) =>
+					ipcRenderer.send('control-bar:screen-question-event', data),
+				onScreenQuestionEnded: (listener) => listen('control-bar:screen-question-ended', listener),
 				screenVoiceEvent: (data: unknown, turn?: number) =>
 					ipcRenderer.send('control-bar:screen-voice-event', data, turn),
 				position: {

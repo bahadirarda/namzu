@@ -8,6 +8,8 @@ export interface PanelEvidence {
 	visual?: boolean
 	frame?: { callId: string; id: string; width: number; height: number; window: WindowEvidence }
 	settledResult?: string
+	/** Present only for a verified live AX press from this turn. */
+	panelEffect?: 'selected' | 'opened'
 	windowsCallId?: string
 	windows?: readonly {
 		bounds?: Box
@@ -44,7 +46,7 @@ type Rows = NonNullable<PanelEvidence['tree']>['rows']
 type Calculation = { left: string; right: string; operator: string; result: number }
 type Request =
 	| { app: string; tr: boolean; calculation?: Calculation; button?: string }
-	| { label: string; tr: boolean }
+	| { label: string; tr: boolean; scope?: string }
 
 const normal = (text: string) =>
 	text
@@ -138,6 +140,32 @@ const reviewWords = new Set(
 	].flatMap((line) => line.split(' ')),
 )
 
+function requiresLabelReview(words: string[], quoted: boolean): boolean {
+	return words.some(
+		(word) =>
+			(reviewWords.has(word) &&
+				!(
+					quoted &&
+					words.length > 1 &&
+					/^(?:tab|window|button|link|item|sekme|düğme|buton)$/u.test(word)
+				)) ||
+			/^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
+	)
+}
+
+/** A whole, quoted display name from the live bar. Keep the literal for lookup;
+ * punctuation and width variants must not hide a word that requires review. */
+export function liveControlLabel(text: string): string | undefined {
+	if (typeof text !== 'string' || text.length > 180 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return
+	const match = /^click (?:"([^"“”]+)"|“([^"“”]+)”)\.?$/iu.exec(text)
+	const label = match?.[1] ?? match?.[2]
+	if (!label || label.length > 160 || label.trim() !== label || !/\p{L}/u.test(label)) return
+	if (label.toLowerCase().length > 200) return // ui_snapshot query bound
+	const words = normal(label.normalize('NFKC')).match(/[\p{L}\p{M}\p{N}]+/gu)
+	if (!words?.length || requiresLabelReview(words, true)) return
+	return label
+}
+
 /** Match a short literal label in the current window. Never guess an inflection or a prefix. */
 function foregroundClick(text: string): Request | undefined {
 	const line = normal(text).replace(/[’‘]/gu, "'").replace(/[“”]/gu, '"').replace(/[.!]$/u, '')
@@ -150,26 +178,25 @@ function foregroundClick(text: string): Request | undefined {
 	if (label.length > 64 || !/^\p{L}[\p{L}\p{M}\p{N}]*(?:[ -][\p{L}\p{M}\p{N}]+)*$/u.test(label))
 		return
 	const words = label.split(/[ -]/u)
-	if (words.length > (quoted ? 5 : 3)) return
-	if (
-		words.some(
-			(word) =>
-				(reviewWords.has(word) &&
-					!(
-						quoted &&
-						words.length > 1 &&
-						/^(?:tab|window|button|link|item|sekme|düğme|buton)$/u.test(word)
-					)) ||
-				/^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
-		)
-	)
-		return
+	if (words.length > (quoted ? 5 : 3) || requiresLabelReview(words, !!quoted)) return
 	return { label, tr: !!tr }
 }
 
 // Recognize a complete instruction, never a fragment of a transcript or screen contents.
-function parse(text: string): Request | undefined {
+function parse(text: string, live: boolean): Request | undefined {
 	if (text.length > 240 || /[\r\n]/u.test(text)) return
+	if (live && /^click ["“]/iu.test(text.trim())) {
+		const scoped = /^(click "[^"“”]+") in "([\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63})"\.?$/iu.exec(
+			text,
+		)
+		const label = liveControlLabel(scoped?.[1] ?? text)
+		if (scoped) {
+			if (!label || scoped[2].trim() !== scoped[2]) return
+			return { label: label.toLowerCase(), tr: false, scope: normal(scoped[2]) }
+		}
+		// Match the host's substring filter, which lowercases without stripping marks.
+		return label ? { label: label.toLowerCase(), tr: false } : undefined
+	}
 	const line = normal(text)
 		.replace(/[’‘]/gu, "'")
 		.replace(/\s+/gu, ' ')
@@ -237,17 +264,19 @@ function parse(text: string): Request | undefined {
 }
 
 const foregroundRole = /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
+const liveRole =
+	/^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton|Switch|Toggle|DisclosureTriangle|PopUpButton|MenuButton|MenuItem)$/iu
 
-const namedControl = (row: Rows[number], label: string) =>
-	(foregroundRole.test(row.role) || row.actions?.length) && normal(row.name) === label
+const namedControl = (row: Rows[number], label: string, role = foregroundRole) =>
+	(role.test(row.role) || row.actions?.length) && normal(row.name) === label
 
 function controlRef(
 	rows: Rows,
 	names: string[],
 	foreground = false,
 	requireInvoke = true,
+	role = foreground ? foregroundRole : /^(?:AX)?Button$/iu,
 ): string | undefined {
-	const role = foreground ? foregroundRole : /^(?:AX)?Button$/iu
 	const matches = rows.filter(
 		(r) =>
 			(role.test(r.role) || (foreground && r.actions?.length)) && names.includes(normal(r.name)),
@@ -324,6 +353,11 @@ function verifiedResult(rows: Rows, math: Calculation): string | undefined {
 
 const coldActionDelays = [120, 310, 680, 890] as const
 const coldWindowCheck = { type: 'list_windows' } as const
+// Tabbed windows can change their window ID at the end of the transition.
+const tabWindowCheck = { type: 'list_windows' } as const
+const isCold = (row: Rows[number]) =>
+	!row.actions?.includes('invoke') &&
+	(row.actions?.includes('expand') || row.actions?.includes('collapse'))
 
 type WindowEvidence = NonNullable<PanelEvidence['windows']>[number]
 
@@ -356,7 +390,7 @@ function isWindowInFront(
 	)
 }
 
-type PanelActionOptions = { visiblePress?: boolean }
+type PanelActionOptions = { visiblePress?: boolean; liveTargets?: boolean }
 
 const panelApp = (app: string) => /^(?:namzu|electron)(?:\b|$)/iu.test(app.trim())
 
@@ -383,106 +417,370 @@ function sameWindowIdentity(window: WindowEvidence, prior: WindowEvidence): bool
 	)
 }
 
-function* invokeVisible(
-	label: string,
+// An underlying window can be covered by several tiled windows together. For
+// each vertical strip between their edges, check for a gap in the y intervals.
+function fullyCovered(bounds: Box, front: readonly Box[]): boolean {
+	const panes = front.filter((b) => overlaps(b, bounds))
+	if (!panes.length) return false
+	if (panes.some((b) => contains(b, bounds))) return true
+	panes.sort((a, b) => a.y - b.y)
+	const right = bounds.x + bounds.width
+	const edges = [bounds.x, ...panes.flatMap((b) => [b.x, b.x + b.width])]
+	return edges.every((x) => {
+		if (x < bounds.x || x >= right) return true
+		let bottom = bounds.y
+		for (const b of panes) {
+			if (b.y > bottom) break
+			if (x >= b.x && x < b.x + b.width) bottom = Math.max(bottom, b.y + b.height)
+		}
+		return bottom >= bounds.y + bounds.height
+	})
+}
+
+function visibleWindows(
 	windows: readonly WindowEvidence[],
 	exclude: WindowEvidence | undefined,
-): Generator<ActionInput, 'selected' | 'unverified' | undefined, PanelEvidence> {
-	const candidates = windows.filter((target, index) => {
-		const bounds = target.bounds
-		return (
-			target !== exclude &&
-			!target.minimized &&
-			Number.isSafeInteger(target.pid) &&
-			(target.pid ?? 0) > 0 &&
-			/^[\w.:-]{1,64}$/u.test(target.id) &&
-			target.title.trim() &&
-			target.app.trim() &&
-			!panelApp(target.app) &&
-			windows.filter((w) => w.id === target.id).length === 1 &&
-			bounds &&
-			sameBox(bounds, bounds) &&
-			!windows.slice(0, index).some((w) => !w.minimized && w.bounds && contains(w.bounds, bounds))
-		)
-	})
-	// Querying only a subset could hide a second visible match.
-	if (candidates.length > 3) return
-	const read = (target: WindowEvidence) =>
-		({ type: 'ui_snapshot', window_id: target.id, query: label, full: true }) as const
-	const rowsFor = ({ tree }: PanelEvidence, target: WindowEvidence) =>
-		tree?.truncated === false &&
-		tree.query === label &&
-		tree.windowId === target.id &&
-		tree.app &&
-		normal(tree.app) === normal(target.app)
-			? tree.rows
-			: undefined
-	const exposed = (box: Box | undefined, target: WindowEvidence, list: readonly WindowEvidence[]) =>
+	live: boolean,
+): WindowEvidence[] | undefined {
+	const front: Box[] = []
+	const candidates: WindowEvidence[] = []
+	if (live && windows.filter((w) => w.focused).length > 1) return
+	for (const target of windows) {
+		if (target.minimized) continue
+		const box = target.bounds
+		if (!box || !sameBox(box, box)) {
+			if (live) return
+			continue
+		}
+		if (live ? fullyCovered(box, front) : front.some((b) => contains(b, box))) continue
+		front.push(box)
+		if (target === exclude || panelApp(target.app)) continue
+		if (
+			!Number.isSafeInteger(target.pid) ||
+			(target.pid ?? 0) <= 0 ||
+			!/^[\w.:-]{1,64}$/u.test(target.id) ||
+			(!live && !target.title.trim()) ||
+			!target.app.trim() ||
+			windows.filter((w) => w.id === target.id).length !== 1
+		) {
+			if (live) return
+			continue
+		}
+		candidates.push(target)
+		// Never search a prefix and claim a unique match on the desktop.
+		if (candidates.length > (live ? 8 : 3)) return
+	}
+	return candidates
+}
+
+function exposed(box: Box | undefined, target: WindowEvidence, list: readonly WindowEvidence[]) {
+	return (
 		box &&
 		sameBox(box, box) &&
 		target.bounds &&
 		contains(target.bounds, box) &&
 		!list
 			.slice(0, list.indexOf(target))
-			.some((w) => !w.minimized && (!w.bounds || overlaps(w.bounds, box)))
+			.some(
+				(w) =>
+					!w.minimized && (!w.bounds || !sameBox(w.bounds, w.bounds) || overlaps(w.bounds, box)),
+			)
+	)
+}
+
+function matchingWindowOpened(
+	before: readonly WindowEvidence[],
+	after: readonly WindowEvidence[],
+	target: WindowEvidence,
+	label: string,
+): boolean {
+	const added = after.filter((w) => !before.some((old) => w.id === old.id))
+	const opened = added[0]
+	return Boolean(
+		added.length === 1 &&
+			opened &&
+			/^[\w.:-]{1,64}$/u.test(opened.id) &&
+			opened.app === target.app &&
+			opened.pid === target.pid &&
+			normal(opened.title) === label &&
+			isWindowInFront(after, opened) &&
+			exposed(opened.bounds, opened, after),
+	)
+}
+
+function matchingSurfaceOpened(
+	before: Rows,
+	after: Rows,
+	target: WindowEvidence,
+	windows: readonly WindowEvidence[],
+	label: string,
+): boolean {
+	const related = (row: Rows[number]) =>
+		normal(row.name) === label && /^(?:AX)?(?:Sheet|Dialog|Popover|Menu|Tab)$/iu.test(row.role)
+	if (before.some(related)) return false
+	const opened = after.filter(related)
+	return (
+		opened.length === 1 &&
+		opened[0].visible === true &&
+		(!/^(?:AX)?Tab$/iu.test(opened[0].role) || opened[0].selected === true) &&
+		!!exposed(opened[0].bounds, target, windows)
+	)
+}
+
+// A scoped name query keeps the ancestors of a matching Close Tab button.
+// That can include the tab itself even when its title is a document's name.
+// Never infer a new tab from a changed window title or a close button alone.
+const tabLabels = new Map([
+	['new tab', ['tab', 'close tab']],
+	['yeni sekme', ['sekme', 'sekmeyi kapat']],
+	['neuer tab', ['tab', 'tab schließen']],
+	['nouvel onglet', ['onglet', 'fermer l’onglet']],
+	['nueva pestaña', ['pestaña', 'cerrar pestaña']],
+	['nuova scheda', ['scheda', 'chiudi scheda']],
+	['nova guia', ['guia', 'fechar guia']],
+	['新しいタブ', ['タブ', 'タブを閉じる']],
+	['新建标签页', ['标签页', '关闭标签页']],
+	['새 탭', ['탭', '탭 닫기']],
+])
+
+function isTab(rows: Rows, index: number, closeLabel: string): boolean {
+	const row = rows[index]
+	if (/^(?:AX)?Tab$/iu.test(row.role)) return true
+	if (!/^(?:AX)?RadioButton$/iu.test(row.role) || !row.actions?.includes('select')) return false
+	// macOS can expose a tab as a radio button. Require its tab group or its
+	// own close action, never a radio button elsewhere in the same window.
+	for (let i = index - 1; i >= 0; i--) {
+		if (rows[i].depth >= row.depth) continue
+		if (/^(?:AX)?TabGroup$/iu.test(rows[i].role)) return true
+		break
+	}
+	for (let i = index + 1; i < rows.length && rows[i].depth > row.depth; i++) {
+		const child = rows[i]
+		if (
+			child.depth === row.depth + 1 &&
+			/^(?:AX)?Button$/iu.test(child.role) &&
+			normal(child.name) === closeLabel &&
+			child.actions?.includes('invoke')
+		)
+			return true
+	}
+	return false
+}
+
+// A standalone activity spinner can change between adjacent AX reads.
+// Compare only that decoration loosely. Never use this to resolve a window,
+// relax its pid or geometry check, or skip the final native hit test.
+function sameLiveTitle(a: string, b: string): boolean {
+	if (a === b) return true
+	const spinner = /(?:^|(?<=\s))[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?=\s|$)/u
+	return spinner.test(a) && spinner.test(b) && a.replace(spinner, '⠋') === b.replace(spinner, '⠋')
+}
+
+function selectedTabAdded(
+	before: Rows,
+	after: Rows,
+	button: Rows[number],
+	target: WindowEvidence,
+	windows: readonly WindowEvidence[],
+	closeLabel: string,
+	replaced = false,
+): boolean {
+	const open = after.filter((r) =>
+		replaced
+			? r.role === button.role &&
+				r.name === button.name &&
+				sameBox(r.bounds, button.bounds) &&
+				r.actions?.includes('invoke')
+			: r.ref === button.ref,
+	)
+	const anchor = button.bounds
+	const sameBar = (row: Rows[number]) =>
+		anchor &&
+		row.bounds &&
+		row.visible === true &&
+		row.bounds.y < anchor.y + anchor.height &&
+		row.bounds.y + row.bounds.height > anchor.y &&
+		exposed(row.bounds, target, windows)
+	if (
+		open.length !== 1 ||
+		open[0].role !== button.role ||
+		open[0].name !== button.name ||
+		open[0].depth !== button.depth ||
+		!sameBar(open[0])
+	)
+		return false
+	const selected = (r: Rows[number]) => !!(r.selected || r.checked)
+	const tabs = (rows: Rows) => {
+		const items = rows.filter((r, index) => sameBar(r) && isTab(rows, index, closeLabel))
+		if (
+			items.filter(selected).length !== 1 ||
+			items.some((r) => !r.ref || !/^e[1-9]\d{0,7}$/u.test(r.ref)) ||
+			new Set(items.map((r) => r.ref)).size !== items.length
+		)
+			return []
+		return items
+	}
+	const prior = tabs(before)
+	const current = tabs(after)
+	if (replaced) {
+		// A tab may be a different native window. Its element refs are fresh.
+		// Require the complete prior strip in order plus one new selected tab.
+		const retained = current.filter((r) => !selected(r))
+		return (
+			prior.length > 0 &&
+			current.length === prior.length + 1 &&
+			retained.length === prior.length &&
+			prior.every(
+				(old, i) =>
+					!!old.name.trim() &&
+					retained[i].role === old.role &&
+					retained[i].depth === old.depth &&
+					sameLiveTitle(retained[i].name, old.name),
+			)
+		)
+	}
+	return (
+		prior.length > 0 &&
+		current.length === prior.length + 1 &&
+		prior.every((old) =>
+			current.some(
+				(r) =>
+					r.ref === old.ref &&
+					r.role === old.role &&
+					sameLiveTitle(r.name, old.name) &&
+					!selected(r),
+			),
+		) &&
+		current.some((r) => selected(r) && !before.some((old) => old.ref === r.ref))
+	)
+}
+
+function* invokeVisible(
+	query: string,
+	windows: readonly WindowEvidence[],
+	exclude: WindowEvidence | undefined,
+	live: boolean,
+	scope?: string,
+): Generator<ActionInput, 'selected' | 'opened' | 'unverified' | undefined, PanelEvidence> {
+	const candidates = visibleWindows(windows, exclude, live)
+	if (!candidates) return
+	const label = normal(query)
+	const role = live ? liveRole : foregroundRole
+	const read = (target: WindowEvidence, filter = query) =>
+		({ type: 'ui_snapshot', window_id: target.id, query: filter, full: true }) as const
+	const rowsFor = ({ tree }: PanelEvidence, target: WindowEvidence, filter = query) =>
+		tree?.truncated === false &&
+		tree.query === filter &&
+		tree.windowId === target.id &&
+		tree.app &&
+		normal(tree.app) === normal(target.app)
+			? tree.rows
+			: undefined
 	let match: { target: WindowEvidence; item: Rows[number]; ref: string } | undefined
 	for (const target of candidates) {
+		// A named application narrows the search, never the occlusion check.
+		if (scope && normal(target.app) !== scope) continue
 		const rows = rowsFor(yield read(target), target)
 		if (!rows) return
-		const named = rows.filter((row) => namedControl(row, label) && row.visible === true)
+		const named = rows.filter((row) => namedControl(row, label, role) && row.visible === true)
 		if (named.some((row) => !row.bounds || !sameBox(row.bounds, row.bounds))) return
 		const visible = named.filter((row) => exposed(row.bounds, target, windows))
 		if (!visible.length) continue
-		const ref = controlRef(rows, [label], true)
+		const ref = controlRef(rows, [label], true, !(live && isCold(visible[0])), role)
 		if (match || !ref || visible.length !== 1 || visible[0].ref !== ref) return
 		match = { target, item: visible[0], ref }
 	}
 	if (!match) return
 	const { target, item, ref } = match
-	const { windows: latest } = yield { type: 'list_windows' }
-	if (
-		!latest ||
-		latest.length !== windows.length ||
-		latest.some(
-			(w, index) =>
-				w.focused !== windows[index].focused ||
-				w.title !== windows[index].title ||
-				!sameWindowIdentity(w, windows[index]),
+	const tab = live && /^(?:AX)?Button$/iu.test(item.role) ? tabLabels.get(label) : undefined
+	const readTarget = read(target, tab?.[0])
+	let refreshed: Rows | undefined
+	let current: Rows[number] | undefined
+	for (let attempt = 0; ; attempt++) {
+		const { windows: latest } = yield attempt === 0 ? { type: 'list_windows' } : coldWindowCheck
+		if (
+			!latest ||
+			latest.length !== windows.length ||
+			latest.some(
+				(w, index) =>
+					w.focused !== windows[index].focused ||
+					!sameWindowIdentity(w, windows[index]) ||
+					// A window outside an explicit app scope contributes geometry
+					// and occlusion only. Its changing document title is unrelated.
+					(live
+						? (!scope || normal(w.app) === scope) && !sameLiveTitle(w.title, windows[index].title)
+						: w.title !== windows[index].title),
+			)
 		)
-	)
-		return
-	const refreshedTarget = latest[windows.indexOf(target)]
-	const readTarget = read(target)
-	const refreshed = rowsFor(yield readTarget, target)
-	const current = refreshed?.find((row) => row.ref === ref)
-	if (
-		!refreshed ||
-		!current ||
-		controlRef(refreshed, [label], true) !== ref ||
-		current.name !== item.name ||
-		current.role !== item.role ||
-		current.depth !== item.depth ||
-		!sameBox(current.bounds, item.bounds) ||
-		!exposed(current.bounds, refreshedTarget, latest)
-	)
-		return
+			return
+		const refreshedTarget = latest[windows.indexOf(target)]
+		refreshed = rowsFor(yield readTarget, target, readTarget.query)
+		current = refreshed?.find((row) => row.ref === ref)
+		if (
+			!refreshed ||
+			!current ||
+			controlRef(refreshed, [label], true, false, role) !== ref ||
+			current.name !== item.name ||
+			current.role !== item.role ||
+			current.depth !== item.depth ||
+			!sameBox(current.bounds, item.bounds) ||
+			!exposed(current.bounds, refreshedTarget, latest)
+		)
+			return
+		if (current.actions?.includes('invoke')) break
+		if (!live || !isCold(item) || !isCold(current) || attempt >= coldActionDelays.length) return
+	}
 	yield { type: 'ui_act', ref, action: 'invoke' }
-	const { windows: after } = yield { type: 'list_windows' }
-	const same = after?.filter((w) => w.id === target.id)
-	if (same?.length === 1 && sameWindowIdentity(same[0], target)) {
-		const updated = rowsFor(yield readTarget, target)
+	const { windows: after } = yield tab ? tabWindowCheck : { type: 'list_windows' }
+	if (!after) return 'unverified'
+	const same = after.filter((w) => w.id === target.id)
+	if (tab && same.length === 0) {
+		const added = after.filter((w) => !windows.some((old) => old.id === w.id))
+		const next = added[0]
+		// AXPress can select a new tab without activating the application.
+		// In that case the previous foreground window must still be in front.
+		const focused = after.filter((w) => w.focused)
+		const front = windows.find((w) => w.focused)
+		if (
+			added.length !== 1 ||
+			focused.length !== 1 ||
+			(!next.focused && (!front || target.focused || !sameWindowIdentity(focused[0], front))) ||
+			after.length !== windows.length ||
+			next.minimized ||
+			next.pid !== target.pid ||
+			next.app !== target.app ||
+			!sameBox(next.bounds, target.bounds) ||
+			!exposed(current.bounds, next, after)
+		)
+			return 'unverified'
+		const query = read(next, tab[0])
+		const updated = rowsFor(yield query, next, query.query)
+		return updated && selectedTabAdded(refreshed, updated, current, next, after, tab[1], true)
+			? 'opened'
+			: 'unverified'
+	}
+	if (same.length === 1 && sameWindowIdentity(same[0], target)) {
+		if (live && !tab && matchingWindowOpened(windows, after, target, label)) return 'opened'
+		const updated = rowsFor(yield readTarget, target, readTarget.query)
+		if (tab)
+			return updated && selectedTabAdded(refreshed, updated, current, same[0], after, tab[1])
+				? 'opened'
+				: 'unverified'
 		const pressed = updated?.find((row) => row.ref === ref)
 		if (
 			updated &&
 			pressed &&
-			controlRef(updated, [label], true, false) === ref &&
+			controlRef(updated, [label], true, false, role) === ref &&
 			pressed.role === current.role &&
 			pressed.name === current.name &&
 			pressed.depth === current.depth &&
 			sameBox(pressed.bounds, current.bounds) &&
+			(!live || exposed(pressed.bounds, same[0], after)) &&
 			((pressed.checked && !current.checked) || (pressed.selected && !current.selected))
 		)
 			return 'selected'
+		if (live && updated && matchingSurfaceOpened(refreshed, updated, same[0], after, label))
+			return 'opened'
 	}
 	return 'unverified'
 }
@@ -491,6 +789,7 @@ function* invokeVisible(
 function* actions(
 	request: Request,
 	options: PanelActionOptions,
+	receipt: Pick<PanelEvidence, 'panelEffect'>,
 ): Generator<ActionInput, string, PanelEvidence> {
 	const { tr } = request
 	const foreground = 'label' in request
@@ -507,10 +806,21 @@ function* actions(
 		? 'Tıklamanın sonucunu doğrulayamadım.'
 		: 'I couldn’t verify the effect of the click.'
 	function* search(label: string, candidates: readonly WindowEvidence[], exclude?: WindowEvidence) {
-		const result = yield* invokeVisible(label, candidates, exclude)
+		const result = yield* invokeVisible(
+			label,
+			candidates,
+			exclude,
+			options.liveTargets === true,
+			'label' in request ? request.scope : undefined,
+		)
+		if (options.liveTargets && (result === 'selected' || result === 'opened'))
+			receipt.panelEffect = result
 		if (result === 'selected') return tr ? 'Öğe seçildi.' : 'Control selected.'
+		if (result === 'opened') return tr ? 'İstenen görünüm açıldı.' : 'A matching view opened.'
 		return result === 'unverified' ? clickUnverified : unclear
 	}
+	if (visibleSearch && options.liveTargets) return yield* search(request.label, windows)
+	if (foreground && request.scope) return unclear
 	const targets = windows.filter((w) => {
 		if (foreground) return w.focused === true
 		return calculator(request.app) ? calculator(w.app) : normal(w.app) === request.app
@@ -567,9 +877,6 @@ function* actions(
 		if (foreground) {
 			const initialRef = controlRef(rows, [button], true, false)
 			const hit = rows.find((row) => row.ref === initialRef)
-			const isCold = (row: Rows[number]) =>
-				!row.actions?.includes('invoke') &&
-				(row.actions?.includes('expand') || row.actions?.includes('collapse'))
 			if (initialRef && hit && isCold(hit)) {
 				const unavailable = tr
 					? 'Öğeyi buldum ancak henüz etkinleştiremedim.'
@@ -658,9 +965,10 @@ export function createPanelActions(
 	evidence: PanelEvidence,
 	options: PanelActionOptions = {},
 ): LLMProvider | undefined {
-	const request = parse(text)
+	const request = parse(text, options.visiblePress === true && options.liveTargets === true)
 	if (!request) return
-	const steps = actions(request, options)
+	evidence.panelEffect = undefined
+	const steps = actions(request, options, evidence)
 	const stopped = request.tr ? 'İşlem durdu.' : 'The action stopped.'
 	let pending: string | undefined
 	let done: string | undefined
@@ -709,9 +1017,13 @@ export function createPanelActions(
 					(typeof toolChoice !== 'object' || toolChoice.function.name === 'computer_use') &&
 					(!tools || tools.some((tool) => tool.function.name === 'computer_use'))
 				) {
-					if (step.value === coldWindowCheck) {
+					if (step.value === coldWindowCheck || step.value === tabWindowCheck) {
 						try {
-							await delay(coldActionDelays[coldRetry++], undefined, { signal })
+							await delay(
+								step.value === tabWindowCheck ? 120 : coldActionDelays[coldRetry++],
+								undefined,
+								{ signal },
+							)
 							signal?.throwIfAborted()
 						} catch (error) {
 							done = stopped

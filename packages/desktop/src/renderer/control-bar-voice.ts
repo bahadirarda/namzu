@@ -3,7 +3,7 @@ import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
-import { observeMicrophone } from './control-bar-turns.js'
+import { prepareMicrophoneObserver } from './control-bar-turns.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import {
 	type CaptureEnvironment,
@@ -37,7 +37,7 @@ interface CaptureRun {
 	listening: boolean
 }
 
-const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
+export const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
 	audio: false,
 	video: {
 		frameRate: { ideal: 3, max: 5 },
@@ -59,9 +59,36 @@ export function screenCaptureSize(
 	}
 }
 
+export function constrainScreenCapture(screen: MediaStream): Promise<void> | undefined {
+	const track = screen.getVideoTracks()[0]
+	const settings = track?.getSettings?.()
+	const display = typeof window === 'undefined' ? undefined : window.screen
+	const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
+	// Chromium can echo the square getDisplayMedia ideals before the first frame.
+	// The host binds this track to the bar's display. Use its actual aspect ratio
+	// instead of budgeting pixels against a placeholder (e.g. 2720 × 2720).
+	const placeholder =
+		settings?.width === settings?.height &&
+		display?.width &&
+		display.height &&
+		display.width !== display.height
+	const size = screenCaptureSize(
+		(!placeholder && settings?.width) || (display?.width ?? 0) * ratio,
+		(!placeholder && settings?.height) || (display?.height ?? 0) * ratio,
+	)
+	if (size && track?.applyConstraints)
+		return track
+			.applyConstraints({
+				width: { ideal: size.width, max: size.width },
+				height: { ideal: size.height, max: size.height },
+				frameRate: { ideal: 3, max: 5 },
+			})
+			.catch(() => {})
+}
+
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
 
-function failureMessage(error: unknown, fallback: string = messages.ended): string {
+export function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
 		return error.kind === 'denied'
 			? 'Allow microphone access in your system settings, then try again.'
@@ -200,23 +227,8 @@ export class ControlBarVoiceController {
 							return
 						}
 						run.selecting = screen
-						const track = screen.getVideoTracks()[0]
-						const settings = track?.getSettings?.()
-						const display = typeof window === 'undefined' ? undefined : window.screen
-						const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
-						const size = screenCaptureSize(
-							settings?.width || (display?.width ?? 0) * ratio,
-							settings?.height || (display?.height ?? 0) * ratio,
-						)
-						if (size && track?.applyConstraints) {
-							await track
-								.applyConstraints({
-									width: { ideal: size.width },
-									height: { ideal: size.height },
-									frameRate: { ideal: 3, max: 5 },
-								})
-								.catch(() => {})
-						}
+						const sizing = constrainScreenCapture(screen)
+						if (sizing) await sizing
 					} catch {
 						if (this.current !== run) return
 						// Electron can also reject on lost focus, an unplugged display or a stale gesture.
@@ -235,11 +247,15 @@ export class ControlBarVoiceController {
 				}
 				// Audio dictation and screen events use separate host handlers.
 				let microphoneTurn: (() => number | undefined) | undefined
+				if (screen) run.screenEvents = new AbortController()
+				const observe =
+					run.screenEvents && this.callbacks.fullAccess
+						? prepareMicrophoneObserver(run.screenEvents.signal)
+						: undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
 					microphone: (track) => {
-						if (this.current === run && run.screenEvents && this.callbacks.fullAccess)
-							microphoneTurn = observeMicrophone(track, run.screenEvents.signal)
+						if (this.current === run && this.callbacks.fullAccess) microphoneTurn = observe?.(track)
 					},
 					signal: (offer) => {
 						run.hostStarted = true
@@ -260,8 +276,7 @@ export class ControlBarVoiceController {
 						),
 				})
 				run.selecting = undefined
-				if (screen) {
-					run.screenEvents = new AbortController()
+				if (screen && run.screenEvents) {
 					const video = screen.getVideoTracks()[0]
 					if (!video || video.readyState === 'ended') throw new Error(SCREEN_ENDED)
 					video.addEventListener('ended', () => this.fail(run, SCREEN_ENDED), {

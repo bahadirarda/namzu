@@ -108,6 +108,8 @@ export interface MacCapture {
 	readonly via: string
 	readonly capturedAtMs?: number
 	readonly modifiers?: readonly CaptureModifier[]
+	/** Present only on a live frame from a helper supporting a single native AX hit and press. */
+	readonly pointPressRevision?: number
 }
 
 /** Keep helper observations tied to their image. Never infer a timestamp or
@@ -115,8 +117,23 @@ export interface MacCapture {
 function captureMetadata({
 	capturedAtMs,
 	modifiers,
-}: Record<string, unknown>): Pick<MacCapture, 'capturedAtMs' | 'modifiers'> {
+	pointPress,
+}: Record<string, unknown>): Pick<MacCapture, 'capturedAtMs' | 'modifiers' | 'pointPressRevision'> {
+	// A malformed capability is not a legacy helper. Do not downgrade to a different input path.
+	let pointPressRevision: number | undefined
+	if (pointPress !== undefined) {
+		const meta = pointPress as Record<string, unknown> | null
+		if (
+			meta?.version !== 1 ||
+			typeof meta.revision !== 'number' ||
+			!Number.isSafeInteger(meta.revision) ||
+			meta.revision < 0
+		)
+			throw new A11yError('bad_reply', 'Invalid point press capture metadata.')
+		pointPressRevision = meta.revision
+	}
 	return {
+		...(pointPressRevision !== undefined ? { pointPressRevision } : {}),
 		...(typeof capturedAtMs === 'number' &&
 		capturedAtMs >= 0 &&
 		capturedAtMs <= Number.MAX_SAFE_INTEGER
@@ -412,6 +429,32 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 	}
 
+	/** A single AXPress at a verified live pixel. No synthetic mouse events or alternate actions. */
+	async pressAtPoint(
+		request: {
+			readonly windowId: string
+			readonly pid: number
+			readonly app: string
+			readonly title: string
+			readonly bounds: A11yRect
+			readonly scale: number
+			readonly x: number
+			readonly y: number
+			readonly revision: number
+		},
+		signal?: AbortSignal,
+	): Promise<void> {
+		const { windowId, ...target } = request
+		const reply = await this.request(
+			'press_at_point',
+			{ hwnd: cgWindowId(windowId), version: 1, ...target },
+			5_000,
+			signal,
+		)
+		if (reply.done !== true || reply.hwnd !== cgWindowId(windowId))
+			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
+	}
+
 	async typeText(
 		request: { readonly windowId?: string | number; readonly text: string },
 		signal?: AbortSignal,
@@ -448,12 +491,20 @@ export class MacA11yHost extends WindowsA11yHost {
 	}
 
 	/** One window as a PNG, whatever is in front of it. Needs Screen Recording. */
-	async captureWindow(windowId: string | number, signal?: AbortSignal): Promise<MacCapture> {
+	async captureWindow(
+		windowId: string | number,
+		signal?: AbortSignal,
+		pointPress = false,
+	): Promise<MacCapture> {
 		if (!this.captureDir)
 			throw new A11yError('unavailable', 'the accessibility host has no capture folder')
 		const reply = await this.request(
 			'capture_window',
-			{ hwnd: cgWindowId(windowId), dir: this.captureDir },
+			{
+				hwnd: cgWindowId(windowId),
+				dir: this.captureDir,
+				...(pointPress ? { pointPress: 1 } : {}),
+			},
 			15_000,
 			signal,
 		)
@@ -478,10 +529,11 @@ export class MacA11yHost extends WindowsA11yHost {
 		windowId: string,
 		pid: number,
 		title: string,
+		pointPress = false,
 	): Promise<MacCapture | undefined> {
 		const reply = await this.request(
 			'sample_focused_window',
-			{ hwnd: cgWindowId(windowId), pid, title },
+			{ hwnd: cgWindowId(windowId), pid, title, ...(pointPress ? { pointPress: 1 } : {}) },
 			15_000,
 		)
 		const png = str(reply.png)

@@ -3,6 +3,8 @@ import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 interface PlanVoiceOptions {
 	/** The display the person selected. The peer owns its tracks, even before it starts. */
 	screen?: MediaStream
+	/** A typed request can share the selected display without opening a microphone. */
+	screenOnly?: boolean
 	signal(offer: string): Promise<string>
 	event(event: unknown): void
 	microphone?(track: MediaStreamTrack): void
@@ -46,6 +48,7 @@ export class PlanVoicePeer {
 	private channel?: RTCDataChannel
 	private capture?: MediaStream
 	private screen: MediaStream | undefined
+	private readonly screenOnly: boolean
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
@@ -56,6 +59,7 @@ export class PlanVoicePeer {
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
+		this.screenOnly = options.screenOnly === true
 	}
 
 	async start(): Promise<void> {
@@ -133,6 +137,7 @@ export class PlanVoicePeer {
 
 	private async connect(): Promise<MediaStreamTrack | undefined> {
 		const videoTrack = this.takeScreenTrack()
+		if (this.screenOnly && !videoTrack) throw screenEnded()
 		const local = await this.prepare(videoTrack !== undefined).catch(() => {
 			throw new Error('Could not prepare the voice connection.')
 		})
@@ -147,15 +152,41 @@ export class PlanVoicePeer {
 			throw new Error('The voice service returned an invalid answer. Try again.')
 		}
 		if (this.closed) return
+		if (this.screenOnly) {
+			// The negotiated audio section stays empty for the entire session.
+			if (!video || !videoTrack) throw screenEnded()
+			requireVideoSender(video)
+			if (channel.readyState !== 'open') await opened
+			if (this.closed) return
+			await this.attachScreen(video, videoTrack)
+			return videoTrack
+		}
+		if (video && videoTrack) {
+			// A screen-and-mic request already has the user's display grant and the
+			// host's answer. Open the local device while ICE and SCTP finish. Neither
+			// sender has a track until the negotiated channel itself is usable.
+			requireVideoSender(video)
+			if (videoTrack.readyState !== 'live') throw screenEnded()
+			if (audio.currentDirection !== 'sendonly' && audio.currentDirection !== 'sendrecv')
+				throw new Error('The voice service did not accept audio input.')
+			const [track] = await Promise.all([
+				this.openMicrophone(),
+				channel.readyState === 'open' ? undefined : opened,
+			])
+			if (this.closed || !track) return
+			await this.attachScreen(video, videoTrack, { audio, track })
+			return videoTrack
+		}
 		if (channel.readyState !== 'open') await opened
 		if (this.closed) return
-
 		if (audio.currentDirection === 'recvonly' || audio.currentDirection === 'inactive')
 			throw new Error('The voice service did not accept audio input.')
-		if (video) {
-			requireVideoSender(video)
-			if (videoTrack?.readyState !== 'live') throw screenEnded()
-		}
+		const track = await this.openMicrophone()
+		if (this.closed || !track) return
+		await this.attachMicrophone(audio, track)
+	}
+
+	private async openMicrophone() {
 		let stream: MediaStream
 		try {
 			stream = await navigator.mediaDevices.getUserMedia(CAPTURE_CONSTRAINTS)
@@ -171,14 +202,53 @@ export class PlanVoicePeer {
 		const track = stream.getAudioTracks()[0]
 		if (!track || track.readyState === 'ended') throw new Error(captureMessage('missing'))
 		track.onended = () => this.lost()
+		return track
+	}
+
+	private async attachMicrophone(audio: RTCRtpTransceiver, track: MediaStreamTrack) {
 		try {
 			await audio.sender.replaceTrack(track)
 		} catch {
 			throw new Error(captureMessage('unavailable'))
 		}
-		if (this.closed || !video || !videoTrack) return
-		requireVideoSender(video)
+	}
+
+	private requireScreenReady(videoTrack: MediaStreamTrack, track?: MediaStreamTrack) {
+		const pc = this.connection
+		if (!pc || this.channel?.readyState !== 'open' || this.screenUnavailable(pc))
+			throw new Error('The voice connection was interrupted. Try again.')
 		if (videoTrack.readyState !== 'live') throw screenEnded()
+		if (track && track.readyState !== 'live') throw new Error(captureMessage('missing'))
+	}
+
+	private async attachScreen(
+		video: RTCRtpTransceiver,
+		videoTrack: MediaStreamTrack,
+		mic?: { audio: RTCRtpTransceiver; track: MediaStreamTrack },
+	) {
+		this.requireScreenReady(videoTrack, mic?.track)
+		if (mic && !mic.track.enabled) throw new Error(captureMessage('unavailable'))
+		if (!videoTrack.enabled) throw screenEnded()
+		// Keep paired tracks silent/blank until both senders can carry media.
+		// A screen-only request can start with its first real picture.
+		if (mic) {
+			mic.track.enabled = false
+			videoTrack.enabled = false
+		}
+		await Promise.all([
+			mic && this.attachMicrophone(mic.audio, mic.track),
+			this.attachVideo(video, videoTrack),
+		])
+		if (this.closed) return
+		this.requireScreenReady(videoTrack, mic?.track)
+		if (!mic) return
+		this.options.microphone?.(mic.track)
+		if (this.closed) return
+		videoTrack.enabled = true
+		mic.track.enabled = true
+	}
+
+	private async attachVideo(video: RTCRtpTransceiver, videoTrack: MediaStreamTrack) {
 		try {
 			await video.sender.replaceTrack(videoTrack)
 		} catch {
@@ -195,8 +265,6 @@ export class PlanVoicePeer {
 				// The existing video sender is still usable.
 			}
 		}
-		if (!this.closed) this.options.microphone?.(track)
-		return videoTrack
 	}
 
 	/** Only user transcript progress from the authenticated host can extend a pending deadline. */
@@ -244,16 +312,18 @@ export class PlanVoicePeer {
 		}
 	}
 
+	private screenUnavailable(pc: RTCPeerConnection) {
+		return (
+			this.screenDisconnectTimer !== undefined ||
+			['disconnected', 'failed', 'closed'].includes(pc.connectionState) ||
+			['disconnected', 'failed', 'closed'].includes(pc.iceConnectionState)
+		)
+	}
+
 	private receive(data: unknown): void {
 		if (this.closed) return
 		const pc = this.connection
-		if (
-			this.screen &&
-			pc &&
-			(this.screenDisconnectTimer !== undefined ||
-				['disconnected', 'failed', 'closed'].includes(pc.connectionState) ||
-				['disconnected', 'failed', 'closed'].includes(pc.iceConnectionState))
-		) {
+		if (this.screen && pc && this.screenUnavailable(pc)) {
 			// Do not queue or drop individual data messages and then resume a sequence.
 			this.lost()
 			return
@@ -285,15 +355,17 @@ export class PlanVoicePeer {
 					this.lost()
 					return
 				}
-				if (event.type === 'computer.commands') {
+				if (event.type === 'computer.command.cancelled') {
+					this.screenCommandPending = false
+				} else if (event.type === 'computer.commands') {
 					const updates = 'updates' in event ? event.updates : undefined
 					const last: unknown = Array.isArray(updates) ? updates.at(-1) : undefined
-					// Main validates every update. In a valid batch, a final ready ends the active command.
+					// Main validates every update. A NACK can still require a partial to drain.
 					this.screenCommandPending = !(
 						last &&
 						typeof last === 'object' &&
 						'op' in last &&
-						last.op === 'ready'
+						(last.op === 'ready' || last.op === 'cancelled')
 					)
 				}
 				this.options.event(event)

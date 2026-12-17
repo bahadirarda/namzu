@@ -1,0 +1,158 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+	type ControlBarVoiceApi,
+	BAR_VOICE_MESSAGES as messages,
+} from '../shared/control-bar-voice.js'
+import { SCREEN_CAPTURE, constrainScreenCapture, failureMessage } from './control-bar-voice.js'
+import { REQUEST_LIMIT } from './control-task-queue.js'
+import { PlanVoicePeer } from './plan-voice-peer.js'
+
+type QuestionPhase = 'starting' | 'sharing' | undefined
+interface Callbacks {
+	enabled: boolean
+	onPhase(phase: QuestionPhase): void
+	onAnswer(question: string): void
+	onError(message: string): void
+}
+
+interface Question {
+	timer: ReturnType<typeof setTimeout>
+	selecting?: MediaStream
+	peer?: PlanVoicePeer
+	unsubscribe?: () => void
+}
+
+const retry = 'Couldn’t answer from your screen. Try again.'
+
+/** One explicit question owns a display for at most one reply. It cannot start dictation or tasks. */
+export class ScreenQuestionController {
+	private current?: Question
+
+	constructor(
+		private readonly api: ControlBarVoiceApi,
+		private readonly callbacks: Callbacks,
+	) {}
+
+	cancel = () => {
+		if (this.current) this.finish(this.current, true)
+	}
+
+	private finish(run: Question, cancelHost: boolean, error?: string) {
+		if (this.current !== run) return
+		this.current = undefined
+		clearTimeout(run.timer)
+		run.unsubscribe?.()
+		run.peer?.close()
+		for (const track of run.selecting?.getTracks() ?? []) track.stop()
+		if (cancelHost) void this.api.voiceCancel().catch(() => {})
+		this.callbacks.onPhase(undefined)
+		if (error) this.callbacks.onError(error)
+	}
+
+	private active(run: Question) {
+		if (this.current !== run) return false
+		if (this.callbacks.enabled && !document.hidden) return true
+		this.cancel()
+		return false
+	}
+
+	ask = async (text: string) => {
+		const question = text.trim()
+		const { screenVoicePrepare, screenQuestionStart, screenQuestionEvent, onScreenQuestionEnded } =
+			this.api
+		if (
+			this.current ||
+			!this.callbacks.enabled ||
+			document.hidden ||
+			!question ||
+			question.length > REQUEST_LIMIT ||
+			question.includes('\0') ||
+			!screenVoicePrepare ||
+			!screenQuestionStart ||
+			!screenQuestionEvent ||
+			!onScreenQuestionEnded
+		)
+			return
+		const run: Question = {
+			timer: setTimeout(
+				() => this.finish(run, true, 'Screen question timed out. Try again.'),
+				30_000,
+			),
+		}
+		this.current = run
+		this.callbacks.onPhase('starting')
+		try {
+			await screenVoicePrepare()
+			if (!this.active(run)) return
+			const screen = await navigator.mediaDevices
+				.getDisplayMedia(SCREEN_CAPTURE)
+				.catch(async () => {
+					if (!this.active(run)) return
+					const access = await this.api.screenAccess?.().catch(() => undefined)
+					this.finish(
+						run,
+						true,
+						access?.granted === false ? messages.screenAccess : messages.screenUnavailable,
+					)
+				})
+			if (!screen) return
+			if (!this.active(run)) {
+				for (const track of screen.getTracks()) track.stop()
+				return
+			}
+			run.selecting = screen
+			await constrainScreenCapture(screen)
+			if (!this.active(run)) return
+			run.peer = new PlanVoicePeer({
+				screen,
+				screenOnly: true,
+				signal: (sdp) => {
+					if (!this.active(run)) throw new DOMException('Cancelled', 'AbortError')
+					run.unsubscribe = onScreenQuestionEnded((success) => {
+						if (this.current !== run) return
+						// The host has already settled. Cancelling here would clear the reply.
+						this.finish(run, false, success ? undefined : retry)
+						if (success) this.callbacks.onAnswer(question)
+					})
+					return screenQuestionStart(sdp, question)
+				},
+				event: (event) => {
+					if (this.active(run)) screenQuestionEvent(event)
+				},
+				failed: () => this.finish(run, true, retry),
+			})
+			run.selecting = undefined
+			await run.peer.start()
+			if (this.active(run)) this.callbacks.onPhase('sharing')
+		} catch (error) {
+			this.finish(
+				run,
+				true,
+				failureMessage(error) === messages.screenAccess ? messages.screenAccess : retry,
+			)
+		}
+	}
+}
+
+export function useScreenQuestion(api: ControlBarVoiceApi, callbacks: Omit<Callbacks, 'onPhase'>) {
+	const [phase, setPhase] = useState<QuestionPhase>()
+	const latest = useRef(callbacks)
+	latest.current = callbacks
+	const controller = useMemo(
+		() =>
+			new ScreenQuestionController(api, {
+				get enabled() {
+					return latest.current.enabled
+				},
+				onPhase: setPhase,
+				onAnswer: (question) => latest.current.onAnswer(question),
+				onError: (message) => latest.current.onError(message),
+			}),
+		[api],
+	)
+	useEffect(() => {
+		if (!callbacks.enabled) controller.cancel()
+		return controller.cancel
+	}, [controller, callbacks.enabled])
+	return { phase, ask: controller.ask, cancel: controller.cancel }
+}

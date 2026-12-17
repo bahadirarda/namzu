@@ -1187,6 +1187,114 @@ func hitsControl(_ point: CGPoint, element: AXUIElement, window: WindowEntry) ->
     return false
 }
 
+/// The system hit can be a label or icon inside the button. Walk only its
+/// ancestors, never a sibling under the same rectangle or a different window.
+private struct PointControl {
+    let element: AXUIElement
+    let bounds: CGRect
+    let role: String
+    let name: String
+    let identifier: String
+}
+
+private func pressableAt(_ point: CGPoint, window: WindowEntry) -> PointControl? {
+    let desktop = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(desktop, 0.2)
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success,
+          var node = hit else { return nil }
+    var ax = AXRead()
+    for _ in 0..<16 {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(node, &pid) == .success, pid == window.pid else { return nil }
+        let v = ax.attributes(node, [
+            kAXRoleAttribute, kAXEnabledAttribute, kAXWindowAttribute, kAXParentAttribute,
+            kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute, kAXDescriptionAttribute, "AXIdentifier",
+        ], fallback: true)
+        guard let role = cfString(v[0]), !role.isEmpty,
+              !["AXWindow", "AXApplication", "AXWebArea"].contains(role),
+              cfBool(v[1]) != false else { return nil }
+        let owner = nativeWindowId(v[2]) ?? nativeWindowId(node)
+        if let owner, owner != window.id { return nil }
+        var raw: CFArray?
+        let status = AXUIElementCopyActionNames(node, &raw)
+        let actions: [String]
+        if status == .success, let names = raw as? [String] { actions = names }
+        else if status == .noValue { actions = [] }
+        else { return nil }
+        if actions.contains(kAXPressAction) {
+            guard cfBool(v[1]) == true, owner == window.id,
+                  let origin = axPoint(v[4]), let size = axSize(v[5]),
+                  size.width > 0, size.height > 0 else { return nil }
+            let rect = CGRect(origin: origin, size: size)
+            guard rect.contains(point), rect.minX.isFinite, rect.minY.isFinite,
+                  rect.maxX.isFinite, rect.maxY.isFinite else { return nil }
+            return PointControl(element: node, bounds: rect, role: role,
+                                name: cfString(v[6]) ?? cfString(v[7]) ?? "", identifier: cfString(v[8]) ?? "")
+        }
+        // An interactive child without AXPress must never turn into a press
+        // of its container. Only transparent layout and label nodes pass.
+        guard ["AXStaticText", "AXImage", "AXGroup", "AXLayoutArea", "AXLayoutItem"].contains(role),
+              actions.allSatisfy({ $0 == "AXShowMenu" || $0 == "AXScrollToVisible" }),
+              let parent = v[3], CFGetTypeID(parent) == AXUIElementGetTypeID(),
+              !CFEqual(node, parent) else { return nil }
+        node = parent as! AXUIElement
+    }
+    return nil
+}
+
+/// Live frames only. Coordinates are global points. The captured window
+/// rectangle is in the same physical pixels as windowsReply().
+func pressAtPointReply(_ req: Json) throws -> Json {
+    func numeric(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    guard numeric(req["version"]) == 1, let hwnd = numeric(req["hwnd"]), let id = Int(exactly: hwnd), id > 0,
+          let pid = numeric(req["pid"]), pid > 0, let title = req["title"] as? String, let app = req["app"] as? String,
+          let bounds = req["bounds"] as? Json, let scale = numeric(req["scale"]), scale > 0,
+          let x = numeric(req["x"]), let y = numeric(req["y"]),
+          let rev = numeric(req["revision"]), let revision = UInt64(exactly: rev) else {
+        throw HelperError(code: "bad_request", message: "A point press requires a verified capture and window.")
+    }
+    let changed = HelperError(code: "pointer_target_unverified", message: "The target changed or is not pressable. Check the current screen.")
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+    let point = CGPoint(x: x, y: y)
+    try requireAccessibility()
+    escapeWatcher.start()
+    let escapes = escapeWatcher.count
+    guard physicalInputRevision() == revision, mainScale() == scale,
+          let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }),
+          entry.id == id, Double(entry.pid) == pid, entry.owner == app, entry.title == title,
+          numeric(bounds["x"]) == (entry.bounds.origin.x * scale).rounded(),
+          numeric(bounds["y"]) == (entry.bounds.origin.y * scale).rounded(),
+          numeric(bounds["width"]) == (entry.bounds.width * scale).rounded(),
+          numeric(bounds["height"]) == (entry.bounds.height * scale).rounded(),
+          isVerifiedKeyboardWindow(id, entry.pid) else { throw changed }
+    if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
+    guard let first = pressableAt(point, window: entry),
+          isVerifiedKeyboardWindow(id, entry.pid), mainScale() == scale,
+          let current = pressableAt(point, window: entry),
+          CFEqual(first.element, current.element), first.bounds == current.bounds,
+          first.role == current.role, first.name == current.name, first.identifier == current.identifier,
+          let latest = listWindowEntries().first(where: { $0.bounds.contains(point) }),
+          latest.id == id, latest.pid == entry.pid, latest.title == title, latest.bounds == entry.bounds,
+          isVerifiedKeyboardWindow(id, entry.pid),
+          escapes == escapeWatcher.count, !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53)),
+          !CGEventSource.buttonState(.hidSystemState, button: .left),
+          !CGEventSource.buttonState(.hidSystemState, button: .right),
+          !CGEventSource.buttonState(.hidSystemState, button: .center), heldModifiers().isEmpty,
+          physicalInputRevision() == revision, ProcessInfo.processInfo.systemUptime < deadline else { throw changed }
+    defer { snapshots.invalidate(id) }
+    AXUIElementSetMessagingTimeout(current.element, 2.0)
+    // No retry or alternate action if the app took the press and timed out.
+    guard perform(current.element, kAXPressAction) == .success else {
+        throw HelperError(code: "pointer_delivery_unknown", message: "Check the control before any further action.")
+    }
+    return ["done": true, "hwnd": id]
+}
+
 func visiblePressPoint(_ el: AXUIElement, in window: WindowEntry, expected: CGPoint) throws -> CGPoint {
     var ax = AXRead()
     func rect() -> CGRect? {
@@ -1640,8 +1748,12 @@ func heldModifiers() -> [String] {
 }
 
 // Host observation time after acquisition, independent of wall-clock changes.
-func captureMetadata() -> Json {
-    ["capturedAtMs": ProcessInfo.processInfo.systemUptime * 1000, "modifiers": heldModifiers()]
+func captureMetadata(pointPressRevision: UInt64?) -> Json {
+    var metadata: Json = ["capturedAtMs": ProcessInfo.processInfo.systemUptime * 1000, "modifiers": heldModifiers()]
+    if let revision = pointPressRevision {
+        metadata["pointPress"] = ["version": 1, "revision": revision] as Json
+    }
+    return metadata
 }
 
 func sampleFocusedWindowReply(_ req: Json) throws -> Json {
@@ -1653,9 +1765,10 @@ func sampleFocusedWindowReply(_ req: Json) throws -> Json {
           req["title"] as? String == entry.title, isVerifiedKeyboardWindow(windowId, entry.pid) else {
         return [:]
     }
+    let revision = intOf(req["pointPress"]) == 1 ? physicalInputRevision() : nil
     let (image, _) = captureWithScreenCaptureKit(
         windowId: windowId, scale: mainScale(), rect: entry.bounds, verifiedPid: entry.pid)
-    let metadata = captureMetadata()
+    let metadata = captureMetadata(pointPressRevision: revision)
     guard let image = image, isVerifiedKeyboardWindow(windowId, entry.pid),
           let data = pngData(image), data.count <= 8 * 1024 * 1024,
           let current = try? entryFor(windowId: windowId), current.pid == entry.pid,
@@ -1679,8 +1792,9 @@ func captureReply(_ req: Json) throws -> Json {
     }
     let scale = mainScale()
     let path = (dir as NSString).appendingPathComponent("w\(windowId)-\(UUID().uuidString.prefix(8)).png")
+    let revision = intOf(req["pointPress"]) == 1 ? physicalInputRevision() : nil
     let (image, why) = captureWithScreenCaptureKit(windowId: windowId, scale: scale, rect: entry.bounds)
-    let metadata = captureMetadata()
+    let metadata = captureMetadata(pointPressRevision: revision)
     if let image = image, let data = pngData(image) {
         try data.write(to: URL(fileURLWithPath: path), options: [.atomic])
         return metadata.merging(["path": path, "width": image.width, "height": image.height, "via": "screencapturekit"]) { _, value in value }
@@ -1691,7 +1805,7 @@ func captureReply(_ req: Json) throws -> Json {
     p.arguments = ["-x", "-o", "-l", String(windowId), path]
     try p.run()
     p.waitUntilExit()
-    let fallbackMetadata = captureMetadata()
+    let fallbackMetadata = captureMetadata(pointPressRevision: revision)
     if p.terminationStatus == 0, let data = FileManager.default.contents(atPath: path), data.count > 24 {
         let w = Int(UInt32(bigEndian: data.subdata(in: 16..<20).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }))
         let h = Int(UInt32(bigEndian: data.subdata(in: 20..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }))
@@ -2021,7 +2135,7 @@ func selftestReply() -> Json {
 // MARK: - Server
 
 /// Commands that read or act on one window's controls. For a window of the helper's own they run on the main thread.
-let controlCommands: Set<String> = ["snapshot", "act", "invoke_visible", "resolve", "identity", "scroll", "click", "click_foreground_window", "type", "key"]
+let controlCommands: Set<String> = ["snapshot", "act", "invoke_visible", "press_at_point", "resolve", "identity", "scroll", "click", "click_foreground_window", "type", "key"]
 
 func dispatch(_ cmd: String, _ req: Json) throws -> Json {
     if controlCommands.contains(cmd), ownWindows.contains(intOf(req["hwnd"])) {
@@ -2043,6 +2157,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "resolve": return try resolveReply(req)
     case "act": return try actReply(req)
     case "invoke_visible": return try actReply(req, visibleOnly: true)
+    case "press_at_point": return try pressAtPointReply(req)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
     case "click": return try clickReply(req)
@@ -2268,6 +2383,18 @@ func testAXSnapshotPlanning() {
         do {
             _ = try dispatchNow("invoke_visible", invalid)
             preconditionFailure("unsafe visible press")
+        } catch let e as HelperError {
+            precondition(e.code == "bad_request")
+        } catch { preconditionFailure("unexpected error") }
+    }
+    let pointRequest: Json = ["version": 1, "pid": 1, "hwnd": 1, "app": "Fixture", "title": "Test",
+                             "bounds": ["x": 0, "y": 0, "width": 200, "height": 100],
+                             "scale": 2, "x": 1, "y": 2, "revision": 0]
+    for invalid in [["version": 2], ["pid": true], ["x": false], ["y": Double.nan],
+                    ["hwnd": 0.5], ["scale": 0], ["revision": -1]] as [Json] {
+        do {
+            _ = try dispatchNow("press_at_point", pointRequest.merging(invalid) { _, replacement in replacement })
+            preconditionFailure("unsafe point press")
         } catch let e as HelperError {
             precondition(e.code == "bad_request")
         } catch { preconditionFailure("unexpected error") }

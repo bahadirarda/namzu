@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
 import * as voice from './control-bar-voice.js'
 import { ControlBarView, watchControlBar } from './control-bar.js'
+import * as questions from './control-screen-question.js'
 
 function bridge(): ControlBarApi {
 	return {
@@ -273,6 +274,63 @@ it('labels display sharing pending capture and requires a choice when idle', () 
 	} finally {
 		vi.restoreAllMocks()
 	}
+})
+
+describe('typed screen questions', () => {
+	afterEach(() => {
+		vi.restoreAllMocks()
+		vi.unstubAllGlobals()
+	})
+
+	const state = { running: false, continuous: true, shareScreenAvailable: true }
+	function screenApi() {
+		return {
+			...bridge(),
+			screenVoicePrepare: vi.fn(),
+			screenQuestionStart: vi.fn(),
+			screenQuestionEvent: vi.fn(),
+			onScreenQuestionEnded: vi.fn(),
+		}
+	}
+
+	it('offers a separate display action beside Send for an idle draft, without auto-sharing', () => {
+		const api = screenApi()
+		expect(render(state, api)).not.toContain('Ask about screen')
+		vi.stubGlobal('document', { hidden: false })
+		const hook = vi.spyOn(voice, 'useControlBarVoice')
+		function withDraft(snapshot: ControlBarState, phase: 'listening' | 'off' = 'off') {
+			const session = { phase, sharingScreen: false, toggle: vi.fn(), cancel: vi.fn() }
+			hook.mockReturnValue(session).mockImplementationOnce((_bridge, callbacks) => {
+				callbacks.onTranscript('No, not that window', -1)
+				return session
+			})
+			return render(snapshot, api)
+		}
+		const draft = withDraft(state)
+		expect(draft).toMatch(/aria-label="Ask about screen".*aria-label="Send request"/)
+		expect(draft).toContain('Shares your entire display with ChatGPT for this question')
+		expect(withDraft(state, 'listening')).not.toContain('Ask about screen')
+		expect(withDraft({ ...state, running: true })).not.toContain('Ask about screen')
+		expect(withDraft({ ...state, shareScreenAvailable: false })).not.toContain('Ask about screen')
+		expect(api.screenVoicePrepare).not.toHaveBeenCalled()
+		expect(api.send).not.toHaveBeenCalled()
+	})
+
+	it.each(['starting', 'sharing'] as const)(
+		'shows share status and cancel during %s with no microphone control',
+		(phase) => {
+			vi.spyOn(questions, 'useScreenQuestion').mockReturnValue({
+				phase,
+				ask: vi.fn(),
+				cancel: vi.fn(),
+			})
+			const html = render(state, screenApi())
+			expect(html).toContain(phase === 'starting' ? 'Starting screen share' : 'Reading screen')
+			expect(html).toContain('aria-label="Cancel screen question"')
+			expect(html).toContain('with ChatGPT')
+			expect(html).not.toMatch(/microphone|control-mic|Send request|Stop task/i)
+		},
+	)
 })
 
 describe('private dictation', () => {

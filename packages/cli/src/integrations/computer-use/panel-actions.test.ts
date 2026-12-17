@@ -1,6 +1,6 @@
 import type { Message, StreamChunk } from '@namzu/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import { type PanelEvidence, createPanelActions } from './panel-actions.js'
+import { type PanelEvidence, createPanelActions, liveControlLabel } from './panel-actions.js'
 
 const request = 'Hesap Makinesi’nde 137 × 29’u hesapla ve sonucu bana söyle.'
 const calculator = { id: '34597', title: 'Calculator', app: 'Calculator', focused: true }
@@ -500,6 +500,7 @@ describe('foreground label clicks', () => {
 		expect(await f.next()).toBe(
 			mode === 'changed title' ? 'Control selected.' : 'I couldn’t verify the effect of the click.',
 		)
+		expect(f.evidence.panelEffect).toBeUndefined()
 	})
 	it('stops after a rejected observation or invoke and cannot replay the action', async () => {
 		for (const stage of ['read', 'invoke']) {
@@ -509,6 +510,445 @@ describe('foreground label clicks', () => {
 			expect(await f.next({ rejected: true })).toBe('İşlem durdu.')
 			expect(await f.next()).toBe('İşlem durdu.')
 		}
+	})
+})
+
+describe('live bar targets', () => {
+	const live = { visiblePress: true, liveTargets: true }
+	const list = { type: 'list_windows' }
+	const invoke = { type: 'ui_act', ref: 'e37', action: 'invoke' }
+	const label = 'Ayarlar & Gizlilik…'
+	const query = 'ayarlar & gizlilik…'
+	const request = 'Click "Ayarlar & Gizlilik…".'
+	const windowAt = (n = 0) => ({
+		id: String(100 + n),
+		app: 'Editor',
+		title: 'Draft',
+		pid: 321,
+		focused: n === 0,
+		bounds: { x: (n - 1) * 500, y: 20, width: 500, height: 500 },
+	})
+	const item = (n = 0) => ({
+		name: label,
+		role: 'AXButton',
+		depth: 2,
+		visible: true,
+		ref: 'e37',
+		actions: ['invoke'],
+		bounds: { x: windowAt(n).bounds.x + 80, y: 100, width: 120, height: 20 },
+	})
+	const read = (n = 0) =>
+		({
+			type: 'ui_snapshot',
+			window_id: windowAt(n).id,
+			query,
+			full: true,
+		}) as const
+	const tree = (n = 0, rows: Tree['rows'] = [item(n)]) => ({
+		windowId: windowAt(n).id,
+		app: windowAt(n).app,
+		query,
+		rows,
+	})
+
+	it.each([
+		['Click "Ayarlar & Gizlilik…".', label],
+		['Click “个人资料（预览）”', '个人资料（预览）'],
+		['Click "خيارات الفريق — الملف".', 'خيارات الفريق — الملف'],
+		['Click "Preferences: Files / Folders (β2)".', 'Preferences: Files / Folders (β2)'],
+		['Click "L’écran + Zoom…".', 'L’écran + Zoom…'],
+		[
+			'Click "Team workspace display settings layout options".',
+			'Team workspace display settings layout options',
+		],
+	])('matches only the complete literal for %s', (text, expected) => {
+		expect(liveControlLabel(text)).toBe(expected)
+		expect(createPanelActions(text, {}, live)).toBeDefined()
+	})
+	it.each([
+		'Click "Suggestion"?',
+		'Click "Suggestion". Click "More".',
+		'Click "Suggestion" then press Enter.',
+		'Click "Left — Menu".',
+		'Click "the next suggestion".',
+		'Click "Buy…".',
+		'Click "Send…".',
+		'Click "Ｄｅｌｅｔｅ".',
+		'Click "Delete/account".',
+		'Click "Profile [e37]".',
+		'Click "Go\nHome".',
+		'Click "One\u202e".',
+		'Click "One\u200bTwo".',
+		'Click "One\u2028Two".',
+		'Click "Ayarlar”',
+		'Click "   ".',
+		'Click "123".',
+		'Click "Öneriler" in Editor.',
+	])('does not turn a question, command or ambiguous target into a label for %s', (text) => {
+		expect(liveControlLabel(text)).toBeUndefined()
+		expect(createPanelActions(text, {}, live)).toBeUndefined()
+	})
+	it('binds a quoted label to a named app, even when it is not focused', async () => {
+		const f = driver('Click "Ayarlar & Gizlilik…" in "Editor".', live)
+		expect(await f.next()).toEqual(list)
+		const windows = [{ ...windowAt(), app: 'Other' }, windowAt(1)]
+		f.windows(windows)
+		expect(await f.next()).toEqual(read(1))
+		f.tree(tree(1))
+		expect(await f.next()).toEqual(list)
+		f.windows(windows)
+		expect(await f.next()).toEqual(read(1))
+		f.tree(tree(1))
+		expect(await f.next()).toEqual(invoke)
+	})
+	it.each(['unrelated title', 'target title', 'unrelated moved', 'changed owner'] as const)(
+		'revalidates identity and occlusion inside a named app scope (%s)',
+		async (change) => {
+			const f = driver('Click "Ayarlar & Gizlilik…" in "Editor".', live)
+			const front = { ...windowAt(), app: 'Other', pid: 20 }
+			const target = windowAt(1)
+			expect(await f.next()).toEqual(list)
+			f.windows([front, target])
+			expect(await f.next()).toEqual(read(1))
+			f.tree(tree(1))
+			expect(await f.next()).toEqual(list)
+			f.windows([
+				{
+					...front,
+					title: 'Syncing 36%',
+					pid: change === 'changed owner' ? 21 : front.pid,
+					bounds: change === 'unrelated moved' ? target.bounds : front.bounds,
+				},
+				change === 'target title' ? { ...target, title: 'Another document' } : target,
+			])
+			if (change !== 'unrelated title') {
+				expect(await f.next()).toMatch(/single visible match/u)
+				return
+			}
+			expect(await f.next()).toEqual(read(1))
+			f.tree(tree(1))
+			expect(await f.next()).toEqual(invoke)
+		},
+	)
+	it('does not search another app when the named window is covered', async () => {
+		const f = driver('Click "Ayarlar & Gizlilik…" in "Editor".', live)
+		expect(await f.next()).toEqual(list)
+		f.windows([{ ...windowAt(), app: 'Other', bounds: windowAt(1).bounds }, windowAt(1)])
+		expect(await f.next()).toMatch(/single visible match/u)
+	})
+	it.each([
+		['⠙', 'same'],
+		['different', 'stop'],
+	])('rechecks the control despite an isolated spinner, title %s', async (next, expected) => {
+		const f = driver(request, live)
+		expect(await f.next()).toEqual(list)
+		f.windows([{ ...windowAt(), title: 'Draft ⠋ Editor' }])
+		expect(await f.next()).toEqual(read())
+		f.tree(tree())
+		expect(await f.next()).toEqual(list)
+		f.windows([{ ...windowAt(), title: `Draft ${next} Editor` }])
+		if (expected === 'same') expect(await f.next()).toEqual(read())
+		else expect(await f.next()).toMatch(/single visible match/u)
+	})
+	it('looks only at exposed areas, including across tiled windows, and revalidates the fourth match', async () => {
+		const f = driver(request, live)
+		expect(await f.next()).toEqual(list)
+		const hidden = {
+			...windowAt(4),
+			bounds: { ...windowAt().bounds, width: 2000 },
+		}
+		const windows = [windowAt(), windowAt(1), windowAt(2), windowAt(3), hidden]
+		f.windows(windows)
+		for (let n = 0; n < 4; n++) {
+			expect(await f.next()).toEqual(read(n))
+			f.tree(tree(n, n === 3 ? [item(n)] : []))
+		}
+		expect(await f.next()).toEqual(list)
+		f.windows(windows)
+		expect(await f.next()).toEqual(read(3))
+		f.tree(tree(3))
+		expect(await f.next()).toEqual(invoke)
+		expect(await f.next()).toEqual(list)
+		f.windows(windows)
+		expect(await f.next()).toEqual(read(3))
+		f.tree(tree(3, [{ ...item(3), selected: true }]))
+		expect(await f.next()).toBe('Control selected.')
+		expect(f.evidence.panelEffect).toBe('selected')
+		expect(await f.next()).toBe('Control selected.')
+	})
+	it('will not assume the foreground match is unique', async () => {
+		const f = driver(request, live)
+		await f.next()
+		f.windows([windowAt(), windowAt(1)])
+		for (const n of [0, 1]) {
+			expect(await f.next()).toEqual(read(n))
+			f.tree(tree(n))
+		}
+		expect(await f.next()).toMatch(/Which control/)
+	})
+	it('preserves combining marks in the host query and rechecks a cold control before one press', async () => {
+		const name = 'İletişim • 設定'
+		const query = name.toLowerCase()
+		const f = driver('Click "İletişim • 設定".', live)
+		const window = { ...windowAt(), title: '' }
+		const button = { ...item(), role: 'AXMenuButton', name }
+		for (const actions of [['expand', 'collapse'], ['expand'], ['invoke']]) {
+			expect(await f.next()).toEqual(list)
+			f.windows([window])
+			expect(await f.next()).toEqual({ ...read(), query })
+			f.tree({ ...tree(0, [{ ...button, actions }]), query })
+		}
+		expect(await f.next()).toEqual(invoke)
+		expect(await f.next({ rejected: true })).toBe('The action stopped.')
+		expect(f.evidence.panelEffect).toBeUndefined()
+		expect(await f.next()).toBe('The action stopped.')
+	})
+	it('rejects conflicting foreground ownership', async () => {
+		const f = driver(request, live)
+		await f.next()
+		f.windows([windowAt(), { ...windowAt(1), focused: true }])
+		expect(await f.next()).toMatch(/Which control/)
+	})
+	it('never searches only a prefix of too many visible windows', async () => {
+		const f = driver(request, live)
+		await f.next()
+		f.windows(Array.from({ length: 9 }, (_, n) => windowAt(n)))
+		expect(await f.next()).toMatch(/Which control/)
+	})
+	it.each(['covered', 'changed owner', 'stale read', 'offscreen', 'different label', 'moved'])(
+		'stops before dispatch on unsafe live evidence (%s)',
+		async (reason) => {
+			const f = driver(request, live)
+			await f.next()
+			const windows = [windowAt()]
+			if (reason === 'covered')
+				windows.unshift({ ...windowAt(5), app: 'Namzu', bounds: item().bounds })
+			f.windows(windows)
+			expect(await f.next()).toEqual(read())
+			f.tree(tree())
+			if (reason !== 'covered') {
+				expect(await f.next()).toEqual(list)
+				f.windows(reason === 'changed owner' ? [{ ...windowAt(), pid: 999 }] : windows)
+				if (reason !== 'changed owner') {
+					expect(await f.next()).toEqual(read())
+					f.tree({
+						...tree(0, [
+							{
+								...item(),
+								...(reason === 'offscreen' ? { visible: false } : {}),
+								...(reason === 'different label' ? { name: 'Ayarlar' } : {}),
+								...(reason === 'moved' ? { bounds: { ...item().bounds, x: -400 } } : {}),
+							},
+						]),
+						...(reason === 'stale read' ? { callId: 'old' } : {}),
+					})
+				}
+			}
+			expect(await f.next()).toMatch(/Which control/)
+		},
+	)
+	async function pressed(extra: Tree['rows'] = []) {
+		const f = driver(request, live)
+		for (let step = 0; step < 2; step++) {
+			expect(await f.next()).toEqual(list)
+			f.windows([windowAt()])
+			expect(await f.next()).toEqual(read())
+			f.tree(tree(0, [item(), ...extra]))
+		}
+		expect(await f.next()).toEqual(invoke)
+		expect(await f.next()).toEqual(list)
+		expect(f.evidence.panelEffect).toBeUndefined()
+		return f
+	}
+	it.each(['AXSheet', 'AXDialog', 'AXMenu', 'AXPopover', 'AXTab'])(
+		'checks that a matching %s appeared in the same window',
+		async (role) => {
+			const f = await pressed()
+			f.windows([windowAt()])
+			expect(await f.next()).toEqual(read())
+			f.tree(tree(0, [{ ...item(), ref: 'e44', role, selected: role === 'AXTab' }]))
+			expect(await f.next()).toBe('A matching view opened.')
+			expect(f.evidence.panelEffect).toBe('opened')
+		},
+	)
+	it.each([
+		'unrelated',
+		'wrong ref',
+		'already open',
+		'unselected tab',
+		'truncated',
+		'covered',
+		'no change',
+	])('does not treat delivery or arbitrary changes as success (%s)', async (reason) => {
+		const sheet = { ...item(), ref: 'e41', role: 'AXSheet', actions: [] }
+		const f = await pressed(reason === 'already open' ? [sheet] : [])
+		const cover = { ...windowAt(1), bounds: item().bounds }
+		f.windows(reason === 'covered' ? [cover, windowAt()] : [windowAt()])
+		expect(await f.next()).toEqual(read())
+		const changes: Record<string, Tree['rows'][number]> = {
+			unrelated: { ...sheet, name: 'Another sheet' },
+			'wrong ref': { ...item(), ref: 'e38', selected: true },
+			'unselected tab': { ...sheet, role: 'AXTab' },
+			'no change': item(),
+		}
+		f.tree({ ...tree(0, [changes[reason] ?? sheet]), truncated: reason === 'truncated' })
+		expect(await f.next()).toMatch(/couldn’t verify/)
+		expect(f.evidence.panelEffect).toBeUndefined()
+		expect(await f.next()).toMatch(/couldn’t verify/)
+	})
+	it.each(['matched', 'different process', 'different title', 'not focused'])(
+		'checks the identity of a newly opened window (%s)',
+		async (mode) => {
+			const f = await pressed()
+			const opened = {
+				...windowAt(1),
+				pid: mode === 'different process' ? 88 : windowAt().pid,
+				focused: mode !== 'not focused',
+				title: mode === 'different title' ? 'Not related' : label,
+			}
+			f.windows([opened, { ...windowAt(), focused: !opened.focused }])
+			if (mode === 'matched') expect(await f.next()).toBe('A matching view opened.')
+			else {
+				expect(await f.next()).toEqual(read())
+				f.tree(tree())
+				expect(await f.next()).toMatch(/couldn’t verify/)
+			}
+			expect(f.evidence.panelEffect).toBe(mode === 'matched' ? 'opened' : undefined)
+		},
+	)
+	it.each([
+		'selected tab',
+		'checked tab with close action',
+		'checked tab in group',
+		'new window id',
+		'background tab',
+		'focus changed elsewhere',
+		'wrong new process',
+		'changed prior tabs',
+		'title only',
+		'close button only',
+		'old tab replaced',
+		'old tab still selected',
+		'no selection',
+		'wrong bar',
+		'button disappeared',
+		'plain radio',
+		'stale query',
+		'truncated',
+	])('verifies a newly selected tab in the original bar (%s)', async (mode) => {
+		const translated = mode === 'checked tab with close action'
+		const name = translated ? 'Yeni Sekme' : 'New Tab'
+		const filter = translated ? 'sekme' : 'tab'
+		const radio = translated || mode === 'checked tab in group' || mode === 'plain radio'
+		const button = { ...item(), name }
+		const page = (n: number, selected: boolean): Tree['rows'][number] => ({
+			...item(),
+			role: radio ? 'AXRadioButton' : 'AXTab',
+			name: n ? 'Blank' : 'My draft',
+			actions: ['select'],
+			...(radio ? { checked: selected } : { selected }),
+			ref: n ? 'e46' : 'e44',
+			bounds: {
+				...item().bounds,
+				x: -285 + n * 140,
+				y: n && mode === 'wrong bar' ? 200 : 100,
+			},
+		})
+		const close = (n: number) => ({
+			...item(),
+			name: translated ? 'Sekmeyi kapat' : 'Close tab',
+			ref: n ? 'e47' : 'e45',
+			depth: 3,
+			bounds: { ...item().bounds, width: 10, x: -175 + n * 140 },
+		})
+		const strip = (after: boolean): Tree['rows'] => {
+			const rows: Tree['rows'][number][] = []
+			if (mode === 'checked tab in group') rows.push({ role: 'AXTabGroup', name: '', depth: 1 })
+			if (!after || mode !== 'old tab replaced') {
+				rows.push(page(0, !after || mode === 'old tab still selected'), close(0))
+			}
+			if (after && mode !== 'title only') {
+				if (mode !== 'close button only') rows.push(page(1, mode !== 'no selection'))
+				rows.push(close(1))
+			}
+			if (!after || mode !== 'button disappeared') rows.push(button)
+			return mode === 'plain radio' ? rows.filter((r) => r.depth !== 3) : rows
+		}
+		const background = mode === 'background tab' || mode === 'focus changed elsewhere'
+		const f = driver(background ? `Click "${name}" in "Editor".` : `Click "${name}".`, live)
+		const priorWindows = background
+			? [
+					{ ...windowAt(1), app: 'Another', pid: 345, focused: true },
+					{ ...windowAt(), focused: false },
+				]
+			: [windowAt()]
+		expect(await f.next()).toEqual(list)
+		f.windows(priorWindows)
+		expect(await f.next()).toEqual({ ...read(), query: name.toLowerCase() })
+		f.tree({ ...tree(0, [button]), query: name.toLowerCase() })
+		expect(await f.next()).toEqual(list)
+		f.windows(priorWindows)
+		expect(await f.next()).toEqual({ ...read(), query: filter })
+		f.tree({ ...tree(0, strip(false)), query: filter })
+		expect(await f.next()).toEqual(invoke)
+		vi.useFakeTimers()
+		try {
+			const done = f.next()
+			await vi.advanceTimersByTimeAsync(120)
+			expect(await done).toEqual(list)
+		} finally {
+			vi.useRealTimers()
+		}
+		if (background) {
+			f.windows([
+				{ ...priorWindows[0], pid: mode === 'background tab' ? 345 : 119 },
+				{ ...priorWindows[1], id: '405' },
+			])
+			if (mode === 'background tab') {
+				expect(await f.next()).toEqual({ ...read(), window_id: '405', query: filter })
+				f.tree({
+					...tree(
+						0,
+						strip(true).map((row, i) => ({ ...row, ref: `e${90 + i}` })),
+					),
+					windowId: '405',
+					query: filter,
+				})
+				expect(await f.next()).toBe('A matching view opened.')
+				expect(f.evidence.panelEffect).toBe('opened')
+			} else expect(await f.next()).toMatch(/couldn’t verify/u)
+			return
+		}
+		if (mode === 'new window id' || mode === 'changed prior tabs' || mode === 'wrong new process') {
+			f.windows([{ ...windowAt(), id: '405', pid: mode === 'wrong new process' ? 777 : 321 }])
+			if (mode !== 'wrong new process') {
+				expect(await f.next()).toEqual({ ...read(), window_id: '405', query: filter })
+				const rows = strip(true).map((row, index) => ({
+					...row,
+					ref: `e${index + 70}`,
+					name: mode === 'changed prior tabs' && index === 0 ? 'changed' : row.name,
+				}))
+				f.tree({ ...tree(0, rows), windowId: '405', query: filter })
+			}
+			expect(await f.next()).toBe(
+				mode === 'new window id'
+					? 'A matching view opened.'
+					: 'I couldn’t verify the effect of the click.',
+			)
+			return
+		}
+		f.windows([{ ...windowAt(), title: name }])
+		expect(await f.next()).toEqual({ ...read(), query: filter })
+		f.tree({
+			...tree(0, strip(true)),
+			query: mode === 'stale query' ? name : filter,
+			truncated: mode === 'truncated',
+		})
+		const verified = mode.startsWith('checked tab') || mode === 'selected tab'
+		expect(await f.next()).toBe(
+			verified ? 'A matching view opened.' : 'I couldn’t verify the effect of the click.',
+		)
+		expect(f.evidence.panelEffect).toBe(verified ? 'opened' : undefined)
 	})
 })
 

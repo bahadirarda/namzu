@@ -886,6 +886,8 @@ type CoreSessionEvent =
 			type: 'turn_completed'
 			/** Origin of the exact bounded response from a standalone computer handler. */
 			panelReport?: 'app' | 'window'
+			/** Positive postcondition verified by the live control handler for this window turn. */
+			panelEffect?: 'selected' | 'opened'
 			budget?: SessionTokenBudgetSummary
 			sessionId: SessionId
 			turnId: TurnId

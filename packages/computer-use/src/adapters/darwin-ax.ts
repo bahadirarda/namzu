@@ -65,6 +65,8 @@ interface CaptureFrame {
 	readonly window: WindowInfo
 	readonly width: number
 	readonly height: number
+	readonly desktopScale: number
+	readonly pointPressRevision?: number
 }
 
 /** Global screen points sent to macOS. Window clicks need not move the person's cursor. */
@@ -130,6 +132,35 @@ function failure(code: UiActFailureCode, detail: string): UiActResult {
 
 function contains(b: Rect, x: number, y: number): boolean {
 	return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
+}
+
+/** Older helpers return a depth-first tree. Overlapping candidates are safe
+ * only when all of them lie on one ancestor chain. Never choose by area. */
+function pressableAt(nodes: readonly MacNode[], x: number, y: number): MacNode | undefined {
+	const matches = nodes.filter(
+		(n) =>
+			!n.offscreen &&
+			contains(n.bounds, x, y) &&
+			(n.actions.some((action) => action !== 'scroll') ||
+				TEXT_INPUT_ROLES.has(n.role) ||
+				/^AX(Button|Link|CheckBox|RadioButton|Tab|MenuItem|PopUpButton)$/u.test(n.role)),
+	)
+	const hit = matches.at(-1)
+	if (!hit?.actions.includes('invoke') || !hit.fingerprint.runtimeId) return
+	// The old helper indexes controls by runtime ID. A duplicate anywhere in
+	// the tree could redirect the press to the last registered control.
+	if (nodes.some((n) => n !== hit && n.fingerprint.runtimeId === hit.fingerprint.runtimeId)) return
+	let remaining = matches.length
+	let node: MacNode | undefined = hit
+	while (node) {
+		if (nodes[node.index] !== node || !node.enabled) return
+		if (node.offscreen && !TRANSPARENT_ROLES.has(node.role)) return
+		if (node === matches[remaining - 1]) remaining--
+		if (node.parent === -1) return remaining === 0 && node.index === 0 ? hit : undefined
+		if (node.parent >= node.index) return
+		node = nodes[node.parent]
+	}
+	return undefined
 }
 
 function statesOf(node: MacNode): string[] {
@@ -229,7 +260,9 @@ export class MacAxSurface {
 
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		const window = await this.windowById(id)
-		const shot = await this.host.captureWindow(window.id)
+		const shot = this.options.verifyPointerOwner
+			? await this.host.captureWindow(window.id, currentCallSignal(), true)
+			: await this.host.captureWindow(window.id)
 		return this.publishCapture(window, shot, await this.scaleOf())
 	}
 
@@ -254,7 +287,9 @@ export class MacAxSurface {
 		window: WindowInfo,
 	): Promise<(() => WindowScreenshotResult) | undefined> {
 		if (!(await this.isFocusedWindow(window)) || currentCallSignal()?.aborted) return undefined
-		const shot = await this.host.sampleFocusedWindow(window.id, window.pid, window.title)
+		const shot = this.options.verifyPointerOwner
+			? await this.host.sampleFocusedWindow(window.id, window.pid, window.title, true)
+			: await this.host.sampleFocusedWindow(window.id, window.pid, window.title)
 		if (!shot) return
 		const scale = await this.scaleOf()
 		return () => this.publishCapture(window, shot, scale)
@@ -273,6 +308,8 @@ export class MacAxSurface {
 		this.frames.set(window.id, {
 			captureId,
 			window,
+			desktopScale,
+			pointPressRevision: shot.pointPressRevision,
 			width: size.width,
 			height: size.height,
 		})
@@ -329,6 +366,55 @@ export class MacAxSurface {
 		)
 			return refuse(changed)
 		const signal = currentCallSignal()
+		const b = target.bounds
+		const px = b.x + (x * b.width) / frame.width
+		const py = b.y + (y * b.height) / frame.height
+		const revision = frame.pointPressRevision
+		if (revision !== undefined) {
+			const scale = frame.desktopScale
+			if (!Number.isFinite(scale) || scale <= 0 || this.frames.get(target.id) !== frame)
+				return refuse(changed)
+			const point = { x: px / scale, y: py / scale }
+			signal?.throwIfAborted()
+			// A dispatch, even an interrupted one, consumes this frame. A second
+			// click requires a new observation instead of an alternate delivery.
+			this.frames.delete(target.id)
+			reportPointer(this.options.onPointer, 'move', point)
+			try {
+				await this.host.pressAtPoint(
+					{
+						windowId: target.id,
+						pid: target.pid,
+						app: target.app,
+						title: target.title,
+						bounds: b,
+						scale,
+						revision,
+						...point,
+					},
+					signal,
+				)
+			} catch (error) {
+				if (
+					error instanceof A11yError &&
+					[
+						'unknown_command',
+						'bad_request',
+						'pointer_target_unverified',
+						'window_gone',
+						'accessibility_denied',
+					].includes(error.code)
+				)
+					return refuse(error.message)
+				return {
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+					detail: 'Pointer delivery is uncertain. Check the result before any further action.',
+				}
+			}
+			reportPointer(this.options.onPointer, 'control', point)
+			return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		}
 		const tree = await this.host.readTree(
 			{
 				windowId: target.id,
@@ -346,48 +432,44 @@ export class MacAxSurface {
 			tree.app !== target.app
 		)
 			return refuse(changed)
-		const b = target.bounds
-		const px = b.x + (x * b.width) / frame.width
-		const py = b.y + (y * b.height) / frame.height
-		const matches = tree.nodes.filter(
-			(n) =>
-				!n.offscreen &&
-				contains(n.bounds, px, py) &&
-				(n.actions.includes('invoke') ||
-					/^AX(Button|Link|CheckBox|RadioButton|Tab|MenuItem|PopUpButton)$/u.test(n.role)),
-		)
-		const hit = matches[0]
-		if (
-			matches.length !== 1 ||
-			!hit?.enabled ||
-			!hit.fingerprint.runtimeId ||
-			!hit.actions.includes('invoke')
-		)
+		const hit = pressableAt(tree.nodes, px, py)
+		if (!hit)
 			return refuse('No unique pressable control at this point. The virtual pointer did not click.')
-		const windows = await this.host.listWindows({ includeOwned: true })
-		const top = windows
-			.filter((w) => !w.minimized && contains(w.bounds, px, py))
-			.sort((a, b) => a.z - b.z)[0]
-		if (
-			!top?.focused ||
-			String(cgWindowId(top.windowId)) !== target.id ||
-			top.processId !== target.pid ||
-			top.title !== target.title ||
-			top.bounds.x !== b.x ||
-			top.bounds.y !== b.y ||
-			top.bounds.width !== b.width ||
-			top.bounds.height !== b.height ||
-			this.frames.get(target.id)?.captureId !== frame.captureId
-		)
-			return refuse(changed)
+		if (this.frames.get(target.id) !== frame) return refuse(changed)
 		signal?.throwIfAborted()
-		const result = await this.uiAct(this.remember(target.id, hit, false), 'invoke')
+		const result = await this.actOnControl(
+			this.remember(target.id, hit, false),
+			'invoke',
+			undefined,
+			false,
+			{ frame, px, py },
+		)
 		return {
 			delivery: result.delivery ?? 'delivered_unverified',
 			retrySafety: result.retrySafety ?? 'unsafe',
 			...(result.detail ? { detail: result.detail } : {}),
 			...(result.readBack ? { readBack: result.readBack } : {}),
 		}
+	}
+
+	private async stillCoversPoint(frame: CaptureFrame, px: number, py: number): Promise<boolean> {
+		const windows = await this.host.listWindows({ includeOwned: true })
+		const top = windows
+			.filter((w) => !w.minimized && contains(w.bounds, px, py))
+			.sort((a, b) => a.z - b.z)[0]
+		const target = frame.window
+		const b = target.bounds
+		return (
+			!!top?.focused &&
+			String(cgWindowId(top.windowId)) === target.id &&
+			top.processId === target.pid &&
+			top.processName === target.app &&
+			top.title === target.title &&
+			top.bounds.x === b.x &&
+			top.bounds.y === b.y &&
+			top.bounds.width === b.width &&
+			top.bounds.height === b.height
+		)
 	}
 
 	private async clickWindow(
@@ -472,8 +554,21 @@ export class MacAxSurface {
 							retrySafety: 'safe',
 							detail: 'Unsupported virtual click.',
 						}
-					if (action.button !== 'right' && (action.count ?? 1) === 1)
+					if (action.button !== 'right' && (action.count ?? 1) === 1) {
+						if (
+							!current.focused ||
+							current.minimized ||
+							current.pid !== frame.window.pid ||
+							current.title !== frame.window.title ||
+							current.app !== frame.window.app
+						)
+							return {
+								delivery: 'not_delivered',
+								retrySafety: 'safe',
+								detail: 'The focused window changed. Check the target before continuing.',
+							}
 						return this.virtualPress(frame, action.at.x, action.at.y)
+					}
 				}
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
 				const refused = await this.clickWindow({
@@ -726,6 +821,7 @@ export class MacAxSurface {
 		action: UiElementAction,
 		value: string | undefined,
 		visibleOnly: boolean,
+		livePoint?: { frame: CaptureFrame; px: number; py: number },
 	): Promise<UiActResult> {
 		const entry = this.refs.get(ref)
 		if (!entry)
@@ -769,13 +865,14 @@ export class MacAxSurface {
 		this.marks.set(entry.windowId, await this.host.seq(entry.windowId).catch(() => 0))
 		const onPointer = this.options.verifyPointerOwner ? this.options.onPointer : undefined
 		let expectedPoint: { x: number; y: number } | undefined
+		let issued = false
 		try {
 			const signal = currentCallSignal()
 			if (
 				this.options.verifyPointerOwner &&
 				['invoke', 'toggle', 'select', 'expand', 'collapse'].includes(action)
 			) {
-				const win = await this.windowById(entry.windowId)
+				const win = livePoint?.frame.window ?? (await this.windowById(entry.windowId))
 				const rect = entry.node.bounds
 				const x = rect.x + rect.width / 2
 				const y = rect.y + rect.height / 2
@@ -798,6 +895,14 @@ export class MacAxSurface {
 				)
 					return failure('STALE_REF', 'The control is no longer in the focused window.')
 				if (
+					livePoint &&
+					!(await this.stillCoversPoint(livePoint.frame, livePoint.px, livePoint.py))
+				)
+					return failure(
+						'STALE_REF',
+						'The target changed or is covered. Check the foreground window again.',
+					)
+				if (
 					onPointer &&
 					entry.node.enabled &&
 					!entry.node.offscreen &&
@@ -809,6 +914,12 @@ export class MacAxSurface {
 					reportPointer(onPointer, 'move', { x: x / scale, y: y / scale })
 			}
 			signal?.throwIfAborted()
+			if (livePoint) {
+				if (this.frames.get(entry.windowId) !== livePoint.frame)
+					return failure('STALE_REF', 'The frame changed during the virtual click.')
+				this.frames.delete(entry.windowId)
+			}
+			issued = true
 			const result = await this.host.act(
 				{
 					windowId: entry.windowId,
@@ -851,8 +962,26 @@ export class MacAxSurface {
 			}
 		} catch (error) {
 			if (error instanceof A11yError) {
+				if (issued && expectedPoint && error.code === 'unknown_command')
+					return {
+						ok: false,
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: 'Update Namzu Computer Use to press a visible control in another window.',
+					}
 				if (error.code === 'STALE_REF' || error.code === 'AMBIGUOUS_TARGET')
 					return failure(error.code, error.message)
+				if (
+					issued &&
+					this.options.verifyPointerOwner &&
+					['timeout', 'op_timeout', 'bad_reply', 'helper_exited', 'aborted'].includes(error.code)
+				)
+					return {
+						ok: false,
+						delivery: 'delivered_unverified',
+						retrySafety: 'unsafe',
+						detail: 'The control may have changed. Check its state before continuing.',
+					}
 				return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: error.message }
 			}
 			throw error

@@ -527,6 +527,13 @@ describe('acting on controls', () => {
 			const snap = await surface.uiSnapshot('501')
 			const result = await surface.invokeVisible(snap.root.children?.[0]?.ref ?? '')
 			expect(result.ok).toBe(supported)
+			if (!supported)
+				expect(result).toEqual({
+					ok: false,
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+					detail: 'Update Namzu Computer Use to press a visible control in another window.',
+				})
 			expect(helper.asked.filter((r) => r.cmd === 'invoke_visible')).toEqual([
 				expect.objectContaining({
 					action: 'invoke',
@@ -536,12 +543,31 @@ describe('acting on controls', () => {
 			])
 			expect(
 				helper.asked.some((r) =>
-					['act', 'focus', 'click', 'click_foreground_window'].includes(String(r.cmd)),
+					['act', 'focus', 'click', 'click_foreground_window', 'press_at_point'].includes(
+						String(r.cmd),
+					),
 				),
 			).toBe(false)
 			expect(onPointer).toHaveBeenCalledTimes(supported ? 2 : 1)
 		},
 	)
+	it('does not mislabel an unsupported ordinary control action as a visible press failure', async () => {
+		const { surface, helper } = setup(
+			{
+				snapshot: () => simpleTree(),
+				act: () => ({ ok: false, code: 'unknown_command', message: 'Unsupported control action.' }),
+			},
+			true,
+		)
+		const snap = await surface.uiSnapshot('501')
+		expect(await surface.uiAct(snap.root.children?.[0]?.ref ?? '', 'invoke')).toEqual({
+			ok: false,
+			delivery: 'not_delivered',
+			retrySafety: 'safe',
+			detail: 'Unsupported control action.',
+		})
+		expect(helper.asked.some((r) => r.cmd === 'invoke_visible')).toBe(false)
+	})
 	it('cannot opt an ordinary background host into virtual presses through a ref', async () => {
 		const { surface, helper } = setup({ snapshot: () => simpleTree() })
 		const snap = await surface.uiSnapshot('501')
@@ -703,8 +729,13 @@ describe('acting on controls', () => {
 })
 
 describe('input to a captured window', () => {
-	async function captured(handlers: Record<string, Handler> = {}, verifyPointerOwner = false) {
+	async function captured(
+		handlers: Record<string, Handler> = {},
+		verifyPointerOwner = false,
+		pointPress?: unknown,
+	) {
 		const dir = mkdtempSync(join(tmpdir(), 'mac-cap-'))
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
 		const png = Buffer.alloc(33)
 		png.writeUInt32BE(0x89504e47, 0)
 		png.writeUInt32BE(1200, 16)
@@ -718,6 +749,7 @@ describe('input to a captured window', () => {
 					width: 1200,
 					height: 800,
 					via: 'screencapturekit',
+					pointPress,
 				}),
 				click: () => ({ done: true }),
 				scroll: () => ({ done: true }),
@@ -922,6 +954,202 @@ describe('input to a captured window', () => {
 		expect(helper.asked.some((r) => r.cmd === 'click')).toBe(false)
 		expect(onPointer).toHaveBeenCalledOnce()
 	})
+
+	const left = { type: 'mouse_click', at: { x: 203, y: 105 }, button: 'left' } as const
+	const supported = { version: 1, revision: 0 }
+	const otherRoutes = [
+		'snapshot',
+		'act',
+		'invoke_visible',
+		'click',
+		'click_foreground_window',
+		'focus',
+	]
+
+	it.each(['regular', 'sampled'])(
+		'uses only the native point hit on a %s live frame',
+		async (kind) => {
+			const { surface, helper, shot, onPointer } = await captured(
+				{
+					sample_focused_window: () => ({
+						png: Buffer.from('png').toString('base64'),
+						width: 1200,
+						height: 800,
+						pointPress: { version: 1, revision: 97 },
+					}),
+					press_at_point: () => ({ done: true, hwnd: 501 }),
+				},
+				true,
+				supported,
+			)
+			const publish =
+				kind === 'sampled' ? await surface.sampleFocusedWindow(shot.window) : undefined
+			if (kind === 'sampled') expect(publish).toBeDefined()
+			const frame = publish?.() ?? shot
+			const first = helper.asked.length
+			const result = await surface.executeWindow(frame.captureId, left)
+			expect(
+				helper.asked.find((r) => r.cmd === (publish ? 'sample_focused_window' : 'capture_window'))
+					?.pointPress,
+			).toBe(1)
+			expect(helper.asked.slice(first).some((r) => otherRoutes.includes(String(r.cmd)))).toBe(false)
+			expect(helper.asked.filter((r) => r.cmd === 'press_at_point')).toEqual([
+				expect.objectContaining({
+					version: 1,
+					hwnd: 501,
+					pid: 7,
+					title: 'Untitled',
+					app: 'TextEdit',
+					bounds: { x: 100, y: 100, width: 1200, height: 800 },
+					scale: 2,
+					x: 151.5,
+					y: 102.5,
+					revision: publish ? 97 : 0,
+				}),
+			])
+			expect(result).toEqual({ delivery: 'delivered_unverified', retrySafety: 'unsafe' })
+			expect(onPointer.mock.calls).toEqual([
+				[{ kind: 'move', x: 151.5, y: 102.5 }],
+				[{ kind: 'control', x: 151.5, y: 102.5 }],
+			])
+			await expect(surface.executeWindow(frame.captureId, left)).rejects.toThrow(/out of date/)
+		},
+	)
+
+	it.each([
+		['pointer_target_unverified', true],
+		['unknown_command', true],
+		['pointer_delivery_unknown', false],
+		['op_timeout', false],
+		['helper_exited', false],
+		['wrong receipt', false],
+	] as const)('never replays a point press or flashes success on %s', async (code, refused) => {
+		const { surface, helper, shot, onPointer } = await captured(
+			{
+				press_at_point: () =>
+					code === 'wrong receipt' ? { done: true, hwnd: 502 } : { ok: false, code },
+			},
+			true,
+			supported,
+		)
+		const result = await surface.executeWindow(shot.captureId, left)
+		expect(result?.delivery).toBe(refused ? 'not_delivered' : 'delivered_unverified')
+		expect(result?.retrySafety).toBe(refused ? 'safe' : 'unsafe')
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 151.5, y: 102.5 })
+		expect(helper.asked.filter((r) => r.cmd === 'press_at_point')).toHaveLength(1)
+		expect(helper.asked.some((r) => otherRoutes.includes(String(r.cmd)))).toBe(false)
+		await expect(surface.executeWindow(shot.captureId, left)).rejects.toThrow(/out of date/)
+	})
+
+	it.each([
+		null,
+		{ version: 2, revision: 0 },
+		{ version: 1, revision: -1 },
+		{ version: 1, revision: '7' },
+	])('rejects malformed native capture metadata %# without downgrading', async (value) => {
+		await expect(captured({}, true, value)).rejects.toMatchObject({ code: 'bad_reply' })
+	})
+
+	it('does not enable the live press for a classic capture', async () => {
+		const { surface, helper, shot } = await captured()
+		await surface.executeWindow(shot.captureId, left)
+		expect(helper.asked.find((r) => r.cmd === 'capture_window')).not.toHaveProperty('pointPress')
+		expect(helper.asked.filter((r) => r.cmd === 'click')).toHaveLength(1)
+		expect(helper.asked.some((r) => r.cmd === 'press_at_point')).toBe(false)
+	})
+
+	it.each([
+		'nested',
+		'sibling',
+		'disabled',
+		'no id',
+		'duplicate id',
+		'not pressable',
+		'interactive child',
+		'changed frame',
+		'covered during focus',
+		'replaced during focus',
+		'timeout',
+	] as const)(
+		'resolves one branch for an older helper without falling back to coordinates (%s)',
+		async (scenario) => {
+			const outer = { rect: [240, 160, 160, 100], actions: ['invoke'] }
+			let focusChecked = false
+			const { surface, helper, shot } = await captured(
+				{
+					focus: () => {
+						focusChecked = true
+						return { focusedId: 501 }
+					},
+					windows: () => ({
+						windows: WINDOWS.map((w) => {
+							if (focusChecked && scenario === 'covered during focus' && w.hwnd === 502)
+								return { ...w, z: -1 }
+							if (focusChecked && scenario === 'replaced during focus' && w.hwnd === 501)
+								return { ...w, pid: 99 }
+							return w
+						}),
+					}),
+					snapshot: () =>
+						simpleTree({
+							nodes: [
+								node(0, -1, 'AXWindow', 'Untitled'),
+								node(1, 0, 'AXGroup', 'Row', outer),
+								node(2, 1, 'AXGroup', '', { rect: [0, 0, 0, 0], offscreen: true }),
+								node(3, scenario === 'sibling' ? 0 : 2, 'AXButton', 'Details', {
+									rect: [260, 180, 80, 40],
+									enabled: scenario !== 'disabled',
+									actions: scenario === 'not pressable' ? [] : ['invoke'],
+									...(scenario === 'no id' ? { fp: fp('3', { runtimeId: '' }) } : {}),
+								}),
+								node(
+									4,
+									3,
+									scenario === 'interactive child' ? 'AXSlider' : 'AXStaticText',
+									'Details',
+									{
+										rect: [285, 194, 40, 18],
+										actions: scenario === 'interactive child' ? ['value'] : [],
+									},
+								),
+								...(scenario === 'duplicate id'
+									? [node(5, 0, 'AXButton', 'Other', { fp: fp('3') })]
+									: []),
+							],
+						}),
+					sample_focused_window: () => ({
+						png: Buffer.from('png').toString('base64'),
+						width: 1200,
+						height: 800,
+					}),
+					act: () => (scenario === 'timeout' ? { ok: false, code: 'op_timeout' } : { done: true }),
+				},
+				true,
+			)
+			if (scenario === 'changed frame') {
+				const publish = await surface.sampleFocusedWindow(shot.window)
+				expect(publish).toBeDefined()
+				const focus = helper.write.bind(helper)
+				vi.spyOn(helper, 'write').mockImplementation((line) => {
+					if (JSON.parse(line).cmd === 'focus') publish?.()
+					focus(line)
+				})
+			}
+			const result = await surface.executeWindow(shot.captureId, left)
+			const attempts = helper.asked.filter((r) => r.cmd === 'act')
+			const acted = scenario === 'nested' || scenario === 'timeout'
+			expect(attempts).toHaveLength(acted ? 1 : 0)
+			if (acted)
+				expect(attempts[0]).toMatchObject({ fingerprint: { runtimeId: '7:3' }, action: 'invoke' })
+			expect(result?.delivery).toBe(acted ? 'delivered_unverified' : 'not_delivered')
+			expect(result?.retrySafety).toBe(acted ? 'unsafe' : 'safe')
+			expect(
+				helper.asked.some((r) =>
+					['press_at_point', 'click', 'click_foreground_window'].includes(String(r.cmd)),
+				),
+			).toBe(false)
+		},
+	)
 
 	it.each(['pointer_target_obscured', 'pointer_target_unverified', 'unknown_command'])(
 		'blocks secondary pointer delivery and its pointer signal after %s',
@@ -1203,6 +1431,7 @@ describe('the helper build', () => {
 			'resolve',
 			'act',
 			'invoke_visible',
+			'press_at_point',
 			'focus',
 			'scroll',
 			'click',

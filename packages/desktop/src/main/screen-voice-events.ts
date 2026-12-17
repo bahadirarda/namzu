@@ -1,4 +1,4 @@
-import { type VoiceIntent, parseVoiceIntent } from './voice-intent.js'
+import { type LiveIntent, parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
 
 const MAX_EVENT_LENGTH = 65_536
 const MAX_UPDATES = 64
@@ -57,7 +57,8 @@ function decode(raw: unknown): Record<string, unknown> | undefined {
 
 interface ScreenVoiceEventsOptions {
 	readonly id: string
-	readonly result: (value: VoiceIntent) => void
+	readonly result: (value: LiveIntent) => void
+	readonly interrupted?: () => void
 	readonly failed: (reason: ScreenVoiceFailure) => void
 	readonly issue?: (code: ScreenProtocolIssue) => void
 	readonly unrecognized?: () => void
@@ -78,7 +79,8 @@ interface CommandBatch {
 	completed: number
 	inert: boolean
 	unrecognized: boolean
-	results: VoiceIntent[]
+	cancelled?: boolean
+	results: LiveIntent[]
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
@@ -115,8 +117,17 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (event.type === 'session.created') return this.protocol('screenReplay')
-		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled')
-			return this.fail('interrupted')
+		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled') {
+			if (this.reviewing || !this.options.interrupted) return this.fail('interrupted')
+			// NACK invalidates any partial. Still consume the remainder, but never publish it.
+			if (event.type === 'computer.command.cancelled') {
+				if (event.command_id !== undefined && event.command_id !== this.active?.id)
+					return this.protocol('screenCommandId')
+				this.active = undefined
+			} else this.discardActive()
+			this.options.interrupted()
+			return
+		}
 
 		if (event.type === 'computer.safety.started') {
 			if (this.reviewing) return this.fail('safety')
@@ -155,11 +166,16 @@ export class ScreenVoiceEvents {
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
 		}
+		if (batch.cancelled) {
+			this.discardActive()
+			this.options.interrupted?.()
+			return
+		}
 		// A task must stand alone, including when a neighboring command crosses
 		// the batch boundary. Never dispatch it before checking the whole batch.
 		const mixedTask =
 			(batch.completed > 1 || this.active !== undefined) &&
-			batch.results.some((value) => value.kind === 'task')
+			batch.results.some((value) => value.kind !== 'reply' && value.kind !== 'clarify')
 		if (batch.inert || batch.unrecognized || mixedTask) {
 			// Drain an adjacent partial without publishing it. An inert command split
 			// across batches is reported only after its matching ready arrives.
@@ -191,6 +207,34 @@ export class ScreenVoiceEvents {
 		)
 			return 'screenCommandId'
 		const id = update.command_id
+		// A display label can arrive atomically, with no begin/delta sequence.
+		// It is untrusted *display text* only. Ignore remote positioning and style.
+		// In particular, a label containing an intent must never submit a task.
+		if (
+			update.op === 'ready' &&
+			record(update.command) &&
+			update.command.type === 'computer.label'
+		) {
+			if (this.active) return 'screenCommandState'
+			if (this.seen.has(id)) return 'screenReplay'
+			if (this.seen.size >= MAX_COMMANDS) return 'limit'
+			const { text, at } = update.command
+			if (
+				typeof text !== 'string' ||
+				!Array.isArray(at) ||
+				at.length !== 2 ||
+				!at.every((n) => Number.isFinite(n) && Math.abs(n) <= 32768)
+			)
+				return 'screenEnvelope'
+			this.seen.add(id)
+			batch.completed++
+			batch.began = true
+			if (this.reviewing) return
+			const reply = parseVoiceIntent(JSON.stringify({ kind: 'reply', text }))
+			if (reply?.kind === 'reply' && !/^[\[{]/u.test(reply.text)) batch.results.push(reply)
+			else batch.unrecognized = true
+			return
+		}
 		if (update.op === 'begin') {
 			if (this.seen.has(id)) return 'screenReplay'
 			if (this.active) return 'screenCommandState'
@@ -215,7 +259,12 @@ export class ScreenVoiceEvents {
 		const active = this.active
 		if (!active) return this.seen.has(id) ? 'screenReplay' : 'screenCommandState'
 		if (active.id !== id) return 'screenCommandId'
-		if (update.op === 'cancelled') return 'interrupted'
+		if (update.op === 'cancelled') {
+			if (this.reviewing || !this.options.interrupted) return 'interrupted'
+			this.active = undefined
+			batch.cancelled = true
+			return
+		}
 		if (update.op === 'delta') {
 			if (
 				active.type !== COMMAND_TYPE ||
@@ -242,8 +291,12 @@ export class ScreenVoiceEvents {
 		if (active.text && active.text !== update.command.text) return 'screenMismatch'
 		if (active.discard) return
 
-		const result = parseVoiceIntent(update.command.text)
-		if (!result || (result.kind === 'task' && active.beganAfterResult)) batch.unrecognized = true
+		const result = parseLiveIntent(update.command.text)
+		if (
+			!result ||
+			(result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
+		)
+			batch.unrecognized = true
 		else batch.results.push(result)
 	}
 

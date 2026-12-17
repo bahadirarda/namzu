@@ -402,3 +402,42 @@ describe('screen voice data channel', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 })
+
+describe('live display label', () => {
+	const label = (value: unknown = 'Visible controls') => ({
+		op: 'ready',
+		command_id: 'label-1',
+		command: { type: 'computer.label', text: value, at: [118.5, 67], style: { color: 'primary' } },
+	})
+	it('shows a standalone label only once as untrusted plain text', () => {
+		const { events, result, issue } = fixture()
+		events.receive(created)
+		events.receive(batch(1, label()))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Visible controls' })
+		events.receive(batch(2, label()))
+		expect(issue).toHaveBeenCalledWith('screenReplay')
+		expect(result).toHaveBeenCalledOnce()
+	})
+	it.each([text, 'https://example.com', 'x'.repeat(150)])(
+		'never promotes a label to an instruction %#',
+		(value) => {
+			const { events, result } = fixture()
+			events.receive(created)
+			events.receive(batch(1, label(value)))
+			expect(result).not.toHaveBeenCalled()
+		},
+	)
+	it('rejects mixed labels and actions as a unit', () => {
+		const { events, result } = fixture()
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(), label()))
+		expect(result).not.toHaveBeenCalled()
+	})
+	it('does not admit a label inside a partial command', () => {
+		const { events, result, issue } = fixture()
+		events.receive(created)
+		events.receive(batch(1, begin(), label()))
+		expect(issue).toHaveBeenCalledWith('screenCommandState')
+		expect(result).not.toHaveBeenCalled()
+	})
+})

@@ -537,7 +537,7 @@
 	flex: none;
 	width: 20px;
 	height: 20px;
-	border-radius: 6px;
+	border-radius: var(--radius-chip);
 	background: #6855d9;
 	color: white;
 }

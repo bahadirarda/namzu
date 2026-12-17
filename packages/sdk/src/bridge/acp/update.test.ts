@@ -338,6 +338,39 @@ describe('what this protocol has a word for', () => {
 		}
 	})
 
+	it.each(['selected', 'opened'] as const)(
+		'forwards a verified %s effect only for a completed window turn',
+		(panelEffect) => {
+			const event = {
+				type: 'turn_completed',
+				sessionId: SID,
+				turnId: TID,
+				stopReason: 'end_turn',
+				result: 'Verified result',
+				panelReport: 'window',
+				panelEffect,
+			} as SessionEvent
+			expect(toAcpSessionUpdate(event, presenter)).toMatchObject({
+				kind: 'turn_ended',
+				turnId: TID,
+				panelReport: 'window',
+				panelEffect,
+			})
+			for (const patch of [
+				{ stopReason: 'cancelled' },
+				{ turnId: undefined },
+				{ panelReport: undefined },
+				{ panelReport: 'app' },
+				{ panelEffect: undefined },
+				{ panelEffect: 'delivered' },
+			]) {
+				expect(
+					toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter),
+				).not.toHaveProperty('panelEffect')
+			}
+		},
+	)
+
 	it('maps a failed turn to a turn boundary of error', () => {
 		expect(
 			toAcpSessionUpdate(

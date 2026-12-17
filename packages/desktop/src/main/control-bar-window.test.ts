@@ -199,6 +199,21 @@ describe('one-shot voice offers', () => {
 })
 
 describe('screen and microphone on a private panel', () => {
+	const screenQuestion = 'Ekranda ne görüyorsun?'
+	const created = { type: 'session.created', session: { id: 'private' } }
+	const batch = (intent: object) => ({
+		type: 'computer.commands',
+		batch_seq: 1,
+		updates: [
+			{ op: 'begin', command_id: 'c', command_type: 'computer.text' },
+			{
+				op: 'ready',
+				command_id: 'c',
+				command: { type: 'computer.text', text: JSON.stringify(intent) },
+			},
+		],
+	})
+
 	function setup(fullAccess = false) {
 		vi.useFakeTimers()
 		vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
@@ -242,27 +257,22 @@ describe('screen and microphone on a private panel', () => {
 			listeners.get('control-bar:screen-voice-event')!(event, data, turn)
 		const start = async () => {
 			expect(await call('screen-voice-start', 'offer')).toEqual({ value: 'answer' })
-			wire({ type: 'session.created', session: { id: 'private' } })
+			wire(created)
 		}
 		const task = (turn?: number, text = 'Open Calculator.') =>
-			wire(
-				{
-					type: 'computer.commands',
-					batch_seq: 1,
-					updates: [
-						{ op: 'begin', command_id: 'c', command_type: 'computer.text' },
-						{
-							op: 'ready',
-							command_id: 'c',
-							command: {
-								type: 'computer.text',
-								text: JSON.stringify({ kind: 'task', text }),
-							},
-						},
-					],
-				},
-				turn,
-			)
+			wire(batch({ kind: 'task', text }), turn)
+		const questionEvent = (data: unknown) =>
+			listeners.get('control-bar:screen-question-event')!(event, data)
+		const ask = async () => {
+			expect(await call('screen-question-start', 'offer', ` ${screenQuestion} `)).toEqual({
+				value: 'answer',
+			})
+			questionEvent(created)
+		}
+		const ended = () =>
+			sender.send.mock.calls
+				.filter(([channel]) => channel === 'control-bar:screen-question-ended')
+				.map(([, success]) => success)
 		const revoke = () => {
 			allowed = false
 			bar.interruptVoice()
@@ -271,6 +281,9 @@ describe('screen and microphone on a private panel', () => {
 			event,
 			call,
 			wire,
+			ask,
+			questionEvent,
+			ended,
 			start,
 			task,
 			revoke,
@@ -280,6 +293,113 @@ describe('screen and microphone on a private panel', () => {
 			display: panel.display,
 		}
 	}
+	describe('typed screen questions', () => {
+		it.each([
+			{ kind: 'reply', text: 'Sağ üstte iki düğme görüyorum.' },
+			{ kind: 'clarify', text: 'Hangi pencereyi kastediyorsun?' },
+		])('shows one read-only $kind without starting a computer task', async (intent) => {
+			const { ask, call, questionEvent, ended, computerScreenVoice, send, display } = setup(true)
+			await ask()
+			expect(computerScreenVoice).toHaveBeenCalledExactlyOnceWith(
+				'reserved',
+				'offer',
+				screenQuestion,
+			)
+			await expect(call('state')).resolves.toMatchObject({ value: { running: true } })
+			await expect(call('send', 'Click Save.')).resolves.toHaveProperty('problem')
+			await expect(call('screen-voice-start', 'other')).resolves.toHaveProperty('problem')
+			questionEvent(batch(intent))
+			questionEvent(batch({ kind: 'task', text: 'Click Save.' }))
+			await Promise.resolve()
+			await expect(call('state')).resolves.toMatchObject({
+				value: { running: false, result: intent.text },
+			})
+			expect(ended()).toEqual([true])
+			expect(display.clear).toHaveBeenCalledOnce()
+			expect(send).not.toHaveBeenCalled()
+			expect(vi.getTimerCount()).toBe(0)
+		})
+
+		it.each([
+			{ kind: 'task', text: 'Open Calculator.' },
+			{ kind: 'point', text: '300,600' },
+			{ kind: 'select', text: 'Save' },
+			{ kind: 'reply', text: 'I clicked Save.' },
+			{ kind: 'reply', text: 'https://example.com/' },
+		])(
+			'rejects $kind ($text) without dispatch or a review card even in Full access',
+			async (intent) => {
+				const { ask, call, questionEvent, ended, send, display } = setup(true)
+				await ask()
+				questionEvent(batch(intent))
+				const { value } = (await call('state')) as {
+					value: { running: boolean; approval?: unknown; result?: string }
+				}
+				expect(value.running).toBe(false)
+				expect(value.approval).toBeUndefined()
+				expect(value.result).toBeUndefined()
+				expect(ended()).toEqual([false])
+				expect(display.clear).toHaveBeenCalledOnce()
+				expect(send).not.toHaveBeenCalled()
+			},
+		)
+
+		it.each(['changed display', 'stop', 'cancel', 'revoke', 'timeout'])(
+			'discards late results and releases the screen on %s',
+			async (reason) => {
+				const { ask, call, questionEvent, ended, display, revoke, bar, send } = setup()
+				await ask()
+				if (reason === 'changed display') display.taskContext.mockReturnValue('43:replacement')
+				if (reason === 'stop') bar.stop()
+				if (reason === 'cancel') await call('voice-cancel')
+				if (reason === 'revoke') revoke()
+				if (reason === 'timeout') vi.advanceTimersByTime(30_000)
+				questionEvent(batch({ kind: 'reply', text: 'Late reply' }))
+				await Promise.resolve()
+				expect(ended()).toEqual([false])
+				expect(display.clear).toHaveBeenCalled()
+				await expect(call('state')).resolves.toMatchObject({ value: { running: false } })
+				expect(send).not.toHaveBeenCalled()
+				expect(vi.getTimerCount()).toBe(0)
+			},
+		)
+
+		it('ignores a delayed offer for a cancelled question while its replacement is active', async () => {
+			const { ask, call, questionEvent, computerScreenVoice, ended, send } = setup()
+			let complete!: (answer: { id: string; sdp: string }) => void
+			computerScreenVoice.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						complete = resolve
+					}),
+			)
+			const first = call('screen-question-start', 'previous', screenQuestion)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(computerScreenVoice).toHaveBeenCalledOnce()
+			await call('voice-cancel')
+			await ask()
+			complete({ id: 'old', sdp: 'obsolete' })
+			await expect(first).resolves.toHaveProperty('problem')
+			expect(ended()).toEqual([false])
+			questionEvent(batch({ kind: 'reply', text: 'Pencerede bir düğme var.' }))
+			await Promise.resolve()
+			expect(ended()).toEqual([false, true])
+			expect(send).not.toHaveBeenCalled()
+			expect(vi.getTimerCount()).toBe(0)
+		})
+
+		it('does not signal without a selected display and project permission', async () => {
+			const { call, display, revoke, computerScreenVoice } = setup()
+			const ask = () => call('screen-question-start', 'offer', screenQuestion)
+			display.selected = false
+			await expect(ask()).resolves.toHaveProperty('problem')
+			display.selected = true
+			revoke()
+			await expect(ask()).resolves.toHaveProperty('problem')
+			expect(computerScreenVoice).not.toHaveBeenCalled()
+		})
+	})
+
 	it('sends a fresh spoken task straight to the private session only in Full access', async () => {
 		const { start, task, send, call } = setup(true)
 		await start()
@@ -311,28 +431,44 @@ describe('screen and microphone on a private panel', () => {
 		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Click "Save".')
 	})
 
-	it('consumes a reviewed implicit click once when the shared display changes', async () => {
-		const { start, task, call, send, display } = setup()
-		await start()
-		task(1, 'Click "Save".')
-		const state = (await call('state')) as { value: { approval: { id: string } } }
-		const id = state.value.approval.id
-		display.taskContext.mockReturnValue('42:changed')
-		await expect(call('answer', id, 'allow')).resolves.toMatchObject({
-			problem: expect.stringContaining('shared display or task session changed'),
-		})
-		display.taskContext.mockReturnValue('42:current')
-		await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
-		expect(send).not.toHaveBeenCalled()
-	})
+	it.each([
+		'Click "Save".',
+		'Click Suggestion.',
+		'Suggestion’a bas',
+		'Click "New tab" in "Editor".',
+	])(
+		'consumes a reviewed implicit click once when the shared display changes (%s)',
+		async (request) => {
+			const { start, task, call, send, display } = setup()
+			await start()
+			task(1, request)
+			const state = (await call('state')) as { value: { approval: { id: string } } }
+			const id = state.value.approval.id
+			display.taskContext.mockReturnValue('42:changed')
+			await expect(call('answer', id, 'allow')).resolves.toMatchObject({
+				problem: expect.stringContaining('shared display or task session changed'),
+			})
+			display.taskContext.mockReturnValue('42:current')
+			await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
 
-	it.each([false, true])(
-		'refuses a stale implicit click without creating a Run card (Full access=%s)',
-		async (fullAccess) => {
+	it.each(
+		[
+			'Click “Save”.',
+			'Click Suggestion.',
+			'Suggestion’a bas',
+			'Open Notes.',
+			'Click "New tab" in "Editor".',
+		].flatMap((request) => [false, true].map((fullAccess) => ({ request, fullAccess }))),
+	)(
+		'refuses a stale screen task without creating a Run card ($request, Full access=$fullAccess)',
+		async ({ request, fullAccess }) => {
 			const { start, task, call, send, display } = setup(fullAccess)
 			await start()
 			display.taskContext.mockReturnValue('42:changed')
-			task(1, 'Click “Save”.')
+			task(1, request)
 			const state = (await call('state')) as { value: { approval?: unknown; error?: string } }
 			expect(state.value.approval).toBeUndefined()
 			expect(state.value.error).toContain('shared display or task session changed')

@@ -6,6 +6,68 @@ export type VoiceIntent =
 	| { kind: 'task'; task: string }
 	| { kind: 'clarify'; question: string }
 
+/** The live session can steer an existing run. Ordinary dictation cannot. */
+export type LiveIntent =
+	| VoiceIntent
+	| { kind: 'stop' }
+	| { kind: 'correct'; task: string }
+	| { kind: 'point'; x: number; y: number }
+
+export function parseLiveIntent(raw: string): LiveIntent | undefined {
+	if (typeof raw !== 'string' || raw.length > 4096) return
+	let message: unknown
+	try {
+		message = JSON.parse(raw)
+	} catch {
+		return
+	}
+	if (
+		!message ||
+		typeof message !== 'object' ||
+		Array.isArray(message) ||
+		!('kind' in message) ||
+		!('text' in message)
+	)
+		return
+	const { kind, text } = message
+	const scoped = kind === 'select' && 'app' in message
+	if (Object.keys(message).length !== (scoped ? 3 : 2)) return
+	const app = 'app' in message ? message.app : undefined
+	if (
+		scoped &&
+		(typeof app !== 'string' ||
+			app.trim() !== app ||
+			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app))
+	)
+		return
+	if (kind === 'stop') return text === '' ? { kind: 'stop' } : undefined
+	if (kind === 'point') {
+		if (typeof text !== 'string' || !/^\d{1,4},\d{1,4}$/u.test(text)) return
+		const [x, y] = text.split(',').map(Number)
+		if (x > 1000 || y > 1000) return
+		return { kind, x, y }
+	}
+	if (kind === 'correct') {
+		const intent = parseVoiceIntent(JSON.stringify({ kind: 'task', text }))
+		return intent?.kind === 'task' ? { kind: 'correct', task: intent.task } : undefined
+	}
+	if (kind !== 'select') return parseVoiceIntent(raw)
+	// A label is data, never a free-form instruction. Only the kernel may invoke it.
+	if (
+		typeof text !== 'string' ||
+		text.length > 96 ||
+		text.trim() !== text ||
+		!/^\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]*$/u.test(text)
+	)
+		return
+	return parseVoiceIntent(
+		JSON.stringify({
+			kind: 'task',
+			text: app ? `Click "${text}" in "${app}".` : `Click "${text}".`,
+		}),
+	)
+}
+
 /** Validate syntax and device scope before passing an intent to the host. */
 export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 	if (typeof raw !== 'string' || raw.length > 4096) return

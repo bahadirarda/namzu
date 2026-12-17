@@ -400,6 +400,8 @@ export type AcpSessionUpdate =
 			readonly kind: 'turn_ended'
 			/** Only a computer handler can attest its own result, including failures. */
 			readonly panelReport?: 'app' | 'window'
+			/** A live control's observed effect. Absent for unverified actions and app launches. */
+			readonly panelEffect?: 'selected' | 'opened'
 			readonly stopReason: AcpStopReason
 			readonly error?: string
 			readonly turnId?: string

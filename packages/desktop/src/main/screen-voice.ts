@@ -7,7 +7,7 @@ import {
 	ScreenVoiceEvents,
 	type ScreenVoiceFailure,
 } from './screen-voice-events.js'
-import type { VoiceIntent } from './voice-intent.js'
+import type { LiveIntent } from './voice-intent.js'
 
 interface Output {
 	available(): boolean
@@ -17,6 +17,11 @@ interface Output {
 	/** The host owns the permission policy. No command field can select it. */
 	direct?: boolean
 	dispatch?(task: string): boolean
+	working?(): boolean
+	targetIssue?(): string | undefined
+	steer?(task: string, replace: boolean): boolean
+	interrupt?(): void
+	point?(x: number, y: number): boolean
 	completed(answer: string): void
 }
 
@@ -43,6 +48,12 @@ export class ScreenVoice {
 			connected: () => clearTimeout(this.timer),
 			issue: (code) => this.host.issue?.(code),
 			failed: (reason) => this.fail(reason),
+			interrupted: () => {
+				this.consumeTurn()
+				this.startedTurn = 0
+				this.host.interrupt?.()
+				this.clearPresentation()
+			},
 			unrecognized: () => {
 				this.host.issue?.('screenIntent')
 				this.consumeTurn()
@@ -53,7 +64,7 @@ export class ScreenVoice {
 			},
 			invalidate: () => {
 				// An old partial command cannot attach itself to the next utterance.
-				this.startedTurn = this.host.available() ? this.currentTurn : 0
+				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
 				if (this.proposal) this.clearPresentation()
 			},
 			result: (value) => this.present(value),
@@ -74,10 +85,53 @@ export class ScreenVoice {
 		this.lastTurn = this.currentTurn
 		return true
 	}
-	private present(value: VoiceIntent) {
+	private present(value: LiveIntent) {
 		const fresh = this.consumeTurn() && this.startedTurn === this.currentTurn
-		if (this.closed || !this.host.available()) return
+		if (this.closed) return
+		if (value.kind === 'stop') {
+			if (fresh || !this.host.direct) {
+				this.host.interrupt?.()
+				this.clearPresentation()
+			}
+			return
+		}
+		// A screen decision belongs to the display and session that supplied
+		// the picture, regardless of language, task text or review policy.
+		if (value.kind === 'task' || value.kind === 'correct') {
+			const error = this.host.targetIssue?.()
+			if (error) {
+				this.reset()
+				this.last = undefined
+				if (this.host.available()) this.view = { running: false, error }
+				this.host.refresh()
+				return
+			}
+		}
+		if (this.host.working?.()) {
+			// A correction replaces the outstanding step only after the host
+			// has acknowledged cancellation. Never run a late partial.
+			if (fresh && this.host.direct && (value.kind === 'task' || value.kind === 'correct')) {
+				if (!this.host.steer?.(value.task, value.kind === 'correct'))
+					this.host.issue?.('screenTaskBlocked')
+			}
+			return
+		}
+		if (!this.host.available()) return
 		this.reset()
+		if (value.kind === 'correct') {
+			this.view = {
+				running: false,
+				error: 'The previous task has ended. Please repeat your request.',
+			}
+			this.host.refresh()
+			return
+		}
+		if (value.kind === 'point') {
+			if ((this.host.direct && !fresh) || !this.host.point?.(value.x, value.y))
+				this.view = { running: false, error: 'I couldn’t locate that on the shared screen.' }
+			this.host.refresh()
+			return
+		}
 		if (value.kind === 'task') {
 			this.last = undefined
 			if (this.host.direct) {

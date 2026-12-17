@@ -286,7 +286,13 @@ export function toAcpSessionUpdate(
 				kind: 'turn_ended',
 				stopReason: toAcpStopReason(event.stopReason),
 				...(event.panelReport && event.turnId && event.stopReason === 'end_turn'
-					? { panelReport: event.panelReport }
+					? {
+							panelReport: event.panelReport,
+							...(event.panelReport === 'window' &&
+							(event.panelEffect === 'selected' || event.panelEffect === 'opened')
+								? { panelEffect: event.panelEffect }
+								: {}),
+						}
 					: {}),
 				...(event.turnId === undefined ? {} : { turnId: event.turnId }),
 				...(event.settlement?.resultMessageId === undefined

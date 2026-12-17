@@ -206,3 +206,82 @@ describe('screen voice presentation', () => {
 		expect(host.completed).toHaveBeenCalledExactlyOnceWith('Home.')
 	})
 })
+
+describe('ongoing live work', () => {
+	function harness() {
+		const host = {
+			direct: true,
+			available: vi.fn(() => true),
+			working: vi.fn(() => false),
+			steer: vi.fn(() => true),
+			dispatch: vi.fn(() => true),
+			point: vi.fn(() => true),
+			interrupt: vi.fn(),
+			refresh: vi.fn(),
+			failed: vi.fn(),
+			completed: vi.fn(),
+		}
+		const voice = new ScreenVoice(host)
+		voice.attach(session)
+		voice.receive(created)
+		let seq = 0
+		const receive = (turn: number, ...updates: unknown[]) =>
+			voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn)
+		const begin = (id: string) => ({ op: 'begin', command_id: id, command_type: 'computer.text' })
+		const ready = (id: string, value: unknown) => ({
+			op: 'ready',
+			command_id: id,
+			command: { type: 'computer.text', text: JSON.stringify(value) },
+		})
+		const push = (turn: number, value: unknown) => {
+			const id = String(seq + 1)
+			receive(turn, begin(id), ready(id, value))
+		}
+		return { host, voice, push, begin, ready, receive }
+	}
+	it('points without dispatching and binds a spoken label to an optional application', () => {
+		const { host, push } = harness()
+		push(1, { kind: 'point', text: '0,1000' })
+		expect(host.point).toHaveBeenCalledExactlyOnceWith(0, 1000)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		push(2, { kind: 'select', text: 'Öneriler', app: 'Editor' })
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Click "Öneriler" in "Editor".')
+		push(3, { kind: 'select', text: 'Suggestion' })
+		expect(host.dispatch).toHaveBeenLastCalledWith('Click "Suggestion".')
+	})
+	it('ignores a correction without a new utterance and consumes stop once', () => {
+		const { host, push } = harness()
+		host.available.mockReturnValue(false)
+		host.working.mockReturnValue(true)
+		push(1, { kind: 'task', text: 'Open Editor' })
+		push(1, { kind: 'correct', text: 'Open Maps' })
+		push(2, { kind: 'correct', text: 'Open Files' })
+		push(3, { kind: 'stop', text: '' })
+		push(3, { kind: 'stop', text: '' })
+		expect(host.steer.mock.calls).toEqual([
+			['Open Editor', false],
+			['Open Files', true],
+		])
+		expect(host.interrupt).toHaveBeenCalledOnce()
+		expect(host.dispatch).not.toHaveBeenCalled()
+	})
+	it('drains an interrupted partial without closing or resetting sequence numbers', () => {
+		const { voice, host, begin, ready, receive, push } = harness()
+		receive(1, begin('a'))
+		voice.receive({ type: 'computer.input.nack' }, 1)
+		expect(host.interrupt).toHaveBeenCalledOnce()
+		receive(1, ready('a', { kind: 'task', text: 'Open Editor' }))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		push(2, { kind: 'task', text: 'Open Maps' })
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Maps')
+		expect(host.failed).not.toHaveBeenCalled()
+	})
+	it('continues after a cancelled partial but refuses reuse of its command id', () => {
+		const { voice, host, begin, receive } = harness()
+		receive(1, begin('a'), { op: 'cancelled', command_id: 'a' })
+		expect(host.interrupt).toHaveBeenCalledOnce()
+		expect(voice.signaled).toBe(true)
+		receive(2, begin('a'))
+		expect(host.failed).toHaveBeenCalledWith('protocol')
+	})
+})

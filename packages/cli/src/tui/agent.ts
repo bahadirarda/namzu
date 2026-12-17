@@ -9422,6 +9422,7 @@ export async function createAgentSession(
 								const observed: PanelEvidence = {}
 								const direct = createPanelActions(lastPromptText(messages), observed, {
 									visiblePress: process.platform === 'darwin',
+									liveTargets: process.platform === 'darwin',
 								})
 								panelEvidence = direct ? observed : undefined
 								autoRoute = direct
@@ -10130,7 +10131,14 @@ export async function createAgentSession(
 												: panelEvidence?.settledResult === event.result
 													? 'window'
 													: undefined
-										if (report) outbound = { ...event, panelReport: report }
+										if (report)
+											outbound = {
+												...event,
+												panelReport: report,
+												...(report === 'window' && panelEvidence?.panelEffect
+													? { panelEffect: panelEvidence.panelEffect }
+													: {}),
+											}
 										panelTurn.complete(
 											report || !panelActionWarning(event.result) ? event.result : '',
 										)

@@ -1429,6 +1429,15 @@ export function createDesktopHostExtensions(
 							if (await state.store.getSession(asSessionId(id), state.tenantId))
 								throw new Error('A saved conversation cannot use this request.')
 							if (typeof params.sdp !== 'string') throw new Error('Invalid screen voice offer.')
+							if (params.question !== undefined) {
+								if (
+									typeof params.question !== 'string' ||
+									!params.question.trim() ||
+									params.question.length > 4000
+								)
+									throw new Error('Invalid screen question.')
+								return (await computerScreenVoice(id, params.sdp, params.question)) ?? {}
+							}
 							return (await computerScreenVoice(id, params.sdp)) ?? {}
 						}),
 				}
