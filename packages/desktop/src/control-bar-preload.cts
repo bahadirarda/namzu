@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { ScreenInput, ScreenInspection } from './shared/control-bar-voice.js'
+import type {
+	ScreenClickResult,
+	ScreenInput,
+	ScreenInspection,
+} from './shared/control-bar-voice.js'
 import type { ControlBarApi } from './shared/control-bar.js'
 import type { MacHelperStatus } from './shared/protocol.js'
 
@@ -59,6 +63,10 @@ const panel: ControlBarApi = {
 				screenVoicePrepare: () => call<void>('screen-voice-prepare'),
 				onScreenInspect: (listener) =>
 					listen<ScreenInspection>('control-bar:screen-inspect', listener),
+				onScreenClickResult: (listener) =>
+					listen<ScreenClickResult>('control-bar:screen-click-result', listener),
+				screenPictureGap: (sessionId) =>
+					ipcRenderer.send('control-bar:screen-picture-gap', sessionId),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),
 				onScreenVoiceAnswer: (listener) =>

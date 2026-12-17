@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ScreenInput, ScreenInspection } from '../shared/control-bar-voice.js'
+import type {
+	ScreenClickResult,
+	ScreenInput,
+	ScreenInspection,
+} from '../shared/control-bar-voice.js'
 import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
@@ -56,6 +60,7 @@ function setup(continuous = false) {
 		),
 		screenVoiceEvent: vi.fn(),
 		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
+		onScreenClickResult: vi.fn((_listener: (result: ScreenClickResult) => void) => vi.fn()),
 		onPlanProgress: vi.fn((_listener: (final?: boolean | 'handled') => void) => vi.fn()),
 		voiceStart: vi.fn(async () => {}),
 		voiceAudio: vi.fn(async (_samples: Float32Array) => {}),
@@ -366,6 +371,22 @@ describe('typed questions in a live share', () => {
 		voice.cancel()
 	})
 
+	it('does not pass a click result into a typed question', async () => {
+		const { voice, api, sent } = session()
+		const result = vi.spyOn(PlanVoicePeer.prototype, 'clickResult')
+		await voice.toggle(true, 'auto', true)
+		const pending = voice.ask('Ekranda ne var?')
+		await sent
+		api.onScreenClickResult.mock.calls[0]?.[0]({
+			sessionId: 'peer',
+			commandId: 'click',
+			status: 'succeeded',
+		})
+		expect(result).not.toHaveBeenCalled()
+		voice.cancel()
+		expect(await pending).toBe(false)
+	})
+
 	it('releases the question on cancel even if the host has not admitted it yet', async () => {
 		const { voice, api, ask } = session()
 		await voice.toggle(true, 'auto', true)
@@ -489,6 +510,58 @@ describe('typed questions in a live share', () => {
 })
 
 describe('automatic display sharing', () => {
+	it('routes click outcomes only to the same live, visible and authorized sharing peer', async () => {
+		const page = { hidden: false }
+		vi.stubGlobal('document', page)
+		const { track, getDisplayMedia } = displayCapture()
+		const ready = deferred<void>()
+		const start = vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
+		const deliver = vi.spyOn(PlanVoicePeer.prototype, 'clickResult')
+		const { voice, api, callbacks } = setup(true)
+		await voice.toggle(true, 'auto', false)
+		expect(api.onScreenClickResult).not.toHaveBeenCalled()
+		voice.cancel()
+		const armed = deferred<void>()
+		start.mockImplementationOnce(() => {
+			armed.resolve()
+			return ready.promise
+		})
+		const starting = voice.toggle(true, 'auto', true)
+		await armed.promise
+		const notify = api.onScreenClickResult.mock.calls[0][0]
+		const result: ScreenClickResult = {
+			sessionId: 'peer',
+			commandId: 'click',
+			status: 'succeeded',
+		}
+		notify(result)
+		ready.resolve()
+		await starting
+		page.hidden = true
+		notify(result)
+		page.hidden = false
+		callbacks.screenShareAvailable = false
+		notify(result)
+		callbacks.screenShareAvailable = true
+		callbacks.continuous = false
+		notify(result)
+		callbacks.continuous = true
+		track.enabled = false
+		notify(result)
+		track.enabled = true
+		expect(deliver).not.toHaveBeenCalled()
+		notify(result)
+		expect(deliver.mock.contexts[0]).toBe(start.mock.contexts[1])
+		expect(getDisplayMedia).toHaveBeenCalledOnce()
+		voice.cancel()
+		expect(api.onScreenClickResult.mock.results[0]?.value).toHaveBeenCalledOnce()
+		notify(result)
+		await voice.toggle(true, 'auto', true)
+		notify(result)
+		expect(deliver).toHaveBeenCalledExactlyOnceWith(result)
+		voice.cancel()
+		expect(api.onScreenClickResult.mock.results[1]?.value).toHaveBeenCalledOnce()
+	})
 	it('routes approved inspections only to the active shared peer and unsubscribes on cancel', async () => {
 		vi.stubGlobal('document', { hidden: false })
 		displayCapture()
@@ -667,6 +740,7 @@ describe('automatic display sharing', () => {
 		api.onScreenVoiceAnswer.mock.calls[0]?.[0]({ eventId: 'typed', answered: true })
 		expect(await pending).toBe(true)
 		receive(command)
+		expect(size).toHaveBeenCalledExactlyOnceWith(command)
 		expect(api.screenVoiceEvent.mock.calls).toEqual([
 			[session],
 			[command],

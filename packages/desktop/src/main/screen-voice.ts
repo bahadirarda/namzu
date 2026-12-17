@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
-import type { ScreenInput, ScreenInspection } from '../shared/control-bar-voice.js'
+import type {
+	ScreenClickResult,
+	ScreenInput,
+	ScreenInspection,
+} from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import type { ControlMark } from './control-ink.js'
 import type { LivePictureSize } from './live-pointer-pair.js'
@@ -19,6 +23,7 @@ import {
 import type { LiveIntent } from './voice-intent.js'
 
 interface Output {
+	clickResult?(result: ScreenClickResult): void
 	answered?(eventId: string, answered: boolean): void
 	inspect?(request: ScreenInspection): void
 	available(): boolean
@@ -46,6 +51,7 @@ export class ScreenVoice {
 	private timer?: ReturnType<typeof setTimeout>
 	private proposal?: { id: string; task: string; expires: number; point?: LiveScreenPoint }
 	private selectionDeadline = 0
+	private pictureRevision = 0
 	private closed = false
 	private lastTurn = 0
 	private currentTurn = 0
@@ -95,7 +101,7 @@ export class ScreenVoice {
 				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
 				if (this.proposal) this.clearPresentation()
 			},
-			result: (value) => this.present(value),
+			result: (value, clickId) => this.present(value, clickId),
 		})
 	}
 	/** The acknowledgement identifies the input, not any later action. Keep this
@@ -138,6 +144,13 @@ export class ScreenVoice {
 		this.host.refresh()
 		this.host.answered?.(id, !!this.view?.result)
 	}
+	pictureGap(id: unknown) {
+		if (this.closed || !this.events || id !== this.sessionId) return false
+		this.pictureRevision++
+		this.events.pictureGap()
+		if (this.proposal?.point) this.clearPresentation()
+		return true
+	}
 	receive(raw: unknown, microphoneTurn?: unknown, size?: LivePictureSize) {
 		if (this.question && performance.now() >= this.question.deadline)
 			return this.fail('interrupted')
@@ -160,7 +173,7 @@ export class ScreenVoice {
 		this.lastTurn = this.currentTurn
 		return true
 	}
-	private present(value: LiveIntent) {
+	private present(value: LiveIntent, clickId?: string) {
 		if (this.question) return this.finishQuestion(value)
 		const fresh = this.consumeTurn() && this.startedTurn === this.currentTurn
 		if (this.closed) return
@@ -189,6 +202,15 @@ export class ScreenVoice {
 			const now = Date.now()
 			const expires = Math.min(now + remaining, (value.capturedAt ?? 0) + selectionLifetimeMs)
 			if (expires > now) point = this.host.locate?.(value.at, expires)
+			if (point) {
+				const revision = this.pictureRevision
+				const original = point
+				point = {
+					...original,
+					...(clickId ? { clickId } : {}),
+					current: () => revision === this.pictureRevision && original.current(),
+				}
+			}
 			if (point && value.following) {
 				const first = point
 				const rest: LiveScreenPoint[] = []
@@ -276,7 +298,20 @@ export class ScreenVoice {
 			const id = `voice-proposal:${randomUUID()}`
 			const expires = performance.now() + (point ? point.expiresAt - Date.now() : 30000)
 			this.proposal = { id, task: value.task, expires, point }
-			this.timer = setTimeout(() => this.skip(), expires - performance.now())
+			this.timer = setTimeout(
+				() => {
+					if (this.proposal?.id !== id) return
+					const location = this.proposal.point
+					this.skip()
+					if (location?.clickId && !this.closed)
+						this.host.clickResult?.({
+							sessionId: location.screenId,
+							commandId: location.clickId,
+							status: 'skipped',
+						})
+				},
+				Math.ceil(expires - performance.now()),
+			)
 			this.view = {
 				running: true,
 				approval: {

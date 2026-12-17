@@ -247,6 +247,16 @@ export class ControlSession {
 			// A generic late "try again" from the host could undo a toggle.
 			if (this.selection === 'uncertain') return
 			this.hostIdle = !event.running && !event.queued.length
+			// Idle can overtake the matching turn_ended. Keep a live selection
+			// reserved so a new submission cannot inherit its pending receipt.
+			if (
+				this.selection &&
+				this.awaitingTurn &&
+				this.hostIdle &&
+				!event.error &&
+				!this.current.error
+			)
+				return
 			this.paint({
 				running: event.running,
 				...(event.running

@@ -101,11 +101,17 @@ export function showScreenReply(
 	)
 }
 
-export function showActionReply(text: string, point: Point, bar: Rectangle, fallback: () => void) {
+export function showActionReply(
+	text: string,
+	point: Point,
+	bar: Rectangle,
+	fallback: () => void,
+	onDismiss?: () => void,
+) {
 	const anchor = { x: Math.round(point.x), y: Math.round(point.y) }
 	const place = actionReplyPlacement(screen.getDisplayNearestPoint(anchor).workArea, anchor, bar)
 	if (!place) return
-	return openReply(text, 'system', place, fallback)
+	return openReply(text, 'system', place, fallback, onDismiss)
 }
 
 function openReply(
@@ -113,6 +119,7 @@ function openReply(
 	motion: MotionChoice,
 	place: { bounds: Rectangle; left: boolean; below?: boolean },
 	onFailure: () => void,
+	onDismiss?: () => void,
 ) {
 	const compact = text.length > 32
 	const note = new BrowserWindow({
@@ -135,6 +142,11 @@ function openReply(
 		},
 	})
 	let timer: ReturnType<typeof setTimeout> | undefined
+	if (onDismiss)
+		note.once('closed', () => {
+			clearTimeout(timer)
+			onDismiss()
+		})
 	const dismiss = () => {
 		clearTimeout(timer)
 		if (!note.isDestroyed()) note.destroy()

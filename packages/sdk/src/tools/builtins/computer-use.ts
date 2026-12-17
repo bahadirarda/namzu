@@ -2038,9 +2038,12 @@ interface UiRef {
 }
 
 function sameFocusedWindow(first: WindowInfo, second: WindowInfo): boolean {
+	return first.focused && second.focused && sameControlWindow(first, second)
+}
+
+function sameControlWindow(first: WindowInfo, second: WindowInfo): boolean {
 	return (
-		first.focused &&
-		second.focused &&
+		first.focused === second.focused &&
 		!first.minimized &&
 		!second.minimized &&
 		first.id === second.id &&
@@ -3160,13 +3163,27 @@ export function createComputerUseTool(
 					bounds.height > 0
 						? host.invokeVisible?.bind(host)
 						: undefined
-				const reviewedWindow = knownWindows.find((window) => window.id === entry.windowId)
+				const reviewedWindow = visibleInvoke ? listedWindow(entry.windowId) : undefined
 				return step(async () => {
 					const window = await requireFocusedWindow(
 						entry.windowId,
-						visibleInvoke ? (entry.observedWindow ?? reviewedWindow) : undefined,
+						visibleInvoke ? entry.observedWindow : undefined,
 						visibleInvoke !== undefined && reviewedWindow?.focused === false,
 					)
+					// A change of focus must never switch a visible press to the
+					// ordinary foreground route between review and dispatch.
+					if (
+						visibleInvoke &&
+						(!entry.observedWindow ||
+							!reviewedWindow ||
+							!window ||
+							listedWindow(entry.windowId) !== window ||
+							!sameControlWindow(entry.observedWindow, reviewedWindow) ||
+							!sameControlWindow(entry.observedWindow, window))
+					)
+						throw new StepFailure(
+							'The control window changed or could not be verified. Nothing was sent.',
+						)
 					// A second opinion on the model's own choice: asked beside the action, never waited for.
 					if (advisor && item.intent !== undefined) {
 						const candidates = advisedCandidates(entry.windowId)
@@ -3338,6 +3355,18 @@ export function createComputerUseTool(
 		const windowId = snapshot.windowId ?? requestedWindowId
 		const latest = frames.latest()
 		const frame = latest?.window ? undefined : latest
+		// The bar reads fresh window lists between AX snapshots. A screenshot
+		// retained from an earlier turn cannot override this newer observation.
+		const pictured = latest?.window?.window
+		const listed = listedWindow(windowId)
+		const source = listedAfterFrame === latest?.id || pictured?.id !== windowId ? listed : pictured
+		const observedWindow =
+			source &&
+			(requestedWindowId === undefined || source.id === requestedWindowId) &&
+			(snapshot.app === undefined || source.app === snapshot.app) &&
+			(snapshot.title === undefined || source.title === snapshot.title)
+				? { ...source, bounds: { ...source.bounds } }
+				: undefined
 		const lines: string[] = []
 		let chars = 0
 		let shown = 0
@@ -3419,11 +3448,6 @@ export function createComputerUseTool(
 							uiRefCount += 1
 							uiRefByHost.set(element.ref, ref)
 						}
-						const pictured = latest?.window?.window
-						const observedWindow =
-							pictured?.id === windowId
-								? pictured
-								: knownWindows.find((window) => window.id === windowId)
 						refs.set(ref, {
 							hostRef: element.ref,
 							element,
@@ -4832,8 +4856,14 @@ export function createComputerUseTool(
 
 	/** The newest window list this tool read, so naming an application costs the host no call of its own. */
 	let knownWindows: readonly WindowInfo[] = []
+	let listedAfterFrame: string | undefined
+	function listedWindow(id: string | undefined) {
+		const matches = knownWindows.filter((window) => window.id === id)
+		return matches.length === 1 ? matches[0] : undefined
+	}
 	function rememberWindows(listed: readonly WindowInfo[]): readonly WindowInfo[] {
 		knownWindows = listed
+		listedAfterFrame = frames.latest()?.id
 		return listed
 	}
 

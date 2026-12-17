@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi } from '../shared/control-bar.js'
 import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
 import { ControlSession } from './control-session.js'
+import type { LiveScreenSession } from './live-screen-session.js'
 import { PlanVoiceReplies } from './plan-voice-replies.js'
+import * as replyWindow from './screen-reply-window.js'
 
 const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>())
 const listeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => void>())
@@ -234,6 +236,7 @@ describe('screen and microphone on a private panel', () => {
 		let allowed = true
 		const computerScreenVoice = vi.fn(async () => ({ id: 'private', sdp: 'answer' }))
 		const send = vi.fn()
+		const cancel = vi.fn(async () => {})
 		const bar = new ControlBar({
 			page: 'file:///app/index.html',
 			continuous: () => true,
@@ -244,7 +247,8 @@ describe('screen and microphone on a private panel', () => {
 		const session = new ControlSession({
 			create: async () => ({ id: 'reserved' }),
 			send,
-			cancel: vi.fn(),
+			cancel,
+			finished: (outcome) => (panel as { live?: LiveScreenSession }).live?.settled(outcome),
 			release: vi.fn(),
 			paint: vi.fn(),
 			approval: vi.fn(),
@@ -310,11 +314,112 @@ describe('screen and microphone on a private panel', () => {
 			task,
 			revoke,
 			send,
+			cancel,
+			session,
 			computerScreenVoice,
 			bar,
 			display: panel.display,
 		}
 	}
+	describe('action note ownership', () => {
+		afterEach(() => vi.restoreAllMocks())
+
+		async function placed(source: 'shared' | 'plan') {
+			const { bar, start, wire, call } = setup()
+			if (source === 'shared') await start()
+			const panel = bar['panel']
+			if (!panel) throw new Error('Expected a private panel')
+			Object.assign(panel.window, {
+				getBounds: () => ({ x: 0, y: 0, width: 200, height: 48 }),
+			})
+			const refresh = () => bar['showState'](panel, panel.session.state)
+			const replies = new PlanVoiceReplies(refresh)
+			if (source === 'plan')
+				Object.assign(panel, {
+					plan: {
+						replies,
+						input: { noteTask: vi.fn() },
+						server: { close: vi.fn() },
+					},
+				})
+			const dismiss = vi.fn()
+			const show = vi.spyOn(replyWindow, 'showActionReply').mockReturnValue(dismiss)
+			const result = 'Control selected.'
+			await panel.session.showReply(async () => result)
+			panel.anchor = {
+				point: { kind: 'click', x: 475, y: 380 },
+				at: Date.now(),
+			}
+			bar['placeReply'](panel, result)
+			refresh()
+			const [, , , fail, expired] = show.mock.calls[0]
+			const state = () => call('state')
+			expect(await state()).toMatchObject({ value: { result: undefined } })
+			return {
+				call,
+				wire,
+				state,
+				replies,
+				fail,
+				expired,
+				dismiss,
+				result,
+				panel,
+				refresh,
+			}
+		}
+
+		it.each(['shared', 'plan'] as const)(
+			'shows a new %s answer immediately and never restores the previous action note',
+			async (source) => {
+				const { call, wire, state, replies, fail, expired, dismiss } = await placed(source)
+				const next = 'The active tab is Overview.'
+				if (source === 'shared') wire(batch({ kind: 'reply', text: next }))
+				else {
+					replies.observeUser(true)
+					expect(replies.claim('What is visible?')).toBe(true)
+					replies.reply(next)
+				}
+				expect(dismiss).toHaveBeenCalledOnce()
+				expect(await state()).toMatchObject({ value: { result: next } })
+				// Neither delayed callback owns the new answer.
+				expired?.()
+				fail()
+				await call('voice-cancel')
+				expect(await state()).toMatchObject({ value: { result: undefined } })
+			},
+		)
+
+		it('keeps a naturally expired action off the bar and allows identical new answers', async () => {
+			const { state, wire, expired, dismiss, result, panel, refresh } = await placed('shared')
+			expired?.()
+			refresh()
+			expect(await state()).toMatchObject({ value: { result: undefined } })
+			wire(batch({ kind: 'reply', text: result }))
+			expect(await state()).toMatchObject({ value: { result } })
+			expect(dismiss).not.toHaveBeenCalled()
+			panel.shared?.skip()
+			expect(await state()).toMatchObject({ value: { result: undefined } })
+		})
+
+		it('restores the host answer only on failure of the current note', async () => {
+			const { state, fail, expired, result } = await placed('shared')
+			fail()
+			expired?.()
+			expect(await state()).toMatchObject({ value: { result } })
+		})
+
+		it('allows a later host turn to return the same text without a floating note', async () => {
+			const { state, result, panel, refresh, expired } = await placed('shared')
+			expired?.()
+			const pending = panel.session.showReply(async () => result)
+			refresh()
+			await pending
+			refresh()
+			expect(await state()).toMatchObject({ value: { result } })
+		})
+	})
+
 	it('binds a read-only typed question to the current live display without new signaling', async () => {
 		const { call, start, wire, send, computerScreenVoice, display, event } = setup(true)
 		const ask = (text: unknown) => call('screen-voice-ask', text)
@@ -354,7 +459,7 @@ describe('screen and microphone on a private panel', () => {
 		'review',
 		'no local size',
 	])('binds a streamed pointer and name to one authorized intent (%s)', async (scenario) => {
-		const { start, wire, send, display, call } = setup(scenario !== 'review')
+		const { start, wire, send, display, call, session, event } = setup(scenario !== 'review')
 		await start()
 		const size = { width: 2720, height: 900 }
 		const ntp = Date.now() + 2_208_988_800_000 - 100
@@ -401,6 +506,11 @@ describe('screen and microphone on a private panel', () => {
 			turn,
 		)
 		await vi.advanceTimersByTimeAsync(0)
+		const receipts = () =>
+			event.sender.send.mock.calls
+				.filter(([channel]) => channel === 'control-bar:screen-click-result')
+				.map(([, data]) => data)
+		expect(receipts()).toEqual([])
 		if (scenario === 'valid') {
 			expect(display.controlPoint).toHaveBeenCalledWith({ x: 787, y: 678 })
 			expect(send).toHaveBeenCalledExactlyOnceWith(
@@ -408,12 +518,47 @@ describe('screen and microphone on a private panel', () => {
 				'Click "Vento".',
 				expect.objectContaining({ x: 1500, y: 800, screenId: 'private' }),
 			)
+			session.observe({
+				kind: 'update',
+				sessionId: 'reserved',
+				projectId: 'project',
+				update: {
+					kind: 'turn_ended',
+					turnId: 't1',
+					stopReason: 'end_turn',
+					result: 'Selected Vento.',
+					panelReport: 'window',
+					panelEffect: 'selected',
+				},
+			})
+			expect(receipts()).toEqual([])
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
+			expect(receipts()).toEqual([
+				{ sessionId: 'private', commandId: 'press', status: 'succeeded' },
+			])
 		} else {
 			expect(send).not.toHaveBeenCalled()
-			if (scenario === 'review')
+			if (scenario === 'review') {
 				expect(await call('state')).toMatchObject({
 					value: { approval: { detail: 'Click "Vento".' } },
 				})
+				await vi.advanceTimersByTimeAsync(5001)
+				expect(receipts()).toEqual([
+					{ sessionId: 'private', commandId: 'press', status: 'skipped' },
+				])
+				expect(send).not.toHaveBeenCalled()
+			}
 		}
 	})
 	it.each(['screen-question', 'screen-voice'])(
@@ -653,10 +798,25 @@ describe('screen and microphone on a private panel', () => {
 			expect(point.current()).toBe(false)
 		},
 	)
-	it.each(['unmapped', 'expired', 'interrupted', 'moved'])(
+	it('retires a running location only for a local gap on its own screen peer', async () => {
+		const { start, wire, send, cancel, event } = setup(true)
+		await start()
+		wire(batch({ kind: 'select', text: 'Overview', at: '510,242' }), 1)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(send).toHaveBeenCalledOnce()
+		const point = send.mock.calls[0][2]
+		const gap = listeners.get('control-bar:screen-picture-gap')!
+		gap(event, 'different')
+		expect(point.current()).toBe(true)
+		expect(cancel).not.toHaveBeenCalled()
+		gap(event, 'private')
+		expect(point.current()).toBe(false)
+		expect(cancel).toHaveBeenCalledExactlyOnceWith('reserved')
+	})
+	it.each(['unmapped', 'expired', 'interrupted', 'moved', 'video gap'])(
 		'does not retry a %s point as an unscoped search',
 		async (reason) => {
-			const { start, wire, send, display, call } = setup(false)
+			const { start, wire, send, display, call, event } = setup(false)
 			await start()
 			if (reason === 'unmapped') display.controlPoint.mockReturnValue(undefined)
 			wire(batch({ kind: 'select', text: 'Overview', at: '510,242' }), 1)
@@ -666,12 +826,43 @@ describe('screen and microphone on a private panel', () => {
 				expect(value.approval).toBeDefined()
 				if (reason === 'expired') await vi.advanceTimersByTimeAsync(5001)
 				if (reason === 'interrupted') wire({ type: 'computer.input.nack' }, 1)
+				if (reason === 'video gap')
+					listeners.get('control-bar:screen-picture-gap')!(event, 'private')
 				if (reason === 'moved') display.controlPoint.mockReturnValue({ x: 122, y: 426 })
 				await call('answer', value.approval?.id, 'allow')
 			}
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
+	it.each(['nack', 'stop'])('interrupts only the approved task on %s', async (reason) => {
+		const { start, task, call, send, wire, cancel } = setup()
+		await start()
+		task(1, 'Click "Save".')
+		const state = (await call('state')) as {
+			value: { approval: { id: string } }
+		}
+		await expect(call('answer', state.value.approval.id, 'allow')).resolves.toEqual({
+			value: undefined,
+		})
+		expect(send).toHaveBeenCalledOnce()
+		const stop = batch({ kind: 'stop', text: '' })
+		if (reason === 'stop')
+			wire(
+				{
+					...stop,
+					batch_seq: 2,
+					updates: stop.updates.map((update) => ({
+						...update,
+						command_id: 'new',
+					})),
+				},
+				2,
+			)
+		else wire({ type: 'computer.input.nack' }, 1)
+		expect(cancel).toHaveBeenCalledExactlyOnceWith('reserved')
+		wire({ type: 'computer.input.nack' }, 2)
+		expect(cancel).toHaveBeenCalledExactlyOnceWith('reserved')
+	})
 	it('runs a reviewed implicit click only once while the shared target is unchanged', async () => {
 		const { start, task, call, send } = setup()
 		await start()

@@ -323,6 +323,9 @@ export class ControlBarVoiceController {
 						: undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
+					pictureGap: (id) => {
+						if (this.current === run && run.shareScreen) this.api.screenPictureGap?.(id)
+					},
 					microphone: (track) => {
 						if (this.current === run && this.callbacks.fullAccess) microphoneTurn = observe?.(track)
 					},
@@ -342,7 +345,7 @@ export class ControlBarVoiceController {
 							typeof event === 'object' &&
 							'type' in event &&
 							event.type === 'computer.commands'
-								? run.peer?.pictureSize?.()
+								? run.peer?.pictureSize?.(event)
 								: undefined
 						if (size) screenEvent?.(event, turn, size)
 						else if (turn) screenEvent?.(event, turn)
@@ -370,6 +373,24 @@ export class ControlBarVoiceController {
 					})
 					if (unsubscribe)
 						run.screenEvents.signal.addEventListener('abort', () => unsubscribe(), { once: true })
+					const unsubscribeClick = this.api.onScreenClickResult?.((result) => {
+						if (
+							this.current === run &&
+							run.listening &&
+							!run.asking &&
+							this.callbacks.continuous === true &&
+							this.callbacks.screenShareAvailable === true &&
+							!document.hidden &&
+							video.readyState === 'live' &&
+							video.enabled &&
+							!video.muted
+						)
+							run.peer?.clickResult(result)
+					})
+					if (unsubscribeClick)
+						run.screenEvents.signal.addEventListener('abort', () => unsubscribeClick(), {
+							once: true,
+						})
 					this.callbacks.onScreenShare?.(true)
 				}
 				if (this.current !== run) return

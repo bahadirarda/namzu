@@ -62,7 +62,7 @@ function decode(raw: unknown): Record<string, unknown> | undefined {
 
 interface ScreenVoiceEventsOptions {
 	readonly id: string
-	readonly result: (value: LiveIntent) => void
+	readonly result: (value: LiveIntent, clickId?: string) => void
 	readonly interrupted?: () => void
 	readonly failed: (reason: ScreenVoiceFailure) => void
 	readonly issue?: (code: ScreenProtocolIssue) => void
@@ -90,6 +90,7 @@ interface PictureContext {
 }
 
 interface PointerHint {
+	clickId?: string
 	readonly deadline: number
 	context: PictureContext | undefined
 	move?: Record<string, unknown>
@@ -125,7 +126,7 @@ interface CommandBatch {
 	inert: boolean
 	unrecognized: boolean
 	cancelled?: boolean
-	results: { id: string; value: LiveIntent }[]
+	results: { id: string; value: LiveIntent; clickId?: string }[]
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
@@ -136,6 +137,7 @@ export class ScreenVoiceEvents {
 	private active?: ActiveCommand
 	private pointer?: PointerHint
 	private pictureFloor = 0
+	private requireLocalPicture = false
 	private inspectAvailable = false
 	private reviewing = false
 
@@ -143,6 +145,18 @@ export class ScreenVoiceEvents {
 
 	get idle() {
 		return this.isReady() && !this.active && !this.reviewing && !this.pointer
+	}
+
+	/** Keep the wire sequence intact across a local video gap. A click still
+	 * in transit must be consumed, but it can no longer bind to the old move. */
+	pictureGap() {
+		this.requireLocalPicture = true
+		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+		if (this.pointer) {
+			this.pointer.context = undefined
+			this.pointer.pair = undefined
+			this.pointer.clickId = undefined
+		}
 	}
 
 	receive(raw: unknown, picture?: PictureContext) {
@@ -248,7 +262,7 @@ export class ScreenVoiceEvents {
 			results: [],
 		}
 		for (const update of updates) {
-			const failure = this.update(update, batch)
+			const failure = this.update(update, batch, picture)
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
 		}
@@ -295,10 +309,11 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (batch.began) this.options.invalidate?.()
-		for (const { id, value } of batch.results) {
+		for (const { id, value, clickId } of batch.results) {
 			if (!this.isReady()) return
 			if (value.kind === 'reply' || value.kind === 'clarify') this.seen.set(id, 'publishedAnswer')
-			this.options.result(value)
+			if (clickId) this.options.result(value, clickId)
+			else this.options.result(value)
 		}
 	}
 
@@ -354,6 +369,7 @@ export class ScreenVoiceEvents {
 			}
 			if (!this.reservePointer(click)) return
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
+			if (hint.pair && typeof click.command_id === 'string') hint.clickId = click.command_id
 			hint.move = undefined
 		}
 		if (i === updates.length) return
@@ -413,6 +429,7 @@ export class ScreenVoiceEvents {
 	private update(
 		update: unknown,
 		batch: CommandBatch,
+		picture?: PictureContext,
 	): ScreenProtocolIssue | 'limit' | 'interrupted' | undefined {
 		if (!record(update)) return 'screenEnvelope'
 		if (
@@ -552,7 +569,7 @@ export class ScreenVoiceEvents {
 				update.input_video_capture_ntp_ms,
 				this.pictureFloor,
 			)
-			if (capturedAt === undefined) {
+			if (capturedAt === undefined || (this.requireLocalPicture && !picture)) {
 				batch.unrecognized = true
 				return
 			}
@@ -565,7 +582,7 @@ export class ScreenVoiceEvents {
 			(result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
 		)
 			batch.unrecognized = true
-		else batch.results.push({ id, value: result })
+		else batch.results.push({ id, value: result, clickId: hint?.clickId })
 	}
 
 	private protocol(code: ScreenProtocolIssue) {

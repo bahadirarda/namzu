@@ -12,7 +12,7 @@ import {
 	systemPreferences,
 } from 'electron'
 import type { ComputerPointer } from '../shared/computer-protocol.js'
-import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
+import { BAR_VOICE_MESSAGES, type ScreenClickResult } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.js'
@@ -178,7 +178,8 @@ interface Panel {
 	ready: boolean
 	status?: PillView
 	anchor?: { point: ComputerPointer; at: number }
-	reply?: { dismiss: () => void }
+	/** Keep only the host result already presented after its floating note closes. */
+	reply?: { result: string; dismiss?: () => void }
 	dictation: DictationGate
 }
 
@@ -290,7 +291,7 @@ export class ControlBar {
 			}
 			return p.session.send(text)
 		})
-		call('answer', (p, id, choice) => {
+		call('answer', async (p, id, choice) => {
 			if (typeof id !== 'string' || !id.startsWith('voice-proposal:'))
 				return p.session.answer(id, choice)
 			const replies = p.shared
@@ -312,9 +313,8 @@ export class ControlBar {
 				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current())
 					throw new ExpectedHostAnswer(changedScreenTarget)
 				// The user selected this exact proposal. Tool review still applies.
-				this.clearPresentation(p)
-				this.ink.clear()
-				return p.session.send(task, typeof offer === 'object' ? offer.point : undefined)
+				if (!(await p.live?.reviewed(task, typeof offer === 'object' ? offer.point : undefined)))
+					throw new ExpectedHostAnswer('This request is no longer available.')
 			}
 			return
 		})
@@ -365,6 +365,9 @@ export class ControlBar {
 			const query = p.question
 			if (!query?.current()) return query?.finish()
 			query.events?.receive(event)
+		})
+		on('screen-picture-gap', (p, id) => {
+			if (p.shared?.pictureGap(id)) p.live?.pictureGap()
 		})
 		on('screen-voice-event', (p, raw, turn, size) => {
 			if (!p.shared?.signaled) return
@@ -616,7 +619,18 @@ export class ControlBar {
 		const display = p.display
 		const context = display.taskContext()
 		const taskSession = p.session
+		const clickResult = (result: ScreenClickResult) => {
+			if (
+				visible() &&
+				p.shared === shared &&
+				shared.signaled &&
+				p.sharedTaskTarget?.current() &&
+				result.sessionId === screenId
+			)
+				p.window.webContents.send('control-bar:screen-click-result', result)
+		}
 		const live = new LiveScreenSession({
+			clickResult,
 			current: () =>
 				visible() &&
 				this.options.fullAccess?.() === true &&
@@ -653,6 +667,7 @@ export class ControlBar {
 		}
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
+			clickResult,
 			answered: (eventId, answered) => {
 				if (p.shared === shared && !p.window.isDestroyed())
 					p.window.webContents.send('control-bar:screen-voice-answer', { eventId, answered })
@@ -832,7 +847,9 @@ export class ControlBar {
 		const status = state.running ? p.status : undefined
 		return {
 			...state,
-			...(p.reply ? { result: undefined } : {}),
+			...(state === session && p.reply && p.reply.result === session.result
+				? { result: undefined }
+				: {}),
 			continuous: this.options.continuous(),
 			shareScreenAvailable: this.canShare(p),
 			fullAccess: this.options.fullAccess?.() === true,
@@ -850,8 +867,15 @@ export class ControlBar {
 	private clearPresentation(p: Panel) {
 		this.pointer.clear()
 		p.anchor = undefined
-		p.reply?.dismiss()
-		p.reply = undefined
+		this.dismissReply(p)
+	}
+
+	private dismissReply(p: Panel) {
+		const reply = p.reply
+		if (!reply?.dismiss) return
+		// A late load failure from the retired window cannot restore this answer.
+		p.reply = { result: reply.result }
+		reply.dismiss()
 	}
 
 	/** A short answer follows a recent delivered action. General replies stay with the bar. */
@@ -862,25 +886,43 @@ export class ControlBar {
 		if (
 			!anchor ||
 			Date.now() - anchor.at > 12000 ||
+			!result ||
 			!text ||
-			p.reply ||
 			!p.visible ||
 			p.window.isDestroyed()
 		)
 			return
+		this.dismissReply(p)
+		const reply: NonNullable<Panel['reply']> = { result }
+		p.reply = reply
 		try {
-			const dismiss = showActionReply(text, anchor.point, p.window.getBounds(), () => {
-				if (this.panel !== p || !p.reply || p.reply.dismiss !== dismiss) return
-				p.reply = undefined
-				this.showState(p, p.session.state)
-			})
-			if (dismiss) p.reply = { dismiss }
+			reply.dismiss = showActionReply(
+				text,
+				anchor.point,
+				p.window.getBounds(),
+				() => {
+					if (this.panel !== p || p.reply !== reply) return
+					p.reply = undefined
+					this.showState(p, p.session.state)
+				},
+				() => {
+					if (p.reply === reply) p.reply = { result }
+				},
+			)
+			if (!reply.dismiss) p.reply = undefined
 		} catch {
 			// A display or window may have gone away. Leave the answer attached to the bar.
+			p.reply = undefined
 		}
 	}
 
 	private showState(p: Panel, state: ControlBarState) {
+		if (p.reply && p.session.state.result !== p.reply.result) {
+			this.dismissReply(p)
+			p.reply = undefined
+		} else if (p.shared?.view || p.plan?.replies.view || p.question) {
+			this.dismissReply(p)
+		}
 		p.voice.noteTask(state.running || !!state.approval)
 		p.plan?.input.noteTask(state.running || !!state.approval || !!p.plan.replies.view?.running)
 		if (state.running || state.approval) p.dictation.clear()

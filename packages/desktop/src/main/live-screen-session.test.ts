@@ -4,6 +4,7 @@ import { LiveScreenSession } from './live-screen-session.js'
 function fixture() {
 	let busy = false
 	const host = {
+		clickResult: vi.fn(),
 		current: vi.fn(() => true),
 		sameTarget: vi.fn(() => true),
 		busy: () => busy,
@@ -26,6 +27,80 @@ function fixture() {
 describe('live turn ownership', () => {
 	beforeEach(() => vi.useFakeTimers())
 	afterEach(() => vi.useRealTimers())
+	const selection = (clickId: string) => ({
+		x: 12,
+		y: 42,
+		clickId,
+		screenId: 'live',
+		expiresAt: Date.now() + 3000,
+		current: () => true,
+	})
+	it('reports only the verified press on the original session, after the operator is idle', async () => {
+		const { live, host, finish } = fixture()
+		expect(live.submit('First', false, selection('a'))).toBe(true)
+		expect(live.submit('Second', false, selection('b'))).toBe(true)
+		await Promise.resolve()
+		live.settled('reported')
+		expect(host.clickResult).not.toHaveBeenCalled()
+		await finish('reported')
+		expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+			sessionId: 'live',
+			commandId: 'a',
+			status: 'succeeded',
+		})
+		await finish('reported')
+		await finish('reported')
+		expect(host.clickResult).toHaveBeenCalledTimes(2)
+		expect(host.clickResult).toHaveBeenLastCalledWith({
+			sessionId: 'live',
+			commandId: 'b',
+			status: 'succeeded',
+		})
+	})
+	it.each([
+		'unverified',
+		'failed',
+		'cancelled',
+		'changed',
+		'closed',
+		'interrupted',
+		'sequence',
+	] as const)('does not acknowledge a %s click as performed', async (reason) => {
+		const { live, host, finish } = fixture()
+		host.current.mockReturnValue(false)
+		const point = {
+			...selection('reviewed'),
+			...(reason === 'sequence' ? { following: [{ x: 2, y: 4 }] } : {}),
+		}
+		expect(live.submit('First', false, point)).toBe(false)
+		expect(await live.reviewed('First', point)).toBe(true)
+		expect(await live.reviewed('Duplicate', point)).toBe(false)
+		if (reason === 'changed') host.sameTarget.mockReturnValue(false)
+		if (reason === 'interrupted') live.interrupt()
+		if (reason === 'closed') live.close()
+		await finish(
+			reason === 'failed' || reason === 'unverified' || reason === 'cancelled'
+				? reason
+				: 'reported',
+		)
+		expect(host.clickResult).not.toHaveBeenCalled()
+		expect(host.run).toHaveBeenCalledOnce()
+		expect(host.halt).toHaveBeenCalledTimes(reason === 'interrupted' || reason === 'closed' ? 1 : 0)
+		expect(live.working).toBe(false)
+	})
+	it('rejects invalid approvals and releases ownership on a dispatch error', async () => {
+		const { live, host, finish } = fixture()
+		const point = selection('gone')
+		host.sameTarget.mockReturnValueOnce(false)
+		expect(await live.reviewed('First', point)).toBe(false)
+		expect(await live.reviewed('First', { ...point, current: () => false })).toBe(false)
+		host.run.mockRejectedValueOnce(new Error('rejected'))
+		await expect(live.reviewed('First', point)).rejects.toThrow('rejected')
+		expect(live.working).toBe(false)
+		expect(await live.reviewed('Next')).toBe(true)
+		await finish('reported')
+		expect(host.clickResult).not.toHaveBeenCalled()
+	})
 	it('keeps a queued location bound to its picture without extending its lifetime', async () => {
 		const { live, finish, host } = fixture()
 		const point = {

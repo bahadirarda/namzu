@@ -1,4 +1,9 @@
-import type { ScreenInput, ScreenInspection } from '../shared/control-bar-voice.js'
+import type {
+	ScreenClickResult,
+	ScreenInput,
+	ScreenInspection,
+} from '../shared/control-bar-voice.js'
+import { recentScreenCapture } from '../shared/screen-capture-time.js'
 import { ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
@@ -10,6 +15,8 @@ interface PlanVoiceOptions {
 	signal(offer: string): Promise<string>
 	event(event: unknown): void
 	microphone?(track: MediaStreamTrack): void
+	/** Invalidate pending positions on the host. Never grants access to an action. */
+	pictureGap?(sessionId: string): void
 	failed(reason?: 'no-transcript'): void
 }
 
@@ -22,6 +29,18 @@ const TRANSCRIPT_TIMEOUT_MS = 15_000
 const SCREEN_DISCONNECT_GRACE_MS = 2_000
 const LATE_VAD_GRACE_MS = 1000
 const MAX_EVENT_BYTES = 1024 * 1024
+const MAX_COMMANDS = 1024
+const MAX_UPDATES = 64
+const terminalEvents = new Set([
+	'error',
+	'hangup',
+	'session.closed',
+	'session.error',
+	'session.cancelled',
+	'session.hangup',
+	'computer.error',
+	'computer.hangup',
+])
 
 function microphoneError(error: unknown): Error {
 	const name = error instanceof Error ? error.name : ''
@@ -65,6 +84,36 @@ interface PictureBinding {
 	mic: MediaStreamTrack
 	sent: NonNullable<ReturnType<typeof sentPicture>>
 	checkedAt: number
+	recovery?: { primed: boolean }
+	capturedAfter?: number
+}
+
+/** Main requires equal capture times on the pointer pair and the text begin/ready.
+ * Only text deltas legitimately continue a pending command without a timestamp. */
+function freshPicturePacket(event: unknown, floor: number): boolean {
+	if (
+		!event ||
+		typeof event !== 'object' ||
+		!('type' in event) ||
+		event.type !== 'computer.commands' ||
+		!('updates' in event)
+	)
+		return false
+	const { updates } = event
+	return (
+		Array.isArray(updates) &&
+		updates.length > 0 &&
+		updates.length <= MAX_UPDATES &&
+		updates.every((update) => {
+			if (!update || typeof update !== 'object') return false
+			if (update.op === 'delta' && !('input_video_capture_ntp_ms' in update))
+				return update.field === 'text' && typeof update.append === 'string' && !!update.append
+			return (
+				(update.op === 'ready' || update.op === 'begin' || update.op === 'delta') &&
+				recentScreenCapture(update.input_video_capture_ntp_ms, floor) !== undefined
+			)
+		})
+	)
 }
 
 /** Multiple outbound rasters cannot be disambiguated by an absolute pointer command. */
@@ -105,6 +154,8 @@ export class PlanVoicePeer {
 	private readonly screenOnly: boolean
 	private detail?: ScreenVideoDetail
 	private screenSession?: string
+	/** Retire IDs in place so that a replay cannot create a second receipt. */
+	private clickReceipts?: Map<string, 'pending' | 'retired'>
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
@@ -140,11 +191,14 @@ export class PlanVoicePeer {
 			this.ready = true
 			if (videoTrack) {
 				videoTrack.onmute = () => {
-					this.discardPicture()
+					this.suspendPicture()
 					this.detail?.interrupt()
 				}
 				this.detail?.start()
-				if (this.picture) this.schedulePictureCheck(this.picture)
+				if (this.picture) {
+					this.picture.mic.onmute = () => this.suspendPicture()
+					this.schedulePictureCheck(this.picture)
+				}
 			}
 		} catch (error) {
 			this.close()
@@ -398,48 +452,113 @@ export class PlanVoicePeer {
 		}
 	}
 
-	private discardPicture() {
+	private reportPictureGap() {
+		if (
+			!this.ready ||
+			this.closed ||
+			this.screenOnly ||
+			!this.screenSession ||
+			this.channel?.readyState !== 'open'
+		)
+			return
+		try {
+			this.options.pictureGap?.(this.screenSession)
+		} catch {
+			// A broken invalidation bridge cannot safely keep a live session.
+			this.lost()
+		}
+	}
+
+	private discardPicture(terminal = false) {
+		const binding = this.picture
 		clearTimeout(this.pictureCheck)
 		this.picture = undefined
+		if (!terminal && binding && !binding.recovery) this.reportPictureGap()
+	}
+
+	/** A new object invalidates any stats query started before this interruption. */
+	private suspendPicture() {
+		const binding = this.picture
+		if (!binding) return
+		this.retireClicks()
+		if (!this.samePictureSource(binding)) return this.discardPicture()
+		const entering = !binding.recovery
+		binding.recovery = { primed: false }
+		binding.capturedAfter = Math.max(binding.capturedAfter ?? 0, Date.now())
+		if (entering) this.reportPictureGap()
+	}
+
+	private connectedScreen(): boolean {
+		const pc = this.connection
+		return (
+			!!pc &&
+			pc.signalingState === 'stable' &&
+			pc.connectionState === 'connected' &&
+			(pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') &&
+			this.channel?.readyState === 'open' &&
+			!this.screenUnavailable(pc)
+		)
+	}
+
+	private pictureSourceReady(binding: PictureBinding): boolean {
+		const { track, mic } = binding
+		if (
+			this.connection?.signalingState !== 'stable' ||
+			this.channel?.readyState !== 'open' ||
+			this.capture?.getAudioTracks()[0] !== mic ||
+			!mic.enabled ||
+			mic.readyState !== 'live' ||
+			!track.enabled ||
+			track.readyState !== 'live' ||
+			!this.samePictureSource(binding)
+		) {
+			this.discardPicture()
+			return false
+		}
+		if (track.muted || mic.muted || !this.connectedScreen()) {
+			this.suspendPicture()
+			return false
+		}
+		return true
 	}
 
 	/** A local measurement only. The host separately checks target and capture time.
 	 * Never wait for stats in the ordered data-channel event handler. */
-	pictureSize(): PictureSize | undefined {
+	pictureSize(event?: unknown): PictureSize | undefined {
 		const binding = this.picture
 		if (!binding || !this.ready || this.closed || this.screenOnly || !this.screenSession) return
-		const pc = this.connection
-		const { track, mic, sent, checkedAt } = binding
-		if (
-			!pc ||
-			pc.signalingState !== 'stable' ||
-			pc.connectionState !== 'connected' ||
-			(pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') ||
-			this.channel?.readyState !== 'open' ||
-			this.screenUnavailable(pc) ||
-			this.capture?.getAudioTracks()[0] !== mic ||
-			!mic.enabled ||
-			mic.muted ||
-			mic.readyState !== 'live' ||
-			!track.enabled ||
-			track.muted ||
-			track.readyState !== 'live' ||
-			performance.now() - checkedAt > MAX_PICTURE_CHECK_AGE_MS ||
-			!this.samePictureSource(binding)
-		) {
-			this.discardPicture()
+		if (!this.pictureSourceReady(binding) || binding.recovery) return
+		const { sent, checkedAt, capturedAfter } = binding
+		if (performance.now() - checkedAt > MAX_PICTURE_CHECK_AGE_MS) {
+			this.suspendPicture()
 			return
 		}
+		if (capturedAfter !== undefined && !freshPicturePacket(event, capturedAfter)) return
 		return { width: sent.width, height: sent.height }
 	}
 
 	private schedulePictureCheck(binding: PictureBinding) {
+		if (this.picture !== binding) return
 		this.pictureCheck = setTimeout(async () => {
 			if (this.picture !== binding) return
+			if (!this.pictureSourceReady(binding)) return this.schedulePictureCheck(binding)
 			const checkedAt = performance.now()
+			if (checkedAt - binding.checkedAt > MAX_PICTURE_CHECK_AGE_MS) this.suspendPicture()
+			if (this.picture !== binding) return
+			const recovery = binding.recovery
+			// Also invalidate a pending host action when stats stall and no new command arrives.
+			if (!recovery) {
+				this.pictureCheck = setTimeout(
+					() => {
+						if (this.picture === binding && !binding.recovery) this.suspendPicture()
+					},
+					MAX_PICTURE_CHECK_AGE_MS + 1 - (checkedAt - binding.checkedAt),
+				)
+			}
 			try {
 				const sent = sentPicture(await binding.sender.getStats())
 				if (this.picture !== binding) return
+				clearTimeout(this.pictureCheck)
 				const previous = binding.sent
 				if (
 					!sent ||
@@ -448,13 +567,23 @@ export class PlanVoicePeer {
 					sent.source !== previous.source ||
 					sent.ssrc !== previous.ssrc ||
 					sent.resizes !== previous.resizes ||
-					sent.framesSent < previous.framesSent ||
-					performance.now() - binding.checkedAt > MAX_PICTURE_CHECK_AGE_MS ||
-					!this.samePictureSource(binding)
+					sent.framesSent < previous.framesSent
 				)
 					return this.discardPicture()
+				const timedOut =
+					performance.now() - (recovery && !recovery.primed ? checkedAt : binding.checkedAt) >
+					MAX_PICTURE_CHECK_AGE_MS
 				binding.sent = sent
 				binding.checkedAt = checkedAt
+				if (!this.pictureSourceReady(binding)) return this.schedulePictureCheck(binding)
+				if (timedOut) this.suspendPicture()
+				else if (recovery && recovery === binding.recovery) {
+					// Establish a baseline after recovery, then require a later sent frame.
+					if (!recovery.primed) {
+						recovery.primed = true
+						binding.capturedAfter = Math.max(binding.capturedAfter ?? 0, Date.now())
+					} else if (sent.framesSent > previous.framesSent) binding.recovery = undefined
+				}
 				this.schedulePictureCheck(binding)
 			} catch {
 				this.discardPicture()
@@ -511,6 +640,89 @@ export class PlanVoicePeer {
 			return true
 		} catch {
 			return false
+		}
+	}
+
+	private retireClicks() {
+		const receipts = this.clickReceipts
+		if (receipts) for (const id of receipts.keys()) receipts.set(id, 'retired')
+	}
+
+	/** Main alone validates the ordered stream and decides an outcome. Here we
+	 * only remember which atomic left-click IDs this exact peer could answer. */
+	private observeClicks(updates: unknown) {
+		const receipts = this.clickReceipts
+		if (!receipts) return
+		if (!Array.isArray(updates) || !updates.length || updates.length > MAX_UPDATES) {
+			this.clickReceipts = undefined
+			return
+		}
+		let cancelled = false
+		for (const update of updates) {
+			if (!update || typeof update !== 'object') continue
+			const { op, command_id: id, command } = update
+			if (op === 'cancelled') cancelled = true
+			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id)) continue
+			if (receipts.has(id)) {
+				receipts.set(id, 'retired')
+				continue
+			}
+			if (receipts.size >= MAX_COMMANDS) continue
+			const eligible =
+				op === 'ready' &&
+				command?.type === 'computer.click' &&
+				command.button === 'left' &&
+				Object.keys(command).length === 2 &&
+				this.ready &&
+				this.connectedScreen()
+			receipts.set(id, eligible ? 'pending' : 'retired')
+		}
+		if (cancelled) this.retireClicks()
+	}
+
+	clickResult(result: ScreenClickResult): void {
+		const receipts = this.clickReceipts
+		if (!receipts || !result) return
+		const { sessionId, commandId, status } = result
+		if (sessionId !== this.screenSession || receipts.get(commandId) !== 'pending') return
+		receipts.set(commandId, 'retired')
+		if (
+			!this.ready ||
+			this.closed ||
+			this.screenOnly ||
+			!this.channel ||
+			!this.connectedScreen() ||
+			(status !== 'succeeded' && status !== 'failed' && status !== 'skipped')
+		)
+			return
+		const video = this.screen?.getTracks()[0]
+		const mic = this.capture?.getAudioTracks()[0]
+		if (
+			video?.kind !== 'video' ||
+			!video.enabled ||
+			video.muted ||
+			video.readyState !== 'live' ||
+			!mic?.enabled ||
+			mic.muted ||
+			mic.readyState !== 'live'
+		)
+			return
+		try {
+			this.channel.send(
+				JSON.stringify({
+					type: 'computer.command.results',
+					event_id: crypto.randomUUID(),
+					results: [
+						{
+							command_id: commandId,
+							status,
+							...(status === 'skipped' ? { code: 'stale_context' } : {}),
+						},
+					],
+				}),
+			)
+		} catch {
+			this.lost()
 		}
 	}
 
@@ -575,13 +787,15 @@ export class PlanVoicePeer {
 			return
 		}
 		if (connection === 'disconnected' || ice === 'disconnected') {
-			this.discardPicture()
-			this.detail?.interrupt()
 			// The host cannot safely complete an older partial command across an outage.
 			if (this.screenCommandPending) {
 				this.lost()
 				return
 			}
+			this.retireClicks()
+			this.suspendPicture()
+			if (this.closed) return
+			this.detail?.interrupt()
 			this.screenDisconnectTimer ??= setTimeout(() => this.lost(), SCREEN_DISCONNECT_GRACE_MS)
 			return
 		}
@@ -634,6 +848,10 @@ export class PlanVoicePeer {
 					this.lost()
 					return
 				}
+				if (terminalEvents.has(event.type)) {
+					this.clickReceipts = undefined
+					this.discardPicture(true)
+				}
 				if (
 					event.type === 'session.created' &&
 					'session' in event &&
@@ -643,15 +861,18 @@ export class PlanVoicePeer {
 					typeof event.session.id === 'string' &&
 					event.session.id
 				) {
-					if (this.screenSession) this.discardPicture()
+					if (this.screenSession) this.discardPicture(true)
+					this.clickReceipts = this.screenSession || this.screenOnly ? undefined : new Map()
 					this.screenSession = event.session.id
 				}
 				if (
 					event.type === 'computer.command.cancelled' ||
 					event.type === 'computer.input.nack' ||
 					event.type === 'computer.safety.started'
-				)
+				) {
+					this.retireClicks()
 					this.detail?.interrupt()
+				}
 				if (event.type === 'computer.command.cancelled') {
 					// A late cancellation for a retired answer cannot clear a newer
 					// partial's protection against resuming across a disconnect.
@@ -663,6 +884,7 @@ export class PlanVoicePeer {
 						this.screenCommandPending = false
 				} else if (event.type === 'computer.commands') {
 					const updates = 'updates' in event ? event.updates : undefined
+					this.observeClicks(updates)
 					const last: unknown = Array.isArray(updates) ? updates.at(-1) : undefined
 					// Main validates every update. A NACK can still require a partial to drain.
 					if (!last || typeof last !== 'object' || !('op' in last)) this.screenCommandPending = true
@@ -710,7 +932,8 @@ export class PlanVoicePeer {
 	private stop(error?: Error, reason?: 'no-transcript'): void {
 		if (this.closed) return
 		this.closed = true
-		this.discardPicture()
+		this.clickReceipts = undefined
+		this.discardPicture(true)
 		this.detail?.close()
 		this.detail = undefined
 		clearTimeout(this.pictureDeadline)

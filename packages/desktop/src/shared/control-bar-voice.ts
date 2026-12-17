@@ -5,6 +5,13 @@ export interface ScreenInspection {
 	readonly captureNtp: number
 }
 
+/** A host-verified outcome, routed only to the original live display peer. */
+export type ScreenClickResult = {
+	readonly sessionId: string
+	readonly commandId: string
+	readonly status: 'succeeded' | 'failed' | 'skipped'
+}
+
 /** One explicit question for the display already being shared, never an action grant. */
 export interface ScreenInput {
 	readonly sessionId: string
@@ -19,6 +26,8 @@ export interface ControlBarVoiceApi {
 	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
+	/** Local loss of picture continuity can only invalidate a pending selection. */
+	screenPictureGap?(sessionId: string): void
 	onScreenVoiceAnswer?(
 		listener: (result: { eventId: string; answered: boolean }) => void,
 	): () => void
@@ -29,6 +38,7 @@ export interface ControlBarVoiceApi {
 		size?: { width: number; height: number },
 	): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
+	onScreenClickResult?(listener: (result: ScreenClickResult) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>
 	screenQuestionEvent?(data: unknown): void
 	onScreenQuestionEnded?(listener: (success: boolean) => void): () => void

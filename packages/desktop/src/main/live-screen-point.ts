@@ -10,6 +10,8 @@ export interface DisplayPoint {
 
 /** Main-process only. A point can narrow a named selection, never authorize a click. */
 export interface LiveScreenPoint extends DisplayPoint {
+	/** Keep the receipt reference in the panel. It never enters the task prompt or tool input. */
+	readonly clickId?: string
 	readonly following?: readonly DisplayPoint[]
 	readonly screenId: string
 	readonly expiresAt: number

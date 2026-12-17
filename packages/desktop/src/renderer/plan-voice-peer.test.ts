@@ -105,6 +105,7 @@ function setup(screen?: MediaStream, screenOnly = false) {
 		signal: vi.fn(async (_sdp: string) => 'answer'),
 		event: vi.fn(),
 		microphone: vi.fn(),
+		pictureGap: vi.fn(),
 		failed: vi.fn(),
 		...(screen ? { screen } : {}),
 	}
@@ -457,6 +458,161 @@ describe('negotiated screen detail', () => {
 	)
 })
 
+describe('live click results', () => {
+	const result = { sessionId: 'peer', commandId: 'c:2._-', status: 'succeeded' } as const
+	function click(command_id: string = result.commandId) {
+		return {
+			op: 'ready',
+			command_id,
+			input_video_capture_ntp_ms: 123,
+			command: { type: 'computer.click', button: 'left' },
+		}
+	}
+	async function connected(mode: 'live' | 'voice' | 'question' = 'live') {
+		const selected = screenTrack()
+		const f = setup(mode === 'voice' ? undefined : screenWith(selected), mode === 'question')
+		const pc = Object.assign(f.pc, { connectionState: 'connected', signalingState: 'stable' })
+		await f.peer.start()
+		const receive = (event: unknown) => f.channel.onmessage?.({ data: JSON.stringify(event) })
+		let seq = 1
+		const commands = (...updates: unknown[]) =>
+			receive({ type: 'computer.commands', batch_seq: seq++, updates })
+		receive({ type: 'session.created', session: { id: result.sessionId } })
+		return { ...f, selected, pc, receive, commands }
+	}
+
+	it.each(['succeeded', 'failed', 'skipped'] as const)(
+		'sends exactly one minimal %s result on the originating peer',
+		async (status) => {
+			const { peer, commands, channel } = await connected()
+			const host = { ...result, status, detail: 'private', start: -1, code: 'untrusted' }
+			peer.clickResult(host)
+			commands(
+				{
+					...click('move'),
+					command: { type: 'computer.move', x: { absolute: 12 }, y: { absolute: 24 } },
+				},
+				click(),
+			)
+			peer.clickResult({ ...host, commandId: 'move' })
+			peer.clickResult({ ...host, sessionId: 'other' })
+			expect(channel.send).not.toHaveBeenCalled()
+			peer.clickResult(host)
+			peer.clickResult(host)
+			commands(click())
+			peer.clickResult(host)
+			expect(channel.send).toHaveBeenCalledOnce()
+			expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+				type: 'computer.command.results',
+				event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+				results: [
+					{
+						command_id: result.commandId,
+						status,
+						...(status === 'skipped' ? { code: 'stale_context' } : {}),
+					},
+				],
+			})
+			peer.close()
+		},
+	)
+
+	it('rejects malformed ID, non-left, partial, duplicate and invalid-status results', async () => {
+		const { peer, commands, channel } = await connected()
+		const bad = ['', '-id', 'with space', 'a'.repeat(129)]
+		commands(
+			...bad.map(click),
+			{ ...click('partial'), op: 'begin' },
+			{ ...click('wrong'), command: { type: 'computer.click', button: 'right' } },
+			{ ...click('extra'), command: { ...click().command, count: 2 } },
+			click('reused'),
+			click('reused'),
+			click(),
+		)
+		for (const commandId of [...bad, 'partial', 'wrong', 'extra', 'reused'])
+			peer.clickResult({ ...result, commandId })
+		peer.clickResult({ ...result, status: 'raw' as 'failed' })
+		expect(channel.send).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it.each(['voice', 'question'] as const)(
+		'never reports results on a %s-only peer',
+		async (mode) => {
+			const { peer, commands, channel } = await connected(mode)
+			commands(click())
+			peer.clickResult(result)
+			expect(channel.send).not.toHaveBeenCalled()
+			peer.close()
+		},
+	)
+
+	it.each([
+		'computer.command.cancelled',
+		'computer.input.nack',
+		'computer.safety.started',
+		'session.cancelled',
+		'computer.hangup',
+		'muted mic',
+		'ended screen',
+		'cancelled update',
+		'session replay',
+		'disconnect',
+		'closed channel',
+		'closed peer',
+	])('permanently drops the pending receipt on %s', async (reason) => {
+		const { peer, receive, commands, channel, pc, selected, track } = await connected()
+		commands(click())
+		if (reason === 'cancelled update') commands({ op: 'cancelled', command_id: result.commandId })
+		else if (reason === 'session replay')
+			receive({ type: 'session.created', session: { id: 'peer' } })
+		else if (reason === 'disconnect') {
+			pc.iceConnectionState = 'disconnected'
+			pc.oniceconnectionstatechange?.()
+			pc.iceConnectionState = 'completed'
+			pc.oniceconnectionstatechange?.()
+		} else if (reason === 'closed channel') {
+			channel.readyState = 'closed'
+			peer.clickResult(result)
+			channel.readyState = 'open'
+		} else if (reason === 'closed peer') peer.close()
+		else if (reason === 'muted mic') track.muted = true
+		else if (reason === 'ended screen') selected.readyState = 'ended'
+		else receive({ type: reason, command_id: result.commandId })
+		peer.clickResult(result)
+		track.muted = false
+		selected.readyState = 'live'
+		commands(click())
+		peer.clickResult(result)
+		expect(channel.send).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it('never evicts a retired ID to make room for a replay', async () => {
+		const { peer, commands, channel } = await connected()
+		for (let batch = 0; batch < 16; batch++)
+			commands(...Array.from({ length: 64 }, (_, i) => click(`c${batch * 64 + i}`)))
+		peer.clickResult({ ...result, commandId: 'c0' })
+		commands(click(), click('c0'))
+		peer.clickResult({ ...result, commandId: 'c0' })
+		peer.clickResult(result)
+		expect(channel.send).toHaveBeenCalledOnce()
+		peer.close()
+	})
+
+	it('never retries a failed transmission', async () => {
+		const { peer, commands, channel, options } = await connected()
+		commands(click())
+		channel.send.mockImplementationOnce(() => {
+			throw new Error('private transport error')
+		})
+		peer.clickResult(result)
+		peer.clickResult(result)
+		expect(channel.send).toHaveBeenCalledOnce()
+		expect(options.failed).toHaveBeenCalledOnce()
+	})
+})
+
 describe('local picture dimensions for live pointer commands', () => {
 	function display(screenOnly = false) {
 		vi.useFakeTimers()
@@ -473,6 +629,222 @@ describe('local picture dimensions for live pointer commands', () => {
 			})
 		return { ...f, pc, sender, selected, settings, encodings, connect }
 	}
+
+	function packet(captured = Date.now()) {
+		return {
+			type: 'computer.commands',
+			updates: [
+				{
+					op: 'ready',
+					command_id: 'click',
+					command: { type: 'computer.click', button: 'left' },
+					input_video_capture_ntp_ms: captured + 2_208_988_800_000,
+				},
+			],
+		}
+	}
+
+	it('invalidates once per interruption, including a permanent discard after recovery', async () => {
+		const { peer, connect, selected, options, sender, settings, channel } = display()
+		await peer.start()
+		connect()
+		expect(peer.pictureSize()).toEqual(settings)
+		expect(options.pictureGap).not.toHaveBeenCalled()
+		selected.muted = true
+		selected.onmute?.()
+		selected.onmute?.()
+		await vi.advanceTimersByTimeAsync(750)
+		expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+		selected.muted = false
+		sender.getStats
+			.mockResolvedValueOnce(picture({ framesSent: 3 }))
+			.mockResolvedValue(picture({ framesSent: 4 }))
+		await vi.advanceTimersByTimeAsync(500)
+		expect(peer.pictureSize(packet())).toEqual(settings)
+		settings.width++
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		peer.close()
+		expect(options.pictureGap.mock.calls).toEqual([['peer'], ['peer']])
+		expect(channel.send).not.toHaveBeenCalled()
+	})
+
+	it('notifies the host on stalled stats without waiting for another command or polling twice', async () => {
+		const { peer, connect, sender, options } = display()
+		await peer.start()
+		connect()
+		const stalled = deferred<ReturnType<typeof picture>>()
+		sender.getStats.mockReturnValueOnce(stalled.promise)
+		await vi.advanceTimersByTimeAsync(500)
+		expect(options.pictureGap).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+		stalled.resolve(picture({ frameWidth: 1024 }))
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(options.pictureGap).toHaveBeenCalledOnce()
+		expect(sender.getStats).toHaveBeenCalledTimes(2)
+		peer.close()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it.each([
+		'close',
+		'session.closed',
+		'computer.hangup',
+		'transport failure',
+		'ended track',
+		'outage during partial',
+		'no handshake',
+		'no binding',
+		'question',
+	])('does not emit a separate invalidation on %s', async (reason) => {
+		const { peer, connect, selected, options, pc, channel, sender } = display(reason === 'question')
+		if (reason === 'no binding') sender.getStats.mockResolvedValue(picture({ frameWidth: 1200 }))
+		await peer.start()
+		if (reason !== 'no handshake') connect()
+		if (reason === 'close') peer.close()
+		else if (reason === 'transport failure') {
+			pc.connectionState = 'failed'
+			pc.onconnectionstatechange?.()
+		} else if (reason === 'ended track') selected.onended?.()
+		else if (reason === 'outage during partial') {
+			channel.onmessage?.({
+				data: JSON.stringify({
+					type: 'computer.commands',
+					updates: [{ op: 'begin', command_id: 'partial' }],
+				}),
+			})
+			pc.connectionState = 'disconnected'
+			pc.onconnectionstatechange?.()
+		} else if (reason === 'session.closed' || reason === 'computer.hangup') {
+			channel.onmessage?.({ data: JSON.stringify({ type: reason }) })
+		}
+		selected.onmute?.()
+		peer.close()
+		expect(options.pictureGap).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it.each(['disconnect', 'video mute', 'microphone mute', 'late stats'])(
+		'requires a new baseline, a later sent frame and a fresh command after %s',
+		async (reason) => {
+			const { peer, connect, pc, sender, selected, track, settings, mic, options } = display()
+			await peer.start()
+			connect()
+			const before = packet()
+			expect(peer.pictureSize(before)).toEqual(settings)
+			if (reason === 'disconnect') {
+				pc.iceConnectionState = 'disconnected'
+				pc.oniceconnectionstatechange?.()
+			} else if (reason === 'video mute') {
+				selected.muted = true
+				selected.onmute?.()
+			} else if (reason === 'microphone mute') {
+				track.muted = true
+				track.onmute?.()
+			} else {
+				const report = deferred<ReturnType<typeof picture>>()
+				sender.getStats.mockReturnValueOnce(report.promise)
+				await vi.advanceTimersByTimeAsync(750)
+				expect(peer.pictureSize(packet())).toBeUndefined()
+				report.resolve(picture({ framesSent: 2 }))
+				await vi.advanceTimersByTimeAsync(0)
+			}
+			expect(peer.pictureSize(packet())).toBeUndefined()
+			if (reason !== 'late stats') await vi.advanceTimersByTimeAsync(750)
+			pc.iceConnectionState = 'completed'
+			pc.oniceconnectionstatechange?.()
+			selected.muted = false
+			track.muted = false
+			sender.getStats.mockResolvedValue(picture({ framesSent: 3 }))
+			await vi.advanceTimersByTimeAsync(250)
+			const baseline = packet()
+			expect(peer.pictureSize(baseline)).toBeUndefined()
+			await vi.advanceTimersByTimeAsync(250)
+			expect(peer.pictureSize(packet())).toBeUndefined()
+			sender.getStats.mockResolvedValue(picture({ framesSent: 4 }))
+			await vi.advanceTimersByTimeAsync(250)
+			expect(peer.pictureSize()).toBeUndefined()
+			expect(peer.pictureSize(before)).toBeUndefined()
+			expect(peer.pictureSize(baseline)).toBeUndefined()
+			expect(peer.pictureSize(packet(Date.now() + 1))).toBeUndefined()
+			expect(
+				peer.pictureSize({ type: 'computer.commands', updates: [{ op: 'ready' }] }),
+			).toBeUndefined()
+			expect(
+				peer.pictureSize({
+					type: 'computer.commands',
+					updates: [...packet().updates, ...before.updates],
+				}),
+			).toBeUndefined()
+			expect(peer.pictureSize(packet())).toEqual(settings)
+			expect(
+				peer.pictureSize({
+					type: 'computer.commands',
+					updates: [{ op: 'delta', field: 'text', append: 'a' }],
+				}),
+			).toEqual(settings)
+			const recovered = packet()
+			await vi.advanceTimersByTimeAsync(5000)
+			expect(peer.pictureSize(recovered)).toBeUndefined()
+			expect(peer.pictureSize(packet())).toEqual(settings)
+			expect(mic).toHaveBeenCalledOnce()
+			expect(sender.replaceTrack).toHaveBeenCalledOnce()
+			expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+			expect(options.failed).not.toHaveBeenCalled()
+			peer.close()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it('never adopts an in-flight pre-mute report as the post-recovery baseline', async () => {
+		const { peer, connect, selected, sender, settings } = display()
+		await peer.start()
+		connect()
+		const report = deferred<ReturnType<typeof picture>>()
+		sender.getStats.mockReturnValueOnce(report.promise)
+		await vi.advanceTimersByTimeAsync(250)
+		selected.onmute?.()
+		report.resolve(picture({ framesSent: 2 }))
+		sender.getStats.mockResolvedValueOnce(picture({ framesSent: 3 }))
+		await vi.advanceTimersByTimeAsync(250)
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		sender.getStats.mockResolvedValueOnce(picture({ framesSent: 4 }))
+		await vi.advanceTimersByTimeAsync(250)
+		expect(peer.pictureSize(packet())).toEqual(settings)
+		peer.close()
+	})
+
+	it.each(['new sender track', 'resize', 'scale', 'source', 'counter regression'])(
+		'never recovers after %s even when valid reports resume',
+		async (reason) => {
+			const { peer, connect, selected, sender, settings, encodings } = display()
+			await peer.start()
+			connect()
+			selected.onmute?.()
+			sender.getStats.mockResolvedValueOnce(picture({ framesSent: 3 }))
+			await vi.advanceTimersByTimeAsync(250)
+			if (reason === 'new sender track') sender.track = { ...selected }
+			if (reason === 'resize') settings.width++
+			if (reason === 'scale') encodings[0].scaleResolutionDownBy = 2
+			if (reason === 'source')
+				sender.getStats.mockResolvedValueOnce(picture({ framesSent: 4, ssrc: 1 }))
+			if (reason === 'counter regression')
+				sender.getStats.mockResolvedValueOnce(picture({ framesSent: 2 }))
+			await vi.advanceTimersByTimeAsync(250)
+			expect(peer.pictureSize(packet())).toBeUndefined()
+			sender.track = selected
+			settings.width = 1632
+			encodings[0].scaleResolutionDownBy = 1
+			sender.getStats
+				.mockResolvedValueOnce(picture({ framesSent: 5 }))
+				.mockResolvedValue(picture({ framesSent: 6 }))
+			await vi.advanceTimersByTimeAsync(750)
+			expect(peer.pictureSize(packet())).toBeUndefined()
+			expect(vi.getTimerCount()).toBe(0)
+			peer.close()
+		},
+	)
 
 	it('binds a single sent frame to the negotiated source without waiting on the event path', async () => {
 		const { peer, connect, settings, sender, options, channel, mic } = display()
@@ -579,8 +951,10 @@ describe('local picture dimensions for live pointer commands', () => {
 		if (reason === 'changed session') connect()
 		expect(peer.pictureSize()).toBeUndefined()
 		expect(sender.getStats).toHaveBeenCalledOnce()
-		expect(vi.getTimerCount()).toBe(0)
+		const temporary = ['muted video', 'muted mic', 'disconnected'].includes(reason)
+		expect(vi.getTimerCount()).toBe(temporary ? 1 : 0)
 		peer.close()
+		expect(vi.getTimerCount()).toBe(0)
 	})
 
 	it('does not revive coordinates when inspect returns a downscaled sender to full size', async () => {

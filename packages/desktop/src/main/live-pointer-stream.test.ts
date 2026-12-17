@@ -66,6 +66,44 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('one named control from a live pointer stream', () => {
+	it.each([1, 2, 3, 4])('drains a video gap after update %i without losing sync', (cut) => {
+		const { events, result, failed, send } = fixture()
+		send(stream.slice(0, cut), picture)
+		events.pictureGap()
+		send(stream.slice(cut), picture)
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		expect(events.idle).toBe(true)
+		send([
+			{ ...begin, command_id: 'stop' },
+			{
+				...ready,
+				command_id: 'stop',
+				command: { type: 'computer.text', text: '{"kind":"stop","text":""}' },
+			},
+		])
+		expect(result).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'stop' }))
+	})
+	it('requires a newer local picture even for a standalone selection after a gap', () => {
+		const { events, result, failed, send } = fixture()
+		events.pictureGap()
+		vi.advanceTimersByTime(200)
+		const select = (command_id: string, input_video_capture_ntp_ms: number) => [
+			{ ...begin, command_id, input_video_capture_ntp_ms },
+			{
+				...ready,
+				command_id,
+				input_video_capture_ntp_ms,
+				command: { type: 'computer.text', text: '{"kind":"select","text":"Vento","at":"787,678"}' },
+			},
+		]
+		send(select('old', stamp), picture)
+		send(select('no-sender', stamp + 200))
+		expect(result).not.toHaveBeenCalled()
+		send(select('restored', stamp + 250), picture)
+		expect(result).toHaveBeenCalledExactlyOnceWith({ ...expected, capturedAt: capturedAt + 250 })
+		expect(failed).not.toHaveBeenCalled()
+	})
 	it.each(partitions)(
 		'publishes only the complete named selection across batches $shape',
 		({ packets }) => {
@@ -75,7 +113,7 @@ describe('one named control from a live pointer stream', () => {
 				send(packet, { ...picture, size: { ...picture.size } })
 			}
 			expect(failed).not.toHaveBeenCalled()
-			expect(result).toHaveBeenCalledExactlyOnceWith(expected)
+			expect(result).toHaveBeenCalledExactlyOnceWith(expected, 'c2')
 			expect(events.idle).toBe(true)
 			expect(vi.getTimerCount()).toBe(0)
 			events.close()
@@ -200,7 +238,7 @@ describe('one named control from a live pointer stream', () => {
 				})),
 				{ ...picture, turn: 2 },
 			)
-			expect(result).toHaveBeenCalledExactlyOnceWith(expected)
+			expect(result).toHaveBeenCalledExactlyOnceWith(expected, 'c2')
 			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
 			events.close()
 		}
@@ -216,7 +254,7 @@ describe('one named control from a live pointer stream', () => {
 				turn: 2,
 			},
 		)
-		expect(result).toHaveBeenCalledExactlyOnceWith(expected)
+		expect(result).toHaveBeenCalledExactlyOnceWith(expected, 'c2')
 		events.close()
 	})
 

@@ -38,6 +38,27 @@ const reported = {
 } as const satisfies DesktopEvent
 
 describe('releasing a live follow-up', () => {
+	it('keeps a live click reserved when an idle notification overtakes the outcome', async () => {
+		const { task, host } = fixture()
+		await task.send('Click "Riva".', {
+			x: 12,
+			y: 5,
+			screenId: 's',
+			clickId: 'press',
+			expiresAt: Date.now() + 3000,
+			current: () => true,
+		})
+		task.observe(idle)
+		expect(task.state.running).toBe(true)
+		await expect(task.send('Unrelated request')).rejects.toThrow('already')
+		await expect(task.showReply(async () => 'Unrelated reply')).rejects.toThrow('already')
+		expect(host.finished).not.toHaveBeenCalled()
+		task.observe(reported)
+		expect(task.state.running).toBe(false)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('reported')
+		await task.send('Next request')
+		expect(host.send).toHaveBeenCalledTimes(2)
+	})
 	it.each(['receipt first', 'idle first'])(
 		'requires both events exactly once (%s)',
 		async (order) => {
