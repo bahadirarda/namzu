@@ -30,6 +30,8 @@ export interface ControlBarState {
 	step?: string
 	app?: string
 	result?: string
+	/** Local identity of one delivered screen reply. Stable across status updates. */
+	replyId?: string
 	error?: string
 	approval?: {
 		id: string

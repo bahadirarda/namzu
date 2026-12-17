@@ -260,7 +260,12 @@ export class ControlSession {
 			this.paint({
 				running: event.running,
 				...(event.running
-					? { approval: this.current.approval }
+					? {
+							approval: this.current.approval,
+							// The operator can still be releasing a failed turn after
+							// turn_ended. Only a new send should clear its error.
+							...(!this.awaitingTurn && this.current.error ? { error: this.current.error } : {}),
+						}
 					: {
 							result: this.current.result,
 							error: event.error || this.current.error,

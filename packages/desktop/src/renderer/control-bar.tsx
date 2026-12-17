@@ -1,4 +1,4 @@
-import { MicOff, ScreenShare } from 'lucide-react'
+import { AudioLines, MicOff, ScreenShare } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
@@ -7,6 +7,7 @@ import { BAR_VOICE_MESSAGES } from '../shared/control-bar-voice.js'
 import type { ControlBarApi, ControlBarState } from '../shared/control-bar.js'
 import { ControlBarAccess } from './control-bar-access.js'
 import { useControlBarPosition } from './control-bar-position.js'
+import type { ScreenVoiceActivity } from './control-bar-turns.js'
 import { useControlBarVoice } from './control-bar-voice.js'
 import { useScreenQuestion } from './control-screen-question.js'
 import {
@@ -111,6 +112,12 @@ const voiceStatus = {
 	transcribing: 'Transcribing…',
 }
 
+const activityStatus: Record<ScreenVoiceActivity, string> = {
+	audio: 'Listening',
+	waiting: 'Waiting for reply…',
+	unanswered: 'No reply yet',
+}
+
 const emptyDraft = { text: '', typed: false }
 
 function ControlBar({ api }: { api: ControlBarApi }) {
@@ -132,6 +139,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const [chooseVoice, setChooseVoice] = useState(false)
 	const [source, setSource] = useState<'plan' | 'local'>()
 	const [sending, setSending] = useState(false)
+	const [activity, setActivity] = useState<ScreenVoiceActivity>()
 	const tasks = useControlQueue()
 	const { queue, dispatch } = tasks
 	const [issue, setIssue] = useState<{
@@ -200,6 +208,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		continuous,
 		screenShareAvailable: shareScreenAvailable,
 		fullAccess: state?.fullAccess,
+		feedbackBlocked: busy || sending || hasDraft,
+		feedbackResult: state?.replyId ?? state?.result ?? state?.error,
+		onActivity: setActivity,
 		onRepeat: () => {
 			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
 		},
@@ -357,23 +368,32 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		dispatch,
 	])
 
+	// The sharing indicator carries the stream state. Keep one stable label
+	// while a question or task passes between the peer and the operator.
+	const step = state?.step?.trim()
+	const preparing = step === 'Preparing…' || step === 'Starting the computer helper'
+	const liveAudio =
+		voice.sharingScreen && voice.phase === 'listening' && !busy && !asking && !sending
 	const status = asking
-		? question.phase === 'starting'
-			? 'Starting screen share…'
-			: 'Reading screen…'
+		? 'Working…'
 		: state?.approval
 			? 'Waiting for permission'
 			: busy
-				? state?.step?.trim() || 'Working…'
+				? !step || preparing
+					? 'Working…'
+					: step
 				: sending
 					? 'Sending…'
 					: continuous && voice.phase === 'listening'
-						? 'Listening'
+						? voice.sharingScreen && activity
+							? activityStatus[activity]
+							: 'Listening'
 						: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const showStatus = !!status && (!draft || !canType)
-	const statusTitle = busy && state?.app ? `${state.app} · ${status}` : status
+	const detail = busy && preparing && !state?.approval ? step : status
+	const statusTitle = busy && state?.app ? `${state.app} · ${detail}` : detail
 	const sharing = question.phase
 		? question.phase === 'starting'
 			? 'Starting display sharing with ChatGPT…'
@@ -399,7 +419,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			type="button"
 			aria-label={mic}
 			aria-pressed={dictating}
-			title={mic}
+			title={liveAudio && activity === 'audio' ? `Audio detected · ${mic}` : mic}
 			className="control-action control-mic"
 			data-active={dictating}
 			disabled={!state || (sending && !voice.sharingScreen)}
@@ -420,6 +440,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				<span className="control-square" aria-hidden="true" />
 			) : busy && !dictating ? (
 				<MicOff className="size-4" aria-hidden="true" />
+			) : liveAudio && activity === 'audio' ? (
+				<AudioLines className="control-wave size-4" aria-hidden="true" />
 			) : (
 				<MicrophoneIcon className="size-4" aria-hidden="true" />
 			)}
@@ -496,7 +518,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							className="control-status"
 							title={statusTitle}
 							data-listening={!busy && !sending && voice.phase === 'listening'}
-							data-working={working}
+							data-working={working || (liveAudio && activity === 'waiting')}
 						>
 							<span>{status}</span>
 						</output>
@@ -676,7 +698,11 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					)
 				)}
 				{!busy && !sending && state?.result && (
-					<TemporaryControlNote key={state.result} label="Task result" durationMs={10000}>
+					<TemporaryControlNote
+						key={state.replyId ?? state.result}
+						label="Task result"
+						durationMs={10000}
+					>
 						<div hidden={chooseVoice || !!draft}>
 							<ControlBarReply text={state.result} />
 						</div>

@@ -99,6 +99,9 @@ it('signals only an open screen session with the same subscription account', asy
 		expect(instructions).toMatch(/target, select and every step of a sequence.*exact visible label/)
 		expect(instructions).toMatch(/icon-only control.*interface language from nearby controls/)
 		expect(instructions).toMatch(/sequence:.*each control in its own interface language/)
+		expect(instructions).toMatch(
+			/single app launch only.*product spelling.*preserve the spoken name/,
+		)
 		for (const question of ['', '   ', 'bad\0input', 'x'.repeat(4001)])
 			expect(await runtime.computerScreenVoice?.(id, offer, question)).toBeUndefined()
 		expect(screenVoice.signal).toHaveBeenCalledOnce()
@@ -204,11 +207,15 @@ function computerFixture(
 		deps,
 		runtimeOptions,
 	)
-	const prompt = (sessionId: string, ask: AcpPermissionAsker = async () => ({ kind: 'approve' })) =>
+	const prompt = (
+		sessionId: string,
+		ask: AcpPermissionAsker = async () => ({ kind: 'approve' }),
+		text = 'Inspect Notes',
+	) =>
 		runtime.gateway.prompt({
 			sessionId,
 			cwd,
-			prompt: 'Inspect Notes',
+			prompt: text,
 			history: [],
 			signal: new AbortController().signal,
 			onEvent() {},
@@ -217,6 +224,59 @@ function computerFixture(
 		})
 	return { runtime, prompt, seen: () => seen, sent }
 }
+
+it.each([
+	['Launch Notes.', 'live', true],
+	['Open Notes app.', 'live', true],
+	['Launch Notes and Finder.', 'live', false],
+	['Launch first tab.', 'live', false],
+	['Open Notes', 'live', false],
+	['Launch Notes.', 'saved effort', false],
+	['Launch Notes.', 'question', false],
+	['Launch Notes.', 'no screen', false],
+	['Launch Notes.', 'other platform', false],
+] as const)(
+	'defers the catalogue only for explicit live app launches (%s, %s)',
+	async (text, mode, defer) => {
+		const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+		const sessionId = generateSessionId()
+		const { runtime, prompt, seen, sent } = computerFixture(
+			{ computerUse: true },
+			mode === 'saved effort' ? { effort: 'low' } : {},
+			undefined,
+			true,
+		)
+		try {
+			Object.defineProperty(process, 'platform', {
+				configurable: true,
+				value: mode === 'other platform' ? 'linux' : 'darwin',
+			})
+			await runtime.computerSession?.(sessionId, 'open')
+			if (mode !== 'no screen') {
+				screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
+				screenVoice.signal.mockResolvedValue({ id: 'connection', sdp: 'answer' })
+				await runtime.computerScreenVoice?.(
+					sessionId,
+					offer,
+					mode === 'question' ? 'Describe the screen.' : undefined,
+				)
+			}
+			await prompt(sessionId, undefined, text)
+			expect(seen().deferEffortCatalogue).toBe(defer ? true : undefined)
+			expect(sent[0]?.options.permissionMode).toBe('prompt')
+			expect(sent[0]?.options.livePoint).toBeUndefined()
+			if (defer) {
+				expect(sent[0]?.options.onlyTools).toEqual(['computer_use', 'computer_task'])
+				await expect(runtime.modelSettings('codex', 'fixture', sessionId)).resolves.toMatchObject({
+					effortLevels: ['low'],
+				})
+			}
+		} finally {
+			if (platform) Object.defineProperty(process, 'platform', platform)
+			await runtime.close()
+		}
+	},
+)
 
 async function selectionFixture(onSend?: Parameters<typeof computerFixture>[2]) {
 	const sessionId = generateSessionId()

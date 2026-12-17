@@ -30,6 +30,7 @@ import {
 	resolveWorkflowLimits,
 } from '@namzu/sdk'
 import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
+import { explicitPanelLaunch } from '../integrations/computer-use/panel-launch.js'
 import {
 	isScreenVoiceOffer,
 	screenQuestionInstructions,
@@ -1648,7 +1649,7 @@ export function createCliAcpRuntime(
 		sessionId: string,
 		requestedCwd: string,
 		signal: AbortSignal,
-		liveSelection = false,
+		localTurn?: 'selection' | 'launch',
 	): Promise<AcpRuntimeRecord> => {
 		signal.throwIfAborted()
 		if (closed)
@@ -1981,9 +1982,15 @@ export function createCliAcpRuntime(
 						? {
 								ephemeral: true,
 								standaloneComputer: true,
-								// A local, point-bound first turn has no model effort to select. Let
-								// the normal catalogue lookup finish alongside it, once per session.
-								...(liveSelection && primary.id === 'codex' ? { deferEffortCatalogue: true } : {}),
+								// Let a local turn start alongside the catalogue. A launch candidate
+								// may fall back to a model, so preserve any saved effort selection.
+								...(primary.id === 'codex' &&
+								(localTurn === 'selection' ||
+									(localTurn === 'launch' &&
+										liveScreens.has(sessionId) &&
+										!projectCtx.config.effort))
+									? { deferEffortCatalogue: true }
+									: {}),
 								// A private task must not feed the project's long-term memory
 								// or trigger a separate model call to select old records.
 								memory: {
@@ -2289,7 +2296,20 @@ export function createCliAcpRuntime(
 						'run-service-signed-out',
 						`This task ran on ${serviceLabel(ran.provider)}, which needs signing in. Sign in to ${serviceLabel(ran.provider)} in Settings, or choose another model, then send again.`,
 					)
-				record = await ensureSession(sessionId, cwd, signal, livePoint !== undefined)
+				const launch =
+					!livePoint &&
+					!repeatFailed &&
+					!attachments?.length &&
+					!pasted?.length &&
+					liveScreens.has(sessionId) &&
+					explicitPanelLaunch(prompt) &&
+					panelTools(prompt).includes('computer_task')
+				record = await ensureSession(
+					sessionId,
+					cwd,
+					signal,
+					livePoint ? 'selection' : launch ? 'launch' : undefined,
+				)
 			} catch (error) {
 				if (signal.aborted) return { stopReason: 'cancelled' }
 				throw error

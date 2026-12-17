@@ -61,7 +61,11 @@ describe('a question on the existing display share', () => {
 		expect(voice.view?.running).toBe(true)
 		voice.receive(accepted(request!.eventId))
 		complete('current', 'reply', 'This is visible.')
-		expect(voice.view).toEqual({ running: false, result: 'This is visible.' })
+		expect(voice.view).toEqual({
+			running: false,
+			result: 'This is visible.',
+			replyId: expect.any(String),
+		})
 		expect(host.completed.mock.calls).toEqual([['Earlier answer.'], ['This is visible.']])
 		vi.advanceTimersByTime(16000)
 		expect(host.failed).not.toHaveBeenCalled()
@@ -332,6 +336,25 @@ describe('screen voice presentation', () => {
 		expect(voice.view?.approval).toBeDefined()
 		expect(host.completed).not.toHaveBeenCalled()
 	})
+
+	it.each(['reply', 'clarify'] as const)(
+		'renews the presentation of an identical %s only on the next delivery',
+		(kind) => {
+			const { voice, begin, ready, updates, complete } = fixture()
+			complete('first', kind, 'TextEdit')
+			const first = voice.view?.replyId
+			expect(first).toEqual(expect.any(String))
+			vi.advanceTimersByTime(11000)
+			voice.receive({ type: 'computer.inspect.started' })
+			updates(begin('next'))
+			expect(voice.view?.replyId).toBe(first)
+			updates(ready('next', kind, 'TextEdit'))
+			expect(voice.view?.result).toBe('TextEdit')
+			expect(voice.view?.replyId).toEqual(expect.any(String))
+			expect(voice.view?.replyId).not.toBe(first)
+			voice.close()
+		},
+	)
 
 	it('does not merge a reply with stale presentation after a skip or the stitching window', () => {
 		const { voice, host, complete } = fixture()

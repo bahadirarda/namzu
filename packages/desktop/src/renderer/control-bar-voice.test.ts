@@ -71,6 +71,9 @@ function setup(continuous = false) {
 	} satisfies ControlBarVoiceApi
 	const callbacks = {
 		continuous,
+		fullAccess: false,
+		feedbackBlocked: false,
+		onActivity: vi.fn(),
 		screenShareAvailable: true,
 		onTranscript: vi.fn(),
 		onRepeat: vi.fn(),
@@ -309,6 +312,7 @@ function displayCapture() {
 afterEach(() => {
 	vi.restoreAllMocks()
 	vi.unstubAllGlobals()
+	vi.useRealTimers()
 })
 
 describe('typed questions in a live share', () => {
@@ -614,7 +618,14 @@ describe('automatic display sharing', () => {
 
 	function screenBridge() {
 		const { getDisplayMedia, track } = displayCapture()
-		const microphone = { readyState: 'live', enabled: true, onended: null, stop: vi.fn() }
+		const microphone = {
+			readyState: 'live',
+			enabled: true,
+			muted: false,
+			onmute: null as (() => void) | null,
+			onended: null,
+			stop: vi.fn(),
+		}
 		const getUserMedia = vi.fn(async () => ({
 			getAudioTracks: () => [microphone],
 			getTracks: () => [microphone],
@@ -659,6 +670,127 @@ describe('automatic display sharing', () => {
 		const receive = (data: unknown) => channel.onmessage?.({ data: JSON.stringify(data) })
 		return { getDisplayMedia, getUserMedia, microphone, track, channel, pc, receive }
 	}
+
+	async function withFeedback(fullAccess = false) {
+		vi.useFakeTimers()
+		const peer = screenBridge()
+		const readTurn = vi.fn(() => 7)
+		const attach = vi.fn(() => readTurn)
+		const meter = vi.spyOn(turns, 'prepareMicrophoneObserver').mockReturnValue(attach)
+		const panel = setup(true)
+		panel.callbacks.fullAccess = fullAccess
+		await panel.voice.toggle(true, 'auto', true)
+		expect(attach).toHaveBeenCalledExactlyOnceWith(peer.microphone)
+		const activity = meter.mock.calls[0][1]
+		if (!activity) throw new Error('Missing microphone feedback')
+		const speak = () => {
+			for (let i = 0; i < 6; i++) {
+				vi.advanceTimersByTime(32)
+				activity.sample(0.04, performance.now())
+			}
+		}
+		return { ...peer, ...panel, speak, readTurn }
+	}
+
+	it.each([false, true])(
+		'keeps a silent service listening with local feedback and no extra permissions (Full access %s)',
+		async (fullAccess) => {
+			const { callbacks, receive, speak, api, voice, channel, readTurn } =
+				await withFeedback(fullAccess)
+			speak()
+			const label = { type: 'computer.label.updated' }
+			receive(label)
+			receive({
+				type: 'computer.commands',
+				updates: [{ op: 'ready', command: { type: 'computer.inspect' } }],
+			})
+			vi.advanceTimersByTime(8500)
+			expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting'], ['unanswered']])
+			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(fullAccess ? [label, 7] : [label])
+			expect(readTurn).toHaveBeenCalledTimes(fullAccess ? 2 : 0)
+			callbacks.fullAccess = !fullAccess
+			receive(label)
+			expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(label)
+			vi.advanceTimersByTime(5000)
+			expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
+			expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
+			expect(callbacks.onTranscript).not.toHaveBeenCalled()
+			expect(callbacks.onError).not.toHaveBeenCalled()
+			expect(api.voiceCancel).not.toHaveBeenCalled()
+			expect(channel.send).not.toHaveBeenCalled()
+			expect(vi.getTimerCount()).toBe(0)
+			voice.cancel()
+		},
+	)
+
+	it.each([
+		{ type: 'computer.input.nack' },
+		{ type: 'computer.command.cancelled' },
+		{ type: 'computer.safety.started' },
+		{ type: 'computer.commands', updates: [{ op: 'cancelled' }] },
+		{
+			type: 'computer.commands',
+			updates: [{ op: 'ready', command: { type: 'computer.text', text: 'reply' } }],
+		},
+		{
+			type: 'computer.commands',
+			updates: [{ op: 'ready', command: { type: 'computer.label', text: 'reply', at: [1, 2] } }],
+		},
+	])('clears a pending voice wait on $type %#', async (event) => {
+		const { callbacks, receive, speak, api, voice } = await withFeedback()
+		speak()
+		vi.advanceTimersByTime(1000)
+		receive(event)
+		expect(api.screenVoiceEvent).toHaveBeenCalledExactlyOnceWith(event)
+		vi.advanceTimersByTime(9000)
+		expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting'], [undefined]])
+		expect(vi.getTimerCount()).toBe(0)
+		voice.cancel()
+	})
+
+	it('drops local feedback on a host result, a typed question, or cancellation', async () => {
+		vi.stubGlobal('document', { hidden: false })
+		const { callbacks, speak, voice, api } = await withFeedback()
+		speak()
+		voice.resetFeedback()
+		expect(vi.getTimerCount()).toBe(0)
+		vi.advanceTimersByTime(700)
+		speak()
+		const host = deferred<ScreenInput>()
+		api.screenVoiceAsk.mockReturnValueOnce(host.promise)
+		const asking = voice.ask('typed')
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
+		vi.advanceTimersByTime(700)
+		speak()
+		expect(vi.getTimerCount()).toBe(0)
+		voice.cancel()
+		expect(await asking).toBe(false)
+		vi.advanceTimersByTime(700)
+		speak()
+		expect(vi.getTimerCount()).toBe(0)
+		expect(callbacks.onActivity.mock.calls).toEqual([
+			['audio'],
+			[undefined],
+			['audio'],
+			[undefined],
+		])
+	})
+
+	it('distinguishes a persistently muted input from a lost network connection', async () => {
+		const { microphone, callbacks, api, speak } = await withFeedback()
+		speak()
+		microphone.muted = true
+		microphone.onmute?.()
+		vi.advanceTimersByTime(3000)
+		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining('microphone stayed muted'),
+			false,
+		)
+		expect(api.voiceCancel).toHaveBeenCalledOnce()
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		expect(vi.getTimerCount()).toBe(0)
+	})
 
 	it('uses the dedicated screen bridge and drops voice transcripts', async () => {
 		const { channel, track, microphone } = screenBridge()

@@ -490,6 +490,27 @@
 	background: #37485a;
 	color: #b3e0ff;
 }
+@media (prefers-reduced-motion: no-preference) {
+	.control-wave path {
+		transform-box: fill-box;
+		transform-origin: center;
+		animation: control-wave 420ms ease-in-out infinite alternate;
+	}
+	.control-wave path:nth-child(even) {
+		animation-delay: -320ms;
+	}
+	.control-wave path:nth-child(3n) {
+		animation-delay: -150ms;
+	}
+}
+@keyframes control-wave {
+	from {
+		transform: scaleY(0.45);
+	}
+	to {
+		transform: scaleY(1);
+	}
+}
 .control-note.control-reply {
 	margin-top: 26px;
 	width: fit-content;

@@ -118,6 +118,15 @@ function parse(text: string): LaunchRequest | undefined {
 	return { app, explicitApp, tr: Boolean(turkish), ...(stem ? { stem } : {}) }
 }
 
+/** Scheduling hint only. Device lookup, policy and approval still run in panelLaunch. */
+export function explicitPanelLaunch(text: string): boolean {
+	if (process.platform !== 'darwin') return false
+	const request = parse(text)
+	return (
+		!!request?.explicitApp && request.app.split(' ').length <= 4 && !refersToInterface(request.app)
+	)
+}
+
 interface Bundle {
 	readonly name: string
 	readonly path: string
@@ -250,6 +259,7 @@ function pronouncedLike(name: string, heard: string): boolean {
 async function installedApp(
 	{ app: requested, stem, tr }: LaunchRequest,
 	signal: AbortSignal,
+	deniedApps: readonly string[],
 	onSuggestion?: (bundle: Bundle, localizedLabel: string) => void,
 	onMissing?: () => void,
 ): Promise<Bundle | undefined> {
@@ -276,6 +286,14 @@ async function installedApp(
 				return { key: appKey(name), name, path: join(root, entry) }
 			}),
 	)
+	// An exact filename already outranks aliases and suffix matches. Only a
+	// denial policy needs its other names. Re-list and validate on each call,
+	// including after approval, and never fall through on a bad exact match.
+	if (!deniedApps.length) {
+		const exact = candidates.filter(({ key }) => key === requested)
+		if (exact.length > 1) return
+		if (exact.length === 1) return bundleAt(exact[0].path, exact[0].name)
+	}
 	const names = stem ? [requested, stem] : [requested]
 	// Keep canonical filenames in the match set even when the bundle fails validation.
 	// An invalid or redirected bundle must not resolve an ambiguous request by elimination.
@@ -376,6 +394,7 @@ export async function panelLaunch(
 	const bundle = await installedApp(
 		request,
 		signal,
+		deniedApps,
 		onClarification
 			? (bundle, displayName) => {
 					suggestion = { bundle, displayName }
@@ -468,7 +487,7 @@ export async function panelLaunch(
 			attempted = true
 			const launchSignal = AbortSignal.any([signal, context.abortSignal])
 			launchSignal.throwIfAborted()
-			const current = await installedApp(request, launchSignal).catch(() => undefined)
+			const current = await installedApp(request, launchSignal, deniedApps).catch(() => undefined)
 			if (
 				!current ||
 				current.path !== path ||

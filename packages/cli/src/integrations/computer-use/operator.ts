@@ -61,7 +61,7 @@ export function computerCommandInstructions(
 		'zoom S X,Y,WIDTH,HEIGHT',
 	]
 	const instructions = [
-		'When operating, prefer the following shorthand for computer_use. Output only the command on the FIRST line followed by a newline and a single dot on the next line. For example, to list windows output exactly:',
+		'When operating, prefer the following shorthand for computer_use. Start on the FIRST line. Emit one command per line and finish with a single dot on its own line. Emit a single action unless following the gesture or editor sequence rules below. For example, to list windows output exactly:',
 		`${prefix} windows`,
 		'.',
 		`Start every such command with "${prefix} " then one of: ${grammar.join(' | ')}.`,
@@ -105,11 +105,13 @@ export function computerCommandInstructions(
 		...instructions,
 		'Local start times record dispatch attempts. A returned command alone cannot verify a change. Check the next frame after a gesture or focus change. If it repeats an old sample or the effect is pending, observe again without repeating input. On interruption discard unfinished steps and verify the target again.',
 		'For focus_window_by_title use front APP|TITLE with the exact requested app and window title, separated by a vertical bar. This is the first action for a named document when supported.',
-		'Each complete action becomes a computer_use call immediately. Wait for its result before another action. Never duplicate it with a tool call. For other actions call computer_use normally. For conversation or the final answer use ordinary plain text without the prefix.',
+		'Each complete action becomes a computer_use call immediately. Wait for the result of a command or allowed sequence before deciding the next action. Never duplicate it with a tool call. For other actions call computer_use normally. For conversation or the final answer use ordinary plain text without the prefix.',
 		'Only for predictable edits in an already verified focused field, use up to 8 lines together. Put more before each nonfinal navigation key or counted backspace, keep the same original S on each line, and end with navigation, counted backspace or text. The client waits for each result and a fresh matching window before the next line. Always stop after a click or focus. Example for appending on macOS:',
+		'When appending to a verified single line on macOS, prefer this sequence over separate turns. If the caret is already verified at the end, send only the text line. Preserve literal whitespace. The first space after S is the separator, a second space inserts one leading space:',
 		`${prefix} more key s1 cmd+right`,
-		`${prefix} text s1 Hello`,
+		`${prefix} text s1  Hello`,
 		'.',
+		'Use the returned observation to check the full draft. Stop without submitting unless the user separately authorized submission. If focus, the caret or the edit is uncertain, inspect the result before doing anything else.',
 	].join('\n')
 }
 

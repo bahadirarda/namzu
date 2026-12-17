@@ -175,6 +175,57 @@ describe('panel app launch', () => {
 		expect(launch).not.toHaveBeenCalled()
 	})
 
+	it('checks only the exact bundle and its plist on both sides of approval', async () => {
+		const { tool, args, context } = await prepare('Launch Microsoft Teams.')
+		const checks = [[teams], [join(teams, 'Contents', 'Info.plist')]]
+		expect(fs.lstat.mock.calls).toEqual(checks)
+		expect(fs.realpath.mock.calls).toEqual(checks)
+		const roots = [...fs.readdir.mock.calls]
+		expect(roots).toHaveLength(4)
+		expect((await tool.execute(args, context)).success).toBe(true)
+		expect(fs.readdir.mock.calls).toEqual([...roots, ...roots])
+		expect(fs.lstat.mock.calls).toEqual([...checks, ...checks])
+		expect(fs.realpath.mock.calls).toEqual([...checks, ...checks])
+		expect(localized).not.toHaveBeenCalled()
+		expect(launch).toHaveBeenCalledOnce()
+	})
+
+	it.each(['duplicate', 'replacement', 'redirected plist'])(
+		'refuses an exact bundle after a %s appears during approval',
+		async (change) => {
+			const { tool, args, context } = await prepare('Launch Microsoft Teams.')
+			if (change === 'duplicate') fs.readdir.mockResolvedValue(['Microsoft Teams.app'])
+			else if (change === 'replacement')
+				fs.lstat.mockResolvedValueOnce({
+					dev: 1,
+					ino: 7,
+					isFile: () => false,
+					isDirectory: () => true,
+				})
+			else
+				fs.realpath.mockImplementation(async (path) =>
+					path === teams ? path : '/other/Info.plist',
+				)
+			expect((await tool.execute(args, context)).success).toBe(false)
+			expect(launch).not.toHaveBeenCalled()
+		},
+	)
+
+	it('does not replace a redirected exact bundle with a valid shortcut or screen target', async () => {
+		const screen = vi.fn()
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Teams.app', 'Microsoft Teams.app'] : [],
+		)
+		fs.realpath.mockImplementation(async (path) =>
+			path === '/Applications/Teams.app' ? '/other/Teams.app' : path,
+		)
+		expect(
+			await panelLaunch('Open Teams', [], signal(), undefined, undefined, undefined, screen),
+		).toBeUndefined()
+		expect(screen).not.toHaveBeenCalled()
+		expect(launch).not.toHaveBeenCalled()
+	})
+
 	it('only tries a joined Turkish suffix after the unmodified name misses', async () => {
 		expect(await panelLaunch('Open Teamsi', [], signal())).toBeUndefined()
 		expect(await panelLaunch('Teamsi aç', ['Teams'], signal())).toBeUndefined()

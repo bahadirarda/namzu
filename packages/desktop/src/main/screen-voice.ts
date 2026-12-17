@@ -334,7 +334,7 @@ export class ScreenVoice {
 			this.view = { running: false, error: error || 'Please ask again.' }
 		} else if (value.kind === 'clarify') {
 			this.last = undefined
-			this.view = { running: false, result: text }
+			this.view = { running: false, result: text, replyId: randomUUID() }
 		} else {
 			const at = performance.now()
 			// The service can return separate text commands for parts of one answer.
@@ -347,7 +347,7 @@ export class ScreenVoice {
 				this.view = { running: false, error: warning }
 			} else {
 				this.last = { at, text: result }
-				this.view = { running: false, result }
+				this.view = { running: false, result, replyId: randomUUID() }
 				this.host.completed(result)
 			}
 		}

@@ -58,6 +58,7 @@ function setup(screen?: MediaStream, screenOnly = false) {
 		enabled: true,
 		muted: false,
 		onmute: null as (() => void) | null,
+		onunmute: null as (() => void) | null,
 		stop: vi.fn(),
 		onended: null as (() => void) | null,
 	}
@@ -630,6 +631,32 @@ describe('local picture dimensions for live pointer commands', () => {
 		return { ...f, pc, sender, selected, settings, encodings, connect }
 	}
 
+	it.each([true, false])(
+		'ends sharing on a persistent microphone mute with pointer dimensions %s',
+		async (bound) => {
+			const { peer, track, selected, settings, connect, options, channel } = display()
+			if (!bound) settings.width++
+			await peer.start()
+			connect()
+			expect(peer.pictureSize()).toEqual(bound ? settings : undefined)
+			track.muted = true
+			track.onmute?.()
+			expect(peer.pictureSize()).toBeUndefined()
+			expect(options.pictureGap).toHaveBeenCalledTimes(bound ? 1 : 0)
+			await vi.advanceTimersByTimeAsync(2999)
+			expect(options.failed).not.toHaveBeenCalled()
+			track.onmute?.()
+			await vi.advanceTimersByTimeAsync(1)
+			expect(options.failed).toHaveBeenCalledExactlyOnceWith('microphone-muted')
+			expect(track.stop).toHaveBeenCalledOnce()
+			expect(selected.stop).toHaveBeenCalledOnce()
+			expect(channel.close).toHaveBeenCalledOnce()
+			expect(track.onmute).toBeNull()
+			expect(track.onunmute).toBeNull()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
 	function packet(captured = Date.now()) {
 		return {
 			type: 'computer.commands',
@@ -1010,6 +1037,64 @@ describe('local picture dimensions for live pointer commands', () => {
 })
 
 describe('microphone readiness on a shared display', () => {
+	it.each(['audio', 'screen'])('does not watch a %s-only peer for mute', async (mode) => {
+		vi.useFakeTimers()
+		const { peer, track, options } =
+			mode === 'audio' ? setup() : setup(screenWith(screenTrack()), true)
+		await peer.start()
+		expect(track.onmute).toBeNull()
+		expect(track.onunmute).toBeNull()
+		expect(vi.getTimerCount()).toBe(0)
+		expect(options.failed).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it('allows transient mute and checks the live track again if unmute delivery is late', async () => {
+		vi.useFakeTimers()
+		const { peer, track, options } = setup(screenWith(screenTrack()))
+		await peer.start()
+		track.muted = true
+		track.onmute?.()
+		await vi.advanceTimersByTimeAsync(2500)
+		track.muted = false
+		track.onunmute?.()
+		expect(vi.getTimerCount()).toBe(0)
+		track.muted = true
+		track.onmute?.()
+		await vi.advanceTimersByTimeAsync(2500)
+		track.muted = false
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(options.failed).not.toHaveBeenCalled()
+		expect(track.stop).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+		peer.close()
+	})
+
+	it.each(['cancel', 'mic ended', 'display ended', 'channel closed'])(
+		'does not report a stale microphone mute after %s',
+		async (reason) => {
+			vi.useFakeTimers()
+			const selected = screenTrack()
+			const { peer, track, channel, options } = setup(screenWith(selected))
+			await peer.start()
+			const mute = track.onmute
+			track.muted = true
+			mute?.()
+			expect(vi.getTimerCount()).toBe(1)
+			if (reason === 'cancel') peer.close()
+			if (reason === 'mic ended') track.onended?.()
+			if (reason === 'display ended') selected.onended?.()
+			if (reason === 'channel closed') channel.onclose?.()
+			mute?.()
+			expect(vi.getTimerCount()).toBe(0)
+			await vi.advanceTimersByTimeAsync(5000)
+			expect(options.failed).toHaveBeenCalledTimes(reason === 'cancel' ? 0 : 1)
+			expect(options.failed).not.toHaveBeenCalledWith('microphone-muted')
+			expect(track.onmute).toBeNull()
+			expect(track.onunmute).toBeNull()
+		},
+	)
+
 	it('sends a real display before listening, accepting the first frame on a static desktop', async () => {
 		vi.useFakeTimers()
 		const selected = screenTrack()

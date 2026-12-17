@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { MicrophoneTurns, prepareMicrophoneObserver } from './control-bar-turns.js'
+import {
+	MicrophoneTurns,
+	ScreenVoiceFeedback,
+	prepareMicrophoneObserver,
+} from './control-bar-turns.js'
 it('distinguishes fresh sustained microphone activity from quiet, stale and single impulses', () => {
 	const turns = new MicrophoneTurns()
 	for (const at of [50, 100, 150]) turns.sample(0.001, at)
@@ -35,9 +39,83 @@ it('requires fresh, distinct samples after an interruption', () => {
 	expect(turns.recent(316)).toBe(2)
 })
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+	vi.unstubAllGlobals()
+	vi.useRealTimers()
+})
 
-function fakeMeter() {
+it('shows sustained input once, waits for quiet, and briefly reports a missing reply', () => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	const meter = new ScreenVoiceFeedback(() => true, show)
+	for (let i = 0; i < 32; i++) {
+		meter.sample(0.002, performance.now())
+		vi.advanceTimersByTime(32)
+	}
+	for (const level of [0.2, 0.1, 0.001, 0.002, 0, 0.2]) {
+		meter.sample(level, performance.now())
+		vi.advanceTimersByTime(32)
+	}
+	expect(show).not.toHaveBeenCalled()
+	expect(vi.getTimerCount()).toBe(0)
+	for (let i = 0; i < 500; i++) {
+		vi.advanceTimersByTime(32)
+		meter.sample(0.02, performance.now())
+	}
+	expect(show).toHaveBeenCalledExactlyOnceWith('audio')
+	expect(vi.getTimerCount()).toBe(1)
+	vi.advanceTimersByTime(499)
+	expect(show).toHaveBeenCalledOnce()
+	vi.advanceTimersByTime(1)
+	expect(show).toHaveBeenLastCalledWith('waiting')
+	vi.advanceTimersByTime(7999)
+	expect(show).toHaveBeenCalledTimes(2)
+	vi.advanceTimersByTime(1)
+	expect(show).toHaveBeenLastCalledWith('unanswered')
+	vi.advanceTimersByTime(60_000)
+	expect(show.mock.calls).toEqual([['audio'], ['waiting'], ['unanswered'], [undefined]])
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('replaces an outstanding wait on new speech and suppresses the tail of a settled turn', () => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	let available = true
+	const meter = new ScreenVoiceFeedback(() => available, show)
+	const speak = () => {
+		for (let i = 0; i < 6; i++) {
+			vi.advanceTimersByTime(32)
+			meter.sample(0.04, performance.now())
+		}
+	}
+	speak()
+	vi.advanceTimersByTime(8000)
+	speak()
+	vi.advanceTimersByTime(800)
+	expect(show.mock.calls).toEqual([['audio'], ['waiting'], ['audio'], ['waiting']])
+	meter.reset()
+	speak()
+	meter.reset()
+	speak()
+	expect(show.mock.calls.slice(4)).toEqual([[undefined], ['audio'], [undefined]])
+	expect(vi.getTimerCount()).toBe(0)
+	vi.advanceTimersByTime(1000)
+	available = false
+	speak()
+	available = true
+	speak()
+	expect(vi.getTimerCount()).toBe(0)
+	vi.advanceTimersByTime(1000)
+	speak()
+	vi.advanceTimersByTime(500)
+	available = false
+	vi.advanceTimersByTime(8000)
+	expect(show).not.toHaveBeenCalledWith('unanswered')
+	expect(show).toHaveBeenLastCalledWith(undefined)
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+function fakeMeter(feedback?: ScreenVoiceFeedback) {
 	let loaded!: () => void
 	const ready = new Promise<void>((resolve) => {
 		loaded = resolve
@@ -67,10 +145,42 @@ function fakeMeter() {
 		return node
 	})
 	const lifetime = new AbortController()
-	const attach = prepareMicrophoneObserver(lifetime.signal)
+	const attach = prepareMicrophoneObserver(lifetime.signal, feedback)
 	const connect = () => attach?.(mic as unknown as MediaStreamTrack)
 	return { context, lifetime, mic, connect, source, node, port, ready }
 }
+
+it('clears feedback on stream interruption or abort and ignores delayed meter data', async () => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	const feedback = new ScreenVoiceFeedback(() => true, show)
+	const { context, lifetime, mic, connect, port, ready } = fakeMeter(feedback)
+	await ready
+	const recent = connect()
+	const levels = (start: number) => {
+		for (const offset of [0, 0.032, 0.064, 0.096])
+			port.onmessage?.({ data: [0.02, start + offset] })
+	}
+	context.currentTime = 2
+	levels(0)
+	expect(show).not.toHaveBeenCalled()
+	levels(1.9)
+	expect(show).toHaveBeenLastCalledWith('audio')
+	expect(recent?.()).toBe(2)
+	mic.muted = true
+	mic.dispatchEvent(new Event('mute'))
+	expect(show).toHaveBeenLastCalledWith(undefined)
+	expect(vi.getTimerCount()).toBe(0)
+	mic.muted = false
+	mic.dispatchEvent(new Event('unmute'))
+	context.currentTime = 3
+	levels(2.9)
+	vi.advanceTimersByTime(500)
+	expect(show).toHaveBeenLastCalledWith('waiting')
+	lifetime.abort()
+	expect(show).toHaveBeenLastCalledWith(undefined)
+	expect(vi.getTimerCount()).toBe(0)
+})
 
 it('preloads a meter without a media source and invalidates old speech after mute or suspension', async () => {
 	const { context, lifetime, mic, connect, source, node, port, ready } = fakeMeter()

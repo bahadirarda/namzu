@@ -54,6 +54,11 @@ it('waits for a snapshot and replaces dictation with Stop while a task owns the 
 	expect(active).toMatch(/<textarea[^>]*data-over-status="true"/)
 	expect(active).not.toMatch(/<textarea[^>]*(?:disabled|hidden|placeholder)/)
 	expect(render({ running: true, step: '  ' })).toContain('>Working…</span>')
+	for (const step of ['Preparing…', 'Starting the computer helper']) {
+		const view = render({ running: true, step })
+		expect(view).toContain('>Working…</span>')
+		expect(view).toContain(`title="${step}"`)
+	}
 })
 
 it.each([28, 38, 56])('renders split notch controls at a %spx safe-area height', (height) => {
@@ -171,6 +176,31 @@ it('shows natural reply text without formatting, navigation, markup, or reply co
 	const long = 'A full sentence. '.repeat(40).trim()
 	expect(render({ running: false, result: long })).toContain(long)
 	expect(render({ running: false, error: 'Task stopped.' })).toContain('role="alert">Task stopped.')
+})
+
+it('renews the reply timer for a new delivery of the same words, never for a status update', () => {
+	// React keys are consumed by reconciliation and do not appear in static HTML.
+	function noteKey(state: ControlBarState) {
+		let key: string | null | undefined
+		function visit(node: ReactNode) {
+			if (Array.isArray(node)) return node.forEach(visit)
+			if (!isValidElement<{ label?: string; children?: ReactNode }>(node)) return
+			if (node.props.label === 'Task result') key = node.key
+			else visit(node.props.children)
+		}
+		function Capture() {
+			visit(ControlBarView({ state, api: bridge() }))
+			return null
+		}
+		renderToStaticMarkup(createElement(Capture))
+		return key
+	}
+	const delivery = { running: false, result: 'TextEdit', replyId: 'first' }
+	const first = noteKey(delivery)
+	expect(first).toBe('first')
+	expect(noteKey({ ...delivery, docked: true })).toBe(first)
+	expect(noteKey({ ...delivery, replyId: 'next' })).toBe('next')
+	expect(noteKey({ running: false, result: delivery.result })).toBe(delivery.result)
 })
 
 it('does not replace a new approval with a late snapshot or apply a snapshot after teardown', async () => {
@@ -437,7 +467,8 @@ describe('typed screen questions', () => {
 		const { html, buttons } = typed(state, api, true)
 		expect(session.ask).toHaveBeenCalledExactlyOnceWith('What is on screen?')
 		expect(html).toContain('Sharing your entire display and microphone with ChatGPT')
-		expect(html).toContain('Reading screen…')
+		expect(html).toContain('Working…')
+		expect(html).not.toContain('Reading screen…')
 		expect(html).toMatch(/<textarea[^>]*disabled[^>]*>What is on screen\?<\/textarea>/)
 		expect(html).not.toMatch(/Stop task|Send request|Ask about screen|Queue a task/)
 		buttons.get('Cancel question and stop sharing')?.()
@@ -467,7 +498,9 @@ describe('typed screen questions', () => {
 				cancel: vi.fn(),
 			})
 			const html = render(state, screenApi())
-			expect(html).toContain(phase === 'starting' ? 'Starting screen share' : 'Reading screen')
+			expect(html).toContain('Working…')
+			expect(html).not.toMatch(/Reading screen|Starting screen share/)
+			expect(html).toContain('class="control-screen-sharing"')
 			expect(html).toContain('aria-label="Cancel screen question"')
 			expect(html).toContain('with ChatGPT')
 			expect(html).not.toMatch(/microphone|control-mic|Send request|Stop task/i)

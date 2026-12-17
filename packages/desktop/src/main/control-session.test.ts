@@ -134,6 +134,30 @@ describe('releasing a live follow-up', () => {
 })
 
 describe('floating computer task', () => {
+	it.each(['stopped_by_engine', undefined])(
+		'keeps the terminal failure while the operator releases the turn (%s)',
+		async (reason) => {
+			const { task, host } = fixture()
+			await task.send('Inspect')
+			task.observe({
+				...done,
+				update: { kind: 'turn_ended', stopReason: 'error', reason },
+			})
+			const error = 'The task could not finish.'
+			expect(task.state.error).toBe(error)
+			task.observe({ ...idle, running: true, error: 'The host stopped the turn.' })
+			expect(task.state.error).toBe(error)
+			task.observe({ kind: 'permission-cleared', sessionId: 'own' })
+			task.observe(idle)
+			expect(task.state).toMatchObject({ running: false, error })
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith('failed')
+			await task.send('Another request')
+			expect(task.state).toEqual({ running: true })
+			task.observe(done)
+			expect(task.state).toEqual({ running: false, result: '3973' })
+		},
+	)
+
 	it('keeps the check-control advice if the engine stops before the first cursor update', async () => {
 		const { task, host } = fixture()
 		const interrupted = {
@@ -148,6 +172,7 @@ describe('floating computer task', () => {
 			current: () => true,
 		})
 		task.observe(interrupted)
+		task.observe({ ...idle, running: true, error: 'Try sending it again.' })
 		task.observe({ ...idle, error: 'Try sending it again.' })
 		expect(task.state).toMatchObject({
 			running: false,

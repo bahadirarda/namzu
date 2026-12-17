@@ -7,6 +7,8 @@ import { recentScreenCapture } from '../shared/screen-capture-time.js'
 import { ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
+type PlanVoiceFailure = 'no-transcript' | 'microphone-muted'
+
 interface PlanVoiceOptions {
 	/** The display the person selected. The peer owns its tracks, even before it starts. */
 	screen?: MediaStream
@@ -17,7 +19,7 @@ interface PlanVoiceOptions {
 	microphone?(track: MediaStreamTrack): void
 	/** Invalidate pending positions on the host. Never grants access to an action. */
 	pictureGap?(sessionId: string): void
-	failed(reason?: 'no-transcript'): void
+	failed(reason?: PlanVoiceFailure): void
 }
 
 const OPEN_TIMEOUT_MS = 30_000
@@ -27,6 +29,7 @@ const PICTURE_CHECK_MS = 250
 const MAX_PICTURE_CHECK_AGE_MS = 2 * PICTURE_CHECK_MS
 const TRANSCRIPT_TIMEOUT_MS = 15_000
 const SCREEN_DISCONNECT_GRACE_MS = 2_000
+const MICROPHONE_MUTE_GRACE_MS = 3_000
 const LATE_VAD_GRACE_MS = 1000
 const MAX_EVENT_BYTES = 1024 * 1024
 const MAX_COMMANDS = 1024
@@ -160,6 +163,7 @@ export class PlanVoicePeer {
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
 	private screenDisconnectTimer?: ReturnType<typeof setTimeout>
+	private stopMicrophoneWatch?: () => void
 	/** A missing id on a partial stays pending across ambiguous cancellations. */
 	private screenCommandPending: string | boolean = false
 	private ignoreVadUntil = 0
@@ -187,7 +191,8 @@ export class PlanVoicePeer {
 		try {
 			const videoTrack = await Promise.race([this.connect(), interrupted])
 			if (this.closed) throw new DOMException('Voice input stopped.', 'AbortError')
-			if (videoTrack) this.requireScreenReady(videoTrack, this.capture?.getAudioTracks()[0])
+			const mic = videoTrack && this.capture?.getAudioTracks()[0]
+			if (videoTrack) this.requireScreenReady(videoTrack, mic)
 			this.ready = true
 			if (videoTrack) {
 				videoTrack.onmute = () => {
@@ -195,10 +200,8 @@ export class PlanVoicePeer {
 					this.detail?.interrupt()
 				}
 				this.detail?.start()
-				if (this.picture) {
-					this.picture.mic.onmute = () => this.suspendPicture()
-					this.schedulePictureCheck(this.picture)
-				}
+				if (mic) this.watchScreenMicrophone(mic)
+				if (this.picture) this.schedulePictureCheck(this.picture)
 			}
 		} catch (error) {
 			this.close()
@@ -206,6 +209,33 @@ export class PlanVoicePeer {
 		} finally {
 			this.interrupt = undefined
 			clearTimeout(timer)
+		}
+	}
+
+	/** Device switches can briefly mute a live track. A persistent capture outage
+	 * must end sharing even if the screen has no reliable pointer dimensions. */
+	private watchScreenMicrophone(mic: MediaStreamTrack) {
+		let deadline: ReturnType<typeof setTimeout> | undefined
+		const clear = () => {
+			clearTimeout(deadline)
+			deadline = undefined
+		}
+		mic.onmute = () => {
+			if (this.closed) return
+			this.suspendPicture()
+			if (this.closed || !mic.muted) return
+			deadline ??= setTimeout(() => {
+				deadline = undefined
+				if (!this.closed && mic.muted)
+					this.stop(new Error('The microphone remained muted.'), 'microphone-muted')
+			}, MICROPHONE_MUTE_GRACE_MS)
+		}
+		mic.onunmute = () => {
+			if (!mic.muted) clear()
+		}
+		this.stopMicrophoneWatch = () => {
+			clear()
+			mic.onmute = mic.onunmute = null
 		}
 	}
 
@@ -929,9 +959,11 @@ export class PlanVoicePeer {
 		this.stop()
 	}
 
-	private stop(error?: Error, reason?: 'no-transcript'): void {
+	private stop(error?: Error, reason?: PlanVoiceFailure): void {
 		if (this.closed) return
 		this.closed = true
+		this.stopMicrophoneWatch?.()
+		this.stopMicrophoneWatch = undefined
 		this.clickReceipts = undefined
 		this.discardPicture(true)
 		this.detail?.close()

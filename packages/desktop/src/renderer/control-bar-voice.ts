@@ -3,7 +3,11 @@ import {
 	type ControlBarVoiceApi,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
-import { prepareMicrophoneObserver } from './control-bar-turns.js'
+import {
+	type ScreenVoiceActivity,
+	ScreenVoiceFeedback,
+	prepareMicrophoneObserver,
+} from './control-bar-turns.js'
 import { REQUEST_LIMIT } from './control-task-queue.js'
 import { PlanVoicePeer } from './plan-voice-peer.js'
 import {
@@ -19,6 +23,9 @@ interface VoiceCallbacks {
 	continuous?: boolean
 	screenShareAvailable?: boolean
 	fullAccess?: boolean
+	feedbackBlocked?: boolean
+	feedbackResult?: string
+	onActivity?(activity?: ScreenVoiceActivity): void
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
 	onScreenShare?(active: boolean): void
@@ -33,6 +40,7 @@ interface CaptureRun {
 	capture?: VoiceCapture
 	peer?: PlanVoicePeer
 	screenEvents?: AbortController
+	feedback?: ScreenVoiceFeedback
 	hostStarted: boolean
 	pending: Set<Promise<void>>
 	listening: boolean
@@ -89,6 +97,31 @@ export function constrainScreenCapture(screen: MediaStream): Promise<void> | und
 }
 
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
+
+/** Only for clearing a local status. The host still validates all events. */
+function settlesFeedback(event: unknown) {
+	if (!event || typeof event !== 'object' || !('type' in event)) return false
+	if (
+		event.type === 'computer.input.nack' ||
+		event.type === 'computer.command.cancelled' ||
+		event.type === 'computer.safety.started'
+	)
+		return true
+	return (
+		event.type === 'computer.commands' &&
+		'updates' in event &&
+		Array.isArray(event.updates) &&
+		event.updates.length <= 64 &&
+		event.updates.some(
+			(update) =>
+				update?.op === 'cancelled' ||
+				(update?.op === 'ready' &&
+					(update.command?.type === 'computer.text' || update.command?.type === 'computer.label') &&
+					typeof update.command.text === 'string' &&
+					!!update.command.text.trim()),
+		)
+	)
+}
 
 export function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
@@ -154,10 +187,15 @@ export class ControlBarVoiceController {
 		if (this.current?.shareScreen) this.cancel()
 	}
 
+	resetFeedback() {
+		this.current?.feedback?.reset()
+	}
+
 	cancel = (): void => {
 		const run = this.current
 		if (!run) return
 		this.current = undefined
+		run.feedback?.reset()
 		run.screenEvents?.abort()
 		for (const track of run.selecting?.getTracks() ?? []) track.stop()
 		run.selecting = undefined
@@ -200,6 +238,7 @@ export class ControlBarVoiceController {
 		)
 			return false
 		run.asking = true
+		run.feedback?.reset()
 		let accepted = false
 		let unsubscribe: (() => void) | undefined
 		let finish!: (displayed: boolean) => void
@@ -316,18 +355,30 @@ export class ControlBarVoiceController {
 				}
 				// Audio dictation and screen events use separate host handlers.
 				let microphoneTurn: (() => number | undefined) | undefined
-				if (screen) run.screenEvents = new AbortController()
-				const observe =
-					run.screenEvents && this.callbacks.fullAccess
-						? prepareMicrophoneObserver(run.screenEvents.signal)
-						: undefined
+				const allowTurns = this.callbacks.fullAccess === true
+				if (screen) {
+					run.screenEvents = new AbortController()
+					run.feedback = new ScreenVoiceFeedback(
+						() =>
+							this.current === run &&
+							run.listening &&
+							!run.asking &&
+							!this.callbacks.feedbackBlocked,
+						(activity) => this.callbacks.onActivity?.(activity),
+					)
+				}
+				const observe = run.screenEvents
+					? prepareMicrophoneObserver(run.screenEvents.signal, run.feedback)
+					: undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
 					pictureGap: (id) => {
 						if (this.current === run && run.shareScreen) this.api.screenPictureGap?.(id)
 					},
 					microphone: (track) => {
-						if (this.current === run && this.callbacks.fullAccess) microphoneTurn = observe?.(track)
+						if (this.current !== run) return
+						const recent = observe?.(track)
+						if (allowTurns && this.callbacks.fullAccess) microphoneTurn = recent
 					},
 					signal: (offer) => {
 						run.hostStarted = true
@@ -335,7 +386,8 @@ export class ControlBarVoiceController {
 					},
 					event: (event) => {
 						if (!run.shareScreen || this.current !== run) return
-						const turn = run.listening ? microphoneTurn?.() : undefined
+						const turn = run.listening && this.callbacks.fullAccess ? microphoneTurn?.() : undefined
+						if (settlesFeedback(event)) run.feedback?.reset()
 						// Keep the command stream synchronous. Only the current sender
 						// can supply its dimensions, never the incoming message.
 						const size =
@@ -356,7 +408,9 @@ export class ControlBarVoiceController {
 							run,
 							reason === 'no-transcript'
 								? 'No transcript arrived. Try again or choose On this device.'
-								: 'The voice connection was interrupted. Try again or choose On this device.',
+								: reason === 'microphone-muted'
+									? 'The microphone stayed muted. Check your input device and start listening again.'
+									: 'The voice connection was interrupted. Try again or choose On this device.',
 						),
 				})
 				run.selecting = undefined
@@ -465,6 +519,10 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 				get fullAccess() {
 					return latest.current.fullAccess
 				},
+				get feedbackBlocked() {
+					return latest.current.feedbackBlocked
+				},
+				onActivity: (activity) => latest.current.onActivity?.(activity),
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),
@@ -474,6 +532,9 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 		[api],
 	)
 	useEffect(() => voice.connect(), [voice])
+	useEffect(() => {
+		if (callbacks.feedbackBlocked || callbacks.feedbackResult) voice.resetFeedback()
+	}, [voice, callbacks.feedbackBlocked, callbacks.feedbackResult])
 	useEffect(() => {
 		if (!callbacks.continuous) voice.disableContinuous()
 	}, [voice, callbacks.continuous])

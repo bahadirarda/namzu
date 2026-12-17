@@ -42,6 +42,13 @@ describe('compact computer capability instructions', () => {
 		expect(prompt).toContain('scroll0,+3 s1 300,200')
 		expect(prompt).not.toMatch(/controls W|accessibility snapshot|drag \[button\]|middle/u)
 	})
+	it('keeps the leading space in a verified append and stops at the draft', () => {
+		const prompt = computerCommandInstructions('@local', profile)
+		expect(prompt).toContain('@local more key s1 cmd+right\n@local text s1  Hello\n.')
+		expect(prompt).toContain('a second space inserts one leading space')
+		expect(prompt).toContain('Always stop after a click or focus')
+		expect(prompt).toContain('Stop without submitting')
+	})
 	it('removes unavailable shorthand including examples and legacy button suffixes', () => {
 		const prompt = computerCommandInstructions('@local', {
 			...profile,
