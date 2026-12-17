@@ -1724,8 +1724,17 @@ func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect, ver
             }
             let filter = SCContentFilter(desktopIndependentWindow: w)
             let cfg = SCStreamConfiguration()
-            cfg.width = max(1, Int((rect.width * scale).rounded()))
-            cfg.height = max(1, Int((rect.height * scale).rounded()))
+            // AX uses the main display scale for global coordinates. This
+            // window may live on another display with a different pixel grid.
+            var pixelScale = scale
+            if #available(macOS 14.0, *) {
+                let native = Double(filter.pointPixelScale)
+                if native.isFinite && native > 0 { pixelScale = native }
+                cfg.ignoreShadowsSingleWindow = true
+            }
+            cfg.width = max(1, Int((rect.width * pixelScale).rounded()))
+            cfg.height = max(1, Int((rect.height * pixelScale).rounded()))
+            cfg.scalesToFit = true
             cfg.showsCursor = false
             cfg.capturesAudio = false
             if let pid = verifiedPid, !isVerifiedKeyboardWindow(windowId, pid) {

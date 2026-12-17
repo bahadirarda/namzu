@@ -33,7 +33,9 @@ const OUTLINE_PER_PARENT = 20
 const OUTLINE_PAGE = 60
 /** The most nodes one read asks the helper for. */
 const READ_MAX_NODES = 3_000
-const READ_MAX_DEPTH = 24
+// Native and Chromium chat composers can sit 33 levels deep in small trees.
+// Keep the total node limit and read deadline independent of depth.
+const READ_MAX_DEPTH = 40
 const READ_TIMEOUT_MS = 8_000
 /** Refs the model holds; the oldest are forgotten past this. */
 const MAX_REFS = 6_000
@@ -163,8 +165,14 @@ function pressableAt(nodes: readonly MacNode[], x: number, y: number): MacNode |
 	return undefined
 }
 
+/** macOS usually exposes a secure field as AXTextField with an AXSubrole. */
+function secureField(node: MacNode): boolean {
+	return node.role === 'AXSecureTextField' || node.className === 'AXSecureTextField'
+}
+
 function statesOf(node: MacNode, live: boolean): string[] {
 	const states: string[] = []
+	if (secureField(node)) states.push('secure')
 	if (!node.enabled) states.push('disabled')
 	if (node.focused) states.push('focused')
 	if (node.selected) states.push('selected')
@@ -179,7 +187,7 @@ function actionsOf(node: MacNode): UiElementAction[] {
 	const out: UiElementAction[] = []
 	for (const a of node.actions) {
 		if (a === 'invoke') out.push('invoke')
-		else if (a === 'value') out.push('set_value')
+		else if (a === 'value' && !secureField(node)) out.push('set_value')
 		else if (a === 'toggle') out.push('toggle')
 		else if (a === 'selectionItem') out.push('select')
 		else if (a === 'expandCollapse') out.push('expand', 'collapse')
@@ -727,6 +735,13 @@ export class MacAxSurface {
 		}
 		root = this.bindRefs(window.id, root, built.nodes)
 		this.apps.set(window.id, tree.app || window.app)
+		// The helper reports selection separately from the tree. If the field's
+		// focus flag was absent, don't expose a selection from a possible secret.
+		const secureSelection =
+			tree.selectedText &&
+			tree.nodes.some(secureField) &&
+			(tree.nodes.some((node) => node.focused && secureField(node)) ||
+				!tree.nodes.some((node) => node.focused && TEXT_INPUT_ROLES.has(node.role)))
 		return {
 			windowId: window.id,
 			...(window.title ? { title: tree.title || window.title } : {}),
@@ -737,7 +752,7 @@ export class MacAxSurface {
 			total: tree.total,
 			...(rootEntry ? { region: true } : {}),
 			...(next !== undefined ? { next } : {}),
-			...(tree.selectedText ? { selectedText: tree.selectedText } : {}),
+			...(tree.selectedText && !secureSelection ? { selectedText: tree.selectedText } : {}),
 		}
 	}
 
@@ -751,10 +766,12 @@ export class MacAxSurface {
 		}
 		const nodes = new Map<UiElement, MacNode>()
 		const make = (node: MacNode): UiElement[] => {
-			const kids = (byIndex.get(node.index) ?? []).flatMap(make)
-			const hidden = kids.length === 0 && (node.childCount ?? 0) > 0 ? (node.childCount ?? 0) : 0
+			const secure = secureField(node)
+			// Some controls repeat the value as a static text child.
+			const kids = secure ? [] : (byIndex.get(node.index) ?? []).flatMap(make)
+			const hidden = !secure && kids.length === 0 ? (node.childCount ?? 0) : 0
 			const actions = actionsOf(node)
-			const name = node.name ?? ''
+			const name = secure && node.name === node.value ? '' : (node.name ?? '')
 			if (
 				TRANSPARENT_ROLES.has(node.role) &&
 				name === '' &&
@@ -774,7 +791,7 @@ export class MacAxSurface {
 				ref: '',
 				role: node.role,
 				name,
-				...(node.value !== undefined ? { value: node.value } : {}),
+				...(!secure && node.value !== undefined ? { value: node.value } : {}),
 				...(node.automationId ? { automationId: node.automationId } : {}),
 				...(bounds ? { bounds } : {}),
 				...(states.length > 0 ? { states } : {}),
@@ -858,6 +875,8 @@ export class MacAxSurface {
 		}
 		if (action === 'set_value' && value === undefined)
 			return failure('STALE_REF', 'set_value needs a value')
+		if (action === 'set_value' && secureField(entry.node))
+			return failure('STALE_REF', 'The person must enter a secure field themselves.')
 		const held = await this.options.quiet?.(
 			entry.windowId,
 			this.apps.get(entry.windowId) ?? 'that window',
@@ -869,6 +888,33 @@ export class MacAxSurface {
 		let issued = false
 		try {
 			const signal = currentCallSignal()
+			if (action === 'set_value' && TEXT_INPUT_ROLES.has(entry.node.role)) {
+				// Subrole isn't in the fingerprint. A field can become secure while
+				// retaining its ref, including across a snapshot with a different filter.
+				const { fingerprint } = entry.node
+				const fresh = await this.host.readTree(
+					{
+						windowId: entry.windowId,
+						root: fingerprint,
+						maxNodes: 1,
+						maxDepth: 1,
+						allowChromium: true,
+					},
+					signal,
+				)
+				const matches = fresh.nodes.filter((n) => n.fingerprint.runtimeId === fingerprint.runtimeId)
+				const field = matches[0]
+				if (
+					!fingerprint.runtimeId ||
+					matches.length !== 1 ||
+					!field ||
+					field.role !== entry.node.role ||
+					field.fingerprint.processStart !== fingerprint.processStart ||
+					secureField(field) ||
+					this.refs.get(ref) !== entry
+				)
+					return failure('STALE_REF', 'The field changed or is secure. Nothing was entered.')
+			}
 			if (
 				this.options.verifyPointerOwner &&
 				['invoke', 'toggle', 'select', 'expand', 'collapse'].includes(action)
@@ -940,7 +986,7 @@ export class MacAxSurface {
 					detail: result.detail ?? 'the control did not accept that action',
 				}
 			const readBack =
-				result.expected !== undefined || result.after !== undefined
+				!secureField(entry.node) && (result.expected !== undefined || result.after !== undefined)
 					? {
 							...(result.expected !== undefined ? { expected: result.expected } : {}),
 							...(result.after !== undefined ? { observed: result.after } : {}),

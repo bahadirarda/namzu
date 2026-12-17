@@ -421,6 +421,22 @@ describe('the adapter views of a tree', () => {
 		})
 	})
 
+	it('can reach a deeply nested composer within the existing node budget', async () => {
+		const nodes = [
+			node(0, -1, 'AXWindow', 'Chat'),
+			...Array.from({ length: 32 }, (_, i) => node(i + 1, i, 'AXGroup', '')),
+			node(33, 32, 'AXTextArea', 'Message', { value: '', actions: ['value'] }),
+		]
+		const { surface } = setup({
+			snapshot: ({ maxDepth, maxNodes }) => {
+				expect(maxNodes).toBe(3000)
+				return simpleTree({ nodes: nodes.slice(0, Number(maxDepth) + 1), total: nodes.length })
+			},
+		})
+		const snapshot = await surface.uiSnapshot('501', { query: 'Message' })
+		expect(JSON.stringify(snapshot.root)).toContain('set_value')
+	})
+
 	it('gives actionable controls refs that stay the same across snapshots', async () => {
 		const { surface } = setup({ snapshot: () => simpleTree() })
 		const a = await surface.uiSnapshot('501')
@@ -438,6 +454,133 @@ describe('the adapter views of a tree', () => {
 		expect(wrap?.actions).toEqual(['toggle'])
 		expect(a.root.ref).toBe('')
 		expect(a.app).toBe('TextEdit')
+	})
+
+	it.each([
+		['AXTextField', 'AXSecureTextField', false],
+		['AXTextField', 'AXSecureTextField', true],
+		['AXSecureTextField', '', true],
+	] as const)(
+		'redacts secure fields (%s, %s, live=%s) and keeps focus available',
+		async (role, className, live) => {
+			const value = 'private fixture value'
+			const { surface, helper } = setup(
+				{
+					snapshot: () =>
+						simpleTree({
+							selectedText: value,
+							nodes: [
+								node(0, -1, 'AXWindow', 'Untitled'),
+								node(1, 0, role, 'Code', { className, value, focused: true, actions: ['value'] }),
+								node(2, 1, 'AXStaticText', value),
+								node(3, 0, 'AXTextField', 'Alias', { value: 'Demo', actions: ['value'] }),
+							],
+						}),
+					act: () => ({ done: true, after: value }),
+				},
+				live,
+			)
+			const snap = await surface.uiSnapshot('501')
+			const [field, ordinary] = snap.root.children ?? []
+			expect(field).toMatchObject({
+				name: 'Code',
+				actions: ['focus'],
+				states: ['secure', 'focused'],
+			})
+			expect(field?.value).toBeUndefined()
+			expect(snap.selectedText).toBeUndefined()
+			expect(JSON.stringify(snap)).not.toContain(value)
+			expect(ordinary).toMatchObject({
+				name: 'Alias',
+				value: 'Demo',
+				actions: ['set_value', 'focus'],
+			})
+			const ref = field?.ref ?? ''
+			expect(ref).toMatch(/^ax/)
+			expect(await surface.uiAct(ref, 'set_value', 'dummy')).toMatchObject({
+				ok: false,
+				delivery: 'not_delivered',
+			})
+			expect(helper.asked.some((r) => r.cmd === 'act')).toBe(false)
+			const focus = await surface.uiAct(ref, 'focus')
+			expect(focus.ok).toBe(true)
+			expect(focus.readBack).toBeUndefined()
+		},
+	)
+
+	it('omits an unattributed selection alongside a secure field, including on filtered reads', async () => {
+		const { surface } = setup({
+			snapshot: () =>
+				simpleTree({
+					selectedText: 'private',
+					nodes: [
+						node(0, -1, 'AXWindow', 'Untitled'),
+						node(1, 0, 'AXTextField', 'private', {
+							className: 'AXSecureTextField',
+							value: 'private',
+						}),
+						node(2, 0, 'AXButton', 'Back', { actions: ['invoke'] }),
+					],
+				}),
+		})
+		expect(JSON.stringify(await surface.uiSnapshot('501'))).not.toContain('private')
+		expect((await surface.uiSnapshot('501', { query: 'Back' })).selectedText).toBeUndefined()
+	})
+
+	it('never writes through a public ref that became secure outside a filtered snapshot', async () => {
+		let className = ''
+		const { surface, helper } = setup({
+			snapshot: () =>
+				simpleTree({
+					nodes: [
+						node(0, -1, 'AXWindow', 'Untitled'),
+						node(1, 0, 'AXTextField', 'Code', { className, value: '', actions: ['value'] }),
+						node(2, 0, 'AXButton', 'Back', { actions: ['invoke'] }),
+					],
+				}),
+		})
+		const field = (await surface.uiSnapshot('501')).root.children?.[0]
+		expect(field?.actions).toContain('set_value')
+		className = 'AXSecureTextField'
+		await surface.uiSnapshot('501', { query: 'Back' })
+		expect(await surface.uiAct(field?.ref ?? '', 'set_value', 'dummy')).toMatchObject({
+			ok: false,
+			code: 'STALE_REF',
+			delivery: 'not_delivered',
+		})
+		expect(helper.asked.at(-1)).toMatchObject({
+			cmd: 'snapshot',
+			root: fp('1', { role: 'AXTextField' }),
+			maxNodes: 1,
+		})
+		expect(helper.asked.some((r) => r.cmd === 'act')).toBe(false)
+	})
+
+	it('still writes a normal text field after checking its current subrole', async () => {
+		const { surface, helper } = setup({
+			snapshot: (request) =>
+				request.root
+					? simpleTree({
+							nodes: [
+								node(0, -1, 'AXTextArea', '', {
+									fp: fp('2', { role: 'AXTextArea' }),
+									actions: ['value'],
+								}),
+							],
+						})
+					: simpleTree({ selectedText: 'ell' }),
+			act: () => ({ done: true, verified: true, expected: 'Demo', after: 'Demo' }),
+		})
+		const snap = await surface.uiSnapshot('501')
+		expect(snap.selectedText).toBe('ell')
+		expect(
+			await surface.uiAct(snap.root.children?.[1]?.ref ?? '', 'set_value', 'Demo'),
+		).toMatchObject({
+			ok: true,
+			delivery: 'delivered_verified',
+			readBack: { observed: 'Demo' },
+		})
+		expect(helper.asked.filter((r) => r.cmd === 'act')).toHaveLength(1)
 	})
 
 	it('filters by role without the AX prefix and by query', async () => {

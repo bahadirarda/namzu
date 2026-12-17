@@ -172,6 +172,69 @@ const click = { type: 'mouse_click', at: { x: 5, y: 5 }, button: 'left' }
 describe('foreground draft verification', () => {
 	const type = { type: 'type_text', text: 'draft' }
 	const enter = { type: 'key', keys: 'Enter' }
+	const field = (name: string): UiElement => ({
+		ref: `h:${name}`,
+		role: 'AXTextField',
+		name,
+		value: '',
+		actions: ['set_value'],
+	})
+	const set = { type: 'ui_act', action: 'set_value', ref: 'e1', value: 'Demo' }
+	const invoke = { type: 'ui_act', action: 'invoke', ref: 'e2' }
+
+	it.each([
+		[set, click],
+		[set, invoke],
+		[set, { type: 'ui_act', action: 'toggle', ref: 'e2' }],
+		[set, { type: 'key', keys: 'Cmd+Return' }],
+		[{ type: 'ui_do', action: 'set_value', target: 'Name', value: 'Demo' }, enter],
+	])('verifies the draft after %j before %j', async (write, submit) => {
+		const { host, fixture } = makeHost({
+			tree: [field('Name'), button('Send')],
+			actResult: () => ({ ok: true, delivery: 'delivered_verified' }),
+		})
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			settleMs: 0,
+			advisor: { acts: true, pick: async () => undefined },
+		})
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
+		const result = await run(tool, { type: 'batch', actions: [write, submit, enter] })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('Verify the draft and target')
+		expect(result.data).toMatchObject({
+			steps: [
+				{ status: 'done', delivery: 'delivered_verified' },
+				{ status: 'failed' },
+				{ status: 'not run' },
+			],
+		})
+		expect(fixture.sent).toEqual(['act:h:Name'])
+	})
+
+	it('allows two field writes and a separately reviewed action', async () => {
+		const { host, fixture } = makeHost({ tree: [field('Name'), field('Alias'), button('Next')] })
+		const tool = createComputerUseTool(host, { requireFocusedWindow: true, settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
+		const result = await run(tool, {
+			type: 'batch',
+			actions: [set, { ...set, ref: 'e2', value: 'Example' }],
+		})
+		expect(result.success).toBe(true)
+		expect(fixture.sent).toEqual(['act:h:Name', 'act:h:Alias'])
+		expect((await run(tool, { ...invoke, ref: 'e3' })).success).toBe(true)
+		expect(fixture.sent).toEqual(['act:h:Name', 'act:h:Alias', 'act:h:Next'])
+	})
+
+	it('keeps non-foreground field batches unchanged', async () => {
+		const { host, fixture } = makeHost({ tree: [field('Name'), button('Next')] })
+		const tool = createComputerUseTool(host, { settleMs: 0 })
+		await run(tool, { type: 'ui_snapshot', window_id: BASE.id })
+		expect((await run(tool, { type: 'batch', actions: [set, invoke] })).success).toBe(true)
+		expect(fixture.sent).toEqual(['act:h:Name', 'act:h:Next'])
+	})
+
 	it.each([
 		enter,
 		{ type: 'key', keys: 'RETURN' },

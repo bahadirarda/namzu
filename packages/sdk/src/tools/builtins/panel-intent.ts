@@ -1,27 +1,100 @@
-/** A new utterance never inherits device access from the previous one. This only limits
- * which tools can be offered. An eligible request still goes through normal permissions.
- * Ambiguous speech goes to the conversational model, which can ask for clarification. */
-export function panelTools(text: string): readonly string[] {
-	const words = text
+function requestWords(text: string): string {
+	return text
 		.normalize('NFC')
 		.replaceAll('İ', 'i')
 		.toLowerCase()
 		.replace(/[^\p{L}\p{N}]+/gu, ' ')
 		.trim()
-	// A constraint on submitting a draft does not negate the request to type it.
-	const bounded = words.replace(
-		/\b(?:do not|don t|dont|without|never) (?:send(?:ing)?|submit(?:ting)?|press(?:ing)? enter|hit(?:ting)? enter)\b|\b(?:gönderme|göndermeden|enter a basma)\b/gu,
-		' ',
-	)
-	const padded = ` ${bounded} `
+}
+
+const focusApp =
+	/^(?:terminal|iterm2?|textedit|finder|notes|notlar|safari|calculator|hesap makinesi)(?: window| penceresini| ?n?[ıiuü])?$/u
+
+// Keep known nouns in destination position. A quoted action is always data.
+function quotedWords(quote: string, at: number, source: string): string {
 	if (
-		!words ||
-		/ (?:nasıl|neden|niye|demedim|istemedim|istemiyorum|istemedik|demiyorum|yazma|yazmayın|yazmayalım|yazmanı istemiyorum|dedim|demek|uygulama mı|konuşalım|sadece sohbet|sohbet edelim|bakma|sakın|sormadım|dokunma|kullanma|tıklama|açma|yapma|kapatma|çalışma|sanma|örnek|varsay|how|why|don t|dont|not|never|without|just chat|cant|can t|example|mean|explain) /u.test(
-			padded,
+		/(?:^|\s)(?:focus|switch to|bring|into|in|to|for)\s+(?:the\s+)?$/iu.test(source.slice(0, at))
+	) {
+		const name = requestWords(quote)
+		if (
+			focusApp.test(name) ||
+			/^(?:text field|text box|textbox|message box|chat box|input|editor|document)$/u.test(name)
+		)
+			return ` ${name} `
+	}
+	return ' literal '
+}
+
+// Check for an explicit destination and a separate entry instruction. A quoted
+// value may name a person or contain an entire instruction in another language.
+function scopedEntry(words: string): boolean {
+	const request = words.replace(/^(?:please|(?:can|could|would) you(?: please)?) /u, '')
+	if (
+		/^write literal (?:in|into|to) /u.test(request) &&
+		/ (?:textedit|document|editor|text box|input|fields?)(?: |$)/u.test(request)
+	)
+		return true
+	const destination =
+		/^(?:type|enter|insert|paste) .+ (?:in|into|for) (.+)$/u.exec(request)?.[1] ??
+		/^fill (.+?) (?:literal(?: |$)|(?:with|using) .)/u.exec(request)?.[1]
+	if (destination && /(?:^| )(?:fields?|inputs?|text box|form)(?: |$)/u.test(destination))
+		return true
+	return (
+		/(?:^| )(?:alanına|alanını|alanları|alanlarına|alanlarını|kutusuna|formu|formunu) /u.test(
+			words,
+		) && / (?:yaz|gir|yapıştır|doldur|doldurur musun|doldurabilir misin)(?: |$)/u.test(words)
+	)
+}
+
+const noSubmission =
+	/\b(?:do not|don t|dont|without|never) (?:send(?:ing)?|submit(?:ting)?|press(?:ing)? enter|hit(?:ting)? enter)\b|\b(?:gönderme|göndermeden|enter a basma)\b/gu
+
+/** A new utterance never inherits device access from the previous one. This only limits
+ * which tools can be offered. An eligible request still goes through normal permissions.
+ * Ambiguous speech goes to the conversational model, which can ask for clarification. */
+export function panelTools(text: string): readonly string[] {
+	// Only unquoted words can issue commands. Apostrophes in contractions and
+	// Turkish suffixes do not open a quote. The actual prompt stays unchanged.
+	const words = requestWords(
+		text
+			.replace(
+				/"(?:\\.|[^"\\])*"|“[^”]*”|«[^»]*»|`[^`]*`|(?<![\p{L}\p{N}])(?:'.*?'|‘.*?’)(?![\p{L}\p{N}])/gsu,
+				quotedWords,
+			)
+			.replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/giu, ' literal '),
+	)
+	if (
+		/^(?:do not|don t|dont|never|without|sakın|what if|if|suppose|imagine|pretend|eğer|diyelim ki) /u.test(
+			words,
+		) ||
+		/(?:^| )(?:desem|deseydim|dersem|translate|translation|tercüme|çevir|çevirir|çevirebilir)(?: |$)/u.test(
+			words,
 		)
 	)
 		return []
-	if (/ (?:çiz|çizer|çizebilir|işaretle|draw|annotate|highlight) /u.test(padded)) return []
+	// A trailing prohibition can list more actions ("do not submit or click").
+	// It cannot supply an otherwise missing command or destination.
+	const command = words.split(/ (?:do not|don t|dont|without|never) /u, 1)[0] ?? ''
+	const entry = scopedEntry(command)
+	// Only an independent entry request can make these negative constraints
+	// harmless. Never use their verbs to authorize a click or a key press.
+	const guarded = entry
+		? words.replace(
+				/\b(?:do not|don t|dont|without|never) (?:press(?:ing)? return|hit(?:ting)? return|click(?:ing)?|switch(?:ing)? windows)\b|\b(?:sakın )?(?:tıklama|gönderme|(?:enter|return) (?:a |tuşuna )?basma)\b/gu,
+				' ',
+			)
+		: requestWords(text)
+	const veto = ` ${guarded.replace(noSubmission, ' ')} `
+	if (
+		!words ||
+		/ (?:nasıl|neden|niye|demedim|istemedim|istemiyorum|istemedik|demiyorum|yazma|yazmayın|yazmayalım|yazmanı istemiyorum|dedim|demek|uygulama mı|konuşalım|sadece sohbet|sohbet edelim|bakma|sakın|sormadım|dokunma|kullanma|tıklama|açma|yapma|kapatma|çalışma|sanma|örnek|varsay|how|why|don t|dont|not|never|without|just chat|cant|can t|example|mean|explain) /u.test(
+			veto,
+		)
+	)
+		return []
+	if (/ (?:çiz|çizer|çizebilir|işaretle|draw|annotate|highlight) /u.test(veto)) return []
+	if (entry) return ['computer_use', 'computer_task']
+	const padded = ` ${command.replace(noSubmission, ' ')} `
 	const appLaunch = /^(?:please )?open /u.test(words) || / aç(?: lütfen)?$/u.test(words)
 	if (
 		appLaunch &&
@@ -40,9 +113,9 @@ export function panelTools(text: string): readonly string[] {
 			padded,
 		)
 	const typing =
-		/ (?:yaz|yazar mısın|yazabilir misin|ekle|ekler misin|ekleyebilir misin|tuşla|tuşlar mısın|yapıştır|type|enter|insert|append|paste) /u.test(
+		/ (?:yaz|yazar mısın|yazabilir misin|ekle|ekler misin|ekleyebilir misin|tuşla|tuşlar mısın|yapıştır|type|insert|append|paste) /u.test(
 			padded,
-		)
+		) || /^(?:please )?enter .+ (?:in|into|here|there)(?: |$)/u.test(command)
 	const pointer = / (?:fare\p{L}*|imleç\p{L}*|imlec\p{L}*|mouse|pointer|cursor) /u.test(padded)
 	// Require a complete focus request and a window or recognizable app name.
 	const focusRequest = words
@@ -56,10 +129,7 @@ export function panelTools(text: string): readonly string[] {
 		/^textedit (?:te |de )?[\p{L}\p{N} ]{1,160} belgesini (?:öne getir|ön plana getir)$/u.test(
 			focusRequest,
 		) ||
-		(focusTarget &&
-			/^(?:terminal|iterm2?|textedit|finder|notes|notlar|safari|calculator|hesap makinesi)(?: window| penceresini| ?n?[ıiuü])?$/u.test(
-				focusTarget,
-			)) ||
+		(focusTarget && focusApp.test(focusTarget)) ||
 		(typing && (editor || target)) ||
 		(pointer && / (?:götür|taşı|hareket ettir|oynat|move|hover) /u.test(padded))
 	)

@@ -5,6 +5,27 @@ const result = (kind: string, text: string) => JSON.stringify({ kind, text })
 
 describe('voice intent suggestions', () => {
 	it.each([
+		'Write “Merhaba, nasılsın?” in the TextEdit document, but do not send it.',
+		'Type "deniz832@example.invalid" in the Email text field. Do not submit.',
+		'Type “d.test+832@example.invalid” in the Email field without submitting.',
+	])('keeps the literal and draft constraint in %s', (text) => {
+		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
+	})
+	it.each([
+		'Open "deniz832@example.invalid" in the address field.',
+		'Type "https://example.invalid" in the Email text field.',
+		'Type "me@site.invalid/path" in the Email text field.',
+		'Type "me@site.invalid" in the Email text field. Open other.invalid.',
+		'Type "me@site.invalid" in the address bar.',
+	])('rejects navigation and links in %s', (text) => {
+		expect(parseVoiceIntent(result('task', text))).toBeUndefined()
+	})
+	it('does not exempt addresses in replies', () => {
+		const text = 'Type "me@site.invalid" in the Email text field.'
+		expect(parseVoiceIntent(result('reply', text))).toBeUndefined()
+		expect(parseVoiceIntent(result('clarify', text))).toBeUndefined()
+	})
+	it.each([
 		'Read the code from the screen.',
 		'Use the inspect tool to examine the small on-screen text, then read the code in the center aloud.',
 		'Describe the window.',

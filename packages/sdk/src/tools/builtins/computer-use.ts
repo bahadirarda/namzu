@@ -1160,7 +1160,7 @@ function buildDescription(
 	if (available.includes('batch'))
 		lines.push(
 			requireFocusedWindow
-				? `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order and stops at the first failure. Batch predictable controls or keys in a verified window. End the batch after mouse_click to check focus before typing. After type_text, verify the draft before a click, invoke or Enter/Return chord in a separate call. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`
+				? `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order and stops at the first failure. Batch predictable controls or keys in a verified window. End the batch after mouse_click to check focus before typing. After type_text or set_value, verify the draft before a click, invoke or Enter/Return chord in a separate call. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`
 				: `batch: {"type":"batch","actions":[...]} runs up to ${settings.maxBatchActions} actions in order, stops at the first one that fails (a ref that cannot be found or is ambiguous included, so nothing after it runs), and ends with what changed in the window's controls when you have read that window, or else one screenshot. The tool settles after each action, so a batch needs no wait between steps. Every call costs a model round trip of several seconds, so put the steps you can already predict into one batch (click a field, type, press ENTER) rather than one call each — but end the batch at any step that should bring up a new window, and look before typing into it. A batch cannot contain screenshot${available.includes('ui_snapshot') ? ', zoom or ui_snapshot' : ' or zoom'}.`,
 		)
 	if (
@@ -4177,7 +4177,11 @@ export function createComputerUseTool(
 		if (!options.requireFocusedWindow) return -1
 		let typed = false
 		for (const [index, item] of items.entries()) {
-			if (item.type === 'type_text') typed = true
+			if (
+				item.type === 'type_text' ||
+				((item.type === 'ui_act' || item.type === 'ui_do') && item.action === 'set_value')
+			)
+				typed = true
 			if (!typed) continue
 			if (item.type === 'mouse_click') return index
 			if (item.type === 'key' && keyParts(item.keys).some((key) => /^(?:enter|return)$/i.test(key)))

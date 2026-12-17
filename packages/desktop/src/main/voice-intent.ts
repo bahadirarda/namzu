@@ -131,6 +131,17 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	return { ...intent, at: { x, y } }
 }
 
+// A quoted address being entered in a field is data. Keep the URL check for
+// navigation, replies, links inside the quotes and all text outside the value.
+function linkCheckText(kind: unknown, text: string): string {
+	if (kind !== 'task' || !/^(?:type|enter|fill)\b/iu.test(text) || !/\bfields?\b/iu.test(text))
+		return text
+	return text.replace(
+		/(?:^|\s)["“][a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@(?:[a-z0-9-]+\.)+[a-z]{2,}["”](?=\s|[.,;]|$)/giu,
+		' ',
+	)
+}
+
 /** Validate syntax and device scope before passing an intent to the host. */
 export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 	if (typeof raw !== 'string' || raw.length > 4096) return
@@ -157,7 +168,7 @@ export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 		(kind !== 'task' && text.length >= 140) ||
 		/[\p{Cc}\p{Cf}\p{Extended_Pictographic}]/u.test(text) ||
 		/(?:https?:\/\/|www\.|\b[a-z][a-z0-9+.-]*:\/\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#]|\b)|\[[^\]]+\]\([^)]*\))/iu.test(
-			text,
+			linkCheckText(kind, text),
 		)
 	)
 		return

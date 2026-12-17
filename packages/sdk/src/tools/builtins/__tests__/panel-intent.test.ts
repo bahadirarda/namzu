@@ -1,5 +1,59 @@
 import { expect, it } from 'vitest'
 import { panelTools } from '../panel-intent.js'
+
+it.each([
+	'Type "deniz832" in the empty Username text field. Do not press Return, submit, click or switch windows.',
+	'Type "Ada" into the "text field".',
+	'Fill the form with “Deniz Örnek” and “Deniz”.',
+	'Fill in these empty fields in the focused window: Full name "Deniz Örnek", Display name "Deniz", Email "deniz832@example.invalid". Do not press Return or submit.',
+	'Write “Merhaba, nasılsın?” in the TextEdit document, but do not send it.',
+	'Enter Ada in the Recipient field without clicking Send.',
+	'Fill the Email field with deniz832@example.invalid. Do not submit.',
+	"Type 'Don’t click Send' into the Message field. Don't click anything.",
+	'Ad alanına “Deniz Örnek”, Alıcı alanına “deniz832@example.invalid” yaz. Sakın gönderme.',
+	'Boş alanları “Deniz Örnek” ve “Deniz” ile doldur. Return tuşuna basma, tıklama.',
+])('offers normal permissioned tools for a scoped draft in %s', (text) => {
+	expect(panelTools(text)).toEqual(['computer_use', 'computer_task'])
+})
+
+it.each([
+	'Enter',
+	'Enter the focused field',
+	'Do not press Return, submit, click or switch windows.',
+	'Do not submit or click the button in this window.',
+	'Please do not press Enter or click the button in this window.',
+	'Write “Hi” in chat. Do not click the Message field.',
+	'Do not fill the Name field with "Deniz".',
+	'Please do not type "Deniz" into the Name field.',
+	'Ad alanına “Deniz” yazma. Gönderme.',
+	'Ad alanını doldurma, Enter tuşuna basma.',
+	'Write a story here about a field.',
+	'Write “Merhaba, nasılsın?” here.',
+	'What if I said “Fill the Username field with Ada”?',
+	'What if I type “Ada” into the Username text field?',
+	'Ad alanına “Ada” yaz desem ne olur?',
+	'Ad alanına “Ada” yaz komutunu İngilizceye çevir.',
+	'Translate Type “Ada” into the “text field” to Turkish.',
+	'Fill in the blank with the correct form of the verb.',
+	'Fill in the blank with the word “field”.',
+	'For example, type "Ada" in a text field.',
+	"She said 'Don’t worry, click the button'.",
+	"What's the meaning of 'I'm going to click the button'?",
+	'‘Don’t panic, click the button’ if you like.',
+	'Şunu söyledim “Ad alanına Deniz yaz.”',
+	'Type “Click the button in this window”.',
+	'Type “text field”.',
+	'“Focus Terminal”',
+	'“Focus” "Terminal"',
+	'The quote is “Type Ada in the text field”.',
+	'The document says to "click the button".',
+	'The field says "Enter Ada in the Username text field".',
+	'This is the string `Type a name into the Username text field`.',
+	'“Click the button” but do not press Return or submit.',
+])('never derives a task from an example, a quoted command or a prohibition in %s', (text) => {
+	expect(panelTools(text)).toEqual([])
+})
+
 it.each([
 	'Selam kankacığım nasılsın?',
 	'What does a web browser do?',
@@ -73,6 +127,8 @@ it.each([
 	'Terminal penceresini ön plana getir.',
 	'Switch to Terminal.',
 	'Focus TextEdit',
+	'Focus "Terminal"',
+	'Switch to “Notes”',
 	'TextEdit’te “Zaman 2133” belgesini öne getir.',
 	'Bring Notes to the front.',
 	'Click the green button',
