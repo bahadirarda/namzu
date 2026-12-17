@@ -16,7 +16,7 @@ export const SCREEN_RECORDING_SETTINGS = `${PRIVACY}ScreenCapture`
 
 /** Refuse a moved, replaced or symlinked app, including after a helper rebuild. */
 function identity(path: string): string | undefined {
-	if (!isAbsolute(path) || basename(path) !== 'Namzu Helper.app') return
+	if (!isAbsolute(path) || basename(path) !== 'Namzu Computer Use.app') return
 	const info = lstatSync(path, { throwIfNoEntry: false })
 	if (info?.isDirectory()) return `${info.dev}:${info.ino}`
 }
@@ -77,13 +77,13 @@ export class MacHelperSetup {
 			throw new ExpectedHostAnswer('Unknown helper action.')
 		const target = this.prepared
 		if (!target || identity(target.file) !== target.id)
-			throw new ExpectedHostAnswer('Check Namzu Helper again before continuing.')
+			throw new ExpectedHostAnswer('Check Namzu Computer Use again before continuing.')
 		if (action === 'reveal') {
 			this.host.reveal(target.file)
 			return
 		}
 		if (!target.icon || target.icon.isEmpty())
-			throw new ExpectedHostAnswer('Choose Show in Finder and drag Namzu Helper from there.')
+			throw new ExpectedHostAnswer('Choose Show in Finder and drag Namzu Computer Use from there.')
 		drag({ file: target.file, icon: target.icon })
 	}
 }

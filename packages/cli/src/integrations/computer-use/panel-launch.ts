@@ -57,6 +57,7 @@ function appKey(name: string): string {
 interface LaunchRequest {
 	readonly app: string
 	readonly tr: boolean
+	readonly explicitApp: boolean
 	readonly stem?: string
 }
 
@@ -93,12 +94,14 @@ function parse(text: string): LaunchRequest | undefined {
 	const app = turkish
 		? turkish[1].replace(/ uygulamasını$/u, '').replace(/(?:[' ]y?n?[ıiuü])$/u, '')
 		: english?.[1].replace(/ (?:app|application)$/u, '')
+	const explicitApp =
+		line.startsWith('launch ') ||
+		/(?: app| application)$/u.test(english?.[1] ?? '') ||
+		line.endsWith(' uygulamasını aç')
 	if (
 		!app ||
 		app.length > 64 ||
-		(!/(?: app| application)$/u.test(english?.[1] ?? '') &&
-			!turkish?.[1].endsWith(' uygulamasını') &&
-			refersToInterface(app)) ||
+		(!explicitApp && refersToInterface(app)) ||
 		!/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*$/u.test(app) ||
 		/(?:^|[ -])(?:and|then|or|not|never|without|instead|with|ve|veya|sonra|sakın|açma|açmadan)(?:$|[ -])/u.test(
 			app,
@@ -112,7 +115,7 @@ function parse(text: string): LaunchRequest | undefined {
 			? (/^(.{3,}[aeıioöuü])y[ıiuü]$/u.exec(app)?.[1] ??
 				/^(.{3,}[^aeıioöuü ])[ıiuü]$/u.exec(app)?.[1])
 			: undefined
-	return { app, tr: Boolean(turkish), ...(stem ? { stem } : {}) }
+	return { app, explicitApp, tr: Boolean(turkish), ...(stem ? { stem } : {}) }
 }
 
 interface Bundle {
@@ -248,6 +251,7 @@ async function installedApp(
 	{ app: requested, stem, tr }: LaunchRequest,
 	signal: AbortSignal,
 	onSuggestion?: (bundle: Bundle, localizedLabel: string) => void,
+	onMissing?: () => void,
 ): Promise<Bundle | undefined> {
 	const listings = await Promise.all(
 		[
@@ -334,10 +338,14 @@ async function installedApp(
 			return candidates.length <= 300 ? verified.get(path) : bundleAt(path, name)
 		}
 	}
-	if (!tr || !onSuggestion) return
+	if (!tr || !onSuggestion) {
+		onMissing?.()
+		return
+	}
 	const matches = searchable.filter(({ key, aliases }) =>
 		names.some((heard) => [key, ...aliases].some((name) => pronouncedLike(name, heard))),
 	)
+	if (!matches.length) onMissing?.()
 	if (matches.length !== 1) return
 	const bundle = verified.get(matches[0].path)
 	if (bundle) onSuggestion(bundle, bundle.aliases?.[0] ?? '')
@@ -350,6 +358,7 @@ export async function panelLaunch(
 	verifyFrontmost?: (bundlePath: string, signal: AbortSignal) => Promise<boolean>,
 	mayActivate?: (signal: AbortSignal) => Promise<boolean>,
 	onClarification?: (message: string) => void,
+	onScreenTarget?: () => void,
 ): Promise<
 	| { tool: ToolDefinition; provider: LLMProvider; settledResult: () => string | undefined }
 	| undefined
@@ -363,6 +372,7 @@ export async function panelLaunch(
 		isDenied(request.app, name, deniedApps) ||
 		(request.stem !== undefined && isDenied(request.stem, name, deniedApps))
 	let suggestion: { bundle: Bundle; displayName: string } | undefined
+	let missing = false
 	const bundle = await installedApp(
 		request,
 		signal,
@@ -371,9 +381,15 @@ export async function panelLaunch(
 					suggestion = { bundle, displayName }
 				}
 			: undefined,
+		() => {
+			missing = true
+		},
 	).catch(() => undefined)
 	signal.throwIfAborted()
 	if (!bundle) {
+		// "Open" can name a control or tab. Never fall through on ambiguity,
+		// exclusions, explicit launches or an error reading the app inventory.
+		if (missing && !request.explicitApp && !deniedApps.length) onScreenTarget?.()
 		if (suggestion && onClarification) {
 			const { bundle: suggested, displayName } = suggestion
 			const retry = `${suggested.name} uygulamasını aç`

@@ -23,6 +23,7 @@ interface Selection {
  * monitor once the person has chosen to share this one. */
 export class ControlDisplay {
 	private selection?: Selection
+	private targetRevision = 0
 
 	constructor(
 		private readonly window: BrowserWindow,
@@ -36,6 +37,30 @@ export class ControlDisplay {
 
 	get selected() {
 		return this.selection?.phase === 'selected'
+	}
+
+	/** Continuity of the shared display, independent of whether the bar has focus. */
+	taskContext(): string | undefined {
+		const selection = this.selection
+		if (selection?.phase !== 'selected' || this.window.isDestroyed()) return
+		const display = screen.getDisplayMatching(this.window.getBounds())
+		if (display.id !== selection.id) return
+		const { x, y, width, height } = display.bounds
+		return [
+			this.targetRevision,
+			display.id,
+			x,
+			y,
+			width,
+			height,
+			display.scaleFactor,
+			display.rotation,
+		].join(':')
+	}
+
+	noteMetricsChanged(displayId: number, metrics: readonly string[]) {
+		if (this.selection?.id === displayId && metrics.some((metric) => metric !== 'workArea'))
+			this.targetRevision++
 	}
 
 	clear() {
@@ -55,6 +80,7 @@ export class ControlDisplay {
 		const bar = screen.getDisplayMatching(bounds)
 		const display = overBar ? screen.getDisplayNearestPoint(point) : bar
 		if (display.id <= 0 || display.id !== bar.id) return false
+		this.targetRevision++
 		this.selection = { id: display.id, expires: performance.now() + 5000, phase: 'prepared' }
 		return true
 	}

@@ -1,4 +1,4 @@
-import { MicOff } from 'lucide-react'
+import { MicOff, ScreenShare } from 'lucide-react'
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
@@ -292,12 +292,21 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	const status = state?.approval
 		? 'Waiting for permission'
 		: busy
-			? (state?.step ?? 'Working…')
+			? state?.step?.trim() || 'Working…'
 			: sending
 				? 'Sending…'
 				: continuous && voice.phase === 'listening'
 					? 'Listening'
 					: voiceStatus[voice.phase]
+	// Keep the same native editor focused while the label occupies its space.
+	// Typing a correction replaces the label without intercepting keys or IME.
+	const showStatus = !!status && (!draft || !canType)
+	const statusTitle = busy && state?.app ? `${state.app} · ${status}` : status
+	const sharing = voice.sharingScreen
+		? voice.phase === 'starting'
+			? 'Starting display and microphone sharing with ChatGPT…'
+			: 'Sharing your entire display and microphone with ChatGPT'
+		: undefined
 	const mic = voice.sharingScreen
 		? 'Mute microphone and stop screen sharing'
 		: continuous
@@ -400,26 +409,27 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			<div className="control-pill">
 				<div className="control-primary">
 					{notch && mark}
-					{status && (
+					{showStatus && (
 						<output
 							className="control-status"
-							title={notch ? [state?.app, status].filter(Boolean).join(' · ') : undefined}
+							title={statusTitle}
 							data-listening={!busy && !sending && voice.phase === 'listening'}
 							data-working={working}
 						>
-							<span>
-								{busy && state?.app ? `${state.app} · ` : ''}
-								{status}
-							</span>
+							<span>{status}</span>
 						</output>
 					)}
 					<textarea
 						ref={input}
 						rows={1}
-						hidden={!!status && !busy && !draft}
+						hidden={showStatus && !canType}
+						data-over-status={showStatus && canType ? 'true' : undefined}
 						disabled={!canType}
-						aria-label="Control computer"
-						placeholder="Control computer"
+						aria-label={
+							busy ? 'Correct or stop this task' : status ? 'Type a request' : 'Control computer'
+						}
+						placeholder={status ? undefined : 'Control computer'}
+						title={showStatus && canType ? statusTitle : undefined}
 						maxLength={limit}
 						value={draft}
 						onChange={(event) => {
@@ -458,6 +468,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</span>
 					)}
 					{queueAvailable && <QueueToggle {...tasks} />}
+					{sharing && (
+						<span
+							className="control-screen-sharing"
+							role="img"
+							aria-label={sharing}
+							title={sharing}
+						>
+							<ScreenShare size={14} aria-hidden="true" />
+						</span>
+					)}
 					{((busy && continuous) || (!busy && voice.sharingScreen && canSend)) && microphone}
 					{busy ? (
 						<button
@@ -487,13 +507,6 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				</div>
 			</div>
 			<div className="control-notes" aria-live="polite">
-				{voice.sharingScreen && (
-					<p className="control-screen-sharing">
-						{voice.phase === 'starting'
-							? 'Starting display and microphone sharing with ChatGPT…'
-							: 'Sharing your entire display and microphone with ChatGPT'}
-					</p>
-				)}
 				{chooseVoice && (
 					<section className="control-note" aria-label="Voice input source">
 						<h2>Choose voice input</h2>

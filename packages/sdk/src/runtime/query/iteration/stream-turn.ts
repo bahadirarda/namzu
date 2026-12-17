@@ -384,7 +384,12 @@ export async function* streamProviderTurn(
 	// Stop, so the turn is not cancelled by it.
 	const stepStop = new AbortController()
 	const readLine = () =>
-		computerLineReader(params, forceFinalize ? undefined : computerCommandPrefix)
+		computerLineReader(
+			params,
+			forceFinalize ? undefined : computerCommandPrefix,
+			undefined,
+			sequence?.resolvePoint,
+		)
 	let commandLine = readLine()
 	let committedChars: number | undefined
 	let more: ComputerTail | undefined

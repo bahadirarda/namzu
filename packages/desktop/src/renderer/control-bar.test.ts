@@ -49,7 +49,10 @@ it('waits for a snapshot and replaces dictation with Stop while a task owns the 
 	expect(active).toContain('aria-label="Stop task"')
 	expect(active).toContain('Working…')
 	expect(active).not.toContain('Dictate')
-	expect(active).not.toMatch(/<textarea[^>]*disabled/)
+	expect(active).not.toContain('Control computer')
+	expect(active).toMatch(/<textarea[^>]*data-over-status="true"/)
+	expect(active).not.toMatch(/<textarea[^>]*(?:disabled|hidden|placeholder)/)
+	expect(render({ running: true, step: '  ' })).toContain('>Working…</span>')
 })
 
 it.each([28, 38, 56])('renders split notch controls at a %spx safe-area height', (height) => {
@@ -67,6 +70,8 @@ it.each([28, 38, 56])('renders split notch controls at a %spx safe-area height',
 		fullAccess: true,
 	})
 	expect(busy).toContain('title="Reading a long document"')
+	expect(busy).not.toContain('Control computer')
+	expect(busy).toContain('data-over-status="true"')
 	expect(busy).toContain('aria-label="Stop task"')
 	expect(busy).toContain('aria-label="Full access is on"')
 })
@@ -120,6 +125,8 @@ it('marks only active work for the status shimmer', () => {
 	const listening = render({ running: false, continuous: true })
 	expect(listening).toContain('data-listening="true"')
 	expect(listening).toContain('>Listening</span>')
+	expect(listening).not.toContain('Control computer')
+	expect(listening).toContain('data-over-status="true"')
 	expect(listening).not.toContain('Listening ·')
 	expect(listening).not.toContain('data-working="true"')
 	vi.restoreAllMocks()
@@ -135,6 +142,8 @@ it('renders only the approval choices offered by the host, with inert details an
 	}
 	const html = render({ running: true, approval }, api)
 	expect(html).toContain('Waiting for permission')
+	expect(html).not.toContain('Control computer')
+	expect(html).toMatch(/<textarea[^>]*hidden[^>]*disabled/)
 	expect(html).toContain('Control an app?')
 	expect(html).toContain('&lt;button&gt;Continue&lt;/button&gt;')
 	expect(html).toContain('>Deny<')
@@ -214,8 +223,23 @@ it('shows the active screen share and lets the user stop it alongside a busy tas
 			screenVoiceStart: vi.fn(),
 			screenVoiceEvent: vi.fn(),
 		}
-		const html = render({ running: true, continuous: true, shareScreenAvailable: true }, api)
-		expect(html).toContain('Sharing your entire display and microphone with ChatGPT')
+		const html = render(
+			{
+				running: true,
+				continuous: true,
+				shareScreenAvailable: true,
+				step: 'Clicking',
+				app: 'Microsoft Teams',
+			},
+			api,
+		)
+		const [pill, notes] = html.split('<div class="control-notes"')
+		expect(pill).toContain('>Clicking</span>')
+		expect(pill).toContain('title="Microsoft Teams · Clicking"')
+		expect(pill).toContain('aria-label="Sharing your entire display and microphone with ChatGPT"')
+		expect(pill).toContain('title="Sharing your entire display and microphone with ChatGPT"')
+		expect(notes).not.toContain('control-screen-sharing')
+		expect(html).not.toContain('Control computer')
 		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
 		expect(html).toContain('aria-label="Stop task"')
 		expect(api.screenVoiceStart).not.toHaveBeenCalled()
@@ -309,6 +333,9 @@ describe('private dictation', () => {
 			})
 		const html = render({ running: true, continuous: true }, api)
 		expect(html).toContain('No, not that window')
+		expect(html).not.toContain('control-status')
+		expect(html).not.toContain('Control computer')
+		expect(html).not.toMatch(/<textarea[^>]*(?:hidden|disabled|data-over-status)/)
 		expect(api.send).not.toHaveBeenCalled()
 	})
 

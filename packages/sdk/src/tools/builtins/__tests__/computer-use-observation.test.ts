@@ -109,6 +109,94 @@ async function run(
 	return tool.execute(tool.inputSchema.parse(input), context(id))
 }
 
+describe('visual panel observations', () => {
+	function panel() {
+		const base = makeHost()
+		const window = win('1', 'Notepad', 0, true)
+		const sent: unknown[] = []
+		let grabs = 0
+		let trees = 0
+		const grab = async () => ({
+			data: png,
+			mimeType: 'image/png' as const,
+			width: 1600,
+			height: 1000,
+			window,
+			captureId: `capture-${++grabs}`,
+			capturedAtMs: 1024.5,
+			modifiers: ['option', 'shift'] as const,
+		})
+		const host: ComputerUseHost = {
+			...base,
+			capabilities: { ...base.capabilities, windowCapture: true },
+			captureWindow: grab,
+			async freshWindowFrame() {
+				throw Error('inspect must not reuse a sampled frame')
+			},
+			async executeWindow(id, action) {
+				sent.push({ id, action })
+			},
+			async uiSnapshot() {
+				trees++
+				return {
+					windowId: '1',
+					root: { role: 'TextField', ref: 'a', name: 'Private', states: ['focused', 'protected'] },
+				}
+			},
+		}
+		const tool = createComputerUseTool(host, {
+			requireFocusedWindow: true,
+			visualWindowObservations: true,
+			settleMs: 0,
+			screenshotAfterActions: false,
+		})
+		return { tool, sent, counts: () => ({ grabs, trees }) }
+	}
+	it('inspects a new image without a tree, rebases pixels and rejects the preceding frame', async () => {
+		const { tool, sent, counts } = panel()
+		const view = { type: 'screenshot', window_id: '1' }
+		const initial = await run(tool, view)
+		const detail = await run(tool, { ...view, detail: 'high' })
+		const meta = (r: ToolResult) =>
+			(r.data as { screenshot: { width: number; height: number; id: string } }).screenshot
+		expect(meta(initial).width).toBeLessThan(meta(detail).width)
+		expect(meta(detail)).toMatchObject({
+			id: 's2',
+			capturedAtMs: 1024.5,
+			modifiers: ['option', 'shift'],
+			receivedAtMs: expect.any(Number),
+			preparedAtMs: expect.any(Number),
+		})
+		expect(counts()).toEqual({ grabs: 2, trees: 0 })
+		const click = {
+			type: 'mouse_click',
+			button: 'left',
+			at: { x: Math.floor(meta(detail).width / 2), y: Math.floor(meta(detail).height / 2) },
+		}
+		expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(false)
+		expect(sent).toEqual([])
+		const result = await run(tool, { ...click, screenshot_id: 's2' })
+		expect(result.success, result.error).toBe(true)
+		expect(sent).toEqual([
+			{
+				id: 'capture-2',
+				action: expect.objectContaining({ type: 'mouse_click', at: { x: 800, y: 500 } }),
+			},
+		])
+	})
+	it('refuses an unbound detailed look and keeps protected-field checks local', async () => {
+		const { tool, sent, counts } = panel()
+		expect((await run(tool, { type: 'screenshot', detail: 'high' })).success).toBe(false)
+		expect(counts().grabs).toBe(0)
+		await run(tool, { type: 'screenshot', window_id: '1' })
+		const result = await run(tool, { type: 'type_text', text: 'demo', screenshot_id: 's1' })
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('protected')
+		expect(counts().trees).toBe(1)
+		expect(sent).toEqual([])
+	})
+})
+
 describe('the application a computer call works on', () => {
 	it('is the window under a click on the display, and the window in front for keys', async () => {
 		const tool = createComputerUseTool(makeHost(), { settleMs: 0 })

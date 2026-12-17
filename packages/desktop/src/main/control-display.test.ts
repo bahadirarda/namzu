@@ -18,6 +18,12 @@ vi.mock('electron', () => ({ screen: mac, desktopCapturer: mac, systemPreference
 const page = 'file:///namzu/control-bar.html'
 const display = { id: 'screen:987:0', display_id: '42' }
 const first = { id: 'screen:42:0', display_id: '13' }
+const geometry = {
+	id: 42,
+	bounds: { x: 1024, y: 0, width: 1920, height: 1080 },
+	scaleFactor: 2,
+	rotation: 0,
+}
 
 afterEach(() => {
 	vi.useRealTimers()
@@ -36,7 +42,7 @@ function setup() {
 	const allowed = vi.fn(() => true)
 	const control = new ControlDisplay(win as unknown as BrowserWindow, page, allowed)
 	mac.getCursorScreenPoint.mockReturnValue({ x: 1440, y: 140 })
-	mac.getDisplayMatching.mockReturnValue({ id: 42 })
+	mac.getDisplayMatching.mockReturnValue(geometry)
 	mac.getDisplayNearestPoint.mockReturnValue({ id: 42 })
 	mac.getMediaAccessStatus.mockReturnValue('granted')
 	mac.getSources.mockResolvedValue([first, display])
@@ -78,6 +84,29 @@ describe('Subscription display selection', () => {
 		control.clear()
 		expect(control.id).toBeUndefined()
 		expect(await request()).toBeNull()
+	})
+
+	it('tracks shared display continuity without requiring panel focus', async () => {
+		const { control, request, win } = setup()
+		expect(control.taskContext()).toBeUndefined()
+		control.prepare()
+		await request()
+		const target = control.taskContext()
+		expect(target).toBeDefined()
+		win.isFocused = () => false
+		control.noteMetricsChanged(13, ['bounds'])
+		control.noteMetricsChanged(42, ['workArea'])
+		expect(control.taskContext()).toBe(target)
+		mac.getDisplayMatching.mockReturnValue({ ...geometry, rotation: 90 })
+		expect(control.taskContext()).not.toBe(target)
+		mac.getDisplayMatching.mockReturnValue(geometry)
+		control.noteMetricsChanged(42, ['rotation'])
+		expect(control.taskContext()).not.toBe(target)
+		mac.getDisplayMatching.mockReturnValue({ ...geometry, id: 13 })
+		expect(control.taskContext()).toBeUndefined()
+		mac.getDisplayMatching.mockReturnValue(geometry)
+		control.clear()
+		expect(control.taskContext()).toBeUndefined()
 	})
 
 	it('keeps keyboard activation on the bar display when the pointer is elsewhere', async () => {

@@ -7,6 +7,7 @@ import type {
 	StreamChunk,
 } from '../../../types/provider/index.js'
 import type { ToolCallOutcome } from '../executor.js'
+import type { ComputerPointResolver } from './computer-command.js'
 import { type ComputerTail, computerLineReader } from './computer-line.js'
 
 interface Pending {
@@ -29,6 +30,8 @@ export class ComputerContinuation {
 	private ready = false
 	private count = 0
 	private owner?: unknown
+	private pointOwner?: unknown
+	resolvePoint?: ComputerPointResolver
 
 	hold(pending: Pending) {
 		this.discard()
@@ -38,22 +41,24 @@ export class ComputerContinuation {
 
 	acknowledge(results: readonly ToolCallOutcome[], tool: unknown, owner: unknown) {
 		const p = this.pending
-		if (!p) return
 		const receipt = results[0]
+		this.resolvePoint = undefined
 		if (
 			results.length !== 1 ||
 			!receipt ||
 			receipt.toolName !== 'computer_use' ||
-			receipt.toolCallId !== p.tail.callId ||
 			receipt.isError ||
 			receipt.notRun ||
 			receipt.skipped ||
 			receipt.inputFailure ||
 			receipt.handoff ||
-			receipt.launched ||
-			this.count >= 8 ||
-			p.stop.signal.aborted
+			receipt.launched
 		)
+			return this.discard()
+		this.pointOwner = owner
+		this.resolvePoint = (tool as Partial<ComputerUseTool> | undefined)?.resolveGesturePoint
+		if (!p) return
+		if (receipt.toolCallId !== p.tail.callId || this.count >= 8 || p.stop.signal.aborted)
 			return this.discard()
 		const frame = (tool as Partial<ComputerUseTool> | undefined)?.continuationFrame?.(p.tail.frame)
 		if (!frame || frame === p.tail.frame || !/^s[1-9][0-9]*$/u.test(frame)) return this.discard()
@@ -63,6 +68,7 @@ export class ComputerContinuation {
 	}
 
 	forInput(input: unknown) {
+		if (input !== this.pointOwner) this.resolvePoint = undefined
 		if (this.pending && (!this.ready || this.owner !== input)) this.discard()
 		return this
 	}

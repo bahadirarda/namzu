@@ -190,7 +190,13 @@ it('pairs explicit reads with the originating call, exposing scoped refs and omi
 				role: 'Window',
 				name: 'Calculator',
 				children: [
-					{ role: 'Button', ref: 'host-ref', name: '9', actions: ['invoke'] },
+					{
+						role: 'Button',
+						ref: 'host-ref',
+						name: '9',
+						actions: ['invoke'],
+						bounds: { x: 32, y: 120, width: 44, height: 30 },
+					},
 					{
 						role: 'Edit',
 						ref: 'sensitive',
@@ -221,7 +227,15 @@ it('pairs explicit reads with the originating call, exposing scoped refs and omi
 		truncated: true,
 		rows: [
 			{ role: 'Window', name: 'Calculator', depth: 0 },
-			{ role: 'Button', ref: 'e1', name: '9', actions: ['invoke'], depth: 1 },
+			{
+				role: 'Button',
+				ref: 'e1',
+				name: '9',
+				actions: ['invoke'],
+				depth: 1,
+				visible: true,
+				bounds: { x: 32, y: 120, width: 44, height: 30 },
+			},
 		],
 	})
 	await call({ type: 'focus_window', window_id: '42' }, 'f')

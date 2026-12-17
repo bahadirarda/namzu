@@ -203,6 +203,12 @@ export interface WindowCaptureOptions {
 
 /** A PNG of one window. Its pixels are window-local, not display-relative. */
 export interface WindowScreenshotResult {
+	/** Physical pixels per desktop point in window.bounds. Omit if unknown. */
+	readonly desktopScale?: number
+	/** Monotonic host uptime in milliseconds just after capture. Compare only within one boot. */
+	readonly capturedAtMs?: number
+	/** Modifiers held at capture. An empty list means none were held. Omit when unknown. */
+	readonly modifiers?: readonly ('shift' | 'command' | 'option' | 'control' | 'fn')[]
 	readonly data: Buffer
 	readonly mimeType: 'image/png'
 	/** Pixel size of the exact PNG returned by the host. */

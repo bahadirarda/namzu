@@ -309,8 +309,10 @@ describe('the host speaking to the helper', () => {
 			permissions: () => ({
 				accessibility: false,
 				screenCapture: true,
-				app: 'Namzu Helper',
-				steps: ['System Settings > Privacy & Security > Accessibility: turn on "Namzu Helper".'],
+				app: 'Namzu Computer Use',
+				steps: [
+					'System Settings > Privacy & Security > Accessibility: turn on "Namzu Computer Use".',
+				],
 			}),
 		})
 		const p = await host.permissions()
@@ -497,6 +499,77 @@ describe('the adapter views of a tree', () => {
 })
 
 describe('acting on controls', () => {
+	it('reports the live foreground AX target in global points, even when it moved since the snapshot', async () => {
+		const { surface, helper, onPointer } = setup(
+			{
+				snapshot: () => simpleTree(),
+				act: () => ({
+					done: true,
+					via: 'automationId',
+					controlPoint: { hwnd: 501, x: -350.5, y: 127.25 },
+				}),
+			},
+			true,
+		)
+		const snap = await surface.uiSnapshot('501')
+		const result = await surface.uiAct(snap.root.children?.[0]?.ref ?? '', 'invoke')
+		expect(helper.asked.filter((r) => r.cmd === 'act')).toEqual([
+			expect.objectContaining({ hwnd: 501, action: 'invoke', reportControlPoint: true }),
+		])
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'control', x: -350.5, y: 127.25 })
+		expect(result).toEqual({ ok: true, delivery: 'delivered_unverified', retrySafety: 'unsafe' })
+	})
+
+	it.each([
+		{ done: false, controlPoint: { hwnd: 501, x: 10, y: 40 } },
+		{ done: true, verified: false, controlPoint: { hwnd: 501, x: 10, y: 40 } },
+		{ done: true, controlPoint: { hwnd: 502, x: 10, y: 40 } },
+		{ done: true, controlPoint: { hwnd: 501, x: '10', y: 40 } },
+		{ done: true, controlPoint: { hwnd: 501, x: 10 } },
+		{ done: true },
+	])(
+		'omits failed or ungrounded control signals without guessing from the ref (%j)',
+		async (reply) => {
+			const { surface, onPointer } = setup({ snapshot: () => simpleTree(), act: () => reply }, true)
+			const snap = await surface.uiSnapshot('501')
+			const result = await surface.uiAct(snap.root.children?.[0]?.ref ?? '', 'invoke')
+			expect(result.ok).toBe(reply.done)
+			expect(onPointer).not.toHaveBeenCalled()
+		},
+	)
+
+	it('keeps an ordinary AX action private even if the helper includes a point', async () => {
+		const { surface, helper, onPointer } = setup({
+			snapshot: () => simpleTree(),
+			act: () => ({ done: true, controlPoint: { hwnd: 501, x: 10, y: 40 } }),
+		})
+		const snap = await surface.uiSnapshot('501')
+		await surface.uiAct(snap.root.children?.[0]?.ref ?? '', 'invoke')
+		expect(helper.asked.find((r) => r.cmd === 'act')).not.toHaveProperty('reportControlPoint')
+		expect(onPointer).not.toHaveBeenCalled()
+	})
+
+	it('drops a delayed control signal after cancellation and isolates overlay errors', async () => {
+		const { surface, host, onPointer } = setup({ snapshot: () => simpleTree() }, true)
+		const snap = await surface.uiSnapshot('501')
+		const invoke = () => surface.uiAct(snap.root.children?.[0]?.ref ?? '', 'invoke')
+		const abort = new AbortController()
+		const reply = { done: true, verified: true, controlPoint: { x: 0, y: 40 } }
+		vi.spyOn(host, 'act')
+			.mockImplementationOnce(async () => {
+				abort.abort()
+				return reply
+			})
+			.mockResolvedValueOnce(reply)
+		await inCallScope(abort.signal, invoke)
+		expect(onPointer).not.toHaveBeenCalled()
+		onPointer.mockImplementationOnce(() => {
+			throw new Error('overlay closed')
+		})
+		expect(await invoke()).toMatchObject({ ok: true, delivery: 'delivered_verified' })
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'control', x: 0, y: 40 })
+	})
+
 	it('presses by fingerprint and reports a read-back', async () => {
 		const { surface, helper } = setup({
 			snapshot: () => simpleTree(),
@@ -568,12 +641,12 @@ describe('acting on controls', () => {
 			snapshot: () => {
 				throw {
 					code: 'accessibility_denied',
-					message: 'Accessibility is off for Namzu Helper.',
+					message: 'Accessibility is off for Namzu Computer Use.',
 				}
 			},
 		})
 		await expect(surface.uiSnapshot('501')).rejects.toThrow(
-			'Accessibility is off for Namzu Helper.',
+			'Accessibility is off for Namzu Computer Use.',
 		)
 	})
 })
@@ -607,6 +680,86 @@ describe('input to a captured window', () => {
 		const shot = await ctx.surface.captureWindow('501')
 		return { ...ctx, shot }
 	}
+
+	it('keeps the helper timestamp and held keys with each regular and sampled image', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'mac-cap-'))
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+		const path = join(dir, 'w.png')
+		const data = Buffer.from('png')
+		writeFileSync(path, data)
+		const regular = {
+			capturedAtMs: 12_345.75,
+			modifiers: ['shift', 'command', 'option', 'control', 'fn'],
+		}
+		let sample = { capturedAtMs: 12_349, modifiers: ['option'] }
+		const { host, surface } = setup({
+			capture_window: () => ({
+				path,
+				width: 1200,
+				height: 800,
+				via: 'screencapturekit',
+				...regular,
+			}),
+			focus: () => ({ focusedId: 501 }),
+			sample_focused_window: () => ({
+				png: data.toString('base64'),
+				width: 1200,
+				height: 800,
+				...sample,
+			}),
+		})
+		host.useCaptureDir(dir)
+		const shot = await surface.captureWindow('501')
+		expect(shot).toMatchObject(regular)
+		const publishFirst = await surface.sampleFocusedWindow(shot.window)
+		sample = { capturedAtMs: 12_351, modifiers: [] }
+		const publishNext = await surface.sampleFocusedWindow(shot.window)
+		expect(publishFirst?.()).toMatchObject({ capturedAtMs: 12_349, modifiers: ['option'] })
+		expect(publishNext?.()).toMatchObject(sample)
+	})
+
+	it.each([
+		{},
+		{ capturedAtMs: -1, modifiers: ['command', 'unknown'] },
+		{ capturedAtMs: '123', modifiers: 'shift' },
+		{ capturedAtMs: Number.MAX_SAFE_INTEGER + 1, modifiers: ['fn', 'fn'] },
+		{ capturedAtMs: null, modifiers: [42] },
+	])('omits absent or malformed capture observations %#', async (metadata) => {
+		const { surface, shot } = await captured({
+			focus: () => ({ focusedId: 501 }),
+			sample_focused_window: () => ({
+				png: Buffer.from('png').toString('base64'),
+				width: 1200,
+				height: 800,
+				...metadata,
+			}),
+		})
+		const publish = await surface.sampleFocusedWindow(shot.window)
+		for (const frame of [shot, publish?.()]) {
+			expect(frame).toBeDefined()
+			expect(frame).not.toHaveProperty('capturedAtMs')
+			expect(frame).not.toHaveProperty('modifiers')
+		}
+	})
+
+	it('distinguishes unavailable modifier state from an empty list independently of capture time', async () => {
+		let metadata: Record<string, unknown> = { capturedAtMs: 0, modifiers: ['unexpected'] }
+		const { host } = setup({
+			sample_focused_window: () => ({
+				png: Buffer.from('png').toString('base64'),
+				width: 1200,
+				height: 800,
+				...metadata,
+			}),
+		})
+		const first = await host.sampleFocusedWindow('501', 7, 'Untitled')
+		expect(first).toHaveProperty('capturedAtMs', 0)
+		expect(first).not.toHaveProperty('modifiers')
+		metadata = { capturedAtMs: -2, modifiers: [] }
+		const second = await host.sampleFocusedWindow('501', 7, 'Untitled')
+		expect(second).not.toHaveProperty('capturedAtMs')
+		expect(second).toHaveProperty('modifiers', [])
+	})
 
 	it('turns capture pixels into global points (window origin plus offset over the scale)', async () => {
 		const { surface, helper, shot, onPointer } = await captured()
@@ -840,7 +993,7 @@ function toolbox(
 			return ok(options.openssl3 ? 'OpenSSL 3.2.1 30 Jan 2024\n' : 'LibreSSL 3.3.6\n')
 		if (command === 'security' && args[0] === 'find-identity')
 			return existsSync(args.at(-1) as string)
-				? ok('  1) 2DE953B1FAC53DB03456E6D4BC358CF84713CDA4 "Namzu Helper Local Signing"\n')
+				? ok('  1) 2DE953B1FAC53DB03456E6D4BC358CF84713CDA4 "Namzu Computer Use Local Signing"\n')
 				: { ...ok(), exitCode: 1, stderr: 'no such keychain' }
 		if (command === 'security' && args[0] === 'unlock-keychain' && options.unlockFails?.())
 			return { ...ok(), exitCode: 1, stderr: 'bad password' }
@@ -880,7 +1033,7 @@ describe('the helper build', () => {
 		expect(macHelperSourceHash('two')).not.toBe(a)
 		const short = macHelperPaths({ NAMZU_HOME: '/h' }, a)
 		expect(short.socket).toBe(`/h/computer-use/macos/h-${a.slice(0, 8)}.sock`)
-		expect(short.bundle).toBe('/h/computer-use/macos/Namzu Helper.app')
+		expect(short.bundle).toBe('/h/computer-use/macos/Namzu Computer Use.app')
 		expect(macHelperPaths({ NAMZU_HOME: '/h' }, 'other').bundle).toBe(short.bundle)
 		const long = macHelperPaths({ NAMZU_HOME: `/${'x'.repeat(120)}` }, a)
 		expect(Buffer.byteLength(long.socket)).toBeLessThan(100)
@@ -890,6 +1043,25 @@ describe('the helper build', () => {
 		const plist = macHelper.macHelperInfoPlist('abc')
 		expect(plist).toContain(`<string>${MAC_HELPER_BUNDLE_ID}</string>`)
 		expect(plist).toContain('<key>LSUIElement</key><true/>')
+		expect(plist).toContain('<key>CFBundleIconFile</key><string>ComputerUse.icns</string>')
+	})
+
+	it('leaves an authorized pre-icon bundle untouched when the Swift source is unchanged', async () => {
+		const home = mkdtempSync(join(tmpdir(), 'mac-home-'))
+		onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+		const env = { NAMZU_HOME: home }
+		const sourcePath = join(home, 'main.swift')
+		writeFileSync(sourcePath, 'one')
+		// Digest of the pre-artwork plist and this exact fixture source.
+		const paths = macHelperPaths(env, '0b92b6162adb738c')
+		mkdirSync(dirname(paths.executable), { recursive: true })
+		writeFileSync(paths.executable, 'existing signed program')
+		writeFileSync(paths.state, JSON.stringify({ hash: paths.hash, signing: 'identity' }))
+		const run = vi.fn()
+		expect(await ensureMacHelper({ env, sourcePath, run })).toEqual(paths)
+		expect(run).not.toHaveBeenCalled()
+		expect(readFileSync(paths.executable, 'utf8')).toBe('existing signed program')
+		expect(existsSync(join(paths.bundle, 'Contents', 'Resources'))).toBe(false)
 	})
 
 	it('ships Swift source that names every command the host sends', () => {
@@ -934,9 +1106,21 @@ describe('the helper build', () => {
 	it('compiles and signs once, then reuses the build', async () => {
 		const home = mkdtempSync(join(tmpdir(), 'mac-home-'))
 		const calls: string[][] = []
+		const icon = readFileSync(new URL('../../helper-macos/ComputerUse.icns', import.meta.url))
+		expect(icon.toString('ascii', 0, 4)).toBe('icns')
+		expect(icon.readUInt32BE(4)).toBe(icon.length)
 		let staged = ''
 		const run = (async (command: string, args: readonly string[]) => {
 			calls.push([command, ...args])
+			if (command === 'codesign') {
+				const contents = join(args.at(-1) ?? '', 'Contents')
+				expect(readFileSync(join(contents, 'Info.plist'), 'utf8')).toContain(
+					'<key>CFBundleIconFile</key><string>ComputerUse.icns</string>',
+				)
+				expect(readFileSync(join(contents, 'Resources', 'ComputerUse.icns')).equals(icon)).toBe(
+					true,
+				)
+			}
 			if (command === 'swiftc') {
 				staged = args[args.indexOf('-o') - 1] ?? ''
 				expect(readFileSync(staged, 'utf8')).toBe(
@@ -977,8 +1161,11 @@ describe('the helper build', () => {
 		expect(notices).toHaveLength(2)
 		expect(notices[1]).toContain('ad hoc')
 		const bundle = calls[1]?.[calls[1].indexOf('-o') + 1] ?? ''
-		expect(bundle).toContain('NamzuHelper')
+		expect(bundle).toContain('NamzuComputerUse')
 		expect(existsSync(join(first.bundle, 'Contents', 'Info.plist'))).toBe(true)
+		expect(
+			readFileSync(join(first.bundle, 'Contents', 'Resources', 'ComputerUse.icns')).equals(icon),
+		).toBe(true)
 		const count = calls.length
 		await ensureMacHelper({ env, run, hasTool: async () => true })
 		expect(calls).toHaveLength(count)
@@ -1071,7 +1258,7 @@ describe('the helper build, signed with a local identity', () => {
 		})
 		expect(calls.find((c) => c[1] === 'req')?.[0]).toBe(openssl)
 		expect(notices).toHaveLength(1)
-		expect(first.bundle).toBe(join(home, 'computer-use', 'macos', 'Namzu Helper.app'))
+		expect(first.bundle).toBe(join(home, 'computer-use', 'macos', 'Namzu Computer Use.app'))
 		const sign = calls.find((c) => c[0] === 'codesign') ?? []
 		expect(sign).toEqual(
 			expect.arrayContaining([
@@ -1115,9 +1302,9 @@ describe('the helper build, signed with a local identity', () => {
 		)
 		const aside = readdirSync(join(second.root, 'replaced'))
 		expect(aside).toHaveLength(1)
-		expect(existsSync(join(second.root, 'replaced', aside[0] as string, 'Namzu Helper.app'))).toBe(
-			true,
-		)
+		expect(
+			existsSync(join(second.root, 'replaced', aside[0] as string, 'Namzu Computer Use.app')),
+		).toBe(true)
 	})
 
 	it('locks the signing keychain again after the identity is made and after every signature', async () => {
@@ -1154,7 +1341,7 @@ describe('the helper build, signed with a local identity', () => {
 		expect(second.calls.filter((c) => isOpenssl(c[0]) && c[1] === 'req')).toHaveLength(1)
 		expect(readdirSync(paths.root).some((n) => n.startsWith('signing.broken-'))).toBe(true)
 		expect(existsSync(join(paths.signing, 'namzu-signing.keychain-db'))).toBe(true)
-		expect(notices.some((n) => /remove the old "Namzu Helper" row/.test(n))).toBe(true)
+		expect(notices.some((n) => /remove the old "Namzu Computer Use" row/.test(n))).toBe(true)
 	})
 
 	it('asks OpenSSL 3 for the old PKCS#12 algorithms that security import reads', async () => {
@@ -1264,8 +1451,8 @@ describe('the factory and the adapter', () => {
 			permissions: () => ({
 				accessibility: false,
 				screenCapture: false,
-				app: 'Namzu Helper',
-				steps: ['Accessibility: turn on "Namzu Helper".'],
+				app: 'Namzu Computer Use',
+				steps: ['Accessibility: turn on "Namzu Computer Use".'],
 			}),
 			scroll: () => ({ done: true }),
 		})
@@ -1285,7 +1472,7 @@ describe('the factory and the adapter', () => {
 		})
 		expect(adapter.capabilities.supportedActions).toContain('scroll')
 		expect(adapter.backend).toContain('namzu-helper')
-		expect(adapter.fallbackReason).toContain('Namzu Helper still needs permission')
+		expect(adapter.fallbackReason).toContain('Namzu Computer Use still needs permission')
 		await adapter.execute({
 			type: 'scroll',
 			at: { x: 400, y: 200 },

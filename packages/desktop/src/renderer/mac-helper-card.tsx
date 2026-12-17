@@ -47,8 +47,8 @@ const grants = [
 ] as const
 
 const unavailable = {
-	compiler: 'Install the Xcode Command Line Tools to build Namzu Helper, then check again.',
-	disabled: 'Namzu Helper is disabled on this Mac. Enable it before checking again.',
+	compiler: 'Install the Xcode Command Line Tools to build Namzu Computer Use, then check again.',
+	disabled: 'Namzu Computer Use is disabled on this Mac. Enable it before checking again.',
 	failed: 'Namzu couldn’t prepare the helper. Check again from your Mac’s desktop.',
 }
 
@@ -87,7 +87,7 @@ function HelperChip({ act, hint }: { act: (action: MacHelperAction) => void; hin
 				</svg>
 			</span>
 			<span>
-				Namzu Helper<span className="mac-helper-sub">Show in Finder</span>
+				Namzu Computer Use<span className="mac-helper-sub">Show in Finder</span>
 			</span>
 			<span className="mac-helper-grip" aria-hidden="true" />
 		</button>
@@ -117,13 +117,13 @@ export function MacHelperView({
 	const allowed = macHelperAllowed(status)
 	const message = !status
 		? busy
-			? 'Checking Namzu Helper on this Mac…'
-			: 'Prepare Namzu Helper to check access to your screen, mouse and keyboard.'
+			? 'Checking Namzu Computer Use on this Mac…'
+			: 'Prepare Namzu Computer Use to check access to your screen, mouse and keyboard.'
 		: !ready
 			? unavailable[status.reason]
 			: allowed
-				? 'Accessibility and Screen Recording are on for Namzu Helper.'
-				: 'Open each setting marked Needed. Drag Namzu Helper into the list and turn it on.'
+				? 'Accessibility and Screen Recording are on for Namzu Computer Use.'
+				: 'Open each setting marked Needed. Drag Namzu Computer Use into the list and turn it on.'
 	return (
 		<section className="mac-helper" data-placement={placement} aria-labelledby={label}>
 			<div className="mac-helper-head">
@@ -223,7 +223,7 @@ export function MacHelperCard({
 						kind === 'drag'
 							? 'Couldn’t start the drag. Choose Show in Finder and drag from there.'
 							: kind === 'reveal'
-								? 'Couldn’t show Namzu Helper in Finder. Check again.'
+								? 'Couldn’t show Namzu Computer Use in Finder. Check again.'
 								: 'Open Privacy & Security in System Settings to change this permission.',
 					)
 				})

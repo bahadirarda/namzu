@@ -81,6 +81,8 @@ export interface MacActResult {
 	readonly expected?: string
 	/** True when the state read back is the one asked for; absent when nothing was asked. */
 	readonly verified?: boolean
+	/** The live foreground control's center, in global macOS points at dispatch. */
+	readonly controlPoint?: { readonly x: number; readonly y: number }
 }
 
 /** What the helper reads of the person: see {@link MacA11yHost.presence}. */
@@ -96,11 +98,39 @@ export interface MacPresence {
 	readonly cursor?: { readonly x: number; readonly y: number }
 }
 
+const captureModifiers = ['shift', 'command', 'option', 'control', 'fn'] as const
+type CaptureModifier = (typeof captureModifiers)[number]
+
 export interface MacCapture {
 	readonly data: Buffer
 	readonly width: number
 	readonly height: number
 	readonly via: string
+	readonly capturedAtMs?: number
+	readonly modifiers?: readonly CaptureModifier[]
+}
+
+/** Keep helper observations tied to their image. Never infer a timestamp or
+ * treat an unknown modifier list as evidence that all keys were released. */
+function captureMetadata({
+	capturedAtMs,
+	modifiers,
+}: Record<string, unknown>): Pick<MacCapture, 'capturedAtMs' | 'modifiers'> {
+	return {
+		...(typeof capturedAtMs === 'number' &&
+		capturedAtMs >= 0 &&
+		capturedAtMs <= Number.MAX_SAFE_INTEGER
+			? { capturedAtMs }
+			: {}),
+		...(Array.isArray(modifiers) &&
+		modifiers.length <= captureModifiers.length &&
+		modifiers.every((value): value is CaptureModifier =>
+			captureModifiers.some((key) => key === value),
+		) &&
+		new Set(modifiers).size === modifiers.length
+			? { modifiers }
+			: {}),
+	}
 }
 
 export interface MacSelfCheck {
@@ -190,7 +220,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		return {
 			accessibility: reply.accessibility === true,
 			screenCapture: reply.screenCapture === true,
-			app: str(reply.app) || 'Namzu Helper',
+			app: str(reply.app) || 'Namzu Computer Use',
 			bundleId: str(reply.bundleId),
 			path: str(reply.path),
 			steps: Array.isArray(reply.steps) ? reply.steps.filter((s) => typeof s === 'string') : [],
@@ -237,22 +267,38 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly fingerprint: A11yFingerprint
 			readonly action: MacControlAction
 			readonly value?: string
+			readonly reportControlPoint?: boolean
 		},
 		signal?: AbortSignal,
 	): Promise<MacActResult> {
+		const hwnd = cgWindowId(request.windowId)
 		const reply = await this.request(
 			'act',
 			{
-				hwnd: cgWindowId(request.windowId),
+				hwnd,
 				fingerprint: request.fingerprint,
 				action: request.action,
 				...(request.value !== undefined ? { value: request.value } : {}),
+				...(request.reportControlPoint ? { reportControlPoint: true } : {}),
 			},
 			10_000,
 			signal,
 		)
+		const point = reply.controlPoint as Record<string, unknown> | undefined
+		const controlPoint =
+			request.reportControlPoint &&
+			reply.done === true &&
+			(reply.verified === undefined || reply.verified === true) &&
+			point?.hwnd === hwnd &&
+			typeof point.x === 'number' &&
+			Number.isFinite(point.x) &&
+			typeof point.y === 'number' &&
+			Number.isFinite(point.y)
+				? { x: point.x, y: point.y }
+				: undefined
 		return {
 			done: reply.done === true,
+			...(controlPoint ? { controlPoint } : {}),
 			...(typeof reply.detail === 'string' ? { detail: reply.detail } : {}),
 			...(typeof reply.via === 'string' ? { via: reply.via } : {}),
 			...(typeof reply.before === 'string' ? { before: reply.before } : {}),
@@ -417,6 +463,7 @@ export class MacA11yHost extends WindowsA11yHost {
 				width: num(reply.width),
 				height: num(reply.height),
 				via: str(reply.via),
+				...captureMetadata(reply),
 			}
 		} finally {
 			await unlink(path).catch(() => undefined)
@@ -441,6 +488,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			width: num(reply.width),
 			height: num(reply.height),
 			via: 'screencapturekit',
+			...captureMetadata(reply),
 		}
 	}
 

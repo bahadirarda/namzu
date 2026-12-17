@@ -178,7 +178,7 @@ export interface SubprocessComputerUseHostOptions {
 	 */
 	readonly a11y?: boolean | AccessibilityBackend
 	/**
-	 * macOS: the accessibility helper ("Namzu Helper", a small app built from source on first use) that
+	 * macOS: the accessibility helper ("Namzu Computer Use", a small app built from source on first use) that
 	 * gives the host windows, window capture, the accessibility tree and scroll. On by default; `a11y:
 	 * false` or `NAMZU_COMPUTER_USE_A11Y=off` turns it off. A ready handle replaces the real one (for tests).
 	 */

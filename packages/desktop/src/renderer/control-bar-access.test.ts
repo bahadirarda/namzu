@@ -29,7 +29,7 @@ it('names the actual app and offers the direct settings, Finder, drag, check and
 	expect(html.match(/draggable="true"/gu)).toHaveLength(1)
 	expect(html).toContain('Check again')
 	expect(html).toContain('Dismiss')
-	expect(html).not.toContain('Namzu Helper')
+	expect(html).not.toContain('Namzu Computer Use')
 })
 
 it('uses Namzu when unavailable and keeps native actions usable during an access check', () => {

@@ -45,6 +45,12 @@ import { ScreenVoice } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
+// This is the screen-intent protocol's single-label form. Named destinations
+// and multi-step tasks still go through the operator's own targeting rules.
+const isSharedLabelClick = (task: string) => /^click (?:"[^"\r\n]+"|“[^”\r\n]+”)\.?$/iu.test(task)
+const changedScreenTarget =
+	'The shared display or task session changed. Restart screen sharing and repeat the click request.'
+
 const screenFailure = {
 	handshake: 'Could not verify the screen session. Start voice input again.',
 	transport: BAR_VOICE_MESSAGES.planTransport,
@@ -141,6 +147,7 @@ interface Panel {
 	display?: ControlDisplay
 	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
+	sharedTaskTarget?: { sessionId: string; current: () => boolean }
 	drafting?: boolean
 	plan?: {
 		server: PlanVoiceServer
@@ -284,6 +291,8 @@ export class ControlBar {
 			}
 			const task = replies.takeProposal(id, choice === 'allow')
 			if (task) {
+				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current())
+					throw new ExpectedHostAnswer(changedScreenTarget)
 				// The user selected this exact proposal. Tool review still applies.
 				this.clearPresentation(p)
 				this.ink.clear()
@@ -396,6 +405,7 @@ export class ControlBar {
 		const hadReply = !!plan?.replies.view || !!p.shared?.view
 		p.shared?.close()
 		p.shared = undefined
+		p.sharedTaskTarget = undefined
 		plan?.replies.close()
 		plan?.server.close()
 		if (hadReply) this.showState(p, p.session.state)
@@ -461,16 +471,31 @@ export class ControlBar {
 		p.dictation.clear()
 		this.clearPresentation(p)
 		const direct = this.options.fullAccess?.() === true
+		const display = p.display
+		const context = display.taskContext()
+		const taskSession = p.session
+		let targetBlocked = false
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			issue: this.options.screenIssue,
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
-			refresh: () => this.showState(p, p.session.state),
+			refresh: () => {
+				const task = shared.view?.approval?.detail
+				if (targetBlocked || (task && isSharedLabelClick(task) && !p.sharedTaskTarget?.current())) {
+					targetBlocked = false
+					shared.view = { running: false, error: changedScreenTarget }
+				}
+				this.showState(p, p.session.state)
+			},
 			completed: (text) => p.session.answers.add(text),
 			dispatch: (task) => {
 				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
 					return false
+				if (isSharedLabelClick(task) && !p.sharedTaskTarget?.current()) {
+					targetBlocked = true
+					return false
+				}
 				// Same private task path and tool permissions as a typed request.
 				// send paints running synchronously and presents its own failures.
 				this.clearPresentation(p)
@@ -491,6 +516,16 @@ export class ControlBar {
 			if (!id || !visible() || p.shared !== shared) throw new Error()
 			const answer = await this.options.operator.computerScreenVoice(id, sdp)
 			if (!answer || !visible() || p.shared !== shared || p.session.state.running) throw new Error()
+			p.sharedTaskTarget = {
+				sessionId: id,
+				current: () =>
+					p.shared === shared &&
+					p.session === taskSession &&
+					(taskSession.id === undefined || taskSession.id === id) &&
+					p.display === display &&
+					context !== undefined &&
+					display.taskContext() === context,
+			}
 			shared.attach(answer.id)
 			return answer.sdp
 		} catch {
@@ -674,6 +709,8 @@ export class ControlBar {
 	observe(event: DesktopEvent) {
 		const p = this.panel
 		if (!p) return
+		if (event.kind === 'conversation-removed' && event.sessionId === p.sharedTaskTarget?.sessionId)
+			this.interruptVoice()
 		if (event.kind === 'project-removed' && event.projectId === p.projectId) {
 			this.close()
 			return
@@ -861,14 +898,22 @@ export class ControlBar {
 			if (this.panel === panel && panel.display?.id === display.id) this.interruptVoice()
 			updatePosition()
 		}
-		screen.on('display-metrics-changed', updatePosition)
+		const updateDisplayMetrics = (
+			_event: unknown,
+			display: Electron.Display,
+			metrics: string[],
+		) => {
+			panel.display?.noteMetricsChanged(display.id, metrics)
+			updatePosition()
+		}
+		screen.on('display-metrics-changed', updateDisplayMetrics)
 		screen.on('display-removed', displayRemoved)
 		owner.once('closed', ownerClosed)
 		win.once('closed', () => {
 			if (this.panel === panel) this.clearPresentation(panel)
 			panel.position.close()
 			owner.removeListener('closed', ownerClosed)
-			screen.removeListener('display-metrics-changed', updatePosition)
+			screen.removeListener('display-metrics-changed', updateDisplayMetrics)
 			screen.removeListener('display-removed', displayRemoved)
 			if (this.panel === panel) {
 				this.panel = undefined

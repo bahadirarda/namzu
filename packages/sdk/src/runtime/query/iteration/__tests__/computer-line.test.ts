@@ -1,15 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ChatCompletionParams, StreamChunk } from '../../../../types/provider/index.js'
 import { computerLineReader } from '../computer-line.js'
 
 const prefix = '@cu-abcdef12'
+const marked = (line: string) => [prefix, line].join(' ')
 const params: ChatCompletionParams = {
 	model: 'test-model',
 	messages: [],
 	tools: [
 		{
 			type: 'function',
-			function: { name: 'computer_use', description: 'Computer use', parameters: {} },
+			function: {
+				name: 'computer_use',
+				description: 'Computer use',
+				parameters: {},
+			},
 		},
 	],
 }
@@ -19,6 +24,32 @@ function chunk(content: string, extra: Partial<StreamChunk> = {}): StreamChunk {
 }
 
 describe('computerLineReader', () => {
+	it('resolves signed axes only when the whole same-frame drag has arrived', () => {
+		const resolve = vi
+			.fn()
+			.mockReturnValueOnce({ x: 10, y: 8 })
+			.mockReturnValueOnce({ x: 7, y: 20 })
+		const read = computerLineReader(params, prefix, undefined, resolve)!
+		const lines = ['move s3 10,+5', 'drag', 'move-3,20 s3', 'release']
+		const content = [...lines.map(marked), ''].join('\n')
+		for (const char of content.slice(0, -1)) expect(read(chunk(char))).toBe('wait')
+		expect(resolve).not.toHaveBeenCalled()
+		const result = read(chunk('\n'))
+		if (typeof result === 'string') throw new Error('expected a resolved drag')
+		expect(resolve.mock.calls).toEqual([
+			['s3', undefined, '10', '+5'],
+			['s3', { x: 10, y: 8 }, '-3', '20'],
+		])
+		expect(JSON.parse(result.chunk.delta.toolCalls?.[0]?.function?.arguments ?? '{}')).toEqual({
+			type: 'mouse_drag',
+			screenshot_id: 's3',
+			from: { x: 10, y: 8 },
+			to: { x: 7, y: 20 },
+			button: 'left',
+		})
+		expect(computerLineReader(params, prefix)!(chunk(content))).toBe('invalid')
+	})
+
 	it('gates unless the request is a single computer_use tool call context', () => {
 		expect(computerLineReader(params)).toBeUndefined()
 		expect(computerLineReader(params, 'not-a-token')).toBeUndefined()
@@ -31,7 +62,10 @@ describe('computerLineReader', () => {
 		expect(computerLineReader({ ...params, toolChoice: 'none' }, prefix)).toBeUndefined()
 		expect(
 			computerLineReader(
-				{ ...params, toolChoice: { type: 'function', function: { name: 'other' } } },
+				{
+					...params,
+					toolChoice: { type: 'function', function: { name: 'other' } },
+				},
 				prefix,
 			),
 		).toBeUndefined()
@@ -68,11 +102,21 @@ describe('computerLineReader', () => {
 		['driver text', { delta: { content: ' windows\n', contentOrigin: 'driver' as const } }],
 		[
 			'commentary',
-			{ delta: { content: ' windows\n', textPart: { id: 'p1', phase: 'commentary' as const } } },
+			{
+				delta: {
+					content: ' windows\n',
+					textPart: { id: 'p1', phase: 'commentary' as const },
+				},
+			},
 		],
 		[
 			'mixed tool text',
-			{ delta: { content: ' windows\n', reasoning: { index: 0, text: 'thinking' } } },
+			{
+				delta: {
+					content: ' windows\n',
+					reasoning: { index: 0, text: 'thinking' },
+				},
+			},
 		],
 		['tool call', { delta: { content: ' windows\n', toolCalls: [{ index: 0 }] } }],
 		['settled snapshot', { delta: { content: ' windows\n' }, textParts: [] }],
@@ -89,7 +133,11 @@ describe('computerLineReader', () => {
 
 		const changed = computerLineReader(params, prefix)!
 		expect(
-			changed(chunk('@cu-abc', { delta: { content: '@cu-abc', textPart: { id: 'part-1' } } })),
+			changed(
+				chunk('@cu-abc', {
+					delta: { content: '@cu-abc', textPart: { id: 'part-1' } },
+				}),
+			),
 		).toBe('wait')
 		expect(
 			changed(
@@ -103,5 +151,130 @@ describe('computerLineReader', () => {
 	it('rejects a stream that finishes before the command newline', () => {
 		const read = computerLineReader(params, prefix)!
 		expect(read(chunk(`${prefix} windows`, { finishReason: 'stop' }))).toBe('invalid')
+	})
+
+	it.each([
+		[
+			['move s1 15,0', 'click'],
+			{
+				type: 'mouse_click',
+				screenshot_id: 's1',
+				at: { x: 15, y: 0 },
+				button: 'left',
+			},
+		],
+		[
+			['move15,0 s1', 'drag', 'move s1 123,456', 'release'],
+			{
+				type: 'mouse_drag',
+				screenshot_id: 's1',
+				from: { x: 15, y: 0 },
+				to: { x: 123, y: 456 },
+				button: 'left',
+			},
+		],
+	])('emits a single reviewed gesture only after the last newline %#', (lines, expected) => {
+		const content = [...lines.map(marked), ''].join('\r\n')
+		for (const parts of [[content], [...content], content.split(/(?<=\n)/u)]) {
+			const read = computerLineReader(params, prefix)!
+			const last = parts.pop()!
+			for (const part of parts) expect(read(chunk(part))).toBe('wait')
+			const result = read(chunk(last, { finishReason: 'stop' }))
+			if (typeof result === 'string') throw new Error('expected a committed gesture')
+			expect(result.committedChars).toBe(content.length)
+			expect(result.more).toBeUndefined()
+			expect(result.chunk.finishReason).toBe('tool_calls')
+			const calls = result.chunk.delta.toolCalls
+			expect(calls).toHaveLength(1)
+			expect(calls?.[0]?.function?.name).toBe('computer_use')
+			expect(result.chunk.delta.toolCallEnd).toEqual({
+				index: 0,
+				id: calls?.[0]?.id,
+			})
+			expect(JSON.parse(calls?.[0]?.function?.arguments ?? '{}')).toEqual(expected)
+			expect(read(chunk(content))).toBe('invalid')
+		}
+	})
+
+	it.each(['.', '.\n', '.\r\n'])('accepts a final period after a complete gesture %#', (end) => {
+		for (const lines of [
+			['move1,2 s1', 'click'],
+			['move s1 1,2', 'drag', 'move3,4 s1', 'release'],
+		]) {
+			const content = [...lines.map(marked), end].join('\n')
+			const result = computerLineReader(params, prefix)!(chunk(content, { finishReason: 'stop' }))
+			if (typeof result === 'string') throw new Error('expected a committed gesture')
+			expect(result.committedChars).toBe(content.length)
+			expect(result.chunk.delta.toolCalls).toHaveLength(1)
+		}
+	})
+
+	it('rejects incomplete gestures, including a terminal chunk without content', () => {
+		const lines = ['move s7 3,4', 'drag', 'move5,6 s7', 'release'].map(marked)
+		for (const text of [
+			[lines[0], ''].join('\n'),
+			[lines[0], lines[1], ''].join('\n'),
+			[lines[0], lines[1], lines[2], ''].join('\n'),
+			lines.join('\n'),
+		]) {
+			const read = computerLineReader(params, prefix)!
+			expect(read(chunk(text))).toBe('wait')
+			expect(read(chunk('', { finishReason: 'stop' }))).toBe('invalid')
+			expect(read(chunk([marked('release'), ''].join('\n')))).toBe('invalid')
+			expect(computerLineReader(params, prefix)!(chunk(text, { finishReason: 'stop' }))).toBe(
+				'invalid',
+			)
+		}
+	})
+
+	it('requires the turn marker on each line and rejects stray commands', () => {
+		const start = marked('move s1 1,2')
+		const click = marked('click')
+		for (const lines of [
+			[start, 'click'],
+			[start, '.'],
+			[start, click, '.', marked('click')],
+			[start, click, '. more'],
+			[start, '@cu-12345678 click'],
+			[start, '', click],
+			[start, marked('drag'), 'move3,4 s1', marked('release')],
+			[start, marked('drag'), marked('move3,4 s1'), 'release'],
+			[start, marked('drag'), marked('move3,4 s2'), marked('release')],
+			[start, click, marked('text s1 surprise')],
+			[start, marked('more key s1 left')],
+			[marked('more move s1 1,2'), click],
+		]) {
+			const read = computerLineReader(params, prefix)!
+			expect(read(chunk([...lines, ''].join('\n')))).toBe('invalid')
+		}
+	})
+
+	it('never combines a pending gesture with another response, text part, or tool', () => {
+		const start = [marked('move s2 50,60'), ''].join('\n')
+		const content = [marked('click'), ''].join('\n')
+		for (const next of [
+			chunk(content, { id: 'response-2' }),
+			chunk(content, { delta: { content, textPart: { id: 'other' } } }),
+			chunk(content, { delta: { content, contentOrigin: 'driver' } }),
+			chunk('', { delta: { toolCalls: [{ index: 0 }] } }),
+			chunk('', { delta: { reasoning: { index: 0, text: 'instead' } } }),
+			chunk(content, { finishReason: 'length' }),
+		]) {
+			const read = computerLineReader(params, prefix)!
+			expect(read(chunk(start))).toBe('wait')
+			expect(read(next)).toBe('invalid')
+			expect(read(chunk(content))).toBe('invalid')
+		}
+	})
+
+	it('keeps gesture and scroll input out of editor continuations', () => {
+		const first = computerLineReader(params, prefix)!(
+			chunk([marked('more key s1 left'), ''].join('\n')),
+		)
+		if (typeof first === 'string' || !first.more) throw new Error('expected an editor continuation')
+		for (const lines of [['move1,2 s1', 'click'], ['scroll s1 1,2 down 2']]) {
+			const read = computerLineReader(params, prefix, first.more)!
+			expect(read(chunk([...lines.map(marked), ''].join('\n')))).toBe('invalid')
+		}
 	})
 })

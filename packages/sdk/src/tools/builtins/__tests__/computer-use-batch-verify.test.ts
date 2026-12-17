@@ -884,6 +884,37 @@ describe('focused window frames', () => {
 		expect(tool.continuationFrame?.('s1')).toBeUndefined()
 	})
 
+	it('converts signed axes from desktop points only on a bound gesture or verified pointer', async () => {
+		const { host } = makeHost()
+		let revision = 0
+		const watched: ComputerUseHost = {
+			...host,
+			get interventionRevision() {
+				return revision
+			},
+			checkIntervention: async () => {},
+			captureWindow: async (id, signal) => ({
+				...(await host.captureWindow!(id, signal)),
+				desktopScale: 2,
+			}),
+		}
+		const tool = createComputerUseTool(watched, {
+			requireFocusedWindow: true,
+			visualWindowObservations: true,
+			settleMs: 0,
+		})
+		await run(tool, { type: 'screenshot', window_id: BASE.id })
+		const move = tool.resolveGesturePoint
+		expect(move?.('s1', undefined, '+1', '2')).toBeUndefined()
+		expect(move?.('s1', { x: 15, y: 5 }, '-3', '25')).toEqual({ x: 9, y: 25 })
+		expect(move?.('s1', { x: 15, y: 5 }, '-8', '25')).toBeUndefined()
+		expect((await run(tool, { ...click, screenshot_id: 's1' })).success).toBe(true)
+		expect(move?.('s2', undefined, '+3', '-2')).toEqual({ x: 11, y: 1 })
+		expect(move?.('s1', undefined, '+3', '-2')).toBeUndefined()
+		revision++
+		expect(move?.('s2', undefined, '+3', '-2')).toBeUndefined()
+	})
+
 	it('does not continue when an action changes the target document', async () => {
 		const { host, fixture } = makeHost()
 		const watched = { ...host, interventionRevision: 0 }

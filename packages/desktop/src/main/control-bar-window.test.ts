@@ -228,7 +228,7 @@ describe('screen and microphone on a private panel', () => {
 		const panel = {
 			window: { isDestroyed: () => false, isVisible: () => true, webContents: sender },
 			voice: { active: false, noteTask: vi.fn(), cancel: vi.fn() },
-			display: { selected: true, clear: vi.fn() },
+			display: { selected: true, clear: vi.fn(), taskContext: vi.fn(() => '42:current') },
 			session,
 			dictation: new DictationGate(),
 			position: { docked: false },
@@ -244,7 +244,7 @@ describe('screen and microphone on a private panel', () => {
 			expect(await call('screen-voice-start', 'offer')).toEqual({ value: 'answer' })
 			wire({ type: 'session.created', session: { id: 'private' } })
 		}
-		const task = (turn?: number) =>
+		const task = (turn?: number, text = 'Open Calculator.') =>
 			wire(
 				{
 					type: 'computer.commands',
@@ -256,7 +256,7 @@ describe('screen and microphone on a private panel', () => {
 							command_id: 'c',
 							command: {
 								type: 'computer.text',
-								text: JSON.stringify({ kind: 'task', text: 'Open Calculator.' }),
+								text: JSON.stringify({ kind: 'task', text }),
 							},
 						},
 					],
@@ -300,6 +300,59 @@ describe('screen and microphone on a private panel', () => {
 		else expect(state.value.approval).toBeUndefined()
 		expect(send).not.toHaveBeenCalled()
 	})
+	it('runs a reviewed implicit click only once while the shared target is unchanged', async () => {
+		const { start, task, call, send } = setup()
+		await start()
+		task(1, 'Click "Save".')
+		const state = (await call('state')) as { value: { approval: { id: string } } }
+		const id = state.value.approval.id
+		await expect(call('answer', id, 'allow')).resolves.toEqual({ value: undefined })
+		await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
+		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Click "Save".')
+	})
+
+	it('consumes a reviewed implicit click once when the shared display changes', async () => {
+		const { start, task, call, send, display } = setup()
+		await start()
+		task(1, 'Click "Save".')
+		const state = (await call('state')) as { value: { approval: { id: string } } }
+		const id = state.value.approval.id
+		display.taskContext.mockReturnValue('42:changed')
+		await expect(call('answer', id, 'allow')).resolves.toMatchObject({
+			problem: expect.stringContaining('shared display or task session changed'),
+		})
+		display.taskContext.mockReturnValue('42:current')
+		await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
+		expect(send).not.toHaveBeenCalled()
+	})
+
+	it.each([false, true])(
+		'refuses a stale implicit click without creating a Run card (Full access=%s)',
+		async (fullAccess) => {
+			const { start, task, call, send, display } = setup(fullAccess)
+			await start()
+			display.taskContext.mockReturnValue('42:changed')
+			task(1, 'Click “Save”.')
+			const state = (await call('state')) as { value: { approval?: unknown; error?: string } }
+			expect(state.value.approval).toBeUndefined()
+			expect(state.value.error).toContain('shared display or task session changed')
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
+
+	it('preserves an explicitly named destination after a change to the shared display', async () => {
+		const { start, task, call, send, display } = setup()
+		await start()
+		const request = 'Click "Save" in TextEdit.'
+		task(1, request)
+		const state = (await call('state')) as { value: { approval: { id: string } } }
+		display.taskContext.mockReturnValue('42:changed')
+		await expect(call('answer', state.value.approval.id, 'allow')).resolves.toEqual({
+			value: undefined,
+		})
+		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', request)
+	})
+
 	it('does not report a command sequence problem as a network failure', async () => {
 		const { start, wire, event } = setup(true)
 		await start()
@@ -324,7 +377,7 @@ describe('screen and microphone on a private panel', () => {
 		await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
 		expect(send).toHaveBeenCalledOnce()
 	})
-	it.each(['stop', 'cancel', 'revoke', 'deny'])(
+	it.each(['stop', 'cancel', 'revoke', 'deny', 'session'])(
 		'invalidates an old Run button on %s',
 		async (reason) => {
 			const { start, call, task, send, revoke, bar } = setup()
@@ -336,6 +389,13 @@ describe('screen and microphone on a private panel', () => {
 			if (reason === 'cancel') await call('voice-cancel')
 			if (reason === 'revoke') revoke()
 			if (reason === 'deny') await call('answer', id, 'deny')
+			if (reason === 'session')
+				bar.observe({
+					kind: 'conversation-removed',
+					sessionId: 'reserved',
+					projectId: 'project',
+					archived: false,
+				})
 			await expect(call('answer', id, 'allow')).resolves.toHaveProperty('problem')
 			expect(send).not.toHaveBeenCalled()
 		},

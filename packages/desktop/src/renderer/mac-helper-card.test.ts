@@ -49,7 +49,7 @@ it('offers exactly one draggable helper, a keyboard fallback and the two distinc
 	const html = card(missing)
 	expect(html.match(/draggable="true"/g)).toHaveLength(1)
 	expect(html).toContain('Show in Finder')
-	expect(html).toContain('Drag Namzu Helper into the list')
+	expect(html).toContain('Drag Namzu Computer Use into the list')
 	expect(html).toContain('Open Accessibility in System Settings, needed')
 	expect(html).toContain('Open Screen Recording in System Settings, needed')
 	expect(html).toContain('Check again')
@@ -68,7 +68,7 @@ it('keeps the chip usable during a focus refresh and distinguishes partial permi
 	expect(macHelperAllowed(partial)).toBe(false)
 	expect(macHelperAllowed(granted)).toBe(true)
 	expect(card(granted)).not.toContain('draggable')
-	expect(card(granted)).toContain('are on for Namzu Helper')
+	expect(card(granted)).toContain('are on for Namzu Computer Use')
 })
 
 it('keeps native file actions unavailable while the helper cannot be prepared', () => {

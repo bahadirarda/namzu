@@ -26,19 +26,19 @@ import {
 } from './macos-signing.js'
 
 /**
- * The macOS accessibility helper: a small Swift app, "Namzu Helper", that
+ * The macOS accessibility helper: a small Swift app, "Namzu Computer Use", that
  * LaunchServices starts in the person's own GUI session.
  *
  * Why an app and not a command: macOS gives the Accessibility and Screen
  * Recording permissions to a signed program, and a program started from a
  * terminal or from sshd borrows the terminal's or sshd's (usually none).
  * Started with `open -a`, the helper is its own program, so the person turns
- * two switches on once, for "Namzu Helper", and every later session works.
+ * two switches on once, for "Namzu Computer Use", and every later session works.
  *
  * How it is shipped: the Swift source travels in this package
  * (`helper-macos/main.swift`) and is compiled on first use with `swiftc`
  * (Xcode Command Line Tools, which a Mac used for development has) and kept at
- * a stable path, `<NAMZU_HOME>/computer-use/macos/Namzu Helper.app`, which a
+ * a stable path, `<NAMZU_HOME>/computer-use/macos/Namzu Computer Use.app`, which a
  * new build replaces in place (the old app is moved to `replaced/`). It is
  * signed with a per-user local identity (see `macos-signing.ts`) so that the
  * permission the person gave survives every rebuild; on macOS 27 an ad-hoc
@@ -53,9 +53,10 @@ import {
  * quiet minutes) and never answers a newer client. Nothing needs sudo.
  */
 
-export const MAC_HELPER_NAME = 'Namzu Helper'
-export const MAC_HELPER_BUNDLE_ID = 'com.namzu.helper'
-const EXECUTABLE = 'NamzuHelper'
+export const MAC_HELPER_NAME = 'Namzu Computer Use'
+export const MAC_HELPER_BUNDLE_ID = 'com.namzu.computer-use'
+const EXECUTABLE = 'NamzuComputerUse'
+const ICON = 'ComputerUse.icns'
 /** A unix socket path must be shorter than this on macOS. */
 const SOCKET_PATH_LIMIT = 100
 
@@ -66,7 +67,7 @@ export interface MacHelperPaths {
 	/** `<NAMZU_HOME>/computer-use/macos` */
 	readonly root: string
 	readonly hash: string
-	/** `…/Namzu Helper.app`: one path for every build, so the person's grant keeps pointing at it. */
+	/** `…/Namzu Computer Use.app`: one path for every build, so the person's grant keeps pointing at it. */
 	readonly bundle: string
 	readonly executable: string
 	readonly socket: string
@@ -83,7 +84,13 @@ export function macHelperSourcePath(): string {
 }
 
 export function macHelperSourceHash(source: string): string {
-	return createHash('sha256').update(source).digest('hex').slice(0, 16)
+	// Cosmetic changes must not replace a previously authorized signed helper.
+	// Stage the icon only when a source or functional plist change requires a build.
+	return createHash('sha256')
+		.update(macHelperInfoPlist('', false))
+		.update(source)
+		.digest('hex')
+		.slice(0, 16)
 }
 
 function namzuHome(env: NodeJS.ProcessEnv): string {
@@ -109,7 +116,8 @@ export function macHelperPaths(env: NodeJS.ProcessEnv, hash: string): MacHelperP
 	}
 }
 
-export function macHelperInfoPlist(hash: string): string {
+export function macHelperInfoPlist(hash: string, includeIcon = true): string {
+	const icon = includeIcon ? `\t<key>CFBundleIconFile</key><string>${ICON}</string>\n` : ''
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -118,7 +126,7 @@ export function macHelperInfoPlist(hash: string): string {
 	<key>CFBundleName</key><string>${MAC_HELPER_NAME}</string>
 	<key>CFBundleDisplayName</key><string>${MAC_HELPER_NAME}</string>
 	<key>CFBundleExecutable</key><string>${EXECUTABLE}</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
+${icon}	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>1.0</string>
 	<key>CFBundleVersion</key><string>${hash}</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -292,6 +300,12 @@ async function buildMacHelper(
 	const app = join(stage, `${MAC_HELPER_NAME}.app`)
 	try {
 		mkdirSync(join(app, 'Contents', 'MacOS'), { recursive: true, mode: 0o700 })
+		const resources = join(app, 'Contents', 'Resources')
+		mkdirSync(resources, { recursive: true, mode: 0o700 })
+		writeFileSync(
+			join(resources, ICON),
+			readFileSync(new URL(`../../helper-macos/${ICON}`, import.meta.url)),
+		)
 		writeFileSync(join(app, 'Contents', 'Info.plist'), macHelperInfoPlist(paths.hash))
 		// Electron can read an app.asar path, but swiftc needs a real file. Compile the same
 		// bytes we hashed and remove this copy with the rest of the build directory.

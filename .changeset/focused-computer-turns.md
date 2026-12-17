@@ -17,8 +17,14 @@ With a per-turn computer command prefix, an explicit `more` before a navigation 
 
 On macOS 15 or later, choosing Subscription in Computer Use shares the entire display containing the control bar and your microphone live with ChatGPT. macOS may ask for screen recording permission. Muting ends both streams. This experimental option requires a supported subscription. On other systems, subscription voice uses audio only.
 
-If macOS blocks screen sharing, the control bar shows which app needs Screen Recording access. Open System Settings from the card, drag the app into the list if needed, then check again. The desktop app and Namzu Helper have separate permissions.
+If macOS blocks screen sharing, the control bar shows which app needs Screen Recording access. Open System Settings from the card, drag the app into the list if needed, then check again. The desktop app and Namzu Computer Use have separate permissions.
 
 With Full access on, a validated spoken task can start without the extra Run card during a live screen session. Namzu checks for recent microphone activity and uses the current project and computer permissions. Background voices can trigger tasks. Turn off Full access to review each proposed task. If the input is stale or unclear, repeat the request without reopening the microphone.
 
 On macOS, the panel matches short and localized names, initials followed by a product name, and words split during dictation. It also checks your Applications folder. If several apps match, use a word that distinguishes them. Requests to open a visible result or tab go to the screen tools. Diagnostic logs now distinguish interrupted connections and rejected command sequences without recording speech or screen contents.
+
+The control bar keeps the active task on one line. A pointer overlay shows where a click landed and lets you click through it. A short request to press a named control stays in the foreground window. The panel checks the result before reporting a selection and stops if the shared display changes while a single-label voice task is awaiting review.
+
+The visual operator uses compact window images by default. `inspect` takes a fresh detailed image with its own pixel coordinates, while `controls` requests an accessibility snapshot. New line commands support pointer gestures and scrolling. A complete click or drag goes through review as one action. Signed movement needs a known desktop scale and a verified origin. The host reports available capture times and held modifiers separately from local step times.
+
+The macOS helper is now named Namzu Computer Use. macOS may require granting Accessibility and Screen Recording again. A verified single left click in foreground mode can move the system pointer. The helper checks the target and physical input again before pressing. Background delivery is unchanged.

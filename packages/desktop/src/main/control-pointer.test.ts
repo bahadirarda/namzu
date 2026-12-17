@@ -76,8 +76,29 @@ it('protects, reuses, positions inside the selected display and hides the pointe
 	expect(fake.windows).toHaveLength(2)
 	await Promise.resolve()
 	expect(fake.windows[1].webContents.send).toHaveBeenCalledWith('control-pointer', 799, 599, 'move')
-	vi.advanceTimersByTime(1000)
+	vi.advanceTimersByTime(2300)
 	expect(fake.windows[1].destroy).toHaveBeenCalledOnce()
+})
+
+it('counts visible time from renderer readiness even on a slow first load', async () => {
+	let ready!: () => void
+	fake.load.mockReturnValueOnce(
+		new Promise<void>((resolve) => {
+			ready = resolve
+		}),
+	)
+	const pointer = new ControlPointer()
+	pointer.show({ x: 44, y: 55, kind: 'click' })
+	const window = fake.windows[0]
+	vi.advanceTimersByTime(1600)
+	expect(window.showInactive).not.toHaveBeenCalled()
+	ready()
+	await Promise.resolve()
+	expect(window.webContents.send).toHaveBeenCalledWith('control-pointer', 44, 55, 'click')
+	vi.advanceTimersByTime(2100)
+	expect(window.destroy).not.toHaveBeenCalled()
+	vi.advanceTimersByTime(200)
+	expect(window.destroy).toHaveBeenCalledOnce()
 })
 
 it('subtracts the actual menu bar offset from the delivered desktop point', async () => {

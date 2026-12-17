@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Namzu Computer Use">
+  <defs>
+    <path id="tile" d="M397 100 H627 C728 100 792 109 845 154 C905 205 924 268 924 397 V627 C924 756 905 819 845 870 C792 915 728 924 627 924 H397 C296 924 232 915 179 870 C119 819 100 756 100 627 V397 C100 268 119 205 179 154 C232 109 296 100 397 100Z"/>
+    <clipPath id="mask"><use xlink:href="#tile"/></clipPath>
+    <linearGradient id="sea" x2=".38" y2="1">
+      <stop stop-color="#cbfff1"/>
+      <stop offset=".26" stop-color="#72f8d1"/>
+      <stop offset=".63" stop-color="#20d8a3"/>
+      <stop offset="1" stop-color="#008d79"/>
+    </linearGradient>
+    <radialGradient id="spark" cx=".25" cy=".25" r=".61">
+      <stop stop-color="#e8fff0" stop-opacity=".92"/>
+      <stop offset=".58" stop-color="#72ffd1" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#46eac3" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="light" x1=".85" y1="0" x2=".25" y2="1">
+      <stop stop-color="white" stop-opacity=".02"/>
+      <stop offset=".58" stop-color="white" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#78ffd2" stop-opacity=".35"/>
+    </linearGradient>
+    <radialGradient id="depth" cx=".86" cy=".87" r=".72">
+      <stop stop-color="#045566" stop-opacity=".72"/>
+      <stop offset=".7" stop-color="#058f80" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#00ad97" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aqua" cx=".19" cy="1.06" r=".74">
+      <stop stop-color="#abffbd"/>
+      <stop offset=".39" stop-color="#65ffd8" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#37faea" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".16" y2="1">
+      <stop stop-color="white" stop-opacity=".9"/>
+      <stop offset=".42" stop-color="#abffee" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#00382e" stop-opacity=".6"/>
+    </linearGradient>
+    <linearGradient id="ink" x1=".25" y1="0" x2=".58" y2="1">
+      <stop stop-color="#34414a"/>
+      <stop offset=".55" stop-color="#142329"/>
+      <stop offset="1" stop-color="#071217"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".26" y1=".1" x2=".64" y2="1">
+      <stop stop-color="white"/>
+      <stop offset=".72" stop-color="#f3fffc"/>
+      <stop offset="1" stop-color="#d3fff8"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="15" stdDeviation="17" flood-color="#001719" flood-opacity=".23"/>
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#00101d" flood-opacity=".13"/>
+    </filter>
+    <filter id="lift" x="-35%" y="-35%" width="175%" height="190%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="5" dy="26" stdDeviation="25" flood-color="#003b35" flood-opacity=".48"/>
+      <feDropShadow dx="1" dy="5" stdDeviation="5" flood-color="#001f20" flood-opacity=".35"/>
+    </filter>
+    <path id="arrow" d="M308 364 C295 324 324 295 364 308 L764 446 C806 461 807 503 767 521 L673 562 Q653 571 668 586 L767 685 Q788 706 767 727 L727 767 Q706 788 685 767 L586 668 Q571 653 562 673 L521 767 C503 807 461 806 446 764Z"/>
+    <path id="rays" d="M265 265 L220 220 M238 376 L178 390 M376 238 L390 178"/>
+  </defs>
+  <use xlink:href="#tile" fill="url(#sea)" filter="url(#shadow)"/>
+  <g clip-path="url(#mask)">
+    <use xlink:href="#tile" fill="url(#spark)"/>
+    <use xlink:href="#tile" fill="url(#depth)"/>
+    <path d="M73 56 H969 C754 328 446 508 73 561Z" fill="url(#light)"/>
+    <use xlink:href="#tile" fill="url(#aqua)"/>
+    <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="15"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <use xlink:href="#rays" transform="translate(0 5)" stroke="white" stroke-opacity=".65" stroke-width="44"/>
+    <use xlink:href="#rays" stroke="#19383e" stroke-width="44"/>
+  </g>
+  <g filter="url(#lift)">
+    <use xlink:href="#arrow" transform="translate(0 8)" fill="#1d6966" stroke="#57a99d" stroke-width="32"/>
+    <use xlink:href="#arrow" fill="url(#ink)" stroke="url(#edge)" stroke-width="32"/>
+  </g>
+</svg>

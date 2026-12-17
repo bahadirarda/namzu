@@ -13,7 +13,7 @@ afterEach(() => {
 function setup() {
 	const root = mkdtempSync(join(tmpdir(), 'namzu-permission-'))
 	roots.push(root)
-	const bundle = join(root, 'Namzu Helper.app')
+	const bundle = join(root, 'Namzu Computer Use.app')
 	mkdirSync(bundle)
 	const image = { isEmpty: () => false } as NativeImage
 	const read = vi.fn(async () => ({ bundle, accessibility: true, screenCapture: false }))

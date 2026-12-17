@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { ActionInput, LLMProvider } from '@namzu/sdk'
 
+type Box = { x: number; y: number; width: number; height: number }
 /** One turn only. The local tool supplies these observations after its own checks. */
 export interface PanelEvidence {
+	visual?: boolean
+	frame?: { callId: string; id: string; width: number; height: number; window: WindowEvidence }
 	settledResult?: string
 	windowsCallId?: string
 	windows?: readonly {
+		bounds?: Box
 		id: string
 		pid?: number
 		app: string
@@ -19,6 +24,7 @@ export interface PanelEvidence {
 		app?: string
 		truncated: boolean
 		rows: readonly {
+			bounds?: Box
 			role: string
 			name: string
 			ref?: string
@@ -26,13 +32,18 @@ export interface PanelEvidence {
 			depth: number
 			actions?: readonly string[]
 			disabled?: boolean
+			visible?: boolean
+			checked?: boolean
+			selected?: boolean
 		}[]
 	}
 }
 
 type Rows = NonNullable<PanelEvidence['tree']>['rows']
 type Calculation = { left: string; right: string; operator: string; result: number }
-type Request = { app: string; tr: boolean; calculation?: Calculation; button?: string }
+type Request =
+	| { app: string; tr: boolean; calculation?: Calculation; button?: string }
+	| { label: string; tr: boolean }
 
 const normal = (text: string) =>
 	text
@@ -107,6 +118,47 @@ function calculation(expression: string, tr: boolean): Calculation | undefined {
 	return { left, right, operator, result }
 }
 
+// Send descriptions, modifiers and consequential controls through the usual
+// reasoning path. This filter does not grant permission to invoke a control.
+const reviewWords = new Set(
+	[
+		'a an the this that it here there current selected other above below top bottom left right',
+		'first second third fourth fifth sixth seventh eighth ninth tenth last next previous',
+		'in on at with using from or and then if not never without again twice please',
+		'button link tab window item result click press type mouse pointer cursor namzu',
+		'bu şu o ilk son diğer seçili ikinci üçüncü dördüncü beşinci önceki sonraki',
+		've veya ile sonra sakın değil tekrar bas tıkla düğme buton fare imleç',
+		'delete remove clear erase discard reset trash send submit post publish save share',
+		'buy purchase order checkout pay transfer subscribe install download upload run execute',
+		'confirm approve allow authorize accept agree continue apply yes ok close quit cancel',
+		'login sign enter return disable enable grant access block report',
+		'sil kaldır temizle sıfırla gönder paylaş yayınla yayımla kaydet satın öde aktar abone',
+		'yükle indir kur çalıştır onayla izin kabul devam uygula evet tamam kapat iptal giriş çıkış',
+	].flatMap((line) => line.split(' ')),
+)
+
+/** Match a short literal label in the current window. Never guess an inflection or a prefix. */
+function foregroundClick(text: string): Request | undefined {
+	const line = normal(text).replace(/[’‘]/gu, "'").replace(/[“”]/gu, '"').replace(/[.!]$/u, '')
+	const en = /^click (.+)$/u.exec(line)
+	const tr = /^(.+)'y?[ae] (?:bas|tıkla)$/u.exec(line)
+	const target = (en ?? tr)?.[1]
+	if (!target) return
+	const quoted = /^"([^"]+)"$/u.exec(target)
+	const label = quoted?.[1] ?? target
+	if (label.length > 64 || !/^\p{L}[\p{L}\p{M}\p{N}]*(?:[ -][\p{L}\p{M}\p{N}]+)*$/u.test(label))
+		return
+	const words = label.split(/[ -]/u)
+	if (words.length > (quoted ? 5 : 3)) return
+	if (
+		words.some(
+			(word) => reviewWords.has(word) || /^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
+		)
+	)
+		return
+	return { label, tr: !!tr }
+}
+
 // Recognize a complete instruction, never a fragment of a transcript or screen contents.
 function parse(text: string): Request | undefined {
 	if (text.length > 240 || /[\r\n]/u.test(text)) return
@@ -151,8 +203,8 @@ function parse(text: string): Request | undefined {
 		clickTr?.[1] ??
 		focusEn?.[1] ??
 		focusTr?.[1].replace(/^(terminal|textedit|finder) ?i$/u, '$1')
+	if (!app) return foregroundClick(text)
 	if (
-		!app ||
 		!/^[\p{L}\p{N}][\p{L}\p{N} .-]{0,47}$/u.test(app) ||
 		/\b(?:namzu|and|then|not|without|ve|sonra|sakın)\b/u.test(app)
 	)
@@ -176,17 +228,28 @@ function parse(text: string): Request | undefined {
 	return { app: app === 'notlar' ? 'notes' : app, tr: !!(clickTr || focusTr), button }
 }
 
-function buttonRef(rows: Rows, names: string[]): string | undefined {
+function controlRef(
+	rows: Rows,
+	names: string[],
+	foreground = false,
+	requireInvoke = true,
+): string | undefined {
+	const role = foreground
+		? /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
+		: /^(?:AX)?Button$/iu
 	const matches = rows.filter(
-		(r) => /^(?:AX)?Button$/iu.test(r.role) && names.includes(normal(r.name)),
+		(r) =>
+			(role.test(r.role) || (foreground && r.actions?.length)) && names.includes(normal(r.name)),
 	)
 	const hit = matches[0]
 	if (
 		matches.length !== 1 ||
 		!hit?.ref ||
+		!role.test(hit.role) ||
+		(foreground && hit.visible !== true) ||
 		!/^e[1-9]\d{0,7}$/u.test(hit.ref) ||
 		hit.disabled ||
-		!hit.actions?.includes('invoke') ||
+		(requireInvoke && !hit.actions?.includes('invoke')) ||
 		rows.filter((r) => r.ref === hit.ref).length !== 1
 	)
 		return
@@ -205,7 +268,7 @@ function keysFor(rows: Rows, math: Calculation): ActionInput | undefined {
 	]
 	const actions = []
 	for (const alternatives of names) {
-		const ref = buttonRef(rows, alternatives)
+		const ref = controlRef(rows, alternatives)
 		if (!ref) return
 		actions.push({ type: 'ui_act' as const, ref, action: 'invoke' as const })
 	}
@@ -248,7 +311,57 @@ function verifiedResult(rows: Rows, math: Calculation): string | undefined {
 	return
 }
 
+const coldActionDelays = [120, 310, 680] as const
+
 type WindowEvidence = NonNullable<PanelEvidence['windows']>[number]
+
+function sameBox(a: Box | undefined, b: Box | undefined): a is Box {
+	return (
+		!!a &&
+		!!b &&
+		a.width > 0 &&
+		a.height > 0 &&
+		a.x === b.x &&
+		a.y === b.y &&
+		a.width === b.width &&
+		a.height === b.height
+	)
+}
+
+/** Convert global physical bounds to pixels of this exact fitted window image. */
+function imageClick(
+	target: WindowEvidence,
+	frame: PanelEvidence['frame'],
+	box: Box,
+): ActionInput | undefined {
+	const b = target.bounds
+	if (
+		!frame ||
+		!/^s[1-9][0-9]*$/u.test(frame.id) ||
+		!sameBox(b, frame.window.bounds) ||
+		!target.pid ||
+		frame.window.title !== target.title ||
+		!isWindowInFront([frame.window], target) ||
+		![frame.width, frame.height].every((n) => Number.isSafeInteger(n) && n > 0) ||
+		box.x < b.x ||
+		box.y < b.y ||
+		box.x + box.width > b.x + b.width ||
+		box.y + box.height > b.y + b.height
+	)
+		return
+	const x = Math.floor(((box.x - b.x + box.width / 2) * frame.width) / b.width)
+	const y = Math.floor(((box.y - b.y + box.height / 2) * frame.height) / b.height)
+	if (
+		!Number.isSafeInteger(x) ||
+		!Number.isSafeInteger(y) ||
+		x < 0 ||
+		x >= frame.width ||
+		y < 0 ||
+		y >= frame.height
+	)
+		return
+	return { type: 'mouse_click', button: 'left', at: { x, y }, screenshot_id: frame.id }
+}
 
 function isWindowInFront(
 	windows: readonly WindowEvidence[] | undefined,
@@ -266,15 +379,22 @@ function isWindowInFront(
 	)
 }
 
-/** At most six tool calls. The kernel still validates, authorizes and executes each call. */
+/** The kernel still validates, authorizes and executes each call. */
 function* actions(request: Request): Generator<ActionInput, string, PanelEvidence> {
-	const { app, tr, calculation: math, button } = request
+	const { tr } = request
+	const foreground = 'label' in request
+	const math = foreground ? undefined : request.calculation
+	const button = foreground ? request.label : request.button
 	const failed = tr ? 'İşlemi doğrulayamadım.' : 'I couldn’t verify the action.'
+	const unclear = tr
+		? 'Tek bir görünür eşleşme bulamadım. Hangi öğeyi kastettiniz?'
+		: 'I couldn’t find a single visible match. Which control do you mean?'
 	const { windows } = yield { type: 'list_windows' }
 	if (!windows) return failed
-	const targets = windows.filter((w) =>
-		calculator(app) ? calculator(w.app) : normal(w.app) === app,
-	)
+	const targets = windows.filter((w) => {
+		if (foreground) return w.focused === true
+		return calculator(request.app) ? calculator(w.app) : normal(w.app) === request.app
+	})
 	const target = targets[0]
 	if (
 		targets.length !== 1 ||
@@ -282,12 +402,15 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 		target.minimized ||
 		!/^[\w.:-]{1,64}$/u.test(target.id) ||
 		windows.filter((w) => w.id === target.id).length !== 1 ||
-		(calculator(app) && !calculator(target.title))
+		(foreground
+			? !normal(target.app) || normal(target.app) === 'namzu'
+			: calculator(request.app) && !calculator(target.title))
 	)
 		return tr
 			? 'Tek bir açık hedef penceresi bulamadım.'
 			: 'I couldn’t identify one open target window.'
 	if (!isWindowInFront(windows, target)) {
+		if (foreground) return failed
 		yield { type: 'focus_window', window_id: target.id }
 		const { windows: afterFocus } = yield { type: 'list_windows' }
 		if (!isWindowInFront(afterFocus, target))
@@ -299,19 +422,113 @@ function* actions(request: Request): Generator<ActionInput, string, PanelEvidenc
 	const read = { type: 'ui_snapshot', window_id: target.id, full: true } as const
 	const trustedTarget = ({ tree }: PanelEvidence) =>
 		tree &&
-		!tree.truncated &&
+		tree.truncated === false &&
 		tree.windowId === target.id &&
 		tree.app &&
 		normal(tree.app) === normal(target.app)
 			? tree.rows
 			: undefined
-	const rows = trustedTarget(yield read)
-	if (!rows) return failed
+	let rows = trustedTarget(yield read)
+	if (!rows) return foreground ? unclear : failed
 	if (button) {
-		const ref = buttonRef(rows, [button])
-		if (!ref) return failed
-		yield { type: 'ui_act', ref, action: 'invoke' }
+		let pointer: ActionInput | undefined
+		// A newly enabled Chromium tree can expose the control before AXPress.
+		// Re-read only the same control, before the single invocation.
+		if (foreground) {
+			const role = /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
+			const matching = (items: Rows) =>
+				items.filter((r) => (role.test(r.role) || r.actions?.length) && normal(r.name) === button)
+			const hits = matching(rows)
+			const hit = hits[0]
+			if (
+				hits.length === 1 &&
+				hit?.ref &&
+				/^e[1-9]\d{0,7}$/u.test(hit.ref) &&
+				rows.filter((r) => r.ref === hit.ref).length === 1 &&
+				hit.visible === true &&
+				!hit.disabled &&
+				role.test(hit.role) &&
+				hit.actions?.includes('expand') &&
+				!hit.actions.includes('invoke')
+			) {
+				const unavailable = tr
+					? 'Öğeyi buldum ancak henüz etkinleştiremedim.'
+					: 'I found the control, but it wasn’t ready to activate.'
+				if (hit.bounds && target.bounds && target.pid) {
+					const { frame } = yield { type: 'screenshot', window_id: target.id }
+					const aimed = imageClick(target, frame, hit.bounds)
+					if (!aimed) return unavailable
+					const latest = trustedTarget(yield read)
+					const same = latest?.find((r) => r.ref === hit.ref)
+					if (
+						!latest ||
+						!same ||
+						same.role !== hit.role ||
+						same.name !== hit.name ||
+						controlRef(latest, [button], true, false) !== hit.ref ||
+						!sameBox(hit.bounds, same.bounds)
+					)
+						return unclear
+					rows = latest
+					pointer = aimed
+				}
+				for (let attempt = 0; !pointer && attempt < coldActionDelays.length; attempt++) {
+					const { windows: current } = yield { type: 'list_windows' }
+					const window = current?.find((entry) => entry.id === target.id)
+					if (
+						!isWindowInFront(current, target) ||
+						window?.title !== target.title ||
+						window?.pid !== target.pid
+					)
+						return unclear
+					const refreshed = trustedTarget(yield read)
+					if (!refreshed) return unclear
+					const matches = matching(refreshed)
+					const next = matches[0]
+					if (
+						matches.length !== 1 ||
+						next?.ref !== hit.ref ||
+						next.name !== hit.name ||
+						next.role !== hit.role ||
+						next.visible !== true ||
+						next.disabled ||
+						refreshed.filter((r) => r.ref === hit.ref).length !== 1
+					)
+						return unclear
+					rows = refreshed
+					if (next.actions?.includes('invoke')) break
+					if (!next.actions?.includes('expand') || attempt === coldActionDelays.length - 1)
+						return unavailable
+				}
+			}
+		}
+
+		const ref = controlRef(rows, [button], foreground, !pointer)
+		if (!ref) return foreground ? unclear : failed
+		yield pointer ?? { type: 'ui_act', ref, action: 'invoke' }
+		// A browser can expose a pressed button as a checkbox. Verify the
+		// same scoped control after delivery, without ever pressing twice.
+		if (foreground) {
+			const prior = rows.find((item) => item.ref === ref)
+			const { windows: after } = yield { type: 'list_windows' }
+			if (prior && isWindowInFront(after, target)) {
+				const updated = trustedTarget(yield read)
+				const current = updated?.find((item) => item.ref === ref)
+				if (
+					updated &&
+					current &&
+					current.role === prior.role &&
+					controlRef(updated, [button], true, false) === ref &&
+					((current.checked && !prior.checked) || (current.selected && !prior.selected))
+				)
+					return tr ? 'Öğe seçildi.' : 'Control selected.'
+			}
+		}
 		// This receipt confirms that the tool returned, but does not carry the control's delivery verdict.
+		if (foreground)
+			return tr
+				? 'Tıklamanın sonucunu doğrulayamadım.'
+				: 'I couldn’t verify the effect of the click.'
 		return tr ? 'Düğmenin basıldığını doğrulayamadım.' : 'I couldn’t verify the button press.'
 	}
 	if (!math) return failed
@@ -336,14 +553,17 @@ export function createPanelActions(text: string, evidence: PanelEvidence): LLMPr
 	const stopped = request.tr ? 'İşlem durdu.' : 'The action stopped.'
 	let pending: string | undefined
 	let done: string | undefined
+	let coldRetry = 0
 	return {
 		id: 'panel-actions',
 		name: 'Computer Use',
 		async *chatStream({ messages, signal, tools, toolChoice }) {
 			const observed: PanelEvidence = {
+				frame: pending && evidence.frame?.callId === pending ? evidence.frame : undefined,
 				windows: pending && evidence.windowsCallId === pending ? evidence.windows : undefined,
 				tree: pending && evidence.tree?.callId === pending ? evidence.tree : undefined,
 			}
+			evidence.frame = undefined
 			evidence.windows = undefined
 			evidence.windowsCallId = undefined
 			evidence.tree = undefined
@@ -379,6 +599,12 @@ export function createPanelActions(text: string, evidence: PanelEvidence): LLMPr
 					(typeof toolChoice !== 'object' || toolChoice.function.name === 'computer_use') &&
 					(!tools || tools.some((tool) => tool.function.name === 'computer_use'))
 				) {
+					// Only an incomplete pre-invocation snapshot asks to recheck focus.
+					const retryDelay = coldActionDelays[coldRetry]
+					if (observed.tree && step.value.type === 'list_windows' && retryDelay !== undefined) {
+						coldRetry++
+						await delay(retryDelay, undefined, { signal })
+					}
 					const call = {
 						index: 0,
 						id,

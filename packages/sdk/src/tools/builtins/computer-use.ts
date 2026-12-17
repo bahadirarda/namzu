@@ -277,6 +277,14 @@ export interface ComputerUseToolOptions {
 	/** Local, typed evidence for explicit reads only. Window and control names
 	 * are untrusted data. Refs are the same scoped refs shown by ui_snapshot. */
 	readonly onWindowList?: (callId: string, windows: readonly WindowInfo[]) => void
+	/** Local geometry of the returned image. Never includes pixels or a capture token. */
+	readonly onWindowFrame?: (frame: {
+		callId: string
+		id: string
+		width: number
+		height: number
+		window: WindowInfo
+	}) => void
 	readonly onControlTree?: (tree: {
 		readonly callId: string
 		readonly windowId: string
@@ -400,6 +408,9 @@ export interface ComputerUseToolOptions {
 	readonly browserAttachedToWindow?: (window: WindowInfo, signal: AbortSignal) => Promise<boolean>
 	/** Refuse window-scoped input unless that exact, non-minimized window is reported focused. Default false. */
 	readonly requireFocusedWindow?: boolean
+	/** Compact foreground frames by default. A high-detail look keeps the model's full budget.
+	 * Control trees are only exposed to the model when explicitly requested. */
+	readonly visualWindowObservations?: boolean
 }
 
 /** `computerUse.browserWindows`: how far the tool works in a browser window. */
@@ -457,9 +468,14 @@ export interface ComputerUseObservation {
 }
 
 interface ControlRow {
+	readonly bounds?: Rect
 	readonly role: string
 	readonly name: string
 	readonly depth: number
+	/** The host reported a nonempty visible frame. Actual focus and delivery are checked separately. */
+	readonly visible?: boolean
+	readonly checked?: boolean
+	readonly selected?: boolean
 	readonly ref?: string
 	readonly value?: string
 	readonly actions?: readonly string[]
@@ -659,6 +675,7 @@ const withFrame = { screenshot_id: screenshotIdSchema }
 const actionSchema = z.discriminatedUnion('type', [
 	z.object({
 		type: z.literal('screenshot'),
+		detail: z.literal('high').optional(),
 		window_id: windowIdSchema.optional(),
 		/** Why the whole display is needed; without it a window already being worked in is shown instead. */
 		display_reason: z.string().trim().min(1).max(200).optional(),
@@ -1358,6 +1375,18 @@ function hostModelSchema(
 				description: 'A window id from list_windows or supplied by the host.',
 			}
 		if (
+			requireFocusedWindow &&
+			!forItems &&
+			present.includes('screenshot') &&
+			windowCaptureAvailable(host, caps)
+		)
+			fields.detail = {
+				type: 'string',
+				enum: ['high'],
+				description:
+					'For screenshot with window_id only. Get a fresh detailed image with its own ID and pixel coordinates.',
+			}
+		if (
 			!forItems &&
 			present.includes('screenshot') &&
 			present.includes('ui_snapshot') &&
@@ -2019,6 +2048,13 @@ function sameFocusedWindow(first: WindowInfo, second: WindowInfo): boolean {
  * of it.
  */
 export interface ComputerUseTool extends ToolDefinition<ActionInput> {
+	/** Resolve signed desktop-point axes on the current verified window, before tool review. */
+	resolveGesturePoint?(
+		frame: string,
+		from: Point | undefined,
+		x: string,
+		y: string,
+	): Point | undefined
 	/** The latest verified same-window frame produced after acting on the supplied frame. */
 	continuationFrame?(previousId: string): string | undefined
 	/**
@@ -2436,22 +2472,26 @@ export function createComputerUseTool(
 	let samplingTurn: string | undefined
 	let sampledWindowId: string | undefined
 	let lastInputAt: number | undefined
+	const visualWindow = options.requireFocusedWindow && options.visualWindowObservations
 	/** Capture the display or one explicitly named window, fit it, and number it. */
 	const capture = async (
 		windowId?: string,
 		wantMarks?: boolean,
 		after?: number,
+		highDetail = false,
 	): Promise<Capture> => {
 		if (windowId !== undefined) {
 			if (!windowCaptureAvailable(host, caps))
 				throw new StepFailure(
 					'this host cannot capture a named window; no desktop screenshot was taken',
 				)
-			const marks = caps.ocrMarks === true && (wantMarks ?? markedWindows.has(windowId))
+			const marks =
+				caps.ocrMarks === true && (wantMarks ?? (!highDetail && markedWindows.has(windowId)))
 			if (marks && wantMarks) markedWindows.add(windowId)
 			const useSample =
 				options.requireFocusedWindow &&
 				!marks &&
+				!highDetail &&
 				after !== undefined &&
 				sampledWindowId === windowId &&
 				host.freshWindowFrame
@@ -2469,16 +2509,35 @@ export function createComputerUseTool(
 				if (!shot.window.focused || shot.window.minimized) sampledWindowId = undefined
 				else if (!useSample) sampledWindowId = windowId
 			}
+			const receivedAt = performance.now()
 			usageCounts.windowScreenshots++
+			if (
+				(highDetail || visualWindow) &&
+				(shot.window.id !== windowId ||
+					(highDetail &&
+						options.requireFocusedWindow &&
+						(!shot.window.focused || shot.window.minimized)))
+			)
+				throw new StepFailure(
+					'The inspected window changed or lost focus. Check the target before continuing.',
+				)
+			const limits = settings.limits()
+			const budget =
+				visualWindow && !highDetail && !marks
+					? {
+							maxLongEdge: Math.min(1120, limits.maxLongEdge),
+							maxTiles: Math.min(1000, limits.maxTiles),
+						}
+					: limits
 			const image = await measure('capture_encode', () =>
-				fitPng(shot.data, settings.limits(), settings.screenshotFormat()),
+				fitPng(shot.data, budget, settings.screenshotFormat()),
 			)
 			if (image.sourceWidth !== shot.width || image.sourceHeight !== shot.height)
 				throw new StepFailure(
 					'the window PNG dimensions changed during capture; take a new screenshot',
 				)
 			const frame = frames.recordWindow(image, shot)
-			noteDigest(frame, image)
+			noteDigest(frame, image, receivedAt)
 			return { frame, image }
 		}
 		if (!hostActionAvailable(caps, 'screenshot'))
@@ -2598,17 +2657,25 @@ export function createComputerUseTool(
 	 * "before" of a check, so only its picture (and the capture's own bytes) is kept.
 	 */
 	let frameLook:
-		| { id: string; at: number; preparedAt: number; image: FittedImage; thumbnail?: GrayThumbnail }
+		| {
+				id: string
+				at: number
+				preparedAt: number
+				receivedAt?: number
+				image: FittedImage
+				thumbnail?: GrayThumbnail
+		  }
 		| undefined
 	/** What each recent frame was encoded as, for the `mimeType` its result data names. */
 	const frameMime = new Map<string, FittedImage['mediaType']>()
-	const noteDigest = (frame: ScreenshotFrame, image: FittedImage): void => {
+	const noteDigest = (frame: ScreenshotFrame, image: FittedImage, receivedAt?: number): void => {
 		frameDigest.set(frame.id, createHash('sha1').update(image.data).digest('hex'))
 		frameMime.set(frame.id, image.mediaType)
 		frameLook = {
 			id: frame.id,
 			at: Date.now(),
 			preparedAt: performance.now(),
+			receivedAt,
 			image,
 			...(image.thumbnail ? { thumbnail: image.thumbnail } : {}),
 		}
@@ -3204,10 +3271,22 @@ export function createComputerUseTool(
 							depth,
 							role: element.role,
 							name: element.name,
+							...(element.bounds &&
+							Number.isFinite(element.bounds.x) &&
+							Number.isFinite(element.bounds.y) &&
+							Number.isFinite(element.bounds.width) &&
+							Number.isFinite(element.bounds.height) &&
+							element.bounds.width > 0 &&
+							element.bounds.height > 0 &&
+							!element.states?.includes('offscreen')
+								? { visible: true, bounds: { ...element.bounds } }
+								: {}),
 							...(ref ? { ref } : {}),
 							...(element.value !== undefined ? { value: element.value } : {}),
 							...(element.actions ? { actions: [...element.actions] } : {}),
 							...(element.states?.includes('disabled') ? { disabled: true } : {}),
+							...(element.states?.includes('checked') ? { checked: true } : {}),
+							...(element.states?.includes('selected') ? { selected: true } : {}),
 						})
 					// A closed macOS menu advertises its submenu as hidden on every
 					// read. It is outside the window's visible controls.
@@ -3677,6 +3756,33 @@ export function createComputerUseTool(
 		)}`
 	}
 
+	// These clocks belong to the local tool, not the OS event source or camera.
+	const observationClock = (frame: ScreenshotFrame) =>
+		visualWindow && frame.window && frameLook?.id === frame.id && frameLook.receivedAt !== undefined
+			? {
+					receivedAtMs: Math.round(frameLook.receivedAt),
+					preparedAtMs: Math.round(frameLook.preparedAt),
+					...(frame.window.capturedAtMs !== undefined
+						? { capturedAtMs: frame.window.capturedAtMs }
+						: {}),
+					...(frame.window.modifiers ? { modifiers: frame.window.modifiers } : {}),
+				}
+			: undefined
+	const observationTiming = (frame: ScreenshotFrame, starts: number[] = []): string[] => {
+		const time = observationClock(frame)
+		if (!time) return []
+		const steps = starts.length
+			? ` Successful step starts (ms): ${starts.join(', ')}. Check the image for the intended effect before reporting success.`
+			: ''
+		const capture =
+			time.capturedAtMs === undefined
+				? ''
+				: ` Host sample (uptime ms): ${Math.round(time.capturedAtMs)}.`
+		const held = time.modifiers ? ` Modifiers: ${time.modifiers.join('+') || 'none'}.` : ''
+		return [
+			`Local monotonic ms: frame received ${time.receivedAtMs}, prepared ${time.preparedAtMs}.${capture}${held}${steps}`,
+		]
+	}
 	const describeFrame = (frame: ScreenshotFrame): string => {
 		if (frame.window) {
 			const { window } = frame.window
@@ -3709,6 +3815,7 @@ export function createComputerUseTool(
 
 	const frameData = (frame: ScreenshotFrame) => ({
 		id: frame.id,
+		...observationClock(frame),
 		width: frame.imageWidth,
 		height: frame.imageHeight,
 		...(frame.window
@@ -3756,7 +3863,11 @@ export function createComputerUseTool(
 		content: [
 			{
 				type: 'text',
-				text: [describeFrame(shot.frame), ...firstLookHint(shot.frame)].join('\n'),
+				text: [
+					describeFrame(shot.frame),
+					...observationTiming(shot.frame),
+					...firstLookHint(shot.frame),
+				].join('\n'),
 			},
 			imageBlock(shot.image),
 		],
@@ -3790,6 +3901,7 @@ export function createComputerUseTool(
 		windowId: string | undefined,
 	): Promise<ToolResult> => {
 		const result = screenshotResult(shot)
+		if (visualWindow) return result
 		if (
 			!shot.frame.window ||
 			// A visual terminal click needs no transcript. Keep the normal first control
@@ -3931,7 +4043,7 @@ export function createComputerUseTool(
 
 	/** Run actions in order, stop at the first failure, then show the screen once. */
 	let continuation:
-		| { previousId: string; nextId: string; revision: number; signal: AbortSignal }
+		| { previousId: string; nextId: string; revision: number; signal: AbortSignal; pointer?: Point }
 		| undefined
 	const runSteps = async (
 		items: readonly BatchItem[],
@@ -4050,6 +4162,7 @@ export function createComputerUseTool(
 					})
 				: undefined
 		const records: StepRecord[] = []
+		const starts: number[] = []
 		let changed = false
 		let clicked = false
 		let failure: { index: number; error: string; unknown?: ComputerUseOutcomeUnknown } | undefined
@@ -4114,12 +4227,37 @@ export function createComputerUseTool(
 						`${prior} Verify the focused window and field before sending the remaining input in a new call.`,
 					)
 				}
+				// Visual frames don't publish controls. Keep the protected-field check
+				// local and current even if a preceding click changed the focused field.
+				if (
+					keyboard &&
+					visualWindow &&
+					actionFrame?.window &&
+					available.has('ui_snapshot') &&
+					host.uiSnapshot
+				) {
+					const id = actionFrame.window.window.id
+					const tree = await host.uiSnapshot(id, undefined, signal)
+					if (tree.windowId !== undefined && tree.windowId !== id)
+						throw new StepFailure('The input target changed. Nothing was typed.')
+					const protectedFocus = (node: UiElement, protectedParent = false): boolean => {
+						const secret = protectedParent || isSecretElement(node)
+						return (
+							(secret && node.states?.includes('focused') === true) ||
+							node.children?.some((child) => protectedFocus(child, secret)) === true
+						)
+					}
+					if (protectedFocus(tree.root))
+						throw new StepFailure('The focused field is protected. Nothing was typed.')
+				}
 				if (keyboard && !actionFrame?.window && !frontChecked) {
 					await refuseTerminalInFront()
 					frontChecked = true
 				}
 				if (step.item.type !== 'type_text') frontChecked = false
+				const started = performance.now()
 				const ran = await step.run(signal, beforeLook?.rechecked)
+				if (visualWindow && step.mutating) starts.push(Math.round(started))
 				if (step.mutating) lastInputAt = Date.now()
 				const outcome: StepOutcome = typeof ran === 'string' ? { note: ran } : ran
 				if (step.item.type === 'focus_window' && windowCaptureAvailable(host, caps)) {
@@ -4442,7 +4580,7 @@ export function createComputerUseTool(
 		]
 		const stepLines = records.map(summary)
 		const shotLines = shot
-			? [describeFrame(shot.frame)]
+			? [describeFrame(shot.frame), ...observationTiming(shot.frame, starts)]
 			: shotError
 				? [`The screenshot after acting failed: ${shotError}. Take one before acting again.`]
 				: []
@@ -4949,6 +5087,14 @@ export function createComputerUseTool(
 			switch (input.type) {
 				case 'screenshot':
 					return await timeStep(input.type, async () => {
+						if (input.detail === 'high') {
+							if (!input.window_id || input.display_reason || input.marks)
+								throw new StepFailure(
+									'A detailed look needs an explicit window ID without display capture or text marks.',
+								)
+							await requireFocusedWindow(input.window_id)
+							return screenshotResult(await capture(input.window_id, false, undefined, true))
+						}
 						// The person's whole screen is not the target: once a window has been read, a plain
 						// look is that window, unless the model says why it needs the display.
 						const target =
@@ -5219,6 +5365,12 @@ export function createComputerUseTool(
 							continuation = {
 								previousId: before.id,
 								nextId: next.id,
+								pointer:
+									input.type === 'mouse_click' || input.type === 'scroll'
+										? input.at
+										: input.type === 'mouse_drag'
+											? input.to
+											: undefined,
 								revision,
 								signal: context.abortSignal,
 							}
@@ -5237,6 +5389,25 @@ export function createComputerUseTool(
 						context.toolUseId,
 						knownWindows.map((w) => ({ ...w, bounds: { ...w.bounds } })),
 					)
+				}
+				if (
+					input.type === 'screenshot' &&
+					next?.window &&
+					next.id === nextShot &&
+					next !== latest &&
+					result.success &&
+					input.window_id === next.window.window.id &&
+					context.toolUseId &&
+					!context.abortSignal.aborted
+				) {
+					const window = next.window.window
+					options.onWindowFrame?.({
+						callId: context.toolUseId,
+						id: next.id,
+						width: next.imageWidth,
+						height: next.imageHeight,
+						window: { ...window, bounds: { ...window.bounds } },
+					})
 				}
 				if (app && result.success !== false && !appsUsed.has(app) && !isReadOnlyInput(input)) {
 					appsUsed.add(app)
@@ -5258,6 +5429,61 @@ export function createComputerUseTool(
 			(window) => browserKey(window.app) === browserKey(app),
 		)
 	return Object.assign(tool, {
+		resolveGesturePoint(
+			id: string,
+			from: Point | undefined,
+			x: string,
+			y: string,
+		): Point | undefined {
+			const frame = frames.latest()
+			if (!visualWindow || frame?.id !== id || !frame.window) return
+			const { desktopScale: scale, window } = frame.window
+			const bounds = window.bounds
+			if (
+				!window.focused ||
+				window.minimized ||
+				!scale ||
+				scale <= 0 ||
+				!Number.isFinite(scale) ||
+				bounds.width <= 0 ||
+				bounds.height <= 0
+			)
+				return
+			// A local virtual point never comes from the person's physical cursor.
+			let anchor = from
+			if (!anchor) {
+				if (
+					continuation?.nextId !== id ||
+					!continuation.pointer ||
+					continuation.signal.aborted ||
+					continuation.revision !== host.interventionRevision
+				)
+					return
+				const prior = frames.get(continuation.previousId)
+				if (
+					!prior?.window ||
+					prior.window.desktopScale !== scale ||
+					!sameFocusedWindow(prior.window.window, window)
+				)
+					return
+				anchor = {
+					x: (continuation.pointer.x * frame.imageWidth) / prior.imageWidth,
+					y: (continuation.pointer.y * frame.imageHeight) / prior.imageHeight,
+				}
+			}
+			if (from && !pointOnImage(frame, from)) return
+			const axis = (raw: string, start: number, pixels: number, extent: number) =>
+				/^[+-]/u.test(raw)
+					? Math.round(start + (Number(raw) * scale * pixels) / extent)
+					: Number(raw)
+			const at = {
+				x: axis(x, anchor.x, frame.imageWidth, bounds.width),
+				y: axis(y, anchor.y, frame.imageHeight, bounds.height),
+			}
+			return Number.isSafeInteger(at.x) && Number.isSafeInteger(at.y) && pointOnImage(frame, at)
+				? at
+				: undefined
+		},
 		continuationFrame(previousId: string): string | undefined {
 			if (
 				continuation?.previousId === previousId &&

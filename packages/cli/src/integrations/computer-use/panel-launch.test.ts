@@ -252,6 +252,25 @@ describe('panel app launch', () => {
 		},
 	)
 
+	it('checks a missing bare target on screen but never falls through after an app denial, an explicit launch or ambiguity', async () => {
+		const screen = vi.fn()
+		const route = (request: string, excluded: string[] = []) =>
+			panelLaunch(request, excluded, signal(), undefined, undefined, vi.fn(), screen)
+		expect(await route('Open Feedback')).toBeUndefined()
+		expect(screen).toHaveBeenCalledOnce()
+		screen.mockClear()
+		await route('Launch Feedback')
+		await route('Open Feedback app')
+		await route('Open Teams', ['Teams'])
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['One Panel.app', 'Two Panel.app'] : [],
+		)
+		await route('Open Panel')
+		fs.readdir.mockRejectedValue(new Error('no inventory'))
+		await route('Open Feedback')
+		expect(screen).not.toHaveBeenCalled()
+	})
+
 	it('resolves split and joined speech or initials plus a product word only if unique', async () => {
 		const names = ['TextEdit.app', 'Visual Studio Code.app', 'Sound Wave.app']
 		fs.readdir.mockImplementation(async (root) => (root === '/Applications' ? names : []))

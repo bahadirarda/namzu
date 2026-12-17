@@ -10,7 +10,7 @@ function bundleIdentity(file: string) {
 }
 
 /** getDisplayMedia runs in the desktop app, which has its own macOS grant,
- * independent of the one used for screenshots by Namzu Helper. */
+ * independent of the one used for screenshots by Namzu Computer Use. */
 export class ControlScreenAccess {
 	private readonly target?: { file: string; identity: string; icon?: NativeImage }
 

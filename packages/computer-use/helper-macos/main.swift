@@ -1,7 +1,7 @@
-// Namzu Helper: the macOS accessibility and window-capture helper of @namzu/computer-use.
+// Namzu Computer Use: the macOS accessibility and window-capture helper of @namzu/computer-use.
 //
 // A small background app (no Dock icon) that LaunchServices starts in the person's own GUI
-// session, so the Accessibility and Screen Recording permissions belong to "Namzu Helper" and
+// session, so the Accessibility and Screen Recording permissions belong to "Namzu Computer Use" and
 // not to a terminal or to sshd. It answers JSON lines over a unix socket (mode 0600, owner only):
 //
 //   permissions, windows, displays, presence, snapshot, seq, wait_change, identity, resolve, act,
@@ -121,7 +121,7 @@ func accessibilityPaneName() -> String {
 func permissionsReply(prompt: Bool) -> Json {
     let ax = accessibilityTrusted(prompt: prompt)
     let sc = screenCaptureAllowed(prompt: prompt)
-    let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Namzu Helper"
+    let appName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Namzu Computer Use"
     var steps: [String] = []
     let axPane = accessibilityPaneName()
     let remove = " If an older \"\(appName)\" row is already in the list, remove it first with the minus button, then add this one."
@@ -323,6 +323,13 @@ func secondsSincePersonInput() -> Double {
     return least
 }
 
+/// Hardware input only. Synthetic pointer events must not acknowledge user activity.
+func physicalInputRevision() -> UInt64 {
+    personInputKinds.reduce(UInt64(0)) { total, kind in
+        total + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
+    }
+}
+
 /// What the host needs to tell whether the person is working in a window: idle milliseconds, Escape
 /// presses since the first call, the window in front and the pointer (physical pixels). Nothing is sent
 /// to any window.
@@ -332,9 +339,7 @@ func presenceReply() -> Json {
     var out: Json = [
         "idleMs": idle >= Double(Int.max) / 1000 ? Int(Int32.max) : Int((idle * 1000).rounded()),
         "escapes": escapeWatcher.count,
-        "inputRevision": personInputKinds.reduce(UInt64(0)) { total, kind in
-            total + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
-        },
+        "inputRevision": physicalInputRevision(),
     ]
     if let pid = frontmostPid(), let id = focusedWindowId(pid: pid) {
         let name = onMain { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "" }
@@ -781,7 +786,7 @@ func entryFor(windowId: Int) throws -> WindowEntry {
 func requireAccessibility(pid: pid_t? = nil) throws {
     if let p = pid, p == ProcessInfo.processInfo.processIdentifier { return }
     if !AXIsProcessTrusted() {
-        let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Namzu Helper"
+        let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Namzu Computer Use"
         throw HelperError(
             code: "accessibility_denied",
             message: "Accessibility is off for \(name). Open System Settings > Privacy & Security > \(accessibilityPaneName()) and turn on \"\(name)\", then try again.")
@@ -1147,6 +1152,21 @@ func pressLike(_ el: AXUIElement) -> AXError {
     return err
 }
 
+/// A control can move or be rebuilt after a snapshot. Read its current center
+/// in global screen points before pressing it, since the press can remove it.
+/// Missing or obscured geometry only suppresses the visual cue.
+func foregroundControlPoint(_ el: AXUIElement, in entry: WindowEntry) -> CGPoint? {
+    var ax = AXRead()
+    let values = ax.attributes(el, [kAXPositionAttribute, kAXSizeAttribute])
+    guard let position = axPoint(values[0]), let size = axSize(values[1]),
+          size.width > 0, size.height > 0 else { return nil }
+    let point = CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+    guard point.x.isFinite, point.y.isFinite, entry.bounds.contains(point),
+          pointerOwner(point, inWindow: entry.id) == entry.pid,
+          isVerifiedKeyboardWindow(entry.id, entry.pid) else { return nil }
+    return point
+}
+
 func actReply(_ req: Json) throws -> Json {
     let (fp, entry) = try fingerprintFromRequest(req)
     try requireAccessibility(pid: entry.pid)
@@ -1160,6 +1180,7 @@ func actReply(_ req: Json) throws -> Json {
     let action = (req["action"] as? String) ?? "invoke"
     let value = req["value"] as? String
     let before = readState(el)
+    var controlPoint = req["reportControlPoint"] as? Bool == true ? foregroundControlPoint(el, in: entry) : nil
     guard let current = try? entryFor(windowId: entry.id), current.pid == entry.pid,
           current.title == entry.title,
           fp.processStart == 0 || procInfo.start(current.pid) == fp.processStart,
@@ -1208,7 +1229,7 @@ func actReply(_ req: Json) throws -> Json {
             err = AXUIElementSetAttributeValue(el, name as CFString, want ? kCFBooleanTrue : kCFBooleanFalse)
         } else {
             let state = cfBool(attr(el, name))
-            if state == want { err = .success } else { err = perform(el, "AXPress") }
+            if state == want { controlPoint = nil } else { err = perform(el, "AXPress") }
         }
     default:
         throw HelperError(code: "bad_request", message: "unknown action \(action)")
@@ -1234,6 +1255,9 @@ func actReply(_ req: Json) throws -> Json {
     } else if action == "toggle" {
         reply["verified"] = (after != before)
         reply["expected"] = "not \(before)"
+    }
+    if let point = controlPoint, current.bounds == entry.bounds, reply["verified"] as? Bool != false {
+        reply["controlPoint"] = ["hwnd": current.id, "x": point.x, "y": point.y] as Json
     }
     return reply
 }
@@ -1276,6 +1300,9 @@ func scrollReply(_ req: Json) throws -> Json {
     }
     let direction = (req["direction"] as? String) ?? "down"
     let amount = max(1, intOf(req["amount"]) ?? 3)
+    guard amount <= Int(Int32.max) else {
+        throw HelperError(code: "bad_request", message: "scroll amount is too large")
+    }
     var at = CGPoint(x: entry?.bounds.midX ?? 0, y: entry?.bounds.midY ?? 0)
     if let x = req["x"] as? NSNumber, let y = req["y"] as? NSNumber {
         // Points of the global screen space.
@@ -1320,13 +1347,14 @@ func flagsOf(_ names: [String]) -> CGEventFlags {
     return f
 }
 
-/// A system-wide hit test uses only the owner PID of the accessibility element.
-func pointerOwner(_ point: CGPoint) -> pid_t? {
+/// Only read the owner PID and, when requested, verify the window at the point.
+func pointerOwner(_ point: CGPoint, inWindow: Int? = nil) -> pid_t? {
     let desktop = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(desktop, 0.2)
     var element: AXUIElement?
     guard AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &element) == .success,
           let element else { return nil }
+    if let inWindow, nativeWindowId(element) != inWindow { return nil }
     var hitPid: pid_t = 0
     return AXUIElementGetPid(element, &hitPid) == .success && hitPid > 0 ? hitPid : nil
 }
@@ -1365,12 +1393,19 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
         guard target.bounds.contains(point) else {
             throw HelperError(code: "pointer_target_unverified", message: "The pointer target is outside the verified window.")
         }
-        if let owner = pointerOwner(point) {
-            if owner != target.pid {
-                throw HelperError(code: "pointer_target_obscured", message: "Another application covers the target point. Check the window before continuing.")
-            }
-        } else if !windowCoversPointer(point, target: target) {
+        if let owner = pointerOwner(point), owner != target.pid {
+            throw HelperError(code: "pointer_target_obscured", message: "Another application covers the target point. Check the window before continuing.")
+        }
+        guard pointerOwner(point, inWindow: target.id) == target.pid || windowCoversPointer(point, target: target) else {
             throw HelperError(code: "pointer_target_unverified", message: "macOS could not confirm that the target window covers this point.")
+        }
+        guard let current = try? entryFor(windowId: target.id), current.pid == target.pid,
+              current.bounds == target.bounds, current.title == target.title,
+              isVerifiedKeyboardWindow(target.id, target.pid),
+              !CGEventSource.buttonState(.hidSystemState, button: .left),
+              !CGEventSource.buttonState(.hidSystemState, button: .right),
+              heldModifiers().isEmpty else {
+            throw HelperError(code: "pointer_target_unverified", message: "The foreground window or physical input changed. Check the target before continuing.")
         }
     }
     let button = (req["button"] as? String) ?? "left"
@@ -1394,6 +1429,32 @@ func clickReply(_ req: Json, verifyPointOwner: Bool = false) throws -> Json {
         return ["done": true]
     }
     try verifyPoint(at)
+    // A process-directed click can return successfully without reaching a web
+    // view. Use one real foreground gesture only for the verified, single
+    // left click. Never retry a click through a different delivery route.
+    if verifyPointOwner, let target, button == "left", count == 1 {
+        func mouse(_ type: CGEventType) throws -> CGEvent {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else {
+                throw HelperError(code: "event_failed", message: "could not create pointer events")
+            }
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(target.id))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(target.id))
+            if type != .mouseMoved { event.setIntegerValueField(.mouseEventClickState, value: 1) }
+            return event
+        }
+        let move = try mouse(.mouseMoved), down = try mouse(.leftMouseDown), up = try mouse(.leftMouseUp)
+        let revision = physicalInputRevision()
+        move.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.025)
+        try verifyPoint(at)
+        guard physicalInputRevision() == revision else {
+            throw HelperError(code: "pointer_target_unverified", message: "Input changed while aiming. No click was sent.")
+        }
+        down.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.025)
+        up.post(tap: .cghidEventTap)
+        return ["done": true]
+    }
     for n in 1...count {
         let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: at, mouseButton: cgButton)
         down?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
@@ -1480,6 +1541,18 @@ func isVerifiedKeyboardWindow(_ windowId: Int, _ pid: pid_t) -> Bool {
         focusedWindowId(pid: pid) == windowId && frontmostPid() == pid
 }
 
+func heldModifiers() -> [String] {
+    let flags = CGEventSource.flagsState(.combinedSessionState)
+    let names: [(CGEventFlags, String)] = [(.maskShift,"shift"), (.maskCommand,"command"),
+        (.maskAlternate,"option"), (.maskControl,"control"), (.maskSecondaryFn,"fn")]
+    return names.compactMap { flags.contains($0.0) ? $0.1 : nil }
+}
+
+// Host observation time after acquisition, independent of wall-clock changes.
+func captureMetadata() -> Json {
+    ["capturedAtMs": ProcessInfo.processInfo.systemUptime * 1000, "modifiers": heldModifiers()]
+}
+
 func sampleFocusedWindowReply(_ req: Json) throws -> Json {
     guard let windowId = intOf(req["hwnd"]) else {
         throw HelperError(code: "bad_request", message: "hwnd is required")
@@ -1491,6 +1564,7 @@ func sampleFocusedWindowReply(_ req: Json) throws -> Json {
     }
     let (image, _) = captureWithScreenCaptureKit(
         windowId: windowId, scale: mainScale(), rect: entry.bounds, verifiedPid: entry.pid)
+    let metadata = captureMetadata()
     guard let image = image, isVerifiedKeyboardWindow(windowId, entry.pid),
           let data = pngData(image), data.count <= 8 * 1024 * 1024,
           let current = try? entryFor(windowId: windowId), current.pid == entry.pid,
@@ -1498,7 +1572,7 @@ func sampleFocusedWindowReply(_ req: Json) throws -> Json {
           isVerifiedKeyboardWindow(windowId, entry.pid) else {
         return [:]
     }
-    return ["png": data.base64EncodedString(), "width": image.width, "height": image.height]
+    return metadata.merging(["png": data.base64EncodedString(), "width": image.width, "height": image.height]) { _, value in value }
 }
 
 func captureReply(_ req: Json) throws -> Json {
@@ -1507,7 +1581,7 @@ func captureReply(_ req: Json) throws -> Json {
     }
     let entry = try entryFor(windowId: windowId)
     if !CGPreflightScreenCaptureAccess() {
-        let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Namzu Helper"
+        let name = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? "Namzu Computer Use"
         throw HelperError(
             code: "screen_capture_denied",
             message: "Screen Recording is off for \(name). Open System Settings > Privacy & Security > Screen & System Audio Recording and turn on \"\(name)\", then try again.")
@@ -1515,9 +1589,10 @@ func captureReply(_ req: Json) throws -> Json {
     let scale = mainScale()
     let path = (dir as NSString).appendingPathComponent("w\(windowId)-\(UUID().uuidString.prefix(8)).png")
     let (image, why) = captureWithScreenCaptureKit(windowId: windowId, scale: scale, rect: entry.bounds)
+    let metadata = captureMetadata()
     if let image = image, let data = pngData(image) {
         try data.write(to: URL(fileURLWithPath: path), options: [.atomic])
-        return ["path": path, "width": image.width, "height": image.height, "via": "screencapturekit"]
+        return metadata.merging(["path": path, "width": image.width, "height": image.height, "via": "screencapturekit"]) { _, value in value }
     }
     // The built-in tool, started from this app, is covered by this app's permission too.
     let p = Process()
@@ -1525,10 +1600,11 @@ func captureReply(_ req: Json) throws -> Json {
     p.arguments = ["-x", "-o", "-l", String(windowId), path]
     try p.run()
     p.waitUntilExit()
+    let fallbackMetadata = captureMetadata()
     if p.terminationStatus == 0, let data = FileManager.default.contents(atPath: path), data.count > 24 {
         let w = Int(UInt32(bigEndian: data.subdata(in: 16..<20).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }))
         let h = Int(UInt32(bigEndian: data.subdata(in: 20..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }))
-        return ["path": path, "width": w, "height": h, "via": "screencapture"]
+        return fallbackMetadata.merging(["path": path, "width": w, "height": h, "via": "screencapture"]) { _, value in value }
     }
     throw HelperError(code: "capture_failed", message: "could not capture the window: \(why ?? "unknown")")
 }
@@ -1685,7 +1761,7 @@ func selfcheckReply() -> Json {
     func add(_ name: String, _ ok: Bool, _ detail: String = "") {
         checks.append(["name": name, "ok": ok, "detail": detail])
     }
-    add("accessibility_trusted", AXIsProcessTrusted(), AXIsProcessTrusted() ? "" : "turn on Namzu Helper in Privacy & Security > \(accessibilityPaneName())")
+    add("accessibility_trusted", AXIsProcessTrusted(), AXIsProcessTrusted() ? "" : "turn on Namzu Computer Use in Privacy & Security > \(accessibilityPaneName())")
     add("screen_capture_allowed", CGPreflightScreenCaptureAccess(), "")
     let wins = listWindowEntries()
     add("cgwindowlist", !wins.isEmpty, "\(wins.count) windows")
@@ -1725,7 +1801,7 @@ func ensureDemoWindow() -> Int? {
             let w = NSWindow(
                 contentRect: NSRect(x: 220, y: 220, width: 420, height: 240),
                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            w.title = "Namzu Helper Demo"
+            w.title = "Namzu Computer Use Demo"
             demo.status.stringValue = "idle"
             demo.field.stringValue = ""
             w.isReleasedWhenClosed = false
@@ -1754,7 +1830,7 @@ func ensureDemoWindow() -> Int? {
         demo.window?.orderFrontRegardless()
     }
     for _ in 0..<60 {
-        if let e = listWindowEntries().first(where: { $0.pid == ProcessInfo.processInfo.processIdentifier && $0.title == "Namzu Helper Demo" }) {
+        if let e = listWindowEntries().first(where: { $0.pid == ProcessInfo.processInfo.processIdentifier && $0.title == "Namzu Computer Use Demo" }) {
             ownWindows.add(e.id)
             return e.id
         }

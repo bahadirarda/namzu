@@ -226,7 +226,7 @@ export class MacAxSurface {
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		const window = await this.windowById(id)
 		const shot = await this.host.captureWindow(window.id)
-		return this.publishCapture(window, shot)
+		return this.publishCapture(window, shot, await this.scaleOf())
 	}
 
 	async isFocusedWindow(expected: WindowInfo): Promise<boolean> {
@@ -251,12 +251,15 @@ export class MacAxSurface {
 	): Promise<(() => WindowScreenshotResult) | undefined> {
 		if (!(await this.isFocusedWindow(window)) || currentCallSignal()?.aborted) return undefined
 		const shot = await this.host.sampleFocusedWindow(window.id, window.pid, window.title)
-		return shot ? () => this.publishCapture(window, shot) : undefined
+		if (!shot) return
+		const scale = await this.scaleOf()
+		return () => this.publishCapture(window, shot, scale)
 	}
 
 	private publishCapture(
 		window: WindowInfo,
 		shot: Awaited<ReturnType<MacA11yHost['captureWindow']>>,
+		desktopScale: number,
 	): WindowScreenshotResult {
 		const size = decodePngSize(shot.data) ?? {
 			width: shot.width,
@@ -270,6 +273,9 @@ export class MacAxSurface {
 			height: size.height,
 		})
 		return {
+			desktopScale,
+			...(shot.capturedAtMs !== undefined ? { capturedAtMs: shot.capturedAtMs } : {}),
+			...(shot.modifiers !== undefined ? { modifiers: shot.modifiers } : {}),
 			data: shot.data,
 			mimeType: 'image/png',
 			width: size.width,
@@ -637,12 +643,14 @@ export class MacAxSurface {
 		)
 		if (held) return { ok: false, delivery: 'not_delivered', retrySafety: 'safe', detail: held }
 		this.marks.set(entry.windowId, await this.host.seq(entry.windowId).catch(() => 0))
+		const onPointer = this.options.verifyPointerOwner ? this.options.onPointer : undefined
 		try {
 			const result = await this.host.act({
 				windowId: entry.windowId,
 				fingerprint: entry.node.fingerprint,
 				action: mapped[action],
 				...(value !== undefined ? { value } : {}),
+				...(onPointer ? { reportControlPoint: true } : {}),
 			})
 			if (!result.done)
 				return {
@@ -666,6 +674,7 @@ export class MacAxSurface {
 					detail: 'the control took the action but its state did not read back as asked',
 					...(readBack ? { readBack } : {}),
 				}
+			if (result.controlPoint) reportPointer(onPointer, 'control', result.controlPoint)
 			return {
 				ok: true,
 				delivery: result.verified === true ? 'delivered_verified' : 'delivered_unverified',
