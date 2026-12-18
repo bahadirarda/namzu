@@ -96,10 +96,19 @@ it.each([
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
+		expect(prompt.includes('"kind":"prose"')).toBe(allowed)
+		if (allowed) {
+			expect(prompt).toContain('Punctuate complete sentences, including questions')
+			expect(prompt).toContain('Continue an unfinished sentence naturally')
+			expect(prompt).toContain('never repeat the old text')
+			expect(prompt).toMatch(/separating space/)
+			expect(prompt).toMatch(/Preserve verbatim wording and whitespace/)
+		}
 		expect(prompt.includes('cannot type, paste')).toBe(!allowed)
 		const typed = await runtime.computerScreenVoice?.(id, offer, 'What is visible?')
 		expect(typed?.terminalDraft).toBeUndefined()
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"draft"')
+		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"prose"')
 	} finally {
 		vi.unstubAllGlobals()
 		await runtime.close()

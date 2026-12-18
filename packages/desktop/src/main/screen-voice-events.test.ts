@@ -590,10 +590,10 @@ describe('screen voice data channel', () => {
 		['screenEnvelope', 'not json'],
 		['screenEnvelope', batch(1)],
 		['screenEnvelope', batch(1, null)],
-		['screenCommandState', batch(1, ready())],
-		['screenCommandState', batch(1, delta(text))],
+		['screenMissingBegin', batch(1, ready())],
+		['screenMissingBegin', batch(1, delta(text))],
 		['screenCommandType', batch(1, begin('cmd-1', 'computer.unknown'))],
-		['screenCommandState', batch(1, begin(), begin('cmd-2'))],
+		['screenBeginOverlap', batch(1, begin(), begin('cmd-2'))],
 		['screenCommandId', batch(1, begin('invalid id'))],
 		['screenCommandId', batch(1, begin(), delta(text, 'other'))],
 		['screenDelta', batch(1, begin(), delta(text, 'cmd-1', 'command'))],
@@ -963,6 +963,223 @@ describe('screen voice data channel', () => {
 	})
 })
 
+describe('recovering an interrupted live command', () => {
+	const picture = { turn: 1, size: { width: 800, height: 600 } }
+	const capturedAt = 1_900_000_000_000
+	const stamp = capturedAt + 2_208_988_800_000
+	const move = {
+		op: 'ready',
+		command_id: 'move',
+		input_video_capture_ntp_ms: stamp,
+		command: { type: 'computer.move', x: { absolute: 75 }, y: { absolute: 80 } },
+	}
+	const click = {
+		op: 'ready',
+		command_id: 'click',
+		input_video_capture_ntp_ms: stamp,
+		command: { type: 'computer.click', button: 'left' },
+	}
+	const name = '{"kind":"target","text":"Save"}'
+	const selection = [
+		move,
+		click,
+		{ ...begin('target'), input_video_capture_ntp_ms: stamp },
+		delta(name, 'target'),
+		{ ...ready(name, 'target'), input_video_capture_ntp_ms: stamp },
+	]
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(capturedAt + 100)
+	})
+	afterEach(() => vi.useRealTimers())
+
+	it('retires a NACKed stream when the next answer starts, allowing one late cancellation only', () => {
+		const interrupted = vi.fn()
+		const { events, result, failed, issue } = fixture(interrupted)
+		events.receive(created)
+		events.receive(batch(1, begin('old'), delta('private', 'old')))
+		vi.advanceTimersByTime(14000)
+		events.receive({ type: 'computer.input.nack' })
+		events.receive(batch(2, begin('answer')))
+		vi.advanceTimersByTime(2000)
+		const notice = { type: 'computer.command.cancelled', command_id: 'old' }
+		expect(events.receive(notice)).toBe('late-answer')
+		events.receive(batch(3, ready(reply, 'answer')))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedInterrupted')
+		expect(interrupted).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+		events.receive(notice)
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it.each([true, false])(
+		'never executes a replacement that overlaps a NACKed partial (split %s)',
+		(split) => {
+			const { events, result, failed, unrecognized } = fixture(vi.fn())
+			events.receive(created)
+			events.receive(batch(1, begin('old')))
+			events.receive({ type: 'computer.input.nack' })
+			if (split) {
+				events.receive(batch(2, begin()))
+				events.receive(batch(3, ready()))
+			} else events.receive(complete(2))
+			expect(result).not.toHaveBeenCalled()
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentBatch')
+			events.receive(complete(split ? 4 : 3, 'fresh'))
+			expect(result).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each([1, 2, 3, 4])(
+		'drains a late cancellation between pointer updates at boundary %i',
+		(cut) => {
+			const interrupted = vi.fn()
+			const { events, result, failed, issue, unrecognized } = fixture(interrupted)
+			events.receive(created)
+			events.receive(batch(1, begin('old'), ready(reply, 'old')))
+			result.mockClear()
+			events.receive(batch(2, ...selection.slice(0, cut)), picture)
+			events.receive(batch(3, { op: 'cancelled', command_id: 'old' }), picture)
+			events.receive(batch(4, ...selection.slice(cut)), picture)
+			expect(result).not.toHaveBeenCalled()
+			expect(interrupted).not.toHaveBeenCalled()
+			expect(issue).toHaveBeenCalledWith('screenDroppedPointer')
+			expect(unrecognized).toHaveBeenCalledWith('voiceIntentPoint')
+			expect(events.idle).toBe(true)
+			expect(vi.getTimerCount()).toBe(0)
+			events.receive(complete(5, 'fresh'))
+			expect(result).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
+			events.receive(complete(6, 'click'))
+			expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		},
+	)
+
+	it.each([1, 2, 3, 4])(
+		'interrupts a cancellation for the pending pointer at boundary %i once',
+		(cut) => {
+			for (const separate of [false, true]) {
+				const interrupted = vi.fn()
+				const { events, result, failed } = fixture(interrupted)
+				events.receive(created)
+				events.receive(batch(1, ...selection.slice(0, cut)), picture)
+				const command_id = cut === 1 ? 'move' : 'click'
+				let seq = 2
+				if (separate) events.receive({ type: 'computer.command.cancelled', command_id })
+				else events.receive(batch(seq++, { op: 'cancelled', command_id }), picture)
+				events.receive(batch(seq++, ...selection.slice(cut)), picture)
+				expect(result).not.toHaveBeenCalled()
+				expect(interrupted).toHaveBeenCalledOnce()
+				expect(events.idle).toBe(true)
+				expect(vi.getTimerCount()).toBe(0)
+				events.receive(complete(seq++, 'fresh'))
+				expect(result).toHaveBeenCalledOnce()
+				expect(failed).not.toHaveBeenCalled()
+				events.receive(batch(seq, { op: 'cancelled', command_id }))
+				expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			}
+		},
+	)
+
+	it('retires the abandoned picture even when the service repeats it under fresh IDs', () => {
+		const { events, result, failed, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, move, ready(reply)), picture)
+		const next = selection.map((update) => ({ ...update, command_id: `new-${update.command_id}` }))
+		events.receive(batch(2, ...next), { ...picture, turn: 2 })
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).toHaveBeenCalledTimes(2)
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('discards an abandoned move and a neighboring edit across packets, then requires fresh IDs', () => {
+		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
+		const edit = '{"kind":"draft","app":"Notes","at":"52,68","text":"private"}'
+		events.receive(created)
+		events.receive(batch(1, move), picture)
+		events.receive(batch(2, { ...begin(), input_video_capture_ntp_ms: stamp }), picture)
+		events.receive(
+			batch(3, delta(edit), { ...ready(edit), input_video_capture_ntp_ms: stamp }),
+			picture,
+		)
+		expect(events.idle).toBe(true)
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPoint')
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedPointer')
+		expect(failed).not.toHaveBeenCalled()
+		events.receive(complete(4, 'fresh'))
+		expect(result).toHaveBeenCalledOnce()
+		events.receive(complete(5, 'move'))
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+	})
+
+	it('never authorizes the pointer or a second command after the name in one batch', () => {
+		const { events, result, failed, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, ...selection, begin('next')), picture)
+		events.receive(batch(2, ready(text, 'next')), picture)
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPoint')
+		expect(events.idle).toBe(true)
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it.each([click, ready(), ready(reply)])(
+		'drains atomic updates without a begin, never their instructions %#',
+		(atomic) => {
+			const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
+			events.receive(created)
+			events.receive(batch(1, atomic, begin('other'), ready(text, 'other')))
+			expect(result).not.toHaveBeenCalled()
+			expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedReady')
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentCommand')
+			events.receive(complete(2, 'fresh'))
+			expect(result).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
+			events.receive(batch(3, atomic))
+			expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		},
+	)
+
+	it.each([
+		['screenPointerClick', batch(1, move, delta(text))],
+		['screenPointerName', batch(1, move, click, delta(text))],
+		['screenCommandId', batch(1, move, begin('b'), ready(text, 'c'))],
+		['screenMismatch', batch(1, move, begin(), delta('private'), ready())],
+		['screenMissingBegin', batch(1, { op: 'cancelled', command_id: 'unseen' })],
+		['screenMissingBegin', batch(1, delta(text))],
+		['screenBeginOverlap', batch(1, begin(), begin('new'))],
+		['screenEnvelope', batch(1, ready(''))],
+		['screenEnvelope', batch(1, ready({ kind: 'task', text: 'private' }))],
+		['screenReplay', batch(1, click, click)],
+		['screenSequence', batch(2, click)],
+	])('still closes on %s before any recovery or dispatch %#', (code, event) => {
+		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(event, picture)
+		events.receive(complete(2, 'later'))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(issue).toHaveBeenCalledExactlyOnceWith(code)
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('does not recover an unexpected atomic command during review', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive({ type: 'computer.safety.started' })
+		events.receive(batch(1, ready()))
+		events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+		events.receive(complete(2, 'later'))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(result).not.toHaveBeenCalled()
+	})
+})
+
 describe('live display label', () => {
 	const label = (value: unknown = 'Visible controls') => ({
 		op: 'ready',
@@ -997,7 +1214,21 @@ describe('live display label', () => {
 		const { events, result, issue } = fixture()
 		events.receive(created)
 		events.receive(batch(1, begin(), label()))
-		expect(issue).toHaveBeenCalledWith('screenCommandState')
+		expect(issue).toHaveBeenCalledWith('screenLabelOverlap')
 		expect(result).not.toHaveBeenCalled()
+	})
+	it('discards a live label and its overlapping partial before accepting a fresh request', () => {
+		const { events, result, issue, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin(), delta(text)))
+		events.receive(batch(2, label()))
+		events.receive(batch(3, ready()))
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedLabel')
+		expect(result).not.toHaveBeenCalled()
+		events.receive(complete(4, 'next'))
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+		events.receive(batch(5, label()))
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
 	})
 })

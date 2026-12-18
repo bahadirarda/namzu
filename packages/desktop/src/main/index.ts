@@ -6,7 +6,11 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { prepareMacTerminalDraft, readMacHelperPermissions } from '@namzu/computer-use'
+import {
+	prepareMacTerminalDraft,
+	readMacDraftBoundary,
+	readMacHelperPermissions,
+} from '@namzu/computer-use'
 import { rehomeProject, renameResilientSync, temporaryPathFor } from '@namzu/sdk'
 import {
 	net,
@@ -2915,6 +2919,8 @@ function register(): void {
 		operator,
 		pill: working.pill,
 		helper,
+		readDraftBoundary: (input, signal) =>
+			readMacDraftBoundary(input, { signal, env: { ...process.env, NAMZU_HOME: namzuHome() } }),
 		prepareDraft: (input, signal) =>
 			prepareMacTerminalDraft(input, { signal, env: { ...process.env, NAMZU_HOME: namzuHome() } }),
 		listening: localListening,

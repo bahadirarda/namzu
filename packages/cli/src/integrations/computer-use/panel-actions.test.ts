@@ -126,12 +126,33 @@ describe('live focused fields', () => {
 		bounds: { x: -300, y: 50, width: 300, height: 400 },
 	}
 	const field = { app: front.app, text: '  Hello "world" ' }
-	function start(app = front.app, text = field.text) {
-		const livePoint = { draft: { app, text }, x: -150, y: 260, expiresAt: Date.now() + 4000 }
+	function start(app = front.app, text = field.text, stamp?: string) {
+		const livePoint = {
+			draft: { app, text, ...(stamp !== undefined ? { stamp } : {}) },
+			x: -150,
+			y: 260,
+			expiresAt: Date.now() + 4000,
+		}
 		const d = driver(draftPrompt, { visiblePress: true, liveTargets: true, livePoint })
 		expect(d.evidence.livePointExpiresAt).toBe(livePoint.expiresAt)
 		return d
 	}
+	it('binds the local caret check without putting it in a model action', async () => {
+		const stamp = 'a'.repeat(64)
+		const d = start(front.app, ' Hello', stamp)
+		await d.next()
+		d.windows([front])
+		await d.next()
+		d.frame({ window: front, id: 's1', width: 300, height: 400 })
+		expect(await d.next()).toEqual({
+			type: 'type_text',
+			screenshot_id: 's1',
+			delivery_mode: 'foreground',
+			text: ' Hello',
+		})
+		expect(d.evidence.draftTarget?.stamp).toBe(stamp)
+		expect(await start(front.app, ' Hello', 'bad').next()).toMatch(/Nothing was typed/)
+	})
 	it.each([true, false, undefined])(
 		'only reports success after field readback (%s)',
 		async (receipt) => {

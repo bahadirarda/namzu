@@ -12,7 +12,14 @@ export type VoiceIntent =
 /** The live session can steer an existing run. Ordinary dictation cannot. */
 export type LiveIntent =
 	| Exclude<VoiceIntent, { kind: 'task' }>
-	| { kind: 'draft'; app: string; text: string; at: DisplayPoint; capturedAt?: number }
+	| {
+			kind: 'draft'
+			app: string
+			text: string
+			at: DisplayPoint
+			capturedAt?: number
+			prose?: true
+	  }
 	| {
 			kind: 'task'
 			task: string
@@ -49,7 +56,12 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		return mark ? { kind: 'mark', mark } : undefined
 	}
 	// Dictation is literal data. Never turn it into a prompt or a key sequence.
-	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'draft') {
+	if (
+		message &&
+		typeof message === 'object' &&
+		'kind' in message &&
+		(message.kind === 'draft' || message.kind === 'prose')
+	) {
 		const { text, app, at } = message as Record<string, unknown>
 		if (
 			Object.keys(message).length !== 4 ||
@@ -66,7 +78,13 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		)
 			return
 		const [x, y] = at.split(',').map(Number)
-		return { kind: 'draft', app, text, at: { x, y } }
+		return {
+			kind: 'draft',
+			app,
+			text,
+			at: { x, y },
+			...(message.kind === 'prose' ? { prose: true as const } : {}),
+		}
 	}
 	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'sequence') {
 		if (Object.keys(message).length !== 2 || !('steps' in message) || !Array.isArray(message.steps))

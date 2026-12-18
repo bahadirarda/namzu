@@ -44,13 +44,25 @@ afterEach(() => {
 
 it('records screen rejection codes without accepting free-form voice data', () => {
 	const { sink } = create()
-	for (const operation of ['screenSequence', 'screenNoTurn', 'screenIntent', 'private utterance'])
-		sink.record('screen_voice_rejected', { operation })
-	const entries = records(sink)
-	expect(entries.map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+	const codes = [
 		'screenSequence',
 		'screenNoTurn',
 		'screenIntent',
+		'screenPointerClick',
+		'screenPointerName',
+		'screenLabelOverlap',
+		'screenBeginOverlap',
+		'screenMissingBegin',
+		'screenDroppedPointer',
+		'screenDroppedLabel',
+		'screenDroppedReady',
+		'screenDroppedInterrupted',
+	]
+	for (const operation of [...codes, 'private utterance'])
+		sink.record('screen_voice_rejected', { operation })
+	const entries = records(sink)
+	expect(entries.map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+		...codes,
 		'unknown',
 	])
 	expect(JSON.stringify(entries)).not.toContain('private utterance')

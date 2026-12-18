@@ -28,7 +28,15 @@ export type ScreenProtocolIssue =
 	| 'screenReplay'
 	| 'screenCommandType'
 	| 'screenCommandId'
-	| 'screenCommandState'
+	| 'screenPointerClick'
+	| 'screenPointerName'
+	| 'screenLabelOverlap'
+	| 'screenBeginOverlap'
+	| 'screenMissingBegin'
+	| 'screenDroppedPointer'
+	| 'screenDroppedLabel'
+	| 'screenDroppedReady'
+	| 'screenDroppedInterrupted'
 	| 'screenOperation'
 	| 'screenDelta'
 	| 'screenMismatch'
@@ -91,6 +99,7 @@ interface ActiveCommand {
 	readonly beganAfterResult: boolean
 	text: string
 	discard: boolean
+	interrupted?: boolean
 	deadline?: number
 	timer?: ReturnType<typeof setTimeout>
 }
@@ -141,6 +150,7 @@ interface CommandBatch {
 	label: boolean
 	completed: number
 	inert: boolean
+	recovered?: Extract<ScreenProtocolIssue, `screenDropped${string}`>
 	unrecognized?: ScreenIntentIssue
 	cancelled?: boolean
 	results: { id: string; value: LiveIntent; clickId?: string }[]
@@ -246,12 +256,15 @@ export class ScreenVoiceEvents {
 				return 'late-answer' as const
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.
-			if (event.type === 'computer.command.cancelled') {
+			if (event.type === 'computer.command.cancelled' && !this.pendingPointerId(event.command_id)) {
 				if (event.command_id !== undefined && event.command_id !== this.active?.id)
 					return this.protocol('screenCommandId')
 				this.clearPointer()
 				this.clearActive()
-			} else this.discardActive()
+			} else {
+				this.discardActive()
+				if (this.active) this.active.interrupted = true
+			}
 			this.options.interrupted()
 			return
 		}
@@ -284,13 +297,6 @@ export class ScreenVoiceEvents {
 			return this.protocol('screenEnvelope')
 		if (event.updates.length > MAX_UPDATES) return this.fail('limit')
 		this.nextBatch++
-		const updates = this.pointerPrefix(event.updates, picture)
-		if (!updates?.length) return
-		// The move already bound the whole selection to its utterance. Its
-		// streamed name may arrive after the speaker has started another one.
-		const namingPointer = !!this.pointer
-		const priorId = this.active?.id
-
 		// Even after an unrecognized intent, check every envelope and advance the wire
 		// state. A later protocol error or replay still closes the session.
 		const batch: CommandBatch = {
@@ -300,12 +306,19 @@ export class ScreenVoiceEvents {
 			inert: false,
 			results: [],
 		}
+		const updates = this.pointerPrefix(event.updates, batch, picture)
+		if (!updates?.length) return
+		// The move already bound the whole selection to its utterance. Its
+		// streamed name may arrive after the speaker has started another one.
+		const namingPointer = !!this.pointer
+		const priorId = this.active?.id
 		for (const update of updates) {
 			const failure = this.update(update, batch, picture)
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
 		}
 		this.watchPartial()
+		if (batch.recovered) this.diagnose(batch.recovered)
 		if (batch.cancelled) {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
@@ -366,7 +379,7 @@ export class ScreenVoiceEvents {
 		if (batch.inert || batch.unrecognized || mixedTask) {
 			// Drain an adjacent partial without publishing it. An inert command split
 			// across batches is reported only after its matching ready arrives.
-			if (this.active?.type === COMMAND_TYPE) this.discardActive()
+			if (this.active?.type === COMMAND_TYPE || batch.recovered) this.discardActive()
 			// A rejected completion still belongs to its original begin.
 			if (!namingPointer && (batch.began || !priorId)) this.options.invalidate?.()
 			if (this.isReady() && (batch.unrecognized || (mixedTask && !batch.inert)))
@@ -389,7 +402,11 @@ export class ScreenVoiceEvents {
 	/** Move, click and a streamed name can straddle any number of packets.
 	 * Only the text parser can publish an intent, after the entire packet
 	 * passes validation. Reserve each pointer ID even if its picture is unusable. */
-	private pointerPrefix(updates: unknown[], picture?: PictureContext): unknown[] | undefined {
+	private pointerPrefix(
+		updates: unknown[],
+		batch: CommandBatch,
+		picture?: PictureContext,
+	): unknown[] | undefined {
 		let i = 0
 		const first = updates[0]
 		if (
@@ -433,8 +450,7 @@ export class ScreenVoiceEvents {
 				!record(click.command) ||
 				click.command.type !== 'computer.click'
 			) {
-				this.protocol('screenCommandState')
-				return
+				return this.discardPointerBatch(updates.slice(i - 1), batch, 'screenPointerClick')
 			}
 			if (!this.reservePointer(click)) return
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
@@ -455,11 +471,57 @@ export class ScreenVoiceEvents {
 						: u.op === 'delta' || u.op === 'ready' || u.op === 'cancelled'),
 			)
 		) {
-			this.protocol('screenCommandState')
-			return
+			return this.discardPointerBatch(name, batch, 'screenPointerName')
 		}
 		return name
 	}
+
+	/** An abandoned aim or an extra neighboring command cannot supply a
+	 * target. Validate all remaining updates, but publish none of this batch. */
+	private discardPointerBatch(
+		updates: unknown[],
+		batch: CommandBatch,
+		code: 'screenPointerClick' | 'screenPointerName',
+	): unknown[] | undefined {
+		const [head] = updates
+		if (
+			!this.options.interrupted ||
+			this.reviewing ||
+			!record(head) ||
+			!(
+				head.op === 'begin' ||
+				head.op === 'ready' ||
+				head.op === 'cancelled' ||
+				(this.active && head.op === 'delta')
+			)
+		) {
+			this.protocol(code)
+			return
+		}
+		// A terminal notice for this very move/click goes through the
+		// interruption path in update, with the entire batch still checked.
+		if (head.op !== 'cancelled' || !this.pendingPointerId(head.command_id)) this.abandonHint(batch)
+		return updates
+	}
+
+	private pendingPointerId(id: unknown) {
+		return (
+			typeof id === 'string' &&
+			(id === this.pointer?.move?.command_id || id === this.pointer?.clickId)
+		)
+	}
+
+	private abandonHint(batch: CommandBatch) {
+		const capture =
+			this.pointer?.pair?.capturedAt ??
+			recentScreenCapture(this.pointer?.move?.input_video_capture_ntp_ms, this.pictureFloor)
+		if (capture !== undefined) this.pictureFloor = Math.max(this.pictureFloor, capture)
+		this.discardActive()
+		batch.recovered ??= 'screenDroppedPointer'
+		batch.inert = true
+		batch.unrecognized = 'voiceIntentPoint'
+	}
+
 	private reservePointer(update: Record<string, unknown>) {
 		const id = update.command_id
 		if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id))
@@ -507,9 +569,18 @@ export class ScreenVoiceEvents {
 		)
 			return 'screenCommandId'
 		const id = update.command_id
+		if (update.op === 'cancelled' && this.pendingPointerId(id)) {
+			if (this.reviewing || !this.options.interrupted) return 'interrupted'
+			this.discardActive()
+			if (this.active) this.active.interrupted = true
+			batch.cancelled = true
+			return
+		}
 		if (update.op === 'cancelled' && this.retireNotice(id)) {
 			// Keep validating the rest of the batch, without letting a neighboring
 			// task become a standalone command or ending another ID's partial.
+			// In-batch cancellations also retire the renderer's click receipt.
+			if (this.pointer) this.abandonHint(batch)
 			batch.completed++
 			return
 		}
@@ -536,7 +607,7 @@ export class ScreenVoiceEvents {
 			record(update.command) &&
 			update.command.type === 'computer.label'
 		) {
-			if (this.active) return 'screenCommandState'
+			if (this.active && (!this.options.interrupted || this.reviewing)) return 'screenLabelOverlap'
 			if (this.seen.has(id)) return 'screenReplay'
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			batch.label = true
@@ -551,6 +622,15 @@ export class ScreenVoiceEvents {
 			this.seen.set(id, 'reserved')
 			batch.completed++
 			batch.began = true
+			if (this.active) {
+				// A display label is not part of the streamed text command.
+				// Consume both without publishing either, even if the text ends later.
+				this.discardActive()
+				batch.recovered ??= 'screenDroppedLabel'
+				batch.inert = true
+				batch.unrecognized ??= 'voiceIntentBatch'
+				return
+			}
 			if (this.reviewing) return
 			const reply = parseVoiceIntent(JSON.stringify({ kind: 'reply', text }))
 			if (reply?.kind === 'reply' && !/^[\[{]/u.test(reply.text))
@@ -560,7 +640,16 @@ export class ScreenVoiceEvents {
 		}
 		if (update.op === 'begin') {
 			if (this.seen.has(id)) return 'screenReplay'
-			if (this.active) return 'screenCommandState'
+			if (this.active) {
+				// After an interruption the service can begin the next command
+				// instead of finishing the abandoned one. Only a read-only
+				// answer may survive this overlap, even across batch boundaries.
+				if (!this.active.interrupted || this.reviewing) return 'screenBeginOverlap'
+				this.seen.set(this.active.id, 'droppedTask')
+				this.clearActive()
+				batch.completed++
+				batch.recovered ??= 'screenDroppedInterrupted'
+			}
 			const type = update.command_type
 			if (
 				typeof type !== 'string' ||
@@ -574,7 +663,7 @@ export class ScreenVoiceEvents {
 				type,
 				captureNtp: update.input_video_capture_ntp_ms,
 				text: '',
-				discard: this.reviewing,
+				discard: this.reviewing || (!!batch.recovered && type !== COMMAND_TYPE),
 				beganAfterResult: batch.completed > 0,
 			}
 			if (type !== INSPECT_TYPE) {
@@ -586,7 +675,37 @@ export class ScreenVoiceEvents {
 		if (update.op !== 'delta' && update.op !== 'ready' && update.op !== 'cancelled')
 			return 'screenOperation'
 		const active = this.active
-		if (!active) return this.seen.has(id) ? 'screenReplay' : 'screenCommandState'
+		if (!active) {
+			if (this.seen.has(id)) return 'screenReplay'
+			const command = update.command
+			if (
+				!this.options.interrupted ||
+				this.reviewing ||
+				update.op !== 'ready' ||
+				!record(command) ||
+				typeof command.type !== 'string' ||
+				(command.type !== COMMAND_TYPE && !inertTypes.has(command.type))
+			)
+				return 'screenMissingBegin'
+			// A late click can follow a discarded move. Atomic text also has
+			// no trusted begin. Neither can authorize anything, even if its
+			// payload looks exactly like a supported action.
+			if (command.type === COMMAND_TYPE) {
+				if (Object.keys(command).length !== 2 || typeof command.text !== 'string' || !command.text)
+					return 'screenEnvelope'
+				if (command.text.length > MAX_TEXT_LENGTH) return 'limit'
+			}
+			if (this.seen.size >= MAX_COMMANDS) return 'limit'
+			this.seen.set(id, 'droppedTask')
+			const captured = recentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
+			if (captured !== undefined) this.pictureFloor = captured
+			batch.completed++
+			batch.began = true
+			batch.inert = true
+			batch.recovered ??= 'screenDroppedReady'
+			batch.unrecognized ??= 'voiceIntentCommand'
+			return
+		}
 		if (active.id !== id) return 'screenCommandId'
 		if (update.op === 'cancelled') {
 			if (this.reviewing || !this.options.interrupted) return 'interrupted'
@@ -671,13 +790,17 @@ export class ScreenVoiceEvents {
 		else batch.results.push({ id, value: result, clickId: hint?.clickId })
 	}
 
-	private protocol(code: ScreenProtocolIssue) {
-		this.close()
+	private diagnose(code: ScreenProtocolIssue) {
 		try {
 			this.options.issue?.(code)
 		} catch {
 			// A diagnostic failure cannot prevent the host from releasing media.
 		}
+	}
+
+	private protocol(code: ScreenProtocolIssue) {
+		this.close()
+		this.diagnose(code)
 		this.options.failed('protocol')
 	}
 

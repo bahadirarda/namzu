@@ -10977,7 +10977,15 @@ export class Operator {
 								x: point.x,
 								y: point.y,
 								expiresAt: point.expiresAt,
-								...(point.draft ? { draft: { app: point.draft.app, text: point.draft.text } } : {}),
+								...(point.draft
+									? {
+											draft: {
+												app: point.draft.app,
+												text: point.draft.text,
+												...(point.draft.stamp !== undefined ? { stamp: point.draft.stamp } : {}),
+											},
+										}
+									: {}),
 								...(point.following
 									? { following: point.following.map(({ x, y }) => ({ x, y })) }
 									: {}),

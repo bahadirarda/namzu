@@ -119,6 +119,8 @@ export interface LiveVisualTarget {
 
 /** A single panel request. Coordinates are global backing pixels, like window bounds. */
 export interface LiveDraftTarget {
+	/** Required for a draft formatted using a local insertion point. */
+	readonly stamp?: string
 	readonly windowId: string
 	readonly pid: number
 	readonly x: number
@@ -240,6 +242,8 @@ function validDraft(frame: CaptureFrame, draft: LiveDraftTarget, text: string) {
 		remaining <= 0 ||
 		remaining > 5000 ||
 		draft.windowId !== window.id ||
+		(draft.stamp !== undefined &&
+			(typeof draft.stamp !== 'string' || !/^[0-9a-f]{64}$/u.test(draft.stamp))) ||
 		!draft.app ||
 		draft.app !== window.app ||
 		!Number.isSafeInteger(draft.pid) ||
@@ -938,6 +942,10 @@ export class MacAxSurface {
 			const refreshed = await readField()
 			if (!refreshed || !sameInput(before, refreshed) || before.value !== refreshed.value)
 				return typingRefusal()
+			if (draft?.stamp !== undefined) {
+				const boundary = await this.host.draftBoundary(draft, signal)
+				if (!boundary.atEnd || boundary.stamp !== draft.stamp || !current()) return typingRefusal()
+			}
 			await this.host.typeText({ windowId: window.id, text }, signal, () => {
 				if (!current() || posted) return false
 				posted = true

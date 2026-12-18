@@ -573,9 +573,40 @@ export class MacA11yHost extends WindowsA11yHost {
 		return reply.done === true && reply.x === x && reply.y === y
 	}
 
+	/** No text leaves the helper. The stamp binds the observation to the same
+	 * process, control, value and insertion point for the later action. */
+	async draftBoundary({ x, y, app }: { x: number; y: number; app: string }, signal?: AbortSignal) {
+		if (
+			!screenCoordinate(x) ||
+			!screenCoordinate(y) ||
+			typeof app !== 'string' ||
+			app.trim() !== app ||
+			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app)
+		)
+			throw new A11yError('bad_request', 'Invalid dictation target.')
+		const { stamp, atEnd, boundary } = await this.request(
+			'draft_boundary',
+			{ version: 1, x, y, app },
+			1800,
+			signal,
+		)
+		if (
+			typeof stamp !== 'string' ||
+			!/^[0-9a-f]{64}$/u.test(stamp) ||
+			typeof atEnd !== 'boolean' ||
+			(boundary !== 'word' &&
+				boundary !== 'space' &&
+				boundary !== 'punctuation' &&
+				boundary !== 'other' &&
+				boundary !== 'empty')
+		)
+			throw new A11yError('bad_reply', 'The helper could not verify the insertion point.')
+		return { stamp, atEnd, boundary } as const
+	}
+
 	/** Prepare one Terminal insertion on a dedicated, verified helper connection. */
 	static async prepareTerminalDraft(
-		{ x, y, text }: { x: number; y: number; text: string },
+		{ x, y, text, stamp }: { x: number; y: number; text: string; stamp?: string },
 		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 	): Promise<{
 		x: number
@@ -612,6 +643,11 @@ export class MacA11yHost extends WindowsA11yHost {
 				5_000,
 				signal,
 			)
+			if (stamp !== undefined) {
+				const current = await host.draftBoundary({ x, y, app: 'Terminal' }, signal)
+				if (!current.atEnd || current.stamp !== stamp)
+					throw new A11yError('target_changed', 'The message input changed before review.')
+			}
 			signal?.throwIfAborted()
 			const { token, hwnd, pid, app } = preview
 			if (
@@ -947,3 +983,19 @@ export async function readMacHelperPermissions(
  * insert once. Always close a declined preview. Insertion never sends Return.
  */
 export const prepareMacTerminalDraft = MacA11yHost.prepareTerminalDraft
+
+/** Check only the active input on a live macOS display. No application text
+ * is returned. Coordinates are global backing pixels. */
+export async function readMacDraftBoundary(
+	input: { x: number; y: number; app: string },
+	options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
+) {
+	const { host, accessibility, screenCapture } = await openVerifiedMacHelper(options)
+	try {
+		if (!accessibility || !screenCapture || !host.isReady)
+			throw new A11yError('unavailable', 'Dictation requires a verified active display.')
+		return await host.draftBoundary(input, options.signal)
+	} finally {
+		await host.close()
+	}
+}

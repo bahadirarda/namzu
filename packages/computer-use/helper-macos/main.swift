@@ -2641,6 +2641,7 @@ private struct DraftContext: Equatable {
     let caret: Int
     let digest: SHA256.Digest
     let row: NSRange
+    let boundary: DraftBoundary?
 
     init?(_ visible: String, start: Int, insertion: Int) {
         guard insertion >= start, let line = draftRow(visible, caret: insertion - start) else { return nil }
@@ -2648,6 +2649,13 @@ private struct DraftContext: Equatable {
         caret = insertion
         digest = SHA256.hash(data: Data(visible.utf8))
         row = NSRange(location: start + line.location, length: line.length)
+        // The prompt marker and line terminator are outside the editable text.
+        // Preserve any spaces after the caret. They are not proof of an append.
+        let prompt = (visible as NSString).substring(with: line)
+        let marker = prompt.prefix(while: { $0 == " " }).utf16.count + 2
+        var body = prompt.dropFirst(marker)
+        if body.last?.isNewline == true { body.removeLast() }
+        boundary = DraftBoundary(String(body), caret: insertion - row.location - marker)
     }
 }
 
@@ -2827,6 +2835,149 @@ private func insertTerminalDraft(_ req: Json) throws -> Json {
     return ["done": true, "verified": true]
 }
 
+// MARK: - Read-only spoken draft boundaries
+
+private let boundaryRefusal = HelperError(code: "draft_boundary_unverified",
+    message: "The focused draft field or insertion point could not be verified.")
+
+private struct DraftBoundary: Equatable {
+    let atEnd: Bool
+    let category: String
+
+    init?(_ text: String, caret: Int) {
+        // AX ranges count UTF-16 units. Never treat a partial surrogate pair or
+        // grapheme cluster as the character beside an insertion point.
+        let units = text.utf16
+        guard caret >= 0, caret <= units.count,
+              let index = units.index(units.startIndex, offsetBy: caret).samePosition(in: text) else { return nil }
+        atEnd = index == text.endIndex
+        guard let previous = text[..<index].last, let base = previous.unicodeScalars.first else {
+            category = "empty"
+            return
+        }
+        // Match the base of accented letters and Indic clusters. Avoid automatic
+        // spaces in scripts where words normally run together.
+        let spaced = #"[\p{Latin}\p{Greek}\p{Cyrillic}\p{Hebrew}\p{Arabic}\p{Devanagari}\p{Bengali}\p{Gurmukhi}\p{Gujarati}\p{Oriya}\p{Tamil}\p{Telugu}\p{Kannada}\p{Malayalam}\p{Sinhala}]"#
+        if previous.isWhitespace {
+            category = "space"
+        } else if base.properties.generalCategory == .decimalNumber ||
+                    (base.properties.isAlphabetic && String(base).range(of: spaced, options: .regularExpression) != nil) {
+            category = "word"
+        } else if base.properties.generalCategory == .closePunctuation ||
+                    base.properties.generalCategory == .finalPunctuation ||
+                    ".,;:!?…،؛؟۔।॥".contains(previous) {
+            category = "punctuation"
+        } else {
+            category = "other"
+        }
+    }
+
+    func reply(surface: DraftSurface, role: String, identifier: String, bounds: CGRect,
+               caret: Int, text: SHA256.Digest, visibleStart: Int = 0) throws -> Json {
+        let entry = surface.entry
+        // Stable across helper processes. No AX pointers, locale-dependent
+        // formatting or retained field contents. Encode field boundaries too.
+        var identity = [String(entry.pid), String(surface.launched.bitPattern), entry.owner,
+                        String(entry.id), entry.title, role, identifier, String(caret), String(visibleStart)]
+        for rect in [entry.bounds, bounds] {
+            identity += [rect.origin.x, rect.origin.y, rect.width, rect.height].map { String($0.bitPattern) }
+        }
+        var hash = SHA256()
+        hash.update(data: try JSONEncoder().encode(identity))
+        text.withUnsafeBytes { hash.update(bufferPointer: $0) }
+        let stamp = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return ["atEnd": atEnd, "boundary": category, "stamp": stamp]
+    }
+}
+
+private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint) throws -> DraftSurface {
+    let desktop = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(desktop, 0.2)
+    var hit: AXUIElement?
+    var pid: pid_t = 0
+    let launch = procInfo.start(entry.pid)
+    guard launch > 0, isVerifiedKeyboardWindow(entry.id, entry.pid),
+          AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success,
+          let node = hit, AXUIElementGetPid(node, &pid) == .success, pid == entry.pid,
+          nativeWindowId(node) == entry.id, let window = attr(node, "AXWindow"), nativeWindowId(window) == entry.id,
+          let focused = attr(appElement(pid), "AXFocusedUIElement"), CFEqual(focused, node),
+          cfBool(attr(node, "AXFocused")) == true, isSettable(node, "AXValue"),
+          let role = cfString(attr(node, "AXRole")), ["AXTextArea", "AXTextField", "AXSearchField"].contains(role)
+    else { throw boundaryRefusal }
+
+    // Check the field and its enclosing controls before asking for AXValue.
+    var current = node
+    var ax = AXRead()
+    for _ in 0..<64 {
+        let attrs = ax.attributes(current, ["AXRole", "AXSubrole", "AXTitle", "AXDescription",
+                                            "AXPlaceholderValue", "AXEnabled", "AXHidden", "AXProtectedContent", "AXParent"])
+        guard cfString(attrs[0]) != nil, cfBool(attrs[5]) != false, cfBool(attrs[6]) != true,
+              cfBool(attrs[7]) != true, attrs.prefix(5).compactMap(cfString).allSatisfy({
+                  $0.range(of: "AXSecureTextField|password|passcode|passwort|parola|şifre|sifre",
+                           options: [.regularExpression, .caseInsensitive]) == nil
+              }) else { throw boundaryRefusal }
+        if CFEqual(current, window) {
+            return DraftSurface(entry: entry, launched: launch, element: node, point: point, scale: mainScale())
+        }
+        guard let parent = attrs[8], CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        current = parent as! AXUIElement
+    }
+    throw boundaryRefusal
+}
+
+private func draftBoundaryReply(_ req: Json) throws -> Json {
+    guard Set(req.keys).isSubset(of: ["cmd", "id", "version", "app", "x", "y"]),
+          draftNumber(req["version"]) == 1, let x = draftNumber(req["x"]), let y = draftNumber(req["y"]),
+          let app = req["app"] as? String,
+          app == app.trimmingCharacters(in: .whitespacesAndNewlines),
+          app.range(of: #"\A\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}\z"#, options: .regularExpression) != nil else {
+        throw HelperError(code: "bad_request", message: "An app name and screen point are required.")
+    }
+    try requireAccessibility()
+    let revision = physicalInputRevision(), scale = mainScale()
+    let point = CGPoint(x: x / scale, y: y / scale)
+    guard CGPreflightScreenCaptureAccess(), inputClearForPress(), onMain({ !IsSecureEventInputEnabled() }),
+          let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }),
+          entry.id > 0, entry.pid > 0, entry.pid != getpid(),
+          entry.owner.caseInsensitiveCompare(app) == .orderedSame else { throw boundaryRefusal }
+    let terminal = onMain { NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier == "com.apple.Terminal" }
+    guard let surface = try? terminal ? draftSurface(point) : draftFieldSurface(entry, at: point)
+    else { throw boundaryRefusal }
+    let node = surface.element
+    guard surface.entry.id == entry.id, surface.entry.pid == entry.pid, surface.scale == scale,
+          let role = cfString(attr(node, "AXRole")),
+          let origin = axPoint(attr(node, "AXPosition")), let size = axSize(attr(node, "AXSize")),
+          size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
+          CGRect(origin: origin, size: size).contains(point),
+          let caret = try? draftCaret(node) else { throw boundaryRefusal }
+    if let raw = attr(node, "AXSelectedTextRanges") {
+        guard let ranges = raw as? [AnyObject], ranges.count == 1, let single = draftRange(ranges[0]),
+              single.length == 0, single.location == caret else { throw boundaryRefusal }
+    }
+    let identifier = cfString(attr(node, "AXIdentifier")) ?? ""
+    let boundary: DraftBoundary, digest: SHA256.Digest, start: Int
+    if terminal {
+        guard let context = try? draftContext(surface), context.caret == caret,
+              let edge = context.boundary else { throw boundaryRefusal }
+        (boundary, digest, start) = (edge, context.digest, context.visibleStart)
+    } else {
+        // Read the complete value, never a snapshot prefix or a visible line.
+        guard let text = cfString(attr(node, "AXValue")), let edge = DraftBoundary(text, caret: caret)
+        else { throw boundaryRefusal }
+        if let count = attr(node, "AXNumberOfCharacters") {
+            guard CFGetTypeID(count) == CFNumberGetTypeID(), count as? Int == text.utf16.count
+            else { throw boundaryRefusal }
+        }
+        (boundary, digest, start) = (edge, SHA256.hash(data: Data(text.utf8)), 0)
+    }
+    guard isVerifiedKeyboardWindow(entry.id, entry.pid),
+          let focused = attr(appElement(entry.pid), "AXFocusedUIElement"), CFEqual(focused, node),
+          (try? draftCaret(node)) == caret, inputClearForPress(), onMain({ !IsSecureEventInputEnabled() }),
+          physicalInputRevision() == revision else { throw boundaryRefusal }
+    return try boundary.reply(surface: surface, role: role, identifier: identifier,
+                              bounds: CGRect(origin: origin, size: size), caret: caret, text: digest, visibleStart: start)
+}
+
 // MARK: - Server
 
 /// Commands that read or act on one window's controls. For a window of the helper's own they run on the main thread.
@@ -2841,6 +2992,7 @@ func dispatch(_ cmd: String, _ req: Json) throws -> Json {
 
 func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     switch cmd {
+    case "draft_boundary": return try draftBoundaryReply(req)
     case "prepare_terminal_draft": return try prepareTerminalDraft(req)
     case "insert_terminal_draft": return try insertTerminalDraft(req)
     case "locate_app_icon": return try locateAppIconReply(req)
@@ -3030,6 +3182,71 @@ func startServer() {
 // MARK: - Main
 
 #if AX_HELPER_TEST
+func testDraftBoundary() {
+    for (expected, samples) in [
+        "word": ["selam merhaba", "ışık", "e\u{301}", "α", "я", "אב", "مَرْحَبًا", "दुनिया", "বাংলা", "9", "٣"],
+        "space": [" ", "a\u{a0}", "a\t", "a\n", "\r\n"],
+        "punctuation": ["?", ".", "!", ")", "”", "؟", "…", "।"],
+        "other": ["汉", "ひ", "カ", "ส", "ก้", "🍊", "(", "-"],
+        "empty": [""]
+    ] {
+        for text in samples {
+            let edge = DraftBoundary(text, caret: text.utf16.count)
+            precondition(edge?.category == expected && edge?.atEnd == true, "incorrect boundary for \(text)")
+        }
+    }
+    let paragraph = "first\n🍊word"
+    precondition(DraftBoundary(paragraph, caret: 0)?.atEnd == false)
+    precondition(DraftBoundary(paragraph, caret: 5)?.atEnd == false)
+    precondition(DraftBoundary(paragraph, caret: 6)?.category == "space")
+    precondition(DraftBoundary(paragraph, caret: 7) == nil)
+    precondition(DraftBoundary(paragraph, caret: 8)?.category == "other")
+    precondition(DraftBoundary(paragraph, caret: 12)?.atEnd == true)
+    precondition(DraftBoundary(paragraph, caret: -1) == nil)
+    precondition(DraftBoundary(paragraph, caret: Int.max) == nil)
+    precondition(DraftBoundary("e\u{301}", caret: 1) == nil)
+    let prompt = "output\n  › merhaba"
+    let caret = 100 + prompt.utf16.count
+    let visible = prompt + "\r\nstatus"
+    let row = DraftContext(visible, start: 100, insertion: caret)
+    precondition(row?.boundary?.atEnd == true && row?.boundary?.category == "word")
+    precondition(DraftContext(visible, start: 100, insertion: caret - 1)?.boundary?.atEnd == false)
+    precondition(DraftContext(prompt + "  \n", start: 100, insertion: caret)?.boundary?.atEnd == false)
+    precondition(DraftContext("❯ \n", start: 100, insertion: 102)?.boundary?.category == "empty")
+
+    // Produce deterministic summaries without requesting permissions or reading any windows.
+    let sample = DraftBoundary("é", caret: 1)!
+    func reply(window: Int = 10, pid: pid_t = 5, role: String = "AXTextArea", x: CGFloat = 0,
+               offset: Int = 1, text: String = "é", launched: Double = 2) -> Json {
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 200)
+        let entry = WindowEntry(id: window, pid: pid, owner: "TextEdit", title: "Test", bounds: bounds, layer: 0, z: 0)
+        let surface = DraftSurface(entry: entry, launched: launched, element: AXUIElementCreateApplication(pid),
+                                   point: .zero, scale: 2)
+        return try! sample.reply(surface: surface, role: role, identifier: "", bounds: bounds.offsetBy(dx: x, dy: 0),
+                                 caret: offset, text: SHA256.hash(data: Data(text.utf8)))
+    }
+    let result = reply()
+    let stamp = result["stamp"] as! String
+    precondition(Set(result.keys) == ["atEnd", "boundary", "stamp"])
+    precondition(result["atEnd"] as? Bool == true && result["boundary"] as? String == "word")
+    precondition(stamp.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil)
+    precondition(reply()["stamp"] as? String == stamp)
+    for changed in [reply(window: 11), reply(pid: 6), reply(role: "AXTextField"), reply(x: -0.25),
+                    reply(offset: 0), reply(text: "e\u{301}"), reply(launched: 3)] {
+        precondition(changed["stamp"] as? String != stamp)
+    }
+    let request: Json = ["version": 1, "x": -0.25, "y": 12.5, "app": "TextEdit"]
+    for invalid in [["version": true], ["version": 2], ["x": false], ["y": Double.infinity], ["x": -131073],
+                    ["app": ""], ["app": "a\nb"], ["app": " TextEdit"], ["app": "/a"], ["text": "x"]] as [Json] {
+        do {
+            _ = try dispatchNow("draft_boundary", request.merging(invalid) { _, replacement in replacement })
+            preconditionFailure("invalid draft boundary request")
+        } catch let e as HelperError {
+            precondition(e.code == "bad_request")
+        } catch { preconditionFailure("unexpected error") }
+    }
+}
+
 func testTerminalDraft() {
     precondition(validDraftText("  Selam, bugün nasılsın? "))
     precondition(validDraftText(String(repeating: "🍊", count: 120)))
@@ -3206,6 +3423,7 @@ func testAXSnapshotPlanning() {
     }
     print("AX snapshot planning tests passed")
 }
+testDraftBoundary()
 testTerminalDraft()
 testActionReadWaits()
 testAXSnapshotPlanning()

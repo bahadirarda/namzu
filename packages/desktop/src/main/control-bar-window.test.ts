@@ -368,14 +368,23 @@ describe('screen and microphone on a private panel', () => {
 		],
 	})
 
-	function setup(fullAccess = false) {
+	function setup(fullAccess = false, drafts = false) {
 		vi.useFakeTimers()
 		vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
 		const frame = { url: 'file:///app/control-bar.html' }
 		const sender = { mainFrame: frame, send: vi.fn() }
 		const event = { sender, senderFrame: frame }
 		let allowed = true
-		const computerScreenVoice = vi.fn(async () => ({ id: 'private', sdp: 'answer' }))
+		const computerScreenVoice = vi.fn(async () => ({
+			id: 'private',
+			sdp: 'answer',
+			...(drafts ? { terminalDraft: true } : {}),
+		}))
+		const readDraftBoundary = vi.fn(async () => ({
+			stamp: 'b'.repeat(64),
+			atEnd: true,
+			boundary: 'word',
+		}))
 		const voiceHealth = vi.fn()
 		const send = vi.fn()
 		const cancel = vi.fn(async () => {})
@@ -384,6 +393,7 @@ describe('screen and microphone on a private panel', () => {
 			continuous: () => true,
 			computerAllowed: () => allowed,
 			fullAccess: () => fullAccess,
+			readDraftBoundary,
 			voiceHealth,
 			operator: { computerScreenVoice },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
@@ -467,6 +477,7 @@ describe('screen and microphone on a private panel', () => {
 			cancel,
 			session,
 			computerScreenVoice,
+			readDraftBoundary,
 			voiceHealth,
 			bar,
 			display: panel.display,
@@ -1322,6 +1333,53 @@ describe('screen and microphone on a private panel', () => {
 			expect(point.current()).toBe(false)
 		},
 	)
+	it.each([true, false])(
+		'checks the focused draft before forwarding only the insert (direct=%s)',
+		async (direct) => {
+			const { start, wire, send, call, readDraftBoundary } = setup(direct, true)
+			await start()
+			wire(batch({ kind: 'prose', app: 'Editor', at: '510,242', text: 'Selam!' }), 1, {
+				width: 1408,
+				height: 914,
+			})
+			await vi.advanceTimersByTimeAsync(0)
+			expect(readDraftBoundary).toHaveBeenCalledExactlyOnceWith(
+				{ app: 'Editor', x: 1500, y: 800 },
+				expect.any(AbortSignal),
+			)
+			if (!direct) {
+				const { value } = (await call('state')) as {
+					value: { approval: { id: string; detail: string } }
+				}
+				expect(value.approval.detail).toBe('" Selam!"')
+				expect(JSON.stringify(value)).not.toContain('b'.repeat(64))
+				expect(send).not.toHaveBeenCalled()
+				await call('answer', value.approval.id, 'allow')
+				await vi.advanceTimersByTimeAsync(0)
+			}
+			expect(send).toHaveBeenCalledExactlyOnceWith(
+				'reserved',
+				'Type the draft in the focused text field without sending.',
+				expect.objectContaining({
+					draft: { app: 'Editor', text: ' Selam!', stamp: 'b'.repeat(64) },
+					x: 1500,
+					y: 800,
+					screenId: 'private',
+				}),
+			)
+		},
+	)
+	it('does not probe a text field without the session capability', async () => {
+		const { start, wire, send, readDraftBoundary } = setup(true)
+		await start()
+		wire(batch({ kind: 'prose', app: 'Editor', at: '510,242', text: 'Selam!' }), 1, {
+			width: 1408,
+			height: 914,
+		})
+		await vi.advanceTimersByTimeAsync(0)
+		expect(readDraftBoundary).not.toHaveBeenCalled()
+		expect(send).not.toHaveBeenCalled()
+	})
 	it('retires a running location only for a local gap on its own screen peer', async () => {
 		const { start, wire, send, cancel, event } = setup(true)
 		await start()

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ScreenVoice } from './screen-voice.js'
+import { type DraftBoundary, ScreenVoice, joinDictation } from './screen-voice.js'
 import { parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
 
 const draft = { kind: 'draft', app: 'Terminal', text: '  Selam İstanbul!  ', at: '410,716' }
+const end: DraftBoundary = { atEnd: true, stamp: 'a'.repeat(64), boundary: 'word' }
+const prose = { ...draft, kind: 'prose', app: 'OpenCode', text: 'Selam' }
 function setup(direct = true) {
 	const grant = {
 		insert: vi.fn(async (_signal: AbortSignal) => true),
@@ -10,6 +12,7 @@ function setup(direct = true) {
 	}
 	const host = {
 		direct,
+		boundary: vi.fn(async (): Promise<DraftBoundary> => end),
 		available: vi.fn(() => true),
 		working: vi.fn(() => false),
 		dispatch: vi.fn(),
@@ -54,6 +57,99 @@ function setup(direct = true) {
 	}
 	return { voice, grant, host, push }
 }
+describe('Dictation in focused editors', () => {
+	beforeEach(() => vi.useFakeTimers())
+	afterEach(() => vi.useRealTimers())
+	it('separates successive spoken additions and keeps the confirmed draft intact', async () => {
+		const { host, push, voice } = setup()
+		host.dispatch.mockReturnValue(true)
+		push(1, prose)
+		await vi.advanceTimersByTimeAsync(60)
+		push(2, { ...prose, text: 'Neler yapabiliyorsun?' })
+		await vi.advanceTimersByTimeAsync(1)
+		expect(host.boundary).toHaveBeenCalledTimes(2)
+		expect(host.dispatch.mock.calls.map(([, p]) => p.draft)).toEqual([
+			{ app: 'OpenCode', text: ' Selam', stamp: end.stamp },
+			{ app: 'OpenCode', text: ' Neler yapabiliyorsun?', stamp: end.stamp },
+		])
+		expect(host.prepareDraft).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it('keeps a dictated sentence boundary without inserting a space before its punctuation', async () => {
+		const { host, push, voice } = setup()
+		let value = 'selam merhaba'
+		host.dispatch.mockImplementation((_, point) => {
+			value += point.draft.text
+			return true
+		})
+		push(1, { ...prose, text: '. Selam!' })
+		await vi.advanceTimersByTimeAsync(60)
+		host.boundary.mockResolvedValueOnce({ ...end, boundary: 'punctuation', stamp: 'b'.repeat(64) })
+		push(2, { ...prose, text: 'Neler yapabiliyorsun?' })
+		await vi.advanceTimersByTimeAsync(1)
+		expect(value).toBe('selam merhaba. Selam! Neler yapabiliyorsun?')
+		voice.close()
+	})
+	it.each([
+		['word', '  ¿Cómo estás?', ' ¿Cómo estás?'],
+		['word', 'Merhaba', ' Merhaba'],
+		['space', '   Merhaba!  ', 'Merhaba!'],
+		['empty', 'Merhaba', 'Merhaba'],
+		['word', ', nasılsın?', ', nasılsın?'],
+		['word', '؟', '؟'],
+		['punctuation', 'Γεια', ' Γεια'],
+		['word', 'مرحبا', ' مرحبا'],
+		['word', 'নমস্কার', ' নমস্কার'],
+		['word', '你好', '你好'],
+		['other', 'こんにちは', 'こんにちは'],
+		['word', 'x'.repeat(240), undefined],
+	] as const)('joins %s with %s only when needed', (boundary, text, expected) => {
+		expect(joinDictation(text, { ...end, boundary })).toBe(expected)
+	})
+	it('only previews the actual insert and never accepts a model-provided stamp', async () => {
+		const { host, push, voice } = setup(false)
+		expect(parseLiveIntent(JSON.stringify({ ...prose, stamp: end.stamp }))).toBeUndefined()
+		push(1, prose)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(voice.view?.approval?.detail).toBe(JSON.stringify(' Selam'))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it('still requires a separate Terminal grant after the boundary check', async () => {
+		const { host, push, voice, grant } = setup()
+		push(1, { ...prose, app: 'Terminal' })
+		await vi.advanceTimersByTimeAsync(1)
+		expect(host.prepareDraft).toHaveBeenCalledWith(
+			' Selam',
+			expect.anything(),
+			expect.any(AbortSignal),
+			end.stamp,
+		)
+		expect(voice.view?.approval?.detail).toBe(JSON.stringify(' Selam'))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(grant.insert).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it.each(['gap', 'later turn', 'closed', 'not end', 'changed', 'busy', 'unavailable'])(
+		'discards a pending dictation when %s',
+		async (cause) => {
+			const { host, push, voice } = setup()
+			if (cause === 'not end') host.boundary.mockResolvedValueOnce({ ...end, atEnd: false })
+			if (cause === 'changed') host.boundary.mockResolvedValueOnce({ ...end, stamp: 'bad' })
+			if (cause === 'unavailable') host.boundary.mockRejectedValueOnce(new Error())
+			push(1, prose)
+			if (cause === 'gap') voice.pictureGap('peer')
+			if (cause === 'later turn') push(2, { kind: 'reply', text: 'OK' })
+			if (cause === 'closed') voice.close()
+			if (cause === 'busy') host.working.mockReturnValue(true)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(host.boundary).toHaveBeenCalledOnce()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.prepareDraft).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
+})
 describe('Terminal drafts in a live speech session', () => {
 	beforeEach(() => vi.useFakeTimers())
 	afterEach(() => vi.useRealTimers())
@@ -63,6 +159,7 @@ describe('Terminal drafts in a live speech session', () => {
 			const { host, push, voice } = setup()
 			const text = '  Hello "world"! '
 			push(1, { ...draft, app, text })
+			expect(host.boundary).not.toHaveBeenCalled()
 			expect(host.prepareDraft).not.toHaveBeenCalled()
 			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(
 				'Type the draft in the focused text field without sending.',

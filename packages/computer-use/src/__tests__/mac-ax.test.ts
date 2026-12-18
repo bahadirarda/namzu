@@ -68,7 +68,11 @@ import {
 	type MacPointerPreview,
 } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
-import { prepareMacTerminalDraft, readMacHelperPermissions } from '../index.js'
+import {
+	prepareMacTerminalDraft,
+	readMacDraftBoundary,
+	readMacHelperPermissions,
+} from '../index.js'
 import { inCallScope } from '../util/call-scope.js'
 import { FakeMonitor, baseState, makeLadder } from './foreground-fakes.js'
 
@@ -216,6 +220,42 @@ describe('verified macOS helper connection', () => {
 			connection.reply.screenCapture = true
 			return connection
 		}
+		it('reads only the caret status without returning field contents', async () => {
+			const summary = { atEnd: true, boundary: 'word', stamp: 'a'.repeat(64) }
+			const { env, helper } = draftFixture({
+				draft_boundary: () => ({ ...summary, value: 'private' }),
+			})
+			const input = { x: 125, y: 52, app: 'TextEdit' }
+			expect(await readMacDraftBoundary(input, { env })).toEqual(summary)
+			expect(helper.asked[1]).toEqual({ id: 2, cmd: 'draft_boundary', version: 1, ...input })
+			expect(helper.asked.map((r) => r.cmd)).toEqual(['permissions', 'draft_boundary', 'quit'])
+		})
+		it.each([{ stamp: 'x' }, { boundary: 'secret' }, { atEnd: 0 }])(
+			'fails closed for an invalid insertion point (%j)',
+			async (patch) => {
+				const { env } = draftFixture({
+					draft_boundary: () => ({
+						atEnd: true,
+						boundary: 'word',
+						stamp: 'a'.repeat(64),
+						...patch,
+					}),
+				})
+				await expect(
+					readMacDraftBoundary({ x: 2, y: 3, app: 'TextEdit' }, { env }),
+				).rejects.toMatchObject({ code: 'bad_reply' })
+			},
+		)
+		it('refuses a changed Terminal insertion point before review', async () => {
+			const { env, helper } = draftFixture({
+				prepare_terminal_draft: () => target,
+				draft_boundary: () => ({ atEnd: true, boundary: 'word', stamp: 'a'.repeat(64) }),
+			})
+			await expect(
+				prepareMacTerminalDraft({ ...request, stamp: 'b'.repeat(64) }, { env }),
+			).rejects.toMatchObject({ code: 'target_changed' })
+			expect(helper.asked.some((r) => r.cmd === 'insert_terminal_draft')).toBe(false)
+		})
 
 		it.each([true, false])(
 			'previews then inserts exactly once with verified=%s',
@@ -1585,7 +1625,7 @@ describe('input to a captured window', () => {
 	const focusedTree = () => simpleTree({ nodes: [node(0, -1, 'AXWindow', ''), field()] })
 
 	describe('foreground text preview and single-use live drafts', () => {
-		async function fixture(oldReadbacks = 0) {
+		async function fixture(oldReadbacks = 0, stamp?: string) {
 			let remaining = oldReadbacks
 			const time = vi.spyOn(Date, 'now').mockReturnValue(100)
 			const ticks = vi.spyOn(performance, 'now').mockReturnValue(10)
@@ -1603,6 +1643,7 @@ describe('input to a captured window', () => {
 				y: 200,
 				text: ' more',
 				onPosted,
+				...(stamp ? { stamp } : {}),
 			}
 			const current = vi.fn((): LiveDraftTarget | undefined => target)
 			const preview = vi.fn(async () => true)
@@ -1640,6 +1681,7 @@ describe('input to a captured window', () => {
 							...state.tree,
 						}),
 					type,
+					draft_boundary: () => ({ atEnd: true, boundary: 'word', stamp: 'a'.repeat(64) }),
 				},
 				true,
 				{ version: 1, revision: 17 },
@@ -1653,6 +1695,17 @@ describe('input to a captured window', () => {
 			return { ...ctx, preview, state, onPosted, target, type, current, time, ticks, run }
 		}
 
+		it.each([true, false])(
+			'requires the original caret after the pointer preview (match=%s)',
+			async (match) => {
+				const f = await fixture(0, (match ? 'a' : 'b').repeat(64))
+				expect((await f.run())?.delivery).toBe(match ? 'delivered_verified' : 'not_delivered')
+				expect(f.type).toHaveBeenCalledTimes(match ? 1 : 0)
+				const commands = f.helper.asked.map((r) => r.cmd)
+				expect(commands).toContain('draft_boundary')
+				if (match) expect(commands.indexOf('draft_boundary')).toBeLessThan(commands.indexOf('type'))
+			},
+		)
 		it('rechecks a late field value without duplicating the insertion', async () => {
 			const f = await fixture(2)
 			expect(await f.run()).toMatchObject({ delivery: 'delivered_verified' })

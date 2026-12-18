@@ -1438,6 +1438,7 @@ function* insertFieldDraft(
 		y: point.y,
 		expiresAt: point.expiresAt,
 		text: draft.text,
+		...(draft.stamp ? { stamp: draft.stamp } : {}),
 		onPosted(verified) {
 			if (evidence.draftTarget === bound && observed === undefined) observed = verified === true
 		},

@@ -47,7 +47,7 @@ import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
 import { ScreenVoiceEvents, type ScreenVoiceFailure } from './screen-voice-events.js'
-import { ScreenVoice, type VoiceTurnIssue } from './screen-voice.js'
+import { type DraftBoundary, ScreenVoice, type VoiceTurnIssue } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
@@ -80,8 +80,12 @@ const screenFailure = {
 
 interface ControlOptions {
 	page: string
+	readDraftBoundary?(
+		input: { app: string; x: number; y: number },
+		signal: AbortSignal,
+	): Promise<DraftBoundary>
 	prepareDraft?(
-		input: { text: string; x: number; y: number },
+		input: { text: string; x: number; y: number; stamp?: string },
 		signal: AbortSignal,
 	): Promise<{
 		x: number
@@ -858,7 +862,27 @@ export class ControlBar {
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
-			prepareDraft: async (text, point, signal) => {
+			boundary: async (app, point, signal) => {
+				if (
+					!draftsEnabled ||
+					!this.options.readDraftBoundary ||
+					signal.aborted ||
+					!visible() ||
+					p.drafting ||
+					p.shared !== shared ||
+					!shared.signaled ||
+					p.display !== display ||
+					!p.sharedTaskTarget?.current() ||
+					point.screenId !== screenId ||
+					!point.current() ||
+					live.working ||
+					taskSession.state.running ||
+					taskSession.state.approval
+				)
+					throw new Error('Input is no longer available.')
+				return this.options.readDraftBoundary({ app, x: point.x, y: point.y }, signal)
+			},
+			prepareDraft: async (text, point, signal, stamp) => {
 				const current = () =>
 					draftsEnabled &&
 					!signal.aborted &&
@@ -873,7 +897,10 @@ export class ControlBar {
 					!taskSession.state.running &&
 					!taskSession.state.approval
 				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
-				const permit = await this.options.prepareDraft({ x: point.x, y: point.y, text }, signal)
+				const permit = await this.options.prepareDraft(
+					{ x: point.x, y: point.y, text, ...(stamp ? { stamp } : {}) },
+					signal,
+				)
 				if (!current() || !point.current() || !this.onTaskDisplay(p, permit)) {
 					await permit.close()
 					throw new Error()

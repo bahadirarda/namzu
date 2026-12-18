@@ -54,8 +54,39 @@ export interface DraftPermit {
 	close(): Promise<void>
 }
 
+export interface DraftBoundary {
+	readonly boundary: 'empty' | 'word' | 'space' | 'punctuation' | 'other'
+	readonly atEnd: boolean
+	readonly stamp: string
+}
+
+const draftTask = 'Type the draft in the focused text field without sending.'
+
+/** Spacing is opt-in for natural language. No suffix inference, casing changes
+ * or punctuation edits here. A verbatim draft never reaches this function. */
+export function joinDictation(text: string, context: DraftBoundary): string | undefined {
+	if (!context.atEnd || !/^[0-9a-f]{64}$/u.test(context.stamp)) return
+	const words = text.trim()
+	if (!words) return
+	const spaced =
+		/^[¿¡“«"(]*[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Nd}]/u.test(
+			words,
+		)
+	const next =
+		spaced && (context.boundary === 'word' || context.boundary === 'punctuation')
+			? ` ${words}`
+			: words
+	return next.length <= 240 ? next : undefined
+}
+
 interface Output {
-	prepareDraft?(text: string, point: LiveScreenPoint, signal: AbortSignal): Promise<DraftPermit>
+	boundary?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<DraftBoundary>
+	prepareDraft?(
+		text: string,
+		point: LiveScreenPoint,
+		signal: AbortSignal,
+		stamp?: string,
+	): Promise<DraftPermit>
 	turnIssue?(cause: VoiceTurnIssue): void
 	clickResult?(result: ScreenClickResult): void
 	answered?(eventId: string, answered: boolean): void
@@ -344,6 +375,10 @@ export class ScreenVoice {
 				}
 				return
 			}
+			if (value.prose) {
+				void this.proposeProse(value, point)
+				return
+			}
 			if (value.app.toLowerCase() === 'terminal') {
 				// Apple Terminal requires a separate native grant. Ordinary desktop
 				// typing is never a fallback for a rejected Terminal draft.
@@ -352,7 +387,7 @@ export class ScreenVoice {
 				return
 			}
 			point = { ...point, draft: { app: value.app, text: value.text } }
-			value = { kind: 'task', task: 'Type the draft in the focused text field without sending.' }
+			value = { kind: 'task', task: draftTask }
 		}
 		if (this.host.working?.()) {
 			// A read-only answer must not replace a running task or its permission
@@ -457,66 +492,121 @@ export class ScreenVoice {
 			return
 		}
 		if (value.kind === 'task') {
-			this.last = undefined
-			if (this.host.direct) {
-				if (
-					fresh &&
-					(point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task))
+			return this.offerTask(value, point, fresh, priorTurn)
+		}
+		this.showAnswer(value)
+		this.host.refresh()
+	}
+
+	private offerTask(
+		value: Extract<LiveIntent, { kind: 'task' }>,
+		point: LiveScreenPoint | undefined,
+		fresh: boolean,
+		priorTurn: number,
+	) {
+		this.last = undefined
+		if (this.host.direct) {
+			if (
+				fresh &&
+				(point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task))
+			)
+				return
+			// Never offer a stale or uncorroborated command for execution.
+			if (!fresh) {
+				this.host.turnIssue?.(
+					this.speaking
+						? 'voiceTurnSpeaking'
+						: this.beganSpeaking && this.beganSpeaking === this.currentTurn
+							? 'voiceTurnEarly'
+							: this.startedTurn && this.currentTurn && this.startedTurn !== this.currentTurn
+								? 'voiceTurnChanged'
+								: this.currentTurn && this.currentTurn <= priorTurn
+									? 'voiceTurnConsumed'
+									: 'voiceTurnUnbound',
 				)
-					return
-				// Never offer a stale or uncorroborated command for execution.
-				if (!fresh) {
-					this.host.turnIssue?.(
-						this.speaking
-							? 'voiceTurnSpeaking'
-							: this.beganSpeaking && this.beganSpeaking === this.currentTurn
-								? 'voiceTurnEarly'
-								: this.startedTurn && this.currentTurn && this.startedTurn !== this.currentTurn
-									? 'voiceTurnChanged'
-									: this.currentTurn && this.currentTurn <= priorTurn
-										? 'voiceTurnConsumed'
-										: 'voiceTurnUnbound',
-					)
-				}
-				this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
+			}
+			this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
+			this.view = {
+				running: false,
+				error: fresh
+					? 'Finish editing or check Computer Use access, then try again.'
+					: 'I couldn’t match that action to a recent request. Please repeat it.',
+			}
+			this.host.refresh()
+			return
+		}
+		const id = `voice-proposal:${randomUUID()}`
+		const expires = performance.now() + (point ? point.expiresAt - Date.now() : 30000)
+		this.proposal = { id, task: value.task, expires, point }
+		this.timer = setTimeout(
+			() => {
+				if (this.proposal?.id !== id) return
+				const location = this.proposal.point
+				this.skip()
+				if (location?.clickId && !this.closed)
+					this.host.clickResult?.({
+						sessionId: location.screenId,
+						commandId: location.clickId,
+						status: 'skipped',
+					})
+			},
+			Math.ceil(expires - performance.now()),
+		)
+		this.view = {
+			running: true,
+			approval: {
+				id,
+				title: point?.draft ? `Insert draft in ${point.draft.app}?` : 'Run this task?',
+				detail: point?.draft ? JSON.stringify(point.draft.text) : value.task,
+				once: false,
+				provider: { allow: 'Run', keep: 'Dismiss' },
+			},
+		}
+		this.host.refresh()
+	}
+
+	private async proposeProse(
+		value: Extract<LiveIntent, { kind: 'draft' }>,
+		point: LiveScreenPoint,
+	) {
+		this.reset()
+		this.last = undefined
+		const id = randomUUID()
+		const controller = new AbortController()
+		const remaining = Math.max(0, point.expiresAt - Date.now())
+		this.draft = { id, controller, expires: performance.now() + remaining }
+		const refuse = () => {
+			if (this.draft?.id !== id) return
+			this.reset()
+			if (this.host.available() && !this.host.working?.())
 				this.view = {
 					running: false,
-					error: fresh
-						? 'Finish editing or check Computer Use access, then try again.'
-						: 'I couldn’t match that action to a recent request. Please repeat it.',
+					error: 'I couldn’t verify the end of the draft. Place the caret there and try again.',
 				}
-				this.host.refresh()
+			this.host.refresh()
+		}
+		this.timer = setTimeout(refuse, remaining)
+		this.view = { running: true, step: 'Working' }
+		this.host.refresh()
+		try {
+			const boundary = await this.host.boundary?.(value.app, point, controller.signal)
+			const text = boundary && joinDictation(value.text, boundary)
+			if (!text || !boundary || !this.draftCurrent(id) || !selectionCurrent(point)) return refuse()
+			this.reset()
+			if (value.app.toLowerCase() === 'terminal') {
+				if (this.host.prepareDraft)
+					void this.previewDraft(text, point, this.host.prepareDraft, boundary.stamp)
 				return
 			}
-			const id = `voice-proposal:${randomUUID()}`
-			const expires = performance.now() + (point ? point.expiresAt - Date.now() : 30000)
-			this.proposal = { id, task: value.task, expires, point }
-			this.timer = setTimeout(
-				() => {
-					if (this.proposal?.id !== id) return
-					const location = this.proposal.point
-					this.skip()
-					if (location?.clickId && !this.closed)
-						this.host.clickResult?.({
-							sessionId: location.screenId,
-							commandId: location.clickId,
-							status: 'skipped',
-						})
-				},
-				Math.ceil(expires - performance.now()),
+			this.offerTask(
+				{ kind: 'task', task: draftTask },
+				{ ...point, draft: { app: value.app, text, stamp: boundary.stamp } },
+				true,
+				this.lastTurn,
 			)
-			this.view = {
-				running: true,
-				approval: {
-					id,
-					title: point?.draft ? `Insert draft in ${point.draft.app}?` : 'Run this task?',
-					detail: point?.draft ? JSON.stringify(point.draft.text) : value.task,
-					once: false,
-					provider: { allow: 'Run', keep: 'Dismiss' },
-				},
-			}
-		} else this.showAnswer(value)
-		this.host.refresh()
+		} catch {
+			refuse()
+		}
 	}
 
 	private showAnswer(value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>) {
@@ -553,6 +643,7 @@ export class ScreenVoice {
 		text: string,
 		point: LiveScreenPoint,
 		prepare: NonNullable<Output['prepareDraft']>,
+		stamp?: string,
 	) {
 		this.reset()
 		this.last = undefined
@@ -565,7 +656,9 @@ export class ScreenVoice {
 		this.view = { running: true, step: 'Checking Terminal…' }
 		this.host.refresh()
 		try {
-			const permit = await prepare(text, point, controller.signal)
+			const permit = await (stamp
+				? prepare(text, point, controller.signal, stamp)
+				: prepare(text, point, controller.signal))
 			if (this.draft?.id !== id) {
 				await permit.close()
 				return
