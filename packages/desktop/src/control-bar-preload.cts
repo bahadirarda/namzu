@@ -81,12 +81,22 @@ const panel: ControlBarApi = {
 				screenQuestionEvent: (data: unknown) =>
 					ipcRenderer.send('control-bar:screen-question-event', data),
 				onScreenQuestionEnded: (listener) => listen('control-bar:screen-question-ended', listener),
-				screenVoiceEvent: (data, turn, size) =>
+				screenVoiceEvent: (data, turn, size) => {
+					if (
+						data &&
+						typeof data === 'object' &&
+						'type' in data &&
+						data.type === 'computer.command.cancelled' &&
+						'command_id' in data &&
+						typeof data.command_id === 'string'
+					)
+						return call<boolean>('screen-voice-cancellation', data.command_id, turn)
 					ipcRenderer.send(
 						'control-bar:screen-voice-event',
 						data,
 						...(size ? [turn, size] : turn === undefined ? [] : [turn]),
-					),
+					)
+				},
 				screenVoiceHealth: (stage: ScreenVoiceHealthStage) =>
 					ipcRenderer.send('control-bar:screen-voice-health', stage),
 				position: {

@@ -207,6 +207,7 @@ interface Panel {
 	anchor?: { point: ComputerPointer; at: number }
 	/** Keep only the host result already presented after its floating note closes. */
 	reply?: { result: string; dismiss?: () => void }
+	drawing?: object
 	dictation: DictationGate
 	voiceDiagnostics?: {
 		startup: Set<VoiceDiagnosticOperation>
@@ -319,8 +320,30 @@ export class ControlBar {
 				}
 				p.plan?.replies.skip()
 				if (marks) {
-					this.showState(p, p.session.state)
-					if (marks.length) this.ink.show(screen.getDisplayMatching(p.window.getBounds()), marks)
+					const state = p.session.state
+					this.showState(p, state)
+					if (marks.length) {
+						const drawing = {}
+						const target = screen.getDisplayMatching(p.window.getBounds())
+						const sharedView = p.shared?.view
+						const planView = p.plan?.replies.view
+						p.drawing = drawing
+						const current = () =>
+							this.panel === p &&
+							p.drawing === drawing &&
+							p.visible &&
+							!p.window.isDestroyed() &&
+							p.window.isVisible() &&
+							p.session.state === state &&
+							p.shared?.view === sharedView &&
+							p.plan?.replies.view === planView &&
+							!state.approval
+						return this.ink.show(target, marks, current).then((shown) => {
+							if (!shown && current())
+								this.showState(p, { running: false, error: 'I couldn’t show the drawing.' })
+							if (p.drawing === drawing) p.drawing = undefined
+						})
+					}
 					return
 				}
 			}
@@ -419,6 +442,19 @@ export class ControlBar {
 		})
 		on('screen-picture-gap', (p, id) => {
 			if (p.shared?.pictureGap(id)) p.live?.pictureGap()
+		})
+		// The same ordered sender delivers cancellations. Only the live host
+		// knows whether the named command was a previously published reply.
+		call('screen-voice-cancellation', (p, id, turn) => {
+			if (!p.shared?.signaled) return false
+			if (!this.canShare(p) || !p.visible || !p.window.isVisible()) {
+				this.interruptVoice()
+				return false
+			}
+			return (
+				p.shared.receive({ type: 'computer.command.cancelled', command_id: id }, turn) ===
+				'late-answer'
+			)
 		})
 		on('screen-voice-event', (p, raw, turn, size) => {
 			if (!p.shared?.signaled) return
@@ -750,12 +786,16 @@ export class ControlBar {
 		})
 		p.live = live
 		let screenId: string | undefined
-		const mark = (item: ControlMark | 'clear') => {
-			if (!visible() || !p.sharedTaskTarget?.current()) return false
+		const mark = (item: ControlMark | 'clear', current: () => boolean) => {
+			const onTarget = () =>
+				current() &&
+				visible() &&
+				p.sharedTaskTarget?.current() === true &&
+				screen.getDisplayMatching(p.window.getBounds()).id === display.id
+			if (!onTarget()) return false
 			const target = screen.getDisplayMatching(p.window.getBounds())
-			if (target.id !== display.id) return false
-			if (item === 'clear') this.ink.clear()
-			else this.ink.show(target, [item])
+			if (item !== 'clear') return this.ink.show(target, [item], onTarget)
+			this.ink.clear()
 			return true
 		}
 		const shared: ScreenVoice = new ScreenVoice({
@@ -815,7 +855,7 @@ export class ControlBar {
 				this.clearPresentation(p)
 				this.ink.clear()
 			},
-			point: (x, y) => mark({ kind: 'circle', x, y, radius: 24, color: 'cyan' }),
+			point: (x, y, current) => mark({ kind: 'circle', x, y, radius: 24, color: 'cyan' }, current),
 			mark,
 			failed: (reason) => {
 				if (p.shared !== shared) return
@@ -976,6 +1016,7 @@ export class ControlBar {
 	}
 
 	private clearPresentation(p: Panel) {
+		p.drawing = undefined
 		this.pointer.clear()
 		p.anchor = undefined
 		this.dismissReply(p)

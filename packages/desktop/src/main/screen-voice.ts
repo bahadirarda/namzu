@@ -38,8 +38,8 @@ interface Output {
 	steer?(task: string, replace: boolean, point?: LiveScreenPoint): boolean
 	locate?(at: DisplayPoint, expiresAt: number): LiveScreenPoint | undefined
 	interrupt?(): void
-	point?(x: number, y: number): boolean
-	mark?(mark: ControlMark | 'clear'): boolean
+	point?(x: number, y: number, current: () => boolean): boolean | Promise<boolean>
+	mark?(mark: ControlMark | 'clear', current: () => boolean): boolean | Promise<boolean>
 	completed(answer: string): void
 }
 
@@ -57,6 +57,7 @@ export class ScreenVoice {
 	private proposal?: { id: string; task: string; expires: number; point?: LiveScreenPoint }
 	private selectionDeadline = 0
 	private pictureRevision = 0
+	private drawingRevision = 0
 	private closed = false
 	private lastTurn = 0
 	private currentTurn = 0
@@ -127,6 +128,7 @@ export class ScreenVoice {
 			this.host.targetIssue?.()
 		)
 			return
+		this.drawingRevision++
 		this.consumeTurn()
 		this.startedTurn = 0
 		this.last = undefined
@@ -175,7 +177,7 @@ export class ScreenVoice {
 			size && !this.question && (!this.host.direct || this.currentTurn > this.lastTurn)
 				? { size, turn: this.currentTurn }
 				: undefined
-		this.events?.receive(raw, picture)
+		return this.events?.receive(raw, picture)
 	}
 	private consumeTurn() {
 		if (this.currentTurn <= this.lastTurn) return false
@@ -183,6 +185,7 @@ export class ScreenVoice {
 		return true
 	}
 	private present(value: LiveIntent, clickId?: string) {
+		this.drawingRevision++
 		if (this.question) return this.finishQuestion(value)
 		// A late completion retires only the utterance it began on. It cannot
 		// authorize a task with, or consume, the next microphone turn.
@@ -290,12 +293,32 @@ export class ScreenVoice {
 			return
 		}
 		if (value.kind === 'point' || value.kind === 'mark') {
+			const drawing = this.drawingRevision
+			const picture = this.pictureRevision
+			const current = () =>
+				!this.closed &&
+				drawing === this.drawingRevision &&
+				picture === this.pictureRevision &&
+				this.host.available() &&
+				!this.host.working?.()
 			const shown =
 				(!this.host.direct || fresh) &&
 				(value.kind === 'point'
-					? this.host.point?.(value.x, value.y)
-					: this.host.mark?.(value.mark))
+					? this.host.point?.(value.x, value.y, current)
+					: this.host.mark?.(value.mark, current))
 			this.last = undefined
+			if (shown instanceof Promise) {
+				this.host.refresh()
+				const finish = (visible: boolean) => {
+					if (!current()) return
+					this.view = visible
+						? { running: false, replyId: randomUUID() }
+						: { running: false, error: 'I couldn’t show that on the shared screen.' }
+					this.host.refresh()
+				}
+				void shown.then(finish, () => finish(false))
+				return
+			}
 			this.view = shown
 				? { running: false, replyId: randomUUID() }
 				: { running: false, error: 'I couldn’t locate that on the shared screen.' }
@@ -390,6 +413,7 @@ export class ScreenVoice {
 		}
 	}
 	private reset() {
+		this.drawingRevision++
 		this.voiceNote = undefined
 		if (this.proposal) clearTimeout(this.timer)
 		this.proposal = undefined

@@ -48,7 +48,7 @@ export interface ControlBarVoiceApi {
 		data: unknown,
 		microphoneTurn?: number,
 		size?: { width: number; height: number },
-	): void
+	): undefined | Promise<boolean>
 	screenVoiceHealth?(stage: ScreenVoiceHealthStage): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	onScreenClickResult?(listener: (result: ScreenClickResult) => void): () => void

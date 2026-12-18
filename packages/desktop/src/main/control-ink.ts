@@ -47,6 +47,7 @@ export type ControlMark = {
 
 interface Overlay {
 	window: BrowserWindow
+	settle(shown: boolean): void
 	timer?: ReturnType<typeof setTimeout>
 }
 
@@ -179,17 +180,27 @@ function markSvg(mark: ControlMark, width: number, height: number): string {
 export class ControlInk {
 	private readonly overlays = new Map<number, Overlay>()
 
-	show(display: Display, marks: readonly ControlMark[]): void {
+	async show(
+		display: Display,
+		marks: readonly ControlMark[],
+		current: () => boolean = () => true,
+	): Promise<boolean> {
+		if (!current()) return false
 		this.dismiss(display.id)
 		const { width, height } = display.bounds
-		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+			return false
 		const illustration = marks
 			.slice(0, MAX_MARKS)
 			.map((mark) => markSvg(mark, width, height))
 			.join('')
-		if (!illustration) return
+		if (!illustration) return false
 		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 ${width} ${height}">${INK_STYLE}${illustration}</svg>`
 		const url = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
+		let settle!: Overlay['settle']
+		const shown = new Promise<boolean>((resolve) => {
+			settle = resolve
+		})
 		let overlay: Overlay | undefined
 		try {
 			const window = new BrowserWindow({
@@ -215,7 +226,7 @@ export class ControlInk {
 					webSecurity: true,
 				},
 			})
-			overlay = { window }
+			overlay = { window, settle }
 			const active = overlay
 			const dismiss = () => this.dismiss(display.id, active)
 			const first = this.overlays.size === 0
@@ -239,16 +250,21 @@ export class ControlInk {
 			void window
 				.loadURL(url)
 				.then(() => {
-					if (this.overlays.get(display.id) !== active || window.isDestroyed()) return
+					if (this.overlays.get(display.id) !== active) return
+					if (window.isDestroyed() || !current()) return dismiss()
 					clearTimeout(active.timer)
 					window.showInactive()
+					if (!window.isVisible() || this.overlays.get(display.id) !== active) return dismiss()
 					active.timer = setTimeout(dismiss, VISIBLE_MS)
 					active.timer.unref()
+					settle(true)
 				})
 				.catch(dismiss)
 		} catch {
 			if (overlay) this.dismiss(display.id, overlay)
+			settle(false)
 		}
+		return shown
 	}
 
 	clear(): void {
@@ -264,6 +280,7 @@ export class ControlInk {
 		if (!overlay || (expected && overlay !== expected)) return
 		this.overlays.delete(id)
 		clearTimeout(overlay.timer)
+		overlay.settle(false)
 		if (!overlay.window.isDestroyed()) overlay.window.destroy()
 		if (this.overlays.size === 0) {
 			screen.removeListener('display-removed', this.onDisplayChange)

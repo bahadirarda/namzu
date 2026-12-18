@@ -5,6 +5,7 @@ import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlBarApi } from '../shared/control-bar.js'
 import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
+import { ControlInk } from './control-ink.js'
 import { ControlSession } from './control-session.js'
 import type { LiveScreenSession } from './live-screen-session.js'
 import { PlanVoiceReplies } from './plan-voice-replies.js'
@@ -17,6 +18,7 @@ vi.mock('electron', () => ({
 	screen: {
 		removeListener: vi.fn(),
 		getAllDisplays: () => [{ id: 42, bounds: { x: -500, y: 0, width: 500, height: 400 } }],
+		getDisplayMatching: () => ({ id: 42, bounds: { x: -500, y: 0, width: 500, height: 400 } }),
 	},
 }))
 
@@ -365,7 +367,12 @@ describe('screen and microphone on a private panel', () => {
 			answer: vi.fn(),
 		})
 		const panel = {
-			window: { isDestroyed: () => false, isVisible: () => true, webContents: sender },
+			window: {
+				isDestroyed: () => false,
+				isVisible: () => true,
+				getBounds: () => ({ x: -400, y: 0, width: 300, height: 40 }),
+				webContents: sender,
+			},
 			voice: { active: false, noteTask: vi.fn(), cancel: vi.fn() },
 			display: {
 				selected: true,
@@ -431,6 +438,37 @@ describe('screen and microphone on a private panel', () => {
 			display: panel.display,
 		}
 	}
+
+	it.each([false, true])(
+		'reports only a current typed drawing failure (newer reply: %s)',
+		async (newer) => {
+			const { call, event, session, send } = setup()
+			let settle!: (shown: boolean) => void
+			const show = vi.spyOn(ControlInk.prototype, 'show').mockReturnValueOnce(
+				new Promise((resolve) => {
+					settle = resolve
+				}),
+			)
+			try {
+				const pending = call('send', 'Draw a line')
+				const current = show.mock.calls[0]?.[2]
+				expect(current?.()).toBe(true)
+				if (newer) await session.showReply(async () => 'A newer answer.')
+				expect(current?.()).toBe(!newer)
+				settle(false)
+				await pending
+				const visibleError = event.sender.send.mock.calls.some(
+					([channel, state]) =>
+						channel === 'control-bar:state' && state?.error === 'I couldn’t show the drawing.',
+				)
+				expect(visibleError).toBe(!newer)
+				if (newer) expect(session.state.result).toBe('A newer answer.')
+				expect(send).not.toHaveBeenCalled()
+			} finally {
+				show.mockRestore()
+			}
+		},
+	)
 
 	it('records repeated answers and accepted tasks without their content or identifiers', async () => {
 		const { start, event, wire, session, voiceHealth, send } = setup(true)
@@ -507,6 +545,25 @@ describe('screen and microphone on a private panel', () => {
 			['voiceHealth.firstBuffer'],
 			['voiceHealth.input'],
 		])
+	})
+
+	it.each(['reply', 'clarify'])(
+		'recognizes one late cancellation only for a published %s',
+		async (kind) => {
+			const { call, start, wire } = setup()
+			await start()
+			wire(batch({ kind, text: 'Which one?' }), 1)
+			expect(await call('screen-voice-cancellation', 'c', 2)).toEqual({ value: true })
+			expect(await call('screen-voice-cancellation', 'c', 2)).toEqual({ value: false })
+		},
+	)
+
+	it('does not treat an unfinished command as a published answer', async () => {
+		const { call, start, wire } = setup()
+		await start()
+		const partial = batch({ kind: 'reply', text: 'pending' })
+		wire({ ...partial, updates: partial.updates.slice(0, 1) }, 1)
+		expect(await call('screen-voice-cancellation', 'c', 1)).toEqual({ value: false })
 	})
 
 	it('reports readiness only after the host verifies the live session, in either order', async () => {

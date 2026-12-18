@@ -222,7 +222,7 @@ export class ScreenVoiceEvents {
 				this.seen.get(event.command_id) === 'publishedAnswer'
 			) {
 				this.seen.set(event.command_id, 'reserved')
-				return
+				return 'late-answer' as const
 			}
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.

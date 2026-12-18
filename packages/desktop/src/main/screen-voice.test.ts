@@ -445,14 +445,16 @@ describe('screen voice presentation', () => {
 })
 
 describe('ongoing live work', () => {
-	function harness() {
+	function harness(direct = true) {
 		const host = {
-			direct: true,
+			direct,
 			available: vi.fn(() => true),
 			working: vi.fn(() => false),
 			steer: vi.fn(() => true),
 			dispatch: vi.fn(() => true),
-			point: vi.fn(() => true),
+			point: vi.fn<(_x: number, _y: number, current: () => boolean) => boolean | Promise<boolean>>(
+				() => true,
+			),
 			mark: vi.fn(() => true),
 			interrupt: vi.fn(),
 			refresh: vi.fn(),
@@ -497,16 +499,12 @@ describe('ongoing live work', () => {
 		expect(voice.view?.result).toBeUndefined()
 		send('same', 2, 20)
 		send('replay', 3, 30)
-		expect(host.mark).toHaveBeenCalledExactlyOnceWith({
-			kind: 'arrow',
-			x: 100,
-			y: 800,
-			x2: 330,
-			y2: 271,
-			color: 'cyan',
-		})
+		expect(host.mark).toHaveBeenCalledExactlyOnceWith(
+			{ kind: 'arrow', x: 100, y: 800, x2: 330, y2: 271, color: 'cyan' },
+			expect.any(Function),
+		)
 		push(4, { kind: 'mark', shape: 'clear' })
-		expect(host.mark).toHaveBeenLastCalledWith('clear')
+		expect(host.mark).toHaveBeenLastCalledWith('clear', expect.any(Function))
 		expect(voice.view?.replyId).toEqual(expect.any(String))
 		expect(voice.view?.replyId).not.toBe(drawn)
 		expect(host.dispatch).not.toHaveBeenCalled()
@@ -516,13 +514,60 @@ describe('ongoing live work', () => {
 	it('points without dispatching and binds a spoken label to an optional application', () => {
 		const { host, push } = harness()
 		push(1, { kind: 'point', text: '0,1000' })
-		expect(host.point).toHaveBeenCalledExactlyOnceWith(0, 1000)
+		expect(host.point).toHaveBeenCalledExactlyOnceWith(0, 1000, expect.any(Function))
 		expect(host.dispatch).not.toHaveBeenCalled()
 		push(2, { kind: 'select', text: 'Öneriler', app: 'Editor' })
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Click "Öneriler" in "Editor".')
 		push(3, { kind: 'select', text: 'Suggestion' })
 		expect(host.dispatch).toHaveBeenLastCalledWith('Click "Suggestion".')
 	})
+	it.each([true, false])(
+		'waits for the local drawing outcome before publishing it (%s)',
+		async (shown) => {
+			const { host, voice, push } = harness()
+			let settle!: (visible: boolean) => void
+			host.point.mockReturnValueOnce(
+				new Promise((resolve) => {
+					settle = resolve
+				}),
+			)
+			push(1, { kind: 'point', text: '25,50' })
+			expect(voice.view).toBeUndefined()
+			settle(shown)
+			await Promise.resolve()
+			expect(voice.view).toEqual(
+				shown
+					? { running: false, replyId: expect.any(String) }
+					: { running: false, error: 'I couldn’t show that on the shared screen.' },
+			)
+			expect(host.dispatch).not.toHaveBeenCalled()
+		},
+	)
+	it.each(['reply', 'task', 'picture gap'] as const)(
+		'ignores a delayed drawing after a newer %s',
+		async (next) => {
+			const { host, voice, push } = harness(false)
+			let settle!: (visible: boolean) => void
+			host.point.mockReturnValueOnce(
+				new Promise((resolve) => {
+					settle = resolve
+				}),
+			)
+			push(1, { kind: 'point', text: '25,50' })
+			const current = host.point.mock.calls[0]?.[2]
+			expect(current?.()).toBe(true)
+			if (next === 'picture gap') voice.pictureGap(session)
+			else push(2, { kind: next, text: 'Open TextEdit.' })
+			const view = voice.view
+			if (next !== 'picture gap')
+				expect(view?.[next === 'reply' ? 'result' : 'approval']).toBeDefined()
+			expect(current?.()).toBe(false)
+			settle(next === 'reply')
+			await Promise.resolve()
+			expect(voice.view).toBe(view)
+			expect(host.dispatch).not.toHaveBeenCalled()
+		},
+	)
 	it('settles a displayed point without repeating the previous reply', () => {
 		const { host, voice, push } = harness()
 		push(1, { kind: 'reply', text: 'Here is the list.' })

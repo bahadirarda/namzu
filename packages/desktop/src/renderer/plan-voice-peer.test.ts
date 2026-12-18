@@ -568,6 +568,81 @@ describe('live click results', () => {
 		},
 	)
 
+	it.each(['late', 'host refused', 'nack', 'replay', 'closed', 'new peer', 'other click'])(
+		'preserves only a verified unrelated click across an old cancellation (%s)',
+		async (mode) => {
+			const { peer, receive, commands, channel, options } = await connected()
+			commands(
+				{ op: 'begin', command_id: 'answer', command_type: 'computer.text' },
+				{
+					op: 'ready',
+					command_id: 'answer',
+					command: { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' },
+				},
+			)
+			commands(click())
+			const verified = deferred<boolean>()
+			options.event.mockReturnValueOnce(verified.promise)
+			receive({ type: 'computer.command.cancelled', command_id: 'answer' })
+			peer.clickResult(result)
+			expect(channel.send).not.toHaveBeenCalled()
+			if (mode === 'nack') receive({ type: 'computer.input.nack' })
+			if (mode === 'replay') commands(click())
+			if (mode === 'closed') peer.close()
+			if (mode === 'new peer') receive({ type: 'session.created', session: { id: 'another' } })
+			if (mode === 'other click') {
+				commands(click('new'))
+				peer.clickResult({ ...result, commandId: 'new' })
+				expect(channel.send).toHaveBeenCalledOnce()
+			}
+			verified.resolve(mode !== 'host refused')
+			await verified.promise
+			await Promise.resolve()
+			peer.clickResult(result)
+			expect(
+				channel.send.mock.calls.map(([payload]) => JSON.parse(payload).results[0].command_id),
+			).toEqual(
+				mode === 'late'
+					? [result.commandId]
+					: mode === 'other click'
+						? ['new', result.commandId]
+						: [],
+			)
+			peer.close()
+		},
+	)
+
+	it.each([true, false])(
+		'waits for all concurrent cancellation decisions before reporting a click (%s)',
+		async (keep) => {
+			vi.useFakeTimers()
+			const { peer, receive, commands, channel, options } = await connected()
+			for (const command_id of ['a', 'b'])
+				commands(
+					{ op: 'begin', command_id, command_type: 'computer.text' },
+					{
+						op: 'ready',
+						command_id,
+						command: { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' },
+					},
+				)
+			commands(click())
+			const a = deferred<boolean>()
+			const b = deferred<boolean>()
+			options.event.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise)
+			receive({ type: 'computer.command.cancelled', command_id: 'a' })
+			peer.clickResult(result)
+			receive({ type: 'computer.command.cancelled', command_id: 'b' })
+			b.resolve(true)
+			await b.promise
+			expect(channel.send).not.toHaveBeenCalled()
+			a.resolve(keep)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(channel.send).toHaveBeenCalledTimes(keep ? 1 : 0)
+			peer.close()
+		},
+	)
+
 	it('rejects malformed ID, non-left, partial, duplicate and invalid-status results', async () => {
 		const { peer, commands, channel } = await connected()
 		const bad = ['', '-id', 'with space', 'a'.repeat(129)]

@@ -216,6 +216,34 @@ it('rolls back a delayed detail transaction that settles after its deadline', as
 	expect(getScale()).toBe(2)
 })
 
+it('never restores a delayed inspection or reuses a frame on a replacement source', async () => {
+	const { detail, sender, track, prepare } = setup(2)
+	await prepare()
+	let finish!: () => void
+	sender.setParameters.mockImplementationOnce(
+		() =>
+			new Promise<void>((done) => {
+				finish = done
+			}),
+	)
+	const old = ntp()
+	detail.inspect(old)
+	expect(sender.setParameters).toHaveBeenCalledOnce()
+	await vi.advanceTimersByTimeAsync(40)
+	detail.interrupt()
+	sender.track = { ...track }
+	finish()
+	await vi.advanceTimersByTimeAsync(3100)
+	expect(detail.inspect(ntp())).toBeUndefined()
+	expect(sender.setParameters).toHaveBeenCalledOnce()
+	sender.track = track
+	expect(detail.inspect(old)).toBeUndefined()
+	expect(sender.setParameters).toHaveBeenCalledOnce()
+	detail.inspect(ntp())
+	expect(sender.setParameters).toHaveBeenCalledTimes(2)
+	detail.close()
+})
+
 it('does not report a pending boost after both parameter updates failed', async () => {
 	const { detail, sender, prepare } = setup(2)
 	await prepare()

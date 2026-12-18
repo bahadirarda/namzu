@@ -9,13 +9,18 @@ import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
 type PlanVoiceFailure = 'no-transcript' | 'microphone-muted'
 
+interface PendingCancellation {
+	late: Promise<boolean>
+	result?: ScreenClickResult
+}
+
 interface PlanVoiceOptions {
 	/** The display the person selected. The peer owns its tracks, even before it starts. */
 	screen?: MediaStream
 	/** A typed request can share the selected display without opening a microphone. */
 	screenOnly?: boolean
 	signal(offer: string): Promise<string>
-	event(event: unknown): void
+	event(event: unknown): undefined | Promise<boolean>
 	microphone?(track: MediaStreamTrack): void
 	/** Invalidate pending positions on the host. Never grants access to an action. */
 	pictureGap?(sessionId: string): void
@@ -158,7 +163,7 @@ export class PlanVoicePeer {
 	private detail?: ScreenVideoDetail
 	private screenSession?: string
 	/** Retire IDs in place so that a replay cannot create a second receipt. */
-	private clickReceipts?: Map<string, 'pending' | 'retired'>
+	private clickReceipts?: Map<string, 'pending' | 'retired' | PendingCancellation>
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
@@ -728,6 +733,40 @@ export class PlanVoicePeer {
 		if (receipts) for (const id of receipts.keys()) receipts.set(id, 'retired')
 	}
 
+	/** Only hold existing result notifications, never input or executable work.
+	 * A later NACK, closed peer or repeated ID still permanently retires them. */
+	private checkCancellation(id: unknown, verified: undefined | Promise<boolean>) {
+		const receipts = this.clickReceipts
+		const late = verified?.catch(() => {
+			if (!this.closed) this.lost()
+			return false
+		})
+		if (!receipts || !late || typeof id !== 'string' || receipts.get(id) !== 'retired') {
+			this.retireClicks()
+			this.detail?.interrupt()
+			return
+		}
+		for (const [key, receipt] of receipts) {
+			if (receipt === 'retired') continue
+			const check: PendingCancellation =
+				receipt === 'pending'
+					? { late }
+					: {
+							late: Promise.all([receipt.late, late]).then(([a, b]) => a && b),
+							result: receipt.result,
+						}
+			receipts.set(key, check)
+			void check.late.then((keep) => {
+				if (this.clickReceipts !== receipts || receipts.get(key) !== check) return
+				receipts.set(key, keep ? 'pending' : 'retired')
+				if (keep && check.result) this.clickResult(check.result)
+			})
+		}
+		void late.then((keep) => {
+			if (!keep && this.clickReceipts === receipts) this.detail?.interrupt()
+		})
+	}
+
 	/** Main alone validates the ordered stream and decides an outcome. Here we
 	 * only remember which atomic left-click IDs this exact peer could answer. */
 	private observeClicks(updates: unknown) {
@@ -764,7 +803,13 @@ export class PlanVoicePeer {
 		const receipts = this.clickReceipts
 		if (!receipts || !result) return
 		const { sessionId, commandId, status } = result
-		if (sessionId !== this.screenSession || receipts.get(commandId) !== 'pending') return
+		if (sessionId !== this.screenSession) return
+		const receipt = receipts.get(commandId)
+		if (typeof receipt === 'object') {
+			receipt.result ??= { sessionId, commandId, status }
+			return
+		}
+		if (receipt !== 'pending') return
 		receipts.set(commandId, 'retired')
 		if (
 			!this.ready ||
@@ -945,11 +990,7 @@ export class PlanVoicePeer {
 					this.clickReceipts = this.screenSession || this.screenOnly ? undefined : new Map()
 					this.screenSession = event.session.id
 				}
-				if (
-					event.type === 'computer.command.cancelled' ||
-					event.type === 'computer.input.nack' ||
-					event.type === 'computer.safety.started'
-				) {
+				if (event.type === 'computer.input.nack' || event.type === 'computer.safety.started') {
 					this.retireClicks()
 					this.detail?.interrupt()
 				}
@@ -962,7 +1003,13 @@ export class PlanVoicePeer {
 						event.command_id === this.screenCommandPending
 					)
 						this.screenCommandPending = false
-				} else if (event.type === 'computer.commands') {
+					this.checkCancellation(
+						'command_id' in event ? event.command_id : undefined,
+						this.options.event(event),
+					)
+					return
+				}
+				if (event.type === 'computer.commands') {
 					const updates = 'updates' in event ? event.updates : undefined
 					this.observeClicks(updates)
 					const last: unknown = Array.isArray(updates) ? updates.at(-1) : undefined

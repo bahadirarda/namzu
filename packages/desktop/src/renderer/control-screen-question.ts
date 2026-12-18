@@ -120,6 +120,7 @@ export class ScreenQuestionController {
 				},
 				event: (event) => {
 					if (this.active(run)) screenQuestionEvent(event)
+					return undefined
 				},
 				failed: () => this.finish(run, true, retry),
 			})

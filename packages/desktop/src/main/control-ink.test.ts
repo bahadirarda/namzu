@@ -10,7 +10,10 @@ class TestWindow extends EventEmitter {
 	setVisibleOnAllWorkspaces = vi.fn()
 	setIgnoreMouseEvents = vi.fn()
 	setContentProtection = vi.fn()
-	showInactive = vi.fn()
+	showInactive = vi.fn(() => {
+		this.visible = true
+	})
+	private visible = false
 	private destroyed = false
 	destroy = vi.fn(() => {
 		this.destroyed = true
@@ -24,6 +27,10 @@ class TestWindow extends EventEmitter {
 
 	isDestroyed() {
 		return this.destroyed
+	}
+
+	isVisible() {
+		return this.visible && !this.destroyed
 	}
 
 	loadURL(url: string): Promise<void> {
@@ -246,9 +253,11 @@ describe('ControlInk', () => {
 				loadFirst = resolve
 			}),
 		)
-		ink.show(display, [circle])
+		const replaced = ink.show(display, [circle])
 		ink.show({ ...display, id: 5 }, [circle])
-		ink.show(display, [circle])
+		const replacement = ink.show(display, [circle])
+		await expect(replaced).resolves.toBe(false)
+		await expect(replacement).resolves.toBe(true)
 		expect(fake.windows[0]?.destroy).toHaveBeenCalledOnce()
 		expect(fake.windows[1]?.destroy).not.toHaveBeenCalled()
 		loadFirst?.()
@@ -259,12 +268,35 @@ describe('ControlInk', () => {
 		expect(fake.windows[2]?.destroy).toHaveBeenCalledOnce()
 		expect(fake.windows[1]?.destroy).not.toHaveBeenCalled()
 		fake.load.mockReturnValueOnce(new Promise(() => {}))
-		ink.show(display, [circle])
+		const stalled = ink.show(display, [circle])
 		await vi.advanceTimersByTimeAsync(3000)
+		await expect(stalled).resolves.toBe(false)
 		expect(fake.windows[3]?.destroy).toHaveBeenCalledOnce()
 		ink.clear()
 		expect(fake.windows[1]?.destroy).toHaveBeenCalledOnce()
 		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('reports failure when loading fails or the drawing never becomes visible', async () => {
+		const ink = new ControlInk()
+		fake.load.mockRejectedValueOnce(new Error('Could not load'))
+		await expect(ink.show(display, [circle])).resolves.toBe(false)
+		expect(fake.windows[0]?.showInactive).not.toHaveBeenCalled()
+
+		const hidden = ink.show(display, [circle])
+		fake.windows[1]?.showInactive.mockImplementationOnce(() => {})
+		await expect(hidden).resolves.toBe(false)
+		expect(fake.windows[1]?.destroy).toHaveBeenCalledOnce()
+	})
+
+	it('does not show a loaded overlay once its request is stale', async () => {
+		const ink = new ControlInk()
+		const current = vi.fn(() => true)
+		const drawing = ink.show(display, [circle], current)
+		current.mockReturnValue(false)
+		await expect(drawing).resolves.toBe(false)
+		expect(fake.windows[0]?.showInactive).not.toHaveBeenCalled()
+		expect(fake.windows[0]?.destroy).toHaveBeenCalledOnce()
 	})
 
 	it('ignores invalid geometry and treats an empty drawing as a clear', () => {

@@ -455,9 +455,9 @@ export class ControlBarVoiceController {
 							event.type === 'computer.commands'
 								? run.peer?.pictureSize?.(event)
 								: undefined
-						if (size) screenEvent?.(event, turn, size)
-						else if (turn) screenEvent?.(event, turn)
-						else screenEvent?.(event)
+						if (size) return screenEvent?.(event, turn, size)
+						if (turn) return screenEvent?.(event, turn)
+						return screenEvent?.(event)
 					},
 					failed: (reason) =>
 						this.fail(
