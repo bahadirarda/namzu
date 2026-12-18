@@ -7296,7 +7296,7 @@ export class Operator {
 		id: string,
 		sdp: string,
 		question?: string,
-	): Promise<{ id: string; sdp: string } | undefined> {
+	): Promise<{ id: string; sdp: string; terminalDraft?: true } | undefined> {
 		const session = this.conversations.get(id)
 		if (
 			!session?.computerSession ||
@@ -7328,7 +7328,13 @@ export class Operator {
 			!/^v=0\r?\n/u.test(answer.sdp)
 		)
 			return
-		return { id: answer.id, sdp: answer.sdp }
+		return {
+			id: answer.id,
+			sdp: answer.sdp,
+			...(question === undefined && 'terminalDraft' in answer && answer.terminalDraft === true
+				? { terminalDraft: true as const }
+				: {}),
+		}
 	}
 	async closeComputerSession(id: string): Promise<void> {
 		const session = this.conversations.get(id)
@@ -10971,6 +10977,7 @@ export class Operator {
 								x: point.x,
 								y: point.y,
 								expiresAt: point.expiresAt,
+								...(point.draft ? { draft: { app: point.draft.app, text: point.draft.text } } : {}),
 								...(point.following
 									? { following: point.following.map(({ x, y }) => ({ x, y })) }
 									: {}),

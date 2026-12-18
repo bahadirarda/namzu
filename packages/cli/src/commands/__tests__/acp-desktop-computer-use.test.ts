@@ -66,6 +66,46 @@ beforeEach(() => {
 	vi.stubEnv('NAMZU_HOME', join(root, 'state'))
 })
 
+it.each([
+	['darwin', { enabled: true }, true],
+	['darwin', { enabled: false }, false],
+	['darwin', { enabled: true, foreground: 'never' }, false],
+	['darwin', { enabled: true, deniedApps: ['Terminal.app'] }, false],
+	['win32', { enabled: true }, false],
+] as const)('gates spoken draft previews on %s with %j', async (platform, computerUse, allowed) => {
+	const id = generateSessionId()
+	const probe = vi.fn(async () => ({
+		preferences: { version: 3, providers: [], subagents: { active: [] } },
+		detected: [{ entry: { id: 'codex' }, codex: { accountId: 'account' } }],
+	}))
+	const runtime = createCliAcpRuntime(
+		{ config: {}, formatter: { name: 'text', print() {}, info() {}, error() {} } },
+		{
+			probe,
+			resolveProjectContext: () => ({ config: { computerUse } }),
+		} as unknown as AcpRuntimeDependencies,
+		{ computerUse: true },
+	)
+	screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
+	screenVoice.signal.mockResolvedValue({ id: 'connection', sdp: 'answer' })
+	vi.stubGlobal('process', { ...process, platform })
+	try {
+		await runtime.computerSession?.(id, 'open')
+		const connection = await runtime.computerScreenVoice?.(id, offer)
+		expect(connection?.id).toBe('connection')
+		expect(connection?.terminalDraft === true).toBe(allowed)
+		const prompt = screenVoice.signal.mock.calls[0][3] as string
+		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
+		expect(prompt.includes('cannot type, paste')).toBe(!allowed)
+		const typed = await runtime.computerScreenVoice?.(id, offer, 'What is visible?')
+		expect(typed?.terminalDraft).toBeUndefined()
+		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"draft"')
+	} finally {
+		vi.unstubAllGlobals()
+		await runtime.close()
+	}
+})
+
 it('signals only an open screen session with the same subscription account', async () => {
 	const id = generateSessionId()
 	const probe = vi.fn(async () => ({
@@ -299,9 +339,12 @@ it.each([
 	},
 )
 
-async function selectionFixture(onSend?: Parameters<typeof computerFixture>[2]) {
+async function selectionFixture(
+	onSend?: Parameters<typeof computerFixture>[2],
+	config: Record<string, unknown> = {},
+) {
 	const sessionId = generateSessionId()
-	const fixture = computerFixture({ computerUse: true }, {}, onSend, true)
+	const fixture = computerFixture({ computerUse: true }, config, onSend, true)
 	const { runtime, sent } = fixture
 	const state = await openSessions(cwd)
 	const saved = await startConversation(state)
@@ -343,6 +386,40 @@ async function selectionFixture(onSend?: Parameters<typeof computerFixture>[2]) 
 	}
 	return { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close, clock }
 }
+
+it('binds unsent text to the live account and keeps it out of the task prompt', async () => {
+	const { runtime, sent, sessionId, host, select, livePoint, close } = await selectionFixture(
+		undefined,
+		{ computerUse: { enabled: true } },
+	)
+	vi.stubGlobal('process', { ...process, platform: 'darwin' })
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open')
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		const prompt = 'Type the draft in the focused text field without sending.'
+		const draft = { app: 'Notes', text: '  literal $ and "quotes"  ' }
+		const request = { prompt, livePoint: { ...livePoint, draft } }
+		for (const invalid of [
+			{ prompt },
+			{ livePoint: request.livePoint },
+			{ prompt, livePoint: { ...livePoint, draft: { ...draft, app: 'Terminal' } } },
+			{ prompt, livePoint: { ...livePoint, draft: { ...draft, text: 'send\r' } } },
+			{ prompt, livePoint: { ...livePoint, draft: { ...draft, send: true } } },
+			{ prompt, livePoint: { ...livePoint, draft, following: [{ x: 1, y: 2 }] } },
+		])
+			await expect(select(invalid)).rejects.toThrow()
+		await expect(select(request)).resolves.toEqual({ stopReason: 'end_turn' })
+		expect(sent).toHaveLength(1)
+		expect(sent[0].options.livePoint?.('account')).toEqual(request.livePoint)
+		expect(() => sent[0].options.livePoint?.('other')).toThrow()
+		expect(JSON.stringify(sent[0])).not.toContain('literal $')
+		await expect(select(request)).rejects.toThrow()
+	} finally {
+		vi.unstubAllGlobals()
+		await close()
+	}
+})
 
 it('binds a private selection to one recent interactive screen and the corresponding account', async () => {
 	const { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close } =

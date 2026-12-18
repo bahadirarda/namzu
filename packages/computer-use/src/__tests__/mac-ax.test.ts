@@ -61,9 +61,14 @@ import {
 	macHelperSourceHash,
 } from '../a11y/index.js'
 import * as macHelper from '../a11y/macos-helper.js'
-import { type LiveVisualTarget, MacAxSurface } from '../adapters/darwin-ax.js'
+import {
+	type LiveDraftTarget,
+	type LiveVisualTarget,
+	MacAxSurface,
+	type MacPointerPreview,
+} from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
-import { readMacHelperPermissions } from '../index.js'
+import { prepareMacTerminalDraft, readMacHelperPermissions } from '../index.js'
 import { inCallScope } from '../util/call-scope.js'
 import { FakeMonitor, baseState, makeLadder } from './foreground-fakes.js'
 
@@ -108,12 +113,15 @@ class ScriptedHelper implements A11yProcess {
 		this.line = handler
 		queueMicrotask(() => handler(JSON.stringify({ ok: true, hello: true, version: 1 })))
 	}
-	onExit(): void {}
+	disconnect?: () => void
+	onExit(handler: () => void): void {
+		this.disconnect = handler
+	}
 	kill(): void {}
 }
 
-describe('reading the permissions of the app the person can drag', () => {
-	function fixture() {
+describe('verified macOS helper connection', () => {
+	function fixture(handlers: Record<string, Handler> = {}) {
 		const home = mkdtempSync(join(tmpdir(), 'mac-permissions-'))
 		const env = { NAMZU_HOME: home }
 		const paths = macHelperPaths(env, 'test')
@@ -125,7 +133,7 @@ describe('reading the permissions of the app the person can drag', () => {
 			bundleId: MAC_HELPER_BUNDLE_ID,
 			path: paths.bundle,
 		}
-		const helper = new ScriptedHelper({ permissions: () => reply })
+		const helper = new ScriptedHelper({ permissions: () => reply, ...handlers })
 		const ensure = vi.spyOn(macHelper, 'ensureMacHelper').mockResolvedValue(paths)
 		const socket = vi.spyOn(macHelper, 'socketProcess').mockReturnValue(helper)
 		const platform = process.platform
@@ -190,6 +198,197 @@ describe('reading the permissions of the app the person can drag', () => {
 		})
 		await expect(readMacHelperPermissions({ env })).rejects.toMatchObject({ code: 'unavailable' })
 		await expect(readMacHelperPermissions({ env })).resolves.toMatchObject({ accessibility: true })
+	})
+
+	describe('live Terminal drafts', () => {
+		const request = { x: -100.5, y: 900.75, text: '  Selam dünya!  ' }
+		const target = {
+			token: 'A76DA8CF-7C01-4BF8-95A9-CF5CEAE5075A',
+			hwnd: 15,
+			pid: 123,
+			x: -50.25,
+			y: 450.375,
+			app: 'Terminal',
+		}
+		const signal = () => new AbortController().signal
+		function draftFixture(handlers: Record<string, Handler> = {}) {
+			const connection = fixture(handlers)
+			connection.reply.screenCapture = true
+			return connection
+		}
+
+		it.each([true, false])(
+			'previews then inserts exactly once with verified=%s',
+			async (verified) => {
+				const { helper, env, socket } = draftFixture({
+					prepare_terminal_draft: () => target,
+					insert_terminal_draft: () => ({ done: true, verified }),
+				})
+				const input = { ...request }
+				const draft = await prepareMacTerminalDraft(input, { env })
+				expect(draft).toMatchObject({ x: target.x, y: target.y })
+				expect(helper.asked).toEqual([
+					{ id: 1, cmd: 'permissions' },
+					{ id: 2, cmd: 'prepare_terminal_draft', version: 1, ...request },
+				])
+				input.text = 'changed'
+				const first = draft.insert(signal())
+				await expect(draft.insert(signal())).rejects.toMatchObject({ code: 'closed' })
+				await expect(first).resolves.toBe(verified)
+				await draft.close()
+				expect(helper.asked.slice(2)).toEqual([
+					{
+						id: 3,
+						cmd: 'insert_terminal_draft',
+						version: 1,
+						token: target.token,
+						text: request.text,
+					},
+					{ id: 0, cmd: 'quit' },
+				])
+				expect(socket).toHaveBeenCalledOnce()
+			},
+		)
+
+		it('refuses invalid coordinates and nonliteral text before starting the helper', async () => {
+			const { ensure, env } = draftFixture()
+			for (const text of [
+				'',
+				'   ',
+				`${'🙂'.repeat(120)}a`,
+				'two\nlines',
+				'a\tb',
+				'a\rb',
+				'a\u200db',
+				'a\u034fb',
+				'a\u00a0b',
+				'a\u2028b',
+				'a\u2029b',
+				'a\ue000b',
+				'a\ud800b',
+				...Array.from('!/#@?$>-`', (prefix) => `  ${prefix}test`),
+			]) {
+				await expect(prepareMacTerminalDraft({ ...request, text }, { env })).rejects.toMatchObject({
+					code: 'bad_request',
+				})
+			}
+			for (const point of [
+				{ x: Number.NaN },
+				{ y: Number.POSITIVE_INFINITY },
+				{ x: -131073 },
+				{ y: 131073 },
+			]) {
+				await expect(
+					prepareMacTerminalDraft({ ...request, ...point }, { env }),
+				).rejects.toMatchObject({
+					code: 'bad_request',
+				})
+			}
+			await expect(
+				prepareMacTerminalDraft(request, { env, signal: AbortSignal.abort() }),
+			).rejects.toMatchObject({ name: 'AbortError' })
+			expect(ensure).not.toHaveBeenCalled()
+		})
+
+		it.each([
+			{ path: '/Other.app' },
+			{ bundleId: 'unrelated' },
+			{ accessibility: false },
+			{ screenCapture: false },
+		])('keeps draft text from an unverified or disabled helper (%j)', async (patch) => {
+			const { env, reply, helper } = draftFixture()
+			Object.assign(reply, patch)
+			await expect(prepareMacTerminalDraft(request, { env })).rejects.toBeInstanceOf(A11yError)
+			expect(helper.asked.map(({ cmd }) => cmd)).toEqual(['permissions', 'quit'])
+		})
+
+		it.each([
+			{ token: 'bad' },
+			{ hwnd: 0 },
+			{ hwnd: '15' },
+			{ pid: 1.5 },
+			{ app: 'Other' },
+			{ x: 131073 },
+			{ y: null },
+			{ ok: false, code: 'unknown_command' },
+		])('closes after an unsupported or malformed preview (%j)', async (patch) => {
+			const { env, helper } = draftFixture({
+				prepare_terminal_draft: () => ({ ...target, ...patch }),
+			})
+			await expect(prepareMacTerminalDraft(request, { env })).rejects.toBeInstanceOf(A11yError)
+			expect(helper.asked.map(({ cmd }) => cmd)).toEqual([
+				'permissions',
+				'prepare_terminal_draft',
+				'quit',
+			])
+		})
+
+		it.each([
+			{ done: true },
+			{ done: false, verified: true },
+			{ done: true, verified: 1 },
+			{ ok: false, code: 'op_timeout' },
+		])('never repeats or falls back after an uncertain insertion (%j)', async (reply) => {
+			const { env, helper } = draftFixture({
+				prepare_terminal_draft: () => target,
+				insert_terminal_draft: () => reply,
+			})
+			const draft = await prepareMacTerminalDraft(request, { env })
+			await expect(draft.insert(signal())).rejects.toBeInstanceOf(A11yError)
+			await expect(draft.insert(signal())).rejects.toMatchObject({ code: 'closed' })
+			expect(helper.asked.map(({ cmd }) => cmd)).toEqual([
+				'permissions',
+				'prepare_terminal_draft',
+				'insert_terminal_draft',
+				'quit',
+			])
+		})
+
+		it.each(['closed', 'turn aborted', 'insert aborted', 'helper exited'])(
+			'does not send the token when the preview is %s',
+			async (why) => {
+				const { env, helper, socket } = draftFixture({ prepare_terminal_draft: () => target })
+				const turn = new AbortController()
+				const attempt = new AbortController()
+				const draft = await prepareMacTerminalDraft(
+					{ ...request, text: '🙂'.repeat(120) },
+					{ env, signal: turn.signal },
+				)
+				if (why === 'closed') await draft.close()
+				if (why === 'turn aborted') turn.abort()
+				if (why === 'helper exited') helper.disconnect?.()
+				const inserting = draft.insert(attempt.signal)
+				if (why === 'insert aborted') attempt.abort()
+				await expect(inserting).rejects.toBeInstanceOf(A11yError)
+				await expect(draft.insert(signal())).rejects.toMatchObject({ code: 'closed' })
+				expect(helper.asked.map(({ cmd }) => cmd)).toEqual([
+					'permissions',
+					'prepare_terminal_draft',
+					...(why === 'helper exited' ? [] : ['quit']),
+				])
+				expect(socket).toHaveBeenCalledOnce()
+			},
+		)
+
+		it('discards a late confirmation after cancellation without sending again', async () => {
+			const turn = new AbortController()
+			const { env, helper } = draftFixture({
+				prepare_terminal_draft: () => target,
+				insert_terminal_draft: () => {
+					queueMicrotask(() => turn.abort())
+					return { done: true, verified: true }
+				},
+			})
+			const draft = await prepareMacTerminalDraft(request, { env, signal: turn.signal })
+			await expect(draft.insert(signal())).rejects.toMatchObject({ name: 'AbortError' })
+			await expect(draft.insert(signal())).rejects.toMatchObject({ code: 'closed' })
+			expect(helper.asked.map(({ cmd }) => cmd)).toEqual([
+				'permissions',
+				'prepare_terminal_draft',
+				'insert_terminal_draft',
+				'quit',
+			])
+		})
 	})
 })
 
@@ -260,6 +459,8 @@ function setup(
 	handlers: Record<string, Handler>,
 	verifyPointerOwner = false,
 	liveVisualTarget?: () => LiveVisualTarget | undefined,
+	previewPointer?: MacPointerPreview,
+	liveDraftTarget?: () => LiveDraftTarget | undefined,
 ) {
 	const helper = new ScriptedHelper({
 		windows: () => ({ windows: WINDOWS }),
@@ -273,6 +474,8 @@ function setup(
 		host,
 		verifyPointerOwner,
 		liveVisualTarget,
+		previewPointer,
+		liveDraftTarget,
 		onPointer,
 		scale: async () => 2,
 		keyEvent: keyEventOf,
@@ -281,7 +484,7 @@ function setup(
 	return { helper, host, surface, onPointer }
 }
 
-describe('verified application icon presses', () => {
+describe('verified application icon presses and window previews', () => {
 	const path = '/Applications/OpenCode.app'
 	const icon = { x: -212.5, y: 980, revision: 'dock-revision' }
 	const points = { x: icon.x, y: icon.y }
@@ -290,7 +493,10 @@ describe('verified application icon presses', () => {
 
 	async function prepare(
 		handlers: Record<string, Handler> = {},
-		options: Pick<SubprocessComputerUseHostOptions, 'previewApplicationIcon' | 'screenSignal'> = {},
+		options: Pick<
+			SubprocessComputerUseHostOptions,
+			'previewApplicationIcon' | 'previewWindowTarget' | 'screenSignal'
+		> = {},
 	) {
 		const monitor = new FakeMonitor()
 		const { ladder } = makeLadder({ monitor })
@@ -335,6 +541,54 @@ describe('verified application icon presses', () => {
 		})
 		return { previewApplicationIcon, previewing, confirm, fail }
 	}
+
+	it.each(['visible', 'focused', 'moved', 'unpainted', 'turn ended'] as const)(
+		'waits for a browser control preview before any press (%s)',
+		async (mode) => {
+			const { previewApplicationIcon: previewWindowTarget, previewing, confirm } = previewFixture()
+			const app = 'Example Browser'
+			const point = { x: 175, y: 110 }
+			let x = 300
+			const press = () => ({ done: true, controlPoint: { hwnd: 501, ...point } })
+			const { computer, helper, onPointer } = await prepare(
+				{
+					windows: () => ({ windows: [{ ...WINDOWS[0], process: app }] }),
+					snapshot: ({ root }) =>
+						simpleTree({
+							app,
+							nodes: [
+								...(root ? [] : [node(0, -1, 'AXWindow', 'Untitled')]),
+								node(1, 0, 'AXButton', 'Save', { rect: [x, 200, 100, 40], actions: ['invoke'] }),
+							],
+						}),
+					act: press,
+					invoke_visible: press,
+				},
+				{ previewWindowTarget },
+			)
+			const snap = await computer.uiSnapshot('501')
+			const ref = snap.root.children?.[0]?.ref ?? ''
+			const presses = () =>
+				helper.asked.filter(({ cmd }) => cmd === 'act' || cmd === 'invoke_visible')
+			const signal = new AbortController().signal
+			const operation =
+				mode === 'visible'
+					? computer.invokeVisible(ref, signal)
+					: computer.uiAct(ref, 'invoke', undefined, signal)
+			await previewing
+			expect(previewWindowTarget).toHaveBeenCalledExactlyOnceWith(point, signal)
+			expect(presses()).toHaveLength(0)
+			expect(onPointer).not.toHaveBeenCalled()
+			if (mode === 'moved') x += 50
+			if (mode === 'turn ended') await computer.endTurn()
+			confirm(mode !== 'unpainted')
+			const sent = mode === 'visible' || mode === 'focused'
+			expect((await operation).ok).toBe(sent)
+			expect(presses()).toHaveLength(sent ? 1 : 0)
+			if (sent) expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'control', ...point })
+			else expect(onPointer).not.toHaveBeenCalled()
+		},
+	)
 
 	it('previews and presses the same icon once, using its exact native revision', async () => {
 		const { computer, helper, onPointer } = await prepare()
@@ -1142,6 +1396,8 @@ describe('input to a captured window', () => {
 		pointPress?: unknown,
 		liveVisualTarget?: () => LiveVisualTarget | undefined,
 		imageWidth = 1200,
+		previewPointer?: MacPointerPreview,
+		liveDraftTarget?: () => LiveDraftTarget | undefined,
 	) {
 		const dir = mkdtempSync(join(tmpdir(), 'mac-cap-'))
 		onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
@@ -1154,7 +1410,14 @@ describe('input to a captured window', () => {
 			{
 				capture_window: () => {
 					writeFileSync(file, png)
-					return { path: file, width: 1200, height: 800, via: 'screencapturekit', pointPress }
+					return {
+						path: file,
+						width: 1200,
+						height: 800,
+						via: 'screencapturekit',
+						pointPress,
+						...(pointPress ? { modifiers: [] } : {}),
+					}
 				},
 				click: () => ({ done: true }),
 				scroll: () => ({ done: true }),
@@ -1164,6 +1427,8 @@ describe('input to a captured window', () => {
 			},
 			verifyPointerOwner,
 			liveVisualTarget,
+			previewPointer,
+			liveDraftTarget,
 		)
 		ctx.host.useCaptureDir(dir)
 		const shot = await ctx.surface.captureWindow('501')
@@ -1319,6 +1584,340 @@ describe('input to a captured window', () => {
 	const draft = { type: 'type_text', text: ' more', delivery_mode: 'foreground' } as const
 	const focusedTree = () => simpleTree({ nodes: [node(0, -1, 'AXWindow', ''), field()] })
 
+	describe('foreground text preview and single-use live drafts', () => {
+		async function fixture(oldReadbacks = 0) {
+			let remaining = oldReadbacks
+			const time = vi.spyOn(Date, 'now').mockReturnValue(100)
+			const ticks = vi.spyOn(performance, 'now').mockReturnValue(10)
+			onTestFinished(() => {
+				time.mockRestore()
+				ticks.mockRestore()
+			})
+			const onPosted = vi.fn()
+			const target = {
+				windowId: '501',
+				pid: 7,
+				app: 'TextEdit',
+				expiresAt: 4100,
+				x: 299.5,
+				y: 200,
+				text: ' more',
+				onPosted,
+			}
+			const current = vi.fn((): LiveDraftTarget | undefined => target)
+			const preview = vi.fn(async () => true)
+			const state = {
+				value: 'Hello there',
+				inputRevision: 17,
+				focusedId: 501,
+				front: 501,
+				field: {} as Record<string, unknown>,
+				tree: {} as Record<string, unknown>,
+				windows: WINDOWS,
+			}
+			const type = vi.fn((req: Record<string, unknown>) => {
+				state.value = `Hello${req.text} there`
+				return { done: true }
+			})
+			const ctx = await captured(
+				{
+					windows: () => ({ windows: state.windows }),
+					focus: () => ({ focusedId: state.focusedId }),
+					presence: () => ({
+						front: { pid: 7, windowId: state.front, app: 'TextEdit' },
+						inputRevision: state.inputRevision,
+					}),
+					snapshot: () =>
+						simpleTree({
+							nodes: [
+								node(0, -1, 'AXWindow', 'Untitled'),
+								field({
+									actions: ['value'],
+									value: type.mock.calls.length && remaining-- > 0 ? 'Hello there' : state.value,
+									...state.field,
+								}),
+							],
+							...state.tree,
+						}),
+					type,
+				},
+				true,
+				{ version: 1, revision: 17 },
+				undefined,
+				1200,
+				preview,
+				current,
+			)
+			const run = () =>
+				ctx.surface.executeWindow(ctx.shot.captureId, { ...draft, text: target.text })
+			return { ...ctx, preview, state, onPosted, target, type, current, time, ticks, run }
+		}
+
+		it('rechecks a late field value without duplicating the insertion', async () => {
+			const f = await fixture(2)
+			expect(await f.run()).toMatchObject({ delivery: 'delivered_verified' })
+			expect(f.type).toHaveBeenCalledOnce()
+			expect(f.onPosted).toHaveBeenCalledExactlyOnceWith(true)
+		})
+
+		it('previews the actual point, inserts the literal once and verifies the surrounding text', async () => {
+			const f = await fixture()
+			f.target.text = ' Click "Send". Merhaba! '
+			f.preview.mockImplementationOnce(async () => {
+				expect(f.type).not.toHaveBeenCalled()
+				expect((await f.run())?.delivery).toBe('not_delivered')
+				return true
+			})
+			expect(await f.run()).toMatchObject({ delivery: 'delivered_verified', retrySafety: 'unsafe' })
+			expect(f.preview).toHaveBeenCalledExactlyOnceWith({ x: 149.75, y: 100 }, true)
+			expect(f.type).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ hwnd: 501, text: f.target.text }),
+			)
+			expect(f.onPosted).toHaveBeenCalledExactlyOnceWith(true)
+			expect(
+				f.helper.asked.filter((r) => r.cmd === 'focus').every((r) => r.verifyOnly === true),
+			).toBe(true)
+			expect(f.helper.asked.some((r) => ['click', 'act', 'key'].includes(String(r.cmd)))).toBe(
+				false,
+			)
+			const next = await f.surface.captureWindow('501')
+			const replay = await f.surface.executeWindow(next.captureId, {
+				...draft,
+				text: f.target.text,
+			})
+			expect(replay?.delivery).toBe('not_delivered')
+			expect(f.type).toHaveBeenCalledTimes(1)
+		})
+
+		it.each(['AXTextField', 'AXSearchField'])('checks a literal in an empty %s', async (role) => {
+			const f = await fixture()
+			f.target.text = '/help'
+			f.state.field = { role, fp: fp('1', { role }) }
+			f.state.value = ''
+			f.type.mockImplementationOnce(() => {
+				f.state.value = f.target.text
+				return { done: true }
+			})
+			expect((await f.run())?.delivery).toBe('delivered_verified')
+			expect(f.onPosted).toHaveBeenCalledExactlyOnceWith(true)
+		})
+
+		it('consumes a required target that was revoked before the first check', async () => {
+			const f = await fixture()
+			f.current.mockImplementationOnce(() => {
+				throw new Error('revoked')
+			})
+			expect((await f.run())?.delivery).toBe('not_delivered')
+			f.current.mockReturnValue(undefined)
+			expect((await f.run())?.delivery).toBe('not_delivered')
+			expect(f.type).not.toHaveBeenCalled()
+		})
+
+		it.each([
+			'window',
+			'pid',
+			'app',
+			'point',
+			'expiry',
+			'future',
+			'different literal',
+			'background',
+			'key',
+		] as const)('refuses a mismatched draft before preview (%s)', async (mode) => {
+			const f = await fixture()
+			switch (mode) {
+				case 'window':
+					f.target.windowId = '502'
+					break
+				case 'pid':
+					f.target.pid = 8
+					break
+				case 'app':
+					f.target.app = 'Finder'
+					break
+				case 'point':
+					f.target.x = 101
+					break
+				case 'expiry':
+					f.target.expiresAt = 100
+					break
+				case 'future':
+					f.target.expiresAt = 5101
+					break
+				case 'different literal':
+					f.target.text = 'more'
+					break
+			}
+			const outcome = await f.surface.executeWindow(
+				f.shot.captureId,
+				mode === 'key'
+					? { type: 'key', keys: 'enter', delivery_mode: 'foreground' }
+					: mode === 'background'
+						? { type: 'type_text', text: draft.text }
+						: draft,
+			)
+			expect(outcome?.delivery).toBe('not_delivered')
+			expect(f.preview).not.toHaveBeenCalled()
+			expect(f.type).not.toHaveBeenCalled()
+			expect(f.helper.asked.some((r) => r.cmd === 'key')).toBe(false)
+		})
+
+		it.each([
+			'',
+			'  ',
+			'ok\n',
+			'ok\r',
+			'ok\t',
+			'ok\u202e',
+			'\u200b',
+			'x\u00a0y',
+			'x'.repeat(241),
+			`${'x'.repeat(15)}🐱`,
+		])('refuses nonliteral, unrepresentable or oversized live text %#', async (text) => {
+			const f = await fixture()
+			f.target.text = text
+			expect((await f.run())?.delivery).toBe('not_delivered')
+			expect(f.type).not.toHaveBeenCalled()
+		})
+
+		it.each([
+			'refused',
+			'expired',
+			'monotonic expiry',
+			'replaced',
+			'revoked',
+			'changed text',
+			'selection',
+			'user input',
+			'focus',
+			'front window',
+			'other field',
+			'secure',
+			'protected ancestor',
+			'read-only',
+			'stale value',
+			'covered',
+			'recaptured',
+			'truncated',
+		] as const)('rechecks after the preview and refuses %s', async (reason) => {
+			const f = await fixture()
+			const { state } = f
+			f.preview.mockImplementationOnce(async () => {
+				switch (reason) {
+					case 'refused':
+						return false
+					case 'expired':
+						f.time.mockReturnValue(f.target.expiresAt)
+						break
+					case 'monotonic expiry':
+						f.ticks.mockReturnValue(5000)
+						break
+					case 'replaced':
+						f.current.mockReturnValue({ ...f.target })
+						break
+					case 'revoked':
+						f.current.mockReturnValue(undefined)
+						break
+					case 'changed text':
+						f.target.text = 'different'
+						break
+					case 'selection':
+						state.tree.selectedText = 'Hello'
+						break
+					case 'user input':
+						state.inputRevision++
+						break
+					case 'focus':
+						state.focusedId = 502
+						break
+					case 'front window':
+						state.front = 502
+						break
+					case 'other field':
+						state.field.fp = fp('2', { role: 'AXTextArea' })
+						break
+					case 'secure':
+						state.field.className = 'AXSecureTextField'
+						break
+					case 'protected ancestor':
+						state.tree.nodes = [
+							node(0, -1, 'AXWindow', 'Password'),
+							field({ actions: ['value'], value: state.value }),
+						]
+						break
+					case 'read-only':
+						state.field.actions = []
+						break
+					case 'stale value':
+						state.value = 'Other text'
+						break
+					case 'covered':
+						state.windows = WINDOWS.map((w) => ({ ...w, z: 1 - w.z }))
+						break
+					case 'recaptured':
+						await f.surface.captureWindow('501')
+						break
+					case 'truncated':
+						state.tree.truncated = true
+						break
+				}
+				return true
+			})
+			expect((await f.run())?.delivery).toBe('not_delivered')
+			expect(f.preview).toHaveBeenCalledOnce()
+			expect(f.type).not.toHaveBeenCalled()
+			expect(f.onPosted).not.toHaveBeenCalled()
+		})
+
+		it('checks for revocation at the socket write and does not downgrade the captured action', async () => {
+			const f = await fixture()
+			const send = f.host.typeText.bind(f.host)
+			vi.spyOn(f.host, 'typeText').mockImplementationOnce((...args) => {
+				f.current.mockReturnValue(undefined)
+				return send(...args)
+			})
+			expect((await f.run())?.delivery).toBe('not_delivered')
+			expect((await f.run())?.delivery).toBe('not_delivered')
+			expect(f.type).not.toHaveBeenCalled()
+			expect(f.onPosted).not.toHaveBeenCalled()
+		})
+
+		it.each(['lost reply', 'wrong text', 'replacement', 'unchanged', 'unconfirmed'] as const)(
+			'never retries an uncertain post (%s)',
+			async (mode) => {
+				const f = await fixture()
+				f.type.mockImplementationOnce(() => {
+					if (mode === 'lost reply') throw new Error('timeout')
+					if (mode === 'wrong text') f.state.value = 'Hello less there'
+					if (mode === 'replacement') f.state.value = 'Other more there'
+					return { done: mode !== 'unconfirmed' }
+				})
+				expect(await f.run()).toMatchObject({
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+				})
+				expect(f.onPosted).toHaveBeenCalledExactlyOnceWith(false)
+				expect((await f.run())?.delivery).toBe('not_delivered')
+				expect(f.type).toHaveBeenCalledOnce()
+			},
+		)
+
+		it.each([true, false])(
+			'awaits an ordinary foreground field preview (accepted %s)',
+			async (accepted) => {
+				const f = await fixture()
+				f.current.mockReturnValue(undefined)
+				f.preview.mockImplementationOnce(async () => {
+					expect(f.type).not.toHaveBeenCalled()
+					return accepted
+				})
+				expect((await f.run())?.delivery).toBe(accepted ? 'delivered_unverified' : 'not_delivered')
+				expect(f.preview).toHaveBeenCalledExactlyOnceWith({ x: 200, y: 100 }, true)
+				expect(f.type).toHaveBeenCalledTimes(accepted ? 1 : 0)
+			},
+		)
+	})
+
 	it('shows the field from the live typing check once, without another read, click or cursor input', async () => {
 		const clock = vi.spyOn(performance, 'now').mockReturnValue(10)
 		onTestFinished(() => clock.mockRestore())
@@ -1447,6 +2046,86 @@ describe('input to a captured window', () => {
 
 	const left = { type: 'mouse_click', at: { x: 203, y: 105 }, button: 'left' } as const
 	const supported = { version: 1, revision: 0 }
+
+	it.each([
+		'point',
+		'visual',
+		'right',
+		'expired',
+		'replaced',
+		'covered',
+		'failed preview',
+	] as const)(
+		'previews the captured window point once and refuses stale input (%s)',
+		async (mode) => {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+			onTestFinished(() => clock.mockRestore())
+			const visual = {
+				windowId: '501',
+				pid: 7,
+				x: 303.25,
+				y: 205.25,
+				imageWidth: 1200,
+				imageHeight: 800,
+				label: 'Choice',
+				expiresAt: 4000,
+			}
+			const hasVisual = mode !== 'point' && mode !== 'right'
+			let covered = false
+			const order: string[] = []
+			const preview = vi.fn(async () => {
+				order.push('preview')
+				if (mode === 'expired') clock.mockReturnValue(4000)
+				if (mode === 'replaced') visual.label = 'Changed'
+				if (mode === 'covered') covered = true
+				if (mode === 'failed preview') throw new Error('overlay unavailable')
+				return true
+			})
+			const press = ({ cmd }: Record<string, unknown>) => {
+				order.push(String(cmd))
+				return { done: true, hwnd: 501, observation: 'changed' }
+			}
+			const { surface, shot, helper, onPointer } = await captured(
+				{
+					windows: () => ({ windows: covered ? [{ ...WINDOWS[1], z: -1 }, ...WINDOWS] : WINDOWS }),
+					press_visual_point: press,
+					press_at_point: press,
+					click_foreground_window: press,
+				},
+				true,
+				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
+				hasVisual ? () => visual : undefined,
+				1200,
+				preview,
+			)
+			const result = await surface.executeWindow(
+				shot.captureId,
+				mode === 'right' ? { ...left, button: 'right' } : left,
+			)
+			const point = hasVisual ? { x: 151.625, y: 102.625 } : { x: 151.5, y: 102.5 }
+			expect(preview).toHaveBeenCalledExactlyOnceWith(point, false)
+			const sent = mode === 'point' || mode === 'visual' || mode === 'right'
+			expect(result?.delivery).toBe(sent ? 'delivered_unverified' : 'not_delivered')
+			if (sent) {
+				expect(order).toEqual([
+					'preview',
+					mode === 'visual'
+						? 'press_visual_point'
+						: mode === 'right'
+							? 'click_foreground_window'
+							: 'press_at_point',
+				])
+				expect(onPointer).toHaveBeenCalledExactlyOnceWith({
+					kind: mode === 'right' ? 'click' : 'control',
+					...point,
+				})
+			} else {
+				expect(order).toEqual(['preview'])
+				expect(onPointer).not.toHaveBeenCalled()
+			}
+			expect(helper.asked.some(({ cmd }) => cmd === 'click' || cmd === 'act')).toBe(false)
+		},
+	)
 
 	it('dispatches a verified live visual target once at the original point', async () => {
 		vi.spyOn(Date, 'now').mockReturnValue(1000)

@@ -38,6 +38,38 @@ const reported = {
 } as const satisfies DesktopEvent
 
 describe('releasing a live follow-up', () => {
+	it.each(['match', 'absent', 'wrong input', 'conflict', 'empty'])(
+		'validates field receipts independently of clicks (%s)',
+		async (mode) => {
+			const { task, host } = fixture()
+			await task.send('Type a draft', {
+				x: 10,
+				y: 12,
+				screenId: 's',
+				expiresAt: Date.now() + 4000,
+				current: () => true,
+				...(mode === 'wrong input'
+					? { clickId: 'press' }
+					: { draft: { app: 'Editor', text: 'Hi' } }),
+			})
+			task.observe({
+				...done,
+				update: {
+					...done.update,
+					turnId: 'abc',
+					panelReport: 'window',
+					result: mode === 'empty' ? undefined : 'Draft inserted.',
+					panelDraftInserted: mode === 'absent' ? undefined : true,
+					panelEffect: mode === 'conflict' ? 'opened' : undefined,
+				},
+			})
+			task.observe(idle)
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith(
+				mode === 'match' ? 'reported' : 'unverified',
+			)
+			if (mode === 'empty') expect(task.state.error).toMatch(/verify the draft/)
+		},
+	)
 	it.each([
 		'verified',
 		'idle first',

@@ -62,6 +62,38 @@ it('binds icon paint to a running visible task and the display that stayed share
 	await expect(bar.previewApplicationIcon('active', point)).resolves.toBe(false)
 })
 
+it('shows the delivered press only while its task and shared display are still current', () => {
+	let allowed = true
+	let current = true
+	const bar = new ControlBar({
+		page: 'file:///app/index.html',
+		computerAllowed: () => allowed,
+	} as unknown as ConstructorParameters<typeof ControlBar>[0])
+	const pointer = { show: vi.fn(), clear: vi.fn() }
+	const panel = {
+		session: { id: 'active', state: { running: true }, observe: vi.fn() },
+		visible: true,
+		shared: {},
+		display: { selected: true, id: 42 },
+		sharedTaskTarget: { current: () => current },
+		window: { isDestroyed: () => false, isVisible: () => true },
+	}
+	Object.assign(bar, { panel, pointer })
+	const press = (x: number, sessionId = 'active') =>
+		bar.observe({ kind: 'computer-pointer', sessionId, point: { kind: 'control', x, y: 358 } })
+	press(-100)
+	press(-100, 'old')
+	expect(pointer.clear).not.toHaveBeenCalled()
+	press(30)
+	current = false
+	press(-100)
+	current = true
+	allowed = false
+	press(-100)
+	expect(pointer.clear).toHaveBeenCalledTimes(3)
+	expect(pointer.show).toHaveBeenCalledExactlyOnceWith({ kind: 'control', x: -100, y: 358 })
+})
+
 it('accepts one allowlisted voice health stage only from a visible authorized shared session', () => {
 	vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
 	const voiceHealth = vi.fn()
@@ -375,6 +407,7 @@ describe('screen and microphone on a private panel', () => {
 			},
 			voice: { active: false, noteTask: vi.fn(), cancel: vi.fn() },
 			display: {
+				id: 42,
 				selected: true,
 				clear: vi.fn(),
 				taskContext: vi.fn(() => '42:current'),
@@ -559,6 +592,66 @@ describe('screen and microphone on a private panel', () => {
 				[result],
 			]),
 		])
+	})
+
+	it('keeps a live cursor across an app launch and the next window target without inventing a press', async () => {
+		const { bar, start, task, send, wire, session, voiceHealth } = setup(true)
+		const preview = vi.fn(async () => true)
+		const show = vi.fn()
+		const clear = vi.fn()
+		const prepare = vi.fn()
+		Object.assign(bar, { pointer: { preview, show, clear, prepare } })
+		send.mockImplementation((sessionId: string, prompt: string) =>
+			bar.observe({ kind: 'prompt', sessionId, prompt }),
+		)
+		await start()
+		task(1)
+		await vi.advanceTimersByTimeAsync(0)
+		const dock = { x: -200, y: 378 }
+		await expect(bar.previewApplicationIcon('reserved', dock)).resolves.toBe(true)
+		expect(show).not.toHaveBeenCalled()
+		bar.observe({
+			kind: 'computer-pointer',
+			sessionId: 'reserved',
+			point: { ...dock, kind: 'control' },
+		})
+		expect(show).toHaveBeenCalledExactlyOnceWith({ ...dock, kind: 'control' }, true)
+		session.observe({
+			kind: 'update',
+			sessionId: 'reserved',
+			projectId: 'project',
+			update: {
+				kind: 'turn_ended',
+				stopReason: 'end_turn',
+				turnId: 'launch',
+				result: 'Calculator is in front.',
+				panelReport: 'app',
+				panelAppFrontmost: true,
+			},
+		})
+		session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+		clear.mockClear()
+		const command = batch({ kind: 'task', text: 'Click "History".' })
+		wire(
+			{
+				...command,
+				batch_seq: 2,
+				updates: command.updates.map((update) => ({ ...update, command_id: 'history' })),
+			},
+			2,
+		)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(send).toHaveBeenCalledTimes(2)
+		expect(clear.mock.calls).toEqual([['live'], ['live']])
+		const button = { x: -420, y: 44 }
+		await expect(bar.previewApplicationIcon('reserved', button)).resolves.toBe(true)
+		expect(preview).toHaveBeenLastCalledWith({ ...button, kind: 'move' })
+		expect(show).toHaveBeenCalledOnce()
+		expect(voiceHealth.mock.calls.flat()).toContain('voicePointerPreview')
+		bar.stop()
+		expect(clear).toHaveBeenLastCalledWith()
+		await expect(bar.previewApplicationIcon('reserved', button)).resolves.toBe(false)
+		expect(preview).toHaveBeenCalledTimes(2)
 	})
 
 	it('bounds repeated voice checks per live session and ignores duplicate or forged stages', async () => {
@@ -815,7 +908,13 @@ describe('screen and microphone on a private panel', () => {
 			scenario !== 'review',
 		)
 		const show = vi.fn()
-		Object.assign(bar, { pointer: { show, clear: vi.fn() } })
+		const clear = vi.fn()
+		const prepare = vi.fn()
+		Object.assign(bar, { pointer: { show, clear, prepare } })
+		send.mockImplementation((sessionId: string, prompt: string) => {
+			clear.mockClear()
+			bar.observe({ kind: 'prompt', sessionId, prompt })
+		})
 		await start()
 		const size = { width: 2720, height: 900 }
 		const ntp = Date.now() + 2_208_988_800_000 - 100
@@ -875,6 +974,8 @@ describe('screen and microphone on a private panel', () => {
 				: 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
 			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 750, y: 400 })
 			expect(show).toHaveBeenCalledBefore(send)
+			expect(clear).not.toHaveBeenCalled()
+			expect(prepare).not.toHaveBeenCalled()
 			expect(display.controlPoint).toHaveBeenCalledWith({
 				x: 787,
 				y: 678,
@@ -927,6 +1028,10 @@ describe('screen and microphone on a private panel', () => {
 				'voicePointerAim',
 				'voiceClickVerified',
 			])
+			bar.observe({ kind: 'prompt', sessionId: 'reserved', prompt: 'Open Notes.' })
+			expect(clear).toHaveBeenCalledOnce()
+			expect(prepare).toHaveBeenCalledExactlyOnceWith(42)
+			expect(show).toHaveBeenCalledOnce()
 		} else {
 			expect(show).not.toHaveBeenCalled()
 			expect(send).not.toHaveBeenCalled()
@@ -943,6 +1048,43 @@ describe('screen and microphone on a private panel', () => {
 			}
 		}
 	})
+	it.each(['changed display', 'dispatch failed', 'paused', 'muted', 'stop', 'video gap'])(
+		'retires an aim for a named location without a click ID on %s',
+		async (scenario) => {
+			const { start, wire, send, display, bar, call, event } = setup(true)
+			const clear = vi.fn()
+			const show = vi.fn()
+			const prepare = vi.fn()
+			Object.assign(bar, { pointer: { show, clear, prepare } })
+			await start()
+			send.mockImplementation((sessionId: string, prompt: string) => {
+				clear.mockClear()
+				if (scenario === 'dispatch failed') throw new Error('dispatch failed')
+				if (scenario === 'changed display') display.taskContext.mockReturnValue('other')
+				bar.observe({ kind: 'prompt', sessionId, prompt })
+			})
+			wire(batch({ kind: 'select', text: 'Overview', at: '510,242' }), 1)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 750, y: 400 })
+			expect(show).toHaveBeenCalledBefore(send)
+			if (!['dispatch failed', 'changed display'].includes(scenario)) {
+				expect(clear).not.toHaveBeenCalled()
+				expect(prepare).not.toHaveBeenCalled()
+			}
+			if (scenario === 'paused')
+				bar.observe({
+					kind: 'activity',
+					phase: 'computer-paused',
+					at: Date.now(),
+					sessionId: 'reserved',
+				})
+			if (scenario === 'muted') await call('voice-cancel')
+			if (scenario === 'stop') bar.stop()
+			if (scenario === 'video gap')
+				listeners.get('control-bar:screen-picture-gap')!(event, 'private')
+			expect(clear).toHaveBeenCalled()
+		},
+	)
 	it.each(['screen-question', 'screen-voice'])(
 		'keeps detail requests on the same selected display during %s',
 		async (op) => {

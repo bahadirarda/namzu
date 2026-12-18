@@ -892,6 +892,8 @@ type CoreSessionEvent =
 			panelEffect?: 'selected' | 'opened'
 			/** The live handler observed the same toggle change from on to off. */
 			panelToggleOff?: true
+			/** The live input host read back the exact insertion in the same focused field. */
+			panelDraftInserted?: true
 			budget?: SessionTokenBudgetSummary
 			sessionId: SessionId
 			turnId: TurnId

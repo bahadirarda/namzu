@@ -296,19 +296,34 @@ export function toAcpSessionUpdate(
 							event.result.trim().length > 0 &&
 							(!('error' in event) || event.error === undefined) &&
 							event.panelEffect === undefined &&
+							event.panelDraftInserted === undefined &&
 							event.panelToggleOff === undefined
 								? { panelAppFrontmost: true as const }
 								: {}),
 							...(event.panelReport === 'window' &&
 							event.panelAppFrontmost === undefined &&
+							event.panelDraftInserted === undefined &&
 							(event.panelEffect === 'selected' || event.panelEffect === 'opened')
 								? { panelEffect: event.panelEffect }
 								: {}),
 							...(event.panelReport === 'window' &&
 							event.panelAppFrontmost === undefined &&
 							event.panelEffect === undefined &&
+							event.panelDraftInserted === undefined &&
 							event.panelToggleOff === true
 								? { panelToggleOff: true as const }
+								: {}),
+							...(event.panelReport === 'window' &&
+							event.panelAppFrontmost === undefined &&
+							event.panelEffect === undefined &&
+							event.panelToggleOff === undefined &&
+							event.panelDraftInserted === true &&
+							typeof event.turnId === 'string' &&
+							event.turnId.trim() &&
+							typeof event.result === 'string' &&
+							event.result.trim() &&
+							(!('error' in event) || event.error === undefined)
+								? { panelDraftInserted: true as const }
 								: {}),
 						}
 					: {}),

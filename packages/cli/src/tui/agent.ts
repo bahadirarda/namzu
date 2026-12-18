@@ -33,6 +33,7 @@ import {
 	createPanelActions,
 	liveSelectionPrompt,
 } from '../integrations/computer-use/panel-actions.js'
+import { type FieldDraft, draftPrompt } from '../integrations/computer-use/panel-draft.js'
 import { verifyFrontmost } from '../integrations/computer-use/panel-frontmost.js'
 import { PanelHistory } from '../integrations/computer-use/panel-history.js'
 import {
@@ -1336,6 +1337,7 @@ export type QuestionFn = (question: UserQuestion, signal?: AbortSignal) => Promi
 export interface SendOptions {
 	/** Private desktop selection, resolved only on the signed-in standalone screen route. */
 	readonly livePoint?: (accountId: string | undefined) => {
+		readonly draft?: FieldDraft
 		readonly x: number
 		readonly y: number
 		readonly expiresAt: number
@@ -5040,6 +5042,11 @@ export async function createAgentSession(
 							reserveWindowCapture: () => panelEvidence !== undefined,
 							verifyForegroundPointer: true,
 							liveVisualTarget: () => panelEvidence?.visualTarget,
+							liveDraftTarget: () => {
+								if (panelEvidence?.draftRequired && !panelEvidence.draftTarget)
+									throw new Error('Draft target is no longer available.')
+								return panelEvidence?.draftTarget
+							},
 							onIntervention: () =>
 								panelInterrupt?.abort(
 									new DOMException('User took control of the computer', 'AbortError'),
@@ -5064,7 +5071,19 @@ export async function createAgentSession(
 				screenSignal: () => options.readComputerScreenSignal?.() !== false,
 				...(panel && options.onComputerPointer ? { onPointer: options.onComputerPointer } : {}),
 				...(panel && options.previewApplicationIcon
-					? { previewApplicationIcon: options.previewApplicationIcon }
+					? {
+							previewApplicationIcon: options.previewApplicationIcon,
+							previewWindowTarget: async (point, signal) => {
+								const turn = panelEvidence
+								const visible = await options.previewApplicationIcon?.(point, signal)
+								return (
+									visible === true &&
+									!signal.aborted &&
+									panelEvidence === turn &&
+									(turn?.livePointExpiresAt === undefined || Date.now() < turn.livePointExpiresAt)
+								)
+							},
+						}
 					: {}),
 				onRunState: (state) => options.onComputerRunState?.(scope.sessionId, state),
 				foreground: {
@@ -9391,7 +9410,8 @@ export async function createAgentSession(
 								!computerUseLive.ready() ||
 								!computerUseTool ||
 								!computerToolsOffered(turnOnlyTools) ||
-								!liveSelectionPrompt(lastPromptText(messages), true))
+								(lastPromptText(messages) !== draftPrompt &&
+									!liveSelectionPrompt(lastPromptText(messages), true)))
 						)
 							throw new Error('Live screen selection is unavailable.')
 						// A reviewed application press has an exclusive tool and receipt path.
@@ -9468,6 +9488,8 @@ export async function createAgentSession(
 								const observed: PanelEvidence = {}
 								const point = resolvePoint?.(currentCodex?.accountId)
 								if (resolvePoint && !point) throw new Error('Missing live screen selection.')
+								if (resolvePoint && (lastPromptText(messages) === draftPrompt) !== !!point?.draft)
+									throw new Error('Invalid draft target.')
 								const direct = createPanelActions(lastPromptText(messages), observed, {
 									visiblePress: process.platform === 'darwin',
 									liveTargets: process.platform === 'darwin',
@@ -10190,6 +10212,11 @@ export async function createAgentSession(
 											outbound = {
 												...event,
 												panelReport: report,
+												...(report === 'window' &&
+												panelEvidence?.draftInserted &&
+												panelEvidence.draftRequired
+													? { panelDraftInserted: true as const }
+													: {}),
 												...(report === 'app' && turnLaunch?.verifiedFrontmost()
 													? { panelAppFrontmost: true as const }
 													: {}),
@@ -10262,7 +10289,10 @@ export async function createAgentSession(
 							}
 						}
 					} finally {
-						if (panelEvidence) panelEvidence.visualTarget = undefined
+						if (panelEvidence) {
+							panelEvidence.visualTarget = undefined
+							panelEvidence.draftTarget = undefined
+						}
 						panelEvidence = undefined
 						panelInterrupt = undefined
 						if (turnLaunch) {

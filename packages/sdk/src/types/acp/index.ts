@@ -406,6 +406,8 @@ export type AcpSessionUpdate =
 			readonly panelEffect?: 'selected' | 'opened'
 			/** Explicit live on-to-off transition, never inferred from an absent check mark. */
 			readonly panelToggleOff?: true
+			/** A local unsent edit verified in the same focused field. */
+			readonly panelDraftInserted?: true
 			readonly stopReason: AcpStopReason
 			readonly error?: string
 			readonly turnId?: string

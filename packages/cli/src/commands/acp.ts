@@ -30,8 +30,10 @@ import {
 	resolveWorkflowLimits,
 } from '@namzu/sdk'
 import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
+import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
 import { explicitPanelLaunch } from '../integrations/computer-use/panel-launch.js'
 import {
+	draftVoiceInstructions,
 	isScreenVoiceOffer,
 	screenQuestionInstructions,
 	screenVoiceInstructions,
@@ -78,6 +80,7 @@ import {
 	advertisedPromptModes,
 	bypassOptedIn,
 	capabilityOptionsFromConfig,
+	computerUseEnabled,
 	hypermodeRefusal,
 	sessionOptionsFromConfig,
 	toolOptionsFromConfig,
@@ -797,7 +800,7 @@ export interface CliAcpRuntime {
 		sessionId: string,
 		sdp: string,
 		question?: string,
-	): Promise<{ id: string; sdp: string } | undefined>
+	): Promise<{ id: string; sdp: string; terminalDraft?: true } | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
 	/** Live operator text for this connection's current ordinary Namzu prompt only. */
@@ -1197,11 +1200,30 @@ export function createCliAcpRuntime(
 	// or a coordinate, and invalidate in-flight requests on replacement or close.
 	const liveScreens = new Map<
 		string,
-		{ id: string; accountId: string; lastExpiry: number; stop: AbortController }
+		{ id: string; accountId: string; lastExpiry: number; stop: AbortController; drafts: boolean }
 	>()
 	function clearLiveScreen(id: string) {
 		liveScreens.get(id)?.stop.abort()
 		liveScreens.delete(id)
+	}
+	// Only the trusted desktop can offer an insertion preview. No terminal
+	// typing capability is added to ordinary ACP sessions or model tools.
+	function canPreviewDraft(id: string): boolean {
+		if (process.platform !== 'darwin' || !computerSessions.has(id)) return false
+		try {
+			const folder = runtimeOptions.sessionFolder?.(id) ?? bootstrapCtx.launchCwd ?? process.cwd()
+			const { config } = (deps.refreshProjectContext ?? deps.resolveProjectContext)(
+				bootstrapCtx,
+				folder,
+			)
+			return (
+				computerUseEnabled(config) &&
+				config.computerUse?.foreground !== 'never' &&
+				!config.computerUse?.deniedApps?.length
+			)
+		} catch {
+			return false
+		}
 	}
 	/**
 	 * A project's Overview that has no open engine session yet (the app was just relaunched) still lists
@@ -3266,6 +3288,10 @@ export function createCliAcpRuntime(
 		async computerLiveSelect(request, screenId, point) {
 			const { sessionId, prompt } = request
 			const screen = liveScreens.get(sessionId)
+			const draft =
+				prompt === draftPrompt && point && typeof point === 'object' && 'draft' in point
+					? fieldDraft(point.draft)
+					: undefined
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -3276,13 +3302,16 @@ export function createCliAcpRuntime(
 				request.attachments?.length ||
 				request.pasted?.length ||
 				typeof prompt !== 'string' ||
-				!liveSelectionPrompt(prompt, true) ||
+				!(draft
+					? screen.drafts && canPreviewDraft(sessionId)
+					: liveSelectionPrompt(prompt, true)) ||
 				!prompt.split('\n').every((line) => panelTools(line).includes('computer_task')) ||
 				!panelTools(prompt).includes('computer_task') ||
 				!point ||
 				typeof point !== 'object' ||
 				Array.isArray(point) ||
-				Object.keys(point).length !== ('following' in point ? 4 : 3)
+				('draft' in point && !draft) ||
+				Object.keys(point).length !== ('following' in point || draft ? 4 : 3)
 			)
 				throw new Error('Invalid live screen selection.')
 			const { x, y, expiresAt, following: rest } = point as Record<string, unknown>
@@ -3339,7 +3368,13 @@ export function createCliAcpRuntime(
 					Date.now() >= expiresAt
 				)
 					throw new Error('This screen selection is no longer available.')
-				return { x, y, expiresAt, ...(following.length ? { following } : {}) }
+				return {
+					x,
+					y,
+					expiresAt,
+					...(draft ? { draft } : {}),
+					...(following.length ? { following } : {}),
+				}
 			})
 		},
 		async computerScreenVoice(sessionId, sdp, question) {
@@ -3388,13 +3423,14 @@ export function createCliAcpRuntime(
 					!['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
 				)
 					return
+				const terminalDraft = question === undefined && canPreviewDraft(sessionId)
 				const result = await Promise.race([
 					question === undefined
 						? signalScreenSession(
 								credential,
 								sdp,
 								controller.signal,
-								screenVoiceInstructions,
+								terminalDraft ? draftVoiceInstructions : screenVoiceInstructions,
 								undefined,
 								{ inspect: true },
 							)
@@ -3415,11 +3451,12 @@ export function createCliAcpRuntime(
 					if (question === undefined && result?.id)
 						liveScreens.set(sessionId, {
 							id: result.id,
+							drafts: terminalDraft,
 							accountId: expected,
 							lastExpiry: 0,
 							stop: new AbortController(),
 						})
-					return result
+					return terminalDraft && result ? { ...result, terminalDraft: true as const } : result
 				}
 			} catch {
 				return

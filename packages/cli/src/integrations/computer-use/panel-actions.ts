@@ -2,11 +2,22 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import type { ActionInput, LLMProvider } from '@namzu/sdk'
+import { type FieldDraft, draftPrompt, fieldDraft } from './panel-draft.js'
 
 type Box = { x: number; y: number; width: number; height: number }
 type VisualObservation = 'changed' | 'unchanged' | 'unknown'
 /** One turn only. The local tool supplies these observations after its own checks. */
 export interface PanelEvidence {
+	livePointExpiresAt?: number
+	draftRequired?: boolean
+	draftInserted?: true
+	draftTarget?: FieldDraft &
+		Center & {
+			readonly windowId: string
+			readonly pid: number
+			readonly expiresAt: number
+			readonly onPosted: (verified: boolean) => void
+		}
 	visual?: boolean
 	frame?: { callId: string; id: string; width: number; height: number; window: WindowEvidence }
 	visualTarget?: {
@@ -462,7 +473,11 @@ function isWindowInFront(
 }
 
 type Center = { readonly x: number; readonly y: number }
-type LivePoint = Center & { readonly expiresAt: number; readonly following?: readonly Center[] }
+type LivePoint = Center & {
+	readonly expiresAt: number
+	readonly following?: readonly Center[]
+	readonly draft?: FieldDraft
+}
 type PanelActionOptions = {
 	visiblePress?: boolean
 	liveTargets?: boolean
@@ -1387,6 +1402,59 @@ function* clickSequence(
 	return `Verified all ${points.length} clicks.`
 }
 
+/** A fresh picture selects the window. The adapter rechecks the focused
+ * field under the point at dispatch and compares its value afterwards. */
+function* insertFieldDraft(
+	point: LivePoint,
+	draft: FieldDraft | undefined,
+	evidence: PanelEvidence,
+): Generator<PanelStep, string, PanelEvidence> {
+	const blocked = 'I couldn’t verify the focused text field. Nothing was typed.'
+	if (!draft || point.following || !freshPoint(point)) return blocked
+	const { windows } = yield { type: 'list_windows' }
+	const target = windows && visibleWindows(windows, undefined, true, point)?.[0]
+	if (
+		!target?.pid ||
+		!isWindowInFront(windows, target) ||
+		target.app.normalize('NFC').toLowerCase() !== draft.app.normalize('NFC').toLowerCase()
+	)
+		return blocked
+	const { frame } = yield { type: 'screenshot', window_id: target.id }
+	if (
+		!frame ||
+		!/^s[1-9]\d*$/u.test(frame.id) ||
+		!frame.window.focused ||
+		frame.window.title !== target.title ||
+		!sameWindowIdentity(frame.window, target) ||
+		!freshPoint(point)
+	)
+		return blocked
+	let observed: boolean | undefined
+	const bound: NonNullable<PanelEvidence['draftTarget']> = {
+		windowId: target.id,
+		pid: target.pid,
+		app: target.app,
+		x: point.x,
+		y: point.y,
+		expiresAt: point.expiresAt,
+		text: draft.text,
+		onPosted(verified) {
+			if (evidence.draftTarget === bound && observed === undefined) observed = verified === true
+		},
+	}
+	evidence.draftTarget = bound
+	yield {
+		type: 'type_text',
+		screenshot_id: frame.id,
+		delivery_mode: 'foreground',
+		text: draft.text,
+	}
+	if (observed) evidence.draftInserted = true
+	return observed
+		? 'Draft inserted. Nothing was sent.'
+		: 'I couldn’t verify the draft. Check the field before trying again.'
+}
+
 export function createPanelActions(
 	text: string,
 	evidence: PanelEvidence,
@@ -1396,13 +1464,25 @@ export function createPanelActions(
 	const point = options.livePoint === undefined ? undefined : { ...options.livePoint }
 	// A supplied point binds this turn. Even an invalid request gets a local
 	// refusal instead of falling back to an unscoped search or another model.
-	const request = point ? (live ? quotedClick(text, true) : undefined) : parse(text, live)
+	const draftTurn = point && (point.draft !== undefined || text === draftPrompt)
+	const request = point
+		? live && !draftTurn
+			? quotedClick(text, true)
+			: undefined
+		: parse(text, live)
 	if (!request && !point) return
+	if (point) evidence.livePointExpiresAt = point.expiresAt
 	evidence.panelEffect = undefined
 	evidence.visualTarget = undefined
 	if ('panelToggleOff' in evidence) evidence.panelToggleOff = undefined
-	const steps =
-		live && point && (point.following !== undefined || text.includes('\n'))
+	if (draftTurn) evidence.draftRequired = true
+	const steps = draftTurn
+		? insertFieldDraft(
+				point,
+				live && text === draftPrompt ? fieldDraft(point.draft) : undefined,
+				evidence,
+			)
+		: live && point && (point.following !== undefined || text.includes('\n'))
 			? clickSequence(text, point, evidence)
 			: actions(request, point ? { ...options, livePoint: point } : options, evidence)
 	const stopped = request?.tr ? 'İşlem durdu.' : 'The action stopped.'
@@ -1414,6 +1494,7 @@ export function createPanelActions(
 	let visualObservation: VisualObservation | undefined
 	const clearVisualTarget = () => {
 		evidence.visualTarget = undefined
+		evidence.draftTarget = undefined
 		visualObservation = undefined
 		visualSignal?.removeEventListener('abort', clearVisualTarget)
 		visualSignal = undefined
@@ -1506,6 +1587,10 @@ export function createPanelActions(
 					else {
 						if (action.type === 'ui_act') coldRetry = 0
 						pendingVisual = !!visual
+						if (action.type === 'type_text' && evidence.draftTarget) {
+							visualSignal = signal
+							signal?.addEventListener('abort', clearVisualTarget, { once: true })
+						}
 						if (visual) {
 							const target: NonNullable<PanelEvidence['visualTarget']> = {
 								...visual,

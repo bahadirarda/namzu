@@ -338,6 +338,40 @@ describe('what this protocol has a word for', () => {
 		}
 	})
 
+	it('only forwards field readback for one successful window operation', () => {
+		const event = {
+			type: 'turn_completed',
+			sessionId: SID,
+			turnId: TID,
+			stopReason: 'end_turn',
+			result: 'Draft inserted.',
+			panelReport: 'window',
+			panelDraftInserted: true,
+		}
+		expect(toAcpSessionUpdate(event as SessionEvent, presenter)).toMatchObject({
+			panelDraftInserted: true,
+		})
+		for (const patch of [
+			{ panelReport: 'app' },
+			{ panelEffect: 'selected' },
+			{ panelToggleOff: true },
+			{ panelAppFrontmost: true },
+			{ stopReason: 'cancelled' },
+			{ turnId: undefined },
+			{ error: 'broken' },
+			{ result: '' },
+		]) {
+			const result = toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter)
+			for (const key of [
+				'panelDraftInserted',
+				'panelToggleOff',
+				'panelAppFrontmost',
+				'panelEffect',
+			])
+				expect(result).not.toHaveProperty(key)
+		}
+	})
+
 	it('forwards frontmost evidence only for a successful, unambiguous app report', () => {
 		const event = {
 			type: 'turn_completed',

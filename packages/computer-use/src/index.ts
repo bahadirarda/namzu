@@ -57,7 +57,7 @@ export type {
 	ScreenSignal,
 } from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
-export { readMacHelperPermissions } from './a11y/macos.js'
+export { prepareMacTerminalDraft, readMacHelperPermissions } from './a11y/macos.js'
 export type {
 	A11yAction,
 	A11yChangeKind,

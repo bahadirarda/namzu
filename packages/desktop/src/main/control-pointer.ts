@@ -8,18 +8,20 @@ import { markProtectedByDefault } from './recording/protection.js'
 // belong to the glyph so they cannot shift the click ring.
 const PAGE = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>
-html,body{margin:0;background:transparent;overflow:hidden;pointer-events:none;user-select:none}
+html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;pointer-events:none;user-select:none}
 #pointer{position:absolute;left:0;top:0;opacity:0;will-change:transform;transition:opacity 140ms ease-out}
-#pointer.visible{opacity:1;transition:opacity 70ms ease-out,transform var(--travel,0ms) cubic-bezier(.2,.76,.25,1)}
+#pointer.visible{opacity:1;transition:opacity 70ms ease-out}
+#pointer::before{content:"";position:absolute;left:-19px;top:-19px;width:38px;height:38px;border-radius:50%;background:#2684ff36;box-shadow:0 0 0 1px #91caffbf,0 0 9px #2479e7a6}
 #mark,#arrow{position:absolute;width:34px;height:34px;transform-origin:4px 4px}
 #mark{left:-4px;top:-4px;filter:drop-shadow(0 2px 3px #071325b3) drop-shadow(0 0 5px #3488ff8c)}
-#ripple{position:absolute;top:-9px;left:-9px;width:18px;height:18px;border-radius:50%;box-sizing:border-box;border:2px solid #76bbff;box-shadow:0 0 0 1px #142b48,0 0 6px #3a93ff99;opacity:0}
+#arrow{left:0;top:0}
+#ripple{position:absolute;top:-13px;left:-13px;width:26px;height:26px;border-radius:50%;box-sizing:border-box;border:2px solid #76bbff;box-shadow:0 0 0 1px #142b48,0 0 6px #3a93ff99;opacity:0}
 @media(prefers-reduced-motion:reduce){#pointer,#pointer.visible{transition:none}}
 </style>
 <div id="pointer" aria-hidden="true"><div id="ripple"></div><div id="mark">
 <svg id="arrow" viewBox="0 0 34 34">
 <path d="M4 4 28 16 17.9 18.5 22.4 27.3 17.3 30 12.8 21.1 6.4 28.2Z"
- fill="#101827" stroke="#f5faff" stroke-width="2" stroke-linejoin="round"/>
+ fill="#1059db" stroke="#f5faff" stroke-width="2" stroke-linejoin="round"/>
 <path d="m10 11 11 5-5.4 1.3" fill="none" stroke="#79bdff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
 </svg></div></div>`
 const VISIBLE_MS = 3000
@@ -39,17 +41,23 @@ export class ControlPointer {
 	private loading?: Promise<boolean>
 	private timer?: ReturnType<typeof setTimeout>
 	private pending: Point[] = []
+	private keepLivePosition = false
 	private previewResult?: {
 		nonce: string
 		done: (painted: boolean) => void
 		timer: ReturnType<typeof setTimeout>
 	}
 
-	/** Load the primary display's hidden, transparent renderer without drawing a cursor. */
-	prepare(): Promise<boolean> {
+	/** Warm the shared display's renderer, or the primary one for a regular task. */
+	prepare(displayId?: number): Promise<boolean> {
 		if (process.platform !== 'darwin') return Promise.resolve(false)
+		const display =
+			displayId === undefined
+				? screen.getPrimaryDisplay()
+				: screen.getAllDisplays().find((d) => d.id === displayId)
+		if (!display) return Promise.resolve(false)
 		clearTimeout(this.timer)
-		const loading = this.ensureWindow(screen.getPrimaryDisplay())
+		const loading = this.ensureWindow(display)
 		const expectedWindow = this.window
 		return new Promise<boolean>((resolve) => {
 			let settled = false
@@ -77,14 +85,10 @@ export class ControlPointer {
 
 	/** Preview a virtual move and resolve only after this renderer paints its arrival. */
 	preview(point: { x: number; y: number; kind: 'move' }): Promise<boolean> {
-		this.cancelPreview()
-		if (process.platform !== 'darwin' || !Number.isFinite(point.x) || !Number.isFinite(point.y))
-			return Promise.resolve(false)
-		const display = this.displayFor(point)
+		const display = this.beginPoint(point)
 		if (!display) return Promise.resolve(false)
+		this.keepLivePosition = false
 		this.pending = []
-		clearTimeout(this.timer)
-		if (this.window && this.displayId !== display.id) this.clear()
 		const windowPromise = this.ensureWindow(display)
 		const nonce = randomUUID()
 		return new Promise<boolean>((resolve) => {
@@ -111,35 +115,51 @@ export class ControlPointer {
 		})
 	}
 
-	show(point: Point): void {
-		this.cancelPreview()
-		if (process.platform !== 'darwin' || !Number.isFinite(point.x) || !Number.isFinite(point.y))
-			return
-		if (!['move', 'click', 'drag', 'scroll', 'control'].includes(point.kind)) return
-		const display = this.displayFor(point)
+	show(point: Point, live = false): void {
+		const display = this.beginPoint(point)
 		if (!display) return
-		if (this.window && this.displayId !== display.id) this.clear()
-		clearTimeout(this.timer)
+		this.keepLivePosition = live && (point.kind === 'click' || point.kind === 'control')
 		if (point.kind === 'move' && this.pending.at(-1)?.kind === 'move') this.pending.pop()
 		this.pending.push(point)
-		void this.ensureWindow(display).then((ready) => {
-			if (!ready) return
+		const deliver = () => {
 			try {
 				this.paint()
 			} catch {
 				this.clear()
 			}
+		}
+		// A new preview can follow the previous receipt in the same batch.
+		if (this.ready) {
+			deliver()
+			return
+		}
+		void this.ensureWindow(display).then((ready) => {
+			if (ready) deliver()
 		})
-		if (!this.ready) this.expire(LOAD_TIMEOUT_MS)
+		this.expire(LOAD_TIMEOUT_MS)
 	}
 
-	private displayFor(point: { x: number; y: number }) {
-		return screen
-			.getAllDisplays()
-			.find(
-				({ bounds: b }) =>
-					point.x >= b.x && point.x < b.x + b.width && point.y >= b.y && point.y < b.y + b.height,
-			)
+	private beginPoint(point: Point) {
+		const display =
+			process.platform === 'darwin' &&
+			Number.isFinite(point.x) &&
+			Number.isFinite(point.y) &&
+			['move', 'click', 'drag', 'scroll', 'control'].includes(point.kind) &&
+			screen
+				.getAllDisplays()
+				.find(
+					({ bounds: b }) =>
+						point.x >= b.x && point.x < b.x + b.width && point.y >= b.y && point.y < b.y + b.height,
+				)
+		if (!display) {
+			// A pending preview owns the only timeout on its window.
+			if (this.previewResult) this.clear()
+			return
+		}
+		this.cancelPreview()
+		clearTimeout(this.timer)
+		if (this.window && (this.window.isDestroyed() || this.displayId !== display.id)) this.clear()
+		return display
 	}
 
 	private ensureWindow(display: ReturnType<typeof screen.getPrimaryDisplay>): Promise<boolean> {
@@ -149,6 +169,9 @@ export class ControlPointer {
 		try {
 			const window = new BrowserWindow({
 				...display.bounds,
+				// Cover the Dock as well as the work area, without activating Namzu.
+				type: 'panel',
+				enableLargerThanScreen: true,
 				show: false,
 				frame: false,
 				transparent: true,
@@ -183,15 +206,22 @@ export class ControlPointer {
 			window.webContents.ipc.on(
 				'control-pointer-preview-painted',
 				(event, nonce: unknown, painted: unknown) => {
-					if (event.sender !== window.webContents || typeof nonce !== 'string') return
+					if (
+						this.window !== window ||
+						event.sender !== window.webContents ||
+						typeof nonce !== 'string'
+					)
+						return
 					if (this.previewResult?.nonce !== nonce) return
-					this.finishPreview(nonce, painted === true)
-					if (painted !== true) this.clear()
+					if (painted !== true || window.isDestroyed() || !window.isVisible()) return this.clear()
+					this.finishPreview(nonce, true)
 				},
 			)
-			window.once('closed', () => {
+			const dismiss = () => {
 				if (this.window === window) this.clear()
-			})
+			}
+			window.once('closed', dismiss)
+			window.webContents.once('render-process-gone', dismiss)
 			screen.on('display-removed', this.onDisplayChange)
 			screen.on('display-metrics-changed', this.onDisplayChange)
 			const loading = window
@@ -233,7 +263,13 @@ export class ControlPointer {
 
 	private expire(ms: number): void {
 		clearTimeout(this.timer)
-		this.timer = setTimeout(() => this.clear(), ms)
+		this.timer = setTimeout(() => {
+			// Keep one hidden renderer at the last delivered live location.
+			// Stop, pause, display changes and ending the share still release it.
+			if (this.keepLivePosition && this.ready && this.window && !this.window.isDestroyed())
+				this.window.hide()
+			else this.clear()
+		}, ms)
 		this.timer.unref?.()
 	}
 
@@ -254,10 +290,19 @@ export class ControlPointer {
 		// Cold renderer startup must not use up the visible interval.
 		this.expire(VISIBLE_MS)
 	}
-	private onDisplayChange = (_event: unknown, display: { id: number }): void => {
-		if (display.id === this.displayId) this.clear()
+	private onDisplayChange = (
+		_event: unknown,
+		display: { id: number },
+		metrics?: string[],
+	): void => {
+		// The Dock can change workArea as an app opens. The pointer uses display bounds.
+		if (display.id === this.displayId && (!metrics || metrics.some((m) => m !== 'workArea')))
+			this.clear()
 	}
-	clear(): void {
+	clear(next?: 'live'): void {
+		if (next === 'live' && this.keepLivePosition && this.ready && !this.window?.isDestroyed())
+			return
+		this.keepLivePosition = false
 		clearTimeout(this.timer)
 		this.pending = []
 		const window = this.window

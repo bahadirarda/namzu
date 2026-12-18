@@ -25,9 +25,11 @@ import type { ForegroundLadder } from '../foreground/ladder.js'
 import { holdForPerson } from '../foreground/quiet.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
 import {
+	type LiveDraftTarget,
 	type LiveVisualTarget,
 	MacAxSurface,
 	type MacPointer,
+	type MacPointerPreview,
 	type PickFileResult,
 	reportPointer,
 } from './darwin-ax.js'
@@ -206,7 +208,9 @@ async function probe(): Promise<ProbeResult> {
 export interface DarwinAdapterOptions {
 	readonly verifyPointerOwner?: boolean
 	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
+	readonly liveDraftTarget?: () => LiveDraftTarget | undefined
 	readonly onPointer?: (point: MacPointer) => void
+	readonly previewPointer?: MacPointerPreview
 	/** The accessibility helper; absent, windows, the tree and scroll are not offered. */
 	readonly ax?: MacA11yHandle
 	/** The ladder that watches the person: a window action or a control press waits while they work in that window. */
@@ -330,9 +334,14 @@ export class DarwinAdapter implements Adapter {
 				surface = new MacAxSurface({
 					host: options.ax.host,
 					...(options.verifyPointerOwner
-						? { verifyPointerOwner: true, liveVisualTarget: options.liveVisualTarget }
+						? {
+								verifyPointerOwner: true,
+								liveVisualTarget: options.liveVisualTarget,
+								liveDraftTarget: options.liveDraftTarget,
+							}
 						: {}),
 					onPointer: options.onPointer,
+					previewPointer: options.previewPointer,
 					scale: adapterScale ?? (async () => (await readMainDisplay()).scaleFactor),
 					keyEvent: keyEventOf,
 					...(options.foreground

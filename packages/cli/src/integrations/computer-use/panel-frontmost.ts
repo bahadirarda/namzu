@@ -20,14 +20,30 @@ export async function activeDesktop(signal: AbortSignal): Promise<boolean> {
 	return status?.stdout.trim() === 'true' && !signal.aborted
 }
 
-/** Ask LaunchServices for just the active bundle. No titles, AX tree, screen or Apple Events. */
-async function activeBundle(signal: AbortSignal) {
-	const options = { signal, timeout: 400, maxBuffer: 8192, encoding: 'utf8' as const }
-	const { stdout } = await run('/usr/bin/lsappinfo', ['front'], options)
-	const asn = stdout.trim()
-	if (!/^ASN:0x[\da-f]+-0x[\da-f]+:$/iu.test(asn)) return
-	const info = await run('/usr/bin/lsappinfo', ['info', '-only', 'bundlepath', asn], options)
-	return /^"LSBundlePath"="([^"\r\n]+)"$/u.exec(info.stdout.trim())?.[1]
+// Read the path from the frontmost application in one observation. There is no
+// user input to the script and no need for window titles, AX or screen capture.
+const frontmostQuery = [
+	'ObjC.import("AppKit")',
+	'const app = $.NSWorkspace.sharedWorkspace.frontmostApplication',
+	'JSON.stringify(ObjC.unwrap(app.bundleURL.path) || null)',
+].join(';')
+
+async function activeBundle(signal: AbortSignal): Promise<string | undefined> {
+	try {
+		const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', frontmostQuery], {
+			signal,
+			timeout: 600,
+			maxBuffer: 8192,
+		})
+		const path: unknown = JSON.parse(stdout)
+		return typeof path === 'string' ? path : undefined
+	} catch (error) {
+		// A slow query or a gap between active applications can leave this
+		// sample empty. A missing or inaccessible executable won't recover.
+		const code = (error as NodeJS.ErrnoException).code
+		if (code === 'ENOENT' || code === 'EACCES') throw error
+		return
+	}
 }
 
 export async function verifyFrontmost(
@@ -35,12 +51,18 @@ export async function verifyFrontmost(
 	signal: AbortSignal,
 	read = activeBundle,
 ): Promise<boolean> {
-	for (const wait of [0, 40, 80, 160, 240, 320]) {
+	// Sample immediately for a running app and allow a cold launch to settle.
+	// Use offsets from the press so slow reads don't pile up or extend the wait.
+	const start = performance.now()
+	for (const offset of [0, 40, 120, 280, 520, 840, 1400, 2000, 2800, 3600, 4400]) {
 		signal.throwIfAborted()
-		if (wait) await delay(wait, undefined, { signal })
+		if (offset) {
+			const wait = start + offset - performance.now()
+			if (wait < 0) continue
+			if (wait > 0) await delay(wait, undefined, { signal })
+		}
 		const current = await read(signal)
 		signal.throwIfAborted()
-		// LaunchServices can briefly have no active bundle during activation.
 		if (current === bundle) return true
 	}
 	return false

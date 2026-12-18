@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type {
 	ActionDelivery,
 	FocusWindowResult,
@@ -72,6 +73,7 @@ interface CaptureFrame {
 	readonly desktopScale: number
 	readonly pointPressRevision?: number
 	readonly pointPressToken?: string
+	readonly modifiersClear: boolean
 }
 
 /** Global screen points sent to macOS. Window clicks need not move the person's cursor. */
@@ -80,6 +82,11 @@ export interface MacPointer {
 	readonly x: number
 	readonly y: number
 }
+
+export type MacPointerPreview = (
+	point: { x: number; y: number },
+	foregroundTyping?: boolean,
+) => Promise<boolean>
 
 /** A move previews a target. Press feedback is reserved for actual delivery. */
 export function reportPointer(
@@ -110,12 +117,26 @@ export interface LiveVisualTarget {
 	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown') => void
 }
 
+/** A single panel request. Coordinates are global backing pixels, like window bounds. */
+export interface LiveDraftTarget {
+	readonly windowId: string
+	readonly pid: number
+	readonly x: number
+	readonly y: number
+	readonly expiresAt: number
+	readonly app: string
+	readonly text: string
+	readonly onPosted?: (verified: boolean) => void
+}
+
 export interface MacAxSurfaceOptions {
 	readonly host: MacA11yHost
 	/** Panel window pointer actions must verify the visible point's process before delivery. */
 	readonly verifyPointerOwner?: boolean
 	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
+	readonly liveDraftTarget?: () => LiveDraftTarget | undefined
 	readonly onPointer?: (point: MacPointer) => void
+	readonly previewPointer?: MacPointerPreview
 	/** Captured pixels per point of the main display; the adapter binds its own after construction. */
 	readonly scale: () => Promise<number>
 	/** A key combination as a virtual key code and modifier names; throws on one it cannot press. */
@@ -173,10 +194,7 @@ function sameForegroundWindow(expected: WindowInfo, current: WindowInfo): boolea
 	)
 }
 
-function focusedFieldPoint(
-	frame: CaptureFrame,
-	tree: MacTree,
-): { x: number; y: number } | undefined {
+function focusedField(frame: CaptureFrame, tree: MacTree): MacNode | undefined {
 	const { window, desktopScale } = frame
 	if (
 		tree.truncated ||
@@ -195,7 +213,116 @@ function focusedFieldPoint(
 	const x = b.x + b.width / 2
 	const y = b.y + b.height / 2
 	if (!(b.width > 0 && b.height > 0 && contains(window.bounds, x, y))) return
-	return { x: x / desktopScale, y: y / desktopScale }
+	return field
+}
+
+function fieldCenter(frame: CaptureFrame, { bounds: b }: MacNode) {
+	return {
+		x: (b.x + b.width / 2) / frame.desktopScale,
+		y: (b.y + b.height / 2) / frame.desktopScale,
+	}
+}
+
+function typingRefusal(): WindowInputResult {
+	return {
+		delivery: 'not_delivered',
+		retrySafety: 'safe',
+		detail:
+			'The focused text field or request changed or could not be verified. Nothing was typed.',
+	}
+}
+
+function validDraft(frame: CaptureFrame, draft: LiveDraftTarget, text: string) {
+	const { window } = frame
+	const remaining = draft.expiresAt - Date.now()
+	if (
+		!Number.isSafeInteger(draft.expiresAt) ||
+		remaining <= 0 ||
+		remaining > 5000 ||
+		draft.windowId !== window.id ||
+		!draft.app ||
+		draft.app !== window.app ||
+		!Number.isSafeInteger(draft.pid) ||
+		draft.pid <= 0 ||
+		draft.pid !== window.pid ||
+		!Number.isFinite(draft.x) ||
+		!Number.isFinite(draft.y) ||
+		!contains(window.bounds, draft.x, draft.y) ||
+		typeof text !== 'string' ||
+		!text.trim() ||
+		text !== draft.text ||
+		text.length > 240 ||
+		/[\p{C}\p{Default_Ignorable_Code_Point}]|[^\S ]/u.test(text)
+	)
+		return false
+	// The existing helper posts chunks of 16 UTF-16 units. Never split a surrogate pair.
+	for (let i = 15; i < text.length; i += 16) {
+		if (text.charCodeAt(i) >= 0xd800 && text.charCodeAt(i) <= 0xdbff) return false
+	}
+	return true
+}
+
+/** An AX focus flag alone can also identify a read-only terminal or custom canvas. */
+function editableAt(tree: MacTree, field: MacNode, draft: LiveDraftTarget): boolean {
+	const { runtimeId, processStart, role } = field.fingerprint
+	if (
+		!runtimeId ||
+		!Number.isFinite(processStart) ||
+		processStart <= 0 ||
+		role !== field.role ||
+		!['AXTextArea', 'AXTextField', 'AXSearchField'].includes(role) ||
+		!field.actions.includes('value') ||
+		field.value === undefined ||
+		field.value.length >= 2000 ||
+		tree.selectedText ||
+		field.selected ||
+		!contains(field.bounds, draft.x, draft.y) ||
+		tree.nodes.some(
+			(other) =>
+				other !== field &&
+				(other.fingerprint.runtimeId === runtimeId ||
+					(!other.offscreen &&
+						contains(other.bounds, draft.x, draft.y) &&
+						(TEXT_INPUT_ROLES.has(other.role) || other.actions.includes('invoke')))),
+		)
+	)
+		return false
+	let node: MacNode | undefined = field
+	while (node) {
+		if (
+			tree.nodes[node.index] !== node ||
+			!node.enabled ||
+			secureField(node) ||
+			/password|passcode|passwort|parola|şifre|sifre/iu.test(
+				[node.role, node.name, node.className].join(' '),
+			)
+		)
+			return false
+		if (node.parent === -1) return node.index === 0
+		if (node.parent >= node.index) return false
+		node = tree.nodes[node.parent]
+	}
+	return false
+}
+
+function sameInput(a: MacNode, b: MacNode) {
+	return (
+		isDeepStrictEqual(a.fingerprint, b.fingerprint) &&
+		a.name === b.name &&
+		a.role === b.role &&
+		a.className === b.className &&
+		isDeepStrictEqual(a.bounds, b.bounds)
+	)
+}
+
+/** Only an exact insertion counts. Finding the requested text somewhere isn't sufficient. */
+function inserted(before: string | undefined, after: string | undefined, text: string) {
+	if (before === undefined || after === undefined || after.length !== before.length + text.length)
+		return false
+	for (let i = after.indexOf(text); i >= 0; i = after.indexOf(text, i + 1)) {
+		if (after.slice(0, i) + after.slice(i + text.length) === before) return true
+	}
+	return false
 }
 
 /** Older helpers return a depth-first tree. Overlapping candidates are safe
@@ -274,6 +401,8 @@ function refFor(windowId: string, node: MacNode): string {
 export class MacAxSurface {
 	private readonly refs = new Map<string, RefEntry>()
 	private readonly frames = new Map<string, CaptureFrame>()
+	private readonly consumedDrafts = new WeakSet<LiveDraftTarget | CaptureFrame>()
+	private checkingInput = false
 	/** One-use geometry from the keyboard safety check. Never retain field text or use this to target input. */
 	private fieldHint?: { captureId: string; x: number; y: number; expires: number }
 	/** The application of each window seen, for the words said when a press waits for the person. */
@@ -302,6 +431,24 @@ export class MacAxSurface {
 
 	private get host(): MacA11yHost {
 		return this.options.host
+	}
+
+	private async previewPoint(
+		{ x, y }: { x: number; y: number },
+		foregroundTyping = false,
+	): Promise<boolean> {
+		const signal = currentCallSignal()
+		if (signal?.aborted || !Number.isFinite(x) || !Number.isFinite(y)) return false
+		const preview = this.options.previewPointer
+		if (!preview) {
+			reportPointer(this.options.onPointer, 'move', { x, y })
+			return !signal?.aborted
+		}
+		try {
+			return (await preview({ x, y }, foregroundTyping)) === true && !signal?.aborted
+		} catch {
+			return false
+		}
 	}
 
 	async listWindows(): Promise<readonly WindowInfo[]> {
@@ -385,6 +532,7 @@ export class MacAxSurface {
 			desktopScale,
 			pointPressRevision: shot.pointPressRevision,
 			pointPressToken: shot.pointPressToken,
+			modifiersClear: shot.modifiers?.length === 0,
 			width: size.width,
 			height: size.height,
 		})
@@ -414,6 +562,27 @@ export class MacAxSurface {
 		const ratioX = frame.width > 0 ? b.width / frame.width : 1
 		const ratioY = frame.height > 0 ? b.height / frame.height : 1
 		return { x: (b.x + x * ratioX) / scale, y: (b.y + y * ratioY) / scale }
+	}
+
+	/** Consume the frame before yielding to the overlay. A new capture or a
+	 * different window under the cursor invalidates a pending preview. */
+	private async previewPress(
+		frame: CaptureFrame,
+		point: { x: number; y: number },
+	): Promise<boolean> {
+		const { window, desktopScale } = frame
+		if (this.frames.get(window.id) !== frame) return false
+		this.frames.delete(window.id)
+		const capture = this.captureCounter
+		if (!(await this.previewPoint(point))) return false
+		if (!this.options.previewPointer) return true
+		return (
+			(await this.stillCoversPoint(frame, point.x * desktopScale, point.y * desktopScale).catch(
+				() => false,
+			)) &&
+			capture === this.captureCounter &&
+			!currentCallSignal()?.aborted
+		)
 	}
 
 	/**
@@ -504,8 +673,19 @@ export class MacAxSurface {
 				return refuse(changed)
 			const point = { x: visual.x / scale, y: visual.y / scale }
 			signal?.throwIfAborted()
-			this.frames.delete(target.id)
-			reportPointer(this.options.onPointer, 'move', point)
+			const proposal = { ...visual }
+			if (!(await this.previewPress(frame, point))) return refuse(changed)
+			if (this.options.previewPointer) {
+				try {
+					if (
+						proposal.expiresAt <= Date.now() ||
+						!isDeepStrictEqual(this.options.liveVisualTarget?.(), proposal)
+					)
+						return refuse(changed)
+				} catch {
+					return refuse(changed)
+				}
+			}
 			let observation: 'changed' | 'unchanged' | 'unknown'
 			try {
 				observation = await this.host.pressVisualPoint(
@@ -519,8 +699,8 @@ export class MacAxSurface {
 						revision,
 						token: frame.pointPressToken,
 						...point,
-						label: visual.label,
-						expiresAt: visual.expiresAt,
+						label: proposal.label,
+						expiresAt: proposal.expiresAt,
 					},
 					signal,
 				)
@@ -545,7 +725,7 @@ export class MacAxSurface {
 			}
 			signal?.throwIfAborted()
 			try {
-				visual.onPosted?.(observation)
+				proposal.onPosted?.(observation)
 			} catch {
 				/* Observation reporting cannot change delivery. */
 			}
@@ -558,10 +738,7 @@ export class MacAxSurface {
 				return refuse(changed)
 			const point = { x: px / scale, y: py / scale }
 			signal?.throwIfAborted()
-			// A dispatch, even an interrupted one, consumes this frame. A second
-			// click requires a new observation instead of an alternate delivery.
-			this.frames.delete(target.id)
-			reportPointer(this.options.onPointer, 'move', point)
+			if (!(await this.previewPress(frame, point))) return refuse(changed)
 			try {
 				await this.host.pressAtPoint(
 					{
@@ -684,6 +861,120 @@ export class MacAxSurface {
 		return undefined
 	}
 
+	/** A preview yields to the panel. Require a second observation of the same
+	 * field, and check the live request again at the socket write. No activation,
+	 * alternate delivery or retry is allowed on this path. */
+	private async typeAtField(
+		frame: CaptureFrame,
+		text: string,
+		target?: LiveDraftTarget,
+	): Promise<WindowInputResult> {
+		const { window, pointPressRevision: revision, desktopScale } = frame
+		const signal = currentCallSignal()
+		const draft = target && { ...target }
+		if (
+			!window.focused ||
+			window.minimized ||
+			!frame.modifiersClear ||
+			revision === undefined ||
+			(draft && !validDraft(frame, draft, text))
+		)
+			return typingRefusal()
+		const deadline = draft
+			? performance.now() + (draft.expiresAt - Date.now())
+			: Number.POSITIVE_INFINITY
+		const current = () =>
+			!signal?.aborted &&
+			this.frames.get(window.id) === frame &&
+			this.options.liveDraftTarget?.() === target &&
+			(!draft ||
+				(isDeepStrictEqual(draft, target) &&
+					Date.now() < draft.expiresAt &&
+					performance.now() < deadline))
+		const readField = async (): Promise<MacNode | undefined> => {
+			if (!current()) return
+			const tree = await this.host.readTree(
+				{
+					windowId: window.id,
+					maxNodes: READ_MAX_NODES,
+					maxDepth: READ_MAX_DEPTH,
+					allowChromium: true,
+					timeoutMs: READ_TIMEOUT_MS,
+				},
+				signal,
+			)
+			const field = focusedField(frame, tree)
+			if (!field || (draft && !editableAt(tree, field, draft))) return
+			const b = field.bounds
+			const x = draft?.x ?? b.x + b.width / 2
+			const y = draft?.y ?? b.y + b.height / 2
+			if (
+				!(await this.stillCoversPoint(frame, x, y)) ||
+				!(await this.host.focus(window.id, signal, true)).ok
+			)
+				return
+			const presence = await this.host.presence(signal)
+			if (
+				presence.inputRevision !== revision ||
+				presence.front?.pid !== window.pid ||
+				String(presence.front?.windowId) !== window.id ||
+				!current()
+			)
+				return
+			return field
+		}
+		let posted = false
+		let verified = false
+		try {
+			const held = await this.options.quiet?.(window.id, window.app)
+			if (held) return { delivery: 'not_delivered', retrySafety: 'safe', detail: held }
+			this.marks.set(window.id, await this.host.seq(window.id, signal).catch(() => 0))
+			const before = await readField()
+			if (!before) return typingRefusal()
+			const point = draft
+				? { x: draft.x / desktopScale, y: draft.y / desktopScale }
+				: fieldCenter(frame, before)
+			if (!(await this.previewPoint(point, true))) return typingRefusal()
+			const refreshed = await readField()
+			if (!refreshed || !sameInput(before, refreshed) || before.value !== refreshed.value)
+				return typingRefusal()
+			await this.host.typeText({ windowId: window.id, text }, signal, () => {
+				if (!current() || posted) return false
+				posted = true
+				return true
+			})
+			if (draft) {
+				// Most fields publish the new value immediately. Re-read only an
+				// unchanged field. A different edit or a lost target ends verification.
+				const wait =
+					this.options.wait ??
+					((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+				for (const delay of [0, 32, 64, 100]) {
+					if (delay) await wait(delay)
+					const after = await readField()
+					if (!after || !sameInput(before, after)) break
+					if (after.value === before.value) continue
+					verified = inserted(before.value, after.value, text)
+					break
+				}
+			}
+		} catch (error) {
+			if (signal?.aborted) throw error
+			if (!posted) return typingRefusal()
+			// A lost socket reply can still mean the text was inserted.
+		}
+		signal?.throwIfAborted()
+		try {
+			draft?.onPosted?.(verified)
+		} catch {
+			// The UI cannot change the outcome.
+		}
+		return {
+			delivery: verified ? 'delivered_verified' : 'delivered_unverified',
+			retrySafety: 'unsafe',
+		}
+	}
+
 	async executeWindow(
 		captureId: string,
 		action: WindowInputAction,
@@ -693,6 +984,40 @@ export class MacAxSurface {
 		const frame = [...this.frames.values()].find((f) => f.captureId === captureId)
 		if (!frame || this.frames.get(frame.window.id)?.captureId !== captureId)
 			throw new Error('that capture is out of date; capture the window again before acting on it')
+		if (
+			this.options.verifyPointerOwner &&
+			(this.options.liveDraftTarget || this.options.previewPointer)
+		) {
+			// Claim before the first await. A preview or a callback may re-enter this
+			// surface or revoke the turn; neither may downgrade a draft to plain input.
+			if (this.checkingInput || this.consumedDrafts.has(frame)) return typingRefusal()
+			this.checkingInput = true
+			try {
+				let target: LiveDraftTarget | undefined
+				try {
+					target = this.options.liveDraftTarget?.()
+				} catch {
+					this.consumedDrafts.add(frame)
+					return typingRefusal()
+				}
+				if (target !== undefined) {
+					this.consumedDrafts.add(frame)
+					if (!target || typeof target !== 'object' || this.consumedDrafts.has(target))
+						return typingRefusal()
+					this.consumedDrafts.add(target)
+					if (action.type !== 'type_text' || action.delivery_mode !== 'foreground')
+						return typingRefusal()
+				}
+				if (
+					(target || this.options.previewPointer) &&
+					action.type === 'type_text' &&
+					action.delivery_mode === 'foreground'
+				)
+					return await this.typeAtField(frame, action.text, target)
+			} finally {
+				this.checkingInput = false
+			}
+		}
 		const current = await this.windowById(frame.window.id)
 		const a = frame.window.bounds
 		const b = current.bounds
@@ -774,6 +1099,16 @@ export class MacAxSurface {
 					}
 				}
 				const at = await this.pointOf(frame, action.at.x, action.at.y)
+				if (
+					this.options.verifyPointerOwner &&
+					this.options.previewPointer &&
+					(!sameForegroundWindow(frame.window, current) || !(await this.previewPress(frame, at)))
+				)
+					return {
+						delivery: 'not_delivered',
+						retrySafety: 'safe',
+						detail: 'The foreground click target could not be confirmed.',
+					}
 				const refused = await this.clickWindow({
 					windowId,
 					...at,
@@ -952,9 +1287,13 @@ export class MacAxSurface {
 			!currentCallSignal()?.aborted &&
 			sameForegroundWindow(frame.window, window)
 		) {
-			const point = focusedFieldPoint(frame, tree)
-			if (point)
-				this.fieldHint = { captureId: frame.captureId, ...point, expires: started + FIELD_HINT_MS }
+			const field = focusedField(frame, tree)
+			if (field)
+				this.fieldHint = {
+					captureId: frame.captureId,
+					...fieldCenter(frame, field),
+					expires: started + FIELD_HINT_MS,
+				}
 		}
 		// The helper reports selection separately from the tree. If the field's
 		// focus flag was absent, don't expose a selection from a possible secret.
@@ -1055,6 +1394,38 @@ export class MacAxSurface {
 		return this.actOnControl(ref, action, value, false)
 	}
 
+	private async controlStillCurrent(
+		win: WindowInfo,
+		node: MacNode,
+		visibleOnly: boolean,
+	): Promise<boolean> {
+		const signal = currentCallSignal()
+		if (!isDeepStrictEqual(await this.windowById(win.id), win)) return false
+		// invoke_visible rechecks the exact point in the helper. Ordinary AX
+		// actions follow their fingerprint even if the control has moved.
+		if (visibleOnly) return true
+		const tree = await this.host.readTree(
+			{ windowId: win.id, root: node.fingerprint, maxNodes: 1, maxDepth: 1, allowChromium: true },
+			signal,
+		)
+		const [current] = tree.nodes
+		return (
+			tree.app === win.app &&
+			tree.pid === win.pid &&
+			tree.title === win.title &&
+			!!current?.enabled &&
+			!current.offscreen &&
+			current.role === node.role &&
+			!!node.fingerprint.runtimeId &&
+			current.fingerprint.runtimeId === node.fingerprint.runtimeId &&
+			current.fingerprint.nameHash === node.fingerprint.nameHash &&
+			current.fingerprint.automationId === node.fingerprint.automationId &&
+			current.fingerprint.processStart === node.fingerprint.processStart &&
+			isDeepStrictEqual(current.bounds, node.bounds) &&
+			(await this.host.focus(win.id, signal, true)).ok
+		)
+	}
+
 	private async actOnControl(
 		ref: string,
 		action: UiElementAction,
@@ -1145,7 +1516,8 @@ export class MacAxSurface {
 				const rect = entry.node.bounds
 				const x = rect.x + rect.width / 2
 				const y = rect.y + rect.height / 2
-				const scale = onPointer || visibleOnly ? await this.scaleOf() : 1
+				const preview = this.options.previewPointer
+				const scale = onPointer || preview || visibleOnly ? await this.scaleOf() : 1
 				if (visibleOnly) {
 					if (
 						win.minimized ||
@@ -1171,15 +1543,25 @@ export class MacAxSurface {
 						'STALE_REF',
 						'The target changed or is covered. Check the foreground window again.',
 					)
-				if (
-					onPointer &&
+				const canPreview =
 					entry.node.enabled &&
 					!entry.node.offscreen &&
 					rect.width > 0 &&
 					rect.height > 0 &&
 					contains(win.bounds, x, y) &&
-					scale > 0
-				)
+					scale > 0 &&
+					Number.isFinite(scale)
+				if (preview) {
+					if (
+						!canPreview ||
+						!(await this.previewPoint({ x: x / scale, y: y / scale })) ||
+						!(await this.controlStillCurrent(win, entry.node, visibleOnly).catch(() => false)) ||
+						(livePoint &&
+							!(await this.stillCoversPoint(livePoint.frame, livePoint.px, livePoint.py))) ||
+						this.refs.get(ref) !== entry
+					)
+						return failure('STALE_REF', 'The previewed control could not be confirmed.')
+				} else if (onPointer && canPreview)
 					reportPointer(onPointer, 'move', { x: x / scale, y: y / scale })
 			}
 			signal?.throwIfAborted()

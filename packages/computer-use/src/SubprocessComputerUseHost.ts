@@ -26,7 +26,12 @@ import {
 	createWindowsA11yHost,
 } from './a11y/index.js'
 import { a11yDisabledByEnv } from './a11y/windows.js'
-import type { LiveVisualTarget, MacPointer } from './adapters/darwin-ax.js'
+import type {
+	LiveDraftTarget,
+	LiveVisualTarget,
+	MacPointer,
+	MacPointerPreview,
+} from './adapters/darwin-ax.js'
 import { raiseX11Window } from './adapters/linux-atspi/raise.js'
 import { AtspiSurface, atspiAvailable } from './adapters/linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './adapters/types.js'
@@ -118,6 +123,8 @@ export interface SubprocessComputerUseHostOptions {
 	/** macOS only. Check the visible process at each foreground window pointer target. */
 	readonly verifyForegroundPointer?: boolean
 	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
+	/** One foreground insertion, bound to the same live request until the write. */
+	readonly liveDraftTarget?: () => LiveDraftTarget | undefined
 	/** macOS only. Stop the current turn when the person physically takes over. */
 	readonly onIntervention?: () => void
 	/**
@@ -168,6 +175,11 @@ export interface SubprocessComputerUseHostOptions {
 	readonly onPointer?: (point: MacPointer) => void
 	/** macOS only. Confirm that the virtual cursor reached an application icon before pressing it. */
 	readonly previewApplicationIcon?: (
+		point: { x: number; y: number },
+		signal: AbortSignal,
+	) => Promise<boolean>
+	/** macOS foreground panel. Acknowledge the virtual cursor at a window target in global points. */
+	readonly previewWindowTarget?: (
 		point: { x: number; y: number },
 		signal: AbortSignal,
 	) => Promise<boolean>
@@ -494,6 +506,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			this.a11y,
 			this.macHelper,
 			atspi,
+			this.options.previewWindowTarget ? this.previewWindowTarget.bind(this) : undefined,
 		)
 		// Loading an adapter proves its tools exist on PATH, not that a desktop
 		// answers. A WSL process finds PowerShell and still may have no
@@ -1188,6 +1201,26 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (currentCallSignal()?.aborted) throw new CallAbortedError('computer use', false)
 	}
 
+	private async previewWindowTarget(
+		point: { x: number; y: number },
+		foregroundTyping = false,
+	): Promise<boolean> {
+		const preview = this.options.previewWindowTarget
+		if (!preview || !screenSignalEnabled(this.options)) return true
+		const turn = this.activeTurn
+		const signal = currentCallSignal() ?? new AbortController().signal
+		if (!turn || signal.aborted || this.ladder?.stopped) return false
+		const painted = await abortable('window target preview', preview(point, signal))
+		if (painted !== true || (await this.locked())) return false
+		await this.checkDispatch()
+		return (
+			this.activeTurn === turn &&
+			!this.ladder?.stopped &&
+			!signal.aborted &&
+			(!foregroundTyping || !this.neverTakeInput())
+		)
+	}
+
 	/** The person said to go on: a pause for their own use of the computer ends. True when there was one. */
 	resume(): boolean {
 		return this.ladder?.resume() ?? false
@@ -1391,14 +1424,20 @@ async function loadAdapter(
 	a11y: AccessibilityBackend | undefined,
 	macHelper: MacA11yHandle | undefined,
 	atspi: AtspiSurface | undefined,
+	previewPointer: MacPointerPreview | undefined,
 ): Promise<Adapter> {
 	switch (displayServer) {
 		case 'darwin': {
 			const { DarwinAdapter } = await import('./adapters/darwin.js')
 			return DarwinAdapter.create({
 				...(macHelper ? { ax: macHelper } : {}),
+				...(options.verifyForegroundPointer && previewPointer ? { previewPointer } : {}),
 				...(options.verifyForegroundPointer
-					? { verifyPointerOwner: true, liveVisualTarget: options.liveVisualTarget }
+					? {
+							verifyPointerOwner: true,
+							liveVisualTarget: options.liveVisualTarget,
+							liveDraftTarget: options.liveDraftTarget,
+						}
 					: {}),
 				...(ladder ? { foreground: ladder } : {}),
 				...(options.onPointer

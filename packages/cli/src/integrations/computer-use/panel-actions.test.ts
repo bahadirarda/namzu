@@ -7,6 +7,7 @@ import {
 	liveControlLabel,
 	liveSelectionPrompt,
 } from './panel-actions.js'
+import { draftPrompt } from './panel-draft.js'
 
 vi.mock('node:timers/promises', { spy: true })
 
@@ -114,6 +115,74 @@ function driver(text = request, options?: Parameters<typeof createPanelActions>[
 	}
 	return { evidence, next, windows, tree, frame }
 }
+
+describe('live focused fields', () => {
+	const front = {
+		id: 'w1',
+		title: 'Untitled',
+		pid: 990,
+		focused: true,
+		app: 'TextEdit',
+		bounds: { x: -300, y: 50, width: 300, height: 400 },
+	}
+	const field = { app: front.app, text: '  Hello "world" ' }
+	function start(app = front.app, text = field.text) {
+		const livePoint = { draft: { app, text }, x: -150, y: 260, expiresAt: Date.now() + 4000 }
+		const d = driver(draftPrompt, { visiblePress: true, liveTargets: true, livePoint })
+		expect(d.evidence.livePointExpiresAt).toBe(livePoint.expiresAt)
+		return d
+	}
+	it.each([true, false, undefined])(
+		'only reports success after field readback (%s)',
+		async (receipt) => {
+			const d = start()
+			expect(await d.next()).toEqual({ type: 'list_windows' })
+			d.windows([front])
+			expect(await d.next()).toEqual({ type: 'screenshot', window_id: 'w1' })
+			d.frame({ window: front, id: 's1', width: 300, height: 400 })
+			expect(await d.next()).toEqual({
+				type: 'type_text',
+				screenshot_id: 's1',
+				delivery_mode: 'foreground',
+				text: field.text,
+			})
+			expect(d.evidence.draftTarget).toMatchObject({
+				...field,
+				pid: 990,
+				windowId: 'w1',
+				x: -150,
+				y: 260,
+			})
+			if (receipt !== undefined) d.evidence.draftTarget!.onPosted(receipt)
+			expect(await d.next()).toMatch(receipt ? /Draft inserted/ : /couldn’t verify/)
+			expect(d.evidence.draftTarget).toBeUndefined()
+			expect(d.evidence.draftInserted).toBe(receipt || undefined)
+		},
+	)
+	it('never targets the wrong application or a window behind the front window', async () => {
+		for (const app of ['TextEdit', 'Notes']) {
+			const d = start(app)
+			await d.next()
+			d.windows(
+				app === 'Notes' ? [front] : [{ ...front, id: 'w2', pid: 99, focused: false }, front],
+			)
+			expect(await d.next()).toMatch(/Nothing was typed/)
+		}
+	})
+	it('drops a changed title after capture and never sends an Enter key', async () => {
+		const d = start()
+		await d.next()
+		d.windows([front])
+		await d.next()
+		d.frame({ window: { ...front, title: 'Other' }, id: 's2', width: 300, height: 400 })
+		expect(await d.next()).toMatch(/Nothing was typed/)
+		expect(d.evidence.draftTarget).toBeUndefined()
+	})
+	it('never routes a Terminal grant or control text through ordinary typing', async () => {
+		for (const d of [start('Terminal'), start('Notes', 'OK\r'), start('Notes', 'P\u0000Q')])
+			expect(await d.next()).toMatch(/Nothing was typed/)
+	})
+})
 
 describe('foreground label clicks', () => {
 	const browser = { id: '700', title: 'Article', app: 'Brave Browser', focused: true }

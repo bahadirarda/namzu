@@ -12,6 +12,7 @@ export type VoiceIntent =
 /** The live session can steer an existing run. Ordinary dictation cannot. */
 export type LiveIntent =
 	| Exclude<VoiceIntent, { kind: 'task' }>
+	| { kind: 'draft'; app: string; text: string; at: DisplayPoint; capturedAt?: number }
 	| {
 			kind: 'task'
 			task: string
@@ -46,6 +47,26 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'mark') {
 		const mark = parseLiveMark(message)
 		return mark ? { kind: 'mark', mark } : undefined
+	}
+	// Dictation is literal data. Never turn it into a prompt or a key sequence.
+	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'draft') {
+		const { text, app, at } = message as Record<string, unknown>
+		if (
+			Object.keys(message).length !== 4 ||
+			typeof app !== 'string' ||
+			app.trim() !== app ||
+			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app) ||
+			typeof text !== 'string' ||
+			text.length > 240 ||
+			!text.trim() ||
+			/[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|[^\P{Zs} ]/u.test(text) ||
+			(app.toLowerCase() === 'terminal' && /^[!\/#@?$>\x60-]/u.test(text.trimStart())) ||
+			typeof at !== 'string' ||
+			!/^\d{1,3},\d{1,3}$/u.test(at)
+		)
+			return
+		const [x, y] = at.split(',').map(Number)
+		return { kind: 'draft', app, text, at: { x, y } }
 	}
 	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'sequence') {
 		if (Object.keys(message).length !== 2 || !('steps' in message) || !Array.isArray(message.steps))

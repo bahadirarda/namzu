@@ -20,6 +20,8 @@ export interface DisplayPoint {
 export interface LiveScreenPoint extends DisplayPoint {
 	/** Keep the receipt reference in the panel. It never enters the task prompt or tool input. */
 	readonly clickId?: string
+	/** Local only. The utterance's text is data, never the task prompt. */
+	readonly draft?: { readonly app: string; readonly text: string }
 	readonly following?: readonly DisplayPoint[]
 	readonly screenId: string
 	readonly expiresAt: number

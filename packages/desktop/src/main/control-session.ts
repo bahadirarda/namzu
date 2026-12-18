@@ -36,6 +36,7 @@ export class ControlSession {
 	private hostIdle = false
 	private continuation?: 'reported' | 'activated' | 'cancelled'
 	private selection?: 'pending' | 'pointing' | 'uncertain'
+	private fieldDraft = false
 	private lastTurn?: string
 	private current: ControlBarState = { running: false }
 	private epoch = 0
@@ -125,6 +126,7 @@ export class ControlSession {
 		this.awaitingTurn = true
 		this.hostIdle = false
 		this.selection = point ? 'pending' : undefined
+		this.fieldDraft = !!point?.draft && !point.clickId && !point.following
 		this.paint({ running: true })
 		try {
 			if (!this.session) {
@@ -285,7 +287,7 @@ export class ControlSession {
 			) {
 				this.selection = 'uncertain'
 				this.host.settled?.()
-				this.paint({ running: false, error: uncertainPress })
+				this.paint({ running: false, error: this.unverifiedInput() })
 				this.host.finished?.('unverified')
 				return
 			}
@@ -313,7 +315,7 @@ export class ControlSession {
 				this.host.settled?.()
 				this.paint({
 					running: false,
-					error: this.selection ? uncertainPress : 'The task ended without a result.',
+					error: this.selection ? this.unverifiedInput() : 'The task ended without a result.',
 				})
 				this.finish('unverified')
 				return
@@ -321,6 +323,20 @@ export class ControlSession {
 			this.answers.add(answer)
 			this.host.settled?.(answer)
 			this.paint({ running: false, result: answer })
+			if (this.fieldDraft || event.update.panelDraftInserted !== undefined) {
+				this.finish(
+					this.fieldDraft &&
+						local &&
+						panelReport === 'window' &&
+						event.update.panelDraftInserted === true &&
+						event.update.panelEffect === undefined &&
+						event.update.panelAppFrontmost === undefined &&
+						event.update.panelToggleOff === undefined
+						? 'reported'
+						: 'unverified',
+				)
+				return
+			}
 			// Opening an app is never proof of a click. Only a local foreground
 			// check, bound to the terminal tool receipt, can release a new request.
 			if (
@@ -343,6 +359,12 @@ export class ControlSession {
 					: 'unverified',
 			)
 		}
+	}
+
+	private unverifiedInput() {
+		return this.fieldDraft
+			? 'I couldn’t verify the draft. Check the field before trying again.'
+			: uncertainPress
 	}
 
 	answer(id: unknown, choice: unknown) {

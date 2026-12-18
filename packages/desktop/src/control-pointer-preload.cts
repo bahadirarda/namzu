@@ -3,25 +3,24 @@ import { ipcRenderer } from 'electron'
 let last: { x: number; y: number } | undefined
 let arrival = 0
 let hide: ReturnType<typeof setTimeout> | undefined
-let approach = 0
+let glide: Animation | undefined
 
-const ENTRY_MS = 110
-const ENTRY_OFFSET = 30
+const ENTRY_MS = 180
+const ENTRY_OFFSET = 120
 
 function entryPoint(x: number, y: number, width: number, height: number) {
 	let dx = width / 2 - x
 	let dy = height / 2 - y
 	let length = Math.hypot(dx, dy)
-	const centered = length < 1
+	const centered = length < ENTRY_OFFSET
 	if (centered) {
 		dx = -1
 		dy = -1
 		length = Math.SQRT2
 	}
-	const distance = centered ? ENTRY_OFFSET : Math.min(ENTRY_OFFSET, Math.max(0, length - 1))
 	return {
-		x: Math.max(0, Math.min(width - 1, x + (dx / length) * distance)),
-		y: Math.max(0, Math.min(height - 1, y + (dy / length) * distance)),
+		x: Math.max(0, Math.min(width - 1, x + (dx / length) * ENTRY_OFFSET)),
+		y: Math.max(0, Math.min(height - 1, y + (dy / length) * ENTRY_OFFSET)),
 	}
 }
 
@@ -38,22 +37,26 @@ function showPointer(x: number, y: number, kind: string) {
 	const now = performance.now()
 	const first = !last
 	const delta = last ? Math.hypot(x - last.x, y - last.y) : 0
-	let travel = 0
+	// A live aim can already be moving to the same coordinates when the
+	// verified target arrives. Its receipt must wait for the rest of that glide.
+	let travel = reduced ? 0 : Math.max(0, arrival - now)
 	if (first || delta > 0) {
-		travel = reduced ? 0 : first ? ENTRY_MS : delta < 3 ? 0 : Math.min(180, 55 + delta * 0.17)
+		travel = reduced ? 0 : first ? ENTRY_MS : delta < 3 ? 0 : Math.min(320, 125 + delta * 0.16)
 		const flipX = x > innerWidth - 34 ? -1 : 1
 		const flipY = y > innerHeight - 34 ? -1 : 1
 		arrival = now + travel
 		last = { x, y }
-		pointer.style.setProperty('--travel', `${travel}ms`)
-		const move = ++approach
-		if (first && travel > 0) {
-			const from = entryPoint(x, y, innerWidth, innerHeight)
-			pointer.style.transform = `translate3d(${from.x}px,${from.y}px,0)`
-			requestAnimationFrame(() => {
-				if (move === approach) pointer.style.transform = `translate3d(${x}px,${y}px,0)`
-			})
-		} else pointer.style.transform = `translate3d(${x}px,${y}px,0)`
+		// An explicit start survives a cold renderer coalescing the first two
+		// style updates. Retarget from the actual in-flight position.
+		const from = first ? entryPoint(x, y, innerWidth, innerHeight) : pointer.getBoundingClientRect()
+		glide?.cancel()
+		const end = `translate3d(${x}px,${y}px,0)`
+		pointer.style.transform = end
+		if (travel > 0)
+			glide = pointer.animate(
+				[{ transform: `translate3d(${from.x}px,${from.y}px,0)` }, { transform: end }],
+				{ duration: travel, easing: 'cubic-bezier(.35,.15,.25,1)' },
+			)
 		mark.style.transform = `scale(${flipX},${flipY})`
 		for (const animation of ring.getAnimations()) animation.cancel()
 	}
@@ -82,20 +85,41 @@ function showPointer(x: number, y: number, kind: string) {
 			},
 		)
 	}
+	clearTimeout(hide)
+	hide = setTimeout(() => {
+		latestPreview = undefined
+		pointer.classList.remove('visible')
+		// Only a delivered live click can keep the renderer after it fades.
+		if (kind !== 'click' && kind !== 'control') last = undefined
+	}, 2750)
 	return travel
 }
 
-function acknowledgePreview(nonce: string, x: number, y: number) {
+function acknowledgePreview(nonce: string, x: number, y: number, arrived = false) {
+	if (latestPreview !== nonce) return
 	const pointer = document.getElementById('pointer')
-	if (!pointer || latestPreview !== nonce) return
+	const arrow = document.getElementById('arrow')
+	if (!pointer || !arrow) return ipcRenderer.send('control-pointer-preview-painted', nonce, false)
 	const rect = pointer.getBoundingClientRect()
+	const glyph = arrow.getBoundingClientRect()
 	const opacity = Number.parseFloat(getComputedStyle(pointer).opacity)
 	const painted =
+		document.visibilityState === 'visible' &&
 		pointer.classList.contains('visible') &&
+		glide?.playState !== 'running' &&
 		opacity >= 0.99 &&
+		glyph.width > 0 &&
+		glyph.height > 0 &&
+		glyph.right > 0 &&
+		glyph.bottom > 0 &&
+		glyph.left < innerWidth &&
+		glyph.top < innerHeight &&
 		Math.abs(rect.left - x) <= 1 &&
 		Math.abs(rect.top - y) <= 1
-	ipcRenderer.send('control-pointer-preview-painted', nonce, painted)
+	// The animation clock can start a frame after IPC. Allow a full frame
+	// at the target before replying. Main bounds the entire preview lifetime.
+	if (painted && arrived) ipcRenderer.send('control-pointer-preview-painted', nonce, true)
+	else requestAnimationFrame(() => acknowledgePreview(nonce, x, y, painted))
 }
 
 ipcRenderer.on('control-pointer', (_event, x: number, y: number, kind: string) => {
@@ -103,23 +127,13 @@ ipcRenderer.on('control-pointer', (_event, x: number, y: number, kind: string) =
 	if (!['move', 'click', 'drag', 'scroll', 'control'].includes(kind)) return
 	latestPreview = undefined
 	showPointer(x, y, kind)
-	clearTimeout(hide)
-	hide = setTimeout(() => {
-		approach++
-		document.getElementById('pointer')?.classList.remove('visible')
-		last = undefined
-	}, 2750)
 })
 
 ipcRenderer.on('control-pointer-preview', (_event, nonce: unknown, x: number, y: number) => {
 	if (typeof nonce !== 'string' || !nonce || !Number.isFinite(x) || !Number.isFinite(y)) return
 	latestPreview = nonce
 	const travel = showPointer(x, y, 'move')
-	if (travel <= 0) {
-		requestAnimationFrame(() => requestAnimationFrame(() => acknowledgePreview(nonce, x, y)))
-		return
-	}
-	setTimeout(() => {
-		requestAnimationFrame(() => requestAnimationFrame(() => acknowledgePreview(nonce, x, y)))
-	}, travel)
+	const check = () => requestAnimationFrame(() => acknowledgePreview(nonce, x, y))
+	if (travel > 0) setTimeout(check, travel)
+	else check()
 })

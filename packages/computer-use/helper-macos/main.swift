@@ -16,7 +16,9 @@
 
 import AppKit
 import ApplicationServices
+import func Carbon.IsSecureEventInputEnabled
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ScreenCaptureKit
 import Vision
@@ -1395,6 +1397,16 @@ private func patchBytes(_ image: CGImage, _ box: CGRect) -> Data? {
     return Data(bytes: data, count: crop.height * ctx.bytesPerRow)
 }
 
+/// AX reports screen points. Compare the same rectangle in the retained and
+/// current window images, including when the display scales differ.
+private func labelImageRect(_ frame: VisualFrame, label: CGRect) throws -> CGRect {
+    let bounds = frame.entry.bounds
+    guard bounds.contains(label), !label.isEmpty, !label.isInfinite else { throw visualRefusal }
+    let sx = CGFloat(frame.image.width) / bounds.width, sy = CGFloat(frame.image.height) / bounds.height
+    return CGRect(x: (label.minX - bounds.minX) * sx, y: (label.minY - bounds.minY) * sy,
+                  width: label.width * sx, height: label.height * sy).integral
+}
+
 /// A change at the proposed point is useful feedback, not a semantic success.
 /// Never recapture a newly focused window or retry an unconfirmed click.
 private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Double) -> String {
@@ -1487,15 +1499,19 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
     guard valid() else { throw visualRefusal }
     let hit = try visualSurface(at: point, in: entry)
     let events = try windowEvents(point, in: entry)
-    if let first = try rangeLabel(hit, point: point, name: name) {
-        guard try rangeLabel(hit, point: point, name: name) == first else { throw visualRefusal }
+    let first = try rangeLabel(hit, point: point, name: name)
+    let patch: CGRect
+    if let first {
+        patch = try labelImageRect(frame, label: first)
     } else {
-        let patch = try labelPatch(frame, point: point, name: name)
-        guard valid(), let old = patchBytes(frame.image, patch),
-              let current = captureWithScreenCaptureKit(windowId: id, scale: scale, rect: bounds, verifiedPid: entry.pid).0,
-              current.width == frame.image.width, current.height == frame.image.height,
-              patchBytes(current, patch) == old else { throw visualRefusal }
+        patch = try labelPatch(frame, point: point, name: name)
     }
+    guard valid(), let old = patchBytes(frame.image, patch),
+          let current = captureWithScreenCaptureKit(windowId: id, scale: scale, rect: bounds,
+                                                    verifiedPid: entry.pid, deadline: deadline).0,
+          current.width == frame.image.width, current.height == frame.image.height,
+          patchBytes(current, patch) == old else { throw visualRefusal }
+    if let first, try rangeLabel(hit, point: point, name: name) != first { throw visualRefusal }
     guard CFEqual(hit, try visualSurface(at: point, in: entry)), valid() else { throw visualRefusal }
     snapshots.invalidate(id)
     for event in events { event.postToPid(entry.pid) }
@@ -1970,11 +1986,12 @@ func pngData(_ image: CGImage) -> Data? {
     return rep.representation(using: .png, properties: [:])
 }
 
-func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect, verifiedPid: pid_t? = nil) -> (CGImage?, String?) {
+func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect, verifiedPid: pid_t? = nil,
+                                 deadline: TimeInterval? = nil) -> (CGImage?, String?) {
     var result: CGImage?
     var failure: String?
     let sem = DispatchSemaphore(value: 0)
-    Task {
+    let capture = Task {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let w = content.windows.first(where: { Int($0.windowID) == windowId }) else {
@@ -2000,13 +2017,18 @@ func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect, ver
                 failure = "the window lost keyboard focus"
                 sem.signal(); return
             }
+            try Task.checkCancellation()
             result = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         } catch {
             failure = "\(error)"
         }
         sem.signal()
     }
-    if sem.wait(timeout: .now() + 12) == .timedOut { return (nil, "screen capture timed out") }
+    let timeout = deadline.map { max(0, min(12, $0 - ProcessInfo.processInfo.systemUptime)) } ?? 12
+    if sem.wait(timeout: .now() + timeout) == .timedOut {
+        capture.cancel()
+        return (nil, "screen capture timed out")
+    }
     return (result, failure)
 }
 
@@ -2551,6 +2573,260 @@ func pressAppIconReply(_ req: Json) throws -> Json {
     return ["done": true, "x": point.x, "y": point.y]
 }
 
+// MARK: - One reviewed literal at the visible Terminal message prompt
+
+private let draftRefusal = HelperError(code: "terminal_draft_unverified",
+    message: "The focused message prompt or reviewed draft could not be verified.")
+private let draftBadRequest = HelperError(code: "bad_request",
+    message: "A single line of plain draft text and a current target are required.")
+
+private func draftNumber(_ raw: Any?) -> Double? {
+    guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+          n.doubleValue.isFinite, abs(n.doubleValue) <= 131072 else { return nil }
+    return n.doubleValue
+}
+
+private func draftPrefixAllowed(_ text: String) -> Bool {
+    guard let first = text.unicodeScalars.first(where: { !$0.properties.isWhitespace }) else { return false }
+    return !"!/#@?$>-`".unicodeScalars.contains(first)
+}
+
+private func validDraftText(_ text: String) -> Bool {
+    guard text.utf16.count <= 240, draftPrefixAllowed(text) else { return false }
+    return text.unicodeScalars.allSatisfy { scalar in
+        if scalar.properties.isWhitespace && scalar != " " { return false }
+        switch scalar.properties.generalCategory {
+        case .control, .format, .unassigned, .privateUse, .surrogate, .lineSeparator, .paragraphSeparator:
+            return false
+        default: return !scalar.properties.isDefaultIgnorableCodePoint
+        }
+    }
+}
+
+/// A terminal is also a viewer, shell and menu. Require an insertion point
+/// inside a message prompt. A selected option can have the same leading glyph.
+private func draftRow(_ visible: String, caret: Int) -> NSRange? {
+    let text = visible as NSString
+    guard caret > 0, caret <= text.length else { return nil }
+    let row = text.lineRange(for: NSRange(location: caret, length: 0))
+    let before = text.substring(with: NSRange(location: row.location, length: caret - row.location))
+    let prefix = before.drop(while: { $0 == " " })
+    guard prefix.hasPrefix("› ") || prefix.hasPrefix("❯ ") else { return nil }
+    let body = text.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines).dropFirst()
+    let content = String(body).trimmingCharacters(in: .whitespaces)
+    let choice = #"^(?:\p{Nd}{1,4}[.)](?:\s|$)|\[[^\]]{1,12}\]|\([^)]{1,12}\)|[○●◉☐☑▶▸›❯])"#
+    guard content.isEmpty || (draftPrefixAllowed(content) &&
+          content.range(of: choice, options: .regularExpression) == nil &&
+          content.range(of: #"[\[(][^\])]{1,8}/[^\])]{1,8}[\])]"#, options: .regularExpression) == nil &&
+          !content.allSatisfy({ "•*".contains($0) })) else { return nil }
+    // Reject alternate options below the cursor, even if this choice is unnumbered.
+    let rest = text.substring(from: NSMaxRange(row))
+    guard !rest.split(whereSeparator: { $0.isNewline }).contains(where: {
+        $0.trimmingCharacters(in: .whitespaces).range(of: choice, options: .regularExpression) != nil
+    }) else { return nil }
+    return row
+}
+
+private func draftRange(_ value: CFTypeRef?) -> CFRange? {
+    var range = CFRange()
+    guard let value, CFGetTypeID(value) == AXValueGetTypeID(),
+          AXValueGetValue(value as! AXValue, .cfRange, &range),
+          range.location >= 0, range.length >= 0, range.length <= 65536,
+          range.location <= Int.max - range.length else { return nil }
+    return range
+}
+
+private struct DraftContext: Equatable {
+    let visibleStart: Int
+    let caret: Int
+    let digest: SHA256.Digest
+    let row: NSRange
+
+    init?(_ visible: String, start: Int, insertion: Int) {
+        guard insertion >= start, let line = draftRow(visible, caret: insertion - start) else { return nil }
+        visibleStart = start
+        caret = insertion
+        digest = SHA256.hash(data: Data(visible.utf8))
+        row = NSRange(location: start + line.location, length: line.length)
+    }
+}
+
+private struct DraftSurface {
+    let entry: WindowEntry
+    let launched: Double
+    let element: AXUIElement
+    let point: CGPoint
+    let scale: Double
+
+    func matches(_ other: DraftSurface) -> Bool {
+        entry.id == other.entry.id && entry.pid == other.entry.pid && launched == other.launched &&
+        entry.bounds == other.entry.bounds && entry.title.utf8.elementsEqual(other.entry.title.utf8) &&
+        CFEqual(element, other.element) && point == other.point && scale == other.scale
+    }
+}
+
+private func draftSurface(_ point: CGPoint) throws -> DraftSurface {
+    guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted(), inputClearForPress(),
+          let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }),
+          isVerifiedKeyboardWindow(entry.id, entry.pid),
+          onMain({
+              guard !IsSecureEventInputEnabled(), let app = NSRunningApplication(processIdentifier: entry.pid)
+              else { return false }
+              return app.isActive && app.bundleIdentifier == "com.apple.Terminal" &&
+                  app.executableURL?.path == "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+          }) else { throw draftRefusal }
+    let launch = procInfo.start(entry.pid)
+    let app = appElement(entry.pid)
+    let desktop = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(desktop, 0.2)
+    var hit: AXUIElement?
+    var pid: pid_t = 0
+    guard launch > 0,
+          AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success,
+          let node = hit, AXUIElementGetPid(node, &pid) == .success, pid == entry.pid,
+          nativeWindowId(node) == entry.id, cfString(attr(node, "AXRole")) == "AXTextArea",
+          cfString(attr(node, "AXSubrole")) != "AXSecureTextField",
+          cfBool(attr(node, "AXEnabled")) != false, cfBool(attr(node, "AXHidden")) != true,
+          let focused = attr(app, "AXFocusedUIElement"), CFEqual(focused, node),
+          let window = attr(node, "AXWindow"), nativeWindowId(window) == entry.id,
+          cfBool(attr(window as! AXUIElement, "AXModal")) != true else { throw draftRefusal }
+    return DraftSurface(entry: entry, launched: launch, element: node, point: point, scale: mainScale())
+}
+
+private func draftCaret(_ node: AXUIElement) throws -> Int {
+    guard let selected = draftRange(attr(node, "AXSelectedTextRange")), selected.length == 0,
+          (cfString(attr(node, "AXSelectedText")) ?? "").isEmpty else { throw draftRefusal }
+    return selected.location
+}
+
+private func draftContext(_ surface: DraftSurface) throws -> DraftContext {
+    let node = surface.element
+    let caret = try draftCaret(node)
+    guard var visible = draftRange(attr(node, "AXVisibleCharacterRange")), visible.length > 0,
+          let key = AXValueCreate(.cfRange, &visible),
+          let text = cfString(valueFor(node, "AXStringForRange", key)), text.utf16.count == visible.length,
+          let context = DraftContext(text, start: visible.location, insertion: caret) else { throw draftRefusal }
+    // The character immediately before the caret has a measurable height even
+    // for a zero-width insertion point. The aim must be on that same row.
+    var column = CFRange(location: caret - 1, length: 1)
+    var bounds = CGRect.zero
+    if let key = AXValueCreate(.cfRange, &column), let box = valueFor(node, "AXBoundsForRange", key),
+       CFGetTypeID(box) == AXValueGetTypeID(), AXValueGetValue(box as! AXValue, .cgRect, &bounds),
+       bounds.height > 0 {
+        guard surface.point.y >= bounds.minY && surface.point.y < bounds.maxY else { throw draftRefusal }
+    } else {
+        var point = surface.point
+        guard let key = AXValueCreate(.cgPoint, &point),
+              let hit = draftRange(valueFor(node, "AXRangeForPosition", key)),
+              NSLocationInRange(hit.location, context.row) else { throw draftRefusal }
+    }
+    return context
+}
+
+private struct TerminalDraft {
+    let token = UUID().uuidString
+    let expires = ProcessInfo.processInfo.systemUptime + 20
+    let wallExpiry = Date().addingTimeInterval(20)
+    let surface: DraftSurface
+    let context: DraftContext
+    let literal: Data
+    let escapes: Int
+
+    func current(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime, now: Date = Date()) -> Bool {
+        uptime < expires && now < wallExpiry
+    }
+}
+
+private let draftLock = NSLock()
+private var pendingDraft: TerminalDraft?
+
+private func prepareTerminalDraft(_ req: Json) throws -> Json {
+    guard draftLock.try() else { throw draftRefusal }
+    defer { draftLock.unlock() }
+    pendingDraft = nil
+    guard Set(req.keys).isSubset(of: ["cmd", "id", "version", "x", "y", "text"]),
+          draftNumber(req["version"]) == 1, let x = draftNumber(req["x"]), let y = draftNumber(req["y"]),
+          let text = req["text"] as? String, validDraftText(text) else { throw draftBadRequest }
+    try requireAccessibility()
+    escapeWatcher.start()
+    let revision = physicalInputRevision(), escapes = escapeWatcher.count, scale = mainScale()
+    let point = CGPoint(x: x / scale, y: y / scale)
+    let surface = try draftSurface(point)
+    let context = try draftContext(surface)
+    guard surface.scale == scale, revision == physicalInputRevision(), escapes == escapeWatcher.count
+    else { throw draftRefusal }
+    let grant = TerminalDraft(surface: surface, context: context, literal: Data(text.utf8), escapes: escapes)
+    pendingDraft = grant
+    let token = grant.token
+    DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
+        draftLock.lock(); defer { draftLock.unlock() }
+        if pendingDraft?.token == token { pendingDraft = nil }
+    }
+    return ["token": token, "hwnd": surface.entry.id, "pid": Int(surface.entry.pid),
+            "x": point.x, "y": point.y, "app": "Terminal"]
+}
+
+/// Consume before validation. Neither a bad request nor an uncertain post can
+/// reuse a successful review. Approval itself may have changed the HID counters.
+private func consumeDraft(_ req: Json) throws -> (TerminalDraft, String) {
+    let grant = pendingDraft
+    pendingDraft = nil
+    guard Set(req.keys).isSubset(of: ["cmd", "id", "version", "token", "text"]),
+          draftNumber(req["version"]) == 1, let token = req["token"] as? String,
+          UUID(uuidString: token) != nil, let text = req["text"] as? String, validDraftText(text)
+    else { throw draftBadRequest }
+    guard let grant, grant.token == token, grant.current(), grant.literal.elementsEqual(text.utf8)
+    else { throw draftRefusal }
+    return (grant, text)
+}
+
+private func insertTerminalDraft(_ req: Json) throws -> Json {
+    guard draftLock.try() else { throw draftRefusal }
+    defer { draftLock.unlock() }
+    let (grant, text) = try consumeDraft(req)
+    try requireAccessibility()
+    let revision = physicalInputRevision()
+    let surface = grant.surface
+    let units = Array(text.utf16)
+    // One Unicode event pair. Never split, submit, paste, activate or retry.
+    let events = try [true, false].map { down -> CGEvent in
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { throw draftRefusal }
+        event.flags = []
+        event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        var count = 0, actual = [UniChar](repeating: 0, count: units.count)
+        event.keyboardGetUnicodeString(maxStringLength: actual.count, actualStringLength: &count, unicodeString: &actual)
+        guard count == units.count, actual == units else { throw draftRefusal }
+        return event
+    }
+    func unchanged() -> Bool {
+        grant.current() && grant.escapes == escapeWatcher.count && inputClearForPress() &&
+        onMain { !IsSecureEventInputEnabled() } && physicalInputRevision() == revision
+    }
+    guard surface.matches(try draftSurface(surface.point)), grant.context == (try draftContext(surface)),
+          surface.matches(try draftSurface(surface.point)), try draftCaret(surface.element) == grant.context.caret,
+          unchanged() else { throw draftRefusal }
+    snapshots.invalidate(surface.entry.id)
+    for event in events { event.postToPid(surface.entry.pid) }
+    // After a post, failures are uncertain. Only the newly advanced caret and
+    // exact text at the original insertion point can confirm the draft.
+    var inserted = CFRange(location: grant.context.caret, length: units.count)
+    let expected = inserted.location + inserted.length
+    // Terminal can update its AX caret a frame or two after the event. Wait
+    // only while the old caret is still present. Never post the text again.
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+    while unchanged(), ProcessInfo.processInfo.systemUptime < deadline {
+        guard let caret = try? draftCaret(surface.element) else { break }
+        if caret != inserted.location { break }
+        Thread.sleep(forTimeInterval: 0.016)
+    }
+    guard unchanged(), let current = try? draftSurface(surface.point), surface.matches(current),
+          (try? draftCaret(surface.element)) == expected,
+          let key = AXValueCreate(.cfRange, &inserted),
+          let observed = cfString(valueFor(surface.element, "AXStringForRange", key)),
+          observed.utf8.elementsEqual(text.utf8), unchanged() else { return ["done": true, "verified": false] }
+    return ["done": true, "verified": true]
+}
+
 // MARK: - Server
 
 /// Commands that read or act on one window's controls. For a window of the helper's own they run on the main thread.
@@ -2565,6 +2841,8 @@ func dispatch(_ cmd: String, _ req: Json) throws -> Json {
 
 func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     switch cmd {
+    case "prepare_terminal_draft": return try prepareTerminalDraft(req)
+    case "insert_terminal_draft": return try insertTerminalDraft(req)
     case "locate_app_icon": return try locateAppIconReply(req)
     case "press_app_icon": return try pressAppIconReply(req)
     case "permissions": return permissionsReply(prompt: (req["prompt"] as? Bool) == true)
@@ -2752,6 +3030,63 @@ func startServer() {
 // MARK: - Main
 
 #if AX_HELPER_TEST
+func testTerminalDraft() {
+    precondition(validDraftText("  Selam, bugün nasılsın? "))
+    precondition(validDraftText(String(repeating: "🍊", count: 120)))
+    for input in ["", "    ", "one\ntwo", "ok\r", "\t", "foo\u{1B}", "x\u{7f}", "a\u{2028}",
+                  "a\u{2029}", "a\u{202e}", "a\u{200b}", "a\u{f700}", "a\u{2066}", "a\u{a0}b",
+                  String(repeating: "🍊", count: 120) + "x"] {
+        precondition(!validDraftText(input))
+    }
+    for prefix in "!/#@?$>-`" { precondition(!validDraftText("  \(prefix)test")) }
+    let visible = "Output\n  › existing draft\n"
+    let start = 120
+    let insertion = start + visible.utf16.count - 1
+    let context = DraftContext(visible, start: start, insertion: insertion)!
+    precondition(context != DraftContext(visible, start: start, insertion: insertion - 1))
+    precondition(context != DraftContext("Change\n  › existing draft\n", start: start, insertion: insertion))
+    precondition(draftRow("› ", caret: 2) != nil)
+    precondition(draftRow("› \n\n", caret: 2) != nil)
+    precondition(draftRow("› ", caret: 0) == nil)
+    precondition(draftRow("› ", caret: 3) == nil)
+    for line in ["% ", "$ ", "root # ", "name ❯ ", "Password: ", "› !exec", "› /request",
+                 "› 1. Proceed", "› Confirm? [Y/n]", "› *****", "› ●●●"] {
+        precondition(draftRow(line, caret: line.utf16.count) == nil)
+    }
+    precondition(draftRow("› One\n  2. Other", caret: 2) == nil)
+    let req: Json = ["version": 1, "x": -12.5, "y": 102.25, "text": "ok"]
+    precondition(draftNumber(req["x"]) == -12.5)
+    for invalid in [["version": true], ["version": 2], ["x": true], ["y": Double.infinity],
+                    ["x": 131073], ["text": "a\nb"], ["key": "enter"]] as [Json] {
+        do {
+            _ = try dispatchNow("prepare_terminal_draft", req.merging(invalid) { _, next in next })
+            preconditionFailure("unsafe draft preparation")
+        } catch let error as HelperError {
+            precondition(error.code == "bad_request")
+        } catch { preconditionFailure("unexpected error") }
+    }
+    // No AX calls or posting events. Use opaque handles to check a tab change.
+    let entry = WindowEntry(id: 10, pid: 5, owner: "Terminal", title: "Test",
+                            bounds: CGRect(x: 0, y: 0, width: 400, height: 200), layer: 0, z: 0)
+    let surface = DraftSurface(entry: entry, launched: 1, element: AXUIElementCreateApplication(5),
+                               point: .zero, scale: 2)
+    let other = DraftSurface(entry: entry, launched: 1, element: AXUIElementCreateApplication(6),
+                             point: .zero, scale: 2)
+    precondition(surface.matches(surface) && !surface.matches(other))
+    let grant = TerminalDraft(surface: surface, context: context, literal: Data("é".utf8), escapes: 0)
+    let confirm: Json = ["version": 1, "token": grant.token, "text": "é"]
+    precondition(!grant.current(uptime: grant.expires))
+    precondition(!grant.current(now: grant.wallExpiry))
+    for change in [["text": "e\u{301}"], ["token": UUID().uuidString], ["text": "x\r"], ["key": "enter"]] as [Json] {
+        pendingDraft = grant
+        precondition((try? consumeDraft(confirm.merging(change) { _, next in next })) == nil)
+        precondition(pendingDraft == nil)
+    }
+    pendingDraft = grant
+    precondition((try? consumeDraft(confirm)) != nil)
+    precondition((try? consumeDraft(confirm)) == nil)
+}
+
 func testActionReadWaits() {
     var waits: [TimeInterval] = []
     waitBeforeActionRead("invoke", visibleOnly: true) { waits.append($0) }
@@ -2846,6 +3181,12 @@ func testAXSnapshotPlanning() {
     let entry = WindowEntry(id: 1, pid: 2, owner: "Test", title: "Window", bounds: CGRect(x: 0, y: 0, width: 4, height: 4), layer: 0, z: 0)
     let frames = VisualFrames()
     let first = VisualFrame(entry: entry, image: sample.makeImage()!, revision: 1)
+    let scaled = WindowEntry(id: 1, pid: 2, owner: "Test", title: "Window",
+                             bounds: CGRect(x: -2, y: 1, width: 2, height: 2), layer: 0, z: 0)
+    let frame = VisualFrame(entry: scaled, image: first.image, revision: 1)
+    precondition((try? labelImageRect(frame, label: CGRect(x: -1.5, y: 2, width: 1, height: 0.5))) ==
+        CGRect(x: 1, y: 2, width: 2, height: 1))
+    precondition((try? labelImageRect(frame, label: entry.bounds)) == nil)
     let second = VisualFrame(entry: entry, image: sample.makeImage()!, revision: 1)
     frames.remember(first)
     frames.remember(second)
@@ -2865,6 +3206,7 @@ func testAXSnapshotPlanning() {
     }
     print("AX snapshot planning tests passed")
 }
+testTerminalDraft()
 testActionReadWaits()
 testAXSnapshotPlanning()
 #else

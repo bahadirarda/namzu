@@ -647,6 +647,7 @@ export class ScreenVoiceEvents {
 		}
 		if (
 			(result.kind === 'task' && result.at) ||
+			result.kind === 'draft' ||
 			(result.kind === 'mark' && result.mark !== 'clear')
 		) {
 			const capturedAt = selectionCapture(
@@ -654,13 +655,16 @@ export class ScreenVoiceEvents {
 				update.input_video_capture_ntp_ms,
 				this.pictureFloor,
 			)
-			if (capturedAt === undefined || (this.requireLocalPicture && !picture)) {
+			if (
+				capturedAt === undefined ||
+				((this.requireLocalPicture || result.kind === 'draft') && !picture)
+			) {
 				batch.unrecognized ??= 'voiceIntentFrame'
 				return
 			}
 			// Claim this frame before publishing. Another ID must not reuse it.
 			this.pictureFloor = capturedAt
-			if (result.kind === 'task') result.capturedAt = capturedAt
+			if (result.kind === 'task' || result.kind === 'draft') result.capturedAt = capturedAt
 		}
 		if (result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
 			batch.unrecognized ??= 'voiceIntentBatch'

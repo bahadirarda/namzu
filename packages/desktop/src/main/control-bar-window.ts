@@ -80,6 +80,15 @@ const screenFailure = {
 
 interface ControlOptions {
 	page: string
+	prepareDraft?(
+		input: { text: string; x: number; y: number },
+		signal: AbortSignal,
+	): Promise<{
+		x: number
+		y: number
+		insert(signal: AbortSignal): Promise<boolean>
+		close(): Promise<void>
+	}>
 	operator: Pick<
 		Operator,
 		| 'newComputerSession'
@@ -209,6 +218,8 @@ interface Panel {
 	question?: { events?: ScreenVoiceEvents; finish(text?: string): void; current(): boolean }
 	live?: LiveScreenSession
 	sharedTaskTarget?: { sessionId: string; current: () => boolean }
+	/** One streamed aim can precede its own operator prompt. */
+	pendingAim?: () => boolean
 	drafting?: boolean
 	plan?: {
 		server: PlanVoiceServer
@@ -562,6 +573,7 @@ export class ControlBar {
 	}
 
 	private cancelVoice(p: Panel) {
+		if (p.shared && this.panel === p) this.clearPresentation(p)
 		p.question?.finish()
 		p.display?.clear()
 		p.dictation.clear()
@@ -794,23 +806,32 @@ export class ControlBar {
 			sameTarget: () => p.sharedTaskTarget?.current() === true,
 			busy: () => taskSession.state.running,
 			reviewing: () => !!taskSession.state.approval,
-			run: (task, point) => {
+			run: async (task, point) => {
 				// Handoff, preview and a verified effect are separate observations.
 				this.voiceOperation(p, 'voiceTask')
-				this.clearPresentation(p)
+				this.clearPresentation(p, 'live')
 				this.ink.clear()
 				// The stream proposed a location. Show where we are looking while the
 				// host verifies the control. This is never a press or a receipt.
-				if (point?.clickId && !point.following && point.current()) {
+				if (point && !point.following && point.current()) {
 					const preview = display.pointerPoint(point)
 					if (preview) {
 						this.voiceOperation(p, 'voicePointerAim')
+						p.pendingAim = point.current
 						this.pointer.show({ kind: 'move', x: preview.x, y: preview.y })
 					}
 				}
-				return taskSession.send(task, point)
+				try {
+					await taskSession.send(task, point)
+				} catch (error) {
+					if (this.panel === p && point && p.pendingAim === point.current) this.clearPresentation(p)
+					throw error
+				}
 			},
-			halt: () => taskSession.stop(),
+			halt: () => {
+				if (this.panel === p) this.clearPresentation(p)
+				taskSession.stop()
+			},
 			expired: () => {
 				if (p.live === live && visible() && !taskSession.state.running && !taskSession.state.error)
 					this.showState(p, {
@@ -821,6 +842,7 @@ export class ControlBar {
 		})
 		p.live = live
 		let screenId: string | undefined
+		let draftsEnabled = false
 		const mark = (item: ControlMark | 'clear', current: () => boolean) => {
 			const onTarget = () =>
 				current() &&
@@ -836,6 +858,35 @@ export class ControlBar {
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
+			prepareDraft: async (text, point, signal) => {
+				const current = () =>
+					draftsEnabled &&
+					!signal.aborted &&
+					visible() &&
+					!p.drafting &&
+					p.shared === shared &&
+					shared.signaled &&
+					p.display === display &&
+					p.sharedTaskTarget?.current() &&
+					point.screenId === screenId &&
+					!live.working &&
+					!taskSession.state.running &&
+					!taskSession.state.approval
+				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
+				const permit = await this.options.prepareDraft({ x: point.x, y: point.y, text }, signal)
+				if (!current() || !point.current() || !this.onTaskDisplay(p, permit)) {
+					await permit.close()
+					throw new Error()
+				}
+				this.pointer.show({ kind: 'move', x: permit.x, y: permit.y })
+				return {
+					close: () => permit.close(),
+					insert: async (abort) => {
+						if (!current() || abort.aborted || !this.onTaskDisplay(p, permit)) throw new Error()
+						return permit.insert(abort)
+					},
+				}
+			},
 			answered: (eventId, answered) => {
 				if (p.shared === shared && !p.window.isDestroyed())
 					p.window.webContents.send('control-bar:screen-voice-answer', { eventId, answered })
@@ -920,6 +971,7 @@ export class ControlBar {
 					display.taskContext() === context,
 			}
 			screenId = answer.id
+			draftsEnabled = answer.terminalDraft === true
 			shared.attach(answer.id)
 			if (this.options.voiceHealth)
 				void shared.connected.then((verified) => {
@@ -1053,9 +1105,11 @@ export class ControlBar {
 		}
 	}
 
-	private clearPresentation(p: Panel) {
+	private clearPresentation(p: Panel, next?: 'live') {
 		p.drawing = undefined
-		this.pointer.clear()
+		p.pendingAim = undefined
+		if (next && p.live?.working && p.sharedTaskTarget?.current()) this.pointer.clear(next)
+		else this.pointer.clear()
 		p.anchor = undefined
 		this.dismissReply(p)
 	}
@@ -1149,7 +1203,17 @@ export class ControlBar {
 		this.showState(p, p.session.state)
 	}
 
-	/** A paint receipt is local to one visible task. It conveys no authority to click. */
+	private onTaskDisplay(p: Panel, point: { x: number; y: number }): boolean {
+		if (!p.shared) return true
+		if (!p.sharedTaskTarget?.current() || !p.display?.selected) return false
+		const display = screen.getAllDisplays().find((d) => d.id === p.display?.id)
+		if (!display) return false
+		const { x, y, width, height } = display.bounds
+		return point.x >= x && point.y >= y && point.x < x + width && point.y < y + height
+	}
+
+	/** The original Dock preview channel also serves verified window targets.
+	 * A paint receipt is local to one visible task. It conveys no authority to click. */
 	async previewApplicationIcon(
 		sessionId: string,
 		point: { x: number; y: number },
@@ -1173,16 +1237,19 @@ export class ControlBar {
 				p.shared !== shared
 			)
 				return false
-			if (!shared) return true
-			if (!p.sharedTaskTarget?.current() || !p.display?.selected) return false
-			const display = screen.getAllDisplays().find((d) => d.id === p.display?.id)
-			if (!display) return false
-			const { x, y, width, height } = display.bounds
-			return point.x >= x && point.y >= y && point.x < x + width && point.y < y + height
+			return this.onTaskDisplay(p, point)
 		}
 		if (!current()) return false
 		p.anchor = undefined
-		return (await this.pointer.preview({ ...point, kind: 'move' })) && current()
+		const move = { ...point, kind: 'move' as const }
+		if (!(await this.pointer.preview(move)) || !current()) return false
+		if (p.live?.working) {
+			// A blocking paint request replaces the host's one-way move event.
+			// Preserve the session's interrupted-press handling without a second glide.
+			p.session.observe({ kind: 'computer-pointer', sessionId, point: move })
+			this.voiceOperation(p, 'voicePointerPreview')
+		}
+		return true
 	}
 
 	observe(event: DesktopEvent) {
@@ -1207,9 +1274,16 @@ export class ControlBar {
 			)
 				return
 			p.session.observe(event)
+			if (
+				!p.window.isVisible() ||
+				!this.options.computerAllowed(p.projectId) ||
+				!this.onTaskDisplay(p, event.point)
+			)
+				return this.clearPresentation(p)
 			if (p.live?.working && event.point.kind === 'move')
 				this.voiceOperation(p, 'voicePointerPreview')
-			this.pointer.show(event.point)
+			if (p.live?.working) this.pointer.show(event.point, true)
+			else this.pointer.show(event.point)
 			// A preview is not a delivery receipt. Do not attach a reply to it.
 			p.anchor = event.point.kind === 'move' ? undefined : { point: event.point, at: Date.now() }
 			return
@@ -1219,15 +1293,18 @@ export class ControlBar {
 			this.clearPresentation(p)
 		}
 		if ('sessionId' in event && event.sessionId === p.session.id) {
-			if (
-				event.kind === 'prompt' ||
-				(event.kind === 'activity' && event.phase === 'computer-paused')
-			) {
-				if (event.kind === 'activity') p.live?.clearPending()
+			if (event.kind === 'activity' && event.phase === 'computer-paused') {
+				p.live?.clearPending()
 				this.clearPresentation(p)
 			}
-			if (p.visible && (event.kind === 'prompt' || event.kind === 'permission-cleared'))
-				this.pointer.prepare()
+			if (event.kind === 'prompt' || event.kind === 'permission-cleared') {
+				// The live host already cleared the last turn before showing this aim.
+				// Destroying its loading renderer here can discard the entire move.
+				const keepAim = event.kind === 'prompt' && p.live?.working && p.pendingAim?.()
+				p.pendingAim = undefined
+				if (event.kind === 'prompt' && !keepAim) this.clearPresentation(p, 'live')
+				if (p.visible && !keepAim) void this.pointer.prepare(p.display?.id)
+			}
 		}
 		p.session.observe(event)
 	}

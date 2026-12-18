@@ -16,6 +16,7 @@ class TestWindow extends EventEmitter {
 		() => this.options as { x: number; y: number; width: number; height: number },
 	)
 	showInactive = vi.fn()
+	isVisible = vi.fn(() => true)
 	hide = vi.fn()
 	destroy = vi.fn()
 	isDestroyed = vi.fn(() => false)
@@ -71,6 +72,8 @@ it('protects, reuses, positions inside the selected display and hides the pointe
 		y: -200,
 		width: 1000,
 		height: 800,
+		type: 'panel',
+		enableLargerThanScreen: true,
 		focusable: false,
 		webPreferences: {
 			nodeIntegration: false,
@@ -163,8 +166,113 @@ it('does not show a late load after clear and rejects off-display coordinates', 
 it('destroys the layer when its display changes', () => {
 	const pointer = new ControlPointer()
 	pointer.show({ x: 20, y: 20, kind: 'move' })
-	screen.emit('display-metrics-changed', {}, { id: 2 })
+	screen.emit('display-metrics-changed', {}, { id: 2 }, ['workArea'])
+	expect(fake.windows[0].destroy).not.toHaveBeenCalled()
+	screen.emit('display-metrics-changed', {}, { id: 2 }, ['workArea', 'bounds'])
 	expect(fake.windows[0].destroy).toHaveBeenCalledOnce()
+})
+
+it('warms the shared display and reuses its renderer for the Dock press receipt', async () => {
+	const pointer = new ControlPointer()
+	await expect(pointer.prepare(99)).resolves.toBe(false)
+	await expect(pointer.prepare(2)).resolves.toBe(true)
+	const window = fake.windows[0]
+	const preview = pointer.preview({ x: 350, y: 580, kind: 'move' })
+	await flushPromises()
+	const [, nonce] = window.webContents.send.mock.calls[0]
+	screen.emit('display-metrics-changed', {}, { id: 2 }, ['workArea'])
+	window.webContents.ipc.emit(
+		'control-pointer-preview-painted',
+		{ sender: window.webContents },
+		nonce,
+		true,
+	)
+	await expect(preview).resolves.toBe(true)
+	vi.advanceTimersByTime(600)
+	pointer.show({ x: 350, y: 580, kind: 'control' })
+	await flushPromises()
+	expect(fake.windows).toHaveLength(1)
+	expect(window.webContents.send).toHaveBeenLastCalledWith('control-pointer', 350, 580, 'control')
+	vi.advanceTimersByTime(2400)
+	expect(window.destroy).not.toHaveBeenCalled()
+	vi.advanceTimersByTime(600)
+	expect(window.destroy).toHaveBeenCalledOnce()
+})
+
+it('reuses a hidden live cursor between apps and waits for a fresh arrival before each press', async () => {
+	const pointer = new ControlPointer()
+	await pointer.prepare(2)
+	const window = fake.windows[0]
+	const receipt = (nonce: string) =>
+		window.webContents.ipc.emit(
+			'control-pointer-preview-painted',
+			{ sender: window.webContents },
+			nonce,
+			true,
+		)
+	const dock = pointer.preview({ x: 350, y: 580, kind: 'move' })
+	await flushPromises()
+	const [, first] = window.webContents.send.mock.calls[0]
+	receipt(first)
+	await expect(dock).resolves.toBe(true)
+	pointer.show({ x: 350, y: 580, kind: 'control' }, true)
+	vi.advanceTimersByTime(6000)
+	expect(window.hide).toHaveBeenCalledOnce()
+	expect(window.destroy).not.toHaveBeenCalled()
+	pointer.clear('live')
+	await pointer.prepare(2)
+	expect(window.webContents.send).toHaveBeenCalledTimes(2)
+	const toolbar = pointer.preview({ x: 42, y: 72, kind: 'move' })
+	await flushPromises()
+	expect(fake.windows).toHaveLength(1)
+	const [, second] = window.webContents.send.mock.calls[2]
+	expect(second).not.toBe(first)
+	receipt(first)
+	receipt(second)
+	await expect(toolbar).resolves.toBe(true)
+	pointer.show({ x: 42, y: 72, kind: 'click' }, true)
+	const following = pointer.preview({ x: 52, y: 172, kind: 'move' })
+	await flushPromises()
+	expect(window.webContents.send.mock.calls.slice(-2)).toEqual([
+		['control-pointer', 42, 72, 'click'],
+		['control-pointer-preview', expect.any(String), 52, 172],
+	])
+	pointer.clear('live')
+	await expect(following).resolves.toBe(false)
+	expect(window.destroy).toHaveBeenCalledOnce()
+})
+
+it('releases the hidden live renderer on stop and never retains an unconfirmed move', async () => {
+	const pointer = new ControlPointer()
+	pointer.show({ x: 240, y: 120, kind: 'control' }, true)
+	await flushPromises()
+	vi.advanceTimersByTime(3000)
+	pointer.clear()
+	expect(fake.windows[0].destroy).toHaveBeenCalledOnce()
+	pointer.show({ x: 50, y: 120, kind: 'move' }, true)
+	await flushPromises()
+	pointer.clear('live')
+	expect(fake.windows[1].destroy).toHaveBeenCalledOnce()
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it.each(['hidden', 'crashed', 'removed'])('rejects the receipt from a %s layer', async (reason) => {
+	const pointer = new ControlPointer()
+	const preview = pointer.preview({ x: 350, y: 580, kind: 'move' })
+	await flushPromises()
+	const window = fake.windows[0]
+	const [, nonce] = window.webContents.send.mock.calls[0]
+	if (reason === 'hidden') window.isVisible.mockReturnValue(false)
+	if (reason === 'crashed') window.webContents.emit('render-process-gone')
+	if (reason === 'removed') screen.emit('display-removed', {}, { id: 2 })
+	window.webContents.ipc.emit(
+		'control-pointer-preview-painted',
+		{ sender: window.webContents },
+		nonce,
+		true,
+	)
+	await expect(preview).resolves.toBe(false)
+	expect(window.destroy).toHaveBeenCalledOnce()
 })
 
 it('prepares a hidden primary-display renderer without drawing a cursor', async () => {
@@ -259,6 +367,16 @@ it('rejects offscreen previews and reports failed renderer loads', async () => {
 	await expect(failed.prepare()).resolves.toBe(false)
 	const window = fake.windows.at(-1)
 	expect(window?.destroy).toHaveBeenCalledOnce()
+})
+
+it('does not strand a pending preview when an offscreen target replaces it', async () => {
+	const pointer = new ControlPointer()
+	const pending = pointer.preview({ x: 400, y: 500, kind: 'move' })
+	await flushPromises()
+	pointer.show({ x: 2400, y: 500, kind: 'move' })
+	await expect(pending).resolves.toBe(false)
+	expect(fake.windows[0].destroy).toHaveBeenCalledOnce()
+	expect(vi.getTimerCount()).toBe(0)
 })
 
 it('stops the preview and releases the surface if renderer delivery fails', async () => {

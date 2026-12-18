@@ -45,6 +45,21 @@ function iconRevision(value: unknown): value is string {
 	return typeof value === 'string' && value.length <= 512 && value.trim().length > 0
 }
 
+function helperToken(value: unknown): value is string {
+	return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(value)
+}
+
+function validDraftText(text: string): boolean {
+	return (
+		typeof text === 'string' &&
+		text.length > 0 &&
+		text.length <= 240 &&
+		text.trim().length > 0 &&
+		!/[\p{C}\p{Default_Ignorable_Code_Point}]|[^\S ]/u.test(text) &&
+		!/^[!/#@?$>`-]/u.test(text.trimStart())
+	)
+}
+
 /** What the helper says about the two permissions it needs, and what the person must click. */
 export interface MacPermissions {
 	readonly accessibility: boolean
@@ -162,10 +177,7 @@ function captureMetadata({
 			throw new A11yError('bad_reply', 'Invalid point press capture metadata.')
 		pointPressRevision = meta.revision
 		if (meta.token !== undefined) {
-			if (
-				typeof meta.token !== 'string' ||
-				!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(meta.token)
-			)
+			if (!helperToken(meta.token))
 				throw new A11yError('bad_reply', 'Invalid point press capture metadata.')
 			pointPressToken = meta.token
 		}
@@ -561,11 +573,102 @@ export class MacA11yHost extends WindowsA11yHost {
 		return reply.done === true && reply.x === x && reply.y === y
 	}
 
+	/** Prepare one Terminal insertion on a dedicated, verified helper connection. */
+	static async prepareTerminalDraft(
+		{ x, y, text }: { x: number; y: number; text: string },
+		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
+	): Promise<{
+		x: number
+		y: number
+		insert: (signal: AbortSignal) => Promise<boolean>
+		close: () => Promise<void>
+	}> {
+		if (!screenCoordinate(x) || !screenCoordinate(y) || !validDraftText(text))
+			throw new A11yError('bad_request', 'Invalid Terminal draft or target point.')
+		const { host, accessibility, screenCapture } = await openVerifiedMacHelper({ env, signal })
+		let used = false
+		const close = async () => {
+			used = true
+			signal?.removeEventListener('abort', close)
+			await host.close()
+		}
+		// The general AX client can reconnect after a helper exit. Neither the
+		// draft text nor its token may go to a replacement connection.
+		const requireConnection = () => {
+			if (!host.isReady) throw new A11yError('helper_exited', 'The draft connection ended.')
+		}
+		try {
+			if (!accessibility)
+				throw new A11yError('accessibility_denied', 'Terminal drafts require Accessibility access.')
+			if (!screenCapture)
+				throw new A11yError(
+					'screen_capture_denied',
+					'Terminal drafts require Screen Recording access.',
+				)
+			requireConnection()
+			const preview = await host.request(
+				'prepare_terminal_draft',
+				{ version: 1, x, y, text },
+				5_000,
+				signal,
+			)
+			signal?.throwIfAborted()
+			const { token, hwnd, pid, app } = preview
+			if (
+				!helperToken(token) ||
+				app !== 'Terminal' ||
+				typeof hwnd !== 'number' ||
+				!Number.isSafeInteger(hwnd) ||
+				hwnd <= 0 ||
+				hwnd > 0xffffffff ||
+				typeof pid !== 'number' ||
+				!Number.isSafeInteger(pid) ||
+				pid <= 0 ||
+				pid > 0x7fffffff ||
+				!screenCoordinate(preview.x) ||
+				!screenCoordinate(preview.y)
+			)
+				throw new A11yError('bad_reply', 'The helper could not verify the Terminal target.')
+			signal?.addEventListener('abort', close, { once: true })
+			return {
+				x: preview.x,
+				y: preview.y,
+				close,
+				async insert(insertSignal) {
+					if (used) throw new A11yError('closed', 'This Terminal draft is no longer available.')
+					used = true
+					signal?.removeEventListener('abort', close)
+					try {
+						const live = signal ? AbortSignal.any([signal, insertSignal]) : insertSignal
+						live.throwIfAborted()
+						requireConnection()
+						const reply = await host.request(
+							'insert_terminal_draft',
+							{ version: 1, token, text },
+							5_000,
+							live,
+						)
+						live.throwIfAborted()
+						if (reply.done !== true || typeof reply.verified !== 'boolean')
+							throw new A11yError('bad_reply', 'The helper could not confirm Terminal delivery.')
+						return reply.verified
+					} finally {
+						await close()
+					}
+				},
+			}
+		} catch (error) {
+			await close()
+			throw error
+		}
+	}
+
 	async typeText(
 		request: { readonly windowId?: string | number; readonly text: string },
 		signal?: AbortSignal,
+		beforeSend?: () => boolean,
 	): Promise<void> {
-		await this.request(
+		const result = await this.request(
 			'type',
 			{
 				...(request.windowId ? { hwnd: cgWindowId(request.windowId) } : {}),
@@ -573,7 +676,10 @@ export class MacA11yHost extends WindowsA11yHost {
 			},
 			10_000 + request.text.length * 4,
 			signal,
+			beforeSend,
 		)
+		if (beforeSend && result.done !== true)
+			throw new A11yError('bad_reply', 'The helper could not confirm text delivery.')
 	}
 
 	async pressKey(
@@ -780,18 +886,18 @@ export function createMacA11yHost(options: MacA11yFactoryOptions = {}): MacA11yH
 	}
 }
 
-/**
- * Prepare the same helper as a computer task and read both switches without asking for access.
- * The bundle a person can drag into System Settings comes from the build, never from the socket.
- */
-export async function readMacHelperPermissions(
-	options: { env?: NodeJS.ProcessEnv } = {},
-): Promise<{ bundle: string; accessibility: boolean; screenCapture: boolean }> {
+/** Verify the running helper against the prepared app before sharing any draft text. */
+async function openVerifiedMacHelper({
+	env,
+	signal,
+}: { env?: NodeJS.ProcessEnv; signal?: AbortSignal }) {
+	signal?.throwIfAborted()
 	let bundle: string | undefined
 	const handle = createMacA11yHost({
-		env: options.env,
+		env,
 		async ensure(build) {
 			const paths = await ensureMacHelper(build)
+			signal?.throwIfAborted()
 			if (!lstatSync(paths.bundle).isDirectory() || !lstatSync(paths.executable).isFile())
 				throw new A11yError('helper_mismatch', 'The installed macOS helper is not a regular app.')
 			bundle = resolve(paths.bundle)
@@ -801,16 +907,43 @@ export async function readMacHelperPermissions(
 	if (!handle) throw new A11yError('disabled', 'The macOS accessibility helper is disabled.')
 	try {
 		const prepared = await handle.prepare()
+		signal?.throwIfAborted()
 		if (!prepared.ok) throw new A11yError(prepared.code ?? 'unavailable', prepared.reason)
-		const reply = await handle.host.permissions({ prompt: false })
+		const reply = await handle.host.permissions({ prompt: false }, signal)
+		signal?.throwIfAborted()
 		if (
 			!bundle ||
 			reply.bundleId !== MAC_HELPER_BUNDLE_ID ||
 			(reply.path !== bundle && reply.path !== realpathSync(bundle))
 		)
 			throw new A11yError('helper_mismatch', 'The running macOS helper is not the prepared app.')
-		return { bundle, accessibility: reply.accessibility, screenCapture: reply.screenCapture }
-	} finally {
+		return {
+			host: handle.host,
+			bundle,
+			accessibility: reply.accessibility,
+			screenCapture: reply.screenCapture,
+		}
+	} catch (error) {
 		await handle.host.close()
+		throw error
 	}
 }
+
+/**
+ * Prepare the same helper as a computer task and read both switches without asking for access.
+ * The bundle a person can drag into System Settings comes from the build, never from the socket.
+ */
+export async function readMacHelperPermissions(
+	options: { env?: NodeJS.ProcessEnv } = {},
+): Promise<{ bundle: string; accessibility: boolean; screenCapture: boolean }> {
+	const { host, ...permissions } = await openVerifiedMacHelper(options)
+	await host.close()
+	return permissions
+}
+
+/**
+ * For the live panel. Pass backing pixels and the exact single-line draft.
+ * Show the returned global desktop point and text for consent before calling
+ * insert once. Always close a declined preview. Insertion never sends Return.
+ */
+export const prepareMacTerminalDraft = MacA11yHost.prepareTerminalDraft
