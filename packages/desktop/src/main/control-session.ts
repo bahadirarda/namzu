@@ -5,7 +5,7 @@ import type { DesktopEvent } from '../shared/protocol.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { PanelRecall } from './panel-recall.js'
 
-export type TaskOutcome = 'reported' | 'cancelled' | 'failed' | 'unverified'
+export type TaskOutcome = 'reported' | 'activated' | 'cancelled' | 'failed' | 'unverified'
 const uncertainPress = 'I couldn’t verify the click. Check the control before trying again.'
 interface TaskHost {
 	finished?(outcome: TaskOutcome): void
@@ -34,7 +34,7 @@ export class ControlSession {
 	readonly answers = new PanelRecall()
 	private awaitingTurn = false
 	private hostIdle = false
-	private continuation?: 'reported' | 'cancelled'
+	private continuation?: 'reported' | 'activated' | 'cancelled'
 	private selection?: 'pending' | 'pointing' | 'uncertain'
 	private lastTurn?: string
 	private current: ControlBarState = { running: false }
@@ -63,7 +63,10 @@ export class ControlSession {
 	// Paint the answer immediately. A follow-up or correction needs both a
 	// terminal receipt and an idle host before it can be admitted.
 	private finish(outcome: TaskOutcome) {
-		if (!this.hostIdle && (outcome === 'reported' || outcome === 'cancelled')) {
+		if (
+			!this.hostIdle &&
+			(outcome === 'reported' || outcome === 'activated' || outcome === 'cancelled')
+		) {
 			this.continuation = outcome
 			return
 		}
@@ -247,16 +250,9 @@ export class ControlSession {
 			// A generic late "try again" from the host could undo a toggle.
 			if (this.selection === 'uncertain') return
 			this.hostIdle = !event.running && !event.queued.length
-			// Idle can overtake the matching turn_ended. Keep a live selection
-			// reserved so a new submission cannot inherit its pending receipt.
-			if (
-				this.selection &&
-				this.awaitingTurn &&
-				this.hostIdle &&
-				!event.error &&
-				!this.current.error
-			)
-				return
+			// Idle can overtake the matching turn_ended. Keep the session reserved
+			// so a new request cannot inherit the pending receipt.
+			if (this.awaitingTurn && this.hostIdle && !event.error && !this.current.error) return
 			this.paint({
 				running: event.running,
 				...(event.running
@@ -312,13 +308,34 @@ export class ControlSession {
 				this.host.finished?.('failed')
 				return
 			}
+			if (!answer) {
+				if (this.selection) this.selection = 'uncertain'
+				this.host.settled?.()
+				this.paint({
+					running: false,
+					error: this.selection ? uncertainPress : 'The task ended without a result.',
+				})
+				this.finish('unverified')
+				return
+			}
 			this.answers.add(answer)
 			this.host.settled?.(answer)
 			this.paint({ running: false, result: answer })
+			// Opening an app is never proof of a click. Only a local foreground
+			// check, bound to the terminal tool receipt, can release a new request.
+			if (
+				local &&
+				panelReport === 'app' &&
+				!this.selection &&
+				event.update.panelAppFrontmost === true &&
+				event.update.panelEffect === undefined &&
+				event.update.panelToggleOff === undefined
+			)
+				return this.finish('activated')
 			this.finish(
 				local &&
 					panelReport === 'window' &&
-					answer &&
+					event.update.panelAppFrontmost === undefined &&
 					(event.update.panelEffect === 'selected' ||
 						event.update.panelEffect === 'opened' ||
 						(event.update.panelEffect === undefined && event.update.panelToggleOff === true))

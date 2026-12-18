@@ -120,6 +120,56 @@ afterEach(() => {
 })
 
 describe('plan voice WebRTC', () => {
+	it('reads only the attached audio sender and discards stale reports after teardown', async () => {
+		const f = setup(screenWith(screenTrack()))
+		Object.assign(f.pc, { connectionState: 'connected', signalingState: 'stable' })
+		const report = new Map<string, unknown>([
+			['video', { type: 'outbound-rtp', kind: 'video', id: 'video' }],
+			[
+				'audio',
+				{
+					type: 'outbound-rtp',
+					kind: 'audio',
+					id: 'a',
+					timestamp: 101,
+					packetsSent: 50,
+					bytesSent: 800,
+					mediaSourceId: 'source',
+				},
+			],
+			[
+				'source',
+				{
+					type: 'media-source',
+					kind: 'audio',
+					totalAudioEnergy: 0.2,
+					trackIdentifier: 'not returned',
+				},
+			],
+		])
+		const getStats = vi.fn(async () => report)
+		Object.assign(f.sender, { track: f.track, getStats })
+		expect(await f.peer.microphoneCounters()).toBeUndefined()
+		await f.peer.start()
+		expect(await f.peer.microphoneCounters()).toEqual({
+			id: 'a',
+			at: 101,
+			packets: 50,
+			bytes: 800,
+			energy: 0.2,
+		})
+		f.track.muted = true
+		expect(await f.peer.microphoneCounters()).toBeUndefined()
+		expect(getStats).toHaveBeenCalledOnce()
+		f.track.muted = false
+		getStats.mockRejectedValueOnce(new Error('unavailable'))
+		expect(await f.peer.microphoneCounters()).toBeUndefined()
+		const late = f.peer.microphoneCounters()
+		f.peer.close()
+		expect(await late).toBeUndefined()
+		expect(f.options.failed).not.toHaveBeenCalled()
+		expect(f.channel.send).not.toHaveBeenCalled()
+	})
 	it('opens only on request and waits for a remote answer and a usable channel before microphone access', async () => {
 		const { peer, pc, channel, track, mic, sender, created, options, remote } = setup()
 		expect(created).not.toHaveBeenCalled()

@@ -2,10 +2,19 @@
 // Count from the audio clock, never from when a renderer callback runs.
 const RESPONSE_WINDOW_MS = 6000
 const QUIET_MS = 500
-const WAIT_FOR_REPLY_MS = 8_000
+const WAIT_FOR_REPLY_MS = 6_000
+const CHECK_TRANSPORT_MS = 1_000
 const NOTICE_MS = 3_500
 
-export type ScreenVoiceActivity = 'audio' | 'waiting' | 'unanswered'
+export type ScreenVoiceActivity = 'audio' | 'waiting' | 'sent' | 'stalled' | 'unanswered'
+
+interface AudioCounters {
+	id: string
+	at: number
+	packets: number
+	bytes: number
+	energy?: number
+}
 
 /** Display only. Levels cannot establish speech, delivery or permission to act.
  * Suppress the tail of a settled utterance until there is a real pause. */
@@ -16,10 +25,13 @@ export class ScreenVoiceFeedback {
 	private quietAt = 0
 	private frames = 0
 	private suppressed = false
+	private baseline?: Promise<AudioCounters | undefined>
+	private check?: ReturnType<typeof setTimeout>
 
 	constructor(
 		private readonly available: () => boolean,
 		private readonly show: (state?: ScreenVoiceActivity) => void,
+		private readonly counters?: () => Promise<AudioCounters | undefined> | undefined,
 	) {}
 
 	sample(level: number, at: number) {
@@ -34,6 +46,8 @@ export class ScreenVoiceFeedback {
 		this.quietAt = performance.now() + QUIET_MS
 		if (this.state === 'audio' || ++this.frames < 4) return
 		clearTimeout(this.timer)
+		clearTimeout(this.check)
+		this.baseline = this.counters?.()
 		this.set('audio')
 		this.timer = setTimeout(() => this.checkQuiet(), QUIET_MS)
 	}
@@ -46,16 +60,49 @@ export class ScreenVoiceFeedback {
 			return
 		}
 		this.frames = 0
+		// A delayed renderer callback must not start a whole new wait window.
+		const left = Math.max(0, this.quietAt + WAIT_FOR_REPLY_MS - performance.now())
 		this.set('waiting')
+		const baseline = this.baseline
+		if (baseline && left > CHECK_TRANSPORT_MS)
+			this.check = setTimeout(() => void this.progress(baseline), CHECK_TRANSPORT_MS)
 		this.timer = setTimeout(() => {
 			if (!this.available()) return this.reset()
-			this.set('unanswered')
+			this.baseline = undefined
+			if (this.state !== 'stalled') this.set('unanswered')
 			this.timer = setTimeout(() => this.reset(), NOTICE_MS)
-		}, WAIT_FOR_REPLY_MS)
+		}, left)
+	}
+
+	// No timer, dispatch, turn eligibility or retry ever waits on a stats read.
+	private async progress(baseline: Promise<AudioCounters | undefined>) {
+		const [a, b] = await Promise.all([baseline, this.counters?.()])
+		if (
+			this.baseline !== baseline ||
+			this.state !== 'waiting' ||
+			!this.available() ||
+			!a ||
+			!b ||
+			a.id !== b.id ||
+			b.at - a.at < CHECK_TRANSPORT_MS
+		)
+			return
+		if (b.packets > a.packets && b.bytes > a.bytes) this.set('sent')
+		// Unchanged RTP counters alone can mean silence suppression.
+		else if (
+			b.packets === a.packets &&
+			b.bytes === a.bytes &&
+			a.energy !== undefined &&
+			b.energy !== undefined &&
+			b.energy > a.energy
+		)
+			this.set('stalled')
 	}
 
 	reset() {
 		clearTimeout(this.timer)
+		clearTimeout(this.check)
+		this.baseline = undefined
 		this.timer = undefined
 		this.suppressed = true
 		this.frames = 0

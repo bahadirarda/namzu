@@ -1605,39 +1605,35 @@ describe('live bar targets', () => {
 				f.tree({ ...tree(0, query === 'tab' ? rows : [button]), query })
 			}
 			expect(await f.next()).toEqual(invoke)
-			if (!placed) virtualDelay()
-			const received = vi.fn()
-			const pending = f.next().then(received)
-			await vi.advanceTimersByTimeAsync(0)
-			if (!placed) {
-				expect(received).not.toHaveBeenCalled()
-				await vi.advanceTimersByTimeAsync(120)
-				await pending
-			}
-			expect(received).toHaveBeenCalledExactlyOnceWith(list)
-			if (placed) expect(delay).not.toHaveBeenCalled()
+			// Both point and named tabs get an immediate fresh window read.
+			expect(await f.next()).toEqual(list)
+			expect(delay).not.toHaveBeenCalled()
 			return f
 		}
-		it.each(['immediate', 'late', 'immediate replacement', 'late replacement', 'without point'])(
-			'checks the actual strip and reports once (%s)',
-			async (mode) => {
-				const f = await pressedTab(before, mode !== 'without point')
-				if (mode.startsWith('late')) {
-					f.windows(windows)
-					expect(await f.next()).toEqual({ ...read(), query: 'tab' })
-					f.tree(strip(before))
-					await lateList(f)
-				}
-				const replaced = mode.endsWith('replacement')
-				const id = replaced ? '405' : windows[0].id
-				f.windows([{ ...windows[0], id }])
-				expect(await f.next()).toEqual({ ...read(), window_id: id, query: 'tab' })
-				f.tree(strip(replaced ? after.map((row, i) => ({ ...row, ref: `e${80 + i}` })) : after, id))
-				expect(await f.next()).toBe('A matching view opened.')
-				expect(f.evidence.panelEffect).toBe('opened')
-				expect(await f.next()).toBe('A matching view opened.')
-			},
-		)
+		it.each([
+			'immediate',
+			'late',
+			'immediate replacement',
+			'late replacement',
+			'without point',
+			'late without point',
+		])('checks the actual strip and reports once (%s)', async (mode) => {
+			const f = await pressedTab(before, !mode.endsWith('without point'))
+			if (mode.startsWith('late')) {
+				f.windows(windows)
+				expect(await f.next()).toEqual({ ...read(), query: 'tab' })
+				f.tree(strip(before))
+				await lateList(f)
+			}
+			const replaced = mode.endsWith('replacement')
+			const id = replaced ? '405' : windows[0].id
+			f.windows([{ ...windows[0], id }])
+			expect(await f.next()).toEqual({ ...read(), window_id: id, query: 'tab' })
+			f.tree(strip(replaced ? after.map((row, i) => ({ ...row, ref: `e${80 + i}` })) : after, id))
+			expect(await f.next()).toBe('A matching view opened.')
+			expect(f.evidence.panelEffect).toBe('opened')
+			expect(await f.next()).toBe('A matching view opened.')
+		})
 		it.each([
 			'missing',
 			'stale',

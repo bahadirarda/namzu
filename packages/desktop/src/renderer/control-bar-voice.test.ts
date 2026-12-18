@@ -730,22 +730,52 @@ describe('automatic display sharing', () => {
 		{ type: 'computer.commands', updates: [{ op: 'cancelled' }] },
 		{
 			type: 'computer.commands',
-			updates: [{ op: 'ready', command: { type: 'computer.text', text: 'reply' } }],
+			batch_seq: 5,
+			updates: [
+				{
+					op: 'ready',
+					command_id: 'reply',
+					command: { type: 'computer.text', text: '{"kind":"reply","text":"Yes."}' },
+				},
+			],
 		},
 		{
 			type: 'computer.commands',
 			updates: [{ op: 'ready', command: { type: 'computer.label', text: 'reply', at: [1, 2] } }],
 		},
-	])('clears a pending voice wait on $type %#', async (event) => {
+	])('keeps a pending voice wait when the host has not settled $type %#', async (event) => {
 		const { callbacks, receive, speak, api, voice } = await withFeedback()
 		speak()
-		vi.advanceTimersByTime(1000)
+		vi.advanceTimersByTime(500)
 		receive(event)
 		expect(api.screenVoiceEvent).toHaveBeenCalledExactlyOnceWith(event)
-		vi.advanceTimersByTime(9000)
-		expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting'], [undefined]])
+		vi.advanceTimersByTime(5999)
+		expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting']])
+		vi.advanceTimersByTime(1)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith('unanswered')
+		vi.advanceTimersByTime(3500)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
 		expect(vi.getTimerCount()).toBe(0)
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
 		voice.cancel()
+	})
+
+	it('starts a new wait for new microphone activity without leaving an old deadline behind', async () => {
+		const { callbacks, speak, voice } = await withFeedback()
+		speak()
+		vi.advanceTimersByTime(6000)
+		speak()
+		vi.advanceTimersByTime(500)
+		expect(callbacks.onActivity.mock.calls).toEqual([
+			['audio'],
+			['waiting'],
+			['audio'],
+			['waiting'],
+		])
+		vi.advanceTimersByTime(6000)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith('unanswered')
+		voice.cancel()
+		expect(vi.getTimerCount()).toBe(0)
 	})
 
 	it('drops local feedback on a host result, a typed question, or cancellation', async () => {

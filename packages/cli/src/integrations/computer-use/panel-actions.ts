@@ -873,11 +873,11 @@ function* invokeVisible(
 	}
 	if (point && !freshPoint(point)) return
 	yield { type: 'ui_act', ref, action: 'invoke' }
-	let { windows: after } = yield tab && !point ? postActionCheck : { type: 'list_windows' }
+	// Read immediately after dispatch. For both named and point-bound tabs,
+	// delay a second observation only if the original strip is still intact.
+	let { windows: after } = yield { type: 'list_windows' }
 	if (!after) return 'unverified'
-	// A point-bound press has already waited for native dispatch. Check now,
-	// then allow a single delayed observation only while nothing has changed.
-	if (tab && point && sameWindows(after)) {
+	if (tab && sameWindows(after)) {
 		const owner = after[windows.indexOf(target)]
 		const rows = rowsFor(yield readTarget, owner, readTarget.query)
 		if (!rows) return 'unverified'

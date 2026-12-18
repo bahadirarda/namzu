@@ -93,7 +93,7 @@ async function reply(provider: LLMProvider, messages: Message[] = []) {
 	return chunks[0]
 }
 
-function resultMessage(toolCallId: string, isError = false): Message {
+function resultMessage(toolCallId: string, isError = false): Extract<Message, { role: 'tool' }> {
 	return { role: 'tool', toolCallId, isError, content: 'Untrusted tool result text' }
 }
 
@@ -486,16 +486,77 @@ describe('panel app launch', () => {
 				if (verified === 'error') throw new Error('window information unavailable')
 				return verified === true
 			})
-			const { tool, provider, id, context } = await prepare('Open Teams', signal(), checker)
+			const { tool, provider, id, context, verifiedFrontmost } = await prepare(
+				'Open Teams',
+				signal(),
+				checker,
+			)
+			expect(verifiedFrontmost()).toBe(false)
 			expect((await tool.execute(action, context)).success).toBe(true)
 			expect(checker).toHaveBeenCalledWith(teams, expect.any(AbortSignal))
+			expect(verifiedFrontmost()).toBe(false)
 			expect((await reply(provider, [resultMessage(id)])).delta.content).toBe(
 				verified === true
 					? 'Microsoft Teams is in front.'
 					: 'macOS accepted the request to open Microsoft Teams.',
 			)
+			expect(verifiedFrontmost()).toBe(verified === true)
 		},
 	)
+	it.each(['missing', 'unrelated', 'duplicate', 'error', 'blocked'] as const)(
+		'withholds the frontmost report when the receipt is %s',
+		async (kind) => {
+			const checker = vi.fn(async () => true)
+			const { tool, provider, id, context, verifiedFrontmost } = await prepare(
+				'Open Teams',
+				signal(),
+				checker,
+			)
+			expect((await tool.execute(action, context)).success).toBe(true)
+			const receipts: Message[] = {
+				missing: [],
+				unrelated: [resultMessage('some-other-call')],
+				duplicate: [resultMessage(id), resultMessage(id)],
+				error: [resultMessage(id, true)],
+				blocked: [{ ...resultMessage(id), outcome: 'blocked_by_permissions' as const }],
+			}[kind]
+			expect((await reply(provider, receipts)).delta.content).toBe(
+				'Opening Microsoft Teams did not complete.',
+			)
+			expect(verifiedFrontmost()).toBe(false)
+		},
+	)
+	it('keeps verified evidence after tool cleanup only while the owning turn is active', async () => {
+		const turn = new AbortController()
+		const invocation = new AbortController()
+		const { tool, provider, id, context, verifiedFrontmost } = await prepare(
+			'Open Teams',
+			turn.signal,
+			async () => true,
+		)
+		expect(
+			(await tool.execute(action, { ...context, abortSignal: invocation.signal })).success,
+		).toBe(true)
+		invocation.abort()
+		await reply(provider, [resultMessage(id)])
+		expect(verifiedFrontmost()).toBe(true)
+		turn.abort()
+		expect(verifiedFrontmost()).toBe(false)
+	})
+	it('withholds frontmost evidence when the native check returns after cancellation', async () => {
+		const invocation = new AbortController()
+		const { tool, provider, id, context, verifiedFrontmost } = await prepare(
+			'Open Teams',
+			signal(),
+			async () => {
+				invocation.abort()
+				return true
+			},
+		)
+		await tool.execute(action, { ...context, abortSignal: invocation.signal })
+		await reply(provider, [resultMessage(id)])
+		expect(verifiedFrontmost()).toBe(false)
+	})
 
 	it('rejects a redirected bundle', async () => {
 		fs.realpath.mockResolvedValue('/private/tmp/Microsoft Teams.app')
@@ -538,10 +599,15 @@ describe('panel app launch', () => {
 
 	it('cannot report success from a receipt alone, or dispatch after cancellation', async () => {
 		const controller = new AbortController()
-		const { tool, provider, id, context } = await prepare('Open Teams', controller.signal)
+		const { tool, provider, id, context, verifiedFrontmost } = await prepare(
+			'Open Teams',
+			controller.signal,
+			async () => true,
+		)
 		expect((await reply(provider, [resultMessage(id)])).delta.content).toBe(
 			'Opening Microsoft Teams did not complete.',
 		)
+		expect(verifiedFrontmost()).toBe(false)
 		const another = await prepare('Open Teams', controller.signal)
 		controller.abort()
 		expect((await another.tool.execute(action, another.context)).success).toBe(false)

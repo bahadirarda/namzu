@@ -38,6 +38,56 @@ const reported = {
 } as const satisfies DesktopEvent
 
 describe('releasing a live follow-up', () => {
+	it.each([
+		'verified',
+		'idle first',
+		'no id',
+		'accepted',
+		'wrong report',
+		'conflict',
+		'point',
+		'error',
+		'queued',
+		'other session',
+	] as const)(
+		'requires an attested foreground transition and an idle operator (%s)',
+		async (scenario) => {
+			const { task, host } = fixture()
+			await task.send(
+				'Open an app',
+				scenario === 'point'
+					? {
+							x: 7,
+							y: 9,
+							screenId: 's',
+							clickId: 'press',
+							expiresAt: Date.now() + 1000,
+							current: () => true,
+						}
+					: undefined,
+			)
+			if (scenario === 'idle first') task.observe(idle)
+			task.observe({
+				...done,
+				sessionId: scenario === 'other session' ? 'other' : 'own',
+				update: {
+					...done.update,
+					turnId: scenario === 'no id' ? undefined : 'app-id',
+					result: 'App is in front.',
+					panelReport: scenario === 'wrong report' ? 'window' : 'app',
+					panelAppFrontmost: scenario === 'accepted' ? undefined : true,
+					panelEffect: scenario === 'conflict' ? 'opened' : undefined,
+					error: scenario === 'error' ? 'interrupted' : undefined,
+				},
+			})
+			if (scenario !== 'idle first') expect(host.finished).not.toHaveBeenCalledWith('activated')
+			task.observe(scenario === 'queued' ? { ...idle, queued: ['next'] } : idle)
+			if (scenario === 'verified' || scenario === 'idle first')
+				expect(host.finished).toHaveBeenCalledExactlyOnceWith('activated')
+			else expect(host.finished).not.toHaveBeenCalledWith('activated')
+			expect(host.finished).not.toHaveBeenCalledWith('reported')
+		},
+	)
 	it('keeps a live click reserved when an idle notification overtakes the outcome', async () => {
 		const { task, host } = fixture()
 		await task.send('Click "Riva".', {
@@ -85,7 +135,11 @@ describe('releasing a live follow-up', () => {
 				task.observe({ ...idle, running: true })
 				expect(task.state.result).toBe('3973')
 				expect(host.settled).toHaveBeenCalledExactlyOnceWith('3973')
-			} else task.observe(idle)
+			} else {
+				task.observe(idle)
+				expect(task.state.running).toBe(true)
+				await expect(task.send('Unrelated request')).rejects.toThrow('already running')
+			}
 			await Promise.resolve()
 			expect(host.finished).not.toHaveBeenCalled()
 			expect(host.send).toHaveBeenCalledTimes(1)
@@ -210,6 +264,54 @@ describe('floating computer task', () => {
 		task.observe(pointer)
 		task.observe({ ...done, update: { kind: 'turn_ended', stopReason: 'error' } })
 		expect(task.state.error).toBe('The task could not finish.')
+	})
+	it('shows a notice when a task ends with a blank reply', async () => {
+		const { task, host } = fixture()
+		await task.send('Inspect')
+		task.observe({ ...done, update: { ...done.update, result: '  ' } })
+		task.observe(idle)
+		expect(task.state).toMatchObject({ running: false, error: 'The task ended without a result.' })
+		expect(task.state.result).toBeUndefined()
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith()
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(task.answers.lookup('Show the last answer')).toBe('No previous answer found.')
+	})
+	it('keeps an empty live selection result visible without acknowledging or continuing', async () => {
+		const { task, host } = fixture()
+		const clickResult = vi.fn()
+		const live = new LiveScreenSession({
+			clickResult,
+			current: () => true,
+			sameTarget: () => true,
+			reviewing: () => false,
+			busy: () => task.state.running,
+			run: (text, point) => task.send(text, point),
+			halt: () => task.stop(),
+			expired: vi.fn(),
+		})
+		host.finished.mockImplementation((outcome) => live.settled(outcome))
+		const point = {
+			x: 1,
+			y: 2,
+			screenId: 's',
+			clickId: 'press',
+			expiresAt: Date.now() + 4000,
+			current: () => true,
+		}
+		expect(live.submit('Click "Bold".', false, point)).toBe(true)
+		await Promise.resolve()
+		expect(live.submit('Click "Italic".')).toBe(true)
+		task.observe({ ...reported, update: { ...reported.update, result: undefined } })
+		task.observe({ ...idle, error: 'Try again.' })
+		await Promise.resolve()
+		expect(task.state).toEqual({
+			running: false,
+			error: 'I couldn’t verify the click. Check the control before trying again.',
+		})
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(clickResult).not.toHaveBeenCalled()
+		expect(host.send).toHaveBeenCalledOnce()
+		expect(live.working).toBe(false)
 	})
 
 	it('continues only when the same turn reports a positive local effect', async () => {

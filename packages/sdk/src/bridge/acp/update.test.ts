@@ -338,6 +338,62 @@ describe('what this protocol has a word for', () => {
 		}
 	})
 
+	it('forwards frontmost evidence only for a successful, unambiguous app report', () => {
+		const event = {
+			type: 'turn_completed',
+			sessionId: SID,
+			turnId: TID,
+			stopReason: 'end_turn',
+			result: 'OpenCode is in front.',
+			panelReport: 'app',
+			panelAppFrontmost: true,
+		} as SessionEvent
+		for (const patch of [{ panelEffect: 'selected' }, { panelToggleOff: true }]) {
+			const mixed = toAcpSessionUpdate(
+				{ ...event, panelReport: 'window', ...patch } as SessionEvent,
+				presenter,
+			)
+			for (const key of ['panelAppFrontmost', 'panelEffect', 'panelToggleOff'])
+				expect(mixed).not.toHaveProperty(key)
+		}
+		expect(toAcpSessionUpdate(event, presenter)).toMatchObject({
+			kind: 'turn_ended',
+			turnId: TID,
+			panelReport: 'app',
+			panelAppFrontmost: true,
+		})
+		for (const patch of [
+			{ stopReason: 'cancelled' },
+			{ stopReason: undefined },
+			{ turnId: undefined },
+			{ turnId: '' },
+			{ turnId: ' ' },
+			{ panelReport: undefined },
+			{ panelReport: 'window' },
+			{ result: undefined },
+			{ result: '' },
+			{ result: '  ' },
+			{ error: 'failed' },
+			{ panelEffect: 'selected' },
+			{ panelToggleOff: true },
+			{ panelAppFrontmost: false },
+			{ panelAppFrontmost: undefined },
+			{ panelAppFrontmost: 'true' },
+		]) {
+			expect(
+				toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter),
+			).not.toHaveProperty('panelAppFrontmost')
+		}
+		for (const patch of [
+			{ type: 'turn_failed', error: 'failed' },
+			{ type: 'turn_paused', reason: 'paused' },
+		]) {
+			expect(
+				toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter),
+			).not.toHaveProperty('panelAppFrontmost')
+		}
+	})
+
 	it.each(['selected', 'opened'] as const)(
 		'forwards a verified %s effect only for a completed window turn',
 		(panelEffect) => {

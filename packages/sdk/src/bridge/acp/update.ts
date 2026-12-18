@@ -288,11 +288,24 @@ export function toAcpSessionUpdate(
 				...(event.panelReport && event.turnId && event.stopReason === 'end_turn'
 					? {
 							panelReport: event.panelReport,
+							...(event.panelReport === 'app' &&
+							event.panelAppFrontmost === true &&
+							typeof event.turnId === 'string' &&
+							event.turnId.trim().length > 0 &&
+							typeof event.result === 'string' &&
+							event.result.trim().length > 0 &&
+							(!('error' in event) || event.error === undefined) &&
+							event.panelEffect === undefined &&
+							event.panelToggleOff === undefined
+								? { panelAppFrontmost: true as const }
+								: {}),
 							...(event.panelReport === 'window' &&
+							event.panelAppFrontmost === undefined &&
 							(event.panelEffect === 'selected' || event.panelEffect === 'opened')
 								? { panelEffect: event.panelEffect }
 								: {}),
 							...(event.panelReport === 'window' &&
+							event.panelAppFrontmost === undefined &&
 							event.panelEffect === undefined &&
 							event.panelToggleOff === true
 								? { panelToggleOff: true as const }

@@ -164,6 +164,7 @@ export class PlanVoicePeer {
 	private responseTimer?: ReturnType<typeof setTimeout>
 	private screenDisconnectTimer?: ReturnType<typeof setTimeout>
 	private stopMicrophoneWatch?: () => void
+	private microphoneSender?: RTCRtpSender
 	/** A missing id on a partial stays pending across ambiguous cancellations. */
 	private screenCommandPending: string | boolean = false
 	private ignoreVadUntil = 0
@@ -413,11 +414,57 @@ export class PlanVoicePeer {
 		await this.waitForPicture(video, videoTrack, mic.track)
 		if (this.closed) return
 		clearTimeout(this.pictureDeadline)
+		this.microphoneSender = mic.audio.sender
 		this.options.microphone?.(mic.track)
 		if (this.closed) return
 		this.requireScreenReady(videoTrack, mic.track)
 		videoTrack.onmute = mic.track.onmute = null
 		mic.track.enabled = true
+	}
+
+	/** Local, per-sender transport evidence only. Never collect candidates, audio
+	 * or transcripts. A sender report cannot confirm what the service heard. */
+	async microphoneCounters() {
+		const sender = this.microphoneSender
+		const track = sender?.track
+		const current = () =>
+			!this.closed &&
+			this.ready &&
+			this.connectedScreen() &&
+			sender?.track === track &&
+			this.capture?.getAudioTracks()[0] === track &&
+			track?.readyState === 'live' &&
+			track.enabled &&
+			!track.muted
+		if (!sender || !track || !current()) return
+		try {
+			const report = await sender.getStats()
+			if (!current()) return
+			for (const stat of report.values()) {
+				if (stat.type !== 'outbound-rtp' || stat.kind !== 'audio') continue
+				const { id, timestamp, packetsSent, bytesSent, mediaSourceId } = stat
+				if (
+					typeof id !== 'string' ||
+					!id ||
+					!Number.isFinite(timestamp) ||
+					!Number.isSafeInteger(packetsSent) ||
+					packetsSent < 0 ||
+					!Number.isSafeInteger(bytesSent) ||
+					bytesSent < 0
+				)
+					return
+				const energy = report.get(mediaSourceId)?.totalAudioEnergy
+				return {
+					id,
+					at: Number(timestamp),
+					packets: Number(packetsSent),
+					bytes: Number(bytesSent),
+					energy: Number.isFinite(energy) ? Number(energy) : undefined,
+				}
+			}
+		} catch {
+			// Optional statistics must never interrupt a working session.
+		}
 	}
 
 	/** This sender has only ever carried the current, enabled display. One sent
@@ -964,6 +1011,7 @@ export class PlanVoicePeer {
 		this.closed = true
 		this.stopMicrophoneWatch?.()
 		this.stopMicrophoneWatch = undefined
+		this.microphoneSender = undefined
 		this.clickReceipts = undefined
 		this.discardPicture(true)
 		this.detail?.close()

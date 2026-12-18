@@ -271,8 +271,10 @@ export class ScreenVoice {
 				(value.kind === 'point'
 					? this.host.point?.(value.x, value.y)
 					: this.host.mark?.(value.mark))
-			if (!shown)
-				this.view = { running: false, error: 'I couldn’t locate that on the shared screen.' }
+			this.last = undefined
+			this.view = shown
+				? { running: false, replyId: randomUUID() }
+				: { running: false, error: 'I couldn’t locate that on the shared screen.' }
 			this.host.refresh()
 			return
 		}

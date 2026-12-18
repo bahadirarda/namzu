@@ -115,6 +115,8 @@ const voiceStatus = {
 const activityStatus: Record<ScreenVoiceActivity, string> = {
 	audio: 'Listening',
 	waiting: 'Waiting for reply…',
+	sent: 'Audio packets sent',
+	stalled: 'Check voice connection',
 	unanswered: 'No reply yet',
 }
 

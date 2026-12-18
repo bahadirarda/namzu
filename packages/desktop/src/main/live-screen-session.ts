@@ -97,6 +97,7 @@ export class LiveScreenSession {
 	/** Called by the host on task completion, including cancellation and failure. */
 	settled(outcome: TaskOutcome) {
 		if (!this.running || this.host.busy()) return
+		const located = this.located
 		this.running = false
 		this.located = false
 		const click = this.click
@@ -110,9 +111,12 @@ export class LiveScreenSession {
 		if (!next) return
 		queueMicrotask(() => {
 			if (this.closed || next.revision !== this.revision) return
-			const expected = next.replace ? 'cancelled' : 'reported'
+			// Activation can change every pixel. A separately spoken request
+			// can resolve its target afresh, but never reuse an earlier point.
+			const completed =
+				outcome === 'reported' || (outcome === 'activated' && !located && !next.point)
 			if (
-				outcome !== expected ||
+				(next.replace ? outcome !== 'cancelled' : !completed) ||
 				performance.now() >= next.deadline ||
 				!this.submit(next.task, false, next.point)
 			)

@@ -400,6 +400,8 @@ export type AcpSessionUpdate =
 			readonly kind: 'turn_ended'
 			/** Only a computer handler can attest its own result, including failures. */
 			readonly panelReport?: 'app' | 'window'
+			/** The app handler verified that the requested app is frontmost. */
+			readonly panelAppFrontmost?: true
 			/** A live control's observed effect. Absent for unverified actions and app launches. */
 			readonly panelEffect?: 'selected' | 'opened'
 			/** Explicit live on-to-off transition, never inferred from an absent check mark. */

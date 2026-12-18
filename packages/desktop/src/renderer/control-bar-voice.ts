@@ -98,31 +98,6 @@ export function constrainScreenCapture(screen: MediaStream): Promise<void> | und
 
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
 
-/** Only for clearing a local status. The host still validates all events. */
-function settlesFeedback(event: unknown) {
-	if (!event || typeof event !== 'object' || !('type' in event)) return false
-	if (
-		event.type === 'computer.input.nack' ||
-		event.type === 'computer.command.cancelled' ||
-		event.type === 'computer.safety.started'
-	)
-		return true
-	return (
-		event.type === 'computer.commands' &&
-		'updates' in event &&
-		Array.isArray(event.updates) &&
-		event.updates.length <= 64 &&
-		event.updates.some(
-			(update) =>
-				update?.op === 'cancelled' ||
-				(update?.op === 'ready' &&
-					(update.command?.type === 'computer.text' || update.command?.type === 'computer.label') &&
-					typeof update.command.text === 'string' &&
-					!!update.command.text.trim()),
-		)
-	)
-}
-
 export function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
 		return error.kind === 'denied'
@@ -365,6 +340,7 @@ export class ControlBarVoiceController {
 							!run.asking &&
 							!this.callbacks.feedbackBlocked,
 						(activity) => this.callbacks.onActivity?.(activity),
+						() => run.peer?.microphoneCounters(),
 					)
 				}
 				const observe = run.screenEvents
@@ -387,7 +363,6 @@ export class ControlBarVoiceController {
 					event: (event) => {
 						if (!run.shareScreen || this.current !== run) return
 						const turn = run.listening && this.callbacks.fullAccess ? microphoneTurn?.() : undefined
-						if (settlesFeedback(event)) run.feedback?.reset()
 						// Keep the command stream synchronous. Only the current sender
 						// can supply its dimensions, never the incoming message.
 						const size =
@@ -533,6 +508,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	)
 	useEffect(() => voice.connect(), [voice])
 	useEffect(() => {
+		// The host publishes accepted replies and task progress after validating the command.
 		if (callbacks.feedbackBlocked || callbacks.feedbackResult) voice.resetFeedback()
 	}, [voice, callbacks.feedbackBlocked, callbacks.feedbackResult])
 	useEffect(() => {

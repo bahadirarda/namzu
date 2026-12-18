@@ -378,7 +378,12 @@ export async function panelLaunch(
 	onClarification?: (message: string) => void,
 	onScreenTarget?: () => void,
 ): Promise<
-	| { tool: ToolDefinition; provider: LLMProvider; settledResult: () => string | undefined }
+	| {
+			tool: ToolDefinition
+			provider: LLMProvider
+			settledResult: () => string | undefined
+			verifiedFrontmost(): boolean
+	  }
 	| undefined
 > {
 	if (process.platform !== 'darwin') return
@@ -455,8 +460,9 @@ export async function panelLaunch(
 	const unavailable = request.tr ? 'Bilgisayar kullanımı kapalı.' : 'Computer use is unavailable.'
 	let pending: string | undefined
 	let attempted = false
-	let accepted: string | undefined
+	let accepted: { text: string; frontmost: boolean } | undefined
 	let done: string | undefined
+	let settledFrontmost = false
 	const tool: ToolDefinition = defineTool({
 		name: toolName,
 		description: `Open the installed ${name} application.`,
@@ -502,16 +508,17 @@ export async function panelLaunch(
 			await run('/usr/bin/open', ['-a', path], { signal: launchSignal, timeout: 10_000 })
 			let frontmost = false
 			try {
-				frontmost = (await verifyFrontmost?.(path, launchSignal)) === true
+				frontmost = (await verifyFrontmost?.(path, launchSignal)) === true && !launchSignal.aborted
 			} catch {
 				// A failed verification does not erase macOS's successful launch receipt.
 			}
-			accepted = frontmost
+			const text = frontmost
 				? request.tr
 					? `${name} öne geldi.`
 					: `${name} is in front.`
 				: submitted
-			return { success: true, output: accepted }
+			accepted = { text, frontmost }
+			return { success: true, output: text }
 		},
 	})
 	const provider: LLMProvider = {
@@ -524,14 +531,16 @@ export async function panelLaunch(
 			if (pending && !done) {
 				const replies = messages.filter((m) => m.role === 'tool' && m.toolCallId === pending)
 				const reply = replies[0]
-				done =
+				if (
 					accepted &&
 					replies.length === 1 &&
 					reply?.role === 'tool' &&
 					reply.isError === false &&
 					reply.outcome === undefined
-						? accepted
-						: stopped
+				) {
+					done = accepted.text
+					settledFrontmost = accepted.frontmost
+				} else done = stopped
 			}
 			if (
 				!done &&
@@ -553,5 +562,10 @@ export async function panelLaunch(
 			yield { id, delta: { content: done }, finishReason: 'stop', usage: localUsage }
 		},
 	}
-	return { tool, provider, settledResult: () => done }
+	return {
+		tool,
+		provider,
+		settledResult: () => done,
+		verifiedFrontmost: () => settledFrontmost && !signal.aborted,
+	}
 }

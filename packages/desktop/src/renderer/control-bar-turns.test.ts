@@ -68,7 +68,7 @@ it('shows sustained input once, waits for quiet, and briefly reports a missing r
 	expect(show).toHaveBeenCalledOnce()
 	vi.advanceTimersByTime(1)
 	expect(show).toHaveBeenLastCalledWith('waiting')
-	vi.advanceTimersByTime(7999)
+	vi.advanceTimersByTime(5999)
 	expect(show).toHaveBeenCalledTimes(2)
 	vi.advanceTimersByTime(1)
 	expect(show).toHaveBeenLastCalledWith('unanswered')
@@ -89,7 +89,7 @@ it('replaces an outstanding wait on new speech and suppresses the tail of a sett
 		}
 	}
 	speak()
-	vi.advanceTimersByTime(8000)
+	vi.advanceTimersByTime(6000)
 	speak()
 	vi.advanceTimersByTime(800)
 	expect(show.mock.calls).toEqual([['audio'], ['waiting'], ['audio'], ['waiting']])
@@ -109,9 +109,58 @@ it('replaces an outstanding wait on new speech and suppresses the tail of a sett
 	speak()
 	vi.advanceTimersByTime(500)
 	available = false
-	vi.advanceTimersByTime(8000)
+	vi.advanceTimersByTime(6000)
 	expect(show).not.toHaveBeenCalledWith('unanswered')
 	expect(show).toHaveBeenLastCalledWith(undefined)
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+const first = { id: 'one', at: 0, packets: 10, bytes: 420, energy: 0.1 }
+
+it.each([
+	[{ ...first, at: 1600, packets: 20, bytes: 610 }, 'sent'],
+	[{ ...first, at: 1600, energy: 0.4 }, 'stalled'],
+	[{ ...first, at: 1600 }, 'waiting'],
+	[{ ...first, at: 1600, packets: 1, bytes: 80 }, 'waiting'],
+	[{ ...first, id: 'two', at: 1600, packets: 20, bytes: 610 }, 'waiting'],
+	[{ ...first, at: 200, energy: 0.4 }, 'waiting'],
+	[undefined, 'waiting'],
+] as const)('checks transport without acknowledging a reply (%o)', async (last, expected) => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	const read = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(last)
+	const meter = new ScreenVoiceFeedback(() => true, show, read)
+	for (const at of [0, 32, 64, 96]) meter.sample(0.1, at)
+	await vi.advanceTimersByTimeAsync(1500)
+	expect(read).toHaveBeenCalledTimes(2)
+	expect(show).toHaveBeenLastCalledWith(expected)
+	await vi.advanceTimersByTimeAsync(9000)
+	expect(show).toHaveBeenLastCalledWith(undefined)
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('ignores delayed sender stats after settling or starting another utterance', async () => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	let release!: (value: typeof first) => void
+	const pending = new Promise<typeof first>((resolve) => {
+		release = resolve
+	})
+	const read = vi
+		.fn()
+		.mockResolvedValue(first)
+		.mockResolvedValueOnce(first)
+		.mockReturnValueOnce(pending)
+	const meter = new ScreenVoiceFeedback(() => true, show, read)
+	for (const at of [0, 32, 64, 96]) meter.sample(0.1, at)
+	await vi.advanceTimersByTimeAsync(1600)
+	meter.reset()
+	for (const at of [1600, 1632, 1664, 1696]) meter.sample(0.1, at)
+	await vi.advanceTimersByTimeAsync(500)
+	release({ ...first, at: 2000, bytes: 900, packets: 45 })
+	await vi.advanceTimersByTimeAsync(0)
+	expect(show).toHaveBeenLastCalledWith('waiting')
+	meter.reset()
 	expect(vi.getTimerCount()).toBe(0)
 })
 

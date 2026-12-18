@@ -117,6 +117,46 @@ describe('live turn ownership', () => {
 		expect(host.run).toHaveBeenCalledTimes(1)
 		expect(host.expired).toHaveBeenCalledOnce()
 	})
+	it.each([
+		'fresh',
+		'old position',
+		'first click',
+		'changed display',
+		'late',
+		'interrupted',
+		'correction',
+		'review',
+		'disabled',
+	] as const)(
+		'resolves a new target after verified activation only for a fresh, independent utterance (%s)',
+		async (scenario) => {
+			const { live, finish, host } = fixture()
+			expect(
+				live.submit(
+					'Open an app',
+					false,
+					scenario === 'first click' ? selection('one') : undefined,
+				),
+			).toBe(true)
+			expect(
+				live.submit(
+					'Second',
+					scenario === 'correction',
+					scenario === 'old position' ? selection('two') : undefined,
+				),
+			).toBe(true)
+			if (scenario === 'late') vi.advanceTimersByTime(4000)
+			if (scenario === 'changed display') host.sameTarget.mockReturnValue(false)
+			if (scenario === 'disabled') host.current.mockReturnValue(false)
+			if (scenario === 'review') host.reviewing.mockReturnValue(true)
+			if (scenario === 'interrupted') live.interrupt()
+			await finish('activated')
+			expect(host.clickResult).not.toHaveBeenCalled()
+			expect(host.run).toHaveBeenCalledTimes(scenario === 'fresh' ? 2 : 1)
+			if (scenario === 'fresh') expect(host.run).toHaveBeenLastCalledWith('Second')
+			else if (scenario !== 'interrupted') expect(host.expired).toHaveBeenCalledOnce()
+		},
+	)
 	it('checks the display context even on the first submission', () => {
 		const { live, host } = fixture()
 		host.sameTarget.mockReturnValue(false)

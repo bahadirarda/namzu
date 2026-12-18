@@ -434,7 +434,7 @@ describe('ongoing live work', () => {
 		return { host, voice, push, begin, ready, receive }
 	}
 	it('keeps a voiced mark on one fresh picture, never invoking a tool', () => {
-		const { host, receive, begin, ready, push } = harness()
+		const { host, voice, receive, begin, ready, push } = harness()
 		const mark = { kind: 'mark', shape: 'arrow', at: '100,800', to: '330,271', color: 'cyan' }
 		const send = (id: string, turn: number, age = 0) => {
 			const input_video_capture_ntp_ms = Date.now() + 2_208_988_800_000 - age
@@ -446,7 +446,11 @@ describe('ongoing live work', () => {
 		}
 		send('old', 1, 6000)
 		expect(host.mark).not.toHaveBeenCalled()
+		expect(voice.view?.replyId).toBeUndefined()
 		send('draw', 2, 30)
+		const drawn = voice.view?.replyId
+		expect(drawn).toEqual(expect.any(String))
+		expect(voice.view?.result).toBeUndefined()
 		send('same', 2, 20)
 		send('replay', 3, 30)
 		expect(host.mark).toHaveBeenCalledExactlyOnceWith({
@@ -459,6 +463,8 @@ describe('ongoing live work', () => {
 		})
 		push(4, { kind: 'mark', shape: 'clear' })
 		expect(host.mark).toHaveBeenLastCalledWith('clear')
+		expect(voice.view?.replyId).toEqual(expect.any(String))
+		expect(voice.view?.replyId).not.toBe(drawn)
 		expect(host.dispatch).not.toHaveBeenCalled()
 		expect(host.steer).not.toHaveBeenCalled()
 		expect(host.completed).not.toHaveBeenCalled()
@@ -472,6 +478,21 @@ describe('ongoing live work', () => {
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Click "Öneriler" in "Editor".')
 		push(3, { kind: 'select', text: 'Suggestion' })
 		expect(host.dispatch).toHaveBeenLastCalledWith('Click "Suggestion".')
+	})
+	it('settles a displayed point without repeating the previous reply', () => {
+		const { host, voice, push } = harness()
+		push(1, { kind: 'reply', text: 'Here is the list.' })
+		const replyId = voice.view?.replyId
+		push(2, { kind: 'point', text: '25,50' })
+		expect(voice.view).toEqual({ running: false, replyId: expect.any(String) })
+		expect(voice.view?.replyId).not.toBe(replyId)
+		expect(host.completed).toHaveBeenCalledExactlyOnceWith('Here is the list.')
+		host.point.mockReturnValue(false)
+		push(3, { kind: 'point', text: '25,50' })
+		expect(voice.view).toEqual({
+			running: false,
+			error: 'I couldn’t locate that on the shared screen.',
+		})
 	})
 	it('ignores a correction without a new utterance and consumes stop once', () => {
 		const { host, push } = harness()

@@ -10164,6 +10164,9 @@ export async function createAgentSession(
 											outbound = {
 												...event,
 												panelReport: report,
+												...(report === 'app' && turnLaunch?.verifiedFrontmost()
+													? { panelAppFrontmost: true as const }
+													: {}),
 												...(report === 'window' && panelEvidence?.panelEffect
 													? { panelEffect: panelEvidence.panelEffect }
 													: {}),
