@@ -14,7 +14,10 @@ const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promis
 const listeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => void>())
 vi.mock('electron', () => ({
 	ipcMain: { handle: handlers.set.bind(handlers), on: listeners.set.bind(listeners) },
-	screen: { removeListener: vi.fn() },
+	screen: {
+		removeListener: vi.fn(),
+		getAllDisplays: () => [{ id: 42, bounds: { x: -500, y: 0, width: 500, height: 400 } }],
+	},
 }))
 
 afterEach(() => {
@@ -23,6 +26,38 @@ afterEach(() => {
 	handlers.clear()
 	listeners.clear()
 	vi.unstubAllGlobals()
+})
+
+it('binds icon paint to a running visible task and the display that stayed shared', async () => {
+	const bar = new ControlBar({
+		page: 'file:///app/index.html',
+		computerAllowed: () => true,
+	} as unknown as ConstructorParameters<typeof ControlBar>[0])
+	const state = { running: true, paused: false }
+	const panel = {
+		session: { id: 'active', state },
+		visible: true,
+		shared: {},
+		display: { selected: true, id: 42 },
+		sharedTaskTarget: { current: () => true },
+		window: { isDestroyed: () => false, isVisible: () => true },
+	}
+	const preview = vi.fn(async () => true)
+	Object.assign(bar, { panel, pointer: { preview } })
+	const point = { x: -33.25, y: 70 }
+	await expect(bar.previewApplicationIcon('old', point)).resolves.toBe(false)
+	await expect(bar.previewApplicationIcon('active', { x: 0, y: 70 })).resolves.toBe(false)
+	state.paused = true
+	await expect(bar.previewApplicationIcon('active', point)).resolves.toBe(false)
+	state.paused = false
+	expect(preview).not.toHaveBeenCalled()
+	await expect(bar.previewApplicationIcon('active', point)).resolves.toBe(true)
+	expect(preview).toHaveBeenCalledExactlyOnceWith({ ...point, kind: 'move' })
+	preview.mockImplementationOnce(async () => {
+		panel.visible = false
+		return true
+	})
+	await expect(bar.previewApplicationIcon('active', point)).resolves.toBe(false)
 })
 
 it('resolves a typed or authenticated spoken search locally even when the term is a device instruction', async () => {

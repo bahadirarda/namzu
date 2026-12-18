@@ -952,6 +952,42 @@ export class ControlBar {
 		this.showState(p, p.session.state)
 	}
 
+	/** A paint receipt is local to one visible task. It conveys no authority to click. */
+	async previewApplicationIcon(
+		sessionId: string,
+		point: { x: number; y: number },
+	): Promise<boolean> {
+		const p = this.panel
+		if (!p) return false
+		const shared = p.shared
+		const current = () => {
+			const state = p.session.state
+			if (
+				p !== this.panel ||
+				!p.visible ||
+				p.window.isDestroyed() ||
+				!p.window.isVisible() ||
+				p.session.id !== sessionId ||
+				!state.running ||
+				state.paused ||
+				state.approval ||
+				state.error ||
+				!this.options.computerAllowed(p.projectId) ||
+				p.shared !== shared
+			)
+				return false
+			if (!shared) return true
+			if (!p.sharedTaskTarget?.current() || !p.display?.selected) return false
+			const display = screen.getAllDisplays().find((d) => d.id === p.display?.id)
+			if (!display) return false
+			const { x, y, width, height } = display.bounds
+			return point.x >= x && point.y >= y && point.x < x + width && point.y < y + height
+		}
+		if (!current()) return false
+		p.anchor = undefined
+		return (await this.pointer.preview({ ...point, kind: 'move' })) && current()
+	}
+
 	observe(event: DesktopEvent) {
 		const p = this.panel
 		if (!p) return
@@ -991,6 +1027,8 @@ export class ControlBar {
 				if (event.kind === 'activity') p.live?.clearPending()
 				this.clearPresentation(p)
 			}
+			if (p.visible && (event.kind === 'prompt' || event.kind === 'permission-cleared'))
+				this.pointer.prepare()
 		}
 		p.session.observe(event)
 	}

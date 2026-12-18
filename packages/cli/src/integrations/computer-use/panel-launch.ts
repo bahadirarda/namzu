@@ -374,13 +374,15 @@ export async function panelLaunch(
 	deniedApps: readonly string[],
 	signal: AbortSignal,
 	verifyFrontmost?: (bundlePath: string, signal: AbortSignal) => Promise<boolean>,
-	mayActivate?: (signal: AbortSignal) => Promise<boolean>,
+	pressIcon?: (bundlePath: string, signal: AbortSignal) => Promise<boolean>,
 	onClarification?: (message: string) => void,
 	onScreenTarget?: () => void,
 ): Promise<
 	| {
 			tool: ToolDefinition
 			provider: LLMProvider
+			appForReview(input: unknown): string | undefined
+			hostUnavailable: string
 			settledResult: () => string | undefined
 			verifiedFrontmost(): boolean
 	  }
@@ -449,23 +451,37 @@ export async function panelLaunch(
 		required: ['type', 'app'],
 		additionalProperties: false,
 	}
-	const isAction = (value: Record<string, unknown>) =>
-		Object.keys(value).length === 2 && value.type === action.type && value.app === action.app
+	const isAction = (value: unknown) => {
+		if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+		const keys = Object.keys(value)
+		const input = value as Record<string, unknown>
+		return (
+			keys.length === 2 &&
+			keys.includes('type') &&
+			keys.includes('app') &&
+			input.type === action.type &&
+			input.app === action.app
+		)
+	}
 	const stopped = request.tr
 		? `${name} açma işlemi tamamlanmadı.`
 		: `Opening ${name} did not complete.`
-	const submitted = request.tr
-		? `${name} için açma isteğini macOS’a gönderdim.`
-		: `macOS accepted the request to open ${name}.`
+	const unverified = request.tr
+		? `${name} simgesine bastım ama öne geldiğini doğrulayamadım.`
+		: `I clicked the ${name} icon but couldn't verify that the app came to the front.`
+	const unavailableIcon = request.tr
+		? `${name} için Dock tıklamasını doğrulayamadım. Simgeyi ve uygulamayı kontrol et.`
+		: `I couldn't confirm a click on ${name}. Check the Dock icon and the app.`
 	const unavailable = request.tr ? 'Bilgisayar kullanımı kapalı.' : 'Computer use is unavailable.'
 	let pending: string | undefined
 	let attempted = false
+	let iconIssue = false
 	let accepted: { text: string; frontmost: boolean } | undefined
 	let done: string | undefined
 	let settledFrontmost = false
 	const tool: ToolDefinition = defineTool({
 		name: toolName,
-		description: `Open the installed ${name} application.`,
+		description: `Click the visible Dock icon for ${name}.`,
 		modelInputSchema: schema,
 		inputSchema: mcpJsonSchemaToZod({ ...schema, additionalProperties: true }).refine(isAction),
 		category: 'custom',
@@ -503,20 +519,26 @@ export async function panelLaunch(
 			)
 				return failure
 			if (await deniedByBundleIdentity(current, deniedApps, launchSignal)) return failure
-			if (mayActivate && !(await mayActivate(launchSignal))) return failure
 			launchSignal.throwIfAborted()
-			await run('/usr/bin/open', ['-a', path], { signal: launchSignal, timeout: 10_000 })
+			// The installed bundle identifies the authorized target, never a
+			// fallback launch route. A failed press may already have taken effect.
+			const pressed = await pressIcon?.(path, launchSignal).catch(() => false)
+			if (launchSignal.aborted) return failure
+			if (pressed !== true) {
+				iconIssue = true
+				return { ...failure, error: unavailableIcon }
+			}
 			let frontmost = false
 			try {
 				frontmost = (await verifyFrontmost?.(path, launchSignal)) === true && !launchSignal.aborted
 			} catch {
-				// A failed verification does not erase macOS's successful launch receipt.
+				// A delivered press alone does not establish foreground ownership.
 			}
 			const text = frontmost
 				? request.tr
 					? `${name} öne geldi.`
 					: `${name} is in front.`
-				: submitted
+				: unverified
 			accepted = { text, frontmost }
 			return { success: true, output: text }
 		},
@@ -540,7 +562,7 @@ export async function panelLaunch(
 				) {
 					done = accepted.text
 					settledFrontmost = accepted.frontmost
-				} else done = stopped
+				} else done = iconIssue ? unavailableIcon : stopped
 			}
 			if (
 				!done &&
@@ -565,6 +587,10 @@ export async function panelLaunch(
 	return {
 		tool,
 		provider,
+		appForReview: (input) => (isAction(input) ? name : undefined),
+		hostUnavailable: request.tr
+			? 'Namzu Computer Use hazır değil. Erişilebilirlik iznini kontrol et.'
+			: 'Namzu Computer Use is not ready. Check Accessibility access.',
 		settledResult: () => done,
 		verifiedFrontmost: () => settledFrontmost && !signal.aborted,
 	}

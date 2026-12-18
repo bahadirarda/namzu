@@ -554,6 +554,7 @@ it.each([false, true])(
 		const announce = vi.fn()
 		const state = await openSessions(cwd)
 		const saved = await startConversation(state)
+		const previewApplicationIcon = vi.fn(async () => true)
 		const close = vi.fn(async () => {})
 		const send = vi.fn(async function* (_messages: unknown, _options: unknown) {
 			yield { kind: 'done', stopReason: 'end_turn' }
@@ -581,7 +582,12 @@ it.each([false, true])(
 				}),
 				createSession,
 			} as unknown as AcpRuntimeDependencies,
-			{ computerUse: true, announce },
+			{
+				computerUse: true,
+				announce,
+				previewApplicationIcon,
+				clientOffers: (key) => key === 'namzu/session/preview-app-icon',
+			},
 		)
 		const host = createDesktopHostExtensions(runtime, cwd, (id) =>
 			id === sessionId || id === saved ? cwd : undefined,
@@ -656,6 +662,16 @@ it.each([false, true])(
 				sessionId,
 				...point,
 			})
+			const preview = (
+				built as { previewApplicationIcon(point: unknown, signal: AbortSignal): Promise<boolean> }
+			).previewApplicationIcon
+			const { signal } = new AbortController()
+			await expect(preview({ x: 15.5, y: -55 }, signal)).resolves.toBe(true)
+			expect(previewApplicationIcon).toHaveBeenCalledExactlyOnceWith(
+				sessionId,
+				{ x: 15.5, y: -55 },
+				signal,
+			)
 			expect(send).toHaveBeenCalledTimes(3)
 			expect(send.mock.calls.map(([, options]) => options)).toMatchObject([
 				{

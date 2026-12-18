@@ -163,6 +163,11 @@ export interface SubprocessComputerUseHostOptions {
 	readonly screenSignal?: boolean | (() => boolean)
 	/** macOS only. Virtual moves and delivered targets in desktop points while the screen signal is enabled. */
 	readonly onPointer?: (point: MacPointer) => void
+	/** macOS only. Confirm that the virtual cursor reached an application icon before pressing it. */
+	readonly previewApplicationIcon?: (
+		point: { x: number; y: number },
+		signal: AbortSignal,
+	) => Promise<boolean>
 	/**
 	 * Told when a run begins (the first computer call of a turn), when it waits for the model between
 	 * steps, and when it ends. The one source the pill, the terminal row and the Escape hint read.
@@ -631,6 +636,73 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			await this.checkDispatch()
 			return !this.neverTakeInput() && !signal.aborted
 		})
+	}
+
+	/** Press a visible macOS application icon. A false result may mean delivery was uncertain. */
+	async pressApplicationIcon(
+		path: string,
+		signal: AbortSignal,
+		allowed: () => boolean,
+	): Promise<boolean> {
+		const helper = this.macHelper?.host
+		const turn = this.activeTurn
+		if (
+			!helper ||
+			!turn ||
+			this._capabilities.displayServer !== 'darwin' ||
+			!this._capabilities.uiTree
+		)
+			return false
+		const adapter = this.requireAdapter()
+		const { reportPointer } = await import('./adapters/darwin-ax.js')
+		this.stopWindowSampling()
+		return this.scoped(
+			signal,
+			async () => {
+				const callSignal = currentCallSignal() ?? signal
+				const permitted = () =>
+					this.adapter === adapter &&
+					this.activeTurn === turn &&
+					!this.ladder?.stopped &&
+					!this.neverTakeInput() &&
+					allowed() &&
+					!callSignal.aborted
+				if (!permitted() || (await this.locked())) return false
+				await this.checkDispatch()
+				if (!permitted()) return false
+				const target = await helper.locateApplicationIcon(path, callSignal).catch(() => undefined)
+				if (!target || !permitted()) return false
+				if (screenSignalEnabled(this.options)) {
+					const preview = this.options.previewApplicationIcon
+					if (preview) {
+						const { x, y } = target
+						try {
+							const reached = await abortable(
+								'application icon preview',
+								preview({ x, y }, callSignal),
+							)
+							if (reached !== true) return false
+						} catch {
+							return false
+						}
+					} else reportPointer(this.options.onPointer, 'move', target)
+				}
+				if (!permitted() || (await this.locked())) return false
+				await this.checkDispatch()
+				const pressed = await timeStage('input_delivery', () =>
+					helper.pressApplicationIcon(path, target, callSignal, () => {
+						if (!permitted()) return false
+						markSent()
+						return true
+					}),
+				).catch(() => false)
+				if (!pressed || !permitted()) return false
+				if (screenSignalEnabled(this.options))
+					reportPointer(this.options.onPointer, 'control', target)
+				return true
+			},
+			() => false,
+		)
 	}
 
 	/** Offered to the model only when `capabilities.windows` is true. */

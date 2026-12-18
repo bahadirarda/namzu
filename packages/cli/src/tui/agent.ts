@@ -33,7 +33,7 @@ import {
 	createPanelActions,
 	liveSelectionPrompt,
 } from '../integrations/computer-use/panel-actions.js'
-import { activeDesktop, verifyFrontmost } from '../integrations/computer-use/panel-frontmost.js'
+import { verifyFrontmost } from '../integrations/computer-use/panel-frontmost.js'
 import { PanelHistory } from '../integrations/computer-use/panel-history.js'
 import {
 	panelLaunch,
@@ -3586,6 +3586,7 @@ export interface AgentSessionOptions {
 	readonly onComputerStep?: (sessionId: string, row: TrailRow) => void
 	/** Delivered desktop points for the private floating bar, never part of the trail. */
 	readonly onComputerPointer?: SubprocessComputerUseHostOptions['onPointer']
+	readonly previewApplicationIcon?: SubprocessComputerUseHostOptions['previewApplicationIcon']
 	/**
 	 * Told what the model saw after a `computer_use` call that returned a screenshot,
 	 * made small. The desktop shows it beside the call; it never changes what the
@@ -5058,6 +5059,9 @@ export async function createAgentSession(
 				},
 				screenSignal: () => options.readComputerScreenSignal?.() !== false,
 				...(panel && options.onComputerPointer ? { onPointer: options.onComputerPointer } : {}),
+				...(panel && options.previewApplicationIcon
+					? { previewApplicationIcon: options.previewApplicationIcon }
+					: {}),
 				onRunState: (state) => options.onComputerRunState?.(scope.sessionId, state),
 				foreground: {
 					approve: screenApprover(
@@ -9115,7 +9119,14 @@ export async function createAgentSession(
 		describeComputerUseRef: (ref) => computerUseTool?.describeUiRef(ref),
 		revokeComputerBrowser: (app) => computerUseTool?.revokeBrowserGrant(app) ?? false,
 		describeComputerUseCall: async (name, input) => {
-			if (name !== COMPUTER_USE_TOOL_NAME || !computerUseTool) return undefined
+			if (name !== COMPUTER_USE_TOOL_NAME) return undefined
+			// A Dock press targets the matched bundle, even if another window
+			// currently has focus or was captured on the previous turn.
+			if (turnLaunch) {
+				const app = turnLaunch.appForReview(input)
+				return app ? { app } : undefined
+			}
+			if (!computerUseTool) return undefined
 			const apps = await computerUseTool.appsOf(input)
 			const app = apps[0]
 			const consequence = computerUseTool.consequence(input)
@@ -9196,11 +9207,15 @@ export async function createAgentSession(
 											options.deniedComputerApps ?? [],
 											signal,
 											verifyFrontmost,
-											async (activationSignal) =>
-												allowsActivation() &&
-												(await (computerUseHost?.canActivateApplication(activationSignal) ??
-													activeDesktop(activationSignal))) &&
-												allowsActivation(),
+											async (path, activationSignal) => {
+												if (!computerUseHost || !computerUseLive?.ready() || !allowsActivation())
+													return false
+												return computerUseHost.pressApplicationIcon(
+													path,
+													activationSignal,
+													allowsActivation,
+												)
+											},
 											(message) => {
 												clarification = message
 											},
@@ -9210,10 +9225,16 @@ export async function createAgentSession(
 										)
 										if (!launch && !screenTarget)
 											clarification ??= unresolvedPanelLaunch(text, true)
-										return !launch && !clarification
+										// Icon presses use the same cursor and intervention checks as
+										// other bar controls, including on the first request.
+										return !clarification
 									}
 								: undefined,
 						)
+					if (launch && !computerUseLive?.ready()) {
+						clarification = launch.hostUnavailable
+						launch = undefined
+					}
 					// An approximate name can only produce a question. This also applies
 					// when a previous turn already started the computer host.
 					if (clarification) {
@@ -9369,8 +9390,7 @@ export async function createAgentSession(
 								!liveSelectionPrompt(lastPromptText(messages), true))
 						)
 							throw new Error('Live screen selection is unavailable.')
-						// A single, unambiguous application launch needs no view of the screen.
-						// Keep it on the ordinary tool review and receipt path.
+						// A reviewed application press has an exclusive tool and receipt path.
 						turnLaunch = launch
 						if (turnLaunch) {
 							computerUseHost?.beginTurn?.(turnId)

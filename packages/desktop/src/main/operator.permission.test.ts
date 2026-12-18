@@ -14,7 +14,12 @@ afterEach(async () => {
 	vi.restoreAllMocks()
 })
 
-function harness(env?: NodeJS.ProcessEnv, directory?: string, fullAccess?: () => boolean) {
+function harness(
+	env?: NodeJS.ProcessEnv,
+	directory?: string,
+	fullAccess?: () => boolean,
+	previewApplicationIcon?: (id: string, point: { x: number; y: number }) => Promise<boolean>,
+) {
 	const events = new EventEmitter()
 	const owner = new Operator(
 		{
@@ -28,7 +33,7 @@ function harness(env?: NodeJS.ProcessEnv, directory?: string, fullAccess?: () =>
 		undefined,
 		undefined,
 		undefined,
-		{ screenTaskFullAccess: fullAccess },
+		{ screenTaskFullAccess: fullAccess, previewApplicationIcon },
 	)
 	operators.push(owner)
 	const wait = (predicate: (event: DesktopEvent) => boolean): Promise<DesktopEvent> =>
@@ -211,6 +216,54 @@ it('isolates a computer session from chat, drafts and earlier app grants, sharin
 		action: 'close',
 	})
 	expect(owner.computerApps(chat.id).granted).toEqual(['Notepad'])
+})
+
+it('answers a pointer preview only on the active private session and rechecks it after paint', async () => {
+	let painted!: (ok: boolean) => void
+	const paint = new Promise<boolean>((resolve) => {
+		painted = resolve
+	})
+	const preview = vi.fn(() => paint)
+	const { owner, permission, wait } = harness(
+		{ FIXTURE_COMPUTER_SESSION: '1', FIXTURE_COMPUTER_CALLS: JSON.stringify([computerCall()]) },
+		undefined,
+		undefined,
+		preview,
+	)
+	const request = vi.spyOn(RuntimeClient.prototype, 'request')
+	const project = await owner.openProject(process.cwd())
+	const chat = await owner.newConversation(project.id)
+	const control = await owner.newComputerSession(project.id)
+	const index = request.mock.calls.findIndex(([method]) => method === 'namzu/computer/session')
+	const client = request.mock.contexts[index] as RuntimeClient
+	const answer = vi.spyOn(client, 'answer')
+	const previewRequest = (id: number, sessionId: string, kind = 'move') =>
+		client.emit('frame', {
+			method: 'namzu/session/preview-app-icon',
+			id,
+			params: {
+				sessionId,
+				kind,
+				x: -10.5,
+				y: 77,
+			},
+		})
+	previewRequest(1, control.id)
+	expect(answer).toHaveBeenCalledWith(1, { painted: false })
+	const pending = permission()
+	await owner.send(control.id, 'Open Notepad')
+	const review = await pending
+	previewRequest(2, chat.id)
+	previewRequest(3, control.id, 'control')
+	expect(preview).not.toHaveBeenCalled()
+	previewRequest(4, control.id)
+	expect(preview).toHaveBeenCalledExactlyOnceWith(control.id, { x: -10.5, y: 77 })
+	const idle = wait((e) => e.kind === 'state' && e.sessionId === control.id && !e.running)
+	owner.respondPermission(control.id, review.id, { outcome: 'reject' })
+	await idle
+	painted(true)
+	await paint
+	expect(answer).toHaveBeenCalledWith(4, { painted: false })
 })
 
 it('sends a scoped center only to the live computer extension and never reuses it on another turn', async () => {

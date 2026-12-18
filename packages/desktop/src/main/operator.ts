@@ -41,6 +41,7 @@ import {
 	ACTIVITY_NOTIFICATION,
 	COMPUTER_BACKEND_NOTIFICATION,
 	COMPUTER_FRAME_NOTIFICATION,
+	COMPUTER_ICON_PREVIEW,
 	COMPUTER_POINTER_NOTIFICATION,
 	COMPUTER_STEP_NOTIFICATION,
 	readComputerBackend,
@@ -991,6 +992,7 @@ export class Operator {
 			/** The Project settings pages Environment, Usage and Advanced: pause, computer, folders, tokens. */
 			environment?: ProjectEnvironmentHooks
 			screenTaskFullAccess?: () => boolean
+			previewApplicationIcon?: (id: string, point: { x: number; y: number }) => Promise<boolean>
 			autoReconnect?: boolean
 			/** Whether a terminal tab of the project is open: its shell lives in the engine, so the engine stays awake. */
 			terminalsOpen?: (projectId: string) => boolean
@@ -11799,6 +11801,32 @@ export class Operator {
 					sessionId: session.view.id,
 					backend: { ...on, sessionId: session.view.id },
 				})
+		} else if (frame.method === COMPUTER_ICON_PREVIEW) {
+			const id = frame.id
+			if (typeof id !== 'string' && typeof id !== 'number') return
+			const pointer = readComputerPointer(frame.params)
+			const session = pointer && this.runtimeSession(project, pointer.sessionId)
+			const current = () =>
+				session?.running &&
+				session.computerSession &&
+				!session.computerClosing &&
+				!session.turn.stopRequested &&
+				session.view.projectId === project.view.id &&
+				session.client === project.client &&
+				!session.needsLoad &&
+				(!session.computerFullAccess || this.options.screenTaskFullAccess?.() === true) &&
+				this.options.environment?.computerAllowed(project.view.id) !== false
+			const preview = this.options.previewApplicationIcon
+			const client = project.client
+			if (!preview || !session || pointer?.point.kind !== 'move' || !current()) {
+				client.answer(id, { painted: false })
+				return
+			}
+			const { x, y } = pointer.point
+			void preview(session.view.id, { x, y }).then(
+				(painted) => client.answer(id, { painted: painted === true && current() === true }),
+				() => client.answer(id, { painted: false }),
+			)
 		} else if (frame.method === COMPUTER_POINTER_NOTIFICATION) {
 			const pointer = readComputerPointer(frame.params)
 			const session = pointer && this.runtimeSession(project, pointer.sessionId)

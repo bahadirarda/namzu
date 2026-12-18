@@ -36,5 +36,7 @@ export const COMPUTER_BACKEND_NOTIFICATION = 'namzu/session/computer-backend'
  */
 export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
 export const COMPUTER_POINTER_NOTIFICATION = 'namzu/session/computer-pointer'
+/** Negotiated request. A paint receipt cannot approve a call or supply new coordinates. */
+export const COMPUTER_ICON_PREVIEW = 'namzu/session/preview-app-icon'
 /** What the engine is waiting on between steps; the app shows it on the activity line. */
 export const ACTIVITY_NOTIFICATION = 'namzu/session/activity'

@@ -96,7 +96,7 @@ export function createComputerUseLive(options: ComputerUseLiveOptions): Computer
 				}
 				return
 			}
-			// An app-only turn can be handled by LaunchServices without a capture host.
+			// A clarification can be answered without starting the computer host.
 			// Always read the live switch before resolving a target on the device.
 			if (needsHost && (!(await needsHost()) || !wanted)) return
 			if (state === 'idle') await begin()

@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
-import { resolve, sep } from 'node:path'
+import { posix, resolve, sep } from 'node:path'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
 import {
@@ -19,6 +19,31 @@ import {
 	socketProcess,
 } from './macos-helper.js'
 import { a11yDisabledByEnv } from './windows.js'
+
+interface ApplicationIcon {
+	readonly x: number
+	readonly y: number
+	readonly revision: string
+}
+
+function validApplicationPath(path: string): boolean {
+	return (
+		typeof path === 'string' &&
+		path.length <= 4096 &&
+		posix.isAbsolute(path) &&
+		posix.normalize(path) === path &&
+		/\.app$/iu.test(path) &&
+		!/\p{Cc}/u.test(path)
+	)
+}
+
+function screenCoordinate(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 131072
+}
+
+function iconRevision(value: unknown): value is string {
+	return typeof value === 'string' && value.length <= 512 && value.trim().length > 0
+}
 
 /** What the helper says about the two permissions it needs, and what the person must click. */
 export interface MacPermissions {
@@ -453,6 +478,37 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (reply.done !== true || reply.hwnd !== cgWindowId(windowId))
 			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
+	}
+
+	async locateApplicationIcon(path: string, signal?: AbortSignal): Promise<ApplicationIcon> {
+		if (!validApplicationPath(path)) throw new A11yError('bad_request', 'Invalid application path.')
+		const { x, y, revision } = await this.request('locate_app_icon', { path }, 5_000, signal)
+		if (!screenCoordinate(x) || !screenCoordinate(y) || !iconRevision(revision))
+			throw new A11yError('bad_reply', 'The helper could not verify a visible application icon.')
+		return { x, y, revision }
+	}
+
+	async pressApplicationIcon(
+		path: string,
+		{ x, y, revision }: ApplicationIcon,
+		signal?: AbortSignal,
+		beforeSend?: () => boolean,
+	): Promise<boolean> {
+		if (
+			!validApplicationPath(path) ||
+			!screenCoordinate(x) ||
+			!screenCoordinate(y) ||
+			!iconRevision(revision)
+		)
+			throw new A11yError('bad_request', 'Invalid application icon target.')
+		const reply = await this.request(
+			'press_app_icon',
+			{ path, x, y, revision },
+			5_000,
+			signal,
+			beforeSend,
+		)
+		return reply.done === true && reply.x === x && reply.y === y
 	}
 
 	async typeText(

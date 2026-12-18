@@ -35,6 +35,7 @@ import type { MenuItemConstructorOptions } from 'electron'
 import { ATTACHMENT_PICKER_FILTERS, ATTACHMENT_PICKER_HINT } from '../shared/attachment-limits.js'
 import { type BrowserPaneRequest, readBrowserRequest } from '../shared/browser-pane.js'
 import type { CommitRequestView } from '../shared/commit-protocol.js'
+import { COMPUTER_ICON_PREVIEW } from '../shared/computer-protocol.js'
 import { VIEWER_SCHEME } from '../shared/document-preview-protocol.js'
 import type { DocumentRuntimeRequest } from '../shared/document-runtime-protocol.js'
 import { UNAVAILABLE_ENGINE_VIEW } from '../shared/engine-delivery-protocol.js'
@@ -1019,6 +1020,7 @@ const command: RuntimeCommand = {
 		DESKTOP_MICROSOFT_SIGN_IN_CAPABILITY,
 		// This app draws a JPEG computer frame.
 		DESKTOP_COMPUTER_FRAME_JPEG_CAPABILITY,
+		...(process.platform === 'darwin' ? [COMPUTER_ICON_PREVIEW] : []),
 		PLAN_APPROVAL_CAPABILITY,
 	],
 	...(engineDelivery ? { launcher: engineDelivery.launcher() } : {}),
@@ -1502,6 +1504,8 @@ const operator = new Operator(
 	// A host that drops under an open conversation is reopened once, without a click.
 	{
 		screenTaskFullAccess: () => settingsStore.get().screenTaskFullAccess,
+		previewApplicationIcon: async (id, point) =>
+			(await working.bar?.previewApplicationIcon(id, point)) === true,
 		environment: {
 			paused: (id) => projectPause.isPaused(id),
 			computerAllowed: (id) => projectAccess.computerAllowed(id),

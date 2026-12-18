@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BrowserWindow, screen } from 'electron'
@@ -23,6 +24,7 @@ html,body{margin:0;background:transparent;overflow:hidden;pointer-events:none;us
 </svg></div></div>`
 const VISIBLE_MS = 3000
 const LOAD_TIMEOUT_MS = 4000
+const PREVIEW_TIMEOUT_MS = 900
 type Point = {
 	x: number
 	y: number
@@ -34,86 +36,199 @@ export class ControlPointer {
 	private window?: BrowserWindow
 	private displayId?: number
 	private ready = false
+	private loading?: Promise<boolean>
 	private timer?: ReturnType<typeof setTimeout>
 	private pending: Point[] = []
+	private previewResult?: {
+		nonce: string
+		done: (painted: boolean) => void
+		timer: ReturnType<typeof setTimeout>
+	}
+
+	/** Load the primary display's hidden, transparent renderer without drawing a cursor. */
+	prepare(): Promise<boolean> {
+		if (process.platform !== 'darwin') return Promise.resolve(false)
+		clearTimeout(this.timer)
+		const loading = this.ensureWindow(screen.getPrimaryDisplay())
+		const expectedWindow = this.window
+		return new Promise<boolean>((resolve) => {
+			let settled = false
+			const timer = setTimeout(() => {
+				if (settled) return
+				settled = true
+				if (expectedWindow && this.window === expectedWindow) this.clear()
+				resolve(false)
+			}, LOAD_TIMEOUT_MS)
+			timer.unref?.()
+			void loading.then((ready) => {
+				if (settled) return
+				settled = true
+				clearTimeout(timer)
+				const current =
+					ready &&
+					!!expectedWindow &&
+					this.window === expectedWindow &&
+					!expectedWindow.isDestroyed()
+				if (current && !this.previewResult) this.expire(VISIBLE_MS)
+				resolve(current)
+			})
+		})
+	}
+
+	/** Preview a virtual move and resolve only after this renderer paints its arrival. */
+	preview(point: { x: number; y: number; kind: 'move' }): Promise<boolean> {
+		this.cancelPreview()
+		if (process.platform !== 'darwin' || !Number.isFinite(point.x) || !Number.isFinite(point.y))
+			return Promise.resolve(false)
+		const display = this.displayFor(point)
+		if (!display) return Promise.resolve(false)
+		this.pending = []
+		clearTimeout(this.timer)
+		if (this.window && this.displayId !== display.id) this.clear()
+		const windowPromise = this.ensureWindow(display)
+		const nonce = randomUUID()
+		return new Promise<boolean>((resolve) => {
+			const timer = setTimeout(() => {
+				this.finishPreview(nonce, false)
+				this.clear()
+			}, PREVIEW_TIMEOUT_MS)
+			timer.unref?.()
+			this.previewResult = { nonce, done: resolve, timer }
+			void windowPromise.then((ready) => {
+				if (this.previewResult?.nonce !== nonce) return
+				if (!ready || !this.window || this.window.isDestroyed()) return this.clear()
+				try {
+					this.showWindow(this.window)
+					const bounds = this.window.getContentBounds()
+					const x = point.x - bounds.x
+					const y = point.y - bounds.y
+					if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return this.clear()
+					this.window.webContents.send('control-pointer-preview', nonce, x, y)
+				} catch {
+					this.clear()
+				}
+			})
+		})
+	}
 
 	show(point: Point): void {
+		this.cancelPreview()
 		if (process.platform !== 'darwin' || !Number.isFinite(point.x) || !Number.isFinite(point.y))
 			return
 		if (!['move', 'click', 'drag', 'scroll', 'control'].includes(point.kind)) return
-		const display = screen
+		const display = this.displayFor(point)
+		if (!display) return
+		if (this.window && this.displayId !== display.id) this.clear()
+		clearTimeout(this.timer)
+		if (point.kind === 'move' && this.pending.at(-1)?.kind === 'move') this.pending.pop()
+		this.pending.push(point)
+		void this.ensureWindow(display).then((ready) => {
+			if (!ready) return
+			try {
+				this.paint()
+			} catch {
+				this.clear()
+			}
+		})
+		if (!this.ready) this.expire(LOAD_TIMEOUT_MS)
+	}
+
+	private displayFor(point: { x: number; y: number }) {
+		return screen
 			.getAllDisplays()
 			.find(
 				({ bounds: b }) =>
 					point.x >= b.x && point.x < b.x + b.width && point.y >= b.y && point.y < b.y + b.height,
 			)
-		if (!display) return
-		const b = display.bounds
-		if (this.window && this.displayId !== display.id) this.clear()
-		clearTimeout(this.timer)
+	}
+
+	private ensureWindow(display: ReturnType<typeof screen.getPrimaryDisplay>): Promise<boolean> {
+		if (this.window && !this.window.isDestroyed() && this.displayId === display.id)
+			return this.ready ? Promise.resolve(true) : (this.loading ?? Promise.resolve(false))
+		if (this.window) this.clear()
 		try {
-			let window = this.window
-			if (!window || window.isDestroyed()) {
-				window = new BrowserWindow({
-					...b,
-					show: false,
-					frame: false,
-					transparent: true,
-					backgroundColor: '#00000000',
-					focusable: false,
-					resizable: false,
-					movable: false,
-					minimizable: false,
-					maximizable: false,
-					fullscreenable: false,
-					skipTaskbar: true,
-					hasShadow: false,
-					webPreferences: {
-						backgroundThrottling: false,
-						preload: join(
-							dirname(fileURLToPath(import.meta.url)),
-							'../control-pointer-preload.cjs',
-						),
-						contextIsolation: true,
-						nodeIntegration: false,
-						sandbox: true,
-						webSecurity: true,
-					},
+			const window = new BrowserWindow({
+				...display.bounds,
+				show: false,
+				frame: false,
+				transparent: true,
+				backgroundColor: '#00000000',
+				focusable: false,
+				resizable: false,
+				movable: false,
+				minimizable: false,
+				maximizable: false,
+				fullscreenable: false,
+				skipTaskbar: true,
+				hasShadow: false,
+				webPreferences: {
+					backgroundThrottling: false,
+					preload: join(dirname(fileURLToPath(import.meta.url)), '../control-pointer-preload.cjs'),
+					contextIsolation: true,
+					nodeIntegration: false,
+					sandbox: true,
+					webSecurity: true,
+				},
+			})
+			this.window = window
+			this.displayId = display.id
+			this.ready = false
+			window.setAlwaysOnTop(true, 'screen-saver')
+			window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+			window.setIgnoreMouseEvents(true)
+			window.setContentProtection(true)
+			markProtectedByDefault(window)
+			window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+			window.webContents.on('will-navigate', (event) => event.preventDefault())
+			window.webContents.ipc.on(
+				'control-pointer-preview-painted',
+				(event, nonce: unknown, painted: unknown) => {
+					if (event.sender !== window.webContents || typeof nonce !== 'string') return
+					if (this.previewResult?.nonce !== nonce) return
+					this.finishPreview(nonce, painted === true)
+					if (painted !== true) this.clear()
+				},
+			)
+			window.once('closed', () => {
+				if (this.window === window) this.clear()
+			})
+			screen.on('display-removed', this.onDisplayChange)
+			screen.on('display-metrics-changed', this.onDisplayChange)
+			const loading = window
+				.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`)
+				.then(() => {
+					if (this.window !== window || window.isDestroyed()) return false
+					this.ready = true
+					return true
 				})
-				this.window = window
-				this.displayId = display.id
-				this.ready = false
-				window.setAlwaysOnTop(true, 'screen-saver')
-				window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-				window.setIgnoreMouseEvents(true)
-				window.setContentProtection(true)
-				markProtectedByDefault(window)
-				window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-				window.webContents.on('will-navigate', (event) => event.preventDefault())
-				const created = window
-				window.once('closed', () => {
-					if (this.window === created) this.clear()
+				.catch(() => {
+					if (this.window === window) this.clear()
+					return false
 				})
-				screen.on('display-removed', this.onDisplayChange)
-				screen.on('display-metrics-changed', this.onDisplayChange)
-				void window
-					.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`)
-					.then(() => {
-						if (this.window !== created || created.isDestroyed()) return
-						this.ready = true
-						this.paint()
-					})
-					.catch(() => {
-						if (this.window === created) this.clear()
-					})
-			}
-			if (point.kind === 'move' && this.pending.at(-1)?.kind === 'move') this.pending.pop()
-			this.pending.push(point)
-			this.paint()
-			if (!this.ready) this.expire(LOAD_TIMEOUT_MS)
+			this.loading = loading
+			return loading
 		} catch {
 			this.clear()
+			return Promise.resolve(false)
 		}
+	}
+
+	private showWindow(window: BrowserWindow): void {
+		window.showInactive()
+		window.setAlwaysOnTop(true, 'screen-saver')
+	}
+
+	private finishPreview(nonce: string, painted: boolean): void {
+		const pending = this.previewResult
+		if (!pending || pending.nonce !== nonce) return
+		clearTimeout(pending.timer)
+		this.previewResult = undefined
+		pending.done(painted)
+		if (painted) this.expire(VISIBLE_MS)
+	}
+
+	private cancelPreview(): void {
+		if (this.previewResult) this.finishPreview(this.previewResult.nonce, false)
 	}
 
 	private expire(ms: number): void {
@@ -125,7 +240,7 @@ export class ControlPointer {
 	private paint(): void {
 		if (!this.ready || !this.window || this.window.isDestroyed() || this.pending.length === 0)
 			return
-		this.window.showInactive()
+		this.showWindow(this.window)
 		// macOS can move a borderless window below the menu bar when it appears.
 		// Use the actual content origin, including on displays with a negative origin.
 		const bounds = this.window.getContentBounds()
@@ -149,6 +264,8 @@ export class ControlPointer {
 		this.window = undefined
 		this.displayId = undefined
 		this.ready = false
+		this.loading = undefined
+		this.cancelPreview()
 		screen.removeListener('display-removed', this.onDisplayChange)
 		screen.removeListener('display-metrics-changed', this.onDisplayChange)
 		if (window && !window.isDestroyed()) window.destroy()

@@ -37,13 +37,15 @@ vi.mock('../../integrations/computer-use/panel-launch.js', async (actual) => {
 			_denied: unknown,
 			_signal: unknown,
 			_front: unknown,
-			_may: unknown,
+			_pressIcon: unknown,
 			clarify: (message: string) => void,
 		) => {
 			if (text === 'Timsi aç') clarify('Microsoft Teams mi?')
 			if (text !== 'Teams’i aç') return undefined
 			return {
+				appForReview: () => 'Microsoft Teams',
 				settledResult: () => 'Launch requested.',
+				verifiedFrontmost: () => false,
 				tool: defineTool({
 					name: 'computer_use',
 					description: 'Open Teams',
@@ -79,14 +81,22 @@ vi.mock('../../integrations/computer-use/panel-launch.js', async (actual) => {
 	}
 })
 
-it('routes a panel launch through review without model or screen, then restores the regular tool', async () => {
+it('starts the host for a reviewed panel press without a model call, then restores the regular tool', async () => {
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-panel-launch-session-'))
 	const provider = new MockLLMProvider({ turns: [{ text: 'Teams’i açtım.' }, { text: 'Ready.' }] })
 	const ended: Extract<SessionEvent, { type: 'turn_completed' }>[] = []
 	vi.spyOn(ProviderRegistry, 'create').mockReturnValue({ provider } as never)
 	fixture.initialize.mockResolvedValue(undefined)
 	fixture.launch.mockResolvedValue({ success: true, output: 'Launch requested.' })
-	const review = vi.fn(async (_request: unknown) => ({ kind: 'approve' as const }))
+	const review = vi.fn(async (_request: unknown) => {
+		expect(
+			await session.describeComputerUseCall?.('computer_use', {
+				type: 'launch_app',
+				app: 'Microsoft Teams',
+			}),
+		).toEqual({ app: 'Microsoft Teams' })
+		return { kind: 'approve' as const }
+	})
 	const session = await createAgentSession(
 		{ version: 3, providers: [{ id: 'anthropic' }], subagents: { active: [] } },
 		[
@@ -132,7 +142,7 @@ it('routes a panel launch through review without model or screen, then restores 
 		await send('Teams’i aç', ['computer_use', 'computer_task'])
 		expect(ended.at(-1)).toMatchObject({ panelReport: 'app', result: 'Launch requested.' })
 		expect(provider.requests).toHaveLength(0)
-		expect(fixture.initialize).not.toHaveBeenCalled()
+		expect(fixture.initialize).toHaveBeenCalledOnce()
 		expect(fixture.execute).not.toHaveBeenCalled()
 		expect(review).toHaveBeenCalledOnce()
 		expect(review.mock.calls[0]?.[0]).toEqual(

@@ -163,6 +163,7 @@ export const COMPUTER_STEP_NOTIFICATION = 'namzu/session/computer-step'
 
 /** A virtual move previews a target. A click or control reports delivery in global desktop points. */
 export const COMPUTER_POINTER_NOTIFICATION = 'namzu/session/computer-pointer'
+export const COMPUTER_ICON_PREVIEW = 'namzu/session/preview-app-icon'
 const POINTER_KINDS = ['move', 'click', 'drag', 'scroll', 'control'] as const
 export interface ComputerPointer {
 	kind: (typeof POINTER_KINDS)[number]

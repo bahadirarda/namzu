@@ -18,8 +18,8 @@ const fs = vi.hoisted(() => ({
 		>(),
 	realpath: vi.fn<(path: string) => Promise<string>>(),
 }))
-const { launch, plutil, localized } = vi.hoisted(() => ({
-	launch: vi.fn(),
+const { otherProcess, plutil, localized } = vi.hoisted(() => ({
+	otherProcess: vi.fn(),
 	plutil: vi.fn(),
 	localized: vi.fn(),
 }))
@@ -31,7 +31,7 @@ vi.mock('node:child_process', async (actual) => {
 			? plutil(...args)
 			: args[0] === '/usr/bin/osascript'
 				? localized(...args)
-				: launch(...args)
+				: otherProcess(...args)
 	return {
 		...(await actual<object>()),
 		execFile: Object.assign(execFile, {
@@ -46,6 +46,7 @@ vi.mock('node:child_process', async (actual) => {
 	}
 })
 
+const pressIcon = vi.fn<(path: string, signal: AbortSignal) => Promise<boolean>>()
 const teams = '/Applications/Microsoft Teams.app'
 const signal = () => new AbortController().signal
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')
@@ -68,7 +69,7 @@ beforeEach(() => {
 		isFile: () => path.endsWith('/Info.plist'),
 		isDirectory: () => path.endsWith('.app'),
 	}))
-	launch.mockImplementation((_path, _args, _options, cb) => cb(null, '', ''))
+	pressIcon.mockResolvedValue(true)
 	localized.mockImplementation((_path, args, _options, cb) =>
 		cb(null, JSON.stringify(JSON.parse(args.at(-1)).map(() => [])), ''),
 	)
@@ -78,6 +79,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+	expect(otherProcess).not.toHaveBeenCalled()
 	if (platform) Object.defineProperty(process, 'platform', platform)
 })
 
@@ -102,7 +104,7 @@ async function prepare(
 	taskSignal = signal(),
 	verifyFrontmost?: (path: string, signal: AbortSignal) => Promise<boolean>,
 ) {
-	const operation = await panelLaunch(text, [], taskSignal, verifyFrontmost)
+	const operation = await panelLaunch(text, [], taskSignal, verifyFrontmost, pressIcon)
 	if (!operation) throw new Error('Expected launch operation')
 	const first = await reply(operation.provider)
 	const call = first.delta.toolCalls?.[0]
@@ -146,7 +148,7 @@ describe('panel app launch', () => {
 	])('matches a complete local app request %s', async (text) => {
 		const prepared = await prepare(text)
 		expect(prepared.args).toEqual(action)
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it.each([
@@ -163,7 +165,7 @@ describe('panel app launch', () => {
 		'Open Teams\nOpen Calendar',
 	])('leaves unsupported or negative requests outside the launcher %s', async (text) => {
 		expect(await panelLaunch(text, [], signal())).toBeUndefined()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('matches a system app, while rejecting aliases in the denied list and duplicate bundles', async () => {
@@ -172,7 +174,7 @@ describe('panel app launch', () => {
 		expect(await panelLaunch('Open Microsoft Teams', [' Teams '], signal())).toBeUndefined()
 		fs.readdir.mockResolvedValue(['Microsoft Teams.app'])
 		expect(await panelLaunch('Open Teams', [], signal())).toBeUndefined()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('checks only the exact bundle and its plist on both sides of approval', async () => {
@@ -187,7 +189,7 @@ describe('panel app launch', () => {
 		expect(fs.lstat.mock.calls).toEqual([...checks, ...checks])
 		expect(fs.realpath.mock.calls).toEqual([...checks, ...checks])
 		expect(localized).not.toHaveBeenCalled()
-		expect(launch).toHaveBeenCalledOnce()
+		expect(pressIcon).toHaveBeenCalledOnce()
 	})
 
 	it.each(['duplicate', 'replacement', 'redirected plist'])(
@@ -207,7 +209,7 @@ describe('panel app launch', () => {
 					path === teams ? path : '/other/Info.plist',
 				)
 			expect((await tool.execute(args, context)).success).toBe(false)
-			expect(launch).not.toHaveBeenCalled()
+			expect(pressIcon).not.toHaveBeenCalled()
 		},
 	)
 
@@ -223,7 +225,7 @@ describe('panel app launch', () => {
 			await panelLaunch('Open Teams', [], signal(), undefined, undefined, undefined, screen),
 		).toBeUndefined()
 		expect(screen).not.toHaveBeenCalled()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('only tries a joined Turkish suffix after the unmodified name misses', async () => {
@@ -241,7 +243,7 @@ describe('panel app launch', () => {
 			root === '/Applications' ? ['Other Teams.app', 'Microsoft Teams.app'] : [],
 		)
 		expect(await panelLaunch('Teamsi aç', [], signal())).toBeUndefined()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('prefers an exact app and resolves only unique complete-word shortcuts', async () => {
@@ -285,7 +287,7 @@ describe('panel app launch', () => {
 		)
 		expect(await panelLaunch('Open Example', [], signal())).toBeUndefined()
 		expect((await prepare('Open Example Browser')).args.app).toBe('Example Browser')
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it.each([
@@ -336,7 +338,7 @@ describe('panel app launch', () => {
 		names.push('Video Studio Code.app', 'Sound-Wave.app')
 		expect(await panelLaunch('Open VS Code', [], signal())).toBeUndefined()
 		expect(await panelLaunch('Open SoundWave', [], signal())).toBeUndefined()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('matches metadata names and rechecks aliases against denials before dispatch', async () => {
@@ -362,7 +364,7 @@ describe('panel app launch', () => {
 			abortSignal: signal(),
 		} as ToolContext)
 		expect(result.success).toBe(false)
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('resolves a unique localized name and revalidates before dispatch', async () => {
@@ -376,7 +378,10 @@ describe('panel app launch', () => {
 		expect(args).toEqual({ type: 'launch_app', app: 'Terminal' })
 		expect((await tool.execute(args, context)).success).toBe(true)
 		expect(localized).toHaveBeenCalledTimes(2)
-		expect(launch.mock.calls[0]?.[1]).toEqual(['-a', '/System/Applications/Utilities/Terminal.app'])
+		expect(pressIcon).toHaveBeenCalledExactlyOnceWith(
+			'/System/Applications/Utilities/Terminal.app',
+			expect.any(AbortSignal),
+		)
 	})
 
 	it('refuses ambiguous localized names and honors denial', async () => {
@@ -388,7 +393,7 @@ describe('panel app launch', () => {
 		)
 		expect(await panelLaunch('Uçbirim aç', [], signal())).toBeUndefined()
 		expect(await panelLaunch('Uçbirim aç', ['Uçbirim'], signal())).toBeUndefined()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it.each(["Tims'i aç", 'Tims’i aç', 'Timsi aç'])(
@@ -406,7 +411,7 @@ describe('panel app launch', () => {
 			expect(event.finishReason).toBe('stop')
 			expect(event.delta.toolCalls).toBeUndefined()
 			expect(event.delta.content).toContain('Microsoft Teams uygulamasını mı kastettiniz?')
-			expect(launch).not.toHaveBeenCalled()
+			expect(pressIcon).not.toHaveBeenCalled()
 		},
 	)
 
@@ -429,11 +434,11 @@ describe('panel app launch', () => {
 			root === '/Applications' ? ['Microsoft Teams.app', 'Tims.app'] : [],
 		)
 		expect((await resolve("Tims'i aç"))?.tool.description).toBe(
-			'Open the installed Tims application.',
+			'Click the visible Dock icon for Tims.',
 		)
 		expect(await resolve("Tims'i aç", ['Tims'])).toBeUndefined()
 		expect(clarified).not.toHaveBeenCalled()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('uses phonetic matching for other names only if a single real bundle matches', async () => {
@@ -451,7 +456,7 @@ describe('panel app launch', () => {
 			await panelLaunch("Strim'i aç", [], signal(), undefined, undefined, clarified),
 		).toBeUndefined()
 		expect(clarified).not.toHaveBeenCalled()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('checks denial against the executable and bundle ID without launching anything', async () => {
@@ -468,21 +473,21 @@ describe('panel app launch', () => {
 		)
 		plutil.mockImplementation((_path, _args, _options, cb) => cb(new Error('unreadable metadata')))
 		expect(await panelLaunch('Open Microsoft Teams', ['Other App'], signal())).toBeUndefined()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it('does not launch when installation changes make the resolution ambiguous', async () => {
 		const { tool, context } = await prepare('Open Teams')
 		fs.readdir.mockResolvedValue(['Microsoft Teams.app', 'Other Teams.app'])
 		expect((await tool.execute(action, context)).success).toBe(false)
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
 	it.each([true, false, 'error'])(
 		'uses frontmost verification only when it succeeds (%s)',
 		async (verified) => {
 			const checker = vi.fn(async () => {
-				expect(launch).toHaveBeenCalledOnce()
+				expect(pressIcon).toHaveBeenCalledOnce()
 				if (verified === 'error') throw new Error('window information unavailable')
 				return verified === true
 			})
@@ -498,7 +503,7 @@ describe('panel app launch', () => {
 			expect((await reply(provider, [resultMessage(id)])).delta.content).toBe(
 				verified === true
 					? 'Microsoft Teams is in front.'
-					: 'macOS accepted the request to open Microsoft Teams.',
+					: "I clicked the Microsoft Teams icon but couldn't verify that the app came to the front.",
 			)
 			expect(verifiedFrontmost()).toBe(verified === true)
 		},
@@ -561,41 +566,73 @@ describe('panel app launch', () => {
 	it('rejects a redirected bundle', async () => {
 		fs.realpath.mockResolvedValue('/private/tmp/Microsoft Teams.app')
 		expect(await panelLaunch('Open Teams', [], signal())).toBeUndefined()
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 
-	it('passes one exact authorized app bundle directly to open and requires the paired receipt', async () => {
-		const { tool, provider, id, context, settledResult } = await prepare('Open Teams')
+	it('presses one authorized icon with no open command and requires the paired receipt', async () => {
+		const { tool, provider, id, context, settledResult, appForReview } = await prepare('Open Teams')
 		const extra = { ...action, args: ['--args'] }
+		expect(appForReview(action)).toBe('Microsoft Teams')
+		expect(appForReview(extra)).toBeUndefined()
+		expect(appForReview({ ...action, app: 'Terminal' })).toBeUndefined()
+		expect(appForReview(null)).toBeUndefined()
 		expect(tool.isReadOnly?.(action)).toBe(false)
 		expect(tool.capturesScreen?.(action)).toBe(false)
 		expect(tool.inputSchema.safeParse(extra).success).toBe(false)
 		expect((await tool.execute(extra, context)).success).toBe(false)
 		expect((await tool.execute(action, { ...context, toolUseId: 'wrong' })).success).toBe(false)
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 		expect((await tool.execute(action, context)).success).toBe(true)
-		expect(launch).toHaveBeenCalledExactlyOnceWith(
-			'/usr/bin/open',
-			['-a', teams],
-			{ signal: expect.any(AbortSignal), timeout: 10_000 },
-			expect.any(Function),
-		)
+		expect(pressIcon).toHaveBeenCalledExactlyOnceWith(teams, expect.any(AbortSignal))
 		expect((await tool.execute(action, context)).success).toBe(false)
 		expect(settledResult()).toBeUndefined()
 		const last = await reply(provider, [resultMessage(id)])
 		expect(last.delta.toolCalls).toBeUndefined()
-		expect(last.delta.content).toBe('macOS accepted the request to open Microsoft Teams.')
+		expect(last.delta.content).toBe(
+			"I clicked the Microsoft Teams icon but couldn't verify that the app came to the front.",
+		)
 		expect(settledResult()).toBe(last.delta.content)
 	})
 
-	it('reports failure in Turkish when Launch Services refuses the request', async () => {
-		launch.mockImplementation((_path, _args, _options, cb) => cb(new Error('open failed')))
+	it('reports an uncertain icon press in Turkish without another attempt', async () => {
+		pressIcon.mockRejectedValue(new Error('press unconfirmed'))
 		const { tool, provider, id, context } = await prepare('Teams’i aç')
 		expect((await tool.execute(action, context)).success).toBe(false)
 		expect((await reply(provider, [resultMessage(id, true)])).delta.content).toBe(
-			'Microsoft Teams açma işlemi tamamlanmadı.',
+			'Microsoft Teams için Dock tıklamasını doğrulayamadım. Simgeyi ve uygulamayı kontrol et.',
 		)
 	})
+
+	it.each(['missing icon', 'no host', 'denied', 'abort'] as const)(
+		'never falls back to a process or retries an app click on %s',
+		async (reason) => {
+			const verify = vi.fn(async () => true)
+			const stop = new AbortController()
+			const press = vi.fn(async () => {
+				if (reason === 'abort') stop.abort()
+				return reason === 'abort'
+			})
+			const operation = await panelLaunch(
+				'Launch Microsoft Teams.',
+				reason === 'denied' ? ['Teams'] : [],
+				stop.signal,
+				verify,
+				reason === 'no host' ? undefined : press,
+			)
+			if (reason === 'denied') expect(operation).toBeUndefined()
+			else {
+				if (!operation) throw new Error('Missing operation')
+				const id = (await reply(operation.provider)).delta.toolCalls?.[0]?.id
+				const ctx = { toolUseId: id, abortSignal: signal() } as ToolContext
+				expect((await operation.tool.execute(action, ctx)).success).toBe(false)
+				expect((await operation.tool.execute(action, ctx)).success).toBe(false)
+				expect(operation.verifiedFrontmost()).toBe(false)
+			}
+			expect(press).toHaveBeenCalledTimes(reason === 'no host' || reason === 'denied' ? 0 : 1)
+			expect(verify).not.toHaveBeenCalled()
+			expect(otherProcess).not.toHaveBeenCalled()
+		},
+	)
 
 	it('cannot report success from a receipt alone, or dispatch after cancellation', async () => {
 		const controller = new AbortController()
@@ -612,6 +649,6 @@ describe('panel app launch', () => {
 		controller.abort()
 		expect((await another.tool.execute(action, another.context)).success).toBe(false)
 		expect((await tool.execute(action, context)).success).toBe(false)
-		expect(launch).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
 	})
 })

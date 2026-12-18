@@ -226,6 +226,7 @@ import {
 	COMPUTER_BACKEND_NOTIFICATION,
 	COMPUTER_FRAME_JPEG_CAPABILITY,
 	COMPUTER_FRAME_NOTIFICATION,
+	COMPUTER_ICON_PREVIEW,
 	COMPUTER_POINTER_NOTIFICATION,
 	COMPUTER_STEP_NOTIFICATION,
 } from './desktop-computer-feed.js'
@@ -1157,6 +1158,11 @@ export interface CliAcpRuntimeOptions {
 	readonly announce?: (method: string, params: Record<string, unknown>) => void
 	/** Whether the connected app named a capability at `initialize`; absent means it named none. */
 	readonly clientOffers?: (capability: string) => boolean
+	readonly previewApplicationIcon?: (
+		sessionId: string,
+		point: { x: number; y: number },
+		signal: AbortSignal,
+	) => Promise<boolean>
 	/** How the desktop app's own preferences are reached; absent when the app did not say. */
 	readonly desktopPreferences?: DesktopPreferences
 	/**
@@ -2000,6 +2006,20 @@ export function createCliAcpRuntime(
 									searchPastConversations: false,
 								},
 								...(computer === 'full' ? { computerFullAccess: true } : {}),
+								...(runtimeOptions.previewApplicationIcon &&
+								runtimeOptions.clientOffers?.(COMPUTER_ICON_PREVIEW)
+									? {
+											previewApplicationIcon: async (
+												point: { x: number; y: number },
+												signal: AbortSignal,
+											) =>
+												(await runtimeOptions.previewApplicationIcon?.(
+													sessionId,
+													point,
+													signal,
+												)) === true,
+										}
+									: {}),
 								onComputerPointer: ({ x, y, kind }) =>
 									runtimeOptions.announce?.(COMPUTER_POINTER_NOTIFICATION, {
 										sessionId,
@@ -4550,6 +4570,22 @@ export async function runAcpCommand(
 				: {}),
 			computerUse: desktop,
 			clientOffers: (capability: string) => server.clientOffers(capability),
+			...(desktop
+				? {
+						previewApplicationIcon: async (
+							sessionId: string,
+							{ x, y }: { x: number; y: number },
+							signal: AbortSignal,
+						) => {
+							const receipt = await server.askClient<{ painted?: unknown }>(
+								COMPUTER_ICON_PREVIEW,
+								{ sessionId, kind: 'move', x, y },
+								AbortSignal.any([signal, AbortSignal.timeout(1200)]),
+							)
+							return receipt?.painted === true && !signal.aborted
+						},
+					}
+				: {}),
 			...(paneLink ? { browserPane: paneLink } : {}),
 			...(desktop
 				? {

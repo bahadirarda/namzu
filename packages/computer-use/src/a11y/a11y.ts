@@ -370,11 +370,14 @@ export class WindowsA11yHost implements AccessibilityBackend {
 		payload: Record<string, unknown>,
 		limitMs: number,
 		signal?: AbortSignal,
+		beforeSend?: () => boolean,
 	): Promise<Record<string, unknown>> {
 		if (signal?.aborted) throw new A11yError('aborted', 'cancelled')
 		if (!(await this.ready())) throw new A11yError('unavailable', 'the accessibility host is off')
 		const proc = this.proc
 		if (!proc || !this.up) throw new A11yError('helper_exited', 'the accessibility host ended')
+		if (signal?.aborted || (beforeSend && !beforeSend()))
+			throw new A11yError('aborted', 'cancelled')
 		const id = this.nextId++
 		return new Promise<Record<string, unknown>>((resolve, reject) => {
 			const onAbort = (): void => {

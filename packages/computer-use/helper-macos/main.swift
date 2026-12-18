@@ -2148,6 +2148,144 @@ func selftestReply() -> Json {
     return ["checks": results]
 }
 
+// MARK: - One-shot, virtual Dock application press
+
+private struct PendingAppIcon {
+    let token: String
+    let path: String
+    let bundleFileID: NSObject
+    let pid: pid_t
+    let element: AXUIElement
+    let bounds: CGRect
+    let point: CGPoint
+    let inputRevision: UInt64
+    let escapes: Int
+    let expires: TimeInterval
+}
+
+private let appIconLock = NSLock()
+private var pendingAppIcon: PendingAppIcon?
+private let appIconFailure = HelperError(code: "app_icon_unverified", message: "The application icon could not be verified. Nothing was pressed.")
+
+private func appIconBundle(_ path: String) throws -> (String, NSObject) {
+    guard path.hasPrefix("/"), !path.contains("\0") else { throw appIconFailure }
+    let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+    var directory: ObjCBool = false
+    guard url.pathExtension.lowercased() == "app",
+          FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), directory.boolValue,
+          Bundle(url: url) != nil,
+          let identity = try url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
+          else { throw appIconFailure }
+    return (url.path, identity)
+}
+
+private func appIconInputClear() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+          session["kCGSSessionOnConsoleKey"] as? Bool == true,
+          session["CGSSessionScreenIsLocked"] as? Bool != true else { return false }
+    return !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53)) &&
+        !CGEventSource.buttonState(.hidSystemState, button: .left) &&
+        !CGEventSource.buttonState(.hidSystemState, button: .right) &&
+        !CGEventSource.buttonState(.hidSystemState, button: .center) && heldModifiers().isEmpty
+}
+
+private func appIconChildren(_ el: AXUIElement) throws -> [AXUIElement] {
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &value)
+    if status == .noValue { return [] }
+    guard status == .success, let children = value as? [AXUIElement] else { throw appIconFailure }
+    return children
+}
+
+private func findAppIcon(_ path: String) throws -> (pid_t, AXUIElement, CGRect, CGPoint) {
+    let docks = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+    guard docks.count == 1, let dock = docks.first, !dock.isTerminated else { throw appIconFailure }
+    let pid = dock.processIdentifier
+    let app = appElement(pid)
+    var lists: [AXUIElement] = []
+    var queue: [(AXUIElement, Int)] = [(app, 0)]
+    var visited = 0
+    while !queue.isEmpty {
+        let (node, depth) = queue.removeFirst()
+        visited += 1
+        guard visited <= 512 else { throw appIconFailure }
+        if cfString(attr(node, kAXRoleAttribute as String)) == "AXList" {
+            lists.append(node)
+            continue
+        }
+        guard depth < 4 else { throw appIconFailure }
+        for child in try appIconChildren(node) { queue.append((child, depth + 1)) }
+    }
+    guard lists.count == 1 else { throw appIconFailure }
+    var matches: [(AXUIElement, CGRect, CGPoint)] = []
+    for item in try appIconChildren(lists[0]) {
+        guard cfString(attr(item, kAXRoleAttribute as String)) == "AXDockItem",
+              cfString(attr(item, kAXSubroleAttribute as String)) == "AXApplicationDockItem",
+              let rawURL = attr(item, "AXURL"), CFGetTypeID(rawURL) == CFURLGetTypeID(),
+              let url = rawURL as? URL, url.isFileURL,
+              url.standardizedFileURL.path == path else { continue }
+        guard cfBool(attr(item, kAXEnabledAttribute as String)) != false else { throw appIconFailure }
+        var actions: CFArray?
+        guard AXUIElementCopyActionNames(item, &actions) == .success,
+              (actions as? [String])?.contains(kAXPressAction) == true,
+              let origin = axPoint(attr(item, kAXPositionAttribute as String)),
+              let size = axSize(attr(item, kAXSizeAttribute as String)), size.width > 0, size.height > 0 else { throw appIconFailure }
+        let bounds = CGRect(origin: origin, size: size)
+        guard [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy({ $0.isFinite }) else { throw appIconFailure }
+        let point = CGPoint(x: bounds.midX, y: bounds.midY)
+        let desktop = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(desktop, 0.2)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, CFEqual(hit, item) else { throw appIconFailure }
+        matches.append((item, bounds, point))
+    }
+    guard matches.count == 1, let match = matches.first else { throw appIconFailure }
+    return (pid, match.0, match.1, match.2)
+}
+
+func locateAppIconReply(_ req: Json) throws -> Json {
+    appIconLock.lock(); defer { appIconLock.unlock() }
+    pendingAppIcon = nil
+    try requireAccessibility()
+    guard let raw = req["path"] as? String, appIconInputClear() else { throw appIconFailure }
+    let (path, bundleFileID) = try appIconBundle(raw)
+    escapeWatcher.start()
+    let revision = physicalInputRevision(), escapes = escapeWatcher.count
+    let (pid, element, bounds, point) = try findAppIcon(path)
+    guard physicalInputRevision() == revision, escapeWatcher.count == escapes, appIconInputClear() else { throw appIconFailure }
+    let token = UUID().uuidString
+    pendingAppIcon = PendingAppIcon(token: token, path: path, bundleFileID: bundleFileID, pid: pid, element: element,
+        bounds: bounds, point: point, inputRevision: revision, escapes: escapes,
+        expires: ProcessInfo.processInfo.systemUptime + 2)
+    return ["x": point.x, "y": point.y, "revision": token]
+}
+
+func pressAppIconReply(_ req: Json) throws -> Json {
+    appIconLock.lock(); defer { appIconLock.unlock() }
+    let pending = pendingAppIcon
+    pendingAppIcon = nil
+    try requireAccessibility()
+    guard let pending, let raw = req["path"] as? String, let token = req["revision"] as? String,
+          let x = req["x"] as? NSNumber, let y = req["y"] as? NSNumber,
+          CFGetTypeID(x) != CFBooleanGetTypeID(), CFGetTypeID(y) != CFBooleanGetTypeID(),
+          token == pending.token, x.doubleValue == pending.point.x, y.doubleValue == pending.point.y,
+          ProcessInfo.processInfo.systemUptime < pending.expires, raw == pending.path,
+          physicalInputRevision() == pending.inputRevision, escapeWatcher.count == pending.escapes,
+          appIconInputClear() else { throw appIconFailure }
+    let (pid, element, bounds, point) = try findAppIcon(pending.path)
+    let (path, bundleFileID) = try appIconBundle(raw)
+    guard path == pending.path, pending.bundleFileID.isEqual(bundleFileID),
+          pid == pending.pid, CFEqual(element, pending.element), bounds == pending.bounds, point == pending.point,
+          ProcessInfo.processInfo.systemUptime < pending.expires, physicalInputRevision() == pending.inputRevision,
+          escapeWatcher.count == pending.escapes, appIconInputClear() else { throw appIconFailure }
+    AXUIElementSetMessagingTimeout(pending.element, 2.0)
+    guard AXUIElementPerformAction(pending.element, kAXPressAction as CFString) == .success else {
+        throw HelperError(code: "pointer_delivery_unknown", message: "Check the application before any further action.")
+    }
+    return ["done": true, "x": point.x, "y": point.y]
+}
+
 // MARK: - Server
 
 /// Commands that read or act on one window's controls. For a window of the helper's own they run on the main thread.
@@ -2162,6 +2300,8 @@ func dispatch(_ cmd: String, _ req: Json) throws -> Json {
 
 func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     switch cmd {
+    case "locate_app_icon": return try locateAppIconReply(req)
+    case "press_app_icon": return try pressAppIconReply(req)
     case "permissions": return permissionsReply(prompt: (req["prompt"] as? Bool) == true)
     case "windows": return windowsReply()
     case "displays": return displaysReply()

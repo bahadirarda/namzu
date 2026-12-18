@@ -46,6 +46,10 @@ vi.mock('../util/spawn.js', () => ({
 }))
 
 import {
+	SubprocessComputerUseHost,
+	type SubprocessComputerUseHostOptions,
+} from '../SubprocessComputerUseHost.js'
+import {
 	A11yError,
 	type A11yProcess,
 	MAC_HELPER_BUNDLE_ID,
@@ -61,6 +65,7 @@ import { MacAxSurface } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
 import { readMacHelperPermissions } from '../index.js'
 import { inCallScope } from '../util/call-scope.js'
+import { FakeMonitor, baseState, makeLadder } from './foreground-fakes.js'
 
 type Handler = (request: Record<string, unknown>) => Record<string, unknown>
 
@@ -270,6 +275,219 @@ function setup(handlers: Record<string, Handler>, verifyPointerOwner = false) {
 	})
 	return { helper, host, surface, onPointer }
 }
+
+describe('verified application icon presses', () => {
+	const path = '/Applications/OpenCode.app'
+	const icon = { x: -212.5, y: 980, revision: 'dock-revision' }
+	const points = { x: icon.x, y: icon.y }
+	const iconCalls = (helper: ScriptedHelper) =>
+		helper.asked.filter((call) => call.cmd === 'locate_app_icon' || call.cmd === 'press_app_icon')
+
+	async function prepare(
+		handlers: Record<string, Handler> = {},
+		options: Pick<SubprocessComputerUseHostOptions, 'previewApplicationIcon' | 'screenSignal'> = {},
+	) {
+		const monitor = new FakeMonitor()
+		const { ladder } = makeLadder({ monitor })
+		const { helper, host, onPointer } = setup({
+			displays: () => ({
+				displays: [{ x: 0, y: 0, width: 2000, height: 1200, scale: 2, primary: true }],
+			}),
+			permissions: () => ({ accessibility: true, screenCapture: true }),
+			locate_app_icon: () => icon,
+			press_app_icon: () => ({ done: true, ...points }),
+			...handlers,
+		})
+		const computer = new SubprocessComputerUseHost({
+			platform: 'darwin',
+			verifyForegroundPointer: true,
+			macHelper: { host, prepare: async () => ({ ok: true }) },
+			foreground: { ladder },
+			onPointer,
+			ocr: false,
+			...options,
+		})
+		onTestFinished(() => computer.dispose())
+		await computer.initialize()
+		computer.beginTurn('launch')
+		return { computer, host, helper, monitor, onPointer }
+	}
+
+	function previewFixture() {
+		let started!: () => void
+		const previewing = new Promise<void>((resolve) => {
+			started = resolve
+		})
+		let confirm!: (ready: boolean) => void
+		let fail!: (error: Error) => void
+		const confirmed = new Promise<boolean>((resolve, reject) => {
+			confirm = resolve
+			fail = reject
+		})
+		const previewApplicationIcon = vi.fn(() => {
+			started()
+			return confirmed
+		})
+		return { previewApplicationIcon, previewing, confirm, fail }
+	}
+
+	it('previews and presses the same icon once, using its exact native revision', async () => {
+		const { computer, helper, onPointer } = await prepare()
+		expect(
+			await computer.pressApplicationIcon(path, new AbortController().signal, () => true),
+		).toBe(true)
+		expect(iconCalls(helper)).toEqual([
+			expect.objectContaining({ cmd: 'locate_app_icon', path }),
+			expect.objectContaining({ cmd: 'press_app_icon', path, ...icon }),
+		])
+		expect(onPointer.mock.calls).toEqual([
+			[{ kind: 'move', ...points }],
+			[{ kind: 'control', ...points }],
+		])
+	})
+
+	it('waits for the cursor preview before sending the press and reports the confirmed point', async () => {
+		const { previewApplicationIcon, previewing, confirm } = previewFixture()
+		const { computer, helper, onPointer } = await prepare({}, { previewApplicationIcon })
+		const signal = new AbortController().signal
+		const pressing = computer.pressApplicationIcon(path, signal, () => true)
+		await previewing
+		expect(previewApplicationIcon).toHaveBeenCalledExactlyOnceWith(points, signal)
+		expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon'])
+		expect(onPointer).not.toHaveBeenCalled()
+		confirm(true)
+		await expect(pressing).resolves.toBe(true)
+		expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon', 'press_app_icon'])
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'control', ...points })
+	})
+
+	it.each(['revoked', 'false', 'rejected', 'cancelled'] as const)(
+		'withholds the press when a pending preview is %s',
+		async (outcome) => {
+			const { previewApplicationIcon, previewing, confirm, fail } = previewFixture()
+			const { computer, helper, onPointer } = await prepare({}, { previewApplicationIcon })
+			const controller = new AbortController()
+			let allowed = true
+			const pressing = computer.pressApplicationIcon(path, controller.signal, () => allowed)
+			await previewing
+			if (outcome === 'cancelled') {
+				controller.abort()
+				await expect(pressing).resolves.toBe(false)
+				confirm(true)
+			} else if (outcome === 'rejected') fail(new Error('Preview closed'))
+			else {
+				allowed = outcome !== 'revoked'
+				confirm(outcome !== 'false')
+			}
+			await expect(pressing).resolves.toBe(false)
+			expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon'])
+			expect(onPointer).not.toHaveBeenCalled()
+		},
+	)
+
+	it('does not wait for or publish a cursor overlay when the screen signal is disabled', async () => {
+		const previewApplicationIcon = vi.fn(async () => false)
+		const { computer, helper, onPointer } = await prepare(
+			{},
+			{ previewApplicationIcon, screenSignal: false },
+		)
+		await expect(
+			computer.pressApplicationIcon(path, new AbortController().signal, () => true),
+		).resolves.toBe(true)
+		expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon', 'press_app_icon'])
+		expect(previewApplicationIcon).not.toHaveBeenCalled()
+		expect(onPointer).not.toHaveBeenCalled()
+	})
+
+	it('does not send a relative, noncanonical or non-bundle path to the helper', async () => {
+		const { computer, helper, onPointer } = await prepare()
+		for (const invalid of [
+			'OpenCode.app',
+			'/Applications/../OpenCode.app',
+			'/Applications/OpenCode',
+		])
+			expect(
+				await computer.pressApplicationIcon(invalid, new AbortController().signal, () => true),
+			).toBe(false)
+		expect(iconCalls(helper)).toEqual([])
+		expect(onPointer).not.toHaveBeenCalled()
+	})
+
+	it.each([{ x: 200_000 }, { y: Number.NaN }, { revision: '' }])(
+		'does not preview or press an invalid native target %j',
+		async (invalid) => {
+			const { computer, helper, onPointer } = await prepare({
+				locate_app_icon: () => ({ ...icon, ...invalid }),
+			})
+			expect(
+				await computer.pressApplicationIcon(path, new AbortController().signal, () => true),
+			).toBe(false)
+			expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon'])
+			expect(onPointer).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each(['lock', 'deny', 'abort'] as const)(
+		'rechecks %s after previewing, before pressing',
+		async (reason) => {
+			const { computer, helper, monitor, onPointer } = await prepare()
+			const controller = new AbortController()
+			let allowed = true
+			onPointer.mockImplementationOnce(() => {
+				if (reason === 'lock') monitor.state_ = () => ({ ...baseState, desktop: 'Locked' })
+				if (reason === 'deny') allowed = false
+				if (reason === 'abort') controller.abort()
+			})
+			expect(await computer.pressApplicationIcon(path, controller.signal, () => allowed)).toBe(
+				false,
+			)
+			expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon'])
+			expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'move', ...points })
+		},
+	)
+
+	it('rechecks access at the actual native send boundary', async () => {
+		const { computer, host, helper, onPointer } = await prepare()
+		const ready = host.ready.bind(host)
+		let allowed = true
+		onPointer.mockImplementationOnce(() => {
+			vi.spyOn(host, 'ready').mockImplementationOnce(async () => {
+				allowed = false
+				return ready()
+			})
+		})
+		expect(
+			await computer.pressApplicationIcon(path, new AbortController().signal, () => allowed),
+		).toBe(false)
+		expect(iconCalls(helper).map((call) => call.cmd)).toEqual(['locate_app_icon'])
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'move', ...points })
+	})
+
+	it.each(['mismatch', 'uncertain', 'unsupported'] as const)(
+		'never reports or replays a %s press',
+		async (result) => {
+			const { computer, helper, onPointer } = await prepare({
+				press_app_icon: () => {
+					if (result !== 'mismatch')
+						throw new A11yError(
+							result === 'unsupported' ? 'unknown_command' : 'pointer_delivery_unknown',
+							result,
+						)
+					return { done: true, x: points.x + 1, y: points.y }
+				},
+			})
+			const before = helper.asked.length
+			expect(
+				await computer.pressApplicationIcon(path, new AbortController().signal, () => true),
+			).toBe(false)
+			expect(helper.asked.slice(before).map((call) => call.cmd)).toEqual([
+				'locate_app_icon',
+				'press_app_icon',
+			])
+			expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'move', ...points })
+		},
+	)
+})
 
 const simpleTree = (overrides: Record<string, unknown> = {}) => ({
 	rev: 3,
