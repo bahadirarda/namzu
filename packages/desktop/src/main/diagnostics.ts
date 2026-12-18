@@ -188,6 +188,8 @@ const OPERATIONS = new Set([
 	'voiceHealth.listening',
 	'voiceSessionVerified',
 	'voiceHealth.silentInput',
+	'voiceHealth.screenStalled',
+	'voiceHealth.screenResumed',
 	'voiceHealth.firstBuffer',
 	'voiceHealth.input',
 	'voiceHealth.waiting',

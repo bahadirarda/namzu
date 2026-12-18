@@ -637,7 +637,7 @@ describe('automatic display sharing', () => {
 		expect(track.stop).toHaveBeenCalledOnce()
 	})
 
-	function screenBridge() {
+	function screenBridge(sentFrames = () => 1 + Math.floor(performance.now() / 500)) {
 		const { getDisplayMedia, track } = displayCapture()
 		const microphone = {
 			readyState: 'live',
@@ -671,7 +671,7 @@ describe('automatic display sharing', () => {
 								{
 									type: 'outbound-rtp',
 									kind: 'video',
-									framesSent: 1,
+									framesSent: sentFrames(),
 									frameWidth: 1632,
 									frameHeight: 458,
 								},
@@ -691,6 +691,39 @@ describe('automatic display sharing', () => {
 		const receive = (data: unknown) => channel.onmessage?.({ data: JSON.stringify(data) })
 		return { getDisplayMedia, getUserMedia, microphone, track, channel, pc, receive }
 	}
+
+	it('keeps delayed answers readable but never gives an old command the voice turn from a frozen screen', async () => {
+		vi.useFakeTimers()
+		let frames = 1
+		const { receive } = screenBridge(() => frames)
+		const { api, callbacks, voice } = setup(true)
+		callbacks.fullAccess = true
+		let serial = 1
+		vi.mocked(turns.prepareMicrophoneObserver).mockReturnValue(() => () => serial)
+		await voice.toggle(true, 'auto', true)
+		buffer()
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		const packet = { type: 'computer.commands', updates: [{ op: 'ready' }] }
+		receive(packet)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet, 1)
+		await vi.advanceTimersByTimeAsync(2500)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith('screenStalled')
+		serial = 2
+		receive(packet)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet)
+		frames++
+		await vi.advanceTimersByTimeAsync(600)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
+		receive(packet)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet)
+		serial++
+		receive(packet)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet, 3)
+		expect(api.screenVoiceHealth.mock.calls.flat()).toContain('screenStalled')
+		expect(api.screenVoiceHealth.mock.calls.flat()).toContain('screenResumed')
+		voice.cancel()
+		expect(vi.getTimerCount()).toBe(0)
+	})
 
 	it('keeps tracking the first turn but waits for verified identity and fresh audio to show listening', async () => {
 		vi.useFakeTimers()
@@ -897,7 +930,7 @@ describe('automatic display sharing', () => {
 				type: 'computer.commands',
 				updates: [{ op: 'ready', command: { type: 'computer.inspect' } }],
 			})
-			vi.advanceTimersByTime(8500)
+			await vi.advanceTimersByTimeAsync(8500)
 			expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting'], ['unanswered']])
 			expect(api.screenVoiceHealth.mock.calls).toEqual([
 				['firstBuffer'],
@@ -911,15 +944,16 @@ describe('automatic display sharing', () => {
 			callbacks.fullAccess = !fullAccess
 			receive(label)
 			expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(label)
-			vi.advanceTimersByTime(5000)
+			await vi.advanceTimersByTimeAsync(5000)
 			expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
 			expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
 			expect(callbacks.onTranscript).not.toHaveBeenCalled()
 			expect(callbacks.onError).not.toHaveBeenCalled()
 			expect(api.voiceCancel).not.toHaveBeenCalled()
 			expect(channel.send).not.toHaveBeenCalled()
-			expect(vi.getTimerCount()).toBe(0)
+			expect(vi.getTimerCount()).toBe(1) // live frame monitor
 			voice.cancel()
+			expect(vi.getTimerCount()).toBe(0)
 		},
 	)
 
@@ -949,30 +983,31 @@ describe('automatic display sharing', () => {
 		vi.advanceTimersByTime(500)
 		receive(event)
 		expect(api.screenVoiceEvent).toHaveBeenCalledExactlyOnceWith(event)
-		vi.advanceTimersByTime(5999)
+		await vi.advanceTimersByTimeAsync(5999)
 		expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting']])
 		vi.advanceTimersByTime(1)
 		expect(callbacks.onActivity).toHaveBeenLastCalledWith('unanswered')
-		vi.advanceTimersByTime(3500)
+		await vi.advanceTimersByTimeAsync(3500)
 		expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
-		expect(vi.getTimerCount()).toBe(0)
+		expect(vi.getTimerCount()).toBe(1) // live frame monitor
 		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
 		voice.cancel()
+		expect(vi.getTimerCount()).toBe(0)
 	})
 
 	it('starts a new wait for new microphone activity without leaving an old deadline behind', async () => {
 		const { callbacks, speak, voice } = await withFeedback()
 		speak()
-		vi.advanceTimersByTime(6000)
+		await vi.advanceTimersByTimeAsync(6000)
 		speak()
-		vi.advanceTimersByTime(500)
+		await vi.advanceTimersByTimeAsync(500)
 		expect(callbacks.onActivity.mock.calls).toEqual([
 			['audio'],
 			['waiting'],
 			['audio'],
 			['waiting'],
 		])
-		vi.advanceTimersByTime(6000)
+		await vi.advanceTimersByTimeAsync(6000)
 		expect(callbacks.onActivity).toHaveBeenLastCalledWith('unanswered')
 		voice.cancel()
 		expect(vi.getTimerCount()).toBe(0)
@@ -983,7 +1018,7 @@ describe('automatic display sharing', () => {
 		const { callbacks, speak, voice, api } = await withFeedback()
 		speak()
 		voice.resetFeedback()
-		expect(vi.getTimerCount()).toBe(0)
+		expect(vi.getTimerCount()).toBe(1) // live frame monitor
 		vi.advanceTimersByTime(700)
 		speak()
 		const host = deferred<ScreenInput>()
@@ -992,7 +1027,7 @@ describe('automatic display sharing', () => {
 		expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
 		vi.advanceTimersByTime(700)
 		speak()
-		expect(vi.getTimerCount()).toBe(0)
+		expect(vi.getTimerCount()).toBe(1)
 		voice.cancel()
 		expect(await asking).toBe(false)
 		vi.advanceTimersByTime(700)
@@ -1011,7 +1046,7 @@ describe('automatic display sharing', () => {
 		speak()
 		microphone.muted = true
 		microphone.onmute?.()
-		vi.advanceTimersByTime(3000)
+		await vi.advanceTimersByTimeAsync(3000)
 		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(
 			expect.stringContaining('microphone stayed muted'),
 			false,
@@ -1171,6 +1206,39 @@ describe('automatic display sharing', () => {
 		expect(api.screenVoiceStart).not.toHaveBeenCalled()
 	})
 
+	it.each(['accepted', 'rejected', 'ended'] as const)(
+		'falls back on the same voice track when the minimum frame rate fails (%s)',
+		async (fallback) => {
+			const { stream, track, getDisplayMedia } = displayCapture()
+			const applyConstraints = vi.fn(async (_constraints: MediaTrackConstraints) => {})
+			applyConstraints.mockImplementationOnce(async () => {
+				if (fallback === 'ended') track.readyState = 'ended'
+				throw new DOMException('Frame rate unavailable', 'OverconstrainedError')
+			})
+			if (fallback === 'rejected') applyConstraints.mockRejectedValueOnce(new Error('Unsupported'))
+			Object.assign(track, {
+				getSettings: () => ({ width: 5440, height: 1532 }),
+				applyConstraints,
+			})
+			await constrainScreenCapture(stream, 'voice')
+			const bounds = {
+				width: { ideal: 2720, max: 2720 },
+				height: { ideal: 766, max: 766 },
+			}
+			expect(applyConstraints).toHaveBeenNthCalledWith(1, {
+				...bounds,
+				frameRate: { min: 2, ideal: 3, max: 5 },
+			})
+			expect(applyConstraints).toHaveBeenCalledTimes(fallback === 'ended' ? 1 : 2)
+			if (fallback !== 'ended')
+				expect(applyConstraints).toHaveBeenNthCalledWith(2, {
+					...bounds,
+					frameRate: { ideal: 3, max: 5 },
+				})
+			expect(getDisplayMedia).not.toHaveBeenCalled()
+		},
+	)
+
 	it('stops the display immediately if cancelled while sizing a Retina source', async () => {
 		const { track } = displayCapture()
 		const sizing = deferred<void>()
@@ -1187,7 +1255,7 @@ describe('automatic display sharing', () => {
 		expect(applyConstraints).toHaveBeenCalledExactlyOnceWith({
 			width: { ideal: 2720, max: 2720 },
 			height: { ideal: 766, max: 766 },
-			frameRate: { ideal: 3, max: 5 },
+			frameRate: { min: 2, ideal: 3, max: 5 },
 		})
 		disconnect()
 		expect(track.stop).toHaveBeenCalledOnce()
@@ -1277,6 +1345,7 @@ it('uses the selected ultra-wide display when Chromium echoes the pre-frame squa
 			expect.objectContaining({
 				width: { ideal: 2720, max: 2720 },
 				height: { ideal: 765, max: 765 },
+				frameRate: { ideal: 3, max: 5 },
 			}),
 		)
 	} finally {

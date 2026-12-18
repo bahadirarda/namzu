@@ -188,6 +188,7 @@ it.each([
 
 it.each([
 	['stalled', 'Voice connection stalled. Restart listening.'],
+	['screenStalled', 'Waiting for screen…'],
 	['unanswered', 'No reply yet'],
 	['low', 'No reply yet'],
 ] as const)('retains useful %s feedback', (_activity, usefulLabel) => {

@@ -743,6 +743,122 @@ describe('screen voice data channel', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
+	it.each([reply, '{"kind":"clarify","text":"Which one?"}'])(
+		'keeps a newer read-only answer after a mixed task, split=%s',
+		(answer) => {
+			const { events, result, failed, unrecognized, invalidate } = fixture(vi.fn())
+			events.receive(created)
+			events.receive(batch(1, begin('old')))
+			events.receive(batch(2, ready(text, 'old'), begin('new')))
+			expect(result).not.toHaveBeenCalled()
+			expect(unrecognized).not.toHaveBeenCalled()
+			events.receive(batch(3, ready(answer, 'new')))
+			expect(result).toHaveBeenCalledOnce()
+			expect(result.mock.calls[0]?.[0].kind).toBe(JSON.parse(answer).kind)
+			expect(unrecognized).not.toHaveBeenCalled()
+			expect(invalidate).toHaveBeenCalledTimes(2)
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+	it('ignores one late cancellation of a dropped task while the later reply completes', () => {
+		const interrupted = vi.fn()
+		const { events, result, failed, issue, unrecognized } = fixture(interrupted)
+		events.receive(created)
+		events.receive(batch(1, begin('old')))
+		events.receive(batch(2, ready(text, 'old'), begin('new')))
+		expect(events.receive({ type: 'computer.command.cancelled', command_id: 'old' })).toBe(
+			'late-answer',
+		)
+		events.receive(batch(3, ready(reply, 'new')))
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
+		expect(failed).not.toHaveBeenCalled()
+		expect(issue).not.toHaveBeenCalled()
+		expect(unrecognized).not.toHaveBeenCalled()
+		expect(interrupted).not.toHaveBeenCalled()
+		events.receive({ type: 'computer.command.cancelled', command_id: 'old' })
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenCommandId')
+	})
+
+	it.each(['published', 'dropped'])(
+		'skips a late in-batch cancellation for a %s ID, once',
+		(state) => {
+			const interrupted = vi.fn()
+			const { events, result, failed } = fixture(interrupted)
+			events.receive(created)
+			events.receive(
+				batch(1, begin('old'), ready(state === 'dropped' ? text : reply, 'old'), begin('new')),
+			)
+			result.mockClear()
+			const old = { op: 'cancelled', command_id: 'old' }
+			events.receive(batch(2, old, ready(reply, 'new')))
+			expect(interrupted).not.toHaveBeenCalled()
+			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+			expect(failed).not.toHaveBeenCalled()
+			events.receive(batch(3, old))
+			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		},
+	)
+
+	it('never authorizes another task alongside a late cancellation', () => {
+		const { events, result } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin('old'), ready(reply, 'old')))
+		result.mockClear()
+		events.receive(
+			batch(2, { op: 'cancelled', command_id: 'old' }, begin('new'), ready(text, 'new')),
+		)
+		expect(result).not.toHaveBeenCalled()
+	})
+
+	it('publishes only the later read-only result from a mixed completed batch', () => {
+		const { events, result, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin('old'), ready(text, 'old'), begin('new'), ready(reply, 'new')))
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'reply',
+			text: 'Hello.',
+		})
+		expect(unrecognized).not.toHaveBeenCalled()
+	})
+
+	it('does not execute a later task after preserving a mixed partial', () => {
+		const { events, result, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin('old')))
+		events.receive(batch(2, ready(text, 'old'), begin('new')))
+		events.receive(batch(3, ready(text, 'new')))
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).toHaveBeenCalledOnce()
+	})
+	it('keeps continuous mixed labels and tasks atomic', () => {
+		const { events, result } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(
+			batch(1, begin(), ready(), {
+				op: 'ready',
+				command_id: 'label-1',
+				command: {
+					type: 'computer.label',
+					text: 'Visible controls',
+					at: [1, 1],
+				},
+			}),
+		)
+		expect(result).not.toHaveBeenCalled()
+	})
+	it('validates the later partial before publishing a mixed answer', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin('old')))
+		events.receive(batch(2, ready(text, 'old'), begin('new'), delta(reply, 'new')))
+		events.receive(batch(3, ready(text, 'new')))
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
 	it('rejects a task followed by a partial and discards the continuation', () => {
 		const { events, result, failed, unrecognized } = fixture()
 		events.receive(created)

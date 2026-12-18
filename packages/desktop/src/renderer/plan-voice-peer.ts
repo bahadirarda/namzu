@@ -24,6 +24,8 @@ interface PlanVoiceOptions {
 	microphone?(track: MediaStreamTrack): void
 	/** Invalidate pending positions on the host. Never grants access to an action. */
 	pictureGap?(sessionId: string): void
+	/** The sender stopped advancing or has produced a new frame after a gap. */
+	screenFlow?(stalled: boolean): void
 	failed(reason?: PlanVoiceFailure): void
 }
 
@@ -31,6 +33,7 @@ const OPEN_TIMEOUT_MS = 30_000
 const FIRST_PICTURE_TIMEOUT_MS = 3_000
 const PICTURE_STATS_INTERVAL_MS = 50
 const PICTURE_CHECK_MS = 250
+const FRAME_STALL_MS = 2_000
 const MAX_PICTURE_CHECK_AGE_MS = 2 * PICTURE_CHECK_MS
 const TRANSCRIPT_TIMEOUT_MS = 15_000
 const SCREEN_DISCONNECT_GRACE_MS = 2_000
@@ -207,6 +210,7 @@ export class PlanVoicePeer {
 	private cancelPictureWait?: () => void
 	private picture?: PictureBinding
 	private pictureCheck?: ReturnType<typeof setTimeout>
+	private frameCheck?: ReturnType<typeof setInterval>
 
 	constructor(private readonly options: PlanVoiceOptions) {
 		this.screen = options.screen
@@ -525,6 +529,7 @@ export class PlanVoicePeer {
 			if (sentVideoEdge(report)) {
 				// A smaller frame still permits speech, but not pixel-based actions.
 				const sent = sentPicture(report)
+				if (this.options.screenFlow) this.watchFrames(sender, sent?.framesSent ?? 0)
 				const initial = sent && initialPicture(video, sent)
 				if (sent && initial) {
 					const binding = {
@@ -550,6 +555,49 @@ export class PlanVoicePeer {
 				this.cancelPictureWait = resume
 			})
 		}
+	}
+
+	/** A healthy microphone and a connected channel can outlive a frozen
+	 * screen. Reuse the geometry check when bound. Otherwise observe the
+	 * same sender without authorizing any coordinates or replaying pixels. */
+	private watchFrames(sender: RTCRtpSender, initialFrames: number) {
+		let frames = initialFrames
+		let advanced = performance.now()
+		let stalled = false
+		let reading = false
+		const observe = (count: number | undefined, sampledAt: number) => {
+			if (this.closed || !count || count <= frames) return
+			frames = count
+			advanced = sampledAt
+			if (stalled && performance.now() - sampledAt < FRAME_STALL_MS) {
+				stalled = false
+				this.options.screenFlow?.(false)
+			}
+		}
+		this.frameCheck = setInterval(() => {
+			if (this.closed) return
+			const now = performance.now()
+			if (this.picture) observe(this.picture.sent.framesSent, this.picture.checkedAt)
+			else if (!reading) {
+				// A hung stats query cannot delay invalidation or accumulate promises.
+				reading = true
+				void sender.getStats().then(
+					(report) => {
+						reading = false
+						observe(sentPicture(report)?.framesSent, now)
+					},
+					() => {
+						reading = false
+					},
+				)
+			}
+			if (!stalled && now - advanced >= FRAME_STALL_MS) {
+				stalled = true
+				this.options.screenFlow?.(true)
+				if (this.picture) this.suspendPicture()
+				else this.reportPictureGap()
+			}
+		}, 500)
 	}
 
 	private samePictureSource({ video, sender, track, expected }: PictureBinding): boolean {
@@ -1072,15 +1120,19 @@ export class PlanVoicePeer {
 				if (event.type === 'computer.commands') {
 					const updates = 'updates' in event ? event.updates : undefined
 					this.observeClicks(updates)
-					const last: unknown = Array.isArray(updates) ? updates.at(-1) : undefined
-					// Main validates every update. A NACK can still require a partial to drain.
-					if (!last || typeof last !== 'object' || !('op' in last)) this.screenCommandPending = true
-					else if (last.op === 'ready' || last.op === 'cancelled') this.screenCommandPending = false
+					// Main validates every update. A trailing cancellation for a different
+					// ID must not clear a newer partial's disconnect protection.
+					if (!Array.isArray(updates) || !updates.length || updates.length > MAX_UPDATES)
+						this.screenCommandPending = true
 					else
-						this.screenCommandPending =
-							'command_id' in last && typeof last.command_id === 'string' && last.command_id
-								? last.command_id
-								: true
+						for (const update of updates) {
+							const id = update?.command_id
+							if (update?.op === 'cancelled') {
+								if (typeof id === 'string' && id === this.screenCommandPending)
+									this.screenCommandPending = false
+							} else if (update?.op === 'ready') this.screenCommandPending = false
+							else this.screenCommandPending = typeof id === 'string' && id ? id : true
+						}
 				}
 				this.options.event(event)
 				return
@@ -1123,6 +1175,7 @@ export class PlanVoicePeer {
 		this.stopMicrophoneWatch = undefined
 		this.microphoneSender = undefined
 		this.clickReceipts = undefined
+		clearInterval(this.frameCheck)
 		this.discardPicture(true)
 		this.detail?.close()
 		this.detail = undefined

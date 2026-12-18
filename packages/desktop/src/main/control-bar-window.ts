@@ -126,6 +126,8 @@ const VOICE_HEALTH_STAGES = new Set<ScreenVoiceHealthStage>([
 	'unanswered',
 	'meterUnavailable',
 	'silentInput',
+	'screenStalled',
+	'screenResumed',
 ])
 
 /** Electron 44 on macOS reports getDisplayMedia as a media request with
@@ -210,7 +212,7 @@ interface Panel {
 	ready: boolean
 	status?: PillView
 	anchor?: { point: ComputerPointer; at: number }
-	/** Keep only the host result already presented after its floating note closes. */
+	/** A previously displayed result stays retired even after a newer voice note closes. */
 	reply?: { result: string; dismiss?: () => void }
 	drawing?: object
 	dictation: DictationGate
@@ -1086,8 +1088,13 @@ export class ControlBar {
 		if (p.reply && p.session.state.result !== p.reply.result) {
 			this.dismissReply(p)
 			p.reply = undefined
-		} else if (p.shared?.view || p.plan?.replies.view || p.question) {
+		}
+		if (p.shared?.view || p.plan?.replies.view || p.question) {
 			this.dismissReply(p)
+			// The session keeps its last result for recall. An inline result has
+			// no floating window to dismiss, but must not reappear on mute/NACK.
+			const result = p.session.state.result
+			if (result && !p.reply && !p.session.state.running) p.reply = { result }
 		}
 		p.voice.noteTask(state.running || !!state.approval)
 		p.plan?.input.noteTask(state.running || !!state.approval || !!p.plan.replies.view?.running)

@@ -8,7 +8,14 @@ const NOTICE_MS = 3_500
 const INPUT_LEVEL = 0.004
 const CLEAR_LEVEL = 0.008
 
-export type ScreenVoiceActivity = 'audio' | 'waiting' | 'sent' | 'stalled' | 'unanswered' | 'low'
+export type ScreenVoiceActivity =
+	| 'audio'
+	| 'waiting'
+	| 'sent'
+	| 'stalled'
+	| 'unanswered'
+	| 'low'
+	| 'screenStalled'
 
 interface AudioCounters {
 	id: string

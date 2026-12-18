@@ -23,6 +23,8 @@ export type ScreenVoiceHealthStage =
 	| 'listening'
 	| 'firstBuffer'
 	| 'silentInput'
+	| 'screenStalled'
+	| 'screenResumed'
 	| 'input'
 	| 'waiting'
 	| 'low'

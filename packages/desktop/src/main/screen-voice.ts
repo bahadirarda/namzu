@@ -354,7 +354,7 @@ export class ScreenVoice {
 					running: false,
 					error: fresh
 						? 'Finish editing or check Computer Use access, then try again.'
-						: 'No recent microphone input. Please repeat the request.',
+						: 'I couldn’t match that action to a recent request. Please repeat it.',
 				}
 				this.host.refresh()
 				return

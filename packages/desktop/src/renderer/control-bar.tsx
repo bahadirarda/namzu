@@ -118,6 +118,7 @@ const activityStatus: Record<ScreenVoiceActivity, string> = {
 	sent: 'Listening',
 	low: 'No reply yet',
 	stalled: 'Voice connection stalled. Restart listening.',
+	screenStalled: 'Waiting for screen…',
 	unanswered: 'No reply yet',
 }
 

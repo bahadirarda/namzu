@@ -857,6 +857,45 @@ describe('local picture dimensions for live pointer commands', () => {
 		},
 	)
 
+	it('reuses the bound sender checks and suspends coordinates until the frozen picture recovers', async () => {
+		const { peer, connect, options, sender, settings } = display()
+		const screenFlow = vi.fn()
+		Object.assign(options, { screenFlow })
+		await peer.start()
+		connect()
+		await vi.advanceTimersByTimeAsync(2250)
+		expect(sender.getStats).toHaveBeenCalledTimes(10)
+		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+		expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
+		await vi.advanceTimersByTimeAsync(750)
+		expect(screenFlow.mock.calls).toEqual([[true], [false]])
+		expect(peer.pictureSize(packet())).toEqual(settings)
+		peer.close()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('does not pile up unbound stats or resume from a late sample after closing', async () => {
+		const { peer, connect, options, sender, settings } = display()
+		const screenFlow = vi.fn()
+		Object.assign(options, { screenFlow })
+		settings.width++
+		await peer.start()
+		connect()
+		const pending = deferred<ReturnType<typeof picture>>()
+		sender.getStats.mockReturnValueOnce(pending.promise)
+		await vi.advanceTimersByTimeAsync(8000)
+		expect(sender.getStats).toHaveBeenCalledTimes(2)
+		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+		expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+		peer.close()
+		pending.resolve(picture({ framesSent: 2 }))
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(screenFlow).toHaveBeenCalledOnce()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
 	it('invalidates once per interruption, including a permanent discard after recovery', async () => {
 		const { peer, connect, selected, options, sender, settings, channel } = display()
 		await peer.start()
@@ -1721,6 +1760,24 @@ describe('selected-screen sharing', () => {
 			expect(options.failed).toHaveBeenCalledOnce()
 		},
 	)
+
+	it('keeps the new command pending when an older cancellation is last in the batch', async () => {
+		const { peer, pc, channel, options } = setup(screenWith(screenTrack()))
+		await peer.start()
+		channel.onmessage?.({
+			data: JSON.stringify({
+				type: 'computer.commands',
+				updates: [
+					{ op: 'begin', command_id: 'current' },
+					{ op: 'cancelled', command_id: 'old' },
+				],
+			}),
+		})
+		pc.connectionState = 'disconnected'
+		pc.onconnectionstatechange?.()
+		expect(options.failed).toHaveBeenCalledOnce()
+		peer.close()
+	})
 
 	it('never resumes a NACKed partial command across an outage', async () => {
 		const { peer, pc, channel, options } = setup(screenWith(screenTrack()))

@@ -122,6 +122,7 @@ function namedPointer(text: string, hint: PointerHint) {
 interface CommandBatch {
 	inspect?: { id: string; capture: unknown }
 	began: boolean
+	label: boolean
 	completed: number
 	inert: boolean
 	unrecognized: boolean
@@ -133,7 +134,7 @@ interface CommandBatch {
 export class ScreenVoiceEvents {
 	private phase: 'opening' | 'ready' | 'closed' = 'opening'
 	private nextBatch = 1
-	private readonly seen = new Map<string, 'reserved' | 'publishedAnswer'>()
+	private readonly seen = new Map<string, 'reserved' | 'publishedAnswer' | 'droppedTask'>()
 	private active?: ActiveCommand
 	private pointer?: PointerHint
 	private pictureFloor = 0
@@ -166,6 +167,16 @@ export class ScreenVoiceEvents {
 			this.pointer.pair = undefined
 			this.pointer.clickId = undefined
 		}
+	}
+
+	/** Consume a terminal notice only once. A task that could have run
+	 * or been offered for approval is never eligible for this exception. */
+	private retireNotice(id: unknown) {
+		if (typeof id !== 'string' || this.reviewing || !this.options.interrupted) return false
+		const state = this.seen.get(id)
+		if (state !== 'publishedAnswer' && state !== 'droppedTask') return false
+		this.seen.set(id, 'reserved')
+		return true
 	}
 
 	receive(raw: unknown, picture?: PictureContext) {
@@ -213,17 +224,10 @@ export class ScreenVoiceEvents {
 		if (event.type === 'computer.inspect.started') return
 		if (event.type === 'computer.input.nack' || event.type === 'computer.command.cancelled') {
 			if (this.reviewing || !this.options.interrupted) return this.fail('interrupted')
-			// A late terminal notice for a published answer cannot revoke a new
-			// utterance. Keep its id reserved. A task may still be awaiting review
-			// or execution, so it is never treated as a retired answer.
-			if (
-				event.type === 'computer.command.cancelled' &&
-				typeof event.command_id === 'string' &&
-				this.seen.get(event.command_id) === 'publishedAnswer'
-			) {
-				this.seen.set(event.command_id, 'reserved')
+			// A late notice for a published answer or a proven dropped task cannot
+			// revoke a new utterance. Consume it once; ordinary tasks stay reserved.
+			if (event.type === 'computer.command.cancelled' && this.retireNotice(event.command_id))
 				return 'late-answer' as const
-			}
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.
 			if (event.type === 'computer.command.cancelled') {
@@ -275,6 +279,7 @@ export class ScreenVoiceEvents {
 		// state. A later protocol error or replay still closes the session.
 		const batch: CommandBatch = {
 			began: false,
+			label: false,
 			completed: 0,
 			inert: false,
 			unrecognized: false,
@@ -318,6 +323,31 @@ export class ScreenVoiceEvents {
 		const mixedTask =
 			(batch.completed > 1 || this.active !== undefined) &&
 			batch.results.some(({ value }) => value.kind !== 'reply' && value.kind !== 'clarify')
+		// A completed task and a later text command can straddle a video gap.
+		// Never publish that task; preserve only the subsequent read-only answer.
+		const [first, ...later] = batch.results
+		if (
+			this.options.interrupted &&
+			mixedTask &&
+			!batch.inert &&
+			!batch.unrecognized &&
+			!batch.label &&
+			!batch.inspect &&
+			!namingPointer &&
+			first?.value.kind === 'task' &&
+			later.every(({ value }) => value.kind === 'reply' || value.kind === 'clarify') &&
+			(!this.active || (this.active.type === COMMAND_TYPE && this.active.beganAfterResult)) &&
+			(later.length > 0 || !!this.active)
+		) {
+			this.seen.set(first.id, 'droppedTask')
+			this.options.invalidate?.()
+			for (const { id, value } of later) {
+				if (!this.isReady()) return
+				this.seen.set(id, 'publishedAnswer')
+				this.options.result(value)
+			}
+			return
+		}
 		if (batch.inert || batch.unrecognized || mixedTask) {
 			// Drain an adjacent partial without publishing it. An inert command split
 			// across batches is reported only after its matching ready arrives.
@@ -462,6 +492,12 @@ export class ScreenVoiceEvents {
 		)
 			return 'screenCommandId'
 		const id = update.command_id
+		if (update.op === 'cancelled' && this.retireNotice(id)) {
+			// Keep validating the rest of the batch, without letting a neighboring
+			// task become a standalone command or ending another ID's partial.
+			batch.completed++
+			return
+		}
 		// Non-streamed commands can arrive in a single ready update.
 		if (
 			update.op === 'ready' &&
@@ -488,6 +524,7 @@ export class ScreenVoiceEvents {
 			if (this.active) return 'screenCommandState'
 			if (this.seen.has(id)) return 'screenReplay'
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
+			batch.label = true
 			const { text, at } = update.command
 			if (
 				typeof text !== 'string' ||

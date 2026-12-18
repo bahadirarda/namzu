@@ -470,6 +470,54 @@ describe('screen and microphone on a private panel', () => {
 		},
 	)
 
+	it.each(['mute', 'interruption', 'restart'])(
+		'never revives an earlier app result after a spoken visibility question and %s',
+		async (end) => {
+			const { start, call, wire, session, send } = setup(true)
+			await start()
+			wire(batch({ kind: 'task', text: 'Launch Teams.' }), 1)
+			await vi.advanceTimersByTimeAsync(0)
+			session.observe({
+				kind: 'update',
+				sessionId: 'reserved',
+				projectId: 'project',
+				update: {
+					kind: 'turn_ended',
+					stopReason: 'end_turn',
+					result: 'Teams is in front.',
+					turnId: 'first',
+					panelReport: 'app',
+					panelAppFrontmost: true,
+				},
+			})
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
+			expect(await call('state')).toHaveProperty('value.result', 'Teams is in front.')
+			const answer = batch({ kind: 'reply', text: 'Codex görünüyor.' })
+			wire(
+				{
+					...answer,
+					batch_seq: 2,
+					updates: answer.updates.map((item) => ({
+						...item,
+						command_id: 'answer',
+					})),
+				},
+				2,
+			)
+			expect(await call('state')).toHaveProperty('value.result', 'Codex görünüyor.')
+			if (end === 'interruption') wire({ type: 'computer.input.nack' }, 2)
+			else await call('voice-cancel')
+			if (end === 'restart') await start()
+			expect(await call('state')).not.toHaveProperty('value.result', 'Teams is in front.')
+			expect(send).toHaveBeenCalledOnce()
+		},
+	)
+
 	it('records repeated answers and accepted tasks without their content or identifiers', async () => {
 		const { start, event, wire, session, voiceHealth, send } = setup(true)
 		await start()

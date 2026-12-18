@@ -47,6 +47,7 @@ interface CaptureRun {
 	/** Track live turns as soon as the sender starts, even during the handshake. */
 	listening: boolean
 	screenReady?: boolean
+	screenStalled?: boolean
 	onBuffer?: (quiet: boolean) => void
 	asking?: boolean
 }
@@ -73,7 +74,10 @@ export function screenCaptureSize(
 	}
 }
 
-export function constrainScreenCapture(screen: MediaStream): Promise<void> | undefined {
+export function constrainScreenCapture(
+	screen: MediaStream,
+	mode?: 'voice',
+): Promise<void> | undefined {
 	const track = screen.getVideoTracks()[0]
 	const settings = track?.getSettings?.()
 	const display = typeof window === 'undefined' ? undefined : window.screen
@@ -90,14 +94,24 @@ export function constrainScreenCapture(screen: MediaStream): Promise<void> | und
 		(!placeholder && settings?.width) || (display?.width ?? 0) * ratio,
 		(!placeholder && settings?.height) || (display?.height ?? 0) * ratio,
 	)
-	if (size && track?.applyConstraints)
-		return track
-			.applyConstraints({
-				width: { ideal: size.width, max: size.width },
-				height: { ideal: size.height, max: size.height },
-				frameRate: { ideal: 3, max: 5 },
-			})
-			.catch(() => {})
+	if (!size || !track?.applyConstraints) return
+	const constraints = {
+		width: { ideal: size.width, max: size.width },
+		height: { ideal: size.height, max: size.height },
+		frameRate: { ideal: 3, max: 5 },
+	}
+	const normal = () => track.applyConstraints(constraints).catch(() => {})
+	if (mode !== 'voice') return normal()
+	// Only a live conversation needs frequent pictures while the display is still.
+	// A minimum is allowed on the granted track, never in the initial capture request.
+	return track
+		.applyConstraints({
+			...constraints,
+			frameRate: { ...constraints.frameRate, min: 2 },
+		})
+		.catch(() => {
+			if (track.readyState !== 'ended') return normal()
+		})
 }
 
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
@@ -177,6 +191,7 @@ export class ControlBarVoiceController {
 		if (!run) return
 		this.current = undefined
 		run.feedback?.reset()
+		if (run.screenStalled) this.callbacks.onActivity?.(undefined)
 		run.screenEvents?.abort()
 		for (const track of run.selecting?.getTracks() ?? []) track.stop()
 		run.selecting = undefined
@@ -366,7 +381,7 @@ export class ControlBarVoiceController {
 							return
 						}
 						run.selecting = screen
-						const sizing = constrainScreenCapture(screen)
+						const sizing = constrainScreenCapture(screen, 'voice')
 						if (sizing) await sizing
 					} catch {
 						if (this.current !== run) return
@@ -386,6 +401,7 @@ export class ControlBarVoiceController {
 				}
 				// Audio dictation and screen events use separate host handlers.
 				let microphoneTurn: (() => number | undefined) | undefined
+				let retiredTurn = 0
 				const allowTurns = this.callbacks.fullAccess === true
 				if (screen) {
 					run.screenEvents = new AbortController()
@@ -396,7 +412,7 @@ export class ControlBarVoiceController {
 							!run.asking &&
 							!this.callbacks.feedbackBlocked,
 						(activity) => {
-							this.callbacks.onActivity?.(activity)
+							if (!run.screenStalled) this.callbacks.onActivity?.(activity)
 							if (activity && this.current === run)
 								this.api.screenVoiceHealth?.(
 									activity === 'audio' ? 'input' : activity === 'sent' ? 'outbound' : activity,
@@ -434,6 +450,15 @@ export class ControlBarVoiceController {
 					: undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
+					screenFlow: (paused) => {
+						if (this.current !== run || !run.shareScreen) return
+						// A burst of late commands can arrive with the first new frame.
+						// A turn observed during the gap cannot authorize that backlog.
+						run.screenStalled = paused
+						retiredTurn = Math.max(retiredTurn, microphoneTurn?.() ?? 0)
+						this.callbacks.onActivity?.(paused ? 'screenStalled' : undefined)
+						this.api.screenVoiceHealth?.(paused ? 'screenStalled' : 'screenResumed')
+					},
 					pictureGap: (id) => {
 						if (this.current === run && run.shareScreen) this.api.screenPictureGap?.(id)
 					},
@@ -449,11 +474,14 @@ export class ControlBarVoiceController {
 					},
 					event: (event) => {
 						if (!run.shareScreen || this.current !== run) return
-						const turn = run.listening && this.callbacks.fullAccess ? microphoneTurn?.() : undefined
+						const recent =
+							run.listening && this.callbacks.fullAccess ? microphoneTurn?.() : undefined
+						const turn = !run.screenStalled && recent && recent > retiredTurn ? recent : undefined
 						// Keep the command stream synchronous. Only the current sender
 						// can supply its dimensions, never the incoming message.
 						const size =
 							run.listening &&
+							!run.screenStalled &&
 							!run.asking &&
 							event &&
 							typeof event === 'object' &&
