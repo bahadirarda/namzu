@@ -163,3 +163,21 @@ it('keeps the next spoken question on the same connection after a device task or
 	expect(replies.view?.result).toBe('Ankara.')
 	expect(vi.getTimerCount()).toBe(0)
 })
+
+it.each(['device task', 'local answer'] as const)(
+	'does not mistake a late reply to a %s for the next question’s answer',
+	(source) => {
+		const completed = vi.fn()
+		const replies = new PlanVoiceReplies(vi.fn(), completed)
+		replies.observeUser(true)
+		if (source === 'device task') expect(replies.claim('Open Calculator')).toBe(false)
+		else replies.skip()
+		replies.observeUser(true)
+		replies.reply('The first answer arrived late.')
+		expect(replies.claim('Türkiye’nin başkenti neresi?')).toBe(false)
+		replies.reply('Ankara.')
+		expect(replies.view).toBeUndefined()
+		expect(completed).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	},
+)

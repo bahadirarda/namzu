@@ -273,6 +273,50 @@ describe('screen voice presentation', () => {
 		expect(voice.view?.error).toContain('repeat')
 	})
 
+	it('keeps the next utterance available when a previous answer finishes late', () => {
+		const { voice, host, begin, ready } = fixture()
+		host.direct = true
+		host.dispatch.mockReturnValue(true)
+		voice.receive({ type: 'computer.commands', batch_seq: 1, updates: [begin('one')] }, 1)
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 2,
+				updates: [ready('one', 'reply', 'Hello.')],
+			},
+			2,
+		)
+		expect(voice.view?.result).toBe('Hello.')
+		for (const seq of [3, 4]) {
+			const id = String(seq)
+			voice.receive(
+				{
+					type: 'computer.commands',
+					batch_seq: seq,
+					updates: [begin(id), ready(id, 'task', 'Open TextEdit.')],
+				},
+				2,
+			)
+		}
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open TextEdit.')
+	})
+
+	it('does not stitch quick answers to two different microphone turns', () => {
+		const { voice, begin, ready } = fixture()
+		for (const turn of [1, 2]) {
+			const id = String(turn)
+			voice.receive(
+				{
+					type: 'computer.commands',
+					batch_seq: turn,
+					updates: [begin(id), ready(id, 'reply', `Answer ${id}.`)],
+				},
+				turn,
+			)
+			expect(voice.view?.result).toBe(`Answer ${id}.`)
+		}
+	})
+
 	it('clears a stale offer after an invalid intent and accepts the next utterance', () => {
 		const { voice, host, complete } = fixture()
 		complete('a', 'task', 'Open Calculator.')
@@ -494,6 +538,35 @@ describe('ongoing live work', () => {
 			error: 'I couldn’t locate that on the shared screen.',
 		})
 	})
+	it('preserves the reply boundary when the next utterance begins in the same packet', () => {
+		const { voice, receive, begin, ready } = harness()
+		receive(1, begin('one'))
+		receive(2, ready('one', { kind: 'reply', text: 'First.' }), begin('two'))
+		expect(voice.view?.result).toBe('First.')
+		receive(2, ready('two', { kind: 'reply', text: 'Second.' }))
+		expect(voice.view?.result).toBe('Second.')
+	})
+
+	it('shows follow-up answers during work and host release without steering or replacing the task', () => {
+		const { host, voice, push } = harness()
+		host.available.mockReturnValue(false)
+		host.working.mockReturnValue(true)
+		push(1, { kind: 'reply', text: 'Four.' })
+		expect(voice.voiceNote?.text).toBe('Four.')
+		const id = voice.voiceNote?.id
+		expect(voice.view).toBeUndefined()
+		host.available.mockReturnValue(true)
+		push(2, { kind: 'clarify', text: 'Which one?' })
+		expect(voice.voiceNote?.text).toBe('Which one?')
+		expect(voice.voiceNote?.id).not.toEqual(id)
+		expect(host.refresh).toHaveBeenCalledTimes(2)
+		expect(host.completed).not.toHaveBeenCalled()
+		expect(host.steer).not.toHaveBeenCalled()
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+		expect(voice.voiceNote).toBeUndefined()
+	})
+
 	it('ignores a correction without a new utterance and consumes stop once', () => {
 		const { host, push } = harness()
 		host.available.mockReturnValue(false)

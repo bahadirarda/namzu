@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 export interface TemporaryControlNoteProps {
 	children: ReactNode
 	durationMs: number
+	paused?: boolean
 	label: string
 }
 
@@ -60,7 +61,12 @@ export class TemporaryNoteTimer {
 }
 
 /** Brief text that disappears after an idle interval, with reading time on hover or focus. */
-export function TemporaryControlNote({ children, durationMs, label }: TemporaryControlNoteProps) {
+export function TemporaryControlNote({
+	children,
+	durationMs,
+	label,
+	paused,
+}: TemporaryControlNoteProps) {
 	const [visible, setVisible] = useState(true)
 	const timer = useRef<TemporaryNoteTimer | undefined>(undefined)
 
@@ -73,6 +79,11 @@ export function TemporaryControlNote({ children, durationMs, label }: TemporaryC
 			if (timer.current === current) timer.current = undefined
 		}
 	}, [durationMs])
+
+	useEffect(() => {
+		if (paused) timer.current?.hold('hidden')
+		else timer.current?.release('hidden')
+	}, [paused])
 
 	if (!visible) return null
 	const relatedInside = (event: React.FocusEvent<HTMLDivElement>) =>

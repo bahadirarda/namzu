@@ -74,6 +74,34 @@ describe('continuous screen command deadline', () => {
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
+	it.each(['lost', 'overdue'])(
+		'ends the session when a safety decision is %s without approving or replaying',
+		(mode) => {
+			const { events, result, failed } = fixture()
+			events.receive(created)
+			events.receive({ type: 'computer.safety.started' })
+			events.receive(complete(1))
+			if (mode === 'lost') vi.advanceTimersByTime(15_000)
+			else vi.spyOn(performance, 'now').mockReturnValueOnce(performance.now() + 15_000)
+			events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+			events.receive(complete(2, 'later'))
+			expect(failed).toHaveBeenCalledExactlyOnceWith('safety')
+			expect(result).not.toHaveBeenCalled()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it.each(['allowed', 'closed'])('clears the safety timer when %s', (mode) => {
+		const { events, failed } = fixture()
+		events.receive(created)
+		events.receive({ type: 'computer.safety.started' })
+		if (mode === 'closed') events.close()
+		else events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+		expect(vi.getTimerCount()).toBe(0)
+		vi.advanceTimersByTime(15_000)
+		expect(failed).not.toHaveBeenCalled()
+	})
+
 	it('rejects an overdue completion even if queued ahead of the timeout callback', () => {
 		const { events, result, failed } = fixture(vi.fn())
 		events.receive(created)

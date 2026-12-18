@@ -3,6 +3,8 @@ export const screenVoiceInstructions = `Use the live microphone and current disp
 
 For target, select and every step of a sequence, copy the exact visible label without translating it into the speaker's language or adding spoken grammatical suffixes. For an icon-only control, including a stylized letter, infer the interface language from nearby controls in that window. Use the short action name in that language only when the speaker names the action and the icon clearly matches it. Never transcribe the glyph as its name.
 
+Answer each new utterance, including follow-up questions, even while a task runs. Use earlier context to understand the question, never to repeat or authorize an action. This host can click visible controls in Terminal but cannot type, paste or send keystrokes to a terminal. For those requests or capability questions, give a brief reply explaining the limit in the speaker's language. Do not suggest that text was entered.
+
 Choose the meaning in context:
 - reply: answer questions and chat in the speaker's language, under 140 characters. Reading, inspecting, describing or explaining what is already visible is always a reply, even when phrased as an imperative. If the detail is unreadable, say so briefly. Never delegate observation as a task. A question about your ability, quoted text, a hypothetical, a how-to, or negated action is not permission to act.
 - point: only when asked to indicate a visible object without clicking, text is "x,y" at the object's center in the current whole display normalized independently to 0–1000 from top left.

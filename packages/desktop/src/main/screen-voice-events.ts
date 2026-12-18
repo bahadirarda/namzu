@@ -139,7 +139,16 @@ export class ScreenVoiceEvents {
 	private pictureFloor = 0
 	private requireLocalPicture = false
 	private inspectAvailable = false
-	private reviewing = false
+	private review?: { deadline: number; timer: ReturnType<typeof setTimeout> }
+
+	private get reviewing() {
+		return !!this.review
+	}
+
+	private clearReview() {
+		clearTimeout(this.review?.timer)
+		this.review = undefined
+	}
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
 
@@ -161,6 +170,7 @@ export class ScreenVoiceEvents {
 
 	receive(raw: unknown, picture?: PictureContext) {
 		if (this.phase === 'closed') return
+		if (this.review && performance.now() >= this.review.deadline) return this.fail('safety')
 		if (this.pointer && performance.now() >= this.pointer.deadline) return this.fail('interrupted')
 		// An overdue ready update can reach the event loop before its timer.
 		if (this.active?.deadline !== undefined && performance.now() >= this.active.deadline)
@@ -228,14 +238,19 @@ export class ScreenVoiceEvents {
 
 		if (event.type === 'computer.safety.started') {
 			if (this.reviewing) return this.fail('safety')
-			this.reviewing = true
+			// A lost finish must not leave the microphone and screen live while
+			// silently discarding every subsequent answer. Timeout never approves.
+			this.review = {
+				deadline: performance.now() + PARTIAL_TIMEOUT_MS,
+				timer: setTimeout(() => this.fail('safety'), PARTIAL_TIMEOUT_MS),
+			}
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
 			this.options.invalidate?.()
 			return
 		}
 		if (event.type === 'computer.safety.finished') {
-			if (event.outcome === 'allowed') this.reviewing = false
+			if (event.outcome === 'allowed') this.clearReview()
 			else this.fail('safety')
 			return
 		}
@@ -251,6 +266,7 @@ export class ScreenVoiceEvents {
 		this.nextBatch++
 		const updates = this.pointerPrefix(event.updates, picture)
 		if (!updates?.length) return
+		const priorId = this.active?.id
 
 		// Even after an unrecognized intent, check every envelope and advance the wire
 		// state. A later protocol error or replay still closes the session.
@@ -308,12 +324,16 @@ export class ScreenVoiceEvents {
 				this.options.unrecognized?.()
 			return
 		}
-		if (batch.began) this.options.invalidate?.()
+		// One packet can finish a prior reply and begin the next one. Keep
+		// the first reply bound to its original local microphone turn.
+		const continues = batch.began && priorId !== undefined && batch.results[0]?.id === priorId
+		if (batch.began && !continues) this.options.invalidate?.()
 		for (const { id, value, clickId } of batch.results) {
 			if (!this.isReady()) return
 			if (value.kind === 'reply' || value.kind === 'clarify') this.seen.set(id, 'publishedAnswer')
 			if (clickId) this.options.result(value, clickId)
 			else this.options.result(value)
+			if (continues && id === priorId && this.isReady()) this.options.invalidate?.()
 		}
 	}
 
@@ -608,6 +628,7 @@ export class ScreenVoiceEvents {
 
 	close(): void {
 		this.phase = 'closed'
+		this.clearReview()
 		this.clearPointer()
 		this.clearActive()
 		this.seen.clear()

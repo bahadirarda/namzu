@@ -96,6 +96,8 @@ it('signals only an open screen session with the same subscription account', asy
 			{ inspect: true },
 		)
 		const instructions = screenVoice.signal.mock.calls[0]?.[3]
+		expect(instructions).toMatch(/follow-up questions.*never to repeat or authorize an action/)
+		expect(instructions).toMatch(/cannot type, paste or send keystrokes to a terminal/)
 		expect(instructions).toMatch(/target, select and every step of a sequence.*exact visible label/)
 		expect(instructions).toMatch(/icon-only control.*interface language from nearby controls/)
 		expect(instructions).toMatch(/sequence:.*each control in its own interface language/)

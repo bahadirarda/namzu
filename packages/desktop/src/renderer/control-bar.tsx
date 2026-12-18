@@ -114,9 +114,9 @@ const voiceStatus = {
 
 const activityStatus: Record<ScreenVoiceActivity, string> = {
 	audio: 'Listening',
-	waiting: 'Waiting for reply…',
-	sent: 'Audio packets sent',
-	stalled: 'Check voice connection',
+	waiting: 'Listening',
+	sent: 'Listening',
+	stalled: 'Voice connection stalled. Restart listening.',
 	unanswered: 'No reply yet',
 }
 
@@ -211,7 +211,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		screenShareAvailable: shareScreenAvailable,
 		fullAccess: state?.fullAccess,
 		feedbackBlocked: busy || sending || hasDraft,
-		feedbackResult: state?.replyId ?? state?.result ?? state?.error,
+		feedbackResult: state?.voiceNote?.id ?? state?.replyId ?? state?.result ?? state?.error,
 		onActivity: setActivity,
 		onRepeat: () => {
 			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
@@ -520,7 +520,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							className="control-status"
 							title={statusTitle}
 							data-listening={!busy && !sending && voice.phase === 'listening'}
-							data-working={working || (liveAudio && activity === 'waiting')}
+							data-working={working}
 						>
 							<span>{status}</span>
 						</output>
@@ -699,10 +699,16 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						</TemporaryControlNote>
 					)
 				)}
+				{state?.voiceNote && !state.approval && !state.error && !sending && (
+					<TemporaryControlNote key={state.voiceNote.id} label="Voice reply" durationMs={10000}>
+						<ControlBarReply text={state.voiceNote.text} />
+					</TemporaryControlNote>
+				)}
 				{!busy && !sending && state?.result && (
 					<TemporaryControlNote
 						key={state.replyId ?? state.result}
 						label="Task result"
+						paused={chooseVoice || !!draft}
 						durationMs={10000}
 					>
 						<div hidden={chooseVoice || !!draft}>

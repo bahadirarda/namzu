@@ -31,7 +31,7 @@ export function ambiguousSpokenLaunch(text: string): string | undefined {
  * newer question. If turns overlap or an answer is lost, retire this shortcut
  * for the stream. Only the regular user-dictation path can invoke a tool. */
 export class PlanVoiceReplies {
-	private phase: 'idle' | 'offered' | 'waiting' | 'retired' = 'idle'
+	private phase: 'idle' | 'offered' | 'waiting' | 'draining' | 'retired' = 'idle'
 	private deadline?: ReturnType<typeof setTimeout>
 	private display?: ControlBarState
 	private early?: string
@@ -81,6 +81,13 @@ export class PlanVoiceReplies {
 	}
 
 	reply(text: string) {
+		// The host already handled the utterance. Drop its one final while
+		// it is still the only possible owner. Any overlap retires pairing
+		// in observeUser before another question can be claimed.
+		if (this.phase === 'draining') {
+			this.phase = 'idle'
+			return
+		}
 		// The host may have answered an access question or handled an action.
 		// An unsolicited assistant message cannot open another turn.
 		if (this.phase === 'idle') return
@@ -121,14 +128,13 @@ export class PlanVoiceReplies {
 		}
 	}
 
-	/** The final user utterance belongs to the local host. Discard any answer
-	 * that arrived before its claim without disabling the next conversation. */
+	/** A locally handled offer can have an early or a pending assistant final. */
 	skip() {
 		clearTimeout(this.deadline)
+		if (this.phase === 'offered') this.phase = this.early ? 'idle' : 'draining'
+		else if (this.phase === 'waiting') this.phase = 'retired'
 		this.early = undefined
 		this.display = undefined
-		if (this.phase === 'offered') this.phase = 'idle'
-		else if (this.phase === 'waiting') this.phase = 'retired'
 	}
 
 	close() {

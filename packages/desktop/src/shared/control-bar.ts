@@ -32,6 +32,8 @@ export interface ControlBarState {
 	result?: string
 	/** Local identity of a screen reply or overlay the host displayed. Stable across status updates. */
 	replyId?: string
+	/** A read-only interjection, independent of the current task and its result. */
+	voiceNote?: { id: string; text: string }
 	error?: string
 	approval?: {
 		id: string

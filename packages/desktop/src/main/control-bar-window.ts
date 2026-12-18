@@ -278,8 +278,10 @@ export class ControlBar {
 				}
 				if (!marks && dictation !== undefined && p.plan?.connected && quickQuestion(text)) {
 					if (p.plan.replies.claim(text)) return
-					throw new ExpectedHostAnswer(
-						'Voice replies paused. Restart the microphone and ask again.',
+					// The private operator session may use a different provider.
+					return p.session.showReply(
+						async () => 'Voice replies paused. Restart the microphone and repeat your question.',
+						false,
 					)
 				}
 				p.plan?.replies.skip()
@@ -847,6 +849,13 @@ export class ControlBar {
 		const status = state.running ? p.status : undefined
 		return {
 			...state,
+			...(state === session &&
+			!state.approval &&
+			!state.error &&
+			p.shared?.voiceNote &&
+			p.sharedTaskTarget?.current()
+				? { voiceNote: p.shared.voiceNote }
+				: {}),
 			...(state === session && p.reply && p.reply.result === session.result
 				? { result: undefined }
 				: {}),
@@ -917,6 +926,8 @@ export class ControlBar {
 	}
 
 	private showState(p: Panel, state: ControlBarState) {
+		if (p.shared && (state.error || state.approval || !p.sharedTaskTarget?.current()))
+			p.shared.voiceNote = undefined
 		if (p.reply && p.session.state.result !== p.reply.result) {
 			this.dismissReply(p)
 			p.reply = undefined

@@ -139,6 +139,87 @@ it('marks only active work for the status shimmer', () => {
 	vi.restoreAllMocks()
 })
 
+it('keeps the active task and separates a voice answer from approvals and errors', () => {
+	const state = { running: true, voiceNote: { id: 'speech', text: 'Four.' } }
+	const html = render(state)
+	expect(html).toContain('data-working="true"')
+	expect(html).toContain('Four.')
+	expect(render({ ...state, approval: { id: 'one', title: 'Allow?', once: true } })).not.toContain(
+		'Four.',
+	)
+	expect(render({ ...state, error: 'Stopped.' })).not.toContain('Four.')
+})
+
+it.each([
+	['waiting', 'Waiting for reply…'],
+	['sent', 'Audio packets sent'],
+] as const)('keeps routine %s feedback out of the listening bar', (_activity, noisyLabel) => {
+	const api = {
+		...bridge(),
+		planVoiceStart: vi.fn(),
+		screenVoicePrepare: vi.fn(),
+		screenVoiceStart: vi.fn(),
+		screenVoiceEvent: vi.fn(),
+	}
+	let firstRender = true
+	vi.spyOn(voice, 'useControlBarVoice').mockImplementation((_api, callbacks) => {
+		if (firstRender) {
+			firstRender = false
+			callbacks.onActivity?.(_activity)
+		}
+		return {
+			phase: 'listening',
+			sharingScreen: true,
+			ask: vi.fn(),
+			toggle: vi.fn(),
+			cancel: vi.fn(),
+		}
+	})
+	try {
+		const html = render({ running: false, continuous: true, shareScreenAvailable: true }, api)
+		expect(html).not.toContain(noisyLabel)
+		expect(html).toContain('Listening')
+		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
+		expect(html).toContain('aria-pressed="true"')
+	} finally {
+		vi.restoreAllMocks()
+	}
+})
+
+it.each([
+	['stalled', 'Voice connection stalled. Restart listening.'],
+	['unanswered', 'No reply yet'],
+] as const)('retains useful %s feedback', (_activity, usefulLabel) => {
+	const api = {
+		...bridge(),
+		planVoiceStart: vi.fn(),
+		screenVoicePrepare: vi.fn(),
+		screenVoiceStart: vi.fn(),
+		screenVoiceEvent: vi.fn(),
+	}
+	let firstRender = true
+	vi.spyOn(voice, 'useControlBarVoice').mockImplementation((_api, callbacks) => {
+		if (firstRender) {
+			firstRender = false
+			callbacks.onActivity?.(_activity)
+		}
+		return {
+			phase: 'listening',
+			sharingScreen: true,
+			ask: vi.fn(),
+			toggle: vi.fn(),
+			cancel: vi.fn(),
+		}
+	})
+	try {
+		const html = render({ running: false, continuous: true, shareScreenAvailable: true }, api)
+		expect(html).toContain(usefulLabel)
+		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
+	} finally {
+		vi.restoreAllMocks()
+	}
+})
+
 it('renders only the approval choices offered by the host, with inert details and no default action', () => {
 	const api = bridge()
 	const approval = {

@@ -56,7 +56,8 @@ export class ScreenVoice {
 	private lastTurn = 0
 	private currentTurn = 0
 	private startedTurn = 0
-	private last?: { at: number; text: string }
+	private last?: { at: number; text: string; turn: number }
+	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
 	get signaled() {
@@ -175,7 +176,10 @@ export class ScreenVoice {
 	}
 	private present(value: LiveIntent, clickId?: string) {
 		if (this.question) return this.finishQuestion(value)
-		const fresh = this.consumeTurn() && this.startedTurn === this.currentTurn
+		// A late completion retires only the utterance it began on. It cannot
+		// authorize a task with, or consume, the next microphone turn.
+		const fresh = this.startedTurn === this.currentTurn && this.startedTurn > this.lastTurn
+		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
 		if (this.closed) return
 		if (value.kind === 'stop') {
 			if (fresh || !this.host.direct) {
@@ -243,6 +247,18 @@ export class ScreenVoice {
 			}
 		}
 		if (this.host.working?.()) {
+			// A read-only answer must not replace a running task or its permission
+			// controls. The operator can still be releasing a completed turn here.
+			if (value.kind === 'reply' || value.kind === 'clarify') {
+				if (this.host.targetIssue?.()) return
+				const text = screenReply(value.kind === 'reply' ? value.text : value.question)
+				this.voiceNote = {
+					id: randomUUID(),
+					text: text ? panelActionWarning(text) || text : 'Please ask again.',
+				}
+				this.host.refresh()
+				return
+			}
 			// A correction replaces the outstanding step only after the host
 			// has acknowledged cancellation. Never run a late partial.
 			if (fresh && this.host.direct && (value.kind === 'task' || value.kind === 'correct')) {
@@ -341,14 +357,16 @@ export class ScreenVoice {
 			const at = performance.now()
 			// The service can return separate text commands for parts of one answer.
 			const joined =
-				this.last && at - this.last.at < 700 ? screenReply(`${this.last.text} ${text}`) : undefined
+				this.last && this.last.turn === this.startedTurn && at - this.last.at < 700
+					? screenReply(`${this.last.text} ${text}`)
+					: undefined
 			const result = joined || text
 			const warning = joined && panelActionWarning(joined)
 			if (warning) {
 				this.last = undefined
 				this.view = { running: false, error: warning }
 			} else {
-				this.last = { at, text: result }
+				this.last = { at, text: result, turn: this.startedTurn }
 				this.view = { running: false, result, replyId: randomUUID() }
 				this.host.completed(result)
 			}
@@ -364,6 +382,7 @@ export class ScreenVoice {
 		}
 	}
 	private reset() {
+		this.voiceNote = undefined
 		if (this.proposal) clearTimeout(this.timer)
 		this.proposal = undefined
 		this.view = undefined

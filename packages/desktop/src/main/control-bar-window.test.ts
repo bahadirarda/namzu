@@ -60,7 +60,7 @@ it('binds icon paint to a running visible task and the display that stayed share
 	await expect(bar.previewApplicationIcon('active', point)).resolves.toBe(false)
 })
 
-it('resolves a typed or authenticated spoken search locally even when the term is a device instruction', async () => {
+function planVoiceBar() {
 	const bar = new ControlBar({
 		page: 'file:///app/index.html',
 		continuous: () => true,
@@ -91,30 +91,67 @@ it('resolves a typed or authenticated spoken search locally even when the term i
 			plan: { connected: true, replies },
 		},
 	})
-	const submit = handlers.get('control-bar:send')
-	if (!submit) throw new Error('The panel did not register a send handler')
+	const sendFromBar = handlers.get('control-bar:send')
+	if (!sendFromBar) throw new Error('The panel did not register a send handler')
+	const submit = (text: string, token?: number) => sendFromBar({ sender, senderFrame }, text, token)
+	return { create, send, session, dictation, replies, submit }
+}
+
+it('resolves a typed or authenticated spoken search locally even when the term is a device instruction', async () => {
+	const { create, send, session, dictation, replies, submit } = planVoiceBar()
 	await session.showReply(async () => 'Ekranı aç yazıyor.')
 	const text = 'Yanıtlarda ekranı aç ara'
-	const event = { sender, senderFrame }
-	await expect(submit(event, text, 0)).resolves.toMatchObject({ problem: expect.any(String) })
+	await expect(submit(text, 0)).resolves.toMatchObject({
+		problem: expect.any(String),
+	})
 	replies.observeUser(true)
 	replies.reply('Unclaimed response')
-	await expect(submit(event, text, dictation.offer(text, false))).resolves.toEqual({
+	await expect(submit(text, dictation.offer(text, false))).resolves.toEqual({
 		value: undefined,
 	})
 	expect(session.state.result).toBe('Önceki yanıt · Ekranı aç yazıyor.')
 	expect(replies.view).toBeUndefined()
-	await submit(event, 'Son yanıtı tekrar göster')
+	await submit('Son yanıtı tekrar göster')
 	expect(session.state.result).toBe('Önceki yanıt · Ekranı aç yazıyor.')
 	const ambiguous = 'Teams’i aç?'
 	replies.observeUser(true)
 	replies.reply('Teams’i açtım.')
-	await submit(event, ambiguous, dictation.offer(ambiguous, false))
+	await submit(ambiguous, dictation.offer(ambiguous, false))
 	expect(session.state.result).toContain('soru olarak')
 	expect(replies.view).toBeUndefined()
 	expect(session.answers.lookup('Son yanıtı tekrar göster')).toBe(
 		'Önceki yanıt · Ekranı aç yazıyor.',
 	)
+	expect(create).not.toHaveBeenCalled()
+	expect(send).not.toHaveBeenCalled()
+	session.close()
+})
+
+it('offers recovery for a follow-up after a local terminal reply without forwarding its transcript', async () => {
+	const { create, send, session, dictation, replies, submit } = planVoiceBar()
+	const first = 'Terminale mesaj yazabilir misin?'
+	replies.observeUser(true)
+	await submit(first, dictation.offer(first, false))
+	expect(session.state.result).toContain('metin yazmaya veya tuş göndermeye izin vermiyor')
+	const terminalAnswer = session.state.result
+	const next = 'Türkiye’nin başkenti neresi?'
+	replies.observeUser(true)
+	replies.reply('The delayed assistant answer to the first utterance.')
+	await expect(submit('Open Calendar', dictation.offer(next, false))).resolves.toMatchObject({
+		problem: expect.any(String),
+	})
+	expect(send).not.toHaveBeenCalled()
+	await expect(submit(next, dictation.offer(next, false))).resolves.toEqual({
+		value: undefined,
+	})
+	replies.reply('Another uncorrelated final.')
+	expect(replies.view).toBeUndefined()
+	expect(session.state.result).toContain('Restart the microphone and repeat your question.')
+	expect(session.answers.lookup('Show the last answer')).toContain(terminalAnswer)
+	const ambiguous = 'Teams’i aç?'
+	replies.observeUser(true)
+	await submit(ambiguous, dictation.offer(ambiguous, false))
+	expect(session.state.result).toContain('soru olarak')
 	expect(create).not.toHaveBeenCalled()
 	expect(send).not.toHaveBeenCalled()
 	session.close()
@@ -453,6 +490,27 @@ describe('screen and microphone on a private panel', () => {
 			refresh()
 			expect(await state()).toMatchObject({ value: { result } })
 		})
+	})
+
+	it('shows a live follow-up independently while a task runs, only on the same display', async () => {
+		const { call, start, task, wire, send, display } = setup(true)
+		await start()
+		task(1, 'Open TextEdit.')
+		const reply = batch({ kind: 'reply', text: 'Four.' })
+		wire(
+			{
+				...reply,
+				batch_seq: 2,
+				updates: reply.updates.map((u) => ({ ...u, command_id: 'second' })),
+			},
+			2,
+		)
+		expect(await call('state')).toMatchObject({
+			value: { running: true, voiceNote: { text: 'Four.' } },
+		})
+		display.taskContext.mockReturnValue('different')
+		expect(await call('state')).not.toHaveProperty('value.voiceNote')
+		expect(send).toHaveBeenCalledOnce()
 	})
 
 	it('binds a read-only typed question to the current live display without new signaling', async () => {
