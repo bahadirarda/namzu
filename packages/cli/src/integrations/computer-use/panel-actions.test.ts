@@ -736,6 +736,79 @@ describe('live bar targets', () => {
 			vi.useRealTimers()
 		})
 
+		it.each([
+			'1',
+			'9999',
+			'1. İlk seçenek',
+			'1. First option',
+			'1. Denedim, kayıtlara bak',
+			'2) İkinci seçenek',
+			'2 Second option',
+			'١',
+		])('presses the exact numbered label %s only at its verified point', async (name) => {
+			const literal = `Click "${name}".`
+			expect(liveSelectionPrompt(literal, true)).toBe(true)
+			const f = driver(literal, at())
+			const query = name.toLowerCase()
+			const row = { ...item(), name }
+			for (let i = 0; i < 2; i++) {
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt()])
+				expect(await f.next()).toEqual({
+					type: 'ui_snapshot',
+					window_id: '100',
+					query,
+					full: true,
+				})
+				f.tree({ windowId: '100', app: 'Editor', query, rows: [row] })
+			}
+			expect(await f.next()).toEqual(invoke)
+		})
+		it('does not allow numeric labels without a live point or bypass action review', () => {
+			expect(createPanelActions('Click "1".', {}, live)).toBeUndefined()
+			expect(liveControlLabel('Click "1".')).toBeUndefined()
+			expect(liveControlLabel('Click "1. Gönder".', true)).toBeUndefined()
+			expect(liveControlLabel('Click "1. İlk gönder".', true)).toBeUndefined()
+			expect(liveControlLabel('Click "1. First delete".', true)).toBeUndefined()
+			expect(liveControlLabel('Click "1. First e37".', true)).toBeUndefined()
+			expect(liveControlLabel('Click "1. Next option".', true)).toBeUndefined()
+			expect(liveControlLabel('Click "12345".', true)).toBeUndefined()
+			expect(liveControlLabel('Click "12345. Label".', true)).toBeUndefined()
+			expect(liveControlLabel('Click 1.', true)).toBeUndefined()
+			expect(liveSelectionPrompt('Click 1.', true)).toBe(false)
+			expect(liveSelectionPrompt('Click "1".')).toBe(false)
+			expect(liveSelectionPrompt('Click "1. First option".')).toBe(false)
+		})
+
+		it.each(['text', 'terminal surface', 'empty', 'truncated', 'expired'] as const)(
+			'explains a missing clickable control only from a complete current snapshot (%s)',
+			async (mode) => {
+				const f = driver(request, at())
+				const terminal = { ...windowAt(), app: 'Terminal' }
+				expect(await f.next()).toEqual(list)
+				f.windows([terminal])
+				expect(await f.next()).toEqual(read())
+				const rows: Tree['rows'] =
+					mode === 'empty'
+						? []
+						: mode === 'terminal surface'
+							? [{ ...item(), name: 'Terminal', role: 'AXTextArea', actions: ['focus'] }]
+							: [{ ...item(), role: 'AXStaticText', actions: [] }]
+				f.tree({ ...tree(0, rows), app: terminal.app, truncated: mode === 'truncated' })
+				if (mode === 'expired') vi.setSystemTime(expiresAt)
+				const outcome = await f.next()
+				if (mode === 'expired' || mode === 'truncated') expect(outcome).toMatch(/Which control/)
+				else
+					expect(outcome).toBe(
+						'I couldn’t find a clickable control at that spot. Nothing was clicked.',
+					)
+				expect(f.evidence.settledResult).toBe(outcome)
+				expect(f.evidence.panelEffect).toBeUndefined()
+				expect(f.evidence.panelToggleOff).toBeUndefined()
+				expect(await f.next()).toBe(outcome)
+			},
+		)
+
 		it('reads only the window under the point among twelve windows, then verifies one press', async () => {
 			const f = driver(request, at(10))
 			const windows = Array.from({ length: 12 }, (_, n) => windowAt(n))

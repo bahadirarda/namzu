@@ -377,8 +377,8 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 	// while a question or task passes between the peer and the operator.
 	const step = state?.step?.trim()
 	const preparing = step === 'Preparing…' || step === 'Starting the computer helper'
-	const liveAudio =
-		voice.sharingScreen && voice.phase === 'listening' && !busy && !asking && !sending
+	const listening = voice.phase === 'listening' && !busy && !sending
+	const liveAudio = voice.sharingScreen && listening
 	const status = asking
 		? 'Working…'
 		: state?.approval
@@ -398,7 +398,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
-	const showStatus = !!status && (!draft || !canType) && !(state?.notch && status === 'Listening')
+	const notch = state?.notch
+	const showStatus = !!status && (!draft || !canType)
+	const notchMeter = !!notch && showStatus && listening && status === 'Listening'
 	const detail = busy && preparing && !state?.approval ? step : status
 	const statusTitle = busy && state?.app ? `${state.app} · ${detail}` : detail
 	const sharing = question.phase
@@ -428,7 +430,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			aria-pressed={dictating}
 			title={liveAudio && activity === 'audio' ? `Audio detected · ${mic}` : mic}
 			className="control-action control-mic"
-			data-active={dictating}
+			data-active={notch ? voice.phase === 'listening' : dictating}
 			disabled={!state || (sending && !voice.sharingScreen)}
 			onClick={() => {
 				setIssue(undefined)
@@ -447,7 +449,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 				<span className="control-square" aria-hidden="true" />
 			) : busy && !dictating ? (
 				<MicOff className="size-4" aria-hidden="true" />
-			) : liveAudio && activity === 'audio' ? (
+			) : !notchMeter && liveAudio && activity === 'audio' ? (
 				<AudioLines className="control-wave size-4" aria-hidden="true" />
 			) : (
 				<MicrophoneIcon className="size-4" aria-hidden="true" />
@@ -465,14 +467,15 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			!state.error &&
 			!state.result &&
 			!issue)
-	const notch = state?.notch
 	const compactStatus = working
 		? 'Working…'
-		: status === activityStatus.screenStalled
-			? 'Screen paused'
-			: status === activityStatus.stalled
-				? 'Restart voice'
-				: status
+		: status === 'Starting voice…' || status === voiceStatus.starting
+			? 'Starting…'
+			: status === activityStatus.screenStalled
+				? 'Screen paused'
+				: status === activityStatus.stalled
+					? 'Restart voice'
+					: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,
@@ -531,10 +534,22 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						<output
 							className="control-status"
 							title={statusTitle}
-							data-listening={!busy && !sending && voice.phase === 'listening'}
+							data-listening={listening}
+							data-meter={notchMeter || undefined}
 							data-working={working}
 						>
-							<span>{notch ? compactStatus : status}</span>
+							{notchMeter ? (
+								<>
+									<AudioLines
+										className="control-wave control-notch-wave"
+										data-audio={liveAudio && activity === 'audio'}
+										aria-hidden="true"
+									/>
+									<span className="sr-only">Microphone listening</span>
+								</>
+							) : (
+								<span>{notch ? compactStatus : status}</span>
+							)}
 						</output>
 					)}
 					<textarea

@@ -75,6 +75,32 @@ describe('voice intent suggestions', () => {
 			parseLiveIntent(JSON.stringify({ kind: 'sequence', steps: [a, b], text: 'Go' })),
 		).toBeUndefined()
 	})
+	it.each([
+		'1',
+		'1. Avenir',
+		'2) İkinci seçenek',
+		'1. Denedim, kayıtlara bak',
+		'١. الأول',
+		'１ 選択',
+	])('treats the pictured numbered option %s as one literal label', (text) => {
+		const select = { kind: 'select', text }
+		expect(parseLiveIntent(JSON.stringify({ ...select, at: '410,433' }))).toEqual({
+			kind: 'task',
+			task: `Click "${text}".`,
+			at: { x: 410, y: 433 },
+		})
+		expect(parseLiveIntent(JSON.stringify(select))).toBeUndefined()
+	})
+	it.each([
+		'12345',
+		'1. ',
+		'1. A\nSend',
+		'1". Click "Other',
+		'1. A\u202e',
+		'1. http://test.invalid',
+	])('rejects an invalid numbered selection %s', (text) => {
+		expect(parseLiveIntent(JSON.stringify({ kind: 'select', text, at: '410,433' }))).toBeUndefined()
+	})
 	it('allows a control center only on a named selection', () => {
 		const select = { kind: 'select', text: 'Öneriler', app: 'Editor', at: '999,0' }
 		expect(parseLiveIntent(JSON.stringify(select))).toEqual({

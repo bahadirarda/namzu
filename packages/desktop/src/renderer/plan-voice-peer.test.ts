@@ -857,6 +857,119 @@ describe('local picture dimensions for live pointer commands', () => {
 		},
 	)
 
+	it('keeps live voice muted across a slow first frame and a further delay before the second', async () => {
+		const { peer, options, sender, track } = display()
+		const screenHealth = vi.fn()
+		Object.assign(options, { screenFlow: vi.fn(), screenHealth })
+		sender.getStats.mockResolvedValue(new Map())
+		const start = peer.start()
+		await vi.advanceTimersByTimeAsync(2850)
+		expect(screenHealth).not.toHaveBeenCalled()
+		sender.getStats.mockResolvedValue(picture())
+		await vi.advanceTimersByTimeAsync(3500)
+		expect(track.enabled).toBe(false)
+		expect(options.microphone).not.toHaveBeenCalled()
+		expect(screenHealth.mock.calls).toEqual([['firstPicture']])
+		sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
+		await vi.advanceTimersByTimeAsync(50)
+		await start
+		expect(screenHealth.mock.calls).toEqual([['firstPicture'], ['pictureFlow']])
+		expect(options.microphone).toHaveBeenCalledOnce()
+		expect(track.enabled).toBe(true)
+		peer.close()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it.each(['ssrc', 'source', 'track', 'cancel'])(
+		'discards the first live frame on a change of %s before progress',
+		async (mode) => {
+			const { peer, options, sender, track } = display()
+			const screenHealth = vi.fn()
+			Object.assign(options, { screenFlow: vi.fn(), screenHealth })
+			sender.getStats
+				.mockResolvedValueOnce(picture({ mediaSourceId: 'a', ssrc: 7 }))
+				.mockResolvedValue(
+					picture({
+						framesSent: 2,
+						mediaSourceId: mode === 'source' ? 'b' : 'a',
+						ssrc: mode === 'ssrc' ? 8 : 7,
+					}),
+				)
+			const stopped = expect(peer.start()).rejects.toThrow()
+			await vi.advanceTimersByTimeAsync(0)
+			if (mode === 'track') Object.assign(sender, { track: screenTrack() })
+			if (mode === 'cancel') peer.close()
+			await vi.advanceTimersByTimeAsync(50)
+			await stopped
+			expect(track.enabled).toBe(false)
+			expect(options.microphone).not.toHaveBeenCalled()
+			expect(screenHealth.mock.calls).toEqual([['firstPicture']])
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it.each(['none', 'single', 'pending', 'ambiguous', 'fractional'])(
+		'never starts voice on inadequate live screen evidence (%s)',
+		async (mode) => {
+			const { peer, options, sender, track, selected } = display()
+			const screenHealth = vi.fn()
+			Object.assign(options, { screenFlow: vi.fn(), screenHealth })
+			const report = picture({ framesSent: mode === 'fractional' ? 2.5 : 2 })
+			if (mode === 'none') report.clear()
+			if (mode === 'ambiguous') report.set('other', { ...report.get('out') })
+			const lone = mode === 'single' || mode === 'pending'
+			if (mode === 'pending')
+				sender.getStats
+					.mockResolvedValueOnce(picture())
+					.mockReturnValue(deferred<typeof report>().promise)
+			else sender.getStats.mockResolvedValue(lone ? picture() : report)
+			const stopped = expect(peer.start()).rejects.toThrow('Could not verify screen sharing')
+			await vi.advanceTimersByTimeAsync(lone ? 4499 : 2999)
+			expect(track.stop).not.toHaveBeenCalled()
+			await vi.advanceTimersByTimeAsync(1)
+			await stopped
+			expect(options.microphone).not.toHaveBeenCalled()
+			expect(track.enabled).toBe(false)
+			expect(selected.stop).toHaveBeenCalledOnce()
+			expect(screenHealth.mock.calls).toEqual(lone ? [['firstPicture'], ['videoStatsUnknown']] : [])
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it.each([
+		[10, 2, 'videoSourceIdle'],
+		[12, 2, 'videoEncodeIdle'],
+		[12, 4, 'videoSendIdle'],
+		[9, 2, 'videoStatsUnknown'],
+		[undefined, 2, 'videoStatsUnknown'],
+	] as const)(
+		'reports only one coarse stall reason for %s captured and %s encoded',
+		async (frames, encoded, reason) => {
+			const { peer, options, sender, connect } = display()
+			const screenHealth = vi.fn()
+			const screenFlow = vi.fn()
+			Object.assign(options, { screenFlow, screenHealth })
+			const stats = (frames: number | undefined, framesEncoded: number) =>
+				picture({
+					mediaSourceId: 'video',
+					ssrc: 5,
+					framesSent: 2,
+					framesEncoded,
+				}).set('video', {
+					type: 'media-source',
+					kind: 'video',
+					frames,
+				})
+			sender.getStats.mockResolvedValueOnce(stats(10, 2)).mockResolvedValue(stats(frames, encoded))
+			await peer.start()
+			connect()
+			await vi.advanceTimersByTimeAsync(4000)
+			expect(screenHealth.mock.calls).toEqual([['firstPicture'], ['pictureFlow'], [reason]])
+			expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+			peer.close()
+		},
+	)
+
 	it.each([
 		[undefined, 5],
 		[30, 5],
@@ -866,6 +979,7 @@ describe('local picture dimensions for live pointer commands', () => {
 		async (limit, expected) => {
 			const { peer, connect, options, sender, settings, encodings } = display()
 			Object.assign(options, { screenFlow: vi.fn() })
+			sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
 			if (limit !== undefined) Object.assign(encodings[0], { maxFramerate: limit })
 			await peer.start()
 			connect()
@@ -880,8 +994,11 @@ describe('local picture dimensions for live pointer commands', () => {
 	)
 
 	it('does not set a live encoder budget for a typed screen question', async () => {
-		const { peer, sender } = display(true)
+		const { peer, sender, options } = display(true)
+		const screenHealth = vi.fn()
+		Object.assign(options, { screenFlow: vi.fn(), screenHealth })
 		await peer.start()
+		expect(screenHealth).not.toHaveBeenCalled()
 		expect(sender.setParameters).toHaveBeenCalledExactlyOnceWith({
 			transactionId: 'local',
 			degradationPreference: 'maintain-resolution',
@@ -894,6 +1011,7 @@ describe('local picture dimensions for live pointer commands', () => {
 		const { peer, connect, options, sender, settings } = display()
 		const screenFlow = vi.fn()
 		Object.assign(options, { screenFlow })
+		sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
 		await peer.start()
 		connect()
 		await vi.advanceTimersByTimeAsync(2250)
@@ -901,7 +1019,7 @@ describe('local picture dimensions for live pointer commands', () => {
 		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
 		expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
 		expect(peer.pictureSize(packet())).toBeUndefined()
-		sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
+		sender.getStats.mockResolvedValue(picture({ framesSent: 3 }))
 		await vi.advanceTimersByTimeAsync(750)
 		expect(screenFlow.mock.calls).toEqual([[true], [false]])
 		expect(peer.pictureSize(packet())).toEqual(settings)
@@ -913,6 +1031,7 @@ describe('local picture dimensions for live pointer commands', () => {
 		const { peer, connect, options, sender, settings } = display()
 		const screenFlow = vi.fn()
 		Object.assign(options, { screenFlow })
+		sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
 		settings.width++
 		await peer.start()
 		connect()
@@ -923,7 +1042,7 @@ describe('local picture dimensions for live pointer commands', () => {
 		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
 		expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
 		peer.close()
-		pending.resolve(picture({ framesSent: 2 }))
+		pending.resolve(picture({ framesSent: 3 }))
 		await vi.advanceTimersByTimeAsync(1000)
 		expect(screenFlow).toHaveBeenCalledOnce()
 		expect(vi.getTimerCount()).toBe(0)

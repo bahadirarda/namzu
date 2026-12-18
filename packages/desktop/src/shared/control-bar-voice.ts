@@ -23,6 +23,15 @@ export interface ScreenInput {
 }
 
 export type ScreenVoiceHealthStage =
+	| 'firstPicture'
+	| 'pictureFlow'
+	| 'videoSourceIdle'
+	| 'videoEncodeIdle'
+	| 'videoSendIdle'
+	| 'videoStatsUnknown'
+	| 'commandDuringGap'
+	| 'commandAfterGap'
+	| 'inputBeforeReady'
 	| 'listening'
 	| 'firstBuffer'
 	| 'silentInput'

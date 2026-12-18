@@ -564,7 +564,7 @@ describe('screen and microphone on a private panel', () => {
 		const { start, event, voiceHealth, call } = setup()
 		await start()
 		const report = listeners.get('control-bar:screen-voice-health')!
-		for (let i = 0; i < 12; i++) {
+		for (let i = 0; i < 68; i++) {
 			for (const stage of ['firstBuffer', 'listening', 'input', 'outbound', 'unanswered']) {
 				report(event, stage)
 				report(event, stage)
@@ -585,7 +585,7 @@ describe('screen and microphone on a private panel', () => {
 			['voiceSessionVerified'],
 			['voiceHealth.firstBuffer'],
 			['voiceHealth.listening'],
-			...Array(8).fill(burst).flat(),
+			...Array(64).fill(burst).flat(),
 		])
 		await call('voice-cancel')
 		voiceHealth.mockClear()
@@ -802,6 +802,7 @@ describe('screen and microphone on a private panel', () => {
 	})
 	it.each([
 		'valid',
+		'text surface',
 		'no audio',
 		'different turn',
 		'different display',
@@ -809,9 +810,11 @@ describe('screen and microphone on a private panel', () => {
 		'review',
 		'no local size',
 	])('binds a streamed pointer and name to one authorized intent (%s)', async (scenario) => {
-		const { start, wire, send, display, call, session, event, voiceHealth } = setup(
+		const { start, wire, send, display, call, session, event, voiceHealth, bar } = setup(
 			scenario !== 'review',
 		)
+		const show = vi.fn()
+		Object.assign(bar, { pointer: { show, clear: vi.fn() } })
 		await start()
 		const size = { width: 2720, height: 900 }
 		const ntp = Date.now() + 2_208_988_800_000 - 100
@@ -846,6 +849,7 @@ describe('screen and microphone on a private panel', () => {
 		})
 		part({ op: 'ready', command_id: 'press', command: { type: 'computer.click', button: 'left' } })
 		expect(send).not.toHaveBeenCalled()
+		expect(show).not.toHaveBeenCalled()
 		if (scenario === 'different display') display.taskContext.mockReturnValue('other')
 		const turn = scenario === 'different turn' ? 8 : input
 		part({ op: 'begin', command_type: 'computer.text', command_id: 'name' }, turn)
@@ -863,7 +867,13 @@ describe('screen and microphone on a private panel', () => {
 				.filter(([channel]) => channel === 'control-bar:screen-click-result')
 				.map(([, data]) => data)
 		expect(receipts()).toEqual([])
-		if (scenario === 'valid') {
+		if (scenario === 'valid' || scenario === 'text surface') {
+			const verified = scenario === 'valid'
+			const result = verified
+				? 'Selected Vento.'
+				: 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
+			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 1500, y: 800 })
+			expect(show).toHaveBeenCalledBefore(send)
 			expect(display.controlPoint).toHaveBeenCalledWith({ x: 787, y: 678 })
 			expect(send).toHaveBeenCalledExactlyOnceWith(
 				'reserved',
@@ -878,9 +888,9 @@ describe('screen and microphone on a private panel', () => {
 					kind: 'turn_ended',
 					turnId: 't1',
 					stopReason: 'end_turn',
-					result: 'Selected Vento.',
+					result,
 					panelReport: 'window',
-					panelEffect: 'selected',
+					panelEffect: verified ? 'selected' : undefined,
 				},
 			})
 			expect(receipts()).toEqual([])
@@ -896,15 +906,24 @@ describe('screen and microphone on a private panel', () => {
 				running: false,
 				queued: [],
 			})
+			if (!verified) {
+				expect(await call('state')).toMatchObject({ value: { running: false, result } })
+				expect(receipts()).toEqual([])
+				expect(show).toHaveBeenCalledOnce()
+				expect(voiceHealth.mock.calls.flat()).not.toContain('voiceClickVerified')
+				return
+			}
 			expect(receipts()).toEqual([
 				{ sessionId: 'private', commandId: 'press', status: 'succeeded' },
 			])
 			expect(voiceHealth.mock.calls.flat()).toEqual([
 				'voiceSessionVerified',
 				'voiceTask',
+				'voicePointerAim',
 				'voiceClickVerified',
 			])
 		} else {
+			expect(show).not.toHaveBeenCalled()
 			expect(send).not.toHaveBeenCalled()
 			if (scenario === 'review') {
 				expect(await call('state')).toMatchObject({

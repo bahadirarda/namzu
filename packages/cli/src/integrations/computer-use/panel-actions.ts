@@ -126,13 +126,18 @@ function calculation(expression: string, tr: boolean): Calculation | undefined {
 
 // Send descriptions, modifiers and consequential controls through the usual
 // reasoning path. This filter does not grant permission to invoke a control.
+const ordinalWords = new Set(
+	'first second third fourth fifth sixth seventh eighth ninth tenth ilk ikinci üçüncü dördüncü beşinci'.split(
+		' ',
+	),
+)
 const reviewWords = new Set(
 	[
 		'a an the this that it here there current selected other above below top bottom left right',
-		'first second third fourth fifth sixth seventh eighth ninth tenth last next previous',
+		'last next previous',
 		'in on at with using from or and then if not never without again twice please',
 		'button link tab window item result click press type mouse pointer cursor namzu',
-		'bu şu o ilk son diğer seçili ikinci üçüncü dördüncü beşinci önceki sonraki',
+		'bu şu o son diğer seçili önceki sonraki',
 		've veya ile sonra sakın değil tekrar bas tıkla düğme buton fare imleç',
 		'delete remove clear erase discard reset trash send submit post publish save share',
 		'buy purchase order checkout pay transfer subscribe install download upload run execute',
@@ -143,9 +148,10 @@ const reviewWords = new Set(
 	].flatMap((line) => line.split(' ')),
 )
 
-function requiresLabelReview(words: string[], quoted: boolean): boolean {
+function requiresLabelReview(words: string[], quoted: boolean, numbered = false): boolean {
 	return words.some(
-		(word) =>
+		(word, index) =>
+			(ordinalWords.has(word) && !(numbered && index === 1)) ||
 			(reviewWords.has(word) &&
 				!(
 					quoted &&
@@ -158,14 +164,18 @@ function requiresLabelReview(words: string[], quoted: boolean): boolean {
 
 /** A whole, quoted display name from the live bar. Keep the literal for lookup;
  * punctuation and width variants must not hide a word that requires review. */
-export function liveControlLabel(text: string): string | undefined {
+export function liveControlLabel(text: string, positioned = false): string | undefined {
 	if (typeof text !== 'string' || text.length > 180 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return
 	const match = /^click (?:"([^"“”]+)"|“([^"“”]+)”)\.?$/iu.exec(text)
 	const label = match?.[1] ?? match?.[2]
-	if (!label || label.length > 160 || label.trim() !== label || !/\p{L}/u.test(label)) return
+	if (!label || label.length > 160 || label.trim() !== label) return
+	const numbered =
+		positioned && /^\p{Nd}{1,4}(?:[.)]? \p{L}[\p{L}\p{M}\p{N} ,.&()_+’'\u002d…]*)?$/u.test(label)
+	if (!numbered && (/^\p{N}/u.test(label) || !/\p{L}/u.test(label))) return
 	if (label.toLowerCase().length > 200) return // ui_snapshot query bound
 	const words = normal(label.normalize('NFKC')).match(/[\p{L}\p{M}\p{N}]+/gu)
-	if (!words?.length || requiresLabelReview(words, true)) return
+	// An ordinal inside a literal numbered label is not a relative selection.
+	if (!words?.length || requiresLabelReview(words, true, numbered)) return
 	return label
 }
 
@@ -185,12 +195,15 @@ function foregroundClick(text: string): Request | undefined {
 	return { label, tr: !!tr }
 }
 
-function quotedClick(text: string): Extract<Request, { label: string }> | undefined {
+function quotedClick(
+	text: string,
+	positioned = false,
+): Extract<Request, { label: string }> | undefined {
 	if (text.length > 240 || /[\r\n]/u.test(text)) return
 	const scoped = /^(click "[^"“”]+") in "([\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63})"\.?$/iu.exec(
 		text,
 	)
-	const label = liveControlLabel(scoped?.[1] ?? text)
+	const label = liveControlLabel(scoped?.[1] ?? text, positioned)
 	if (scoped) {
 		if (!label || scoped[2].trim() !== scoped[2]) return
 		return { label: label.toLowerCase(), tr: false, scope: normal(scoped[2]) }
@@ -207,7 +220,7 @@ export function liveSelectionPrompt(text: string, sequence = false): boolean {
 	const labels = new Set<string>()
 	if (lines.length > 6) return false
 	for (const line of lines) {
-		const click = quotedClick(line)
+		const click = quotedClick(line, true)
 		if (!click || !/^Click "[^"\r\n]+"(?: in "[^"\r\n]+")?\.$/u.test(line)) return false
 		const label = normal(click.label)
 		if (labels.has(label)) return false
@@ -791,7 +804,7 @@ function* invokeVisible(
 	point?: LivePoint,
 ): Generator<
 	ActionInput,
-	'selected' | 'opened' | 'unchecked' | 'unverified' | undefined,
+	'selected' | 'opened' | 'unchecked' | 'no-control' | 'unverified' | undefined,
 	PanelEvidence
 > {
 	const candidates = visibleWindows(windows, exclude, live, point)
@@ -819,7 +832,21 @@ function* invokeVisible(
 		const visible = named.filter(
 			(row) => (!point || atPoint(row.bounds, point)) && exposed(row.bounds, target, windows),
 		)
-		if (!visible.length) continue
+		if (!visible.length) {
+			// A complete snapshot can show text or a terminal surface without
+			// exposing a clickable control. Report only a fresh, bound miss.
+			if (live && point && freshPoint(point) && !named.length) {
+				const possibleControl = rows.some(
+					(row) =>
+						(role.test(row.role) || row.actions?.includes('invoke')) &&
+						(normal(row.name) === label ||
+							(row.visible !== false &&
+								(!validPointBox(row.bounds) || atPoint(row.bounds, point)))),
+				)
+				if (!possibleControl) return 'no-control'
+			}
+			continue
+		}
 		const ref = controlRef(rows, [label], true, !(live && isCold(visible[0])), role, point)
 		if (match || !ref || visible.length !== 1 || visible[0].ref !== ref) return
 		match = { target, item: visible[0], ref }
@@ -1057,6 +1084,8 @@ function* actions(
 		}
 		if (result === 'selected') return tr ? 'Öğe seçildi.' : 'Control selected.'
 		if (result === 'opened') return tr ? 'İstenen görünüm açıldı.' : 'A matching view opened.'
+		if (result === 'no-control')
+			return 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
 		return result === 'unverified' ? clickUnverified : unclear
 	}
 	if (visibleSearch && options.liveTargets) return yield* search(request.label, windows)
@@ -1209,7 +1238,7 @@ function* clickSequence(
 ): Generator<ActionInput, string, PanelEvidence> {
 	const unavailable = 'I couldn’t verify the requested controls.'
 	if (!point.following?.length || !liveSelectionPrompt(text, true)) return unavailable
-	const clicks = text.split('\n').map(quotedClick)
+	const clicks = text.split('\n').map((line) => quotedClick(line, true))
 	const points = [point, ...point.following].map(({ x, y }) => ({
 		x,
 		y,
@@ -1249,7 +1278,7 @@ function* clickSequence(
 		)
 			return incomplete
 		const result = yield* invokeVisible(click.label, windows, undefined, true, click.scope, p)
-		if (!result || result === 'unverified') return incomplete
+		if (!result || result === 'unverified' || result === 'no-control') return incomplete
 		if (i === points.length - 1) {
 			if (result === 'unchecked') evidence.panelToggleOff = true
 			else evidence.panelEffect = result
@@ -1267,7 +1296,7 @@ export function createPanelActions(
 	const point = options.livePoint === undefined ? undefined : { ...options.livePoint }
 	// A supplied point binds this turn. Even an invalid request gets a local
 	// refusal instead of falling back to an unscoped search or another model.
-	const request = point ? (live ? quotedClick(text) : undefined) : parse(text, live)
+	const request = point ? (live ? quotedClick(text, true) : undefined) : parse(text, live)
 	if (!request && !point) return
 	evidence.panelEffect = undefined
 	if ('panelToggleOff' in evidence) evidence.panelToggleOff = undefined

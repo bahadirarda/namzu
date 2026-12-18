@@ -247,7 +247,7 @@
 	gap: 10px;
 	color: #dedee1;
 }
-.control-status[data-listening="true"]::before {
+.control-status[data-listening="true"]:not([data-meter])::before {
 	content: "";
 	flex: none;
 	width: 8px;
@@ -256,7 +256,7 @@
 	background: #ff9c75;
 }
 @media (prefers-reduced-motion: no-preference) {
-	.control-status[data-listening="true"]::before {
+	.control-status[data-listening="true"]:not([data-meter])::before {
 		animation: control-listening 1.4s ease-in-out infinite;
 	}
 }
@@ -378,6 +378,18 @@
 	width: 22px;
 	height: 22px;
 	margin: 0;
+}
+.control-status[data-meter="true"] {
+	justify-content: center;
+	color: #b3e0ff;
+}
+.control-notch-wave {
+	flex: none;
+	width: 26px;
+	height: 16px;
+}
+.control-notch-wave[data-audio="false"] {
+	--mic-level: 0;
 }
 .control-bar[data-notch="true"] .control-primary textarea:not([data-over-status]) {
 	flex: 1 1 auto;

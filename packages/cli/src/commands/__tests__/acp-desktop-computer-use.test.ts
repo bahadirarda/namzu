@@ -96,6 +96,8 @@ it('signals only an open screen session with the same subscription account', asy
 			{ inspect: true },
 		)
 		const instructions = screenVoice.signal.mock.calls[0]?.[3]
+		expect(instructions).toContain('language of the latest spoken request')
+		expect(instructions).toContain('Keep spoken requests separate from typed questions')
 		expect(instructions).toMatch(/follow-up questions.*never to repeat or authorize an action/)
 		expect(instructions).toMatch(/After a gap or interruption, only a new, complete utterance/)
 		expect(instructions).toMatch(/Do not act on a superseded request or replay delayed speech/)

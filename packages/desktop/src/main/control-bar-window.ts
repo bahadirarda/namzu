@@ -47,7 +47,7 @@ import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
 import { ScreenVoiceEvents, type ScreenVoiceFailure } from './screen-voice-events.js'
-import { ScreenVoice } from './screen-voice.js'
+import { ScreenVoice, type VoiceTurnIssue } from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
@@ -103,10 +103,12 @@ interface ControlOptions {
 
 type VoiceDiagnosticOperation =
 	| `voiceHealth.${ScreenVoiceHealthStage}`
+	| VoiceTurnIssue
 	| 'voiceSessionVerified'
 	| 'voiceAnswer'
 	| 'voiceTask'
 	| 'voiceTaskQueued'
+	| 'voicePointerAim'
 	| 'voicePointerPreview'
 	| 'voiceClickVerified'
 	| 'voiceClickSkipped'
@@ -114,8 +116,17 @@ type VoiceDiagnosticOperation =
 // The renderer reports a new burst after 500 ms of quiet. This diagnostic
 // boundary never establishes a microphone turn or permission to act.
 const VOICE_CHECK_GAP_MS = 500
-const VOICE_CHECK_BURSTS = 8
+const VOICE_CHECK_BURSTS = 64
 const VOICE_HEALTH_STAGES = new Set<ScreenVoiceHealthStage>([
+	'firstPicture',
+	'pictureFlow',
+	'videoSourceIdle',
+	'videoEncodeIdle',
+	'videoSendIdle',
+	'videoStatsUnknown',
+	'commandDuringGap',
+	'commandAfterGap',
+	'inputBeforeReady',
 	'listening',
 	'firstBuffer',
 	'input',
@@ -581,6 +592,9 @@ export class ControlBar {
 		const check = p.voiceDiagnostics
 		const startup =
 			operation === 'voiceSessionVerified' ||
+			operation === 'voiceHealth.firstPicture' ||
+			operation === 'voiceHealth.pictureFlow' ||
+			operation === 'voiceHealth.inputBeforeReady' ||
 			operation === 'voiceHealth.silentInput' ||
 			operation === 'voiceHealth.listening' ||
 			operation === 'voiceHealth.firstBuffer' ||
@@ -785,6 +799,12 @@ export class ControlBar {
 				this.voiceOperation(p, 'voiceTask')
 				this.clearPresentation(p)
 				this.ink.clear()
+				// The stream proposed a location. Show where we are looking while the
+				// host verifies the control. This is never a press or a receipt.
+				if (point?.clickId && !point.following && point.current()) {
+					this.voiceOperation(p, 'voicePointerAim')
+					this.pointer.show({ kind: 'move', x: point.x, y: point.y })
+				}
 				return taskSession.send(task, point)
 			},
 			halt: () => taskSession.stop(),
@@ -822,6 +842,7 @@ export class ControlBar {
 					p.window.webContents.send('control-bar:screen-inspect', detailRequest)
 			},
 			issue: this.options.screenIssue,
+			turnIssue: (cause) => this.voiceOperation(p, cause),
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
 			targetIssue: () => (p.sharedTaskTarget?.current() ? undefined : changedScreenTarget),

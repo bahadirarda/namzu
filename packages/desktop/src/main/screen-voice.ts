@@ -17,6 +17,7 @@ import {
 } from './live-screen-point.js'
 import { screenReply } from './screen-replies.js'
 import {
+	type ScreenIntentIssue,
 	type ScreenProtocolIssue,
 	ScreenVoiceEvents,
 	type ScreenVoiceFailure,
@@ -39,7 +40,17 @@ function draftKey(task: string, final: boolean): string | undefined {
 		.digest('hex')
 }
 
+/** Diagnostic distinctions only. No audio, identifiers or remote command data. */
+export type VoiceTurnIssue =
+	| ScreenIntentIssue
+	| 'voiceTurnSpeaking'
+	| 'voiceTurnEarly'
+	| 'voiceTurnChanged'
+	| 'voiceTurnConsumed'
+	| 'voiceTurnUnbound'
+
 interface Output {
+	turnIssue?(cause: VoiceTurnIssue): void
 	clickResult?(result: ScreenClickResult): void
 	answered?(eventId: string, answered: boolean): void
 	inspect?(request: ScreenInspection): void
@@ -116,7 +127,8 @@ export class ScreenVoice {
 				this.host.interrupt?.()
 				this.clearPresentation()
 			},
-			unrecognized: () => {
+			unrecognized: (cause) => {
+				this.host.turnIssue?.(cause)
 				if (this.question) return this.finishQuestion()
 				// The rejected selection belongs to the old turn. Do not show a
 				// repeat prompt over, or consume, the speaker's new request.
@@ -231,7 +243,8 @@ export class ScreenVoice {
 		if (this.question) return this.finishQuestion(value)
 		// A late completion retires only the utterance it began on. It cannot
 		// authorize a task with, or consume, the next microphone turn.
-		const fresh = this.startedTurn === this.currentTurn && this.startedTurn > this.lastTurn
+		const priorTurn = this.lastTurn
+		const fresh = this.startedTurn === this.currentTurn && this.startedTurn > priorTurn
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
 		if (this.closed) return
 		if (value.kind === 'stop') {
@@ -410,6 +423,19 @@ export class ScreenVoice {
 				)
 					return
 				// Never offer a stale or uncorroborated command for execution.
+				if (!fresh) {
+					this.host.turnIssue?.(
+						this.speaking
+							? 'voiceTurnSpeaking'
+							: this.beganSpeaking && this.beganSpeaking === this.currentTurn
+								? 'voiceTurnEarly'
+								: this.startedTurn && this.currentTurn && this.startedTurn !== this.currentTurn
+									? 'voiceTurnChanged'
+									: this.currentTurn && this.currentTurn <= priorTurn
+										? 'voiceTurnConsumed'
+										: 'voiceTurnUnbound',
+					)
+				}
 				this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
 				this.view = {
 					running: false,

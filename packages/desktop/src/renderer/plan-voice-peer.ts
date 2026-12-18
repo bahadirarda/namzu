@@ -8,6 +8,13 @@ import { SCREEN_MAX_FPS, ScreenVideoDetail, sentVideoEdge } from './screen-video
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
 type PlanVoiceFailure = 'no-transcript' | 'microphone-muted'
+type ScreenHealth =
+	| 'firstPicture'
+	| 'pictureFlow'
+	| 'videoSourceIdle'
+	| 'videoEncodeIdle'
+	| 'videoSendIdle'
+	| 'videoStatsUnknown'
 
 interface PendingCancellation {
 	late: Promise<boolean>
@@ -26,11 +33,14 @@ interface PlanVoiceOptions {
 	pictureGap?(sessionId: string): void
 	/** The sender stopped advancing or has produced a new frame after a gap. */
 	screenFlow?(stalled: boolean): void
+	/** Coarse local observations only. No content, identifiers or raw counters. */
+	screenHealth?(stage: ScreenHealth): void
 	failed(reason?: PlanVoiceFailure): void
 }
 
 const OPEN_TIMEOUT_MS = 30_000
 const FIRST_PICTURE_TIMEOUT_MS = 3_000
+const NEXT_PICTURE_TIMEOUT_MS = 4_500
 const PICTURE_STATS_INTERVAL_MS = 50
 const PICTURE_CHECK_MS = 250
 const FRAME_STALL_MS = 2_000
@@ -147,14 +157,50 @@ function sentPicture(report: RTCStatsReport) {
 		framesSent < 1
 	)
 		return
+	const source = video.mediaSourceId && report.get(video.mediaSourceId)
 	return {
 		width,
 		height,
 		framesSent,
+		encoded: video.framesEncoded,
+		captured:
+			source?.type === 'media-source' && source.kind === 'video' ? source.frames : undefined,
 		source: video.mediaSourceId,
 		ssrc: video.ssrc,
 		resizes: video.qualityLimitationResolutionChanges,
 	}
+}
+
+/** Compare counters from one sender only. An idle source can be a static
+ * desktop. These diagnostics never restore a turn or authorize a click. */
+function idleStage(
+	before: PictureBinding['sent'],
+	after: PictureBinding['sent'] | undefined,
+	sampledAt: number,
+): ScreenHealth {
+	if (
+		!after ||
+		performance.now() - sampledAt > MAX_PICTURE_CHECK_AGE_MS ||
+		!before.source ||
+		before.source !== after.source ||
+		!Number.isSafeInteger(before.ssrc) ||
+		before.ssrc !== after.ssrc ||
+		before.framesSent !== after.framesSent
+	)
+		return 'videoStatsUnknown'
+	const counter = (n: unknown): n is number =>
+		typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+	if (
+		!counter(before.captured) ||
+		!counter(after.captured) ||
+		!counter(before.encoded) ||
+		!counter(after.encoded) ||
+		after.captured < before.captured ||
+		after.encoded < before.encoded
+	)
+		return 'videoStatsUnknown'
+	if (after.encoded > before.encoded) return 'videoSendIdle'
+	return after.captured > before.captured ? 'videoEncodeIdle' : 'videoSourceIdle'
 }
 
 /** Never publish coordinates from a reduced first frame. A single identified
@@ -508,14 +554,26 @@ export class PlanVoicePeer {
 		}
 	}
 
-	/** This sender has only ever carried the current, enabled display. One sent
-	 * picture is enough even for a static desktop. It does not prove receipt. */
+	private screenHealth(stage: ScreenHealth) {
+		try {
+			this.options.screenHealth?.(stage)
+		} catch {
+			// Diagnostics cannot affect microphone or video readiness.
+		}
+	}
+
+	/** This sender has only ever carried the current display. Live voice needs
+	 * more than a lone initial frame. Sender progress does not prove receipt. */
 	private async waitForPicture(
 		transceiver: RTCRtpTransceiver,
 		video: MediaStreamTrack,
 		mic: MediaStreamTrack,
 	) {
 		const sender = transceiver.sender
+		const live = !this.screenOnly && !!this.options.screenFlow
+		let first: PictureBinding['sent'] | undefined
+		let latest: PictureBinding['sent'] | undefined
+		let sampledAt = 0
 		while (!this.closed) {
 			let report: RTCStatsReport
 			const checkedAt = performance.now()
@@ -526,10 +584,36 @@ export class PlanVoicePeer {
 			}
 			if (this.closed) return
 			this.requireScreenReady(video, mic)
-			if (sentVideoEdge(report)) {
+			const sent = sentPicture(report)
+			if (live) {
+				requireVideoSender(transceiver)
+				if (sender !== transceiver.sender || sender.track !== video) throw pictureUnavailable()
+				latest = sent
+				sampledAt = checkedAt
+				if (sent && !first) {
+					first = sent
+					this.screenHealth('firstPicture')
+					if (this.closed) return
+					if (sent.framesSent === 1) {
+						// Only a valid first frame earns this extra time. Repeated
+						// reports of that same frame never renew the deadline.
+						clearTimeout(this.pictureDeadline)
+						this.pictureDeadline = setTimeout(() => {
+							this.screenHealth(idleStage(sent, latest, sampledAt))
+							this.stop(pictureUnavailable())
+						}, NEXT_PICTURE_TIMEOUT_MS)
+					}
+				}
+				if (first && sent && (sent.ssrc !== first.ssrc || sent.source !== first.source))
+					throw pictureUnavailable()
+			}
+			if (live ? sent && sent.framesSent >= 2 : sentVideoEdge(report)) {
 				// A smaller frame still permits speech, but not pixel-based actions.
-				const sent = sentPicture(report)
-				if (this.options.screenFlow) this.watchFrames(sender, sent?.framesSent ?? 0)
+				if (live && sent) {
+					this.screenHealth('pictureFlow')
+					if (this.closed) return
+					this.watchFrames(sender, sent)
+				}
 				const initial = sent && initialPicture(video, sent)
 				if (sent && initial) {
 					const binding = {
@@ -560,14 +644,19 @@ export class PlanVoicePeer {
 	/** A healthy microphone and a connected channel can outlive a frozen
 	 * screen. Reuse the geometry check when bound. Otherwise observe the
 	 * same sender without authorizing any coordinates or replaying pixels. */
-	private watchFrames(sender: RTCRtpSender, initialFrames: number) {
-		let frames = initialFrames
+	private watchFrames(sender: RTCRtpSender, initial: PictureBinding['sent']) {
+		let baseline = initial
+		let latest: PictureBinding['sent'] | undefined
+		let lastSample = 0
 		let advanced = performance.now()
 		let stalled = false
 		let reading = false
-		const observe = (count: number | undefined, sampledAt: number) => {
-			if (this.closed || !count || count <= frames) return
-			frames = count
+		const observe = (sent: PictureBinding['sent'] | undefined, sampledAt: number) => {
+			if (this.closed) return
+			latest = sent
+			lastSample = sampledAt
+			if (!sent || sent.framesSent <= baseline.framesSent) return
+			baseline = sent
 			advanced = sampledAt
 			if (stalled && performance.now() - sampledAt < FRAME_STALL_MS) {
 				stalled = false
@@ -577,14 +666,14 @@ export class PlanVoicePeer {
 		this.frameCheck = setInterval(() => {
 			if (this.closed) return
 			const now = performance.now()
-			if (this.picture) observe(this.picture.sent.framesSent, this.picture.checkedAt)
+			if (this.picture) observe(this.picture.sent, this.picture.checkedAt)
 			else if (!reading) {
 				// A hung stats query cannot delay invalidation or accumulate promises.
 				reading = true
 				void sender.getStats().then(
 					(report) => {
 						reading = false
-						observe(sentPicture(report)?.framesSent, now)
+						observe(sentPicture(report), now)
 					},
 					() => {
 						reading = false
@@ -593,6 +682,7 @@ export class PlanVoicePeer {
 			}
 			if (!stalled && now - advanced >= FRAME_STALL_MS) {
 				stalled = true
+				this.screenHealth(idleStage(baseline, latest, lastSample))
 				this.options.screenFlow?.(true)
 				if (this.picture) this.suspendPicture()
 				else this.reportPictureGap()
@@ -799,7 +889,7 @@ export class PlanVoicePeer {
 				// On macOS the H.264 encoder can stop after one frame even as a
 				// low-rate display track advances. Bound the sender as well as the
 				// track. Never loosen a negotiated cap or change the image scale.
-				if (this.options.screenFlow && parameters.encodings?.length === 1) {
+				if (!this.screenOnly && this.options.screenFlow && parameters.encodings?.length === 1) {
 					const encoding = parameters.encodings[0]
 					encoding.maxFramerate = Math.min(encoding.maxFramerate ?? SCREEN_MAX_FPS, SCREEN_MAX_FPS)
 				}

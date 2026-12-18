@@ -637,7 +637,7 @@ describe('automatic display sharing', () => {
 		expect(track.stop).toHaveBeenCalledOnce()
 	})
 
-	function screenBridge(sentFrames = () => 1 + Math.floor(performance.now() / 500)) {
+	function screenBridge(sentFrames = () => 2 + Math.floor(performance.now() / 500)) {
 		const { getDisplayMedia, track } = displayCapture()
 		const microphone = {
 			readyState: 'live',
@@ -663,6 +663,7 @@ describe('automatic display sharing', () => {
 			addTransceiver: vi.fn(() => ({
 				currentDirection: 'sendrecv',
 				sender: {
+					track,
 					replaceTrack: vi.fn(async () => {}),
 					getStats: async () =>
 						new Map([
@@ -694,7 +695,7 @@ describe('automatic display sharing', () => {
 
 	it('forwards early commands without automatic input authority and never replays them', async () => {
 		vi.useFakeTimers()
-		const { receive } = screenBridge(() => 1)
+		const { receive } = screenBridge(() => 2)
 		const { api, callbacks, voice } = setup(true)
 		callbacks.fullAccess = true
 		let speaking = true
@@ -719,7 +720,7 @@ describe('automatic display sharing', () => {
 
 	it('keeps delayed answers readable but never gives an old command the voice turn from a frozen screen', async () => {
 		vi.useFakeTimers()
-		let frames = 1
+		let frames = 2
 		const { receive } = screenBridge(() => frames)
 		const { api, callbacks, voice } = setup(true)
 		callbacks.fullAccess = true
@@ -746,6 +747,8 @@ describe('automatic display sharing', () => {
 		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet, 3)
 		expect(api.screenVoiceHealth.mock.calls.flat()).toContain('screenStalled')
 		expect(api.screenVoiceHealth.mock.calls.flat()).toContain('screenResumed')
+		expect(api.screenVoiceHealth.mock.calls.flat()).toContain('commandDuringGap')
+		expect(api.screenVoiceHealth.mock.calls.flat()).toContain('commandAfterGap')
 		voice.cancel()
 		expect(vi.getTimerCount()).toBe(0)
 	})
@@ -778,7 +781,13 @@ describe('automatic display sharing', () => {
 		buffer()
 		buffer()
 		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'listening'])
-		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual(['firstBuffer', 'listening'])
+		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual([
+			'firstPicture',
+			'pictureFlow',
+			'firstBuffer',
+			'inputBeforeReady',
+			'listening',
+		])
 		voice.cancel()
 		expect(vi.getTimerCount()).toBe(0)
 	})
@@ -842,7 +851,12 @@ describe('automatic display sharing', () => {
 		buffer(true)
 		await vi.advanceTimersByTimeAsync(3000)
 		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'listening'])
-		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual(['firstBuffer', 'listening'])
+		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual([
+			'firstPicture',
+			'pictureFlow',
+			'firstBuffer',
+			'listening',
+		])
 		expect(callbacks.onActivity).not.toHaveBeenCalled()
 		voice.cancel()
 	})
@@ -916,7 +930,7 @@ describe('automatic display sharing', () => {
 		await start
 		buffer()
 		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'off'])
-		expect(api.screenVoiceHealth).not.toHaveBeenCalled()
+		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual(['firstPicture', 'pictureFlow'])
 		expect(callbacks.onError).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 	})
@@ -930,7 +944,7 @@ describe('automatic display sharing', () => {
 		const panel = setup(true)
 		panel.callbacks.fullAccess = fullAccess
 		await panel.voice.toggle(true, 'auto', true)
-		buffer()
+		buffer(true)
 		expect(attach).toHaveBeenCalledExactlyOnceWith(peer.microphone)
 		const activity = meter.mock.calls[0][1]
 		if (!activity) throw new Error('Missing microphone feedback')
@@ -958,6 +972,8 @@ describe('automatic display sharing', () => {
 			await vi.advanceTimersByTimeAsync(8500)
 			expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting'], ['unanswered']])
 			expect(api.screenVoiceHealth.mock.calls).toEqual([
+				['firstPicture'],
+				['pictureFlow'],
 				['firstBuffer'],
 				['listening'],
 				['input'],

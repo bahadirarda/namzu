@@ -526,6 +526,7 @@ describe('ongoing live work', () => {
 	function harness(direct = true) {
 		const host = {
 			direct,
+			turnIssue: vi.fn(),
 			available: vi.fn(() => true),
 			working: vi.fn(() => false),
 			steer: vi.fn(() => true),
@@ -557,6 +558,35 @@ describe('ongoing live work', () => {
 		}
 		return { host, voice, push, begin, ready, receive }
 	}
+	it('separates an unsupported payload from a missing voice turn without recording its contents', () => {
+		const { host, voice, push } = harness()
+		push(1, { kind: 'unrecognized', text: 'private' })
+		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceIntentShape')
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it('distinguishes a missing, early, interrupted or spent turn without replaying a command', () => {
+		const { host, voice, receive, push, begin, ready } = harness()
+		const task = { kind: 'task', text: 'Open TextEdit.' }
+		push(0, task)
+		push({ speaking: 1 }, task)
+		receive({ speaking: 1 }, begin('early'))
+		receive(1, ready('early', task))
+		receive(1, begin('late'))
+		receive(2, ready('late', task))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		push(2, task)
+		push(2, task)
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(task.text)
+		expect(host.turnIssue.mock.calls.flat()).toEqual([
+			'voiceTurnUnbound',
+			'voiceTurnSpeaking',
+			'voiceTurnEarly',
+			'voiceTurnChanged',
+			'voiceTurnConsumed',
+		])
+		voice.close()
+	})
 	const earlyDraft = {
 		kind: 'task',
 		text: 'Type " merhaba" immediately after "selam" in Editor, preserving the existing text.',

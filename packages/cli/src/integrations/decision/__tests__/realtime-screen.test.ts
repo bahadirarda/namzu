@@ -60,6 +60,9 @@ it.each([undefined, 'What is visible?'])(
 			).resolves.toEqual({ id: 'session1', sdp: 'answer' })
 			const body = JSON.parse(String(post.mock.calls.at(-1)?.[1].body))
 			expect(body.transport).toEqual({ type: 'webrtc', dcid: 0, sdp: 'offer' })
+			expect(Object.keys(body.session).sort()).toEqual(['computer', 'context', 'input', 'type'])
+			expect(body.session.context).toBe('Computer controls')
+			expect(body.session.computer).not.toHaveProperty('language')
 			expect(body.session.input).toEqual(
 				brief
 					? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: brief }] }]

@@ -382,6 +382,7 @@ describe('screen voice data channel', () => {
 		events.receive(located(2, capture))
 		events.receive(located(3, capture - 1))
 		expect(unrecognized).toHaveBeenCalledTimes(2)
+		expect(unrecognized.mock.calls).toEqual([['voiceIntentFrame'], ['voiceIntentFrame']])
 		events.receive(located(4, capture + 1))
 		expect(result).toHaveBeenCalledTimes(2)
 		expect(failed).not.toHaveBeenCalled()

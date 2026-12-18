@@ -60,13 +60,24 @@ function decode(raw: unknown): Record<string, unknown> | undefined {
 	}
 }
 
+// Only these coarse stages may leave the decoder. A command can contain
+// arbitrary screen text, even when its shape is invalid.
+export type ScreenIntentIssue =
+	| 'voiceIntentBatch'
+	| 'voiceIntentReply'
+	| 'voiceIntentCommand'
+	| 'voiceIntentPoint'
+	| 'voiceIntentLabel'
+	| 'voiceIntentFrame'
+	| 'voiceIntentShape'
+
 interface ScreenVoiceEventsOptions {
 	readonly id: string
 	readonly result: (value: LiveIntent, clickId?: string) => void
 	readonly interrupted?: () => void
 	readonly failed: (reason: ScreenVoiceFailure) => void
 	readonly issue?: (code: ScreenProtocolIssue) => void
-	readonly unrecognized?: () => void
+	readonly unrecognized?: (cause: ScreenIntentIssue) => void
 	readonly invalidate?: () => void
 	readonly connected?: () => void
 	readonly accepted?: (id: string) => void
@@ -125,7 +136,7 @@ interface CommandBatch {
 	label: boolean
 	completed: number
 	inert: boolean
-	unrecognized: boolean
+	unrecognized?: ScreenIntentIssue
 	cancelled?: boolean
 	results: { id: string; value: LiveIntent; clickId?: string }[]
 }
@@ -282,7 +293,6 @@ export class ScreenVoiceEvents {
 			label: false,
 			completed: 0,
 			inert: false,
-			unrecognized: false,
 			results: [],
 		}
 		for (const update of updates) {
@@ -355,7 +365,7 @@ export class ScreenVoiceEvents {
 			// A rejected completion still belongs to its original begin.
 			if (!namingPointer && (batch.began || !priorId)) this.options.invalidate?.()
 			if (this.isReady() && (batch.unrecognized || (mixedTask && !batch.inert)))
-				this.options.unrecognized?.()
+				this.options.unrecognized?.(batch.unrecognized ?? 'voiceIntentBatch')
 			return
 		}
 		// One packet can finish a prior reply and begin the next one. Keep
@@ -540,7 +550,7 @@ export class ScreenVoiceEvents {
 			const reply = parseVoiceIntent(JSON.stringify({ kind: 'reply', text }))
 			if (reply?.kind === 'reply' && !/^[\[{]/u.test(reply.text))
 				batch.results.push({ id, value: reply })
-			else batch.unrecognized = true
+			else batch.unrecognized ??= 'voiceIntentReply'
 			return
 		}
 		if (update.op === 'begin') {
@@ -605,7 +615,7 @@ export class ScreenVoiceEvents {
 		}
 		if (active.type !== COMMAND_TYPE) {
 			batch.inert = true
-			if (!active.discard) batch.unrecognized = true
+			if (!active.discard) batch.unrecognized ??= 'voiceIntentCommand'
 			return
 		}
 		if (typeof update.command.text !== 'string' || !update.command.text) return 'screenEnvelope'
@@ -614,16 +624,25 @@ export class ScreenVoiceEvents {
 		const hint = this.pointer
 		this.clearPointer()
 		if (active.discard) return
-		const result = hint
-			? hint.pair &&
-				hint.pair.captureNtp === active.captureNtp &&
-				Object.keys(update.command).length === 2
-				? namedPointer(update.command.text, hint)
-				: undefined
-			: parseLiveIntent(update.command.text)
 		if (
-			(result?.kind === 'task' && result.at) ||
-			(result?.kind === 'mark' && result.mark !== 'clear')
+			hint &&
+			(!hint.pair ||
+				hint.pair.captureNtp !== active.captureNtp ||
+				Object.keys(update.command).length !== 2)
+		) {
+			batch.unrecognized ??= 'voiceIntentPoint'
+			return
+		}
+		const result = hint
+			? namedPointer(update.command.text, hint)
+			: parseLiveIntent(update.command.text)
+		if (!result) {
+			batch.unrecognized ??= hint ? 'voiceIntentLabel' : 'voiceIntentShape'
+			return
+		}
+		if (
+			(result.kind === 'task' && result.at) ||
+			(result.kind === 'mark' && result.mark !== 'clear')
 		) {
 			const capturedAt = selectionCapture(
 				active.captureNtp,
@@ -631,18 +650,15 @@ export class ScreenVoiceEvents {
 				this.pictureFloor,
 			)
 			if (capturedAt === undefined || (this.requireLocalPicture && !picture)) {
-				batch.unrecognized = true
+				batch.unrecognized ??= 'voiceIntentFrame'
 				return
 			}
 			// Claim this frame before publishing. Another ID must not reuse it.
 			this.pictureFloor = capturedAt
 			if (result.kind === 'task') result.capturedAt = capturedAt
 		}
-		if (
-			!result ||
-			(result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
-		)
-			batch.unrecognized = true
+		if (result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
+			batch.unrecognized ??= 'voiceIntentBatch'
 		else batch.results.push({ id, value: result, clickId: hint?.clickId })
 	}
 

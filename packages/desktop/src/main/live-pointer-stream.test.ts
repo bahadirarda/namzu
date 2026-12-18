@@ -36,17 +36,19 @@ const expected = { kind: 'task', task: 'Click "Vento".', at: { x: 787, y: 678 },
 function fixture(voice = true) {
 	const result = vi.fn()
 	const failed = vi.fn()
+	const unrecognized = vi.fn()
 	const events = new ScreenVoiceEvents({
 		id: 'test',
 		result,
 		failed,
+		unrecognized,
 		interrupted: voice ? vi.fn() : undefined,
 	})
 	events.receive({ type: 'session.created', session: { id: 'test' } })
 	let seq = 0
 	const send = (updates: unknown[], context?: typeof picture) =>
 		events.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, context)
-	return { events, result, failed, send }
+	return { events, result, failed, unrecognized, send }
 }
 
 // Each of four gaps independently either ends a batch or stays within it.
@@ -66,6 +68,36 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('one named control from a live pointer stream', () => {
+	it.each(['1. Avenir', '1. Denedim, kayıtlara bak', '١'])(
+		'binds the full numbered name %s to the move and click, even across packets',
+		(label) => {
+			const { result, send, unrecognized, failed } = fixture()
+			const body = JSON.stringify({ kind: 'target', text: label })
+			send([move, click, begin, { ...delta, append: body.slice(0, 4) }], picture)
+			expect(result).not.toHaveBeenCalled()
+			send(
+				[
+					{ ...delta, append: body.slice(4) },
+					{ ...ready, command: { ...ready.command, text: body } },
+				],
+				picture,
+			)
+			expect(result).toHaveBeenCalledExactlyOnceWith(
+				{ ...expected, task: `Click "${label}".` },
+				'c2',
+			)
+			expect(unrecognized).not.toHaveBeenCalled()
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+	it('reports a rejected label without logging the target or executing a partial click', () => {
+		const { result, send, unrecognized, failed } = fixture()
+		const body = JSON.stringify({ kind: 'target', text: '1. Private\n2. Extra' })
+		send([move, click, begin, { ...ready, command: { ...ready.command, text: body } }], picture)
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentLabel')
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
 	it.each([1, 2, 3, 4])('drains a video gap after update %i without losing sync', (cut) => {
 		const { events, result, failed, send } = fixture()
 		send(stream.slice(0, cut), picture)

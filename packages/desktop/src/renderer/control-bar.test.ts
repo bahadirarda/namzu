@@ -136,7 +136,10 @@ it('marks only active work for the status shimmer', () => {
 		continuous: true,
 		notch: { width: 221, height: 28 },
 	})
-	expect(notchListening).not.toContain('>Listening</span>')
+	expect(notchListening).not.toContain('<span>Listening</span>')
+	expect(notchListening).toContain('class="sr-only">Microphone listening</span>')
+	expect(notchListening).toMatch(/control-notch-wave[^>]*data-audio="false"/)
+	expect(notchListening).toMatch(/<textarea[^>]*data-over-status="true"/)
 	expect(notchListening).toContain('aria-pressed="true"')
 	const notchWorking = render({
 		running: true,
@@ -147,6 +150,7 @@ it('marks only active work for the status shimmer', () => {
 	expect(notchWorking).toContain('>Working…</span>')
 	expect(notchWorking).toContain('title="Opening the application"')
 	expect(notchWorking).toContain('aria-pressed="true"')
+	expect(notchWorking).not.toContain('control-notch-wave')
 	const listening = render({ running: false, continuous: true })
 	expect(listening).toContain('data-listening="true"')
 	expect(listening).toContain('>Listening</span>')
@@ -199,6 +203,18 @@ it.each([
 		expect(html).toContain('Listening')
 		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
 		expect(html).toContain('aria-pressed="true"')
+		firstRender = true
+		const notch = render(
+			{
+				running: false,
+				continuous: true,
+				shareScreenAvailable: true,
+				notch: { width: 221, height: 28 },
+			},
+			api,
+		)
+		expect(notch).not.toContain(noisyLabel)
+		expect(notch).toMatch(/control-notch-wave[^>]*data-audio="false"/)
 	} finally {
 		vi.restoreAllMocks()
 	}
@@ -249,6 +265,7 @@ it.each([
 		if (_activity === 'screenStalled') expect(notch).toContain('>Screen paused</span>')
 		if (_activity === 'stalled') expect(notch).toContain('>Restart voice</span>')
 		expect(notch).toContain('aria-label="Mute microphone and stop screen sharing"')
+		expect(notch).not.toContain('control-notch-wave')
 	} finally {
 		vi.restoreAllMocks()
 	}
@@ -419,6 +436,53 @@ it('labels display sharing pending capture and requires a choice when idle', () 
 		const pending = render(state, api)
 		expect(pending).toContain('Starting display and microphone sharing with ChatGPT')
 		expect(pending).toContain('aria-label="Mute microphone and stop screen sharing"')
+		const notch = render({ ...state, notch: { width: 221, height: 28 } }, api)
+		expect(notch).toContain('title="Starting voice…"')
+		expect(notch).toContain('<span>Starting…</span>')
+		expect(notch).not.toContain('Microphone listening')
+		expect(notch).not.toContain('control-notch-wave')
+		expect(notch).toContain('class="control-action control-mic" data-active="false"')
+		expect(
+			render(
+				{
+					...state,
+					running: true,
+					step: 'Listening',
+					notch: { width: 221, height: 28 },
+				},
+				api,
+			),
+		).not.toContain('control-notch-wave')
+	} finally {
+		vi.restoreAllMocks()
+	}
+})
+
+it('shows measured audio in the notch status and keeps a separate mute button', () => {
+	let firstRender = true
+	vi.spyOn(voice, 'useControlBarVoice').mockImplementation((_api, callbacks) => {
+		if (firstRender) {
+			firstRender = false
+			callbacks.onActivity?.('audio')
+		}
+		return {
+			phase: 'listening',
+			sharingScreen: true,
+			ask: vi.fn(),
+			toggle: vi.fn(),
+			cancel: vi.fn(),
+		}
+	})
+	try {
+		const html = render({
+			running: false,
+			continuous: true,
+			notch: { width: 221, height: 28 },
+		})
+		const [left, right] = html.split('<div class="control-actions"')
+		expect(left).toMatch(/control-notch-wave[^>]*data-audio="true"/)
+		expect(right).toContain('aria-label="Mute microphone and stop screen sharing"')
+		expect(right).not.toContain('control-wave')
 	} finally {
 		vi.restoreAllMocks()
 	}

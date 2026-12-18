@@ -105,12 +105,16 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		return intent?.kind === 'task' ? { kind: 'correct', task: intent.task } : undefined
 	}
 	if (kind !== 'select') return parseVoiceIntent(raw)
-	// A label is data, never a free-form instruction. Only the kernel may invoke it.
+	// A list number is part of a visible label, never a key press or a row
+	// index. Require a picture position before accepting a digit-led name.
 	if (
 		typeof text !== 'string' ||
 		text.length > 96 ||
 		text.trim() !== text ||
-		!/^\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]*$/u.test(text)
+		!(
+			/^\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]*$/u.test(text) ||
+			(placed && /^\p{Nd}{1,4}(?:[.)]? \p{L}[\p{L}\p{M}\p{N} ,.&()_+’'\u002d…]*)?$/u.test(text))
+		)
 	)
 		return
 	const intent = parseVoiceIntent(

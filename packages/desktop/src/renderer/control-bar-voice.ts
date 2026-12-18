@@ -433,6 +433,7 @@ export class ControlBarVoiceController {
 					this.fail(run, NO_INPUT)
 				}
 				let first = true
+				let earlyInput = false
 				const observe = run.screenEvents
 					? prepareMicrophoneObserver(
 							run.screenEvents.signal,
@@ -444,6 +445,10 @@ export class ControlBarVoiceController {
 									first = false
 									this.api.screenVoiceHealth?.('firstBuffer')
 								}
+								if (!quiet && !run.screenReady && !earlyInput) {
+									earlyInput = true
+									this.api.screenVoiceHealth?.('inputBeforeReady')
+								}
 								run.onBuffer?.(quiet)
 							},
 							() => {
@@ -453,6 +458,9 @@ export class ControlBarVoiceController {
 					: undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
+					screenHealth: (stage) => {
+						if (this.current === run && run.shareScreen) this.api.screenVoiceHealth?.(stage)
+					},
 					screenFlow: (paused) => {
 						if (this.current !== run || !run.shareScreen) return
 						// A burst of late commands can arrive with the first new frame.
@@ -485,6 +493,21 @@ export class ControlBarVoiceController {
 							run.listening && this.callbacks.fullAccess ? microphoneTurn?.('command') : undefined
 						const serial = typeof recent === 'number' ? recent : recent?.speaking
 						const turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
+						if (
+							!turn &&
+							(run.screenStalled || (serial && serial <= retiredTurn)) &&
+							event &&
+							typeof event === 'object' &&
+							'type' in event &&
+							event.type === 'computer.commands' &&
+							'updates' in event &&
+							Array.isArray(event.updates) &&
+							event.updates.some((update) => update?.op === 'ready')
+						) {
+							this.api.screenVoiceHealth?.(
+								run.screenStalled ? 'commandDuringGap' : 'commandAfterGap',
+							)
+						}
 						// Keep the command stream synchronous. Only the current sender
 						// can supply its dimensions, never the incoming message.
 						const size =
