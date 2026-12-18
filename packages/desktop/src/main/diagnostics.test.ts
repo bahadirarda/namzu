@@ -58,14 +58,22 @@ it('records screen rejection codes without accepting free-form voice data', () =
 
 it('records voice checks as informational events with only allowlisted operation names', () => {
 	const { sink } = create()
-	for (const operation of ['voiceHealth.input', 'voiceAnswer', 'voiceTask', 'private utterance'])
-		sink.record('screen_voice_check', { operation })
-	const entries = records(sink)
-	expect(entries.map((entry) => entry.severityText)).toEqual(Array(4).fill('info'))
-	expect(entries.map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+	const phases = [
 		'voiceHealth.input',
+		'voiceHealth.waiting',
 		'voiceAnswer',
 		'voiceTask',
+		'voiceTaskQueued',
+		'voicePointerPreview',
+		'voiceClickVerified',
+		'voiceClickSkipped',
+	]
+	for (const operation of [...phases, 'private utterance'])
+		sink.record('screen_voice_check', { operation })
+	const entries = records(sink)
+	expect(entries.map((entry) => entry.severityText)).toEqual(Array(phases.length + 1).fill('info'))
+	expect(entries.map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+		...phases,
 		'unknown',
 	])
 	expect(JSON.stringify(entries)).not.toContain('private utterance')

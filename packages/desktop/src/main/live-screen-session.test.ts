@@ -157,6 +157,37 @@ describe('live turn ownership', () => {
 			else if (scenario !== 'interrupted') expect(host.expired).toHaveBeenCalledOnce()
 		},
 	)
+	it.each([
+		'released',
+		'replaced',
+		'different display',
+		'review',
+		'interrupted',
+		'cancelled',
+	] as const)(
+		'closes an expired queued click once, only on its live display (%s)',
+		async (mode) => {
+			const { live, host, finish } = fixture()
+			live.submit('First')
+			expect(live.submit('Click', false, selection('queued'))).toBe(true)
+			vi.advanceTimersByTime(3001)
+			if (mode === 'replaced') expect(live.submit('New')).toBe(true)
+			if (mode === 'different display') host.sameTarget.mockReturnValue(false)
+			if (mode === 'review') host.reviewing.mockReturnValue(true)
+			if (mode === 'interrupted') live.interrupt()
+			await finish(mode === 'cancelled' ? 'cancelled' : 'reported')
+			await finish('reported')
+			if (mode === 'released' || mode === 'replaced') {
+				expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+					commandId: 'queued',
+					sessionId: 'live',
+					status: 'skipped',
+				})
+			} else expect(host.clickResult).not.toHaveBeenCalled()
+			expect(host.run.mock.calls).toEqual(mode === 'replaced' ? [['First'], ['New']] : [['First']])
+		},
+	)
+
 	it('checks the display context even on the first submission', () => {
 		const { live, host } = fixture()
 		host.sameTarget.mockReturnValue(false)
@@ -175,6 +206,68 @@ describe('live turn ownership', () => {
 		await finish('reported')
 		expect(host.run).toHaveBeenLastCalledWith('Second')
 		expect(host.run).toHaveBeenCalledTimes(2)
+	})
+	it.each(['review', 'picture gap'] as const)(
+		'can still withdraw a queued selection during handoff on %s',
+		async (reason) => {
+			const { live, host, finish } = fixture()
+			live.submit('First')
+			expect(live.submit('Second', false, selection('next'))).toBe(true)
+			const releasing = finish('reported')
+			if (reason === 'review') live.clearPending()
+			else live.pictureGap()
+			await releasing
+			expect(host.run).toHaveBeenCalledExactlyOnceWith('First')
+			expect(host.expired).not.toHaveBeenCalled()
+			expect(live.submit('Fresh')).toBe(true)
+		},
+	)
+	it('preserves the verified receipt when a correction arrives after the task ended', async () => {
+		const { live, host, finish } = fixture()
+		live.submit('First', false, selection('original'))
+		live.submit('Superseded')
+		// ControlSession painted the terminal answer and is waiting for host idle.
+		host.busy = () => false
+		expect(live.submit('Correction', true)).toBe(false)
+		expect(host.halt).not.toHaveBeenCalled()
+		await finish('reported')
+		expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+			sessionId: 'live',
+			commandId: 'original',
+			status: 'succeeded',
+		})
+		expect(host.run).toHaveBeenCalledTimes(1)
+	})
+	it.each(['utterance', 'picture'] as const)(
+		'accepts an independent follow-up once the previous %s expired',
+		async (kind) => {
+			const { live, host, finish } = fixture()
+			live.submit('First')
+			const point = kind === 'picture' ? selection('old') : undefined
+			expect(live.submit('Expired', false, point)).toBe(true)
+			vi.advanceTimersByTime(point ? 3000 : 4000)
+			expect(live.submit('Fresh')).toBe(true)
+			expect(live.submit('Extra')).toBe(false)
+			await finish('reported')
+			expect(host.run.mock.calls).toEqual([['First'], ['Fresh']])
+			if (point)
+				expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+					commandId: 'old',
+					sessionId: 'live',
+					status: 'skipped',
+				})
+			else expect(host.clickResult).not.toHaveBeenCalled()
+		},
+	)
+	it('never fills the slot of a pending cancellation with an ordinary task', async () => {
+		const { live, host, finish } = fixture()
+		live.submit('First')
+		expect(live.submit('Correction', true)).toBe(true)
+		vi.advanceTimersByTime(4000)
+		expect(live.submit('Later')).toBe(false)
+		await finish('cancelled')
+		expect(host.run).toHaveBeenCalledExactlyOnceWith('First')
+		expect(host.expired).toHaveBeenCalledOnce()
 	})
 	it.each(['failed', 'cancelled', 'unverified'] as const)(
 		'never continues an ordinary queue after %s',

@@ -266,6 +266,9 @@ export class ScreenVoiceEvents {
 		this.nextBatch++
 		const updates = this.pointerPrefix(event.updates, picture)
 		if (!updates?.length) return
+		// The move already bound the whole selection to its utterance. Its
+		// streamed name may arrive after the speaker has started another one.
+		const namingPointer = !!this.pointer
 		const priorId = this.active?.id
 
 		// Even after an unrecognized intent, check every envelope and advance the wire
@@ -319,7 +322,8 @@ export class ScreenVoiceEvents {
 			// Drain an adjacent partial without publishing it. An inert command split
 			// across batches is reported only after its matching ready arrives.
 			if (this.active?.type === COMMAND_TYPE) this.discardActive()
-			this.options.invalidate?.()
+			// A rejected completion still belongs to its original begin.
+			if (!namingPointer && (batch.began || !priorId)) this.options.invalidate?.()
 			if (this.isReady() && (batch.unrecognized || (mixedTask && !batch.inert)))
 				this.options.unrecognized?.()
 			return
@@ -327,7 +331,7 @@ export class ScreenVoiceEvents {
 		// One packet can finish a prior reply and begin the next one. Keep
 		// the first reply bound to its original local microphone turn.
 		const continues = batch.began && priorId !== undefined && batch.results[0]?.id === priorId
-		if (batch.began && !continues) this.options.invalidate?.()
+		if (batch.began && !continues && !namingPointer) this.options.invalidate?.()
 		for (const { id, value, clickId } of batch.results) {
 			if (!this.isReady()) return
 			if (value.kind === 'reply' || value.kind === 'clarify') this.seen.set(id, 'publishedAnswer')

@@ -22,6 +22,8 @@ import {
 } from './screen-voice-events.js'
 import type { LiveIntent } from './voice-intent.js'
 
+const repeatWhenIdle = 'Please repeat that request when the current task is done.'
+
 interface Output {
 	clickResult?(result: ScreenClickResult): void
 	answered?(eventId: string, answered: boolean): void
@@ -98,6 +100,12 @@ export class ScreenVoice {
 			},
 			unrecognized: () => {
 				if (this.question) return this.finishQuestion()
+				// The rejected selection belongs to the old turn. Do not show a
+				// repeat prompt over, or consume, the speaker's new request.
+				if (this.startedTurn > 0 && this.currentTurn > this.startedTurn) {
+					this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
+					return
+				}
 				this.host.issue?.('screenIntent')
 				this.consumeTurn()
 				this.reset()
@@ -272,13 +280,20 @@ export class ScreenVoice {
 			}
 			// A correction replaces the outstanding step only after the host
 			// has acknowledged cancellation. Never run a late partial.
-			if (fresh && this.host.direct && (value.kind === 'task' || value.kind === 'correct')) {
-				if (
-					!(point
+			if (fresh && (value.kind === 'task' || value.kind === 'correct')) {
+				const accepted =
+					this.host.direct &&
+					(point
 						? this.host.steer?.(value.task, false, point)
 						: this.host.steer?.(value.task, value.kind === 'correct'))
-				)
+				if (!accepted) {
 					this.host.issue?.('screenTaskBlocked')
+					this.voiceNote = { id: randomUUID(), text: repeatWhenIdle }
+					this.host.refresh()
+				} else if (this.voiceNote?.text === repeatWhenIdle) {
+					this.voiceNote = undefined
+					this.host.refresh()
+				}
 			}
 			return
 		}

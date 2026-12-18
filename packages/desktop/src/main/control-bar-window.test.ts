@@ -523,6 +523,10 @@ describe('screen and microphone on a private panel', () => {
 			}
 			report(event, 'voiceAnswer')
 			report(event, 'voiceTask')
+			report(event, 'voiceClickVerified')
+			report(event, 'voiceTaskQueued')
+			report(event, 'voiceClickSkipped')
+			report(event, 'voicePointerPreview')
 			report(event, 'voiceSessionVerified')
 			vi.advanceTimersByTime(499)
 			report(event, 'input')
@@ -757,7 +761,9 @@ describe('screen and microphone on a private panel', () => {
 		'review',
 		'no local size',
 	])('binds a streamed pointer and name to one authorized intent (%s)', async (scenario) => {
-		const { start, wire, send, display, call, session, event } = setup(scenario !== 'review')
+		const { start, wire, send, display, call, session, event, voiceHealth } = setup(
+			scenario !== 'review',
+		)
 		await start()
 		const size = { width: 2720, height: 900 }
 		const ntp = Date.now() + 2_208_988_800_000 - 100
@@ -845,6 +851,11 @@ describe('screen and microphone on a private panel', () => {
 			expect(receipts()).toEqual([
 				{ sessionId: 'private', commandId: 'press', status: 'succeeded' },
 			])
+			expect(voiceHealth.mock.calls.flat()).toEqual([
+				'voiceSessionVerified',
+				'voiceTask',
+				'voiceClickVerified',
+			])
 		} else {
 			expect(send).not.toHaveBeenCalled()
 			if (scenario === 'review') {
@@ -855,6 +866,7 @@ describe('screen and microphone on a private panel', () => {
 				expect(receipts()).toEqual([
 					{ sessionId: 'private', commandId: 'press', status: 'skipped' },
 				])
+				expect(voiceHealth.mock.calls.flat()).toEqual(['voiceSessionVerified', 'voiceClickSkipped'])
 				expect(send).not.toHaveBeenCalled()
 			}
 		}

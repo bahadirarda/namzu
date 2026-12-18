@@ -40,7 +40,7 @@ export async function verifyFrontmost(
 		if (wait) await delay(wait, undefined, { signal })
 		const current = await read(signal)
 		signal.throwIfAborted()
-		if (!current) return false
+		// LaunchServices can briefly have no active bundle during activation.
 		if (current === bundle) return true
 	}
 	return false

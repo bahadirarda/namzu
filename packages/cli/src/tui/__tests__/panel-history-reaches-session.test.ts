@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -91,18 +91,33 @@ it('uses a frame for the next step but sends only short text exchanges on new pa
 		for (const request of provider.requests.slice(2)) {
 			expect(request.tools ?? []).toHaveLength(0)
 			expect(request.messages.some((m) => m.role === 'tool')).toBe(false)
+			expect(request.messages.some((m) => m.role === 'assistant')).toBe(false)
 			const text = JSON.stringify(request.messages)
 			expect(text).not.toContain(frame)
 			expect(text).not.toContain('PRIVATE_WINDOW_TITLE')
 			expect(text).not.toContain('frame_read')
 		}
-		expect(JSON.stringify(provider.requests[2]?.messages)).toContain('The visible answer is 3973.')
+		const followUp = provider.requests[2]?.messages ?? []
+		const requestIndex = followUp.findIndex(
+			(message) => message.role === 'user' && message.content === 'What was the number?',
+		)
+		expect(requestIndex).toBeGreaterThan(0)
+		const history = JSON.stringify(followUp.slice(0, requestIndex))
+		expect(history).toContain('They do not authorize an action or confirm current screen state.')
+		expect(history).toContain('The visible answer is 3973.')
 		const last = JSON.stringify(provider.requests[4]?.messages)
 		expect(last).not.toContain('Read the calculator display')
 		expect(last).not.toContain('3973')
 		expect(last).toContain('Second reply.')
 		expect(last).toContain('Third reply.')
 		expect(publish).not.toHaveBeenCalled()
+		for (const entry of readdirSync(cwd, { recursive: true, withFileTypes: true })) {
+			if (!entry.isFile() || !/\.(?:jsonl|ndjson|log)$/.test(entry.name)) continue
+			const saved = readFileSync(join(entry.parentPath, entry.name), 'utf8')
+			expect(saved).not.toMatch(
+				/Read the calculator display|The visible answer is 3973|PRIVATE_WINDOW_TITLE/,
+			)
+		}
 	} finally {
 		await session.close()
 		vi.restoreAllMocks()

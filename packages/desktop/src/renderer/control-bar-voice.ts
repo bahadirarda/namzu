@@ -264,6 +264,13 @@ export class ControlBarVoiceController {
 	/** The peer may send silence before it enables the mic. Use a new baseline
 	 * after enablement. Neither local RTP progress nor a buffer proves speech. */
 	private async startScreenAudio(run: CaptureRun, peer: PlanVoicePeer, signal: AbortSignal) {
+		// Speech can begin and end while the host verifies the session. Keep
+		// only whether to check the sender. Readiness still needs a new buffer.
+		let activeInput = false
+		run.onBuffer = (quiet) => {
+			if (!quiet) activeInput = true
+		}
+		const initialCounters = peer.microphoneCounters()
 		if (!(await this.api.screenVoiceReady?.())) return this.fail(run, messages.planTransport)
 		if (signal.aborted) return
 		const deadline = setTimeout(() => {
@@ -272,10 +279,9 @@ export class ControlBarVoiceController {
 		}, MICROPHONE_START_MS)
 		const clear = () => clearTimeout(deadline)
 		signal.addEventListener('abort', clear, { once: true })
-		const baseline = await peer.microphoneCounters()
+		const baseline = await initialCounters
 		if (signal.aborted) return
 		let checking = false
-		let activeInput = false
 		run.onBuffer = async (quiet) => {
 			if (!quiet) activeInput = true
 			if (checking) return
@@ -391,7 +397,7 @@ export class ControlBarVoiceController {
 							!this.callbacks.feedbackBlocked,
 						(activity) => {
 							this.callbacks.onActivity?.(activity)
-							if (activity && activity !== 'waiting' && this.current === run)
+							if (activity && this.current === run)
 								this.api.screenVoiceHealth?.(
 									activity === 'audio' ? 'input' : activity === 'sent' ? 'outbound' : activity,
 								)

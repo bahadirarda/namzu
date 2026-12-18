@@ -796,6 +796,67 @@ describe('local picture dimensions for live pointer commands', () => {
 		}
 	}
 
+	it('recovers an initially reduced raster only after two full frames from the same source', async () => {
+		const { peer, connect, sender, settings, options } = display()
+		const identity = {
+			mediaSourceId: 'screen-source',
+			ssrc: 7,
+			qualityLimitationResolutionChanges: 1,
+		}
+		sender.getStats.mockResolvedValueOnce(
+			picture({ ...identity, frameWidth: 816, frameHeight: 229 }),
+		)
+		await peer.start()
+		connect()
+		const old = packet()
+		expect(peer.pictureSize(old)).toBeUndefined()
+		sender.getStats.mockResolvedValueOnce(
+			picture({ ...identity, qualityLimitationResolutionChanges: 2, framesSent: 2 }),
+		)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		sender.getStats.mockResolvedValueOnce(
+			picture({ ...identity, qualityLimitationResolutionChanges: 2, framesSent: 3 }),
+		)
+		await vi.advanceTimersByTimeAsync(250)
+		expect(peer.pictureSize(old)).toBeUndefined()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(peer.pictureSize(packet())).toEqual(settings)
+		expect(options.failed).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it.each(['source', 'ssrc', 'counter', 'settings', 'scale', 'aspect', 'missing identity'])(
+		'does not recover reduced frames when %s is unverified',
+		async (reason) => {
+			const { peer, connect, sender, settings, encodings } = display()
+			const identity = { mediaSourceId: 'screen-source', ssrc: 7 }
+			sender.getStats.mockResolvedValueOnce(
+				picture({
+					...identity,
+					frameWidth: 816,
+					frameHeight: reason === 'aspect' ? 228 : 229,
+					...(reason === 'missing identity' ? { mediaSourceId: undefined } : {}),
+				}),
+			)
+			await peer.start()
+			connect()
+			if (reason === 'settings') settings.width++
+			if (reason === 'scale') encodings[0].scaleResolutionDownBy = 2
+			sender.getStats.mockResolvedValue(
+				picture({
+					...identity,
+					framesSent: reason === 'counter' ? 1 : 2,
+					...(reason === 'source' ? { mediaSourceId: 'other' } : {}),
+					...(reason === 'ssrc' ? { ssrc: 8 } : {}),
+				}),
+			)
+			await vi.advanceTimersByTimeAsync(750)
+			expect(peer.pictureSize(packet())).toBeUndefined()
+			peer.close()
+		},
+	)
+
 	it('invalidates once per interruption, including a permanent discard after recovery', async () => {
 		const { peer, connect, selected, options, sender, settings, channel } = display()
 		await peer.start()
@@ -948,6 +1009,26 @@ describe('local picture dimensions for live pointer commands', () => {
 			expect(vi.getTimerCount()).toBe(0)
 		},
 	)
+
+	it('recovers after a transient stats failure only on a later verified frame', async () => {
+		const { peer, connect, sender, settings, options } = display()
+		await peer.start()
+		connect()
+		const before = packet()
+		sender.getStats.mockRejectedValueOnce(new Error('temporary'))
+		await vi.advanceTimersByTimeAsync(250)
+		expect(peer.pictureSize(before)).toBeUndefined()
+		expect(options.pictureGap).toHaveBeenCalledOnce()
+		sender.getStats.mockResolvedValueOnce(picture({ framesSent: 2 }))
+		await vi.advanceTimersByTimeAsync(250)
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		sender.getStats.mockResolvedValueOnce(picture({ framesSent: 3 }))
+		await vi.advanceTimersByTimeAsync(250)
+		expect(peer.pictureSize(before)).toBeUndefined()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(peer.pictureSize(packet())).toEqual(settings)
+		peer.close()
+	})
 
 	it('never adopts an in-flight pre-mute report as the post-recovery baseline', async () => {
 		const { peer, connect, selected, sender, settings } = display()
@@ -1132,7 +1213,6 @@ describe('local picture dimensions for live pointer commands', () => {
 		'source changed',
 		'counter reset',
 		'rescaled',
-		'failed',
 		'stalled',
 	])('retires coordinates on a %s sender report, leaving speech alone', async (reason) => {
 		const { peer, connect, sender, settings, options } = display()
@@ -1149,7 +1229,6 @@ describe('local picture dimensions for live pointer commands', () => {
 			sender.getStats.mockResolvedValueOnce(picture({ framesSent: 0 }))
 		if (reason === 'rescaled')
 			sender.getStats.mockResolvedValueOnce(picture({ qualityLimitationResolutionChanges: 1 }))
-		if (reason === 'failed') sender.getStats.mockRejectedValueOnce(new Error('private details'))
 		if (reason === 'stalled')
 			sender.getStats.mockReturnValueOnce(deferred<ReturnType<typeof picture>>().promise)
 		await vi.advanceTimersByTimeAsync(750)

@@ -106,6 +106,10 @@ type VoiceDiagnosticOperation =
 	| 'voiceSessionVerified'
 	| 'voiceAnswer'
 	| 'voiceTask'
+	| 'voiceTaskQueued'
+	| 'voicePointerPreview'
+	| 'voiceClickVerified'
+	| 'voiceClickSkipped'
 
 // The renderer reports a new burst after 500 ms of quiet. This diagnostic
 // boundary never establishes a microphone turn or permission to act.
@@ -115,6 +119,7 @@ const VOICE_HEALTH_STAGES = new Set<ScreenVoiceHealthStage>([
 	'listening',
 	'firstBuffer',
 	'input',
+	'waiting',
 	'low',
 	'outbound',
 	'stalled',
@@ -755,8 +760,11 @@ export class ControlBar {
 				shared.signaled &&
 				p.sharedTaskTarget?.current() &&
 				result.sessionId === screenId
-			)
+			) {
+				if (result.status === 'succeeded') this.voiceOperation(p, 'voiceClickVerified')
+				if (result.status === 'skipped') this.voiceOperation(p, 'voiceClickSkipped')
 				p.window.webContents.send('control-bar:screen-click-result', result)
+			}
 		}
 		const live = new LiveScreenSession({
 			clickResult,
@@ -771,6 +779,8 @@ export class ControlBar {
 			busy: () => taskSession.state.running,
 			reviewing: () => !!taskSession.state.approval,
 			run: (task, point) => {
+				// Handoff, preview and a verified effect are separate observations.
+				this.voiceOperation(p, 'voiceTask')
 				this.clearPresentation(p)
 				this.ink.clear()
 				return taskSession.send(task, point)
@@ -844,12 +854,14 @@ export class ControlBar {
 			dispatch: (task, point) => {
 				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
 					return false
-				const accepted = live.submit(task, false, point)
-				if (accepted) this.voiceOperation(p, 'voiceTask')
-				return accepted
+				return live.submit(task, false, point)
 			},
 			working: () => live.working,
-			steer: (task, replace, point) => live.submit(task, replace, point),
+			steer: (task, replace, point) => {
+				const accepted = live.submit(task, replace, point)
+				if (accepted) this.voiceOperation(p, 'voiceTaskQueued')
+				return accepted
+			},
 			interrupt: () => {
 				live.interrupt()
 				this.clearPresentation(p)
@@ -1164,6 +1176,8 @@ export class ControlBar {
 			)
 				return
 			p.session.observe(event)
+			if (p.live?.working && event.point.kind === 'move')
+				this.voiceOperation(p, 'voicePointerPreview')
 			this.pointer.show(event.point)
 			// A preview is not a delivery receipt. Do not attach a reply to it.
 			p.anchor = event.point.kind === 'move' ? undefined : { point: event.point, at: Date.now() }

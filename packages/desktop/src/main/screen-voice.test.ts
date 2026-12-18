@@ -301,6 +301,84 @@ describe('screen voice presentation', () => {
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open TextEdit.')
 	})
 
+	it.each([1, 2, 3])('does not spend a new utterance on a stale pointer after update %i', (cut) => {
+		const { voice, host, begin, ready } = fixture()
+		host.direct = true
+		host.dispatch.mockReturnValue(true)
+		const size = { width: 1600, height: 900 }
+		const stamp = Date.now() + 2_208_988_800_000
+		const stream = [
+			{
+				op: 'ready',
+				command_id: 'm',
+				command: { type: 'computer.move', x: { absolute: 31 }, y: { absolute: 71 } },
+			},
+			{ op: 'ready', command_id: 'c', command: { type: 'computer.click', button: 'left' } },
+			begin('t'),
+			{
+				op: 'ready',
+				command_id: 't',
+				command: { type: 'computer.text', text: '{"kind":"target","text":"Search"}' },
+			},
+		].map((update) => ({ ...update, input_video_capture_ntp_ms: stamp }))
+		const receive = (seq: number, turn: number, updates: unknown[]) =>
+			voice.receive({ type: 'computer.commands', batch_seq: seq, updates }, turn, size)
+		receive(1, 1, stream.slice(0, cut))
+		receive(2, 2, stream.slice(cut))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
+		expect(voice.view?.error).toBeUndefined()
+		for (const seq of [3, 4]) {
+			const id = `new-${seq}`
+			receive(seq, 2, [begin(id), ready(id, 'task', 'Open TextEdit.')])
+		}
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open TextEdit.')
+	})
+
+	it('keeps the new utterance when a standalone selection expires while streaming', () => {
+		const { voice, host, begin, ready } = fixture()
+		host.direct = true
+		host.dispatch.mockReturnValue(true)
+		const stamp = Date.now() + 2_208_988_800_000
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 1,
+				updates: [{ ...begin('old'), input_video_capture_ntp_ms: stamp }],
+			},
+			1,
+		)
+		vi.advanceTimersByTime(5100)
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 2,
+				updates: [
+					{
+						op: 'ready',
+						command_id: 'old',
+						input_video_capture_ntp_ms: stamp,
+						command: {
+							type: 'computer.text',
+							text: '{"kind":"select","text":"Search","at":"50,30"}',
+						},
+					},
+				],
+			},
+			2,
+		)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 3,
+				updates: [begin('fresh'), ready('fresh', 'task', 'Open TextEdit.')],
+			},
+			2,
+		)
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open TextEdit.')
+	})
+
 	it('does not stitch quick answers to two different microphone turns', () => {
 		const { voice, begin, ready } = fixture()
 		for (const turn of [1, 2]) {
@@ -626,6 +704,40 @@ describe('ongoing live work', () => {
 			['Open Files', true],
 		])
 		expect(host.interrupt).toHaveBeenCalledOnce()
+		expect(host.dispatch).not.toHaveBeenCalled()
+	})
+	it.each(['task', 'correct'] as const)(
+		'asks the user to repeat a blocked request (%s) without retrying or replacing the task',
+		(kind) => {
+			const { voice, host, push } = harness()
+			host.available.mockReturnValue(false)
+			host.working.mockReturnValue(true)
+			host.steer.mockReturnValue(false)
+			push(1, { kind, text: 'Open Maps' })
+			expect(voice.voiceNote?.text).toContain('repeat')
+			expect(voice.voiceNote?.text).not.toContain('Maps')
+			expect(voice.view).toBeUndefined()
+			expect(host.refresh).toHaveBeenCalledOnce()
+			push(1, { kind, text: 'Open Maps' })
+			expect(host.steer).toHaveBeenCalledOnce()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.completed).not.toHaveBeenCalled()
+			expect(host.interrupt).not.toHaveBeenCalled()
+			host.steer.mockReturnValue(true)
+			push(2, { kind, text: 'Open Files' })
+			expect(host.steer).toHaveBeenLastCalledWith('Open Files', kind === 'correct')
+			expect(voice.voiceNote).toBeUndefined()
+			expect(host.refresh).toHaveBeenCalledTimes(2)
+		},
+	)
+	it('does not steer or grant a second task while a reviewed task is running', () => {
+		const { voice, host, push } = harness(false)
+		host.available.mockReturnValue(false)
+		host.working.mockReturnValue(true)
+		push(1, { kind: 'task', text: 'Open Maps' })
+		expect(voice.voiceNote?.text).toContain('repeat')
+		expect(voice.view).toBeUndefined()
+		expect(host.steer).not.toHaveBeenCalled()
 		expect(host.dispatch).not.toHaveBeenCalled()
 	})
 	it('drains an interrupted partial without closing or resetting sequence numbers', () => {

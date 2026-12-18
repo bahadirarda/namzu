@@ -90,6 +90,7 @@ interface PictureBinding {
 	sender: RTCRtpSender
 	track: MediaStreamTrack
 	mic: MediaStreamTrack
+	expected: PictureSize
 	sent: NonNullable<ReturnType<typeof sentPicture>>
 	checkedAt: number
 	recovery?: { primed: boolean }
@@ -150,6 +151,34 @@ function sentPicture(report: RTCStatsReport) {
 		source: video.mediaSourceId,
 		ssrc: video.ssrc,
 		resizes: video.qualityLimitationResolutionChanges,
+	}
+}
+
+/** Never publish coordinates from a reduced first frame. A single identified
+ * sender can still establish a new baseline at the original capture size. */
+function initialPicture(
+	track: MediaStreamTrack,
+	sent: PictureBinding['sent'],
+): Pick<PictureBinding, 'expected' | 'recovery' | 'capturedAfter'> | undefined {
+	try {
+		const { width = 0, height = 0 } = track.getSettings()
+		if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1)
+			return
+		const expected = { width, height }
+		if (sent.width === width && sent.height === height) return { expected }
+		if (
+			sent.width < width &&
+			sent.height < height &&
+			sent.width * height === sent.height * width &&
+			typeof sent.source === 'string' &&
+			sent.source.length > 0 &&
+			Number.isSafeInteger(sent.ssrc) &&
+			sent.ssrc >= 0 &&
+			sent.ssrc <= 0xffffffff
+		)
+			return { expected, recovery: { primed: false }, capturedAfter: Date.now() }
+	} catch {
+		// Keep speech usable if the platform cannot identify the capture size.
 	}
 }
 
@@ -496,8 +525,17 @@ export class PlanVoicePeer {
 			if (sentVideoEdge(report)) {
 				// A smaller frame still permits speech, but not pixel-based actions.
 				const sent = sentPicture(report)
-				if (sent) {
-					const binding = { video: transceiver, sender, track: video, mic, sent, checkedAt }
+				const initial = sent && initialPicture(video, sent)
+				if (sent && initial) {
+					const binding = {
+						video: transceiver,
+						sender,
+						track: video,
+						mic,
+						sent,
+						checkedAt,
+						...initial,
+					}
 					if (this.samePictureSource(binding)) this.picture = binding
 				}
 				return
@@ -514,7 +552,7 @@ export class PlanVoicePeer {
 		}
 	}
 
-	private samePictureSource({ video, sender, track, sent }: PictureBinding): boolean {
+	private samePictureSource({ video, sender, track, expected }: PictureBinding): boolean {
 		try {
 			requireVideoSender(video)
 			const tracks = this.screen?.getTracks()
@@ -526,8 +564,8 @@ export class PlanVoicePeer {
 				video.sender === sender &&
 				sender.track === track &&
 				(displaySurface === undefined || displaySurface === 'monitor') &&
-				width === sent.width &&
-				height === sent.height &&
+				width === expected.width &&
+				height === expected.height &&
 				encodings.length === 1 &&
 				encodings[0].active === true &&
 				(encodings[0].scaleResolutionDownBy ?? 1) === 1
@@ -645,13 +683,26 @@ export class PlanVoicePeer {
 				if (this.picture !== binding) return
 				clearTimeout(this.pictureCheck)
 				const previous = binding.sent
+				const reachingFull =
+					recovery &&
+					!recovery.primed &&
+					sent &&
+					previous.width !== binding.expected.width &&
+					sent.width === binding.expected.width &&
+					sent.height === binding.expected.height &&
+					sent.framesSent > previous.framesSent
 				if (
 					!sent ||
-					sent.width !== previous.width ||
-					sent.height !== previous.height ||
+					(!reachingFull && (sent.width !== previous.width || sent.height !== previous.height)) ||
 					sent.source !== previous.source ||
 					sent.ssrc !== previous.ssrc ||
-					sent.resizes !== previous.resizes ||
+					(sent.resizes !== previous.resizes &&
+						!(
+							reachingFull &&
+							typeof sent.resizes === 'number' &&
+							typeof previous.resizes === 'number' &&
+							sent.resizes >= previous.resizes
+						)) ||
 					sent.framesSent < previous.framesSent
 				)
 					return this.discardPicture()
@@ -664,14 +715,23 @@ export class PlanVoicePeer {
 				if (timedOut) this.suspendPicture()
 				else if (recovery && recovery === binding.recovery) {
 					// Establish a baseline after recovery, then require a later sent frame.
-					if (!recovery.primed) {
+					if (
+						!recovery.primed &&
+						sent.width === binding.expected.width &&
+						sent.height === binding.expected.height
+					) {
 						recovery.primed = true
 						binding.capturedAfter = Math.max(binding.capturedAfter ?? 0, Date.now())
-					} else if (sent.framesSent > previous.framesSent) binding.recovery = undefined
+					} else if (recovery.primed && sent.framesSent > previous.framesSent)
+						binding.recovery = undefined
 				}
 				this.schedulePictureCheck(binding)
 			} catch {
-				this.discardPicture()
+				if (this.picture !== binding) return
+				// A temporary statistics failure invalidates the old evidence, but the
+				// same authorized source can establish a new baseline and later frame.
+				this.suspendPicture()
+				this.schedulePictureCheck(binding)
 			}
 		}, PICTURE_CHECK_MS)
 	}

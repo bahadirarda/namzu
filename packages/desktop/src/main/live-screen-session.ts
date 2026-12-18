@@ -26,7 +26,6 @@ export class LiveScreenSession {
 	private next?: {
 		task: string
 		deadline: number
-		revision: number
 		replace: boolean
 		point?: LiveScreenPoint
 	}
@@ -43,18 +42,30 @@ export class LiveScreenSession {
 		if (this.closed || !this.host.current() || !this.host.sameTarget() || this.host.reviewing())
 			return false
 		if (this.running) {
-			if (this.next && !replace) return false
+			// The task may already have ended while its terminal receipt waits for
+			// host idle. Stopping now would discard that receipt, not cancel work.
+			if (replace && !this.host.busy()) {
+				this.clearPending()
+				return false
+			}
+			const pending = this.next
+			if (pending && !replace) {
+				const expired =
+					performance.now() >= pending.deadline ||
+					(pending.point && Date.now() >= pending.point.expiresAt)
+				if (pending.replace || !expired) return false
+				this.skipQueuedClick(pending.point)
+			}
 			this.next = {
 				task,
 				deadline: performance.now() + 4000,
-				revision: this.revision,
 				replace,
 				point,
 			}
 			if (replace) this.host.halt()
 			return true
 		}
-		if (this.host.busy() || replace) return false
+		if (this.next || this.host.busy() || replace) return false
 		// The private session already paints dispatch errors. The synchronous
 		// return value confirms admission only, never execution.
 		void this.begin(task, point).catch(() => undefined)
@@ -67,6 +78,7 @@ export class LiveScreenSession {
 		if (
 			this.closed ||
 			this.running ||
+			this.next ||
 			this.host.busy() ||
 			this.host.reviewing() ||
 			(point && (!this.host.sameTarget() || !selectionCurrent(point)))
@@ -103,24 +115,47 @@ export class LiveScreenSession {
 		const click = this.click
 		this.click = undefined
 		const next = this.next
-		this.next = undefined
 		// Only the private operator can report a verified effect. A cancelled or
 		// uncertain press must never invite an automatic retry by the peer.
 		if (click && outcome === 'reported' && this.host.sameTarget())
 			this.host.clickResult?.({ ...click, status: 'succeeded' })
 		if (!next) return
+		// Keep the slot revocable through handoff. A pause, permission prompt
+		// or picture gap can still invalidate it before this microtask runs.
 		queueMicrotask(() => {
-			if (this.closed || next.revision !== this.revision) return
+			if (this.closed || this.next !== next) return
+			this.next = undefined
 			// Activation can change every pixel. A separately spoken request
 			// can resolve its target afresh, but never reuse an earlier point.
 			const completed =
 				outcome === 'reported' || (outcome === 'activated' && !located && !next.point)
+			if (next.replace ? outcome !== 'cancelled' : !completed) return this.host.expired()
 			if (
-				(next.replace ? outcome !== 'cancelled' : !completed) ||
 				performance.now() >= next.deadline ||
-				!this.submit(next.task, false, next.point)
-			)
-				this.host.expired()
+				(next.point && Date.now() >= next.point.expiresAt)
+			) {
+				this.skipQueuedClick(next.point)
+				return this.host.expired()
+			}
+			if (!this.submit(next.task, false, next.point)) this.host.expired()
+		})
+	}
+
+	/** Only a queued, never dispatched press can be known to have expired.
+	 * A missing receipt for an in-flight press is not evidence of a skip. */
+	private skipQueuedClick(point?: LiveScreenPoint) {
+		if (
+			!point?.clickId ||
+			point.following ||
+			!this.host.current() ||
+			!this.host.sameTarget() ||
+			this.host.reviewing()
+		)
+			return
+		this.host.clickResult?.({
+			sessionId: point.screenId,
+			commandId: point.clickId,
+			status: 'skipped',
 		})
 	}
 

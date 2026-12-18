@@ -725,6 +725,50 @@ describe('automatic display sharing', () => {
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
+	it.each([
+		['stalled', 3],
+		['sent', 2],
+		['silent', 1],
+	] as const)(
+		'checks early activity across host verification but still requires a fresh buffer (%s)',
+		async (mode, reads) => {
+			vi.useFakeTimers()
+			screenBridge()
+			const { api, callbacks, voice } = setup(true)
+			const verifying = deferred<void>()
+			const verified = deferred<boolean>()
+			api.screenVoiceReady.mockImplementationOnce(() => {
+				verifying.resolve()
+				return verified.promise
+			})
+			const baseline = { id: 'mic', at: 1, bytes: 80, packets: 4, energy: 0 }
+			const sent = { ...baseline, at: 2, bytes: 100, packets: 5 }
+			let counters = baseline
+			const stats = vi
+				.spyOn(PlanVoicePeer.prototype, 'microphoneCounters')
+				.mockImplementation(async () => counters)
+			const start = voice.toggle(true, 'auto', true)
+			await verifying.promise
+			buffer(mode === 'silent')
+			if (mode === 'sent') counters = sent
+			verified.resolve(true)
+			await start
+			expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting'])
+			buffer(true)
+			await Promise.resolve()
+			if (mode === 'stalled') {
+				expect(callbacks.onPhase).toHaveBeenLastCalledWith('starting')
+				counters = sent
+				buffer(true)
+				await Promise.resolve()
+			}
+			expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'listening'])
+			expect(stats).toHaveBeenCalledTimes(reads)
+			voice.cancel()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
 	it('does not require speech to start when WebRTC suppresses silence', async () => {
 		vi.useFakeTimers()
 		screenBridge()
@@ -859,6 +903,7 @@ describe('automatic display sharing', () => {
 				['firstBuffer'],
 				['listening'],
 				['input'],
+				['waiting'],
 				['unanswered'],
 			])
 			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(fullAccess ? [label, 7] : [label])
