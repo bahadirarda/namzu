@@ -1632,6 +1632,8 @@ const stopComputerRun = (sessionId: string) => {
 }
 working.pill = new WorkingPill({
 	run: (state) => computerGlow.run(state),
+	// The private panel and its local pointer already show the activity and target.
+	showDisplayGlow: (sessionId) => !operator.isComputerSession(sessionId),
 	runs: (runs) => {
 		computerRuns = runs
 		trayController.setStops(computerStopItems(runs, stopComputerRun))

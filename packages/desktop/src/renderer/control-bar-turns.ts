@@ -1,6 +1,4 @@
-// A complete first response can take over four seconds after the audio ends.
-// Count from the audio clock, never from when a renderer callback runs.
-const RESPONSE_WINDOW_MS = 6000
+import { VOICE_RESPONSE_WINDOW_MS } from '../shared/control-bar-voice.js'
 const QUIET_MS = 500
 const WAIT_FOR_REPLY_MS = 6_000
 const CHECK_TRANSPORT_MS = 1_000
@@ -150,25 +148,44 @@ export class MicrophoneTurns {
 	private frames = 0
 	private last = Number.NEGATIVE_INFINITY
 	private since = Number.NEGATIVE_INFINITY
+	private sampled = Number.NEGATIVE_INFINITY
+	private quietFrames = 0
 
 	/** Discard both the old turn and any worklet deliveries already in transit. */
 	interrupt(now: number) {
 		this.since = now
+		this.sampled = now
+		this.quietFrames = 0
 		this.frames = 0
 		this.last = Number.NEGATIVE_INFINITY
 	}
 
 	sample(rms: number, now: number) {
-		if (!Number.isFinite(now) || now <= this.since || now <= this.last) return
-		if (rms < INPUT_LEVEL || !Number.isFinite(rms)) return
+		if (!Number.isFinite(now) || now <= this.since || now <= this.sampled) return
+		if (!Number.isFinite(rms) || rms < 0) return
+		if (now - this.sampled > 100) this.quietFrames = 0
+		this.sampled = now
+		if (rms < INPUT_LEVEL) {
+			this.quietFrames++
+			return
+		}
+		this.quietFrames = 0
 		if (now - this.last > 350) this.frames = 0
 		this.last = now
 		if (++this.frames === 3) this.serial++
 	}
 
-	recent(now: number) {
+	recent(now: number, purpose: 'observe' | 'command' = 'observe') {
+		// A command may arrive while the speaker is still naming the app.
+		// Require three quiet worklet blocks (~96 ms) for automatic input.
+		// No timer or deferred command: a missing buffer cannot count as silence.
+		if (
+			purpose === 'command' &&
+			(this.quietFrames < 3 || now - this.sampled > 100 || now < this.sampled)
+		)
+			return
 		const elapsed = now - this.last
-		return this.frames >= 3 && elapsed >= 0 && elapsed <= RESPONSE_WINDOW_MS
+		return this.frames >= 3 && elapsed >= 0 && elapsed <= VOICE_RESPONSE_WINDOW_MS
 			? this.serial
 			: undefined
 	}
@@ -267,7 +284,13 @@ export function prepareMicrophoneObserver(
 				mic.addEventListener('unmute', interrupt, { signal: lifetime })
 				clock.addEventListener('statechange', interrupt, { signal: lifetime })
 				if (node) source.connect(node)
-				return () => (live() ? turns.recent(clock.currentTime * 1000) : undefined)
+				return (purpose?: 'observe' | 'command') => {
+					if (!live()) return
+					const at = clock.currentTime * 1000
+					const turn = turns.recent(at)
+					if (!turn || purpose !== 'command') return turn
+					return turns.recent(at, 'command') ?? { speaking: turn }
+				}
 			} catch {
 				dispose()
 				return

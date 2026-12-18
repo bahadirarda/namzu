@@ -1,3 +1,6 @@
+/** A complete first response can take over four seconds after speech ends. */
+export const VOICE_RESPONSE_WINDOW_MS = 6000
+
 /** A detail request checked by the host, bound to the originating media peer. */
 export interface ScreenInspection {
 	readonly sessionId: string
@@ -49,7 +52,8 @@ export interface ControlBarVoiceApi {
 	/** Optional locally measured picture dimensions, separate from the remote event. */
 	screenVoiceEvent?(
 		data: unknown,
-		microphoneTurn?: number,
+		/** Only a settled numeric turn can authorize a command. */
+		microphoneTurn?: number | { speaking: number },
 		size?: { width: number; height: number },
 	): undefined | Promise<boolean>
 	screenVoiceHealth?(stage: ScreenVoiceHealthStage): void

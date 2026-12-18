@@ -111,6 +111,10 @@ it('signals only an open screen session with the same subscription account', asy
 			/Only the host reports whether a task was accepted, queued, forwarded or completed/,
 		)
 		expect(instructions).toMatch(/cannot type, paste or send keystrokes to a terminal/)
+		expect(instructions).toContain('Type " world" immediately after "Hello" in the message field')
+		expect(instructions).toContain('Never start a launch from a name alone')
+		expect(instructions).toContain('Do not turn an edit into a launch or a separate focus request')
+		expect(instructions).toContain('Drafting alone never authorizes submission')
 		expect(instructions).toMatch(/target, select and every step of a sequence.*exact visible label/)
 		expect(instructions).toMatch(/icon-only control.*interface language from nearby controls/)
 		expect(instructions).toMatch(/sequence:.*each control in its own interface language/)

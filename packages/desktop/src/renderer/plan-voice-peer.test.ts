@@ -857,6 +857,39 @@ describe('local picture dimensions for live pointer commands', () => {
 		},
 	)
 
+	it.each([
+		[undefined, 5],
+		[30, 5],
+		[2, 2],
+	])(
+		'caps the live display encoder with existing limit %s without scaling',
+		async (limit, expected) => {
+			const { peer, connect, options, sender, settings, encodings } = display()
+			Object.assign(options, { screenFlow: vi.fn() })
+			if (limit !== undefined) Object.assign(encodings[0], { maxFramerate: limit })
+			await peer.start()
+			connect()
+			expect(sender.setParameters).toHaveBeenCalledExactlyOnceWith({
+				transactionId: 'local',
+				degradationPreference: 'maintain-resolution',
+				encodings: [{ active: true, scaleResolutionDownBy: 1, maxFramerate: expected }],
+			})
+			expect(peer.pictureSize()).toEqual(settings)
+			peer.close()
+		},
+	)
+
+	it('does not set a live encoder budget for a typed screen question', async () => {
+		const { peer, sender } = display(true)
+		await peer.start()
+		expect(sender.setParameters).toHaveBeenCalledExactlyOnceWith({
+			transactionId: 'local',
+			degradationPreference: 'maintain-resolution',
+			encodings: [{ active: true, scaleResolutionDownBy: 1 }],
+		})
+		peer.close()
+	})
+
 	it('reuses the bound sender checks and suspends coordinates until the frozen picture recovers', async () => {
 		const { peer, connect, options, sender, settings } = display()
 		const screenFlow = vi.fn()

@@ -692,6 +692,31 @@ describe('automatic display sharing', () => {
 		return { getDisplayMedia, getUserMedia, microphone, track, channel, pc, receive }
 	}
 
+	it('forwards early commands without automatic input authority and never replays them', async () => {
+		vi.useFakeTimers()
+		const { receive } = screenBridge(() => 1)
+		const { api, callbacks, voice } = setup(true)
+		callbacks.fullAccess = true
+		let speaking = true
+		vi.mocked(turns.prepareMicrophoneObserver).mockReturnValue(
+			() => (purpose) => (purpose === 'command' && speaking ? { speaking: 1 } : 1),
+		)
+		await voice.toggle(true, 'auto', true)
+		buffer()
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		const early = { type: 'computer.commands', batch_seq: 1, updates: [{ op: 'ready' }] }
+		receive(early)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(early, { speaking: 1 })
+		speaking = false
+		const next = { ...early, batch_seq: 2 }
+		receive(next)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(next, 1)
+		expect(
+			api.screenVoiceEvent.mock.calls.filter(([event]) => event?.batch_seq === 1),
+		).toHaveLength(1)
+		voice.cancel()
+	})
+
 	it('keeps delayed answers readable but never gives an old command the voice turn from a frozen screen', async () => {
 		vi.useFakeTimers()
 		let frames = 1

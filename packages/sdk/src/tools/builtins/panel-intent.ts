@@ -29,6 +29,16 @@ function quotedWords(quote: string, at: number, source: string): string {
 // value may name a person or contain an entire instruction in another language.
 function scopedEntry(words: string): boolean {
 	const request = words.replace(/^(?:please|(?:can|could|would) you(?: please)?) /u, '')
+	// A spoken edit may identify its destination by existing text in a named
+	// app. Require both quoted values and a destination outside the quotes.
+	const insertion =
+		/^(?:type|insert|append) literal (?:immediately )?(?:after|before) literal in (.+)$/u.exec(
+			request,
+		)?.[1]
+	if (insertion) {
+		const destination = insertion.replace(/^(?:the )?existing text(?: (?:in|of) |$)/u, '')
+		if (/^(?!literal(?: |$))\p{L}/u.test(destination)) return true
+	}
 	if (
 		/^write literal (?:in|into|to) /u.test(request) &&
 		/ (?:textedit|document|editor|text box|input|fields?)(?: |$)/u.test(request)

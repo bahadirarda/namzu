@@ -76,6 +76,8 @@ it.each([28, 38, 56])('renders split notch controls at a %spx safe-area height',
 		fullAccess: true,
 	})
 	expect(busy).toContain('title="Reading a long document"')
+	expect(busy).toContain('>Working…</span>')
+	expect(busy).not.toContain('>Reading a long document</span>')
 	expect(busy).not.toContain('Control computer')
 	expect(busy).toContain('data-over-status="true"')
 	expect(busy).toContain('aria-label="Stop task"')
@@ -129,6 +131,22 @@ it('marks only active work for the status shimmer', () => {
 	const workingWithMic = render({ running: true, continuous: true })
 	expect(workingWithMic).toContain('data-working="true"')
 	expect(workingWithMic).toContain('data-listening="false"')
+	const notchListening = render({
+		running: false,
+		continuous: true,
+		notch: { width: 221, height: 28 },
+	})
+	expect(notchListening).not.toContain('>Listening</span>')
+	expect(notchListening).toContain('aria-pressed="true"')
+	const notchWorking = render({
+		running: true,
+		continuous: true,
+		step: 'Opening the application',
+		notch: { width: 221, height: 28 },
+	})
+	expect(notchWorking).toContain('>Working…</span>')
+	expect(notchWorking).toContain('title="Opening the application"')
+	expect(notchWorking).toContain('aria-pressed="true"')
 	const listening = render({ running: false, continuous: true })
 	expect(listening).toContain('data-listening="true"')
 	expect(listening).toContain('>Listening</span>')
@@ -217,6 +235,20 @@ it.each([
 		const html = render({ running: false, continuous: true, shareScreenAvailable: true }, api)
 		expect(html).toContain(usefulLabel)
 		expect(html).toContain('aria-label="Mute microphone and stop screen sharing"')
+		firstRender = true
+		const notch = render(
+			{
+				running: false,
+				continuous: true,
+				shareScreenAvailable: true,
+				notch: { width: 221, height: 28 },
+			},
+			api,
+		)
+		expect(notch).toContain(usefulLabel)
+		if (_activity === 'screenStalled') expect(notch).toContain('>Screen paused</span>')
+		if (_activity === 'stalled') expect(notch).toContain('>Restart voice</span>')
+		expect(notch).toContain('aria-label="Mute microphone and stop screen sharing"')
 	} finally {
 		vi.restoreAllMocks()
 	}

@@ -398,7 +398,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
-	const showStatus = !!status && (!draft || !canType)
+	const showStatus = !!status && (!draft || !canType) && !(state?.notch && status === 'Listening')
 	const detail = busy && preparing && !state?.approval ? step : status
 	const statusTitle = busy && state?.app ? `${state.app} · ${detail}` : detail
 	const sharing = question.phase
@@ -466,6 +466,13 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 			!state.result &&
 			!issue)
 	const notch = state?.notch
+	const compactStatus = working
+		? 'Working…'
+		: status === activityStatus.screenStalled
+			? 'Screen paused'
+			: status === activityStatus.stalled
+				? 'Restart voice'
+				: status
 	const notchStyle = notch
 		? ({
 				'--notch-width': `${notch.width}px`,
@@ -527,7 +534,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 							data-listening={!busy && !sending && voice.phase === 'listening'}
 							data-working={working}
 						>
-							<span>{status}</span>
+							<span>{notch ? compactStatus : status}</span>
 						</output>
 					)}
 					<textarea

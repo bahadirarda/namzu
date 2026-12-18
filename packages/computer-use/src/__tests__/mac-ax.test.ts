@@ -1143,16 +1143,12 @@ describe('input to a captured window', () => {
 		png.writeUInt32BE(1200, 16)
 		png.writeUInt32BE(800, 20)
 		const file = join(dir, 'w.png')
-		writeFileSync(file, png)
 		const ctx = setup(
 			{
-				capture_window: () => ({
-					path: file,
-					width: 1200,
-					height: 800,
-					via: 'screencapturekit',
-					pointPress,
-				}),
+				capture_window: () => {
+					writeFileSync(file, png)
+					return { path: file, width: 1200, height: 800, via: 'screencapturekit', pointPress }
+				},
 				click: () => ({ done: true }),
 				scroll: () => ({ done: true }),
 				type: () => ({ done: true }),
@@ -1304,6 +1300,90 @@ describe('input to a captured window', () => {
 		expect((await type())?.delivery).toBe('not_delivered')
 		expect(helper.asked.filter((item) => item.cmd === 'focus')).toHaveLength(1)
 		expect(helper.asked.some((item) => item.cmd === 'type')).toBe(false)
+	})
+
+	const field = (overrides = {}) =>
+		node(1, 0, 'AXTextArea', '', {
+			focused: true,
+			rect: [200, 180, 400, 40],
+			...overrides,
+		})
+	const draft = { type: 'type_text', text: ' more', delivery_mode: 'foreground' } as const
+	const focusedTree = () => simpleTree({ nodes: [node(0, -1, 'AXWindow', ''), field()] })
+
+	it('shows the field from the live typing check once, without another read, click or cursor input', async () => {
+		const clock = vi.spyOn(performance, 'now').mockReturnValue(10)
+		onTestFinished(() => clock.mockRestore())
+		const { surface, helper, shot, onPointer } = await captured({ snapshot: focusedTree }, true)
+		await surface.uiSnapshot('501')
+		expect(onPointer).not.toHaveBeenCalled()
+		await surface.executeWindow(shot.captureId, draft)
+		expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 200, y: 100 })
+		expect(helper.asked.filter((r) => r.cmd === 'snapshot')).toHaveLength(1)
+		expect(helper.asked.filter((r) => r.cmd === 'type')).toEqual([
+			expect.objectContaining({ hwnd: 501, text: ' more' }),
+		])
+		expect(helper.asked.some((r) => ['click', 'move', 'act', 'key'].includes(String(r.cmd)))).toBe(
+			false,
+		)
+		await surface.executeWindow(shot.captureId, draft)
+		await surface.uiSnapshot('501')
+		clock.mockReturnValue(5010)
+		await surface.executeWindow(shot.captureId, draft)
+		expect(onPointer).toHaveBeenCalledTimes(1)
+	})
+
+	it.each(['ordinary host', 'background', 'focus refused', 'recaptured', 'key', 'type failed'])(
+		'never shows a live field hint for %s',
+		async (mode) => {
+			const { surface, shot, onPointer } = await captured(
+				{
+					snapshot: focusedTree,
+					focus: () => ({ focusedId: mode === 'focus refused' ? 502 : 501 }),
+					type: () => {
+						if (mode === 'type failed') throw new A11yError('unavailable', 'type failed')
+						return { done: true }
+					},
+				},
+				mode !== 'ordinary host',
+			)
+			await surface.uiSnapshot('501')
+			if (mode === 'key')
+				await surface.executeWindow(shot.captureId, {
+					type: 'key',
+					keys: 'cmd+right',
+					delivery_mode: 'foreground',
+				})
+			const frame = mode === 'recaptured' ? await surface.captureWindow('501') : shot
+			const delivery = surface.executeWindow(
+				frame.captureId,
+				mode === 'background' ? { type: 'type_text', text: draft.text } : draft,
+			)
+			if (mode === 'type failed') await expect(delivery).rejects.toThrow('type failed')
+			else await delivery
+			expect(onPointer).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each([
+		['no focus', [field({ focused: false })], {}],
+		['ambiguous focus', [field(), field({ index: 2 })], {}],
+		['hidden', [field({ offscreen: true })], {}],
+		['secure', [field({ role: 'AXSecureTextField' })], {}],
+		['disabled', [field({ enabled: false })], {}],
+		['outside', [field({ rect: [0, 0, 10, 10] })], {}],
+		['different owner', [field()], { pid: 8 }],
+		['incomplete', [field()], { truncated: true }],
+	] as const)('skips a typing pointer for %s', async (_, fields, extra) => {
+		const { surface, shot, onPointer } = await captured(
+			{
+				snapshot: () => simpleTree({ nodes: [node(0, -1, 'AXWindow', ''), ...fields], ...extra }),
+			},
+			true,
+		)
+		await surface.uiSnapshot('501')
+		await surface.executeWindow(shot.captureId, draft)
+		expect(onPointer).not.toHaveBeenCalled()
 	})
 
 	it('scrolls, types and presses keys through the helper', async () => {

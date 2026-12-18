@@ -53,10 +53,12 @@ export interface PillHost {
 	/** Whether an application is one of Namzu's own windows. */
 	own(app: string): boolean
 	/**
-	 * The computer-use run, as the pill sees it: `active` from the first computer step, `waiting`
-	 * when none has come for a moment (the model is thinking), `idle` when the pill goes away.
+	 * The display-wide glow follows eligible runs. It dims between steps and ends
+	 * when there is no eligible visible activity.
 	 */
 	run?(state: GlowRun): void
+	/** Whether this conversation uses the display-wide glow. */
+	showDisplayGlow?(sessionId: string): boolean
 	/** Told when the list of conversations using the computer changes, for the Stop entries in the menus. */
 	runs?(runs: ComputerRun[]): void
 	/** For tests: how the pause between steps is timed. */
@@ -70,6 +72,8 @@ export const RUN_GRACE_MS = 1_500
 interface Active {
 	/** The newest computer step, until another kind of work or the end of the turn. */
 	computing: boolean
+	/** Scope is fixed for the conversation, including while the host retires it. */
+	displayGlow: boolean
 	/** The parent call of a delegated screen task. */
 	taskId?: string
 	app?: string
@@ -208,6 +212,7 @@ export class WorkingPill {
 	private counter = 0
 	private shown: string | undefined
 	private runState: GlowRun = 'idle'
+	private glowState: GlowRun = 'idle'
 	private grace: unknown
 	/** A computer step was just seen: the run is active again. */
 	private touched = false
@@ -215,9 +220,9 @@ export class WorkingPill {
 
 	constructor(private readonly host: PillHost) {}
 
-	private setRun(next: GlowRun): void {
-		if (next === this.runState) return
-		this.runState = next
+	private setGlow(next: GlowRun): void {
+		if (next === this.glowState) return
+		this.glowState = next
 		this.host.run?.(next)
 	}
 
@@ -227,7 +232,7 @@ export class WorkingPill {
 			this.grace = undefined
 			// An inline bar has no separate pill window, but still needs the quiet transition.
 			if (this.runState === 'active') {
-				this.setRun('waiting')
+				this.runState = 'waiting'
 				this.render()
 			}
 		}, RUN_GRACE_MS)
@@ -365,7 +370,12 @@ export class WorkingPill {
 	private entry(sessionId: string): Active {
 		let entry = this.active.get(sessionId)
 		if (!entry) {
-			entry = { computing: false, step: 'Working', order: 0 }
+			entry = {
+				computing: false,
+				displayGlow: this.host.showDisplayGlow?.(sessionId) !== false,
+				step: 'Working',
+				order: 0,
+			}
 			this.active.set(sessionId, entry)
 		}
 		return entry
@@ -526,7 +536,8 @@ export class WorkingPill {
 		if (!view) {
 			this.touched = false
 			this.clearGrace()
-			this.setRun('idle')
+			this.runState = 'idle'
+			this.setGlow('idle')
 			if (this.shown !== undefined) {
 				this.shown = undefined
 				this.surface?.destroy()
@@ -536,9 +547,10 @@ export class WorkingPill {
 		}
 		if (this.touched || this.runState === 'idle') {
 			this.touched = false
-			this.setRun('active')
+			this.runState = 'active'
 			this.armGrace()
 		}
+		this.setGlow(this.active.get(view.sessionId)?.displayGlow ? this.runState : 'idle')
 		if (this.host.inline?.(view)) {
 			this.shown = undefined
 			this.surface?.destroy()
@@ -601,7 +613,8 @@ export class WorkingPill {
 		this.active.clear()
 		this.tellRuns()
 		this.clearGrace()
-		this.setRun('idle')
+		this.runState = 'idle'
+		this.setGlow('idle')
 		this.surface?.destroy()
 		this.surface = undefined
 		this.shown = undefined

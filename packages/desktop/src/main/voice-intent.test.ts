@@ -5,6 +5,9 @@ const result = (kind: string, text: string) => JSON.stringify({ kind, text })
 
 describe('voice intent suggestions', () => {
 	it.each([
+		'Type " merhaba" immediately after "selam" in the existing text in OpenCode, preserving the existing text.',
+		'Type " merhaba" immediately after "Selam" in the message field of OpenCode. Do not send.',
+		'Type " 世界" immediately after "こんにちは" in the message field of Chat. Do not press Return.',
 		'Write “Merhaba, nasılsın?” in the TextEdit document, but do not send it.',
 		'Type "deniz832@example.invalid" in the Email text field. Do not submit.',
 		'Type “d.test+832@example.invalid” in the Email field without submitting.',

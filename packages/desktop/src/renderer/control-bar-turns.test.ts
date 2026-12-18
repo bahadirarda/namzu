@@ -4,6 +4,23 @@ import {
 	ScreenVoiceFeedback,
 	prepareMicrophoneObserver,
 } from './control-bar-turns.js'
+it('keeps the turn visible for interruption but withholds automation during ongoing input', () => {
+	const turns = new MicrophoneTurns()
+	for (const at of [32, 64, 96]) turns.sample(0.04, at)
+	expect(turns.recent(96)).toBe(1)
+	expect(turns.recent(96, 'command')).toBeUndefined()
+	for (const at of [128, 160, 160, 128]) turns.sample(0, at)
+	expect(turns.recent(160, 'command')).toBeUndefined()
+	turns.sample(0, 192)
+	expect(turns.recent(192, 'command')).toBe(1)
+	expect(turns.recent(320, 'command')).toBeUndefined()
+	turns.sample(0.04, 352)
+	expect(turns.recent(352, 'command')).toBeUndefined()
+	turns.interrupt(360)
+	for (const at of [390, 422, 454]) turns.sample(0, at)
+	expect(turns.recent(454, 'command')).toBeUndefined()
+})
+
 it('distinguishes fresh sustained microphone activity from quiet, stale and single impulses', () => {
 	const turns = new MicrophoneTurns()
 	for (const at of [50, 100, 150]) turns.sample(0.001, at)

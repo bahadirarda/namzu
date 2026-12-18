@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
-import type {
-	ScreenClickResult,
-	ScreenInput,
-	ScreenInspection,
+import {
+	type ScreenClickResult,
+	type ScreenInput,
+	type ScreenInspection,
+	VOICE_RESPONSE_WINDOW_MS,
 } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import type { ControlMark } from './control-ink.js'
@@ -23,6 +24,20 @@ import {
 import type { LiveIntent } from './voice-intent.js'
 
 const repeatWhenIdle = 'Please repeat that request when the current task is done.'
+
+// A late "do not send" clause can arrive as a correction before any job
+// exists. Match only a restated insertion with the same two literals,
+// direction and destination. Never retain an executable early command.
+function draftKey(task: string, final: boolean): string | undefined {
+	const match =
+		/^(?:type|insert|append) ("[^"]+") (?:immediately )?(after|before) ("[^"]+") in (?:the (?:message field of|existing text in) )?([\p{L}\p{N}][\p{L}\p{N} +_-]{0,63})(?:, preserving the existing text)?\.( Do not (?:send|submit)(?: the message)?\.)?$/iu.exec(
+			task,
+		)
+	if (!match || (final && !match[5])) return
+	return createHash('sha256')
+		.update(JSON.stringify(match.slice(1, 5)))
+		.digest('hex')
+}
 
 interface Output {
 	clickResult?(result: ScreenClickResult): void
@@ -64,6 +79,9 @@ export class ScreenVoice {
 	private lastTurn = 0
 	private currentTurn = 0
 	private startedTurn = 0
+	private speaking = 0
+	private beganSpeaking = 0
+	private pendingEdit?: { turn: number; key: string; until: number }
 	private last?: { at: number; text: string; turn: number }
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
@@ -114,6 +132,7 @@ export class ScreenVoice {
 				this.host.refresh()
 			},
 			invalidate: () => {
+				this.beganSpeaking = this.speaking
 				this.selectionDeadline = performance.now() + selectionLifetimeMs
 				// An old partial command cannot attach itself to the next utterance.
 				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
@@ -165,6 +184,8 @@ export class ScreenVoice {
 	}
 	pictureGap(id: unknown) {
 		if (this.closed || !this.events || id !== this.sessionId) return false
+		this.pendingEdit = undefined
+		this.beganSpeaking = 0
 		this.pictureRevision++
 		this.events.pictureGap()
 		if (this.proposal?.point) this.clearPresentation()
@@ -174,6 +195,14 @@ export class ScreenVoice {
 		if (this.question && performance.now() >= this.question.deadline)
 			return this.fail('interrupted')
 		// Local media metadata is passed separately from the untrusted peer message.
+		const speaking =
+			microphoneTurn && typeof microphoneTurn === 'object' && 'speaking' in microphoneTurn
+				? microphoneTurn.speaking
+				: undefined
+		this.speaking =
+			typeof speaking === 'number' && Number.isSafeInteger(speaking) && speaking > this.lastTurn
+				? speaking
+				: 0
 		this.currentTurn =
 			typeof microphoneTurn === 'number' &&
 			Number.isSafeInteger(microphoneTurn) &&
@@ -188,12 +217,17 @@ export class ScreenVoice {
 		return this.events?.receive(raw, picture)
 	}
 	private consumeTurn() {
+		this.pendingEdit = undefined
+		this.beganSpeaking = 0
 		if (this.currentTurn <= this.lastTurn) return false
 		this.lastTurn = this.currentTurn
 		return true
 	}
-	private present(value: LiveIntent, clickId?: string) {
+	private present(intent: LiveIntent, clickId?: string) {
+		let value = intent
 		this.drawingRevision++
+		const pendingEdit = this.pendingEdit
+		this.pendingEdit = undefined
 		if (this.question) return this.finishQuestion(value)
 		// A late completion retires only the utterance it began on. It cannot
 		// authorize a task with, or consume, the next microphone turn.
@@ -299,6 +333,33 @@ export class ScreenVoice {
 		}
 		if (!this.host.available()) return
 		this.reset()
+		if (
+			this.host.direct &&
+			this.speaking &&
+			this.speaking === this.beganSpeaking &&
+			value.kind === 'task' &&
+			!value.at
+		) {
+			const key = draftKey(value.task, false)
+			if (key) {
+				this.pendingEdit = {
+					turn: this.speaking,
+					key,
+					until: performance.now() + VOICE_RESPONSE_WINDOW_MS,
+				}
+				return
+			}
+		}
+		if (
+			this.host.direct &&
+			fresh &&
+			value.kind === 'correct' &&
+			pendingEdit?.turn === this.currentTurn &&
+			performance.now() < pendingEdit.until &&
+			pendingEdit.key === draftKey(value.task, true)
+		) {
+			value = { kind: 'task', task: value.task }
+		}
 		if (value.kind === 'correct') {
 			this.view = {
 				running: false,
@@ -453,6 +514,7 @@ export class ScreenVoice {
 		this.host.failed(reason)
 	}
 	close() {
+		this.pendingEdit = undefined
 		this.closed = true
 		this.settleConnection(false)
 		this.question = undefined

@@ -37,6 +37,8 @@ const READ_MAX_NODES = 3_000
 // Keep the total node limit and read deadline independent of depth.
 const READ_MAX_DEPTH = 40
 const READ_TIMEOUT_MS = 8_000
+// A slow tree read or a pause for review must not leave a pointer over a stale field.
+const FIELD_HINT_MS = 1_000
 /** Refs the model holds; the oldest are forgotten past this. */
 const MAX_REFS = 6_000
 
@@ -136,6 +138,50 @@ function contains(b: Rect, x: number, y: number): boolean {
 	return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
 }
 
+function sameForegroundWindow(expected: WindowInfo, current: WindowInfo): boolean {
+	const a = expected.bounds
+	const b = current.bounds
+	return (
+		expected.focused &&
+		!expected.minimized &&
+		current.focused &&
+		!current.minimized &&
+		current.id === expected.id &&
+		current.pid === expected.pid &&
+		current.app === expected.app &&
+		current.title === expected.title &&
+		a.x === b.x &&
+		a.y === b.y &&
+		a.width === b.width &&
+		a.height === b.height
+	)
+}
+
+function focusedFieldPoint(
+	frame: CaptureFrame,
+	tree: MacTree,
+): { x: number; y: number } | undefined {
+	const { window, desktopScale } = frame
+	if (
+		tree.truncated ||
+		tree.windowId !== window.id ||
+		tree.pid !== window.pid ||
+		tree.app !== window.app ||
+		tree.title !== window.title ||
+		!Number.isFinite(desktopScale) ||
+		desktopScale <= 0
+	)
+		return
+	const fields = tree.nodes.filter((n) => n.focused && TEXT_INPUT_ROLES.has(n.role))
+	const field = fields[0]
+	if (fields.length !== 1 || !field?.enabled || field.offscreen || secureField(field)) return
+	const b = field.bounds
+	const x = b.x + b.width / 2
+	const y = b.y + b.height / 2
+	if (!(b.width > 0 && b.height > 0 && contains(window.bounds, x, y))) return
+	return { x: x / desktopScale, y: y / desktopScale }
+}
+
 /** Older helpers return a depth-first tree. Overlapping candidates are safe
  * only when all of them lie on one ancestor chain. Never choose by area. */
 function pressableAt(nodes: readonly MacNode[], x: number, y: number): MacNode | undefined {
@@ -212,6 +258,8 @@ function refFor(windowId: string, node: MacNode): string {
 export class MacAxSurface {
 	private readonly refs = new Map<string, RefEntry>()
 	private readonly frames = new Map<string, CaptureFrame>()
+	/** One-use geometry from the keyboard safety check. Never retain field text or use this to target input. */
+	private fieldHint?: { captureId: string; x: number; y: number; expires: number }
 	/** The application of each window seen, for the words said when a press waits for the person. */
 	private readonly apps = new Map<string, string>()
 	private readonly marks = new Map<string, A11ySeq>()
@@ -247,6 +295,7 @@ export class MacAxSurface {
 	}
 
 	async focusWindow(id: string | number): Promise<FocusWindowResult> {
+		this.fieldHint = undefined
 		const result = await this.host.focus(String(cgWindowId(id)))
 		return {
 			ok: result.ok,
@@ -515,6 +564,8 @@ export class MacAxSurface {
 		captureId: string,
 		action: WindowInputAction,
 	): Promise<WindowInputResult | undefined> {
+		const hint = this.fieldHint
+		this.fieldHint = undefined
 		const frame = [...this.frames.values()].find((f) => f.captureId === captureId)
 		if (!frame || this.frames.get(frame.window.id)?.captureId !== captureId)
 			throw new Error('that capture is out of date; capture the window again before acting on it')
@@ -611,6 +662,16 @@ export class MacAxSurface {
 			}
 			case 'type_text': {
 				await this.host.typeText({ windowId, text: action.text })
+				// The arrow marks the focused field, not the caret or a click. Delivery remains unverified.
+				if (
+					action.delivery_mode === 'foreground' &&
+					action.text.length > 0 &&
+					hint?.captureId === captureId &&
+					performance.now() <= hint.expires &&
+					this.frames.get(windowId) === frame &&
+					sameForegroundWindow(frame.window, current)
+				)
+					reportPointer(this.options.onPointer, 'move', hint)
 				return unverified()
 			}
 			case 'key': {
@@ -682,6 +743,7 @@ export class MacAxSurface {
 		requested?: string | number,
 		options: UiSnapshotOptions = {},
 	): Promise<UiSnapshot> {
+		this.fieldHint = undefined
 		let windowId = requested === undefined ? undefined : String(cgWindowId(requested))
 		let rootEntry: RefEntry | undefined
 		if (options.root !== undefined) {
@@ -697,6 +759,8 @@ export class MacAxSurface {
 			windowId = rootEntry.windowId
 		}
 		const window = await this.pickWindow(windowId)
+		const frame = this.frames.get(window.id)
+		const started = performance.now()
 		const tree = await this.host.readTree({
 			windowId: window.id,
 			maxNodes: READ_MAX_NODES,
@@ -735,6 +799,20 @@ export class MacAxSurface {
 		}
 		root = this.bindRefs(window.id, root, built.nodes)
 		this.apps.set(window.id, tree.app || window.app)
+		if (
+			this.options.verifyPointerOwner &&
+			this.options.onPointer &&
+			frame &&
+			!rootEntry &&
+			!query &&
+			!roles.size &&
+			!currentCallSignal()?.aborted &&
+			sameForegroundWindow(frame.window, window)
+		) {
+			const point = focusedFieldPoint(frame, tree)
+			if (point)
+				this.fieldHint = { captureId: frame.captureId, ...point, expires: started + FIELD_HINT_MS }
+		}
 		// The helper reports selection separately from the tree. If the field's
 		// focus flag was absent, don't expose a selection from a possible secret.
 		const secureSelection =
@@ -841,6 +919,7 @@ export class MacAxSurface {
 		visibleOnly: boolean,
 		livePoint?: { frame: CaptureFrame; px: number; py: number },
 	): Promise<UiActResult> {
+		this.fieldHint = undefined
 		const entry = this.refs.get(ref)
 		if (!entry)
 			return failure(

@@ -2,6 +2,9 @@ import { expect, it } from 'vitest'
 import { panelTools } from '../panel-intent.js'
 
 it.each([
+	'Type " merhaba" immediately after "selam" in OpenCode, preserving the existing text.',
+	'Type " merhaba" immediately after "selam" in the existing text in OpenCode, preserving the existing text.',
+	'Insert "午前" before "9時" in the existing text of Memo. Do not send.',
 	'Type "deniz832" in the empty Username text field. Do not press Return, submit, click or switch windows.',
 	'Type "Ada" into the "text field".',
 	'Fill the form with “Deniz Örnek” and “Deniz”.',
@@ -18,6 +21,10 @@ it.each([
 
 it.each([
 	'Enter',
+	'Type " merhaba" after "selam" in the existing text.',
+	'Type " after selam in the existing text in Memo".',
+	'Do not append " world" after "hello" in the existing text in Chat.',
+	'What if I type " world" after "hello" in the existing text in Chat?',
 	'Enter the focused field',
 	'Do not press Return, submit, click or switch windows.',
 	'Do not submit or click the button in this window.',

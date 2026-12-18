@@ -3,6 +3,9 @@ import { recentScreenCapture } from '../shared/screen-capture-time.js'
 const DETAIL_EDGE = 2720
 const DETAIL_MS = 3000
 
+/** Keep the live encoder and the granted display track on the same frame budget. */
+export const SCREEN_MAX_FPS = 5
+
 /** The measured frame can be smaller than either the source or the requested encoding. */
 export function sentVideoEdge(report: RTCStatsReport): number | undefined {
 	for (const entry of report.values()) {

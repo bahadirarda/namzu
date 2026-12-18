@@ -6,7 +6,11 @@ import type { ComputerRun } from './computer-stop-menu.js'
 import { type PillHost, type PillView, RUN_GRACE_MS, WorkingPill } from './working-pill.js'
 
 /** A pill with a clock the test turns by hand. */
-function setup(own: (app: string) => boolean = () => false, inline = false) {
+function setup(
+	own: (app: string) => boolean = () => false,
+	inline = false,
+	showDisplayGlow?: (sessionId: string) => boolean,
+) {
 	const runs: GlowRun[] = []
 	const views: PillView[] = []
 	const lists: ComputerRun[][] = []
@@ -26,6 +30,7 @@ function setup(own: (app: string) => boolean = () => false, inline = false) {
 		answer: () => undefined,
 		own,
 		run: (state) => runs.push(state),
+		showDisplayGlow,
 		runs: (list) => lists.push(list),
 		setTimer: (fn, ms) => {
 			const id = next++
@@ -157,6 +162,39 @@ describe('the working pill follows the run', () => {
 		advance(1_000)
 		pill.observe(step('c'))
 		expect(runs).toEqual(['active'])
+	})
+
+	it('keeps the private panel active before it knows the app without glowing on the display', () => {
+		let reserved = true
+		const { pill, runs, views, advance } = setup(undefined, true, () => !reserved)
+		pill.observe({
+			kind: 'prompt',
+			sessionId: 'private',
+			prompt: `${COMPUTER_USE_REQUEST}Open OpenCode`,
+		})
+		pill.observe(step('Finding an app', 'private'))
+		expect(views.at(-1)).toMatchObject({ app: 'your computer', sessionId: 'private' })
+		pill.observe({
+			kind: 'computer-frame',
+			sessionId: 'private',
+			frame: { app: 'OpenCode' },
+		} as DesktopEvent)
+		advance(RUN_GRACE_MS)
+		expect(views.at(-1)).toMatchObject({ app: 'OpenCode', waiting: true })
+		reserved = false
+		pill.observe(step('Checking the app', 'private'))
+		expect(runs).toEqual([])
+	})
+
+	it('updates the display glow when the visible activity switches between conversations', () => {
+		const { pill, runs } = setup(undefined, false, (id) => id !== 'private')
+		pill.observe(step('Click'))
+		pill.observe(step('Open an application', 'private'))
+		expect(runs).toEqual(['active', 'idle'])
+		pill.observe({ ...turnEnded, sessionId: 'private' })
+		expect(runs).toEqual(['active', 'idle', 'active'])
+		pill.observe(turnEnded)
+		expect(runs).toEqual(['active', 'idle', 'active', 'idle'])
 	})
 
 	it('ends when the pill is closed', () => {

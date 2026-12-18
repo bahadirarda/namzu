@@ -2514,6 +2514,7 @@ export function createComputerUseTool(
 		wantMarks?: boolean,
 		after?: number,
 		highDetail = false,
+		verifyFocus = false,
 	): Promise<Capture> => {
 		if (windowId !== undefined) {
 			if (!windowCaptureAvailable(host, caps))
@@ -2551,7 +2552,7 @@ export function createComputerUseTool(
 			if (
 				(highDetail || visualWindow) &&
 				(shot.window.id !== windowId ||
-					(highDetail &&
+					((highDetail || verifyFocus) &&
 						options.requireFocusedWindow &&
 						(!shot.window.focused || shot.window.minimized)))
 			)
@@ -2573,6 +2574,9 @@ export function createComputerUseTool(
 				throw new StepFailure(
 					'the window PNG dimensions changed during capture; take a new screenshot',
 				)
+			// The native window metadata can predate the pixels. Verify that the
+			// same document still has focus before publishing this activation.
+			if (verifyFocus) await requireFocusedWindow(windowId, shot.window)
 			requireCurrentRevision(revision)
 			const frame = frames.recordWindow(image, shot)
 			noteDigest(frame, image, receivedAt)
@@ -4578,15 +4582,37 @@ export function createComputerUseTool(
 			}
 		}
 		if (looks && treeText === undefined && windowClosed === undefined) {
+			// The macOS panel already received the exact focused ID. A change
+			// observer armed now would miss activation and often wait its full
+			// budget. Check focus again on the new window frame instead.
+			const onlyStep = single ? executed[0] : undefined
+			const confirmedFocus =
+				visualWindow &&
+				caps.displayServer === 'darwin' &&
+				!failure &&
+				postWindowId !== undefined &&
+				onlyStep?.item.type === 'focus_window'
 			try {
 				const waitedForFrame = visualWindow && executed.at(-1)?.item.type === 'wait'
 				const after = waitedForFrame ? Date.now() : (lastInputAt ?? Date.now())
 				// An explicit visual wait already consumed its requested interval.
-				if (!visualWindow || changed || !single || planned[0]?.item.type !== 'wait')
+				if (!confirmedFocus && !(waitedForFrame && single && !changed))
 					await settle(postWindowId, signal)
-				shot = await capture(postWindowId, undefined, after)
+				shot = await capture(postWindowId, undefined, after, false, confirmedFocus)
 			} catch (error) {
 				shotError = signal?.aborted ? 'cancelled' : errorText(error)
+				if (confirmedFocus) {
+					const reason =
+						'Focus was requested but the new picture could not confirm it. Check the target before continuing.'
+					failure = { index: 0, error: reason }
+					records[0] = {
+						label: onlyStep.label,
+						status: 'failed',
+						error: reason,
+						delivery: 'delivered_unverified',
+						retrySafety: 'unsafe',
+					}
+				}
 				if (!signal?.aborted && postWindowId !== undefined && (await isGone(postWindowId)))
 					windowClosed = postWindowId
 			}
@@ -4608,7 +4634,9 @@ export function createComputerUseTool(
 		}
 		const closedLine =
 			windowClosed !== undefined
-				? `Window ${visibleWindowId(windowClosed)} is no longer open: the action closed it (or the application did). This is a result, not a failure of the tool; list_windows shows what is open now.${shot ? ' The display screenshot follows.' : ''}`
+				? failure && executed[0]?.item.type === 'focus_window'
+					? `Window ${visibleWindowId(windowClosed)} is no longer open. Check the open windows before continuing.`
+					: `Window ${visibleWindowId(windowClosed)} is no longer open: the action closed it (or the application did). This is a result, not a failure of the tool; list_windows shows what is open now.${shot ? ' The display screenshot follows.' : ''}`
 				: undefined
 		// A click, drag or scroll after which the screen looks the same did nothing visible.
 		const checkedSteps = executed.filter((step) => isCheckedStep(step.item))

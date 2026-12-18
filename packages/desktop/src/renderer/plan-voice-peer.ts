@@ -4,7 +4,7 @@ import type {
 	ScreenInspection,
 } from '../shared/control-bar-voice.js'
 import { recentScreenCapture } from '../shared/screen-capture-time.js'
-import { ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
+import { SCREEN_MAX_FPS, ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
 type PlanVoiceFailure = 'no-transcript' | 'microphone-muted'
@@ -796,6 +796,13 @@ export class PlanVoicePeer {
 			try {
 				const parameters = video.sender.getParameters()
 				parameters.degradationPreference = 'maintain-resolution'
+				// On macOS the H.264 encoder can stop after one frame even as a
+				// low-rate display track advances. Bound the sender as well as the
+				// track. Never loosen a negotiated cap or change the image scale.
+				if (this.options.screenFlow && parameters.encodings?.length === 1) {
+					const encoding = parameters.encodings[0]
+					encoding.maxFramerate = Math.min(encoding.maxFramerate ?? SCREEN_MAX_FPS, SCREEN_MAX_FPS)
+				}
 				await video.sender.setParameters(parameters)
 			} catch {
 				// The existing video sender is still usable.

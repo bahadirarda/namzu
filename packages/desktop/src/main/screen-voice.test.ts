@@ -543,7 +543,7 @@ describe('ongoing live work', () => {
 		voice.attach(session)
 		voice.receive(created)
 		let seq = 0
-		const receive = (turn: number, ...updates: unknown[]) =>
+		const receive = (turn: number | { speaking: number }, ...updates: unknown[]) =>
 			voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn)
 		const begin = (id: string) => ({ op: 'begin', command_id: id, command_type: 'computer.text' })
 		const ready = (id: string, value: unknown) => ({
@@ -551,12 +551,66 @@ describe('ongoing live work', () => {
 			command_id: id,
 			command: { type: 'computer.text', text: JSON.stringify(value) },
 		})
-		const push = (turn: number, value: unknown) => {
+		const push = (turn: number | { speaking: number }, value: unknown) => {
 			const id = String(seq + 1)
 			receive(turn, begin(id), ready(id, value))
 		}
 		return { host, voice, push, begin, ready, receive }
 	}
+	const earlyDraft = {
+		kind: 'task',
+		text: 'Type " merhaba" immediately after "selam" in Editor, preserving the existing text.',
+	}
+	const finalDraft = {
+		kind: 'correct',
+		text: 'Type " merhaba" immediately after "selam" in the message field of Editor, preserving the existing text. Do not send the message.',
+	}
+	it('only dispatches a matching complete unsent edit once after the speaker finishes', () => {
+		vi.useFakeTimers()
+		try {
+			const { host, push } = harness()
+			push({ speaking: 5 }, earlyDraft)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			vi.advanceTimersByTime(2529)
+			push(5, finalDraft)
+			push(5, finalDraft)
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(finalDraft.text)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+	it.each([
+		'another turn',
+		'app',
+		'literal',
+		'submit',
+		'interrupted',
+		'picture gap',
+		'expired',
+		'no preview',
+	])('cannot promote a correction after %s', (reason) => {
+		vi.useFakeTimers()
+		try {
+			const { host, push, voice } = harness()
+			if (reason !== 'no preview') push({ speaking: 5 }, earlyDraft)
+			if (reason === 'interrupted') voice.skip()
+			if (reason === 'picture gap') voice.pictureGap(session)
+			if (reason === 'expired') vi.advanceTimersByTime(6001)
+			const text =
+				reason === 'app'
+					? finalDraft.text.replace('Editor', 'Other')
+					: reason === 'literal'
+						? finalDraft.text.replace('selam', 'hello')
+						: reason === 'submit'
+							? finalDraft.text.replace('Do not send', 'Send')
+							: finalDraft.text
+			push(reason === 'another turn' ? 6 : 5, { kind: 'correct', text })
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
+		} finally {
+			vi.useRealTimers()
+		}
+	})
 	it('keeps a voiced mark on one fresh picture, never invoking a tool', () => {
 		const { host, voice, receive, begin, ready, push } = harness()
 		const mark = { kind: 'mark', shape: 'arrow', at: '100,800', to: '330,271', color: 'cyan' }
