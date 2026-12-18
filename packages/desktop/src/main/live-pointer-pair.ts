@@ -27,10 +27,11 @@ function ready(value: unknown) {
 	return value
 }
 
-function axis(value: unknown, edge: number): number | undefined {
-	if (!Number.isSafeInteger(edge) || edge < 1 || edge > 2720 || !fields(value, 'absolute')) return
-	const pixel = value.absolute
+export function normalizedPixel(pixel: number, edge: number): number | undefined {
 	if (
+		!Number.isSafeInteger(edge) ||
+		edge < 1 ||
+		edge > 2720 ||
 		typeof pixel !== 'number' ||
 		!Number.isSafeInteger(pixel) ||
 		Object.is(pixel, -0) ||
@@ -75,8 +76,13 @@ export function livePointerPair(
 	if (typeof captureNtp !== 'number' || captureNtp !== click.input_video_capture_ntp_ms) return
 	const capturedAt = recentScreenCapture(captureNtp, floor)
 	if (capturedAt === undefined) return
-	const x = axis(move.command.x, size.width)
-	const y = axis(move.command.y, size.height)
+	if (!fields(move.command.x, 'absolute') || !fields(move.command.y, 'absolute')) return
+	const px = move.command.x.absolute
+	const py = move.command.y.absolute
+	if (typeof px !== 'number' || typeof py !== 'number') return
+	const x = normalizedPixel(px, size.width)
+	const y = normalizedPixel(py, size.height)
 	if (x === undefined || y === undefined) return
-	return { at: { x, y }, capturedAt, captureNtp }
+	const pixel = { x: px, y: py, width: size.width, height: size.height }
+	return { at: { x, y, pixel }, capturedAt, captureNtp }
 }

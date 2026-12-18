@@ -6,6 +6,14 @@ export { recentScreenCapture, selectionLifetimeMs }
 export interface DisplayPoint {
 	readonly x: number
 	readonly y: number
+	/** Only a validated move/click pair retains its measured raster coordinates.
+	 * The normalized text protocol cannot supply these. */
+	readonly pixel?: {
+		readonly x: number
+		readonly y: number
+		readonly width: number
+		readonly height: number
+	}
 }
 
 /** Main-process only. A point can narrow a named selection, never authorize a click. */

@@ -31,7 +31,12 @@ const ready = {
 	command: { type: 'computer.text', text },
 }
 const stream = [move, click, begin, delta, ready]
-const expected = { kind: 'task', task: 'Click "Vento".', at: { x: 787, y: 678 }, capturedAt }
+const expected = {
+	kind: 'task',
+	task: 'Click "Vento".',
+	at: { x: 787, y: 678, pixel: { x: 2140, y: 610, ...picture.size } },
+	capturedAt,
+}
 
 function fixture(voice = true) {
 	const result = vi.fn()
@@ -133,7 +138,11 @@ describe('one named control from a live pointer stream', () => {
 		send(select('no-sender', stamp + 200))
 		expect(result).not.toHaveBeenCalled()
 		send(select('restored', stamp + 250), picture)
-		expect(result).toHaveBeenCalledExactlyOnceWith({ ...expected, capturedAt: capturedAt + 250 })
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			...expected,
+			at: { x: 787, y: 678 },
+			capturedAt: capturedAt + 250,
+		})
 		expect(failed).not.toHaveBeenCalled()
 	})
 	it.each(partitions)(
@@ -207,6 +216,7 @@ describe('one named control from a live pointer stream', () => {
 		{ kind: 'reply', text: 'Vento' },
 		{ kind: 'target', text: 'Vento', app: 'Mail' },
 		{ kind: 'target', text: 'Vento', at: '0,0' },
+		{ kind: 'target', text: 'Vento', pixel: { x: 0, y: 0, ...picture.size } },
 		{ kind: 'target', text: 'Vento" then type "' },
 	])(
 		'never substitutes another intent, extra field or unsafe label for the target (%#)',

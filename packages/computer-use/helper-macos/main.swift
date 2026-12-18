@@ -19,6 +19,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import Vision
 
 // MARK: - Private SPI (long-standing, used by every accessibility client to map a window)
 
@@ -1243,6 +1244,264 @@ private func pressableAt(_ point: CGPoint, window: WindowEntry) -> PointControl?
     return nil
 }
 
+// MARK: - Single-use visual clicks from the live panel
+
+/// The socket never accepts an image, a PID alone, or an unbound screen coordinate as authority.
+/// Retain only the latest window capture, in memory, briefly. A later sample invalidates the old one.
+private struct VisualFrame {
+    let token = UUID().uuidString
+    let expires = ProcessInfo.processInfo.systemUptime + 5
+    let entry: WindowEntry
+    let image: CGImage
+    let revision: UInt64
+}
+
+private final class VisualFrames {
+    private let lock = NSLock()
+    private var latest: VisualFrame?
+
+    func remember(_ frame: VisualFrame) {
+        lock.lock()
+        latest = frame
+        lock.unlock()
+        let token = frame.token
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak self] in
+            _ = self?.consume(token)
+        }
+    }
+
+    func consume(_ token: String) -> VisualFrame? {
+        lock.lock(); defer { lock.unlock() }
+        guard let frame = latest, frame.token == token else { return nil }
+        latest = nil
+        return frame.expires > ProcessInfo.processInfo.systemUptime ? frame : nil
+    }
+}
+
+private let visualFrames = VisualFrames()
+private let visualRefusal = HelperError(code: "pointer_target_unverified",
+    message: "The displayed label, window or input changed. Nothing was clicked.")
+
+private func valueFor(_ node: AXUIElement, _ key: String, _ arg: CFTypeRef) -> CFTypeRef? {
+    var result: CFTypeRef?
+    return AXUIElementCopyParameterizedAttributeValue(node, key as CFString, arg, &result) == .success ? result : nil
+}
+
+private func textRange(_ value: CFTypeRef?) -> CFRange? {
+    var range = CFRange()
+    guard let value, CFGetTypeID(value) == AXValueGetTypeID(),
+          AXValueGetValue(value as! AXValue, .cfRange, &range),
+          range.location >= 0, range.length > 0, range.length <= 4096,
+          range.location <= Int.max - range.length else { return nil }
+    return range
+}
+
+/// Only a complete choice under the point, never an arbitrary substring of a longer action.
+/// A TUI may arrange several choices on a single line, separated by padding.
+private func labelSpan(in line: String, at index: Int, name: String) -> NSRange? {
+    let text = line as NSString
+    guard index >= 0, index < text.length, !name.isEmpty, text.length <= 4096 else { return nil }
+    let span = text.range(of: name, options: [.literal])
+    guard span.location != NSNotFound, NSLocationInRange(index, span),
+          span == text.range(of: name, options: [.literal, .backwards]) else { return nil }
+    let before = text.substring(to: span.location)
+    let after = text.substring(from: NSMaxRange(span))
+    func padding(_ s: String) -> Bool { s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    // A text menu can put a selection indicator just before the actual label.
+    let marker = before.trimmingCharacters(in: .whitespaces)
+    let selected = ["›", "❯", "▶", "▸", "○", "●"].contains(marker) && before.last?.isWhitespace == true
+    guard padding(before) || selected || before.hasSuffix("  ") || before.hasSuffix("\t"),
+          padding(after) || after.hasPrefix("  ") || after.hasPrefix("\t") else { return nil }
+    return span
+}
+
+/// The text view itself need not offer AXPress. Read just the line under the point.
+private func rangeLabel(_ node: AXUIElement, point: CGPoint, name: String) throws -> CGRect? {
+    var p = point
+    guard let pos = AXValueCreate(.cgPoint, &p),
+          let hit = textRange(valueFor(node, "AXRangeForPosition", pos)) else { return nil }
+    guard let n = valueFor(node, "AXLineForIndex", NSNumber(value: hit.location)),
+          let line = textRange(valueFor(node, "AXRangeForLine", n)) else { return nil }
+    var row = line
+    guard let key = AXValueCreate(.cfRange, &row),
+          let text = cfString(valueFor(node, "AXStringForRange", key)),
+          let span = labelSpan(in: text, at: hit.location - row.location, name: name),
+          NSMaxRange(span) <= row.length else { throw visualRefusal }
+    var r = CFRange(location: row.location + span.location, length: span.length)
+    var bounds = CGRect.zero
+    guard let key = AXValueCreate(.cfRange, &r), let value = valueFor(node, "AXBoundsForRange", key),
+          CFGetTypeID(value) == AXValueGetTypeID(),
+          AXValueGetValue(value as! AXValue, .cgRect, &bounds), bounds.contains(point) else { throw visualRefusal }
+    return bounds
+}
+
+private func visualSurface(at point: CGPoint, in entry: WindowEntry) throws -> AXUIElement {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.2)
+    var hit: AXUIElement?
+    var pid: pid_t = 0
+    guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+          let node = hit, AXUIElementGetPid(node, &pid) == .success, pid == entry.pid,
+          nativeWindowId(node) == entry.id,
+          let role = cfString(attr(node, "AXRole")),
+          ["AXStaticText", "AXTextArea", "AXGroup", "AXImage", "AXLayoutArea", "AXLayoutItem",
+           "AXWebArea", "AXScrollArea", "AXCanvas"].contains(role),
+          cfBool(attr(node, "AXEnabled")) != false,
+          cfString(attr(node, "AXSubrole")) != "AXSecureTextField",
+          pressableAt(point, window: entry) == nil else { throw visualRefusal }
+    var actions: CFArray?
+    let status = AXUIElementCopyActionNames(node, &actions)
+    guard status == .noValue || (status == .success && (actions as? [String])?.contains(kAXPressAction) == false)
+    else { throw visualRefusal }
+    return node
+}
+
+/// For custom-drawn surfaces without a text range, check only the region around the proposed
+/// point locally. Never choose another occurrence, a close spelling or the nearest word.
+private func labelPatch(_ frame: VisualFrame, point: CGPoint, name: String) throws -> CGRect {
+    let image = frame.image, b = frame.entry.bounds
+    let sx = CGFloat(image.width) / b.width, sy = CGFloat(image.height) / b.height
+    let x = (point.x - b.minX) * sx, y = (point.y - b.minY) * sy
+    let area = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    let crop = CGRect(x: x - 420 * sx, y: y - 50 * sy, width: 840 * sx, height: 100 * sy)
+        .integral.intersection(area)
+    guard let region = image.cropping(to: crop) else { throw visualRefusal }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    request.automaticallyDetectsLanguage = true
+    do { try VNImageRequestHandler(cgImage: region, options: [:]).perform([request]) }
+    catch { throw visualRefusal }
+    let matches = (request.results ?? []).compactMap { observation -> CGRect? in
+        guard let best = observation.topCandidates(1).first, best.confidence >= 0.8,
+              best.string == name else { return nil }
+        let r = observation.boundingBox
+        let rect = CGRect(x: crop.minX + r.minX * crop.width, y: crop.minY + (1 - r.maxY) * crop.height,
+                          width: r.width * crop.width, height: r.height * crop.height)
+        return rect.contains(CGPoint(x: x, y: y)) ? rect.integral : nil
+    }
+    guard matches.count == 1 else { throw visualRefusal }
+    return matches[0]
+}
+
+private func patchBytes(_ image: CGImage, _ box: CGRect) -> Data? {
+    guard let crop = image.cropping(to: box), crop.width <= 4096, crop.height <= 512,
+          let ctx = CGContext(data: nil, width: crop.width, height: crop.height,
+                              bitsPerComponent: 8, bytesPerRow: 4 * crop.width,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    ctx.draw(crop, in: CGRect(origin: .zero, size: box.size))
+    guard let data = ctx.data else { return nil }
+    return Data(bytes: data, count: crop.height * ctx.bytesPerRow)
+}
+
+/// A change at the proposed point is useful feedback, not a semantic success.
+/// Never recapture a newly focused window or retry an unconfirmed click.
+private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Double) -> String {
+    let w = frame.entry, image = frame.image
+    let sx = CGFloat(image.width) / w.bounds.width, sy = CGFloat(image.height) / w.bounds.height
+    let region = CGRect(x: (point.x - w.bounds.minX - 16) * sx,
+                        y: (point.y - w.bounds.minY - 6) * sy, width: 32 * sx, height: 12 * sy)
+        .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    func sameWindow() -> Bool {
+        guard physicalInputRevision() == frame.revision, isVerifiedKeyboardWindow(w.id, w.pid),
+              let current = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
+        return current.id == w.id && current.pid == w.pid && current.bounds == w.bounds &&
+               current.title == w.title && mainScale() == scale
+    }
+    guard let before = patchBytes(image, region), sameWindow(),
+          let after = captureWithScreenCaptureKit(windowId: w.id, scale: scale, rect: w.bounds,
+                                                 verifiedPid: w.pid).0,
+          after.width == image.width, after.height == image.height, sameWindow(),
+          let now = patchBytes(after, region) else { return "unknown" }
+    return before == now ? "unchanged" : "changed"
+}
+
+/// AppKit's destination window and the two Quartz hit-test fields are distinct.
+/// A PID-directed event also needs the window-local, top-left offset. This SPI is
+/// optional. Do not fall back to a global pointer or a second delivery mechanism.
+private func windowEvents(_ point: CGPoint, in entry: WindowEntry) throws -> [CGEvent] {
+    typealias SetLocation = @convention(c) (CGEvent, CGPoint) -> Void
+    typealias GetLocation = @convention(c) (CGEvent) -> CGPoint
+    guard let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation"),
+          let get = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventGetWindowLocation") else {
+        throw visualRefusal
+    }
+    let local = CGPoint(x: point.x - entry.bounds.minX, y: point.y - entry.bounds.minY)
+    let appKit = CGPoint(x: local.x, y: entry.bounds.height - local.y)
+    return try onMain {
+        try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { type -> CGEvent in
+            guard let mouse = NSEvent.mouseEvent(with: type, location: appKit, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: entry.id, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0),
+                let event = mouse.cgEvent else { throw visualRefusal }
+            event.location = point
+            event.flags = []
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(entry.id))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(entry.id))
+            unsafeBitCast(set, to: SetLocation.self)(event, local)
+            let back = unsafeBitCast(get, to: GetLocation.self)(event)
+            guard abs(back.x - local.x) < 0.01, abs(back.y - local.y) < 0.01,
+                  NSEvent(cgEvent: event)?.windowNumber == entry.id else { throw visualRefusal }
+            return event
+        }
+    }
+}
+
+private func pressVisualPointReply(_ req: Json) throws -> Json {
+    func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    guard number(req["version"]) == 1, let token = req["token"] as? String, UUID(uuidString: token) != nil,
+          let name = req["label"] as? String, !name.isEmpty, name.utf16.count <= 160,
+          name.trimmingCharacters(in: .whitespacesAndNewlines) == name,
+          name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+          let expires = number(req["expiresAt"]), expires.rounded() == expires,
+          let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
+          let raw = number(req["revision"]), let revision = UInt64(exactly: raw),
+          let b = req["bounds"] as? Json else {
+        throw HelperError(code: "bad_request", message: "A recent window frame and visible label are required.")
+    }
+    guard let frame = visualFrames.consume(token), frame.revision == revision else { throw visualRefusal }
+    let entry = frame.entry, id = entry.id, bounds = entry.bounds, point = CGPoint(x: x, y: y)
+    let remaining = expires / 1000 - Date().timeIntervalSince1970
+    guard remaining > 0, remaining <= 5, number(req["hwnd"]) == Double(id), number(req["pid"]) == Double(entry.pid),
+          entry.pid != getpid(), req["app"] as? String == entry.owner, req["title"] as? String == entry.title,
+          number(b["x"]) == (bounds.minX * scale).rounded(), number(b["y"]) == (bounds.minY * scale).rounded(),
+          number(b["width"]) == (bounds.width * scale).rounded(), number(b["height"]) == (bounds.height * scale).rounded(),
+          bounds.contains(point) else { throw visualRefusal }
+    let deadline = min(frame.expires, ProcessInfo.processInfo.systemUptime + min(remaining, 2))
+    try requireAccessibility()
+    escapeWatcher.start()
+    let escapes = escapeWatcher.count
+    func valid() -> Bool {
+        guard CGPreflightScreenCaptureAccess(), isVerifiedKeyboardWindow(id, entry.pid),
+              let first = listWindowEntries().first(where: { $0.bounds.contains(point) }),
+              first.id == id, first.pid == entry.pid, first.owner == entry.owner,
+              first.bounds == bounds, first.title == entry.title,
+              mainScale() == scale, physicalInputRevision() == revision, escapes == escapeWatcher.count,
+              inputClearForPress(), ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        return true
+    }
+    guard valid() else { throw visualRefusal }
+    let hit = try visualSurface(at: point, in: entry)
+    let events = try windowEvents(point, in: entry)
+    if let first = try rangeLabel(hit, point: point, name: name) {
+        guard try rangeLabel(hit, point: point, name: name) == first else { throw visualRefusal }
+    } else {
+        let patch = try labelPatch(frame, point: point, name: name)
+        guard valid(), let old = patchBytes(frame.image, patch),
+              let current = captureWithScreenCaptureKit(windowId: id, scale: scale, rect: bounds, verifiedPid: entry.pid).0,
+              current.width == frame.image.width, current.height == frame.image.height,
+              patchBytes(current, patch) == old else { throw visualRefusal }
+    }
+    guard CFEqual(hit, try visualSurface(at: point, in: entry)), valid() else { throw visualRefusal }
+    snapshots.invalidate(id)
+    for event in events { event.postToPid(entry.pid) }
+    return ["done": true, "hwnd": id, "observation": observeVisualPress(frame, point: point, scale: scale)]
+}
+
 /// Live frames only. Coordinates are global points. The captured window
 /// rectangle is in the same physical pixels as windowsReply().
 func pressAtPointReply(_ req: Json) throws -> Json {
@@ -1764,10 +2023,16 @@ func heldModifiers() -> [String] {
 }
 
 // Host observation time after acquisition, independent of wall-clock changes.
-func captureMetadata(pointPressRevision: UInt64?) -> Json {
+func captureMetadata(pointPressRevision: UInt64?, entry: WindowEntry? = nil, image: CGImage? = nil) -> Json {
     var metadata: Json = ["capturedAtMs": ProcessInfo.processInfo.systemUptime * 1000, "modifiers": heldModifiers()]
     if let revision = pointPressRevision {
-        metadata["pointPress"] = ["version": 1, "revision": revision] as Json
+        var extra: Json = ["version": 1, "revision": revision]
+        if let entry, let image, image.width <= 16384, image.height <= 16384 {
+            let frame = VisualFrame(entry: entry, image: image, revision: revision)
+            visualFrames.remember(frame)
+            extra["token"] = frame.token
+        }
+        metadata["pointPress"] = extra
     }
     return metadata
 }
@@ -1784,7 +2049,7 @@ func sampleFocusedWindowReply(_ req: Json) throws -> Json {
     let revision = intOf(req["pointPress"]) == 1 ? physicalInputRevision() : nil
     let (image, _) = captureWithScreenCaptureKit(
         windowId: windowId, scale: mainScale(), rect: entry.bounds, verifiedPid: entry.pid)
-    let metadata = captureMetadata(pointPressRevision: revision)
+    let metadata = captureMetadata(pointPressRevision: revision, entry: entry, image: image)
     guard let image = image, isVerifiedKeyboardWindow(windowId, entry.pid),
           let data = pngData(image), data.count <= 8 * 1024 * 1024,
           let current = try? entryFor(windowId: windowId), current.pid == entry.pid,
@@ -1810,7 +2075,7 @@ func captureReply(_ req: Json) throws -> Json {
     let path = (dir as NSString).appendingPathComponent("w\(windowId)-\(UUID().uuidString.prefix(8)).png")
     let revision = intOf(req["pointPress"]) == 1 ? physicalInputRevision() : nil
     let (image, why) = captureWithScreenCaptureKit(windowId: windowId, scale: scale, rect: entry.bounds)
-    let metadata = captureMetadata(pointPressRevision: revision)
+    let metadata = captureMetadata(pointPressRevision: revision, entry: entry, image: image)
     if let image = image, let data = pngData(image) {
         try data.write(to: URL(fileURLWithPath: path), options: [.atomic])
         return metadata.merging(["path": path, "width": image.width, "height": image.height, "via": "screencapturekit"]) { _, value in value }
@@ -2179,7 +2444,7 @@ private func appIconBundle(_ path: String) throws -> (String, NSObject) {
     return (url.path, identity)
 }
 
-private func appIconInputClear() -> Bool {
+private func inputClearForPress() -> Bool {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
           session["kCGSSessionOnConsoleKey"] as? Bool == true,
           session["CGSSessionScreenIsLocked"] as? Bool != true else { return false }
@@ -2248,12 +2513,12 @@ func locateAppIconReply(_ req: Json) throws -> Json {
     appIconLock.lock(); defer { appIconLock.unlock() }
     pendingAppIcon = nil
     try requireAccessibility()
-    guard let raw = req["path"] as? String, appIconInputClear() else { throw appIconFailure }
+    guard let raw = req["path"] as? String, inputClearForPress() else { throw appIconFailure }
     let (path, bundleFileID) = try appIconBundle(raw)
     escapeWatcher.start()
     let revision = physicalInputRevision(), escapes = escapeWatcher.count
     let (pid, element, bounds, point) = try findAppIcon(path)
-    guard physicalInputRevision() == revision, escapeWatcher.count == escapes, appIconInputClear() else { throw appIconFailure }
+    guard physicalInputRevision() == revision, escapeWatcher.count == escapes, inputClearForPress() else { throw appIconFailure }
     let token = UUID().uuidString
     pendingAppIcon = PendingAppIcon(token: token, path: path, bundleFileID: bundleFileID, pid: pid, element: element,
         bounds: bounds, point: point, inputRevision: revision, escapes: escapes,
@@ -2272,13 +2537,13 @@ func pressAppIconReply(_ req: Json) throws -> Json {
           token == pending.token, x.doubleValue == pending.point.x, y.doubleValue == pending.point.y,
           ProcessInfo.processInfo.systemUptime < pending.expires, raw == pending.path,
           physicalInputRevision() == pending.inputRevision, escapeWatcher.count == pending.escapes,
-          appIconInputClear() else { throw appIconFailure }
+          inputClearForPress() else { throw appIconFailure }
     let (pid, element, bounds, point) = try findAppIcon(pending.path)
     let (path, bundleFileID) = try appIconBundle(raw)
     guard path == pending.path, pending.bundleFileID.isEqual(bundleFileID),
           pid == pending.pid, CFEqual(element, pending.element), bounds == pending.bounds, point == pending.point,
           ProcessInfo.processInfo.systemUptime < pending.expires, physicalInputRevision() == pending.inputRevision,
-          escapeWatcher.count == pending.escapes, appIconInputClear() else { throw appIconFailure }
+          escapeWatcher.count == pending.escapes, inputClearForPress() else { throw appIconFailure }
     AXUIElementSetMessagingTimeout(pending.element, 2.0)
     guard AXUIElementPerformAction(pending.element, kAXPressAction as CFString) == .success else {
         throw HelperError(code: "pointer_delivery_unknown", message: "Check the application before any further action.")
@@ -2314,6 +2579,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "act": return try actReply(req)
     case "invoke_visible": return try actReply(req, visibleOnly: true)
     case "press_at_point": return try pressAtPointReply(req)
+    case "press_visual_point": return try pressVisualPointReply(req)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
     case "click": return try clickReply(req)
@@ -2562,6 +2828,37 @@ func testAXSnapshotPlanning() {
         do {
             _ = try dispatchNow("press_at_point", pointRequest.merging(invalid) { _, replacement in replacement })
             preconditionFailure("unsafe point press")
+        } catch let e as HelperError {
+            precondition(e.code == "bad_request")
+        } catch { preconditionFailure("unexpected error") }
+    }
+    precondition(labelSpan(in: "0. Alpha    1. Bravo  ", at: 15, name: "1. Bravo") != nil)
+    precondition(labelSpan(in: "1. Bravo", at: 3, name: "1") == nil)
+    precondition(labelSpan(in: "1. Bravo", at: 0, name: "1") == nil)
+    precondition(labelSpan(in: "Bravo  Bravo", at: 1, name: "Bravo") == nil)
+    precondition(labelSpan(in: "0. Alpha   1. Bravo", at: 2, name: "1. Bravo") == nil)
+    precondition(labelSpan(in: "1. Bravo!", at: 3, name: "1. Bravo") == nil)
+    precondition(labelSpan(in: " 2. İkinci seçenek  ", at: 8, name: "2. İkinci seçenek") != nil)
+    precondition(labelSpan(in: "› 1. Bravo   ", at: 6, name: "1. Bravo") != nil)
+    precondition(labelSpan(in: "Other 1. Bravo   ", at: 8, name: "1. Bravo") == nil)
+    let sample = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let entry = WindowEntry(id: 1, pid: 2, owner: "Test", title: "Window", bounds: CGRect(x: 0, y: 0, width: 4, height: 4), layer: 0, z: 0)
+    let frames = VisualFrames()
+    let first = VisualFrame(entry: entry, image: sample.makeImage()!, revision: 1)
+    let second = VisualFrame(entry: entry, image: sample.makeImage()!, revision: 1)
+    frames.remember(first)
+    frames.remember(second)
+    precondition(frames.consume(first.token) == nil)
+    precondition(frames.consume(second.token)?.token == second.token)
+    precondition(frames.consume(second.token) == nil)
+    let visualRequest = pointRequest.merging(["token": UUID().uuidString, "label": "1. Bravo",
+        "expiresAt": (Date().timeIntervalSince1970 * 1000).rounded() + 1000] as Json) { _, next in next }
+    for invalid in [["token": ""], ["label": "mixed\nrows"], ["expiresAt": true],
+                    ["label": "   "], ["label": "Text\u{202e}"], ["revision": -1]] as [Json] {
+        do {
+            _ = try dispatchNow("press_visual_point", visualRequest.merging(invalid) { _, next in next })
+            preconditionFailure("invalid visual click")
         } catch let e as HelperError {
             precondition(e.code == "bad_request")
         } catch { preconditionFailure("unexpected error") }

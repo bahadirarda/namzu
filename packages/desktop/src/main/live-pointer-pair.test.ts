@@ -30,9 +30,9 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('live pointer location hint', () => {
-	it('returns only the normalized location and its verified capture times', () => {
+	it('keeps the exact pixels and measured size beside the normalized location', () => {
 		expect(livePointerPair(pair, size, capturedAt - 1)).toEqual({
-			at: { x: 787, y: 797 },
+			at: { x: 787, y: 797, pixel: { x: 2140, y: 610, ...size } },
 			capturedAt,
 			captureNtp,
 		})
@@ -47,14 +47,14 @@ describe('live pointer location hint', () => {
 				{ width: 768, height: 2720 },
 				0,
 			)?.at,
-		).toEqual({ x: 0, y: 999 })
+		).toEqual({ x: 0, y: 999, pixel: { x: 0, y: 2719, width: 768, height: 2720 } })
 		expect(
 			livePointerPair(
 				positioned({ absolute: 816 }, { absolute: 229 }),
 				{ width: 1632, height: 458 },
 				0,
 			)?.at,
-		).toEqual({ x: 500, y: 500 })
+		).toEqual({ x: 500, y: 500, pixel: { x: 816, y: 229, width: 1632, height: 458 } })
 	})
 
 	it('requires an isolated, ordered move and a single explicit left click', () => {
@@ -89,6 +89,7 @@ describe('live pointer location hint', () => {
 		expect(livePointerPair([move, { ...click, command_id: 'C:1._-' }], size, 0)?.at).toEqual({
 			x: 787,
 			y: 797,
+			pixel: { x: 2140, y: 610, ...size },
 		})
 	})
 

@@ -127,7 +127,12 @@ function namedPointer(text: string, hint: PointerHint) {
 		return
 	if (!hint.pair) return
 	const { x, y } = hint.pair.at
-	return parseLiveIntent(JSON.stringify({ kind: 'select', text: value.text, at: `${x},${y}` }))
+	const intent = parseLiveIntent(
+		JSON.stringify({ kind: 'select', text: value.text, at: `${x},${y}` }),
+	)
+	// Keep the label validator, but do not round-trip measured pixels through its 0–999 grid.
+	if (intent?.kind === 'task' && intent.at?.x === x && intent.at.y === y)
+		return { ...intent, at: hint.pair.at }
 }
 
 interface CommandBatch {

@@ -5,6 +5,7 @@ import type {
 } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ControlDisplay } from './control-display.js'
+import { ScreenVoiceEvents } from './screen-voice-events.js'
 
 const mac = vi.hoisted(() => ({
 	getSources: vi.fn(),
@@ -65,6 +66,60 @@ function setup() {
 }
 
 describe('Subscription display selection', () => {
+	it('keeps the original video axes from an authorized live pair through the named selection', async () => {
+		vi.stubGlobal('process', { ...process, platform: 'darwin' })
+		vi.useFakeTimers()
+		const { control, request } = setup()
+		const size = { width: 1408, height: 914 }
+		mac.getDisplayMatching.mockReturnValue({ ...geometry, bounds: { x: 0, y: 0, ...size } })
+		mac.getPrimaryDisplay.mockReturnValue({ scaleFactor: 2 })
+		expect(control.prepare()).toBe(true)
+		await request()
+		const measured = control.pictureSize(size)
+		if (!measured) throw new Error('missing measured display')
+		const result = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: 'test',
+			result,
+			failed: vi.fn(),
+			interrupted: vi.fn(),
+		})
+		events.receive({ type: 'session.created', session: { id: 'test' } })
+		const input_video_capture_ntp_ms = Date.now() + 2_208_988_800_000 - 100
+		const ready = (command_id: string, command: object) => ({
+			command_id,
+			op: 'ready',
+			input_video_capture_ntp_ms,
+			command,
+		})
+		events.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 1,
+				updates: [
+					ready('move', { type: 'computer.move', x: { absolute: 799 }, y: { absolute: 810 } }),
+					ready('click', { type: 'computer.click', button: 'left' }),
+					{
+						op: 'begin',
+						command_id: 'label',
+						command_type: 'computer.text',
+						input_video_capture_ntp_ms,
+					},
+					ready('label', { type: 'computer.text', text: '{"kind":"target","text":"Vento"}' }),
+				],
+			},
+			{ size: measured, turn: 1 },
+		)
+		expect(result).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ task: 'Click "Vento".' }),
+			'click',
+		)
+		const point = control.controlPoint(result.mock.calls[0][0].at)
+		expect(point).toEqual({ x: 1598, y: 1620 })
+		expect(point && control.pointerPoint(point)).toEqual({ x: 799, y: 810 })
+		// An ordinary label selection still uses the documented normalized coordinates.
+		expect(control.controlPoint({ x: 567, y: 886 })).toEqual({ x: 1596.672, y: 1619.608 })
+	})
 	it('only accepts measured dimensions proportional to the same selected display', async () => {
 		const { control, request } = setup()
 		const picture = { width: 1920, height: 1080 }
@@ -84,6 +139,28 @@ describe('Subscription display selection', () => {
 		mac.getDisplayMatching.mockReturnValue({ ...geometry, id: 45 })
 		expect(control.pictureSize(picture)).toBeUndefined()
 	})
+	it('maps a reduced frame using each measured axis before applying the primary scale', async () => {
+		vi.stubGlobal('process', { ...process, platform: 'darwin' })
+		const { control, request } = setup()
+		const left = {
+			...geometry,
+			scaleFactor: 1,
+			bounds: { x: -2560, y: -100, width: 2560, height: 1664 },
+		}
+		mac.getDisplayMatching.mockReturnValue(left)
+		mac.getPrimaryDisplay.mockReturnValue({ scaleFactor: 2 })
+		expect(control.prepare()).toBe(true)
+		await request()
+		const at = { x: 567, y: 886, pixel: { x: 799, y: 810, width: 1408, height: 914 } }
+		const point = control.controlPoint(at)
+		expect(point?.x).toBeCloseTo(-2214.545455, 5)
+		expect(point?.y).toBeCloseTo(2749.321663, 5)
+		const preview = point && control.pointerPoint(point)
+		expect(preview?.x).toBeCloseTo(-1107.272727, 5)
+		expect(preview?.y).toBeCloseTo(1374.660832, 5)
+		mac.getDisplayMatching.mockReturnValue({ ...left, bounds: { ...left.bounds, height: 1432 } })
+		expect(control.controlPoint(at)).toBeUndefined()
+	})
 	it('maps a live center from a mixed-scale display with a negative origin using primary backing pixels', async () => {
 		vi.stubGlobal('process', { ...process, platform: 'darwin' })
 		const { control, request } = setup()
@@ -98,11 +175,19 @@ describe('Subscription display selection', () => {
 		expect(control.prepare()).toBe(true)
 		await request()
 		expect(control.controlPoint({ x: 500, y: 500 })).toEqual({ x: -1920, y: 0 })
+		expect(control.pointerPoint({ x: -1920, y: 0 })).toEqual({ x: -960, y: 0 })
+		expect(control.pointerPoint({ x: 0, y: 0 })).toBeUndefined()
+		const at = { x: 999, y: 999, pixel: { x: 1919, y: 1079, width: 1920, height: 1080 } }
+		expect(control.controlPoint(at)).toEqual({ x: -2, y: 1078 })
+		expect(control.pointerPoint({ x: -2, y: 1078 })).toEqual({ x: -1, y: 539 })
+		expect(control.controlPoint({ ...at, x: 998 })).toBeUndefined()
+		expect(control.controlPoint({ ...at, pixel: { ...at.pixel, x: 1920 } })).toBeUndefined()
 		expect(control.controlPoint({ x: 0, y: 0 })).toEqual({ x: -3840, y: -1080 })
 		for (const x of [-1, 0.5, 1000, Number.NaN, Number.POSITIVE_INFINITY])
 			expect(control.controlPoint({ x, y: 500 })).toBeUndefined()
 		mac.getDisplayMatching.mockReturnValue({ ...left, id: 77 })
 		expect(control.controlPoint({ x: 500, y: 500 })).toBeUndefined()
+		expect(control.pointerPoint({ x: -1920, y: 0 })).toBeUndefined()
 	})
 	it('uses the clicked display id exactly once, without thumbnails, windows or system audio', async () => {
 		const { control, request } = setup()

@@ -71,6 +71,7 @@ interface CaptureFrame {
 	readonly height: number
 	readonly desktopScale: number
 	readonly pointPressRevision?: number
+	readonly pointPressToken?: string
 }
 
 /** Global screen points sent to macOS. Window clicks need not move the person's cursor. */
@@ -95,10 +96,25 @@ export function reportPointer(
 	}
 }
 
+export interface LiveVisualTarget {
+	readonly windowId: string
+	readonly pid: number
+	/** Dimensions of the SDK tool image, which may be smaller than the captured PNG. */
+	readonly imageWidth: number
+	readonly imageHeight: number
+	/** Global backing pixels, in the same coordinate system as window bounds. */
+	readonly x: number
+	readonly y: number
+	readonly label: string
+	readonly expiresAt: number
+	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown') => void
+}
+
 export interface MacAxSurfaceOptions {
 	readonly host: MacA11yHost
 	/** Panel window pointer actions must verify the visible point's process before delivery. */
 	readonly verifyPointerOwner?: boolean
+	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
 	readonly onPointer?: (point: MacPointer) => void
 	/** Captured pixels per point of the main display; the adapter binds its own after construction. */
 	readonly scale: () => Promise<number>
@@ -368,6 +384,7 @@ export class MacAxSurface {
 			window,
 			desktopScale,
 			pointPressRevision: shot.pointPressRevision,
+			pointPressToken: shot.pointPressToken,
 			width: size.width,
 			height: size.height,
 		})
@@ -408,6 +425,7 @@ export class MacAxSurface {
 		frame: CaptureFrame,
 		x: number,
 		y: number,
+		visual?: LiveVisualTarget,
 	): Promise<WindowInputResult> {
 		const target = frame.window
 		const refuse = (detail: string): WindowInputResult => ({
@@ -428,6 +446,112 @@ export class MacAxSurface {
 		const px = b.x + (x * b.width) / frame.width
 		const py = b.y + (y * b.height) / frame.height
 		const revision = frame.pointPressRevision
+		if (visual) {
+			// Replay both center-based projections: backing -> tool image -> PNG.
+			// A downscaled tool pixel can cover two adjacent backing pixels.
+			const matchesAxis = (
+				position: number,
+				origin: number,
+				size: number,
+				image: number,
+				png: number,
+				pixel: number,
+			) => {
+				if (
+					![position, origin, size].every(Number.isFinite) ||
+					size <= 0 ||
+					!Number.isSafeInteger(image) ||
+					image < 1 ||
+					image > 16384 ||
+					!Number.isSafeInteger(png) ||
+					png < 1 ||
+					!Number.isSafeInteger(pixel) ||
+					pixel < 0 ||
+					pixel >= png
+				)
+					return false
+				const offset = position - origin
+				if (offset < 0 || offset >= size) return false
+				const projected = Math.min(image - 1, Math.floor(((offset + 0.5) * image) / size))
+				const mapped = Math.min(size - 1, Math.floor(((projected + 0.5) * size) / image))
+				const expected = Math.min(png - 1, Math.floor(((projected + 0.5) * png) / image))
+				return pixel === expected && Math.abs(offset - mapped) <= 1
+			}
+			const scale = frame.desktopScale
+			const now = Date.now()
+			if (
+				revision === undefined ||
+				!Number.isSafeInteger(revision) ||
+				revision < 0 ||
+				!frame.pointPressToken ||
+				!Number.isFinite(scale) ||
+				scale <= 0 ||
+				this.frames.get(target.id) !== frame ||
+				visual.windowId !== target.id ||
+				visual.pid !== target.pid ||
+				!Number.isFinite(visual.x) ||
+				!Number.isFinite(visual.y) ||
+				!matchesAxis(visual.x, b.x, b.width, visual.imageWidth, frame.width, x) ||
+				!matchesAxis(visual.y, b.y, b.height, visual.imageHeight, frame.height, y) ||
+				!Number.isSafeInteger(visual.expiresAt) ||
+				visual.expiresAt <= now ||
+				visual.expiresAt > now + 5000 ||
+				typeof visual.label !== 'string' ||
+				!visual.label.trim() ||
+				visual.label.length > 160 ||
+				/[\p{C}\p{Zl}\p{Zp}]/u.test(visual.label)
+			)
+				return refuse(changed)
+			const point = { x: visual.x / scale, y: visual.y / scale }
+			signal?.throwIfAborted()
+			this.frames.delete(target.id)
+			reportPointer(this.options.onPointer, 'move', point)
+			let observation: 'changed' | 'unchanged' | 'unknown'
+			try {
+				observation = await this.host.pressVisualPoint(
+					{
+						windowId: target.id,
+						pid: target.pid,
+						app: target.app,
+						title: target.title,
+						bounds: b,
+						scale,
+						revision,
+						token: frame.pointPressToken,
+						...point,
+						label: visual.label,
+						expiresAt: visual.expiresAt,
+					},
+					signal,
+				)
+			} catch (error) {
+				if (signal?.aborted) throw error
+				if (
+					error instanceof A11yError &&
+					[
+						'unknown_command',
+						'bad_request',
+						'pointer_target_unverified',
+						'window_gone',
+						'accessibility_denied',
+					].includes(error.code)
+				)
+					return refuse(error.message)
+				return {
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+					detail: 'Pointer delivery is uncertain. Check the result before any further action.',
+				}
+			}
+			signal?.throwIfAborted()
+			try {
+				visual.onPosted?.(observation)
+			} catch {
+				/* Observation reporting cannot change delivery. */
+			}
+			reportPointer(this.options.onPointer, 'control', point)
+			return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
+		}
 		if (revision !== undefined) {
 			const scale = frame.desktopScale
 			if (!Number.isFinite(scale) || scale <= 0 || this.frames.get(target.id) !== frame)
@@ -608,6 +732,25 @@ export class MacAxSurface {
 		switch (action.type) {
 			case 'mouse_click': {
 				if (this.options.verifyPointerOwner) {
+					let visual: LiveVisualTarget | undefined
+					try {
+						visual = this.options.liveVisualTarget?.()
+					} catch {
+						return {
+							delivery: 'not_delivered',
+							retrySafety: 'safe',
+							detail: 'The visual target could not be verified.',
+						}
+					}
+					if (
+						visual &&
+						(action.button === 'right' || action.button === 'middle' || (action.count ?? 1) !== 1)
+					)
+						return {
+							delivery: 'not_delivered',
+							retrySafety: 'safe',
+							detail: 'The visual target requires one left click.',
+						}
 					if (action.button === 'middle' || ![1, 2, 3].includes(action.count ?? 1))
 						return {
 							delivery: 'not_delivered',
@@ -627,7 +770,7 @@ export class MacAxSurface {
 								retrySafety: 'safe',
 								detail: 'The focused window changed. Check the target before continuing.',
 							}
-						return this.virtualPress(frame, action.at.x, action.at.y)
+						return this.virtualPress(frame, action.at.x, action.at.y, visual)
 					}
 				}
 				const at = await this.pointOf(frame, action.at.x, action.at.y)

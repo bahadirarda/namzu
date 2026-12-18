@@ -109,7 +109,10 @@ function driver(text = request, options?: Parameters<typeof createPanelActions>[
 			...over,
 		}
 	}
-	return { evidence, next, windows, tree }
+	const frame = (view: Omit<NonNullable<PanelEvidence['frame']>, 'callId'>, callId = id) => {
+		evidence.frame = { ...view, callId }
+	}
+	return { evidence, next, windows, tree, frame }
 }
 
 describe('foreground label clicks', () => {
@@ -808,6 +811,164 @@ describe('live bar targets', () => {
 				expect(await f.next()).toBe(outcome)
 			},
 		)
+
+		describe('the opt-in visual press', () => {
+			const owner = { ...windowAt(), app: 'Terminal' }
+			const screenshot = { type: 'screenshot', window_id: owner.id }
+			const view = { id: 's1', width: 250, height: 250, window: owner }
+			const click = {
+				type: 'mouse_click',
+				button: 'left',
+				screenshot_id: view.id,
+				at: { x: 50, y: 45 },
+			}
+			const unverified = 'I couldn’t verify the effect of the click.'
+			const absent = 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
+
+			async function prepare(initial = owner) {
+				const f = driver(request, { ...at(), visualPointPress: true })
+				expect(await f.next()).toEqual(list)
+				f.windows([initial])
+				expect(await f.next()).toEqual(read())
+				f.tree({ ...tree(0, [{ ...item(), role: 'AXStaticText', actions: [] }]), app: owner.app })
+				return f
+			}
+
+			async function arm(signal?: AbortSignal) {
+				const f = await prepare()
+				expect(await f.next()).toEqual(screenshot)
+				expect(f.evidence.visualTarget).toBeUndefined()
+				f.frame(view)
+				expect(await f.next()).toEqual(list)
+				expect(f.evidence.visualTarget).toBeUndefined()
+				f.windows([owner])
+				expect(await f.next({ signal })).toEqual(click)
+				return f
+			}
+
+			it.each(['accepted', 'tool error', 'rejected', 'missing receipt'] as const)(
+				'never reports a verified effect or retries after %s',
+				async (mode) => {
+					const f = await arm()
+					expect(f.evidence.visualTarget).toMatchObject({
+						windowId: owner.id,
+						pid: owner.pid,
+						imageWidth: view.width,
+						imageHeight: view.height,
+						...pointAt(),
+						label,
+					})
+					const outcome = await f.next({
+						failed: mode === 'tool error',
+						rejected: mode === 'rejected',
+						missingReceipt: mode === 'missing receipt',
+					})
+					expect(outcome).toBe(mode === 'rejected' ? 'The action stopped.' : unverified)
+					expect(f.evidence.visualTarget).toBeUndefined()
+					expect(f.evidence.panelEffect).toBeUndefined()
+					expect(f.evidence.panelToggleOff).toBeUndefined()
+					expect(await f.next()).toBe(outcome)
+				},
+			)
+
+			it.each(['changed', 'unchanged', 'unknown'] as const)(
+				'reports only the first local post observation and no verified effect (%s)',
+				async (observation) => {
+					const f = await arm()
+					const post = f.evidence.visualTarget?.onPosted
+					if (!post) throw new Error('Missing visual press callback')
+					post(observation)
+					post('changed')
+					const outcome = await f.next({ failed: observation === 'unknown' })
+					expect(outcome).toBe(
+						observation === 'changed'
+							? 'Click sent. The target area changed.'
+							: 'Click sent. I couldn’t verify the result.',
+					)
+					expect(f.evidence.visualTarget).toBeUndefined()
+					expect(f.evidence.panelEffect).toBeUndefined()
+					expect(f.evidence.panelToggleOff).toBeUndefined()
+					post('changed')
+					expect(await f.next()).toBe(outcome)
+				},
+			)
+
+			it.each([{ wrongId: true }, { duplicateReceipt: true }, { rejected: true }])(
+				'does not attach a local observation to an invalid tool reply (%j)',
+				async (reply) => {
+					const f = await arm()
+					f.evidence.visualTarget?.onPosted?.('changed')
+					const outcome = await f.next(reply)
+					expect(outcome).toBe('rejected' in reply ? 'The action stopped.' : unverified)
+					expect(f.evidence.panelEffect).toBeUndefined()
+					expect(await f.next()).toBe(outcome)
+				},
+			)
+
+			it.each([
+				'other call',
+				'changed owner',
+				'changed title',
+				'changed bounds',
+				'lost focus',
+				'coarse image',
+			] as const)('rejects an unusable screenshot (%s)', async (mode) => {
+				const f = await prepare()
+				expect(await f.next()).toEqual(screenshot)
+				f.frame(
+					{
+						...view,
+						width: mode === 'coarse image' ? 80 : view.width,
+						window: {
+							...owner,
+							pid: mode === 'changed owner' ? 900 : owner.pid,
+							title: mode === 'changed title' ? 'Other draft' : owner.title,
+							bounds: mode === 'changed bounds' ? { ...owner.bounds, x: 0 } : owner.bounds,
+							focused: mode !== 'lost focus',
+						},
+					},
+					mode === 'other call' ? 'wrong' : undefined,
+				)
+				expect(await f.next()).toBe(absent)
+				expect(f.evidence.visualTarget).toBeUndefined()
+			})
+
+			it.each(['covered', 'changed window', 'expired', 'no tools'] as const)(
+				'rechecks the target after the screenshot (%s)',
+				async (mode) => {
+					const f = await prepare()
+					expect(await f.next()).toEqual(screenshot)
+					f.frame(view)
+					expect(await f.next()).toEqual(list)
+					if (mode === 'expired') vi.setSystemTime(expiresAt)
+					f.windows(
+						mode === 'covered'
+							? [{ ...owner, id: '900', focused: false }, owner]
+							: [{ ...owner, pid: mode === 'changed window' ? 900 : owner.pid }],
+					)
+					const outcome = await f.next({ noTools: mode === 'no tools' })
+					if (mode === 'no tools') expect(outcome).toBe('Computer use is unavailable.')
+					else expect(outcome).toBe(absent)
+					expect(f.evidence.visualTarget).toBeUndefined()
+				},
+			)
+
+			it('does not capture a background owner and retires an armed target on abort', async () => {
+				const background = await prepare({ ...owner, focused: false })
+				expect(await background.next()).toBe(absent)
+				const controller = new AbortController()
+				const f = await arm(controller.signal)
+				const post = f.evidence.visualTarget?.onPosted
+				if (!post) throw new Error('Missing visual press callback')
+				post('changed')
+				controller.abort()
+				post('changed')
+				expect(f.evidence.visualTarget).toBeUndefined()
+				await expect(f.next({ signal: controller.signal })).rejects.toThrow()
+				expect(await f.next()).toBe('The action stopped.')
+				expect(f.evidence.panelEffect).toBeUndefined()
+			})
+		})
 
 		it('reads only the window under the point among twelve windows, then verifies one press', async () => {
 			const f = driver(request, at(10))

@@ -24,7 +24,13 @@ import type { MacA11yHandle } from '../a11y/macos.js'
 import type { ForegroundLadder } from '../foreground/ladder.js'
 import { holdForPerson } from '../foreground/quiet.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
-import { MacAxSurface, type MacPointer, type PickFileResult, reportPointer } from './darwin-ax.js'
+import {
+	type LiveVisualTarget,
+	MacAxSurface,
+	type MacPointer,
+	type PickFileResult,
+	reportPointer,
+} from './darwin-ax.js'
 import { ActionCapabilityError, type Adapter, AdapterUnavailableError } from './types.js'
 
 // ---------------------------------------------------------------------------
@@ -199,6 +205,7 @@ async function probe(): Promise<ProbeResult> {
 
 export interface DarwinAdapterOptions {
 	readonly verifyPointerOwner?: boolean
+	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
 	readonly onPointer?: (point: MacPointer) => void
 	/** The accessibility helper; absent, windows, the tree and scroll are not offered. */
 	readonly ax?: MacA11yHandle
@@ -322,7 +329,9 @@ export class DarwinAdapter implements Adapter {
 				const adapterScale = options.scale
 				surface = new MacAxSurface({
 					host: options.ax.host,
-					...(options.verifyPointerOwner ? { verifyPointerOwner: true } : {}),
+					...(options.verifyPointerOwner
+						? { verifyPointerOwner: true, liveVisualTarget: options.liveVisualTarget }
+						: {}),
 					onPointer: options.onPointer,
 					scale: adapterScale ?? (async () => (await readMainDisplay()).scaleFactor),
 					keyEvent: keyEventOf,

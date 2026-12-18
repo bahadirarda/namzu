@@ -4,10 +4,22 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ActionInput, LLMProvider } from '@namzu/sdk'
 
 type Box = { x: number; y: number; width: number; height: number }
+type VisualObservation = 'changed' | 'unchanged' | 'unknown'
 /** One turn only. The local tool supplies these observations after its own checks. */
 export interface PanelEvidence {
 	visual?: boolean
 	frame?: { callId: string; id: string; width: number; height: number; window: WindowEvidence }
+	visualTarget?: {
+		readonly windowId: string
+		readonly pid: number
+		readonly imageWidth: number
+		readonly imageHeight: number
+		readonly x: number
+		readonly y: number
+		readonly label: string
+		readonly expiresAt: number
+		readonly onPosted?: (observation: VisualObservation) => void
+	}
 	settledResult?: string
 	/** Present only for a verified live AX press from this turn. */
 	panelEffect?: 'selected' | 'opened'
@@ -49,7 +61,7 @@ type Rows = NonNullable<PanelEvidence['tree']>['rows']
 type Calculation = { left: string; right: string; operator: string; result: number }
 type Request =
 	| { app: string; tr: boolean; calculation?: Calculation; button?: string }
-	| { label: string; tr: boolean; scope?: string }
+	| { label: string; tr: boolean; scope?: string; literalLabel?: string }
 
 const normal = (text: string) =>
 	text
@@ -206,10 +218,15 @@ function quotedClick(
 	const label = liveControlLabel(scoped?.[1] ?? text, positioned)
 	if (scoped) {
 		if (!label || scoped[2].trim() !== scoped[2]) return
-		return { label: label.toLowerCase(), tr: false, scope: normal(scoped[2]) }
+		return {
+			label: label.toLowerCase(),
+			tr: false,
+			scope: normal(scoped[2]),
+			literalLabel: label,
+		}
 	}
 	// Match the host's substring filter, which lowercases without stripping marks.
-	return label ? { label: label.toLowerCase(), tr: false } : undefined
+	return label ? { label: label.toLowerCase(), tr: false, literalLabel: label } : undefined
 }
 
 /** A point can only narrow the explicitly named live control. */
@@ -449,9 +466,18 @@ type LivePoint = Center & { readonly expiresAt: number; readonly following?: rea
 type PanelActionOptions = {
 	visiblePress?: boolean
 	liveTargets?: boolean
+	visualPointPress?: boolean
 	/** Global window-list coordinates, valid only until this epoch millisecond. */
 	livePoint?: LivePoint
 }
+type PanelStep =
+	| ActionInput
+	| {
+			action: Extract<ActionInput, { type: 'mouse_click' }>
+			visualTarget: NonNullable<PanelEvidence['visualTarget']>
+	  }
+
+const visualClickUnverified = 'I couldn’t verify the effect of the click.'
 
 function freshPoint(point: LivePoint): boolean {
 	return (
@@ -479,6 +505,13 @@ function atPoint(box: Box | undefined, point: LivePoint): boolean {
 		point.y >= box.y &&
 		point.y < box.y + box.height
 	)
+}
+
+function imageAxis(offset: number, size: number, image: number): number | undefined {
+	if (!Number.isSafeInteger(image) || image < 1) return
+	const pixel = Math.min(image - 1, Math.floor(((offset + 0.5) * image) / size))
+	const mapped = Math.min(size - 1, Math.floor(((pixel + 0.5) * size) / image))
+	if (pixel >= 0 && Math.abs(offset - mapped) <= 1) return pixel
 }
 
 const panelApp = (app: string) => /^(?:namzu|electron)(?:\b|$)/iu.test(app.trim())
@@ -1044,17 +1077,75 @@ function* invokeVisible(
 	return 'unverified'
 }
 
+/** Keep the candidate in the verified owner and the image returned by the screenshot
+ * tool. The host verifies the label on that capture before sending input. */
+function* visualPress(
+	point: LivePoint,
+	label: string,
+	windows: readonly WindowEvidence[],
+	exclude: WindowEvidence | undefined,
+	scope?: string,
+): Generator<PanelStep, boolean, PanelEvidence> {
+	const target = visibleWindows(windows, exclude, true, point)?.[0]
+	if (
+		!target?.pid ||
+		!target.focused ||
+		(scope && normal(target.app) !== scope) ||
+		!isWindowInFront(windows, target) ||
+		!validPointBox(target.bounds)
+	)
+		return false
+	const { frame } = yield { type: 'screenshot', window_id: target.id }
+	if (
+		!frame ||
+		!/^s[1-9]\d*$/u.test(frame.id) ||
+		!frame.window.focused ||
+		frame.window.title !== target.title ||
+		!sameWindowIdentity(frame.window, target) ||
+		!freshPoint(point)
+	)
+		return false
+	const bounds = target.bounds
+	const x = imageAxis(point.x - bounds.x, bounds.width, frame.width)
+	const y = imageAxis(point.y - bounds.y, bounds.height, frame.height)
+	if (x === undefined || y === undefined) return false
+	const { windows: current } = yield { type: 'list_windows' }
+	const owner = current && visibleWindows(current, exclude, true, point)?.[0]
+	if (
+		!owner ||
+		!isWindowInFront(current, target) ||
+		owner.title !== target.title ||
+		!sameWindowIdentity(owner, target)
+	)
+		return false
+	yield {
+		action: { type: 'mouse_click', button: 'left', screenshot_id: frame.id, at: { x, y } },
+		visualTarget: {
+			windowId: target.id,
+			pid: target.pid,
+			imageWidth: frame.width,
+			imageHeight: frame.height,
+			x: point.x,
+			y: point.y,
+			label,
+			expiresAt: point.expiresAt,
+		},
+	}
+	return true
+}
+
 /** The kernel still validates, authorizes and executes each call. */
 function* actions(
 	request: Request | undefined,
 	options: PanelActionOptions,
 	receipt: Pick<PanelEvidence, 'panelEffect' | 'panelToggleOff'>,
-): Generator<ActionInput, string, PanelEvidence> {
+): Generator<PanelStep, string, PanelEvidence> {
 	if (!request || (options.livePoint && !freshPoint(options.livePoint)))
 		return 'I couldn’t verify a visible control at that point.'
 	const { tr } = request
 	const foreground = 'label' in request
 	const scope = foreground ? request.scope : undefined
+	const literalLabel = foreground ? request.literalLabel : undefined
 	const math = foreground ? undefined : request.calculation
 	const button = foreground ? request.label : request.button
 	const failed = tr ? 'İşlemi doğrulayamadım.' : 'I couldn’t verify the action.'
@@ -1084,8 +1175,17 @@ function* actions(
 		}
 		if (result === 'selected') return tr ? 'Öğe seçildi.' : 'Control selected.'
 		if (result === 'opened') return tr ? 'İstenen görünüm açıldı.' : 'A matching view opened.'
-		if (result === 'no-control')
+		if (result === 'no-control') {
+			const point = options.livePoint
+			if (
+				options.visualPointPress &&
+				point &&
+				literalLabel &&
+				(yield* visualPress(point, literalLabel, candidates, exclude, scope))
+			)
+				return visualClickUnverified
 			return 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
+		}
 		return result === 'unverified' ? clickUnverified : unclear
 	}
 	if (visibleSearch && options.liveTargets) return yield* search(request.label, windows)
@@ -1299,6 +1399,7 @@ export function createPanelActions(
 	const request = point ? (live ? quotedClick(text, true) : undefined) : parse(text, live)
 	if (!request && !point) return
 	evidence.panelEffect = undefined
+	evidence.visualTarget = undefined
 	if ('panelToggleOff' in evidence) evidence.panelToggleOff = undefined
 	const steps =
 		live && point && (point.following !== undefined || text.includes('\n'))
@@ -1308,14 +1409,26 @@ export function createPanelActions(
 	let pending: string | undefined
 	let done: string | undefined
 	let coldRetry = 0
+	let visualSignal: AbortSignal | undefined
+	let pendingVisual = false
+	let visualObservation: VisualObservation | undefined
+	const clearVisualTarget = () => {
+		evidence.visualTarget = undefined
+		visualObservation = undefined
+		visualSignal?.removeEventListener('abort', clearVisualTarget)
+		visualSignal = undefined
+	}
 	return {
 		id: 'panel-actions',
 		name: 'Computer Use',
 		async *chatStream({ messages, signal, tools, toolChoice }) {
 			const observed: PanelEvidence = {
+				frame: pending && evidence.frame?.callId === pending ? evidence.frame : undefined,
 				windows: pending && evidence.windowsCallId === pending ? evidence.windows : undefined,
 				tree: pending && evidence.tree?.callId === pending ? evidence.tree : undefined,
 			}
+			const posted = evidence.visualTarget ? visualObservation : undefined
+			clearVisualTarget()
 			evidence.frame = undefined
 			evidence.windows = undefined
 			evidence.windowsCallId = undefined
@@ -1328,12 +1441,27 @@ export function createPanelActions(
 				const replies = messages.filter((m) => m.role === 'tool' && m.toolCallId === pending)
 				const reply = replies[0]
 				if (
+					pendingVisual &&
+					posted !== undefined &&
+					replies.length === 1 &&
+					reply?.role === 'tool' &&
+					typeof reply.isError === 'boolean' &&
+					reply.outcome === undefined
+				) {
+					done =
+						posted === 'changed'
+							? 'Click sent. The target area changed.'
+							: 'Click sent. I couldn’t verify the result.'
+				} else if (
 					replies.length !== 1 ||
 					reply?.role !== 'tool' ||
 					reply.isError !== false ||
 					reply.outcome !== undefined
 				)
-					done = stopped
+					done =
+						pendingVisual && !(reply?.role === 'tool' && reply.outcome !== undefined)
+							? visualClickUnverified
+							: stopped
 			}
 			const id = randomUUID()
 			// A local turn incurs no model tokens, including the steps that ask for tools.
@@ -1352,10 +1480,12 @@ export function createPanelActions(
 					(typeof toolChoice !== 'object' || toolChoice.function.name === 'computer_use') &&
 					(!tools || tools.some((tool) => tool.function.name === 'computer_use'))
 				) {
-					if (step.value === coldWindowCheck || step.value === postActionCheck) {
+					const visual = 'visualTarget' in step.value ? step.value.visualTarget : undefined
+					const action = 'visualTarget' in step.value ? step.value.action : step.value
+					if (action === coldWindowCheck || action === postActionCheck) {
 						try {
 							await delay(
-								step.value === postActionCheck ? 120 : coldActionDelays[coldRetry++],
+								action === postActionCheck ? 120 : coldActionDelays[coldRetry++],
 								undefined,
 								{ signal },
 							)
@@ -1367,14 +1497,36 @@ export function createPanelActions(
 					}
 					// A pre-press wait can outlive the observation. A post-action check, on
 					// the other hand, verifies an already dispatched action.
-					if (point && step.value === coldWindowCheck && !freshPoint(point)) done = stopped
+					if (
+						point &&
+						(action === coldWindowCheck || visual) &&
+						(!freshPoint(point) || signal?.aborted)
+					)
+						done = stopped
 					else {
-						if (step.value.type === 'ui_act') coldRetry = 0
+						if (action.type === 'ui_act') coldRetry = 0
+						pendingVisual = !!visual
+						if (visual) {
+							const target: NonNullable<PanelEvidence['visualTarget']> = {
+								...visual,
+								onPosted: (observation) => {
+									if (
+										evidence.visualTarget === target &&
+										!signal?.aborted &&
+										visualObservation === undefined
+									)
+										visualObservation = observation
+								},
+							}
+							evidence.visualTarget = target
+							visualSignal = signal
+							signal?.addEventListener('abort', clearVisualTarget, { once: true })
+						}
 						const call = {
 							index: 0,
 							id,
 							type: 'function' as const,
-							function: { name: 'computer_use', arguments: JSON.stringify(step.value) },
+							function: { name: 'computer_use', arguments: JSON.stringify(action) },
 						}
 						pending = id
 						yield { id, delta: { toolCalls: [call] }, finishReason: 'tool_calls', usage }

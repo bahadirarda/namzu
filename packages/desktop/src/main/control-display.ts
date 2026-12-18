@@ -6,12 +6,23 @@ import {
 	screen,
 	systemPreferences,
 } from 'electron'
+import { normalizedPixel } from './live-pointer-pair.js'
 import type { DisplayPoint } from './live-screen-point.js'
 
 function canRecordScreen() {
 	const status = systemPreferences.getMediaAccessStatus('screen')
 	// macOS can request access when the first user-initiated capture starts.
 	return status === 'granted' || status === 'not-determined'
+}
+
+/** The codec can round a dimension to even pixels. Never stretch a crop. */
+function fitsDisplay(width: number, height: number, bounds: { width: number; height: number }) {
+	return (
+		bounds.width > 0 &&
+		bounds.height > 0 &&
+		Math.abs(width * bounds.height - height * bounds.width) <=
+			2 * Math.max(bounds.width, bounds.height)
+	)
 }
 
 interface Selection {
@@ -63,21 +74,11 @@ export class ControlDisplay {
 		)
 			return
 		const display = screen.getDisplayMatching(this.window.getBounds())
-		if (display.id !== this.id) return
-		const bounds = display.bounds
-		// The codec may round a dimension to even pixels. Never stretch a crop.
-		if (
-			!(bounds.width > 0 && bounds.height > 0) ||
-			Math.abs(width * bounds.height - height * bounds.width) >
-				2 * Math.max(bounds.width, bounds.height)
-		)
-			return
+		if (display.id !== this.id || !fitsDisplay(width, height, display.bounds)) return
 		return { width, height }
 	}
 
-	/** The Mac helper reports all windows in primary-display backing pixels.
-	 * Translate the chosen display's global point origin before scaling. */
-	controlPoint(at: DisplayPoint): DisplayPoint | undefined {
+	private mapping() {
 		if (process.platform !== 'darwin' || !this.selected || this.window.isDestroyed()) return
 		const display = screen.getDisplayMatching(this.window.getBounds())
 		if (display.id !== this.id) return
@@ -87,14 +88,44 @@ export class ControlDisplay {
 			![x, y, width, height, scale].every(Number.isFinite) ||
 			width <= 0 ||
 			height <= 0 ||
-			scale <= 0 ||
-			![at.x, at.y].every((n) => Number.isInteger(n) && n >= 0 && n < 1000)
+			scale <= 0
 		)
 			return
+		return { x, y, width, height, scale }
+	}
+
+	/** The Mac helper reports all windows in primary-display backing pixels.
+	 * Translate the chosen display's global point origin before scaling. */
+	controlPoint(at: DisplayPoint): DisplayPoint | undefined {
+		const map = this.mapping()
+		if (!map || ![at.x, at.y].every((n) => Number.isInteger(n) && n >= 0 && n < 1000)) return
+		const { x, y, width, height, scale } = map
+		const pixel = at.pixel
+		if (pixel) {
+			if (
+				normalizedPixel(pixel.x, pixel.width) !== at.x ||
+				normalizedPixel(pixel.y, pixel.height) !== at.y ||
+				!fitsDisplay(pixel.width, pixel.height, map)
+			)
+				return
+			return {
+				x: (x + (width * pixel.x) / pixel.width) * scale,
+				y: (y + (height * pixel.y) / pixel.height) * scale,
+			}
+		}
 		return {
 			x: (x + (width * at.x) / 1000) * scale,
 			y: (y + (height * at.y) / 1000) * scale,
 		}
+	}
+
+	/** Electron draws the overlay in global screen points, even on mixed-DPI displays. */
+	pointerPoint(point: DisplayPoint): DisplayPoint | undefined {
+		const map = this.mapping()
+		if (!map) return
+		const x = point.x / map.scale
+		const y = point.y / map.scale
+		if (x >= map.x && x < map.x + map.width && y >= map.y && y < map.y + map.height) return { x, y }
 	}
 
 	/** Continuity of the shared display, independent of whether the bar has focus. */

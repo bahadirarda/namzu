@@ -379,6 +379,7 @@ describe('screen and microphone on a private panel', () => {
 				clear: vi.fn(),
 				taskContext: vi.fn(() => '42:current'),
 				pictureSize: vi.fn((size: unknown) => size),
+				pointerPoint: vi.fn(({ x, y }: { x: number; y: number }) => ({ x: x / 2, y: y / 2 })),
 				controlPoint: vi.fn(
 					(_at: { x: number; y: number }): { x: number; y: number } | undefined => ({
 						x: 1500,
@@ -872,9 +873,13 @@ describe('screen and microphone on a private panel', () => {
 			const result = verified
 				? 'Selected Vento.'
 				: 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
-			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 1500, y: 800 })
+			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 750, y: 400 })
 			expect(show).toHaveBeenCalledBefore(send)
-			expect(display.controlPoint).toHaveBeenCalledWith({ x: 787, y: 678 })
+			expect(display.controlPoint).toHaveBeenCalledWith({
+				x: 787,
+				y: 678,
+				pixel: { x: 2140, y: 610, ...size },
+			})
 			expect(send).toHaveBeenCalledExactlyOnceWith(
 				'reserved',
 				'Click "Vento".',

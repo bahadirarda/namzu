@@ -802,8 +802,11 @@ export class ControlBar {
 				// The stream proposed a location. Show where we are looking while the
 				// host verifies the control. This is never a press or a receipt.
 				if (point?.clickId && !point.following && point.current()) {
-					this.voiceOperation(p, 'voicePointerAim')
-					this.pointer.show({ kind: 'move', x: point.x, y: point.y })
+					const preview = display.pointerPoint(point)
+					if (preview) {
+						this.voiceOperation(p, 'voicePointerAim')
+						this.pointer.show({ kind: 'move', x: preview.x, y: preview.y })
+					}
 				}
 				return taskSession.send(task, point)
 			},

@@ -26,7 +26,7 @@ import {
 	createWindowsA11yHost,
 } from './a11y/index.js'
 import { a11yDisabledByEnv } from './a11y/windows.js'
-import type { MacPointer } from './adapters/darwin-ax.js'
+import type { LiveVisualTarget, MacPointer } from './adapters/darwin-ax.js'
 import { raiseX11Window } from './adapters/linux-atspi/raise.js'
 import { AtspiSurface, atspiAvailable } from './adapters/linux-atspi/surface.js'
 import { type Adapter, AdapterUnavailableError } from './adapters/types.js'
@@ -113,8 +113,11 @@ export interface ComputerUseBackendNotice {
 export interface SubprocessComputerUseHostOptions {
 	/** macOS only. Keep the latest verified foreground window frame in memory during a turn. */
 	readonly continuousWindowCapture?: boolean
+	/** Skip background samples that would invalidate this explicit frame's one-use click token. */
+	readonly reserveWindowCapture?: () => boolean
 	/** macOS only. Check the visible process at each foreground window pointer target. */
 	readonly verifyForegroundPointer?: boolean
+	readonly liveVisualTarget?: () => LiveVisualTarget | undefined
 	/** macOS only. Stop the current turn when the person physically takes over. */
 	readonly onIntervention?: () => void
 	/**
@@ -833,7 +836,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			this._capabilities.displayServer !== 'darwin' ||
 			!this.activeTurn ||
 			!adapter.sampleFocusedWindow ||
-			!adapter.isFocusedWindow
+			!adapter.isFocusedWindow ||
+			this.options.reserveWindowCapture?.()
 		)
 			return
 		const focused = await adapter.isFocusedWindow(window).catch(() => false)
@@ -1393,7 +1397,9 @@ async function loadAdapter(
 			const { DarwinAdapter } = await import('./adapters/darwin.js')
 			return DarwinAdapter.create({
 				...(macHelper ? { ax: macHelper } : {}),
-				...(options.verifyForegroundPointer ? { verifyPointerOwner: true } : {}),
+				...(options.verifyForegroundPointer
+					? { verifyPointerOwner: true, liveVisualTarget: options.liveVisualTarget }
+					: {}),
 				...(ladder ? { foreground: ladder } : {}),
 				...(options.onPointer
 					? {

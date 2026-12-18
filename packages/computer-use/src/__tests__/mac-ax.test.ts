@@ -61,7 +61,7 @@ import {
 	macHelperSourceHash,
 } from '../a11y/index.js'
 import * as macHelper from '../a11y/macos-helper.js'
-import { MacAxSurface } from '../adapters/darwin-ax.js'
+import { type LiveVisualTarget, MacAxSurface } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
 import { readMacHelperPermissions } from '../index.js'
 import { inCallScope } from '../util/call-scope.js'
@@ -256,7 +256,11 @@ const WINDOWS = [
 	},
 ]
 
-function setup(handlers: Record<string, Handler>, verifyPointerOwner = false) {
+function setup(
+	handlers: Record<string, Handler>,
+	verifyPointerOwner = false,
+	liveVisualTarget?: () => LiveVisualTarget | undefined,
+) {
 	const helper = new ScriptedHelper({
 		windows: () => ({ windows: WINDOWS }),
 		focus: () => ({ focusedId: 501 }),
@@ -268,6 +272,7 @@ function setup(handlers: Record<string, Handler>, verifyPointerOwner = false) {
 	const surface = new MacAxSurface({
 		host,
 		verifyPointerOwner,
+		liveVisualTarget,
 		onPointer,
 		scale: async () => 2,
 		keyEvent: keyEventOf,
@@ -1135,12 +1140,14 @@ describe('input to a captured window', () => {
 		handlers: Record<string, Handler> = {},
 		verifyPointerOwner = false,
 		pointPress?: unknown,
+		liveVisualTarget?: () => LiveVisualTarget | undefined,
+		imageWidth = 1200,
 	) {
 		const dir = mkdtempSync(join(tmpdir(), 'mac-cap-'))
 		onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
 		const png = Buffer.alloc(33)
 		png.writeUInt32BE(0x89504e47, 0)
-		png.writeUInt32BE(1200, 16)
+		png.writeUInt32BE(imageWidth, 16)
 		png.writeUInt32BE(800, 20)
 		const file = join(dir, 'w.png')
 		const ctx = setup(
@@ -1156,6 +1163,7 @@ describe('input to a captured window', () => {
 				...handlers,
 			},
 			verifyPointerOwner,
+			liveVisualTarget,
 		)
 		ctx.host.useCaptureDir(dir)
 		const shot = await ctx.surface.captureWindow('501')
@@ -1439,6 +1447,238 @@ describe('input to a captured window', () => {
 
 	const left = { type: 'mouse_click', at: { x: 203, y: 105 }, button: 'left' } as const
 	const supported = { version: 1, revision: 0 }
+
+	it('dispatches a verified live visual target once at the original point', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(1000)
+		const token = '12345678-1234-1234-1234-123456789abc'
+		const onPosted = vi.fn()
+		const visual = {
+			imageWidth: 1200,
+			imageHeight: 800,
+			onPosted,
+			windowId: '501',
+			pid: 7,
+			x: 303.25,
+			y: 205.25,
+			label: '1. İlk seçenek',
+			expiresAt: 4000,
+		}
+		const { surface, helper, shot } = await captured(
+			{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
+			true,
+			{ version: 1, revision: 4, token },
+			() => visual,
+		)
+		expect(await surface.executeWindow(shot.captureId, left)).toEqual({
+			delivery: 'delivered_unverified',
+			retrySafety: 'unsafe',
+		})
+		expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toEqual([
+			expect.objectContaining({
+				hwnd: 501,
+				x: 151.625,
+				y: 102.625,
+				token,
+				revision: 4,
+				label: visual.label,
+				expiresAt: 4000,
+			}),
+		])
+		expect(onPosted).toHaveBeenCalledExactlyOnceWith('changed')
+		expect(helper.asked.some((r) => r.cmd === 'press_at_point' || r.cmd === 'click')).toBe(false)
+		await expect(surface.executeWindow(shot.captureId, left)).rejects.toThrow(/out of date/)
+		vi.restoreAllMocks()
+	})
+	it.each([
+		[302, 600, true],
+		[303, 600, true],
+		[304, 600, false],
+		[302, 1200, false],
+		[303, 0, false],
+	])('checks the exact SDK projection of x=%i at width %i', async (x, imageWidth, accepted) => {
+		const { surface, helper, shot } = await captured(
+			{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
+			true,
+			{ version: 1, revision: 4, token: '12345678-1234-1234-1234-123456789abc' },
+			() => ({
+				windowId: '501',
+				pid: 7,
+				imageWidth,
+				imageHeight: 400,
+				x,
+				y: 204,
+				label: 'Target',
+				expiresAt: Date.now() + 3000,
+			}),
+		)
+		const result = await surface.executeWindow(shot.captureId, left)
+		expect(result?.delivery).toBe(accepted ? 'delivered_unverified' : 'not_delivered')
+		const sent = helper.asked.filter((request) => request.cmd === 'press_visual_point')
+		expect(sent).toHaveLength(accepted ? 1 : 0)
+		if (accepted) expect(sent[0]).toMatchObject({ x: x / 2, y: 102 })
+	})
+	it('matches the producer’s center-based fractional projection', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(1000)
+		const onPosted = vi.fn()
+		const visual = {
+			imageWidth: 800,
+			imageHeight: 800,
+			windowId: '501',
+			pid: 7,
+			x: 303.25,
+			y: 205.25,
+			label: 'Target',
+			expiresAt: 4000,
+			onPosted,
+		}
+		const { surface, shot } = await captured(
+			{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
+			true,
+			{ version: 1, revision: 4, token: '12345678-1234-1234-1234-123456789abc' },
+			() => visual,
+			800,
+		)
+		expect(
+			await surface.executeWindow(shot.captureId, { ...left, at: { x: 135, y: 105 } }),
+		).toMatchObject({ delivery: 'delivered_unverified' })
+		expect(onPosted).toHaveBeenCalledExactlyOnceWith('changed')
+		vi.restoreAllMocks()
+	})
+	it.each(['unchanged', 'unknown'] as const)(
+		'reports %s without claiming a verified effect',
+		async (observation) => {
+			vi.spyOn(Date, 'now').mockReturnValue(1000)
+			const onPosted = vi.fn(() => {
+				throw new Error('observer')
+			})
+			const visual = {
+				imageWidth: 1200,
+				imageHeight: 800,
+				windowId: '501',
+				pid: 7,
+				x: 303,
+				y: 205,
+				label: 'Target',
+				expiresAt: 4000,
+				onPosted,
+			}
+			const { surface, shot } = await captured(
+				{ press_visual_point: () => ({ done: true, hwnd: 501, observation }) },
+				true,
+				{ version: 1, revision: 4, token: '12345678-1234-1234-1234-123456789abc' },
+				() => visual,
+			)
+			expect(await surface.executeWindow(shot.captureId, left)).toEqual({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+			})
+			expect(onPosted).toHaveBeenCalledExactlyOnceWith(observation)
+			vi.restoreAllMocks()
+		},
+	)
+	it.each(['bad window', 'bad observation', 'aborted'])(
+		'does not notify a nonverified or %s dispatch',
+		async (reason) => {
+			vi.spyOn(Date, 'now').mockReturnValue(1000)
+			const abort = new AbortController()
+			const onPosted = vi.fn()
+			const visual = {
+				imageWidth: 1200,
+				imageHeight: 800,
+				windowId: '501',
+				pid: 7,
+				x: 303,
+				y: 205,
+				label: 'Target',
+				expiresAt: 4000,
+				onPosted,
+			}
+			const { surface, shot } = await captured(
+				{
+					press_visual_point: () => {
+						if (reason === 'aborted') abort.abort()
+						return {
+							done: true,
+							hwnd: reason === 'bad window' ? 502 : 501,
+							observation: reason === 'bad observation' ? 'wrong' : 'changed',
+						}
+					},
+				},
+				true,
+				{ version: 1, revision: 4, token: '12345678-1234-1234-1234-123456789abc' },
+				() => visual,
+			)
+			if (reason === 'aborted')
+				await expect(
+					inCallScope(abort.signal, () => surface.executeWindow(shot.captureId, left)),
+				).rejects.toThrow()
+			else
+				expect(await surface.executeWindow(shot.captureId, left)).toMatchObject({
+					delivery: 'delivered_unverified',
+					retrySafety: 'unsafe',
+				})
+			expect(onPosted).not.toHaveBeenCalled()
+			vi.restoreAllMocks()
+		},
+	)
+	it.each([
+		'no revision',
+		'no token',
+		'window',
+		'pid',
+		'point',
+		'expired',
+		'too far',
+		'label',
+		'right',
+		'double',
+		'unsupported',
+	])('refuses a visual press on %s without another route', async (reason) => {
+		vi.spyOn(Date, 'now').mockReturnValue(1000)
+		const visual = {
+			imageWidth: 1200,
+			imageHeight: 800,
+			windowId: reason === 'window' ? '502' : '501',
+			pid: reason === 'pid' ? 8 : 7,
+			x: reason === 'point' ? 310 : 303,
+			y: 205,
+			label: reason === 'label' ? '' : 'Target',
+			expiresAt: reason === 'expired' ? 1000 : reason === 'too far' ? 6001 : 4000,
+		}
+		const pointPress =
+			reason === 'no revision'
+				? undefined
+				: {
+						version: 1,
+						revision: 4,
+						...(reason === 'no token' ? {} : { token: '12345678-1234-1234-1234-123456789abc' }),
+					}
+		const { surface, helper, shot } = await captured(
+			{ press_visual_point: () => ({ ok: false, code: 'unknown_command' }) },
+			true,
+			pointPress,
+			() => visual,
+		)
+		const action =
+			reason === 'right'
+				? { ...left, button: 'right' as const }
+				: reason === 'double'
+					? { ...left, count: 2 as const }
+					: left
+		expect(await surface.executeWindow(shot.captureId, action)).toMatchObject({
+			delivery: 'not_delivered',
+			retrySafety: 'safe',
+		})
+		expect(
+			helper.asked.some((r) =>
+				['press_at_point', 'click', 'click_foreground_window', 'snapshot'].includes(String(r.cmd)),
+			),
+		).toBe(false)
+		expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(
+			reason === 'unsupported' ? 1 : 0,
+		)
+		vi.restoreAllMocks()
+	})
 	const otherRoutes = [
 		'snapshot',
 		'act',

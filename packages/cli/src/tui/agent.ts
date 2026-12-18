@@ -5034,8 +5034,12 @@ export async function createAgentSession(
 			const candidate = new SubprocessComputerUseHost({
 				...(panel
 					? {
+							// The direct panel path binds its click to the explicit capture.
+							// A speculative sample would replace the helper's one-use token.
 							continuousWindowCapture: true,
+							reserveWindowCapture: () => panelEvidence !== undefined,
 							verifyForegroundPointer: true,
+							liveVisualTarget: () => panelEvidence?.visualTarget,
 							onIntervention: () =>
 								panelInterrupt?.abort(
 									new DOMException('User took control of the computer', 'AbortError'),
@@ -9467,7 +9471,9 @@ export async function createAgentSession(
 								const direct = createPanelActions(lastPromptText(messages), observed, {
 									visiblePress: process.platform === 'darwin',
 									liveTargets: process.platform === 'darwin',
-									...(point ? { livePoint: point } : {}),
+									...(point
+										? { livePoint: point, visualPointPress: process.platform === 'darwin' }
+										: {}),
 								})
 								if (resolvePoint && !direct) throw new Error('Invalid live screen selection.')
 								panelEvidence = direct ? observed : undefined
@@ -10256,6 +10262,7 @@ export async function createAgentSession(
 							}
 						}
 					} finally {
+						if (panelEvidence) panelEvidence.visualTarget = undefined
 						panelEvidence = undefined
 						panelInterrupt = undefined
 						if (turnLaunch) {

@@ -135,6 +135,7 @@ export interface MacCapture {
 	readonly modifiers?: readonly CaptureModifier[]
 	/** Present only on a live frame from a helper supporting a single native AX hit and press. */
 	readonly pointPressRevision?: number
+	readonly pointPressToken?: string
 }
 
 /** Keep helper observations tied to their image. Never infer a timestamp or
@@ -143,9 +144,13 @@ function captureMetadata({
 	capturedAtMs,
 	modifiers,
 	pointPress,
-}: Record<string, unknown>): Pick<MacCapture, 'capturedAtMs' | 'modifiers' | 'pointPressRevision'> {
+}: Record<string, unknown>): Pick<
+	MacCapture,
+	'capturedAtMs' | 'modifiers' | 'pointPressRevision' | 'pointPressToken'
+> {
 	// A malformed capability is not a legacy helper. Do not downgrade to a different input path.
 	let pointPressRevision: number | undefined
+	let pointPressToken: string | undefined
 	if (pointPress !== undefined) {
 		const meta = pointPress as Record<string, unknown> | null
 		if (
@@ -156,8 +161,17 @@ function captureMetadata({
 		)
 			throw new A11yError('bad_reply', 'Invalid point press capture metadata.')
 		pointPressRevision = meta.revision
+		if (meta.token !== undefined) {
+			if (
+				typeof meta.token !== 'string' ||
+				!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(meta.token)
+			)
+				throw new A11yError('bad_reply', 'Invalid point press capture metadata.')
+			pointPressToken = meta.token
+		}
 	}
 	return {
+		...(pointPressToken !== undefined ? { pointPressToken } : {}),
 		...(pointPressRevision !== undefined ? { pointPressRevision } : {}),
 		...(typeof capturedAtMs === 'number' &&
 		capturedAtMs >= 0 &&
@@ -478,6 +492,42 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (reply.done !== true || reply.hwnd !== cgWindowId(windowId))
 			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
+	}
+
+	/** Dispatch one verified virtual visual press. The reply is not proof of its effect. */
+	async pressVisualPoint(
+		request: {
+			readonly windowId: string
+			readonly pid: number
+			readonly app: string
+			readonly title: string
+			readonly bounds: A11yRect
+			readonly scale: number
+			readonly x: number
+			readonly y: number
+			readonly revision: number
+			readonly token: string
+			readonly label: string
+			readonly expiresAt: number
+		},
+		signal?: AbortSignal,
+	): Promise<'changed' | 'unchanged' | 'unknown'> {
+		const { windowId, ...target } = request
+		const reply = await this.request(
+			'press_visual_point',
+			{ hwnd: cgWindowId(windowId), version: 1, ...target },
+			5_000,
+			signal,
+		)
+		if (
+			reply.done !== true ||
+			reply.hwnd !== cgWindowId(windowId) ||
+			(reply.observation !== 'changed' &&
+				reply.observation !== 'unchanged' &&
+				reply.observation !== 'unknown')
+		)
+			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
+		return reply.observation
 	}
 
 	async locateApplicationIcon(path: string, signal?: AbortSignal): Promise<ApplicationIcon> {

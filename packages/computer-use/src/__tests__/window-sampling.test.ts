@@ -85,6 +85,26 @@ describe('macOS latest-frame sampling', () => {
 		expect(sample).toHaveBeenCalledTimes(2)
 	})
 
+	it('reserves an explicit click frame without disabling later background samples', async () => {
+		let reserved = false
+		const { host, sample, capture } = makeHost(true, { reserveWindowCapture: () => reserved })
+		host.beginTurn('one')
+		await host.captureWindow('7')
+		reserved = true
+		await host.captureWindow('7')
+		await vi.advanceTimersByTimeAsync(1500)
+		expect(sample).not.toHaveBeenCalled()
+		await expect(host.freshWindowFrame('7', Date.now())).resolves.toMatchObject({
+			captureId: 'raw',
+		})
+		expect(capture).toHaveBeenCalledTimes(3)
+		reserved = false
+		await host.captureWindow('7')
+		await vi.advanceTimersByTimeAsync(750)
+		expect(sample).toHaveBeenCalledTimes(1)
+		await host.endTurn()
+	})
+
 	it('drops a cached frame and stops when the sampled window loses focus', async () => {
 		const { host, sample, publish, unfocus } = makeHost()
 		host.beginTurn('one')
