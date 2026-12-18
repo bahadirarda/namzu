@@ -19,6 +19,16 @@ export interface ScreenInput {
 	readonly text: string
 }
 
+export type ScreenVoiceHealthStage =
+	| 'listening'
+	| 'firstBuffer'
+	| 'input'
+	| 'low'
+	| 'outbound'
+	| 'stalled'
+	| 'unanswered'
+	| 'meterUnavailable'
+
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {
 	screenAccess?(): Promise<{ appName: string; granted: boolean }>
@@ -37,6 +47,7 @@ export interface ControlBarVoiceApi {
 		microphoneTurn?: number,
 		size?: { width: number; height: number },
 	): void
+	screenVoiceHealth?(stage: ScreenVoiceHealthStage): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void
 	onScreenClickResult?(listener: (result: ScreenClickResult) => void): () => void
 	screenQuestionStart?(offer: string, question: string): Promise<string>

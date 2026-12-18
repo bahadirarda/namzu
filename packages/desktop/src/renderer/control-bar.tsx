@@ -116,6 +116,7 @@ const activityStatus: Record<ScreenVoiceActivity, string> = {
 	audio: 'Listening',
 	waiting: 'Listening',
 	sent: 'Listening',
+	low: 'No reply yet',
 	stalled: 'Voice connection stalled. Restart listening.',
 	unanswered: 'No reply yet',
 }
@@ -213,6 +214,7 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 		feedbackBlocked: busy || sending || hasDraft,
 		feedbackResult: state?.voiceNote?.id ?? state?.replyId ?? state?.result ?? state?.error,
 		onActivity: setActivity,
+		onLevel: (height) => bar.current?.style.setProperty('--mic-level', String(height)),
 		onRepeat: () => {
 			if (available && !draft && !inFlight.current && !document.hidden) askToRepeat()
 		},
@@ -390,7 +392,9 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 						? voice.sharingScreen && activity
 							? activityStatus[activity]
 							: 'Listening'
-						: voiceStatus[voice.phase]
+						: voice.phase === 'starting' && voice.sharingScreen
+							? 'Starting voice…'
+							: voiceStatus[voice.phase]
 	// Keep the same native editor focused while the label occupies its space.
 	// Typing a correction replaces the label without intercepting keys or IME.
 	const showStatus = !!status && (!draft || !canType)

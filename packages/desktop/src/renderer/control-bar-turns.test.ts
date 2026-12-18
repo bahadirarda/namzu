@@ -77,6 +77,51 @@ it('shows sustained input once, waits for quiet, and briefly reports a missing r
 	expect(vi.getTimerCount()).toBe(0)
 })
 
+it('drives local wave heights with measured input, without granting a turn or inventing activity', () => {
+	vi.useFakeTimers()
+	const draw = vi.fn()
+	const show = vi.fn()
+	const meter = new ScreenVoiceFeedback(() => true, show, undefined, draw)
+	for (const at of [0, 32, 64]) meter.sample(0.005, at)
+	expect(draw).not.toHaveBeenCalled()
+	meter.sample(0.005, 96)
+	meter.sample(0.02, 128)
+	meter.sample(0.5, 160)
+	meter.sample(0, 192)
+	expect(draw.mock.calls).toEqual([[0.25], [0.5], [1], [0]])
+	expect(show).toHaveBeenCalledExactlyOnceWith('audio')
+	meter.reset()
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('distinguishes low input only after a sustained weak signal goes unanswered', () => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	const meter = new ScreenVoiceFeedback(() => true, show)
+	const speak = (rms: number) => {
+		for (let i = 0; i < 8; i++) {
+			vi.advanceTimersByTime(32)
+			meter.sample(rms, performance.now())
+		}
+	}
+	speak(0.003)
+	expect(show).not.toHaveBeenCalled()
+	speak(0.005)
+	expect(show).toHaveBeenCalledExactlyOnceWith('audio')
+	vi.advanceTimersByTime(6499)
+	expect(show).toHaveBeenLastCalledWith('waiting')
+	vi.advanceTimersByTime(1)
+	expect(show).toHaveBeenLastCalledWith('low')
+	speak(0.02)
+	vi.advanceTimersByTime(6500)
+	expect(show).toHaveBeenLastCalledWith('unanswered')
+	speak(0.005)
+	meter.reset()
+	vi.advanceTimersByTime(6500)
+	expect(show).toHaveBeenLastCalledWith(undefined)
+	expect(vi.getTimerCount()).toBe(0)
+})
+
 it('replaces an outstanding wait on new speech and suppresses the tail of a settled turn', () => {
 	vi.useFakeTimers()
 	const show = vi.fn()
@@ -164,7 +209,7 @@ it('ignores delayed sender stats after settling or starting another utterance', 
 	expect(vi.getTimerCount()).toBe(0)
 })
 
-function fakeMeter(feedback?: ScreenVoiceFeedback) {
+function fakeMeter(feedback?: ScreenVoiceFeedback, firstBuffer?: () => void) {
 	let loaded!: () => void
 	const ready = new Promise<void>((resolve) => {
 		loaded = resolve
@@ -194,10 +239,27 @@ function fakeMeter(feedback?: ScreenVoiceFeedback) {
 		return node
 	})
 	const lifetime = new AbortController()
-	const attach = prepareMicrophoneObserver(lifetime.signal, feedback)
+	const attach = prepareMicrophoneObserver(lifetime.signal, feedback, undefined, firstBuffer)
 	const connect = () => attach?.(mic as unknown as MediaStreamTrack)
 	return { context, lifetime, mic, connect, source, node, port, ready }
 }
+
+it('reports the first live buffer once without treating silence as speech or forwarding samples', async () => {
+	const first = vi.fn()
+	const { context, lifetime, mic, connect, port, ready } = fakeMeter(undefined, first)
+	await ready
+	const recent = connect()
+	context.currentTime = 2
+	port.onmessage?.({ data: [0, 0.2] })
+	mic.muted = true
+	port.onmessage?.({ data: [0, 1.81] })
+	expect(first).not.toHaveBeenCalled()
+	mic.muted = false
+	for (const seconds of [1.9, 1.93, 1.96]) port.onmessage?.({ data: [0, seconds] })
+	expect(first.mock.calls).toEqual([[]])
+	expect(recent?.()).toBeUndefined()
+	lifetime.abort()
+})
 
 it('clears feedback on stream interruption or abort and ignores delayed meter data', async () => {
 	vi.useFakeTimers()

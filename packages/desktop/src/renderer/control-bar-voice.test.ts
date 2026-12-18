@@ -59,6 +59,7 @@ function setup(continuous = false) {
 			(_listener: (result: { eventId: string; answered: boolean }) => void) => vi.fn(),
 		),
 		screenVoiceEvent: vi.fn(),
+		screenVoiceHealth: vi.fn(),
 		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
 		onScreenClickResult: vi.fn((_listener: (result: ScreenClickResult) => void) => vi.fn()),
 		onPlanProgress: vi.fn((_listener: (final?: boolean | 'handled') => void) => vi.fn()),
@@ -706,6 +707,7 @@ describe('automatic display sharing', () => {
 			})
 			vi.advanceTimersByTime(8500)
 			expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting'], ['unanswered']])
+			expect(api.screenVoiceHealth.mock.calls).toEqual([['listening'], ['input'], ['unanswered']])
 			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(fullAccess ? [label, 7] : [label])
 			expect(readTurn).toHaveBeenCalledTimes(fullAccess ? 2 : 0)
 			callbacks.fullAccess = !fullAccess

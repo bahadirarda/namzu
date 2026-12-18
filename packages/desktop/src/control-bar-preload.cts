@@ -3,6 +3,7 @@ import type {
 	ScreenClickResult,
 	ScreenInput,
 	ScreenInspection,
+	ScreenVoiceHealthStage,
 } from './shared/control-bar-voice.js'
 import type { ControlBarApi } from './shared/control-bar.js'
 import type { MacHelperStatus } from './shared/protocol.js'
@@ -85,6 +86,8 @@ const panel: ControlBarApi = {
 						data,
 						...(size ? [turn, size] : turn === undefined ? [] : [turn]),
 					),
+				screenVoiceHealth: (stage: ScreenVoiceHealthStage) =>
+					ipcRenderer.send('control-bar:screen-voice-health', stage),
 				position: {
 					hitRegions: (regions) => ipcRenderer.send('control-bar:hit-regions', regions),
 					dragStart: () => ipcRenderer.send('control-bar:drag-start'),

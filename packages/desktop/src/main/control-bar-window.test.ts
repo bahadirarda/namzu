@@ -60,6 +60,41 @@ it('binds icon paint to a running visible task and the display that stayed share
 	await expect(bar.previewApplicationIcon('active', point)).resolves.toBe(false)
 })
 
+it('accepts one allowlisted voice health stage only from a visible authorized shared session', () => {
+	vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
+	const voiceHealth = vi.fn()
+	const bar = new ControlBar({
+		page: 'file:///app/index.html',
+		continuous: () => true,
+		computerAllowed: () => true,
+		voiceHealth,
+	} as unknown as ConstructorParameters<typeof ControlBar>[0])
+	const frame = { url: 'file:///app/control-bar.html' }
+	const sender = { mainFrame: frame }
+	const panel = {
+		window: { webContents: sender, isDestroyed: () => false, isVisible: () => true },
+		visible: true,
+		projectId: 'project',
+		shared: { signaled: true },
+	}
+	Object.assign(bar, { panel })
+	const report = listeners.get('control-bar:screen-voice-health')
+	if (!report) throw new Error('Health listener not registered')
+	const event = { sender, senderFrame: frame }
+	report(event, 'listening')
+	report(event, 'listening')
+	report(event, 'firstBuffer')
+	report(event, 'transcript text')
+	expect(voiceHealth.mock.calls).toEqual([['voiceHealth.listening'], ['voiceHealth.firstBuffer']])
+	panel.visible = false
+	report(event, 'input')
+	expect(voiceHealth).toHaveBeenCalledTimes(2)
+	panel.visible = true
+	panel.shared.signaled = false
+	report(event, 'input')
+	expect(voiceHealth).toHaveBeenCalledTimes(2)
+})
+
 function planVoiceBar() {
 	const bar = new ControlBar({
 		page: 'file:///app/index.html',

@@ -1087,10 +1087,9 @@ describe('local picture dimensions for live pointer commands', () => {
 })
 
 describe('microphone readiness on a shared display', () => {
-	it.each(['audio', 'screen'])('does not watch a %s-only peer for mute', async (mode) => {
+	it('does not watch a screen-only peer for mute', async () => {
 		vi.useFakeTimers()
-		const { peer, track, options } =
-			mode === 'audio' ? setup() : setup(screenWith(screenTrack()), true)
+		const { peer, track, options } = setup(screenWith(screenTrack()), true)
 		await peer.start()
 		expect(track.onmute).toBeNull()
 		expect(track.onunmute).toBeNull()
@@ -1711,6 +1710,43 @@ describe('selected-screen sharing', () => {
 })
 
 describe('listening after a voice connection opens', () => {
+	it('stops if the microphone starts and remains muted without sharing a screen', async () => {
+		vi.useFakeTimers()
+		const { peer, track, channel, options } = setup()
+		track.muted = true
+		await peer.start()
+		await vi.advanceTimersByTimeAsync(2_999)
+		expect(options.failed).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(options.failed).toHaveBeenCalledExactlyOnceWith('microphone-muted')
+		expect(options.pictureGap).not.toHaveBeenCalled()
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(channel.close).toHaveBeenCalledOnce()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('keeps listening after a brief microphone mute and times out a later persistent mute', async () => {
+		vi.useFakeTimers()
+		const { peer, track, options } = setup()
+		await peer.start()
+		track.muted = true
+		track.onmute?.()
+		await vi.advanceTimersByTimeAsync(2_999)
+		track.muted = false
+		track.onunmute?.()
+		expect(vi.getTimerCount()).toBe(0)
+
+		track.muted = true
+		track.onmute?.()
+		await vi.advanceTimersByTimeAsync(2_999)
+		expect(options.failed).not.toHaveBeenCalled()
+		expect(track.stop).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(options.failed).toHaveBeenCalledExactlyOnceWith('microphone-muted')
+		expect(track.onmute).toBeNull()
+		expect(track.onunmute).toBeNull()
+	})
+
 	it('starts one watchdog for V3 input transcript events and ignores late events after a final', async () => {
 		vi.useFakeTimers()
 		const { peer, channel, options } = setup()

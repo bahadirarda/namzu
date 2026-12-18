@@ -2917,6 +2917,10 @@ function register(): void {
 		continuous: () => settingsStore.get().screenTaskContinuousVoice,
 		fullAccess: () => settingsStore.get().screenTaskFullAccess,
 		screenIssue: (operation) => diagnostics.record('screen_voice_rejected', { operation }),
+		voiceHealth: (operation) => {
+			if (!app.isPackaged && process.env.NAMZU_VOICE_CHECK === '1')
+				diagnostics.record('screen_voice_check', { operation })
+		},
 		notch: () => process.platform === 'darwin' && settingsStore.get().screenTaskNotch,
 		accepted: () => settingsStore.get().voiceInputAccepted,
 		computerAllowed: (projectId) => projectAccess.computerAllowed(projectId),

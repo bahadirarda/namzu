@@ -192,7 +192,7 @@ export class PlanVoicePeer {
 		try {
 			const videoTrack = await Promise.race([this.connect(), interrupted])
 			if (this.closed) throw new DOMException('Voice input stopped.', 'AbortError')
-			const mic = videoTrack && this.capture?.getAudioTracks()[0]
+			const mic = this.capture?.getAudioTracks()[0]
 			if (videoTrack) this.requireScreenReady(videoTrack, mic)
 			this.ready = true
 			if (videoTrack) {
@@ -201,9 +201,9 @@ export class PlanVoicePeer {
 					this.detail?.interrupt()
 				}
 				this.detail?.start()
-				if (mic) this.watchScreenMicrophone(mic)
-				if (this.picture) this.schedulePictureCheck(this.picture)
 			}
+			if (mic) this.watchMicrophone(mic, videoTrack !== undefined)
+			if (videoTrack && this.picture) this.schedulePictureCheck(this.picture)
 		} catch (error) {
 			this.close()
 			throw error
@@ -213,23 +213,25 @@ export class PlanVoicePeer {
 		}
 	}
 
-	/** Device switches can briefly mute a live track. A persistent capture outage
-	 * must end sharing even if the screen has no reliable pointer dimensions. */
-	private watchScreenMicrophone(mic: MediaStreamTrack) {
+	/** Device switches can briefly mute a live track. Stop listening if capture does not resume. */
+	private watchMicrophone(mic: MediaStreamTrack, withScreen: boolean) {
 		let deadline: ReturnType<typeof setTimeout> | undefined
 		const clear = () => {
 			clearTimeout(deadline)
 			deadline = undefined
 		}
-		mic.onmute = () => {
-			if (this.closed) return
-			this.suspendPicture()
+		const startDeadline = () => {
 			if (this.closed || !mic.muted) return
 			deadline ??= setTimeout(() => {
 				deadline = undefined
 				if (!this.closed && mic.muted)
 					this.stop(new Error('The microphone remained muted.'), 'microphone-muted')
 			}, MICROPHONE_MUTE_GRACE_MS)
+		}
+		mic.onmute = () => {
+			if (this.closed) return
+			if (withScreen) this.suspendPicture()
+			startDeadline()
 		}
 		mic.onunmute = () => {
 			if (!mic.muted) clear()
@@ -238,6 +240,7 @@ export class PlanVoicePeer {
 			clear()
 			mic.onmute = mic.onunmute = null
 		}
+		if (!withScreen) startDeadline()
 	}
 
 	private takeScreenTrack(): MediaStreamTrack | undefined {

@@ -12,7 +12,11 @@ import {
 	systemPreferences,
 } from 'electron'
 import type { ComputerPointer } from '../shared/computer-protocol.js'
-import { BAR_VOICE_MESSAGES, type ScreenClickResult } from '../shared/control-bar-voice.js'
+import {
+	BAR_VOICE_MESSAGES,
+	type ScreenClickResult,
+	type ScreenVoiceHealthStage,
+} from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.js'
@@ -93,8 +97,14 @@ interface ControlOptions {
 	continuous(): boolean
 	fullAccess?(): boolean
 	screenIssue?(code: string): void
+	voiceHealth?(operation: VoiceDiagnosticOperation): void
 	notch(): boolean
 }
+
+type VoiceDiagnosticOperation =
+	| `voiceHealth.${ScreenVoiceHealthStage}`
+	| 'voiceAnswer'
+	| 'voiceTask'
 
 /** Electron 44 on macOS reports getDisplayMedia as a media request with
  * an explicitly empty device list. Camera requests contain video. */
@@ -181,6 +191,8 @@ interface Panel {
 	/** Keep only the host result already presented after its floating note closes. */
 	reply?: { result: string; dismiss?: () => void }
 	dictation: DictationGate
+	voiceHealthStages?: Set<ScreenVoiceHealthStage>
+	voiceDiagnosticOperations?: Set<'voiceAnswer' | 'voiceTask'>
 }
 
 /** No web pages or normal chat windows share the panel's IPC or microphone permission. */
@@ -380,6 +392,32 @@ export class ControlBar {
 					: undefined
 			p.shared.receive(raw, turn, picture)
 		})
+		on('screen-voice-health', (p, stage) => {
+			const allowed = new Set<ScreenVoiceHealthStage>([
+				'listening',
+				'firstBuffer',
+				'input',
+				'low',
+				'outbound',
+				'stalled',
+				'unanswered',
+				'meterUnavailable',
+			])
+			if (
+				typeof stage !== 'string' ||
+				!allowed.has(stage as ScreenVoiceHealthStage) ||
+				!p.shared?.signaled ||
+				!p.visible ||
+				!p.window.isVisible() ||
+				!this.canShare(p)
+			)
+				return
+			const observed = p.voiceHealthStages ?? new Set<ScreenVoiceHealthStage>()
+			p.voiceHealthStages = observed
+			if (observed.has(stage as ScreenVoiceHealthStage)) return
+			observed.add(stage as ScreenVoiceHealthStage)
+			this.options.voiceHealth?.(`voiceHealth.${stage as ScreenVoiceHealthStage}`)
+		})
 		call('plan-voice-start', (p, sdp, confirmed, language) =>
 			this.connectPlan(
 				p,
@@ -455,6 +493,8 @@ export class ControlBar {
 		const plan = p.plan
 		p.plan = undefined
 		const hadReply = !!plan?.replies.view || !!p.shared?.view
+		p.voiceHealthStages = undefined
+		p.voiceDiagnosticOperations = undefined
 		p.live?.close()
 		p.live = undefined
 		p.shared?.close()
@@ -463,6 +503,14 @@ export class ControlBar {
 		plan?.replies.close()
 		plan?.server.close()
 		if (hadReply) this.showState(p, p.session.state)
+	}
+
+	private voiceOperation(p: Panel, operation: 'voiceAnswer' | 'voiceTask') {
+		const observed = p.voiceDiagnosticOperations ?? new Set<'voiceAnswer' | 'voiceTask'>()
+		p.voiceDiagnosticOperations = observed
+		if (observed.has(operation)) return
+		observed.add(operation)
+		this.options.voiceHealth?.(operation)
 	}
 
 	/** A completed spoken stop cancels only the current task. Keep the chosen
@@ -683,7 +731,10 @@ export class ControlBar {
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
 			targetIssue: () => (p.sharedTaskTarget?.current() ? undefined : changedScreenTarget),
 			refresh: () => this.showState(p, p.session.state),
-			completed: (text) => p.session.answers.add(text),
+			completed: (text) => {
+				p.session.answers.add(text)
+				this.voiceOperation(p, 'voiceAnswer')
+			},
 			locate: (at, expiresAt) => {
 				const peer = screenId
 				const point = display.controlPoint(at)
@@ -710,7 +761,9 @@ export class ControlBar {
 			dispatch: (task, point) => {
 				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
 					return false
-				return live.submit(task, false, point)
+				const accepted = live.submit(task, false, point)
+				if (accepted) this.voiceOperation(p, 'voiceTask')
+				return accepted
 			},
 			working: () => live.working,
 			steer: (task, replace, point) => live.submit(task, replace, point),
@@ -729,6 +782,8 @@ export class ControlBar {
 			},
 		})
 		p.shared = shared
+		p.voiceHealthStages = new Set()
+		p.voiceDiagnosticOperations = new Set()
 		try {
 			const id = await p.session.preparedId()
 			if (!id || !visible() || p.shared !== shared) throw new Error()

@@ -26,6 +26,7 @@ interface VoiceCallbacks {
 	feedbackBlocked?: boolean
 	feedbackResult?: string
 	onActivity?(activity?: ScreenVoiceActivity): void
+	onLevel?(height: number): void
 	onTranscript(text: string, dictation?: number): void
 	onRepeat?(): void
 	onScreenShare?(active: boolean): void
@@ -339,12 +340,26 @@ export class ControlBarVoiceController {
 							run.listening &&
 							!run.asking &&
 							!this.callbacks.feedbackBlocked,
-						(activity) => this.callbacks.onActivity?.(activity),
+						(activity) => {
+							this.callbacks.onActivity?.(activity)
+							if (activity && activity !== 'waiting' && this.current === run)
+								this.api.screenVoiceHealth?.(
+									activity === 'audio' ? 'input' : activity === 'sent' ? 'outbound' : activity,
+								)
+						},
 						() => run.peer?.microphoneCounters(),
+						(height) => {
+							if (this.current === run) this.callbacks.onLevel?.(height)
+						},
 					)
 				}
+				const noMeter = () => {
+					if (this.current === run) this.api.screenVoiceHealth?.('meterUnavailable')
+				}
 				const observe = run.screenEvents
-					? prepareMicrophoneObserver(run.screenEvents.signal, run.feedback)
+					? prepareMicrophoneObserver(run.screenEvents.signal, run.feedback, noMeter, () => {
+							if (this.current === run) this.api.screenVoiceHealth?.('firstBuffer')
+						})
 					: undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
@@ -354,6 +369,7 @@ export class ControlBarVoiceController {
 					microphone: (track) => {
 						if (this.current !== run) return
 						const recent = observe?.(track)
+						if (run.shareScreen && !recent) noMeter()
 						if (allowTurns && this.callbacks.fullAccess) microphoneTurn = recent
 					},
 					signal: (offer) => {
@@ -427,6 +443,7 @@ export class ControlBarVoiceController {
 				if (this.current !== run) return
 				run.listening = true
 				this.callbacks.onPhase('listening')
+				if (run.shareScreen) this.api.screenVoiceHealth?.('listening')
 				return
 			}
 			run.hostStarted = true
@@ -498,6 +515,7 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 					return latest.current.feedbackBlocked
 				},
 				onActivity: (activity) => latest.current.onActivity?.(activity),
+				onLevel: (height) => latest.current.onLevel?.(height),
 				onPhase: setPhase,
 				onScreenShare: setSharingScreen,
 				onTranscript: (text, dictation) => latest.current.onTranscript(text, dictation),

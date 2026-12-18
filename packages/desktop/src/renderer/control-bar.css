@@ -494,21 +494,14 @@
 	.control-wave path {
 		transform-box: fill-box;
 		transform-origin: center;
-		animation: control-wave 420ms ease-in-out infinite alternate;
+		transform: scaleY(calc(0.28 + var(--mic-level, 0) * 0.72));
+		transition: transform 85ms ease-out;
 	}
 	.control-wave path:nth-child(even) {
-		animation-delay: -320ms;
+		transition-duration: 130ms;
 	}
 	.control-wave path:nth-child(3n) {
-		animation-delay: -150ms;
-	}
-}
-@keyframes control-wave {
-	from {
-		transform: scaleY(0.45);
-	}
-	to {
-		transform: scaleY(1);
+		transition-duration: 65ms;
 	}
 }
 .control-note.control-reply {

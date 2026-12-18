@@ -5,8 +5,10 @@ const QUIET_MS = 500
 const WAIT_FOR_REPLY_MS = 6_000
 const CHECK_TRANSPORT_MS = 1_000
 const NOTICE_MS = 3_500
+const INPUT_LEVEL = 0.004
+const CLEAR_LEVEL = 0.008
 
-export type ScreenVoiceActivity = 'audio' | 'waiting' | 'sent' | 'stalled' | 'unanswered'
+export type ScreenVoiceActivity = 'audio' | 'waiting' | 'sent' | 'stalled' | 'unanswered' | 'low'
 
 interface AudioCounters {
 	id: string
@@ -24,6 +26,8 @@ export class ScreenVoiceFeedback {
 	private last = Number.NEGATIVE_INFINITY
 	private quietAt = 0
 	private frames = 0
+	private clearFrames = 0
+	private height = 0
 	private suppressed = false
 	private baseline?: Promise<AudioCounters | undefined>
 	private check?: ReturnType<typeof setTimeout>
@@ -32,10 +36,23 @@ export class ScreenVoiceFeedback {
 		private readonly available: () => boolean,
 		private readonly show: (state?: ScreenVoiceActivity) => void,
 		private readonly counters?: () => Promise<AudioCounters | undefined> | undefined,
+		private readonly draw?: (height: number) => void,
 	) {}
 
+	// Local display only. Compress quiet speech into visible steps and let CSS
+	// smooth the bars. Never send samples or meter heights through IPC.
+	private meter(rms: number) {
+		if (!this.draw) return
+		const height = Math.round(Math.min(1, Math.sqrt(rms * 12)) * 16) / 16
+		if (height === this.height) return
+		this.height = height
+		this.draw(height)
+	}
+
 	sample(level: number, at: number) {
-		if (!Number.isFinite(at) || at <= this.last || !Number.isFinite(level) || level < 0.008) return
+		if (!Number.isFinite(at) || at <= this.last || !Number.isFinite(level) || level < 0) return
+		if (this.state === 'audio') this.meter(level)
+		if (level < INPUT_LEVEL) return
 		const gap = at - this.last
 		this.last = at
 		if (gap >= QUIET_MS) this.suppressed = false
@@ -43,11 +60,14 @@ export class ScreenVoiceFeedback {
 		if (this.suppressed) return
 		// Four nearby 32 ms readings filter out brief clicks and isolated noise.
 		if (gap > 100) this.frames = 0
+		if (this.state !== 'audio' && !this.frames) this.clearFrames = 0
+		if (level >= CLEAR_LEVEL) this.clearFrames++
 		this.quietAt = performance.now() + QUIET_MS
 		if (this.state === 'audio' || ++this.frames < 4) return
 		clearTimeout(this.timer)
 		clearTimeout(this.check)
 		this.baseline = this.counters?.()
+		this.meter(level)
 		this.set('audio')
 		this.timer = setTimeout(() => this.checkQuiet(), QUIET_MS)
 	}
@@ -69,7 +89,7 @@ export class ScreenVoiceFeedback {
 		this.timer = setTimeout(() => {
 			if (!this.available()) return this.reset()
 			this.baseline = undefined
-			if (this.state !== 'stalled') this.set('unanswered')
+			if (this.state !== 'stalled') this.set(this.clearFrames < 4 ? 'low' : 'unanswered')
 			this.timer = setTimeout(() => this.reset(), NOTICE_MS)
 		}, left)
 	}
@@ -100,6 +120,7 @@ export class ScreenVoiceFeedback {
 	}
 
 	reset() {
+		this.meter(0)
 		clearTimeout(this.timer)
 		clearTimeout(this.check)
 		this.baseline = undefined
@@ -132,7 +153,7 @@ export class MicrophoneTurns {
 
 	sample(rms: number, now: number) {
 		if (!Number.isFinite(now) || now <= this.since || now <= this.last) return
-		if (rms < 0.004 || !Number.isFinite(rms)) return
+		if (rms < INPUT_LEVEL || !Number.isFinite(rms)) return
 		if (now - this.last > 350) this.frames = 0
 		this.last = now
 		if (++this.frames === 3) this.serial++
@@ -148,7 +169,12 @@ export class MicrophoneTurns {
 
 /** Preload the level meter during negotiation, without opening a device.
  * Only the peer can connect the existing microphone after both senders attach. */
-export function prepareMicrophoneObserver(lifetime: AbortSignal, feedback?: ScreenVoiceFeedback) {
+export function prepareMicrophoneObserver(
+	lifetime: AbortSignal,
+	feedback?: ScreenVoiceFeedback,
+	unavailable?: () => void,
+	firstBuffer?: () => void,
+) {
 	if (lifetime.aborted || typeof AudioContext === 'undefined') return
 	let context: AudioContext | undefined
 	try {
@@ -159,6 +185,7 @@ export function prepareMicrophoneObserver(lifetime: AbortSignal, feedback?: Scre
 		let source: MediaStreamAudioSourceNode | undefined
 		let node: AudioWorkletNode | undefined
 		let closed = false
+		let observed = false
 		let interruptedAt = Number.NEGATIVE_INFINITY
 		const live = () =>
 			!closed &&
@@ -194,12 +221,23 @@ export function prepareMicrophoneObserver(lifetime: AbortSignal, feedback?: Scre
 					if (!live()) return
 					const at = seconds * 1000
 					turns.sample(level, at)
-					if (at > interruptedAt && clock.currentTime * 1000 - at < QUIET_MS)
+					if (at > interruptedAt && clock.currentTime * 1000 - at < QUIET_MS) {
+						// One local capture marker, including silence. Never a speech
+						// decision, transport receipt or authorization to act.
+						if (!observed && Number.isFinite(level)) {
+							observed = true
+							firstBuffer?.()
+						}
 						feedback?.sample(level, at)
+					}
 				}
 				source?.connect(node)
 			})
-			.catch(dispose)
+			.catch(() => {
+				if (closed) return
+				dispose()
+				unavailable?.()
+			})
 		return (mic: MediaStreamTrack) => {
 			if (closed || track) return
 			try {
