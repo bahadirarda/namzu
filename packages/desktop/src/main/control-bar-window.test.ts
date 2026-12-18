@@ -13,7 +13,10 @@ import * as replyWindow from './screen-reply-window.js'
 
 const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => Promise<unknown>>())
 const listeners = vi.hoisted(() => new Map<string, (...args: unknown[]) => void>())
+const openPanel = vi.hoisted(() => vi.fn())
 vi.mock('electron', () => ({
+	BrowserWindow: openPanel,
+	session: { fromPartition: () => ({}) },
 	ipcMain: { handle: handlers.set.bind(handlers), on: listeners.set.bind(listeners) },
 	screen: {
 		removeListener: vi.fn(),
@@ -28,6 +31,29 @@ afterEach(() => {
 	handlers.clear()
 	listeners.clear()
 	vi.unstubAllGlobals()
+})
+
+it('lets the renderer shape both sides of the Mac notch without native corner clipping', async () => {
+	vi.stubGlobal('process', { ...process, platform: 'darwin' })
+	const bar = new ControlBar({ page: 'file:///app/index.html' } as ConstructorParameters<
+		typeof ControlBar
+	>[0])
+	const created = new Error('Stop at window creation')
+	openPanel.mockImplementationOnce(function Panel() {
+		throw created
+	})
+	await expect(bar.toggle({} as Parameters<ControlBar['toggle']>[0], 'project')).rejects.toBe(
+		created,
+	)
+	expect(openPanel).toHaveBeenCalledWith(
+		expect.objectContaining({
+			type: 'panel',
+			frame: false,
+			transparent: true,
+			roundedCorners: false,
+			acceptFirstMouse: true,
+		}),
+	)
 })
 
 it('binds icon paint to a running visible task and the display that stayed shared', async () => {

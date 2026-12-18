@@ -1360,7 +1360,11 @@ export class ControlBar {
 		const win = new BrowserWindow({
 			// A nonactivating Mac panel can take keyboard focus for its text field
 			// without bringing the main Namzu window over the user's target.
-			...(process.platform === 'darwin' ? { type: 'panel' as const, acceptFirstMouse: true } : {}),
+			// The notch input reaches the left window edge. Let the renderer
+			// shape both sides so macOS won't round just the top-left corner.
+			...(process.platform === 'darwin'
+				? { type: 'panel' as const, acceptFirstMouse: true, roundedCorners: false }
+				: {}),
 			show: false,
 			frame: false,
 			transparent: true,

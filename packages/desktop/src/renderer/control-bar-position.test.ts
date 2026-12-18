@@ -10,10 +10,10 @@ it('places the two controls flush against a non-interactive black camera strip',
 		/\[data-notch="true"\]::before \{[^}]*grid-column: 2[^}]*background: #000[^}]*pointer-events: none/u,
 	)
 	expect(css).toMatch(
-		/\[data-notch="true"\] \.control-primary \{[^}]*grid-column: 1[^}]*justify-self: end/u,
+		/\[data-notch="true"\] \.control-primary \{[^}]*grid-column: 1[^}]*justify-self: end[^}]*border-radius: 0 0 0 var\(--radius-panel\)/u,
 	)
 	expect(css).toMatch(
-		/\[data-notch="true"\] \.control-actions \{[^}]*grid-column: 3[^}]*justify-self: start/u,
+		/\[data-notch="true"\] \.control-actions \{[^}]*grid-column: 3[^}]*justify-self: start[^}]*border-radius: 0 0 var\(--radius-panel\) 0/u,
 	)
 })
 
