@@ -209,7 +209,11 @@ it('ignores delayed sender stats after settling or starting another utterance', 
 	expect(vi.getTimerCount()).toBe(0)
 })
 
-function fakeMeter(feedback?: ScreenVoiceFeedback, firstBuffer?: () => void) {
+function fakeMeter(
+	feedback?: ScreenVoiceFeedback,
+	onBuffer?: (quiet: boolean) => void,
+	silent?: () => void,
+) {
 	let loaded!: () => void
 	const ready = new Promise<void>((resolve) => {
 		loaded = resolve
@@ -239,24 +243,49 @@ function fakeMeter(feedback?: ScreenVoiceFeedback, firstBuffer?: () => void) {
 		return node
 	})
 	const lifetime = new AbortController()
-	const attach = prepareMicrophoneObserver(lifetime.signal, feedback, undefined, firstBuffer)
+	const attach = prepareMicrophoneObserver(lifetime.signal, feedback, undefined, onBuffer, silent)
 	const connect = () => attach?.(mic as unknown as MediaStreamTrack)
 	return { context, lifetime, mic, connect, source, node, port, ready }
 }
 
-it('reports the first live buffer once without treating silence as speech or forwarding samples', async () => {
+it('reports only fresh live buffers without treating silence as speech or forwarding samples', async () => {
 	const first = vi.fn()
 	const { context, lifetime, mic, connect, port, ready } = fakeMeter(undefined, first)
 	await ready
 	const recent = connect()
 	context.currentTime = 2
 	port.onmessage?.({ data: [0, 0.2] })
+	port.onmessage?.({ data: [0, 2.1] })
+	port.onmessage?.({ data: [-1, 1.8] })
+	port.onmessage?.({ data: [Number.NaN, 1.8] })
 	mic.muted = true
 	port.onmessage?.({ data: [0, 1.81] })
 	expect(first).not.toHaveBeenCalled()
 	mic.muted = false
 	for (const seconds of [1.9, 1.93, 1.96]) port.onmessage?.({ data: [0, seconds] })
-	expect(first.mock.calls).toEqual([[]])
+	expect(first.mock.calls).toEqual([[true], [true], [true]])
+	expect(recent?.()).toBeUndefined()
+	lifetime.abort()
+})
+
+it('reports prolonged exact zeros only once and does not equate quiet input, gaps or mute to silence', async () => {
+	const silent = vi.fn()
+	const { context, lifetime, mic, connect, port, ready } = fakeMeter(undefined, undefined, silent)
+	await ready
+	const recent = connect()
+	const sample = (level = 0) => {
+		context.currentTime += 0.032
+		port.onmessage?.({ data: [level, context.currentTime] })
+	}
+	for (let i = 0; i < 160; i++) sample(0.00001)
+	for (let i = 0; i < 90; i++) sample()
+	context.currentTime += 1
+	for (let i = 0; i < 90; i++) sample()
+	mic.dispatchEvent(new Event('mute'))
+	for (let i = 0; i < 90; i++) sample()
+	expect(silent).not.toHaveBeenCalled()
+	for (let i = 0; i < 210; i++) sample()
+	expect(silent.mock.calls).toEqual([[]])
 	expect(recent?.()).toBeUndefined()
 	lifetime.abort()
 })
@@ -300,8 +329,8 @@ it('preloads a meter without a media source and invalidates old speech after mut
 	expect(context.createMediaStreamSource).not.toHaveBeenCalled()
 	const recent = connect()
 	expect(source.connect).toHaveBeenCalledExactlyOnceWith(node)
-	for (const seconds of [0.1, 0.132, 0.164]) port.onmessage?.({ data: [0.1, seconds] })
 	context.currentTime = 0.2
+	for (const seconds of [0.1, 0.132, 0.164]) port.onmessage?.({ data: [0.1, seconds] })
 	expect(recent?.()).toBe(1)
 	mic.muted = true
 	mic.dispatchEvent(new Event('mute'))
@@ -309,8 +338,8 @@ it('preloads a meter without a media source and invalidates old speech after mut
 	mic.muted = false
 	mic.dispatchEvent(new Event('unmute'))
 	expect(recent?.()).toBeUndefined()
-	for (const seconds of [0.3, 0.332, 0.364]) port.onmessage?.({ data: [0.1, seconds] })
 	context.currentTime = 0.4
+	for (const seconds of [0.3, 0.332, 0.364]) port.onmessage?.({ data: [0.1, seconds] })
 	expect(recent?.()).toBe(2)
 	context.dispatchEvent(new Event('statechange'))
 	expect(recent?.()).toBeUndefined()

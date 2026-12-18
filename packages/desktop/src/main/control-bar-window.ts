@@ -103,8 +103,25 @@ interface ControlOptions {
 
 type VoiceDiagnosticOperation =
 	| `voiceHealth.${ScreenVoiceHealthStage}`
+	| 'voiceSessionVerified'
 	| 'voiceAnswer'
 	| 'voiceTask'
+
+// The renderer reports a new burst after 500 ms of quiet. This diagnostic
+// boundary never establishes a microphone turn or permission to act.
+const VOICE_CHECK_GAP_MS = 500
+const VOICE_CHECK_BURSTS = 8
+const VOICE_HEALTH_STAGES = new Set<ScreenVoiceHealthStage>([
+	'listening',
+	'firstBuffer',
+	'input',
+	'low',
+	'outbound',
+	'stalled',
+	'unanswered',
+	'meterUnavailable',
+	'silentInput',
+])
 
 /** Electron 44 on macOS reports getDisplayMedia as a media request with
  * an explicitly empty device list. Camera requests contain video. */
@@ -191,8 +208,12 @@ interface Panel {
 	/** Keep only the host result already presented after its floating note closes. */
 	reply?: { result: string; dismiss?: () => void }
 	dictation: DictationGate
-	voiceHealthStages?: Set<ScreenVoiceHealthStage>
-	voiceDiagnosticOperations?: Set<'voiceAnswer' | 'voiceTask'>
+	voiceDiagnostics?: {
+		startup: Set<VoiceDiagnosticOperation>
+		activity: Set<VoiceDiagnosticOperation>
+		lastInput: number
+		bursts: number
+	}
 }
 
 /** No web pages or normal chat windows share the panel's IPC or microphone permission. */
@@ -357,6 +378,22 @@ export class ControlBar {
 			}
 		})
 		call('screen-voice-start', (p, sdp) => this.connectScreen(p, sdp))
+		call('screen-voice-ready', async (p) => {
+			const shared = p.shared
+			return !!(
+				shared?.signaled &&
+				(await shared.connected) &&
+				this.panel === p &&
+				p.shared === shared &&
+				shared.signaled &&
+				p.visible &&
+				!p.window.isDestroyed() &&
+				p.window.isVisible() &&
+				this.canShare(p) &&
+				p.display?.selected &&
+				p.sharedTaskTarget?.current()
+			)
+		})
 		call('screen-voice-ask', (p, text) => {
 			if (
 				!p.shared?.signaled ||
@@ -393,30 +430,16 @@ export class ControlBar {
 			p.shared.receive(raw, turn, picture)
 		})
 		on('screen-voice-health', (p, stage) => {
-			const allowed = new Set<ScreenVoiceHealthStage>([
-				'listening',
-				'firstBuffer',
-				'input',
-				'low',
-				'outbound',
-				'stalled',
-				'unanswered',
-				'meterUnavailable',
-			])
 			if (
 				typeof stage !== 'string' ||
-				!allowed.has(stage as ScreenVoiceHealthStage) ||
+				!VOICE_HEALTH_STAGES.has(stage as ScreenVoiceHealthStage) ||
 				!p.shared?.signaled ||
 				!p.visible ||
 				!p.window.isVisible() ||
 				!this.canShare(p)
 			)
 				return
-			const observed = p.voiceHealthStages ?? new Set<ScreenVoiceHealthStage>()
-			p.voiceHealthStages = observed
-			if (observed.has(stage as ScreenVoiceHealthStage)) return
-			observed.add(stage as ScreenVoiceHealthStage)
-			this.options.voiceHealth?.(`voiceHealth.${stage as ScreenVoiceHealthStage}`)
+			this.voiceOperation(p, `voiceHealth.${stage as ScreenVoiceHealthStage}`)
 		})
 		call('plan-voice-start', (p, sdp, confirmed, language) =>
 			this.connectPlan(
@@ -493,8 +516,7 @@ export class ControlBar {
 		const plan = p.plan
 		p.plan = undefined
 		const hadReply = !!plan?.replies.view || !!p.shared?.view
-		p.voiceHealthStages = undefined
-		p.voiceDiagnosticOperations = undefined
+		p.voiceDiagnostics = undefined
 		p.live?.close()
 		p.live = undefined
 		p.shared?.close()
@@ -505,12 +527,33 @@ export class ControlBar {
 		if (hadReply) this.showState(p, p.session.state)
 	}
 
-	private voiceOperation(p: Panel, operation: 'voiceAnswer' | 'voiceTask') {
-		const observed = p.voiceDiagnosticOperations ?? new Set<'voiceAnswer' | 'voiceTask'>()
-		p.voiceDiagnosticOperations = observed
+	private voiceOperation(p: Panel, operation: VoiceDiagnosticOperation) {
+		if (!this.options.voiceHealth) return
+		p.voiceDiagnostics ??= {
+			startup: new Set(),
+			activity: new Set(),
+			lastInput: Number.NEGATIVE_INFINITY,
+			bursts: 0,
+		}
+		const check = p.voiceDiagnostics
+		const startup =
+			operation === 'voiceSessionVerified' ||
+			operation === 'voiceHealth.silentInput' ||
+			operation === 'voiceHealth.listening' ||
+			operation === 'voiceHealth.firstBuffer' ||
+			operation === 'voiceHealth.meterUnavailable'
+		if (operation === 'voiceHealth.input') {
+			const now = performance.now()
+			if (now - check.lastInput < VOICE_CHECK_GAP_MS || check.bursts > VOICE_CHECK_BURSTS) return
+			check.lastInput = now
+			check.bursts++
+			check.activity.clear()
+		}
+		if (!startup && check.bursts > VOICE_CHECK_BURSTS) return
+		const observed = startup ? check.startup : check.activity
 		if (observed.has(operation)) return
 		observed.add(operation)
-		this.options.voiceHealth?.(operation)
+		this.options.voiceHealth(operation)
 	}
 
 	/** A completed spoken stop cancels only the current task. Keep the chosen
@@ -782,8 +825,7 @@ export class ControlBar {
 			},
 		})
 		p.shared = shared
-		p.voiceHealthStages = new Set()
-		p.voiceDiagnosticOperations = new Set()
+		p.voiceDiagnostics = undefined
 		try {
 			const id = await p.session.preparedId()
 			if (!id || !visible() || p.shared !== shared) throw new Error()
@@ -801,6 +843,11 @@ export class ControlBar {
 			}
 			screenId = answer.id
 			shared.attach(answer.id)
+			if (this.options.voiceHealth)
+				void shared.connected.then((verified) => {
+					if (verified && p.shared === shared && shared.signaled)
+						this.voiceOperation(p, 'voiceSessionVerified')
+				})
 			return answer.sdp
 		} catch {
 			if (p.shared === shared) this.cancelVoice(p)

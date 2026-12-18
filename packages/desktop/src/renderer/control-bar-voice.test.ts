@@ -53,6 +53,7 @@ function setup(continuous = false) {
 		planVoiceStart: vi.fn(async () => 'answer'),
 		screenAccess: vi.fn(async () => ({ appName: 'Namzu', granted: false })),
 		screenVoicePrepare: vi.fn(async () => {}),
+		screenVoiceReady: vi.fn(async () => true),
 		screenVoiceStart: vi.fn(async (_offer: string) => 'screen answer'),
 		screenVoiceAsk: vi.fn(async (text: string) => ({ sessionId: 'peer', eventId: 'typed', text })),
 		onScreenVoiceAnswer: vi.fn(
@@ -294,7 +295,12 @@ it('uses host transcript progress only for the active remote peer and drops late
 	}
 })
 
+function buffer(quiet = false) {
+	vi.mocked(turns.prepareMicrophoneObserver).mock.calls.at(-1)?.[3]?.(quiet)
+}
+
 function displayCapture() {
+	vi.spyOn(turns, 'prepareMicrophoneObserver').mockReturnValue(() => () => undefined)
 	const track = Object.assign(new EventTarget(), {
 		kind: 'video',
 		readyState: 'live',
@@ -332,6 +338,7 @@ describe('typed questions in a live share', () => {
 	it('uses one existing peer, sends only the admitted draft and blocks concurrent asks', async () => {
 		const { voice, api, getDisplayMedia, start, ask, track, callbacks, sent } = session()
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		const input = deferred<ScreenInput>()
 		api.screenVoiceAsk.mockReturnValueOnce(input.promise)
 		const pending = voice.ask('  Ekranda ne var?  ')
@@ -366,6 +373,7 @@ describe('typed questions in a live share', () => {
 	it('retains the draft when the host reports no displayed reply, even on a synchronous result', async () => {
 		const { voice, api, ask } = session()
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		ask.mockImplementationOnce((request) => {
 			api.onScreenVoiceAnswer.mock.calls[0]?.[0]({ eventId: request.eventId, answered: false })
 			return true
@@ -380,6 +388,7 @@ describe('typed questions in a live share', () => {
 		const { voice, api, sent } = session()
 		const result = vi.spyOn(PlanVoicePeer.prototype, 'clickResult')
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		const pending = voice.ask('Ekranda ne var?')
 		await sent
 		api.onScreenClickResult.mock.calls[0]?.[0]({
@@ -395,6 +404,7 @@ describe('typed questions in a live share', () => {
 	it('releases the question on cancel even if the host has not admitted it yet', async () => {
 		const { voice, api, ask } = session()
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		const input = deferred<ScreenInput>()
 		api.screenVoiceAsk.mockReturnValueOnce(input.promise)
 		const pending = voice.ask('draft')
@@ -408,6 +418,7 @@ describe('typed questions in a live share', () => {
 	it.each(['cancel', 'timeout', 'display ended'])('drops late replies after %s', async (reason) => {
 		const { voice, api, sent, track } = session()
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		const pending = voice.ask('draft')
 		await sent
 		const answer = api.onScreenVoiceAnswer.mock.calls[0]?.[0]
@@ -437,6 +448,7 @@ describe('typed questions in a live share', () => {
 		expect(await voice.ask('still starting')).toBe(false)
 		ready.resolve()
 		await starting
+		buffer()
 		for (const draft of ['  ', 'bad\0draft', 'x'.repeat(4001)])
 			expect(await voice.ask(draft)).toBe(false)
 		vi.stubGlobal('document', { hidden: true })
@@ -451,12 +463,14 @@ describe('typed questions in a live share', () => {
 		async (reason) => {
 			const { voice, api, callbacks, ask } = session()
 			await voice.toggle(true, 'auto', true)
+			buffer()
 			const input = deferred<ScreenInput>()
 			api.screenVoiceAsk.mockReturnValueOnce(input.promise)
 			const pending = voice.ask('old')
 			if (reason === 'replaced') {
 				voice.cancel()
 				await voice.toggle(true, 'auto', true)
+				buffer()
 			} else if (reason === 'hidden') vi.stubGlobal('document', { hidden: true })
 			else callbacks.screenShareAvailable = false
 			input.resolve({ sessionId: 'peer', eventId: 'typed', text: 'old' })
@@ -474,6 +488,7 @@ describe('typed questions in a live share', () => {
 	it('keeps listening after a host refusal and does not send until another explicit ask', async () => {
 		const { voice, api, callbacks, ask, sent } = session()
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		api.screenVoiceAsk.mockRejectedValueOnce(new Error(messages.busy))
 		expect(await voice.ask('first')).toBe(false)
 		expect(callbacks.onError).toHaveBeenCalledExactlyOnceWith(messages.busy, false)
@@ -492,6 +507,7 @@ describe('typed questions in a live share', () => {
 		async (reason) => {
 			const { voice, api, callbacks, ask } = session()
 			await voice.toggle(true, 'auto', true)
+			buffer()
 			if (reason === 'mismatch')
 				api.screenVoiceAsk.mockResolvedValueOnce({
 					sessionId: 'peer',
@@ -542,6 +558,7 @@ describe('automatic display sharing', () => {
 		notify(result)
 		ready.resolve()
 		await starting
+		buffer()
 		page.hidden = true
 		notify(result)
 		page.hidden = false
@@ -562,6 +579,7 @@ describe('automatic display sharing', () => {
 		expect(api.onScreenClickResult.mock.results[0]?.value).toHaveBeenCalledOnce()
 		notify(result)
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		notify(result)
 		expect(deliver).toHaveBeenCalledExactlyOnceWith(result)
 		voice.cancel()
@@ -577,6 +595,7 @@ describe('automatic display sharing', () => {
 		expect(api.onScreenInspect).not.toHaveBeenCalled()
 		voice.cancel()
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		const notify = api.onScreenInspect.mock.calls[0]?.[0]
 		const request = { sessionId: 'peer', commandId: 'inspect-1', captureNtp: 21 }
 		notify?.(request)
@@ -612,6 +631,7 @@ describe('automatic display sharing', () => {
 		expect(callbacks.onPhase).toHaveBeenLastCalledWith('starting')
 		peerReady.resolve()
 		await starting
+		buffer()
 		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
 		voice.cancel()
 		expect(track.stop).toHaveBeenCalledOnce()
@@ -672,6 +692,133 @@ describe('automatic display sharing', () => {
 		return { getDisplayMedia, getUserMedia, microphone, track, channel, pc, receive }
 	}
 
+	it('keeps tracking the first turn but waits for verified identity and fresh audio to show listening', async () => {
+		vi.useFakeTimers()
+		const { receive } = screenBridge()
+		const { api, callbacks, voice } = setup(true)
+		callbacks.fullAccess = true
+		vi.mocked(turns.prepareMicrophoneObserver).mockReturnValue(() => () => 4)
+		const pending = deferred<boolean>()
+		const verifying = deferred<void>()
+		api.screenVoiceReady.mockImplementationOnce(() => {
+			verifying.resolve()
+			return pending.promise
+		})
+		const start = voice.toggle(true, 'auto', true)
+		await verifying.promise
+		buffer()
+		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting'])
+		expect(await voice.ask('early')).toBe(false)
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(
+			expect.objectContaining({ type: 'session.created' }),
+			4,
+		)
+		pending.resolve(true)
+		await start
+		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting'])
+		buffer()
+		buffer()
+		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'listening'])
+		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual(['firstBuffer', 'listening'])
+		voice.cancel()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('does not require speech to start when WebRTC suppresses silence', async () => {
+		vi.useFakeTimers()
+		screenBridge()
+		const { api, callbacks, voice } = setup(true)
+		vi.spyOn(PlanVoicePeer.prototype, 'microphoneCounters').mockResolvedValue({
+			id: 'audio',
+			at: 0,
+			packets: 0,
+			bytes: 0,
+			energy: 0,
+		})
+		await voice.toggle(true, 'auto', true)
+		buffer(true)
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'listening'])
+		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual(['firstBuffer', 'listening'])
+		expect(callbacks.onActivity).not.toHaveBeenCalled()
+		voice.cancel()
+	})
+
+	it('does not count silent packets sent with a disabled microphone as progress', async () => {
+		vi.useFakeTimers()
+		screenBridge()
+		const { callbacks, voice } = setup(true)
+		const initial = { id: 'audio', at: 0, packets: 4, bytes: 80, energy: 0 }
+		const stats = vi
+			.spyOn(PlanVoicePeer.prototype, 'microphoneCounters')
+			.mockResolvedValueOnce(initial)
+			.mockResolvedValueOnce({ ...initial, at: 10 })
+			.mockResolvedValue({ ...initial, at: 20, packets: 5, bytes: 100 })
+		await voice.toggle(true, 'auto', true)
+		buffer()
+		await Promise.resolve()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('starting')
+		buffer()
+		await Promise.resolve()
+		buffer()
+		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'listening'])
+		expect(stats).toHaveBeenCalledTimes(3)
+		voice.cancel()
+	})
+
+	it.each(['no frames', 'no packets', 'meter failure', 'denied handshake'])(
+		'stops sharing instead of announcing readiness on %s',
+		async (reason) => {
+			vi.useFakeTimers()
+			const { track, microphone } = screenBridge()
+			const { api, callbacks, voice } = setup(true)
+			if (reason === 'denied handshake') api.screenVoiceReady.mockResolvedValue(false)
+			if (reason === 'no packets')
+				vi.spyOn(PlanVoicePeer.prototype, 'microphoneCounters').mockResolvedValue({
+					id: 'audio',
+					at: 0,
+					packets: 0,
+					bytes: 0,
+					energy: 0,
+				})
+			await voice.toggle(true, 'auto', true)
+			if (reason === 'meter failure')
+				vi.mocked(turns.prepareMicrophoneObserver).mock.calls[0][2]?.()
+			if (reason === 'no packets') buffer()
+			await vi.advanceTimersByTimeAsync(3000)
+			buffer()
+			expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'off'])
+			expect(callbacks.onError).toHaveBeenCalledOnce()
+			expect(track.stop).toHaveBeenCalledOnce()
+			expect(microphone.stop).toHaveBeenCalledOnce()
+			expect(api.voiceCancel).toHaveBeenCalledOnce()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it('drops a late host acknowledgement and audio from a cancelled share', async () => {
+		vi.useFakeTimers()
+		screenBridge()
+		const { api, callbacks, voice } = setup(true)
+		const pending = deferred<boolean>()
+		const verifying = deferred<void>()
+		api.screenVoiceReady.mockImplementationOnce(() => {
+			verifying.resolve()
+			return pending.promise
+		})
+		const start = voice.toggle(true, 'auto', true)
+		await verifying.promise
+		voice.cancel()
+		pending.resolve(true)
+		await start
+		buffer()
+		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'off'])
+		expect(api.screenVoiceHealth).not.toHaveBeenCalled()
+		expect(callbacks.onError).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
 	async function withFeedback(fullAccess = false) {
 		vi.useFakeTimers()
 		const peer = screenBridge()
@@ -681,6 +828,7 @@ describe('automatic display sharing', () => {
 		const panel = setup(true)
 		panel.callbacks.fullAccess = fullAccess
 		await panel.voice.toggle(true, 'auto', true)
+		buffer()
 		expect(attach).toHaveBeenCalledExactlyOnceWith(peer.microphone)
 		const activity = meter.mock.calls[0][1]
 		if (!activity) throw new Error('Missing microphone feedback')
@@ -707,7 +855,12 @@ describe('automatic display sharing', () => {
 			})
 			vi.advanceTimersByTime(8500)
 			expect(callbacks.onActivity.mock.calls).toEqual([['audio'], ['waiting'], ['unanswered']])
-			expect(api.screenVoiceHealth.mock.calls).toEqual([['listening'], ['input'], ['unanswered']])
+			expect(api.screenVoiceHealth.mock.calls).toEqual([
+				['firstBuffer'],
+				['listening'],
+				['input'],
+				['unanswered'],
+			])
 			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(fullAccess ? [label, 7] : [label])
 			expect(readTurn).toHaveBeenCalledTimes(fullAccess ? 2 : 0)
 			callbacks.fullAccess = !fullAccess
@@ -828,6 +981,7 @@ describe('automatic display sharing', () => {
 		const { channel, track, microphone } = screenBridge()
 		const { voice, callbacks, api } = setup(true)
 		await voice.toggle(true, 'tr', true)
+		buffer()
 		expect(api.screenVoiceStart).toHaveBeenCalledExactlyOnceWith('screen offer')
 		expect(api.planVoiceStart).not.toHaveBeenCalled()
 		channel.onmessage?.({ data: '{"type":"computer.commands","updates":[]}' })
@@ -864,6 +1018,7 @@ describe('automatic display sharing', () => {
 				receive(command)
 			})
 			await voice.toggle(true, 'auto', true)
+			buffer()
 			expect(size).not.toHaveBeenCalled()
 			receive(label)
 			receive(command)
@@ -891,6 +1046,7 @@ describe('automatic display sharing', () => {
 		const size = vi.spyOn(PlanVoicePeer.prototype, 'pictureSize').mockReturnValue(local)
 		const { voice, api } = setup(true)
 		await voice.toggle(true, 'auto', true)
+		buffer()
 		const session = { type: 'session.created', session: { id: 'peer' } }
 		const command = { type: 'computer.commands', updates: [{ op: 'ready' }] }
 		receive(session)
@@ -1034,6 +1190,7 @@ describe('automatic display sharing', () => {
 		vi.spyOn(PlanVoicePeer.prototype, 'start').mockResolvedValue(undefined)
 		const { voice, callbacks, api } = setup(true)
 		await voice.toggle(true, 'tr', true)
+		buffer()
 		track.dispatchEvent(new Event('ended'))
 		track.dispatchEvent(new Event('ended'))
 		api.onVoiceTranscript.mock.calls[0]?.[0]('late')

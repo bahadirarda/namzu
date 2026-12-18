@@ -56,6 +56,21 @@ it('records screen rejection codes without accepting free-form voice data', () =
 	expect(JSON.stringify(entries)).not.toContain('private utterance')
 })
 
+it('records voice checks as informational events with only allowlisted operation names', () => {
+	const { sink } = create()
+	for (const operation of ['voiceHealth.input', 'voiceAnswer', 'voiceTask', 'private utterance'])
+		sink.record('screen_voice_check', { operation })
+	const entries = records(sink)
+	expect(entries.map((entry) => entry.severityText)).toEqual(Array(4).fill('info'))
+	expect(entries.map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+		'voiceHealth.input',
+		'voiceAnswer',
+		'voiceTask',
+		'unknown',
+	])
+	expect(JSON.stringify(entries)).not.toContain('private utterance')
+})
+
 it('records a caught IPC rejection with its method and correlation without retaining error content', async () => {
 	const { sink } = create()
 	const error = new Error(

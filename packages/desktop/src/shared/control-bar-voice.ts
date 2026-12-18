@@ -22,6 +22,7 @@ export interface ScreenInput {
 export type ScreenVoiceHealthStage =
 	| 'listening'
 	| 'firstBuffer'
+	| 'silentInput'
 	| 'input'
 	| 'low'
 	| 'outbound'
@@ -35,6 +36,7 @@ export interface ControlBarVoiceApi {
 	screenAccessAction?(action: 'settings' | 'reveal' | 'drag'): Promise<void>
 	screenVoicePrepare?(): Promise<void>
 	screenVoiceStart?(offer: string): Promise<string>
+	screenVoiceReady?(): Promise<boolean>
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
 	/** Local loss of picture continuity can only invalidate a pending selection. */
 	screenPictureGap?(sessionId: string): void

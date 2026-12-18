@@ -173,7 +173,8 @@ export function prepareMicrophoneObserver(
 	lifetime: AbortSignal,
 	feedback?: ScreenVoiceFeedback,
 	unavailable?: () => void,
-	firstBuffer?: () => void,
+	onBuffer?: (quiet: boolean) => void,
+	onSilentInput?: () => void,
 ) {
 	if (lifetime.aborted || typeof AudioContext === 'undefined') return
 	let context: AudioContext | undefined
@@ -185,8 +186,10 @@ export function prepareMicrophoneObserver(
 		let source: MediaStreamAudioSourceNode | undefined
 		let node: AudioWorkletNode | undefined
 		let closed = false
-		let observed = false
 		let interruptedAt = Number.NEGATIVE_INFINITY
+		let reportSilence = onSilentInput
+		let zeroSince: number | undefined
+		let previous = Number.NEGATIVE_INFINITY
 		const live = () =>
 			!closed &&
 			track?.readyState === 'live' &&
@@ -194,6 +197,7 @@ export function prepareMicrophoneObserver(
 			!track.muted &&
 			clock.state === 'running'
 		const interrupt = () => {
+			zeroSince = undefined
 			interruptedAt = clock.currentTime * 1000
 			turns.interrupt(interruptedAt)
 			feedback?.reset()
@@ -220,13 +224,22 @@ export function prepareMicrophoneObserver(
 				node.port.onmessage = ({ data: [level, seconds] }) => {
 					if (!live()) return
 					const at = seconds * 1000
+					const age = clock.currentTime * 1000 - at
+					if (age < 0) return
 					turns.sample(level, at)
-					if (at > interruptedAt && clock.currentTime * 1000 - at < QUIET_MS) {
-						// One local capture marker, including silence. Never a speech
-						// decision, transport receipt or authorization to act.
-						if (!observed && Number.isFinite(level)) {
-							observed = true
-							firstBuffer?.()
+					if (at > interruptedAt && age < QUIET_MS && Number.isFinite(level) && level >= 0) {
+						// A live frame may be silent. It never grants a turn.
+						onBuffer?.(level < INPUT_LEVEL)
+						// Detect digital silence separately from quiet speech. A zero
+						// stream alone does not identify a device or permission error.
+						if (reportSilence) {
+							if (level > 0 || at - previous > 100) zeroSince = undefined
+							previous = at
+							if (level === 0) zeroSince ??= at
+							if (zeroSince !== undefined && at - zeroSince >= 4000) {
+								reportSilence()
+								reportSilence = undefined
+							}
 						}
 						feedback?.sample(level, at)
 					}

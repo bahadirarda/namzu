@@ -44,7 +44,10 @@ interface CaptureRun {
 	feedback?: ScreenVoiceFeedback
 	hostStarted: boolean
 	pending: Set<Promise<void>>
+	/** Track live turns as soon as the sender starts, even during the handshake. */
 	listening: boolean
+	screenReady?: boolean
+	onBuffer?: (quiet: boolean) => void
 	asking?: boolean
 }
 
@@ -98,6 +101,8 @@ export function constrainScreenCapture(screen: MediaStream): Promise<void> | und
 }
 
 const SCREEN_ENDED = 'Screen sharing ended. Start voice input again.'
+const MICROPHONE_START_MS = 3000
+const NO_INPUT = 'Could not start microphone input. Check your input device and try again.'
 
 export function failureMessage(error: unknown, fallback: string = messages.ended): string {
 	if (error instanceof CaptureError) {
@@ -195,7 +200,7 @@ export class ControlBarVoiceController {
 		const subscribe = this.api.onScreenVoiceAnswer
 		const text = draft.trim()
 		const active = () =>
-			run?.listening === true &&
+			run?.screenReady === true &&
 			run.shareScreen &&
 			this.callbacks.continuous === true &&
 			this.callbacks.screenShareAvailable === true &&
@@ -256,6 +261,49 @@ export class ControlBarVoiceController {
 		return false
 	}
 
+	/** The peer may send silence before it enables the mic. Use a new baseline
+	 * after enablement. Neither local RTP progress nor a buffer proves speech. */
+	private async startScreenAudio(run: CaptureRun, peer: PlanVoicePeer, signal: AbortSignal) {
+		if (!(await this.api.screenVoiceReady?.())) return this.fail(run, messages.planTransport)
+		if (signal.aborted) return
+		const deadline = setTimeout(() => {
+			this.api.screenVoiceHealth?.('stalled')
+			this.fail(run, NO_INPUT)
+		}, MICROPHONE_START_MS)
+		const clear = () => clearTimeout(deadline)
+		signal.addEventListener('abort', clear, { once: true })
+		const baseline = await peer.microphoneCounters()
+		if (signal.aborted) return
+		let checking = false
+		let activeInput = false
+		run.onBuffer = async (quiet) => {
+			if (!quiet) activeInput = true
+			if (checking) return
+			checking = true
+			// WebRTC can suppress silence indefinitely. Never make someone speak
+			// in order to see Listening. Check progress if input is already active.
+			if (baseline && activeInput) {
+				const now = await peer.microphoneCounters()
+				if (signal.aborted) return
+				if (
+					!now ||
+					now.id !== baseline.id ||
+					now.packets <= baseline.packets ||
+					now.bytes <= baseline.bytes
+				) {
+					checking = false
+					return
+				}
+			}
+			run.onBuffer = undefined
+			clear()
+			signal.removeEventListener('abort', clear)
+			run.screenReady = true
+			this.callbacks.onPhase('listening')
+			this.api.screenVoiceHealth?.('listening')
+		}
+	}
+
 	private send(run: CaptureRun, samples: Float32Array): void {
 		if (this.current !== run) return
 		const sent = this.api
@@ -291,7 +339,8 @@ export class ControlBarVoiceController {
 				if (
 					!run.continuous ||
 					!signal ||
-					(run.shareScreen && (!screenEvent || !prepareScreen || !canShare()))
+					(run.shareScreen &&
+						(!screenEvent || !prepareScreen || !this.api.screenVoiceReady || !canShare()))
 				)
 					throw new Error(messages.plan)
 				let screen: MediaStream | undefined
@@ -354,12 +403,28 @@ export class ControlBarVoiceController {
 					)
 				}
 				const noMeter = () => {
-					if (this.current === run) this.api.screenVoiceHealth?.('meterUnavailable')
+					if (this.current !== run) return
+					this.api.screenVoiceHealth?.('meterUnavailable')
+					this.fail(run, NO_INPUT)
 				}
+				let first = true
 				const observe = run.screenEvents
-					? prepareMicrophoneObserver(run.screenEvents.signal, run.feedback, noMeter, () => {
-							if (this.current === run) this.api.screenVoiceHealth?.('firstBuffer')
-						})
+					? prepareMicrophoneObserver(
+							run.screenEvents.signal,
+							run.feedback,
+							noMeter,
+							(quiet) => {
+								if (this.current !== run) return
+								if (first) {
+									first = false
+									this.api.screenVoiceHealth?.('firstBuffer')
+								}
+								run.onBuffer?.(quiet)
+							},
+							() => {
+								if (this.current === run) this.api.screenVoiceHealth?.('silentInput')
+							},
+						)
 					: undefined
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
@@ -442,8 +507,9 @@ export class ControlBarVoiceController {
 				await run.peer.start()
 				if (this.current !== run) return
 				run.listening = true
+				if (run.screenEvents)
+					return await this.startScreenAudio(run, run.peer, run.screenEvents.signal)
 				this.callbacks.onPhase('listening')
-				if (run.shareScreen) this.api.screenVoiceHealth?.('listening')
 				return
 			}
 			run.hostStarted = true

@@ -186,6 +186,8 @@ const OPERATIONS = new Set([
 	'computerGlow',
 	'screenReply',
 	'voiceHealth.listening',
+	'voiceSessionVerified',
+	'voiceHealth.silentInput',
 	'voiceHealth.firstBuffer',
 	'voiceHealth.input',
 	'voiceHealth.low',
@@ -816,6 +818,7 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				context.severity && ['debug', 'info', 'warn', 'error'].includes(context.severity)
 					? context.severity
 					: event === 'started' ||
+							event === 'screen_voice_check' ||
 							event === 'window_shown' ||
 							event === 'folder_picker_opened' ||
 							event === 'folder_picked_ready' ||

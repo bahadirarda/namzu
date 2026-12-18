@@ -342,6 +342,7 @@ describe('screen and microphone on a private panel', () => {
 		const event = { sender, senderFrame: frame }
 		let allowed = true
 		const computerScreenVoice = vi.fn(async () => ({ id: 'private', sdp: 'answer' }))
+		const voiceHealth = vi.fn()
 		const send = vi.fn()
 		const cancel = vi.fn(async () => {})
 		const bar = new ControlBar({
@@ -349,6 +350,7 @@ describe('screen and microphone on a private panel', () => {
 			continuous: () => true,
 			computerAllowed: () => allowed,
 			fullAccess: () => fullAccess,
+			voiceHealth,
 			operator: { computerScreenVoice },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
 		const session = new ControlSession({
@@ -424,10 +426,121 @@ describe('screen and microphone on a private panel', () => {
 			cancel,
 			session,
 			computerScreenVoice,
+			voiceHealth,
 			bar,
 			display: panel.display,
 		}
 	}
+
+	it('records repeated answers and accepted tasks without their content or identifiers', async () => {
+		const { start, event, wire, session, voiceHealth, send } = setup(true)
+		await start()
+		const report = listeners.get('control-bar:screen-voice-health')!
+		for (const turn of [1, 2, 3, 4]) {
+			vi.advanceTimersByTime(1000)
+			report(event, 'input')
+			report(event, 'outbound')
+			const intent =
+				turn <= 2
+					? { kind: 'reply', text: 'Private answer' }
+					: { kind: 'task', text: 'Open Notes.' }
+			const command = batch(intent)
+			wire(
+				{
+					...command,
+					batch_seq: turn,
+					updates: command.updates.map((u) => ({ ...u, command_id: `private-${turn}` })),
+				},
+				turn,
+			)
+			if (turn <= 2) continue
+			await vi.advanceTimersByTimeAsync(0)
+			session.observe({
+				kind: 'update',
+				sessionId: 'reserved',
+				projectId: 'project',
+				update: { kind: 'turn_ended', stopReason: 'end_turn', result: 'Private result' },
+			})
+			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+		}
+		expect(send).toHaveBeenCalledTimes(2)
+		expect(voiceHealth.mock.calls).toEqual([
+			['voiceSessionVerified'],
+			...['voiceAnswer', 'voiceAnswer', 'voiceTask', 'voiceTask'].flatMap((result) => [
+				['voiceHealth.input'],
+				['voiceHealth.outbound'],
+				[result],
+			]),
+		])
+	})
+
+	it('bounds repeated voice checks per live session and ignores duplicate or forged stages', async () => {
+		const { start, event, voiceHealth, call } = setup()
+		await start()
+		const report = listeners.get('control-bar:screen-voice-health')!
+		for (let i = 0; i < 12; i++) {
+			for (const stage of ['firstBuffer', 'listening', 'input', 'outbound', 'unanswered']) {
+				report(event, stage)
+				report(event, stage)
+			}
+			report(event, 'voiceAnswer')
+			report(event, 'voiceTask')
+			report(event, 'voiceSessionVerified')
+			vi.advanceTimersByTime(499)
+			report(event, 'input')
+			vi.advanceTimersByTime(1)
+		}
+		const burst = [['voiceHealth.input'], ['voiceHealth.outbound'], ['voiceHealth.unanswered']]
+		expect(voiceHealth.mock.calls).toEqual([
+			['voiceSessionVerified'],
+			['voiceHealth.firstBuffer'],
+			['voiceHealth.listening'],
+			...Array(8).fill(burst).flat(),
+		])
+		await call('voice-cancel')
+		voiceHealth.mockClear()
+		await start()
+		report(event, 'firstBuffer')
+		report(event, 'input')
+		expect(voiceHealth.mock.calls).toEqual([
+			['voiceSessionVerified'],
+			['voiceHealth.firstBuffer'],
+			['voiceHealth.input'],
+		])
+	})
+
+	it('reports readiness only after the host verifies the live session, in either order', async () => {
+		const { call, wire, revoke } = setup()
+		expect(await call('screen-voice-ready')).toEqual({ value: false })
+		await call('screen-voice-start', 'offer')
+		const settled = vi.fn()
+		const result = call('screen-voice-ready').then(settled)
+		await Promise.resolve()
+		await Promise.resolve()
+		expect(settled).not.toHaveBeenCalled()
+		wire(created)
+		await result
+		expect(settled).toHaveBeenCalledExactlyOnceWith({ value: true })
+		expect(await call('screen-voice-ready')).toEqual({ value: true })
+		revoke()
+		expect(await call('screen-voice-ready')).toEqual({ value: false })
+	})
+
+	it.each(['mismatch', 'cancel', 'revoked after receipt'])(
+		'does not reuse a handshake on %s',
+		async (mode) => {
+			const { call, wire, revoke } = setup()
+			await call('screen-voice-start', 'offer')
+			const result = call('screen-voice-ready')
+			if (mode === 'mismatch') wire({ ...created, session: { id: 'another' } })
+			else {
+				if (mode !== 'cancel') wire(created)
+				revoke()
+			}
+			expect(await result).toEqual({ value: false })
+		},
+	)
+
 	describe('action note ownership', () => {
 		afterEach(() => vi.restoreAllMocks())
 

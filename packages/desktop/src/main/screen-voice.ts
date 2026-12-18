@@ -46,6 +46,11 @@ interface Output {
 /** One verified session and at most one automatic task per local microphone turn. */
 export class ScreenVoice {
 	private events?: ScreenVoiceEvents
+	private settleConnection!: (verified: boolean) => void
+	/** One handshake per peer. An SDP answer alone does not identify the live session. */
+	readonly connected = new Promise<boolean>((resolve) => {
+		this.settleConnection = resolve
+	})
 	private sessionId?: string
 	private question?: { id: string; accepted: boolean; deadline: number }
 	private timer?: ReturnType<typeof setTimeout>
@@ -69,7 +74,10 @@ export class ScreenVoice {
 		this.timer = setTimeout(() => this.fail('handshake'), 12000)
 		this.events = new ScreenVoiceEvents({
 			id,
-			connected: () => clearTimeout(this.timer),
+			connected: () => {
+				clearTimeout(this.timer)
+				this.settleConnection(true)
+			},
 			accepted: (eventId) => {
 				if (this.question?.id !== eventId || this.question.accepted) return
 				// An older partial can race admission. Drain it without letting it
@@ -407,6 +415,7 @@ export class ScreenVoice {
 	}
 	close() {
 		this.closed = true
+		this.settleConnection(false)
 		this.question = undefined
 		this.events?.close()
 		clearTimeout(this.timer)
