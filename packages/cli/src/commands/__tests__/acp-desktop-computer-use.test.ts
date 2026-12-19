@@ -99,6 +99,9 @@ it.each([
 		expect(prompt).toMatch(/finish the entire instruction and pause briefly.*including a selection/)
 		expect(prompt).toContain('Stay silent for noise, silence and incomplete speech')
 		expect(prompt).toContain('A pause mid-sentence is not a request')
+		expect(prompt).toContain(
+			'Never issue, finish or correct a previous action alongside its answer',
+		)
 		expect(prompt).toContain('check the updated picture before choosing the next target')
 		expect(prompt).not.toContain('Do not wait for previous effects')
 		const keyTask = { kind: 'task', text: 'Press Tab in the Work Chat app.' }
@@ -110,6 +113,11 @@ it.each([
 		expect(prompt.includes('"kind":"prose"')).toBe(allowed)
 		expect(prompt.includes('"kind":"clearDraft"')).toBe(allowed)
 		if (allowed) {
+			expect(prompt).toContain(
+				'only when the speaker explicitly asks to enter, append, or clear text',
+			)
+			expect(prompt).toContain('issue a launch task even when an unrelated message box has focus')
+			expect(prompt).not.toContain('Focused input edits take precedence')
 			expect(prompt).toContain('Ordinary draft and prose both require a focused editor')
 			expect(prompt).toContain('For Apple Terminal use app "Terminal" and a separate host preview')
 			expect(prompt).not.toContain('even in a background window')
