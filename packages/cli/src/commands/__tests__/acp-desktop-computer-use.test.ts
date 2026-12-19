@@ -122,9 +122,26 @@ it.each([
 			)
 			expect(prompt).toContain('issue a launch task even when an unrelated message box has focus')
 			expect(prompt).not.toContain('Focused input edits take precedence')
-			expect(prompt).toContain('Ordinary draft and prose both require a focused editor')
+			expect(prompt).toContain('Never click or type in that box based on its presence')
+			expect(prompt).toMatch(
+				/one clearly identified visible text field.*one draft or prose command.*lacks focus or is in another visible window/,
+			)
+			expect(prompt).toContain('Never issue a separate click, select or focus command to type')
+			expect(prompt).toContain(
+				'visible caret row or a point inside the intended field in the current picture',
+			)
+			expect(prompt).toContain('ambiguous, covered or unreadable, ask for clarification')
+			expect(prompt).toMatch(
+				/verifies the field.*virtual pointer only if needed.*checks focus before inserting without sending/,
+			)
+			expect(prompt).toContain('For text entry requiring navigation to another view')
+			expect(prompt).not.toMatch(/require a focused editor|navigation or a focus change/)
+			expect(prompt).not.toContain('For one visible target prefer select')
+			expect(prompt).toContain('For relative or qualified clicks, edits across views')
+			expect(prompt).toContain('Clear the entire focused unsent message only on explicit request')
 			expect(prompt).toContain('For Apple Terminal use app "Terminal" and a separate host preview')
-			expect(prompt).not.toContain('even in a background window')
+			expect(prompt).toContain('Never use a task to bypass a Terminal preview')
+			expect(prompt).toContain('Never request or fill passwords or verification codes')
 			expect(prompt).toContain('{"kind":"clearDraft","app":"Exact app name","at":"412,685"}')
 			expect(prompt).toContain('Never simulate deletion with keys')
 			expect(prompt).toContain('Punctuate complete sentences, including questions')
@@ -132,6 +149,10 @@ it.each([
 			expect(prompt).toContain('never repeat the old text')
 			expect(prompt).toMatch(/separating space/)
 			expect(prompt).toMatch(/Preserve verbatim wording and whitespace/)
+		} else {
+			expect(prompt).toContain('For one visible target prefer select')
+			expect(prompt).toContain('For text entry, use Type "<literal>"')
+			expect(prompt).not.toContain('one draft or prose command')
 		}
 		expect(prompt.includes('cannot type, paste')).toBe(!allowed)
 		const typed = await runtime.computerScreenVoice?.(id, offer, 'What is visible?')

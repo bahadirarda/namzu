@@ -178,6 +178,60 @@ describe('Clearing an unsent draft in a live speech session', () => {
 describe('Dictation in focused editors', () => {
 	beforeEach(() => vi.useFakeTimers())
 	afterEach(() => vi.useRealTimers())
+	it.each([
+		['draft', 'Editor', 'middle'],
+		['prose', 'Editor', 'middle'],
+		['prose', 'Terminal', 'middle'],
+		['draft', 'Editor', 'invalid stamp'],
+		['draft', 'Terminal', 'invalid stamp'],
+		['prose', 'Terminal', 'refused'],
+		['draft', 'Editor', 'refused'],
+		['draft', 'Terminal', 'gap'],
+		['prose', 'Editor', 'interrupted'],
+	])('does not retry or fall back when %s focus in %s is %s', async (kind, app, reason) => {
+		const { host, push, grant, voice } = setup()
+		const focusDraft = vi.fn(async (_app: string, _point: unknown, _signal: AbortSignal) => {
+			if (reason === 'refused') throw new Error('private input')
+			return {
+				...end,
+				pressed: true,
+				atEnd: reason !== 'middle',
+				stamp: reason === 'invalid stamp' ? '' : end.stamp,
+			}
+		})
+		Object.assign(host, { focusDraft })
+		push(1, { ...draft, kind, app })
+		if (reason === 'gap') voice.pictureGap('peer')
+		if (reason === 'interrupted') push(2, { kind: 'reply', text: 'OK' })
+		await vi.advanceTimersByTimeAsync(1)
+		expect(focusDraft).toHaveBeenCalledOnce()
+		expect(focusDraft.mock.calls[0][2].aborted).toBe(true)
+		expect(host.boundary).not.toHaveBeenCalled()
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.prepareDraft).not.toHaveBeenCalled()
+		expect(grant.insert).not.toHaveBeenCalled()
+		expect(voice.view?.approval).toBeUndefined()
+		if (reason === 'refused') {
+			expect(voice.view?.error).toContain('Nothing was typed')
+			expect(voice.view?.error).not.toContain('private input')
+		}
+		if (reason === 'interrupted') expect(voice.view?.result).toBe('OK')
+		voice.close()
+	})
+	it('refuses another edit on a picture from before a verified virtual click', async () => {
+		const { host, push, voice } = setup()
+		const focusDraft = vi.fn(async () => ({ ...end, pressed: true }))
+		Object.assign(host, { focusDraft })
+		host.dispatch.mockReturnValue(true)
+		push(1, prose, 80)
+		await vi.advanceTimersByTimeAsync(1)
+		push(2, prose, 40)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(focusDraft).toHaveBeenCalledOnce()
+		expect(host.dispatch).toHaveBeenCalledOnce()
+		expect(host.turnIssue).toHaveBeenCalledWith('voiceIntentFrame')
+		voice.close()
+	})
 	it('separates successive spoken additions and keeps the confirmed draft intact', async () => {
 		const { host, push, voice } = setup()
 		host.dispatch.mockReturnValue(true)

@@ -178,11 +178,17 @@ interface Output {
 	liveSelection?(): void
 	prepareClear?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<ClearPermit>
 	boundary?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<DraftBoundary>
+	focusDraft?(
+		app: string,
+		point: LiveScreenPoint,
+		signal: AbortSignal,
+	): Promise<DraftBoundary & { pressed: boolean }>
 	prepareDraft?(
 		text: string,
 		point: LiveScreenPoint,
 		signal: AbortSignal,
 		stamp?: string,
+		literal?: true,
 	): Promise<DraftPermit>
 	turnIssue?(cause: VoiceTurnIssue): void
 	draftStage?(
@@ -784,8 +790,9 @@ export class ScreenVoice {
 				if (prepare) void this.previewEdit(app, field, (signal) => prepare(app, field, signal))
 				return
 			}
-			if (value.prose) {
-				void this.proposeProse(value, point)
+			const focus = this.automaticActions ? this.host.focusDraft : undefined
+			if (value.prose || focus) {
+				void this.proposeDraft(value, point, focus)
 				return
 			}
 			if (value.app.toLowerCase() === 'terminal') {
@@ -1083,9 +1090,10 @@ export class ScreenVoice {
 		this.host.refresh()
 	}
 
-	private async proposeProse(
+	private async proposeDraft(
 		value: Extract<LiveIntent, { kind: 'draft' }>,
 		point: LiveScreenPoint,
+		focus: Output['focusDraft'],
 	) {
 		this.reset()
 		this.last = undefined
@@ -1103,7 +1111,9 @@ export class ScreenVoice {
 					error:
 						value.app.toLowerCase() === 'terminal' && reason !== 'voiceDraftBoundary'
 							? terminalRefusal(reason)
-							: 'I couldn’t verify the end of the draft. Place the caret there and try again.',
+							: focus && reason !== 'voiceDraftBoundary'
+								? 'I couldn’t verify the text field. Nothing was typed.'
+								: 'I couldn’t verify the end of the draft. Place the caret there and try again.',
 				}
 			this.host.refresh()
 		}
@@ -1111,14 +1121,29 @@ export class ScreenVoice {
 		this.view = { running: true, step: 'Working' }
 		this.host.refresh()
 		try {
-			const boundary = await this.host.boundary?.(value.app, point, controller.signal)
-			const text = boundary && joinDictation(value.text, boundary)
+			// A failed focus check must never fall back to typing into another field.
+			const boundary = focus
+				? await focus(value.app, point, controller.signal)
+				: await this.host.boundary?.(value.app, point, controller.signal)
 			if (!this.draftCurrent(id) || !selectionCurrent(point)) return refuse('voiceDraftStale')
-			if (!text || !boundary) return refuse()
+			// Retire the pre-click picture for subsequent commands. The current draft
+			// remains pinned to its post-focus stamp and original expiry.
+			if (focus && boundary && 'pressed' in boundary && boundary.pressed)
+				this.events?.retirePictures()
+			if (
+				!boundary ||
+				typeof boundary.atEnd !== 'boolean' ||
+				(!boundary.atEnd && (value.prose || value.app.toLowerCase() !== 'terminal')) ||
+				typeof boundary.stamp !== 'string' ||
+				!/^[0-9a-f]{64}$/u.test(boundary.stamp)
+			)
+				return refuse()
+			const text = value.prose ? joinDictation(value.text, boundary) : value.text
+			if (!text) return refuse()
 			this.reset()
 			if (value.app.toLowerCase() === 'terminal') {
 				if (this.host.prepareDraft)
-					void this.previewDraft(text, point, this.host.prepareDraft, boundary.stamp)
+					void this.previewDraft(text, point, this.host.prepareDraft, boundary.stamp, !value.prose)
 				return
 			}
 			this.offerTask(
@@ -1164,11 +1189,17 @@ export class ScreenVoice {
 		point: LiveScreenPoint,
 		prepare: NonNullable<Output['prepareDraft']>,
 		stamp?: string,
+		literal = false,
 	) {
 		return this.previewEdit(
 			'Terminal',
 			point,
-			(signal) => (stamp ? prepare(text, point, signal, stamp) : prepare(text, point, signal)),
+			(signal) => {
+				if (!stamp) return prepare(text, point, signal)
+				return literal
+					? prepare(text, point, signal, stamp, true)
+					: prepare(text, point, signal, stamp)
+			},
 			text,
 		)
 	}

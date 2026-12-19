@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
+	focusMacDraftAtPoint,
 	prepareMacClearDraft,
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,
@@ -2920,6 +2921,8 @@ function register(): void {
 		operator,
 		pill: working.pill,
 		helper,
+		focusDraftAtPoint: (input, signal) =>
+			focusMacDraftAtPoint(input, { signal, env: { ...process.env, NAMZU_HOME: namzuHome() } }),
 		readDraftBoundary: (input, signal) =>
 			readMacDraftBoundary(input, { signal, env: { ...process.env, NAMZU_HOME: namzuHome() } }),
 		prepareClear: (input, signal) =>

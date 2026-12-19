@@ -69,6 +69,7 @@ import {
 } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
 import {
+	focusMacDraftAtPoint,
 	prepareMacClearDraft,
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,
@@ -204,6 +205,210 @@ describe('verified macOS helper connection', () => {
 		})
 		await expect(readMacHelperPermissions({ env })).rejects.toMatchObject({ code: 'unavailable' })
 		await expect(readMacHelperPermissions({ env })).resolves.toMatchObject({ accessibility: true })
+	})
+
+	describe('live draft focus', () => {
+		function focusFixture(press = true) {
+			vi.useFakeTimers()
+			onTestFinished(() => {
+				vi.useRealTimers()
+			})
+			const controller = new AbortController()
+			const target = {
+				token: 'A76DA8CF-7C01-4BF8-95A9-CF5CEAE5075A',
+				x: -20.25,
+				y: 57.5,
+				hwnd: 15,
+				pid: 123,
+				app: 'TextEdit',
+				press,
+			}
+			const summary = { stamp: 'a'.repeat(64), atEnd: false, boundary: 'word' }
+			const receipt = { ...summary, hwnd: target.hwnd, pid: target.pid, pressed: press }
+			const prepare = vi.fn(() => target)
+			const commit = vi.fn(() => receipt)
+			const connection = fixture({
+				prepare_draft_focus: prepare,
+				commit_draft_focus: commit,
+			})
+			connection.reply.screenCapture = true
+			const current = vi.fn(() => true)
+			const preview = vi.fn(async (_point: { x: number; y: number }) => true)
+			const input = {
+				app: target.app,
+				x: -40.5,
+				y: 115,
+				expiresAt: Date.now() + 5000,
+				current,
+				preview,
+			}
+			const run = (overrides: Record<string, unknown> = {}) =>
+				focusMacDraftAtPoint(
+					{ ...input, ...overrides },
+					{ env: connection.env, signal: controller.signal },
+				)
+			return {
+				...connection,
+				controller,
+				input,
+				run,
+				preview,
+				current,
+				prepare,
+				commit,
+				target,
+				receipt,
+				summary,
+			}
+		}
+
+		it.each([true, false])(
+			'confirms focus on one connection with press=%s and no text',
+			async (press) => {
+				const { target, receipt, summary, input, preview, run, helper, socket } =
+					focusFixture(press)
+				const { x, y, app, expiresAt } = input
+				const point = { x: target.x, y: target.y }
+				preview.mockImplementation(async (position) => {
+					expect(position).toEqual(point)
+					expect(helper.asked.at(-1)?.cmd).toBe('prepare_draft_focus')
+					position.x = 0
+					return true
+				})
+				Object.assign(receipt, { value: 'private' })
+				await expect(run()).resolves.toEqual({ ...point, ...summary, pressed: press })
+				expect(socket).toHaveBeenCalledOnce()
+				expect(preview).toHaveBeenCalledTimes(press ? 1 : 0)
+				expect(helper.asked).toEqual([
+					{ id: 1, cmd: 'permissions' },
+					{ id: 2, cmd: 'prepare_draft_focus', version: 1, x, y, app, expiresAt },
+					{ id: 3, cmd: 'commit_draft_focus', version: 1, token: target.token },
+					{ id: 0, cmd: 'quit' },
+				])
+			},
+		)
+
+		it('rejects invalid or expired requests before opening a helper', async () => {
+			const { current, controller, run, ensure } = focusFixture()
+			for (const override of [
+				{ text: 'private' },
+				{ x: Number.NaN },
+				{ y: 131073 },
+				{ app: 'Editor\n' },
+				{ expiresAt: Date.now() },
+				{ expiresAt: Date.now() + 5001 },
+				{ expiresAt: Date.now() + 1.5 },
+				{ preview: undefined },
+				{ current: undefined },
+			])
+				await expect(run(override)).rejects.toMatchObject({ code: 'bad_request' })
+			current.mockReturnValueOnce(false)
+			await expect(run()).rejects.toBeInstanceOf(A11yError)
+			controller.abort()
+			await expect(run()).rejects.toBeInstanceOf(A11yError)
+			expect(ensure).not.toHaveBeenCalled()
+		})
+
+		it.each(['accessibility', 'screenCapture'] as const)(
+			'requires verified %s before preparing',
+			async (permission) => {
+				const { run, reply, helper } = focusFixture()
+				reply[permission] = false
+				await expect(run()).rejects.toBeInstanceOf(A11yError)
+				expect(helper.asked.map((r) => r.cmd)).toEqual(['permissions', 'quit'])
+			},
+		)
+
+		it.each([
+			{ token: 'bad' },
+			{ app: 'Another' },
+			{ press: 1 },
+			{ x: null },
+			{ y: 131073 },
+			{ hwnd: 0 },
+			{ hwnd: 1.5 },
+			{ pid: 0x80000000 },
+		])('rejects an invalid prepared target before preview %#', async (patch) => {
+			const { run, target, preview, helper } = focusFixture()
+			Object.assign(target, patch)
+			await expect(run()).rejects.toMatchObject({ code: 'bad_reply' })
+			expect(preview).not.toHaveBeenCalled()
+			expect(helper.asked.map((r) => r.cmd)).toEqual(['permissions', 'prepare_draft_focus', 'quit'])
+		})
+
+		it.each(['refused', 'cancelled', 'revoked', 'disconnected', 'wall clock', 'monotonic clock'])(
+			'does not confirm or reconnect when the preview is %s',
+			async (mode) => {
+				const { run, preview, current, helper, socket, controller, commit } = focusFixture()
+				preview.mockImplementation(async () => {
+					if (mode === 'cancelled') {
+						controller.abort()
+						return new Promise<boolean>(() => {})
+					}
+					if (mode === 'revoked') current.mockReturnValue(false)
+					if (mode === 'disconnected') helper.disconnect?.()
+					if (mode === 'wall clock') vi.setSystemTime(Date.now() + 5000)
+					if (mode === 'monotonic clock') {
+						const now = Date.now()
+						vi.advanceTimersByTime(5000)
+						vi.setSystemTime(now)
+					}
+					return mode !== 'refused'
+				})
+				await expect(run()).rejects.toBeInstanceOf(A11yError)
+				expect(preview).toHaveBeenCalledOnce()
+				expect(commit).not.toHaveBeenCalled()
+				expect(socket).toHaveBeenCalledOnce()
+			},
+		)
+
+		it.each([
+			{ hwnd: 17 },
+			{ pid: 999 },
+			{ pressed: false },
+			{ pressed: 1 },
+			{ stamp: 'x' },
+			{ atEnd: 0 },
+			{ boundary: 'unknown' },
+		])('rejects mismatched focus evidence without retry %#', async (patch) => {
+			const { run, receipt, commit, helper } = focusFixture()
+			Object.assign(receipt, patch)
+			await expect(run()).rejects.toMatchObject({ code: 'bad_reply' })
+			expect(commit).toHaveBeenCalledOnce()
+			expect(helper.asked.at(-1)?.cmd).toBe('quit')
+		})
+
+		it.each(['prepare', 'commit'])(
+			'rechecks permission at the socket write for %s',
+			async (phase) => {
+				const { run, helper, current, preview } = focusFixture()
+				current.mockImplementation(() => {
+					if (
+						phase === 'prepare'
+							? helper.asked.at(-1)?.cmd === 'permissions'
+							: preview.mock.calls.length
+					)
+						queueMicrotask(() => current.mockReturnValue(false))
+					return true
+				})
+				await expect(run()).rejects.toMatchObject({ code: 'aborted' })
+				expect(helper.asked.map((r) => r.cmd)).toEqual(
+					phase === 'prepare'
+						? ['permissions', 'quit']
+						: ['permissions', 'prepare_draft_focus', 'quit'],
+				)
+			},
+		)
+
+		it('discards the boundary if authorization lapses during the press', async () => {
+			const { run, current, commit, receipt } = focusFixture()
+			commit.mockImplementation(() => {
+				current.mockReturnValue(false)
+				return receipt
+			})
+			await expect(run()).rejects.toMatchObject({ code: 'target_changed' })
+			expect(commit).toHaveBeenCalledOnce()
+		})
 	})
 
 	describe('live Terminal drafts', () => {
@@ -608,6 +813,35 @@ describe('verified macOS helper connection', () => {
 			expect(helper.asked.some((r) => r.cmd === 'focus' || r.cmd === 'windows')).toBe(false)
 			expect(helper.asked.some((r) => r.cmd === 'insert_terminal_draft')).toBe(false)
 		})
+		it.each(['literal', 'prose', 'changed', 'unstamped'])(
+			'only previews a mid-line Terminal draft with a matching literal stamp (%s)',
+			async (mode) => {
+				const stamp = 'a'.repeat(64)
+				const { env, helper } = draftFixture({
+					prepare_terminal_draft: () => target,
+					draft_boundary: () => ({ atEnd: false, boundary: 'word', stamp }),
+				})
+				const grant = prepareMacTerminalDraft(
+					{
+						...request,
+						stamp: mode === 'unstamped' ? undefined : mode === 'changed' ? 'b'.repeat(64) : stamp,
+						literal: mode === 'prose' ? undefined : true,
+						focusIfNeeded: () => true,
+					},
+					{ env, signal: signal() },
+				)
+				if (mode === 'literal') await (await grant).close()
+				else
+					await expect(grant).rejects.toMatchObject({
+						code: mode === 'unstamped' ? 'bad_request' : 'target_changed',
+					})
+				expect(helper.asked.map((r) => r.cmd)).toEqual(
+					mode === 'unstamped'
+						? []
+						: ['permissions', 'prepare_terminal_draft', 'draft_boundary', 'quit'],
+				)
+			},
+		)
 
 		it.each([true, false])(
 			'previews then inserts exactly once with verified=%s',

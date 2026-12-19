@@ -40,7 +40,7 @@ import {
 	type UnverifiedVoiceCause,
 	unverifiedVoiceCauses,
 } from './control-session.js'
-import type { LiveScreenPoint } from './live-screen-point.js'
+import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
@@ -94,6 +94,17 @@ const screenFailure = {
 
 interface ControlOptions {
 	page: string
+	focusDraftAtPoint?(
+		input: {
+			app: string
+			x: number
+			y: number
+			expiresAt: number
+			current: () => boolean
+			preview: (point: { x: number; y: number }) => Promise<boolean>
+		},
+		signal: AbortSignal,
+	): Promise<DraftBoundary & { pressed: boolean; x: number; y: number }>
 	readDraftBoundary?(
 		input: { app: string; x: number; y: number; focusIfNeeded?: () => boolean },
 		signal: AbortSignal,
@@ -109,7 +120,14 @@ interface ControlOptions {
 		close(): Promise<void>
 	}>
 	prepareDraft?(
-		input: { text: string; x: number; y: number; stamp?: string; focusIfNeeded?: () => boolean },
+		input: {
+			text: string
+			x: number
+			y: number
+			stamp?: string
+			literal?: true
+			focusIfNeeded?: () => boolean
+		},
 		signal: AbortSignal,
 	): Promise<{
 		x: number
@@ -148,6 +166,8 @@ type VoiceDiagnosticOperation =
 	| 'voiceBoundaryQuiet'
 	| 'voiceBoundaryDrop'
 	| 'voiceDraftChecking'
+	| 'voiceDraftPressed'
+	| 'voiceDraftAlreadyFocused'
 	| 'voiceDraftReview'
 	| 'voiceDraftVerified'
 	| 'voiceDraftUnverified'
@@ -882,6 +902,7 @@ export class ControlBar {
 				p.window.webContents.send('control-bar:screen-click-result', result)
 			}
 		}
+		const focusAtPoint = direct ? this.options.focusDraftAtPoint : undefined
 		const live = new LiveScreenSession({
 			navigation: direct && process.platform === 'darwin',
 			navigationStage: (stage) => this.voiceOperation(p, navigationOperations[stage]),
@@ -906,7 +927,7 @@ export class ControlBar {
 				this.ink.clear()
 				// The stream proposed a location. Show where we are looking while the
 				// host verifies the control. This is never a press or a receipt.
-				if (point && !point.following && point.current()) {
+				if (point && !point.following && !(point.draft?.stamp && focusAtPoint) && point.current()) {
 					const preview = display.pointerPoint(point)
 					if (preview) {
 						this.voiceOperation(p, 'voicePointerAim')
@@ -962,13 +983,14 @@ export class ControlBar {
 			!live.working &&
 			!taskSession.state.running &&
 			!taskSession.state.approval
+		const canFocus = (point: LiveScreenPoint, signal: AbortSignal): boolean =>
+			direct &&
+			shared.automaticActions &&
+			currentDraft(point, signal) &&
+			selectionCurrent(point) &&
+			this.options.fullAccess?.() === true
 		const allowTerminalFocus = (point: LiveScreenPoint, signal: AbortSignal) => {
-			const current = () =>
-				direct &&
-				shared.automaticActions &&
-				currentDraft(point, signal) &&
-				point.current() &&
-				this.options.fullAccess?.() === true
+			const current = () => canFocus(point, signal)
 			if (!current()) return
 			const preview = display.pointerPoint(point)
 			if (preview) this.pointer.show({ kind: 'move', ...preview })
@@ -977,6 +999,57 @@ export class ControlBar {
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
+			focusDraft: focusAtPoint
+				? async (app, point, signal) => {
+						let open = true
+						let attempted = false
+						let painted: { x: number; y: number } | undefined
+						const current = () => open && canFocus(point, signal)
+						if (!current()) throw new Error('Draft unavailable.')
+						// The helper accepts backing pixels but paints and returns global
+						// screen points. Never preview a different display or field.
+						const expected = display.pointerPoint(point)
+						const matches = (position: { x: number; y: number }) =>
+							!!expected &&
+							this.onTaskDisplay(p, position) &&
+							Math.hypot(expected.x - position.x, expected.y - position.y) <= 1
+						if (!expected || !matches(expected)) throw new Error('Draft outside display.')
+						try {
+							const result = await focusAtPoint(
+								{
+									app,
+									x: point.x,
+									y: point.y,
+									expiresAt: point.expiresAt,
+									current,
+									preview: async ({ x, y }) => {
+										if (attempted || !current() || !matches({ x, y })) return false
+										attempted = true
+										if (!(await this.pointer.preview({ kind: 'move', x, y }))) return false
+										if (!current() || !matches({ x, y })) return false
+										painted = { x, y }
+										return true
+									},
+								},
+								signal,
+							)
+							const { x, y, pressed, boundary, atEnd, stamp } = result
+							if (
+								!current() ||
+								!matches(result) ||
+								pressed !== attempted ||
+								pressed !== !!painted ||
+								(painted && (x !== painted.x || y !== painted.y))
+							)
+								throw new Error('Draft focus changed.')
+							if (pressed) this.pointer.show({ kind: 'click', x, y }, true)
+							this.voiceOperation(p, pressed ? 'voiceDraftPressed' : 'voiceDraftAlreadyFocused')
+							return { boundary, atEnd, stamp, pressed }
+						} finally {
+							open = false
+						}
+					}
+				: undefined,
 			boundary: async (app, point, signal) => {
 				if (!this.options.readDraftBoundary || !currentDraft(point, signal) || !point.current())
 					throw new Error('Input is no longer available.')
@@ -1006,11 +1079,13 @@ export class ControlBar {
 					},
 				}
 			},
-			prepareDraft: async (text, point, signal, stamp) => {
+			prepareDraft: async (text, point, signal, stamp, literal) => {
 				const current = () => currentDraft(point, signal)
 				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
 				// Only a live Full Access request may raise a visible editor. Never
 				// move a stamped insertion to a new focus or bypass draft review.
+				const focusedLive = !!stamp && !!focusAtPoint && shared.automaticActions
+				if (focusedLive && !canFocus(point, signal)) throw new Error()
 				const focusIfNeeded = stamp ? undefined : allowTerminalFocus(point, signal)
 				const permit = await this.options.prepareDraft(
 					{
@@ -1018,6 +1093,7 @@ export class ControlBar {
 						y: point.y,
 						text,
 						...(stamp ? { stamp } : {}),
+						...(literal ? { literal } : {}),
 						...(focusIfNeeded ? { focusIfNeeded } : {}),
 					},
 					signal,
@@ -1026,17 +1102,18 @@ export class ControlBar {
 					!current() ||
 					!point.current() ||
 					!this.onTaskDisplay(p, permit) ||
+					(focusedLive && !canFocus(point, signal)) ||
 					(focusIfNeeded && !focusIfNeeded())
 				) {
 					await permit.close()
 					throw new Error()
 				}
-				this.pointer.show({ kind: 'move', x: permit.x, y: permit.y })
+				if (!focusedLive) this.pointer.show({ kind: 'move', x: permit.x, y: permit.y })
 				return {
 					close: () => permit.close(),
 					insert: async (abort) => {
 						if (!current() || abort.aborted || !this.onTaskDisplay(p, permit)) throw new Error()
-						if (focusIfNeeded && !this.options.fullAccess?.()) throw new Error()
+						if ((focusedLive || focusIfNeeded) && !this.options.fullAccess?.()) throw new Error()
 						return permit.insert(abort)
 					},
 				}

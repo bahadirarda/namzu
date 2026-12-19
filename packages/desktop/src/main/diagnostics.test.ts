@@ -115,6 +115,8 @@ it('records voice checks as informational events with only allowlisted operation
 		'voiceBlockedClear',
 		'voiceTurnSpeaking',
 		'voiceDraftChecking',
+		'voiceDraftPressed',
+		'voiceDraftAlreadyFocused',
 		'voiceDraftReview',
 		'voiceDraftVerified',
 		'voiceDraftUnverified',

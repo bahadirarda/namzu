@@ -58,6 +58,7 @@ export type {
 } from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
 export {
+	focusMacDraftAtPoint,
 	prepareMacClearDraft,
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,

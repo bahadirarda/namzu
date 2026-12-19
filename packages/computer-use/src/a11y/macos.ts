@@ -33,8 +33,34 @@ interface TerminalDraftRequest {
 	readonly y: number
 	readonly text: string
 	readonly stamp?: string
+	/** Exact text may use a verified mid-line caret. Prose must still append. */
+	readonly literal?: true
 	/** Supplied only by the trusted live panel while window activation is authorized. */
 	readonly focusIfNeeded?: () => boolean
+}
+
+interface DraftFocusRequest {
+	readonly app: string
+	readonly x: number
+	readonly y: number
+	readonly expiresAt: number
+	readonly current: () => boolean
+	readonly preview: (point: { x: number; y: number }) => Promise<boolean>
+}
+
+function draftBoundaryReceipt({ stamp, atEnd, boundary }: Record<string, unknown>) {
+	if (
+		typeof stamp !== 'string' ||
+		!/^[0-9a-f]{64}$/u.test(stamp) ||
+		typeof atEnd !== 'boolean' ||
+		(boundary !== 'word' &&
+			boundary !== 'space' &&
+			boundary !== 'punctuation' &&
+			boundary !== 'other' &&
+			boundary !== 'empty')
+	)
+		throw new A11yError('bad_reply', 'The helper could not verify the insertion point.')
+	return { stamp, atEnd, boundary } as const
 }
 
 function validApplicationPath(path: string): boolean {
@@ -601,25 +627,122 @@ export class MacA11yHost extends WindowsA11yHost {
 			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app)
 		)
 			throw new A11yError('bad_request', 'Invalid dictation target.')
-		const { stamp, atEnd, boundary } = await this.request(
+		const receipt = await this.request(
 			'draft_boundary',
 			{ version: 1, x, y, app },
 			1800,
 			signal,
 			beforeSend,
 		)
+		return draftBoundaryReceipt(receipt)
+	}
+
+	/** One observation and one confirmation on a dedicated verified connection.
+	 * A gesture can focus a field. It never inserts text or authorizes an edit. */
+	static async focusDraftAtPoint(
+		input: DraftFocusRequest,
+		options: { env?: NodeJS.ProcessEnv; signal: AbortSignal },
+	) {
+		const { app, x, y, expiresAt, current, preview } = input
+		const started = Date.now()
+		const remaining = expiresAt - started
+		const deadline = performance.now() + remaining
 		if (
-			typeof stamp !== 'string' ||
-			!/^[0-9a-f]{64}$/u.test(stamp) ||
-			typeof atEnd !== 'boolean' ||
-			(boundary !== 'word' &&
-				boundary !== 'space' &&
-				boundary !== 'punctuation' &&
-				boundary !== 'other' &&
-				boundary !== 'empty')
+			Object.keys(input).length !== 6 ||
+			'text' in input ||
+			typeof app !== 'string' ||
+			app !== app.trim() ||
+			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app) ||
+			!screenCoordinate(x) ||
+			!screenCoordinate(y) ||
+			!Number.isSafeInteger(expiresAt) ||
+			remaining <= 0 ||
+			remaining > 5000 ||
+			typeof current !== 'function' ||
+			typeof preview !== 'function' ||
+			!options.signal
 		)
-			throw new A11yError('bad_reply', 'The helper could not verify the insertion point.')
-		return { stamp, atEnd, boundary } as const
+			throw new A11yError('bad_request', 'Invalid draft focus target.')
+		const signal = AbortSignal.any([options.signal, AbortSignal.timeout(remaining)])
+		const fresh = () => {
+			if (signal.aborted || current() !== true) return false
+			const now = Date.now()
+			return !signal.aborted && now >= started && now < expiresAt && performance.now() < deadline
+		}
+		if (!fresh()) throw new A11yError('target_changed', 'The draft focus request ended.')
+		const { host, accessibility, screenCapture } = await openVerifiedMacHelper({
+			env: options.env,
+			signal,
+		})
+		// The general AX client may reconnect after a crash. Never carry a
+		// prepared token to another connection, including after an async paint.
+		const allowed = () => fresh() && host.isReady
+		const check = () => {
+			if (!host.isReady) throw new A11yError('helper_exited', 'The draft connection ended.')
+			if (!allowed()) throw new A11yError('target_changed', 'The draft focus request ended.')
+		}
+		try {
+			if (!accessibility)
+				throw new A11yError('accessibility_denied', 'Drafts require Accessibility access.')
+			if (!screenCapture)
+				throw new A11yError('screen_capture_denied', 'Drafts require Screen Recording access.')
+			check()
+			const target = await host.request(
+				'prepare_draft_focus',
+				{ version: 1, x, y, app, expiresAt },
+				5000,
+				signal,
+				allowed,
+			)
+			check()
+			const { token, hwnd, pid, press } = target
+			if (
+				!helperToken(token) ||
+				!screenCoordinate(target.x) ||
+				!screenCoordinate(target.y) ||
+				typeof hwnd !== 'number' ||
+				!Number.isSafeInteger(hwnd) ||
+				hwnd <= 0 ||
+				hwnd > 0xffffffff ||
+				typeof pid !== 'number' ||
+				!Number.isSafeInteger(pid) ||
+				pid <= 0 ||
+				pid > 0x7fffffff ||
+				typeof target.app !== 'string' ||
+				target.app.normalize('NFC').toLowerCase() !== app.normalize('NFC').toLowerCase() ||
+				typeof press !== 'boolean'
+			)
+				throw new A11yError('bad_reply', 'The helper could not verify the draft target.')
+			const point = { x: target.x, y: target.y }
+			if (press) {
+				// Closing the panel must also release the connection if painting stalls.
+				let stop!: () => void
+				const cancelled = new Promise<false>((resolve) => {
+					stop = () => resolve(false)
+					signal.addEventListener('abort', stop, { once: true })
+				})
+				try {
+					if ((await Promise.race([preview({ ...point }), cancelled])) !== true)
+						throw new A11yError('target_changed', 'The draft target preview was not shown.')
+				} finally {
+					signal.removeEventListener('abort', stop)
+				}
+			}
+			check()
+			const receipt = await host.request(
+				'commit_draft_focus',
+				{ version: 1, token },
+				5000,
+				signal,
+				allowed,
+			)
+			check()
+			if (receipt.hwnd !== hwnd || receipt.pid !== pid || receipt.pressed !== press)
+				throw new A11yError('bad_reply', 'The helper could not confirm the draft target.')
+			return { ...draftBoundaryReceipt(receipt), pressed: press, ...point }
+		} finally {
+			await host.close()
+		}
 	}
 
 	/** Raise only the window already visible under this point. Never click
@@ -768,7 +891,7 @@ export class MacA11yHost extends WindowsA11yHost {
 
 	/** Prepare one Terminal insertion on a dedicated, verified helper connection. */
 	static async prepareTerminalDraft(
-		{ x, y, text, stamp, focusIfNeeded }: TerminalDraftRequest,
+		{ x, y, text, stamp, literal, focusIfNeeded }: TerminalDraftRequest,
 		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 	): Promise<{
 		x: number
@@ -776,10 +899,16 @@ export class MacA11yHost extends WindowsA11yHost {
 		insert: (signal: AbortSignal) => Promise<boolean>
 		close: () => Promise<void>
 	}> {
-		if (!screenCoordinate(x) || !screenCoordinate(y) || !validDraftText(text))
+		if (
+			!screenCoordinate(x) ||
+			!screenCoordinate(y) ||
+			!validDraftText(text) ||
+			(literal !== undefined &&
+				(literal !== true || typeof stamp !== 'string' || !/^[0-9a-f]{64}$/u.test(stamp)))
+		)
 			throw new A11yError('bad_request', 'Invalid Terminal draft or target point.')
 		const grant = await MacA11yHost.prepareFieldEdit(
-			{ x, y, text, stamp, app: 'Terminal', focusIfNeeded },
+			{ x, y, text, stamp, literal, app: 'Terminal', focusIfNeeded },
 			{ env, signal },
 		)
 		return { x: grant.x, y: grant.y, insert: grant.commit, close: grant.close }
@@ -816,6 +945,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			app: expected,
 			text,
 			stamp,
+			literal,
 			focusIfNeeded,
 		}: {
 			x: number
@@ -823,6 +953,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			app: string
 			text?: string
 			stamp?: string
+			literal?: true
 			focusIfNeeded?: () => boolean
 		},
 		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal },
@@ -871,7 +1002,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			)
 			if (stamp !== undefined) {
 				const current = await host.draftBoundary({ x, y, app: 'Terminal' }, signal)
-				if (!current.atEnd || current.stamp !== stamp)
+				if (current.stamp !== stamp || (literal !== true && !current.atEnd))
 					throw new A11yError('target_changed', 'The message input changed before review.')
 			}
 			signal?.throwIfAborted()
@@ -1220,6 +1351,10 @@ export const prepareMacTerminalDraft = MacA11yHost.prepareTerminalDraft
 
 /** One reviewed clear for the same unchanged, focused macOS field. */
 export const prepareMacClearDraft = MacA11yHost.prepareClearDraft
+
+/** Focus the verified field at the given backing pixels. The preview and
+ * returned position are global macOS points. A separate grant governs edits. */
+export const focusMacDraftAtPoint = MacA11yHost.focusDraftAtPoint
 
 /** No application text is returned. Coordinates are global backing pixels.
  * Only the trusted panel can supply a live Terminal focus check and cancellation. */

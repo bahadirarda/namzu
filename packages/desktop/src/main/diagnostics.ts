@@ -213,6 +213,8 @@ const OPERATIONS = new Set([
 	'voiceBlockedClear',
 	'voiceTurnSpeaking',
 	'voiceDraftChecking',
+	'voiceDraftPressed',
+	'voiceDraftAlreadyFocused',
 	'voiceDraftReview',
 	'voiceDraftVerified',
 	'voiceDraftUnverified',

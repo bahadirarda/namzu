@@ -394,7 +394,9 @@ describe('screen and microphone on a private panel', () => {
 		],
 	})
 
-	function setup(fullAccess = false, drafts = false) {
+	type DraftFocus = NonNullable<ConstructorParameters<typeof ControlBar>[0]['focusDraftAtPoint']>
+	function setup(direct = false, drafts = false, focusDraftAtPoint?: DraftFocus) {
+		let fullAccess = direct
 		vi.useFakeTimers()
 		vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '15.6' })
 		const frame = { url: 'file:///app/control-bar.html' }
@@ -434,6 +436,7 @@ describe('screen and microphone on a private panel', () => {
 			continuous: () => true,
 			computerAllowed: () => allowed,
 			fullAccess: () => fullAccess,
+			focusDraftAtPoint,
 			readDraftBoundary,
 			prepareClear,
 			prepareDraft,
@@ -526,6 +529,9 @@ describe('screen and microphone on a private panel', () => {
 			prepareDraft,
 			draftPermit,
 			clearPermit,
+			disableFullAccess: () => {
+				fullAccess = false
+			},
 			voiceHealth,
 			bar,
 			display: panel.display,
@@ -1689,6 +1695,205 @@ describe('screen and microphone on a private panel', () => {
 			display.taskContext.mockReturnValue('changed')
 			if (direct) expect(current?.()).toBe(false)
 			expect(draftPermit.insert).not.toHaveBeenCalled()
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
+	const editPoint = { x: -210, y: 230 }
+	const focused = {
+		...editPoint,
+		stamp: 'a'.repeat(64),
+		boundary: 'word' as const,
+		atEnd: true,
+		pressed: false,
+	}
+	const picture = { width: 1408, height: 914 }
+	const editor = { kind: 'draft', app: 'Editor', at: '510,242', text: '  Hello!  ' }
+	function focusSetup(direct = true, enabled = true) {
+		const focus = vi.fn<DraftFocus>(async () => focused)
+		const panel = setup(direct, enabled, focus)
+		panel.display.controlPoint.mockReturnValue({ x: -420, y: 460 })
+		const pointer = {
+			preview: vi.fn(async () => true),
+			show: vi.fn(),
+			clear: vi.fn(),
+			prepare: vi.fn(),
+		}
+		Object.assign(panel.bar, { pointer })
+		return { ...panel, focus, pointer }
+	}
+	it.each(['draft', 'prose'])(
+		'paints a single virtual focus click before handing off the stamped %s',
+		async (kind) => {
+			const { start, focus, pointer, wire, send, readDraftBoundary, voiceHealth } = focusSetup()
+			let painted!: (shown: boolean) => void
+			pointer.preview.mockReturnValueOnce(
+				new Promise((resolve) => {
+					painted = resolve
+				}),
+			)
+			focus.mockImplementationOnce(async ({ preview }) => {
+				expect(await preview(editPoint)).toBe(true)
+				return { ...focused, pressed: true }
+			})
+			await start()
+			wire(batch({ ...editor, kind }), 1, picture)
+			expect(focus).toHaveBeenCalledExactlyOnceWith(
+				{
+					x: -420,
+					y: 460,
+					app: 'Editor',
+					expiresAt: Date.now() + 5000,
+					current: expect.any(Function),
+					preview: expect.any(Function),
+				},
+				expect.any(AbortSignal),
+			)
+			const [request] = focus.mock.calls[0]
+			expect(request.current()).toBe(true)
+			expect(pointer.preview).toHaveBeenCalledExactlyOnceWith({ kind: 'move', ...editPoint })
+			expect(pointer.show).not.toHaveBeenCalled()
+			expect(send).not.toHaveBeenCalled()
+			painted(true)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(request.current()).toBe(false)
+			expect(await request.preview(editPoint)).toBe(false)
+			expect(pointer.show).toHaveBeenCalledExactlyOnceWith({ kind: 'click', ...editPoint }, true)
+			expect(pointer.show).toHaveBeenCalledBefore(send)
+			expect(send).toHaveBeenCalledExactlyOnceWith(
+				'reserved',
+				'Type the draft in the focused text field without sending.',
+				expect.objectContaining({
+					draft: {
+						app: editor.app,
+						text: kind === 'draft' ? editor.text : ' Hello!',
+						stamp: focused.stamp,
+					},
+				}),
+			)
+			expect(readDraftBoundary).not.toHaveBeenCalled()
+			expect(voiceHealth).toHaveBeenCalledWith('voiceDraftPressed')
+			expect(voiceHealth).not.toHaveBeenCalledWith('voiceDraftAlreadyFocused')
+		},
+	)
+	it('uses the checked stamp without clicking or simulating a press on an already focused field', async () => {
+		const { start, focus, pointer, wire, send, voiceHealth } = focusSetup()
+		await start()
+		wire(batch(editor), 1, picture)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(focus).toHaveBeenCalledOnce()
+		expect(pointer.preview).not.toHaveBeenCalled()
+		expect(pointer.show).not.toHaveBeenCalled()
+		expect(send.mock.calls[0]?.[2].draft).toEqual({
+			app: editor.app,
+			text: editor.text,
+			stamp: focused.stamp,
+		})
+		expect(voiceHealth).toHaveBeenCalledWith('voiceDraftAlreadyFocused')
+		expect(voiceHealth).not.toHaveBeenCalledWith('voiceDraftPressed')
+	})
+	it.each([
+		'failed paint',
+		'new turn',
+		'changed display',
+		'expired',
+		'access revoked',
+		'wrong display',
+		'wrong point',
+		'unpainted press',
+		'different receipt',
+		'helper refused',
+	])('never shows a click or falls through to an edit after %s', async (reason) => {
+		const {
+			start,
+			wire,
+			send,
+			pointer,
+			focus,
+			display,
+			disableFullAccess,
+			readDraftBoundary,
+			prepareDraft,
+			voiceHealth,
+		} = focusSetup()
+		pointer.preview.mockImplementationOnce(async () => {
+			if (reason === 'new turn') wire(batch({ kind: 'reply', text: 'OK' }, 2), 2, picture)
+			if (reason === 'changed display') display.taskContext.mockReturnValue('different')
+			if (reason === 'expired') vi.advanceTimersByTime(5000)
+			if (reason === 'access revoked') disableFullAccess()
+			return reason !== 'failed paint'
+		})
+		focus.mockImplementationOnce(async ({ preview }) => {
+			if (reason === 'unpainted press') return { ...focused, pressed: true }
+			const x = reason === 'wrong display' ? 1 : reason === 'wrong point' ? -99 : editPoint.x
+			const shown = await preview({ ...editPoint, x })
+			if (!shown || reason === 'helper refused') throw new Error('private')
+			return { ...focused, pressed: true, x: reason === 'different receipt' ? x + 0.5 : x }
+		})
+		await start()
+		wire(batch(editor), 1, picture)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(focus).toHaveBeenCalledOnce()
+		expect(focus.mock.calls[0][0].current()).toBe(false)
+		expect(pointer.show).not.toHaveBeenCalled()
+		expect(send).not.toHaveBeenCalled()
+		expect(readDraftBoundary).not.toHaveBeenCalled()
+		expect(prepareDraft).not.toHaveBeenCalled()
+		expect(voiceHealth).not.toHaveBeenCalledWith('voiceDraftPressed')
+		expect(voiceHealth).not.toHaveBeenCalledWith('voiceDraftAlreadyFocused')
+	})
+	it.each(['review', 'clear', 'no grant'])('avoids automatic focus in %s mode', async (mode) => {
+		const { start, wire, send, focus, call, prepareClear } = focusSetup(
+			mode !== 'review',
+			mode !== 'no grant',
+		)
+		await start()
+		wire(
+			batch(mode === 'clear' ? { kind: 'clearDraft', app: 'Editor', at: editor.at } : editor),
+			1,
+			picture,
+		)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(focus).not.toHaveBeenCalled()
+		expect(send).not.toHaveBeenCalled()
+		expect(prepareClear).toHaveBeenCalledTimes(mode === 'clear' ? 1 : 0)
+		if (mode === 'review')
+			expect(await call('state')).toHaveProperty(
+				'value.approval.detail',
+				JSON.stringify(editor.text),
+			)
+	})
+	it.each(['allow', 'revoked'])(
+		'reviews a stamped in-place Terminal insertion before %s',
+		async (mode) => {
+			const {
+				start,
+				wire,
+				send,
+				focus,
+				call,
+				disableFullAccess,
+				prepareDraft,
+				draftPermit,
+				pointer,
+			} = focusSetup()
+			focus.mockResolvedValueOnce({ ...focused, atEnd: false })
+			await start()
+			wire(batch({ ...editor, app: 'Terminal' }), 1, picture)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(prepareDraft).toHaveBeenCalledExactlyOnceWith(
+				{ x: -420, y: 460, text: editor.text, stamp: focused.stamp, literal: true },
+				expect.any(AbortSignal),
+			)
+			expect(pointer.show).not.toHaveBeenCalled()
+			expect(draftPermit.insert).not.toHaveBeenCalled()
+			const { value } = (await call('state')) as {
+				value: { approval: { id: string; detail: string } }
+			}
+			expect(value.approval.detail).toBe(JSON.stringify(editor.text))
+			if (mode === 'revoked') disableFullAccess()
+			await call('answer', value.approval.id, 'allow')
+			await vi.advanceTimersByTimeAsync(0)
+			expect(draftPermit.insert).toHaveBeenCalledTimes(mode === 'allow' ? 1 : 0)
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
