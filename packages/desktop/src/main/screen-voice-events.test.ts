@@ -1591,6 +1591,120 @@ describe('recovering an interrupted live command', () => {
 		},
 	)
 
+	const scroll = {
+		op: 'ready',
+		command_id: 'scroll',
+		command: { type: 'computer.scroll', dx: 0, dy: -120 },
+		input_video_capture_ntp_ms: stamp,
+	}
+	it('quarantines an unfamiliar ready during speech without lending its picture or ID', () => {
+		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, scroll), undefined, true, { ...picture.size, speaking: 1 })
+		expect(events.idle).toBe(true)
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedUnknownReady')
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentCommand')
+		events.receive(batch(2, ...placed), picture)
+		expect(issue).toHaveBeenLastCalledWith('screenFrameRetired')
+		expect(result).not.toHaveBeenCalled()
+		events.receive(batch(3, begin('fresh'), ready(reply, 'fresh')))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(failed).not.toHaveBeenCalled()
+		events.receive(complete(4, 'scroll'))
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it('never interprets an unknown ready body or publishes adjacent commands across packets', () => {
+		const { events, result, failed, issue } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(
+			batch(1, begin(), ready(), ready(text, 'extra', 'computer.future.action'), begin('later')),
+		)
+		events.receive(batch(2, ready(text, 'later')))
+		expect(result).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedUnknownReady')
+		events.receive(complete(3, 'fresh'))
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	const detail = (command_id: string, input_video_capture_ntp_ms?: number) => ({
+		op: 'ready',
+		command_id,
+		command: { type: 'computer.inspect' },
+		input_video_capture_ntp_ms,
+	})
+	function inspectionFixture() {
+		const inspect = vi.fn()
+		const issue = vi.fn()
+		const result = vi.fn()
+		const failed = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			inspect,
+			issue,
+			result,
+			failed,
+			interrupted: vi.fn(),
+		})
+		events.receive({ ...created, session: { ...created.session, computer: { inspect: true } } })
+		return { events, inspect, issue, result, failed }
+	}
+
+	it('distinguishes dropped atomic detail requests from a negotiated fresh request', () => {
+		const { events, inspect, issue, result, failed } = inspectionFixture()
+		events.receive(batch(1, detail('missing')))
+		events.receive(batch(2, detail('mixed', stamp), begin(), ready(reply)))
+		expect(issue.mock.calls).toEqual([['screenDroppedInspect'], ['screenDroppedInspect']])
+		expect(inspect).not.toHaveBeenCalled()
+		expect(result).not.toHaveBeenCalled()
+		events.receive(batch(3, detail('fresh', stamp + 1)))
+		expect(inspect).toHaveBeenCalledExactlyOnceWith({
+			sessionId: created.session.id,
+			commandId: 'fresh',
+			captureNtp: stamp + 1,
+		})
+		expect(failed).not.toHaveBeenCalled()
+		events.receive(batch(4, detail('missing', stamp + 2)))
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		expect(inspect).toHaveBeenCalledOnce()
+	})
+
+	it.each([false, true])(
+		'quarantines a streamed inspect next to an atomic one (split=%s)',
+		(split) => {
+			const { events, inspect, issue, result, failed } = inspectionFixture()
+			const first = [detail('atomic', stamp), begin('stream', 'computer.inspect')]
+			if (split) {
+				events.receive(batch(1, ...first))
+				events.receive(batch(2, detail('stream', stamp + 1)))
+			} else {
+				events.receive(batch(1, ...first, detail('stream', stamp + 1), begin(), ready(reply)))
+			}
+			expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedInspect')
+			expect(inspect).not.toHaveBeenCalled()
+			expect(result).not.toHaveBeenCalled()
+			expect(events.idle).toBe(true)
+			events.receive(batch(split ? 3 : 2, detail('fresh', stamp + 2)))
+			expect(inspect).toHaveBeenCalledExactlyOnceWith({
+				sessionId: created.session.id,
+				commandId: 'fresh',
+				captureNtp: stamp + 2,
+			})
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each(['one-shot', 'review'])('never recovers an unknown ready in %s mode', (mode) => {
+		const { events, result, failed } = fixture(mode === 'review' ? vi.fn() : undefined)
+		events.receive(created)
+		if (mode === 'review') events.receive({ type: 'computer.safety.started' })
+		events.receive(batch(1, scroll))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(result).not.toHaveBeenCalled()
+	})
+
 	it.each([
 		['screenPointerClick', batch(1, move, delta(text))],
 		['screenPointerName', batch(1, move, click, delta(text))],
@@ -1598,6 +1712,16 @@ describe('recovering an interrupted live command', () => {
 		['screenMismatch', batch(1, move, begin(), delta('private'), ready())],
 		['screenMissingBegin', batch(1, { op: 'cancelled', command_id: 'unseen' })],
 		['screenMissingBegin', batch(1, delta(text))],
+		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.safety.finished'))],
+		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.cancelConfirmation'))],
+		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.confirm'))],
+		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.unsafe type'))],
+		['screenMissingBegin', batch(1, ready(text, 'id', 'other'))],
+		['screenCommandType', batch(1, begin('scroll', 'computer.scroll'))],
+		['screenCommandId', batch(1, begin(), scroll)],
+		['screenEnvelope', batch(1, { ...scroll, append: 'private' })],
+		['screenEnvelope', batch(1, { ...scroll, input_video_capture_ntp_ms: 'private' })],
+		['screenReplay', batch(1, scroll, scroll)],
 		['screenBeginOverlap', batch(1, begin(), begin('new'))],
 		['screenEnvelope', batch(1, ready(''))],
 		['screenEnvelope', batch(1, ready({ kind: 'task', text: 'private' }))],

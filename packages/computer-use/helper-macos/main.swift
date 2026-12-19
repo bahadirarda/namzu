@@ -2577,6 +2577,10 @@ func pressAppIconReply(_ req: Json) throws -> Json {
 
 private let draftRefusal = HelperError(code: "terminal_draft_unverified",
     message: "The focused message prompt or reviewed draft could not be verified.")
+private let promptRefusal = HelperError(code: "terminal_prompt_unverified",
+    message: "The active line could not be verified as a message prompt.")
+private let rowRefusal = HelperError(code: "terminal_row_mismatch",
+    message: "The target is outside the current insertion row.")
 private let draftBadRequest = HelperError(code: "bad_request",
     message: "A single line of plain draft text and a current target are required.")
 
@@ -2611,7 +2615,10 @@ private func draftRow(_ visible: String, caret: Int) -> NSRange? {
     let row = text.lineRange(for: NSRange(location: caret, length: 0))
     let before = text.substring(with: NSRange(location: row.location, length: caret - row.location))
     let prefix = before.drop(while: { $0 == " " })
-    guard prefix.hasPrefix("› ") || prefix.hasPrefix("❯ ") else { return nil }
+    // Terminal exposes the prompt's separator as either a space or a no-break
+    // space. Both occupy one UTF-16 unit. Do not normalize the draft or its digest.
+    guard prefix.hasPrefix("› ") || prefix.hasPrefix("❯ ") ||
+          prefix.hasPrefix("›\u{a0}") || prefix.hasPrefix("❯\u{a0}") else { return nil }
     let body = text.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines).dropFirst()
     let content = String(body).trimmingCharacters(in: .whitespaces)
     let choice = #"^(?:\p{Nd}{1,4}[.)](?:\s|$)|\[[^\]]{1,12}\]|\([^)]{1,12}\)|[○●◉☐☑▶▸›❯])"#
@@ -2712,8 +2719,9 @@ private func draftContext(_ surface: DraftSurface) throws -> DraftContext {
     let caret = try draftCaret(node)
     guard var visible = draftRange(attr(node, "AXVisibleCharacterRange")), visible.length > 0,
           let key = AXValueCreate(.cfRange, &visible),
-          let text = cfString(valueFor(node, "AXStringForRange", key)), text.utf16.count == visible.length,
-          let context = DraftContext(text, start: visible.location, insertion: caret) else { throw draftRefusal }
+          let text = cfString(valueFor(node, "AXStringForRange", key)), text.utf16.count == visible.length
+    else { throw draftRefusal }
+    guard let context = DraftContext(text, start: visible.location, insertion: caret) else { throw promptRefusal }
     // The character immediately before the caret has a measurable height even
     // for a zero-width insertion point. The aim must be on that same row.
     var column = CFRange(location: caret - 1, length: 1)
@@ -2721,12 +2729,12 @@ private func draftContext(_ surface: DraftSurface) throws -> DraftContext {
     if let key = AXValueCreate(.cfRange, &column), let box = valueFor(node, "AXBoundsForRange", key),
        CFGetTypeID(box) == AXValueGetTypeID(), AXValueGetValue(box as! AXValue, .cgRect, &bounds),
        bounds.height > 0 {
-        guard surface.point.y >= bounds.minY && surface.point.y < bounds.maxY else { throw draftRefusal }
+        guard surface.point.y >= bounds.minY && surface.point.y < bounds.maxY else { throw rowRefusal }
     } else {
         var point = surface.point
         guard let key = AXValueCreate(.cgPoint, &point),
               let hit = draftRange(valueFor(node, "AXRangeForPosition", key)),
-              NSLocationInRange(hit.location, context.row) else { throw draftRefusal }
+              NSLocationInRange(hit.location, context.row) else { throw rowRefusal }
     }
     return context
 }
@@ -2989,8 +2997,8 @@ private func draftBoundaryReply(_ req: Json) throws -> Json {
     let node = surface.element, field = try DraftField(surface), caret = field.caret
     let boundary: DraftBoundary, digest: SHA256.Digest, start: Int
     if terminal {
-        guard let context = try? draftContext(surface), context.caret == caret,
-              let edge = context.boundary else { throw boundaryRefusal }
+        let context = try draftContext(surface)
+        guard context.caret == caret, let edge = context.boundary else { throw boundaryRefusal }
         (boundary, digest, start) = (edge, context.digest, context.visibleStart)
     } else {
         // Read the complete value, never a snapshot prefix or a visible line.
@@ -3531,6 +3539,24 @@ func testTerminalDraft() {
         precondition(draftRow(line, caret: line.utf16.count) == nil)
     }
     precondition(draftRow("› One\n  2. Other", caret: 2) == nil)
+    for marker in ["›", "❯"] {
+        let prompt = "  \(marker)\u{a0}"
+        let empty = DraftContext(prompt + "\n\nstatus", start: 120, insertion: 124)
+        precondition(empty?.boundary?.atEnd == true && empty?.boundary?.category == "empty")
+        let message = prompt + "İyi günler"
+        let end = 120 + message.utf16.count
+        let existing = DraftContext(message + "\r\n", start: 120, insertion: end)
+        precondition(existing?.boundary?.atEnd == true && existing?.boundary?.category == "word")
+        precondition(existing != DraftContext("  \(marker) İyi günler\r\n", start: 120, insertion: end))
+        precondition(draftRow(prompt, caret: 3) == nil)
+        for suffix in ["!exec", "/request", "1. Proceed", "Yes [Y/n]", "•••", "One\n  2. Other"] {
+            precondition(draftRow(prompt + suffix, caret: 4) == nil)
+        }
+        for separator in ["", "\t", "\n", "\u{200b}", "\u{2009}"] {
+            let line = marker + separator + "Text"
+            precondition(draftRow(line, caret: line.utf16.count) == nil)
+        }
+    }
     let req: Json = ["version": 1, "x": -12.5, "y": 102.25, "text": "ok"]
     precondition(draftNumber(req["x"]) == -12.5)
     for invalid in [["version": true], ["version": 2], ["x": true], ["y": Double.infinity],

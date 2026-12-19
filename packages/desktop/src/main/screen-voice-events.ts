@@ -25,6 +25,18 @@ const inertTypes = new Set([
 	'computer.press',
 ])
 
+// An unfamiliar standalone ready body is opaque, never an intent. Lifecycle, safety and
+// interruption events in a command envelope are still protocol errors.
+function canDropUnknownReady(type: string) {
+	return (
+		type.length <= 128 &&
+		/^computer\.[a-z][a-zA-Z0-9_]*(?:\.[a-z][a-zA-Z0-9_]*)*$/u.test(type) &&
+		!/\.(?:safety|confirm|cancel|review|permission|approval|session|command|input|nack|interrupt|error|hangup|stop|finish)/iu.test(
+			type,
+		)
+	)
+}
+
 export type ScreenVoiceFailure =
 	| 'handshake'
 	| 'transport'
@@ -48,6 +60,8 @@ export type ScreenProtocolIssue =
 	| 'screenDroppedPointer'
 	| 'screenDroppedLabel'
 	| 'screenDroppedReady'
+	| 'screenDroppedUnknownReady'
+	| 'screenDroppedInspect'
 	| 'screenDroppedInterrupted'
 	| 'screenFrameMissing'
 	| 'screenFrameMismatch'
@@ -188,6 +202,7 @@ function namedPointer(text: string, hint: PointerHint) {
 
 interface CommandBatch {
 	inspect?: { id: string; capture: unknown }
+	atomicInspect: boolean
 	began: boolean
 	label: boolean
 	completed: number
@@ -370,6 +385,7 @@ export class ScreenVoiceEvents {
 		// Even after an unrecognized intent, check every envelope and advance the wire
 		// state. A later protocol error or replay still closes the session.
 		const batch: CommandBatch = {
+			atomicInspect: false,
 			began: false,
 			label: false,
 			completed: 0,
@@ -393,6 +409,15 @@ export class ScreenVoiceEvents {
 		if (batch.expired === updates.length && !batch.recovered) return
 		this.watchPartial()
 		if (batch.recovered) this.diagnose(batch.recovered)
+		// An isolated unknown completion cannot answer a pending read-only
+		// question. Keep waiting on its original deadline. Its ID and picture
+		// have already been retired. Mixed packets still invalidate below.
+		if (
+			batch.recovered === 'screenDroppedUnknownReady' &&
+			event.updates.length === 1 &&
+			this.options.questionPending?.()
+		)
+			return
 		if (batch.cancelled) {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
@@ -409,9 +434,16 @@ export class ScreenVoiceEvents {
 			!batch.inert
 		) {
 			const ntp = batch.inspect.capture
-			if (this.reviewing || !this.inspectAvailable || typeof ntp !== 'number') return
 			const captured = recentScreenCapture(ntp, this.pictureFloor)
-			if (captured === undefined) return
+			if (
+				this.reviewing ||
+				!this.inspectAvailable ||
+				typeof ntp !== 'number' ||
+				captured === undefined
+			) {
+				if (batch.atomicInspect) this.diagnose('screenDroppedInspect')
+				return
+			}
 			this.pictureFloor = captured
 			this.options.inspect?.({
 				sessionId: this.options.id,
@@ -419,6 +451,14 @@ export class ScreenVoiceEvents {
 				captureNtp: ntp,
 			})
 			return
+		}
+		if (batch.atomicInspect && this.options.interrupted) {
+			// An atomic detail request sharing a packet is not standalone. Never
+			// forward a neighboring answer or let a partial finish as an action.
+			batch.inert = true
+			if (!this.reviewing && (batch.results.length || this.active))
+				batch.unrecognized ??= 'voiceIntentBatch'
+			if (!batch.recovered) this.diagnose('screenDroppedInspect')
 		}
 		// A task must stand alone, including when a neighboring command crosses
 		// the batch boundary. Never dispatch it before checking the whole batch.
@@ -770,6 +810,7 @@ export class ScreenVoiceEvents {
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			this.seen.set(id, 'reserved')
 			batch.completed++
+			batch.atomicInspect = true
 			batch.inspect = { id, capture: update.input_video_capture_ntp_ms }
 			return
 		}
@@ -848,7 +889,12 @@ export class ScreenVoiceEvents {
 				beganLive: !picture && !!livePicture,
 				captureNtp: update.input_video_capture_ntp_ms,
 				text: '',
-				discard: this.reviewing || (!!batch.recovered && type !== COMMAND_TYPE),
+				// An inspect begun alongside another command cannot become
+				// standalone by finishing in a later packet.
+				discard:
+					this.reviewing ||
+					(!!batch.recovered && type !== COMMAND_TYPE) ||
+					(type === INSPECT_TYPE && batch.completed > 0),
 				beganAfterResult: batch.completed > 0,
 			}
 			if (type !== INSPECT_TYPE) {
@@ -868,10 +914,20 @@ export class ScreenVoiceEvents {
 				this.reviewing ||
 				update.op !== 'ready' ||
 				!record(command) ||
-				typeof command.type !== 'string' ||
-				(command.type !== COMMAND_TYPE && !inertTypes.has(command.type))
+				typeof command.type !== 'string'
 			)
 				return 'screenMissingBegin'
+			const unfamiliar = command.type !== COMMAND_TYPE && !inertTypes.has(command.type)
+			if (unfamiliar && !canDropUnknownReady(command.type)) return 'screenMissingBegin'
+			if (
+				unfamiliar &&
+				('append' in update ||
+					'field' in update ||
+					'command_type' in update ||
+					('input_video_capture_ntp_ms' in update &&
+						!Number.isSafeInteger(update.input_video_capture_ntp_ms)))
+			)
+				return 'screenEnvelope'
 			// A late click can follow a discarded move. Atomic text also has
 			// no trusted begin. Neither can authorize anything, even if its
 			// payload looks exactly like a supported action.
@@ -891,7 +947,7 @@ export class ScreenVoiceEvents {
 				return
 			}
 			batch.began = true
-			batch.recovered ??= 'screenDroppedReady'
+			batch.recovered ??= unfamiliar ? 'screenDroppedUnknownReady' : 'screenDroppedReady'
 			batch.unrecognized ??= 'voiceIntentCommand'
 			return
 		}

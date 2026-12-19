@@ -18,6 +18,8 @@ function setup(direct = true) {
 	}
 	const host = {
 		direct,
+		turnIssue: vi.fn(),
+		draftStage: vi.fn(),
 		boundary: vi.fn(async (): Promise<DraftBoundary> => end),
 		available: vi.fn(() => true),
 		working: vi.fn(() => false),
@@ -450,6 +452,34 @@ describe('Terminal drafts in a live speech session', () => {
 		expect(grant.close).toHaveBeenCalledOnce()
 		expect(grant.insert).not.toHaveBeenCalled()
 		expect(voice.view).toBeUndefined()
+	})
+	it.each([
+		['terminal_row_mismatch', 'voiceDraftRow', 'cursor row'],
+		['terminal_prompt_unverified', 'voiceDraftPrompt', 'message prompt'],
+		['target_changed', 'voiceDraftTarget', 'changed'],
+		['accessibility_denied', 'voiceDraftPermissions', 'Accessibility'],
+		['helper_exited', 'voiceDraftHelper', 'prepare'],
+		['private input', 'voiceDraftUnavailable', 'focused'],
+	])('keeps a failed %s preview private and accepts a new request', async (code, reason, hint) => {
+		const { host, push, grant, voice } = setup()
+		host.prepareDraft.mockRejectedValueOnce(Object.assign(new Error('private input'), { code }))
+		push(1)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(reason)
+		expect(voice.view?.error).toContain(hint)
+		expect(voice.view?.error).not.toContain('private input')
+		expect(voice.view?.approval).toBeUndefined()
+		push(2)
+		await vi.advanceTimersByTimeAsync(1)
+		expect(voice.view?.approval?.detail).toBe(JSON.stringify(draft.text))
+		expect(host.draftStage.mock.calls.flat()).toEqual([
+			'voiceDraftChecking',
+			'voiceDraftChecking',
+			'voiceDraftReview',
+		])
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(grant.insert).not.toHaveBeenCalled()
+		voice.close()
 	})
 	it('never confirms or replays uncertain delivery', async () => {
 		const { push, grant, voice } = setup()

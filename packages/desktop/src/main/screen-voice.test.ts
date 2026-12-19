@@ -72,6 +72,21 @@ describe('a question on the existing display share', () => {
 		expect(host.failed).not.toHaveBeenCalled()
 		voice.close()
 	})
+	it('waits for the actual answer after an unsupported standalone completion', () => {
+		const { voice, host, updates, complete } = fixture()
+		host.direct = true
+		const request = voice.ask('What is visible?')!
+		voice.receive(accepted(request.eventId))
+		updates({ op: 'ready', command_id: 'orphan', command: { type: 'computer.scroll' } })
+		expect(host.answered).not.toHaveBeenCalled()
+		expect(voice.view?.running).toBe(true)
+		complete('fresh', 'reply', 'An empty document.')
+		expect(host.answered).toHaveBeenCalledExactlyOnceWith(request.eventId, true)
+		expect(host.completed).toHaveBeenCalledExactlyOnceWith('An empty document.')
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
+		voice.close()
+	})
 	it('drains an older reply that started between admission and acknowledgement', () => {
 		const { voice, host, updates, begin, ready } = fixture()
 		const request = voice.ask('Question')!

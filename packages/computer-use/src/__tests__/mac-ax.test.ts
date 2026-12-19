@@ -243,6 +243,7 @@ describe('verified macOS helper connection', () => {
 				permit: { ...target },
 				before: () => {},
 				after: () => {},
+				onRead: () => {},
 			}
 			const win = {
 				hwnd: target.hwnd,
@@ -281,14 +282,121 @@ describe('verified macOS helper connection', () => {
 				},
 				prepare_terminal_draft: () =>
 					refused ? { ok: false, code: 'terminal_draft_unverified' } : state.permit,
+				draft_boundary: () => {
+					state.onRead()
+					return refused
+						? { ok: false, code: 'unknown_command' }
+						: { atEnd: true, boundary: 'word', stamp: 'a'.repeat(64), value: 'private' }
+				},
 			})
 			const prepare = () =>
 				prepareMacTerminalDraft(
 					{ ...request, focusIfNeeded: () => state.allowed },
 					{ env: current.env, signal: controller.signal },
 				)
-			return { ...current, state, win, covering, controller, check, prepare }
+			const read = () =>
+				readMacDraftBoundary(
+					{ x: request.x, y: request.y, app: 'Terminal', focusIfNeeded: () => state.allowed },
+					{ env: current.env, signal: controller.signal },
+				)
+			return { ...current, state, win, covering, controller, check, prepare, read }
 		}
+		it.each([true, false])(
+			'verifies the same Terminal before and after reading a prose boundary (focused=%s)',
+			async (focused) => {
+				const { read, state, helper, socket } = visibleTerminal()
+				state.focused = focused
+				await expect(read()).resolves.toEqual({
+					atEnd: true,
+					boundary: 'word',
+					stamp: 'a'.repeat(64),
+				})
+				expect(socket).toHaveBeenCalledOnce()
+				const calls = helper.asked
+				expect(calls.filter((r) => r.cmd === 'focus').map((r) => r.verifyOnly)).toEqual(
+					focused ? [] : [undefined, true],
+				)
+				expect(calls.slice(-4).map((r) => r.cmd)).toEqual([
+					'draft_boundary',
+					'windows',
+					'presence',
+					'quit',
+				])
+				expect(calls.at(-4)).toEqual({
+					id: expect.any(Number),
+					cmd: 'draft_boundary',
+					version: 1,
+					x: request.x,
+					y: request.y,
+					app: 'Terminal',
+				})
+				expect(
+					calls.every((r) =>
+						['permissions', 'windows', 'presence', 'focus', 'draft_boundary', 'quit'].includes(
+							String(r.cmd),
+						),
+					),
+				).toBe(true)
+			},
+		)
+		it.each(['ordinary input', 'missing signal', 'invalid point', 'no screen capture'])(
+			'never raises a window for an ineligible prose request (%s)',
+			async (mode) => {
+				const { env, helper, reply } = visibleTerminal()
+				if (mode === 'no screen capture') reply.screenCapture = false
+				await expect(
+					readMacDraftBoundary(
+						{
+							x: mode === 'invalid point' ? Number.NaN : request.x,
+							y: request.y,
+							app: mode === 'ordinary input' ? 'TextEdit' : 'Terminal',
+							focusIfNeeded: () => true,
+						},
+						{ env, signal: mode === 'missing signal' ? undefined : signal() },
+					),
+				).rejects.toBeInstanceOf(A11yError)
+				expect(helper.asked.map(({ cmd }) => cmd)).toEqual(['permissions', 'quit'])
+			},
+		)
+		it.each([
+			'covered',
+			'revoked',
+			'interrupted',
+			'helper unsupported',
+			'moved',
+			'typing',
+			'late revocation',
+		])('discards a Terminal prose boundary without preparing an insertion on %s', async (mode) => {
+			const { read, state, helper, win, covering, controller } = visibleTerminal(
+				mode === 'helper unsupported',
+			)
+			if (mode === 'covered') covering.x = win.x
+			if (mode === 'revoked') state.allowed = false
+			if (mode === 'interrupted') state.after = () => controller.abort()
+			state.onRead = () => {
+				if (mode === 'moved') win.x++
+				if (mode === 'typing') state.revision++
+				if (mode === 'late revocation') state.allowed = false
+			}
+			await expect(read()).rejects.toBeInstanceOf(A11yError)
+			const calls = helper.asked.map(({ cmd }) => cmd)
+			expect(calls.at(-1)).toBe('quit')
+			expect(calls.filter((cmd) => cmd === 'draft_boundary')).toHaveLength(
+				['covered', 'revoked', 'interrupted'].includes(mode) ? 0 : 1,
+			)
+			expect(
+				calls.some((cmd) =>
+					[
+						'click',
+						'type',
+						'key',
+						'act',
+						'prepare_terminal_draft',
+						'insert_terminal_draft',
+					].includes(String(cmd)),
+				),
+			).toBe(false)
+		})
 		it('raises only the visible authorized window, verifies it and leaves insertion for review', async () => {
 			const { prepare, check, helper } = visibleTerminal()
 			const grant = await prepare()

@@ -406,7 +406,7 @@ describe('screen and microphone on a private panel', () => {
 			sdp: 'answer',
 			...(drafts ? { terminalDraft: true } : {}),
 		}))
-		const readDraftBoundary = vi.fn(async () => ({
+		const readDraftBoundary = vi.fn(async (_input: { focusIfNeeded?: () => boolean }) => ({
 			stamp: 'b'.repeat(64),
 			atEnd: true,
 			boundary: 'word',
@@ -1688,6 +1688,78 @@ describe('screen and microphone on a private panel', () => {
 			expect(value.approval?.title).toMatch(/without sending/)
 			display.taskContext.mockReturnValue('changed')
 			if (direct) expect(current?.()).toBe(false)
+			expect(draftPermit.insert).not.toHaveBeenCalled()
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
+	it('keeps the next fresh draft separate from a rejected prompt and a stray ready update', async () => {
+		const { start, wire, send, call, bar, prepareDraft, draftPermit, voiceHealth } = setup(
+			true,
+			true,
+		)
+		Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() } })
+		const picture = { width: 1408, height: 914 }
+		const target = { app: 'Terminal', at: '510,242' }
+		await start()
+		prepareDraft.mockRejectedValueOnce(
+			Object.assign(new Error(), { code: 'terminal_prompt_unverified' }),
+		)
+		wire(batch({ ...target, kind: 'draft', text: 'First' }), 1, picture)
+		await vi.advanceTimersByTimeAsync(2)
+		expect(voiceHealth).toHaveBeenCalledWith('voiceDraftPrompt')
+		wire(
+			{
+				type: 'computer.commands',
+				batch_seq: 2,
+				updates: [{ op: 'ready', command_id: 'orphan', command: { type: 'computer.scroll' } }],
+			},
+			2,
+			picture,
+		)
+		await vi.advanceTimersByTimeAsync(2)
+		expect(prepareDraft).toHaveBeenCalledOnce()
+		wire(batch({ ...target, kind: 'prose', text: 'Second.' }, 3), 3, picture)
+		await vi.advanceTimersByTimeAsync(2)
+		expect(prepareDraft).toHaveBeenCalledTimes(2)
+		expect(await call('state')).toHaveProperty('value.approval.detail', '" Second."')
+		expect(voiceHealth).toHaveBeenCalledWith('voiceDraftReview')
+		expect(draftPermit.insert).not.toHaveBeenCalled()
+		expect(send).not.toHaveBeenCalled()
+	})
+	it.each([true, false])(
+		'only allows direct Terminal focus before reading the first prose boundary (direct=%s)',
+		async (direct) => {
+			const {
+				start,
+				wire,
+				send,
+				call,
+				readDraftBoundary,
+				prepareDraft,
+				draftPermit,
+				bar,
+				voiceHealth,
+			} = setup(direct, true)
+			const show = vi.fn()
+			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+			await start()
+			wire(batch({ kind: 'prose', app: 'Terminal', at: '510,242', text: 'Selam!' }), 1, {
+				width: 1408,
+				height: 914,
+			})
+			if (direct) {
+				expect(show).toHaveBeenCalledBefore(readDraftBoundary)
+				expect(readDraftBoundary.mock.calls[0]?.[0].focusIfNeeded?.()).toBe(true)
+			} else expect(readDraftBoundary.mock.calls[0]?.[0].focusIfNeeded).toBeUndefined()
+			await vi.advanceTimersByTimeAsync(0)
+			expect(readDraftBoundary).toHaveBeenCalledOnce()
+			expect(prepareDraft).toHaveBeenCalledExactlyOnceWith(
+				{ x: 1500, y: 800, stamp: 'b'.repeat(64), text: ' Selam!' },
+				expect.any(AbortSignal),
+			)
+			if (direct) expect(readDraftBoundary.mock.calls[0]?.[0].focusIfNeeded?.()).toBe(false)
+			expect(await call('state')).toHaveProperty('value.approval.detail', '" Selam!"')
+			expect(voiceHealth).toHaveBeenCalledWith('voiceDraftReview')
 			expect(draftPermit.insert).not.toHaveBeenCalled()
 			expect(send).not.toHaveBeenCalled()
 		},

@@ -95,7 +95,7 @@ const screenFailure = {
 interface ControlOptions {
 	page: string
 	readDraftBoundary?(
-		input: { app: string; x: number; y: number },
+		input: { app: string; x: number; y: number; focusIfNeeded?: () => boolean },
 		signal: AbortSignal,
 	): Promise<DraftBoundary>
 	prepareClear?(
@@ -147,6 +147,10 @@ type VoiceDiagnosticOperation =
 	| 'voiceBoundaryPending'
 	| 'voiceBoundaryQuiet'
 	| 'voiceBoundaryDrop'
+	| 'voiceDraftChecking'
+	| 'voiceDraftReview'
+	| 'voiceDraftVerified'
+	| 'voiceDraftUnverified'
 	| 'voiceLaunchAfterDrop'
 	| 'voiceSelectionAfterDrop'
 	| 'voiceSessionVerified'
@@ -958,13 +962,30 @@ export class ControlBar {
 			!live.working &&
 			!taskSession.state.running &&
 			!taskSession.state.approval
+		const allowTerminalFocus = (point: LiveScreenPoint, signal: AbortSignal) => {
+			const current = () =>
+				direct &&
+				shared.automaticActions &&
+				currentDraft(point, signal) &&
+				point.current() &&
+				this.options.fullAccess?.() === true
+			if (!current()) return
+			const preview = display.pointerPoint(point)
+			if (preview) this.pointer.show({ kind: 'move', ...preview })
+			return current
+		}
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
 			boundary: async (app, point, signal) => {
 				if (!this.options.readDraftBoundary || !currentDraft(point, signal) || !point.current())
 					throw new Error('Input is no longer available.')
-				return this.options.readDraftBoundary({ app, x: point.x, y: point.y }, signal)
+				const focusIfNeeded =
+					app.toLowerCase() === 'terminal' ? allowTerminalFocus(point, signal) : undefined
+				return this.options.readDraftBoundary(
+					{ app, x: point.x, y: point.y, ...(focusIfNeeded ? { focusIfNeeded } : {}) },
+					signal,
+				)
 			},
 			prepareClear: async (app, point, signal) => {
 				if (!this.options.prepareClear || !currentDraft(point, signal) || !point.current())
@@ -990,23 +1011,14 @@ export class ControlBar {
 				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
 				// Only a live Full Access request may raise a visible editor. Never
 				// move a stamped insertion to a new focus or bypass draft review.
-				const focusIfNeeded = () =>
-					shared.automaticActions &&
-					current() &&
-					point.current() &&
-					this.options.fullAccess?.() === true
-				const canFocus = direct && !stamp && focusIfNeeded()
-				if (canFocus) {
-					const preview = display.pointerPoint(point)
-					if (preview) this.pointer.show({ kind: 'move', ...preview })
-				}
+				const focusIfNeeded = stamp ? undefined : allowTerminalFocus(point, signal)
 				const permit = await this.options.prepareDraft(
 					{
 						x: point.x,
 						y: point.y,
 						text,
 						...(stamp ? { stamp } : {}),
-						...(canFocus ? { focusIfNeeded } : {}),
+						...(focusIfNeeded ? { focusIfNeeded } : {}),
 					},
 					signal,
 				)
@@ -1014,7 +1026,7 @@ export class ControlBar {
 					!current() ||
 					!point.current() ||
 					!this.onTaskDisplay(p, permit) ||
-					(canFocus && !focusIfNeeded())
+					(focusIfNeeded && !focusIfNeeded())
 				) {
 					await permit.close()
 					throw new Error()
@@ -1024,7 +1036,7 @@ export class ControlBar {
 					close: () => permit.close(),
 					insert: async (abort) => {
 						if (!current() || abort.aborted || !this.onTaskDisplay(p, permit)) throw new Error()
-						if (canFocus && !this.options.fullAccess?.()) throw new Error()
+						if (focusIfNeeded && !this.options.fullAccess?.()) throw new Error()
 						return permit.insert(abort)
 					},
 				}
@@ -1039,6 +1051,7 @@ export class ControlBar {
 			},
 			issue: this.options.screenIssue,
 			turnIssue: (cause) => this.voiceOperation(p, cause),
+			draftStage: (stage) => this.voiceOperation(p, stage),
 			speechBoundary: (stage) => this.voiceOperation(p, stage),
 			blockedAction: (kind) => this.voiceOperation(p, kind),
 			allowLiveNavigation: direct && process.platform === 'darwin',

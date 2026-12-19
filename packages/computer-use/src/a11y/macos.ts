@@ -588,7 +588,11 @@ export class MacA11yHost extends WindowsA11yHost {
 
 	/** No text leaves the helper. The stamp binds the observation to the same
 	 * process, control, value and insertion point for the later action. */
-	async draftBoundary({ x, y, app }: { x: number; y: number; app: string }, signal?: AbortSignal) {
+	async draftBoundary(
+		{ x, y, app }: { x: number; y: number; app: string },
+		signal?: AbortSignal,
+		beforeSend?: () => boolean,
+	) {
 		if (
 			!screenCoordinate(x) ||
 			!screenCoordinate(y) ||
@@ -602,6 +606,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			{ version: 1, x, y, app },
 			1800,
 			signal,
+			beforeSend,
 		)
 		if (
 			typeof stamp !== 'string' ||
@@ -624,7 +629,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		y: number,
 		allowed: () => boolean,
 		signal: AbortSignal,
-	): Promise<A11yWindow> {
+	) {
 		const refuse = (): never => {
 			throw new A11yError('target_changed', 'The visible Terminal window changed.')
 		}
@@ -656,32 +661,6 @@ export class MacA11yHost extends WindowsA11yHost {
 		if (!current()) return refuse()
 		const initial = await this.presence(signal)
 		const win = await visible()
-		if (win.focused) return win
-		if (
-			!initial.front ||
-			initial.front.windowId === cgWindowId(win.windowId) ||
-			initial.inputRevision === undefined ||
-			initial.inputRevision < 0 ||
-			!current()
-		)
-			return refuse()
-		// Read just the executable for the candidate PID, never arguments or
-		// the terminal's contents. The native grant checks the bundle as well.
-		const identity = await runCommand(
-			'/bin/ps',
-			['-ww', '-p', String(win.processId), '-o', 'comm='],
-			{
-				timeoutMs: 500,
-				env: { LC_ALL: 'C' },
-			},
-		)
-		if (
-			identity.timedOut ||
-			identity.exitCode !== 0 ||
-			identity.stdout.toString().trim() !==
-				'/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal'
-		)
-			return refuse()
 		const check = async (focused: boolean) => {
 			const seen = await visible()
 			const a = seen.bounds
@@ -712,6 +691,33 @@ export class MacA11yHost extends WindowsA11yHost {
 			)
 				return refuse()
 		}
+		const target = { window: win, recheck: () => check(true) }
+		if (win.focused) return target
+		if (
+			!initial.front ||
+			initial.front.windowId === cgWindowId(win.windowId) ||
+			initial.inputRevision === undefined ||
+			initial.inputRevision < 0 ||
+			!current()
+		)
+			return refuse()
+		// Read just the executable for the candidate PID, never arguments or
+		// the terminal's contents. The native grant checks the bundle as well.
+		const identity = await runCommand(
+			'/bin/ps',
+			['-ww', '-p', String(win.processId), '-o', 'comm='],
+			{
+				timeoutMs: 500,
+				env: { LC_ALL: 'C' },
+			},
+		)
+		if (
+			identity.timedOut ||
+			identity.exitCode !== 0 ||
+			identity.stdout.toString().trim() !==
+				'/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal'
+		)
+			return refuse()
 		await check(false)
 		if (
 			!(await this.focus(win.windowId, signal, false, current)).ok ||
@@ -720,7 +726,44 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 			return refuse()
 		await check(true)
-		return win
+		return target
+	}
+
+	/** Only the initial Terminal observation may raise a window. Later reads
+	 * must verify the original stamp without changing focus. */
+	static async readDraftBoundary(
+		{
+			x,
+			y,
+			app,
+			focusIfNeeded,
+		}: { x: number; y: number; app: string; focusIfNeeded?: () => boolean },
+		options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
+	) {
+		const { signal } = options
+		const { host, accessibility, screenCapture } = await openVerifiedMacHelper(options)
+		try {
+			if (!accessibility || !screenCapture || !host.isReady)
+				throw new A11yError('unavailable', 'Dictation requires a verified active display.')
+			if (focusIfNeeded === undefined) return await host.draftBoundary({ x, y, app }, signal)
+			if (
+				!signal ||
+				typeof focusIfNeeded !== 'function' ||
+				typeof app !== 'string' ||
+				app.toLowerCase() !== 'terminal' ||
+				!screenCoordinate(x) ||
+				!screenCoordinate(y)
+			)
+				throw new A11yError('bad_request', 'Invalid Terminal dictation target.')
+			const target = await host.focusDraftWindow(x, y, focusIfNeeded, signal)
+			const current = () => !signal.aborted && host.isReady && focusIfNeeded() === true
+			if (!current()) throw new A11yError('target_changed', 'The Terminal window changed.')
+			const boundary = await host.draftBoundary({ x, y, app: 'Terminal' }, signal, current)
+			await target.recheck()
+			return boundary
+		} finally {
+			await host.close()
+		}
 	}
 
 	/** Prepare one Terminal insertion on a dedicated, verified helper connection. */
@@ -808,7 +851,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			let window: A11yWindow | undefined
 			if (focus && signal) {
 				try {
-					window = await host.focusDraftWindow(x, y, focus, signal)
+					window = (await host.focusDraftWindow(x, y, focus, signal)).window
 				} catch (error) {
 					if (signal.aborted || (error instanceof A11yError && error.code === 'aborted'))
 						throw error
@@ -1178,18 +1221,6 @@ export const prepareMacTerminalDraft = MacA11yHost.prepareTerminalDraft
 /** One reviewed clear for the same unchanged, focused macOS field. */
 export const prepareMacClearDraft = MacA11yHost.prepareClearDraft
 
-/** Check only the active input on a live macOS display. No application text
- * is returned. Coordinates are global backing pixels. */
-export async function readMacDraftBoundary(
-	input: { x: number; y: number; app: string },
-	options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
-) {
-	const { host, accessibility, screenCapture } = await openVerifiedMacHelper(options)
-	try {
-		if (!accessibility || !screenCapture || !host.isReady)
-			throw new A11yError('unavailable', 'Dictation requires a verified active display.')
-		return await host.draftBoundary(input, options.signal)
-	} finally {
-		await host.close()
-	}
-}
+/** No application text is returned. Coordinates are global backing pixels.
+ * Only the trusted panel can supply a live Terminal focus check and cancellation. */
+export const readMacDraftBoundary = MacA11yHost.readDraftBoundary

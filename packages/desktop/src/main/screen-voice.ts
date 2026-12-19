@@ -59,6 +59,66 @@ export type VoiceTurnIssue =
 	| 'voiceTurnChanged'
 	| 'voiceTurnConsumed'
 	| 'voiceTurnUnbound'
+	| 'voiceDraftFocus'
+	| 'voiceDraftPrompt'
+	| 'voiceDraftRow'
+	| 'voiceDraftTarget'
+	| 'voiceDraftPermissions'
+	| 'voiceDraftHelper'
+	| 'voiceDraftBoundary'
+	| 'voiceDraftStale'
+	| 'voiceDraftInvalid'
+	| 'voiceDraftUnavailable'
+	| 'voiceFrameWhileSpeaking'
+
+/** Never surface a native error message, command, field value or target name in diagnostics. */
+function draftIssue(error: unknown): VoiceTurnIssue {
+	const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+	switch (code) {
+		case 'terminal_draft_unverified':
+			return 'voiceDraftFocus'
+		case 'terminal_prompt_unverified':
+			return 'voiceDraftPrompt'
+		case 'terminal_row_mismatch':
+			return 'voiceDraftRow'
+		case 'target_changed':
+			return 'voiceDraftTarget'
+		case 'screen_capture_denied':
+		case 'accessibility_denied':
+			return 'voiceDraftPermissions'
+		case 'helper_exited':
+		case 'bad_reply':
+		case 'unknown_command':
+			return 'voiceDraftHelper'
+		case 'draft_boundary_unverified':
+			return 'voiceDraftBoundary'
+		case 'bad_request':
+			return 'voiceDraftInvalid'
+		default:
+			return 'voiceDraftUnavailable'
+	}
+}
+
+function terminalRefusal(reason: VoiceTurnIssue) {
+	switch (reason) {
+		case 'voiceDraftRow':
+			return 'The target missed the Terminal cursor row. Nothing was typed.'
+		case 'voiceDraftPrompt':
+			return 'The current Terminal line isn’t a verified message prompt. Nothing was typed.'
+		case 'voiceDraftTarget':
+			return 'The Terminal window changed or was covered. Nothing was typed.'
+		case 'voiceDraftStale':
+			return 'The screen changed before review. Nothing was typed.'
+		case 'voiceDraftPermissions':
+			return 'Check Accessibility and Screen Recording for Namzu Computer Use. Nothing was typed.'
+		case 'voiceDraftHelper':
+			return 'Namzu Computer Use couldn’t prepare the draft. Nothing was typed.'
+		case 'voiceDraftInvalid':
+			return 'Use a single line of plain message text. Nothing was typed.'
+		default:
+			return 'I couldn’t verify a focused Terminal message input. Nothing was typed.'
+	}
+}
 
 export interface DraftPermit {
 	insert(signal: AbortSignal): Promise<boolean>
@@ -125,6 +185,13 @@ interface Output {
 		stamp?: string,
 	): Promise<DraftPermit>
 	turnIssue?(cause: VoiceTurnIssue): void
+	draftStage?(
+		stage:
+			| 'voiceDraftChecking'
+			| 'voiceDraftReview'
+			| 'voiceDraftVerified'
+			| 'voiceDraftUnverified',
+	): void
 	blockedAction?(kind: BlockedVoiceAction): void
 	clickResult?(result: ScreenClickResult): void
 	answered?(eventId: string, answered: boolean): void
@@ -238,6 +305,8 @@ export class ScreenVoice {
 			},
 			unrecognized: (cause) => {
 				this.host.turnIssue?.(cause)
+				if (cause === 'voiceIntentFrame' && this.speaking)
+					this.host.turnIssue?.('voiceFrameWhileSpeaking')
 				if (this.question) return this.finishQuestion()
 				// The rejected selection belongs to the old turn. Do not show a
 				// repeat prompt over, or consume, the speaker's new request.
@@ -1024,23 +1093,28 @@ export class ScreenVoice {
 		const controller = new AbortController()
 		const remaining = Math.max(0, point.expiresAt - Date.now())
 		this.draft = { id, controller, expires: performance.now() + remaining }
-		const refuse = () => {
+		const refuse = (reason: VoiceTurnIssue = 'voiceDraftBoundary') => {
 			if (this.draft?.id !== id) return
+			this.host.turnIssue?.(reason)
 			this.reset()
 			if (this.host.available() && !this.host.working?.())
 				this.view = {
 					running: false,
-					error: 'I couldn’t verify the end of the draft. Place the caret there and try again.',
+					error:
+						value.app.toLowerCase() === 'terminal' && reason !== 'voiceDraftBoundary'
+							? terminalRefusal(reason)
+							: 'I couldn’t verify the end of the draft. Place the caret there and try again.',
 				}
 			this.host.refresh()
 		}
-		this.timer = setTimeout(refuse, remaining)
+		this.timer = setTimeout(() => refuse('voiceDraftStale'), remaining)
 		this.view = { running: true, step: 'Working' }
 		this.host.refresh()
 		try {
 			const boundary = await this.host.boundary?.(value.app, point, controller.signal)
 			const text = boundary && joinDictation(value.text, boundary)
-			if (!text || !boundary || !this.draftCurrent(id) || !selectionCurrent(point)) return refuse()
+			if (!this.draftCurrent(id) || !selectionCurrent(point)) return refuse('voiceDraftStale')
+			if (!text || !boundary) return refuse()
 			this.reset()
 			if (value.app.toLowerCase() === 'terminal') {
 				if (this.host.prepareDraft)
@@ -1053,8 +1127,8 @@ export class ScreenVoice {
 				true,
 				this.lastTurn,
 			)
-		} catch {
-			refuse()
+		} catch (error) {
+			refuse(draftIssue(error))
 		}
 	}
 
@@ -1118,6 +1192,7 @@ export class ScreenVoice {
 		}
 		this.host.refresh()
 		try {
+			this.host.draftStage?.('voiceDraftChecking')
 			const permit = await prepare(controller.signal)
 			if (this.draft?.id !== id) {
 				await permit.close()
@@ -1130,6 +1205,7 @@ export class ScreenVoice {
 				'clear' in permit !== (text === undefined)
 			)
 				throw new Error()
+			this.host.draftStage?.('voiceDraftReview')
 			this.view = {
 				running: true,
 				approval:
@@ -1152,15 +1228,15 @@ export class ScreenVoice {
 			this.host.refresh()
 		} catch (error) {
 			if (this.draft?.id !== id) return
+			const reason = selectionCurrent(point) ? draftIssue(error) : 'voiceDraftStale'
+			this.host.turnIssue?.(reason)
 			this.reset()
 			this.view = {
 				running: false,
 				error:
 					text === undefined
 						? 'I couldn’t verify the focused draft. Nothing was cleared.'
-						: error instanceof Error && 'code' in error && error.code === 'target_changed'
-							? 'The Terminal window changed or was covered. Nothing was typed.'
-							: 'I couldn’t verify a focused Terminal message input. Nothing was typed.',
+						: terminalRefusal(reason),
 			}
 			this.host.refresh()
 		}
@@ -1189,6 +1265,7 @@ export class ScreenVoice {
 		}
 		if (this.draft?.id !== id) return
 		this.reset()
+		this.host.draftStage?.(verified ? 'voiceDraftVerified' : 'voiceDraftUnverified')
 		if (verified) this.effectObserved()
 		this.view = verified
 			? {
