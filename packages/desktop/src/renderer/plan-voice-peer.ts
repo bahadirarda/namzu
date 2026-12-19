@@ -36,6 +36,8 @@ interface PlanVoiceOptions {
 	pictureGap?(sessionId: string): void
 	/** The sender stopped advancing or has produced a new frame after a gap. */
 	screenFlow?(stalled: boolean): void
+	/** A gap warrants a visible warning. Never used to gate commands. */
+	screenWarning?(): void
 	/** Coarse local observations only. No content, identifiers or raw counters. */
 	screenHealth?(stage: ScreenHealth): void
 	failed(reason?: PlanVoiceFailure): void
@@ -47,6 +49,8 @@ const NEXT_PICTURE_TIMEOUT_MS = 4_500
 const PICTURE_STATS_INTERVAL_MS = 50
 const PICTURE_CHECK_MS = 250
 const FRAME_STALL_MS = 2_000
+const ENCODER_REFRESH_MS = 1_000
+const ENCODER_WARNING_GRACE_MS = 1_500
 const MAX_PICTURE_CHECK_AGE_MS = 2 * PICTURE_CHECK_MS
 const TRANSCRIPT_TIMEOUT_MS = 15_000
 const SCREEN_DISCONNECT_GRACE_MS = 2_000
@@ -629,7 +633,7 @@ export class PlanVoicePeer {
 				if (live && sent) {
 					this.screenHealth('pictureFlow')
 					if (this.closed) return
-					this.watchFrames(sender, sent)
+					this.watchFrames(transceiver, sent)
 				}
 				const initial = sent && initialPicture(video, sent)
 				if (sent && initial) {
@@ -661,22 +665,62 @@ export class PlanVoicePeer {
 	/** A healthy microphone and a connected channel can outlive a frozen
 	 * screen. Reuse the geometry check when bound. Otherwise observe the
 	 * same sender without authorizing any coordinates or replaying pixels. */
-	private watchFrames(sender: RTCRtpSender, initial: PictureBinding['sent']) {
+	private watchFrames(video: RTCRtpTransceiver, initial: PictureBinding['sent']) {
+		const { sender } = video
+		const { track } = sender
+		const sourceLive = () =>
+			track?.readyState === 'live' &&
+			track.enabled &&
+			!track.muted &&
+			track === sender.track &&
+			sender === video.sender &&
+			(video.currentDirection === 'sendonly' || video.currentDirection === 'sendrecv') &&
+			this.connectedScreen()
 		let baseline = initial
 		let latest: PictureBinding['sent'] | undefined
+		let previous: PictureBinding['sent'] | undefined
 		let lastSample = 0
 		let advanced = performance.now()
 		let stalled = false
 		let reading = false
+		let warnAt: number | undefined
+		let refreshing = false
+		let refreshes = 0
+		const refresh = async () => {
+			refreshing = true
+			refreshes++
+			try {
+				// Request a key frame on the existing single encoding without
+				// changing the track, scale or negotiated budget. The browser may
+				// ignore this hint. Only fresh sender stats count as progress.
+				const params = sender.getParameters()
+				if (params.encodings.length !== 1 || !params.encodings[0].active) return
+				await sender.setParameters(params, { encodingOptions: [{ keyFrame: true }] })
+			} catch {
+				// An unsupported request cannot interrupt the session or lift a gap.
+			} finally {
+				refreshing = false
+			}
+		}
 		const observe = (sent: PictureBinding['sent'] | undefined, sampledAt: number) => {
 			if (this.closed) return
+			previous = latest
 			latest = sent
 			lastSample = sampledAt
 			if (!sent || sent.framesSent <= baseline.framesSent) return
 			baseline = sent
 			advanced = sampledAt
-			if (stalled && performance.now() - sampledAt < FRAME_STALL_MS) {
+			refreshes = 0
+			if (
+				stalled &&
+				sourceLive() &&
+				sent.source === initial.source &&
+				sent.ssrc === initial.ssrc &&
+				!this.picture?.recovery &&
+				performance.now() - sampledAt <= MAX_PICTURE_CHECK_AGE_MS
+			) {
 				stalled = false
+				warnAt = undefined
 				this.options.screenFlow?.(false)
 			}
 		}
@@ -697,12 +741,36 @@ export class PlanVoicePeer {
 					},
 				)
 			}
-			if (!stalled && now - advanced >= FRAME_STALL_MS) {
+			const idle = now - advanced
+			if (idle < ENCODER_REFRESH_MS && warnAt === undefined) return
+			// A moving source with no new encoded frame is distinct from
+			// an ended track, missing stats, or network backpressure.
+			const encodingIdle =
+				previous &&
+				previous.source === initial.source &&
+				previous.ssrc === initial.ssrc &&
+				idleStage(previous, latest, lastSample) === 'videoEncodeIdle' &&
+				sourceLive() &&
+				(!this.picture || this.pictureSourceReady(this.picture))
+			if (
+				encodingIdle &&
+				!refreshing &&
+				(refreshes === 0 || (refreshes === 1 && idle >= 2 * FRAME_STALL_MS))
+			)
+				void refresh()
+			if (!stalled && idle >= FRAME_STALL_MS) {
 				stalled = true
+				// Delay only the warning during a brief encoder hiccup. Invalidate
+				// stale speech, click receipts and positions at the original deadline.
+				warnAt = now + (encodingIdle ? ENCODER_WARNING_GRACE_MS : 0)
 				this.screenHealth(idleStage(baseline, latest, lastSample))
 				this.options.screenFlow?.(true)
 				if (this.picture) this.suspendPicture()
 				else this.reportPictureGap()
+			}
+			if (warnAt !== undefined && (!encodingIdle || now >= warnAt)) {
+				warnAt = undefined
+				this.options.screenWarning?.()
 			}
 		}, 500)
 	}

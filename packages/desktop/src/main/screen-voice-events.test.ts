@@ -1205,7 +1205,60 @@ describe('recovering an interrupted live command', () => {
 		expect(failed).not.toHaveBeenCalled()
 		events.close()
 	})
-	it('never lends a live selection picture to a draft, sequence or pointer pair', () => {
+	it.each([
+		'draft',
+		'prose',
+		'no opt-in',
+		'changed turn',
+		'changed size',
+		'changed capture',
+		'no start',
+		'clear',
+	])('binds a waiting draft to one measured frame and one utterance (%s)', (mode) => {
+		const { events, result, failed, unrecognized } = fixture(vi.fn())
+		const live = { ...picture.size, speaking: 2, waitForDraft: true as const }
+		events.receive(created)
+		events.receive(
+			batch(1, { ...begin(), input_video_capture_ntp_ms: stamp }),
+			undefined,
+			true,
+			mode === 'no start' ? undefined : live,
+		)
+		const text =
+			mode === 'clear'
+				? { kind: 'clearDraft', app: 'Notes', at: '21,43' }
+				: { kind: mode === 'prose' ? 'prose' : 'draft', app: 'Notes', at: '21,43', text: 'Hello' }
+		events.receive(
+			batch(2, {
+				...ready(JSON.stringify(text)),
+				input_video_capture_ntp_ms: mode === 'changed capture' ? stamp + 1 : stamp,
+			}),
+			undefined,
+			true,
+			{
+				...live,
+				speaking: mode === 'changed turn' ? 3 : 2,
+				width: mode === 'changed size' ? 801 : 800,
+				waitForDraft: mode === 'no opt-in' ? undefined : true,
+			},
+		)
+		if (mode === 'draft' || mode === 'prose') {
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'draft',
+				app: 'Notes',
+				at: { x: 21, y: 43 },
+				text: 'Hello',
+				capturedAt,
+				...(mode === 'prose' ? { prose: true } : {}),
+			})
+		} else {
+			expect(result).not.toHaveBeenCalled()
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentFrame')
+		}
+		expect(failed).not.toHaveBeenCalled()
+		events.close()
+	})
+	it('never lends a live selection picture to a clear, sequence or pointer pair', () => {
 		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
 		const live = { ...picture.size, speaking: 2 }
 		events.receive(created)

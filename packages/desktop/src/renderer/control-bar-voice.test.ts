@@ -63,6 +63,7 @@ function setup(continuous = false) {
 		screenVoiceEvent: vi.fn(),
 		screenSpeechSettled: vi.fn(),
 		screenVoiceHealth: vi.fn(),
+		screenPictureGap: vi.fn(),
 		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
 		onScreenClickResult: vi.fn((_listener: (result: ScreenClickResult) => void) => vi.fn()),
 		onPlanProgress: vi.fn((_listener: (final?: boolean | 'handled') => void) => vi.fn()),
@@ -640,7 +641,10 @@ describe('automatic display sharing', () => {
 		expect(track.stop).toHaveBeenCalledOnce()
 	})
 
-	function screenBridge(sentFrames = () => 2 + Math.floor(performance.now() / 500)) {
+	function screenBridge(
+		sentFrames = () => 2 + Math.floor(performance.now() / 500),
+		withSource = false,
+	) {
 		const { getDisplayMedia, track } = displayCapture()
 		const microphone = {
 			readyState: 'live',
@@ -662,6 +666,9 @@ describe('automatic display sharing', () => {
 			close: vi.fn(),
 		}
 		const pc = {
+			connectionState: 'connected',
+			iceConnectionState: 'connected',
+			signalingState: 'stable',
 			createDataChannel: vi.fn(() => channel),
 			addTransceiver: vi.fn(() => ({
 				currentDirection: 'sendrecv',
@@ -669,15 +676,24 @@ describe('automatic display sharing', () => {
 					track,
 					replaceTrack: vi.fn(async () => {}),
 					getStats: async () =>
-						new Map([
+						new Map<string, Record<string, unknown>>([
 							[
 								'out',
 								{
 									type: 'outbound-rtp',
 									kind: 'video',
 									framesSent: sentFrames(),
+									...(withSource ? { mediaSourceId: 'video', ssrc: 7, framesEncoded: 2 } : {}),
 									frameWidth: 1632,
 									frameHeight: 458,
+								},
+							],
+							[
+								'video',
+								{
+									type: 'media-source',
+									kind: 'video',
+									frames: Math.floor(performance.now() / 250),
 								},
 							],
 						]),
@@ -838,6 +854,40 @@ describe('automatic display sharing', () => {
 			api.screenVoiceEvent.mock.calls.filter(([event]) => event?.batch_seq === 1),
 		).toHaveLength(1)
 		voice.cancel()
+	})
+
+	it('shows a deferred pause immediately if a command arrives in the encoder gap', async () => {
+		vi.useFakeTimers()
+		let sent = 2
+		const { receive } = screenBridge(() => sent, true)
+		const { api, callbacks, voice } = setup(true)
+		callbacks.fullAccess = true
+		api.screenVoiceHealth.mockImplementation((stage) => {
+			if (stage === 'screenStalled') throw new Error('diagnostics unavailable')
+		})
+		vi.mocked(turns.prepareMicrophoneObserver).mockReturnValue(() => () => 1)
+		await voice.toggle(true, 'auto', true)
+		buffer()
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		await vi.advanceTimersByTimeAsync(2100)
+		expect(api.screenVoiceHealth).toHaveBeenCalledWith('screenStalled')
+		expect(api.screenPictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+		expect(callbacks.onActivity).not.toHaveBeenCalledWith('screenStalled')
+		const packet = { type: 'computer.commands', updates: [{ op: 'ready' }] }
+		receive(packet)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith('screenStalled')
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet)
+		await vi.advanceTimersByTimeAsync(2000)
+		expect(
+			callbacks.onActivity.mock.calls.flat().filter((v) => v === 'screenStalled'),
+		).toHaveLength(1)
+		sent++
+		await vi.advanceTimersByTimeAsync(500)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith(undefined)
+		receive(packet)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet)
+		voice.cancel()
+		expect(vi.getTimerCount()).toBe(0)
 	})
 
 	it.each([true, false])(

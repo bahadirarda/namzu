@@ -1026,6 +1026,190 @@ describe('ongoing live work', () => {
 			return { host, voice, send, command }
 		}
 
+		const draft = { kind: 'draft', app: 'Notes', text: 'Hello', at: select.at }
+		function draftSession() {
+			const f = selectionSession()
+			const boundary = { stamp: 'a'.repeat(64), atEnd: true, boundary: 'word', pressed: true }
+			const focus = vi.fn().mockResolvedValue(boundary)
+			const insert = vi.fn()
+			f.host.prepareDraft.mockResolvedValue({ insert, close: vi.fn(async () => {}) })
+			Object.assign(f.host, { focusDraft: focus })
+			return { ...f, focus, insert, boundary }
+		}
+
+		it.each([
+			['draft', live],
+			['prose', 1],
+		] as const)(
+			'waits for local quiet then verifies the field once for a complete %s',
+			async (kind, first) => {
+				const { voice, host, focus, send, command, boundary } = draftSession()
+				const [begin, ready] = command('draft', { ...draft, kind })
+				send(first, picture, begin)
+				send(live, picture, ready)
+				voice.receive({ type: 'computer.label.updated' }, { speaking: 1 })
+				voice.speechSettled({ speaking: 1, tail: true }, picture, session)
+				voice.speechSettled(1, picture, 'other')
+				await vi.advanceTimersByTimeAsync(120)
+				expect(host.speechBoundary).toHaveBeenCalledExactlyOnceWith('voiceBoundaryPending')
+				expect(focus).not.toHaveBeenCalled()
+				expect(host.dispatch).not.toHaveBeenCalled()
+				voice.speechSettled(1, picture, session)
+				voice.speechSettled(1, picture, session)
+				await vi.advanceTimersByTimeAsync(0)
+				expect(host.speechBoundary).toHaveBeenLastCalledWith('voiceBoundaryQuiet')
+				expect(focus).toHaveBeenCalledExactlyOnceWith(
+					'Notes',
+					expect.objectContaining({ x: 412, y: 685, screenId: session }),
+					expect.any(AbortSignal),
+				)
+				expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(
+					'Type the draft in the focused text field without sending.',
+					expect.objectContaining({
+						draft: {
+							app: 'Notes',
+							text: kind === 'prose' ? ' Hello' : 'Hello',
+							stamp: boundary.stamp,
+						},
+					}),
+				)
+				expect(host.steer).not.toHaveBeenCalled()
+				expect(host.prepareClear).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
+		it('requires a separate Terminal preview after matching quiet and never inserts on its own', async () => {
+			const { voice, host, focus, send, command, insert, boundary } = draftSession()
+			send(live, picture, ...command('draft', { ...draft, app: 'Terminal' }))
+			expect(focus).not.toHaveBeenCalled()
+			voice.speechSettled(1, picture, session)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(host.prepareDraft).toHaveBeenCalledExactlyOnceWith(
+				'Hello',
+				expect.objectContaining({ screenId: session }),
+				expect.any(AbortSignal),
+				boundary.stamp,
+				true,
+			)
+			expect(voice.view?.approval?.provider?.allow).toBe('Insert draft')
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(insert).not.toHaveBeenCalled()
+			voice.close()
+		})
+		it.each([
+			'timeout',
+			'expired capture',
+			'gap',
+			'effect',
+			'cancel',
+			'new command',
+			'new turn',
+			'resized',
+			'no size',
+			'access',
+			'busy',
+			'target',
+			'stop',
+			'review',
+			'closed',
+		])(
+			'discards a pending draft on %s and never releases it on a late quiet reading',
+			async (reason) => {
+				const { voice, host, focus, send, command } = draftSession()
+				send(
+					live,
+					picture,
+					...command('draft', draft, reason === 'expired capture' ? stamp() - 4900 : stamp()),
+				)
+				expect(host.speechBoundary).toHaveBeenCalledExactlyOnceWith('voiceBoundaryPending')
+				if (reason === 'timeout') vi.advanceTimersByTime(COMMAND_SETTLE_MS)
+				if (reason === 'expired capture') vi.advanceTimersByTime(100)
+				if (reason === 'timeout' || reason === 'expired capture')
+					expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceBoundaryExpired')
+				if (reason === 'gap') voice.pictureGap(session)
+				if (reason === 'effect') voice.effectObserved()
+				if (reason === 'cancel')
+					voice.receive({ type: 'computer.command.cancelled', command_id: 'draft' })
+				if (reason === 'new command')
+					send(2, picture, ...command('next', { kind: 'reply', text: 'Okay' }))
+				if (reason === 'new turn') voice.speechSettled(2, picture, session)
+				if (reason === 'resized') voice.speechSettled(1, { ...picture, width: 1200 }, session)
+				if (reason === 'no size') voice.speechSettled(1, undefined, session)
+				if (reason === 'access') host.direct = false
+				if (reason === 'busy') host.working.mockReturnValue(true)
+				if (reason === 'target') Object.assign(host, { targetIssue: () => 'Changed' })
+				if (reason === 'stop') voice.skip()
+				if (reason === 'review') voice.receive({ type: 'computer.label.updated' }, 1, picture, true)
+				if (reason === 'closed') voice.close()
+				voice.speechSettled(1, picture, session)
+				host.direct = true
+				host.working.mockReturnValue(false)
+				voice.speechSettled(1, picture, session)
+				await vi.advanceTimersByTimeAsync(10)
+				send(1, picture, ...command('replay', draft))
+				await vi.advanceTimersByTimeAsync(0)
+				expect(focus).not.toHaveBeenCalled()
+				expect(host.dispatch).not.toHaveBeenCalled()
+				expect(host.prepareDraft).not.toHaveBeenCalled()
+				expect(host.steer).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
+		it('aborts a delayed field check when a new command starts during handoff', async () => {
+			const { voice, host, focus, send, command } = draftSession()
+			send(live, picture, ...command('draft', draft))
+			voice.speechSettled(1, picture, session)
+			const signal = focus.mock.calls[0]?.[2] as AbortSignal
+			expect(signal.aborted).toBe(false)
+			send(2, picture, ...command('answer', { kind: 'reply', text: 'Okay' }))
+			expect(signal.aborted).toBe(true)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(voice.view?.result).toBe('Okay')
+			voice.close()
+		})
+		it.each([
+			'weak start',
+			'weak finish',
+			'changed turn',
+			'no size',
+			'busy at begin',
+			'clear',
+			'submit',
+		])('does not hold a draft for %s', async (mode) => {
+			const { voice, host, focus, send, command } = draftSession()
+			const payload =
+				mode === 'clear'
+					? { kind: 'clearDraft', app: 'Notes', at: draft.at }
+					: mode === 'submit'
+						? { kind: 'task', text: 'Press Enter.' }
+						: draft
+			const [begin, ready] = command('draft', payload)
+			host.working.mockReturnValue(mode === 'busy at begin')
+			send(
+				mode === 'weak start' ? { speaking: 1 } : live,
+				mode === 'no size' ? undefined : picture,
+				begin,
+			)
+			host.working.mockReturnValue(false)
+			send(
+				mode === 'weak finish'
+					? { speaking: 1 }
+					: mode === 'changed turn'
+						? { ...live, speaking: 2 }
+						: live,
+				picture,
+				ready,
+			)
+			voice.speechSettled(1, picture, session)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(host.speechBoundary).not.toHaveBeenCalled()
+			expect(focus).not.toHaveBeenCalled()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.prepareClear).not.toHaveBeenCalled()
+			voice.close()
+		})
+
 		it('rechecks the original point when the microphone settles after ready', () => {
 			const { host, voice, send, command } = selectionSession()
 			const [begin, ready] = command('calendar')

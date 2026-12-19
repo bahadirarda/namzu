@@ -148,10 +148,11 @@ interface PictureContext {
 	readonly turn: number
 }
 
-// Local evidence for a named selection or navigation goal. It is deliberately incompatible
-// with the settled context used by pointer pairs and drafts.
+// Local geometry is not evidence of quiet. Only a host that can verify a
+// field after the local speech boundary may retain an unfinished draft turn.
 interface LiveSelectionPicture extends LivePictureSize {
 	readonly speaking: number
+	readonly waitForDraft?: true
 }
 
 export function isSingleNamedSelection(
@@ -1065,10 +1066,12 @@ export class ScreenVoiceEvents {
 			// A recovered display can supply a new picture while speech is
 			// ending. This verifies geometry only. ScreenVoice separately checks
 			// the audio tail, display revision and permission at handoff.
-			const namedSelection =
+			const sameLivePicture =
 				!hint &&
-				(isSingleNamedSelection(result) || namedRoute) &&
 				livePicture &&
+				(isSingleNamedSelection(result) ||
+					namedRoute ||
+					(result.kind === 'draft' && livePicture.waitForDraft === true)) &&
 				active.turn === livePicture.speaking &&
 				active.selectionSize?.width === livePicture.width &&
 				active.selectionSize.height === livePicture.height
@@ -1080,7 +1083,7 @@ export class ScreenVoiceEvents {
 					picture.turn !== active.turn ||
 					picture.size.width !== active.selectionSize?.width ||
 					picture.size.height !== active.selectionSize.height)
-			if (lostRoute || ((this.requireLocalPicture || draft) && !picture && !namedSelection)) {
+			if (lostRoute || ((this.requireLocalPicture || draft) && !picture && !sameLivePicture)) {
 				this.diagnose('screenFrameLocal')
 				batch.unrecognized ??= 'voiceIntentFrame'
 				return

@@ -659,6 +659,12 @@ export class ControlBarVoiceController {
 							},
 						)
 					: undefined
+				let warned = false
+				const screenWarning = () => {
+					if (warned || this.current !== run || !run.screenStalled) return
+					warned = true
+					this.callbacks.onActivity?.('screenStalled')
+				}
 				run.peer = new PlanVoicePeer({
 					...(screen ? { screen } : {}),
 					screenHealth: (stage) => {
@@ -669,11 +675,17 @@ export class ControlBarVoiceController {
 						// A burst of late commands can arrive with the first new frame.
 						// A turn observed during the gap cannot authorize that backlog.
 						run.screenStalled = paused
+						warned = false
 						run.resetAudioCheck?.()
 						retireTurn('gap')
-						this.callbacks.onActivity?.(paused ? 'screenStalled' : undefined)
-						this.api.screenVoiceHealth?.(paused ? 'screenStalled' : 'screenResumed')
+						this.callbacks.onActivity?.(undefined)
+						try {
+							this.api.screenVoiceHealth?.(paused ? 'screenStalled' : 'screenResumed')
+						} catch {
+							// A diagnostic failure must not prevent picture invalidation.
+						}
 					},
+					screenWarning,
 					pictureGap: (id) => {
 						if (this.current !== run || !run.shareScreen) return
 						run.resetAudioCheck?.()
@@ -790,6 +802,8 @@ export class ControlBarVoiceController {
 							(run.screenStalled || (serial && serial <= gapTurn)) &&
 							updates?.some((update) => update?.op === 'ready')
 						) {
+							// A blocked command makes even a brief interruption visible.
+							screenWarning()
 							this.api.screenVoiceHealth?.(
 								run.screenStalled ? 'commandDuringGap' : 'commandAfterGap',
 							)

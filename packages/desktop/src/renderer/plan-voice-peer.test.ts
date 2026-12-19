@@ -1066,6 +1066,161 @@ describe('local picture dimensions for live pointer commands', () => {
 		peer.close()
 	})
 
+	function stillScreen() {
+		const f = display()
+		const screenFlow = vi.fn()
+		const screenWarning = vi.fn()
+		Object.assign(f.options, { screenFlow, screenWarning })
+		const counts = { sent: 2, encoded: 2, source: true }
+		f.sender.getStats.mockImplementation(async () =>
+			picture({
+				mediaSourceId: 'video',
+				ssrc: 5,
+				framesSent: counts.sent,
+				framesEncoded: counts.encoded,
+			}).set('video', {
+				type: 'media-source',
+				kind: 'video',
+				frames: 10 + (counts.source ? Math.floor(performance.now() / 250) : 0),
+			}),
+		)
+		return { ...f, counts, screenFlow, screenWarning }
+	}
+
+	it('asks the existing encoder for a key frame before a gap without changing its settings', async () => {
+		const { peer, sender, connect, counts, screenFlow, screenWarning, options } = stillScreen()
+		await peer.start()
+		connect()
+		sender.setParameters.mockClear()
+		await vi.advanceTimersByTimeAsync(999)
+		expect(sender.setParameters).not.toHaveBeenCalled()
+		await vi.advanceTimersByTimeAsync(1)
+		expect(sender.setParameters).toHaveBeenCalledExactlyOnceWith(
+			{
+				transactionId: 'local',
+				encodings: [{ active: true, scaleResolutionDownBy: 1, maxFramerate: 5 }],
+			},
+			{ encodingOptions: [{ keyFrame: true }] },
+		)
+		counts.sent++
+		counts.encoded++
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(options.pictureGap).not.toHaveBeenCalled()
+		expect(screenFlow).not.toHaveBeenCalled()
+		expect(screenWarning).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it('retires positions on time but skips the warning for brief encoder-only stalls', async () => {
+		const { peer, connect, counts, screenFlow, screenWarning, options, settings } = stillScreen()
+		await peer.start()
+		connect()
+		const stale = packet()
+		await vi.advanceTimersByTimeAsync(2500)
+		expect(options.pictureGap).toHaveBeenCalledExactlyOnceWith('peer')
+		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		counts.sent++
+		counts.encoded++
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(screenFlow.mock.calls).toEqual([[true], [false]])
+		expect(screenWarning).not.toHaveBeenCalled()
+		expect(peer.pictureSize(stale)).toBeUndefined()
+		expect(peer.pictureSize(packet())).toEqual(settings)
+		peer.close()
+	})
+
+	it('requires another fresh frame after the post-mute baseline to resume', async () => {
+		const { peer, connect, selected, counts, screenFlow, screenWarning } = stillScreen()
+		await peer.start()
+		connect()
+		await vi.advanceTimersByTimeAsync(2000)
+		selected.muted = true
+		selected.onmute?.()
+		await vi.advanceTimersByTimeAsync(500)
+		expect(screenWarning).toHaveBeenCalledOnce()
+		selected.muted = false
+		counts.sent++
+		counts.encoded++
+		await vi.advanceTimersByTimeAsync(500)
+		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		counts.sent++
+		counts.encoded++
+		await vi.advanceTimersByTimeAsync(500)
+		expect(screenFlow.mock.calls).toEqual([[true], [false]])
+		peer.close()
+	})
+
+	it('can refresh an unbound sender without granting coordinates or trusting a replacement', async () => {
+		const { peer, connect, settings, sender, counts, screenFlow } = stillScreen()
+		settings.width++
+		await peer.start()
+		connect()
+		sender.setParameters.mockClear()
+		await vi.advanceTimersByTimeAsync(2100)
+		expect(sender.setParameters).toHaveBeenCalledOnce()
+		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+		sender.track = Object.assign(screenTrack(), { getSettings: () => settings })
+		counts.sent++
+		counts.encoded++
+		await vi.advanceTimersByTimeAsync(5000)
+		expect(sender.setParameters).toHaveBeenCalledOnce()
+		expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+		expect(peer.pictureSize(packet())).toBeUndefined()
+		peer.close()
+	})
+
+	it.each(['ignored', 'pending', 'rejected'] as const)(
+		'keeps stalled commands blocked and bounds %s key-frame requests',
+		async (outcome) => {
+			const { peer, connect, sender, screenFlow, screenWarning, options } = stillScreen()
+			await peer.start()
+			connect()
+			sender.setParameters.mockClear()
+			const pending = deferred<void>()
+			if (outcome === 'pending') sender.setParameters.mockReturnValue(pending.promise)
+			if (outcome === 'rejected') sender.setParameters.mockRejectedValue(new Error('unsupported'))
+			await vi.advanceTimersByTimeAsync(3499)
+			expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+			expect(screenWarning).not.toHaveBeenCalled()
+			await vi.advanceTimersByTimeAsync(1)
+			expect(screenWarning).toHaveBeenCalledOnce()
+			await vi.advanceTimersByTimeAsync(10000)
+			expect(screenWarning).toHaveBeenCalledOnce()
+			expect(options.pictureGap).toHaveBeenCalledOnce()
+			expect(sender.setParameters).toHaveBeenCalledTimes(outcome === 'pending' ? 1 : 2)
+			expect(peer.pictureSize(packet())).toBeUndefined()
+			peer.close()
+			pending.resolve()
+			await vi.advanceTimersByTimeAsync(1500)
+			expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it.each(['source stopped', 'sender blocked', 'muted'] as const)(
+		'does not defer warnings or request key frames when %s',
+		async (cause) => {
+			const { peer, connect, sender, counts, selected, screenWarning } = stillScreen()
+			if (cause === 'source stopped') counts.source = false
+			await peer.start()
+			connect()
+			sender.setParameters.mockClear()
+			if (cause === 'muted') {
+				selected.muted = true
+				selected.onmute?.()
+			}
+			for (let i = 0; i < 4; i++) {
+				if (cause === 'sender blocked') counts.encoded++
+				await vi.advanceTimersByTimeAsync(500)
+			}
+			expect(sender.setParameters).not.toHaveBeenCalled()
+			expect(screenWarning).toHaveBeenCalledOnce()
+			peer.close()
+		},
+	)
+
 	it('reuses the bound sender checks and suspends coordinates until the frozen picture recovers', async () => {
 		const { peer, connect, options, sender, settings } = display()
 		const screenFlow = vi.fn()
