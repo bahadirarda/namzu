@@ -5145,6 +5145,10 @@ export async function createAgentSession(
 						? {
 								requireFocusedWindow: true,
 								allowVisibleControlPress: process.platform === 'darwin',
+								// Bind a live point to one hit-tested press, even in the front
+								// window. An ordinary turn retains its normal control actions.
+								requireVisibleInvoke: () =>
+									process.platform === 'darwin' && panelEvidence?.livePointExpiresAt !== undefined,
 								visualWindowObservations: true,
 								// A local sequence reads the AX tree explicitly. The next turn can
 								// still request images and gets the normal observation defaults.

@@ -30,6 +30,7 @@ export interface PanelEvidence {
 		readonly label: string
 		readonly expiresAt: number
 		readonly onPosted?: (observation: VisualObservation) => void
+		readonly onRefused?: () => void
 	}
 	settledResult?: string
 	/** Present only for a verified live AX press from this turn. */
@@ -64,6 +65,7 @@ export interface PanelEvidence {
 			visible?: boolean
 			checked?: boolean
 			selected?: boolean
+			expanded?: boolean
 		}[]
 	}
 }
@@ -647,6 +649,9 @@ function matchingWindowOpened(
 ): boolean {
 	const added = after.filter((w) => !before.some((old) => w.id === old.id))
 	const opened = added[0]
+	// A newly focused window can take focus away from the owner or from a
+	// different frontmost app. Every original window must otherwise survive
+	// unchanged, in the same relative order, through the observation.
 	return Boolean(
 		added.length === 1 &&
 			opened &&
@@ -655,6 +660,10 @@ function matchingWindowOpened(
 			opened.pid === target.pid &&
 			normal(opened.title) === label &&
 			isWindowInFront(after, opened) &&
+			isDeepStrictEqual(
+				after.filter((window) => window !== opened),
+				before.map((window) => (window.focused ? { ...window, focused: false } : window)),
+			) &&
 			exposed(opened.bounds, opened, after),
 	)
 }
@@ -901,13 +910,18 @@ function* invokeVisible(
 	}
 	if (!match) return
 	const { target, item, ref } = match
+	const disclosure =
+		live &&
+		(/^(?:AX)?DisclosureTriangle$/iu.test(item.role) ||
+			(item.expanded !== undefined &&
+				/^(?:AX)?(?:Button|MenuButton|PopUpButton|MenuItem)$/iu.test(item.role)))
 	const stateful =
 		live &&
 		(/^(?:AX)?(?:CheckBox|RadioButton|Switch|Toggle|Tab)$/iu.test(item.role) ||
 			item.actions?.some((action) => action === 'toggle' || action === 'select'))
 	const sameState = (a: Rows[number], b: Rows[number]) =>
 		a.checked === b.checked && a.selected === b.selected
-	const sameWindows = (latest: readonly WindowEvidence[]) =>
+	const sameWindows = (latest: readonly WindowEvidence[], allowTabTitle = false) =>
 		latest.length === windows.length &&
 		latest.every(
 			(w, index) =>
@@ -916,10 +930,13 @@ function* invokeVisible(
 				// A window outside an explicit app scope contributes geometry
 				// and occlusion only. Its changing document title is unrelated.
 				(live
-					? (scope && normal(w.app) !== scope) || sameLiveTitle(w.title, windows[index].title)
+					? (allowTabTitle && w.id === target.id) ||
+						(scope && normal(w.app) !== scope) ||
+						sameLiveTitle(w.title, windows[index].title)
 					: w.title === windows[index].title),
 		)
-	const tab = live && /^(?:AX)?Button$/iu.test(item.role) ? tabLabels.get(label) : undefined
+	const tab =
+		live && !disclosure && /^(?:AX)?Button$/iu.test(item.role) ? tabLabels.get(label) : undefined
 	const readTarget = read(target, tab?.[0])
 	let refreshed: Rows | undefined
 	let current: Rows[number] | undefined
@@ -938,7 +955,8 @@ function* invokeVisible(
 			current.name !== item.name ||
 			current.role !== item.role ||
 			current.depth !== item.depth ||
-			(stateful && !sameState(item, current)) ||
+			((disclosure || stateful) && !sameState(item, current)) ||
+			(live && item.expanded !== current.expanded) ||
 			!sameBox(current.bounds, item.bounds) ||
 			!exposed(current.bounds, refreshedTarget, latest)
 		)
@@ -952,6 +970,29 @@ function* invokeVisible(
 	// delay a second observation only if the original strip is still intact.
 	let { windows: after } = yield { type: 'list_windows' }
 	if (!after) return 'unverified'
+	if (disclosure) {
+		// Only an explicit collapsed-to-expanded transition on the same control
+		// proves it opened. A selection, missing flag or collapse cannot do so.
+		if (current.expanded !== false) return 'unverified'
+		const opened = { ...current, expanded: true }
+		const opensSurface = !/^(?:AX)?DisclosureTriangle$/iu.test(current.role)
+		for (let attempt = 0; ; attempt++) {
+			if (!after) return 'unverified'
+			if (opensSurface && matchingWindowOpened(windows, after, target, label)) return 'opened'
+			if (!isDeepStrictEqual(windows, after)) return 'unverified'
+			const owner = after[windows.indexOf(target)]
+			const rows = rowsFor(yield readTarget, owner, readTarget.query)
+			if (!rows) return 'unverified'
+			if (opensSurface && matchingSurfaceOpened(refreshed, rows, owner, after, label))
+				return 'opened'
+			if (controlRef(rows, [label], true, true, role, point) !== ref) return 'unverified'
+			const row = rows.find((r) => r.ref === ref)
+			if (!row || !exposed(row.bounds, owner, after)) return 'unverified'
+			if (isDeepStrictEqual(opened, row)) return 'opened'
+			if (attempt || !isDeepStrictEqual(refreshed, rows)) return 'unverified'
+			after = (yield postActionCheck).windows
+		}
+	}
 	if (tab && sameWindows(after)) {
 		const owner = after[windows.indexOf(target)]
 		const rows = rowsFor(yield readTarget, owner, readTarget.query)
@@ -1042,17 +1083,27 @@ function* invokeVisible(
 				return 'selected'
 		}
 		const pressed = sameControl(updated, same[0], after)
+		// A webview can update its title before it publishes which tab is
+		// selected. Only the same tab's selection can verify that transition.
+		const tabSelection = live && /^(?:AX)?Tab$/iu.test(before.role)
+		if (tabSelection && !sameWindows(after, true)) return 'unverified'
 		const effect = observedEffect(pressed)
 		if (effect === 'unchecked') return sameWindows(after) ? effect : 'unverified'
 		if (effect) return effect
-		if (live && updated && matchingSurfaceOpened(refreshed, updated, same[0], after, label))
+		if (
+			live &&
+			updated &&
+			sameWindows(after) &&
+			matchingSurfaceOpened(refreshed, updated, same[0], after, label)
+		)
 			return 'opened'
-		if (!pressed || !sameWindows(after)) return 'unverified'
+		if (!pressed || !sameWindows(after, tabSelection)) return 'unverified'
+		if (tabSelection && !isDeepStrictEqual(refreshed, updated)) return 'unverified'
 		const visibleButton =
 			live &&
 			!stateful &&
-			target.focused === false &&
-			/^(?:AX)?Button$/iu.test(before.role) &&
+			typeof target.focused === 'boolean' &&
+			/^(?:AX)?(?:Button|Link|MenuButton|PopUpButton|MenuItem)$/iu.test(before.role) &&
 			pressed.actions?.includes('invoke') &&
 			isDeepStrictEqual(windows, after) &&
 			isDeepStrictEqual(refreshed, updated)
@@ -1075,13 +1126,19 @@ function* invokeVisible(
 		) {
 			const { windows: settled } = yield postActionCheck
 			if (!settled) return 'unverified'
-			if (visibleButton && matchingWindowOpened(windows, settled, target, label)) {
-				const owners = settled.filter((window) => window.id === target.id)
-				return owners.length === 1 && isDeepStrictEqual(owners[0], target) ? 'opened' : 'unverified'
-			}
-			if (!sameWindows(settled) || (visibleButton && !isDeepStrictEqual(windows, settled)))
+			if (visibleButton && matchingWindowOpened(windows, settled, target, label)) return 'opened'
+			if (
+				!sameWindows(settled, tabSelection) ||
+				(visibleButton && !isDeepStrictEqual(windows, settled))
+			)
 				return 'unverified'
 			const owner = settled[windows.indexOf(target)]
+			if (
+				tabSelection &&
+				!sameLiveTitle(same[0].title, target.title) &&
+				!sameLiveTitle(owner.title, same[0].title)
+			)
+				return 'unverified'
 			if (!exposed(before.bounds, owner, settled)) return 'unverified'
 			const rows = rowsFor(yield readTarget, owner, readTarget.query)
 			if (visibleButton && rows && matchingSurfaceOpened(refreshed, rows, owner, settled, label))
@@ -1492,7 +1549,7 @@ export function createPanelActions(
 	let coldRetry = 0
 	let visualSignal: AbortSignal | undefined
 	let pendingVisual = false
-	let visualObservation: VisualObservation | undefined
+	let visualObservation: VisualObservation | 'refused' | undefined
 	const clearVisualTarget = () => {
 		evidence.visualTarget = undefined
 		evidence.draftTarget = undefined
@@ -1509,7 +1566,7 @@ export function createPanelActions(
 				windows: pending && evidence.windowsCallId === pending ? evidence.windows : undefined,
 				tree: pending && evidence.tree?.callId === pending ? evidence.tree : undefined,
 			}
-			const posted = evidence.visualTarget ? visualObservation : undefined
+			const report = evidence.visualTarget ? visualObservation : undefined
 			clearVisualTarget()
 			evidence.frame = undefined
 			evidence.windows = undefined
@@ -1524,16 +1581,21 @@ export function createPanelActions(
 				const reply = replies[0]
 				if (
 					pendingVisual &&
-					posted !== undefined &&
+					report !== undefined &&
 					replies.length === 1 &&
 					reply?.role === 'tool' &&
 					typeof reply.isError === 'boolean' &&
 					reply.outcome === undefined
 				) {
-					done =
-						posted === 'changed'
-							? 'Click sent. The target area changed.'
-							: 'Click sent. I couldn’t verify the result.'
+					if (report === 'refused')
+						done = reply.isError
+							? 'I couldn’t confirm the target at that spot. Nothing was clicked.'
+							: visualClickUnverified
+					else
+						done =
+							report === 'changed'
+								? 'Click sent. The target area changed.'
+								: 'Click sent. I couldn’t verify the result.'
 				} else if (
 					replies.length !== 1 ||
 					reply?.role !== 'tool' ||
@@ -1593,16 +1655,18 @@ export function createPanelActions(
 							signal?.addEventListener('abort', clearVisualTarget, { once: true })
 						}
 						if (visual) {
+							const record = (observation: VisualObservation | 'refused') => {
+								if (
+									evidence.visualTarget === target &&
+									!signal?.aborted &&
+									visualObservation === undefined
+								)
+									visualObservation = observation
+							}
 							const target: NonNullable<PanelEvidence['visualTarget']> = {
 								...visual,
-								onPosted: (observation) => {
-									if (
-										evidence.visualTarget === target &&
-										!signal?.aborted &&
-										visualObservation === undefined
-									)
-										visualObservation = observation
-								},
+								onPosted: record,
+								onRefused: () => record('refused'),
 							}
 							evidence.visualTarget = target
 							visualSignal = signal

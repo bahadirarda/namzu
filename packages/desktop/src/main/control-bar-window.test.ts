@@ -658,12 +658,16 @@ describe('screen and microphone on a private panel', () => {
 		const dock = { x: -200, y: 378 }
 		await expect(bar.previewApplicationIcon('reserved', dock)).resolves.toBe(true)
 		expect(show).not.toHaveBeenCalled()
+		expect(voiceHealth.mock.calls.at(-1)).toEqual(['voicePointerPreview'])
+		expect(voiceHealth.mock.calls.flat()).not.toContain('voicePointerControlReported')
 		bar.observe({
 			kind: 'computer-pointer',
 			sessionId: 'reserved',
 			point: { ...dock, kind: 'control' },
 		})
 		expect(show).toHaveBeenCalledExactlyOnceWith({ ...dock, kind: 'control' }, true)
+		expect(voiceHealth.mock.calls.at(-1)).toEqual(['voicePointerControlReported'])
+		expect(voiceHealth.mock.calls.flat()).not.toContain('voiceClickVerified')
 		session.observe({
 			kind: 'update',
 			sessionId: 'reserved',
@@ -702,6 +706,23 @@ describe('screen and microphone on a private panel', () => {
 		expect(preview).toHaveBeenCalledTimes(2)
 	})
 
+	it('records only the first current control report per burst, without coordinates or click status', async () => {
+		const { bar, start, task, voiceHealth } = setup(true)
+		Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn() } })
+		await start()
+		task(1)
+		await vi.advanceTimersByTimeAsync(0)
+		voiceHealth.mockClear()
+		const report = (x: number, sessionId = 'reserved') =>
+			bar.observe({ kind: 'computer-pointer', sessionId, point: { kind: 'control', x, y: 64 } })
+		report(-200, 'stale')
+		report(0)
+		expect(voiceHealth).not.toHaveBeenCalled()
+		report(-200)
+		report(-180)
+		expect(voiceHealth.mock.calls).toEqual([['voicePointerControlReported']])
+	})
+
 	it('bounds repeated voice checks per live session and ignores duplicate or forged stages', async () => {
 		const { start, event, voiceHealth, call } = setup()
 		await start()
@@ -717,6 +738,7 @@ describe('screen and microphone on a private panel', () => {
 			report(event, 'voiceTaskQueued')
 			report(event, 'voiceClickSkipped')
 			report(event, 'voicePointerPreview')
+			report(event, 'voicePointerControlReported')
 			report(event, 'voiceSessionVerified')
 			vi.advanceTimersByTime(499)
 			report(event, 'input')

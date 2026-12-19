@@ -42,8 +42,8 @@ function showPointer(x: number, y: number, kind: string) {
 	let travel = reduced ? 0 : Math.max(0, arrival - now)
 	if (first || delta > 0) {
 		travel = reduced ? 0 : first ? ENTRY_MS : delta < 3 ? 0 : Math.min(320, 125 + delta * 0.16)
-		const flipX = x > innerWidth - 34 ? -1 : 1
-		const flipY = y > innerHeight - 34 ? -1 : 1
+		const flipX = x > innerWidth - 22 ? -1 : 1
+		const flipY = y > innerHeight - 22 ? -1 : 1
 		arrival = now + travel
 		last = { x, y }
 		// An explicit start survives a cold renderer coalescing the first two
@@ -58,28 +58,42 @@ function showPointer(x: number, y: number, kind: string) {
 				{ duration: travel, easing: 'cubic-bezier(.35,.15,.25,1)' },
 			)
 		mark.style.transform = `scale(${flipX},${flipY})`
+		// Lean the rounded tip into a glide, keeping the action point stationary.
+		for (const animation of arrow.getAnimations()) animation.cancel()
+		if (travel > 0) {
+			const tilt = Math.max(-13, Math.min(13, (x - from.x - (y - from.y)) / 12)) * flipX * flipY
+			arrow.animate(
+				[
+					{ transform: `rotate(${tilt}deg) scale(${first ? 0.8 : 1})` },
+					{ transform: `rotate(${-tilt * 0.18}deg) scale(1.04)`, offset: 0.74 },
+					{ transform: 'rotate(0deg) scale(1)' },
+				],
+				{ duration: travel, easing: 'ease-out' },
+			)
+		}
 		for (const animation of ring.getAnimations()) animation.cancel()
 	}
 	pointer.classList.add('visible')
-	if (first && !reduced) {
-		arrow.animate(
-			[
-				{ transform: 'scale(.72)' },
-				{ transform: 'scale(1.07)', offset: 0.64 },
-				{ transform: 'scale(1)' },
-			],
-			{ duration: 220, easing: 'ease-out' },
-		)
-	}
 	if (kind === 'click' || kind === 'control') {
 		for (const animation of ring.getAnimations()) animation.cancel()
+		const delay = reduced ? 0 : Math.max(0, arrival - now)
+		if (!reduced)
+			arrow.animate(
+				[
+					{ transform: 'scale(1)' },
+					{ transform: 'scale(.84)', offset: 0.26 },
+					{ transform: 'scale(1.05)', offset: 0.72 },
+					{ transform: 'scale(1)' },
+				],
+				{ delay, duration: 200, easing: 'ease-out' },
+			)
 		ring.animate(
 			[
-				{ opacity: 0.95, transform: reduced ? 'none' : 'scale(.55)' },
-				{ opacity: 0, transform: reduced ? 'none' : 'scale(2.15)' },
+				{ opacity: 0.8, transform: reduced ? 'none' : 'scale(.5)' },
+				{ opacity: 0, transform: reduced ? 'none' : 'scale(1.55)' },
 			],
 			{
-				delay: reduced ? 0 : Math.max(0, arrival - now),
+				delay,
 				duration: reduced ? 220 : 430,
 				easing: 'ease-out',
 			},

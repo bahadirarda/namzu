@@ -183,7 +183,12 @@ async function run(
 describe('visible control presses', () => {
 	const invoke = { type: 'ui_act', ref: 'e2', action: 'invoke' }
 
-	async function fixture(focused: boolean, allowVisibleControlPress = true) {
+	async function fixture(
+		focused: boolean,
+		allowVisibleControlPress = true,
+		requireVisibleInvoke?: () => boolean,
+		requireFocusedWindow = true,
+	) {
 		const { host, acts } = makeUiHost()
 		const target = vi.fn(async (): Promise<UiActResult> => ({ ok: true }))
 		host.invokeVisible = target
@@ -199,14 +204,127 @@ describe('visible control presses', () => {
 		const listed = vi.fn(async () => [window])
 		host.listWindows = listed
 		const tool = createComputerUseTool(host, {
-			requireFocusedWindow: true,
+			requireFocusedWindow,
 			allowVisibleControlPress,
+			...(requireVisibleInvoke && { requireVisibleInvoke }),
 			screenshotAfterActions: false,
 		})
 		await run(tool, { type: 'list_windows' })
 		await run(tool, { type: 'ui_snapshot', window_id: window.id })
-		return { tool, acts, target, listed, window }
+		return { tool, acts, target, listed, window, host }
 	}
+
+	it.each([true, false])(
+		'keeps the required press on the visible route (focused=%s)',
+		async (focused) => {
+			const { tool, acts, target } = await fixture(focused, true, () => true)
+			expect((await run(tool, invoke)).success).toBe(true)
+			expect(target).toHaveBeenCalledExactlyOnceWith('h1:Beş', expect.any(AbortSignal))
+			expect(acts).toEqual([])
+		},
+	)
+
+	it.each(['refused', 'interrupted'])(
+		'never retries a %s focused visible press through uiAct',
+		async (mode) => {
+			const { tool, acts, target } = await fixture(true, true, () => true)
+			if (mode === 'refused') target.mockResolvedValueOnce({ ok: false, detail: 'covered' })
+			else target.mockRejectedValueOnce(new Error('interrupted'))
+			expect((await run(tool, invoke)).success).toBe(false)
+			expect(target).toHaveBeenCalledTimes(1)
+			expect(acts).toEqual([])
+		},
+	)
+
+	it.each([
+		'missing route',
+		'visible disabled',
+		'focus policy disabled',
+		'lost focus',
+		'moved',
+		'renamed',
+		'duplicate',
+	])('fails closed on a required focused press with %s', async (mode) => {
+		const { tool, acts, target, host, listed, window } = await fixture(
+			true,
+			mode !== 'visible disabled',
+			() => true,
+			mode !== 'focus policy disabled',
+		)
+		if (mode === 'missing route') host.invokeVisible = undefined
+		if (mode === 'lost focus') listed.mockResolvedValue([{ ...window, focused: false }])
+		if (mode === 'moved')
+			listed.mockResolvedValue([{ ...window, bounds: { ...window.bounds, x: 10 } }])
+		if (mode === 'renamed') listed.mockResolvedValue([{ ...window, title: 'Changed' }])
+		if (mode === 'duplicate') listed.mockResolvedValue([window, window])
+		expect((await run(tool, invoke)).success).toBe(false)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it('rejects unreviewable invokes and batches even in the focused window', async () => {
+		const { tool, acts, target } = await fixture(true, true, () => true)
+		for (const input of [
+			{ ...invoke, ref: 'e1' },
+			{ ...invoke, ref: 'e3' },
+			{ ...invoke, value: 'hello' },
+			{ type: 'batch', actions: [invoke] },
+		])
+			expect((await run(tool, input)).success).toBe(false)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it.each(['unnamed', 'offscreen', 'toggle only', 'invalid bounds'])(
+		'refuses a required press on a control that is %s',
+		async (mode) => {
+			const { tool, acts, target, host, window } = await fixture(true, true, () => true)
+			host.uiSnapshot = async (): Promise<UiSnapshot> => ({
+				windowId: window.id,
+				title: window.title,
+				app: window.app,
+				root: {
+					ref: 'h1:Beş',
+					role: 'Button',
+					name: mode === 'unnamed' ? ' ' : 'Beş',
+					states: mode === 'offscreen' ? ['offscreen'] : [],
+					actions: mode === 'toggle only' ? ['toggle'] : ['invoke'],
+					bounds: { x: 101, y: 360, width: mode === 'invalid bounds' ? 0 : 76, height: 45 },
+				},
+			})
+			expect((await run(tool, { type: 'ui_snapshot', window_id: window.id })).success).toBe(true)
+			expect((await run(tool, invoke)).success).toBe(false)
+			expect(target).not.toHaveBeenCalled()
+			expect(acts).toEqual([])
+		},
+	)
+
+	it('does not downgrade the press if the turn ends during the last focus check', async () => {
+		let active = true
+		const { tool, acts, target, listed, window } = await fixture(true, true, () => active)
+		listed.mockImplementationOnce(async () => {
+			active = false
+			return [window]
+		})
+		expect((await run(tool, invoke)).success).toBe(false)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([])
+	})
+
+	it('keeps ordinary invokes and non-invoke requests on their normal routes', async () => {
+		let active = false
+		const { tool, acts, target } = await fixture(true, true, () => active)
+		expect((await run(tool, invoke)).success).toBe(true)
+		active = true
+		expect(
+			(await run(tool, { ...invoke, ref: 'e4', action: 'set_value', value: 'draft' })).success,
+		).toBe(true)
+		expect(target).not.toHaveBeenCalled()
+		expect(acts).toEqual([
+			{ ref: 'h1:Beş', action: 'invoke' },
+			{ ref: 'h1:field', action: 'set_value', value: 'draft' },
+		])
+	})
 
 	it('uses the guarded host method once even when the host refuses the press', async () => {
 		const { tool, acts, target } = await fixture(false)
@@ -487,6 +605,56 @@ it.each([true, false])(
 			undefined,
 			undefined,
 		])
+	},
+)
+
+it.each([
+	[true, true],
+	[true, false],
+	[false, true],
+	[false, false],
+])(
+	'reports explicit disclosure states only in live rows (focused=%s, visible press=%s)',
+	async (requireFocusedWindow, allowVisibleControlPress) => {
+		const onControlTree = vi.fn()
+		const { host } = makeUiHost({
+			snapshot: () => ({
+				windowId: '42',
+				app: 'Editor',
+				root: {
+					ref: '',
+					role: 'AXWindow',
+					name: 'Draft',
+					children: [
+						['collapsed'],
+						['expanded'],
+						undefined,
+						['mixed'],
+						['expanded', 'mixed'],
+						['collapsed', 'mixed'],
+						['collapsed', 'expanded'],
+					].map((states, index) => ({
+						ref: `h${index}`,
+						role: 'AXDisclosureTriangle',
+						name: `Section ${index}`,
+						states,
+					})),
+				},
+			}),
+		})
+		const tool = createComputerUseTool(host, {
+			onControlTree,
+			requireFocusedWindow,
+			allowVisibleControlPress,
+		})
+		await tool.execute(
+			tool.inputSchema.parse({ type: 'ui_snapshot', window_id: '42', full: true }),
+			{ ...context(), toolUseId: 'disclosure' },
+		)
+		const rows = onControlTree.mock.calls[0]?.[0].rows as { expanded?: boolean }[]
+		expect(rows.filter((row) => 'expanded' in row).map((row) => row.expanded)).toEqual(
+			requireFocusedWindow && allowVisibleControlPress ? [false, true] : [],
+		)
 	},
 )
 

@@ -413,6 +413,9 @@ export interface ComputerUseToolOptions {
 	readonly requireFocusedWindow?: boolean
 	/** Allow a single visible control press through a host that can verify it without focus. Default false. */
 	readonly allowVisibleControlPress?: boolean
+	/** Require the visibility-checked route even in front for this turn's ui_act invoke.
+	 * Restricts allowVisibleControlPress, never grants it. A denied press is not retried. */
+	readonly requireVisibleInvoke?: () => boolean
 	/** Compact foreground frames by default. A high-detail look keeps the model's full budget.
 	 * Control trees are only exposed to the model when explicitly requested. */
 	readonly visualWindowObservations?: boolean
@@ -481,6 +484,7 @@ interface ControlRow {
 	readonly visible?: boolean
 	readonly checked?: boolean
 	readonly selected?: boolean
+	readonly expanded?: boolean
 	readonly ref?: string
 	readonly value?: string
 	readonly actions?: readonly string[]
@@ -3150,6 +3154,9 @@ export function createComputerUseTool(
 					)
 				if (item.action === 'set_value' && item.value === undefined)
 					throw new StepFailure('set_value needs value, the text to put in the control')
+				const requiresVisible = () =>
+					item.action === 'invoke' && options.requireVisibleInvoke?.() === true
+				const guarded = requiresVisible()
 				const bounds = entry.element.bounds
 				const visibleInvoke =
 					single &&
@@ -3167,6 +3174,10 @@ export function createComputerUseTool(
 					bounds.height > 0
 						? host.invokeVisible?.bind(host)
 						: undefined
+				if (guarded && (!visibleInvoke || !entry.element.name.trim()))
+					throw new StepFailure(
+						'A single named, visibility-checked press is required. Nothing was sent.',
+					)
 				const reviewedWindow = visibleInvoke ? listedWindow(entry.windowId) : undefined
 				return step(async () => {
 					const window = await requireFocusedWindow(
@@ -3196,10 +3207,14 @@ export function createComputerUseTool(
 								.pick({ intent: item.intent, candidates, chosen: item.ref })
 								.catch(() => undefined)
 					}
+					// A turn can end while the fresh window list is in flight. Never
+					// downgrade its press to ordinary uiAct or reuse a replaced ref.
+					if (guarded !== requiresVisible() || (guarded && uiRefs.get(item.ref) !== entry))
+						throw new StepFailure('The reviewed press changed. Nothing was sent.')
 					let outcome: UiActResult
 					try {
 						outcome =
-							visibleInvoke && window?.focused === false
+							visibleInvoke && (guarded || window?.focused === false)
 								? await visibleInvoke(entry.hostRef, callSignal)
 								: await (host.uiAct as NonNullable<ComputerUseHost['uiAct']>)(
 										entry.hostRef,
@@ -3403,7 +3418,9 @@ export function createComputerUseTool(
 					cut = true
 				} else {
 					lines.push(line)
-					if (rows && !secret)
+					if (rows && !secret) {
+						const expanded = element.states?.includes('expanded') === true
+						const collapsed = element.states?.includes('collapsed') === true
 						rows.push({
 							depth,
 							role: element.role,
@@ -3433,7 +3450,14 @@ export function createComputerUseTool(
 									? { checked: false }
 									: {}),
 							...(element.states?.includes('selected') ? { selected: true } : {}),
+							...(options.requireFocusedWindow &&
+							options.allowVisibleControlPress &&
+							expanded !== collapsed &&
+							!element.states?.includes('mixed')
+								? { expanded }
+								: {}),
 						})
+					}
 					// A closed macOS menu advertises its submenu as hidden on every
 					// read. It is outside the window's visible controls.
 					if (secret || (hidden > 0 && element.role !== 'AXMenuBarItem')) incomplete = true

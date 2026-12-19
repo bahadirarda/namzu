@@ -134,6 +134,7 @@ type VoiceDiagnosticOperation =
 	| 'voiceTaskQueued'
 	| 'voicePointerAim'
 	| 'voicePointerPreview'
+	| 'voicePointerControlReported'
 	| 'voiceClickVerified'
 	| 'voiceClickSkipped'
 
@@ -1323,10 +1324,13 @@ export class ControlBar {
 				!this.onTaskDisplay(p, event.point)
 			)
 				return this.clearPresentation(p)
-			if (p.live?.working && event.point.kind === 'move')
-				this.voiceOperation(p, 'voicePointerPreview')
-			if (p.live?.working) this.pointer.show(event.point, true)
-			else this.pointer.show(event.point)
+			if (p.live?.working) {
+				if (event.point.kind === 'move') this.voiceOperation(p, 'voicePointerPreview')
+				// A host control report can also come from an AX action. Only
+				// clickResult can tell us whether the requested effect was verified.
+				if (event.point.kind === 'control') this.voiceOperation(p, 'voicePointerControlReported')
+				this.pointer.show(event.point, true)
+			} else this.pointer.show(event.point)
 			// A preview is not a delivery receipt. Do not attach a reply to it.
 			p.anchor = event.point.kind === 'move' ? undefined : { point: event.point, at: Date.now() }
 			return

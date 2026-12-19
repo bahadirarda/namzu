@@ -2156,12 +2156,16 @@ describe('input to a captured window', () => {
 		'replaced',
 		'covered',
 		'failed preview',
+		'aborted preview',
 	] as const)(
 		'previews the captured window point once and refuses stale input (%s)',
 		async (mode) => {
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
 			onTestFinished(() => clock.mockRestore())
+			const abort = new AbortController()
+			const onRefused = vi.fn()
 			const visual = {
+				onRefused,
 				windowId: '501',
 				pid: 7,
 				x: 303.25,
@@ -2180,6 +2184,7 @@ describe('input to a captured window', () => {
 				if (mode === 'replaced') visual.label = 'Changed'
 				if (mode === 'covered') covered = true
 				if (mode === 'failed preview') throw new Error('overlay unavailable')
+				if (mode === 'aborted preview') abort.abort()
 				return true
 			})
 			const press = ({ cmd }: Record<string, unknown>) => {
@@ -2199,14 +2204,17 @@ describe('input to a captured window', () => {
 				1200,
 				preview,
 			)
-			const result = await surface.executeWindow(
-				shot.captureId,
-				mode === 'right' ? { ...left, button: 'right' } : left,
+			const result = await inCallScope(abort.signal, () =>
+				surface.executeWindow(
+					shot.captureId,
+					mode === 'right' ? { ...left, button: 'right' } : left,
+				),
 			)
 			const point = hasVisual ? { x: 151.625, y: 102.625 } : { x: 151.5, y: 102.5 }
 			expect(preview).toHaveBeenCalledExactlyOnceWith(point, false)
 			const sent = mode === 'point' || mode === 'visual' || mode === 'right'
 			expect(result?.delivery).toBe(sent ? 'delivered_unverified' : 'not_delivered')
+			expect(onRefused).toHaveBeenCalledTimes(sent || mode === 'aborted preview' ? 0 : 1)
 			if (sent) {
 				expect(order).toEqual([
 					'preview',
@@ -2232,10 +2240,12 @@ describe('input to a captured window', () => {
 		vi.spyOn(Date, 'now').mockReturnValue(1000)
 		const token = '12345678-1234-1234-1234-123456789abc'
 		const onPosted = vi.fn()
+		const onRefused = vi.fn()
 		const visual = {
 			imageWidth: 1200,
 			imageHeight: 800,
 			onPosted,
+			onRefused,
 			windowId: '501',
 			pid: 7,
 			x: 303.25,
@@ -2265,6 +2275,7 @@ describe('input to a captured window', () => {
 			}),
 		])
 		expect(onPosted).toHaveBeenCalledExactlyOnceWith('changed')
+		expect(onRefused).not.toHaveBeenCalled()
 		expect(helper.asked.some((r) => r.cmd === 'press_at_point' || r.cmd === 'click')).toBe(false)
 		await expect(surface.executeWindow(shot.captureId, left)).rejects.toThrow(/out of date/)
 		vi.restoreAllMocks()
@@ -2332,6 +2343,7 @@ describe('input to a captured window', () => {
 				throw new Error('observer')
 			})
 			const visual = {
+				onRefused: vi.fn(),
 				imageWidth: 1200,
 				imageHeight: 800,
 				windowId: '501',
@@ -2353,16 +2365,18 @@ describe('input to a captured window', () => {
 				retrySafety: 'unsafe',
 			})
 			expect(onPosted).toHaveBeenCalledExactlyOnceWith(observation)
+			expect(visual.onRefused).not.toHaveBeenCalled()
 			vi.restoreAllMocks()
 		},
 	)
-	it.each(['bad window', 'bad observation', 'aborted'])(
+	it.each(['bad window', 'bad observation', 'aborted', 'op_timeout', 'helper_exited'])(
 		'does not notify a nonverified or %s dispatch',
 		async (reason) => {
 			vi.spyOn(Date, 'now').mockReturnValue(1000)
 			const abort = new AbortController()
 			const onPosted = vi.fn()
 			const visual = {
+				onRefused: vi.fn(),
 				imageWidth: 1200,
 				imageHeight: 800,
 				windowId: '501',
@@ -2377,6 +2391,8 @@ describe('input to a captured window', () => {
 				{
 					press_visual_point: () => {
 						if (reason === 'aborted') abort.abort()
+						if (reason === 'op_timeout' || reason === 'helper_exited')
+							return { ok: false, code: reason }
 						return {
 							done: true,
 							hwnd: reason === 'bad window' ? 502 : 501,
@@ -2398,7 +2414,50 @@ describe('input to a captured window', () => {
 					retrySafety: 'unsafe',
 				})
 			expect(onPosted).not.toHaveBeenCalled()
+			expect(visual.onRefused).not.toHaveBeenCalled()
 			vi.restoreAllMocks()
+		},
+	)
+	it.each([
+		'pointer_target_unverified',
+		'bad_request',
+		'accessibility_denied',
+		'window_gone',
+		'unknown_command',
+	])(
+		'reports a definitive visual refusal (%s) without disclosing details or retrying',
+		async (code) => {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+			onTestFinished(() => clock.mockRestore())
+			const visual = {
+				imageWidth: 1200,
+				imageHeight: 800,
+				windowId: '501',
+				pid: 7,
+				x: 303,
+				y: 205,
+				label: 'Target',
+				expiresAt: 4000,
+				onPosted: vi.fn(),
+				onRefused: vi.fn(() => {
+					if (code === 'bad_request') return Promise.reject(new Error('async observer'))
+					throw new Error('observer')
+				}),
+			}
+			const { surface, helper, shot, onPointer } = await captured(
+				{ press_visual_point: () => ({ ok: false, code, message: 'private details' }) },
+				true,
+				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
+				() => visual,
+			)
+			expect(await surface.executeWindow(shot.captureId, left)).toMatchObject({
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+			})
+			expect(visual.onRefused).toHaveBeenCalledExactlyOnceWith()
+			expect(visual.onPosted).not.toHaveBeenCalled()
+			expect(onPointer).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: 151.5, y: 102.5 })
+			expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(1)
 		},
 	)
 	it.each([
@@ -2416,6 +2475,7 @@ describe('input to a captured window', () => {
 	])('refuses a visual press on %s without another route', async (reason) => {
 		vi.spyOn(Date, 'now').mockReturnValue(1000)
 		const visual = {
+			onRefused: vi.fn(),
 			imageWidth: 1200,
 			imageHeight: 800,
 			windowId: reason === 'window' ? '502' : '501',
@@ -2456,6 +2516,10 @@ describe('input to a captured window', () => {
 		).toBe(false)
 		expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(
 			reason === 'unsupported' ? 1 : 0,
+		)
+		// An unsupported gesture never enters the single-press path.
+		expect(visual.onRefused).toHaveBeenCalledTimes(
+			reason === 'right' || reason === 'double' ? 0 : 1,
 		)
 		vi.restoreAllMocks()
 	})
@@ -2553,8 +2617,10 @@ describe('input to a captured window', () => {
 	})
 
 	it('does not enable the live press for a classic capture', async () => {
-		const { surface, helper, shot } = await captured()
+		const liveVisualTarget = vi.fn(() => undefined)
+		const { surface, helper, shot } = await captured({}, false, undefined, liveVisualTarget)
 		await surface.executeWindow(shot.captureId, left)
+		expect(liveVisualTarget).not.toHaveBeenCalled()
 		expect(helper.asked.find((r) => r.cmd === 'capture_window')).not.toHaveProperty('pointPress')
 		expect(helper.asked.filter((r) => r.cmd === 'click')).toHaveLength(1)
 		expect(helper.asked.some((r) => r.cmd === 'press_at_point')).toBe(false)

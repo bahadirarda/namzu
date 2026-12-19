@@ -244,6 +244,7 @@ const OPERATIONS = new Set([
 	'voiceTaskQueued',
 	'voicePointerAim',
 	'voicePointerPreview',
+	'voicePointerControlReported',
 	'voiceClickVerified',
 	'voiceClickSkipped',
 	'folder.project',

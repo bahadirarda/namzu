@@ -968,6 +968,7 @@ describe('live bar targets', () => {
 					const post = f.evidence.visualTarget?.onPosted
 					if (!post) throw new Error('Missing visual press callback')
 					post(observation)
+					f.evidence.visualTarget?.onRefused?.()
 					post('changed')
 					const outcome = await f.next({ failed: observation === 'unknown' })
 					expect(outcome).toBe(
@@ -980,6 +981,30 @@ describe('live bar targets', () => {
 					expect(f.evidence.panelToggleOff).toBeUndefined()
 					post('changed')
 					expect(await f.next()).toBe(outcome)
+				},
+			)
+
+			it.each([
+				{ failed: true },
+				{ failed: false },
+				{ failed: true, wrongId: true },
+				{ failed: true, duplicateReceipt: true },
+			])(
+				'requires a matching failed tool receipt for a pre-dispatch refusal (%j)',
+				async (reply) => {
+					const f = await arm()
+					const target = f.evidence.visualTarget
+					target?.onRefused?.()
+					target?.onPosted?.('changed')
+					const result = await f.next(reply)
+					expect(result).toBe(
+						reply.failed && !reply.wrongId && !reply.duplicateReceipt
+							? 'I couldn’t confirm the target at that spot. Nothing was clicked.'
+							: unverified,
+					)
+					expect(f.evidence.panelEffect).toBeUndefined()
+					expect(f.evidence.visualTarget).toBeUndefined()
+					expect(await f.next()).toBe(result)
 				},
 			)
 
@@ -1497,14 +1522,19 @@ describe('live bar targets', () => {
 			vi.useRealTimers()
 		})
 
-		async function ready(first: Tree['rows'][number], refreshed = first, placed = true) {
+		async function ready(
+			first: Tree['rows'][number],
+			refreshed = first,
+			placed = true,
+			owners = windows,
+		) {
 			const f = driver(
 				request,
 				placed ? { ...live, livePoint: { x: 100, y: 110, expiresAt: 1050 } } : live,
 			)
 			for (const [i, row] of [first, refreshed].entries()) {
 				expect(await f.next()).toEqual(list)
-				f.windows(windows)
+				f.windows(owners)
 				if (!placed && !i) {
 					expect(await f.next()).toEqual(read())
 					f.tree(tree(0, []))
@@ -1514,11 +1544,15 @@ describe('live bar targets', () => {
 			}
 			return f
 		}
-		async function pressedOnce(row: Tree['rows'][number] = checkbox, placed = true) {
-			const f = await ready(row, row, placed)
+		async function pressedOnce(
+			row: Tree['rows'][number] = checkbox,
+			placed = true,
+			owners = windows,
+		) {
+			const f = await ready(row, row, placed, owners)
 			expect(await f.next()).toEqual(invoke)
 			expect(await f.next()).toEqual(list)
-			f.windows(windows)
+			f.windows(owners)
 			expect(await f.next()).toEqual(read(1))
 			return f
 		}
@@ -1526,6 +1560,173 @@ describe('live bar targets', () => {
 			await lateList(f)
 			expect(f.evidence.panelToggleOff).toBeUndefined()
 		}
+		const disclosure = {
+			...item(1),
+			role: 'AXDisclosureTriangle',
+			actions: ['invoke', 'expand', 'collapse'],
+			expanded: false,
+		}
+		it.each([
+			['AXDisclosureTriangle', 'first'],
+			['AXDisclosureTriangle', 'late'],
+			['AXButton', 'first'],
+			['AXMenuButton', 'late'],
+		])(
+			'verifies expansion of the same %s on the %s read without pressing again',
+			async (role, when) => {
+				const row = { ...disclosure, role }
+				const f = await pressedOnce(row)
+				if (when === 'late') {
+					f.tree(tree(1, [row]))
+					await waitForRead(f)
+					f.windows(windows)
+					expect(await f.next()).toEqual(read(1))
+				}
+				f.tree(tree(1, [{ ...row, expanded: true }]))
+				expect(await f.next()).toBe('A matching view opened.')
+				expect(f.evidence.panelEffect).toBe('opened')
+				expect(delay).toHaveBeenCalledTimes(when === 'late' ? 1 : 0)
+			},
+		)
+		it('does not press a disclosure that changed state before dispatch', async () => {
+			const f = await ready(disclosure, { ...disclosure, expanded: true })
+			expect(await f.next()).toMatch(/single visible match/u)
+		})
+		it.each(['AXButton', 'AXMenuButton', 'AXPopUpButton'])(
+			'accepts a newly exposed matching menu when %s no longer reports its expanded flag',
+			async (role) => {
+				const f = await pressedOnce({ ...disclosure, role })
+				f.tree(tree(1, [{ ...item(1), ref: 'e44', role: 'AXMenu', actions: [] }]))
+				expect(await f.next()).toBe('A matching view opened.')
+				expect(f.evidence.panelEffect).toBe('opened')
+				expect(delay).not.toHaveBeenCalled()
+			},
+		)
+		it.each(['AXLink', 'AXMenuButton', 'AXPopUpButton', 'AXMenuItem'])(
+			'observes a delayed matching surface on %s without issuing a second press',
+			async (role) => {
+				const row = { ...item(1), role }
+				const f = await pressedOnce(row)
+				f.tree(tree(1, [row]))
+				await waitForRead(f)
+				f.windows(windows)
+				expect(await f.next()).toEqual(read(1))
+				f.tree(tree(1, [{ ...item(1), ref: 'e44', role: 'AXPopover', actions: [] }]))
+				expect(await f.next()).toBe('A matching view opened.')
+				expect(f.evidence.panelEffect).toBe('opened')
+			},
+		)
+		it.each(['focus', 'title'])('rejects a same-label menu after a change of %s', async (mode) => {
+			const f = await ready(item(1))
+			expect(await f.next()).toEqual(invoke)
+			expect(await f.next()).toEqual(list)
+			f.windows(
+				mode === 'focus'
+					? windows.map((w) => ({ ...w, focused: !w.focused }))
+					: [windows[0], { ...windows[1], title: 'Another document' }],
+			)
+			expect(await f.next()).toEqual(read(1))
+			f.tree(tree(1, [{ ...item(1), ref: 'e44', role: 'AXMenu', actions: [] }]))
+			expect(await f.next()).toBe(unverified)
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
+		it.each([
+			'early title',
+			'late title',
+			'title only',
+			'title twice',
+			'different tab',
+			'focus lost',
+		])('observes delayed selection in a tabbed window (%s)', async (mode) => {
+			const owners = [
+				{ ...windowAt(1), focused: true },
+				{ ...windowAt(), focused: false },
+			]
+			const row = { ...item(1), role: 'AXTab', actions: ['invoke', 'select'] }
+			const f = await ready(row, row, true, owners)
+			expect(await f.next()).toEqual(invoke)
+			expect(await f.next()).toEqual(list)
+			const next = { ...owners[0], title: 'Another view' }
+			f.windows(mode === 'late title' ? owners : [next, owners[1]])
+			expect(await f.next()).toEqual(read(1))
+			f.tree(tree(1, [row]))
+			await waitForRead(f)
+			f.windows(
+				mode === 'focus lost'
+					? [
+							{ ...next, focused: false },
+							{ ...owners[1], focused: true },
+						]
+					: [
+							{
+								...next,
+								title: mode === 'title twice' ? 'Third view' : next.title,
+							},
+							owners[1],
+						],
+			)
+			if (mode !== 'focus lost' && mode !== 'title twice') {
+				expect(await f.next()).toEqual(read(1))
+				f.tree(
+					tree(1, [
+						{
+							...row,
+							ref: mode === 'different tab' ? 'e42' : row.ref,
+							selected: mode !== 'title only',
+						},
+					]),
+				)
+			}
+			const verified = mode === 'early title' || mode === 'late title'
+			expect(await f.next()).toBe(verified ? 'Control selected.' : unverified)
+			expect(f.evidence.panelEffect).toBe(verified ? 'selected' : undefined)
+		})
+		it.each(['expanded', 'missing'])(
+			'does not claim opening from an initially %s disclosure',
+			async (state) => {
+				const { expanded, ...rest } = disclosure
+				const f = await ready(state === 'expanded' ? { ...rest, expanded: true } : rest)
+				expect(await f.next()).toEqual(invoke)
+				expect(await f.next()).toEqual(list)
+				f.windows(windows)
+				expect(await f.next()).toBe(unverified)
+				expect(f.evidence.panelEffect).toBeUndefined()
+			},
+		)
+		it.each([
+			'missing',
+			'selected',
+			'changed ref',
+			'moved',
+			'hidden',
+			'truncated',
+			'unchanged',
+			'changed owner',
+		])('does not infer disclosure expansion from %s evidence', async (mode) => {
+			const f = await pressedOnce(disclosure)
+			if (mode === 'unchanged' || mode === 'changed owner') {
+				f.tree(tree(1, [disclosure]))
+				await waitForRead(f)
+				f.windows(mode === 'changed owner' ? [windows[0], { ...windows[1], pid: 99 }] : windows)
+				if (mode === 'unchanged') {
+					expect(await f.next()).toEqual(read(1))
+					f.tree(tree(1, [disclosure]))
+				}
+			} else {
+				const { expanded, ...rest } = disclosure
+				const row = {
+					...rest,
+					...(mode !== 'missing' && { expanded: mode !== 'selected' }),
+					...(mode === 'selected' && { selected: true }),
+					...(mode === 'changed ref' && { ref: 'e99' }),
+					...(mode === 'moved' && { bounds: { ...disclosure.bounds, x: 95 } }),
+					...(mode === 'hidden' && { visible: false }),
+				}
+				f.tree({ ...tree(1, [row]), truncated: mode === 'truncated' })
+			}
+			expect(await f.next()).toBe(unverified)
+			expect(f.evidence.panelEffect).toBeUndefined()
+		})
 		it.each(['AXCheckBox', 'AXToggle', 'AXSwitch'])(
 			'never confirms %s from selection alone',
 			async (role) => {
@@ -1617,6 +1818,80 @@ describe('live bar targets', () => {
 			const reply = success ? 'A matching view opened.' : unverified
 			expect(await f.next()).toBe(reply)
 			expect(await f.next()).toBe(reply)
+			expect(f.evidence.panelEffect).toBe(success ? 'opened' : undefined)
+			expect(delay).toHaveBeenCalledTimes(1)
+		})
+		it.each(['menu', 'selection', 'no change', 'other sheet', 'stale tree'])(
+			'observes a focused button once without repeating the press (%s)',
+			async (mode) => {
+				const owners = [
+					{ ...windowAt(1), focused: true },
+					{ ...windowAt(), focused: false },
+				]
+				const f = await pressedOnce(item(1), true, owners)
+				f.tree(tree(1))
+				await waitForRead(f)
+				f.windows(owners)
+				expect(await f.next()).toEqual(read(1))
+				const menu = { ...item(1), ref: 'e44', role: 'AXMenu', actions: [] }
+				const updated =
+					mode === 'selection'
+						? { ...item(1), selected: true }
+						: mode === 'no change'
+							? item(1)
+							: mode === 'other sheet'
+								? { ...menu, name: 'Another sheet', role: 'AXSheet' }
+								: menu
+				f.tree({
+					...tree(1, [updated]),
+					...(mode === 'stale tree' ? { callId: 'older' } : {}),
+				})
+				const expected =
+					mode === 'menu'
+						? 'A matching view opened.'
+						: mode === 'selection'
+							? 'Control selected.'
+							: unverified
+				expect(await f.next()).toBe(expected)
+				expect(await f.next()).toBe(expected)
+				expect(f.evidence.panelEffect).toBe(
+					mode === 'menu' ? 'opened' : mode === 'selection' ? 'selected' : undefined,
+				)
+				expect(delay).toHaveBeenCalledTimes(1)
+			},
+		)
+		it.each([
+			'focus transferred',
+			'renamed owner',
+			'other title changed',
+			'reordered',
+			'other window missing',
+			'owner replaced',
+			'focus retained',
+		])('accepts only an isolated new window after the focused press (%s)', async (mode) => {
+			const owner = { ...windowAt(1), focused: true }
+			const other = { ...windowAt(), focused: false }
+			const f = await pressedOnce(item(1), true, [owner, other])
+			f.tree(tree(1))
+			await waitForRead(f)
+			const opened = { ...windowAt(2), focused: true, title: label }
+			const remaining = [
+				{
+					...owner,
+					focused: mode === 'focus retained',
+					...(mode === 'owner replaced' ? { pid: 97 } : {}),
+					...(mode === 'renamed owner' ? { title: 'Another document' } : {}),
+				},
+				{
+					...other,
+					...(mode === 'other title changed' ? { title: 'Unexpected' } : {}),
+				},
+			]
+			if (mode === 'other window missing') remaining.pop()
+			if (mode === 'reordered') remaining.reverse()
+			f.windows([opened, ...remaining])
+			const success = mode === 'focus transferred'
+			expect(await f.next()).toBe(success ? 'A matching view opened.' : unverified)
 			expect(f.evidence.panelEffect).toBe(success ? 'opened' : undefined)
 			expect(delay).toHaveBeenCalledTimes(1)
 		})
@@ -1862,7 +2137,22 @@ describe('live bar targets', () => {
 			'unselected tab': { ...sheet, role: 'AXTab' },
 			'no change': item(),
 		}
-		f.tree({ ...tree(0, [changes[reason] ?? sheet]), truncated: reason === 'truncated' })
+		f.tree({
+			...tree(0, [changes[reason] ?? sheet]),
+			truncated: reason === 'truncated',
+		})
+		if (reason === 'no change') {
+			vi.useFakeTimers()
+			try {
+				vi.mocked(delay).mockClear()
+				await lateList(f)
+				f.windows([windowAt()])
+				expect(await f.next()).toEqual(read())
+				f.tree(tree())
+			} finally {
+				vi.useRealTimers()
+			}
+		}
 		expect(await f.next()).toMatch(/couldn’t verify/)
 		expect(f.evidence.panelEffect).toBeUndefined()
 		expect(await f.next()).toMatch(/couldn’t verify/)

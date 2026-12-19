@@ -114,6 +114,8 @@ export interface LiveVisualTarget {
 	readonly y: number
 	readonly label: string
 	readonly expiresAt: number
+	/** Host-only evidence that the visual press was refused before dispatch. */
+	readonly onRefused?: () => void
 	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown') => void
 }
 
@@ -601,11 +603,18 @@ export class MacAxSurface {
 		visual?: LiveVisualTarget,
 	): Promise<WindowInputResult> {
 		const target = frame.window
-		const refuse = (detail: string): WindowInputResult => ({
-			delivery: 'not_delivered',
-			retrySafety: 'safe',
-			detail,
-		})
+		const signal = currentCallSignal()
+		const onRefused = visual?.onRefused
+		const refuse = (detail: string): WindowInputResult => {
+			if (onRefused && !signal?.aborted) {
+				try {
+					void Promise.resolve(onRefused()).catch(() => undefined)
+				} catch {
+					/* Observation reporting cannot change delivery. */
+				}
+			}
+			return { delivery: 'not_delivered', retrySafety: 'safe', detail }
+		}
 		const changed = 'The target changed or is covered. Check the foreground window again.'
 		if (
 			!target.focused ||
@@ -614,7 +623,6 @@ export class MacAxSurface {
 			!contains({ x: 0, y: 0, width: frame.width, height: frame.height }, x, y)
 		)
 			return refuse(changed)
-		const signal = currentCallSignal()
 		const b = target.bounds
 		const px = b.x + (x * b.width) / frame.width
 		const py = b.y + (y * b.height) / frame.height
@@ -710,6 +718,8 @@ export class MacAxSurface {
 				)
 			} catch (error) {
 				if (signal?.aborted) throw error
+				// pressVisualPointReply can only throw these before posting to the PID.
+				// A malformed reply or a lost connection leaves delivery uncertain.
 				if (
 					error instanceof A11yError &&
 					[

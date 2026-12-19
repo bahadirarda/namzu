@@ -11,18 +11,16 @@ const PAGE = `<!doctype html><meta http-equiv="Content-Security-Policy" content=
 html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;pointer-events:none;user-select:none}
 #pointer{position:absolute;left:0;top:0;opacity:0;will-change:transform;transition:opacity 140ms ease-out}
 #pointer.visible{opacity:1;transition:opacity 70ms ease-out}
-#pointer::before{content:"";position:absolute;left:-19px;top:-19px;width:38px;height:38px;border-radius:50%;background:#2684ff36;box-shadow:0 0 0 1px #91caffbf,0 0 9px #2479e7a6}
-#mark,#arrow{position:absolute;width:34px;height:34px;transform-origin:4px 4px}
-#mark{left:-4px;top:-4px;filter:drop-shadow(0 2px 3px #071325b3) drop-shadow(0 0 5px #3488ff8c)}
+#mark,#arrow{position:absolute;width:22px;height:22px;transform-origin:3px 3px}
+#mark{left:-3px;top:-3px;filter:drop-shadow(0 1px 1px #0006) drop-shadow(0 2px 3px #0002)}
 #arrow{left:0;top:0}
-#ripple{position:absolute;top:-13px;left:-13px;width:26px;height:26px;border-radius:50%;box-sizing:border-box;border:2px solid #76bbff;box-shadow:0 0 0 1px #142b48,0 0 6px #3a93ff99;opacity:0}
+#ripple{position:absolute;top:-10px;left:-10px;width:20px;height:20px;border-radius:50%;box-sizing:border-box;border:1px solid #ffffffba;box-shadow:0 0 0 .5px #0004;background:#ffffff0d;opacity:0}
 @media(prefers-reduced-motion:reduce){#pointer,#pointer.visible{transition:none}}
 </style>
 <div id="pointer" aria-hidden="true"><div id="ripple"></div><div id="mark">
-<svg id="arrow" viewBox="0 0 34 34">
-<path d="M4 4 28 16 17.9 18.5 22.4 27.3 17.3 30 12.8 21.1 6.4 28.2Z"
- fill="#1059db" stroke="#f5faff" stroke-width="2" stroke-linejoin="round"/>
-<path d="m10 11 11 5-5.4 1.3" fill="none" stroke="#79bdff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<svg id="arrow" viewBox="0 0 22 22">
+<path d="M3 3C3.7 2.3 4.8 2.1 6.2 2.6L17.1 6.4C20.2 7.5 20 11.1 16.8 12L14.4 12.6Q12.9 13 12.5 14.5L11.9 17C11.1 20.2 7.5 20.3 6.4 17.1L2.6 6.2C2.1 4.8 2.3 3.7 3 3Z"
+ fill="#060709" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/>
 </svg></div></div>`
 const VISIBLE_MS = 3000
 const LOAD_TIMEOUT_MS = 4000

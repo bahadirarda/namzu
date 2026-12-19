@@ -99,6 +99,7 @@ it('records voice checks as informational events with only allowlisted operation
 		'voiceTaskQueued',
 		'voicePointerAim',
 		'voicePointerPreview',
+		'voicePointerControlReported',
 		'voiceClickVerified',
 		'voiceClickSkipped',
 	]
