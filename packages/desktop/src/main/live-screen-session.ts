@@ -85,15 +85,15 @@ function navigation(task: string) {
 	if (task.length > 650 || /[\p{C}\p{Zl}\p{Zp}]/u.test(task)) return
 	const line = task.replace(/\.$/u, '')
 	const launch = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)(,? then| and) (click ".+")$/iu.exec(
-		line,
+		line.replace(/^Open (?:the )?([^"]+) app(?=(?:,? then| and) click ")/iu, 'Launch $1'),
 	)
 	if (launch && launch[1].split(' ').length > 4) return
 	const scoped = /^Click (".+") in foreground "([^"]+)"$/u.exec(line)
 	const app = launch?.[1] ?? scoped?.[2]
 	if (!foregroundName(app) || !plainName(app, true)) return
-	const parts = (launch?.[3] ?? `click ${scoped?.[1]}`).split(' then ')
-	if (parts.length > 5 || (!launch && parts.length < 2)) return
-	if (launch && parts.length > 1 && launch[2] !== ' then') return
+	const parts = (launch?.[3] ?? `click ${scoped?.[1]}`).split(/(?<="),? then (?=click ")/iu)
+	if (parts.length > 5) return
+	if (launch && parts.length > 1 && launch[2].toLowerCase() === ' and') return
 	const labels: string[] = []
 	const seen = new Set<string>()
 	for (const part of parts) {
@@ -110,6 +110,38 @@ function navigation(task: string) {
 /** The audio gate must not admit any broader task than the verified step runner. */
 export function isNamedNavigation(task: string): boolean {
 	return navigation(task) !== undefined
+}
+
+/** The review card approves one unchanged task. It cannot authorize a chain
+ * of newly resolved controls or attach a previous point to navigation. */
+export function canReviewNavigation(task: string, point?: LiveScreenPoint): boolean {
+	const plan = navigation(task)
+	return !plan || (!point && plan.labels.length === 1)
+}
+
+/** Labels are data. Require a lossless round trip through the same policy
+ * used by the operator before allowing even the first step. */
+export function namedRoute(start: unknown, app: unknown, steps: unknown) {
+	if (
+		(start !== 'launch' && start !== 'foreground') ||
+		typeof app !== 'string' ||
+		!foregroundName(app) ||
+		!Array.isArray(steps) ||
+		!steps.length ||
+		steps.length > 5 ||
+		!steps.every((name) => typeof name === 'string' && name.length <= 96 && !name.includes('"'))
+	)
+		return
+	const first = start === 'launch' ? `Launch ${app} then click` : 'Click'
+	const body = steps.map((label) => `"${label}"`).join(' then click ')
+	const task = `${first} ${body}${start === 'foreground' ? ` in foreground "${app}"` : ''}.`
+	const checked = navigation(task)
+	if (
+		checked?.app === app &&
+		checked.labels.length === steps.length &&
+		checked.labels.every((label, i) => label === steps[i])
+	)
+		return task
 }
 
 interface Navigation {
@@ -203,13 +235,12 @@ export class LiveScreenSession {
 	/** A person already approved this exact proposal. Own it for interruption
 	 * and completion just like a direct turn, without granting direct mode. */
 	async reviewed(task: string, point?: LiveScreenPoint) {
-		const plan = navigation(task)
 		if (
 			this.closed ||
 			this.running ||
 			this.next ||
 			this.path ||
-			(plan && (point || plan.labels.length > 1)) ||
+			!canReviewNavigation(task, point) ||
 			this.host.busy() ||
 			this.host.reviewing() ||
 			(point && (!this.host.sameTarget() || !selectionCurrent(point)))

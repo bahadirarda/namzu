@@ -15,6 +15,9 @@ type ScreenHealth =
 	| 'videoEncodeIdle'
 	| 'videoSendIdle'
 	| 'videoStatsUnknown'
+	| 'noiseSuppressionOn'
+	| 'noiseSuppressionOff'
+	| 'noiseSuppressionUnknown'
 
 interface PendingCancellation {
 	late: Promise<boolean>
@@ -62,6 +65,19 @@ const terminalEvents = new Set([
 	'computer.error',
 	'computer.hangup',
 ])
+
+// The requested constraints don't establish what the active device applied.
+// Return only a boolean classification, never the settings or device IDs.
+function noiseSuppressionStage(track: MediaStreamTrack): ScreenHealth {
+	try {
+		const enabled = track.getSettings?.().noiseSuppression
+		if (enabled === true) return 'noiseSuppressionOn'
+		if (enabled === false) return 'noiseSuppressionOff'
+	} catch {
+		// Optional device settings cannot prevent listening.
+	}
+	return 'noiseSuppressionUnknown'
+}
 
 function microphoneError(error: unknown): Error {
 	const name = error instanceof Error ? error.name : ''
@@ -507,6 +523,7 @@ export class PlanVoicePeer {
 		this.requireScreenReady(videoTrack, mic.track)
 		videoTrack.onmute = mic.track.onmute = null
 		mic.track.enabled = true
+		if (this.options.screenHealth) this.screenHealth(noiseSuppressionStage(mic.track))
 	}
 
 	/** Local, per-sender transport evidence only. Never collect candidates, audio
@@ -783,9 +800,13 @@ export class PlanVoicePeer {
 		return true
 	}
 
+	get activeScreenId() {
+		return this.ready && !this.closed && !this.screenOnly ? this.screenSession : undefined
+	}
+
 	/** A local measurement only. The host separately checks target and capture time.
 	 * Never wait for stats in the ordered data-channel event handler. */
-	pictureSize(event?: unknown): PictureSize | undefined {
+	pictureSize(event?: unknown, settledCapture?: number): PictureSize | undefined {
 		const binding = this.picture
 		if (!binding || !this.ready || this.closed || this.screenOnly || !this.screenSession) return
 		if (!this.pictureSourceReady(binding) || binding.recovery) return
@@ -794,7 +815,15 @@ export class PlanVoicePeer {
 			this.suspendPicture()
 			return
 		}
-		if (capturedAfter !== undefined && !freshPicturePacket(event, capturedAfter)) return
+		// A deferred boundary can only recheck the original ready frame.
+		// It cannot freshen that frame with a newer command or stats sample.
+		if (
+			capturedAfter !== undefined &&
+			(event === undefined && settledCapture !== undefined
+				? recentScreenCapture(settledCapture, capturedAfter) === undefined
+				: !freshPicturePacket(event, capturedAfter))
+		)
+			return
 		return { width: sent.width, height: sent.height }
 	}
 

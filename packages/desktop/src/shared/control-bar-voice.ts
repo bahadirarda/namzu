@@ -1,5 +1,7 @@
 /** A complete first response can take over four seconds after speech ends. */
 export const VOICE_RESPONSE_WINDOW_MS = 6000
+/** Upper bound for matching a complete command with the next local quiet blocks. */
+export const COMMAND_SETTLE_MS = 750
 
 /** A number marks settled speech. A live reading is local evidence of ongoing
  * strong input, never a settled turn or permission from the peer. A sustained
@@ -62,6 +64,9 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'speechBrief',
 	'quietReady',
 	'noiseAdapted',
+	'noiseSuppressionOn',
+	'noiseSuppressionOff',
+	'noiseSuppressionUnknown',
 	'foregroundDrop',
 	'liveInput',
 	'commandBeginMissing',
@@ -86,6 +91,12 @@ export interface ControlBarVoiceApi {
 	screenVoiceAsk?(text: string): Promise<ScreenInput>
 	/** Local loss of picture continuity can only invalidate a pending selection. */
 	screenPictureGap?(sessionId: string): void
+	/** Local microphone evidence only. Never carry a remote event or any audio. */
+	screenSpeechSettled?(
+		turn: number | { speaking: number; tail: true },
+		size: { width: number; height: number } | undefined,
+		sessionId: string,
+	): void
 	onScreenVoiceAnswer?(
 		listener: (result: { eventId: string; answered: boolean }) => void,
 	): () => void

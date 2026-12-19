@@ -41,7 +41,7 @@ import {
 	unverifiedVoiceCauses,
 } from './control-session.js'
 import type { LiveScreenPoint } from './live-screen-point.js'
-import { LiveScreenSession } from './live-screen-session.js'
+import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
 import { decideMediaCheck, decideMediaRequest } from './media-permissions.js'
@@ -62,9 +62,8 @@ import {
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
-// Recheck a pending review at acceptance. The operator can also resolve an
-// unquoted control locally. A separately named destination in an ordinary
-// reviewed task continues through the operator's own targeting rules.
+// Recheck every local label form at acceptance, including the app-first and
+// "click on" variants. Ordinary tasks retain the operator's own targeting rules.
 function isSharedLabelClick(task: string) {
 	const line = task
 		.normalize('NFC')
@@ -72,7 +71,11 @@ function isSharedLabelClick(task: string) {
 		.replace(/\u0307/gu, '')
 		.replace(/[.!]$/u, '')
 	return (
-		/^click (?:"[^"\r\n]+"|“[^”\r\n]+”)(?: in "[^"\r\n]+")?$/u.test(line) ||
+		isNamedNavigation(task) ||
+		/^click (?:on )?["“].+["”](?: in (?:(?:foreground )?["“].+["”]|.+ (?:app|application)))?$/u.test(
+			line,
+		) ||
+		/^in (?:["“].+["”]|.+ (?:app|application)), click (?:on )?["“].+["”]$/u.test(line) ||
 		/^click [\p{L}\p{M}\p{N} -]+$/u.test(line) ||
 		/['’‘]y?[ae] (?:bas|tıkla)$/u.test(line)
 	)
@@ -141,6 +144,9 @@ type VoiceDiagnosticOperation =
 	| BlockedVoiceAction
 	| UnverifiedVoiceCause
 	| 'voiceSessionClosed'
+	| 'voiceBoundaryPending'
+	| 'voiceBoundaryQuiet'
+	| 'voiceBoundaryDrop'
 	| 'voiceLaunchAfterDrop'
 	| 'voiceSelectionAfterDrop'
 	| 'voiceSessionVerified'
@@ -520,6 +526,14 @@ export class ControlBar {
 		})
 		on('screen-picture-gap', (p, id) => {
 			if (p.shared?.pictureGap(id)) p.live?.pictureGap()
+		})
+		on('screen-speech-settled', (p, turn, size, sessionId) => {
+			if (!p.shared?.signaled || !p.shared.automaticActions || !this.options.fullAccess?.()) return
+			if (!this.canShare(p) || !p.visible || !p.window.isVisible()) return this.interruptVoice()
+			if (p.drafting || !p.sharedTaskTarget?.current() || !p.display?.selected) return
+			const picture = size === undefined ? undefined : p.display.pictureSize(size)
+			if (size !== undefined && !picture) return
+			p.shared.speechSettled(turn, picture, sessionId)
 		})
 		// The same ordered sender delivers cancellations. Only the live host
 		// knows whether the named command was a previously published reply.
@@ -1025,6 +1039,7 @@ export class ControlBar {
 			},
 			issue: this.options.screenIssue,
 			turnIssue: (cause) => this.voiceOperation(p, cause),
+			speechBoundary: (stage) => this.voiceOperation(p, stage),
 			blockedAction: (kind) => this.voiceOperation(p, kind),
 			allowLiveNavigation: direct && process.platform === 'darwin',
 			liveLaunch: () => this.voiceOperation(p, 'voiceLaunchAfterDrop'),

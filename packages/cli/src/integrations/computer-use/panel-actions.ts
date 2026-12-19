@@ -245,6 +245,35 @@ function quotedClick(
 	return label ? { label: label.toLowerCase(), tr: false, literalLabel: label } : undefined
 }
 
+// A spoken follow-up may put the app before the click or spell out "the … app".
+// Retain both exact names. A bare location can be a document, tab or window.
+// Never apply these variants to the stricter point or sequence protocol.
+function spokenClick(text: string) {
+	const suffix = /^click (?:on )?("[^"“”]+"|“[^"“”]+”)(?: in (.+?))?\.?$/iu.exec(text)
+	const prefix = /^in (.+?), click (?:on )?("[^"“”]+"|“[^"“”]+”)\.?$/iu.exec(text)
+	const literal = suffix?.[1] ?? prefix?.[2]
+	if (!literal) return
+	const click = `Click "${literal.slice(1, -1)}"`
+	const destination = suffix?.[2] ?? prefix?.[1]
+	if (!destination) return /^click on /iu.test(text) ? quotedClick(click) : undefined
+	const app = /^(?:the )?(.+) (?:app|application)$/iu.exec(destination)?.[1]
+	const quoted = /^(?:"([^"“”]+)"|“([^"“”]+)”)$/u.exec(app ?? destination)
+	const scope = quoted?.[1] ?? quoted?.[2] ?? app
+	if (!scope || scope.includes('  ') || /["“”]/u.test(scope)) return
+	const words = normal(scope.normalize('NFKC')).match(/[\p{L}\p{M}\p{N}]+/gu)
+	if (
+		!words ||
+		requiresLabelReview(words, false) ||
+		words.some((word) =>
+			/^(?:app|application|foreground|background|active|when|unless|after|before|while|only)$/u.test(
+				word,
+			),
+		)
+	)
+		return
+	return quotedClick(`${click} in "${scope}".`)
+}
+
 /** A point can only narrow the explicitly named live control. */
 export function liveSelectionPrompt(text: string, sequence = false): boolean {
 	if (typeof text !== 'string') return false
@@ -273,7 +302,10 @@ function parse(text: string, live: boolean): Request | undefined {
 		const click = quotedClick(text.replace('" in foreground "', '" in "'))
 		return click?.scope ? { ...click, foregroundOnly: true } : undefined
 	}
-	if (live && /^click ["“]/iu.test(text.trim())) return quotedClick(text)
+	if (live) {
+		const click = quotedClick(text) ?? spokenClick(text)
+		if (click || /^click ["“]/iu.test(text.trim())) return click
+	}
 	const line = normal(text)
 		.replace(/[’‘]/gu, "'")
 		.replace(/\s+/gu, ' ')

@@ -698,8 +698,16 @@ describe('live bar targets', () => {
 		expect(liveControlLabel(text)).toBeUndefined()
 		expect(createPanelActions(text, {}, live)).toBeUndefined()
 	})
-	it('binds a quoted label to a named app, even when it is not focused', async () => {
-		const f = driver('Click "Ayarlar & Gizlilik…" in "Editor".', live)
+	it.each([
+		'Click "Ayarlar & Gizlilik…" in "Editor".',
+		'Click "Ayarlar & Gizlilik…" in the Editor app.',
+		'Click on "Ayarlar & Gizlilik…" in Editor application.',
+		'Click on “Ayarlar & Gizlilik…” in “Editor”.',
+		'Click "Ayarlar & Gizlilik…" in the "Editor" app.',
+		'In the Editor app, click on "Ayarlar & Gizlilik…".',
+		'In the “Editor” application, click “Ayarlar & Gizlilik…”.',
+	])('binds a quoted label to the named app and verifies one press for %s', async (text) => {
+		const f = driver(text, live)
 		expect(f.evidence.afterActivation).toBeUndefined()
 		expect(await f.next()).toEqual(list)
 		const windows = [{ ...windowAt(), app: 'Other' }, windowAt(1)]
@@ -711,6 +719,54 @@ describe('live bar targets', () => {
 		expect(await f.next()).toEqual(read(1))
 		f.tree(tree(1))
 		expect(await f.next()).toEqual(invoke)
+		expect(f.evidence.panelEffect).toBeUndefined()
+		expect(await f.next()).toEqual(list)
+		f.windows(windows)
+		expect(await f.next()).toEqual(read(1))
+		f.tree(tree(1, [{ ...item(1), selected: true }]))
+		expect(await f.next()).toBe('Control selected.')
+		expect(f.evidence.panelEffect).toBe('selected')
+		expect(f.evidence.settledResult).toBe('Control selected.')
+	})
+
+	it.each([
+		'Click on "People".',
+		'Click "People" in the Work Chat app.',
+		'In the Work Chat app, click on “People”.',
+	])('keeps a spoken variant local only for unpositioned live requests (%s)', async (text) => {
+		expect(createPanelActions(text, {}, live)).toBeDefined()
+		for (const options of [{}, { visiblePress: true }, { liveTargets: true }])
+			expect(createPanelActions(text, {}, options)).toBeUndefined()
+		expect(liveSelectionPrompt(text)).toBe(false)
+		expect(liveSelectionPrompt(text, true)).toBe(false)
+		const point = { x: 5, y: 5, expiresAt: Date.now() + 3000 }
+		const f = driver(text, {
+			...live,
+			livePoint: point,
+			visualPointPress: true,
+		})
+		expect(await f.next()).toMatch(/verify a visible control/)
+	})
+
+	it.each([
+		'Click on "People" in Editor.',
+		'Click on "People" in the Editor tab.',
+		'Click "People" in the foreground app.',
+		'Click "People" in the selected app.',
+		'Click on "People" in Editor or Notes app.',
+		'In the Editor app, click "People" then click "Channel".',
+		'Click on "People" in the Editor app if available.',
+		'Click on "People" in the Editor app with the mouse.',
+		'Click the "People" button in the Editor app.',
+		'Click on "Send" in the Editor app.',
+		'In the Editor app, click on “Ｄｅｌｅｔｅ”.',
+		'Click on "1" in the Editor app.',
+		'Click on "People” in the Editor app.',
+		'Click "People" in the "Editor” app.',
+		'Click on "People" in the Editor app?',
+		'Click on "People" in the Editor app.\nClick "News".',
+	])('does not simplify an ambiguous or constrained action to a click (%s)', (text) => {
+		expect(createPanelActions(text, {}, live)).toBeUndefined()
 	})
 	describe('foreground click after application activation', () => {
 		const click = 'Click "Ada" in foreground "Work Chat".'

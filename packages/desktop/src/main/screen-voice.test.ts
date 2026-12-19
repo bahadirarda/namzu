@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { COMMAND_SETTLE_MS } from '../shared/control-bar-voice.js'
 import type { LiveScreenPoint } from './live-screen-point.js'
 import { ScreenVoice } from './screen-voice.js'
 
@@ -631,14 +632,16 @@ describe('ongoing live work', () => {
 			turnIssue: vi.fn(),
 			blockedAction: vi.fn(),
 			allowLiveNavigation: true,
+			speechBoundary: vi.fn(),
 			liveLaunch: vi.fn(),
+			liveSelection: vi.fn(),
 			prepareDraft: vi.fn(),
 			prepareClear: vi.fn(),
 			locate: vi.fn((at: { x: number; y: number }, expiresAt: number) => ({
 				...at,
 				expiresAt,
 				screenId: session,
-				current: () => true,
+				current: (): boolean => true,
 			})),
 			available: vi.fn(() => true),
 			working: vi.fn(() => false),
@@ -843,6 +846,152 @@ describe('ongoing live work', () => {
 		expect(host.steer).not.toHaveBeenCalled()
 		voice.close()
 	})
+	it('releases a complete live launch only on this peer’s local quiet boundary, once', () => {
+		const { host, voice, receive, begin, ready, push } = harness()
+		const live = { speaking: 1, live: true }
+		const app = { kind: 'task', text: 'Launch Studio.' }
+		receive(live, begin('studio'))
+		voice.speechSettled(1, undefined, session)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		receive(live, ready('studio', app))
+		vi.advanceTimersByTime(100)
+		voice.speechSettled(1, undefined, 'earlier')
+		voice.speechSettled(1)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.turnIssue).not.toHaveBeenCalled()
+		voice.speechSettled(1, undefined, session)
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(app.text)
+		expect(host.liveLaunch).not.toHaveBeenCalled()
+		expect(host.speechBoundary.mock.calls).toEqual([
+			['voiceBoundaryPending'],
+			['voiceBoundaryQuiet'],
+		])
+		voice.speechSettled(1, undefined, session)
+		push(1, app)
+		expect(host.dispatch).toHaveBeenCalledOnce()
+		push(2, { kind: 'task', text: 'Launch Calendar.' })
+		expect(host.dispatch).toHaveBeenCalledTimes(2)
+		voice.close()
+	})
+	it.each([undefined, { speaking: 1 }, 1])(
+		'keeps a complete launch across a status label without treating it as a boundary (%#)',
+		(reading) => {
+			const { host, voice, push } = harness()
+			const app = { kind: 'task', text: 'Launch Studio.' }
+			push({ speaking: 1, live: true }, app)
+			voice.receive({ type: 'computer.label.updated', text: 'Working' }, reading)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.speechSettled({ speaking: 1, tail: true }, undefined, session)
+			voice.speechSettled(1, undefined, session)
+			expect(host.speechBoundary.mock.calls).toEqual([
+				['voiceBoundaryPending'],
+				['voiceBoundaryDrop'],
+			])
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(app.text)
+			voice.close()
+		},
+	)
+	it.each(['turn', 'review', 'deadline', 'command', 'unknown', 'safety'])(
+		'ignores a delayed boundary after a status update with %s',
+		(reason) => {
+			const { host, voice, push } = harness()
+			push({ speaking: 1, live: true }, { kind: 'task', text: 'Launch Studio.' })
+			vi.advanceTimersByTime(COMMAND_SETTLE_MS - 10)
+			const type =
+				reason === 'safety'
+					? 'computer.safety.started'
+					: reason === 'unknown'
+						? 'other'
+						: 'computer.label.updated'
+			voice.receive(
+				reason === 'command' ? { type, updates: [] } : { type },
+				{ speaking: reason === 'turn' ? 2 : 1 },
+				undefined,
+				reason === 'review',
+			)
+			if (reason === 'safety')
+				voice.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+			if (reason === 'deadline') vi.advanceTimersByTime(10)
+			voice.speechSettled(1, undefined, session)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
+	it.each([undefined, { speaking: 1 }])(
+		'prevents an interrupted serial from being reused with a new command ID (%#)',
+		(reading) => {
+			const { host, voice, push } = harness()
+			const app = { kind: 'task', text: 'Launch Studio.' }
+			push({ speaking: 1, live: true }, app)
+			voice.receive({ type: 'computer.input.nack' }, reading)
+			voice.speechSettled(1, undefined, session)
+			push({ speaking: 1, tail: true }, app)
+			push(1, app)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			push(2, app)
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(app.text)
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
+	it.each([
+		'weak begin',
+		'weak end',
+		'resumed',
+		'newer begin',
+		'correction',
+		'cancelled',
+		'nack',
+		'question',
+		'deadline',
+		'later turn',
+		'invalid turn',
+		'busy',
+		'changed target',
+		'permission revoked',
+		'closed',
+		'declined',
+		'remote event',
+	])('does not replay a live launch after %s', (reason) => {
+		const { host, voice, receive, begin, ready, push } = harness()
+		const live = { speaking: 1, live: true }
+		const weak = { speaking: 1 }
+		receive(
+			reason === 'weak begin' ? weak : reason === 'resumed' ? { ...live, tail: true } : live,
+			begin('a'),
+		)
+		receive(
+			reason === 'weak end' ? weak : live,
+			ready('a', { kind: 'task', text: 'Launch Studio.' }),
+		)
+		if (reason === 'newer begin') receive(live, begin('next'))
+		if (reason === 'correction') push(live, { kind: 'correct', text: 'Launch Other.' })
+		if (reason === 'cancelled')
+			voice.receive({ type: 'computer.command.cancelled', command_id: 'a' })
+		if (reason === 'nack') voice.receive({ type: 'computer.input.nack' })
+		if (reason === 'question') voice.ask('What time is it?')
+		if (reason === 'deadline') {
+			vi.advanceTimersByTime(COMMAND_SETTLE_MS)
+			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceBoundaryExpired')
+		}
+		if (reason === 'later turn') voice.speechSettled(2, undefined, session)
+		if (reason === 'invalid turn') voice.speechSettled('1', undefined, session)
+		if (reason === 'busy') host.working.mockReturnValue(true)
+		if (reason === 'changed target') Object.assign(host, { targetIssue: () => 'Changed' })
+		if (reason === 'permission revoked') host.direct = false
+		if (reason === 'closed') voice.close()
+		if (reason === 'declined') host.dispatch.mockReturnValue(false)
+		if (reason === 'remote event') voice.receive({ type: 'speechSettled', turn: 1 }, 1)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.speechSettled(1, undefined, session)
+		host.working.mockReturnValue(false)
+		host.direct = true
+		voice.speechSettled(1, undefined, session)
+		expect(host.dispatch).toHaveBeenCalledTimes(reason === 'declined' ? 1 : 0)
+		expect(host.steer).not.toHaveBeenCalled()
+		expect(voice.view?.approval).toBeUndefined()
+		voice.close()
+	})
 	describe('a named selection at the end of speech', () => {
 		const live = { speaking: 1, live: true }
 		const tail = { ...live, tail: true }
@@ -861,6 +1010,124 @@ describe('ongoing live work', () => {
 			]
 			return { host, voice, send, command }
 		}
+
+		it('rechecks the original point when the microphone settles after ready', () => {
+			const { host, voice, send, command } = selectionSession()
+			const [begin, ready] = command('calendar')
+			send(live, picture, begin)
+			voice.receive({ type: 'computer.label.updated' }, { speaking: 1 })
+			send(live, picture, ready)
+			voice.receive({ type: 'computer.label.updated' })
+			vi.advanceTimersByTime(100)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.speechSettled(1, picture, session)
+			voice.speechSettled(1, picture, session)
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(
+				'Click "Calendar".',
+				expect.objectContaining({ screenId: session, x: 412, y: 685 }),
+			)
+			expect(host.liveSelection).not.toHaveBeenCalled()
+			expect(host.speechBoundary).toHaveBeenLastCalledWith('voiceBoundaryQuiet')
+			voice.close()
+		})
+		it.each([
+			[{ speaking: 1, tail: true }, true],
+			[{ speaking: 1 }, false],
+			[{ speaking: 1, tail: false }, false],
+			[{ speaking: 2, tail: true }, false],
+			[{ speaking: 1, live: true, tail: true }, false],
+		] as const)(
+			'requires the measured drop on the same turn for one selection (%#)',
+			(drop, allowed) => {
+				const { host, voice, send, command } = selectionSession()
+				send(live, picture, ...command('calendar'))
+				voice.speechSettled(drop, picture, session)
+				voice.speechSettled(1, picture, session)
+				expect(host.dispatch).toHaveBeenCalledTimes(allowed ? 1 : 0)
+				if (allowed) expect(host.liveSelection).toHaveBeenCalledOnce()
+				voice.close()
+			},
+		)
+		it.each([
+			'same',
+			'tail',
+			'different capture',
+			'different size',
+			'different turn',
+			'no size',
+			'gap',
+		])('binds a route begun during speech to quiet on the same frame (%s)', (reason) => {
+			const { host, voice, send, command } = selectionSession()
+			const text = 'Launch Studio then click "People" then click "Ada".'
+			const [begin, ready] = command('route', { kind: 'task', text })
+			send(live, picture, begin)
+			if (reason === 'gap') voice.pictureGap(session)
+			if (reason === 'different capture') ready.input_video_capture_ntp_ms++
+			const turn = reason === 'tail' ? tail : reason === 'different turn' ? 2 : 1
+			const size = reason === 'different size' ? { ...picture, width: 1408 } : picture
+			send(turn, reason === 'no size' ? undefined : size, ready)
+			voice.speechSettled(1, picture, session)
+			if (reason === 'same') expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(text)
+			else expect(host.dispatch).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('uses the latest complete named route instead of a superseded launch', () => {
+			const { host, voice, send, command } = selectionSession()
+			send(live, picture, ...command('early', { kind: 'task', text: 'Launch Studio.' }))
+			vi.advanceTimersByTime(100)
+			const text = 'Launch Studio then click "People" then click "Ada".'
+			const [begin, ready] = command('route', { kind: 'task', text })
+			send(live, picture, begin)
+			send(live, picture, ready)
+			voice.speechSettled({ speaking: 1, tail: true }, picture, session)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.speechSettled(1, picture, session)
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(text)
+			expect(host.liveLaunch).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it.each([
+			{ kind: 'task', text: 'Launch Studio then click "Delete".' },
+			{ kind: 'task', text: 'Press Enter.' },
+			{ kind: 'draft', app: 'Notes', text: 'Hello', at: select.at },
+			{ kind: 'select', text: 'Calendar' },
+			{ ...select, text: '1' },
+		])('a local quiet reading cannot promote a blocked $kind command ($#)', (value) => {
+			const { host, voice, send, command } = selectionSession()
+			send(live, picture, ...command('blocked', value))
+			voice.speechSettled(1, picture, session)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.prepareDraft).not.toHaveBeenCalled()
+			expect(voice.view?.approval).toBeUndefined()
+			voice.close()
+		})
+
+		it.each(['gap', 'effect', 'expired', 'lost picture', 'resized', 'changed point'])(
+			'does not release a live selection with %s',
+			(reason) => {
+				const { host, voice, send, command } = selectionSession()
+				let current = true
+				host.locate.mockImplementation((at, expiresAt) => ({
+					...at,
+					screenId: session,
+					expiresAt,
+					current: () => current,
+				}))
+				const time = reason === 'expired' ? stamp() - 4900 : stamp()
+				send(live, picture, ...command('calendar', select, time))
+				if (reason === 'gap') voice.pictureGap(session)
+				if (reason === 'effect') voice.effectObserved()
+				if (reason === 'changed point') current = false
+				vi.advanceTimersByTime(100)
+				const size = reason === 'resized' ? { ...picture, width: 1200 } : picture
+				voice.speechSettled(1, reason === 'lost picture' ? undefined : size, session)
+				voice.speechSettled(1, picture, session)
+				expect(host.dispatch).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
 
 		it.each([
 			['live to tail', live, tail],
@@ -1043,8 +1310,7 @@ describe('ongoing live work', () => {
 				reason === 'no final picture' ? undefined : size,
 				ready,
 			)
-			if (reason === 'strong speech without a tail')
-				expect(host.turnIssue).toHaveBeenCalledWith('voiceTurnSpeaking')
+			if (reason === 'strong speech without a tail') expect(host.turnIssue).not.toHaveBeenCalled()
 			else expect(host.turnIssue).toHaveBeenCalledWith('voiceIntentFrame')
 			vi.advanceTimersByTime(6000)
 			expect(host.dispatch).not.toHaveBeenCalled()
@@ -1119,6 +1385,7 @@ describe('ongoing live work', () => {
 		])('keeps $kind outside the single named selection path ($#)', (value) => {
 			const { host, voice, send, command } = selectionSession()
 			send(tail, picture, ...command('other', value))
+			voice.speechSettled(1, picture, session)
 			vi.advanceTimersByTime(6000)
 			expect(host.dispatch).not.toHaveBeenCalled()
 			expect(host.steer).not.toHaveBeenCalled()
@@ -1181,6 +1448,7 @@ describe('ongoing live work', () => {
 	])('never admits a different kind of task during speech: %s', (text) => {
 		const { host, voice, push } = harness()
 		push({ speaking: 1, live: true }, { kind: 'task', text })
+		voice.speechSettled(1, undefined, session)
 		expect(host.dispatch).not.toHaveBeenCalled()
 		expect(host.liveLaunch).not.toHaveBeenCalled()
 		voice.close()

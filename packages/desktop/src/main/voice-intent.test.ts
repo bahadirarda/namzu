@@ -3,6 +3,38 @@ import { parseLiveIntent, parseVoiceIntent, rejectedLiveIntent } from './voice-i
 
 const result = (kind: string, text: string) => JSON.stringify({ kind, text })
 
+describe('named cross-view steps', () => {
+	const command = {
+		kind: 'navigate',
+		app: 'Work Chat',
+		start: 'launch',
+		steps: ['People', 'Şule Öztürk'],
+	}
+	it.each([
+		['launch', 'Launch Work Chat then click "People" then click "Şule Öztürk".'],
+		['foreground', 'Click "People" then click "Şule Öztürk" in foreground "Work Chat".'],
+	])('resolves marked labels in the %s route', (start, task) => {
+		const raw = JSON.stringify({ ...command, start })
+		expect(parseLiveIntent(raw)).toEqual({ kind: 'task', task })
+		expect(parseVoiceIntent(raw)).toBeUndefined()
+	})
+	it.each([
+		{ steps: [] },
+		{ steps: ['People', 'Send'] },
+		{ steps: ['People', 'people'] },
+		{ steps: ['People" then click "Profile'] },
+		{ steps: ['People', { text: 'Mail' }] },
+		{ steps: ['People', 'Second item'] },
+		{ steps: ['a', 'b', 'c', 'd', 'e', 'f'] },
+		{ app: 'Mail" then click "People' },
+		{ start: 'open' },
+		{ at: '22,33' },
+		{ submit: true },
+	])('rejects the entire unsafe or incomplete route %#', (change) => {
+		expect(parseLiveIntent(JSON.stringify({ ...command, ...change }))).toBeUndefined()
+	})
+})
+
 describe('live application lookups', () => {
 	it.each([
 		[

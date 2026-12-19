@@ -219,6 +219,15 @@ class ForegroundDrop {
 	get resumptionLevel() {
 		return Math.max(CLEAR_LEVEL, this.limit)
 	}
+
+	resume(now: number) {
+		// One loud block at the end of a softer rise isn't a sustained peak.
+		// Keep the three new levels, but never carry an older drop across turns.
+		if (this.peakAt === now) return
+		this.limit = this.below = 0
+		this.peakAt = Number.NEGATIVE_INFINITY
+		this.separated = false
+	}
 }
 
 /** A short-lived local activity hint, never a transcript or proof of identity.
@@ -346,7 +355,7 @@ export class MicrophoneTurns {
 		if (++this.frames === 3 || this.resumedFrames === 3 || restarted) {
 			// A quieter new speaker can meet the resumption threshold first.
 			// Never inherit a previous peak or count the later rise twice.
-			if (this.resumedFrames === 3 && !restarted && rms < FOREGROUND_LEVEL) this.foreground.reset()
+			if (this.resumedFrames === 3) this.foreground.resume(now)
 			this.serial++
 			this.resumedFrames = undefined
 		}
@@ -362,7 +371,7 @@ export class MicrophoneTurns {
 		}
 		// A command may arrive while the speaker is still naming the app.
 		// Require three quiet worklet blocks (~96 ms) for automatic input.
-		// No timer or deferred command: a missing buffer cannot count as silence.
+		// A timer or missing buffer cannot count as silence.
 		if (command) {
 			if (now - this.sampled > 100 || now < this.sampled) {
 				this.health?.('meterStale')

@@ -855,6 +855,58 @@ describe('local picture dimensions for live pointer commands', () => {
 		},
 	)
 
+	it.each([
+		[true, 'noiseSuppressionOn'],
+		[false, 'noiseSuppressionOff'],
+		[undefined, 'noiseSuppressionUnknown'],
+		['true', 'noiseSuppressionUnknown'],
+	] as const)(
+		'reports only the active microphone suppression stage for %s',
+		async (value, stage) => {
+			const { peer, options, sender, track, mic } = display()
+			const screenHealth = vi.fn()
+			const getSettings = vi.fn(() => ({
+				deviceId: 'private device',
+				groupId: 'private group',
+				noiseSuppression: value,
+			}))
+			Object.assign(track, { getSettings })
+			Object.assign(options, { screenFlow: vi.fn(), screenHealth })
+			sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
+			await peer.start()
+			expect(CAPTURE_CONSTRAINTS.audio.noiseSuppression).toBe(true)
+			expect(mic).toHaveBeenCalledExactlyOnceWith(CAPTURE_CONSTRAINTS)
+			expect(getSettings).toHaveBeenCalledOnce()
+			expect(screenHealth.mock.calls).toEqual([['firstPicture'], ['pictureFlow'], [stage]])
+			expect(track.enabled).toBe(true)
+			expect(options.failed).not.toHaveBeenCalled()
+			peer.close()
+		},
+	)
+
+	it('keeps listening if reading or reporting the microphone setting fails', async () => {
+		const { peer, options, sender, track } = display()
+		const screenHealth = vi.fn((stage: string) => {
+			if (stage === 'noiseSuppressionUnknown') throw new Error('diagnostics unavailable')
+		})
+		Object.assign(track, {
+			getSettings: () => {
+				throw new Error('private device error')
+			},
+		})
+		Object.assign(options, { screenFlow: vi.fn(), screenHealth })
+		sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
+		await peer.start()
+		expect(screenHealth.mock.calls).toEqual([
+			['firstPicture'],
+			['pictureFlow'],
+			['noiseSuppressionUnknown'],
+		])
+		expect(track.enabled).toBe(true)
+		expect(options.failed).not.toHaveBeenCalled()
+		peer.close()
+	})
+
 	it('keeps live voice muted across a slow first frame and a further delay before the second', async () => {
 		const { peer, options, sender, track } = display()
 		const screenHealth = vi.fn()
@@ -871,7 +923,11 @@ describe('local picture dimensions for live pointer commands', () => {
 		sender.getStats.mockResolvedValue(picture({ framesSent: 2 }))
 		await vi.advanceTimersByTimeAsync(50)
 		await start
-		expect(screenHealth.mock.calls).toEqual([['firstPicture'], ['pictureFlow']])
+		expect(screenHealth.mock.calls).toEqual([
+			['firstPicture'],
+			['pictureFlow'],
+			['noiseSuppressionUnknown'],
+		])
 		expect(options.microphone).toHaveBeenCalledOnce()
 		expect(track.enabled).toBe(true)
 		peer.close()
@@ -962,7 +1018,12 @@ describe('local picture dimensions for live pointer commands', () => {
 			await peer.start()
 			connect()
 			await vi.advanceTimersByTimeAsync(4000)
-			expect(screenHealth.mock.calls).toEqual([['firstPicture'], ['pictureFlow'], [reason]])
+			expect(screenHealth.mock.calls).toEqual([
+				['firstPicture'],
+				['pictureFlow'],
+				['noiseSuppressionUnknown'],
+				[reason],
+			])
 			expect(screenFlow).toHaveBeenCalledExactlyOnceWith(true)
 			peer.close()
 		},

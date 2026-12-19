@@ -8,6 +8,10 @@ import { PanelRecall } from './panel-recall.js'
 export type TaskOutcome = 'reported' | 'activated' | 'cancelled' | 'failed' | 'unverified'
 export const unverifiedVoiceCauses = [
 	'voiceReceiptMissing',
+	'voiceReceiptNoResult',
+	'voiceReceiptEmpty',
+	'voiceReceiptUnbound',
+	'voiceReceiptTextOnly',
 	'voiceReceiptInterrupted',
 	'voiceAppUnverified',
 	'voiceWindowUnverified',
@@ -405,7 +409,8 @@ export class ControlSession {
 					running: false,
 					error: this.selection ? this.unverifiedInput() : 'The task ended without a result.',
 				})
-				this.noteUnverified('voiceReceiptMissing')
+				// ACP distinguishes an omitted result from an explicitly cleared answer.
+				this.noteUnverified(result === undefined ? 'voiceReceiptNoResult' : 'voiceReceiptEmpty')
 				this.finish('unverified')
 				return
 			}
@@ -476,16 +481,19 @@ export class ControlSession {
 					event.update.panelEffect === 'opened' ||
 					(event.update.panelEffect === undefined && event.update.panelToggleOff === true))
 			if (!reported && this.live) {
-				if (!local || !turnId.trim() || error !== undefined)
-					this.noteUnverified('voiceReceiptMissing')
-				else if (panelReport === 'app') this.noteUnverified('voiceAppUnverified')
-				else if (
+				const noEffectMetadata =
 					event.update.panelAppFrontmost === undefined &&
 					event.update.panelAppName === undefined &&
 					panelEffect === undefined &&
 					panelToggleOff === undefined
-				)
-					this.noteUnverified(windowCause(result))
+				if (typeof turnId !== 'string' || !turnId.trim()) this.noteUnverified('voiceReceiptUnbound')
+				// A bound answer without a local report may be a clarification or
+				// a provider response. Its text cannot distinguish the two.
+				else if (panelReport === undefined && error === undefined && noEffectMetadata)
+					this.noteUnverified('voiceReceiptTextOnly')
+				else if (!local || error !== undefined) this.noteUnverified('voiceReceiptMissing')
+				else if (panelReport === 'app') this.noteUnverified('voiceAppUnverified')
+				else if (noEffectMetadata) this.noteUnverified(windowCause(result))
 				else this.noteUnverified('voiceWindowUnverified')
 			}
 			this.finish(reported ? 'reported' : 'unverified')

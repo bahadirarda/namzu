@@ -2,6 +2,7 @@ import { panelTools } from '@namzu/sdk'
 import type { ControlMark } from './control-ink.js'
 import { parseLiveMark } from './live-mark.js'
 import type { DisplayPoint } from './live-screen-point.js'
+import { namedRoute } from './live-screen-session.js'
 
 /** A voice intent is data. The host decides what the current session permits. */
 export type VoiceIntent =
@@ -93,6 +94,7 @@ export function rejectedLiveIntent(raw: string): RejectedLiveIntent {
 				? 'voiceIntentCoordinates'
 				: 'voiceIntentSelection'
 		case 'sequence':
+		case 'navigate':
 			return 'voiceIntentSelection'
 		case 'mark':
 			return 'voiceIntentDrawing'
@@ -178,6 +180,17 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 			at,
 			...(message.kind === 'prose' ? { prose: true as const } : {}),
 		}
+	}
+	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'navigate') {
+		if (
+			Object.keys(message).length !== 4 ||
+			!('app' in message) ||
+			!('start' in message) ||
+			!('steps' in message)
+		)
+			return
+		const task = namedRoute(message.start, message.app, message.steps)
+		return task ? liveTask(task) : undefined
 	}
 	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'sequence') {
 		if (Object.keys(message).length !== 2 || !('steps' in message) || !Array.isArray(message.steps))

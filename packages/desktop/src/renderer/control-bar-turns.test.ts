@@ -260,6 +260,18 @@ describe('foreground speech over residual audio', () => {
 		expect(read()).toEqual({ speaking: 2, live: true })
 	})
 
+	it('counts a gradual rise back above the foreground level only once', () => {
+		const { feed, read } = stream()
+		feed(...words, 0, 0, 0)
+		expect(read()).toBe(1)
+		feed(...background, ...background, ...background, 0.03, 0.03, 0.06)
+		expect(read()).toEqual({ speaking: 2, live: true })
+		feed(0.06, 0.06)
+		expect(read()).toEqual({ speaking: 2, live: true })
+		feed(0.06, ...background)
+		expect(read()).toEqual({ speaking: 2, live: true, tail: true })
+	})
+
 	it('rejects a missing, isolated or expired peak, an interrupted drop and an equally strong speaker', () => {
 		for (const levels of [
 			background,

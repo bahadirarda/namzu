@@ -563,6 +563,72 @@ describe('screen and microphone on a private panel', () => {
 		},
 	)
 
+	it('binds a complete route to the local microphone boundary and waits for activation and idle', async () => {
+		const { event, start, send, session, voiceHealth } = setup(true)
+		await start()
+		const size = { width: 1024, height: 664 }
+		const command = batch({
+			kind: 'navigate',
+			start: 'launch',
+			app: 'Chat',
+			steps: ['People', 'Ada'],
+		})
+		listeners.get('control-bar:screen-voice-event')!(
+			event,
+			command,
+			{ speaking: 1, live: true },
+			size,
+		)
+		const settle = listeners.get('control-bar:screen-speech-settled')!
+		settle(event, 1, size, 'old')
+		expect(send).not.toHaveBeenCalled()
+		settle(event, 1, size, 'private')
+		settle(event, 1, size, 'private')
+		await vi.advanceTimersByTimeAsync(0)
+		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Launch Chat.')
+		for (const [i, result] of [
+			'Work Chat is in front.',
+			'Control selected.',
+			'A matching view opened.',
+		].entries()) {
+			session.observe({
+				kind: 'update',
+				sessionId: 'reserved',
+				projectId: 'project',
+				update: {
+					kind: 'turn_ended',
+					stopReason: 'end_turn',
+					turnId: `route-${i}`,
+					result,
+					...(i === 0
+						? {
+								panelReport: 'app' as const,
+								panelAppName: 'Work Chat',
+								panelAppFrontmost: true as const,
+							}
+						: {
+								panelReport: 'window' as const,
+								panelEffect: i === 1 ? ('selected' as const) : ('opened' as const),
+							}),
+				},
+			})
+			expect(send).toHaveBeenCalledTimes(i + 1)
+			session.observe({
+				kind: 'state',
+				sessionId: 'reserved',
+				running: false,
+				queued: [],
+			})
+			await vi.advanceTimersByTimeAsync(0)
+		}
+		expect(send.mock.calls).toEqual([
+			['reserved', 'Launch Chat.'],
+			['reserved', 'Click "People" in foreground "Work Chat".'],
+			['reserved', 'Click "Ada" in foreground "Work Chat".'],
+		])
+		expect(voiceHealth.mock.calls.flat()).toContain('voiceNavigationComplete')
+	})
+
 	it.each(['live', 'reviewed', 'typed', 'unverified'])(
 		'only hides the verified automatic voice activation (%s)',
 		async (mode) => {
@@ -1874,10 +1940,49 @@ describe('screen and microphone on a private panel', () => {
 	})
 
 	it.each([
+		{ start: 'launch', delayed: false },
+		{ start: 'foreground', delayed: false },
+		{ start: 'launch', delayed: true },
+		{ start: 'foreground', delayed: true },
+	])(
+		'offers only reviewable steps for $start navigation (delayed=$delayed)',
+		async ({ start, delayed }) => {
+			const { start: connect, event, call, send, wire } = setup(delayed)
+			await connect()
+			const route = { kind: 'navigate', start, app: 'Work Chat', steps: ['People', 'Ada'] }
+			listeners.get('control-bar:screen-voice-event')!(event, batch(route), 1, undefined, delayed)
+			const state = (await call('state')) as {
+				value: { running: boolean; approval?: unknown; error?: string }
+			}
+			expect(state.value.running).toBe(false)
+			expect(state.value.approval).toBeUndefined()
+			expect(state.value.error).toContain('one step at a time')
+			expect(send).not.toHaveBeenCalled()
+			wire(batch({ ...route, start: 'foreground', steps: ['People'] }, 2), 2)
+			const next = (await call('state')) as { value: { approval: { id: string } } }
+			expect(send).not.toHaveBeenCalled()
+			await expect(call('answer', next.value.approval.id, 'allow')).resolves.toEqual({
+				value: undefined,
+			})
+			expect(send).toHaveBeenCalledExactlyOnceWith(
+				'reserved',
+				'Click "People" in foreground "Work Chat".',
+			)
+		},
+	)
+
+	it.each([
 		'Click "Save".',
 		'Click Suggestion.',
 		'Suggestion’a bas',
 		'Click "New tab" in "Editor".',
+		'Click on "People".',
+		'Click on “People” in “Work Chat”.',
+		'Click "People" in the Work Chat app.',
+		'Click on "People" in the Work Chat application.',
+		'In the Work Chat app, click on "People".',
+		'Click "People" in foreground "Work Chat".',
+		'Launch Work Chat then click "People".',
 	])(
 		'consumes a reviewed implicit click once when the shared display changes (%s)',
 		async (request) => {

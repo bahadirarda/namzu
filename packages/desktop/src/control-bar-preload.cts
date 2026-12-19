@@ -68,6 +68,8 @@ const panel: ControlBarApi = {
 					listen<ScreenClickResult>('control-bar:screen-click-result', listener),
 				screenPictureGap: (sessionId) =>
 					ipcRenderer.send('control-bar:screen-picture-gap', sessionId),
+				screenSpeechSettled: (turn, size, sessionId) =>
+					ipcRenderer.send('control-bar:screen-speech-settled', turn, size, sessionId),
 				screenVoiceStart: (offer: string) => call<string>('screen-voice-start', offer),
 				screenVoiceReady: () => call<boolean>('screen-voice-ready'),
 				screenVoiceAsk: (text: string) => call<ScreenInput>('screen-voice-ask', text),

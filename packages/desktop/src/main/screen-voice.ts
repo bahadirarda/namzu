@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
 import {
+	COMMAND_SETTLE_MS,
 	type ScreenClickResult,
 	type ScreenInput,
 	type ScreenInspection,
@@ -15,7 +16,7 @@ import {
 	selectionCurrent,
 	selectionLifetimeMs,
 } from './live-screen-point.js'
-import { isNamedNavigation } from './live-screen-session.js'
+import { canReviewNavigation, isNamedNavigation } from './live-screen-session.js'
 import { screenReply } from './screen-replies.js'
 import {
 	type ScreenIntentIssue,
@@ -52,6 +53,7 @@ export type BlockedVoiceAction =
 export type VoiceTurnIssue =
 	| ScreenIntentIssue
 	| 'voiceQuestionTimeout'
+	| 'voiceBoundaryExpired'
 	| 'voiceTurnSpeaking'
 	| 'voiceTurnEarly'
 	| 'voiceTurnChanged'
@@ -111,6 +113,7 @@ function singleAppLaunch(task: string) {
 
 interface Output {
 	allowLiveNavigation?: boolean
+	speechBoundary?(stage: 'voiceBoundaryPending' | 'voiceBoundaryQuiet' | 'voiceBoundaryDrop'): void
 	liveLaunch?(): void
 	liveSelection?(): void
 	prepareClear?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<ClearPermit>
@@ -174,6 +177,7 @@ export class ScreenVoice {
 	private beganSpeaking = 0
 	private liveSpeech = 0
 	private launchTurn = 0
+	private startedLive = false
 	private localPicture?: LivePictureSize
 	private trailingTurn = 0
 	private selectionStart?: {
@@ -183,6 +187,14 @@ export class ScreenVoice {
 		afterDrop: boolean
 	}
 	private pendingEdit?: { turn: number; key: string; until: number }
+	private pendingNavigation?: {
+		turn: number
+		value: Extract<LiveIntent, { kind: 'task' }>
+		picture?: LivePictureSize
+		point?: LiveScreenPoint
+		until: number
+		timer: ReturnType<typeof setTimeout>
+	}
 	private last?: { at: number; text: string; turn: number }
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
@@ -216,6 +228,9 @@ export class ScreenVoice {
 			failed: (reason) => this.fail(reason),
 			interrupted: () => {
 				if (this.question) return this.fail('interrupted')
+				// A NACK can arrive before quiet or without a meter reading.
+				// Retire the interrupted serial even if the peer changes command IDs.
+				this.lastTurn = Math.max(this.lastTurn, this.startedTurn, this.beganSpeaking, this.speaking)
 				this.consumeTurn()
 				this.startedTurn = 0
 				this.host.interrupt?.()
@@ -261,6 +276,7 @@ export class ScreenVoice {
 					!this.host.working?.() &&
 					this.host.available()
 				this.launchTurn = canStart ? this.liveSpeech || this.trailingTurn : 0
+				this.startedLive = !!this.liveSpeech && !this.trailingTurn
 				const turn = this.currentTurn || this.liveSpeech || this.trailingTurn
 				this.selectionStart =
 					canStart && this.localPicture && turn > this.lastTurn
@@ -392,6 +408,7 @@ export class ScreenVoice {
 		this.host.answered?.(id, !!this.view?.result)
 	}
 	private retirePoints() {
+		this.discardNavigation()
 		this.pictureRevision++
 		if (this.proposal?.point || this.draft) this.clearPresentation()
 	}
@@ -451,8 +468,21 @@ export class ScreenVoice {
 			microphoneTurn > 0
 				? microphoneTurn
 				: 0
+		// An inert label can accompany an in-flight command. It cannot release it,
+		// extend its deadline or carry it across a microphone turn.
+		const labelOnly = (turn: number) =>
+			!reviewOnly &&
+			raw !== null &&
+			typeof raw === 'object' &&
+			'type' in raw &&
+			raw.type === 'computer.label.updated' &&
+			!('updates' in raw) &&
+			!('command' in raw) &&
+			(microphoneTurn === undefined || turn === (this.currentTurn || this.speaking))
+		if (this.pendingNavigation && !labelOnly(this.pendingNavigation.turn)) this.discardNavigation()
 		if (
 			this.selectionStart &&
+			!labelOnly(this.selectionStart.turn) &&
 			this.selectionStart.turn !== (this.currentTurn || this.liveSpeech || this.trailingTurn)
 		)
 			this.selectionStart = undefined
@@ -477,7 +507,82 @@ export class ScreenVoice {
 				: undefined
 		return this.events?.receive(raw, picture, missingTurn, livePicture)
 	}
+	private discardNavigation() {
+		if (this.pendingNavigation) clearTimeout(this.pendingNavigation.timer)
+		this.pendingNavigation = undefined
+	}
+	private expireNavigation() {
+		if (!this.pendingNavigation) return
+		this.discardNavigation()
+		this.host.turnIssue?.('voiceBoundaryExpired')
+	}
+	private awaitSpeechBoundary(
+		turn: number,
+		value: Extract<LiveIntent, { kind: 'task' }>,
+		picture?: LivePictureSize,
+		point?: LiveScreenPoint,
+	) {
+		const until = Math.min(this.selectionDeadline, performance.now() + COMMAND_SETTLE_MS)
+		this.pendingNavigation = {
+			turn,
+			value,
+			picture,
+			point,
+			until,
+			// Expiration only discards. A timer cannot establish silence.
+			timer: setTimeout(() => this.expireNavigation(), until - performance.now()),
+		}
+		this.host.speechBoundary?.('voiceBoundaryPending')
+	}
+	/** Local meter boundary only. Peer messages and elapsed time never release work. */
+	speechSettled(turn: unknown, size?: LivePictureSize, sessionId?: unknown) {
+		const pending = this.pendingNavigation
+		if (!pending || !sessionId || sessionId !== this.sessionId) return
+		if (performance.now() >= pending.until) return this.expireNavigation()
+		const { picture, value, point } = pending
+		const drop =
+			turn !== null &&
+			typeof turn === 'object' &&
+			!Array.isArray(turn) &&
+			Object.keys(turn).length === 2 &&
+			'speaking' in turn &&
+			turn.speaking === pending.turn &&
+			'tail' in turn &&
+			turn.tail === true
+		if (
+			(!drop && turn !== pending.turn) ||
+			pending.turn <= this.lastTurn ||
+			!this.automaticActions ||
+			!this.host.allowLiveNavigation ||
+			!this.events?.idle ||
+			this.question ||
+			this.proposal ||
+			this.draft ||
+			!this.host.available() ||
+			this.host.working?.() ||
+			this.host.targetIssue?.() ||
+			(picture &&
+				(size?.width !== picture.width ||
+					size.height !== picture.height ||
+					value.capturedAt === undefined ||
+					Date.now() < value.capturedAt ||
+					Date.now() >= value.capturedAt + selectionLifetimeMs)) ||
+			(point && (point.screenId !== sessionId || !selectionCurrent(point)))
+		)
+			return this.discardNavigation()
+		// A foreground drop can finish a launch or one named selection.
+		// A route still needs actual quiet within the original deadline.
+		if (drop && !singleAppLaunch(value.task) && !(point && isSingleNamedSelection(value))) return
+		const priorTurn = this.lastTurn
+		this.lastTurn = pending.turn
+		this.reset()
+		this.host.speechBoundary?.(drop ? 'voiceBoundaryDrop' : 'voiceBoundaryQuiet')
+		if (drop && !picture) this.host.liveLaunch?.()
+		else if (drop && point) this.host.liveSelection?.()
+		this.offerTask(value, point, true, priorTurn)
+	}
 	private consumeTurn() {
+		this.discardNavigation()
 		this.selectionStart = undefined
 		this.launchTurn = 0
 		this.pendingEdit = undefined
@@ -657,11 +762,16 @@ export class ScreenVoice {
 			return
 		}
 		if (!this.host.available()) return
-		// Admit only a complete command from one local turn, never an
-		// intermediate update or a delayed action awaiting speaker silence.
+		// Only a complete navigation command may finish just ahead of the
+		// local quiet reading. No draft, raw pointer pair or generic task.
+		const awaitingQuiet =
+			this.startedLive &&
+			launchTurn > priorTurn &&
+			launchTurn === this.liveSpeech &&
+			!this.trailingTurn
 		if (
 			launchTurn > priorTurn &&
-			launchTurn === (this.trailingTurn || this.currentTurn) &&
+			(awaitingQuiet || launchTurn === (this.trailingTurn || this.currentTurn)) &&
 			this.automaticActions &&
 			!pendingEdit &&
 			!clickId &&
@@ -672,6 +782,7 @@ export class ScreenVoice {
 			!point &&
 			singleAppLaunch(value.task)
 		) {
+			if (awaitingQuiet) return this.awaitSpeechBoundary(launchTurn, value)
 			// Spend the serial before handoff, even if the host declines.
 			this.lastTurn = launchTurn
 			this.reset()
@@ -688,7 +799,7 @@ export class ScreenVoice {
 			!fresh &&
 			selection &&
 			selection.turn > priorTurn &&
-			selection.turn === (this.currentTurn || this.trailingTurn) &&
+			selection.turn === (this.currentTurn || this.trailingTurn || (awaitingQuiet && launchTurn)) &&
 			selection.revision === this.pictureRevision &&
 			selection.picture.width === this.localPicture?.width &&
 			selection.picture.height === this.localPicture.height &&
@@ -698,22 +809,26 @@ export class ScreenVoice {
 			value.kind === 'task' &&
 			performance.now() < this.selectionDeadline
 		) {
-			// Named routes contain no executable coordinates. The peer must
-			// start AND finish after the drop against the same measured picture.
+			// On a drop alone the route must both start and finish after the
+			// drop. Otherwise require an independently measured quiet boundary.
 			if (
-				selection.afterDrop &&
-				this.trailingTurn === selection.turn &&
+				(awaitingQuiet ||
+					(this.startedLive && this.currentTurn === selection.turn) ||
+					(selection.afterDrop && this.trailingTurn === selection.turn)) &&
 				!point &&
 				!value.at &&
 				!value.following &&
 				value.capturedAt !== undefined &&
 				isNamedNavigation(value.task)
 			) {
+				if (awaitingQuiet) return this.awaitSpeechBoundary(selection.turn, value, selection.picture)
 				this.lastTurn = selection.turn
 				this.reset()
 				return this.offerTask(value, undefined, true, priorTurn)
 			}
 			if (isSingleNamedSelection(value) && point && selectionCurrent(point)) {
+				if (awaitingQuiet)
+					return this.awaitSpeechBoundary(selection.turn, value, selection.picture, point)
 				this.lastTurn = selection.turn
 				this.reset()
 				this.host.liveSelection?.()
@@ -853,6 +968,14 @@ export class ScreenVoice {
 			this.view = {
 				running: false,
 				error: 'Finish editing or check Computer Use access, then try again.',
+			}
+			this.host.refresh()
+			return
+		}
+		if (!canReviewNavigation(value.task, point)) {
+			this.view = {
+				running: false,
+				error: 'Please request one step at a time so you can review each action.',
 			}
 			this.host.refresh()
 			return
@@ -1107,6 +1230,7 @@ export class ScreenVoice {
 		}
 	}
 	private reset() {
+		this.discardNavigation()
 		this.clearNotice()
 		this.drawingRevision++
 		this.voiceNote = undefined

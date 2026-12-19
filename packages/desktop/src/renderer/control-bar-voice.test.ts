@@ -61,6 +61,7 @@ function setup(continuous = false) {
 			(_listener: (result: { eventId: string; answered: boolean }) => void) => vi.fn(),
 		),
 		screenVoiceEvent: vi.fn(),
+		screenSpeechSettled: vi.fn(),
 		screenVoiceHealth: vi.fn(),
 		onScreenInspect: vi.fn((_listener: (request: ScreenInspection) => void) => vi.fn()),
 		onScreenClickResult: vi.fn((_listener: (result: ScreenClickResult) => void) => vi.fn()),
@@ -919,6 +920,7 @@ describe('automatic display sharing', () => {
 		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual([
 			'firstPicture',
 			'pictureFlow',
+			'noiseSuppressionUnknown',
 			'firstBuffer',
 			'inputBeforeReady',
 			'listening',
@@ -989,6 +991,7 @@ describe('automatic display sharing', () => {
 		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual([
 			'firstPicture',
 			'pictureFlow',
+			'noiseSuppressionUnknown',
 			'firstBuffer',
 			'listening',
 		])
@@ -1149,7 +1152,11 @@ describe('automatic display sharing', () => {
 		await start
 		buffer()
 		expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'off'])
-		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual(['firstPicture', 'pictureFlow'])
+		expect(api.screenVoiceHealth.mock.calls.flat()).toEqual([
+			'firstPicture',
+			'pictureFlow',
+			'noiseSuppressionUnknown',
+		])
 		expect(callbacks.onError).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 	})
@@ -1216,6 +1223,62 @@ describe('automatic display sharing', () => {
 			expect(api.screenVoiceEvent.mock.calls.slice(-2)).toEqual(
 				[label, draftPackets[0]].map((packet) => (fullAccess ? [packet, bare] : [packet])),
 			)
+			voice.cancel()
+		},
+	)
+
+	it('finishes a live reading once on the same peer without replaying the text packet', async () => {
+		const { api, voice, receive, readTurn } = await withFeedback(true)
+		const size = { width: 1632, height: 458 }
+		vi.spyOn(PlanVoicePeer.prototype, 'pictureSize').mockReturnValue(size)
+		receive({ type: 'session.created', session: { id: 'current' } })
+		readTurn.mockReturnValue({ speaking: 8, live: true })
+		for (const packet of draftPackets) receive(packet)
+		readTurn.mockReturnValue({ speaking: 8 })
+		buffer(true)
+		expect(api.screenSpeechSettled).not.toHaveBeenCalled()
+		readTurn.mockReturnValue(8)
+		buffer(true)
+		buffer(true)
+		expect(api.screenSpeechSettled).toHaveBeenCalledExactlyOnceWith(8, size, 'current')
+		expect(api.screenVoiceEvent).toHaveBeenCalledTimes(4)
+		voice.cancel()
+	})
+
+	it('reports a background drop once without treating it as a quiet reading', async () => {
+		const { api, voice, receive, readTurn } = await withFeedback(true)
+		receive({ type: 'session.created', session: { id: 'current' } })
+		readTurn.mockReturnValue({ speaking: 8, live: true })
+		for (const packet of draftPackets) receive(packet)
+		readTurn.mockReturnValue({ speaking: 8, tail: true, live: true })
+		buffer()
+		buffer()
+		readTurn.mockReturnValue(8)
+		buffer(true)
+		expect(api.screenSpeechSettled.mock.calls.map(([turn]) => turn)).toEqual([
+			{ speaking: 8, tail: true },
+			8,
+		])
+		voice.cancel()
+	})
+
+	it.each(['expired', 'cancel', 'other turn', 'new command', 'lost access', 'muted', 'gap'])(
+		'does not settle a stale local reading after %s',
+		async (reason) => {
+			const { api, callbacks, voice, receive, readTurn } = await withFeedback(true)
+			receive({ type: 'session.created', session: { id: 'current' } })
+			readTurn.mockReturnValue({ speaking: 8, live: true })
+			for (const packet of draftPackets) receive(packet)
+			if (reason === 'expired') await vi.advanceTimersByTimeAsync(751)
+			if (reason === 'cancel')
+				receive({ type: 'computer.command.cancelled', command_id: 'preview' })
+			if (reason === 'new command') receive(draftPackets[0])
+			if (reason === 'lost access') callbacks.fullAccess = false
+			if (reason === 'muted') voice.cancel()
+			if (reason === 'gap') receive({ type: 'computer.input.nack' })
+			readTurn.mockReturnValue(reason === 'other turn' ? 9 : 8)
+			buffer(true)
+			expect(api.screenSpeechSettled).not.toHaveBeenCalled()
 			voice.cancel()
 		},
 	)
@@ -1388,6 +1451,7 @@ describe('automatic display sharing', () => {
 			expect(api.screenVoiceHealth.mock.calls).toEqual([
 				['firstPicture'],
 				['pictureFlow'],
+				['noiseSuppressionUnknown'],
 				['firstBuffer'],
 				['listening'],
 				['input'],
@@ -1395,7 +1459,10 @@ describe('automatic display sharing', () => {
 				['waiting'],
 				['unanswered'],
 			])
-			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(fullAccess ? [label, 7] : [label])
+			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(
+				fullAccess ? [label, { speaking: 7 }] : [label],
+			)
+			if (fullAccess) expect(readTurn.mock.calls).toEqual([['observe'], ['command']])
 			expect(readTurn).toHaveBeenCalledTimes(fullAccess ? 2 : 0)
 			callbacks.fullAccess = !fullAccess
 			receive(label)
@@ -1595,7 +1662,7 @@ describe('automatic display sharing', () => {
 			expect(size).toHaveBeenCalledTimes(2)
 			expect(api.screenVoiceEvent.mock.calls).toEqual([
 				[command],
-				fullAccess ? [label, 7] : [label],
+				fullAccess ? [label, { speaking: 7 }] : [label],
 				[command, fullAccess ? 7 : undefined, local],
 				fullAccess ? [command, 7] : [command],
 			])

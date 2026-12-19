@@ -117,6 +117,7 @@ interface ScreenVoiceEventsOptions {
 interface ActiveCommand {
 	readonly turn?: number
 	readonly selectionSize?: LivePictureSize
+	readonly beganLive: boolean
 	readonly captureNtp: unknown
 	readonly id: string
 	readonly type: string
@@ -844,6 +845,7 @@ export class ScreenVoiceEvents {
 				type,
 				turn: picture?.turn ?? livePicture?.speaking,
 				selectionSize: picture?.size ?? livePicture,
+				beganLive: !picture && !!livePicture,
 				captureNtp: update.input_video_capture_ntp_ms,
 				text: '',
 				discard: this.reviewing || (!!batch.recovered && type !== COMMAND_TYPE),
@@ -970,10 +972,13 @@ export class ScreenVoiceEvents {
 			batch.unrecognized ??= 'voiceIntentFrame'
 			return
 		}
-		// Even a goal without coordinates needs a current frame if its only
-		// speech boundary is a measured drop above the noise floor.
+		// A route that overlaps speech needs the same measured frame even
+		// when the microphone becomes quiet just before ready arrives.
 		const namedRoute =
-			!!livePicture && result.kind === 'task' && !result.at && isNamedNavigation(result.task)
+			(!!livePicture || active.beganLive) &&
+			result.kind === 'task' &&
+			!result.at &&
+			isNamedNavigation(result.task)
 		const draft = result.kind === 'draft' || result.kind === 'clearDraft'
 		// An unstamped, display-only pointer is compatible with older peers
 		// only until there is a frame boundary. Never point into a retired UI.
@@ -1011,7 +1016,15 @@ export class ScreenVoiceEvents {
 				active.turn === livePicture.speaking &&
 				active.selectionSize?.width === livePicture.width &&
 				active.selectionSize.height === livePicture.height
-			if ((this.requireLocalPicture || draft) && !picture && !namedSelection) {
+			const lostRoute =
+				namedRoute &&
+				active.beganLive &&
+				!livePicture &&
+				(!picture?.turn ||
+					picture.turn !== active.turn ||
+					picture.size.width !== active.selectionSize?.width ||
+					picture.size.height !== active.selectionSize.height)
+			if (lostRoute || ((this.requireLocalPicture || draft) && !picture && !namedSelection)) {
 				this.diagnose('screenFrameLocal')
 				batch.unrecognized ??= 'voiceIntentFrame'
 				return

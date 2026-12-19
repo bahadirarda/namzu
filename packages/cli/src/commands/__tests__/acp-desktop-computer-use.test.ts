@@ -99,7 +99,7 @@ it.each([
 		expect(prompt).toContain('Never send a standalone launch first')
 		expect(prompt).toMatch(/Never act on a fragment.*first part of a longer task/)
 		expect(prompt).toMatch(
-			/Wait for the speaker to finish the entire instruction and pause briefly.*including a selection or a launch/,
+			/Wait for the speaker to finish the entire instruction.*including a selection or a launch without adding a delay/,
 		)
 		expect(prompt).toContain('Stay silent for noise, silence and incomplete speech')
 		expect(prompt).toContain('A pause mid-sentence is not a request')
@@ -178,14 +178,16 @@ it('signals only an open screen session with the same subscription account', asy
 		)
 		const instructions = screenVoice.signal.mock.calls[0]?.[3]
 		expect(instructions).toContain('Consecutive audio observations may overlap')
-		expect(instructions).toContain(
-			JSON.stringify({ kind: 'task', text: 'Launch Work Chat then click "Ada Lovelace".' }),
-		)
-		for (const text of [
-			'Launch Work Chat then click "People" then click "Ada Lovelace".',
-			'Click "People" then click "Ada Lovelace" in foreground "Work Chat".',
-		])
-			expect(instructions).toContain(JSON.stringify({ kind: 'task', text }))
+		for (const start of ['launch', 'foreground'])
+			expect(instructions).toContain(
+				JSON.stringify({
+					kind: 'navigate',
+					start,
+					app: 'Work Chat',
+					steps: ['People', 'Ada Lovelace'],
+				}),
+			)
+		expect(instructions).toContain('Never forward a visible click as a free-form task')
 		expect(instructions).toContain('Keep the outcome, ordered steps and constraints')
 		expect(instructions).toContain('checking the previous effect')
 		expect(instructions).not.toContain('A new action needs its own spoken instruction')

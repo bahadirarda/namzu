@@ -78,6 +78,59 @@ describe('releasing a live follow-up', () => {
 	})
 
 	it.each([
+		{ result: undefined, cause: 'voiceReceiptNoResult' },
+		{ result: '', cause: 'voiceReceiptEmpty' },
+		{ result: '  ', cause: 'voiceReceiptEmpty' },
+	])('distinguishes absent and cleared answers ($cause)', async ({ result, cause }) => {
+		const { task, host } = fixture()
+		await task.send('Open Private.', undefined, 'live')
+		const event = {
+			...done,
+			update: { ...done.update, turnId: 'private', result },
+		}
+		task.observe(event)
+		task.observe(event)
+		expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(task.state.error).toBe('The task ended without a result.')
+	})
+
+	it.each([
+		{ metadata: { turnId: 'private' }, cause: 'voiceReceiptTextOnly' },
+		{ metadata: {}, cause: 'voiceReceiptUnbound' },
+		{
+			metadata: { turnId: ' ', panelReport: 'app' },
+			cause: 'voiceReceiptUnbound',
+		},
+		{
+			metadata: { turnId: 'private', panelAppName: 'Private' },
+			cause: 'voiceReceiptMissing',
+		},
+		{
+			metadata: { turnId: 'private', panelEffect: 'opened' },
+			cause: 'voiceReceiptMissing',
+		},
+	] as const)(
+		'diagnoses a live answer using only receipt metadata ($cause)',
+		async ({ metadata, cause }) => {
+			const { task, host } = fixture()
+			await task.send('Open Private.', undefined, 'live')
+			const result = 'Which private window?'
+			const event = {
+				...done,
+				update: { ...done.update, ...metadata, result },
+			}
+			task.observe(event)
+			task.observe(event)
+			task.observe(idle)
+			expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+			expect(host.settled).toHaveBeenCalledExactlyOnceWith(result)
+			expect(task.state.result).toBe(result)
+		},
+	)
+
+	it.each([
 		'app',
 		'missing report',
 		'missing id',
@@ -126,7 +179,9 @@ describe('releasing a live follow-up', () => {
 			expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceReceiptInterrupted')
 		else if (mode === 'unavailable')
 			expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceWindowActionStopped')
-		else expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceReceiptMissing')
+		else if (mode === 'missing report')
+			expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceReceiptTextOnly')
+		else expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceReceiptUnbound')
 	})
 
 	const launchReceipt = {

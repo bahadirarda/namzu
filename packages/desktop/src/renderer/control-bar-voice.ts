@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+	COMMAND_SETTLE_MS,
 	type ControlBarVoiceApi,
 	type MicrophoneTurn,
 	type ScreenVoiceHealthStage,
@@ -526,11 +527,15 @@ export class ControlBarVoiceController {
 				let retiredTurn = 0
 				let retiredLive = 0
 				let gapTurn = 0
+				let boundary:
+					| { turn: number; until: number; peer: string; capture?: number; reportedTail?: true }
+					| undefined
 				// A late response can begin *after* another utterance. The local
 				// serial then describes the new audio, even for the old action.
 				// Only a new peer can rule out more responses from that backlog.
 				let reviewOnly = false
 				const retireTurn = (reason: 'question' | 'gap' | 'picture') => {
+					boundary = undefined
 					const recent = microphoneTurn?.()
 					const serial = typeof recent === 'number' ? recent : (recent?.speaking ?? 0)
 					// Short picture losses and typed questions must not carry live
@@ -581,6 +586,52 @@ export class ControlBarVoiceController {
 						// A diagnostic must never interrupt or retry a live command.
 					}
 				}
+				// A ready packet can precede the last few microphone samples. A
+				// matching local reading may finish that turn even if no more
+				// packets arrive. Never buffer or resend the peer's command here.
+				const checkBoundary = () => {
+					const pending = boundary
+					if (!pending) return
+					const peer = run.peer
+					if (
+						!peer ||
+						pending.peer !== peer.activeScreenId ||
+						performance.now() >= pending.until ||
+						!run.listening ||
+						!run.screenReady ||
+						run.turnAccess !== true ||
+						this.callbacks.fullAccess !== true ||
+						!this.callbacks.continuous ||
+						this.callbacks.screenShareAvailable !== true ||
+						run.asking ||
+						reviewOnly ||
+						run.screenStalled ||
+						(typeof document !== 'undefined' && document.hidden)
+					) {
+						boundary = undefined
+						return
+					}
+					const recent = microphoneTurn?.('command')
+					const same = typeof recent === 'object' && recent.speaking === pending.turn
+					if (same && (!recent.tail || pending.reportedTail)) return
+					const size = peer.pictureSize(undefined, pending.capture)
+					// The synchronous picture measurement can itself report a gap.
+					if (boundary !== pending) return
+					if (same && pending.turn > Math.max(retiredTurn, retiredLive)) {
+						// The weaker signal can complete only a single, named action.
+						// Keep checking for real quiet for a route, without extending its deadline.
+						pending.reportedTail = true
+						this.api.screenSpeechSettled?.(
+							{ speaking: pending.turn, tail: true },
+							size,
+							pending.peer,
+						)
+						return
+					}
+					boundary = undefined
+					if (recent === pending.turn && recent > Math.max(retiredTurn, retiredLive))
+						this.api.screenSpeechSettled?.(recent, size, pending.peer)
+				}
 				const observe = run.screenEvents
 					? prepareMicrophoneObserver(
 							run.screenEvents.signal,
@@ -597,6 +648,7 @@ export class ControlBarVoiceController {
 									this.api.screenVoiceHealth?.('inputBeforeReady')
 								}
 								run.onBuffer?.(quiet)
+								checkBoundary()
 							},
 							() => {
 								if (this.current === run) this.api.screenVoiceHealth?.('silentInput')
@@ -653,6 +705,16 @@ export class ControlBarVoiceController {
 							commands && 'updates' in commands && Array.isArray(commands.updates)
 								? commands.updates
 								: undefined
+						if (
+							commands ||
+							(event &&
+								typeof event === 'object' &&
+								'type' in event &&
+								(event.type === 'computer.command.cancelled' ||
+									event.type === 'computer.input.nack' ||
+									event.type === 'computer.safety.started'))
+						)
+							boundary = undefined
 						// Measuring may synchronously report a picture gap. Retire the
 						// old utterance before binding a review to this packet.
 						const size =
@@ -673,9 +735,21 @@ export class ControlBarVoiceController {
 						meterStage = undefined
 						const readTurn =
 							run.listening && (run.turnAccess === true || (run.turnAccess === false && textBatch))
-						const recent = readTurn ? microphoneTurn?.('command') : undefined
+						// Reading a command can mark a pause as a speech boundary.
+						// Status labels only need the serial and cannot establish quiet.
+						const labelOnly =
+							event &&
+							typeof event === 'object' &&
+							'type' in event &&
+							event.type === 'computer.label.updated' &&
+							!('updates' in event) &&
+							!('command' in event)
+						const recent = readTurn
+							? microphoneTurn?.(labelOnly ? 'observe' : 'command')
+							: undefined
 						const serial = typeof recent === 'number' ? recent : recent?.speaking
 						let turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
+						if (labelOnly && typeof turn === 'number') turn = { speaking: turn }
 						if (
 							typeof turn === 'object' &&
 							(turn.live || turn.tail) &&
@@ -684,7 +758,24 @@ export class ControlBarVoiceController {
 							turn = { speaking: turn.speaking }
 						if (readTurn && (!serial || turn) && updates?.length && updates.length <= 64) {
 							const begin = updates.some((update) => update?.op === 'begin')
-							const ready = updates.some((update) => update?.op === 'ready')
+							const ready = updates.find((update) => update?.op === 'ready')
+							const peer = run.peer?.activeScreenId
+							if (
+								ready &&
+								peer &&
+								typeof turn === 'object' &&
+								turn.live &&
+								this.api.screenSpeechSettled
+							)
+								boundary = {
+									turn: turn.speaking,
+									peer,
+									until: performance.now() + COMMAND_SETTLE_MS,
+									capture:
+										size && Number.isSafeInteger(ready.input_video_capture_ntp_ms)
+											? ready.input_video_capture_ntp_ms
+											: undefined,
+								}
 							if (begin || ready) {
 								const phase = begin ? (ready ? 'Both' : 'Begin') : 'Ready'
 								const state = !turn ? 'Missing' : typeof turn === 'number' ? 'Settled' : 'Speaking'
