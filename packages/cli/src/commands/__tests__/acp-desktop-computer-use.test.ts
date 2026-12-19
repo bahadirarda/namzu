@@ -97,7 +97,10 @@ it.each([
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
 		expect(prompt.includes('"kind":"prose"')).toBe(allowed)
+		expect(prompt.includes('"kind":"clearDraft"')).toBe(allowed)
 		if (allowed) {
+			expect(prompt).toContain('{"kind":"clearDraft","app":"Exact app name","at":"412,685"}')
+			expect(prompt).toContain('Never simulate deletion with keys')
 			expect(prompt).toContain('Punctuate complete sentences, including questions')
 			expect(prompt).toContain('Continue an unfinished sentence naturally')
 			expect(prompt).toContain('never repeat the old text')
@@ -109,6 +112,7 @@ it.each([
 		expect(typed?.terminalDraft).toBeUndefined()
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"draft"')
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"prose"')
+		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"clearDraft"')
 	} finally {
 		vi.unstubAllGlobals()
 		await runtime.close()

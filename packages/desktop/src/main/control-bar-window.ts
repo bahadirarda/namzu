@@ -35,6 +35,7 @@ import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
 import { ControlScreenAccess } from './control-screen-access.js'
 import { ControlSession } from './control-session.js'
+import type { LiveScreenPoint } from './live-screen-point.js'
 import { LiveScreenSession } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
 import type { MacHelperSetup } from './mac-helper-setup.js'
@@ -84,6 +85,16 @@ interface ControlOptions {
 		input: { app: string; x: number; y: number },
 		signal: AbortSignal,
 	): Promise<DraftBoundary>
+	prepareClear?(
+		input: { app: string; x: number; y: number },
+		signal: AbortSignal,
+	): Promise<{
+		x: number
+		y: number
+		characters: number
+		clear(signal: AbortSignal): Promise<boolean>
+		close(): Promise<void>
+	}>
 	prepareDraft?(
 		input: { text: string; x: number; y: number; stamp?: string },
 		signal: AbortSignal,
@@ -859,43 +870,48 @@ export class ControlBar {
 			this.ink.clear()
 			return true
 		}
+		const currentDraft = (point: LiveScreenPoint, signal: AbortSignal): boolean =>
+			draftsEnabled &&
+			!signal.aborted &&
+			visible() &&
+			!p.drafting &&
+			p.shared === shared &&
+			shared.signaled &&
+			p.display === display &&
+			p.sharedTaskTarget?.current() === true &&
+			point.screenId === screenId &&
+			!live.working &&
+			!taskSession.state.running &&
+			!taskSession.state.approval
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
 			boundary: async (app, point, signal) => {
-				if (
-					!draftsEnabled ||
-					!this.options.readDraftBoundary ||
-					signal.aborted ||
-					!visible() ||
-					p.drafting ||
-					p.shared !== shared ||
-					!shared.signaled ||
-					p.display !== display ||
-					!p.sharedTaskTarget?.current() ||
-					point.screenId !== screenId ||
-					!point.current() ||
-					live.working ||
-					taskSession.state.running ||
-					taskSession.state.approval
-				)
+				if (!this.options.readDraftBoundary || !currentDraft(point, signal) || !point.current())
 					throw new Error('Input is no longer available.')
 				return this.options.readDraftBoundary({ app, x: point.x, y: point.y }, signal)
 			},
+			prepareClear: async (app, point, signal) => {
+				if (!this.options.prepareClear || !currentDraft(point, signal) || !point.current())
+					throw new Error()
+				const permit = await this.options.prepareClear({ app, x: point.x, y: point.y }, signal)
+				const current = () => currentDraft(point, signal) && this.onTaskDisplay(p, permit)
+				if (!current() || !point.current()) {
+					await permit.close()
+					throw new Error()
+				}
+				this.pointer.show({ kind: 'move', x: permit.x, y: permit.y })
+				return {
+					characters: permit.characters,
+					close: () => permit.close(),
+					clear: async (abort) => {
+						if (abort.aborted || !current()) throw new Error()
+						return permit.clear(abort)
+					},
+				}
+			},
 			prepareDraft: async (text, point, signal, stamp) => {
-				const current = () =>
-					draftsEnabled &&
-					!signal.aborted &&
-					visible() &&
-					!p.drafting &&
-					p.shared === shared &&
-					shared.signaled &&
-					p.display === display &&
-					p.sharedTaskTarget?.current() &&
-					point.screenId === screenId &&
-					!live.working &&
-					!taskSession.state.running &&
-					!taskSession.state.approval
+				const current = () => currentDraft(point, signal)
 				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
 				const permit = await this.options.prepareDraft(
 					{ x: point.x, y: point.y, text, ...(stamp ? { stamp } : {}) },

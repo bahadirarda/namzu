@@ -301,6 +301,51 @@ describe('screen voice presentation', () => {
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open TextEdit.')
 	})
 
+	it.each(['timer', 'queued completion'])(
+		'keeps the first numbered utterance when an unnumbered partial times out (%s)',
+		(order) => {
+			const { voice, host, begin, ready, updates } = fixture()
+			host.direct = true
+			host.dispatch.mockReturnValue(true)
+			updates(begin('old'))
+			const late = {
+				type: 'computer.commands',
+				batch_seq: 2,
+				updates: [ready('old', 'task', 'Open Maps.')],
+			}
+			if (order === 'timer') {
+				voice.receive({ type: 'computer.inspect.started' }, 1)
+				vi.advanceTimersByTime(15_000)
+				voice.receive(late, 1)
+			} else {
+				// The late packet can reach the peer before its queued timer callback.
+				const now = vi.spyOn(performance, 'now').mockReturnValueOnce(performance.now() + 15_000)
+				try {
+					voice.receive(late, 1)
+				} finally {
+					now.mockRestore()
+				}
+			}
+			expect(voice.signaled).toBe(true)
+			expect(voice.view).toBeUndefined()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			for (const seq of [3, 4]) {
+				const id = String(seq)
+				voice.receive(
+					{
+						type: 'computer.commands',
+						batch_seq: seq,
+						updates: [begin(id), ready(id, 'task', 'Open Notes.')],
+					},
+					1,
+				)
+			}
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
+
 	it.each([1, 2, 3])('does not spend a new utterance on a stale pointer after update %i', (cut) => {
 		const { voice, host, begin, ready } = fixture()
 		host.direct = true
@@ -401,7 +446,7 @@ describe('screen voice presentation', () => {
 		const id = voice.view?.approval?.id ?? ''
 		complete('b', 'task', 'What is the weather?')
 		expect(voice.takeProposal(id, true)).toBeUndefined()
-		expect(voice.view?.error).toContain('repeat')
+		expect(voice.view?.error).toBe('I couldn’t safely run that action. Still listening.')
 		expect(host.failed).not.toHaveBeenCalled()
 		complete('c', 'reply', 'Hello')
 		expect(voice.view?.result).toBe('Hello')
@@ -563,6 +608,59 @@ describe('ongoing live work', () => {
 		push(1, { kind: 'unrecognized', text: 'private' })
 		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceIntentShape')
 		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it('clears a rejection after 3200 ms without authorizing another action on the spent turn', () => {
+		const { host, voice, push } = harness()
+		push(1, { kind: 'target', text: 'Private label' })
+		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceIntentTarget')
+		expect(voice.view?.error).toMatch(/click/i)
+		expect(voice.view?.error).not.toContain('Private label')
+		const notice = voice.view
+		host.refresh.mockClear()
+		vi.advanceTimersByTime(3199)
+		expect(voice.view).toBe(notice)
+		expect(host.refresh).not.toHaveBeenCalled()
+		vi.advanceTimersByTime(1)
+		expect(voice.view).toBeUndefined()
+		expect(host.refresh).toHaveBeenCalledOnce()
+		push(1, { kind: 'task', text: 'Open Notes.' })
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it('removes the rejection at the next begin and keeps the new reply past the old deadline', () => {
+		const { host, voice, push, receive, begin, ready } = harness()
+		push(1, { kind: 'unrecognized', text: 'private' })
+		expect(voice.view?.error).toBeTruthy()
+		vi.advanceTimersByTime(1000)
+		host.refresh.mockClear()
+		receive(2, begin('fresh'))
+		expect(voice.view).toBeUndefined()
+		expect(host.refresh).toHaveBeenCalledOnce()
+		receive(2, ready('fresh', { kind: 'reply', text: 'Here is the answer.' }))
+		const answer = voice.view
+		expect(answer?.result).toBe('Here is the answer.')
+		host.refresh.mockClear()
+		vi.advanceTimersByTime(3200)
+		expect(voice.view).toBe(answer)
+		expect(host.refresh).not.toHaveBeenCalled()
+		expect(host.completed).toHaveBeenCalledExactlyOnceWith('Here is the answer.')
+		voice.close()
+	})
+	it('recovers from a partial timeout before the first numbered utterance', () => {
+		const { host, voice, push, receive, begin, ready } = harness()
+		receive(0, begin('incomplete'))
+		vi.advanceTimersByTime(15_000)
+		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceIntentPartial')
+		expect(voice.view?.error).toMatch(/still listening/i)
+		receive(1, ready('incomplete', { kind: 'task', text: 'Open Maps.' }))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		push(1, { kind: 'task', text: 'Open Notes.' })
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
+		expect(host.interrupt).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
+		expect(voice.view).toBeUndefined()
 		voice.close()
 	})
 	it('distinguishes a missing, early, interrupted or spent turn without replaying a command', () => {

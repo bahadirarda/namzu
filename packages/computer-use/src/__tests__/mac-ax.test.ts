@@ -69,6 +69,7 @@ import {
 } from '../adapters/darwin-ax.js'
 import { DarwinAdapter, keyEventOf } from '../adapters/darwin.js'
 import {
+	prepareMacClearDraft,
 	prepareMacTerminalDraft,
 	readMacDraftBoundary,
 	readMacHelperPermissions,
@@ -220,6 +221,53 @@ describe('verified macOS helper connection', () => {
 			connection.reply.screenCapture = true
 			return connection
 		}
+		it('clears the reviewed field once without reading or sending text', async () => {
+			const input = { x: 300, y: 100, app: 'Editor' }
+			const { env, helper } = draftFixture({
+				prepare_clear_draft: () => ({ ...target, app: 'Editor', characters: 12, text: 'private' }),
+				clear_draft: () => ({ done: true, verified: true }),
+			})
+			const grant = await prepareMacClearDraft(input, { env })
+			expect(grant.characters).toBe(12)
+			expect(grant).not.toHaveProperty('text')
+			expect(helper.asked[1]).toEqual({ id: 2, cmd: 'prepare_clear_draft', version: 1, ...input })
+			expect(helper.asked).toHaveLength(2)
+			const verified = grant.clear(signal())
+			await expect(grant.clear(signal())).rejects.toMatchObject({ code: 'closed' })
+			await expect(verified).resolves.toBe(true)
+			expect(helper.asked.slice(2)).toEqual([
+				{ id: 3, cmd: 'clear_draft', version: 1, token: target.token },
+				{ id: 0, cmd: 'quit' },
+			])
+		})
+		it.each([{ characters: 0 }, { characters: 2001 }, { app: 'Other' }, { token: 'bad' }])(
+			'rejects an unverifiable clear preview %j',
+			async (patch) => {
+				const { env, helper } = draftFixture({
+					prepare_clear_draft: () => ({ ...target, app: 'Editor', characters: 20, ...patch }),
+				})
+				await expect(
+					prepareMacClearDraft({ x: 30, y: 24, app: 'Editor' }, { env }),
+				).rejects.toMatchObject({ code: 'bad_reply' })
+				expect(helper.asked.map((r) => r.cmd)).toEqual([
+					'permissions',
+					'prepare_clear_draft',
+					'quit',
+				])
+			},
+		)
+		it('never requests a terminal clear or commits a cancelled clear', async () => {
+			const { env, helper } = draftFixture({
+				prepare_clear_draft: () => ({ ...target, app: 'Editor', characters: 20 }),
+			})
+			await expect(
+				prepareMacClearDraft({ x: 30, y: 24, app: 'Terminal' }, { env }),
+			).rejects.toMatchObject({ code: 'bad_request' })
+			const grant = await prepareMacClearDraft({ x: 30, y: 24, app: 'Editor' }, { env })
+			await grant.close()
+			await expect(grant.clear(signal())).rejects.toMatchObject({ code: 'closed' })
+			expect(helper.asked.map((r) => r.cmd)).toEqual(['permissions', 'prepare_clear_draft', 'quit'])
+		})
 		it('reads only the caret status without returning field contents', async () => {
 			const summary = { atEnd: true, boundary: 'word', stamp: 'a'.repeat(64) }
 			const { env, helper } = draftFixture({

@@ -616,6 +616,48 @@ export class MacA11yHost extends WindowsA11yHost {
 	}> {
 		if (!screenCoordinate(x) || !screenCoordinate(y) || !validDraftText(text))
 			throw new A11yError('bad_request', 'Invalid Terminal draft or target point.')
+		const grant = await MacA11yHost.prepareFieldEdit(
+			{ x, y, text, stamp, app: 'Terminal' },
+			{ env, signal },
+		)
+		return { x: grant.x, y: grant.y, insert: grant.commit, close: grant.close }
+	}
+
+	/** Preview a single whole-field clear. The text stays inside the native helper. */
+	static async prepareClearDraft(
+		{ x, y, app }: { x: number; y: number; app: string },
+		options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
+	) {
+		if (
+			!screenCoordinate(x) ||
+			!screenCoordinate(y) ||
+			typeof app !== 'string' ||
+			app.trim() !== app ||
+			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app) ||
+			/^(terminal|iterm2?|wezterm|alacritty|ghostty|kitty|warp)(?:\.app)?$/iu.test(app)
+		)
+			throw new A11yError('bad_request', 'Invalid draft target.')
+		const grant = await MacA11yHost.prepareFieldEdit({ x, y, app }, options)
+		return {
+			x: grant.x,
+			y: grant.y,
+			characters: grant.characters,
+			clear: grant.commit,
+			close: grant.close,
+		}
+	}
+
+	private static async prepareFieldEdit(
+		{
+			x,
+			y,
+			app: expected,
+			text,
+			stamp,
+		}: { x: number; y: number; app: string; text?: string; stamp?: string },
+		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal },
+	) {
+		const clearing = text === undefined
 		const { host, accessibility, screenCapture } = await openVerifiedMacHelper({ env, signal })
 		let used = false
 		const close = async () => {
@@ -630,16 +672,13 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 		try {
 			if (!accessibility)
-				throw new A11yError('accessibility_denied', 'Terminal drafts require Accessibility access.')
+				throw new A11yError('accessibility_denied', 'Drafts require Accessibility access.')
 			if (!screenCapture)
-				throw new A11yError(
-					'screen_capture_denied',
-					'Terminal drafts require Screen Recording access.',
-				)
+				throw new A11yError('screen_capture_denied', 'Drafts require Screen Recording access.')
 			requireConnection()
 			const preview = await host.request(
-				'prepare_terminal_draft',
-				{ version: 1, x, y, text },
+				clearing ? 'prepare_clear_draft' : 'prepare_terminal_draft',
+				clearing ? { version: 1, x, y, app: expected } : { version: 1, x, y, text },
 				5_000,
 				signal,
 			)
@@ -650,9 +689,15 @@ export class MacA11yHost extends WindowsA11yHost {
 			}
 			signal?.throwIfAborted()
 			const { token, hwnd, pid, app } = preview
+			const characters = clearing ? preview.characters : 0
 			if (
 				!helperToken(token) ||
-				app !== 'Terminal' ||
+				typeof app !== 'string' ||
+				app.normalize('NFC').toLowerCase() !== expected.normalize('NFC').toLowerCase() ||
+				(!clearing && app !== 'Terminal') ||
+				typeof characters !== 'number' ||
+				!Number.isSafeInteger(characters) ||
+				(clearing && (characters < 1 || characters > 2000)) ||
 				typeof hwnd !== 'number' ||
 				!Number.isSafeInteger(hwnd) ||
 				hwnd <= 0 ||
@@ -664,14 +709,15 @@ export class MacA11yHost extends WindowsA11yHost {
 				!screenCoordinate(preview.x) ||
 				!screenCoordinate(preview.y)
 			)
-				throw new A11yError('bad_reply', 'The helper could not verify the Terminal target.')
+				throw new A11yError('bad_reply', 'The helper could not verify the draft target.')
 			signal?.addEventListener('abort', close, { once: true })
 			return {
 				x: preview.x,
 				y: preview.y,
+				characters,
 				close,
-				async insert(insertSignal) {
-					if (used) throw new A11yError('closed', 'This Terminal draft is no longer available.')
+				async commit(insertSignal: AbortSignal) {
+					if (used) throw new A11yError('closed', 'This draft is no longer available.')
 					used = true
 					signal?.removeEventListener('abort', close)
 					try {
@@ -679,14 +725,14 @@ export class MacA11yHost extends WindowsA11yHost {
 						live.throwIfAborted()
 						requireConnection()
 						const reply = await host.request(
-							'insert_terminal_draft',
-							{ version: 1, token, text },
+							clearing ? 'clear_draft' : 'insert_terminal_draft',
+							clearing ? { version: 1, token } : { version: 1, token, text },
 							5_000,
 							live,
 						)
 						live.throwIfAborted()
 						if (reply.done !== true || typeof reply.verified !== 'boolean')
-							throw new A11yError('bad_reply', 'The helper could not confirm Terminal delivery.')
+							throw new A11yError('bad_reply', 'The helper could not confirm the draft edit.')
 						return reply.verified
 					} finally {
 						await close()
@@ -983,6 +1029,9 @@ export async function readMacHelperPermissions(
  * insert once. Always close a declined preview. Insertion never sends Return.
  */
 export const prepareMacTerminalDraft = MacA11yHost.prepareTerminalDraft
+
+/** One reviewed clear for the same unchanged, focused macOS field. */
+export const prepareMacClearDraft = MacA11yHost.prepareClearDraft
 
 /** Check only the active input on a live macOS display. No application text
  * is returned. Coordinates are global backing pixels. */

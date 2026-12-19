@@ -3,11 +3,17 @@ import { type DraftBoundary, ScreenVoice, joinDictation } from './screen-voice.j
 import { parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
 
 const draft = { kind: 'draft', app: 'Terminal', text: '  Selam İstanbul!  ', at: '410,716' }
+const clearDraft = { kind: 'clearDraft', app: 'Messages', at: '410,716' }
 const end: DraftBoundary = { atEnd: true, stamp: 'a'.repeat(64), boundary: 'word' }
 const prose = { ...draft, kind: 'prose', app: 'OpenCode', text: 'Selam' }
 function setup(direct = true) {
 	const grant = {
 		insert: vi.fn(async (_signal: AbortSignal) => true),
+		close: vi.fn(async () => {}),
+	}
+	const clearGrant = {
+		characters: 17,
+		clear: vi.fn(async (_signal: AbortSignal) => true),
 		close: vi.fn(async () => {}),
 	}
 	const host = {
@@ -28,6 +34,7 @@ function setup(direct = true) {
 			current: () => true,
 		})),
 		prepareDraft: vi.fn(async (_text: string, _point: unknown, _signal: AbortSignal) => grant),
+		prepareClear: vi.fn(async (_app: string, _point: unknown, _signal: AbortSignal) => clearGrant),
 	}
 	const voice = new ScreenVoice(host)
 	voice.attach('peer')
@@ -55,8 +62,117 @@ function setup(direct = true) {
 			picture ? { width: 1408, height: 914 } : undefined,
 		)
 	}
-	return { voice, grant, host, push }
+	return { voice, grant, clearGrant, host, push }
 }
+
+describe('Clearing an unsent draft in a live speech session', () => {
+	beforeEach(() => vi.useFakeTimers())
+	afterEach(() => vi.useRealTimers())
+
+	function expectNoOtherInput({ host, grant }: ReturnType<typeof setup>) {
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.steer).not.toHaveBeenCalled()
+		expect(host.prepareDraft).not.toHaveBeenCalled()
+		expect(grant.insert).not.toHaveBeenCalled()
+		expect(host.boundary).not.toHaveBeenCalled()
+	}
+
+	it.each([true, false])(
+		'requires approval of this exact field with direct access = %s',
+		async (direct) => {
+			const session = setup(direct)
+			const { voice, host, clearGrant, push } = session
+			push(1, clearDraft)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(host.prepareClear).toHaveBeenCalledExactlyOnceWith(
+				clearDraft.app,
+				expect.objectContaining({ x: 410, y: 716, screenId: 'peer' }),
+				expect.any(AbortSignal),
+			)
+			const card = voice.view!.approval!
+			expect(card.title).toContain(clearDraft.app)
+			expect(card.detail).toMatch(/all 17 characters.*Nothing will be sent/)
+			expect(card.provider).toEqual({ allow: 'Clear draft', keep: 'Keep draft' })
+			expect(clearGrant.clear).not.toHaveBeenCalled()
+			expect(voice.takeProposal('wrong-id', true)).toBeUndefined()
+			expect(voice.view?.approval?.id).toBe(card.id)
+			expect(clearGrant.clear).not.toHaveBeenCalled()
+			expect(voice.takeProposal(card.id, true)).toBeUndefined()
+			voice.takeProposal(card.id, true)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(clearGrant.clear).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal))
+			expect(clearGrant.close).toHaveBeenCalledOnce()
+			expect(voice.view?.result).toBe('Draft cleared. Nothing was sent.')
+			expect(host.completed).not.toHaveBeenCalled()
+			push(1, clearDraft)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(host.prepareClear).toHaveBeenCalledOnce()
+			expectNoOtherInput(session)
+			voice.close()
+		},
+	)
+
+	it.each(['unverified', 'lost reply'])(
+		'does not replay or claim a clear after %s',
+		async (cause) => {
+			const session = setup()
+			const { voice, clearGrant, push } = session
+			if (cause === 'unverified') clearGrant.clear.mockResolvedValueOnce(false)
+			else clearGrant.clear.mockRejectedValueOnce(new Error())
+			push(1, clearDraft)
+			await vi.advanceTimersByTimeAsync(1)
+			const id = voice.view!.approval!.id
+			voice.takeProposal(id, true)
+			await vi.advanceTimersByTimeAsync(1)
+			voice.takeProposal(id, true)
+			expect(voice.view?.result).toBeUndefined()
+			expect(voice.view?.error).toMatch(/confirm the clear/)
+			expect(clearGrant.clear).toHaveBeenCalledOnce()
+			expect(clearGrant.close).toHaveBeenCalledOnce()
+			expectNoOtherInput(session)
+			voice.close()
+		},
+	)
+
+	it.each(['expired', 'declined', 'display changed', 'picture gap', 'busy', 'closed'])(
+		'discards a clear approval when %s',
+		async (cause) => {
+			const session = setup()
+			const { voice, host, clearGrant, push } = session
+			push(1, clearDraft)
+			await vi.advanceTimersByTimeAsync(1)
+			const id = voice.view!.approval!.id
+			if (cause === 'expired') await vi.advanceTimersByTimeAsync(20_000)
+			if (cause === 'declined') voice.takeProposal(id, false)
+			if (cause === 'display changed') host.targetIssue.mockReturnValue('moved')
+			if (cause === 'picture gap') voice.pictureGap('peer')
+			if (cause === 'busy') host.working.mockReturnValue(true)
+			if (cause === 'closed') voice.close()
+			voice.takeProposal(id, true)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(clearGrant.clear).not.toHaveBeenCalled()
+			expect(clearGrant.close).toHaveBeenCalledOnce()
+			expectNoOtherInput(session)
+			voice.close()
+		},
+	)
+
+	it.each([{ key: 'Enter' }, { keys: ['cmd+a', 'delete'] }, { text: '' }, { send: true }])(
+		'rejects extra input on a clear request %j',
+		async (extra) => {
+			const session = setup()
+			const { voice, host, clearGrant, push } = session
+			push(1, { ...clearDraft, ...extra })
+			await vi.advanceTimersByTimeAsync(1)
+			expect(host.prepareClear).not.toHaveBeenCalled()
+			expect(voice.view?.approval).toBeUndefined()
+			expect(clearGrant.clear).not.toHaveBeenCalled()
+			expectNoOtherInput(session)
+			voice.close()
+		},
+	)
+})
+
 describe('Dictation in focused editors', () => {
 	beforeEach(() => vi.useFakeTimers())
 	afterEach(() => vi.useRealTimers())

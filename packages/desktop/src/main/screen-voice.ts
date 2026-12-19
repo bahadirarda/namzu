@@ -43,6 +43,7 @@ function draftKey(task: string, final: boolean): string | undefined {
 /** Diagnostic distinctions only. No audio, identifiers or remote command data. */
 export type VoiceTurnIssue =
 	| ScreenIntentIssue
+	| 'voiceQuestionTimeout'
 	| 'voiceTurnSpeaking'
 	| 'voiceTurnEarly'
 	| 'voiceTurnChanged'
@@ -51,6 +52,12 @@ export type VoiceTurnIssue =
 
 export interface DraftPermit {
 	insert(signal: AbortSignal): Promise<boolean>
+	close(): Promise<void>
+}
+
+export interface ClearPermit {
+	characters: number
+	clear(signal: AbortSignal): Promise<boolean>
 	close(): Promise<void>
 }
 
@@ -80,6 +87,7 @@ export function joinDictation(text: string, context: DraftBoundary): string | un
 }
 
 interface Output {
+	prepareClear?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<ClearPermit>
 	boundary?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<DraftBoundary>
 	prepareDraft?(
 		text: string,
@@ -119,12 +127,13 @@ export class ScreenVoice {
 	private sessionId?: string
 	private question?: { id: string; accepted: boolean; deadline: number }
 	private timer?: ReturnType<typeof setTimeout>
+	private notice?: { view: ControlBarState; timer: ReturnType<typeof setTimeout> }
 	private proposal?: { id: string; task: string; expires: number; point?: LiveScreenPoint }
 	private draft?: {
 		id: string
 		controller: AbortController
 		expires: number
-		permit?: DraftPermit
+		permit?: DraftPermit | ClearPermit
 	}
 	private selectionDeadline = 0
 	private pictureRevision = 0
@@ -149,6 +158,7 @@ export class ScreenVoice {
 		this.timer = setTimeout(() => this.fail('handshake'), 12000)
 		this.events = new ScreenVoiceEvents({
 			id,
+			questionPending: () => !!this.question,
 			connected: () => {
 				clearTimeout(this.timer)
 				this.settleConnection(true)
@@ -175,7 +185,10 @@ export class ScreenVoice {
 				if (this.question) return this.finishQuestion()
 				// The rejected selection belongs to the old turn. Do not show a
 				// repeat prompt over, or consume, the speaker's new request.
-				if (this.startedTurn > 0 && this.currentTurn > this.startedTurn) {
+				const expired = cause === 'voiceIntentPartial' || cause === 'voiceIntentPointerTimeout'
+				if ((expired || this.startedTurn > 0) && this.currentTurn > this.startedTurn) {
+					this.pendingEdit = undefined
+					this.beganSpeaking = 0
 					this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
 					return
 				}
@@ -183,10 +196,15 @@ export class ScreenVoice {
 				this.consumeTurn()
 				this.reset()
 				this.last = undefined
-				if (this.host.available()) this.view = { running: false, error: 'Could you repeat that?' }
+				if (this.host.available() && !this.host.working?.()) this.showRejection(cause)
 				this.host.refresh()
 			},
 			invalidate: () => {
+				if (this.notice && this.view === this.notice.view) {
+					this.clearNotice()
+					this.view = undefined
+					this.host.refresh()
+				}
 				this.beganSpeaking = this.speaking
 				this.selectionDeadline = performance.now() + selectionLifetimeMs
 				// An old partial command cannot attach itself to the next utterance.
@@ -195,6 +213,46 @@ export class ScreenVoice {
 			},
 			result: (value, clickId) => this.present(value, clickId),
 		})
+	}
+	private clearNotice() {
+		if (this.notice) clearTimeout(this.notice.timer)
+		this.notice = undefined
+	}
+	private showRejection(cause: ScreenIntentIssue) {
+		const message: Partial<Record<ScreenIntentIssue, string>> = {
+			voiceIntentJson: 'The response format was unreadable. Nothing ran.',
+			voiceIntentTask: 'I couldn’t safely run that action. Still listening.',
+			voiceIntentDraft: 'I couldn’t verify the draft request. Nothing was changed.',
+			voiceIntentTarget: 'The click location was missing. Nothing was clicked.',
+			voiceIntentSelection: 'I couldn’t verify the selected control. Nothing was clicked.',
+			voiceIntentLabel: 'I couldn’t verify the label. Nothing was clicked.',
+			voiceIntentPoint: 'The click didn’t match the picture. Nothing was clicked.',
+			voiceIntentFrame: 'The screen image was out of date or unavailable. Still listening.',
+			voiceIntentCoordinates: 'The screen position was unclear. Nothing was changed.',
+			voiceIntentAnswer: 'I couldn’t display that response. Still listening.',
+			voiceIntentPartial: 'The command stopped midway. Still listening.',
+			voiceIntentPointerTimeout: 'The click was incomplete. Still listening.',
+		}
+		const view = {
+			running: false,
+			error: message[cause] ?? 'I couldn’t use that response. Still listening.',
+		}
+		this.clearNotice()
+		this.view = view
+		this.notice = {
+			view,
+			timer: setTimeout(() => {
+				if (this.notice?.view !== view) return
+				this.notice = undefined
+				if (this.closed || this.view !== view) return
+				this.view = undefined
+				this.host.refresh()
+			}, 3200),
+		}
+	}
+	private questionTimeout() {
+		this.host.turnIssue?.('voiceQuestionTimeout')
+		this.fail('interrupted')
 	}
 	/** The acknowledgement identifies the input, not any later action. Keep this
 	 * turn read-only even if a microphone turn overlaps the reply. */
@@ -218,7 +276,7 @@ export class ScreenVoice {
 		const eventId = randomUUID()
 		this.question = { id: eventId, accepted: false, deadline: performance.now() + 15000 }
 		this.view = { running: true, step: 'Reading the screen…' }
-		this.timer = setTimeout(() => this.fail('interrupted'), 15000)
+		this.timer = setTimeout(() => this.questionTimeout(), 15000)
 		this.host.refresh()
 		return { sessionId: this.sessionId, eventId, text }
 	}
@@ -248,8 +306,7 @@ export class ScreenVoice {
 		return true
 	}
 	receive(raw: unknown, microphoneTurn?: unknown, size?: LivePictureSize) {
-		if (this.question && performance.now() >= this.question.deadline)
-			return this.fail('interrupted')
+		if (this.question && performance.now() >= this.question.deadline) return this.questionTimeout()
 		// Local media metadata is passed separately from the untrusted peer message.
 		const speaking =
 			microphoneTurn && typeof microphoneTurn === 'object' && 'speaking' in microphoneTurn
@@ -267,9 +324,12 @@ export class ScreenVoice {
 				: 0
 		if (this.draft && (this.speaking || this.currentTurn > this.lastTurn)) this.clearPresentation()
 		if (this.question) this.consumeTurn()
+		// Review mode attaches speech metadata only to text events for draft
+		// previews. A preceding move/click has no turn, so keep its label on
+		// the same reviewed picture. Direct actions must match the local turn.
 		const picture =
 			size && !this.question && (!this.host.direct || this.currentTurn > this.lastTurn)
-				? { size, turn: this.currentTurn }
+				? { size, turn: this.host.direct ? this.currentTurn : 0 }
 				: undefined
 		return this.events?.receive(raw, picture)
 	}
@@ -301,7 +361,12 @@ export class ScreenVoice {
 		}
 		// A screen decision belongs to the display and session that supplied
 		// the picture, regardless of language, task text or review policy.
-		if (value.kind === 'task' || value.kind === 'correct' || value.kind === 'draft') {
+		if (
+			value.kind === 'task' ||
+			value.kind === 'correct' ||
+			value.kind === 'draft' ||
+			value.kind === 'clearDraft'
+		) {
 			const error = this.host.targetIssue?.()
 			if (error) {
 				this.reset()
@@ -312,7 +377,11 @@ export class ScreenVoice {
 			}
 		}
 		let point: LiveScreenPoint | undefined
-		if ((value.kind === 'task' && value.at) || value.kind === 'draft') {
+		if (
+			(value.kind === 'task' && value.at) ||
+			value.kind === 'draft' ||
+			value.kind === 'clearDraft'
+		) {
 			const remaining = Math.floor(this.selectionDeadline - performance.now())
 			const now = Date.now()
 			const expires = Math.min(now + remaining, (value.capturedAt ?? 0) + selectionLifetimeMs)
@@ -357,13 +426,14 @@ export class ScreenVoice {
 				return
 			}
 		}
-		if (value.kind === 'draft') {
+		if (value.kind === 'draft' || value.kind === 'clearDraft') {
 			if (
 				!fresh ||
 				!point ||
 				!this.host.available() ||
 				this.host.working?.() ||
-				(value.app.toLowerCase() === 'terminal' && !this.host.prepareDraft)
+				(value.app.toLowerCase() === 'terminal' && !this.host.prepareDraft) ||
+				(value.kind === 'clearDraft' && !this.host.prepareClear)
 			) {
 				this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
 				if (this.host.available() && !this.host.working?.()) {
@@ -373,6 +443,13 @@ export class ScreenVoice {
 					}
 					this.host.refresh()
 				}
+				return
+			}
+			if (value.kind === 'clearDraft') {
+				const prepare = this.host.prepareClear
+				const { app } = value
+				const field = point
+				if (prepare) void this.previewEdit(app, field, (signal) => prepare(app, field, signal))
 				return
 			}
 			if (value.prose) {
@@ -639,11 +716,24 @@ export class ScreenVoice {
 	}
 	/** A draft never enters a prompt, the tool queue, or automatic execution.
 	 * The native grant takes over from the picture only after verifying its target. */
-	private async previewDraft(
+	private previewDraft(
 		text: string,
 		point: LiveScreenPoint,
 		prepare: NonNullable<Output['prepareDraft']>,
 		stamp?: string,
+	) {
+		return this.previewEdit(
+			'Terminal',
+			point,
+			(signal) => (stamp ? prepare(text, point, signal, stamp) : prepare(text, point, signal)),
+			text,
+		)
+	}
+	private async previewEdit(
+		app: string,
+		point: LiveScreenPoint,
+		prepare: (signal: AbortSignal) => Promise<DraftPermit | ClearPermit>,
+		text?: string,
 	) {
 		this.reset()
 		this.last = undefined
@@ -653,27 +743,42 @@ export class ScreenVoice {
 		this.timer = setTimeout(() => {
 			if (this.draft?.id === id) this.skip()
 		}, 18000)
-		this.view = { running: true, step: 'Checking Terminal…' }
+		this.view = {
+			running: true,
+			step: text === undefined ? 'Checking draft…' : 'Checking Terminal…',
+		}
 		this.host.refresh()
 		try {
-			const permit = await (stamp
-				? prepare(text, point, controller.signal, stamp)
-				: prepare(text, point, controller.signal))
+			const permit = await prepare(controller.signal)
 			if (this.draft?.id !== id) {
 				await permit.close()
 				return
 			}
 			this.draft.permit = permit
-			if (!selectionCurrent(point) || !this.draftCurrent(id)) throw new Error()
+			if (
+				!selectionCurrent(point) ||
+				!this.draftCurrent(id) ||
+				'clear' in permit !== (text === undefined)
+			)
+				throw new Error()
 			this.view = {
 				running: true,
-				approval: {
-					id,
-					title: 'Insert into Terminal without sending?',
-					detail: JSON.stringify(text),
-					once: false,
-					provider: { allow: 'Insert draft', keep: 'Dismiss' },
-				},
+				approval:
+					'clear' in permit
+						? {
+								id,
+								title: `Clear the entire focused field in ${app}?`,
+								detail: `Remove all ${permit.characters} characters from this field. Nothing will be sent.`,
+								once: false,
+								provider: { allow: 'Clear draft', keep: 'Keep draft' },
+							}
+						: {
+								id,
+								title: 'Insert into Terminal without sending?',
+								detail: JSON.stringify(text),
+								once: false,
+								provider: { allow: 'Insert draft', keep: 'Dismiss' },
+							},
 			}
 			this.host.refresh()
 		} catch {
@@ -681,7 +786,10 @@ export class ScreenVoice {
 			this.reset()
 			this.view = {
 				running: false,
-				error: 'I couldn’t verify a focused Terminal message input. Nothing was typed.',
+				error:
+					text === undefined
+						? 'I couldn’t verify the focused draft. Nothing was cleared.'
+						: 'I couldn’t verify a focused Terminal message input. Nothing was typed.',
 			}
 			this.host.refresh()
 		}
@@ -697,10 +805,12 @@ export class ScreenVoice {
 			!this.host.targetIssue?.()
 		)
 	}
-	private async insertDraft(id: string, permit: DraftPermit, signal: AbortSignal) {
+	private async applyDraft(id: string, permit: DraftPermit | ClearPermit, signal: AbortSignal) {
+		const clearing = 'clear' in permit
 		let verified = false
 		try {
-			if (this.draftCurrent(id)) verified = await permit.insert(signal)
+			if (this.draftCurrent(id))
+				verified = await (clearing ? permit.clear(signal) : permit.insert(signal))
 		} catch {
 			// Never retry after an uncertain native delivery.
 		} finally {
@@ -709,10 +819,18 @@ export class ScreenVoice {
 		if (this.draft?.id !== id) return
 		this.reset()
 		this.view = verified
-			? { running: false, result: 'Draft inserted. Nothing was sent.', replyId: randomUUID() }
+			? {
+					running: false,
+					result: clearing
+						? 'Draft cleared. Nothing was sent.'
+						: 'Draft inserted. Nothing was sent.',
+					replyId: randomUUID(),
+				}
 			: {
 					running: false,
-					error: 'I couldn’t verify the draft. Check Terminal before trying again.',
+					error: clearing
+						? 'I couldn’t confirm the clear. Check the field before trying again.'
+						: 'I couldn’t verify the draft. Check Terminal before trying again.',
 				}
 		this.host.refresh()
 	}
@@ -720,12 +838,15 @@ export class ScreenVoice {
 		const draft = this.draft
 		if (draft?.id === id) {
 			if (this.view?.approval?.id !== id || !draft.permit) return
-			if (!allow || !this.draftCurrent(id)) return this.skip()
+			if (allow !== true || !this.draftCurrent(id)) return this.skip()
 			const permit = draft.permit
 			draft.permit = undefined
-			this.view = { running: true, step: 'Inserting draft…' }
+			this.view = {
+				running: true,
+				step: 'clear' in permit ? 'Clearing draft…' : 'Inserting draft…',
+			}
 			this.host.refresh()
-			void this.insertDraft(id, permit, draft.controller.signal)
+			void this.applyDraft(id, permit, draft.controller.signal)
 			return
 		}
 		const offer = this.proposal
@@ -737,6 +858,7 @@ export class ScreenVoice {
 		}
 	}
 	private reset() {
+		this.clearNotice()
 		this.drawingRevision++
 		this.voiceNote = undefined
 		if (this.proposal || this.draft) clearTimeout(this.timer)

@@ -314,7 +314,8 @@ describe('one named control from a live pointer stream', () => {
 				}
 				if (reason === 'timeout') {
 					vi.advanceTimersByTime(15_000)
-					expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+					expect(failed).not.toHaveBeenCalled()
+					expect(events.idle).toBe(true)
 					expect(vi.getTimerCount()).toBe(0)
 				}
 				if (reason === 'stale frame') vi.advanceTimersByTime(5000)

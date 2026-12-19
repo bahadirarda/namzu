@@ -1,7 +1,13 @@
+import { type Hash, createHash } from 'node:crypto'
 import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import { type LivePictureSize, livePointerPair } from './live-pointer-pair.js'
 import { recentScreenCapture, selectionCapture } from './live-screen-point.js'
-import { type LiveIntent, parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
+import {
+	type LiveIntent,
+	parseLiveIntent,
+	parseVoiceIntent,
+	rejectedLiveIntent,
+} from './voice-intent.js'
 
 const MAX_EVENT_LENGTH = 65_536
 const MAX_UPDATES = 64
@@ -77,12 +83,15 @@ export type ScreenIntentIssue =
 	| 'voiceIntentPoint'
 	| 'voiceIntentLabel'
 	| 'voiceIntentFrame'
-	| 'voiceIntentShape'
+	| 'voiceIntentPartial'
+	| 'voiceIntentPointerTimeout'
+	| ReturnType<typeof rejectedLiveIntent>
 
 interface ScreenVoiceEventsOptions {
 	readonly id: string
 	readonly result: (value: LiveIntent, clickId?: string) => void
 	readonly interrupted?: () => void
+	readonly questionPending?: () => boolean
 	readonly failed: (reason: ScreenVoiceFailure) => void
 	readonly issue?: (code: ScreenProtocolIssue) => void
 	readonly unrecognized?: (cause: ScreenIntentIssue) => void
@@ -93,6 +102,7 @@ interface ScreenVoiceEventsOptions {
 }
 
 interface ActiveCommand {
+	readonly turn?: number
 	readonly captureNtp: unknown
 	readonly id: string
 	readonly type: string
@@ -110,6 +120,8 @@ interface PictureContext {
 }
 
 interface PointerHint {
+	readonly moveId: string
+	readonly turn?: number
 	clickId?: string
 	readonly deadline: number
 	context: PictureContext | undefined
@@ -153,17 +165,30 @@ interface CommandBatch {
 	recovered?: Extract<ScreenProtocolIssue, `screenDropped${string}`>
 	unrecognized?: ScreenIntentIssue
 	cancelled?: boolean
+	expired: number
 	results: { id: string; value: LiveIntent; clickId?: string }[]
+}
+
+// Keep enough framing to drain late fragments without retaining any text.
+interface ExpiredCommand {
+	readonly type: string
+	readonly fragments: Hash
+	length: number
 }
 
 /** Admit only complete, sequential intent commands from the negotiated screen-and-mic session. */
 export class ScreenVoiceEvents {
 	private phase: 'opening' | 'ready' | 'closed' = 'opening'
 	private nextBatch = 1
-	private readonly seen = new Map<string, 'reserved' | 'publishedAnswer' | 'droppedTask'>()
+	private readonly seen = new Map<
+		string,
+		'reserved' | 'publishedAnswer' | 'droppedTask' | ExpiredCommand
+	>()
 	private active?: ActiveCommand
 	private pointer?: PointerHint
 	private pictureFloor = 0
+	private expiredTurn = 0
+	private readonly expiredCaptures = new Set<number>()
 	private requireLocalPicture = false
 	private inspectAvailable = false
 	private review?: { deadline: number; timer: ReturnType<typeof setTimeout> }
@@ -200,7 +225,8 @@ export class ScreenVoiceEvents {
 	private retireNotice(id: unknown) {
 		if (typeof id !== 'string' || this.reviewing || !this.options.interrupted) return false
 		const state = this.seen.get(id)
-		if (state !== 'publishedAnswer' && state !== 'droppedTask') return false
+		if (state !== 'publishedAnswer' && state !== 'droppedTask' && typeof state !== 'object')
+			return false
 		this.seen.set(id, 'reserved')
 		return true
 	}
@@ -208,10 +234,14 @@ export class ScreenVoiceEvents {
 	receive(raw: unknown, picture?: PictureContext) {
 		if (this.phase === 'closed') return
 		if (this.review && performance.now() >= this.review.deadline) return this.fail('safety')
-		if (this.pointer && performance.now() >= this.pointer.deadline) return this.fail('interrupted')
 		// An overdue ready update can reach the event loop before its timer.
-		if (this.active?.deadline !== undefined && performance.now() >= this.active.deadline)
-			return this.fail('interrupted')
+		if (
+			(this.pointer && performance.now() >= this.pointer.deadline) ||
+			(this.active?.deadline !== undefined && performance.now() >= this.active.deadline)
+		) {
+			this.expirePartial()
+			if (!this.isReady()) return
+		}
 		if (typeof raw === 'string' && raw.length > MAX_EVENT_LENGTH) return this.fail('limit')
 		const event = decode(raw)
 		if (!event || typeof event.type !== 'string') {
@@ -303,6 +333,7 @@ export class ScreenVoiceEvents {
 			began: false,
 			label: false,
 			completed: 0,
+			expired: 0,
 			inert: false,
 			results: [],
 		}
@@ -317,6 +348,9 @@ export class ScreenVoiceEvents {
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
 		}
+		// A delayed packet containing only retired IDs cannot cancel or
+		// rebind the current partial. Mixed packets remain inert below.
+		if (batch.expired === updates.length && !batch.recovered) return
 		this.watchPartial()
 		if (batch.recovered) this.diagnose(batch.recovered)
 		if (batch.cancelled) {
@@ -417,12 +451,17 @@ export class ScreenVoiceEvents {
 			record(first.command) &&
 			first.command.type === 'computer.move'
 		) {
-			if (!this.reservePointer(first)) return
+			const moveId = this.reservePointer(first)
+			if (!moveId) return
 			this.pointer = {
+				moveId,
+				turn: picture?.turn,
 				deadline: performance.now() + PARTIAL_TIMEOUT_MS,
 				context: this.options.interrupted && !this.reviewing ? picture : undefined,
 				move: first,
-				timer: setTimeout(() => this.fail('interrupted'), PARTIAL_TIMEOUT_MS),
+				timer: setTimeout(() => {
+					if (this.pointer?.moveId === moveId) this.expirePartial()
+				}, PARTIAL_TIMEOUT_MS),
 			}
 			this.options.invalidate?.()
 			i++
@@ -452,9 +491,10 @@ export class ScreenVoiceEvents {
 			) {
 				return this.discardPointerBatch(updates.slice(i - 1), batch, 'screenPointerClick')
 			}
-			if (!this.reservePointer(click)) return
+			const clickId = this.reservePointer(click)
+			if (!clickId) return
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
-			if (hint.pair && typeof click.command_id === 'string') hint.clickId = click.command_id
+			hint.clickId = clickId
 			hint.move = undefined
 		}
 		if (i === updates.length) return
@@ -529,7 +569,7 @@ export class ScreenVoiceEvents {
 		if (this.seen.has(id)) return this.protocol('screenReplay')
 		if (this.seen.size >= MAX_COMMANDS) return this.fail('limit')
 		this.seen.set(id, 'reserved')
-		return true
+		return id
 	}
 
 	private isReady(): boolean {
@@ -543,8 +583,43 @@ export class ScreenVoiceEvents {
 		if (!active || !this.options.interrupted || active.timer !== undefined) return
 		active.deadline = performance.now() + PARTIAL_TIMEOUT_MS
 		active.timer = setTimeout(() => {
-			if (this.active === active) this.fail('interrupted')
+			if (this.active === active) this.expirePartial()
 		}, PARTIAL_TIMEOUT_MS)
+	}
+
+	private expirePartial() {
+		const { pointer, active } = this
+		if (!pointer && !active) return
+		if (!this.options.interrupted || this.reviewing || this.options.questionPending?.())
+			return this.fail('interrupted')
+		if (pointer) {
+			this.seen.set(pointer.moveId, 'droppedTask')
+			if (pointer.clickId) this.seen.set(pointer.clickId, 'droppedTask')
+		}
+		if (active) this.retirePartial(active.id, active.type, active.text)
+		// A delayed click or name may not have an ID yet. Keep it attached to
+		// the expired picture instead of interpreting it as a new utterance.
+		const capture =
+			pointer?.pair?.captureNtp ?? pointer?.move?.input_video_capture_ntp_ms ?? active?.captureNtp
+		if (typeof capture === 'number' && Number.isSafeInteger(capture) && capture > 0)
+			this.expiredCaptures.add(capture)
+		this.expiredTurn = Math.max(this.expiredTurn, pointer?.turn ?? 0, active?.turn ?? 0)
+		this.clearPointer()
+		this.clearActive()
+		this.pictureGap()
+		// The original begin owns this rejection. A late ready must not borrow
+		// the next utterance, cancel a running task or refresh its own deadline.
+		this.options.unrecognized?.(pointer ? 'voiceIntentPointerTimeout' : 'voiceIntentPartial')
+	}
+
+	private retirePartial(id: string, type: string, text: string) {
+		// Compare exactly the JS string's code units, even if a surrogate pair
+		// straddles a packet boundary. Do not keep the old draft in the ID map.
+		this.seen.set(id, {
+			type,
+			length: text.length,
+			fragments: createHash('sha256').update(text, 'utf16le'),
+		})
 	}
 
 	private clearActive() {
@@ -555,6 +630,51 @@ export class ScreenVoiceEvents {
 	private clearPointer() {
 		clearTimeout(this.pointer?.timer)
 		this.pointer = undefined
+	}
+
+	private drainExpired(
+		id: string,
+		expired: ExpiredCommand,
+		update: Record<string, unknown>,
+		batch: CommandBatch,
+	): ScreenProtocolIssue | 'limit' | undefined {
+		if (this.reviewing || this.options.questionPending?.()) return 'screenReplay'
+		// Never detach a late fragment from its ID or let a neighboring command
+		// appear to be a standalone request. No expired payload enters the parser.
+		batch.expired++
+		batch.inert = true
+		if (update.op === 'delta') {
+			if (
+				expired.type !== COMMAND_TYPE ||
+				update.field !== 'text' ||
+				typeof update.append !== 'string' ||
+				!update.append
+			)
+				return 'screenDelta'
+			expired.length += update.append.length
+			if (expired.length > MAX_TEXT_LENGTH) return 'limit'
+			expired.fragments.update(update.append, 'utf16le')
+			return
+		}
+		if (update.op !== 'ready') return 'screenReplay'
+		const command = update.command
+		if (!record(command)) return 'screenEnvelope'
+		if (command.type !== expired.type) return 'screenCommandType'
+		if (expired.type === COMMAND_TYPE) {
+			if (typeof command.text !== 'string' || !command.text) return 'screenEnvelope'
+			if (command.text.length > MAX_TEXT_LENGTH) return 'limit'
+			if (
+				expired.length &&
+				(command.text.length !== expired.length ||
+					!expired.fragments
+						.digest()
+						.equals(createHash('sha256').update(command.text, 'utf16le').digest()))
+			)
+				return 'screenMismatch'
+		}
+		if (expired.type === INSPECT_TYPE && Object.keys(command).length !== 1) return 'screenEnvelope'
+		this.seen.set(id, 'reserved')
+		batch.completed++
 	}
 
 	private update(
@@ -584,6 +704,13 @@ export class ScreenVoiceEvents {
 			batch.completed++
 			return
 		}
+		const previous = this.seen.get(id)
+		if (typeof previous === 'object') return this.drainExpired(id, previous, update, batch)
+		const expiredPicture =
+			typeof update.input_video_capture_ntp_ms === 'number' &&
+			this.expiredCaptures.has(update.input_video_capture_ntp_ms)
+		const expired =
+			expiredPicture && !this.pointer && !this.reviewing && !this.options.questionPending?.()
 		// Non-streamed commands can arrive in a single ready update.
 		if (
 			update.op === 'ready' &&
@@ -657,10 +784,17 @@ export class ScreenVoiceEvents {
 			)
 				return 'screenCommandType'
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
+			if (expired && type === COMMAND_TYPE) {
+				this.retirePartial(id, type, '')
+				batch.expired++
+				batch.inert = true
+				return
+			}
 			this.seen.set(id, 'reserved')
 			this.active = {
 				id,
 				type,
+				turn: picture?.turn,
 				captureNtp: update.input_video_capture_ntp_ms,
 				text: '',
 				discard: this.reviewing || (!!batch.recovered && type !== COMMAND_TYPE),
@@ -700,8 +834,12 @@ export class ScreenVoiceEvents {
 			const captured = recentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
 			if (captured !== undefined) this.pictureFloor = captured
 			batch.completed++
-			batch.began = true
 			batch.inert = true
+			if (expired) {
+				batch.expired++
+				return
+			}
+			batch.began = true
 			batch.recovered ??= 'screenDroppedReady'
 			batch.unrecognized ??= 'voiceIntentCommand'
 			return
@@ -748,6 +886,13 @@ export class ScreenVoiceEvents {
 		const hint = this.pointer
 		this.clearPointer()
 		if (active.discard) return
+		// An unscoped begin can acquire a capture timestamp only at ready.
+		// Do not let a stale frame authorize a task through that path.
+		if (expiredPicture) {
+			batch.expired++
+			batch.inert = true
+			return
+		}
 		if (
 			hint &&
 			(!hint.pair ||
@@ -761,12 +906,23 @@ export class ScreenVoiceEvents {
 			? namedPointer(update.command.text, hint)
 			: parseLiveIntent(update.command.text)
 		if (!result) {
-			batch.unrecognized ??= hint ? 'voiceIntentLabel' : 'voiceIntentShape'
+			batch.unrecognized ??= hint ? 'voiceIntentLabel' : rejectedLiveIntent(update.command.text)
 			return
 		}
 		if (
+			this.expiredTurn &&
+			result.kind !== 'reply' &&
+			result.kind !== 'clarify' &&
+			((active.turn && active.turn <= this.expiredTurn) ||
+				(picture?.turn && picture.turn <= this.expiredTurn))
+		) {
+			batch.unrecognized ??= 'voiceIntentFrame'
+			return
+		}
+		const draft = result.kind === 'draft' || result.kind === 'clearDraft'
+		if (
 			(result.kind === 'task' && result.at) ||
-			result.kind === 'draft' ||
+			draft ||
 			(result.kind === 'mark' && result.mark !== 'clear')
 		) {
 			const capturedAt = selectionCapture(
@@ -774,16 +930,13 @@ export class ScreenVoiceEvents {
 				update.input_video_capture_ntp_ms,
 				this.pictureFloor,
 			)
-			if (
-				capturedAt === undefined ||
-				((this.requireLocalPicture || result.kind === 'draft') && !picture)
-			) {
+			if (capturedAt === undefined || ((this.requireLocalPicture || draft) && !picture)) {
 				batch.unrecognized ??= 'voiceIntentFrame'
 				return
 			}
 			// Claim this frame before publishing. Another ID must not reuse it.
 			this.pictureFloor = capturedAt
-			if (result.kind === 'task' || result.kind === 'draft') result.capturedAt = capturedAt
+			if (result.kind === 'task' || draft) result.capturedAt = capturedAt
 		}
 		if (result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
 			batch.unrecognized ??= 'voiceIntentBatch'
@@ -821,5 +974,6 @@ export class ScreenVoiceEvents {
 		this.clearPointer()
 		this.clearActive()
 		this.seen.clear()
+		this.expiredCaptures.clear()
 	}
 }

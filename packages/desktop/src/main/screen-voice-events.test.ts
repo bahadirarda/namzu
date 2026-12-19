@@ -32,7 +32,7 @@ const batch = (seq: unknown, ...updates: unknown[]) => ({
 })
 const complete = (seq: number, id = 'cmd-1') => batch(seq, begin(id), ready(text, id))
 
-function fixture(interrupted?: () => void) {
+function fixture(interrupted?: () => void, questionPending?: () => boolean) {
 	const result = vi.fn()
 	const failed = vi.fn()
 	const issue = vi.fn()
@@ -46,6 +46,7 @@ function fixture(interrupted?: () => void) {
 		unrecognized,
 		invalidate,
 		interrupted,
+		questionPending,
 	})
 	return { events, result, failed, issue, unrecognized, invalidate }
 }
@@ -57,21 +58,28 @@ describe('continuous screen command deadline', () => {
 		vi.useRealTimers()
 	})
 
-	it('bounds an incomplete command even with deltas, then ignores late completions and replays', () => {
-		const { events, result, failed } = fixture(vi.fn())
+	it('expires an incomplete command without extending it on deltas or publishing a late completion', () => {
+		const interrupted = vi.fn()
+		const { events, result, failed, issue, unrecognized } = fixture(interrupted)
 		events.receive(created)
 		expect(vi.getTimerCount()).toBe(0)
 		events.receive(batch(1, begin()))
 		vi.advanceTimersByTime(14_999)
-		events.receive(batch(2, delta(text)))
+		events.receive(batch(2, delta(text.slice(0, 4))))
 		expect(failed).not.toHaveBeenCalled()
 		vi.advanceTimersByTime(1)
-		events.receive(batch(3, ready()))
-		events.receive(complete(4))
-		events.receive(complete(5, 'new'))
-		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+		expect(events.idle).toBe(true)
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPartial')
+		expect(interrupted).not.toHaveBeenCalled()
+		events.receive(batch(3, delta(text.slice(4)), ready()))
 		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
+		events.receive(complete(4, 'fresh'))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		events.receive(complete(5))
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenReplay')
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
 	})
 
 	it.each(['lost', 'overdue'])(
@@ -103,14 +111,17 @@ describe('continuous screen command deadline', () => {
 	})
 
 	it('rejects an overdue completion even if queued ahead of the timeout callback', () => {
-		const { events, result, failed } = fixture(vi.fn())
+		const { events, result, failed, unrecognized } = fixture(vi.fn())
 		events.receive(created)
 		events.receive(batch(1, begin()))
 		vi.spyOn(performance, 'now').mockReturnValueOnce(performance.now() + 15_000)
 		events.receive(batch(2, ready()))
-		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPartial')
+		expect(failed).not.toHaveBeenCalled()
 		expect(result).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
+		events.receive(batch(3, begin('fresh'), ready(reply, 'fresh')))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
 	})
 
 	it('gives the next partial its own deadline when one batch ends an answer and begins another', () => {
@@ -147,14 +158,105 @@ describe('continuous screen command deadline', () => {
 	})
 
 	it('never lets a discarded partial block a continuous channel forever', () => {
-		const { events, result, failed } = fixture(vi.fn())
+		const interrupted = vi.fn()
+		const { events, result, failed, unrecognized } = fixture(interrupted)
 		events.receive(created)
 		events.receive(batch(1, begin()))
 		vi.advanceTimersByTime(14_000)
 		events.receive({ type: 'computer.input.nack' })
 		vi.advanceTimersByTime(1_000)
+		expect(interrupted).toHaveBeenCalledOnce()
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPartial')
+		expect(failed).not.toHaveBeenCalled()
+		expect(result).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+		events.receive(complete(2, 'fresh'))
+		expect(result).toHaveBeenCalledOnce()
+	})
+
+	it.each(['question', 'review'])('keeps timeouts terminal during a %s', (mode) => {
+		const { events, result, failed, unrecognized } = fixture(vi.fn(), () => mode === 'question')
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(1000)
+		if (mode === 'review') events.receive({ type: 'computer.safety.started' })
+		vi.advanceTimersByTime(14_000)
+		events.receive(complete(2, 'late'))
 		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
 		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it.each([false, true])(
+		'drops tasks next to expired data, including split tasks (%s)',
+		(split) => {
+			const { events, result, failed } = fixture(vi.fn())
+			events.receive(created)
+			events.receive(batch(1, begin()))
+			vi.advanceTimersByTime(15_000)
+			if (split) {
+				events.receive(batch(2, ready(), begin('neighbor')))
+				events.receive(batch(3, ready(text, 'neighbor')))
+			} else events.receive(batch(2, ready(), begin('neighbor'), ready(text, 'neighbor')))
+			expect(result).not.toHaveBeenCalled()
+			events.receive(complete(split ? 4 : 3, 'fresh'))
+			expect(result).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each([
+		['screenReplay', batch(2, begin())],
+		['screenReplay', batch(2, ready(), ready())],
+		['screenDelta', batch(2, delta(12))],
+		['screenMismatch', batch(2, delta('abc'), ready('xyz'))],
+		['screenEnvelope', batch(2, ready({ kind: 'task' }))],
+		['screenCommandType', batch(2, ready(text, 'cmd-1', 'computer.click'))],
+		['screenSequence', batch(3, ready())],
+	] as const)('preserves %s after a timeout', (code, event) => {
+		const { events, result, failed, issue } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(15_000)
+		events.receive(event)
+		expect(result).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledExactlyOnceWith(code)
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it('drains a split Unicode scalar without keeping the original command active', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin(), delta('\ud83d')))
+		vi.advanceTimersByTime(15_000)
+		events.receive(batch(2, delta('\ude00'), ready('😀')))
+		expect(events.idle).toBe(true)
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('enforces the cumulative command size when draining expired text', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin(), delta('x'.repeat(4096))))
+		vi.advanceTimersByTime(15_000)
+		events.receive(batch(2, delta('x')))
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).toHaveBeenCalledExactlyOnceWith('limit')
+	})
+
+	it('preserves an unrelated answer across a packet containing only a retired completion', () => {
+		const { events, result, failed, invalidate } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin()))
+		vi.advanceTimersByTime(15_000)
+		events.receive(batch(2, begin('new')))
+		events.receive(batch(3, delta(text), ready()))
+		events.receive(batch(4, ready(reply, 'new')))
+		expect(invalidate).toHaveBeenCalledTimes(2)
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		expect(failed).not.toHaveBeenCalled()
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
@@ -385,6 +487,51 @@ describe('screen voice data channel', () => {
 		expect(unrecognized.mock.calls).toEqual([['voiceIntentFrame'], ['voiceIntentFrame']])
 		events.receive(located(4, capture + 1))
 		expect(result).toHaveBeenCalledTimes(2)
+		expect(failed).not.toHaveBeenCalled()
+	})
+	it('requires a current local picture and matching timestamps before clearing any draft', () => {
+		const { events, result, failed, unrecognized } = fixture(vi.fn())
+		const picture = { turn: 1, size: { width: 800, height: 600 } }
+		const body = JSON.stringify({ kind: 'clearDraft', app: 'Notes', at: '20,45' })
+		const capture = Date.now() + 2_208_988_800_000 - 20
+		const clear = (seq: number, ntp = capture) => {
+			const id = String(seq)
+			return batch(
+				seq,
+				{ ...begin(id), input_video_capture_ntp_ms: capture },
+				{
+					...ready(body, id),
+					input_video_capture_ntp_ms: ntp,
+				},
+			)
+		}
+		events.receive(created)
+		events.receive(clear(1))
+		events.receive(clear(2, capture - 1), picture)
+		expect(result).not.toHaveBeenCalled()
+		events.receive(clear(3), picture)
+		events.receive(clear(4), picture)
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'clearDraft',
+			app: 'Notes',
+			at: { x: 20, y: 45 },
+			capturedAt: capture - 2_208_988_800_000,
+		})
+		expect(unrecognized.mock.calls).toEqual(Array(3).fill(['voiceIntentFrame']))
+		expect(failed).not.toHaveBeenCalled()
+	})
+	it.each([
+		['voiceIntentJson', 'private invalid text'],
+		['voiceIntentTarget', '{"kind":"target","text":"Private"}'],
+		['voiceIntentTask', '{"kind":"task","text":"Describe this screen."}'],
+		['voiceIntentCoordinates', '{"kind":"clearDraft","app":"Notes","at":"-1,50"}'],
+		['voiceIntentShape', '{"kind":"private","text":"Private"}'],
+	])('reports only the allowlisted cause %s for an invalid unpaired intent', (code, body) => {
+		const { events, result, unrecognized, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, begin(), ready(body)))
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith(code)
+		expect(result).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
 	})
 	it('never converts a missing, mixed or stale picture into a global label search', () => {
@@ -992,6 +1139,80 @@ describe('recovering an interrupted live command', () => {
 		vi.setSystemTime(capturedAt + 100)
 	})
 	afterEach(() => vi.useRealTimers())
+
+	it.each([1, 2, 3, 4])('retires the whole pointer after timeout at boundary %i', (cut) => {
+		const interrupted = vi.fn()
+		const { events, result, failed, issue, unrecognized } = fixture(interrupted)
+		events.receive(created)
+		events.receive(batch(1, ...selection.slice(0, cut)), picture)
+		vi.advanceTimersByTime(15_000)
+		expect(events.idle).toBe(true)
+		expect(vi.getTimerCount()).toBe(0)
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPointerTimeout')
+		events.receive(batch(2, ...selection.slice(cut)), picture)
+		expect(unrecognized).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+		expect(interrupted).not.toHaveBeenCalled()
+		const next = (prefix: string, time: number) =>
+			selection.map((update) => ({
+				...update,
+				command_id: prefix + update.command_id,
+				...('input_video_capture_ntp_ms' in update ? { input_video_capture_ntp_ms: time } : {}),
+			}))
+		const floor = Date.now() + 2_208_988_800_000
+		vi.advanceTimersByTime(10)
+		events.receive(batch(3, ...next('stale', floor)), { ...picture, turn: 2 })
+		events.receive(batch(4, ...next('oldTurn', floor + 1)), picture)
+		expect(result).not.toHaveBeenCalled()
+		events.receive(batch(5, ...next('fresh', floor + 2)), { ...picture, turn: 3 })
+		expect(result).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ kind: 'task', task: 'Click "Save".' }),
+			'freshclick',
+		)
+		expect(failed).not.toHaveBeenCalled()
+		events.receive(complete(6, 'move'))
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it('does not let a delayed name on the expired frame become a new unscoped task', () => {
+		const { events, result, failed, unrecognized, invalidate } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, move, click), picture)
+		vi.advanceTimersByTime(15_000)
+		const next = { ...picture, turn: 2 }
+		events.receive(batch(2, { ...begin(), input_video_capture_ntp_ms: stamp }), next)
+		events.receive(batch(3, ready()), next)
+		expect(invalidate).toHaveBeenCalledOnce()
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPointerTimeout')
+		expect(result).not.toHaveBeenCalled()
+		events.receive(complete(4, 'fresh'), next)
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('rejects a task whose ready update alone references an expired picture', () => {
+		const { events, result, failed } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(batch(1, move, click), picture)
+		vi.advanceTimersByTime(15_000)
+		events.receive(batch(2, begin(), { ...ready(), input_video_capture_ntp_ms: stamp }), {
+			...picture,
+			turn: 2,
+		})
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('keeps an unanswered typed pointer terminal', () => {
+		const { events, failed, unrecognized } = fixture()
+		events.receive(created)
+		events.receive(batch(1, move), picture)
+		vi.advanceTimersByTime(15_000)
+		expect(failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+		expect(unrecognized).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
 
 	it('retires a NACKed stream when the next answer starts, allowing one late cancellation only', () => {
 		const interrupted = vi.fn()

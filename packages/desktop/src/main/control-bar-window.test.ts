@@ -411,6 +411,14 @@ describe('screen and microphone on a private panel', () => {
 			atEnd: true,
 			boundary: 'word',
 		}))
+		const clearPermit = {
+			x: -210,
+			y: 230,
+			characters: 7,
+			clear: vi.fn(async () => true),
+			close: vi.fn(async () => {}),
+		}
+		const prepareClear = vi.fn(async () => clearPermit)
 		const voiceHealth = vi.fn()
 		const send = vi.fn()
 		const cancel = vi.fn(async () => {})
@@ -420,6 +428,7 @@ describe('screen and microphone on a private panel', () => {
 			computerAllowed: () => allowed,
 			fullAccess: () => fullAccess,
 			readDraftBoundary,
+			prepareClear,
 			voiceHealth,
 			operator: { computerScreenVoice },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
@@ -504,6 +513,8 @@ describe('screen and microphone on a private panel', () => {
 			session,
 			computerScreenVoice,
 			readDraftBoundary,
+			prepareClear,
+			clearPermit,
 			voiceHealth,
 			bar,
 			display: panel.display,
@@ -955,7 +966,7 @@ describe('screen and microphone on a private panel', () => {
 		await start()
 		const size = { width: 2720, height: 900 }
 		const ntp = Date.now() + 2_208_988_800_000 - 100
-		const input = scenario === 'no audio' ? undefined : 7
+		const input = scenario === 'no audio' || scenario === 'review' ? undefined : 7
 		let seq = 0
 		if (scenario === 'typed') {
 			const response = (await call('screen-voice-ask', 'Which one?')) as {
@@ -988,7 +999,8 @@ describe('screen and microphone on a private panel', () => {
 		expect(send).not.toHaveBeenCalled()
 		expect(show).not.toHaveBeenCalled()
 		if (scenario === 'different display') display.taskContext.mockReturnValue('other')
-		const turn = scenario === 'different turn' ? 8 : input
+		// The renderer forwards only text turns in review mode.
+		const turn = scenario === 'different turn' ? 8 : scenario === 'review' ? 7 : input
 		part({ op: 'begin', command_type: 'computer.text', command_id: 'name' }, turn)
 		part(
 			{
@@ -1393,6 +1405,51 @@ describe('screen and microphone on a private panel', () => {
 					screenId: 'private',
 				}),
 			)
+		},
+	)
+	it.each(['allow', 'deny', 'changed screen', 'no grant', 'other display'])(
+		'binds a voice clear to a reviewed field on the same display (%s)',
+		async (scenario) => {
+			const { start, wire, bar, prepareClear, clearPermit, display, send, call } = setup(
+				true,
+				scenario !== 'no grant',
+			)
+			const show = vi.fn()
+			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+			if (scenario === 'other display') clearPermit.x = 12
+			await start()
+			wire(batch({ kind: 'clearDraft', app: 'Editor', at: '510,242' }), 1, {
+				width: 1408,
+				height: 914,
+			})
+			await vi.advanceTimersByTimeAsync(0)
+			expect(clearPermit.clear).not.toHaveBeenCalled()
+			expect(send).not.toHaveBeenCalled()
+			if (scenario === 'no grant') {
+				expect(prepareClear).not.toHaveBeenCalled()
+				expect(show).not.toHaveBeenCalled()
+				return
+			}
+			expect(prepareClear).toHaveBeenCalledExactlyOnceWith(
+				{ app: 'Editor', x: 1500, y: 800 },
+				expect.any(AbortSignal),
+			)
+			if (scenario === 'other display') {
+				expect(clearPermit.close).toHaveBeenCalledOnce()
+				expect(show).not.toHaveBeenCalled()
+				return
+			}
+			expect(show).toHaveBeenCalledExactlyOnceWith({ kind: 'move', x: -210, y: 230 })
+			const { value } = (await call('state')) as {
+				value: { approval: { id: string; detail: string } }
+			}
+			expect(value.approval.detail).toContain('7 characters')
+			if (scenario === 'changed screen') display.taskContext.mockReturnValue('43:other')
+			await call('answer', value.approval.id, scenario === 'deny' ? 'deny' : 'allow')
+			await vi.advanceTimersByTimeAsync(0)
+			expect(clearPermit.clear).toHaveBeenCalledTimes(scenario === 'allow' ? 1 : 0)
+			expect(clearPermit.close).toHaveBeenCalledOnce()
+			expect(send).not.toHaveBeenCalled()
 		},
 	)
 	it('does not probe a text field without the session capability', async () => {

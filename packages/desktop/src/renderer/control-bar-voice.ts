@@ -47,10 +47,30 @@ interface CaptureRun {
 	pending: Set<Promise<void>>
 	/** Track live turns as soon as the sender starts, even during the handshake. */
 	listening: boolean
+	/** The mode at capture start. A mode change retires this run's speech metadata. */
+	turnAccess?: boolean
+	retireTurn?: (reason: 'question' | 'gap') => void
 	screenReady?: boolean
 	screenStalled?: boolean
 	onBuffer?: (quiet: boolean) => void
 	asking?: boolean
+}
+
+// The host parses the payload and decides what can be offered for review.
+// Only the text stream needs a local utterance to bind a draft preview.
+function reviewTextUpdate(update: unknown) {
+	if (!update || typeof update !== 'object' || !('op' in update)) return false
+	if (update.op === 'begin')
+		return 'command_type' in update && update.command_type === 'computer.text'
+	if (update.op === 'delta') return 'field' in update && update.field === 'text'
+	if (update.op !== 'ready' || !('command' in update)) return false
+	const { command } = update
+	return (
+		!!command &&
+		typeof command === 'object' &&
+		'type' in command &&
+		command.type === 'computer.text'
+	)
 }
 
 export const SCREEN_CAPTURE: DisplayMediaStreamOptions = {
@@ -183,6 +203,11 @@ export class ControlBarVoiceController {
 		if (this.current?.shareScreen) this.cancel()
 	}
 
+	syncAccess(fullAccess: boolean | undefined) {
+		const run = this.current
+		if (run?.shareScreen && run.turnAccess !== fullAccess) run.turnAccess = undefined
+	}
+
 	resetFeedback() {
 		this.current?.feedback?.reset()
 	}
@@ -270,6 +295,9 @@ export class ControlBarVoiceController {
 					false,
 				)
 		} finally {
+			// A spoken request during a read-only question cannot become a
+			// reviewed change when the question finishes.
+			if (this.current === run && run.turnAccess === false) run.retireTurn?.('question')
 			run.asking = false
 			signal.removeEventListener('abort', abort)
 			unsubscribe?.()
@@ -342,6 +370,7 @@ export class ControlBarVoiceController {
 	): Promise<void> {
 		const run: CaptureRun = {
 			shareScreen: plan && shareScreen,
+			turnAccess: this.callbacks.fullAccess,
 			hostStarted: false,
 			pending: new Set(),
 			listening: false,
@@ -405,8 +434,17 @@ export class ControlBarVoiceController {
 					| ((purpose?: 'observe' | 'command') => number | { speaking: number } | undefined)
 					| undefined
 				let retiredTurn = 0
-				const allowTurns = this.callbacks.fullAccess === true
+				let gapTurn = 0
+				const retireTurn = (reason: 'question' | 'gap') => {
+					const recent = microphoneTurn?.()
+					retiredTurn = Math.max(
+						retiredTurn,
+						typeof recent === 'number' ? recent : (recent?.speaking ?? 0),
+					)
+					if (reason === 'gap') gapTurn = retiredTurn
+				}
 				if (screen) {
+					run.retireTurn = retireTurn
 					run.screenEvents = new AbortController()
 					run.feedback = new ScreenVoiceFeedback(
 						() =>
@@ -466,22 +504,21 @@ export class ControlBarVoiceController {
 						// A burst of late commands can arrive with the first new frame.
 						// A turn observed during the gap cannot authorize that backlog.
 						run.screenStalled = paused
-						const recent = microphoneTurn?.()
-						retiredTurn = Math.max(
-							retiredTurn,
-							typeof recent === 'number' ? recent : (recent?.speaking ?? 0),
-						)
+						retireTurn('gap')
 						this.callbacks.onActivity?.(paused ? 'screenStalled' : undefined)
 						this.api.screenVoiceHealth?.(paused ? 'screenStalled' : 'screenResumed')
 					},
 					pictureGap: (id) => {
-						if (this.current === run && run.shareScreen) this.api.screenPictureGap?.(id)
+						if (this.current !== run || !run.shareScreen) return
+						if (run.turnAccess === false && !run.screenStalled) retireTurn('gap')
+						this.api.screenPictureGap?.(id)
 					},
 					microphone: (track) => {
 						if (this.current !== run) return
 						const recent = observe?.(track)
 						if (run.shareScreen && !recent) noMeter()
-						if (allowTurns && this.callbacks.fullAccess) microphoneTurn = recent
+						this.syncAccess(this.callbacks.fullAccess)
+						if (run.turnAccess !== undefined) microphoneTurn = recent
 					},
 					signal: (offer) => {
 						run.hostStarted = true
@@ -489,37 +526,48 @@ export class ControlBarVoiceController {
 					},
 					event: (event) => {
 						if (!run.shareScreen || this.current !== run) return
+						this.syncAccess(this.callbacks.fullAccess)
+						const commands =
+							event &&
+							typeof event === 'object' &&
+							'type' in event &&
+							event.type === 'computer.commands'
+								? event
+								: undefined
+						const updates =
+							commands && 'updates' in commands && Array.isArray(commands.updates)
+								? commands.updates
+								: undefined
+						// Measuring may synchronously report a picture gap. Retire the
+						// old utterance before binding a review to this packet.
+						const size =
+							run.listening && !run.screenStalled && !run.asking && commands
+								? run.peer?.pictureSize?.(commands)
+								: undefined
+						const reviewText =
+							run.turnAccess === false &&
+							run.screenReady &&
+							!run.asking &&
+							this.callbacks.screenShareAvailable === true &&
+							(typeof document === 'undefined' || !document.hidden) &&
+							this.callbacks.continuous === true &&
+							updates?.length &&
+							updates.every(reviewTextUpdate)
 						const recent =
-							run.listening && this.callbacks.fullAccess ? microphoneTurn?.('command') : undefined
+							run.listening && (run.turnAccess === true || reviewText)
+								? microphoneTurn?.('command')
+								: undefined
 						const serial = typeof recent === 'number' ? recent : recent?.speaking
 						const turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
 						if (
 							!turn &&
-							(run.screenStalled || (serial && serial <= retiredTurn)) &&
-							event &&
-							typeof event === 'object' &&
-							'type' in event &&
-							event.type === 'computer.commands' &&
-							'updates' in event &&
-							Array.isArray(event.updates) &&
-							event.updates.some((update) => update?.op === 'ready')
+							(run.screenStalled || (serial && serial <= gapTurn)) &&
+							updates?.some((update) => update?.op === 'ready')
 						) {
 							this.api.screenVoiceHealth?.(
 								run.screenStalled ? 'commandDuringGap' : 'commandAfterGap',
 							)
 						}
-						// Keep the command stream synchronous. Only the current sender
-						// can supply its dimensions, never the incoming message.
-						const size =
-							run.listening &&
-							!run.screenStalled &&
-							!run.asking &&
-							event &&
-							typeof event === 'object' &&
-							'type' in event &&
-							event.type === 'computer.commands'
-								? run.peer?.pictureSize?.(event)
-								: undefined
 						if (size) return screenEvent?.(event, turn, size)
 						if (turn) return screenEvent?.(event, turn)
 						return screenEvent?.(event)
@@ -666,5 +714,8 @@ export function useControlBarVoice(api: ControlBarVoiceApi, callbacks: VoiceCall
 	useEffect(() => {
 		if (callbacks.screenShareAvailable === false) voice.disableScreenShare()
 	}, [voice, callbacks.screenShareAvailable])
+	useEffect(() => {
+		voice.syncAccess(callbacks.fullAccess)
+	}, [voice, callbacks.fullAccess])
 	return { phase, sharingScreen, toggle: voice.toggle, cancel: voice.cancel, ask: voice.ask }
 }

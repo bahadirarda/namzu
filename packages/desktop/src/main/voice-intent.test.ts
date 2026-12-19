@@ -1,7 +1,128 @@
 import { describe, expect, it } from 'vitest'
-import { parseLiveIntent, parseVoiceIntent } from './voice-intent.js'
+import { parseLiveIntent, parseVoiceIntent, rejectedLiveIntent } from './voice-intent.js'
 
 const result = (kind: string, text: string) => JSON.stringify({ kind, text })
+
+describe('live intent rejection diagnostics', () => {
+	it.each([
+		['not JSON', 'voiceIntentJson'],
+		['{"kind":"private words","text":"private"}', 'voiceIntentShape'],
+		['[]', 'voiceIntentShape'],
+		['null', 'voiceIntentShape'],
+		['x'.repeat(4097), 'voiceIntentShape'],
+		[result('task', 'Describe the window.'), 'voiceIntentTask'],
+		[result('correct', 'Tell me a story'), 'voiceIntentTask'],
+		[result('target', 'Open'), 'voiceIntentTarget'],
+		[result('draft', 'private draft'), 'voiceIntentDraft'],
+		['{"kind":"clearDraft","app":"Terminal","at":"1,2"}', 'voiceIntentDraft'],
+		['{"kind":"prose","app":"Notes","at":[1,2],"text":"private"}', 'voiceIntentCoordinates'],
+		['{"kind":"select","text":"Open","at":"x,y"}', 'voiceIntentCoordinates'],
+		[result('point', '1001,3'), 'voiceIntentCoordinates'],
+		[result('reply', 'private.invalid'), 'voiceIntentAnswer'],
+		[result('clarify', '   '), 'voiceIntentAnswer'],
+		[result('select', '1'), 'voiceIntentSelection'],
+		['{"kind":"sequence","steps":[]}', 'voiceIntentSelection'],
+		['{"kind":"mark","shape":"private"}', 'voiceIntentDrawing'],
+	])('reports only the fixed rejection category for case %#', (raw, code) => {
+		expect(parseLiveIntent(raw)).toBeUndefined()
+		expect(rejectedLiveIntent(raw)).toBe(code)
+	})
+})
+
+describe('live field and answer formats', () => {
+	const clear = { kind: 'clearDraft', app: 'TextEdit', at: '25,999' }
+	const at = { x: 25, y: 999 }
+	it('accepts only a named and placed clear proposal for an ordinary field', () => {
+		expect(parseLiveIntent(JSON.stringify(clear))).toEqual({ ...clear, at })
+		expect(parseVoiceIntent(JSON.stringify(clear))).toBeUndefined()
+		for (const override of [
+			{ text: '' },
+			{ capturedAt: 1 },
+			{ send: true },
+			{ at: undefined },
+			{ app: undefined },
+			{ app: ' Notes' },
+			{ app: 'Notes\n' },
+			{ app: '../Notes' },
+			{ app: 'a'.repeat(65) },
+			{ app: 'Terminal' },
+			{ app: 'terminal.APP' },
+			{ app: 'Apple Terminal' },
+			{ app: 'com.apple.Terminal' },
+			{ app: 'iTerm2' },
+		])
+			expect(parseLiveIntent(JSON.stringify({ ...clear, ...override }))).toBeUndefined()
+	})
+	it.each(['25 ,999', '25, 999', '25  ,  999'])(
+		'accepts spaces at the picture separator in %s',
+		(xy) => {
+			for (const kind of ['draft', 'prose']) {
+				const input = { kind, app: 'Notes', text: '  in progress  ', at: xy }
+				expect(parseLiveIntent(JSON.stringify(input))).toEqual({
+					...input,
+					kind: 'draft',
+					at,
+					...(kind === 'prose' ? { prose: true } : {}),
+				})
+			}
+			expect(parseLiveIntent(JSON.stringify({ ...clear, at: xy }))).toEqual({ ...clear, at })
+			expect(parseLiveIntent(JSON.stringify({ kind: 'select', text: '2) Open', at: xy }))).toEqual({
+				kind: 'task',
+				task: 'Click "2) Open".',
+				at,
+			})
+			expect(parseLiveIntent(result('point', xy))).toBeUndefined()
+		},
+	)
+	it('keeps integer bounds, types, spacing and field counts strict for picture proposals', () => {
+		for (const value of [
+			clear,
+			{ kind: 'draft', app: 'Notes', text: 'private' },
+			{ kind: 'prose', app: 'Notes', text: 'private' },
+			{ kind: 'select', text: '2' },
+		]) {
+			for (const xy of [
+				'25,1000',
+				'-1, 7',
+				'1.2,5',
+				'2 5,999',
+				'25, 99 9',
+				' 25,999',
+				'25,999 ',
+				'25,\t999',
+				'25,\n999',
+				'25\u00a0,999',
+				'25,999,1',
+				'25,999\n',
+				at,
+				[25, 999],
+			])
+				expect(parseLiveIntent(JSON.stringify({ ...value, at: xy }))).toBeUndefined()
+			expect(
+				parseLiveIntent(JSON.stringify({ ...value, at: '25, 999', extra: true })),
+			).toBeUndefined()
+		}
+	})
+	it.each(['reply', 'clarify'])('removes only surrounding ASCII spaces from a live %s', (kind) => {
+		const text = 'Şu an  açık.'
+		expect(parseLiveIntent(result(kind, `  ${text}  `))).toEqual(
+			kind === 'reply' ? { kind, text } : { kind, question: text },
+		)
+		for (const invalid of [
+			'   ',
+			' \nhello ',
+			' Hello\t ',
+			'\u00a0Hi',
+			' test.invalid ',
+			' 🚀 ',
+			'x'.repeat(140),
+		])
+			expect(parseLiveIntent(result(kind, invalid))).toBeUndefined()
+		expect(parseLiveIntent(JSON.stringify({ kind, text, app: 'Notes' }))).toBeUndefined()
+		expect(parseLiveIntent(result('task', ' Open Notes '))).toBeUndefined()
+		expect(parseLiveIntent(result('correct', ' Open Notes '))).toBeUndefined()
+	})
+})
 
 describe('voice intent suggestions', () => {
 	it.each([

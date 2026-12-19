@@ -12,6 +12,7 @@ export type VoiceIntent =
 /** The live session can steer an existing run. Ordinary dictation cannot. */
 export type LiveIntent =
 	| Exclude<VoiceIntent, { kind: 'task' }>
+	| { kind: 'clearDraft'; app: string; at: DisplayPoint; capturedAt?: number }
 	| {
 			kind: 'draft'
 			app: string
@@ -31,6 +32,74 @@ export type LiveIntent =
 	| { kind: 'correct'; task: string }
 	| { kind: 'point'; x: number; y: number }
 	| { kind: 'mark'; mark: ControlMark | 'clear' }
+
+function appName(value: unknown): value is string {
+	return (
+		typeof value === 'string' &&
+		value.trim() === value &&
+		/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(value)
+	)
+}
+
+/** A position in the current picture. Only the separator permits ASCII spaces. */
+function picturePoint(value: unknown): DisplayPoint | undefined {
+	if (typeof value !== 'string') return
+	const pair = /^(\d{1,3}) *, *(\d{1,3})$/u.exec(value)
+	if (pair) return { x: Number(pair[1]), y: Number(pair[2]) }
+}
+
+export type RejectedLiveIntent =
+	| 'voiceIntentJson'
+	| 'voiceIntentShape'
+	| 'voiceIntentTask'
+	| 'voiceIntentTarget'
+	| 'voiceIntentDraft'
+	| 'voiceIntentCoordinates'
+	| 'voiceIntentAnswer'
+	| 'voiceIntentSelection'
+	| 'voiceIntentDrawing'
+
+/** Only called after rejection. Never include peer-supplied keys, values or parse errors. */
+export function rejectedLiveIntent(raw: string): RejectedLiveIntent {
+	if (typeof raw !== 'string' || raw.length > 4096) return 'voiceIntentShape'
+	let value: unknown
+	try {
+		value = JSON.parse(raw)
+	} catch {
+		return 'voiceIntentJson'
+	}
+	if (!value || typeof value !== 'object' || Array.isArray(value) || !('kind' in value))
+		return 'voiceIntentShape'
+	switch (value.kind) {
+		case 'task':
+		case 'correct':
+		case 'stop':
+			return 'voiceIntentTask'
+		case 'target':
+			return 'voiceIntentTarget'
+		case 'prose':
+		case 'draft':
+		case 'clearDraft':
+			return 'at' in value && !picturePoint(value.at)
+				? 'voiceIntentCoordinates'
+				: 'voiceIntentDraft'
+		case 'point':
+			return 'voiceIntentCoordinates'
+		case 'reply':
+		case 'clarify':
+			return 'voiceIntentAnswer'
+		case 'select':
+			return 'at' in value && !picturePoint(value.at)
+				? 'voiceIntentCoordinates'
+				: 'voiceIntentSelection'
+		case 'sequence':
+			return 'voiceIntentSelection'
+		case 'mark':
+			return 'voiceIntentDrawing'
+		default:
+			return 'voiceIntentShape'
+	}
+}
 
 /** The live peer already sees the screen. A description or a request for
  * better detail must never turn into a second, executable operator turn. */
@@ -60,29 +129,37 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		message &&
 		typeof message === 'object' &&
 		'kind' in message &&
-		(message.kind === 'draft' || message.kind === 'prose')
+		(message.kind === 'draft' || message.kind === 'prose' || message.kind === 'clearDraft')
 	) {
-		const { text, app, at } = message as Record<string, unknown>
+		const { text, app } = message as Record<string, unknown>
+		const at = 'at' in message && picturePoint(message.at)
+		if (!at || !appName(app)) return
+		if (message.kind === 'clearDraft') {
+			// An app label alone cannot prove this is an ordinary field. The host
+			// must also verify the focused surface before offering a clear.
+			if (
+				Object.keys(message).length !== 3 ||
+				/^(?:(?:com\.apple\.|Apple |Windows )?Terminal|iTerm2?|Ghostty|Warp|Alacritty|kitty|WezTerm)(?:\.app)?$/iu.test(
+					app,
+				)
+			)
+				return
+			return { kind: 'clearDraft', app, at }
+		}
 		if (
 			Object.keys(message).length !== 4 ||
-			typeof app !== 'string' ||
-			app.trim() !== app ||
-			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app) ||
 			typeof text !== 'string' ||
 			text.length > 240 ||
 			!text.trim() ||
 			/[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|[^\P{Zs} ]/u.test(text) ||
-			(app.toLowerCase() === 'terminal' && /^[!\/#@?$>\x60-]/u.test(text.trimStart())) ||
-			typeof at !== 'string' ||
-			!/^\d{1,3},\d{1,3}$/u.test(at)
+			(app.toLowerCase() === 'terminal' && /^[!\/#@?$>\x60-]/u.test(text.trimStart()))
 		)
 			return
-		const [x, y] = at.split(',').map(Number)
 		return {
 			kind: 'draft',
 			app,
 			text,
-			at: { x, y },
+			at,
 			...(message.kind === 'prose' ? { prose: true as const } : {}),
 		}
 	}
@@ -124,13 +201,7 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	const placed = kind === 'select' && 'at' in message
 	if (Object.keys(message).length !== 2 + Number(scoped) + Number(placed)) return
 	const app = 'app' in message ? message.app : undefined
-	if (
-		scoped &&
-		(typeof app !== 'string' ||
-			app.trim() !== app ||
-			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app))
-	)
-		return
+	if (scoped && !appName(app)) return
 	if (kind === 'stop') return text === '' ? { kind: 'stop' } : undefined
 	if (kind === 'point') {
 		if (typeof text !== 'string' || !/^\d{1,4},\d{1,4}$/u.test(text)) return
@@ -143,7 +214,11 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		const intent = liveTask(text)
 		return intent?.kind === 'task' ? { kind: 'correct', task: intent.task } : undefined
 	}
-	if (kind !== 'select') return parseVoiceIntent(raw)
+	if (kind === 'reply' || kind === 'clarify') {
+		if (typeof text !== 'string') return
+		return parseVoiceIntent(JSON.stringify({ kind, text: text.replace(/^ +| +$/gu, '') }))
+	}
+	if (kind !== 'select') return
 	// A list number is part of a visible label, never a key press or a row
 	// index. Require a picture position before accepting a digit-led name.
 	if (
@@ -163,15 +238,9 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		}),
 	)
 	if (!placed) return intent
-	if (
-		intent?.kind !== 'task' ||
-		!('at' in message) ||
-		typeof message.at !== 'string' ||
-		!/^\d{1,3},\d{1,3}$/u.test(message.at)
-	)
-		return
-	const [x, y] = message.at.split(',').map(Number)
-	return { ...intent, at: { x, y } }
+	const at = 'at' in message && picturePoint(message.at)
+	if (intent?.kind !== 'task' || !at) return
+	return { ...intent, at }
 }
 
 // A quoted address being entered in a field is data. Keep the URL check for

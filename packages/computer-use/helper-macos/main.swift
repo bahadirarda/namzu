@@ -2890,7 +2890,7 @@ private struct DraftBoundary: Equatable {
     }
 }
 
-private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint) throws -> DraftSurface {
+private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint, clearing: Bool = false) throws -> DraftSurface {
     let desktop = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(desktop, 0.2)
     var hit: AXUIElement?
@@ -2910,12 +2910,18 @@ private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint) throws -
     var ax = AXRead()
     for _ in 0..<64 {
         let attrs = ax.attributes(current, ["AXRole", "AXSubrole", "AXTitle", "AXDescription",
-                                            "AXPlaceholderValue", "AXEnabled", "AXHidden", "AXProtectedContent", "AXParent"])
+                                            "AXPlaceholderValue", "AXEnabled", "AXHidden", "AXProtectedContent", "AXParent",
+                                            "AXIdentifier", "AXRoleDescription", "AXModal"])
         guard cfString(attrs[0]) != nil, cfBool(attrs[5]) != false, cfBool(attrs[6]) != true,
               cfBool(attrs[7]) != true, attrs.prefix(5).compactMap(cfString).allSatisfy({
                   $0.range(of: "AXSecureTextField|password|passcode|passwort|parola|şifre|sifre",
                            options: [.regularExpression, .caseInsensitive]) == nil
               }) else { throw boundaryRefusal }
+        if clearing {
+            guard cfBool(attrs[11]) != true,
+                  [0, 1, 2, 3, 9, 10].compactMap({ cfString(attrs[$0]) }).allSatisfy(clearableDraftLabel)
+            else { throw clearDraftRefusal }
+        }
         if CFEqual(current, window) {
             return DraftSurface(entry: entry, launched: launch, element: node, point: point, scale: mainScale())
         }
@@ -2925,7 +2931,7 @@ private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint) throws -
     throw boundaryRefusal
 }
 
-private func draftBoundaryReply(_ req: Json) throws -> Json {
+private func draftPointRequest(_ req: Json) throws -> (app: String, x: Double, y: Double) {
     guard Set(req.keys).isSubset(of: ["cmd", "id", "version", "app", "x", "y"]),
           draftNumber(req["version"]) == 1, let x = draftNumber(req["x"]), let y = draftNumber(req["y"]),
           let app = req["app"] as? String,
@@ -2933,28 +2939,54 @@ private func draftBoundaryReply(_ req: Json) throws -> Json {
           app.range(of: #"\A\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}\z"#, options: .regularExpression) != nil else {
         throw HelperError(code: "bad_request", message: "An app name and screen point are required.")
     }
-    try requireAccessibility()
-    let revision = physicalInputRevision(), scale = mainScale()
-    let point = CGPoint(x: x / scale, y: y / scale)
+    return (app, x, y)
+}
+
+private func draftWindow(_ app: String, at point: CGPoint) throws -> WindowEntry {
     guard CGPreflightScreenCaptureAccess(), inputClearForPress(), onMain({ !IsSecureEventInputEnabled() }),
           let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }),
           entry.id > 0, entry.pid > 0, entry.pid != getpid(),
           entry.owner.caseInsensitiveCompare(app) == .orderedSame else { throw boundaryRefusal }
-    let terminal = onMain { NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier == "com.apple.Terminal" }
-    guard let surface = try? terminal ? draftSurface(point) : draftFieldSurface(entry, at: point)
-    else { throw boundaryRefusal }
-    let node = surface.element
-    guard surface.entry.id == entry.id, surface.entry.pid == entry.pid, surface.scale == scale,
-          let role = cfString(attr(node, "AXRole")),
-          let origin = axPoint(attr(node, "AXPosition")), let size = axSize(attr(node, "AXSize")),
-          size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
-          CGRect(origin: origin, size: size).contains(point),
-          let caret = try? draftCaret(node) else { throw boundaryRefusal }
-    if let raw = attr(node, "AXSelectedTextRanges") {
-        guard let ranges = raw as? [AnyObject], ranges.count == 1, let single = draftRange(ranges[0]),
-              single.length == 0, single.location == caret else { throw boundaryRefusal }
+    return entry
+}
+
+private struct DraftField: Equatable {
+    let role: String
+    let identifier: String
+    let bounds: CGRect
+    let caret: Int
+}
+
+private extension DraftField {
+    init(_ surface: DraftSurface) throws {
+        let node = surface.element
+        guard let role = cfString(attr(node, "AXRole")),
+              let origin = axPoint(attr(node, "AXPosition")), let size = axSize(attr(node, "AXSize")),
+              size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite,
+              CGRect(origin: origin, size: size).contains(surface.point),
+              let caret = try? draftCaret(node) else { throw boundaryRefusal }
+        if let raw = attr(node, "AXSelectedTextRanges") {
+            guard let ranges = raw as? [AnyObject], ranges.count == 1, let single = draftRange(ranges[0]),
+                  single.length == 0, single.location == caret else { throw boundaryRefusal }
+        }
+        self.role = role
+        self.identifier = cfString(attr(node, "AXIdentifier")) ?? ""
+        self.bounds = CGRect(origin: origin, size: size)
+        self.caret = caret
     }
-    let identifier = cfString(attr(node, "AXIdentifier")) ?? ""
+}
+
+private func draftBoundaryReply(_ req: Json) throws -> Json {
+    let (app, x, y) = try draftPointRequest(req)
+    try requireAccessibility()
+    let revision = physicalInputRevision(), scale = mainScale()
+    let point = CGPoint(x: x / scale, y: y / scale)
+    let entry = try draftWindow(app, at: point)
+    let terminal = onMain { NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier == "com.apple.Terminal" }
+    guard let surface = try? terminal ? draftSurface(point) : draftFieldSurface(entry, at: point),
+          surface.entry.id == entry.id, surface.entry.pid == entry.pid, surface.scale == scale
+    else { throw boundaryRefusal }
+    let node = surface.element, field = try DraftField(surface), caret = field.caret
     let boundary: DraftBoundary, digest: SHA256.Digest, start: Int
     if terminal {
         guard let context = try? draftContext(surface), context.caret == caret,
@@ -2974,8 +3006,168 @@ private func draftBoundaryReply(_ req: Json) throws -> Json {
           let focused = attr(appElement(entry.pid), "AXFocusedUIElement"), CFEqual(focused, node),
           (try? draftCaret(node)) == caret, inputClearForPress(), onMain({ !IsSecureEventInputEnabled() }),
           physicalInputRevision() == revision else { throw boundaryRefusal }
-    return try boundary.reply(surface: surface, role: role, identifier: identifier,
-                              bounds: CGRect(origin: origin, size: size), caret: caret, text: digest, visibleStart: start)
+    return try boundary.reply(surface: surface, role: field.role, identifier: field.identifier,
+                              bounds: field.bounds, caret: caret, text: digest, visibleStart: start)
+}
+
+// MARK: - Clear a reviewed, single-line draft in one ordinary focused field
+
+private let clearDraftRefusal = HelperError(code: "clear_draft_unverified",
+    message: "The reviewed draft and its focused field could not be verified.")
+
+// Exclude terminal emulators and integrated terminal controls even if a custom
+// AX provider advertises an editable text value. Never clear a search or URL bar.
+private func clearableDraftLabel(_ label: String) -> Bool {
+    label.range(of: #"terminal|xterm|iterm|ghostty|wezterm|alacritty|termius|AXSearchField|AXURLField|AXDialog|AXSheet|\b(?:kitty|warp|tabby|hyper|konsole|shell|console)\b"#,
+                options: [.regularExpression, .caseInsensitive]) == nil
+}
+
+private struct ClearDraftValue: Equatable {
+    let characters: Int
+    let digest: SHA256.Digest
+
+    init?(_ text: String, count: Int, caret: Int, afterWrite: Bool = false) {
+        guard (0...2000).contains(count), count == text.utf16.count,
+              DraftBoundary(text, caret: caret) != nil else { return nil }
+        if text.isEmpty {
+            guard afterWrite else { return nil }
+        } else {
+            var visible = false
+            for scalar in text.unicodeScalars {
+                switch scalar.properties.generalCategory {
+                case .control, .lineSeparator, .paragraphSeparator, .surrogate: return nil
+                default: break
+                }
+                // An attachment, invisible draft or masked value is not plain text.
+                guard scalar != "\u{fffc}", !scalar.properties.isBidiControl else { return nil }
+                if !scalar.properties.isWhitespace && !scalar.properties.isDefaultIgnorableCodePoint &&
+                   !"*•●◦".unicodeScalars.contains(scalar) { visible = true }
+            }
+            guard visible else { return nil }
+        }
+        characters = count
+        digest = SHA256.hash(data: Data(text.utf8))
+    }
+}
+
+private struct ClearDraftContext {
+    let surface: DraftSurface
+    let field: DraftField
+    let value: ClearDraftValue
+
+    func matches(_ other: ClearDraftContext, afterWrite: Bool = false) -> Bool {
+        guard surface.matches(other.surface), surface.entry.owner.utf8.elementsEqual(other.surface.entry.owner.utf8),
+              field.bounds == other.field.bounds, field.role == other.field.role,
+              field.identifier.utf8.elementsEqual(other.field.identifier.utf8) else { return false }
+        if afterWrite { return other.value.characters == 0 && other.field.caret == 0 }
+        return field.caret == other.field.caret && value == other.value
+    }
+}
+
+private func readClearDraft(_ app: String, at point: CGPoint, original: DraftSurface? = nil,
+                            afterWrite: Bool = false) throws -> ClearDraftContext {
+    guard let entry = try? draftWindow(app, at: point), clearableDraftLabel(entry.owner),
+          onMain({
+              guard let active = NSRunningApplication(processIdentifier: entry.pid), active.isActive,
+                    let bundle = active.bundleIdentifier, !bundle.isEmpty else { return false }
+              return clearableDraftLabel(bundle)
+          }),
+          let surface = try? draftFieldSurface(entry, at: point, clearing: true),
+          original?.matches(surface) != false,
+          let field = try? DraftField(surface), ["AXTextArea", "AXTextField"].contains(field.role)
+    else { throw clearDraftRefusal }
+    let node = surface.element
+    // No snapshot prefixes, no placeholder-as-value fallback. Require the AX
+    // character count to independently confirm the complete UTF-16 value.
+    guard cfBool(attr(node, "AXEnabled")) == true, cfBool(attr(node, "AXSelected")) != true,
+          let raw = attr(node, "AXNumberOfCharacters"), CFGetTypeID(raw) == CFNumberGetTypeID(),
+          let count = raw as? Int, (0...2000).contains(count),
+          let text = cfString(attr(node, "AXValue")),
+          let value = ClearDraftValue(text, count: count, caret: field.caret, afterWrite: afterWrite),
+          isVerifiedKeyboardWindow(entry.id, entry.pid),
+          let focused = attr(appElement(entry.pid), "AXFocusedUIElement"), CFEqual(focused, node),
+          (try? draftCaret(node)) == field.caret else { throw clearDraftRefusal }
+    return ClearDraftContext(surface: surface, field: field, value: value)
+}
+
+private struct ClearDraftGrant {
+    let token = UUID().uuidString
+    let expires = ProcessInfo.processInfo.systemUptime + 20
+    let wallExpiry = Date().addingTimeInterval(20)
+    let context: ClearDraftContext
+    let escapes: Int
+
+    func current(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime, now: Date = Date()) -> Bool {
+        uptime < expires && now < wallExpiry
+    }
+
+    var preview: Json {
+        let surface = context.surface
+        return ["token": token, "hwnd": surface.entry.id, "pid": Int(surface.entry.pid),
+                "app": surface.entry.owner, "x": surface.point.x, "y": surface.point.y,
+                "characters": context.value.characters]
+    }
+}
+
+private var pendingClearDraft: ClearDraftGrant?
+
+private func prepareClearDraft(_ req: Json) throws -> Json {
+    guard draftLock.try() else { throw clearDraftRefusal }
+    defer { draftLock.unlock() }
+    pendingClearDraft = nil
+    let (app, x, y) = try draftPointRequest(req)
+    try requireAccessibility()
+    escapeWatcher.start()
+    let revision = physicalInputRevision(), escapes = escapeWatcher.count, scale = mainScale()
+    let context = try readClearDraft(app, at: CGPoint(x: x / scale, y: y / scale))
+    guard context.surface.scale == scale, revision == physicalInputRevision(), escapes == escapeWatcher.count
+    else { throw clearDraftRefusal }
+    let grant = ClearDraftGrant(context: context, escapes: escapes)
+    pendingClearDraft = grant
+    let token = grant.token
+    DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
+        draftLock.lock(); defer { draftLock.unlock() }
+        if pendingClearDraft?.token == token { pendingClearDraft = nil }
+    }
+    return grant.preview
+}
+
+private func consumeClearDraft(_ req: Json) throws -> ClearDraftGrant {
+    let grant = pendingClearDraft
+    pendingClearDraft = nil
+    guard Set(req.keys).isSubset(of: ["cmd", "id", "version", "token"]),
+          draftNumber(req["version"]) == 1, let token = req["token"] as? String, UUID(uuidString: token) != nil
+    else { throw HelperError(code: "bad_request", message: "A reviewed draft token is required.") }
+    guard let grant, grant.token == token, grant.current() else { throw clearDraftRefusal }
+    return grant
+}
+
+private func clearDraft(_ req: Json) throws -> Json {
+    guard draftLock.try() else { throw clearDraftRefusal }
+    defer { draftLock.unlock() }
+    let grant = try consumeClearDraft(req)
+    try requireAccessibility()
+    // The approval click can change HID counters. Any new input after that
+    // point cancels the operation, including Escape during confirmation.
+    let revision = physicalInputRevision(), surface = grant.context.surface
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+    func unchanged() -> Bool {
+        grant.current() && escapeWatcher.count == grant.escapes && inputClearForPress() &&
+        onMain { !IsSecureEventInputEnabled() } && revision == physicalInputRevision()
+    }
+    guard unchanged(),
+          grant.context.matches(try readClearDraft(surface.entry.owner, at: surface.point, original: surface)),
+          unchanged(), ProcessInfo.processInfo.systemUptime < deadline else { throw clearDraftRefusal }
+    // Use ONLY the retained AX object. Generic act can refocus or resolve a
+    // replacement by name. A failed or lost reply must never cause a retry.
+    AXUIElementSetMessagingTimeout(surface.element, 1.0)
+    let result = AXUIElementSetAttributeValue(surface.element, kAXValueAttribute as CFString, "" as CFString)
+    snapshots.invalidate(surface.entry.id)
+    guard result == .success, unchanged(),
+          let after = try? readClearDraft(surface.entry.owner, at: surface.point, original: surface, afterWrite: true),
+          grant.context.matches(after, afterWrite: true), unchanged()
+    else { return ["done": true, "verified": false] }
+    return ["done": true, "verified": true]
 }
 
 // MARK: - Server
@@ -2992,6 +3184,8 @@ func dispatch(_ cmd: String, _ req: Json) throws -> Json {
 
 func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     switch cmd {
+    case "prepare_clear_draft": return try prepareClearDraft(req)
+    case "clear_draft": return try clearDraft(req)
     case "draft_boundary": return try draftBoundaryReply(req)
     case "prepare_terminal_draft": return try prepareTerminalDraft(req)
     case "insert_terminal_draft": return try insertTerminalDraft(req)
@@ -3182,6 +3376,72 @@ func startServer() {
 // MARK: - Main
 
 #if AX_HELPER_TEST
+func testClearDraft() {
+    for label in ["Terminal", "com.apple.Terminal", "iTerm2", "Ghostty", "dev.warp.Warp-Stable",
+                  "org.alacritty", "AXSearchField", "AXURLField", "Integrated Terminal", "AXSheet"] {
+        precondition(!clearableDraftLabel(label))
+    }
+    precondition(clearableDraftLabel("TextEdit") && clearableDraftLabel("Message"))
+    let draft = "Selam 🍊"
+    let count = draft.utf16.count
+    precondition(ClearDraftValue(draft, count: count, caret: count) != nil)
+    precondition(ClearDraftValue(draft, count: count, caret: 0) != nil)
+    precondition(ClearDraftValue(draft, count: count, caret: count - 1) == nil)
+    precondition(ClearDraftValue(draft, count: count, caret: count + 1) == nil)
+    precondition(ClearDraftValue(draft, count: count + 1, caret: count) == nil)
+    precondition(ClearDraftValue(String(repeating: "🍊", count: 1000), count: 2000, caret: 2000) != nil)
+    for text in ["", "  ", "\u{a0}", "\u{200b}", "••••", "***", "x\ny", "x\r", "x\t", "\u{202a}abc",
+                 "x\u{2028}y", "x\u{2029}y", "x\u{fffc}", String(repeating: "x", count: 2001)] {
+        precondition(ClearDraftValue(text, count: text.utf16.count, caret: 0) == nil)
+    }
+    let request: Json = ["version": 1, "x": -13.5, "y": 22.25, "app": "TextEdit"]
+    for patch in [["version": true], ["y": false], ["x": Double.infinity], ["app": ""],
+                  ["app": " TextEdit"], ["text": "x"], ["action": "set_value"]] as [Json] {
+        do {
+            _ = try dispatchNow("prepare_clear_draft", request.merging(patch) { _, next in next })
+            preconditionFailure("invalid clear preparation")
+        } catch let error as HelperError {
+            precondition(error.code == "bad_request")
+        } catch { preconditionFailure("unexpected error") }
+    }
+
+    // Opaque handles stand in for two controls. No AX reads, writes or app activity.
+    let first = AXUIElementCreateApplication(5), second = AXUIElementCreateApplication(6)
+    func context(_ text: String = "éa", caret: Int = 1, field: AXUIElement = first,
+                 x: CGFloat = 0, name: String = "message") -> ClearDraftContext {
+        let rect = CGRect(x: 0, y: 0, width: 600, height: 300)
+        let entry = WindowEntry(id: 11, pid: 5, owner: "TextEdit", title: "Test", bounds: rect, layer: 0, z: 0)
+        let surface = DraftSurface(entry: entry, launched: 1, element: field, point: CGPoint(x: 30, y: 40), scale: 2)
+        let input = DraftField(role: "AXTextArea", identifier: name, bounds: rect.offsetBy(dx: x, dy: 0), caret: caret)
+        let value = ClearDraftValue(text, count: text.utf16.count, caret: caret, afterWrite: text.isEmpty)!
+        return ClearDraftContext(surface: surface, field: input, value: value)
+    }
+    let original = context()
+    precondition(original.matches(context()))
+    for changed in [context(caret: 0), context("éb"), context("e\u{301}a", caret: 2), context(field: second),
+                    context(x: 1), context(name: "other")] {
+        precondition(!original.matches(changed))
+    }
+    precondition(!original.matches(context(), afterWrite: true))
+    precondition(!original.matches(context("", caret: 0, field: second), afterWrite: true))
+    precondition(original.matches(context("", caret: 0), afterWrite: true))
+
+    let grant = ClearDraftGrant(context: original, escapes: 0)
+    precondition(!grant.current(uptime: grant.expires) && !grant.current(now: grant.wallExpiry))
+    precondition(Set(grant.preview.keys) == ["token", "app", "hwnd", "pid", "x", "y", "characters"])
+    precondition(grant.preview["characters"] as? Int == 2)
+    let confirm: Json = ["version": 1, "token": grant.token]
+    for patch in [["token": UUID().uuidString], ["token": ""], ["version": 2], ["version": true],
+                  ["text": ""], ["key": "enter"], ["app": "TextEdit"]] as [Json] {
+        pendingClearDraft = grant
+        precondition((try? consumeClearDraft(confirm.merging(patch) { _, next in next })) == nil)
+        precondition(pendingClearDraft == nil)
+    }
+    pendingClearDraft = grant
+    precondition((try? consumeClearDraft(confirm))?.token == grant.token)
+    precondition((try? consumeClearDraft(confirm)) == nil)
+}
+
 func testDraftBoundary() {
     for (expected, samples) in [
         "word": ["selam merhaba", "ışık", "e\u{301}", "α", "я", "אב", "مَرْحَبًا", "दुनिया", "বাংলা", "9", "٣"],
@@ -3423,6 +3683,7 @@ func testAXSnapshotPlanning() {
     }
     print("AX snapshot planning tests passed")
 }
+testClearDraft()
 testDraftBoundary()
 testTerminalDraft()
 testActionReadWaits()
