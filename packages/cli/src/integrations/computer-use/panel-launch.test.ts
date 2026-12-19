@@ -6,6 +6,7 @@ import {
 	panelLaunch,
 	panelLaunchClarificationProvider,
 	panelSearchTarget,
+	unresolvedCanonicalLaunch,
 	unresolvedPanelLaunch,
 } from './panel-launch.js'
 
@@ -215,6 +216,30 @@ describe('panel search shorthand', () => {
 })
 
 describe('panel app launch', () => {
+	it('limits the fallback to the exact macOS launch command even for an ambiguous name', () => {
+		for (const name of ['Teams', 'Müzik-2', 'A and B', 'One Two Three Four', 'A'.repeat(64)]) {
+			expect(unresolvedCanonicalLaunch(`Launch ${name}.`, () => true)).toContain('Which app')
+			expect(unresolvedCanonicalLaunch(`Launch ${name}.`, () => false)).toContain('disabled')
+		}
+		const allowed = vi.fn(() => true)
+		for (const text of [
+			'Open Teams.',
+			'launch Teams.',
+			'Launch Teams',
+			'Launch Teams?',
+			'Launch Teams.\n',
+			'Launch  Teams.',
+			'Launch Work--Chat.',
+			'Launch -Chat.',
+			'Launch Teams then click "Ada".',
+			'Launch One Two Three Four Five.',
+			`Launch ${'A'.repeat(65)}.`,
+		])
+			expect(unresolvedCanonicalLaunch(text, allowed)).toBeUndefined()
+		Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' })
+		expect(unresolvedCanonicalLaunch('Launch Teams.', allowed)).toBeUndefined()
+		expect(allowed).not.toHaveBeenCalled()
+	})
 	it('does not turn an unresolved application launch into a window scan', () => {
 		expect(unresolvedPanelLaunch('Temsi aç', true)).toContain('Hangi uygulamayı')
 		expect(unresolvedPanelLaunch('Teams’i aç', false)).toContain('ayarı kapalı')

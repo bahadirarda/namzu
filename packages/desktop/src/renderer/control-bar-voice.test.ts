@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
+	MicrophoneTurn,
 	ScreenClickResult,
 	ScreenInput,
 	ScreenInspection,
@@ -1072,7 +1073,7 @@ describe('automatic display sharing', () => {
 	async function withFeedback(fullAccess = false) {
 		vi.useFakeTimers()
 		const peer = screenBridge()
-		const readTurn = vi.fn(() => 7)
+		const readTurn = vi.fn<() => MicrophoneTurn>(() => 7)
 		const attach = vi.fn(() => readTurn)
 		const meter = vi.spyOn(turns, 'prepareMicrophoneObserver').mockReturnValue(attach)
 		const panel = setup(true)
@@ -1102,6 +1103,105 @@ describe('automatic display sharing', () => {
 		updates: [{ ...update, command_id: 'preview' }],
 		microphoneTurn: 99,
 	}))
+
+	it.each([true, false])(
+		'forwards live evidence only for visible, ready direct text commands (Full Access %s)',
+		async (fullAccess) => {
+			vi.useFakeTimers()
+			const page = { hidden: false }
+			vi.stubGlobal('document', page)
+			const { receive } = screenBridge()
+			const { api, callbacks, voice } = setup(true)
+			callbacks.fullAccess = fullAccess
+			const live = { speaking: 4, live: true } as const
+			const bare = { speaking: 4 }
+			vi.mocked(turns.prepareMicrophoneObserver).mockReturnValue(() => () => live)
+			await voice.toggle(true, 'auto', true)
+			const session = { type: 'session.created', session: { id: 'peer' } }
+			receive(session)
+			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(fullAccess ? [session, bare] : [session])
+			buffer(true)
+			for (const packet of draftPackets) receive(packet)
+			expect(api.screenVoiceEvent.mock.calls.slice(1)).toEqual(
+				draftPackets.map((packet) => [packet, fullAccess ? live : bare]),
+			)
+			const label = { type: 'computer.label.updated', microphoneTurn: live }
+			receive(label)
+			page.hidden = true
+			receive(draftPackets[0])
+			expect(api.screenVoiceEvent.mock.calls.slice(-2)).toEqual(
+				[label, draftPackets[0]].map((packet) => (fullAccess ? [packet, bare] : [packet])),
+			)
+			voice.cancel()
+		},
+	)
+
+	it('strips the live hint after an unanswered request without dropping review mode', async () => {
+		const { api, voice, receive, speak, readTurn } = await withFeedback(true)
+		speak()
+		await vi.advanceTimersByTimeAsync(6500)
+		readTurn.mockReturnValue({ speaking: 8, live: true })
+		receive(draftPackets[0])
+		expect(api.screenVoiceEvent).toHaveBeenCalledExactlyOnceWith(
+			draftPackets[0],
+			{ speaking: 8 },
+			undefined,
+			true,
+		)
+		voice.cancel()
+	})
+
+	it('retires the live serial across a picture gap until fresh speech arrives', async () => {
+		vi.useFakeTimers()
+		let frames = 2
+		const { receive } = screenBridge(() => frames)
+		const { api, callbacks, voice } = setup(true)
+		callbacks.fullAccess = true
+		let speaking = 3
+		vi.mocked(turns.prepareMicrophoneObserver).mockReturnValue(
+			() => (purpose) => (purpose === 'command' ? { speaking, live: true } : speaking),
+		)
+		await voice.toggle(true, 'auto', true)
+		buffer(true)
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		await vi.advanceTimersByTimeAsync(2500)
+		speaking++
+		receive(draftPackets[0])
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(draftPackets[0])
+		frames++
+		await vi.advanceTimersByTimeAsync(600)
+		receive(draftPackets[1])
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(draftPackets[1])
+		speaking++
+		const fresh = { ...draftPackets[0], batch_seq: 3 }
+		receive(fresh)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(fresh, { speaking, live: true })
+		voice.cancel()
+	})
+
+	it('cannot carry live speech from a typed question into a direct command', async () => {
+		vi.stubGlobal('document', { hidden: false })
+		const { api, channel, voice, receive, readTurn } = await withFeedback(true)
+		receive({ type: 'session.created', session: { id: 'peer' } })
+		const sent = deferred<void>()
+		channel.send.mockImplementationOnce(() => sent.resolve())
+		const pending = voice.ask('Visible?')
+		await sent.promise
+		readTurn.mockReturnValue({ speaking: 8, live: true })
+		receive(textReply)
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(textReply, { speaking: 8 })
+		api.onScreenVoiceAnswer.mock.calls[0][0]({ eventId: 'typed', answered: true })
+		expect(await pending).toBe(true)
+		receive(draftPackets[0])
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(draftPackets[0], { speaking: 8 })
+		readTurn.mockReturnValue({ speaking: 9, live: true })
+		receive(draftPackets[1])
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(draftPackets[1], {
+			speaking: 9,
+			live: true,
+		})
+		voice.cancel()
+	})
 
 	it('binds a reviewed draft to local speech on begin, delta and ready only after listening', async () => {
 		vi.useFakeTimers()

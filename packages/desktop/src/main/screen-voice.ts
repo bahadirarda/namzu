@@ -92,7 +92,25 @@ export function joinDictation(text: string, context: DraftBoundary): string | un
 	return next.length <= 240 ? next : undefined
 }
 
+// The live peer's canonical single-app request is the only task that may
+// start during continued speech. CLI still resolves and verifies the Dock
+// target. Do not accept arbitrary prose, shortcuts or a compound launch.
+function singleAppLaunch(task: string) {
+	if (task.length > 72) return false
+	const name = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)\.$/u.exec(task)?.[1]
+	return (
+		!!name &&
+		name.length <= 64 &&
+		name.split(' ').length <= 4 &&
+		!/(?:^|[ -])(?:and|or|then|not|never|without|instead|with|in|on|from|after|before|click|press|type|send|ve|veya|sonra|sakın|açma|açmadan)(?:$|[ -])/iu.test(
+			name,
+		)
+	)
+}
+
 interface Output {
+	allowLiveLaunch?: boolean
+	liveLaunch?(): void
 	prepareClear?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<ClearPermit>
 	boundary?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<DraftBoundary>
 	prepareDraft?(
@@ -152,6 +170,8 @@ export class ScreenVoice {
 	private startedTurn = 0
 	private speaking = 0
 	private beganSpeaking = 0
+	private liveSpeech = 0
+	private launchTurn = 0
 	private blockedAt?: number
 	private pendingEdit?: { turn: number; key: string; until: number }
 	private last?: { at: number; text: string; turn: number }
@@ -219,6 +239,17 @@ export class ScreenVoice {
 					this.host.refresh()
 				}
 				this.beganSpeaking = this.speaking
+				this.launchTurn =
+					this.host.allowLiveLaunch &&
+					this.automaticActions &&
+					!this.proposal &&
+					!this.draft &&
+					!this.question &&
+					!this.pendingEdit &&
+					!this.host.working?.() &&
+					this.host.available()
+						? this.liveSpeech
+						: 0
 				this.selectionDeadline = performance.now() + selectionLifetimeMs
 				// An old partial command cannot attach itself to the next utterance.
 				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
@@ -357,6 +388,7 @@ export class ScreenVoice {
 		if (this.closed || !this.events || id !== this.sessionId) return false
 		this.pendingEdit = undefined
 		this.beganSpeaking = 0
+		this.launchTurn = 0
 		this.events.pictureGap()
 		this.retirePoints()
 		return true
@@ -379,6 +411,16 @@ export class ScreenVoice {
 			typeof speaking === 'number' && Number.isSafeInteger(speaking) && speaking > this.lastTurn
 				? speaking
 				: 0
+		// Only the local microphone observer can vouch for a fresh strong
+		// reading. A stale meter also reports 'speaking', without this bit.
+		this.liveSpeech =
+			this.speaking &&
+			microphoneTurn &&
+			typeof microphoneTurn === 'object' &&
+			'live' in microphoneTurn &&
+			microphoneTurn.live === true
+				? this.speaking
+				: 0
 		this.currentTurn =
 			typeof microphoneTurn === 'number' &&
 			Number.isSafeInteger(microphoneTurn) &&
@@ -398,6 +440,7 @@ export class ScreenVoice {
 		return this.events?.receive(raw, picture, missingTurn)
 	}
 	private consumeTurn() {
+		this.launchTurn = 0
 		this.pendingEdit = undefined
 		this.beganSpeaking = 0
 		if (this.currentTurn <= this.lastTurn) return false
@@ -412,6 +455,8 @@ export class ScreenVoice {
 		if (this.question) return this.finishQuestion(value)
 		// A late completion retires only the utterance it began on. It cannot
 		// authorize a task with, or consume, the next microphone turn.
+		const launchTurn = this.launchTurn
+		this.launchTurn = 0
 		const priorTurn = this.lastTurn
 		const fresh = this.startedTurn === this.currentTurn && this.startedTurn > priorTurn
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
@@ -569,6 +614,28 @@ export class ScreenVoice {
 			return
 		}
 		if (!this.host.available()) return
+		// Admit only a complete command from one local turn, never an
+		// intermediate update or a delayed action awaiting speaker silence.
+		if (
+			launchTurn > priorTurn &&
+			launchTurn === (this.liveSpeech || this.currentTurn) &&
+			this.automaticActions &&
+			!pendingEdit &&
+			!clickId &&
+			performance.now() < this.selectionDeadline &&
+			value.kind === 'task' &&
+			!value.at &&
+			!value.following &&
+			!point &&
+			singleAppLaunch(value.task)
+		) {
+			// Spend the serial before handoff, even if the host declines.
+			this.lastTurn = launchTurn
+			this.blockedAt = undefined
+			this.reset()
+			this.host.liveLaunch?.()
+			return this.offerTask(value, undefined, true, priorTurn)
+		}
 		const previous =
 			value.kind === 'reply' &&
 			this.last &&

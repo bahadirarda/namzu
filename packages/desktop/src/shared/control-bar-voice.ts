@@ -1,6 +1,10 @@
 /** A complete first response can take over four seconds after speech ends. */
 export const VOICE_RESPONSE_WINDOW_MS = 6000
 
+/** A number marks settled speech. A live reading is local evidence of ongoing
+ * strong input, never a settled turn or permission from the peer. */
+export type MicrophoneTurn = number | { speaking: number; live?: true }
+
 /** A detail request checked by the host, bound to the originating media peer. */
 export interface ScreenInspection {
 	readonly sessionId: string
@@ -85,8 +89,7 @@ export interface ControlBarVoiceApi {
 	/** Optional locally measured picture dimensions, separate from the remote event. */
 	screenVoiceEvent?(
 		data: unknown,
-		/** Only a settled numeric turn can authorize a command. */
-		microphoneTurn?: number | { speaking: number },
+		microphoneTurn?: MicrophoneTurn,
 		size?: { width: number; height: number },
 		/** Restrict this peer to reviewed actions after a missing response. */
 		reviewOnly?: true,

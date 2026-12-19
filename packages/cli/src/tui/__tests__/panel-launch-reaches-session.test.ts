@@ -40,7 +40,7 @@ vi.mock('../../integrations/computer-use/panel-launch.js', async (actual) => {
 			_pressIcon: unknown,
 			clarify: (message: string) => void,
 		) => {
-			if (text === 'Timsi aç') clarify('Microsoft Teams mi?')
+			if (text === 'Timsi aç' || text === 'Launch Timsi.') clarify('Microsoft Teams mi?')
 			if (text !== 'Teams’i aç' && text !== 'Launch Teams.') return undefined
 			return {
 				appName: 'Microsoft Teams',
@@ -82,7 +82,8 @@ vi.mock('../../integrations/computer-use/panel-launch.js', async (actual) => {
 	}
 })
 
-it('starts the host for a reviewed panel press without a model call, then restores the regular tool', async () => {
+async function panelSession(enabled = () => true) {
+	vi.clearAllMocks()
 	const cwd = mkdtempSync(join(tmpdir(), 'namzu-panel-launch-session-'))
 	const provider = new MockLLMProvider({ turns: [{ text: 'Teams’i açtım.' }, { text: 'Ready.' }] })
 	const ended: Extract<SessionEvent, { type: 'turn_completed' }>[] = []
@@ -117,6 +118,7 @@ it('starts the host for a reviewed panel press without a model call, then restor
 				if (event.type === 'turn_completed') ended.push(event)
 			},
 			enableComputerUse: true,
+			computerUseSwitch: enabled,
 			deferEffortCatalogue: true,
 			sandbox: { enabled: false },
 			memory: { recall: false },
@@ -133,6 +135,50 @@ it('starts the host for a reviewed panel press without a model call, then restor
 			events.push(event)
 		return events
 	}
+	const close = async () => {
+		await session.close()
+		vi.restoreAllMocks()
+		removeTempDir(cwd)
+	}
+	return { session, provider, ended, review, send, close }
+}
+
+it('keeps canonical launches local when lookup is skipped or cannot pick one app', async () => {
+	let enabled = false
+	const { provider, ended, review, send, close } = await panelSession(() => enabled)
+	const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+	const tools = ['computer_use', 'computer_task']
+	try {
+		Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
+		await send('Launch Teams.', tools)
+		expect(ended.at(-1)?.result).toContain('disabled')
+		expect(fixture.initialize).not.toHaveBeenCalled()
+		enabled = true
+		await send('Launch Timsi.', tools)
+		expect(ended.at(-1)?.result).toBe('Microsoft Teams mi?')
+		await send('Launch A and B.', tools)
+		expect(ended.at(-1)?.result).toContain('Which app')
+		expect(ended.at(-1)?.panelReport).toBeUndefined()
+		expect(provider.requests).toHaveLength(0)
+		expect(review).not.toHaveBeenCalled()
+		expect(fixture.execute).not.toHaveBeenCalled()
+		expect(fixture.launch).not.toHaveBeenCalled()
+		await send('Launch Teams.', tools)
+		expect(ended.at(-1)?.panelAppFrontmost).toBe(true)
+		enabled = false
+		await send('Launch Teams.', tools)
+		expect(ended.at(-1)?.result).toContain('disabled')
+		expect(provider.requests).toHaveLength(0)
+		expect(review).toHaveBeenCalledOnce()
+		expect(fixture.launch).toHaveBeenCalledOnce()
+	} finally {
+		if (platform) Object.defineProperty(process, 'platform', platform)
+		await close()
+	}
+})
+
+it('starts the host for a reviewed panel press without a model call, then restores the regular tool', async () => {
+	const { session, provider, ended, review, send, close } = await panelSession()
 	try {
 		await send('Timsi aç', ['computer_use', 'computer_task'])
 		expect(ended.at(-1)?.result).toBe('Microsoft Teams mi?')
@@ -202,8 +248,6 @@ it('starts the host for a reviewed panel press without a model call, then restor
 		expect(fixture.launch).toHaveBeenCalledTimes(2)
 		expect(provider.requests).toHaveLength(2)
 	} finally {
-		await session.close()
-		vi.restoreAllMocks()
-		removeTempDir(cwd)
+		await close()
 	}
 })

@@ -94,6 +94,7 @@ it('records voice checks as informational events with only allowlisted operation
 		'voiceHealth.commandReadySettled',
 		'voiceHealth.commandBothMissing',
 		'voiceSessionClosed',
+		'voiceLaunchDuringSpeech',
 		'voiceBlockedTask',
 		'voiceBlockedSelection',
 		'voiceBlockedDraft',

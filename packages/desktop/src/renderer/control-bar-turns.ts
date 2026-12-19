@@ -1,10 +1,11 @@
-import { VOICE_RESPONSE_WINDOW_MS } from '../shared/control-bar-voice.js'
+import { type MicrophoneTurn, VOICE_RESPONSE_WINDOW_MS } from '../shared/control-bar-voice.js'
 const QUIET_MS = 500
 const WAIT_FOR_REPLY_MS = 6_000
 const CHECK_TRANSPORT_MS = 1_000
 const NOTICE_MS = 3_500
 const INPUT_LEVEL = 0.004
 const CLEAR_LEVEL = 0.008
+const STRONG_INPUT_WINDOW_MS = 1500
 
 type TurnHealth =
 	| 'meterStale'
@@ -162,6 +163,8 @@ export class MicrophoneTurns {
 	private quietLimit = INPUT_LEVEL
 	private floorSamples: number[] = []
 	private strongFrames = 0
+	// Only the audio-clock times of the latest three strong blocks are needed.
+	private readonly strongTimes: number[] = []
 	// Count a resumption only after a command has seen this turn as settled.
 	private resumedFrames?: number
 
@@ -219,6 +222,7 @@ export class MicrophoneTurns {
 		this.floorSamples.length = 0
 		this.quietLimit = INPUT_LEVEL
 		this.strongFrames = 0
+		this.strongTimes.length = 0
 		this.resumedFrames = undefined
 	}
 
@@ -226,21 +230,27 @@ export class MicrophoneTurns {
 		if (!Number.isFinite(now) || now <= this.since || now <= this.sampled) return
 		if (!Number.isFinite(rms) || rms < 0) return
 		this.observeFloor(rms, now)
-		if (now - this.sampled > 100) this.quietFrames = 0
+		if (now - this.sampled > 100) {
+			this.quietFrames = 0
+			this.strongTimes.length = 0
+		}
 		this.sampled = now
 		if (rms < this.quietLimit) {
 			this.quietFrames++
+			if (this.quietFrames === 3) this.strongTimes.length = 0
 			return false
 		}
 		if (now - this.last > 350) {
 			this.frames = 0
 			this.strongFrames = 0
+			this.strongTimes.length = 0
 			this.resumedFrames = undefined
 		} else if (this.resumedFrames !== undefined) {
 			// A brief pause can split a streamed command. Require consecutive
 			// clear samples to distinguish continued speech from a noisy tail.
 			if (this.quietFrames || now - this.last > 100) this.resumedFrames = 0
 			this.resumedFrames = rms >= CLEAR_LEVEL ? this.resumedFrames + 1 : 0
+			if (this.resumedFrames <= 1) this.strongTimes.length = 0
 		}
 		this.quietFrames = 0
 		// Once calibrated, use a higher threshold to start than to settle.
@@ -248,10 +258,15 @@ export class MicrophoneTurns {
 		if (this.quietLimit > INPUT_LEVEL && this.frames < 3 && rms < CLEAR_LEVEL) {
 			this.frames = 0
 			this.strongFrames = 0
+			this.strongTimes.length = 0
 			return false
 		}
 		this.last = now
-		if (rms >= CLEAR_LEVEL * 2) this.strongFrames++
+		if (rms >= CLEAR_LEVEL * 2) {
+			this.strongFrames++
+			this.strongTimes.push(now)
+			if (this.strongTimes.length > 3) this.strongTimes.shift()
+		}
 		if (++this.frames === 3 || this.resumedFrames === 3) {
 			this.serial++
 			this.resumedFrames = undefined
@@ -282,6 +297,24 @@ export class MicrophoneTurns {
 			this.health?.('quietReady')
 		}
 		return this.serial
+	}
+
+	/** Only the existing quiet check can return a settled numeric turn.
+	 * A fresh run of strong input can also identify speech still in progress. */
+	commandTurn(now: number): MicrophoneTurn | undefined {
+		const settled = this.recent(now, 'command')
+		if (settled) return settled
+		const speaking = this.recent(now)
+		if (!speaking) return
+		if (
+			this.strongTimes.length === 3 &&
+			now - this.strongTimes[0] <= STRONG_INPUT_WINDOW_MS &&
+			this.quietFrames < 3 &&
+			now >= this.sampled &&
+			now - this.sampled <= 100
+		)
+			return { speaking, live: true }
+		return { speaking }
 	}
 }
 
@@ -382,10 +415,7 @@ export function prepareMicrophoneObserver(
 				return (purpose?: 'observe' | 'command') => {
 					if (!live()) return
 					const at = clock.currentTime * 1000
-					const turn = turns.recent(at, purpose)
-					if (turn || purpose !== 'command') return turn
-					const unsettled = turns.recent(at)
-					if (unsettled) return { speaking: unsettled }
+					return purpose === 'command' ? turns.commandTurn(at) : turns.recent(at)
 				}
 			} catch {
 				dispose()

@@ -454,7 +454,7 @@ it('settles speech over a learned background without reopening feedback on the r
 		port.onmessage?.({ data: [level, context.currentTime] })
 	}
 	for (const rms of [0.022, 0.032, 0.019, 0.035]) sample(rms)
-	expect(recent?.('command')).toEqual({ speaking: 1 })
+	expect(recent?.('command')).toEqual({ speaking: 1, live: true })
 	for (let i = 0; i < 32; i++) sample(i % 6 === 5 ? 0.0028 : 0.005)
 	expect(recent?.('command')).toBe(1)
 	for (let i = 0; i < 16; i++) sample(0.0039)
@@ -463,8 +463,89 @@ it('settles speech over a learned background without reopening feedback on the r
 	expect(recent?.('command')).toBe(1)
 	for (const rms of [0.024, 0.023, 0.022, 0.025]) sample(rms)
 	expect(show).toHaveBeenLastCalledWith('audio')
+	expect(recent?.('command')).toEqual({ speaking: 2, live: true })
+	lifetime.abort()
+})
+
+it('marks only fresh strong input as live, including the first two quiet blocks', async () => {
+	const { context, lifetime, connect, port, ready } = fakeMeter()
+	await ready
+	const recent = connect()
+	const sample = (level: number) => {
+		context.currentTime += 0.032
+		port.onmessage?.({ data: [level, context.currentTime] })
+	}
+	for (const level of [0.01, 0.01, 0.01, 0.02, 0.02]) sample(level)
+	expect(recent?.('command')).toEqual({ speaking: 1 })
+	sample(0.02)
+	expect(recent?.()).toBe(1)
+	expect(recent?.('command')).toEqual({ speaking: 1, live: true })
+	for (let i = 0; i < 2; i++) {
+		sample(0)
+		expect(recent?.('command')).toEqual({ speaking: 1, live: true })
+	}
+	sample(0)
+	expect(recent?.('command')).toBe(1)
+	// A resumed turn may not inherit strong evidence from the previous serial.
+	for (const level of [0.02, 0.02]) {
+		sample(level)
+		expect(recent?.('command')).toEqual({ speaking: 1 })
+	}
+	sample(0.01)
+	expect(recent?.('command')).toEqual({ speaking: 2 })
+	for (const level of [0.02, 0.02, 0.02]) sample(level)
+	expect(recent?.('command')).toEqual({ speaking: 2, live: true })
+	context.currentTime += 0.101
+	expect(recent?.('command')).toEqual({ speaking: 2 })
+	sample(0.02)
 	expect(recent?.('command')).toEqual({ speaking: 2 })
 	lifetime.abort()
+})
+
+it('requires independent strong evidence after mute, suspension or a new serial', async () => {
+	const { context, mic, lifetime, connect, port, ready } = fakeMeter()
+	await ready
+	const recent = connect()
+	const sample = (level: number) => {
+		context.currentTime += 0.032
+		port.onmessage?.({ data: [level, context.currentTime] })
+	}
+	for (const level of [0.03, 0.04, 0.02]) sample(level)
+	expect(recent?.('command')).toEqual({ speaking: 1, live: true })
+	mic.muted = true
+	mic.dispatchEvent(new Event('mute'))
+	expect(recent?.('command')).toBeUndefined()
+	mic.muted = false
+	mic.dispatchEvent(new Event('unmute'))
+	for (const level of [0.01, 0.02, 0.02]) sample(level)
+	expect(recent?.('command')).toEqual({ speaking: 2 })
+	sample(0.02)
+	expect(recent?.('command')).toEqual({ speaking: 2, live: true })
+	context.dispatchEvent(new Event('statechange'))
+	expect(recent?.('command')).toBeUndefined()
+	for (const level of [0.02, 0.02, 0.02]) sample(level)
+	expect(recent?.('command')).toEqual({ speaking: 3, live: true })
+	context.currentTime += 0.4
+	for (const level of [0.01, 0.01, 0.01]) sample(level)
+	expect(recent?.('command')).toEqual({ speaking: 4 })
+	lifetime.abort()
+})
+
+it('keeps strong evidence through a brief pause and soft tail without letting noise renew it', () => {
+	const turns = new MicrophoneTurns()
+	for (const at of [32, 64, 96]) turns.sample(0.03, at)
+	const live = { speaking: 1, live: true }
+	turns.sample(0, 128)
+	turns.sample(0, 160)
+	expect(turns.commandTurn(170)).toEqual(live)
+	turns.sample(0.009, 192)
+	expect(turns.commandTurn(192)).toEqual(live)
+	for (let at = 224; at <= 1504; at += 32) turns.sample(0.01, at)
+	expect(turns.commandTurn(1504)).toEqual(live)
+	turns.sample(0.01, 1536)
+	expect(turns.commandTurn(1536)).toEqual({ speaking: 1 })
+	turns.sample(0.03, 1568)
+	expect(turns.commandTurn(1568)).toEqual({ speaking: 1 })
 })
 
 it('reports only fresh live buffers without treating silence as speech or forwarding samples', async () => {

@@ -197,6 +197,7 @@ const OPERATIONS = new Set([
 	'screenReply',
 	...SCREEN_VOICE_HEALTH_STAGES.map((stage) => `voiceHealth.${stage}`),
 	'voiceSessionClosed',
+	'voiceLaunchDuringSpeech',
 	'voiceBlockedTask',
 	'voiceBlockedSelection',
 	'voiceBlockedDraft',

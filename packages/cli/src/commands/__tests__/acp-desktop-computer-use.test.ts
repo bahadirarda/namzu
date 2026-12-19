@@ -96,7 +96,11 @@ it.each([
 		expect(connection?.id).toBe('connection')
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
-		expect(prompt).toMatch(/finish the entire instruction and pause briefly.*including a selection/)
+		expect(prompt).toMatch(/launch just one app.*as soon as the target and intent are clear/)
+		expect(prompt).toMatch(/Never act on a fragment.*first part of a longer task/)
+		expect(prompt).toMatch(
+			/For other actions, wait for the speaker to finish the entire instruction and pause briefly.*including a selection/,
+		)
 		expect(prompt).toContain('Stay silent for noise, silence and incomplete speech')
 		expect(prompt).toContain('A pause mid-sentence is not a request')
 		expect(prompt).toContain(

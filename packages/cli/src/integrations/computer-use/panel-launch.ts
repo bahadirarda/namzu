@@ -144,11 +144,25 @@ export function unresolvedPanelLaunch(
 	if (process.platform !== 'darwin') return
 	const request = parse(text)
 	if (!request || request.app.split(' ').length > 4) return
+	return launchClarification(request.tr, activationAllowed)
+}
+
+/** A canonical launch can only press a resolved app icon. Even a name the
+ * natural-language parser rejects must not become a general desktop task. */
+export function unresolvedCanonicalLaunch(
+	text: string,
+	allowsActivation: () => boolean,
+): string | undefined {
+	if (process.platform !== 'darwin' || text.length > 160) return
+	const name = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)\.$/u.exec(text)?.[1]
+	if (!name || name.length > 64 || name.split(' ').length > 4) return
+	return launchClarification(false, allowsActivation())
+}
+
+function launchClarification(tr: boolean, activationAllowed: boolean): string {
 	if (!activationAllowed)
-		return request.tr
-			? 'Uygulamaları öne getirme ayarı kapalı.'
-			: 'Bringing apps to the front is disabled.'
-	return request.tr
+		return tr ? 'Uygulamaları öne getirme ayarı kapalı.' : 'Bringing apps to the front is disabled.'
+	return tr
 		? 'Hangi uygulamayı açayım? Ayırt eden bir sözcük söyleyebilir misin?'
 		: 'Which app should I open? Try a more distinctive word from its name.'
 }

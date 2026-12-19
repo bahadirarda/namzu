@@ -574,6 +574,8 @@ describe('ongoing live work', () => {
 			issue: vi.fn(),
 			turnIssue: vi.fn(),
 			blockedAction: vi.fn(),
+			allowLiveLaunch: true,
+			liveLaunch: vi.fn(),
 			prepareDraft: vi.fn(),
 			prepareClear: vi.fn(),
 			locate: vi.fn((at: { x: number; y: number }, expiresAt: number) => ({
@@ -599,7 +601,7 @@ describe('ongoing live work', () => {
 		voice.attach(session)
 		voice.receive(created)
 		let seq = 0
-		const receive = (turn: number | { speaking: number }, ...updates: unknown[]) =>
+		const receive = (turn: number | { speaking: number; live?: boolean }, ...updates: unknown[]) =>
 			voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn)
 		const begin = (id: string) => ({ op: 'begin', command_id: id, command_type: 'computer.text' })
 		const ready = (id: string, value: unknown) => ({
@@ -607,7 +609,7 @@ describe('ongoing live work', () => {
 			command_id: id,
 			command: { type: 'computer.text', text: JSON.stringify(value) },
 		})
-		const push = (turn: number | { speaking: number }, value: unknown) => {
+		const push = (turn: number | { speaking: number; live?: boolean }, value: unknown) => {
 			const id = String(seq + 1)
 			receive(turn, begin(id), ready(id, value))
 		}
@@ -716,7 +718,11 @@ describe('ongoing live work', () => {
 				...(kind === 'draft' ? { text: 'Private' } : {}),
 			}
 			const stamp = Date.now() + 2_208_988_800_000 - 10
-			const send = (seq: number, turn: number | { speaking: number }, update: object) =>
+			const send = (
+				seq: number,
+				turn: number | { speaking: number; live?: boolean },
+				update: object,
+			) =>
 				voice.receive(
 					{
 						type: 'computer.commands',
@@ -745,6 +751,91 @@ describe('ongoing live work', () => {
 			voice.close()
 		},
 	)
+	it('hands off a single launch at ready during speech and spends the serial only once', () => {
+		const { host, voice, receive, begin, ready, push } = harness()
+		const input = { speaking: 4, live: true }
+		const app = { kind: 'task', text: 'Launch Work Chat.' }
+		receive(input, begin('launch'))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		receive(input, ready('launch', app))
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(app.text)
+		expect(host.liveLaunch).toHaveBeenCalledOnce()
+		push(input, app)
+		push(4, app)
+		expect(host.dispatch).toHaveBeenCalledOnce()
+		push({ speaking: 5, live: true }, { kind: 'task', text: 'Launch Notes.' })
+		expect(host.dispatch).toHaveBeenLastCalledWith('Launch Notes.')
+		expect(host.dispatch).toHaveBeenCalledTimes(2)
+		voice.close()
+	})
+	it('accepts a launch finishing on the same now quiet input, with no fallback on failure', () => {
+		const { host, voice, receive, begin, ready, push } = harness()
+		host.dispatch.mockReturnValue(false)
+		const app = { kind: 'task', text: 'Launch Studio-2.' }
+		receive({ speaking: 1, live: true }, begin('a'))
+		receive(1, ready('a', app))
+		push(1, app)
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(app.text)
+		expect(host.steer).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it.each([
+		'weak start',
+		'stale end',
+		'new speech',
+		'timeout',
+		'gap',
+		'blocked',
+		'unsupported',
+		'busy',
+		'review',
+		'failed target',
+	])('cannot start a live launch after %s', (reason) => {
+		const { host, voice, receive, begin, ready } = harness()
+		const live = { speaking: 1, live: true }
+		const weak = { speaking: 1 }
+		if (reason === 'unsupported') host.allowLiveLaunch = false
+		if (reason === 'busy') host.working.mockReturnValue(true)
+		receive(reason === 'weak start' ? weak : live, begin('a'))
+		host.working.mockReturnValue(false)
+		if (reason === 'gap') voice.pictureGap(session)
+		if (reason === 'blocked') host.available.mockReturnValue(false)
+		if (reason === 'timeout') vi.advanceTimersByTime(5100)
+		if (reason === 'failed target') Object.assign(host, { targetIssue: () => 'Display changed' })
+		const turn =
+			reason === 'new speech' ? { speaking: 2, live: true } : reason === 'stale end' ? weak : live
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 2,
+				updates: [ready('a', { kind: 'task', text: 'Launch Work Chat.' })],
+			},
+			turn,
+			undefined,
+			reason === 'review',
+		)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.liveLaunch).not.toHaveBeenCalled()
+		expect(host.steer).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it.each([
+		'Launch Work Chat then click "Ada".',
+		'Launch Red and Blue.',
+		'Launch Chat or Notes.',
+		'Open Notes.',
+		'Type "Launch Notes." in Chat.',
+		'Launch Notes. Send.',
+		'Launch One Two Three Four Five.',
+		'Launch Notes',
+		'Press Enter.',
+	])('never admits a different kind of task during speech: %s', (text) => {
+		const { host, voice, push } = harness()
+		push({ speaking: 1, live: true }, { kind: 'task', text })
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.liveLaunch).not.toHaveBeenCalled()
+		voice.close()
+	})
 	it('explains repeated speech overlap without retaining or later replaying the blocked actions', () => {
 		const { host, voice, push } = harness()
 		const task = { kind: 'task', text: 'Open Work Chat.' }
@@ -1129,6 +1220,16 @@ describe('ongoing live work', () => {
 		push(2, { kind: 'task', text: 'Open Maps' })
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Maps')
 		expect(host.failed).not.toHaveBeenCalled()
+	})
+	it('drops a cancelled live launch without dispatching it or inheriting its voice evidence', () => {
+		const { voice, host, begin, receive, push } = harness()
+		const turn = { speaking: 1, live: true }
+		receive(turn, begin('a'), { op: 'cancelled', command_id: 'a' })
+		expect(host.interrupt).toHaveBeenCalledOnce()
+		push({ speaking: 1 }, { kind: 'task', text: 'Launch Work Chat.' })
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.liveLaunch).not.toHaveBeenCalled()
+		voice.close()
 	})
 	it('continues after a cancelled partial but refuses reuse of its command id', () => {
 		const { voice, host, begin, receive } = harness()

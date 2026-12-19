@@ -40,6 +40,7 @@ import { PanelHistory } from '../integrations/computer-use/panel-history.js'
 import {
 	panelLaunch,
 	panelLaunchClarificationProvider,
+	unresolvedCanonicalLaunch,
 	unresolvedPanelLaunch,
 } from '../integrations/computer-use/panel-launch.js'
 import { observationTool } from '../integrations/computer-use/panel-observe.js'
@@ -9266,6 +9267,12 @@ export async function createAgentSession(
 						clarification = launch.hostUnavailable
 						launch = undefined
 					}
+					// A disabled or unavailable host can skip the launch lookup entirely.
+					if (panel && !resolvePoint && !conversationOnly && !inspectOnly && !launch)
+						clarification ??= unresolvedCanonicalLaunch(
+							lastPromptText(messages),
+							() => computerToolsOffered(turnOnlyTools) && allowsActivation(),
+						)
 					// An approximate name can only produce a question. This also applies
 					// when a previous turn already started the computer host.
 					if (clarification) {

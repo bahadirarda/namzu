@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
 	type ControlBarVoiceApi,
+	type MicrophoneTurn,
 	type ScreenVoiceHealthStage,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
@@ -50,16 +51,16 @@ interface CaptureRun {
 	listening: boolean
 	/** The mode at capture start. A mode change retires this run's speech metadata. */
 	turnAccess?: boolean
-	retireTurn?: (reason: 'question' | 'gap') => void
+	retireTurn?: (reason: 'question' | 'gap' | 'picture') => void
 	screenReady?: boolean
 	screenStalled?: boolean
 	onBuffer?: (quiet: boolean) => void
 	asking?: boolean
 }
 
-// The host parses the payload and decides what can be offered for review.
-// Only the text stream needs a local utterance to bind a draft preview.
-function reviewTextUpdate(update: unknown) {
+// The host parses the payload. Only the text stream can use live speech
+// evidence or bind a local utterance to a reviewed draft preview.
+function textUpdate(update: unknown) {
 	if (!update || typeof update !== 'object' || !('op' in update)) return false
 	if (update.op === 'begin')
 		return 'command_type' in update && update.command_type === 'computer.text'
@@ -313,7 +314,7 @@ export class ControlBarVoiceController {
 		} finally {
 			// A spoken request during a read-only question cannot become a
 			// reviewed change when the question finishes.
-			if (this.current === run && run.turnAccess === false) run.retireTurn?.('question')
+			if (this.current === run && run.turnAccess !== undefined) run.retireTurn?.('question')
 			run.asking = false
 			signal.removeEventListener('abort', abort)
 			unsubscribe?.()
@@ -447,21 +448,26 @@ export class ControlBarVoiceController {
 				}
 				// Audio dictation and screen events use separate host handlers.
 				let microphoneTurn:
-					| ((purpose?: 'observe' | 'command') => number | { speaking: number } | undefined)
+					| ((purpose?: 'observe' | 'command') => MicrophoneTurn | undefined)
 					| undefined
 				let retiredTurn = 0
+				let retiredLive = 0
 				let gapTurn = 0
 				// A late response can begin *after* another utterance. The local
 				// serial then describes the new audio, even for the old action.
 				// Only a new peer can rule out more responses from that backlog.
 				let reviewOnly = false
-				const retireTurn = (reason: 'question' | 'gap') => {
+				const retireTurn = (reason: 'question' | 'gap' | 'picture') => {
 					const recent = microphoneTurn?.()
-					retiredTurn = Math.max(
-						retiredTurn,
-						typeof recent === 'number' ? recent : (recent?.speaking ?? 0),
-					)
-					if (reason === 'gap') gapTurn = retiredTurn
+					const serial = typeof recent === 'number' ? recent : (recent?.speaking ?? 0)
+					// Short picture losses and typed questions must not carry live
+					// speech evidence into a later command. Keep settled-turn policy.
+					if (reason !== 'gap' && run.turnAccess === true) {
+						retiredLive = Math.max(retiredLive, serial)
+						return
+					}
+					retiredTurn = Math.max(retiredTurn, serial)
+					if (reason !== 'question') gapTurn = retiredTurn
 				}
 				if (screen) {
 					run.retireTurn = retireTurn
@@ -544,7 +550,7 @@ export class ControlBarVoiceController {
 					},
 					pictureGap: (id) => {
 						if (this.current !== run || !run.shareScreen) return
-						if (run.turnAccess === false && !run.screenStalled) retireTurn('gap')
+						if (run.turnAccess !== undefined && !run.screenStalled) retireTurn('picture')
 						this.api.screenPictureGap?.(id)
 					},
 					microphone: (track) => {
@@ -578,22 +584,29 @@ export class ControlBarVoiceController {
 							run.listening && !run.screenStalled && !run.asking && commands
 								? run.peer?.pictureSize?.(commands)
 								: undefined
-						const reviewText =
-							run.turnAccess === false &&
+						const textBatch =
 							run.screenReady &&
 							!run.asking &&
 							this.callbacks.screenShareAvailable === true &&
 							(typeof document === 'undefined' || !document.hidden) &&
 							this.callbacks.continuous === true &&
 							updates?.length &&
-							updates.every(reviewTextUpdate)
+							updates.length <= 64 &&
+							updates.every(textUpdate)
 						// The observer reports synchronously during this same local read.
 						// Never sample again for diagnostics or reuse a previous reading.
 						meterStage = undefined
-						const readTurn = run.listening && (run.turnAccess === true || reviewText)
+						const readTurn =
+							run.listening && (run.turnAccess === true || (run.turnAccess === false && textBatch))
 						const recent = readTurn ? microphoneTurn?.('command') : undefined
 						const serial = typeof recent === 'number' ? recent : recent?.speaking
-						const turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
+						let turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
+						if (
+							typeof turn === 'object' &&
+							turn.live &&
+							(run.turnAccess !== true || !textBatch || reviewOnly || turn.speaking <= retiredLive)
+						)
+							turn = { speaking: turn.speaking }
 						if (readTurn && (!serial || turn) && updates?.length && updates.length <= 64) {
 							const begin = updates.some((update) => update?.op === 'begin')
 							const ready = updates.some((update) => update?.op === 'ready')
