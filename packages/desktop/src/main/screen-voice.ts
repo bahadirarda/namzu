@@ -92,9 +92,8 @@ export function joinDictation(text: string, context: DraftBoundary): string | un
 	return next.length <= 240 ? next : undefined
 }
 
-// The live peer's canonical single-app request is the only task that may
-// start during continued speech. CLI still resolves and verifies the Dock
-// target. Do not accept arbitrary prose, shortcuts or a compound launch.
+// Only the canonical single-app request may start during strong speech.
+// The CLI resolves and verifies the Dock target.
 function singleAppLaunch(task: string) {
 	if (task.length > 72) return false
 	const name = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)\.$/u.exec(task)?.[1]
@@ -109,8 +108,9 @@ function singleAppLaunch(task: string) {
 }
 
 interface Output {
-	allowLiveLaunch?: boolean
+	allowLiveNavigation?: boolean
 	liveLaunch?(): void
+	liveSelection?(): void
 	prepareClear?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<ClearPermit>
 	boundary?(app: string, point: LiveScreenPoint, signal: AbortSignal): Promise<DraftBoundary>
 	prepareDraft?(
@@ -172,7 +172,13 @@ export class ScreenVoice {
 	private beganSpeaking = 0
 	private liveSpeech = 0
 	private launchTurn = 0
-	private blockedAt?: number
+	private localPicture?: LivePictureSize
+	private trailingTurn = 0
+	private selectionStart?: {
+		turn: number
+		picture: LivePictureSize
+		revision: number
+	}
 	private pendingEdit?: { turn: number; key: string; until: number }
 	private last?: { at: number; text: string; turn: number }
 	voiceNote?: ControlBarState['voiceNote']
@@ -218,6 +224,9 @@ export class ScreenVoice {
 				// The rejected selection belongs to the old turn. Do not show a
 				// repeat prompt over, or consume, the speaker's new request.
 				const expired = cause === 'voiceIntentPartial' || cause === 'voiceIntentPointerTimeout'
+				if (expired && this.selectionStart)
+					this.lastTurn = Math.max(this.lastTurn, this.selectionStart.turn)
+				this.selectionStart = undefined
 				if ((expired || this.startedTurn > 0) && this.currentTurn > this.startedTurn) {
 					this.pendingEdit = undefined
 					this.beganSpeaking = 0
@@ -239,8 +248,8 @@ export class ScreenVoice {
 					this.host.refresh()
 				}
 				this.beganSpeaking = this.speaking
-				this.launchTurn =
-					this.host.allowLiveLaunch &&
+				const canStart =
+					this.host.allowLiveNavigation &&
 					this.automaticActions &&
 					!this.proposal &&
 					!this.draft &&
@@ -248,8 +257,16 @@ export class ScreenVoice {
 					!this.pendingEdit &&
 					!this.host.working?.() &&
 					this.host.available()
-						? this.liveSpeech
-						: 0
+				this.launchTurn = canStart ? this.liveSpeech : 0
+				const turn = this.currentTurn || this.liveSpeech || this.trailingTurn
+				this.selectionStart =
+					canStart && this.localPicture && turn > this.lastTurn
+						? {
+								turn,
+								picture: this.localPicture,
+								revision: this.pictureRevision,
+							}
+						: undefined
 				this.selectionDeadline = performance.now() + selectionLifetimeMs
 				// An old partial command cannot attach itself to the next utterance.
 				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
@@ -274,26 +291,24 @@ export class ScreenVoice {
 		this.host.blockedAction?.(kind)
 		this.host.issue?.('screenNoTurn')
 		if (!this.host.available() || this.host.working?.()) return
-		// A speculative command can arrive mid-sentence. Keep only the time
-		// of the first miss, never an action to replay after a pause.
-		if (this.speaking) {
-			const now = performance.now()
-			const elapsed = now - (this.blockedAt ?? Number.NEGATIVE_INFINITY)
-			if (elapsed > 30_000) this.blockedAt = now
-			if (elapsed < 1_000 || elapsed > 30_000) return
-			this.blockedAt = undefined
-		}
+		// An in-progress or already spent utterance is not a new user
+		// request. Keep these drops in diagnostics, never queue them or
+		// cover the answer with a retry prompt while input is still live.
+		if (
+			this.speaking ||
+			cause === 'voiceTurnConsumed' ||
+			(kind === 'voiceBlockedSelection' && !this.currentTurn)
+		)
+			return
 		this.last = undefined
 		this.showRejection(cause)
 		this.host.refresh()
 	}
 	private showRejection(cause: VoiceTurnIssue) {
 		const message: Partial<Record<VoiceTurnIssue, string>> = {
-			voiceTurnSpeaking: 'Still hearing audio. I didn’t act. Pause briefly or type the request.',
-			voiceTurnEarly: 'The command arrived too early. Please repeat, then pause.',
-			voiceTurnChanged: 'Two requests overlapped. Please repeat the last one.',
-			voiceTurnConsumed: 'I can’t reuse that request. Please say it again.',
-			voiceTurnUnbound: 'I couldn’t match a recent request. Please repeat it or type it.',
+			voiceTurnEarly: 'Please repeat the request.',
+			voiceTurnChanged: 'Please repeat the last request.',
+			voiceTurnUnbound: 'Please repeat the request.',
 			voiceIntentJson: 'The response format was unreadable. Nothing ran.',
 			voiceIntentTask: 'I couldn’t safely run that action. Still listening.',
 			voiceIntentDraft: 'I couldn’t verify the draft request. Nothing was changed.',
@@ -348,7 +363,6 @@ export class ScreenVoice {
 		this.drawingRevision++
 		this.consumeTurn()
 		this.startedTurn = 0
-		this.blockedAt = undefined
 		this.last = undefined
 		const eventId = randomUUID()
 		this.question = { id: eventId, accepted: false, deadline: performance.now() + 15000 }
@@ -403,30 +417,31 @@ export class ScreenVoice {
 		}
 		if (this.question && performance.now() >= this.question.deadline) return this.questionTimeout()
 		// Local media metadata is passed separately from the untrusted peer message.
-		const speaking =
+		const reading =
 			microphoneTurn && typeof microphoneTurn === 'object' && 'speaking' in microphoneTurn
-				? microphoneTurn.speaking
+				? microphoneTurn
 				: undefined
+		const speaking = reading?.speaking
 		this.speaking =
 			typeof speaking === 'number' && Number.isSafeInteger(speaking) && speaking > this.lastTurn
 				? speaking
 				: 0
 		// Only the local microphone observer can vouch for a fresh strong
 		// reading. A stale meter also reports 'speaking', without this bit.
-		this.liveSpeech =
-			this.speaking &&
-			microphoneTurn &&
-			typeof microphoneTurn === 'object' &&
-			'live' in microphoneTurn &&
-			microphoneTurn.live === true
-				? this.speaking
-				: 0
+		this.liveSpeech = reading && 'live' in reading && reading.live === true ? this.speaking : 0
+		this.trailingTurn = reading && 'tail' in reading && reading.tail === true ? this.speaking : 0
+		this.localPicture = size
 		this.currentTurn =
 			typeof microphoneTurn === 'number' &&
 			Number.isSafeInteger(microphoneTurn) &&
 			microphoneTurn > 0
 				? microphoneTurn
 				: 0
+		if (
+			this.selectionStart &&
+			this.selectionStart.turn !== (this.currentTurn || this.liveSpeech || this.trailingTurn)
+		)
+			this.selectionStart = undefined
 		if (this.draft && (this.speaking || this.currentTurn > this.lastTurn)) this.clearPresentation()
 		if (this.question) this.consumeTurn()
 		// Review mode attaches speech metadata only to text events for draft
@@ -440,6 +455,7 @@ export class ScreenVoice {
 		return this.events?.receive(raw, picture, missingTurn)
 	}
 	private consumeTurn() {
+		this.selectionStart = undefined
 		this.launchTurn = 0
 		this.pendingEdit = undefined
 		this.beganSpeaking = 0
@@ -455,14 +471,18 @@ export class ScreenVoice {
 		if (this.question) return this.finishQuestion(value)
 		// A late completion retires only the utterance it began on. It cannot
 		// authorize a task with, or consume, the next microphone turn.
+		const selection = this.selectionStart
+		this.selectionStart = undefined
 		const launchTurn = this.launchTurn
 		this.launchTurn = 0
 		const priorTurn = this.lastTurn
 		const fresh = this.startedTurn === this.currentTurn && this.startedTurn > priorTurn
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
 		if (this.closed) return
-		if (fresh || value.kind === 'reply' || value.kind === 'clarify' || value.kind === 'stop')
-			this.blockedAt = undefined
+		// An answered question cannot also authorize a later action on the
+		// same residual audio, even if it arrives on a newer picture.
+		if (selection && (value.kind === 'reply' || value.kind === 'clarify' || value.kind === 'stop'))
+			this.lastTurn = Math.max(this.lastTurn, selection.turn)
 		if (value.kind === 'stop') {
 			if (fresh || !this.host.direct) {
 				this.host.interrupt?.()
@@ -631,10 +651,36 @@ export class ScreenVoice {
 		) {
 			// Spend the serial before handoff, even if the host declines.
 			this.lastTurn = launchTurn
-			this.blockedAt = undefined
 			this.reset()
 			this.host.liveLaunch?.()
 			return this.offerTask(value, undefined, true, priorTurn)
+		}
+		// A single named selection can finish over lower background audio.
+		// Both endpoints need the same local display and microphone turn.
+		// Do not promote that evidence to a general settled turn, or carry it
+		// across an effect, gap, pointer pair, sequence or draft.
+		if (
+			!fresh &&
+			selection &&
+			selection.turn > priorTurn &&
+			selection.turn === (this.currentTurn || this.trailingTurn) &&
+			selection.revision === this.pictureRevision &&
+			selection.picture.width === this.localPicture?.width &&
+			selection.picture.height === this.localPicture.height &&
+			this.automaticActions &&
+			!pendingEdit &&
+			!clickId &&
+			value.kind === 'task' &&
+			value.at &&
+			!value.following &&
+			/^Click "\p{L}/u.test(value.task) &&
+			point &&
+			selectionCurrent(point)
+		) {
+			this.lastTurn = selection.turn
+			this.reset()
+			this.host.liveSelection?.()
+			return this.offerTask(value, point, true, priorTurn)
 		}
 		const previous =
 			value.kind === 'reply' &&
@@ -1020,7 +1066,6 @@ export class ScreenVoice {
 		this.clearPresentation()
 	}
 	private clearPresentation() {
-		this.blockedAt = undefined
 		this.reset()
 		this.last = undefined
 		this.host.refresh()

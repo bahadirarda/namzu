@@ -55,6 +55,7 @@ interface CaptureRun {
 	screenReady?: boolean
 	screenStalled?: boolean
 	onBuffer?: (quiet: boolean) => void
+	resetAudioCheck?: () => void
 	asking?: boolean
 }
 
@@ -366,8 +367,80 @@ export class ControlBarVoiceController {
 			clear()
 			signal.removeEventListener('abort', clear)
 			run.screenReady = true
+			this.observeScreenAudio(run, peer, signal)
 			this.callbacks.onPhase('listening')
 			this.api.screenVoiceHealth?.('listening')
+		}
+	}
+
+	/** A continuous utterance need never reach the quiet-time feedback check.
+	 * Sample only while fresh buffers arrive. A sender report is not a reply. */
+	private observeScreenAudio(run: CaptureRun, peer: PlanVoicePeer, signal: AbortSignal) {
+		if (!this.api.screenVoiceHealth) return
+		const interval = 3_000
+		const maxGap = 250
+		type Activity = {
+			start: number
+			last: number
+			before?: Awaited<ReturnType<PlanVoicePeer['microphoneCounters']>>
+		}
+		let active: Activity | undefined
+		let next = 0
+		let pending = false
+		const live = () =>
+			this.current === run &&
+			run.listening &&
+			run.shareScreen &&
+			!signal.aborted &&
+			!run.asking &&
+			!run.screenStalled
+		const check = async (sample: Activity, started: number) => {
+			try {
+				const after = await peer.microphoneCounters()
+				const now = performance.now()
+				if (!live() || active !== sample || now - sample.last > maxGap || now - started > 500)
+					return
+				const { before } = sample
+				sample.before = after
+				if (
+					!before ||
+					!after ||
+					before.id !== after.id ||
+					Math.abs(after.at - before.at - interval) > 500
+				)
+					return
+				if (after.packets > before.packets && after.bytes > before.bytes)
+					this.api.screenVoiceHealth?.('outbound')
+				else if (
+					after.packets === before.packets &&
+					after.bytes === before.bytes &&
+					before.energy !== undefined &&
+					after.energy !== undefined &&
+					after.energy > before.energy
+				)
+					this.api.screenVoiceHealth?.('stalled')
+			} catch {
+				// A failed diagnostic must not change the meter, the turn or the session.
+			} finally {
+				pending = false
+			}
+		}
+		run.resetAudioCheck = () => {
+			active = undefined
+		}
+		run.onBuffer = (quiet) => {
+			if (!live()) {
+				active = undefined
+				return
+			}
+			if (quiet) return
+			const now = performance.now()
+			if (!active || now - active.last > maxGap) active = { start: now, last: now }
+			active.last = now
+			if (pending || now < next || now - active.start < 128) return
+			next = now + interval
+			pending = true
+			void check(active, now)
 		}
 	}
 
@@ -544,12 +617,14 @@ export class ControlBarVoiceController {
 						// A burst of late commands can arrive with the first new frame.
 						// A turn observed during the gap cannot authorize that backlog.
 						run.screenStalled = paused
+						run.resetAudioCheck?.()
 						retireTurn('gap')
 						this.callbacks.onActivity?.(paused ? 'screenStalled' : undefined)
 						this.api.screenVoiceHealth?.(paused ? 'screenStalled' : 'screenResumed')
 					},
 					pictureGap: (id) => {
 						if (this.current !== run || !run.shareScreen) return
+						run.resetAudioCheck?.()
 						if (run.turnAccess !== undefined && !run.screenStalled) retireTurn('picture')
 						this.api.screenPictureGap?.(id)
 					},
@@ -603,7 +678,7 @@ export class ControlBarVoiceController {
 						let turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
 						if (
 							typeof turn === 'object' &&
-							turn.live &&
+							(turn.live || turn.tail) &&
 							(run.turnAccess !== true || !textBatch || reviewOnly || turn.speaking <= retiredLive)
 						)
 							turn = { speaking: turn.speaking }
@@ -614,6 +689,8 @@ export class ControlBarVoiceController {
 								const phase = begin ? (ready ? 'Both' : 'Begin') : 'Ready'
 								const state = !turn ? 'Missing' : typeof turn === 'number' ? 'Settled' : 'Speaking'
 								if (meterStage) reportTurnHealth(meterStage)
+								if (typeof turn === 'object' && (turn.live || turn.tail))
+									reportTurnHealth(turn.tail ? 'foregroundDrop' : 'liveInput')
 								reportTurnHealth(`command${phase}${state}`)
 							}
 						}

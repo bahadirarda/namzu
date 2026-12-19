@@ -2,8 +2,9 @@
 export const VOICE_RESPONSE_WINDOW_MS = 6000
 
 /** A number marks settled speech. A live reading is local evidence of ongoing
- * strong input, never a settled turn or permission from the peer. */
-export type MicrophoneTurn = number | { speaking: number; live?: true }
+ * strong input, never a settled turn or permission from the peer. A sustained
+ * drop is separate from quiet and applies only to a single named selection. */
+export type MicrophoneTurn = number | { speaking: number; live?: true; tail?: true }
 
 /** A detail request checked by the host, bound to the originating media peer. */
 export interface ScreenInspection {
@@ -61,6 +62,8 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'speechBrief',
 	'quietReady',
 	'noiseAdapted',
+	'foregroundDrop',
+	'liveInput',
 	'commandBeginMissing',
 	'commandBeginSpeaking',
 	'commandBeginSettled',

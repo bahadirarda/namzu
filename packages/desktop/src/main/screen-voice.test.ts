@@ -574,7 +574,7 @@ describe('ongoing live work', () => {
 			issue: vi.fn(),
 			turnIssue: vi.fn(),
 			blockedAction: vi.fn(),
-			allowLiveLaunch: true,
+			allowLiveNavigation: true,
 			liveLaunch: vi.fn(),
 			prepareDraft: vi.fn(),
 			prepareClear: vi.fn(),
@@ -676,7 +676,7 @@ describe('ongoing live work', () => {
 		voice.close()
 	})
 	it.each([
-		[0, 'voiceTurnUnbound', /recent request/i],
+		[0, 'voiceTurnUnbound', /repeat the request/i],
 		[{ speaking: 1 }, 'voiceTurnSpeaking', undefined],
 	] as const)(
 		'expires a %s notice without offering or replaying the task',
@@ -779,6 +779,164 @@ describe('ongoing live work', () => {
 		expect(host.steer).not.toHaveBeenCalled()
 		voice.close()
 	})
+	describe('a named selection at the end of speech', () => {
+		const live = { speaking: 1, live: true }
+		const tail = { ...live, tail: true }
+		const picture = { width: 1600, height: 900 }
+		const select = { kind: 'select', text: 'Calendar', at: '412,685' }
+		const stamp = () => Date.now() + 2_208_988_800_000 - 10
+
+		function selectionSession() {
+			const { host, voice, begin, ready } = harness()
+			let seq = 0
+			const send = (turn: unknown, size: typeof picture | undefined, ...updates: object[]) =>
+				voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn, size)
+			const command = (id: string, value: unknown = select, capture = stamp()) => [
+				{ ...begin(id), input_video_capture_ntp_ms: capture },
+				{ ...ready(id, value), input_video_capture_ntp_ms: capture },
+			]
+			return { host, voice, send, command }
+		}
+
+		it.each([
+			['live to tail', live, tail],
+			['settled to tail', 1, tail],
+			['live to settled', live, 1],
+		] as const)('dispatches once at ready on one frame (%s)', (_, first, last) => {
+			const { host, voice, send, command } = selectionSession()
+			const [begin, ready] = command('calendar')
+			send(first, picture, begin)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			send(last, { ...picture }, ready)
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(
+				'Click "Calendar".',
+				expect.objectContaining({
+					screenId: session,
+					x: 412,
+					y: 685,
+					expiresAt: Date.now() + 4990,
+				}),
+			)
+			vi.advanceTimersByTime(100)
+			send(tail, picture, ...command('again'))
+			vi.advanceTimersByTime(100)
+			send(1, picture, ...command('settled'))
+			vi.advanceTimersByTime(6000)
+			expect(host.dispatch).toHaveBeenCalledOnce()
+			expect(host.steer).not.toHaveBeenCalled()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('cannot use the residual audio of an answered question to make a selection', () => {
+			const { host, voice, send, command } = selectionSession()
+			send(tail, picture, ...command('answer', { kind: 'reply', text: 'Calendar is visible.' }))
+			vi.advanceTimersByTime(180)
+			send(tail, picture, ...command('stale'))
+			vi.advanceTimersByTime(100)
+			send(1, picture, ...command('late'))
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.completed).toHaveBeenCalledExactlyOnceWith('Calendar is visible.')
+			voice.close()
+		})
+
+		it('requires a new utterance and a newer picture after an app launch', () => {
+			const { host, voice, send, command } = selectionSession()
+			send(live, picture, ...command('launch', { kind: 'task', text: 'Launch Work Chat.' }))
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Launch Work Chat.')
+			const previous = stamp()
+			voice.effectObserved()
+			vi.advanceTimersByTime(100)
+			send(tail, picture, ...command('spent'))
+			send({ ...tail, speaking: 2 }, picture, ...command('old-picture', select, previous))
+			expect(host.dispatch).toHaveBeenCalledOnce()
+			vi.advanceTimersByTime(100)
+			send({ ...tail, speaking: 3 }, picture, ...command('fresh'))
+			expect(host.dispatch).toHaveBeenCalledTimes(2)
+			expect(host.dispatch).toHaveBeenLastCalledWith(
+				'Click "Calendar".',
+				expect.objectContaining({ screenId: session, x: 412, y: 685 }),
+			)
+			expect(host.liveLaunch).toHaveBeenCalledOnce()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it.each([
+			['weak begin', { speaking: 1 }, tail],
+			['weak ready', live, { speaking: 1 }],
+			['ongoing speech', live, live],
+			['another speech turn', live, { ...tail, speaking: 2 }],
+			['another settled turn', live, 2],
+			['unbound begin', undefined, tail],
+			['unbound ready', live, undefined],
+		] as const)('does not defer a selection after %s', (_, first, last) => {
+			const { host, voice, send, command } = selectionSession()
+			const [begin, ready] = command('calendar')
+			send(first, picture, begin)
+			send(last, picture, ready)
+			voice.receive({ type: 'computer.inspect.started' }, 1, picture)
+			vi.advanceTimersByTime(6000)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it.each([
+			'no initial picture',
+			'no final picture',
+			'different size',
+			'different capture',
+			'expired capture',
+			'gap',
+			'interruption',
+			'busy at begin',
+			'unsupported host',
+		])('does not hand off the selection after %s', (reason) => {
+			const { host, voice, send, command } = selectionSession()
+			const [begin, ready] = command('calendar')
+			if (reason === 'unsupported host') host.allowLiveNavigation = false
+			if (reason === 'busy at begin') host.working.mockReturnValue(true)
+			send(live, reason === 'no initial picture' ? undefined : picture, begin)
+			host.working.mockReturnValue(false)
+			if (reason === 'gap') voice.pictureGap(session)
+			if (reason === 'interruption') voice.receive({ type: 'computer.input.nack' })
+			if (reason === 'expired capture') vi.advanceTimersByTime(5000)
+			if (reason === 'different capture') ready.input_video_capture_ntp_ms++
+			const size = reason === 'different size' ? { ...picture, height: 901 } : picture
+			send(tail, reason === 'no final picture' ? undefined : size, ready)
+			vi.advanceTimersByTime(6000)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it.each([
+			{ ...select, text: '24' },
+			{ kind: 'select', text: 'Calendar' },
+			{ kind: 'task', text: 'Click "Calendar".' },
+			{ kind: 'draft', app: 'Notes', text: 'Calendar', at: select.at },
+			{
+				kind: 'sequence',
+				steps: [
+					{ text: 'Calendar', at: select.at },
+					{ text: 'New', at: '100,120' },
+				],
+			},
+		])('keeps $kind outside the single named selection path ($#)', (value) => {
+			const { host, voice, send, command } = selectionSession()
+			send(tail, picture, ...command('other', value))
+			vi.advanceTimersByTime(6000)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
+			expect(host.prepareDraft).not.toHaveBeenCalled()
+			expect(voice.view?.approval).toBeUndefined()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+	})
 	it.each([
 		'weak start',
 		'stale end',
@@ -794,7 +952,7 @@ describe('ongoing live work', () => {
 		const { host, voice, receive, begin, ready } = harness()
 		const live = { speaking: 1, live: true }
 		const weak = { speaking: 1 }
-		if (reason === 'unsupported') host.allowLiveLaunch = false
+		if (reason === 'unsupported') host.allowLiveNavigation = false
 		if (reason === 'busy') host.working.mockReturnValue(true)
 		receive(reason === 'weak start' ? weak : live, begin('a'))
 		host.working.mockReturnValue(false)
@@ -836,7 +994,7 @@ describe('ongoing live work', () => {
 		expect(host.liveLaunch).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it('explains repeated speech overlap without retaining or later replaying the blocked actions', () => {
+	it('records repeated speech overlap silently without retaining or later replaying the blocked actions', () => {
 		const { host, voice, push } = harness()
 		const task = { kind: 'task', text: 'Open Work Chat.' }
 		push({ speaking: 1 }, task)
@@ -845,9 +1003,9 @@ describe('ongoing live work', () => {
 		expect(voice.view).toBeUndefined()
 		vi.advanceTimersByTime(9680)
 		push({ speaking: 2 }, task)
-		expect(voice.view?.error).toMatch(/hearing audio/i)
+		expect(voice.view).toBeUndefined()
 		expect(host.blockedAction.mock.calls.flat()).toEqual(Array(3).fill('voiceBlockedTask'))
-		expect(JSON.stringify(voice.view)).not.toContain('Work Chat')
+		expect(host.turnIssue.mock.calls.flat()).toEqual(Array(3).fill('voiceTurnSpeaking'))
 		vi.advanceTimersByTime(3200)
 		expect(voice.view).toBeUndefined()
 		expect(host.dispatch).not.toHaveBeenCalled()
@@ -855,7 +1013,7 @@ describe('ongoing live work', () => {
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
 		voice.close()
 	})
-	it('keeps a real answer through a speculative action and resets the overlap count', () => {
+	it('keeps a real answer through repeated speculative actions', () => {
 		const { host, voice, push } = harness()
 		const task = { kind: 'task', text: 'Open Work Chat.' }
 		push({ speaking: 1 }, task)
@@ -906,14 +1064,14 @@ describe('ongoing live work', () => {
 		push({ speaking: 1 }, task)
 		receive({ speaking: 1 }, begin('early'))
 		receive(1, ready('early', task))
-		expect(voice.view?.error).toMatch(/too early/i)
+		expect(voice.view?.error).toMatch(/repeat/i)
 		receive(1, begin('late'))
 		receive(2, ready('late', task))
-		expect(voice.view?.error).toMatch(/overlapped/i)
+		expect(voice.view?.error).toMatch(/repeat/i)
 		expect(host.dispatch).not.toHaveBeenCalled()
 		push(2, task)
 		push(2, task)
-		expect(voice.view?.error).toMatch(/reuse/i)
+		expect(voice.view).toBeUndefined()
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(task.text)
 		expect(host.turnIssue.mock.calls.flat()).toEqual([
 			'voiceTurnUnbound',

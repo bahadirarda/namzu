@@ -6,6 +6,10 @@ const NOTICE_MS = 3_500
 const INPUT_LEVEL = 0.004
 const CLEAR_LEVEL = 0.008
 const STRONG_INPUT_WINDOW_MS = 1500
+// Require at least a fourfold amplitude drop for six 32 ms blocks. These
+// are local heuristics, not speaker identification or a new silence floor.
+const FOREGROUND_LEVEL = 0.04
+const MAX_RESIDUAL_LEVEL = 0.024
 
 type TurnHealth =
 	| 'meterStale'
@@ -34,7 +38,8 @@ interface AudioCounters {
 }
 
 /** Display only. Levels cannot establish speech, delivery or permission to act.
- * Suppress the tail of a settled utterance until there is a real pause. */
+ * After a reply, sustained input can move the meter before the next real
+ * pause, but cannot start a second wait or report another missing reply. */
 export class ScreenVoiceFeedback {
 	private state?: ScreenVoiceActivity
 	private timer?: ReturnType<typeof setTimeout>
@@ -43,7 +48,7 @@ export class ScreenVoiceFeedback {
 	private frames = 0
 	private clearFrames = 0
 	private height = 0
-	private suppressed = false
+	private suppressReply = false
 	private baseline?: Promise<AudioCounters | undefined>
 	private check?: ReturnType<typeof setTimeout>
 
@@ -67,21 +72,33 @@ export class ScreenVoiceFeedback {
 	sample(level: number, at: number) {
 		if (!Number.isFinite(at) || at <= this.last || !Number.isFinite(level) || level < 0) return
 		if (this.state === 'audio') this.meter(level)
-		if (level < INPUT_LEVEL) return
+		if (level < INPUT_LEVEL) {
+			if (this.suppressReply) this.frames = 0
+			return
+		}
 		const gap = at - this.last
 		this.last = at
-		if (gap >= QUIET_MS) this.suppressed = false
+		if (this.suppressReply && gap >= QUIET_MS) {
+			// The quiet timer may not have run yet in a background renderer.
+			if (this.state === 'audio') this.reset()
+			this.frames = 0
+			this.suppressReply = false
+		}
 		if (!this.available()) return this.reset()
-		if (this.suppressed) return
-		// Four nearby 32 ms readings filter out brief clicks and isolated noise.
+		if (this.suppressReply && level < CLEAR_LEVEL) {
+			this.frames = 0
+			return
+		}
+		// Require eight clear 32 ms blocks for meter-only recovery, so a
+		// short tail or steady low background cannot reopen the indicator.
 		if (gap > 100) this.frames = 0
 		if (this.state !== 'audio' && !this.frames) this.clearFrames = 0
 		if (level >= CLEAR_LEVEL) this.clearFrames++
 		this.quietAt = performance.now() + QUIET_MS
-		if (this.state === 'audio' || ++this.frames < 4) return
+		if (this.state === 'audio' || ++this.frames < (this.suppressReply ? 8 : 4)) return
 		clearTimeout(this.timer)
 		clearTimeout(this.check)
-		this.baseline = this.counters?.()
+		this.baseline = this.suppressReply ? undefined : this.counters?.()
 		this.meter(level)
 		this.set('audio')
 		this.timer = setTimeout(() => this.checkQuiet(), QUIET_MS)
@@ -94,6 +111,7 @@ export class ScreenVoiceFeedback {
 			this.timer = setTimeout(() => this.checkQuiet(), Math.ceil(remaining))
 			return
 		}
+		if (this.suppressReply) return this.reset()
 		this.frames = 0
 		// A delayed renderer callback must not start a whole new wait window.
 		const left = Math.max(0, this.quietAt + WAIT_FOR_REPLY_MS - performance.now())
@@ -140,7 +158,7 @@ export class ScreenVoiceFeedback {
 		clearTimeout(this.check)
 		this.baseline = undefined
 		this.timer = undefined
-		this.suppressed = true
+		this.suppressReply = true
 		this.frames = 0
 		if (this.state) this.set(undefined)
 	}
@@ -148,6 +166,58 @@ export class ScreenVoiceFeedback {
 	private set(state: ScreenVoiceActivity | undefined) {
 		this.state = state
 		this.show(state)
+	}
+}
+
+/** Local contrast hint. Measure a sustained peak rather than a single
+ * loud transient. A drop can delimit speech, but never grants a settled
+ * microphone turn, identifies a person or changes the silence threshold. */
+class ForegroundDrop {
+	private readonly levels: number[] = []
+	private limit = 0
+	private peakAt = Number.NEGATIVE_INFINITY
+	private belowSince = 0
+	private below = 0
+	private separated = false
+
+	reset() {
+		this.levels.length = 0
+		this.limit = this.below = 0
+		this.peakAt = Number.NEGATIVE_INFINITY
+		this.separated = false
+	}
+
+	sample(rms: number, now: number) {
+		if (this.limit && rms <= this.limit) {
+			if (!this.below) this.belowSince = now
+			this.below++
+			if (now - this.belowSince >= 350) this.separated = true
+		} else this.below = 0
+
+		this.levels.push(rms)
+		if (this.levels.length > 3) this.levels.shift()
+		if (this.levels.length < 3) return false
+		const sustained = Math.min(...this.levels)
+		if (sustained < FOREGROUND_LEVEL) return false
+		const restarted = this.separated
+		this.separated = false
+		this.peakAt = now
+		this.limit = Math.min(MAX_RESIDUAL_LEVEL, sustained / 4)
+		return restarted
+	}
+
+	recent(now: number) {
+		// Inference can finish after the strong-input window. Only a drop
+		// that began inside it and stayed low can use the normal reply window.
+		return (
+			this.below >= 6 &&
+			this.belowSince - this.peakAt <= STRONG_INPUT_WINDOW_MS &&
+			now - this.peakAt <= VOICE_RESPONSE_WINDOW_MS
+		)
+	}
+
+	get resumptionLevel() {
+		return Math.max(CLEAR_LEVEL, this.limit)
 	}
 }
 
@@ -163,6 +233,7 @@ export class MicrophoneTurns {
 	private quietLimit = INPUT_LEVEL
 	private floorSamples: number[] = []
 	private strongFrames = 0
+	private readonly foreground = new ForegroundDrop()
 	// Only the audio-clock times of the latest three strong blocks are needed.
 	private readonly strongTimes: number[] = []
 	// Count a resumption only after a command has seen this turn as settled.
@@ -214,6 +285,7 @@ export class MicrophoneTurns {
 
 	/** Discard both the old turn and any worklet deliveries already in transit. */
 	interrupt(now: number) {
+		this.foreground.reset()
 		this.since = now
 		this.sampled = now
 		this.quietFrames = 0
@@ -231,9 +303,12 @@ export class MicrophoneTurns {
 		if (!Number.isFinite(rms) || rms < 0) return
 		this.observeFloor(rms, now)
 		if (now - this.sampled > 100) {
+			this.foreground.reset()
 			this.quietFrames = 0
 			this.strongTimes.length = 0
 		}
+		if (now - this.last > 350 && rms >= this.quietLimit) this.foreground.reset()
+		const restarted = this.foreground.sample(rms, now)
 		this.sampled = now
 		if (rms < this.quietLimit) {
 			this.quietFrames++
@@ -249,7 +324,8 @@ export class MicrophoneTurns {
 			// A brief pause can split a streamed command. Require consecutive
 			// clear samples to distinguish continued speech from a noisy tail.
 			if (this.quietFrames || now - this.last > 100) this.resumedFrames = 0
-			this.resumedFrames = rms >= CLEAR_LEVEL ? this.resumedFrames + 1 : 0
+			const threshold = this.foreground.resumptionLevel
+			this.resumedFrames = rms >= threshold ? this.resumedFrames + 1 : 0
 			if (this.resumedFrames <= 1) this.strongTimes.length = 0
 		}
 		this.quietFrames = 0
@@ -267,7 +343,10 @@ export class MicrophoneTurns {
 			this.strongTimes.push(now)
 			if (this.strongTimes.length > 3) this.strongTimes.shift()
 		}
-		if (++this.frames === 3 || this.resumedFrames === 3) {
+		if (++this.frames === 3 || this.resumedFrames === 3 || restarted) {
+			// A quieter new speaker can meet the resumption threshold first.
+			// Never inherit a previous peak or count the later rise twice.
+			if (this.resumedFrames === 3 && !restarted && rms < FOREGROUND_LEVEL) this.foreground.reset()
 			this.serial++
 			this.resumedFrames = undefined
 		}
@@ -306,14 +385,15 @@ export class MicrophoneTurns {
 		if (settled) return settled
 		const speaking = this.recent(now)
 		if (!speaking) return
+		if (now < this.sampled || now - this.sampled > 100) return { speaking }
+		const tail = this.foreground.recent(now)
 		if (
 			this.strongTimes.length === 3 &&
 			now - this.strongTimes[0] <= STRONG_INPUT_WINDOW_MS &&
-			this.quietFrames < 3 &&
-			now >= this.sampled &&
-			now - this.sampled <= 100
+			this.quietFrames < 3
 		)
-			return { speaking, live: true }
+			return tail ? { speaking, live: true, tail: true } : { speaking, live: true }
+		if (tail) return { speaking, tail: true }
 		return { speaking }
 	}
 }

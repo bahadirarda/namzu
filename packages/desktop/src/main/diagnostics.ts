@@ -198,6 +198,7 @@ const OPERATIONS = new Set([
 	...SCREEN_VOICE_HEALTH_STAGES.map((stage) => `voiceHealth.${stage}`),
 	'voiceSessionClosed',
 	'voiceLaunchDuringSpeech',
+	'voiceSelectionAfterDrop',
 	'voiceBlockedTask',
 	'voiceBlockedSelection',
 	'voiceBlockedDraft',

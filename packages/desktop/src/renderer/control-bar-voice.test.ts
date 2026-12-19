@@ -996,6 +996,90 @@ describe('automatic display sharing', () => {
 		voice.cancel()
 	})
 
+	async function buffers(count: number, quiet = false) {
+		for (let i = 0; i < count; i++) {
+			buffer(quiet)
+			await vi.advanceTimersByTimeAsync(32)
+		}
+	}
+
+	const audio = { id: 'mic', at: 100, packets: 5, bytes: 240, energy: 1 }
+	const nextAudio = { ...audio, at: 3108, energy: 2 }
+	it.each([
+		[{ ...nextAudio, packets: 6, bytes: 280 }, 'outbound'],
+		[nextAudio, 'stalled'],
+		[{ ...nextAudio, energy: 1 }, undefined],
+		[{ ...nextAudio, packets: 6 }, undefined],
+		[{ ...nextAudio, bytes: 280 }, undefined],
+		[{ ...nextAudio, id: 'other' }, undefined],
+		[{ ...nextAudio, at: 200 }, undefined],
+		[undefined, undefined],
+	] as const)(
+		'checks continuous input separately from visible activity (%#)',
+		async (after, stage) => {
+			vi.useFakeTimers()
+			screenBridge()
+			const { api, callbacks, voice } = setup(true)
+			callbacks.feedbackBlocked = true
+			const stats = vi
+				.spyOn(PlanVoicePeer.prototype, 'microphoneCounters')
+				.mockResolvedValueOnce(audio)
+				.mockResolvedValueOnce(audio)
+				.mockResolvedValue(after)
+			await voice.toggle(true, 'auto', true)
+			buffer(true)
+			api.screenVoiceHealth.mockClear()
+			await buffers(100, true)
+			await buffers(3)
+			await buffers(12, true)
+			expect(stats).toHaveBeenCalledOnce()
+			await buffers(100)
+			expect(stats).toHaveBeenCalledTimes(3)
+			expect(api.screenVoiceHealth.mock.calls).toEqual(stage ? [[stage]] : [])
+			expect(callbacks.onPhase.mock.calls.flat()).toEqual(['starting', 'listening'])
+			expect(callbacks.onActivity).not.toHaveBeenCalled()
+			expect(api.screenVoiceEvent).not.toHaveBeenCalled()
+			expect(api.voiceCancel).not.toHaveBeenCalled()
+			voice.cancel()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it.each(['mute', 'delayed', 'screen gap'] as const)(
+		'drops a pending continuous input check after %s without queuing polls',
+		async (cause) => {
+			vi.useFakeTimers()
+			screenBridge(
+				cause === 'screen gap'
+					? () => 2 + Math.floor(Math.min(performance.now(), 1500) / 500)
+					: undefined,
+			)
+			const { api, voice } = setup(true)
+			const pending = deferred<typeof audio>()
+			const stats = vi
+				.spyOn(PlanVoicePeer.prototype, 'microphoneCounters')
+				.mockResolvedValueOnce(audio)
+				.mockResolvedValueOnce(audio)
+				.mockReturnValue(pending.promise)
+			await voice.toggle(true, 'auto', true)
+			buffer(true)
+			await buffers(100)
+			expect(stats).toHaveBeenCalledTimes(3)
+			if (cause === 'mute') voice.cancel()
+			else if (cause === 'delayed') await buffers(100)
+			else await buffers(10)
+			if (cause === 'screen gap')
+				expect(api.screenVoiceHealth).toHaveBeenCalledWith('screenStalled')
+			api.screenVoiceHealth.mockClear()
+			pending.resolve(nextAudio)
+			await buffers(100, cause === 'delayed')
+			expect(stats).toHaveBeenCalledTimes(3)
+			expect(api.screenVoiceHealth).not.toHaveBeenCalled()
+			voice.cancel()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
 	it('does not count silent packets sent with a disabled microphone as progress', async () => {
 		vi.useFakeTimers()
 		screenBridge()

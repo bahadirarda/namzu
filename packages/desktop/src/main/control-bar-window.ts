@@ -137,6 +137,7 @@ type VoiceDiagnosticOperation =
 	| BlockedVoiceAction
 	| 'voiceSessionClosed'
 	| 'voiceLaunchDuringSpeech'
+	| 'voiceSelectionAfterDrop'
 	| 'voiceSessionVerified'
 	| 'voiceAnswer'
 	| 'voiceTask'
@@ -959,8 +960,9 @@ export class ControlBar {
 			issue: this.options.screenIssue,
 			turnIssue: (cause) => this.voiceOperation(p, cause),
 			blockedAction: (kind) => this.voiceOperation(p, kind),
-			allowLiveLaunch: direct && process.platform === 'darwin',
+			allowLiveNavigation: direct && process.platform === 'darwin',
 			liveLaunch: () => this.voiceOperation(p, 'voiceLaunchDuringSpeech'),
+			liveSelection: () => this.voiceOperation(p, 'voiceSelectionAfterDrop'),
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
 			targetIssue: () => (p.sharedTaskTarget?.current() ? undefined : changedScreenTarget),

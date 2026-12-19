@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
 	MicrophoneTurns,
 	ScreenVoiceFeedback,
@@ -195,6 +195,92 @@ it.each([[0.04], [0.04, 0.04], [0.04, 0, 0.04, 0, 0.04], [0.005, 0.005, 0.005, 0
 	},
 )
 
+describe('foreground speech over residual audio', () => {
+	function stream() {
+		const meter = new MicrophoneTurns()
+		let at = 0
+		const feed = (...levels: number[]) => {
+			for (const rms of levels) {
+				at += 32
+				meter.sample(rms, at)
+			}
+		}
+		return {
+			feed,
+			read: (age = 0) => meter.commandTurn(at + age),
+			quiet: () => meter.recent(at, 'command'),
+			reset: () => meter.interrupt(at),
+		}
+	}
+	const words = [0.091, 0.103, 0.082, 0.078]
+	const background = [0.012, 0.009, 0.013, 0.015, 0.014, 0.008]
+
+	it('separates two requests while keeping the residual signal out of the settled path', () => {
+		const { feed, read, quiet } = stream()
+		feed(...words, ...background.slice(0, 5))
+		expect(read()).toEqual({ speaking: 1, live: true })
+		feed(background[5])
+		expect(read()).toEqual({ speaking: 1, live: true, tail: true })
+		expect(quiet()).toBeUndefined()
+		for (let i = 0; i < 12; i++) feed(...background)
+		expect(read()).toEqual({ speaking: 1, tail: true })
+		for (let i = 0; i < 22; i++) feed(...background)
+		expect(read()).toEqual({ speaking: 1 })
+		feed(...words, ...background)
+		expect(read()).toEqual({ speaking: 2, live: true, tail: true })
+		expect(quiet()).toBeUndefined()
+	})
+
+	it('does not revive expired contrast after renewed audio or a worklet gap', () => {
+		const { feed, read } = stream()
+		feed(...words, ...Array(60).fill(0.009))
+		expect(read()).toEqual({ speaking: 1, tail: true })
+		expect(read(110)).toEqual({ speaking: 1 })
+		feed(0.032, ...background)
+		expect(read()).not.toMatchObject({ tail: true })
+	})
+
+	it('allows a low rebound after genuine quiet without restoring a live launch', () => {
+		const { feed, read } = stream()
+		feed(...words, 0, 0, 0)
+		expect(read()).toBe(1)
+		feed(...background)
+		expect(read()).toEqual({ speaking: 1, tail: true })
+		feed(...words)
+		expect(read()).toEqual({ speaking: 2, live: true })
+	})
+
+	it('does not double-count a quieter resumption before a stronger rise', () => {
+		const { feed, read } = stream()
+		feed(...words, 0, 0, 0)
+		expect(read()).toBe(1)
+		feed(...background, ...background, ...background, 0.03, 0.03, 0.03)
+		expect(read()).toEqual({ speaking: 2, live: true })
+		feed(...words)
+		expect(read()).toEqual({ speaking: 2, live: true })
+	})
+
+	it('rejects a missing, isolated or expired peak, an interrupted drop and an equally strong speaker', () => {
+		for (const levels of [
+			background,
+			[0.25, ...background],
+			[...words, ...background, 0.065],
+			[...words, ...Array(10).fill(0.035)],
+			[...words, ...Array(200).fill(0.009)],
+		]) {
+			const { feed, read } = stream()
+			feed(...levels)
+			expect(read()).not.toMatchObject({ tail: true })
+		}
+		const { feed, read, reset } = stream()
+		feed(...words, ...background)
+		expect(read(101)).toEqual({ speaking: 1 })
+		reset()
+		feed(...background)
+		expect(read()).toEqual({ speaking: 2 })
+	})
+})
+
 it('distinguishes fresh sustained microphone activity from quiet, stale and single impulses', () => {
 	const turns = new MicrophoneTurns()
 	for (const at of [50, 100, 150]) turns.sample(0.001, at)
@@ -348,6 +434,73 @@ it('replaces an outstanding wait on new speech and suppresses the tail of a sett
 	vi.advanceTimersByTime(6000)
 	expect(show).not.toHaveBeenCalledWith('unanswered')
 	expect(show).toHaveBeenLastCalledWith(undefined)
+	expect(vi.getTimerCount()).toBe(0)
+})
+
+it('restores only the meter on sustained input after a reply without a long pause', () => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	const draw = vi.fn()
+	const read = vi.fn()
+	const meter = new ScreenVoiceFeedback(() => true, show, read, draw)
+	const speak = (count: number) => {
+		for (let i = 0; i < count; i++) {
+			vi.advanceTimersByTime(32)
+			meter.sample(0.04, performance.now())
+		}
+	}
+	speak(4)
+	expect(read).toHaveBeenCalledOnce()
+	meter.reset()
+	show.mockClear()
+	read.mockClear()
+	speak(7)
+	expect(show).not.toHaveBeenCalled()
+	expect(draw).toHaveBeenLastCalledWith(0)
+	speak(1)
+	expect(draw.mock.lastCall?.[0]).toBeGreaterThan(0)
+	speak(200)
+	expect(show).toHaveBeenCalledExactlyOnceWith('audio')
+	expect(vi.getTimerCount()).toBe(1)
+	vi.advanceTimersByTime(12_000)
+	expect(show.mock.calls).toEqual([['audio'], [undefined]])
+	expect(draw).toHaveBeenLastCalledWith(0)
+	expect(read).not.toHaveBeenCalled()
+	expect(vi.getTimerCount()).toBe(0)
+	speak(4)
+	vi.advanceTimersByTime(500)
+	expect(show).toHaveBeenLastCalledWith('waiting')
+	expect(read).toHaveBeenCalledOnce()
+	meter.reset()
+})
+
+it('requires fresh clear input after a blocked interval and ignores repeated short tails', () => {
+	vi.useFakeTimers()
+	let available = false
+	const show = vi.fn()
+	const meter = new ScreenVoiceFeedback(() => available, show)
+	const sample = (level: number, count = 1) => {
+		for (let i = 0; i < count; i++) {
+			vi.advanceTimersByTime(32)
+			meter.sample(level, performance.now())
+		}
+	}
+	sample(0.04, 20)
+	available = true
+	for (const level of [0.005, 0, 0.006, 0]) {
+		sample(0.04, 7)
+		sample(level)
+	}
+	sample(0.005, 60)
+	sample(0.04, 7)
+	expect(show).not.toHaveBeenCalled()
+	expect(vi.getTimerCount()).toBe(0)
+	sample(0.04)
+	expect(show).toHaveBeenCalledExactlyOnceWith('audio')
+	available = false
+	sample(0.04)
+	vi.advanceTimersByTime(10_000)
+	expect(show.mock.calls).toEqual([['audio'], [undefined]])
 	expect(vi.getTimerCount()).toBe(0)
 })
 
