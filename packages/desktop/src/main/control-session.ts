@@ -6,9 +6,57 @@ import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { PanelRecall } from './panel-recall.js'
 
 export type TaskOutcome = 'reported' | 'activated' | 'cancelled' | 'failed' | 'unverified'
+export const unverifiedVoiceCauses = [
+	'voiceReceiptMissing',
+	'voiceReceiptInterrupted',
+	'voiceAppUnverified',
+	'voiceWindowUnverified',
+	'voiceWindowNoMatch',
+	'voiceWindowNoControl',
+	'voiceWindowPointUnverified',
+	'voiceWindowOwnerUnverified',
+	'voiceWindowVisualRefused',
+	'voiceWindowVisualChanged',
+	'voiceWindowVisualUnknown',
+	'voiceWindowClickUnverified',
+	'voiceWindowActionStopped',
+] as const
+export type UnverifiedVoiceCause = (typeof unverifiedVoiceCauses)[number]
+
+// Only exact, locally attested panel-actions results can refine a window
+// diagnostic. Text never establishes delivery or authorizes a follow-up.
+function windowCause(result: string | undefined): UnverifiedVoiceCause {
+	switch (result) {
+		case 'I couldn’t find a single visible match. Which control do you mean?':
+		case 'Tek bir görünür eşleşme bulamadım. Hangi öğeyi kastettiniz?':
+			return 'voiceWindowNoMatch'
+		case 'I couldn’t find a clickable control at that spot. Nothing was clicked.':
+			return 'voiceWindowNoControl'
+		case 'I couldn’t verify a visible control at that point.':
+			return 'voiceWindowPointUnverified'
+		case 'I couldn’t verify a single foreground window for that control. Nothing was clicked.':
+			return 'voiceWindowOwnerUnverified'
+		case 'I couldn’t confirm the target at that spot. Nothing was clicked.':
+			return 'voiceWindowVisualRefused'
+		case 'Click sent. The target area changed.':
+			return 'voiceWindowVisualChanged'
+		case 'Click sent. I couldn’t verify the result.':
+			return 'voiceWindowVisualUnknown'
+		case 'I couldn’t verify the effect of the click.':
+		case 'Tıklamanın sonucunu doğrulayamadım.':
+			return 'voiceWindowClickUnverified'
+		case 'The action stopped.':
+		case 'İşlem durdu.':
+			return 'voiceWindowActionStopped'
+		default:
+			return 'voiceWindowUnverified'
+	}
+}
+
 const uncertainPress = 'I couldn’t verify the click. Check the control before trying again.'
 interface TaskHost {
 	finished?(outcome: TaskOutcome, appName?: string): void
+	unverified?(cause: UnverifiedVoiceCause): void
 	create(): Promise<{ id: string }>
 	send(id: string, text: string, point?: LiveScreenPoint): void | Promise<void>
 	cancel(id: string): Promise<void>
@@ -78,6 +126,15 @@ export class ControlSession {
 		if (this.closed) return
 		this.current = next
 		this.host.paint(next)
+	}
+
+	private noteUnverified(cause: UnverifiedVoiceCause) {
+		if (!this.live) return
+		try {
+			this.host.unverified?.(cause)
+		} catch {
+			// Diagnostic failures cannot prevent the regular terminal receipt.
+		}
 	}
 
 	// The streamed turn_ended can precede the operator releasing its turn.
@@ -318,6 +375,7 @@ export class ControlSession {
 				this.selection = 'uncertain'
 				this.host.settled?.()
 				this.paint({ running: false, error: this.unverifiedInput() })
+				this.noteUnverified('voiceReceiptInterrupted')
 				this.host.finished?.('unverified')
 				return
 			}
@@ -347,6 +405,7 @@ export class ControlSession {
 					running: false,
 					error: this.selection ? this.unverifiedInput() : 'The task ended without a result.',
 				})
+				this.noteUnverified('voiceReceiptMissing')
 				this.finish('unverified')
 				return
 			}
@@ -409,16 +468,27 @@ export class ControlSession {
 				)
 				return
 			}
-			this.finish(
+			const reported =
 				local &&
-					panelReport === 'window' &&
+				panelReport === 'window' &&
+				event.update.panelAppFrontmost === undefined &&
+				(event.update.panelEffect === 'selected' ||
+					event.update.panelEffect === 'opened' ||
+					(event.update.panelEffect === undefined && event.update.panelToggleOff === true))
+			if (!reported && this.live) {
+				if (!local || !turnId.trim() || error !== undefined)
+					this.noteUnverified('voiceReceiptMissing')
+				else if (panelReport === 'app') this.noteUnverified('voiceAppUnverified')
+				else if (
 					event.update.panelAppFrontmost === undefined &&
-					(event.update.panelEffect === 'selected' ||
-						event.update.panelEffect === 'opened' ||
-						(event.update.panelEffect === undefined && event.update.panelToggleOff === true))
-					? 'reported'
-					: 'unverified',
-			)
+					event.update.panelAppName === undefined &&
+					panelEffect === undefined &&
+					panelToggleOff === undefined
+				)
+					this.noteUnverified(windowCause(result))
+				else this.noteUnverified('voiceWindowUnverified')
+			}
+			this.finish(reported ? 'reported' : 'unverified')
 		}
 	}
 

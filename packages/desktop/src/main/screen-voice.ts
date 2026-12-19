@@ -828,7 +828,27 @@ export class ScreenVoice {
 		if (this.host.direct && !fresh)
 			return this.rejectTurn(priorTurn, point ? 'voiceBlockedSelection' : 'voiceBlockedTask')
 		if (this.automaticActions) {
-			if (point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task)) return
+			const accepted = point
+				? this.host.dispatch?.(value.task, point)
+				: this.host.dispatch?.(value.task)
+			if (accepted) return
+			// Only an explicit refusal proves the host neither started nor queued
+			// the click. Missing or uncertain execution results are not refusals.
+			if (
+				accepted === false &&
+				value.at?.pixel &&
+				point?.clickId &&
+				!point.following &&
+				!point.draft &&
+				point.screenId === this.sessionId &&
+				this.automaticActions &&
+				selectionCurrent(point)
+			)
+				this.host.clickResult?.({
+					sessionId: point.screenId,
+					commandId: point.clickId,
+					status: 'failed',
+				})
 			this.host.issue?.('screenTaskBlocked')
 			this.view = {
 				running: false,

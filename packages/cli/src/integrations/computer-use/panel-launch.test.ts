@@ -16,7 +16,7 @@ const fs = vi.hoisted(() => ({
 		vi.fn<
 			(
 				path: string,
-			) => Promise<{ dev: number; ino: number; isFile(): boolean; isDirectory(): boolean }>
+			) => Promise<{ dev: bigint; ino: bigint; isFile(): boolean; isDirectory(): boolean }>
 		>(),
 	realpath: vi.fn<(path: string) => Promise<string>>(),
 }))
@@ -70,8 +70,8 @@ beforeEach(() => {
 	)
 	fs.realpath.mockImplementation(async (path) => path)
 	fs.lstat.mockImplementation(async (path) => ({
-		dev: 1,
-		ino: 2,
+		dev: 1n,
+		ino: 9007199254740992n,
 		isFile: () => path.endsWith('/Info.plist'),
 		isDirectory: () => path.endsWith('.app'),
 	}))
@@ -307,13 +307,14 @@ describe('panel app launch', () => {
 	it('checks only the exact bundle and its plist on both sides of approval', async () => {
 		const { tool, args, context } = await prepare('Launch Microsoft Teams.')
 		const checks = [[teams], [join(teams, 'Contents', 'Info.plist')]]
-		expect(fs.lstat.mock.calls).toEqual(checks)
+		const identityChecks = [[teams, { bigint: true }], checks[1]]
+		expect(fs.lstat.mock.calls).toEqual(identityChecks)
 		expect(fs.realpath.mock.calls).toEqual(checks)
 		const roots = [...fs.readdir.mock.calls]
 		expect(roots).toHaveLength(4)
 		expect((await tool.execute(args, context)).success).toBe(true)
 		expect(fs.readdir.mock.calls).toEqual([...roots, ...roots])
-		expect(fs.lstat.mock.calls).toEqual([...checks, ...checks])
+		expect(fs.lstat.mock.calls).toEqual([...identityChecks, ...identityChecks])
 		expect(fs.realpath.mock.calls).toEqual([...checks, ...checks])
 		expect(localized).not.toHaveBeenCalled()
 		expect(pressIcon).toHaveBeenCalledOnce()
@@ -326,8 +327,8 @@ describe('panel app launch', () => {
 			if (change === 'duplicate') fs.readdir.mockResolvedValue(['Microsoft Teams.app'])
 			else if (change === 'replacement')
 				fs.lstat.mockResolvedValueOnce({
-					dev: 1,
-					ino: 7,
+					dev: 1n,
+					ino: 9007199254740993n,
 					isFile: () => false,
 					isDirectory: () => true,
 				})
@@ -719,6 +720,33 @@ describe('panel app launch', () => {
 			expect(verifiedFrontmost()).toBe(verified === true)
 		},
 	)
+	it.each(['removed', 'replaced', 'redirected'] as const)(
+		'does not report activation or press again if the bundle was %s while waiting',
+		async (change) => {
+			const { tool, provider, id, context, verifiedFrontmost } = await prepare(
+				'Open Teams',
+				signal(),
+				async () => {
+					if (change === 'removed') fs.lstat.mockRejectedValueOnce(new Error('gone'))
+					else
+						fs.lstat.mockResolvedValueOnce({
+							dev: 1n,
+							ino: change === 'replaced' ? 9007199254740993n : 9007199254740992n,
+							isDirectory: () => change !== 'redirected',
+							isFile: () => false,
+						})
+					return true
+				},
+			)
+			expect((await tool.execute(action, context)).success).toBe(true)
+			expect((await reply(provider, [resultMessage(id)])).delta.content).toContain(
+				"couldn't verify",
+			)
+			expect(verifiedFrontmost()).toBe(false)
+			expect(pressIcon).toHaveBeenCalledOnce()
+		},
+	)
+
 	it.each(['missing', 'unrelated', 'duplicate', 'error', 'blocked'] as const)(
 		'withholds the frontmost report when the receipt is %s',
 		async (kind) => {

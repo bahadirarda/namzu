@@ -1046,6 +1046,7 @@ export class PlanVoicePeer {
 						{
 							command_id: commandId,
 							status,
+							...(status === 'failed' ? { code: 'failed' } : {}),
 							...(status === 'skipped' ? { code: 'stale_context' } : {}),
 						},
 					],

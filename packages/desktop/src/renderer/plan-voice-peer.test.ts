@@ -532,9 +532,13 @@ describe('live click results', () => {
 		return { ...f, selected, pc, receive, commands }
 	}
 
-	it.each(['succeeded', 'failed', 'skipped'] as const)(
+	it.each([
+		['succeeded', {}],
+		['failed', { code: 'failed' }],
+		['skipped', { code: 'stale_context' }],
+	] as const)(
 		'sends exactly one minimal %s result on the originating peer',
-		async (status) => {
+		async (status, expectedFields) => {
 			const { peer, commands, channel } = await connected()
 			const host = { ...result, status, detail: 'private', start: -1, code: 'untrusted' }
 			peer.clickResult(host)
@@ -556,13 +560,7 @@ describe('live click results', () => {
 			expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
 				type: 'computer.command.results',
 				event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
-				results: [
-					{
-						command_id: result.commandId,
-						status,
-						...(status === 'skipped' ? { code: 'stale_context' } : {}),
-					},
-				],
+				results: [{ command_id: result.commandId, status, ...expectedFields }],
 			})
 			peer.close()
 		},

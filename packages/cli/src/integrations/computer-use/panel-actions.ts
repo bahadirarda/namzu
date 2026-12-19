@@ -453,6 +453,36 @@ function verifiedResult(rows: Rows, math: Calculation): string | undefined {
 
 const coldActionDelays = [120, 310, 680, 890] as const
 const coldWindowCheck = { type: 'list_windows' } as const
+// A verified activation can precede the first window and the window's
+// accessibility contents. Share one bounded series of observation-only
+// probes between those two stages. Never schedule an input as a probe.
+const readinessDelays = [80, 160, 320, 480] as const
+const readinessCheck = { type: 'list_windows' } as const
+// Filtering on macOS retains the window root even for an empty result.
+function pendingLabel(rows: Rows) {
+	return (
+		!rows.length ||
+		(rows.length === 1 &&
+			rows[0].depth === 0 &&
+			/^(?:AX)?Window$/iu.test(rows[0].role) &&
+			!rows[0].actions?.includes('invoke'))
+	)
+}
+
+class TargetReadiness {
+	private attempts = 0
+	private readonly until = performance.now() + 1_600
+	get remaining() {
+		const pause = readinessDelays[this.attempts]
+		return pause !== undefined && performance.now() + pause < this.until
+	}
+	next() {
+		return this.remaining ? readinessDelays[this.attempts++] : undefined
+	}
+	get expired() {
+		return this.attempts > 0 && performance.now() >= this.until
+	}
+}
 // A window, sheet, tab or toggle can publish its state late.
 const postActionCheck = { type: 'list_windows' } as const
 const isCold = (row: Rows[number]) =>
@@ -598,6 +628,7 @@ function visibleWindows(
 	exclude: WindowEvidence | undefined,
 	live: boolean,
 	point?: LivePoint,
+	foregroundScope?: string,
 ): WindowEvidence[] | undefined {
 	const front: Box[] = []
 	const candidates: WindowEvidence[] = []
@@ -622,6 +653,9 @@ function visibleWindows(
 		} else {
 			if (live ? fullyCovered(box, front) : front.some((b) => contains(b, box))) continue
 			front.push(box)
+			// The caller already proved a unique foreground window. Other
+			// apps can occlude it but are not targets to enumerate or inspect.
+			if (foregroundScope && normal(target.app) !== foregroundScope) continue
 			if (target === exclude || panelApp(target.app)) continue
 		}
 		if (
@@ -901,17 +935,36 @@ function* invokeVisible(
 	mode: 'ordinary' | 'live' | 'sequence',
 	scope?: string,
 	point?: LivePoint,
+	readiness?: TargetReadiness,
 ): Generator<
 	ActionInput,
 	'selected' | 'opened' | 'unchecked' | 'no-control' | 'unverified' | undefined,
 	PanelEvidence
 > {
 	const live = mode !== 'ordinary'
-	const candidates = visibleWindows(windows, exclude, live, point)
+	const candidates = visibleWindows(
+		windows,
+		exclude,
+		live,
+		point,
+		readiness && !point ? scope : undefined,
+	)
 	if (!candidates) return
 	const label = normal(query)
 	let controlLabel = label
-	const role = mode === 'live' && scope ? scopedRole : live ? liveRole : foregroundRole
+	// A current point can identify the app for a row when the speaker
+	// didn't name it. Require a unique foreground owner under that point.
+	// Never infer the app from a name, a previous launch or a window behind it.
+	const hit = candidates[0]
+	const pointOwner =
+		readiness &&
+		point &&
+		!scope &&
+		hit &&
+		isWindowInFront(windows, hit) &&
+		windows.filter((w) => !w.minimized && normal(w.app) === normal(hit.app)).length === 1
+	const role =
+		mode === 'live' && (scope || pointOwner) ? scopedRole : live ? liveRole : foregroundRole
 	const read = (target: WindowEvidence, filter = query) =>
 		({ type: 'ui_snapshot', window_id: target.id, query: filter, full: true }) as const
 	const rowsFor = ({ tree }: PanelEvidence, target: WindowEvidence, filter = query) =>
@@ -926,8 +979,28 @@ function* invokeVisible(
 	for (const target of candidates) {
 		// A named application narrows the search, never the occlusion check.
 		if (scope && normal(target.app) !== scope) continue
-		const rows = rowsFor(yield read(target), target)
+		let rows = rowsFor(yield read(target), target)
 		if (!rows) return
+		// An empty, complete label query can be a view still being built.
+		// Bind every re-read to the same foreground window. A mismatched,
+		// covered, ambiguous or disabled control is never a loading signal.
+		while (
+			pendingLabel(rows) &&
+			readiness?.remaining &&
+			isWindowInFront(windows, target) &&
+			(!point || (freshPoint(point) && point.expiresAt - Date.now() > 500))
+		) {
+			const { windows: next } = yield readinessCheck
+			if (
+				!next ||
+				readiness.expired ||
+				!isDeepStrictEqual(windows, next) ||
+				(point && !freshPoint(point))
+			)
+				return
+			rows = rowsFor(yield read(target), target)
+			if (!rows || readiness.expired) return
+		}
 		const named = rows.filter((row) => namedControl(row, label, role) && row.visible === true)
 		if (
 			!named.length &&
@@ -1064,7 +1137,10 @@ function* invokeVisible(
 			const row = rows.find((r) => r.ref === ref)
 			if (!row || !exposed(row.bounds, owner, after)) return 'unverified'
 			if (isDeepStrictEqual(expected, row)) return resultRow ? 'selected' : 'opened'
-			if (attempt || !isDeepStrictEqual(refreshed, rows)) return 'unverified'
+			// A freshly opened list can publish selection after the first
+			// refresh. Only re-observe an otherwise unchanged row, never press twice.
+			if (attempt >= (readiness && resultRow ? 3 : 1) || !isDeepStrictEqual(refreshed, rows))
+				return 'unverified'
 			after = (yield postActionCheck).windows
 		}
 	}
@@ -1286,6 +1362,7 @@ function* actions(
 	request: Request | undefined,
 	options: PanelActionOptions,
 	receipt: Pick<PanelEvidence, 'panelEffect' | 'panelToggleOff'>,
+	readiness?: TargetReadiness,
 ): Generator<PanelStep, string, PanelEvidence> {
 	if (!request || (options.livePoint && !freshPoint(options.livePoint)))
 		return 'I couldn’t verify a visible control at that point.'
@@ -1299,11 +1376,23 @@ function* actions(
 	const unclear = tr
 		? 'Tek bir görünür eşleşme bulamadım. Hangi öğeyi kastettiniz?'
 		: 'I couldn’t find a single visible match. Which control do you mean?'
-	const { windows } = yield { type: 'list_windows' }
+	let { windows } = yield { type: 'list_windows' }
 	if (!windows) return failed
 	// A launch invalidates every earlier position. Only the newly observed
 	// foreground window may supply a target.
 	if (foreground && request.foregroundOnly) {
+		// A launch receipt proves the app, not that its window exists yet.
+		// Never chase a new foreground app, a minimized owner or an
+		// ambiguous match. No pre-launch coordinates are accepted here.
+		while (
+			readiness?.remaining &&
+			scope &&
+			!options.livePoint &&
+			!windows.some((w) => w.focused || normal(w.app) === scope)
+		) {
+			windows = (yield readinessCheck).windows
+			if (!windows || readiness.expired) return failed
+		}
 		const owners = windows.filter((w) => !w.minimized && normal(w.app) === scope)
 		const owner = owners[0]
 		if (
@@ -1329,6 +1418,7 @@ function* actions(
 			options.liveTargets === true ? 'live' : 'ordinary',
 			scope,
 			options.livePoint,
+			readiness,
 		)
 		if (options.liveTargets && (result === 'selected' || result === 'opened'))
 			receipt.panelEffect = result
@@ -1623,6 +1713,12 @@ export function createPanelActions(
 	if (!request && !point && !isForegroundSelection(text)) return
 	if (request && 'foregroundOnly' in request && request.foregroundOnly)
 		evidence.afterActivation = true
+	const readiness =
+		live &&
+		!draftTurn &&
+		(evidence.afterActivation || (point && !point.following && options.visualPointPress))
+			? new TargetReadiness()
+			: undefined
 	if (point) evidence.livePointExpiresAt = point.expiresAt
 	evidence.panelEffect = undefined
 	evidence.visualTarget = undefined
@@ -1636,11 +1732,12 @@ export function createPanelActions(
 			)
 		: live && point && (point.following !== undefined || text.includes('\n'))
 			? clickSequence(text, point, evidence)
-			: actions(request, point ? { ...options, livePoint: point } : options, evidence)
+			: actions(request, point ? { ...options, livePoint: point } : options, evidence, readiness)
 	const stopped = request?.tr ? 'İşlem durdu.' : 'The action stopped.'
 	let pending: string | undefined
 	let done: string | undefined
 	let coldRetry = 0
+	let effectChecks = 0
 	let visualSignal: AbortSignal | undefined
 	let pendingVisual = false
 	let visualObservation: VisualObservation | 'refused' | undefined
@@ -1720,13 +1817,20 @@ export function createPanelActions(
 				) {
 					const visual = 'visualTarget' in step.value ? step.value.visualTarget : undefined
 					const action = 'visualTarget' in step.value ? step.value.action : step.value
-					if (action === coldWindowCheck || action === postActionCheck) {
+					if (
+						action === coldWindowCheck ||
+						action === postActionCheck ||
+						action === readinessCheck
+					) {
+						const ms =
+							action === readinessCheck
+								? readiness?.next()
+								: action === postActionCheck
+									? 120 * ++effectChecks
+									: coldActionDelays[coldRetry++]
 						try {
-							await delay(
-								action === postActionCheck ? 120 : coldActionDelays[coldRetry++],
-								undefined,
-								{ signal },
-							)
+							if (ms === undefined) done = stopped
+							else await delay(ms, undefined, { signal })
 							signal?.throwIfAborted()
 						} catch (error) {
 							done = stopped
@@ -1736,13 +1840,18 @@ export function createPanelActions(
 					// A pre-press wait can outlive the observation. A post-action check, on
 					// the other hand, verifies an already dispatched action.
 					if (
-						point &&
-						(action === coldWindowCheck || visual) &&
-						(!freshPoint(point) || signal?.aborted)
+						done ||
+						(action === readinessCheck && readiness?.expired) ||
+						(point &&
+							(action === coldWindowCheck || action === readinessCheck || visual) &&
+							(!freshPoint(point) || signal?.aborted))
 					)
 						done = stopped
 					else {
-						if (action.type === 'ui_act') coldRetry = 0
+						if (action.type === 'ui_act') {
+							coldRetry = 0
+							effectChecks = 0
+						}
 						pendingVisual = !!visual
 						if (action.type === 'type_text' && evidence.draftTarget) {
 							visualSignal = signal

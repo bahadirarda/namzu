@@ -346,26 +346,82 @@ describe('screen voice presentation', () => {
 		},
 	)
 
-	it.each([1, 2, 3])('does not spend a new utterance on a stale pointer after update %i', (cut) => {
-		const { voice, host, begin, ready } = fixture()
-		host.direct = true
-		host.dispatch.mockReturnValue(true)
-		const size = { width: 1600, height: 900 }
+	function pointerUpdates(withClick = true) {
 		const stamp = Date.now() + 2_208_988_800_000
-		const stream = [
+		const text = withClick
+			? '{"kind":"target","text":"Search"}'
+			: '{"kind":"select","text":"Search","at":"19,79"}'
+		return [
 			{
 				op: 'ready',
 				command_id: 'm',
 				command: { type: 'computer.move', x: { absolute: 31 }, y: { absolute: 71 } },
 			},
 			{ op: 'ready', command_id: 'c', command: { type: 'computer.click', button: 'left' } },
-			begin('t'),
+			{ op: 'begin', command_id: 't', command_type: 'computer.text' },
 			{
 				op: 'ready',
 				command_id: 't',
-				command: { type: 'computer.text', text: '{"kind":"target","text":"Search"}' },
+				command: { type: 'computer.text', text },
 			},
-		].map((update) => ({ ...update, input_video_capture_ntp_ms: stamp }))
+		]
+			.slice(withClick ? 0 : 2)
+			.map((update) => ({ ...update, input_video_capture_ntp_ms: stamp }))
+	}
+
+	it.each([
+		'refused',
+		'accepted',
+		'missing',
+		'throw',
+		'changed',
+		'expired',
+		'other session',
+		'no click',
+	])('only reports a definite refusal of a current, owned click (%s)', (mode) => {
+		const { voice, host } = fixture()
+		const clickResult = vi.fn()
+		const dispatch = vi.fn(() => {
+			if (mode === 'throw') throw new Error('uncertain')
+			if (mode === 'changed') voice.pictureGap(session)
+			if (mode === 'expired') vi.advanceTimersByTime(5000)
+			return mode === 'accepted'
+		})
+		Object.assign(host, {
+			direct: true,
+			clickResult,
+			dispatch: mode === 'missing' ? undefined : dispatch,
+			locate: (at: { x: number; y: number }, expiresAt: number) => ({
+				...at,
+				expiresAt,
+				screenId: mode === 'other session' ? 'other' : session,
+				current: () => true,
+			}),
+		})
+		const updates = pointerUpdates(mode !== 'no click')
+		const batch = { type: 'computer.commands', batch_seq: 1, updates }
+		const send = () => voice.receive(batch, 1, { width: 1600, height: 900 })
+		if (mode === 'throw') expect(send).toThrow('uncertain')
+		else send()
+		if (mode === 'refused') {
+			expect(voice.view?.error).toContain('access')
+			send()
+			expect(clickResult).toHaveBeenCalledExactlyOnceWith({
+				sessionId: session,
+				commandId: 'c',
+				status: 'failed',
+			})
+		} else expect(clickResult).not.toHaveBeenCalled()
+		expect(dispatch).toHaveBeenCalledTimes(mode === 'missing' ? 0 : 1)
+		voice.close()
+	})
+
+	it.each([1, 2, 3])('does not spend a new utterance on a stale pointer after update %i', (cut) => {
+		const { voice, host, begin, ready } = fixture()
+		host.direct = true
+		host.dispatch.mockReturnValue(true)
+		const size = { width: 1600, height: 900 }
+		const stream = pointerUpdates()
 		const receive = (seq: number, turn: number, updates: unknown[]) =>
 			voice.receive({ type: 'computer.commands', batch_seq: seq, updates }, turn, size)
 		receive(1, 1, stream.slice(0, cut))

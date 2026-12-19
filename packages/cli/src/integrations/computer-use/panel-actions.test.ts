@@ -724,6 +724,125 @@ describe('live bar targets', () => {
 			f.windows([owner, other])
 			expect(await f.next()).toEqual(snapshot)
 		}
+		describe('waiting for a newly opened view', () => {
+			beforeEach(() => {
+				vi.useFakeTimers()
+				vi.mocked(delay).mockClear()
+			})
+			afterEach(() => vi.useRealTimers())
+			async function refresh(f: ReturnType<typeof driver>, ms: number, signal?: AbortSignal) {
+				virtualDelay()
+				const response = vi.fn()
+				const waiting = f.next({ signal }).then(response)
+				await vi.advanceTimersByTimeAsync(ms - 1)
+				expect(response).not.toHaveBeenCalled()
+				await vi.advanceTimersByTimeAsync(1)
+				await waiting
+				expect(response).toHaveBeenCalledExactlyOnceWith(list)
+			}
+			it('observes a late window, a root-only tree and delayed selection around one invoke', async () => {
+				const f = driver(click, live)
+				expect(await f.next()).toEqual(list)
+				f.windows([other])
+				await refresh(f, 80)
+				f.windows([owner, other])
+				expect(await f.next()).toEqual(snapshot)
+				f.tree({ ...results, rows: [{ name: owner.title, depth: 0, role: 'AXWindow' }] })
+				await refresh(f, 160)
+				f.windows([owner, other])
+				expect(await f.next()).toEqual(snapshot)
+				f.tree(results)
+				await observe(f)
+				f.tree(results)
+				expect(await f.next()).toEqual(invoke)
+				await observe(f)
+				f.tree(results)
+				for (const ms of [120, 240, 360]) {
+					await refresh(f, ms)
+					f.windows([owner, other])
+					expect(await f.next()).toEqual(snapshot)
+					f.tree(ms === 360 ? { ...results, rows: [{ ...row, selected: true }] } : results)
+				}
+				expect(await f.next()).toBe('Control selected.')
+				expect(f.evidence.panelEffect).toBe('selected')
+			})
+			it('bounds window and control probes together and never presses on timeout', async () => {
+				const f = driver(click, live)
+				expect(await f.next()).toEqual(list)
+				f.windows([])
+				await refresh(f, 80)
+				f.windows([owner])
+				expect(await f.next()).toEqual(snapshot)
+				for (const ms of [160, 320, 480]) {
+					f.tree({ ...results, rows: [] })
+					await refresh(f, ms)
+					f.windows([owner])
+					expect(await f.next()).toEqual(snapshot)
+				}
+				f.tree({ ...results, rows: [] })
+				expect(await f.next()).toMatch(/single visible match/)
+				expect(delay).toHaveBeenCalledTimes(4)
+			})
+			it.each(['lost focus', 'new process', 'different document', 'expired', 'duplicate window'])(
+				'discards a waiting selection on %s',
+				async (mode) => {
+					const f = driver(click, live)
+					await observe(f)
+					f.tree({ ...results, rows: [] })
+					await refresh(f, 80)
+					if (mode === 'expired') vi.advanceTimersByTime(1600)
+					f.windows([
+						{
+							...owner,
+							focused: mode !== 'lost focus',
+							pid: mode === 'new process' ? 123 : owner.pid,
+							title: mode === 'different document' ? 'Other' : owner.title,
+						},
+						other,
+						...(mode === 'duplicate window' ? [owner] : []),
+					])
+					expect(await f.next()).toMatch(/single visible match/)
+					expect(f.evidence.panelEffect).toBeUndefined()
+				},
+			)
+			it('checks cancellation before reading again', async () => {
+				const f = driver(click, live)
+				await observe(f)
+				f.tree({ ...results, rows: [] })
+				const controller = new AbortController()
+				virtualDelay()
+				const waiting = expect(f.next({ signal: controller.signal })).rejects.toThrow()
+				controller.abort()
+				await vi.advanceTimersByTimeAsync(80)
+				await waiting
+				expect(await f.next()).toBe('The action stopped.')
+			})
+			it('does not wait for a ready view or retry a truncated snapshot', async () => {
+				for (const truncated of [false, true]) {
+					const f = driver(click, live)
+					await observe(f)
+					f.tree({ ...results, truncated })
+					if (truncated) expect(await f.next()).toMatch(/single visible match/)
+					else {
+						await observe(f)
+						f.tree(results)
+						expect(await f.next()).toEqual(invoke)
+					}
+					expect(delay).not.toHaveBeenCalled()
+				}
+			})
+		})
+		it('keeps the verified foreground app reachable among many visible windows', async () => {
+			const f = driver(click, live)
+			const windows = [owner, ...Array.from({ length: 10 }, (_, index) => windowAt(index + 2))]
+			for (let i = 0; i < 2; i++) {
+				expect(await f.next()).toEqual(list)
+				f.windows(windows)
+				expect(await f.next()).toEqual(snapshot)
+				f.tree(results)
+			}
+			expect(await f.next()).toEqual(invoke)
+		})
 		it('re-reads the newly focused app before one press and confirms its selected row', async () => {
 			const f = driver(click, live)
 			expect(f.evidence.afterActivation).toBe(true)
@@ -1425,6 +1544,45 @@ describe('live bar targets', () => {
 				expect(f.evidence.panelEffect).toBeUndefined()
 			},
 		)
+		it.each(['ready', 'expired', 'focus changed', 'target moved', 'blocked overlay'])(
+			'keeps a point within its original foreground view during load (%s)',
+			async (mode) => {
+				const f = driver(scoped, { ...at(), visualPointPress: true })
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt()])
+				expect(await f.next()).toEqual(read())
+				f.tree(tree(0, [{ role: 'AXWindow', name: 'Draft', depth: 0 }]))
+				vi.mocked(delay).mockImplementationOnce(async () => {
+					if (mode === 'expired') vi.setSystemTime(expiresAt)
+				})
+				if (mode === 'expired') {
+					expect(await f.next()).toBe('The action stopped.')
+					return
+				}
+				expect(await f.next()).toEqual(list)
+				f.windows([
+					...(mode === 'blocked overlay' ? [{ ...windowAt(), id: '123', focused: false }] : []),
+					{ ...windowAt(), focused: mode !== 'focus changed' },
+				])
+				if (mode === 'ready' || mode === 'target moved') {
+					expect(await f.next()).toEqual(read())
+					f.tree(
+						tree(0, [
+							mode === 'ready' ? item() : { ...item(), bounds: { ...item().bounds, y: 220 } },
+						]),
+					)
+				}
+				if (mode !== 'ready') {
+					expect(await f.next()).toMatch(/single visible match/)
+					return
+				}
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt()])
+				expect(await f.next()).toEqual(read())
+				f.tree(tree())
+				expect(await f.next()).toEqual(invoke)
+			},
+		)
 		it('discards a point that expires while waiting for the control actions', async () => {
 			const f = driver(request, at())
 			for (let i = 0; i < 2; i++) {
@@ -1792,6 +1950,47 @@ describe('live bar targets', () => {
 				} else await observe(f, [selected])
 				expect(await f.next()).toBe('Control selected.')
 				expect(f.evidence.panelEffect).toBe('selected')
+			})
+			it.each([
+				'focused',
+				'elsewhere',
+				'ambiguous',
+				'duplicate row',
+				'disabled',
+				'wrong app',
+				'off point',
+			])('binds a current single visual row to a unique foreground owner (%s)', async (mode) => {
+				const f = driver(
+					mode === 'wrong app' ? 'Click "Ada Lovelace" in "Other".' : 'Click "Ada Lovelace".',
+					{ ...positioned, visualPointPress: true },
+				)
+				const active = { ...windowAt(1), focused: mode !== 'elsewhere' }
+				const rows =
+					mode === 'duplicate row'
+						? [row, duplicate]
+						: [
+								{
+									...row,
+									...(mode === 'disabled' ? { disabled: true } : {}),
+									...(mode === 'off point' ? { bounds: { ...row.bounds, y: 180 } } : {}),
+								},
+							]
+				const sample = async () => {
+					expect(await f.next()).toEqual(list)
+					f.windows(mode === 'ambiguous' ? [active, { ...windowAt(), focused: false }] : [active])
+					if (mode !== 'wrong app') await readRows(f, rows)
+				}
+				await sample()
+				if (mode !== 'focused') {
+					expect(await f.next()).toMatch(/single visible match/)
+					return
+				}
+				await sample()
+				expect(await f.next()).toEqual(invoke)
+				expect(await f.next()).toEqual(list)
+				f.windows([active])
+				await readRows(f, [{ ...row, selected: true }])
+				expect(await f.next()).toBe('Control selected.')
 			})
 			it('requires a named app even when the row is at the live point', async () => {
 				const f = driver('Click "Ada Lovelace".', positioned)

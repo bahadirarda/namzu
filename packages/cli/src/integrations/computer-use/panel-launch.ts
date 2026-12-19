@@ -137,8 +137,8 @@ export function explicitPanelLaunch(text: string): boolean {
 interface Bundle {
 	readonly name: string
 	readonly path: string
-	readonly dev: number
-	readonly ino: number
+	readonly dev: bigint
+	readonly ino: bigint
 	readonly aliases?: readonly string[]
 	readonly display?: readonly string[]
 }
@@ -239,7 +239,8 @@ function isDenied(requested: string, canonical: string, deniedApps: readonly str
 
 async function bundleAt(path: string, name: string): Promise<Bundle | undefined> {
 	try {
-		const stat = await lstat(path)
+		// APFS file IDs can exceed JavaScript's safe integer range.
+		const stat = await lstat(path, { bigint: true })
 		if (!stat.isDirectory() || (await realpath(path)) !== path) return
 		const plist = join(path, 'Contents', 'Info.plist')
 		if (!(await lstat(plist)).isFile() || (await realpath(plist)) !== plist) return
@@ -648,7 +649,16 @@ export async function panelLaunch(
 			}
 			let frontmost = false
 			try {
-				frontmost = (await verifyFrontmost?.(path, launchSignal)) === true && !launchSignal.aborted
+				if ((await verifyFrontmost?.(path, launchSignal)) === true && !launchSignal.aborted) {
+					// A replacement at the same path during a cold launch cannot
+					// inherit the original Dock authorization or unlock a next step.
+					const observed = await lstat(path, { bigint: true })
+					frontmost =
+						observed.isDirectory() &&
+						observed.dev === bundle.dev &&
+						observed.ino === bundle.ino &&
+						!launchSignal.aborted
+				}
 			} catch {
 				// A delivered press alone does not establish foreground ownership.
 			}

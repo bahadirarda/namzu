@@ -17,6 +17,7 @@ function fixture() {
 		paint: vi.fn(),
 		settled: vi.fn(),
 		finished: vi.fn(),
+		unverified: vi.fn(),
 	}
 	return { task: new ControlSession(host), host }
 }
@@ -38,6 +39,96 @@ const reported = {
 } as const satisfies DesktopEvent
 
 describe('releasing a live follow-up', () => {
+	it.each([
+		['I couldn’t find a single visible match. Which control do you mean?', 'voiceWindowNoMatch'],
+		['Tek bir görünür eşleşme bulamadım. Hangi öğeyi kastettiniz?', 'voiceWindowNoMatch'],
+		[
+			'I couldn’t find a clickable control at that spot. Nothing was clicked.',
+			'voiceWindowNoControl',
+		],
+		['I couldn’t verify a visible control at that point.', 'voiceWindowPointUnverified'],
+		[
+			'I couldn’t verify a single foreground window for that control. Nothing was clicked.',
+			'voiceWindowOwnerUnverified',
+		],
+		[
+			'I couldn’t confirm the target at that spot. Nothing was clicked.',
+			'voiceWindowVisualRefused',
+		],
+		['Click sent. The target area changed.', 'voiceWindowVisualChanged'],
+		['Click sent. I couldn’t verify the result.', 'voiceWindowVisualUnknown'],
+		['I couldn’t verify the effect of the click.', 'voiceWindowClickUnverified'],
+		['Tıklamanın sonucunu doğrulayamadım.', 'voiceWindowClickUnverified'],
+		['The action stopped.', 'voiceWindowActionStopped'],
+		['İşlem durdu.', 'voiceWindowActionStopped'],
+		['The action stopped. ', 'voiceWindowUnverified'],
+		['Private result', 'voiceWindowUnverified'],
+	])('reports the coarse cause %s once without changing the outcome', async (result, cause) => {
+		const { task, host } = fixture()
+		await task.send('Click "Private".', undefined, 'live')
+		const event = {
+			...done,
+			update: { ...done.update, turnId: 'private', panelReport: 'window' as const, result },
+		}
+		task.observe(event)
+		task.observe(event)
+		expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(task.state.result).toBe(result.trim())
+	})
+
+	it.each([
+		'app',
+		'missing report',
+		'missing id',
+		'typed',
+		'verified',
+		'interrupted',
+		'unavailable',
+	])('never classifies a lookalike result as a local window refusal (%s)', async (mode) => {
+		const { task, host } = fixture()
+		await task.send(
+			'Click "Private".',
+			{
+				x: 12,
+				y: 34,
+				screenId: 'private',
+				expiresAt: Date.now() + 4000,
+				current: () => true,
+			},
+			mode === 'typed' ? undefined : 'live',
+		)
+		if (mode === 'unavailable')
+			host.unverified.mockImplementation(() => {
+				throw new Error('unavailable')
+			})
+		task.observe({
+			...done,
+			update: {
+				...done.update,
+				turnId: mode === 'missing id' ? undefined : 'private',
+				panelReport: mode === 'missing report' ? undefined : mode === 'app' ? 'app' : 'window',
+				panelEffect: mode === 'verified' ? 'selected' : undefined,
+				result: 'The action stopped.',
+				...(mode === 'interrupted'
+					? { stopReason: 'cancelled' as const, reason: 'stopped_by_engine' as const }
+					: {}),
+			},
+		})
+		task.observe(idle)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith(
+			mode === 'verified' ? 'reported' : 'unverified',
+		)
+		if (mode === 'typed' || mode === 'verified') expect(host.unverified).not.toHaveBeenCalled()
+		else if (mode === 'app')
+			expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceAppUnverified')
+		else if (mode === 'interrupted')
+			expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceReceiptInterrupted')
+		else if (mode === 'unavailable')
+			expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceWindowActionStopped')
+		else expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceReceiptMissing')
+	})
+
 	const launchReceipt = {
 		...done,
 		update: {

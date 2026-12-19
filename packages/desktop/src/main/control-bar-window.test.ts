@@ -851,6 +851,34 @@ describe('screen and microphone on a private panel', () => {
 		expect(preview).toHaveBeenCalledTimes(2)
 	})
 
+	it.each(['denied', 'paint failed', 'painted', 'diagnostics unavailable'])(
+		'limits preview checks to the current live step (%s)',
+		async (mode) => {
+			const { bar, start, task, voiceHealth } = setup(true)
+			const preview = vi.fn(async () => mode !== 'paint failed')
+			Object.assign(bar, { pointer: { preview, clear: vi.fn() } })
+			await start()
+			task(1)
+			await vi.advanceTimersByTimeAsync(0)
+			voiceHealth.mockClear()
+			const point = { x: mode === 'denied' ? 0 : -200, y: 64 }
+			expect(await bar.previewApplicationIcon('stale', point)).toBe(false)
+			expect(voiceHealth).not.toHaveBeenCalled()
+			if (mode === 'diagnostics unavailable')
+				voiceHealth.mockImplementation(() => {
+					throw new Error('unavailable')
+				})
+			const reached = mode === 'painted' || mode === 'diagnostics unavailable'
+			for (let i = 0; i < 2; i++)
+				expect(await bar.previewApplicationIcon('reserved', point)).toBe(reached)
+			expect(preview).toHaveBeenCalledTimes(mode === 'denied' ? 0 : 2)
+			expect(voiceHealth.mock.calls).toEqual([
+				['voicePointerPreviewAttempt'],
+				[reached ? 'voicePointerPreview' : 'voicePointerPreviewFailed'],
+			])
+		},
+	)
+
 	it('records only the first current control report per burst, without coordinates or click status', async () => {
 		const { bar, start, task, voiceHealth } = setup(true)
 		Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn() } })
@@ -892,6 +920,10 @@ describe('screen and microphone on a private panel', () => {
 			report(event, 'voiceTaskQueued')
 			report(event, 'voiceClickSkipped')
 			report(event, 'voicePointerPreview')
+			report(event, 'voicePointerPreviewAttempt')
+			report(event, 'voicePointerPreviewFailed')
+			report(event, 'voiceWindowNoMatch')
+			report(event, 'voiceAppUnverified')
 			report(event, 'voicePointerControlReported')
 			report(event, 'voiceSessionVerified')
 			report(event, 'commandReadyPrivate')

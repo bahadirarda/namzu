@@ -35,7 +35,11 @@ import { ControlInk, type ControlMark } from './control-ink.js'
 import { readControlNotch } from './control-notch.js'
 import { ControlPointer } from './control-pointer.js'
 import { ControlScreenAccess } from './control-screen-access.js'
-import { ControlSession } from './control-session.js'
+import {
+	ControlSession,
+	type UnverifiedVoiceCause,
+	unverifiedVoiceCauses,
+} from './control-session.js'
 import type { LiveScreenPoint } from './live-screen-point.js'
 import { LiveScreenSession } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
@@ -135,6 +139,7 @@ type VoiceDiagnosticOperation =
 	| `voiceHealth.${ScreenVoiceHealthStage}`
 	| VoiceTurnIssue
 	| BlockedVoiceAction
+	| UnverifiedVoiceCause
 	| 'voiceSessionClosed'
 	| 'voiceLaunchAfterDrop'
 	| 'voiceSelectionAfterDrop'
@@ -152,6 +157,8 @@ type VoiceDiagnosticOperation =
 	| 'voiceActionCancelled'
 	| 'voiceDispatchError'
 	| 'voicePointerAim'
+	| 'voicePointerPreviewAttempt'
+	| 'voicePointerPreviewFailed'
 	| 'voicePointerPreview'
 	| 'voicePointerControlReported'
 	| 'voiceClickVerified'
@@ -173,11 +180,14 @@ const outcomeOperations = {
 const stepOperations = new Set<VoiceDiagnosticOperation>([
 	'voiceTask',
 	'voicePointerAim',
+	'voicePointerPreviewAttempt',
+	'voicePointerPreviewFailed',
 	'voicePointerPreview',
 	'voicePointerControlReported',
 	'voiceClickVerified',
 	'voiceClickSkipped',
 	'voiceDispatchError',
+	...unverifiedVoiceCauses,
 	...Object.values(outcomeOperations),
 ])
 
@@ -678,7 +688,11 @@ export class ControlBar {
 				: check.activity
 		if (observed.has(operation)) return
 		observed.add(operation)
-		this.options.voiceHealth(operation)
+		try {
+			this.options.voiceHealth(operation)
+		} catch {
+			// Diagnostics must not change delivery or the result of a paint check.
+		}
 	}
 
 	/** A completed spoken stop cancels only the current task. Keep the chosen
@@ -1358,17 +1372,26 @@ export class ControlBar {
 				return false
 			return this.onTaskDisplay(p, point)
 		}
-		if (!current()) return false
-		p.anchor = undefined
-		const move = { ...point, kind: 'move' as const }
-		if (!(await this.pointer.preview(move)) || !current()) return false
-		if (p.live?.working) {
-			// A blocking paint request replaces the host's one-way move event.
-			// Preserve the session's interrupted-press handling without a second glide.
-			p.session.observe({ kind: 'computer-pointer', sessionId, point: move })
-			this.voiceOperation(p, 'voicePointerPreview')
+		const live = p.live?.working && p.session.id === sessionId ? p.live : undefined
+		if (live) this.voiceOperation(p, 'voicePointerPreviewAttempt')
+		let reached = false
+		try {
+			if (!current()) return false
+			p.anchor = undefined
+			const move = { ...point, kind: 'move' as const }
+			if (!(await this.pointer.preview(move)) || !current()) return false
+			reached = true
+			if (p.live?.working) {
+				// A blocking paint request replaces the host's one-way move event.
+				// Preserve the session's interrupted-press handling without a second glide.
+				p.session.observe({ kind: 'computer-pointer', sessionId, point: move })
+				this.voiceOperation(p, 'voicePointerPreview')
+			}
+			return true
+		} finally {
+			if (!reached && live?.working && this.panel === p && p.live === live)
+				this.voiceOperation(p, 'voicePointerPreviewFailed')
 		}
-		return true
 	}
 
 	observe(event: DesktopEvent) {
@@ -1509,6 +1532,9 @@ export class ControlBar {
 				}),
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
 			finished: (outcome, app) => panel.live?.settled(outcome, app),
+			unverified: (cause) => {
+				if (this.panel === panel && panel.live?.working) this.voiceOperation(panel, cause)
+			},
 			settled: (answer, silent) => {
 				// Retire the result anchor without dismissing the live pointer.
 				if (silent === 'verified-action') panel.anchor = undefined
