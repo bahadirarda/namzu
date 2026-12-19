@@ -95,6 +95,9 @@ it.each([
 		expect(connection?.id).toBe('connection')
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
+		expect(prompt).toMatch(
+			/finish the entire instruction and pause briefly.*including the first move/,
+		)
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
 		expect(prompt.includes('"kind":"prose"')).toBe(allowed)
 		expect(prompt.includes('"kind":"clearDraft"')).toBe(allowed)
@@ -113,6 +116,7 @@ it.each([
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"draft"')
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"prose"')
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"clearDraft"')
+		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('finish the entire instruction')
 	} finally {
 		vi.unstubAllGlobals()
 		await runtime.close()

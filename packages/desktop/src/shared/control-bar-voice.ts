@@ -22,28 +22,47 @@ export interface ScreenInput {
 	readonly text: string
 }
 
-export type ScreenVoiceHealthStage =
-	| 'firstPicture'
-	| 'pictureFlow'
-	| 'videoSourceIdle'
-	| 'videoEncodeIdle'
-	| 'videoSendIdle'
-	| 'videoStatsUnknown'
-	| 'commandDuringGap'
-	| 'commandAfterGap'
-	| 'inputBeforeReady'
-	| 'listening'
-	| 'firstBuffer'
-	| 'silentInput'
-	| 'screenStalled'
-	| 'screenResumed'
-	| 'input'
-	| 'waiting'
-	| 'low'
-	| 'outbound'
-	| 'stalled'
-	| 'unanswered'
-	| 'meterUnavailable'
+/** The IPC receiver and diagnostic sink share this closed list. No IDs or sample values. */
+export const SCREEN_VOICE_HEALTH_STAGES = [
+	'firstPicture',
+	'pictureFlow',
+	'videoSourceIdle',
+	'videoEncodeIdle',
+	'videoSendIdle',
+	'videoStatsUnknown',
+	'commandDuringGap',
+	'commandAfterGap',
+	'inputBeforeReady',
+	'listening',
+	'firstBuffer',
+	'silentInput',
+	'screenStalled',
+	'screenResumed',
+	'input',
+	'waiting',
+	'low',
+	'outbound',
+	'stalled',
+	'unanswered',
+	'meterUnavailable',
+	'meterStale',
+	'speechActive',
+	'quietPending',
+	'speechExpired',
+	'speechBrief',
+	'quietReady',
+	'noiseAdapted',
+	'commandBeginMissing',
+	'commandBeginSpeaking',
+	'commandBeginSettled',
+	'commandReadyMissing',
+	'commandReadySpeaking',
+	'commandReadySettled',
+	'commandBothMissing',
+	'commandBothSpeaking',
+	'commandBothSettled',
+] as const
+export type ScreenVoiceHealthStage = (typeof SCREEN_VOICE_HEALTH_STAGES)[number]
 
 /** The bar can dictate on demand or listen until muted. It has no access to conversations or voice settings. */
 export interface ControlBarVoiceApi {

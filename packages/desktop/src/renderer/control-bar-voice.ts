@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
 	type ControlBarVoiceApi,
+	type ScreenVoiceHealthStage,
 	BAR_VOICE_MESSAGES as messages,
 } from '../shared/control-bar-voice.js'
 import {
@@ -472,6 +473,15 @@ export class ControlBarVoiceController {
 				}
 				let first = true
 				let earlyInput = false
+				let meterStage: ScreenVoiceHealthStage | undefined
+				const reportTurnHealth = (stage: ScreenVoiceHealthStage) => {
+					if (this.current !== run || !run.shareScreen || run.asking || run.screenStalled) return
+					try {
+						this.api.screenVoiceHealth?.(stage)
+					} catch {
+						// A diagnostic must never interrupt or retry a live command.
+					}
+				}
 				const observe = run.screenEvents
 					? prepareMicrophoneObserver(
 							run.screenEvents.signal,
@@ -491,6 +501,10 @@ export class ControlBarVoiceController {
 							},
 							() => {
 								if (this.current === run) this.api.screenVoiceHealth?.('silentInput')
+							},
+							(stage) => {
+								if (stage === 'noiseAdapted') reportTurnHealth(stage)
+								else meterStage = stage
 							},
 						)
 					: undefined
@@ -553,12 +567,23 @@ export class ControlBarVoiceController {
 							this.callbacks.continuous === true &&
 							updates?.length &&
 							updates.every(reviewTextUpdate)
-						const recent =
-							run.listening && (run.turnAccess === true || reviewText)
-								? microphoneTurn?.('command')
-								: undefined
+						// The observer reports synchronously during this same local read.
+						// Never sample again for diagnostics or reuse a previous reading.
+						meterStage = undefined
+						const readTurn = run.listening && (run.turnAccess === true || reviewText)
+						const recent = readTurn ? microphoneTurn?.('command') : undefined
 						const serial = typeof recent === 'number' ? recent : recent?.speaking
 						const turn = !run.screenStalled && serial && serial > retiredTurn ? recent : undefined
+						if (readTurn && (!serial || turn) && updates?.length && updates.length <= 64) {
+							const begin = updates.some((update) => update?.op === 'begin')
+							const ready = updates.some((update) => update?.op === 'ready')
+							if (begin || ready) {
+								const phase = begin ? (ready ? 'Both' : 'Begin') : 'Ready'
+								const state = !turn ? 'Missing' : typeof turn === 'number' ? 'Settled' : 'Speaking'
+								if (meterStage) reportTurnHealth(meterStage)
+								reportTurnHealth(`command${phase}${state}`)
+							}
+						}
 						if (
 							!turn &&
 							(run.screenStalled || (serial && serial <= gapTurn)) &&

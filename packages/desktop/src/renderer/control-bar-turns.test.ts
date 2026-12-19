@@ -4,6 +4,69 @@ import {
 	ScreenVoiceFeedback,
 	prepareMicrophoneObserver,
 } from './control-bar-turns.js'
+it('separates two requests over a steady low background without treating the background as a request', () => {
+	const health = vi.fn()
+	const turns = new MicrophoneTurns(health)
+	let at = 0
+	const sample = (level: number) => {
+		at += 32
+		turns.sample(level, at)
+	}
+	const background = () => sample(at % 64 ? 0.0053 : 0.0051)
+	for (let i = 0; i < 40; i++) {
+		background()
+		expect(turns.recent(at, 'command')).toBeUndefined()
+	}
+	expect(health.mock.calls.filter(([stage]) => stage === 'noiseAdapted')).toHaveLength(1)
+	let previous = 0
+	for (let request = 0; request < 2; request++) {
+		for (const level of [0.025, 0.04, 0.019, 0.029]) sample(level)
+		expect(turns.recent(at, 'command')).toBeUndefined()
+		expect(health).toHaveBeenLastCalledWith('speechActive')
+		background()
+		background()
+		expect(turns.recent(at, 'command')).toBeUndefined()
+		expect(health).toHaveBeenLastCalledWith('quietPending')
+		background()
+		const command = turns.recent(at, 'command')
+		expect(command).toBeGreaterThan(previous)
+		expect(health).toHaveBeenLastCalledWith('quietReady')
+		previous = command ?? 0
+		for (let i = 0; i < 18; i++) background()
+		expect(turns.recent(at, 'command')).toBe(command)
+	}
+})
+
+it('never learns a loud passage, an unstable tail or a sparse stream as silence', () => {
+	for (const [low, high, step] of [
+		[0.02, 0.02, 32],
+		[0.0041, 0.0078, 32],
+		[0.005, 0.005, 104],
+	]) {
+		const health = vi.fn()
+		const turns = new MicrophoneTurns(health)
+		for (let i = 1; i <= 60; i++) {
+			turns.sample(i % 2 ? low : high, i * step)
+			expect(turns.recent(i * step, 'command')).toBeUndefined()
+		}
+		expect(health).not.toHaveBeenCalledWith('noiseAdapted')
+	}
+})
+
+it('does not carry a noise estimate past interruption, or mistake late meter data for speech', () => {
+	const health = vi.fn()
+	const turns = new MicrophoneTurns(health)
+	for (let i = 1; i <= 20; i++) turns.sample(0.005, i * 32)
+	turns.interrupt(650)
+	for (let i = 1; i <= 4; i++) turns.sample(0.005, 650 + i * 32)
+	expect(turns.recent(778, 'command')).toBeUndefined()
+	expect(health).toHaveBeenLastCalledWith('speechActive')
+	expect(turns.recent(880, 'command')).toBeUndefined()
+	expect(health).toHaveBeenLastCalledWith('meterStale')
+	expect(turns.recent(8000, 'command')).toBeUndefined()
+	expect(health).toHaveBeenLastCalledWith('speechExpired')
+})
+
 it('keeps the turn visible for interruption but withholds automation during ongoing input', () => {
 	const turns = new MicrophoneTurns()
 	for (const at of [32, 64, 96]) turns.sample(0.04, at)

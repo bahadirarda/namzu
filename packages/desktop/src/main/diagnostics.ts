@@ -9,6 +9,7 @@ import {
 	writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { SCREEN_VOICE_HEALTH_STAGES } from '../shared/control-bar-voice.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { DesktopDiagnosticsView } from '../shared/protocol.js'
@@ -194,16 +195,7 @@ const OPERATIONS = new Set([
 	'workingPill',
 	'computerGlow',
 	'screenReply',
-	'voiceHealth.listening',
-	'voiceHealth.firstPicture',
-	'voiceHealth.pictureFlow',
-	'voiceHealth.videoSourceIdle',
-	'voiceHealth.videoEncodeIdle',
-	'voiceHealth.videoSendIdle',
-	'voiceHealth.videoStatsUnknown',
-	'voiceHealth.commandDuringGap',
-	'voiceHealth.commandAfterGap',
-	'voiceHealth.inputBeforeReady',
+	...SCREEN_VOICE_HEALTH_STAGES.map((stage) => `voiceHealth.${stage}`),
 	'voiceTurnSpeaking',
 	'voiceTurnChanged',
 	'voiceTurnConsumed',
@@ -228,17 +220,6 @@ const OPERATIONS = new Set([
 	'voiceIntentPointerTimeout',
 	'voiceQuestionTimeout',
 	'voiceSessionVerified',
-	'voiceHealth.silentInput',
-	'voiceHealth.screenStalled',
-	'voiceHealth.screenResumed',
-	'voiceHealth.firstBuffer',
-	'voiceHealth.input',
-	'voiceHealth.waiting',
-	'voiceHealth.low',
-	'voiceHealth.outbound',
-	'voiceHealth.stalled',
-	'voiceHealth.unanswered',
-	'voiceHealth.meterUnavailable',
 	'voiceAnswer',
 	'voiceTask',
 	'voiceTaskQueued',

@@ -571,7 +571,16 @@ describe('ongoing live work', () => {
 	function harness(direct = true) {
 		const host = {
 			direct,
+			issue: vi.fn(),
 			turnIssue: vi.fn(),
+			prepareDraft: vi.fn(),
+			prepareClear: vi.fn(),
+			locate: vi.fn((at: { x: number; y: number }, expiresAt: number) => ({
+				...at,
+				expiresAt,
+				screenId: session,
+				current: () => true,
+			})),
 			available: vi.fn(() => true),
 			working: vi.fn(() => false),
 			steer: vi.fn(() => true),
@@ -663,6 +672,85 @@ describe('ongoing live work', () => {
 		expect(voice.view).toBeUndefined()
 		voice.close()
 	})
+	it.each([
+		[0, 'voiceTurnUnbound', /recent request/i],
+		[{ speaking: 1 }, 'voiceTurnSpeaking', /finished.*pause/i],
+	] as const)(
+		'expires a %s notice without offering or replaying the task',
+		(turn, code, reason) => {
+			const { host, voice, push } = harness()
+			push(turn, { kind: 'task', text: 'Open Notes.' })
+			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(code)
+			expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenNoTurn')
+			expect(voice.view?.error).toMatch(reason)
+			expect(voice.view?.error).not.toContain('Notes')
+			expect(voice.view?.approval).toBeUndefined()
+			voice.receive({ type: 'computer.inspect.started' }, 1)
+			vi.advanceTimersByTime(3199)
+			expect(voice.view?.error).toMatch(reason)
+			vi.advanceTimersByTime(1)
+			expect(voice.view).toBeUndefined()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
+	it.each([
+		['draft', true, { speaking: 1 }, 1, 'voiceTurnEarly'],
+		['clearDraft', true, 1, 2, 'voiceTurnChanged'],
+		['draft', false, 0, 0, 'voiceTurnUnbound'],
+		['clearDraft', false, { speaking: 1 }, { speaking: 1 }, 'voiceTurnSpeaking'],
+	] as const)(
+		'rejects an unmatched %s in direct mode = %s without preparing a change',
+		(kind, direct, first, last, code) => {
+			const { host, voice, begin, ready } = harness(direct)
+			const value = {
+				kind,
+				app: 'Notes',
+				at: '2,3',
+				...(kind === 'draft' ? { text: 'Private' } : {}),
+			}
+			const stamp = Date.now() + 2_208_988_800_000 - 10
+			const send = (seq: number, turn: number | { speaking: number }, update: object) =>
+				voice.receive(
+					{
+						type: 'computer.commands',
+						batch_seq: seq,
+						updates: [{ ...update, input_video_capture_ntp_ms: stamp }],
+					},
+					turn,
+					{ width: 1600, height: 900 },
+				)
+			send(1, first, begin('draft'))
+			send(2, last, ready('draft', value))
+			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(code)
+			expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenNoTurn')
+			expect(voice.view?.approval).toBeUndefined()
+			expect(voice.view?.error).toBeTruthy()
+			expect(voice.view?.error).not.toMatch(/Private|Notes/u)
+			vi.advanceTimersByTime(3200)
+			expect(voice.view).toBeUndefined()
+			expect(host.prepareDraft).not.toHaveBeenCalled()
+			expect(host.prepareClear).not.toHaveBeenCalled()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
+	it('removes an unmatched turn notice at the next begin and preserves the new answer', () => {
+		const { host, voice, receive, begin, ready, push } = harness()
+		push({ speaking: 1 }, { kind: 'task', text: 'Open Notes.' })
+		expect(voice.view?.error).toBeTruthy()
+		vi.advanceTimersByTime(100)
+		receive(2, begin('next'))
+		expect(voice.view).toBeUndefined()
+		receive(2, ready('next', { kind: 'reply', text: 'New answer.' }))
+		vi.advanceTimersByTime(3200)
+		expect(voice.view?.result).toBe('New answer.')
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+	})
 	it('distinguishes a missing, early, interrupted or spent turn without replaying a command', () => {
 		const { host, voice, receive, push, begin, ready } = harness()
 		const task = { kind: 'task', text: 'Open TextEdit.' }
@@ -670,11 +758,14 @@ describe('ongoing live work', () => {
 		push({ speaking: 1 }, task)
 		receive({ speaking: 1 }, begin('early'))
 		receive(1, ready('early', task))
+		expect(voice.view?.error).toMatch(/too early/i)
 		receive(1, begin('late'))
 		receive(2, ready('late', task))
+		expect(voice.view?.error).toMatch(/overlapped/i)
 		expect(host.dispatch).not.toHaveBeenCalled()
 		push(2, task)
 		push(2, task)
+		expect(voice.view?.error).toMatch(/reuse/i)
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(task.text)
 		expect(host.turnIssue.mock.calls.flat()).toEqual([
 			'voiceTurnUnbound',

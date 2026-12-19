@@ -14,6 +14,7 @@ import {
 import type { ComputerPointer } from '../shared/computer-protocol.js'
 import {
 	BAR_VOICE_MESSAGES,
+	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
 	type ScreenVoiceHealthStage,
 } from '../shared/control-bar-voice.js'
@@ -142,29 +143,7 @@ type VoiceDiagnosticOperation =
 // boundary never establishes a microphone turn or permission to act.
 const VOICE_CHECK_GAP_MS = 500
 const VOICE_CHECK_BURSTS = 64
-const VOICE_HEALTH_STAGES = new Set<ScreenVoiceHealthStage>([
-	'firstPicture',
-	'pictureFlow',
-	'videoSourceIdle',
-	'videoEncodeIdle',
-	'videoSendIdle',
-	'videoStatsUnknown',
-	'commandDuringGap',
-	'commandAfterGap',
-	'inputBeforeReady',
-	'listening',
-	'firstBuffer',
-	'input',
-	'waiting',
-	'low',
-	'outbound',
-	'stalled',
-	'unanswered',
-	'meterUnavailable',
-	'silentInput',
-	'screenStalled',
-	'screenResumed',
-])
+const VOICE_HEALTH_STAGES = new Set(SCREEN_VOICE_HEALTH_STAGES)
 
 /** Electron 44 on macOS reports getDisplayMedia as a media request with
  * an explicitly empty device list. Camera requests contain video. */
@@ -624,6 +603,7 @@ export class ControlBar {
 			operation === 'voiceHealth.pictureFlow' ||
 			operation === 'voiceHealth.inputBeforeReady' ||
 			operation === 'voiceHealth.silentInput' ||
+			operation === 'voiceHealth.noiseAdapted' ||
 			operation === 'voiceHealth.listening' ||
 			operation === 'voiceHealth.firstBuffer' ||
 			operation === 'voiceHealth.meterUnavailable'

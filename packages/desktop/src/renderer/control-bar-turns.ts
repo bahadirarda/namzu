@@ -6,6 +6,15 @@ const NOTICE_MS = 3_500
 const INPUT_LEVEL = 0.004
 const CLEAR_LEVEL = 0.008
 
+type TurnHealth =
+	| 'meterStale'
+	| 'speechActive'
+	| 'quietPending'
+	| 'speechExpired'
+	| 'speechBrief'
+	| 'quietReady'
+	| 'noiseAdapted'
+
 export type ScreenVoiceActivity =
 	| 'audio'
 	| 'waiting'
@@ -150,6 +159,48 @@ export class MicrophoneTurns {
 	private since = Number.NEGATIVE_INFINITY
 	private sampled = Number.NEGATIVE_INFINITY
 	private quietFrames = 0
+	private quietLimit = INPUT_LEVEL
+	private floorSamples: number[] = []
+	private strongFrames = 0
+
+	constructor(private readonly health?: (stage: TurnHealth) => void) {}
+
+	// Only learn a stable, low background. Never raise the threshold during
+	// a loud passage or use it to create a turn. Values stay on this stream.
+	private observeFloor(rms: number, at: number) {
+		if (at - this.sampled > 100) {
+			this.quietLimit = INPUT_LEVEL
+			this.floorSamples.length = 0
+			this.strongFrames = 0
+		}
+		if (rms >= CLEAR_LEVEL) {
+			this.floorSamples.length = 0
+			return
+		}
+		const levels = this.floorSamples
+		levels.push(rms)
+		if (levels.length < 12) return
+		const low = Math.min(...levels)
+		const high = Math.max(...levels)
+		levels.shift()
+		if (high < INPUT_LEVEL) {
+			this.quietLimit = INPUT_LEVEL
+			return
+		}
+		if (high > low * 1.35) return
+		const limit = Math.min(CLEAR_LEVEL, low * 1.4)
+		if (this.quietLimit === INPUT_LEVEL && limit > INPUT_LEVEL) {
+			// A steady fan may have crossed the fixed threshold first. It
+			// must not become a completed request just because we learnt it.
+			if (this.strongFrames < 3) {
+				this.frames = 0
+				this.last = Number.NEGATIVE_INFINITY
+			}
+			this.quietFrames = 0
+			this.health?.('noiseAdapted')
+		}
+		this.quietLimit = limit
+	}
 
 	/** Discard both the old turn and any worklet deliveries already in transit. */
 	interrupt(now: number) {
@@ -158,36 +209,54 @@ export class MicrophoneTurns {
 		this.quietFrames = 0
 		this.frames = 0
 		this.last = Number.NEGATIVE_INFINITY
+		this.floorSamples.length = 0
+		this.quietLimit = INPUT_LEVEL
+		this.strongFrames = 0
 	}
 
 	sample(rms: number, now: number) {
 		if (!Number.isFinite(now) || now <= this.since || now <= this.sampled) return
 		if (!Number.isFinite(rms) || rms < 0) return
+		this.observeFloor(rms, now)
 		if (now - this.sampled > 100) this.quietFrames = 0
 		this.sampled = now
-		if (rms < INPUT_LEVEL) {
+		if (rms < this.quietLimit) {
 			this.quietFrames++
-			return
+			return false
 		}
 		this.quietFrames = 0
-		if (now - this.last > 350) this.frames = 0
+		if (now - this.last > 350) {
+			this.frames = 0
+			this.strongFrames = 0
+		}
 		this.last = now
+		if (rms >= CLEAR_LEVEL * 2) this.strongFrames++
 		if (++this.frames === 3) this.serial++
+		return true
 	}
 
 	recent(now: number, purpose: 'observe' | 'command' = 'observe') {
+		const elapsed = now - this.last
+		const command = purpose === 'command'
+		if (this.frames < 3 || elapsed < 0 || elapsed > VOICE_RESPONSE_WINDOW_MS) {
+			if (command) this.health?.(this.frames < 3 ? 'speechBrief' : 'speechExpired')
+			return
+		}
 		// A command may arrive while the speaker is still naming the app.
 		// Require three quiet worklet blocks (~96 ms) for automatic input.
 		// No timer or deferred command: a missing buffer cannot count as silence.
-		if (
-			purpose === 'command' &&
-			(this.quietFrames < 3 || now - this.sampled > 100 || now < this.sampled)
-		)
-			return
-		const elapsed = now - this.last
-		return this.frames >= 3 && elapsed >= 0 && elapsed <= VOICE_RESPONSE_WINDOW_MS
-			? this.serial
-			: undefined
+		if (command) {
+			if (now - this.sampled > 100 || now < this.sampled) {
+				this.health?.('meterStale')
+				return
+			}
+			if (this.quietFrames < 3) {
+				this.health?.(this.quietFrames ? 'quietPending' : 'speechActive')
+				return
+			}
+			this.health?.('quietReady')
+		}
+		return this.serial
 	}
 }
 
@@ -199,13 +268,14 @@ export function prepareMicrophoneObserver(
 	unavailable?: () => void,
 	onBuffer?: (quiet: boolean) => void,
 	onSilentInput?: () => void,
+	onTurnHealth?: (stage: TurnHealth) => void,
 ) {
 	if (lifetime.aborted || typeof AudioContext === 'undefined') return
 	let context: AudioContext | undefined
 	try {
 		context = new AudioContext()
 		const clock = context
-		const turns = new MicrophoneTurns()
+		const turns = new MicrophoneTurns(onTurnHealth)
 		let track: MediaStreamTrack | undefined
 		let source: MediaStreamAudioSourceNode | undefined
 		let node: AudioWorkletNode | undefined
@@ -250,7 +320,7 @@ export function prepareMicrophoneObserver(
 					const at = seconds * 1000
 					const age = clock.currentTime * 1000 - at
 					if (age < 0) return
-					turns.sample(level, at)
+					const active = turns.sample(level, at)
 					if (at > interruptedAt && age < QUIET_MS && Number.isFinite(level) && level >= 0) {
 						// A live frame may be silent. It never grants a turn.
 						onBuffer?.(level < INPUT_LEVEL)
@@ -265,7 +335,7 @@ export function prepareMicrophoneObserver(
 								reportSilence = undefined
 							}
 						}
-						feedback?.sample(level, at)
+						feedback?.sample(active === false ? 0 : level, at)
 					}
 				}
 				source?.connect(node)
@@ -287,9 +357,10 @@ export function prepareMicrophoneObserver(
 				return (purpose?: 'observe' | 'command') => {
 					if (!live()) return
 					const at = clock.currentTime * 1000
-					const turn = turns.recent(at)
-					if (!turn || purpose !== 'command') return turn
-					return turns.recent(at, 'command') ?? { speaking: turn }
+					const turn = turns.recent(at, purpose)
+					if (turn || purpose !== 'command') return turn
+					const unsettled = turns.recent(at)
+					if (unsettled) return { speaking: unsettled }
 				}
 			} catch {
 				dispose()

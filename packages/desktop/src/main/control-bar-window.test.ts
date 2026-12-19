@@ -728,7 +728,16 @@ describe('screen and microphone on a private panel', () => {
 		await start()
 		const report = listeners.get('control-bar:screen-voice-health')!
 		for (let i = 0; i < 68; i++) {
-			for (const stage of ['firstBuffer', 'listening', 'input', 'outbound', 'unanswered']) {
+			for (const stage of [
+				'firstBuffer',
+				'listening',
+				'noiseAdapted',
+				'input',
+				'outbound',
+				'meterStale',
+				'commandReadySpeaking',
+				'unanswered',
+			]) {
 				report(event, stage)
 				report(event, stage)
 			}
@@ -740,15 +749,23 @@ describe('screen and microphone on a private panel', () => {
 			report(event, 'voicePointerPreview')
 			report(event, 'voicePointerControlReported')
 			report(event, 'voiceSessionVerified')
+			report(event, 'commandReadyPrivate')
 			vi.advanceTimersByTime(499)
 			report(event, 'input')
 			vi.advanceTimersByTime(1)
 		}
-		const burst = [['voiceHealth.input'], ['voiceHealth.outbound'], ['voiceHealth.unanswered']]
+		const burst = [
+			['voiceHealth.input'],
+			['voiceHealth.outbound'],
+			['voiceHealth.meterStale'],
+			['voiceHealth.commandReadySpeaking'],
+			['voiceHealth.unanswered'],
+		]
 		expect(voiceHealth.mock.calls).toEqual([
 			['voiceSessionVerified'],
 			['voiceHealth.firstBuffer'],
 			['voiceHealth.listening'],
+			['voiceHealth.noiseAdapted'],
 			...Array(64).fill(burst).flat(),
 		])
 		await call('voice-cancel')

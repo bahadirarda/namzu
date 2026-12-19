@@ -693,6 +693,70 @@ describe('automatic display sharing', () => {
 		return { getDisplayMedia, getUserMedia, microphone, track, channel, pc, receive }
 	}
 
+	it('reports local meter and batch stages without reading the turn twice or logging event data', async () => {
+		vi.useFakeTimers()
+		const { receive } = screenBridge()
+		const { voice, api, callbacks } = setup(true)
+		callbacks.fullAccess = true
+		const observer = vi.mocked(turns.prepareMicrophoneObserver)
+		const read = vi.fn<() => number | { speaking: number } | undefined>()
+		observer.mockReturnValue(() => read)
+		await voice.toggle(true, 'auto', true)
+		buffer(true)
+		api.screenVoiceHealth.mockClear()
+		const health = observer.mock.calls[0][5]!
+		health('noiseAdapted')
+		read.mockImplementationOnce(() => {
+			health('meterStale')
+			return { speaking: 7 }
+		})
+		receive({ type: 'input_audio_buffer.speech_started' })
+		const packet = (ops: string[]) => ({
+			type: 'computer.commands',
+			updates: ops.map((op) => ({ op, command_id: 'private', text: 'private' })),
+			microphoneTurn: 99,
+		})
+		receive(packet(['begin']))
+		read.mockImplementationOnce(() => {
+			health('speechActive')
+			return { speaking: 7 }
+		})
+		receive(packet(['delta']))
+		read.mockImplementationOnce(() => {
+			health('quietPending')
+			return { speaking: 7 }
+		})
+		receive(packet(['ready']))
+		read.mockImplementationOnce(() => {
+			health('quietReady')
+			return 7
+		})
+		receive(packet(['begin', 'ready']))
+		expect(read).toHaveBeenCalledTimes(5)
+		expect(api.screenVoiceHealth.mock.calls).toEqual([
+			['noiseAdapted'],
+			['commandBeginMissing'],
+			['quietPending'],
+			['commandReadySpeaking'],
+			['quietReady'],
+			['commandBothSettled'],
+		])
+		expect(api.screenVoiceEvent.mock.calls.slice(1)).toEqual([
+			[packet(['begin'])],
+			[packet(['delta']), { speaking: 7 }],
+			[packet(['ready']), { speaking: 7 }],
+			[packet(['begin', 'ready']), 7],
+		])
+		api.screenVoiceHealth.mockImplementationOnce(() => {
+			throw new Error('diagnostics unavailable')
+		})
+		receive(packet(['begin']))
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet(['begin']))
+		voice.cancel()
+		health('noiseAdapted')
+		expect(api.screenVoiceHealth).toHaveBeenCalledTimes(7)
+	})
+
 	it('forwards early commands without automatic input authority and never replays them', async () => {
 		vi.useFakeTimers()
 		const { receive } = screenBridge(() => 2)
@@ -759,6 +823,9 @@ describe('automatic display sharing', () => {
 			expect(api.screenVoiceHealth.mock.calls.flat()).toContain('screenResumed')
 			expect(api.screenVoiceHealth.mock.calls.flat()).toContain('commandDuringGap')
 			expect(api.screenVoiceHealth.mock.calls.flat()).toContain('commandAfterGap')
+			expect(
+				api.screenVoiceHealth.mock.calls.flat().filter((v) => v.startsWith('commandReady')),
+			).toEqual(['commandReadySettled', 'commandReadySettled'])
 			voice.cancel()
 			expect(vi.getTimerCount()).toBe(0)
 		},
@@ -1084,6 +1151,7 @@ describe('automatic display sharing', () => {
 				['firstBuffer'],
 				['listening'],
 				['input'],
+				...(fullAccess ? [['commandReadySettled']] : []),
 				['waiting'],
 				['unanswered'],
 			])
@@ -1284,7 +1352,9 @@ describe('automatic display sharing', () => {
 		receive(session)
 		const sent = deferred<void>()
 		channel.send.mockImplementationOnce(() => sent.resolve())
+		api.screenVoiceHealth.mockClear()
 		const pending = voice.ask('Ekranda ne var?')
+		vi.mocked(turns.prepareMicrophoneObserver).mock.calls[0][5]?.('noiseAdapted')
 		receive(command)
 		await sent.promise
 		receive(command)
@@ -1293,8 +1363,10 @@ describe('automatic display sharing', () => {
 		expect(await pending).toBe(true)
 		receive(command)
 		expect(size).toHaveBeenCalledExactlyOnceWith(command)
+		expect(api.screenVoiceHealth).not.toHaveBeenCalled()
 		turn++
 		receive(command)
+		expect(api.screenVoiceHealth).toHaveBeenCalledExactlyOnceWith('commandReadySettled')
 		expect(api.screenVoiceEvent.mock.calls).toEqual([
 			[session],
 			[command],

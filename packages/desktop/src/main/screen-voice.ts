@@ -218,8 +218,28 @@ export class ScreenVoice {
 		if (this.notice) clearTimeout(this.notice.timer)
 		this.notice = undefined
 	}
-	private showRejection(cause: ScreenIntentIssue) {
-		const message: Partial<Record<ScreenIntentIssue, string>> = {
+	private rejectTurn(priorTurn: number) {
+		let cause: VoiceTurnIssue
+		if (this.speaking) cause = 'voiceTurnSpeaking'
+		else if (this.beganSpeaking && this.beganSpeaking === this.currentTurn) cause = 'voiceTurnEarly'
+		else if (this.startedTurn && this.currentTurn && this.startedTurn !== this.currentTurn)
+			cause = 'voiceTurnChanged'
+		else if (this.currentTurn && this.currentTurn <= priorTurn) cause = 'voiceTurnConsumed'
+		else cause = 'voiceTurnUnbound'
+		this.host.turnIssue?.(cause)
+		this.host.issue?.('screenNoTurn')
+		if (!this.host.available() || this.host.working?.()) return
+		this.last = undefined
+		this.showRejection(cause)
+		this.host.refresh()
+	}
+	private showRejection(cause: VoiceTurnIssue) {
+		const message: Partial<Record<VoiceTurnIssue, string>> = {
+			voiceTurnSpeaking: 'I couldn’t tell when you finished. Please repeat, then pause.',
+			voiceTurnEarly: 'The command arrived too early. Please repeat, then pause.',
+			voiceTurnChanged: 'Two requests overlapped. Please repeat the last one.',
+			voiceTurnConsumed: 'I can’t reuse that request. Please say it again.',
+			voiceTurnUnbound: 'I couldn’t match a recent request. Please repeat it or type it.',
 			voiceIntentJson: 'The response format was unreadable. Nothing ran.',
 			voiceIntentTask: 'I couldn’t safely run that action. Still listening.',
 			voiceIntentDraft: 'I couldn’t verify the draft request. Nothing was changed.',
@@ -427,15 +447,15 @@ export class ScreenVoice {
 			}
 		}
 		if (value.kind === 'draft' || value.kind === 'clearDraft') {
+			if (!fresh) return this.rejectTurn(priorTurn)
 			if (
-				!fresh ||
 				!point ||
 				!this.host.available() ||
 				this.host.working?.() ||
 				(value.app.toLowerCase() === 'terminal' && !this.host.prepareDraft) ||
 				(value.kind === 'clearDraft' && !this.host.prepareClear)
 			) {
-				this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
+				this.host.issue?.('screenTaskBlocked')
 				if (this.host.available() && !this.host.working?.()) {
 					this.view = {
 						running: false,
@@ -583,31 +603,13 @@ export class ScreenVoice {
 	) {
 		this.last = undefined
 		if (this.host.direct) {
-			if (
-				fresh &&
-				(point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task))
-			)
-				return
 			// Never offer a stale or uncorroborated command for execution.
-			if (!fresh) {
-				this.host.turnIssue?.(
-					this.speaking
-						? 'voiceTurnSpeaking'
-						: this.beganSpeaking && this.beganSpeaking === this.currentTurn
-							? 'voiceTurnEarly'
-							: this.startedTurn && this.currentTurn && this.startedTurn !== this.currentTurn
-								? 'voiceTurnChanged'
-								: this.currentTurn && this.currentTurn <= priorTurn
-									? 'voiceTurnConsumed'
-									: 'voiceTurnUnbound',
-				)
-			}
-			this.host.issue?.(fresh ? 'screenTaskBlocked' : 'screenNoTurn')
+			if (!fresh) return this.rejectTurn(priorTurn)
+			if (point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task)) return
+			this.host.issue?.('screenTaskBlocked')
 			this.view = {
 				running: false,
-				error: fresh
-					? 'Finish editing or check Computer Use access, then try again.'
-					: 'I couldn’t match that action to a recent request. Please repeat it.',
+				error: 'Finish editing or check Computer Use access, then try again.',
 			}
 			this.host.refresh()
 			return
