@@ -13,6 +13,7 @@ export interface ComputerCommandOptions {
 	readonly mouseDragButtons?: readonly MouseButton[]
 	/** Additional single keys available outside editor continuations. */
 	readonly namedKeys?: readonly string[]
+	readonly commandChords?: readonly string[]
 	readonly scroll?: boolean
 	readonly inspect?: boolean
 	readonly controls?: boolean
@@ -135,8 +136,28 @@ function gesturePoint(line: string | undefined, limit: number, resolve?: Compute
 	return { frame, position }
 }
 
-/** Parse complete, prefix-checked lines. A drag becomes one reviewed action,
- * so a stalled or interrupted stream can never leave a button held down. */
+// A keyboard gesture never mutates global modifier state. Bind it to the
+// first frame and return one ordinary, policy-checked foreground key action.
+function keyboardGesture(
+	lines: readonly string[],
+	chords?: readonly string[],
+): ActionInput | 'wait' | undefined {
+	const hold = /^hold (ctrl|cmd) (s[1-9][0-9]*)$/u.exec(lines[0] ?? '')
+	if (!hold || !Array.isArray(chords) || lines.length > 3) return
+	const [, modifier, frame] = hold
+	if (!frame || !chords.some((key) => typeof key === 'string' && key.startsWith(`${modifier}+`)))
+		return
+	if (lines.length === 1) return 'wait'
+	const press = /^press (a|e|u|f|left|right)$/u.exec(lines[1] ?? '')
+	if (!press) return
+	const chord = `${modifier}+${press[1]}`
+	if (!/^(?:ctrl\+[aeu]|cmd\+(?:left|right|f))$/u.test(chord) || !chords.includes(chord)) return
+	if (lines.length === 2) return 'wait'
+	return lines[2] === 'release' ? keyAction(frame, chord) : undefined
+}
+
+/** Parse complete, prefix-checked lines. A gesture becomes one reviewed action,
+ * so a stalled or interrupted stream can never leave a button or modifier held. */
 export function parseComputerGesture(
 	lines: readonly string[],
 	resolve?: ComputerPointResolver,
@@ -144,6 +165,7 @@ export function parseComputerGesture(
 ): ActionInput | 'wait' | undefined {
 	if (!lines.length || lines.length > 4 || lines.some((line) => line.length > MAX_LINE_LENGTH))
 		return
+	if (lines[0]?.startsWith('hold ')) return keyboardGesture(lines, options.commandChords)
 	const limit = coordinateLimit(options)
 	const start = gesturePoint(lines[0], limit, resolve)
 	if (!start) return

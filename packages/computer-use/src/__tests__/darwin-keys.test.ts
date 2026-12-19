@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { parseKeyCombo } from '../adapters/darwin.js'
+import { keyEventOf, parseKeyCombo } from '../adapters/darwin.js'
+
+it.each([
+	['ctrl+a', 0, 'control'],
+	['ctrl+e', 14, 'control'],
+	['ctrl+u', 32, 'control'],
+	['cmd+left', 123, 'command'],
+	['cmd+right', 124, 'command'],
+	['cmd+f', 3, 'command'],
+] as const)('maps %s to a single modified window key', (keys, code, flag) => {
+	expect(keyEventOf(keys)).toEqual({ code, flags: [flag] })
+})
 
 describe('parseKeyCombo', () => {
 	it('parses a bare key', () => {

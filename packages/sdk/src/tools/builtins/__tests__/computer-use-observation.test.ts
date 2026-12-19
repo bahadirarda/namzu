@@ -132,6 +132,7 @@ describe('visual panel observations', () => {
 				...base.capabilities,
 				windowCapture: true,
 				windowNamedKeys: ['tab', 'pageup', 'fn', 'cmd+q'],
+				windowKeyChords: ['ctrl+u', 'cmd+q', 'ctrl+enter', 'cmd+f'],
 				mouseClickButtons: ['left', 'right'],
 				mouseDragButtons: [],
 			},
@@ -163,6 +164,7 @@ describe('visual panel observations', () => {
 			maxCoordinate: 32768,
 			maxWaitMs: 10000,
 			namedKeys: ['tab', 'pageup'],
+			commandChords: ['ctrl+u', 'cmd+f'],
 			mouseClickButtons: ['left', 'right'],
 			mouseDragButtons: [],
 			scroll: true,
@@ -196,6 +198,19 @@ describe('visual panel observations', () => {
 		} finally {
 			vi.useRealTimers()
 		}
+	})
+	it('stops foreground shortcuts when the observed modifiers are still down', async () => {
+		const { tool, sent } = panel()
+		await run(tool, { type: 'screenshot', window_id: '1' })
+		const result = await run(tool, {
+			type: 'key',
+			keys: 'ctrl+u',
+			screenshot_id: 's1',
+			delivery_mode: 'foreground',
+		})
+		expect(result.success).toBe(false)
+		expect(result.error).toContain('modifier')
+		expect(sent).toEqual([])
 	})
 	it('inspects a new image without a tree, rebases pixels and rejects the preceding frame', async () => {
 		const { tool, sent, counts } = panel()

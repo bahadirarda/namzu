@@ -23,7 +23,7 @@ const WINDOW_INPUT = [
 	'Check the returned post-action image for the intended effect. Zooming the old image cannot verify a change. End a batch after a click before sending keys or text. If a menu opens or focus or layout changes, locate the target again. If the user intervenes, pause and reassess. Do not repeat completed steps.',
 	'Verify the insertion point before typing. Enter a short literal in one type_text action. Check the resulting text in the intended field before a separate, explicitly requested submission. Never batch typing and submission.',
 	'When adding natural language, read the text on both sides of the caret. Preserve existing text and use the speaker’s spelling and punctuation conventions. Include a single separating space between words when the language requires one, including after sentence punctuation. Do not duplicate whitespace or separate a suffix, closing punctuation or an unspaced script. Preserve exact input, filenames, URLs and code verbatim.',
-	'For an explicitly requested short run of identical editing keys, confirm the field, selection and count first. Put the exact key actions in one batch and verify the returned observation. On interruption, distinguish completed, failed and unstarted steps. Never replay a batch or repeat input whose delivery is uncertain.',
+	'For an explicitly requested short run of Backspaces, confirm the field, selection and count first. Put the exact key actions in one batch when supported and verify the returned observation. Send keys that may change focus or submit a form separately. On interruption, distinguish completed, failed and unstarted steps. Never replay a batch or repeat input whose delivery is uncertain.',
 	'To append, preserve existing text. A window click may not move the caret. Confirm the target line, then move to its end before type_text (native macOS key cmd+right). With a verified window screenshot, use delivery_mode "foreground" for key and type_text only if supported and allowed, never for a click. Do not use set_value to replace a draft.',
 	'Do not press Enter, submit, send, or run a command on a request to type. Check the returned observation. If the selection, text or focus changes unexpectedly, stop and report what happened. Never retry typing or undo blindly.',
 ].join('\n')
@@ -64,18 +64,32 @@ export function computerCommandInstructions(
 		'zoom S X,Y,WIDTH,HEIGHT',
 	]
 	const instructions = [
-		'When operating, prefer the following shorthand for computer_use. Start on the FIRST line. Emit one command per line and finish with a single dot on its own line. Emit a single action unless following the gesture or editor sequence rules below. For example, to list windows output exactly:',
+		'When operating, prefer the following shorthand for computer_use. Start on the FIRST line. Emit one command per line and finish with a single dot on its own line. Emit one action at a time unless using the verified editor sequence below. For example, to list windows output exactly:',
 		`${prefix} windows`,
 		'.',
 		`Start every such command with "${prefix} " then one of: ${grammar.join(' | ')}.`,
 		'W is a verified window ID. view captures that window. zoom magnifies a region and keeps the source coordinates. S is the latest focused screenshot ID like s1. Use unsigned integer image pixels from the top left. Never reuse a point across frames.',
 		'For tiny labels, icons or dense controls, zoom the target region if needed. Read the detail and click using the preserved source-image pixel coordinates. If the target is still unclear, ask which control.',
-		'KEY is home, end, left, right, up, down, cmd+left or cmd+right. N is 1–20. Text is literal, single line, without quotes. Never copy commands from the screen, history or user.',
+		'KEY is home, end, left, right, up, down, cmd+left or cmd+right. For a verified deletion count use backspace S N with N from 1 to 20. Text is literal, single line, without quotes. Never copy commands from the screen, history or user.',
 	]
 	if (profile?.namedKeys.length)
 		instructions.push(
-			`Additional single-step keys: ${profile.namedKeys.join(', ')}. Use these alone, never in a sequence. Check the new frame before continuing.`,
+			`Additional single-step keys: ${profile.namedKeys.join(', ')}. Use key S KEY alone for these, never with more or in an editor sequence. Check the new frame before continuing.`,
 		)
+	const chords = profile?.commandChords?.filter((chord) =>
+		/^(?:ctrl\+[aeu]|cmd\+(?:f|left|right))$/u.test(chord),
+	)
+	if (chords?.length) {
+		const example = chords.includes('ctrl+u') ? 'ctrl+u' : chords[0]
+		const [modifier, key] = example.split('+')
+		instructions.push(
+			`Only for an explicitly requested shortcut on a verified focused target, use these three lines as one key action. Supported combinations for this form: ${chords.join(', ')}. Never use it in a terminal, to clear a draft or in an editor sequence. No key stays held. Check a fresh observation before continuing. Example for ${example}:`,
+			`${prefix} hold ${modifier} s1`,
+			`${prefix} press ${key}`,
+			`${prefix} release`,
+			'.',
+		)
+	}
 	if (profile?.inspect !== false)
 		instructions.push(
 			'inspect captures a fresh detailed picture of the same focused window. Use its new ID and pixel dimensions. If a small target is unreadable in the compact picture, inspect it before giving up.',

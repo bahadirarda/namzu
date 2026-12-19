@@ -84,6 +84,62 @@ it('keeps the turn visible for interruption but withholds automation during ongo
 	expect(turns.recent(454, 'command')).toBeUndefined()
 })
 
+it('invalidates a settled command when speech resumes in the same short pause', () => {
+	const turns = new MicrophoneTurns()
+	for (const at of [32, 64, 96]) turns.sample(0.04, at)
+	for (const at of [128, 160, 192]) turns.sample(0, at)
+	const begin = turns.recent(192, 'command')
+	expect(begin).toBe(1)
+	for (const at of [224, 256, 288, 320]) {
+		turns.sample(0.04, at)
+		expect(turns.recent(at, 'command')).toBeUndefined()
+	}
+	expect(turns.recent(320)).toBe(2)
+	for (const at of [352, 384]) turns.sample(0, at)
+	expect(turns.recent(384, 'command')).toBeUndefined()
+	turns.sample(0, 416)
+	const ready = turns.recent(416, 'command')
+	expect(ready).not.toBe(begin)
+	expect(ready).toBe(2)
+	expect(turns.recent(416, 'command')).toBe(ready)
+})
+
+it('keeps uninterrupted speech on one serial if no command used the pause', () => {
+	const turns = new MicrophoneTurns()
+	for (const at of [32, 64, 96]) turns.sample(0.04, at)
+	for (const at of [128, 160, 192]) turns.sample(0, at)
+	expect(turns.recent(192)).toBe(1)
+	for (const at of [224, 256, 288]) turns.sample(0.04, at)
+	for (const at of [320, 352, 384]) turns.sample(0, at)
+	expect(turns.recent(384, 'command')).toBe(1)
+})
+
+it('does not combine sparse meter readings into a second turn on a short pause', () => {
+	const turns = new MicrophoneTurns()
+	for (const at of [32, 64, 96]) turns.sample(0.04, at)
+	for (const at of [128, 160, 192]) turns.sample(0, at)
+	expect(turns.recent(192, 'command')).toBe(1)
+	for (const at of [224, 352, 480]) turns.sample(0.04, at)
+	for (const at of [512, 544, 576]) turns.sample(0, at)
+	expect(turns.recent(576, 'command')).toBe(1)
+})
+
+it.each([[0.04], [0.04, 0.04], [0.04, 0, 0.04, 0, 0.04], [0.005, 0.005, 0.005, 0.005]])(
+	'never issues a second serial for a short or quiet tail (%#)',
+	(...tail) => {
+		const turns = new MicrophoneTurns()
+		let at = 0
+		const sample = (level: number) => {
+			at += 32
+			turns.sample(level, at)
+		}
+		for (const level of [0.04, 0.04, 0.04, 0, 0, 0]) sample(level)
+		expect(turns.recent(at, 'command')).toBe(1)
+		for (const level of [...tail, 0, 0, 0]) sample(level)
+		expect(turns.recent(at, 'command')).toBe(1)
+	},
+)
+
 it('distinguishes fresh sustained microphone activity from quiet, stale and single impulses', () => {
 	const turns = new MicrophoneTurns()
 	for (const at of [50, 100, 150]) turns.sample(0.001, at)

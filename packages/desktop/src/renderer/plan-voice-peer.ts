@@ -1217,18 +1217,18 @@ export class PlanVoicePeer {
 				if (event.type === 'computer.commands') {
 					const updates = 'updates' in event ? event.updates : undefined
 					this.observeClicks(updates)
-					// Main validates every update. A trailing cancellation for a different
-					// ID must not clear a newer partial's disconnect protection.
+					// Main may still drain an expired command's fragments after a newer
+					// begin. Only the matching terminal update ends disconnect protection.
 					if (!Array.isArray(updates) || !updates.length || updates.length > MAX_UPDATES)
 						this.screenCommandPending = true
 					else
 						for (const update of updates) {
 							const id = update?.command_id
-							if (update?.op === 'cancelled') {
+							if (update?.op === 'cancelled' || update?.op === 'ready') {
 								if (typeof id === 'string' && id === this.screenCommandPending)
 									this.screenCommandPending = false
-							} else if (update?.op === 'ready') this.screenCommandPending = false
-							else this.screenCommandPending = typeof id === 'string' && id ? id : true
+							} else if (update?.op !== 'delta')
+								this.screenCommandPending = typeof id === 'string' && id ? id : true
 						}
 				}
 				this.options.event(event)

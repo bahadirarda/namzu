@@ -1141,6 +1141,41 @@ describe('recovering an interrupted live command', () => {
 	afterEach(() => vi.useRealTimers())
 
 	const select = '{"kind":"select","text":"Save","at":"412,685"}'
+	it.each(['effect', 'nack', 'gap'])('requires a fresh picture to point after %s', (why) => {
+		const { events, result, unrecognized, failed } = fixture(vi.fn())
+		events.receive(created)
+		if (why === 'effect') events.retirePictures()
+		else if (why === 'nack') events.receive({ type: 'computer.input.nack' })
+		else events.pictureGap()
+		vi.advanceTimersByTime(20)
+		const point = '{"kind":"point","text":"100,200"}'
+		const send = (seq: number, first?: number, last = first) => {
+			const id = `p${seq}`
+			events.receive(
+				batch(
+					seq,
+					{ ...begin(id), input_video_capture_ntp_ms: first },
+					{ ...ready(point, id), input_video_capture_ntp_ms: last },
+				),
+				picture,
+			)
+		}
+		send(1, stamp)
+		send(2, stamp + 100)
+		send(3)
+		send(4, stamp + 101, stamp + 102)
+		expect(unrecognized.mock.calls).toEqual(Array(4).fill(['voiceIntentFrame']))
+		expect(result).not.toHaveBeenCalled()
+		send(5, stamp + 110)
+		expect(result).toHaveBeenCalledExactlyOnceWith({
+			kind: 'point',
+			x: 100,
+			y: 200,
+		})
+		expect(failed).not.toHaveBeenCalled()
+		events.close()
+	})
+
 	const placed = [
 		{ ...begin('placed'), input_video_capture_ntp_ms: stamp },
 		{ ...ready(select, 'placed'), input_video_capture_ntp_ms: stamp },

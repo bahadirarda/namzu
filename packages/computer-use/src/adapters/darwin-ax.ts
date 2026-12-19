@@ -38,6 +38,8 @@ const READ_MAX_NODES = 3_000
 // Keep the total node limit and read deadline independent of depth.
 const READ_MAX_DEPTH = 40
 const READ_TIMEOUT_MS = 8_000
+// A valid write near picture expiry may still be publishing its AX value.
+const DRAFT_READBACK_MS = 1_000
 // A slow tree read or a pause for review must not leave a pointer over a stale field.
 const FIELD_HINT_MS = 1_000
 /** Refs the model holds; the oldest are forgotten past this. */
@@ -130,6 +132,8 @@ export interface LiveDraftTarget {
 	readonly expiresAt: number
 	readonly app: string
 	readonly text: string
+	/** One-use host grant. Only the final socket guard may claim a draft. */
+	readonly claimDraftWrite?: () => boolean
 	readonly onPosted?: (verified: boolean) => void
 }
 
@@ -825,8 +829,13 @@ export class MacAxSurface {
 		}
 	}
 
-	private async stillCoversPoint(frame: CaptureFrame, px: number, py: number): Promise<boolean> {
-		const windows = await this.host.listWindows({ includeOwned: true })
+	private async stillCoversPoint(
+		frame: CaptureFrame,
+		px: number,
+		py: number,
+		signal?: AbortSignal,
+	): Promise<boolean> {
+		const windows = await this.host.listWindows({ includeOwned: true }, signal)
 		const top = windows
 			.filter((w) => !w.minimized && contains(w.bounds, px, py))
 			.sort((a, b) => a.z - b.z)[0]
@@ -894,19 +903,23 @@ export class MacAxSurface {
 			(draft && !validDraft(frame, draft, text))
 		)
 			return typingRefusal()
-		const deadline = draft
-			? performance.now() + (draft.expiresAt - Date.now())
-			: Number.POSITIVE_INFINITY
-		const current = () =>
-			!signal?.aborted &&
+		const dispatch = {
+			signal,
+			expiresAt: draft?.expiresAt ?? Number.POSITIVE_INFINITY,
+			deadline: draft
+				? performance.now() + (draft.expiresAt - Date.now())
+				: Number.POSITIVE_INFINITY,
+		}
+		const current = (scope = dispatch) =>
+			!scope.signal?.aborted &&
 			this.frames.get(window.id) === frame &&
 			this.options.liveDraftTarget?.() === target &&
 			(!draft ||
 				(isDeepStrictEqual(draft, target) &&
-					Date.now() < draft.expiresAt &&
-					performance.now() < deadline))
-		const readField = async (): Promise<MacNode | undefined> => {
-			if (!current()) return
+					Date.now() < scope.expiresAt &&
+					performance.now() < scope.deadline))
+		const readField = async (scope = dispatch): Promise<MacNode | undefined> => {
+			if (!current(scope)) return
 			const tree = await this.host.readTree(
 				{
 					windowId: window.id,
@@ -915,29 +928,30 @@ export class MacAxSurface {
 					allowChromium: true,
 					timeoutMs: READ_TIMEOUT_MS,
 				},
-				signal,
+				scope.signal,
 			)
 			const field = focusedField(frame, tree)
-			if (!field || (draft && !editableAt(tree, field, draft))) return
+			if (!field || (draft && !editableAt(tree, field, draft)) || !current(scope)) return
 			const b = field.bounds
 			const x = draft?.x ?? b.x + b.width / 2
 			const y = draft?.y ?? b.y + b.height / 2
 			if (
-				!(await this.stillCoversPoint(frame, x, y)) ||
-				!(await this.host.focus(window.id, signal, true)).ok
+				!(await this.stillCoversPoint(frame, x, y, scope.signal)) ||
+				!(await this.host.focus(window.id, scope.signal, true)).ok
 			)
 				return
-			const presence = await this.host.presence(signal)
+			const presence = await this.host.presence(scope.signal)
 			if (
 				presence.inputRevision !== revision ||
 				presence.front?.pid !== window.pid ||
 				String(presence.front?.windowId) !== window.id ||
-				!current()
+				!current(scope)
 			)
 				return
 			return field
 		}
 		let posted = false
+		let readback: typeof dispatch | undefined
 		let verified = false
 		try {
 			const held = await this.options.quiet?.(window.id, window.app)
@@ -957,11 +971,23 @@ export class MacAxSurface {
 				if (!boundary.atEnd || boundary.stamp !== draft.stamp || !current()) return typingRefusal()
 			}
 			await this.host.typeText({ windowId: window.id, text }, signal, () => {
-				if (!current() || posted) return false
+				if (posted || !current()) return false
+				if (draft) {
+					if (draft.claimDraftWrite !== undefined && draft.claimDraftWrite() !== true) return false
+					// Start the observation budget at the socket write. A late helper
+					// reply cannot restart it or authorize another input.
+					const timeout = AbortSignal.timeout(DRAFT_READBACK_MS)
+					readback = {
+						signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+						expiresAt: Date.now() + DRAFT_READBACK_MS,
+						deadline: performance.now() + DRAFT_READBACK_MS,
+					}
+					if (!current()) return false
+				}
 				posted = true
 				return true
 			})
-			if (draft) {
+			if (draft && readback) {
 				// Most fields publish the new value immediately. Re-read only an
 				// unchanged field. A different edit or a lost target ends verification.
 				const wait =
@@ -969,10 +995,13 @@ export class MacAxSurface {
 					((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
 				for (const delay of [0, 32, 64, 100]) {
 					if (delay) await wait(delay)
-					const after = await readField()
+					const after = await readField(readback)
 					if (!after || !sameInput(before, after)) break
 					if (after.value === before.value) continue
-					verified = inserted(before.value, after.value, text)
+					verified =
+						draft.stamp !== undefined
+							? before.value !== undefined && after.value === before.value + text
+							: inserted(before.value, after.value, text)
 					break
 				}
 			}

@@ -126,9 +126,15 @@ describe('live focused fields', () => {
 		bounds: { x: -300, y: 50, width: 300, height: 400 },
 	}
 	const field = { app: front.app, text: '  Hello "world" ' }
-	function start(app = front.app, text = field.text, stamp?: string) {
+	function start(
+		app = front.app,
+		text = field.text,
+		stamp?: string,
+		claimDraftWrite?: () => boolean,
+	) {
 		const livePoint = {
 			draft: { app, text, ...(stamp !== undefined ? { stamp } : {}) },
+			...(claimDraftWrite ? { claimDraftWrite } : {}),
 			x: -150,
 			y: 260,
 			expiresAt: Date.now() + 4000,
@@ -139,7 +145,8 @@ describe('live focused fields', () => {
 	}
 	it('binds the local caret check without putting it in a model action', async () => {
 		const stamp = 'a'.repeat(64)
-		const d = start(front.app, ' Hello', stamp)
+		const claim = vi.fn(() => true)
+		const d = start(front.app, ' Hello', stamp, claim)
 		await d.next()
 		d.windows([front])
 		await d.next()
@@ -151,6 +158,8 @@ describe('live focused fields', () => {
 			text: ' Hello',
 		})
 		expect(d.evidence.draftTarget?.stamp).toBe(stamp)
+		expect(d.evidence.draftTarget?.claimDraftWrite).toBe(claim)
+		expect(claim).not.toHaveBeenCalled()
 		expect(await start(front.app, ' Hello', 'bad').next()).toMatch(/Nothing was typed/)
 	})
 	it.each([true, false, undefined])(

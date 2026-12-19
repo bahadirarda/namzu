@@ -1931,6 +1931,47 @@ describe('selected-screen sharing', () => {
 		peer.close()
 	})
 
+	it.each([
+		'ready',
+		'delta and ready',
+		'delta and cancellation',
+		'matching ready',
+		'delta after ready',
+	])(
+		'keeps the current partial separate from delayed expired command fragments (%s)',
+		async (scenario) => {
+			vi.useFakeTimers()
+			const { peer, pc, channel, options } = setup(screenWith(screenTrack()))
+			await peer.start()
+			const send = (event: unknown) => channel.onmessage?.({ data: JSON.stringify(event) })
+			send({ type: 'session.created', session: { id: 'peer' } })
+			let seq = 0
+			const update = (item: unknown) =>
+				send({ type: 'computer.commands', batch_seq: ++seq, updates: [item] })
+			const begin = (command_id: string) =>
+				update({ op: 'begin', command_id, command_type: 'computer.text' })
+			const ready = (command_id: string) =>
+				update({ op: 'ready', command_id, command: { type: 'computer.text', text: 'text' } })
+			begin('expired')
+			// Main retires the older partial before admitting the next begin.
+			begin('current')
+			if (scenario === 'delta after ready') ready('current')
+			if (scenario !== 'ready')
+				update({ op: 'delta', command_id: 'expired', field: 'text', append: 'text' })
+			if (scenario === 'delta and cancellation')
+				send({ type: 'computer.command.cancelled', command_id: 'expired' })
+			else if (scenario !== 'delta after ready') ready('expired')
+			if (scenario === 'matching ready') ready('current')
+			const complete = scenario === 'matching ready' || scenario === 'delta after ready'
+			expect(peer.ask({ sessionId: 'peer', eventId: 'q', text: 'Visible?' })).toBe(complete)
+			expect(options.failed).not.toHaveBeenCalled()
+			pc.connectionState = 'disconnected'
+			pc.onconnectionstatechange?.()
+			expect(options.failed).toHaveBeenCalledTimes(complete ? 0 : 1)
+			peer.close()
+		},
+	)
+
 	it('never resumes a NACKed partial command across an outage', async () => {
 		const { peer, pc, channel, options } = setup(screenWith(screenTrack()))
 		await peer.start()

@@ -262,6 +262,15 @@ export class DarwinAdapter implements Adapter {
 						windows: true,
 						windowCapture: true,
 						windowScroll: true,
+						// The helper sends down and up to one window with the same flags.
+						windowKeyChords: Object.freeze([
+							'ctrl+a',
+							'ctrl+e',
+							'ctrl+u',
+							'cmd+left',
+							'cmd+right',
+							'cmd+f',
+						]),
 						windowNamedKeys: Object.freeze([
 							'pageup',
 							'pagedown',

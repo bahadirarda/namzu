@@ -1901,7 +1901,7 @@ describe('input to a captured window', () => {
 				windows: WINDOWS,
 			}
 			const type = vi.fn((req: Record<string, unknown>) => {
-				state.value = `Hello${req.text} there`
+				state.value = stamp ? state.value + req.text : `Hello${req.text} there`
 				return { done: true }
 			})
 			const ctx = await captured(
@@ -1950,6 +1950,71 @@ describe('input to a captured window', () => {
 				if (match) expect(commands.indexOf('draft_boundary')).toBeLessThan(commands.indexOf('type'))
 			},
 		)
+		it('does not verify a stamped append that landed in the middle of the field', async () => {
+			const f = await fixture(0, 'a'.repeat(64))
+			f.type.mockImplementationOnce(() => {
+				f.state.value = 'Hello more there'
+				return { done: true }
+			})
+			expect(await f.run()).toMatchObject({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+			})
+			expect(f.onPosted).toHaveBeenCalledExactlyOnceWith(false)
+			expect((await f.run())?.delivery).toBe('not_delivered')
+			expect(f.type).toHaveBeenCalledOnce()
+		})
+
+		it.each(['same', 'revoked', 'moved', 'focus', 'wall', 'monotonic'] as const)(
+			'reads the same field for at most a second after a near-expiry write (%s)',
+			async (mode) => {
+				const f = await fixture(1, 'a'.repeat(64))
+				const claimDraftWrite = vi.fn(() => true)
+				Object.assign(f.target, { claimDraftWrite })
+				f.target.expiresAt = 101
+				f.type.mockImplementationOnce(() => {
+					f.state.value += f.target.text
+					f.time.mockReturnValue(mode === 'wall' ? 1100 : 125)
+					f.ticks.mockReturnValue(mode === 'monotonic' ? 1010 : 35)
+					if (mode === 'revoked') f.current.mockReturnValue(undefined)
+					if (mode === 'moved') f.state.inputRevision++
+					if (mode === 'focus') f.state.focusedId = 502
+					return { done: true }
+				})
+				expect(await f.run()).toMatchObject({
+					delivery: mode === 'same' ? 'delivered_verified' : 'delivered_unverified',
+					retrySafety: 'unsafe',
+				})
+				expect(f.onPosted).toHaveBeenCalledExactlyOnceWith(mode === 'same')
+				expect((await f.run())?.delivery).toBe('not_delivered')
+				expect(claimDraftWrite).toHaveBeenCalledOnce()
+				expect(claimDraftWrite).toHaveBeenCalledBefore(f.type)
+				expect(f.type).toHaveBeenCalledOnce()
+			},
+		)
+
+		it.each(['refused', 'error', 'expired', 'revoked during claim'] as const)(
+			'cannot claim a stale or revoked draft at the socket (%s)',
+			async (mode) => {
+				const f = await fixture()
+				const claimDraftWrite = vi.fn(() => {
+					if (mode === 'error') throw new Error('revoked')
+					if (mode === 'revoked during claim') f.current.mockReturnValue(undefined)
+					return mode !== 'refused'
+				})
+				Object.assign(f.target, { claimDraftWrite })
+				const send = f.host.typeText.bind(f.host)
+				vi.spyOn(f.host, 'typeText').mockImplementationOnce((...args) => {
+					if (mode === 'expired') f.time.mockReturnValue(f.target.expiresAt)
+					return send(...args)
+				})
+				expect((await f.run())?.delivery).toBe('not_delivered')
+				expect(claimDraftWrite).toHaveBeenCalledTimes(mode === 'expired' ? 0 : 1)
+				expect(f.type).not.toHaveBeenCalled()
+				expect(f.onPosted).not.toHaveBeenCalled()
+			},
+		)
+
 		it('rechecks a late field value without duplicating the insertion', async () => {
 			const f = await fixture(2)
 			expect(await f.run()).toMatchObject({ delivery: 'delivered_verified' })

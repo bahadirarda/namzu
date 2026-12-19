@@ -196,7 +196,8 @@ export class ScreenVoice {
 				this.consumeTurn()
 				this.reset()
 				this.last = undefined
-				if (this.host.available() && !this.host.working?.()) this.showRejection(cause)
+				if (!this.speaking && this.host.available() && !this.host.working?.())
+					this.showRejection(cause)
 				this.host.refresh()
 			},
 			invalidate: () => {
@@ -230,12 +231,13 @@ export class ScreenVoice {
 		this.host.issue?.('screenNoTurn')
 		if (!this.host.available() || this.host.working?.()) return
 		this.last = undefined
-		this.showRejection(cause)
+		// Never queue an early proposal. While the person is still speaking,
+		// wait for a complete command without prompting them to repeat it.
+		if (!this.speaking) this.showRejection(cause)
 		this.host.refresh()
 	}
 	private showRejection(cause: VoiceTurnIssue) {
 		const message: Partial<Record<VoiceTurnIssue, string>> = {
-			voiceTurnSpeaking: 'I couldn’t tell when you finished. Please repeat, then pause.',
 			voiceTurnEarly: 'The command arrived too early. Please repeat, then pause.',
 			voiceTurnChanged: 'Two requests overlapped. Please repeat the last one.',
 			voiceTurnConsumed: 'I can’t reuse that request. Please say it again.',

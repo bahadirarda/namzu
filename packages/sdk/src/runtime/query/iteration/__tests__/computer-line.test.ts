@@ -24,6 +24,69 @@ function chunk(content: string, extra: Partial<StreamChunk> = {}): StreamChunk {
 }
 
 describe('computerLineReader', () => {
+	it.each([
+		['ctrl', 'u'],
+		['cmd', 'left'],
+		['cmd', 'f'],
+	])('commits %s+%s as one reviewed key only at the release boundary', (mod, key) => {
+		const chord = `${mod}+${key}`
+		const lines = [`hold ${mod} s17`, `press ${key}`, 'release'].map(marked)
+		const input = [...lines, ''].join('\r\n')
+		for (const parts of [[...input], [`${input}.\n`], [input]]) {
+			const read = computerLineReader(params, prefix, undefined, undefined, {
+				commandChords: [chord],
+			})!
+			const last = parts.pop()!
+			for (const part of parts) expect(read(chunk(part))).toBe('wait')
+			const commit = read(chunk(last))
+			if (typeof commit === 'string') throw new Error('expected a bounded key chord')
+			expect(commit.more).toBeUndefined()
+			expect(commit.chunk.delta.toolCalls).toHaveLength(1)
+			expect(JSON.parse(commit.chunk.delta.toolCalls?.[0]?.function?.arguments ?? '{}')).toEqual({
+				type: 'key',
+				screenshot_id: 's17',
+				delivery_mode: 'foreground',
+				keys: chord,
+			})
+			expect(read(chunk(input))).toBe('invalid')
+		}
+	})
+
+	it('refuses incomplete, unadvertised, or compound keyboard gestures', () => {
+		const chord = ['hold ctrl s1', 'press u', 'release']
+		const packet = (lines: string[]) =>
+			chunk([...lines.map(marked), ''].join('\n'), { finishReason: 'stop' })
+		expect(computerLineReader(params, prefix)!(packet(chord))).toBe('invalid')
+		const create = () =>
+			computerLineReader(params, prefix, undefined, undefined, {
+				commandChords: ['ctrl+u', 'cmd+q', 'ctrl+enter', 'ctrl+uu'],
+			})!
+		for (const steps of [
+			chord.slice(0, 1),
+			chord.slice(0, 2),
+			chord.slice(1),
+			['hold ctrl', 'press u', 'release'],
+			['hold ctrl s1', 'press e', 'release'],
+			['hold ctrl s1', 'press uu', 'release'],
+			['hold ctrl s1', 'press enter', 'release'],
+			['hold cmd s1', 'press q', 'release'],
+			['hold ctrl s1', 'press u', 'press u', 'release'],
+			['more hold ctrl s1', 'press u', 'release'],
+			[...chord, 'text s1 secret'],
+			[...chord, 'release'],
+		])
+			expect(create()(packet(steps))).toBe('invalid')
+		const read = create()
+		expect(read(chunk(`${marked('hold ctrl s1')}\n`))).toBe('wait')
+		expect(
+			read(
+				chunk([marked('press u'), marked('release'), ''].join('\n'), {
+					id: 'other',
+				}),
+			),
+		).toBe('invalid')
+	})
+
 	it('uses the clock at the committing newline and retains the absolute execution deadline', () => {
 		let current = 100
 		const now = vi.fn(() => current)

@@ -68,6 +68,8 @@ export interface ComputerUseCapabilities {
 	readonly windowScroll?: boolean
 	/** Additional single-key commands the window input backend can deliver by name. */
 	readonly windowNamedKeys?: readonly string[]
+	/** Shortcuts deliverable as one modified keystroke to a window. No persistent holds. */
+	readonly windowKeyChords?: readonly string[]
 	/**
 	 * The host implements {@link ComputerUseHost.captureRegion}. Absent or
 	 * false, `zoom` still works: the tool crops a full capture instead, which

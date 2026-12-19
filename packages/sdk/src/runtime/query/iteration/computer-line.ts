@@ -118,7 +118,7 @@ export function computerLineReader(
 		// on the last resumed line, before key actions lose their source syntax.
 		const commands = more || resume ? { ...options, namedKeys: [] } : options
 		const action =
-			!resume && line.startsWith('move')
+			!resume && (line.startsWith('move') || line.startsWith('hold '))
 				? readGesture(content, marker, resolve, options)
 				: parseComputerCommand(more ? line.slice(5) : line, commands)
 		if (action === 'wait') {

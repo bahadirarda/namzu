@@ -1339,6 +1339,7 @@ export interface SendOptions {
 	/** Private desktop selection, resolved only on the signed-in standalone screen route. */
 	readonly livePoint?: (accountId: string | undefined) => {
 		readonly draft?: FieldDraft
+		readonly claimDraftWrite?: () => boolean
 		readonly x: number
 		readonly y: number
 		readonly expiresAt: number

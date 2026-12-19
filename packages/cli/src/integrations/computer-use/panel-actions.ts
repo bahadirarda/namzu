@@ -18,6 +18,7 @@ export interface PanelEvidence {
 			readonly windowId: string
 			readonly pid: number
 			readonly expiresAt: number
+			readonly claimDraftWrite?: () => boolean
 			readonly onPosted: (verified: boolean) => void
 		}
 	visual?: boolean
@@ -494,6 +495,7 @@ type LivePoint = Center & {
 	readonly expiresAt: number
 	readonly following?: readonly Center[]
 	readonly draft?: FieldDraft
+	readonly claimDraftWrite?: () => boolean
 }
 type PanelActionOptions = {
 	visiblePress?: boolean
@@ -1542,6 +1544,7 @@ function* insertFieldDraft(
 		expiresAt: point.expiresAt,
 		text: draft.text,
 		...(draft.stamp ? { stamp: draft.stamp } : {}),
+		...(point.claimDraftWrite ? { claimDraftWrite: point.claimDraftWrite } : {}),
 		onPosted(verified) {
 			if (evidence.draftTarget === bound && observed === undefined) observed = verified === true
 		},

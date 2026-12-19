@@ -935,8 +935,16 @@ export class ScreenVoiceEvents {
 			return
 		}
 		const draft = result.kind === 'draft' || result.kind === 'clearDraft'
+		// An unstamped, display-only pointer is compatible with older peers
+		// only until there is a frame boundary. Never point into a retired UI.
+		const boundPoint =
+			result.kind === 'point' &&
+			(this.pictureFloor > 0 ||
+				active.captureNtp !== undefined ||
+				update.input_video_capture_ntp_ms !== undefined)
 		if (
 			(result.kind === 'task' && result.at) ||
+			boundPoint ||
 			draft ||
 			(result.kind === 'mark' && result.mark !== 'clear')
 		) {

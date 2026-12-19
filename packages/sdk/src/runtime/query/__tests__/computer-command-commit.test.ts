@@ -105,6 +105,7 @@ function run(
 						maxWaitMs: 100,
 						mouseClickButtons: ['left', 'right'],
 						namedKeys: ['pageup', 'enter'],
+						commandChords: ['ctrl+u'],
 					},
 					continuationFrame: (previous: string) =>
 						decision === 'stale' ? undefined : `s${Number(previous.slice(1)) + 1}`,
@@ -155,6 +156,30 @@ function run(
 }
 
 describe('computer command commits', () => {
+	it.each(['allow', 'deny'] as const)(
+		'reviews one complete chord without a held-key side effect (%s)',
+		async (decision) => {
+			const h = run(
+				[`${prefix} hold ctrl s1\n`, `${prefix} press u\n`, `${prefix} rele`, 'ase\n'],
+				decision,
+			)
+			await h.finished
+			expect(h.provider.tailReleased).toBe(false)
+			expect(h.execute.mock.calls.map(([input]) => input)).toEqual(
+				decision === 'deny'
+					? []
+					: [
+							{
+								type: 'key',
+								keys: 'ctrl+u',
+								screenshot_id: 's1',
+								delivery_mode: 'foreground',
+							},
+						],
+			)
+		},
+	)
+
 	it('uses the registered tool’s capabilities on each stream without waiting for the tail', async () => {
 		const h = run(
 			[`${prefix} move20,30 s1\n${prefix} click ri`, 'ght\n.'],

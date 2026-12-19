@@ -956,6 +956,37 @@ describe('focused window frames', () => {
 		},
 	)
 
+	it.each(['lost clock', 'held modifier', 'fresh'] as const)(
+		'checks keyboard continuation with %s',
+		async (state) => {
+			const { host, fixture } = makeHost()
+			const watched: ComputerUseHost = {
+				...host,
+				interventionRevision: 0,
+				captureWindow: async (id, signal) => ({
+					...(await host.captureWindow!(id, signal)),
+					capturedAtMs: fixture.sent.length ? (state === 'lost clock' ? undefined : 101) : 100,
+					modifiers: fixture.sent.length && state === 'held modifier' ? ['control'] : [],
+				}),
+			}
+			const tool = createComputerUseTool(watched, {
+				requireFocusedWindow: true,
+				visualWindowObservations: true,
+				settleMs: 0,
+			})
+			await run(tool, { type: 'screenshot', window_id: BASE.id })
+			const sent = await run(tool, {
+				type: 'key',
+				keys: 'cmd+right',
+				screenshot_id: 's1',
+				delivery_mode: 'foreground',
+			})
+			expect(sent.success, sent.error).toBe(true)
+			expect(fixture.sent).toEqual(['key'])
+			expect(tool.continuationFrame?.('s1')).toBe(state === 'fresh' ? 's2' : undefined)
+		},
+	)
+
 	it('requires a new explicit frame after user intervention, including during capture', async () => {
 		const { host, fixture } = makeHost()
 		let revision = 0

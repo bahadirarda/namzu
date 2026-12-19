@@ -1200,6 +1200,7 @@ export function createCliAcpRuntime(
 	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
 	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
 	const screenVoiceCalls = new Map<string, AbortController>()
+	const DRAFT_READBACK_MS = 1_000
 	// Only a successful two-way negotiation can authorize a point. Never cache a target
 	// or a coordinate, and invalidate in-flight requests on replacement or close.
 	const liveScreens = new Map<
@@ -3381,28 +3382,63 @@ export function createCliAcpRuntime(
 			}
 			// Consume before admission to the turn so even a failed attempt cannot be replayed.
 			screen.lastExpiry = expiresAt
+			const remaining = expiresAt - now
+			const deadline = performance.now() + remaining
+			const expiry = AbortSignal.timeout(remaining)
+			// The adapter can claim one draft at the socket write. Only a claimed
+			// edit can outlive the picture, to read back its effect and settle.
+			let claimed = false
+			let finished = false
+			const draftExpiry = draft ? new AbortController() : undefined
+			if (draftExpiry) {
+				expiry.addEventListener(
+					'abort',
+					() => {
+						if (!claimed) draftExpiry.abort(expiry.reason)
+					},
+					{ once: true },
+				)
+			}
 			const signal = AbortSignal.any([
 				request.signal,
 				screen.stop.signal,
-				AbortSignal.timeout(expiresAt - now),
+				...(draftExpiry
+					? [draftExpiry.signal, AbortSignal.timeout(remaining + DRAFT_READBACK_MS)]
+					: [expiry]),
 			])
-			return prompts.run({ ...request, signal }, false, (account) => {
-				if (
-					signal.aborted ||
-					account !== screen.accountId ||
-					liveScreens.get(sessionId) !== screen ||
-					screen.lastExpiry !== expiresAt ||
-					Date.now() >= expiresAt
-				)
-					throw new Error('This screen selection is no longer available.')
+			const current = (account: string | undefined) =>
+				!claimed &&
+				!signal.aborted &&
+				!expiry.aborted &&
+				account === screen.accountId &&
+				liveScreens.get(sessionId) === screen &&
+				screen.lastExpiry === expiresAt &&
+				Date.now() < expiresAt &&
+				(!draft || performance.now() < deadline)
+			const turn = prompts.run({ ...request, signal }, false, (account) => {
+				if (!current(account)) throw new Error('This screen selection is no longer available.')
 				return {
 					x,
 					y,
 					expiresAt,
-					...(draft ? { draft } : {}),
+					...(draft
+						? {
+								draft,
+								claimDraftWrite: () => {
+									if (finished || !current(account)) return false
+									claimed = true
+									return true
+								},
+							}
+						: {}),
 					...(following.length ? { following } : {}),
 				}
 			})
+			try {
+				return await turn
+			} finally {
+				finished = true
+			}
 		},
 		async computerScreenVoice(sessionId, sdp, question) {
 			if (

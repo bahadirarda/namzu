@@ -674,7 +674,7 @@ describe('ongoing live work', () => {
 	})
 	it.each([
 		[0, 'voiceTurnUnbound', /recent request/i],
-		[{ speaking: 1 }, 'voiceTurnSpeaking', /finished.*pause/i],
+		[{ speaking: 1 }, 'voiceTurnSpeaking', undefined],
 	] as const)(
 		'expires a %s notice without offering or replaying the task',
 		(turn, code, reason) => {
@@ -682,12 +682,15 @@ describe('ongoing live work', () => {
 			push(turn, { kind: 'task', text: 'Open Notes.' })
 			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(code)
 			expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenNoTurn')
-			expect(voice.view?.error).toMatch(reason)
-			expect(voice.view?.error).not.toContain('Notes')
+			if (reason) {
+				expect(voice.view?.error).toMatch(reason)
+				expect(voice.view?.error).not.toContain('Notes')
+			} else expect(voice.view).toBeUndefined()
 			expect(voice.view?.approval).toBeUndefined()
 			voice.receive({ type: 'computer.inspect.started' }, 1)
 			vi.advanceTimersByTime(3199)
-			expect(voice.view?.error).toMatch(reason)
+			if (reason) expect(voice.view?.error).toMatch(reason)
+			else expect(voice.view).toBeUndefined()
 			vi.advanceTimersByTime(1)
 			expect(voice.view).toBeUndefined()
 			expect(host.dispatch).not.toHaveBeenCalled()
@@ -727,8 +730,11 @@ describe('ongoing live work', () => {
 			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith(code)
 			expect(host.issue).toHaveBeenCalledExactlyOnceWith('screenNoTurn')
 			expect(voice.view?.approval).toBeUndefined()
-			expect(voice.view?.error).toBeTruthy()
-			expect(voice.view?.error).not.toMatch(/Private|Notes/u)
+			if (code === 'voiceTurnSpeaking') expect(voice.view).toBeUndefined()
+			else {
+				expect(voice.view?.error).toBeTruthy()
+				expect(voice.view?.error).not.toMatch(/Private|Notes/u)
+			}
 			vi.advanceTimersByTime(3200)
 			expect(voice.view).toBeUndefined()
 			expect(host.prepareDraft).not.toHaveBeenCalled()
@@ -738,9 +744,24 @@ describe('ongoing live work', () => {
 			voice.close()
 		},
 	)
+	it('waits for a complete spoken shortcut and discards speculative input without a repeat prompt', () => {
+		const { host, voice, push } = harness()
+		push({ speaking: 1 }, { kind: 'task', text: 'Press Ctrl+U in the Work Chat app.' })
+		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceTurnSpeaking')
+		expect(voice.view).toBeUndefined()
+		push({ speaking: 1 }, { kind: 'unrecognized', text: 'unfinished' })
+		vi.advanceTimersByTime(4000)
+		expect(voice.view).toBeUndefined()
+		expect(host.dispatch).not.toHaveBeenCalled()
+		const final = 'Press Cmd+F in the Work Chat app.'
+		push(1, { kind: 'task', text: final })
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(final)
+		expect(host.completed).not.toHaveBeenCalled()
+		voice.close()
+	})
 	it('removes an unmatched turn notice at the next begin and preserves the new answer', () => {
 		const { host, voice, receive, begin, ready, push } = harness()
-		push({ speaking: 1 }, { kind: 'task', text: 'Open Notes.' })
+		push(0, { kind: 'task', text: 'Open Notes.' })
 		expect(voice.view?.error).toBeTruthy()
 		vi.advanceTimersByTime(100)
 		receive(2, begin('next'))

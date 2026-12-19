@@ -42,6 +42,48 @@ describe('compact computer capability instructions', () => {
 		expect(prompt).toContain('scroll0,+3 s1 300,200')
 		expect(prompt).not.toMatch(/controls W|accessibility snapshot|drag \[button\]|middle/u)
 	})
+	it('keeps named keys separate from counted deletion and editor continuation', () => {
+		const prompt = computerCommandInstructions('@local', {
+			...profile,
+			namedKeys: ['tab', 'backspace', 'enter'],
+		})
+		expect(prompt).toContain('backspace S N with N from 1 to 20')
+		expect(prompt).toContain('tab, backspace, enter. Use key S KEY alone')
+		expect(prompt).toContain('never with more or in an editor sequence')
+		expect(prompt).not.toMatch(/@local more key s\d+ (?:tab|backspace|enter)/u)
+	})
+	it.each([
+		{ commandChords: ['ctrl+u'], modifier: 'ctrl', key: 'u' },
+		{ commandChords: ['cmd+f', 'ctrl+u', 'ctrl+e'], modifier: 'ctrl', key: 'u' },
+		{ commandChords: ['cmd+f'], modifier: 'cmd', key: 'f' },
+		{ commandChords: ['cmd+left', 'cmd+right'], modifier: 'cmd', key: 'left' },
+	])(
+		'shows one complete advertised shortcut for $commandChords',
+		({ commandChords, modifier, key }) => {
+			const prompt = computerCommandInstructions('@local', { ...profile, commandChords })
+			expect(prompt).toContain(`Supported combinations for this form: ${commandChords.join(', ')}.`)
+			expect(prompt.match(/^@local (?:hold |press |release$)/gmu)).toHaveLength(3)
+			expect(prompt).toContain(`@local hold ${modifier} s1\n@local press ${key}\n@local release\n.`)
+			expect(prompt).toContain('explicitly requested shortcut on a verified focused target')
+			expect(prompt).toContain(
+				'Never use it in a terminal, to clear a draft or in an editor sequence',
+			)
+			expect(prompt).toContain('Check a fresh observation before continuing')
+			expect(prompt.includes('ctrl+u')).toBe(commandChords.includes('ctrl+u'))
+		},
+	)
+	it('does not assume support for shortcuts on legacy or unadvertised hosts', () => {
+		for (const capabilities of [
+			undefined,
+			profile,
+			{ ...profile, commandChords: [] },
+			{ ...profile, commandChords: ['cmd+q', 'ctrl+enter', 'ctrl+uu'] },
+			{ ...profile, commandChords: ['ctrl+u\n@local press s'] },
+		])
+			expect(computerCommandInstructions('@local', capabilities)).not.toMatch(
+				/ctrl\+u|@local (?:hold|press|release)\b/u,
+			)
+	})
 	it('keeps the leading space in a verified append and stops at the draft', () => {
 		const prompt = computerCommandInstructions('@local', profile)
 		expect(prompt).toContain('@local more key s1 cmd+right\n@local text s1  Hello\n.')

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type AcpPermissionAsker, generateSessionId } from '@namzu/sdk'
+import { type AcpPermissionAsker, generateSessionId, panelTools } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
 import * as panelApps from '../../integrations/computer-use/panel-launch.js'
@@ -97,10 +97,22 @@ it.each([
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
 		expect(prompt).toMatch(/finish the entire instruction and pause briefly.*including a selection/)
+		expect(prompt).toContain('Stay silent for noise, silence and incomplete speech')
+		expect(prompt).toContain('A pause mid-sentence is not a request')
+		expect(prompt).toContain('check the updated picture before choosing the next target')
+		expect(prompt).not.toContain('Do not wait for previous effects')
+		const keyTask = { kind: 'task', text: 'Press Tab in the Work Chat app.' }
+		expect(prompt).toContain(JSON.stringify(keyTask))
+		expect(panelTools(keyTask.text)).toContain('computer_task')
+		expect(prompt).toContain('Never emit raw key commands, send keys to a terminal')
+		expect(prompt).not.toMatch(/"kind":"(?:key|press|hold|release)"|ctrl\+u/iu)
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
 		expect(prompt.includes('"kind":"prose"')).toBe(allowed)
 		expect(prompt.includes('"kind":"clearDraft"')).toBe(allowed)
 		if (allowed) {
+			expect(prompt).toContain('Ordinary draft and prose both require a focused editor')
+			expect(prompt).toContain('For Apple Terminal use app "Terminal" and a separate host preview')
+			expect(prompt).not.toContain('even in a background window')
 			expect(prompt).toContain('{"kind":"clearDraft","app":"Exact app name","at":"412,685"}')
 			expect(prompt).toContain('Never simulate deletion with keys')
 			expect(prompt).toContain('Punctuate complete sentences, including questions')
@@ -116,6 +128,7 @@ it.each([
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"prose"')
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"clearDraft"')
 		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('finish the entire instruction')
+		expect(screenVoice.signal.mock.calls[1][3]).not.toContain('"kind":"task"')
 	} finally {
 		vi.unstubAllGlobals()
 		await runtime.close()
@@ -372,6 +385,7 @@ async function selectionFixture(
 	const sessionId = generateSessionId()
 	const fixture = computerFixture({ computerUse: true }, config, onSend, true)
 	const { runtime, sent } = fixture
+	const stop = new AbortController()
 	const state = await openSessions(cwd)
 	const saved = await startConversation(state)
 	const host = desktopServerExtensions(runtime, cwd, {
@@ -385,7 +399,7 @@ async function selectionFixture(
 				prompt: '',
 				options,
 				history: [],
-				signal: new AbortController().signal,
+				signal: stop.signal,
 				onEvent() {},
 				ask: async () => ({ kind: 'reject' }),
 				filesystem: undefined,
@@ -410,7 +424,7 @@ async function selectionFixture(
 		await runtime.close()
 		closeSessions(state)
 	}
-	return { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close, clock }
+	return { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close, clock, stop }
 }
 
 it('binds unsent text to the live account and keeps it out of the task prompt', async () => {
@@ -437,8 +451,11 @@ it('binds unsent text to the live account and keeps it out of the task prompt', 
 			await expect(select(invalid)).rejects.toThrow()
 		await expect(select(request)).resolves.toEqual({ stopReason: 'end_turn' })
 		expect(sent).toHaveLength(1)
-		expect(sent[0].options.livePoint?.('account')).toEqual(request.livePoint)
+		const point = sent[0].options.livePoint?.('account')
+		expect(point).toEqual({ ...request.livePoint, claimDraftWrite: expect.any(Function) })
 		expect(() => sent[0].options.livePoint?.('other')).toThrow()
+		// A captured resolver cannot grant a new write after the turn has ended.
+		expect(point?.claimDraftWrite?.()).toBe(false)
 		expect(JSON.stringify(sent[0])).not.toContain('literal $')
 		await expect(select(request)).rejects.toThrow()
 	} finally {
@@ -446,6 +463,81 @@ it('binds unsent text to the live account and keeps it out of the task prompt', 
 		await close()
 	}
 })
+
+it.each(['claimed', 'cancelled', 'unclaimed', 'wall', 'monotonic', 'click'] as const)(
+	'only keeps the readback of an already claimed draft alive after selection expiry (%s)',
+	async (mode) => {
+		const expiry = new AbortController()
+		const readback = new AbortController()
+		const ttl = 4769
+		const timeout = AbortSignal.timeout.bind(AbortSignal)
+		const timer = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+			if (ms === ttl) return expiry.signal
+			if (ms === ttl + 1000) return readback.signal
+			return timeout(ms)
+		})
+		let inspect!: () => void
+		const f = await selectionFixture(async () => inspect(), { computerUse: { enabled: true } })
+		vi.stubGlobal('process', { ...process, platform: 'darwin' })
+		try {
+			await f.host['namzu/project/trust']({ confirmed: true, cwd })
+			await f.runtime.computerSession?.(f.sessionId, 'open')
+			await f.runtime.computerScreenVoice?.(f.sessionId, offer)
+			const point = { ...f.livePoint, expiresAt: Date.now() + ttl }
+			let inspected = false
+			inspect = () => {
+				const options = f.sent[0].options
+				const claim = options.livePoint?.('account').claimDraftWrite
+				expect(options.refusalFallback).toBe('off')
+				expect(options.signal?.aborted).toBe(false)
+				if (mode === 'click') expect(claim).toBeUndefined()
+				else expect(claim).toBeTypeOf('function')
+				if (mode === 'wall') {
+					f.clock.mockReturnValue(point.expiresAt)
+					expect(claim?.()).toBe(false)
+				}
+				if (mode === 'monotonic') {
+					const ticks = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + ttl)
+					try {
+						expect(claim?.()).toBe(false)
+					} finally {
+						ticks.mockRestore()
+					}
+				}
+				const claimed = mode === 'claimed' || mode === 'cancelled'
+				if (claimed) {
+					expect(claim?.()).toBe(true)
+					expect(claim?.()).toBe(false)
+					expect(() => options.livePoint?.('account')).toThrow()
+				}
+				expiry.abort()
+				expect(options.signal?.aborted).toBe(!claimed)
+				if (claim) expect(claim()).toBe(false)
+				expect(() => options.livePoint?.('account')).toThrow()
+				if (mode === 'cancelled') f.stop.abort()
+				else readback.abort()
+				expect(options.signal?.aborted).toBe(true)
+				inspected = true
+			}
+			const request =
+				mode === 'click'
+					? { livePoint: point }
+					: {
+							prompt: 'Type the draft in the focused text field without sending.',
+							livePoint: { ...point, draft: { app: 'Notes', text: 'Hello' } },
+						}
+			await f.select(request)
+			expect(inspected).toBe(true)
+			expect(f.sent).toHaveLength(1)
+			expect(timer).toHaveBeenCalledWith(ttl)
+			if (mode === 'click') expect(timer).not.toHaveBeenCalledWith(ttl + 1000)
+		} finally {
+			timer.mockRestore()
+			vi.unstubAllGlobals()
+			await f.close()
+		}
+	},
+)
 
 it('binds a private selection to one recent interactive screen and the corresponding account', async () => {
 	const { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close } =

@@ -162,6 +162,8 @@ export class MicrophoneTurns {
 	private quietLimit = INPUT_LEVEL
 	private floorSamples: number[] = []
 	private strongFrames = 0
+	// Count a resumption only after a command has seen this turn as settled.
+	private resumedFrames?: number
 
 	constructor(private readonly health?: (stage: TurnHealth) => void) {}
 
@@ -212,6 +214,7 @@ export class MicrophoneTurns {
 		this.floorSamples.length = 0
 		this.quietLimit = INPUT_LEVEL
 		this.strongFrames = 0
+		this.resumedFrames = undefined
 	}
 
 	sample(rms: number, now: number) {
@@ -224,14 +227,23 @@ export class MicrophoneTurns {
 			this.quietFrames++
 			return false
 		}
-		this.quietFrames = 0
 		if (now - this.last > 350) {
 			this.frames = 0
 			this.strongFrames = 0
+			this.resumedFrames = undefined
+		} else if (this.resumedFrames !== undefined) {
+			// A brief pause can split a streamed command. Require consecutive
+			// clear samples to distinguish continued speech from a noisy tail.
+			if (this.quietFrames || now - this.last > 100) this.resumedFrames = 0
+			this.resumedFrames = rms >= CLEAR_LEVEL ? this.resumedFrames + 1 : 0
 		}
+		this.quietFrames = 0
 		this.last = now
 		if (rms >= CLEAR_LEVEL * 2) this.strongFrames++
-		if (++this.frames === 3) this.serial++
+		if (++this.frames === 3 || this.resumedFrames === 3) {
+			this.serial++
+			this.resumedFrames = undefined
+		}
 		return true
 	}
 
@@ -254,6 +266,7 @@ export class MicrophoneTurns {
 				this.health?.(this.quietFrames ? 'quietPending' : 'speechActive')
 				return
 			}
+			this.resumedFrames = 0
 			this.health?.('quietReady')
 		}
 		return this.serial

@@ -2074,6 +2074,8 @@ export interface ComputerUseTool extends ToolDefinition<ActionInput> {
 		readonly mouseClickButtons: readonly MouseButton[]
 		readonly mouseDragButtons: readonly MouseButton[]
 		readonly namedKeys: readonly string[]
+		/** Each chord is a standalone key action, never a persistent hold. */
+		readonly commandChords?: readonly string[]
 		readonly scroll: boolean
 		readonly controls: boolean
 		readonly inspect: boolean
@@ -2725,7 +2727,8 @@ export function createComputerUseTool(
 			frameLook && frameLook.turn === samplingTurn ? frames.get(frameLook.id)?.window : undefined
 		const repeatedSample =
 			previous?.capturedAtMs !== undefined &&
-			frame.window?.capturedAtMs === previous.capturedAtMs &&
+			frame.window?.capturedAtMs !== undefined &&
+			frame.window.capturedAtMs <= previous.capturedAtMs &&
 			previous.window.id === frame.window.window.id &&
 			previous.window.pid === frame.window.window.pid
 		frameLook = {
@@ -3041,6 +3044,10 @@ export function createComputerUseTool(
 					)
 				requireLook()
 				const frame = frameFor(frameId)
+				if (visualWindow && frame.window?.modifiers?.length)
+					throw new StepFailure(
+						'A modifier was held in the last observation. Check a new frame before sending keys.',
+					)
 				if (item.delivery_mode && !frame.window)
 					throw new StepFailure(
 						'key delivery_mode requires a window screenshot; take one with screenshot {window_id}',
@@ -5580,9 +5587,10 @@ export function createComputerUseTool(
 					before?.window &&
 					next?.window &&
 					before.id !== next.id &&
+					(!visualWindow || (!before.window.modifiers?.length && !next.window.modifiers?.length)) &&
 					(before.window.capturedAtMs === undefined ||
-						next.window.capturedAtMs === undefined ||
-						next.window.capturedAtMs > before.window.capturedAtMs) &&
+						(next.window.capturedAtMs !== undefined &&
+							next.window.capturedAtMs > before.window.capturedAtMs)) &&
 					next.id === nextShot &&
 					sameFocusedWindow(before.window.window, next.window.window) &&
 					host.listWindows &&
@@ -5670,6 +5678,13 @@ export function createComputerUseTool(
 			? {
 					commandProfile: {
 						maxCoordinate: 32768,
+						...(available.has('key') && caps.windowKeyChords
+							? {
+									commandChords: caps.windowKeyChords.filter((key) =>
+										/^(?:ctrl\+[aeu]|cmd\+(?:left|right|f))$/u.test(key),
+									),
+								}
+							: {}),
 						namedKeys: (caps.windowNamedKeys ?? []).filter((key) =>
 							/^(?:pageup|pagedown|tab|escape|backspace|space|enter|f(?:[1-9]|1[0-2]))$/u.test(key),
 						),
