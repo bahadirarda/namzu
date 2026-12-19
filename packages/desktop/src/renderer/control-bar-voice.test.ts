@@ -1184,6 +1184,34 @@ describe('automatic display sharing', () => {
 			},
 		],
 	}
+	it('keeps a late command on review even when the next utterance is settled', async () => {
+		const { api, voice, receive, speak, readTurn } = await withFeedback(true)
+		speak()
+		await vi.advanceTimersByTimeAsync(6500)
+		speak()
+		readTurn.mockReturnValue(8)
+		await vi.advanceTimersByTimeAsync(500)
+		for (const packet of draftPackets) receive(packet)
+		voice.resetFeedback()
+		receive(textReply)
+		expect(api.screenVoiceEvent.mock.calls).toEqual(
+			[...draftPackets, textReply].map((packet) => [packet, 8, undefined, true]),
+		)
+		expect(api.voiceCancel).not.toHaveBeenCalled()
+		voice.cancel()
+	})
+	it('preserves direct actions when the previous request was answered', async () => {
+		const { api, voice, receive, speak, readTurn } = await withFeedback(true)
+		speak()
+		await vi.advanceTimersByTimeAsync(1200)
+		voice.resetFeedback()
+		await vi.advanceTimersByTimeAsync(8500)
+		speak()
+		readTurn.mockReturnValue(8)
+		receive(textReply)
+		expect(api.screenVoiceEvent).toHaveBeenCalledExactlyOnceWith(textReply, 8)
+		voice.cancel()
+	})
 	it.each([
 		{ type: 'computer.input.nack' },
 		{ type: 'computer.command.cancelled' },

@@ -480,14 +480,14 @@ export class ControlBar {
 				'late-answer'
 			)
 		})
-		on('screen-voice-event', (p, raw, turn, size) => {
+		on('screen-voice-event', (p, raw, turn, size, reviewOnly) => {
 			if (!p.shared?.signaled) return
 			if (!this.canShare(p) || !p.visible || !p.window.isVisible()) return this.interruptVoice()
 			const picture =
 				size && !p.drafting && p.sharedTaskTarget?.current()
 					? p.display?.pictureSize(size)
 					: undefined
-			p.shared.receive(raw, turn, picture)
+			p.shared.receive(raw, turn, picture, reviewOnly === true)
 		})
 		on('screen-voice-health', (p, stage) => {
 			if (
@@ -899,7 +899,10 @@ export class ControlBar {
 				// Only a live Full Access request may raise a visible editor. Never
 				// move a stamped insertion to a new focus or bypass draft review.
 				const focusIfNeeded = () =>
-					current() && point.current() && this.options.fullAccess?.() === true
+					shared.automaticActions &&
+					current() &&
+					point.current() &&
+					this.options.fullAccess?.() === true
 				const canFocus = direct && !stamp && focusIfNeeded()
 				if (canFocus) {
 					const preview = display.pointerPoint(point)

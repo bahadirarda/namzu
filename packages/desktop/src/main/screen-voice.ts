@@ -139,6 +139,7 @@ export class ScreenVoice {
 	private pictureRevision = 0
 	private drawingRevision = 0
 	private closed = false
+	private reviewAfterTimeout = false
 	private lastTurn = 0
 	private currentTurn = 0
 	private startedTurn = 0
@@ -151,6 +152,9 @@ export class ScreenVoice {
 	constructor(private readonly host: Output) {}
 	get signaled() {
 		return !!this.events && !this.closed
+	}
+	get automaticActions() {
+		return !!this.host.direct && !this.reviewAfterTimeout && !this.closed
 	}
 	attach(id: string) {
 		if (this.closed || this.events) throw new Error('Voice session changed.')
@@ -339,7 +343,14 @@ export class ScreenVoice {
 		this.retirePoints()
 		return true
 	}
-	receive(raw: unknown, microphoneTurn?: unknown, size?: LivePictureSize) {
+	receive(raw: unknown, microphoneTurn?: unknown, size?: LivePictureSize, reviewOnly = false) {
+		// Only local metadata may narrow access. Neither a new serial nor a
+		// new picture proves which utterance generated a delayed command.
+		if (reviewOnly === true && !this.reviewAfterTimeout) {
+			this.reviewAfterTimeout = true
+			this.pendingEdit = undefined
+			if (this.draft || this.proposal) this.clearPresentation()
+		}
 		if (this.question && performance.now() >= this.question.deadline) return this.questionTimeout()
 		// Local media metadata is passed separately from the untrusted peer message.
 		const speaking =
@@ -518,7 +529,7 @@ export class ScreenVoice {
 			// has acknowledged cancellation. Never run a late partial.
 			if (fresh && (value.kind === 'task' || value.kind === 'correct')) {
 				const accepted =
-					this.host.direct &&
+					this.automaticActions &&
 					(point
 						? this.host.steer?.(value.task, false, point)
 						: this.host.steer?.(value.task, value.kind === 'correct'))
@@ -636,9 +647,9 @@ export class ScreenVoice {
 		priorTurn: number,
 	) {
 		this.last = undefined
-		if (this.host.direct) {
-			// Never offer a stale or uncorroborated command for execution.
-			if (!fresh) return this.rejectTurn(priorTurn)
+		// A timeout may require review, but cannot relax the original turn checks.
+		if (this.host.direct && !fresh) return this.rejectTurn(priorTurn)
+		if (this.automaticActions) {
 			if (point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task)) return
 			this.host.issue?.('screenTaskBlocked')
 			this.view = {
@@ -669,7 +680,11 @@ export class ScreenVoice {
 			running: true,
 			approval: {
 				id,
-				title: point?.draft ? `Insert draft in ${point.draft.app}?` : 'Run this task?',
+				title: point?.draft
+					? `Insert draft in ${point.draft.app}?`
+					: this.reviewAfterTimeout
+						? 'A voice response was delayed. Run this action?'
+						: 'Run this task?',
 				detail: point?.draft ? JSON.stringify(point.draft.text) : value.task,
 				once: false,
 				provider: { allow: 'Run', keep: 'Dismiss' },

@@ -436,6 +436,10 @@ export class ControlBarVoiceController {
 					| undefined
 				let retiredTurn = 0
 				let gapTurn = 0
+				// A late response can begin *after* another utterance. The local
+				// serial then describes the new audio, even for the old action.
+				// Only a new peer can rule out more responses from that backlog.
+				let reviewOnly = false
 				const retireTurn = (reason: 'question' | 'gap') => {
 					const recent = microphoneTurn?.()
 					retiredTurn = Math.max(
@@ -454,6 +458,7 @@ export class ControlBarVoiceController {
 							!run.asking &&
 							!this.callbacks.feedbackBlocked,
 						(activity) => {
+							if (activity === 'unanswered' && run.turnAccess === true) reviewOnly = true
 							if (!run.screenStalled) this.callbacks.onActivity?.(activity)
 							if (activity && this.current === run)
 								this.api.screenVoiceHealth?.(
@@ -593,6 +598,7 @@ export class ControlBarVoiceController {
 								run.screenStalled ? 'commandDuringGap' : 'commandAfterGap',
 							)
 						}
+						if (reviewOnly && commands) return screenEvent?.(event, turn, size, true)
 						if (size) return screenEvent?.(event, turn, size)
 						if (turn) return screenEvent?.(event, turn)
 						return screenEvent?.(event)

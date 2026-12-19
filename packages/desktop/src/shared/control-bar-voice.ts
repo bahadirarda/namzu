@@ -83,6 +83,8 @@ export interface ControlBarVoiceApi {
 		/** Only a settled numeric turn can authorize a command. */
 		microphoneTurn?: number | { speaking: number },
 		size?: { width: number; height: number },
+		/** Restrict this peer to reviewed actions after a missing response. */
+		reviewOnly?: true,
 	): undefined | Promise<boolean>
 	screenVoiceHealth?(stage: ScreenVoiceHealthStage): void
 	onScreenInspect?(listener: (request: ScreenInspection) => void): () => void

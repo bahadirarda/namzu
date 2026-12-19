@@ -375,19 +375,19 @@ describe('one-shot voice offers', () => {
 describe('screen and microphone on a private panel', () => {
 	const screenQuestion = 'Ekranda ne görüyorsun?'
 	const created = { type: 'session.created', session: { id: 'private' } }
-	const batch = (intent: object) => ({
+	const batch = (intent: object, seq = 1) => ({
 		type: 'computer.commands',
-		batch_seq: 1,
+		batch_seq: seq,
 		updates: [
 			{
 				op: 'begin',
-				command_id: 'c',
+				command_id: seq === 1 ? 'c' : `c${seq}`,
 				command_type: 'computer.text',
 				input_video_capture_ntp_ms: Date.now() + 2208988800000,
 			},
 			{
 				op: 'ready',
-				command_id: 'c',
+				command_id: seq === 1 ? 'c' : `c${seq}`,
 				input_video_capture_ntp_ms: Date.now() + 2208988800000,
 				command: { type: 'computer.text', text: JSON.stringify(intent) },
 			},
@@ -1813,6 +1813,41 @@ describe('screen and microphone on a private panel', () => {
 			'control-bar:voice-failed',
 			expect.stringContaining('out of sync'),
 		)
+	})
+	it.each([
+		{ kind: 'task', text: 'Open Notes.' },
+		{ kind: 'clearDraft', app: 'Editor', at: '510,242' },
+		{ kind: 'draft', app: 'Terminal', text: 'Hello', at: '510,242' },
+	])('retires a delayed $kind when a spoken answer follows on the same turn', async (intent) => {
+		const { start, event, wire, send, call, bar, clearPermit, draftPermit, prepareDraft } = setup(
+			true,
+			true,
+		)
+		Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() } })
+		await start()
+		const receive = listeners.get('control-bar:screen-voice-event')
+		if (!receive) throw new Error('Missing voice receiver')
+		receive(event, batch(intent), 6, { width: 1408, height: 914 }, true)
+		await vi.advanceTimersByTimeAsync(0)
+		const state = (await call('state')) as { value: { approval: { id: string; title: string } } }
+		if (intent.kind === 'task') expect(state.value.approval.title).toContain('delayed')
+		if (intent.kind === 'draft') {
+			expect(prepareDraft).toHaveBeenCalledOnce()
+			expect(prepareDraft.mock.calls[0][0].focusIfNeeded).toBeUndefined()
+		}
+		wire(batch({ kind: 'reply', text: 'Nine.' }, 2), 6)
+		expect(await call('state')).toHaveProperty('value.result', 'Nine.')
+		await expect(call('answer', state.value.approval.id, 'allow')).resolves.toHaveProperty(
+			'problem',
+		)
+		expect(clearPermit.clear).not.toHaveBeenCalled()
+		expect(draftPermit.insert).not.toHaveBeenCalled()
+		expect(send).not.toHaveBeenCalled()
+		wire(batch({ kind: 'task', text: 'Open Notes.' }, 3), 7)
+		const next = (await call('state')) as { value: { approval: { id: string } } }
+		expect(send).not.toHaveBeenCalled()
+		await call('answer', next.value.approval.id, 'allow')
+		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Open Notes.')
 	})
 	it('keeps the server id private and only runs a reviewed task once', async () => {
 		const { start, call, task, send, computerScreenVoice } = setup()
