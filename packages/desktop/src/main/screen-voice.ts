@@ -15,12 +15,14 @@ import {
 	selectionCurrent,
 	selectionLifetimeMs,
 } from './live-screen-point.js'
+import { isNamedNavigation } from './live-screen-session.js'
 import { screenReply } from './screen-replies.js'
 import {
 	type ScreenIntentIssue,
 	type ScreenProtocolIssue,
 	ScreenVoiceEvents,
 	type ScreenVoiceFailure,
+	isSingleNamedSelection,
 } from './screen-voice-events.js'
 import type { LiveIntent } from './voice-intent.js'
 
@@ -92,7 +94,7 @@ export function joinDictation(text: string, context: DraftBoundary): string | un
 	return next.length <= 240 ? next : undefined
 }
 
-// Only the canonical single-app request may start during strong speech.
+// A named application can be the first part of a longer instruction.
 // The CLI resolves and verifies the Dock target.
 function singleAppLaunch(task: string) {
 	if (task.length > 72) return false
@@ -178,6 +180,7 @@ export class ScreenVoice {
 		turn: number
 		picture: LivePictureSize
 		revision: number
+		afterDrop: boolean
 	}
 	private pendingEdit?: { turn: number; key: string; until: number }
 	private last?: { at: number; text: string; turn: number }
@@ -257,7 +260,7 @@ export class ScreenVoice {
 					!this.pendingEdit &&
 					!this.host.working?.() &&
 					this.host.available()
-				this.launchTurn = canStart ? this.liveSpeech : 0
+				this.launchTurn = canStart ? this.liveSpeech || this.trailingTurn : 0
 				const turn = this.currentTurn || this.liveSpeech || this.trailingTurn
 				this.selectionStart =
 					canStart && this.localPicture && turn > this.lastTurn
@@ -265,6 +268,7 @@ export class ScreenVoice {
 								turn,
 								picture: this.localPicture,
 								revision: this.pictureRevision,
+								afterDrop: this.trailingTurn === turn,
 							}
 						: undefined
 				this.selectionDeadline = performance.now() + selectionLifetimeMs
@@ -400,6 +404,16 @@ export class ScreenVoice {
 	}
 	pictureGap(id: unknown) {
 		if (this.closed || !this.events || id !== this.sessionId) return false
+		// An interrupted selection must not acquire a newer frame under a
+		// different command ID while still using the pre-gap utterance.
+		if (this.host.allowLiveNavigation && this.automaticActions)
+			this.lastTurn = Math.max(
+				this.lastTurn,
+				this.selectionStart?.turn ?? 0,
+				this.beganSpeaking,
+				this.speaking,
+			)
+		this.selectionStart = undefined
 		this.pendingEdit = undefined
 		this.beganSpeaking = 0
 		this.launchTurn = 0
@@ -452,7 +466,16 @@ export class ScreenVoice {
 			size && !this.question && !missingTurn
 				? { size, turn: this.host.direct ? this.currentTurn : 0 }
 				: undefined
-		return this.events?.receive(raw, picture, missingTurn)
+		const speakingTurn = this.liveSpeech || this.trailingTurn
+		const livePicture =
+			size &&
+			speakingTurn &&
+			!this.question &&
+			this.host.allowLiveNavigation &&
+			this.automaticActions
+				? { width: size.width, height: size.height, speaking: speakingTurn }
+				: undefined
+		return this.events?.receive(raw, picture, missingTurn, livePicture)
 	}
 	private consumeTurn() {
 		this.selectionStart = undefined
@@ -638,7 +661,7 @@ export class ScreenVoice {
 		// intermediate update or a delayed action awaiting speaker silence.
 		if (
 			launchTurn > priorTurn &&
-			launchTurn === (this.liveSpeech || this.currentTurn) &&
+			launchTurn === (this.trailingTurn || this.currentTurn) &&
 			this.automaticActions &&
 			!pendingEdit &&
 			!clickId &&
@@ -655,10 +678,12 @@ export class ScreenVoice {
 			this.host.liveLaunch?.()
 			return this.offerTask(value, undefined, true, priorTurn)
 		}
+		// Do not spend an utterance on a premature launch. A full route can
+		// arrive later on the same turn, once foreground speech subsides.
 		// A single named selection can finish over lower background audio.
 		// Both endpoints need the same local display and microphone turn.
 		// Do not promote that evidence to a general settled turn, or carry it
-		// across an effect, gap, pointer pair, sequence or draft.
+		// across an effect, gap, pointer pair, coordinate sequence or draft.
 		if (
 			!fresh &&
 			selection &&
@@ -671,16 +696,29 @@ export class ScreenVoice {
 			!pendingEdit &&
 			!clickId &&
 			value.kind === 'task' &&
-			value.at &&
-			!value.following &&
-			/^Click "\p{L}/u.test(value.task) &&
-			point &&
-			selectionCurrent(point)
+			performance.now() < this.selectionDeadline
 		) {
-			this.lastTurn = selection.turn
-			this.reset()
-			this.host.liveSelection?.()
-			return this.offerTask(value, point, true, priorTurn)
+			// Named routes contain no executable coordinates. The peer must
+			// start AND finish after the drop against the same measured picture.
+			if (
+				selection.afterDrop &&
+				this.trailingTurn === selection.turn &&
+				!point &&
+				!value.at &&
+				!value.following &&
+				value.capturedAt !== undefined &&
+				isNamedNavigation(value.task)
+			) {
+				this.lastTurn = selection.turn
+				this.reset()
+				return this.offerTask(value, undefined, true, priorTurn)
+			}
+			if (isSingleNamedSelection(value) && point && selectionCurrent(point)) {
+				this.lastTurn = selection.turn
+				this.reset()
+				this.host.liveSelection?.()
+				return this.offerTask(value, point, true, priorTurn)
+			}
 		}
 		const previous =
 			value.kind === 'reply' &&

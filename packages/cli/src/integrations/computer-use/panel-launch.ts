@@ -13,11 +13,18 @@ function run(argv) {
   const fm = $.NSFileManager.defaultManager;
   const keys = ['CFBundleDisplayName', 'CFBundleName', 'CFBundleSpokenName'];
   const label = value => ObjC.unwrap(value) || '';
+  const alternate = $('CFBundleAlternateNames');
+  const names = value => {
+    const list = ObjC.deepUnwrap(value);
+    return Array.isArray(list) ? list.filter(name => typeof name === 'string') : [];
+  };
   return JSON.stringify(JSON.parse(argv[0]).map(path => {
     const bundle = $.NSBundle.bundleWithPath($(path));
-    return [label(fm.displayNameAtPath($(path))), ...keys.map(key =>
+    const display = [label(fm.displayNameAtPath($(path))), ...keys.map(key =>
       label(bundle.infoDictionary.objectForKey($(key)))), ...keys.map(key =>
       label(bundle.objectForInfoDictionaryKey($(key))))];
+    return {display, alternate: [...names(bundle.infoDictionary.objectForKey(alternate)),
+      ...names(bundle.objectForInfoDictionaryKey(alternate))]};
   }));
 }`
 const toolName = 'computer_use'
@@ -133,6 +140,11 @@ interface Bundle {
 	readonly dev: number
 	readonly ino: number
 	readonly aliases?: readonly string[]
+	readonly display?: readonly string[]
+}
+
+function nameList(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((name) => typeof name === 'string')
 }
 
 /** A failed app lookup must not be retried as a window operation. Only
@@ -335,15 +347,16 @@ async function installedApp(
 					Array.isArray(labels) &&
 					labels.length === bundles.length &&
 					labels.every(
-						(row): row is string[] =>
-							Array.isArray(row) && row.every((label) => typeof label === 'string'),
+						(row): row is { display: string[]; alternate: string[] } =>
+							nameList(row?.display) && nameList(row?.alternate),
 					)
 				) {
 					for (const [index, bundle] of bundles.entries()) {
-						const aliases = labels[index]
+						const display = labels[index].display
 							.map((label) => label.replace(/\.app$/iu, ''))
 							.filter(Boolean)
-						verified.set(bundle.path, { ...bundle, aliases })
+						const aliases = [...new Set([...display, ...labels[index].alternate])]
+						verified.set(bundle.path, { ...bundle, display, aliases })
 					}
 				}
 			} catch {
@@ -351,18 +364,25 @@ async function installedApp(
 			}
 		}
 	}
-	const searchable = candidates.map((candidate) => ({
-		...candidate,
-		aliases: (verified.get(candidate.path)?.aliases ?? []).map(appKey),
-	}))
+	// A declared alternate product name can identify the app as a whole.
+	// Only the filename and display names can produce shortcuts or suggestions.
+	const searchable = candidates.map((candidate) => {
+		const bundle = verified.get(candidate.path)
+		return {
+			...candidate,
+			display: (bundle?.display ?? []).map(appKey),
+			aliases: (bundle?.aliases ?? []).map(appKey),
+		}
+	})
 	for (const name of names) {
 		const exact = searchable.filter(({ key }) => key === name)
 		const matches = exact.length
 			? exact
 			: searchable.filter(
-					({ key, aliases }) =>
-						aliases.includes(name) ||
-						[key, ...aliases].some((candidate) => shortNameOf(name, candidate)),
+					({ key, display, aliases }) =>
+						display.includes(name) ||
+						(name.length >= 3 && !genericSuffixes.has(name) && aliases.includes(name)) ||
+						[key, ...display].some((candidate) => shortNameOf(name, candidate)),
 				)
 		if (matches.length) {
 			if (matches.length !== 1) return
@@ -374,13 +394,13 @@ async function installedApp(
 		onMissing?.()
 		return
 	}
-	const matches = searchable.filter(({ key, aliases }) =>
-		names.some((heard) => [key, ...aliases].some((name) => pronouncedLike(name, heard))),
+	const matches = searchable.filter(({ key, display }) =>
+		names.some((heard) => [key, ...display].some((name) => pronouncedLike(name, heard))),
 	)
 	if (!matches.length) onMissing?.()
 	if (matches.length !== 1) return
 	const bundle = verified.get(matches[0].path)
-	if (bundle) onSuggestion(bundle, bundle.aliases?.[0] ?? '')
+	if (bundle) onSuggestion(bundle, bundle.display?.[0] ?? '')
 }
 
 // Shorthand for a single in-app lookup. Keep the query in the original user

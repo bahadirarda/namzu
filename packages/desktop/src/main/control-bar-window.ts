@@ -136,17 +136,50 @@ type VoiceDiagnosticOperation =
 	| VoiceTurnIssue
 	| BlockedVoiceAction
 	| 'voiceSessionClosed'
-	| 'voiceLaunchDuringSpeech'
+	| 'voiceLaunchAfterDrop'
 	| 'voiceSelectionAfterDrop'
 	| 'voiceSessionVerified'
 	| 'voiceAnswer'
 	| 'voiceTask'
 	| 'voiceTaskQueued'
+	| 'voiceNavigationStarted'
+	| 'voiceNavigationComplete'
+	| 'voiceNavigationStopped'
+	| 'voiceEffectVerified'
+	| 'voiceEffectUnverified'
+	| 'voiceAppActivated'
+	| 'voiceActionFailed'
+	| 'voiceActionCancelled'
+	| 'voiceDispatchError'
 	| 'voicePointerAim'
 	| 'voicePointerPreview'
 	| 'voicePointerControlReported'
 	| 'voiceClickVerified'
 	| 'voiceClickSkipped'
+
+const navigationOperations = {
+	started: 'voiceNavigationStarted',
+	stopped: 'voiceNavigationStopped',
+	complete: 'voiceNavigationComplete',
+} as const
+const outcomeOperations = {
+	reported: 'voiceEffectVerified',
+	activated: 'voiceAppActivated',
+	unverified: 'voiceEffectUnverified',
+	failed: 'voiceActionFailed',
+	cancelled: 'voiceActionCancelled',
+} as const
+
+const stepOperations = new Set<VoiceDiagnosticOperation>([
+	'voiceTask',
+	'voicePointerAim',
+	'voicePointerPreview',
+	'voicePointerControlReported',
+	'voiceClickVerified',
+	'voiceClickSkipped',
+	'voiceDispatchError',
+	...Object.values(outcomeOperations),
+])
 
 // The renderer reports a new burst after 500 ms of quiet. This diagnostic
 // boundary never establishes a microphone turn or permission to act.
@@ -247,6 +280,8 @@ interface Panel {
 		activity: Set<VoiceDiagnosticOperation>
 		lastInput: number
 		bursts: number
+		steps: number
+		step: Set<VoiceDiagnosticOperation>
 	}
 }
 
@@ -605,6 +640,8 @@ export class ControlBar {
 			activity: new Set(),
 			lastInput: Number.NEGATIVE_INFINITY,
 			bursts: 0,
+			steps: 0,
+			step: new Set(),
 		}
 		const check = p.voiceDiagnostics
 		const startup =
@@ -625,9 +662,20 @@ export class ControlBar {
 			check.lastInput = now
 			check.bursts++
 			check.activity.clear()
+			check.step.clear()
 		}
 		if (!startup && check.bursts > VOICE_CHECK_BURSTS) return
-		const observed = startup ? check.startup : check.activity
+		// A single utterance can produce several verified steps. Keep the
+		// host events distinct without reopening the renderer's health budget.
+		if (operation === 'voiceTask' && check.steps < VOICE_CHECK_BURSTS) {
+			check.steps++
+			check.step.clear()
+		}
+		const observed = startup
+			? check.startup
+			: stepOperations.has(operation)
+				? check.step
+				: check.activity
 		if (observed.has(operation)) return
 		observed.add(operation)
 		this.options.voiceHealth(operation)
@@ -804,10 +852,13 @@ export class ControlBar {
 		}
 		const live = new LiveScreenSession({
 			navigation: direct && process.platform === 'darwin',
+			navigationStage: (stage) => this.voiceOperation(p, navigationOperations[stage]),
+			outcome: (result) => this.voiceOperation(p, outcomeOperations[result]),
 			clickResult,
 			effectObserved: () => shared.effectObserved(),
 			current: () =>
 				visible() &&
+				shared.automaticActions &&
 				this.options.fullAccess?.() === true &&
 				!p.drafting &&
 				p.display === display &&
@@ -832,8 +883,9 @@ export class ControlBar {
 					}
 				}
 				try {
-					await taskSession.send(task, point)
+					await taskSession.send(task, point, shared.automaticActions ? 'live' : undefined)
 				} catch (error) {
+					if (p.live === live) this.voiceOperation(p, 'voiceDispatchError')
 					if (this.panel === p && point && p.pendingAim === point.current) this.clearPresentation(p)
 					throw error
 				}
@@ -961,7 +1013,7 @@ export class ControlBar {
 			turnIssue: (cause) => this.voiceOperation(p, cause),
 			blockedAction: (kind) => this.voiceOperation(p, kind),
 			allowLiveNavigation: direct && process.platform === 'darwin',
-			liveLaunch: () => this.voiceOperation(p, 'voiceLaunchDuringSpeech'),
+			liveLaunch: () => this.voiceOperation(p, 'voiceLaunchAfterDrop'),
 			liveSelection: () => this.voiceOperation(p, 'voiceSelectionAfterDrop'),
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
@@ -1457,8 +1509,12 @@ export class ControlBar {
 				}),
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
 			finished: (outcome, app) => panel.live?.settled(outcome, app),
-			settled: (answer) =>
-				answer ? this.placeReply(panel, answer) : this.clearPresentation(panel),
+			settled: (answer, silent) => {
+				// Retire the result anchor without dismissing the live pointer.
+				if (silent === 'verified-action') panel.anchor = undefined
+				else if (answer) this.placeReply(panel, answer)
+				else this.clearPresentation(panel)
+			},
 			paint: (state) => this.showState(panel, state),
 		})
 		const voice = new ControlBarVoice({

@@ -54,6 +54,10 @@ const signal = () => new AbortController().signal
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')
 const action = { type: 'launch_app', app: 'Microsoft Teams' }
 
+function names(display: string[] = [], alternate: string[] = []) {
+	return { display, alternate }
+}
+
 beforeEach(() => {
 	Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
 	vi.resetAllMocks()
@@ -73,7 +77,7 @@ beforeEach(() => {
 	}))
 	pressIcon.mockResolvedValue(true)
 	localized.mockImplementation((_path, args, _options, cb) =>
-		cb(null, JSON.stringify(JSON.parse(args.at(-1)).map(() => [])), ''),
+		cb(null, JSON.stringify(JSON.parse(args.at(-1)).map(() => names())), ''),
 	)
 	plutil.mockImplementation((_path, args, _options, cb) =>
 		cb(null, args[1] === 'CFBundleExecutable' ? 'MSTeams\n' : 'com.microsoft.teams2\n', ''),
@@ -159,7 +163,7 @@ describe('panel search shorthand', () => {
 		'applies denied names, aliases and executable identity (%s)',
 		async (name) => {
 			localized.mockImplementation((_path, _args, _options, cb) =>
-				cb(null, JSON.stringify([['Work Chat'], []]), ''),
+				cb(null, JSON.stringify([names(['Work Chat']), names()]), ''),
 			)
 			expect(await panelSearchTarget('Find Ada in Teams', signal(), [name])).toBeUndefined()
 			expect(pressIcon).not.toHaveBeenCalled()
@@ -406,7 +410,7 @@ describe('panel app launch', () => {
 			root === userApplications ? ['Example Browser.app', 'Example Browser Beta.app'] : [],
 		)
 		localized.mockImplementation((_path, _args, _options, cb) =>
-			cb(null, JSON.stringify([['Example'], ['Example Browser Beta']]), ''),
+			cb(null, JSON.stringify([names(['Example']), names(['Example Browser Beta'])]), ''),
 		)
 		expect(await panelLaunch('Open Example', [], signal())).toBeUndefined()
 		expect((await prepare('Open Example Browser')).args.app).toBe('Example Browser')
@@ -469,7 +473,7 @@ describe('panel app launch', () => {
 			root === '/Applications' ? ['Product Shell.app'] : [],
 		)
 		localized.mockImplementation((_path, _args, _options, cb) =>
-			cb(null, JSON.stringify([['Localized Label', 'Canonical', 'Vendor Product']]), ''),
+			cb(null, JSON.stringify([names(['Localized Label', 'Canonical', 'Vendor Product'])]), ''),
 		)
 		for (const text of ['Open Canonical', 'Open Vendor Product', 'Open Localized Label']) {
 			expect((await prepare(text)).args.app).toBe('Product Shell')
@@ -480,7 +484,7 @@ describe('panel app launch', () => {
 		const event = await reply(operation.provider)
 		const toolUseId = event.delta.toolCalls?.[0]?.id
 		localized.mockImplementation((_path, _args, _options, cb) =>
-			cb(null, JSON.stringify([['Other Label', 'Canonical']]), ''),
+			cb(null, JSON.stringify([names(['Other Label', 'Canonical'])]), ''),
 		)
 		const result = await operation.tool.execute({ type: 'launch_app', app: 'Product Shell' }, {
 			toolUseId,
@@ -495,7 +499,7 @@ describe('panel app launch', () => {
 			root === '/System/Applications/Utilities' ? ['Terminal.app'] : [],
 		)
 		localized.mockImplementation((_path, _args, _options, cb) =>
-			cb(null, JSON.stringify([['Uçbirim']]), ''),
+			cb(null, JSON.stringify([names(['Uçbirim'])]), ''),
 		)
 		const { tool, args, context } = await prepare('Uçbirim aç')
 		expect(args).toEqual({ type: 'launch_app', app: 'Terminal' })
@@ -507,12 +511,96 @@ describe('panel app launch', () => {
 		)
 	})
 
+	it.each(['Launch Atlas.', 'Atlas’ı aç', 'Open Atlas'])(
+		'resolves a declared alternate name to the installed bundle for %s',
+		async (task) => {
+			localized.mockImplementation((_path, _args, _options, cb) =>
+				cb(null, JSON.stringify([names(['Work Chat'], ['Atlas', 'Atlas']), names()]), ''),
+			)
+			const verify = vi.fn(async () => true)
+			const { tool, args, context, appName } = await prepare(task, signal(), verify)
+			expect(localized.mock.calls[0][1][3]).toContain('CFBundleAlternateNames')
+			expect(appName).toBe('Microsoft Teams')
+			expect(args).toEqual(action)
+			expect((await tool.execute(args, context)).success).toBe(true)
+			expect(localized).toHaveBeenCalledTimes(2)
+			expect(pressIcon).toHaveBeenCalledExactlyOnceWith(teams, expect.any(AbortSignal))
+			expect(verify).toHaveBeenCalledExactlyOnceWith(teams, expect.any(AbortSignal))
+		},
+	)
+
+	it('never derives a shortcut, generic name or pronunciation from an alternate name', async () => {
+		const clarify = vi.fn()
+		localized.mockImplementation((_path, _args, _options, cb) =>
+			cb(null, JSON.stringify([names([], ['Work Stream', 'Browser', 'UI']), names()]), ''),
+		)
+		expect((await prepare('Launch Work Stream.')).args).toEqual(action)
+		for (const task of [
+			'Launch Work.',
+			'Launch Stream.',
+			'Launch WorkStream.',
+			'Strim’i aç',
+			'Open Browser',
+			'Launch UI.',
+		]) {
+			expect(await panelLaunch(task, [], signal(), undefined, pressIcon, clarify)).toBeUndefined()
+		}
+		expect(clarify).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
+	})
+
+	it.each(['Microsoft Teams', 'Teams', 'Atlas', 'Work Chat', 'Old Label', 'com.microsoft.teams2'])(
+		'keeps the denied name %s effective through all declared alternate names',
+		async (denied) => {
+			localized.mockImplementation((_path, _args, _options, cb) =>
+				cb(null, JSON.stringify([names(['Work Chat'], ['Atlas', 'Old Label']), names()]), ''),
+			)
+			expect(await panelLaunch('Launch Atlas.', [denied], signal())).toBeUndefined()
+			expect(await panelLaunch('Launch Microsoft Teams.', [denied], signal())).toBeUndefined()
+			expect(await panelSearchTarget('Find Ada in Atlas', signal(), [denied])).toBeUndefined()
+			expect(pressIcon).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each(['removed', 'duplicated', 'another display name', 'another bundle', 'malformed'])(
+		'refuses to press when alternate metadata changed after approval (%s)',
+		async (change) => {
+			const rows = [names([], ['Atlas']), names()]
+			localized.mockImplementation((_path, _args, _options, cb) =>
+				cb(null, JSON.stringify(rows), ''),
+			)
+			const { tool, args, context } = await prepare('Launch Atlas.')
+			if (change === 'removed') rows[0] = names()
+			if (change === 'duplicated') rows[1] = names([], ['Atlas'])
+			if (change === 'another display name') rows[1] = names(['Atlas'])
+			if (change === 'another bundle') rows.reverse()
+			if (change === 'malformed')
+				localized.mockImplementation((_path, _args, _options, cb) =>
+					cb(null, JSON.stringify([{ display: [], alternate: 'Atlas' }, names()]), ''),
+				)
+			expect((await tool.execute(args, context)).success).toBe(false)
+			expect(pressIcon).not.toHaveBeenCalled()
+		},
+	)
+
+	it('never falls through to a screen action on conflicting declared alternate names', async () => {
+		const screen = vi.fn()
+		localized.mockImplementation((_path, _args, _options, cb) =>
+			cb(null, JSON.stringify([names([], ['Atlas']), names([], ['ATLAS'])]), ''),
+		)
+		expect(
+			await panelLaunch('Atlas’ı aç', [], signal(), undefined, pressIcon, vi.fn(), screen),
+		).toBeUndefined()
+		expect(screen).not.toHaveBeenCalled()
+		expect(pressIcon).not.toHaveBeenCalled()
+	})
+
 	it('refuses ambiguous localized names and honors denial', async () => {
 		fs.readdir.mockImplementation(async (root) =>
 			root === '/Applications' ? ['One.app', 'Two.app'] : [],
 		)
 		localized.mockImplementation((_path, _args, _options, cb) =>
-			cb(null, JSON.stringify([['Uçbirim'], ['Uçbirim']]), ''),
+			cb(null, JSON.stringify([names(['Uçbirim']), names(['Uçbirim'])]), ''),
 		)
 		expect(await panelLaunch('Uçbirim aç', [], signal())).toBeUndefined()
 		expect(await panelLaunch('Uçbirim aç', ['Uçbirim'], signal())).toBeUndefined()

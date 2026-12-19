@@ -563,6 +563,48 @@ describe('screen and microphone on a private panel', () => {
 		},
 	)
 
+	it.each(['live', 'reviewed', 'typed', 'unverified'])(
+		'only hides the verified automatic voice activation (%s)',
+		async (mode) => {
+			const { start, call, task, wire, session, send, voiceHealth } = setup(mode !== 'reviewed')
+			await start()
+			if (mode === 'typed') await call('send', 'Launch ChatGPT.')
+			else task(1, 'Launch ChatGPT.')
+			if (mode === 'reviewed') {
+				const { value } = (await call('state')) as { value: { approval: { id: string } } }
+				expect(send).not.toHaveBeenCalled()
+				await call('answer', value.approval.id, 'allow')
+			}
+			await vi.advanceTimersByTimeAsync(0)
+			expect(send).toHaveBeenCalledExactlyOnceWith('reserved', 'Launch ChatGPT.')
+			const result = 'ChatGPT is in front.'
+			session.observe({
+				kind: 'update',
+				sessionId: 'reserved',
+				projectId: 'project',
+				update: {
+					kind: 'turn_ended',
+					stopReason: 'end_turn',
+					turnId: 'launch',
+					panelReport: 'app',
+					panelAppName: 'ChatGPT',
+					panelAppFrontmost: mode === 'unverified' ? undefined : true,
+					result,
+				},
+			})
+			expect(voiceHealth.mock.calls.flat()).not.toContain('voiceAppActivated')
+			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+			const state = await call('state')
+			expect(state).toHaveProperty('value.running', false)
+			if (mode === 'live') {
+				expect(state).not.toHaveProperty('value.result')
+				expect(voiceHealth.mock.calls.flat()).toContain('voiceAppActivated')
+				wire(batch({ kind: 'reply', text: 'Eight tabs are open.' }, 2), 2)
+				expect(await call('state')).toHaveProperty('value.result', 'Eight tabs are open.')
+			} else expect(state).toHaveProperty('value.result', result)
+		},
+	)
+
 	it.each(['mute', 'interruption', 'restart'])(
 		'never revives an earlier app result after a spoken visibility question and %s',
 		async (end) => {
@@ -649,6 +691,7 @@ describe('screen and microphone on a private panel', () => {
 				['voiceHealth.input'],
 				['voiceHealth.outbound'],
 				[result],
+				...(result === 'voiceTask' ? [['voiceEffectUnverified']] : []),
 			]),
 		])
 	})
@@ -695,6 +738,53 @@ describe('screen and microphone on a private panel', () => {
 		},
 	)
 
+	it.each([true, false])(
+		'tracks each host receipt in one spoken navigation goal (verified=%s)',
+		async (verified) => {
+			const { start, task, session, send, voiceHealth, call } = setup(true)
+			await start()
+			task(1, 'Click "People" then click "Ada Yılmaz" in foreground "Work Chat".')
+			await vi.advanceTimersByTimeAsync(0)
+			const finish = async (turnId: string, selected: boolean) => {
+				session.observe({
+					kind: 'update',
+					sessionId: 'reserved',
+					projectId: 'project',
+					update: {
+						kind: 'turn_ended',
+						stopReason: 'end_turn',
+						turnId,
+						result: 'Control selected.',
+						panelReport: 'window',
+						panelEffect: selected ? 'selected' : undefined,
+					},
+				})
+				session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+				await vi.advanceTimersByTimeAsync(0)
+			}
+			expect(send.mock.calls).toEqual([['reserved', 'Click "People" in foreground "Work Chat".']])
+			await finish('first', verified)
+			if (verified) {
+				expect(send.mock.calls[1]).toEqual([
+					'reserved',
+					'Click "Ada Yılmaz" in foreground "Work Chat".',
+				])
+				await finish('second', true)
+				expect(await call('state')).not.toHaveProperty('value.result')
+			} else {
+				expect(session.state.result).toBe('Control selected.')
+			}
+			expect(send).toHaveBeenCalledTimes(verified ? 2 : 1)
+			expect(voiceHealth.mock.calls.flat()).toEqual([
+				'voiceSessionVerified',
+				'voiceNavigationStarted',
+				'voiceTask',
+				...(verified
+					? ['voiceEffectVerified', 'voiceTask', 'voiceEffectVerified', 'voiceNavigationComplete']
+					: ['voiceEffectUnverified', 'voiceNavigationStopped']),
+			])
+		},
+	)
 	it('keeps a live cursor across an app launch and the next window target without inventing a press', async () => {
 		const { bar, start, task, send, wire, session, voiceHealth } = setup(true)
 		const preview = vi.fn(async () => true)
@@ -732,9 +822,11 @@ describe('screen and microphone on a private panel', () => {
 				result: 'Calculator is in front.',
 				panelReport: 'app',
 				panelAppFrontmost: true,
+				panelAppName: 'Calculator',
 			},
 		})
 		session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+		expect(session.state.result).toBeUndefined()
 		clear.mockClear()
 		const command = batch({ kind: 'task', text: 'Click "History".' })
 		wire(
@@ -1158,6 +1250,7 @@ describe('screen and microphone on a private panel', () => {
 				expect(receipts()).toEqual([])
 				expect(show).toHaveBeenCalledOnce()
 				expect(voiceHealth.mock.calls.flat()).not.toContain('voiceClickVerified')
+				expect(voiceHealth.mock.calls.flat()).toContain('voiceEffectUnverified')
 				return
 			}
 			expect(receipts()).toEqual([
@@ -1167,6 +1260,7 @@ describe('screen and microphone on a private panel', () => {
 				'voiceSessionVerified',
 				'voiceTask',
 				'voicePointerAim',
+				'voiceEffectVerified',
 				'voiceClickVerified',
 			])
 			bar.observe({ kind: 'prompt', sessionId: 'reserved', prompt: 'Open Notes.' })

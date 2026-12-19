@@ -185,6 +185,13 @@ describe('voice intent suggestions', () => {
 		const text = 'Use the mouse to click the first visible button in this window.'
 		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
 	})
+	it.each([
+		'Launch Work Chat then click "People" then click "Ada Lovelace".',
+		'Click "People" then click "Ada Lovelace" in foreground "Work Chat".',
+		'Launch Office then click "Kişiler" then click "Ayşe Çelik".',
+	])('keeps all named navigation steps together in %s', (text) => {
+		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
+	})
 	it('keeps ordered visual targets in a single screen-only intent', () => {
 		const a = { text: 'Bold', at: '33,56', app: 'TextEdit' }
 		const b = { text: 'İtalik', at: '68,56' }

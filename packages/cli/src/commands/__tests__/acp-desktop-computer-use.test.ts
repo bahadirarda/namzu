@@ -96,10 +96,10 @@ it.each([
 		expect(connection?.id).toBe('connection')
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
-		expect(prompt).toMatch(/launch just one app.*as soon as the target and intent are clear/)
+		expect(prompt).toContain('Never send a standalone launch first')
 		expect(prompt).toMatch(/Never act on a fragment.*first part of a longer task/)
 		expect(prompt).toMatch(
-			/For other actions, wait for the speaker to finish the entire instruction and pause briefly.*including a selection/,
+			/Wait for the speaker to finish the entire instruction and pause briefly.*including a selection or a launch/,
 		)
 		expect(prompt).toContain('Stay silent for noise, silence and incomplete speech')
 		expect(prompt).toContain('A pause mid-sentence is not a request')
@@ -181,6 +181,14 @@ it('signals only an open screen session with the same subscription account', asy
 		expect(instructions).toContain(
 			JSON.stringify({ kind: 'task', text: 'Launch Work Chat then click "Ada Lovelace".' }),
 		)
+		for (const text of [
+			'Launch Work Chat then click "People" then click "Ada Lovelace".',
+			'Click "People" then click "Ada Lovelace" in foreground "Work Chat".',
+		])
+			expect(instructions).toContain(JSON.stringify({ kind: 'task', text }))
+		expect(instructions).toContain('Keep the outcome, ordered steps and constraints')
+		expect(instructions).toContain('checking the previous effect')
+		expect(instructions).not.toContain('A new action needs its own spoken instruction')
 		expect(instructions).toContain('Never guess a point in a view that has not opened')
 		expect(instructions).toContain('language of the latest spoken request')
 		expect(instructions).toContain('Keep spoken requests separate from typed questions')

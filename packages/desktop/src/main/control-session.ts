@@ -14,10 +14,29 @@ interface TaskHost {
 	cancel(id: string): Promise<void>
 	release(id: string): Promise<void>
 	paint(state: ControlBarState): void
-	settled?(answer?: string): void
+	settled?(answer?: string, silent?: 'verified-action'): void
 	approval(id: string): ControlBarState['approval']
 	provider(id: string, request: string, selected: 'allow' | 'keep'): Promise<void>
 	answer(id: string, request: string, choice: 'allow' | 'once' | 'deny'): void
+}
+
+// Match only the routine lines produced by the local panel action provider.
+// A warning or a more informative answer must survive even on a successful turn.
+function routineControlResult(
+	result: string | undefined,
+	effect: 'opened' | 'selected' | undefined,
+	off: boolean | undefined,
+) {
+	if (off !== undefined)
+		return (
+			off &&
+			effect === undefined &&
+			(result === 'Control turned off.' || result === 'Seçenek kapatıldı.')
+		)
+	if (effect === 'selected') return result === 'Control selected.' || result === 'Öğe seçildi.'
+	if (effect === 'opened')
+		return result === 'A matching view opened.' || result === 'İstenen görünüm açıldı.'
+	return false
 }
 
 // The private session can be preparing a reply before any screen tool is in use.
@@ -37,6 +56,7 @@ export class ControlSession {
 	private continuation?: { outcome: 'reported' | 'activated' | 'cancelled'; appName?: string }
 	private selection?: 'pending' | 'pointing' | 'uncertain'
 	private fieldDraft = false
+	private live = false
 	private readonly endedTurns = new Set<string>()
 	private current: ControlBarState = { running: false }
 	private epoch = 0
@@ -117,7 +137,7 @@ export class ControlSession {
 		this.paint({ running: false, result })
 	}
 
-	async send(input: unknown, point?: LiveScreenPoint): Promise<void> {
+	async send(input: unknown, point?: LiveScreenPoint, source?: 'live'): Promise<void> {
 		if (this.closed || this.state.running || this.continuation)
 			throw new ExpectedHostAnswer('A computer task is already running.')
 		if (typeof input !== 'string' || !input.trim() || input.length > 4000)
@@ -126,6 +146,7 @@ export class ControlSession {
 		this.phase = 'host'
 		this.awaitingTurn = true
 		this.hostIdle = false
+		this.live = source === 'live'
 		this.selection = point ? 'pending' : undefined
 		this.fieldDraft = !!point?.draft && !point.clickId && !point.following
 		this.paint({ running: true })
@@ -329,9 +350,51 @@ export class ControlSession {
 				this.finish('unverified')
 				return
 			}
-			this.answers.add(answer)
-			this.host.settled?.(answer)
-			this.paint({ running: false, result: answer })
+			// Opening an app is never proof of a click. Only a local foreground
+			// check, bound to the terminal tool receipt, can release a new request.
+			const activated =
+				local &&
+				panelReport === 'app' &&
+				typeof turnId === 'string' &&
+				turnId.trim() &&
+				error === undefined &&
+				!this.selection &&
+				event.update.panelAppFrontmost === true &&
+				event.update.panelDraftInserted === undefined &&
+				event.update.panelEffect === undefined &&
+				event.update.panelToggleOff === undefined
+			const name = event.update.panelAppName
+			const app =
+				activated &&
+				typeof name === 'string' &&
+				name.length <= 64 &&
+				name === name.trim() &&
+				/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(name)
+					? name
+					: undefined
+			// Only a matching local receipt can retire a routine visual acknowledgement.
+			// Keep factual answers, draft status and warnings in the UI and recall.
+			const { panelEffect, panelToggleOff } = event.update
+			const quietLaunch =
+				app && (result === `${app} is in front.` || result === `${app} öne geldi.`)
+			const quietControl =
+				local &&
+				panelReport === 'window' &&
+				turnId.trim() &&
+				!this.fieldDraft &&
+				event.update.panelDraftInserted === undefined &&
+				event.update.panelAppFrontmost === undefined &&
+				event.update.panelAppName === undefined &&
+				routineControlResult(result, panelEffect, panelToggleOff)
+			if (this.live && (quietLaunch || quietControl)) {
+				this.host.settled?.(undefined, 'verified-action')
+				this.paint({ running: false })
+			} else {
+				this.answers.add(answer)
+				this.host.settled?.(answer)
+				this.paint({ running: false, result: answer })
+			}
+			if (activated) return this.finish('activated', app)
 			if (this.fieldDraft || event.update.panelDraftInserted !== undefined) {
 				this.finish(
 					this.fieldDraft &&
@@ -345,30 +408,6 @@ export class ControlSession {
 						: 'unverified',
 				)
 				return
-			}
-			// Opening an app is never proof of a click. Only a local foreground
-			// check, bound to the terminal tool receipt, can release a new request.
-			if (
-				local &&
-				panelReport === 'app' &&
-				typeof turnId === 'string' &&
-				turnId.trim() &&
-				error === undefined &&
-				!this.selection &&
-				event.update.panelAppFrontmost === true &&
-				event.update.panelEffect === undefined &&
-				event.update.panelToggleOff === undefined
-			) {
-				const name = event.update.panelAppName
-				return this.finish(
-					'activated',
-					typeof name === 'string' &&
-						name.length <= 64 &&
-						name === name.trim() &&
-						/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(name)
-						? name
-						: undefined,
-				)
 			}
 			this.finish(
 				local &&

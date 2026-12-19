@@ -10,6 +10,8 @@ import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 interface LiveHost {
 	/** Only the macOS subscription bar supports a verified application handoff. */
 	navigation?: boolean
+	navigationStage?(stage: 'started' | 'stopped' | 'complete'): void
+	outcome?(outcome: TaskOutcome): void
 	clickResult?(result: ScreenClickResult): void
 	/** Invalidate pre-effect images without interrupting the completed command. */
 	effectObserved?(): void
@@ -22,22 +24,100 @@ interface LiveHost {
 	expired(): void
 }
 
-// One explicit two-step goal. Never infer a click from a lookup, an app
-// mention, a partial command or a label found in the previous picture.
-function navigation(task: string) {
-	if (task.length > 200 || /[\p{C}\p{Zl}\p{Zp}]/u.test(task)) return
-	const match =
-		/^Launch ([\p{L}\p{N}][\p{L}\p{N}-]*(?: [\p{L}\p{N}-]+){0,3})(?:,? then| and) click "(\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]{0,95})"\.?$/iu.exec(
-			task,
-		)
-	if (!match || match[1].length > 64 || match[2] !== match[2].trim()) return
+const handoffMs = 4_000
+// A cold app can take longer to enter the foreground than an in-app step.
+const launchHandoffMs = 8_000
+const navigationMs = 12_000
+
+// Keep qualified targets and consequential controls in the normal task
+// path. The CLI still validates and resolves every foreground label.
+const reviewWords = new Set(
+	[
+		'a an the this that it here there current selected highlighted other above below top bottom left right',
+		'first second third fourth fifth sixth seventh eighth ninth tenth last next previous visible',
+		'in on at with using from or and then if not never without instead again twice please after before',
+		'unless when while until once except but',
+		'result row file folder icon document panel click press type mouse pointer cursor namzu',
+		'delete remove clear erase discard reset trash send submit post publish save share call dial',
+		'buy purchase order checkout pay payment transfer subscribe install download upload run execute',
+		'confirm approve allow authorize accept agree continue apply yes ok close quit cancel',
+		'login logout log signin sign enter return disable enable grant revoke access block report',
+		'password passcode pin secret credentials',
+		'bu şu o son diğer seçili önceki sonraki ilk ikinci üçüncü dördüncü beşinci',
+		've veya ile sonra sakın değil tekrar bas tıkla eğer fare imleç açma açmadan',
+		'sil kaldır temizle sıfırla gönder paylaş yayınla yayımla kaydet satın öde aktar abone',
+		'yükle indir kur çalıştır onayla izin kabul devam uygula evet tamam kapat iptal giriş çıkış şifre parola',
+	].flatMap((line) => line.split(' ')),
+)
+
+function plainName(text: string, app: boolean) {
+	if (text !== text.trim() || text.includes('  ')) return
+	const normal = text.normalize('NFKC').replaceAll('İ', 'i').toLowerCase()
+	const words = normal.match(/[\p{L}\p{M}\p{N}]+/gu)
 	if (
-		/(?:^|[ -])(?:and|or|not|never|without|instead|if|then|with|the|in|on|from|button|menu|window|tab|file|folder|result|row|item|icon|first|last|next|previous|selected|highlighted|visible|link|document|panel|ve|veya|sonra)(?:$|[ -])/iu.test(
-			match[1],
-		)
+		!words ||
+		words.some(
+			(word) => reviewWords.has(word) || /^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
+		) ||
+		((app || words.length === 1) &&
+			words.some((word) => /^(?:button|menu|window|tab|item|link|sekme|düğme|buton)$/u.test(word)))
 	)
 		return
-	return { launch: `Launch ${match[1]}.`, label: match[2] }
+	return normal
+}
+
+function foregroundName(app: string | undefined): app is string {
+	return (
+		typeof app === 'string' &&
+		app.length <= 64 &&
+		app === app.trim() &&
+		/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app)
+	)
+}
+
+function foregroundClick(label: string, app: string) {
+	return `Click "${label}" in foreground "${app}".`
+}
+
+// Parse the entire goal before launching anything. A step retains a
+// literal label only, never a point or an element from an earlier view.
+function navigation(task: string) {
+	if (task.length > 650 || /[\p{C}\p{Zl}\p{Zp}]/u.test(task)) return
+	const line = task.replace(/\.$/u, '')
+	const launch = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)(,? then| and) (click ".+")$/iu.exec(
+		line,
+	)
+	if (launch && launch[1].split(' ').length > 4) return
+	const scoped = /^Click (".+") in foreground "([^"]+)"$/u.exec(line)
+	const app = launch?.[1] ?? scoped?.[2]
+	if (!foregroundName(app) || !plainName(app, true)) return
+	const parts = (launch?.[3] ?? `click ${scoped?.[1]}`).split(' then ')
+	if (parts.length > 5 || (!launch && parts.length < 2)) return
+	if (launch && parts.length > 1 && launch[2] !== ' then') return
+	const labels: string[] = []
+	const seen = new Set<string>()
+	for (const part of parts) {
+		const label = /^click "(\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]{0,95})"$/iu.exec(part)?.[1]
+		if (!label || label.length > 96) return
+		const key = plainName(label, false)
+		if (!key || seen.has(key)) return
+		seen.add(key)
+		labels.push(label)
+	}
+	return { launch: !!launch, app, labels }
+}
+
+/** The audio gate must not admit any broader task than the verified step runner. */
+export function isNamedNavigation(task: string): boolean {
+	return navigation(task) !== undefined
+}
+
+interface Navigation {
+	/** Absent until a launch has yielded a verified foreground name. */
+	app?: string
+	remaining: string[]
+	deadline: number
+	until: number
 }
 
 export class LiveScreenSession {
@@ -46,9 +126,10 @@ export class LiveScreenSession {
 	private running = false
 	private closed = false
 	private revision = 0
+	private path?: Navigation
 	private next?: {
 		task: string
-		afterActivation?: true
+		named?: boolean
 		deadline: number
 		replace: boolean
 		point?: LiveScreenPoint
@@ -65,6 +146,8 @@ export class LiveScreenSession {
 		if (point && !selectionCurrent(point)) return false
 		if (this.closed || !this.host.current() || !this.host.sameTarget() || this.host.reviewing())
 			return false
+		const plan = navigation(task)
+		if (plan && (point || (!this.host.navigation && plan.labels.length > 1))) return false
 		if (this.running) {
 			// The task may already have ended while its terminal receipt waits for
 			// host idle. Stopping now would discard that receipt, not cancel work.
@@ -80,37 +163,53 @@ export class LiveScreenSession {
 				if (pending.replace || !expired) return false
 				this.skipQueuedClick(pending.point)
 			}
+			// The continuation occupies the same single slot as a follow-up.
+			// A correction withdraws it before asking the host to cancel.
+			if (this.path?.remaining.length && !replace && performance.now() < this.path.deadline)
+				return false
+			if (replace || this.path?.remaining.length) this.finishNavigation(false)
 			this.next = {
 				task,
-				deadline: performance.now() + 4000,
+				named: !!plan && this.host.navigation,
+				deadline: performance.now() + handoffMs,
 				replace,
 				point,
 			}
 			if (replace) this.host.halt()
 			return true
 		}
-		if (this.next || this.host.busy() || replace) return false
+		// A correction in the handoff gap cannot cancel completed work, but
+		// it can still withdraw the subsequent named step.
+		if (replace && this.path) this.clearPending()
+		if (this.next || this.path || this.host.busy() || replace) return false
 		// The private session already paints dispatch errors. The synchronous
 		// return value confirms admission only, never execution.
-		const plan = this.host.navigation && !point ? navigation(task) : undefined
-		if (plan)
-			this.next = {
-				task: plan.label,
-				afterActivation: true,
-				deadline: performance.now() + 4000,
-				replace: false,
+		let first = task
+		if (plan && this.host.navigation) {
+			const now = performance.now()
+			this.path = {
+				app: plan.launch ? undefined : plan.app,
+				remaining: plan.launch ? plan.labels : plan.labels.slice(1),
+				deadline: now + (plan.launch ? launchHandoffMs : handoffMs),
+				until: now + navigationMs,
 			}
-		void this.begin(plan?.launch ?? task, point).catch(() => undefined)
+			first = plan.launch ? `Launch ${plan.app}.` : foregroundClick(plan.labels[0], plan.app)
+			this.stage('started')
+		}
+		void this.begin(first, point).catch(() => undefined)
 		return true
 	}
 
 	/** A person already approved this exact proposal. Own it for interruption
 	 * and completion just like a direct turn, without granting direct mode. */
 	async reviewed(task: string, point?: LiveScreenPoint) {
+		const plan = navigation(task)
 		if (
 			this.closed ||
 			this.running ||
 			this.next ||
+			this.path ||
+			(plan && (point || plan.labels.length > 1)) ||
 			this.host.busy() ||
 			this.host.reviewing() ||
 			(point && (!this.host.sameTarget() || !selectionCurrent(point)))
@@ -147,12 +246,54 @@ export class LiveScreenSession {
 		const click = this.click
 		this.click = undefined
 		const next = this.next
-		if ((outcome === 'reported' || outcome === 'activated') && this.host.sameTarget())
-			this.host.effectObserved?.()
+		const path = this.path
+		try {
+			this.host.outcome?.(outcome)
+		} catch {
+			// Receipt diagnostics cannot suppress verification or the next step.
+		}
+		const observed = (outcome === 'reported' || outcome === 'activated') && this.host.sameTarget()
+		if (observed) this.host.effectObserved?.()
 		// Only the private operator can report a verified effect. A cancelled or
 		// uncertain press must never invite an automatic retry by the peer.
 		if (click && outcome === 'reported' && this.host.sameTarget())
 			this.host.clickResult?.({ ...click, status: 'succeeded' })
+		if (path && this.path === path) {
+			const app = path.app ?? activatedApp
+			const verified =
+				observed && !located && (path.app ? outcome === 'reported' : outcome === 'activated')
+			if (path.remaining.length) {
+				// Keep the step withdrawable through the same handoff as a queued
+				// utterance. Only a verified launch can supply a new application.
+				queueMicrotask(() => {
+					if (this.path !== path || this.closed) return
+					const now = performance.now()
+					if (
+						!verified ||
+						!foregroundName(app) ||
+						now >= path.deadline ||
+						!this.host.navigation ||
+						!this.host.current() ||
+						!this.host.sameTarget() ||
+						this.host.reviewing() ||
+						this.host.busy()
+					) {
+						this.finishNavigation(false)
+						return this.host.expired()
+					}
+					const [label, ...remaining] = path.remaining
+					this.path = {
+						app,
+						remaining,
+						until: path.until,
+						deadline: Math.min(path.until, now + handoffMs),
+					}
+					void this.begin(foregroundClick(label, app)).catch(() => undefined)
+				})
+				return
+			}
+			this.finishNavigation(verified)
+		}
 		if (!next) return
 		// Keep the slot revocable through handoff. A pause, permission prompt
 		// or picture gap can still invalidate it before this microtask runs.
@@ -162,28 +303,29 @@ export class LiveScreenSession {
 			// Activation can change every pixel. A separately spoken request
 			// can resolve its target afresh, but never reuse an earlier point.
 			const completed =
-				outcome === 'reported' || (outcome === 'activated' && !located && !next.point)
+				outcome === 'reported' || (outcome === 'activated' && !path && !located && !next.point)
 			if (next.replace ? outcome !== 'cancelled' : !completed) return this.host.expired()
 			if (performance.now() >= next.deadline || (next.point && !selectionCurrent(next.point))) {
 				this.skipQueuedClick(next.point)
 				return this.host.expired()
 			}
-			let task = next.task
-			if (next.afterActivation) {
-				// Never substitute the spoken app alias or parse a model's answer.
-				// The CLI resolves the label again in this foreground app alone.
-				if (
-					outcome !== 'activated' ||
-					located ||
-					!activatedApp ||
-					activatedApp !== activatedApp.trim() ||
-					!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(activatedApp)
-				)
-					return this.host.expired()
-				task = `Click "${next.task}" in foreground "${activatedApp}".`
-			}
-			if (!this.submit(task, false, next.point)) this.host.expired()
+			if ((next.named && !this.host.navigation) || !this.submit(next.task, false, next.point))
+				this.host.expired()
 		})
+	}
+
+	private stage(stage: 'started' | 'stopped' | 'complete') {
+		try {
+			this.host.navigationStage?.(stage)
+		} catch {
+			// A diagnostic cannot dispatch, retry or interrupt an operation.
+		}
+	}
+
+	private finishNavigation(complete: boolean) {
+		if (!this.path) return
+		this.path = undefined
+		this.stage(complete ? 'complete' : 'stopped')
 	}
 
 	/** Only a queued, never dispatched press can be known to have expired.
@@ -206,11 +348,15 @@ export class LiveScreenSession {
 
 	clearPending() {
 		this.next = undefined
+		this.finishNavigation(false)
 	}
 
 	pictureGap() {
 		if (this.located) this.interrupt()
-		else if (this.next?.point || this.next?.afterActivation) this.clearPending()
+		else {
+			this.finishNavigation(false)
+			if (this.next?.point || this.next?.named) this.clearPending()
+		}
 	}
 
 	private reset() {
@@ -218,7 +364,7 @@ export class LiveScreenSession {
 		this.located = false
 		this.click = undefined
 		this.running = false
-		this.next = undefined
+		this.clearPending()
 	}
 
 	interrupt() {

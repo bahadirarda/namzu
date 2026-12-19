@@ -939,6 +939,89 @@ describe('live bar targets', () => {
 			vi.useRealTimers()
 		})
 
+		describe('a focused button with an omitted macOS shortcut or ellipsis', () => {
+			const click = 'Click "Search".'
+			const button = { ...item(), name: 'Search (⌘F)' }
+			const other = { ...button, ref: 'e41', bounds: { ...button.bounds, y: 180 } }
+			const observe = async (
+				f: ReturnType<typeof driver>,
+				rows: Tree['rows'],
+				window = windowAt(),
+			) => {
+				expect(await f.next()).toEqual(list)
+				f.windows([window])
+				expect(await f.next()).toEqual({ ...read(), query: 'search' })
+				f.tree({ ...tree(0, rows), query: 'search' })
+			}
+
+			it.each(['Search…', 'Search...', 'Search (⌘F)', 'Search ⇧⌘F', 'Search… (⌥⌘F)'])(
+				'invokes %s once and verifies the same control',
+				async (name) => {
+					const f = driver(click, { ...at(), visualPointPress: true })
+					const target = { ...button, name }
+					await observe(f, [target])
+					await observe(f, [target])
+					expect(await f.next()).toEqual(invoke)
+					expect(f.evidence.panelEffect).toBeUndefined()
+					await observe(f, [{ ...target, selected: true }])
+					expect(await f.next()).toBe('Control selected.')
+					expect(f.evidence.panelEffect).toBe('selected')
+					expect(await f.next()).toBe('Control selected.')
+				},
+			)
+
+			it.each([
+				'Search and send',
+				'Search suggestions…',
+				'Search (Delete)',
+				'Search (⌘F) and send',
+				'Search (⌘FF)',
+				'Search (⌘F',
+				'Search… account',
+			])('refuses a different label under the point: %s', async (name) => {
+				const f = driver(click, { ...at(), visualPointPress: true })
+				await observe(f, [{ ...button, name }])
+				expect(await f.next()).toMatch(/Which control/)
+				expect(f.evidence.visualTarget).toBeUndefined()
+			})
+
+			it.each([
+				['duplicate', [button, other]],
+				['different suffix', [button, { ...other, name: 'Search…' }]],
+				['disabled', [{ ...button, disabled: true }]],
+				['wrong role', [{ ...button, role: 'AXLink' }]],
+				['not invokable', [{ ...button, actions: ['expand'] }]],
+				['wrong point', [other]],
+				['overlapping control', [button, { ...button, ref: 'e41', name: 'Search online' }]],
+			] as const)('refuses unsafe button evidence: %s', async (_, rows) => {
+				const f = driver(click, { ...at(), visualPointPress: true })
+				await observe(f, rows)
+				expect(await f.next()).toMatch(/Which control/)
+			})
+
+			it.each([
+				['changed ref', [{ ...button, ref: 'e41' }]],
+				['changed shortcut', [{ ...button, name: 'Search (⌘G)' }]],
+				['new exact name', [button, { ...other, name: 'Search' }]],
+				['another shortcut', [button, { ...other, name: 'Search ⌘F' }]],
+			] as const)('rechecks before dispatch: %s', async (_, rows) => {
+				const f = driver(click, at())
+				await observe(f, [button])
+				await observe(f, rows)
+				expect(await f.next()).toMatch(/Which control/)
+				expect(f.evidence.panelEffect).toBeUndefined()
+			})
+
+			it('requires both a live point and a foreground owner', async () => {
+				const unlocated = driver(click, live)
+				await observe(unlocated, [button])
+				expect(await unlocated.next()).toMatch(/Which control/)
+				const background = driver(click, at())
+				await observe(background, [button], { ...windowAt(), focused: false })
+				expect(await background.next()).toMatch(/Which control/)
+			})
+		})
+
 		it.each([
 			'1',
 			'9999',

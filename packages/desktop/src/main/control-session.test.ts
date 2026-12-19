@@ -38,6 +38,109 @@ const reported = {
 } as const satisfies DesktopEvent
 
 describe('releasing a live follow-up', () => {
+	const launchReceipt = {
+		...done,
+		update: {
+			...done.update,
+			turnId: 'launch',
+			result: 'ChatGPT is in front.',
+			panelReport: 'app',
+			panelAppFrontmost: true,
+			panelAppName: 'ChatGPT',
+		},
+	} as const satisfies DesktopEvent
+
+	it.each(['ChatGPT is in front.', 'ChatGPT öne geldi.'])(
+		'keeps the verified live switch silent but waits for idle (%s)',
+		async (result) => {
+			const { task, host } = fixture()
+			await task.showReply(async () => 'Eight tabs.')
+			await task.send('Launch ChatGPT.', undefined, 'live')
+			task.observe({ ...launchReceipt, update: { ...launchReceipt.update, result } })
+			expect(task.state).toEqual({ running: false })
+			expect(host.settled).toHaveBeenCalledExactlyOnceWith(undefined, 'verified-action')
+			expect(host.finished).not.toHaveBeenCalled()
+			await expect(task.send('Another task')).rejects.toThrow('already')
+			task.observe(idle)
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith('activated', 'ChatGPT')
+			expect(task.answers.lookup('Show the last answer')).toContain('Eight tabs.')
+			await task.send('Launch ChatGPT.')
+			task.observe(idle)
+			task.observe({
+				...launchReceipt,
+				update: { ...launchReceipt.update, turnId: 'typed', result },
+			})
+			expect(task.state.result).toBe(result)
+			expect(host.settled).toHaveBeenLastCalledWith(result)
+		},
+	)
+
+	it.each([
+		['Control selected.', 'selected', undefined],
+		['Öğe seçildi.', 'selected', undefined],
+		['A matching view opened.', 'opened', undefined],
+		['İstenen görünüm açıldı.', 'opened', undefined],
+		['Control turned off.', undefined, true],
+		['Seçenek kapatıldı.', undefined, true],
+	] as const)(
+		'keeps a verified live control quiet only for its matching effect (%s)',
+		async (result, panelEffect, panelToggleOff) => {
+			const { task, host } = fixture()
+			const update = { ...reported.update, result, panelEffect, panelToggleOff }
+			await task.send('Click "Search".', undefined, 'live')
+			task.observe({ ...reported, update })
+			expect(task.state).toEqual({ running: false })
+			expect(host.settled).toHaveBeenCalledExactlyOnceWith(undefined, 'verified-action')
+			task.observe(idle)
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith('reported')
+			await task.send('Click "Search".', undefined, 'live')
+			task.observe({
+				...reported,
+				update: {
+					...update,
+					turnId: 'other',
+					panelEffect: panelEffect === 'opened' ? 'selected' : 'opened',
+					panelToggleOff: undefined,
+				},
+			})
+			expect(task.state.result).toBe(result)
+			task.observe(idle)
+			await task.send('Click "Search".')
+			task.observe({ ...reported, update: { ...update, turnId: 'typed' } })
+			expect(task.state.result).toBe(result)
+		},
+	)
+
+	it.each([
+		{ panelAppFrontmost: undefined },
+		{ panelAppName: undefined },
+		{ panelAppName: 'Notes' },
+		{ panelEffect: 'opened' as const },
+		{ panelDraftInserted: true as const },
+		{ panelReport: 'window' as const },
+		{ result: 'ChatGPT is in front. Eight tabs are open.' },
+		{ result: 'ChatGPT is in front. ' },
+	])('preserves other live receipts and factual answers ($#)', async (changes) => {
+		const { task, host } = fixture()
+		await task.send('Launch ChatGPT.', undefined, 'live')
+		const update = { ...launchReceipt.update, ...changes }
+		task.observe({ ...launchReceipt, update })
+		expect(task.state.result).toBe(update.result.trim())
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith(update.result.trim())
+	})
+
+	it('keeps live launch errors visible even with a foreground marker', async () => {
+		const { task, host } = fixture()
+		await task.send('Launch ChatGPT.', undefined, 'live')
+		task.observe({
+			...launchReceipt,
+			update: { ...launchReceipt.update, error: 'Access changed.' },
+		})
+		expect(task.state).toEqual({ running: false, error: 'Access changed.' })
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith()
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('failed')
+	})
+
 	it.each(['completed', 'cancelled', 'late'])(
 		'never reuses an older %s activation after an intervening turn',
 		async (mode) => {

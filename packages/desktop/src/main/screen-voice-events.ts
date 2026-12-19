@@ -2,6 +2,7 @@ import { type Hash, createHash } from 'node:crypto'
 import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import { type LivePictureSize, livePointerPair } from './live-pointer-pair.js'
 import { recentScreenCapture, selectionCapture } from './live-screen-point.js'
+import { isNamedNavigation } from './live-screen-session.js'
 import {
 	type LiveIntent,
 	parseLiveIntent,
@@ -17,7 +18,12 @@ const PARTIAL_TIMEOUT_MS = 15_000
 const COMMAND_TYPE = 'computer.text'
 const INSPECT_TYPE = 'computer.inspect'
 // Accept only the framing of these commands. Their body never reaches a tool.
-const inertTypes = new Set(['computer.click', 'computer.move', 'computer.task.activate'])
+const inertTypes = new Set([
+	'computer.click',
+	'computer.move',
+	'computer.task.activate',
+	'computer.press',
+])
 
 export type ScreenVoiceFailure =
 	| 'handshake'
@@ -43,6 +49,12 @@ export type ScreenProtocolIssue =
 	| 'screenDroppedLabel'
 	| 'screenDroppedReady'
 	| 'screenDroppedInterrupted'
+	| 'screenFrameMissing'
+	| 'screenFrameMismatch'
+	| 'screenFrameRetired'
+	| 'screenFrameStale'
+	| 'screenFrameLocal'
+	| 'screenFrameTurn'
 	| 'screenOperation'
 	| 'screenDelta'
 	| 'screenMismatch'
@@ -104,6 +116,7 @@ interface ScreenVoiceEventsOptions {
 
 interface ActiveCommand {
 	readonly turn?: number
+	readonly selectionSize?: LivePictureSize
 	readonly captureNtp: unknown
 	readonly id: string
 	readonly type: string
@@ -118,6 +131,20 @@ interface ActiveCommand {
 interface PictureContext {
 	readonly size: LivePictureSize
 	readonly turn: number
+}
+
+// Local evidence for a named selection or navigation goal. It is deliberately incompatible
+// with the settled context used by pointer pairs and drafts.
+interface LiveSelectionPicture extends LivePictureSize {
+	readonly speaking: number
+}
+
+export function isSingleNamedSelection(
+	value: LiveIntent,
+): value is Extract<LiveIntent, { kind: 'task' }> {
+	return (
+		value.kind === 'task' && !!value.at && !value.following && /^Click "\p{L}/u.test(value.task)
+	)
 }
 
 interface PointerHint {
@@ -238,7 +265,12 @@ export class ScreenVoiceEvents {
 		return true
 	}
 
-	receive(raw: unknown, picture?: PictureContext, missingTurn = false) {
+	receive(
+		raw: unknown,
+		picture?: PictureContext,
+		missingTurn = false,
+		livePicture?: LiveSelectionPicture,
+	) {
 		if (this.phase === 'closed') return
 		if (this.review && performance.now() >= this.review.deadline) return this.fail('safety')
 		// An overdue ready update can reach the event loop before its timer.
@@ -351,7 +383,7 @@ export class ScreenVoiceEvents {
 		const namingPointer = !!this.pointer
 		const priorId = this.active?.id
 		for (const update of updates) {
-			const failure = this.update(update, batch, picture)
+			const failure = this.update(update, batch, picture, livePicture)
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
 		}
@@ -694,6 +726,7 @@ export class ScreenVoiceEvents {
 		update: unknown,
 		batch: CommandBatch,
 		picture?: PictureContext,
+		livePicture?: LiveSelectionPicture,
 	): ScreenProtocolIssue | 'limit' | 'interrupted' | undefined {
 		if (!record(update)) return 'screenEnvelope'
 		if (
@@ -809,7 +842,8 @@ export class ScreenVoiceEvents {
 			this.active = {
 				id,
 				type,
-				turn: picture?.turn,
+				turn: picture?.turn ?? livePicture?.speaking,
+				selectionSize: picture?.size ?? livePicture,
 				captureNtp: update.input_video_capture_ntp_ms,
 				text: '',
 				discard: this.reviewing || (!!batch.recovered && type !== COMMAND_TYPE),
@@ -929,11 +963,17 @@ export class ScreenVoiceEvents {
 			result.kind !== 'reply' &&
 			result.kind !== 'clarify' &&
 			((active.turn && active.turn <= this.expiredTurn) ||
-				(picture?.turn && picture.turn <= this.expiredTurn))
+				(picture?.turn && picture.turn <= this.expiredTurn) ||
+				(livePicture && livePicture.speaking <= this.expiredTurn))
 		) {
+			this.diagnose('screenFrameTurn')
 			batch.unrecognized ??= 'voiceIntentFrame'
 			return
 		}
+		// Even a goal without coordinates needs a current frame if its only
+		// speech boundary is a measured drop above the noise floor.
+		const namedRoute =
+			!!livePicture && result.kind === 'task' && !result.at && isNamedNavigation(result.task)
 		const draft = result.kind === 'draft' || result.kind === 'clearDraft'
 		// An unstamped, display-only pointer is compatible with older peers
 		// only until there is a frame boundary. Never point into a retired UI.
@@ -944,16 +984,35 @@ export class ScreenVoiceEvents {
 				update.input_video_capture_ntp_ms !== undefined)
 		if (
 			(result.kind === 'task' && result.at) ||
+			namedRoute ||
 			boundPoint ||
 			draft ||
 			(result.kind === 'mark' && result.mark !== 'clear')
 		) {
-			const capturedAt = selectionCapture(
-				active.captureNtp,
-				update.input_video_capture_ntp_ms,
-				this.pictureFloor,
-			)
-			if (capturedAt === undefined || ((this.requireLocalPicture || draft) && !picture)) {
+			const begin = active.captureNtp
+			const ready = update.input_video_capture_ntp_ms
+			const capturedAt = selectionCapture(begin, ready, this.pictureFloor)
+			if (capturedAt === undefined) {
+				if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(ready))
+					this.diagnose('screenFrameMissing')
+				else if (begin !== ready) this.diagnose('screenFrameMismatch')
+				else if (recentScreenCapture(ready, 0) !== undefined) this.diagnose('screenFrameRetired')
+				else this.diagnose('screenFrameStale')
+				batch.unrecognized ??= 'voiceIntentFrame'
+				return
+			}
+			// A recovered display can supply a new picture while speech is
+			// ending. This verifies geometry only. ScreenVoice separately checks
+			// the audio tail, display revision and permission at handoff.
+			const namedSelection =
+				!hint &&
+				(isSingleNamedSelection(result) || namedRoute) &&
+				livePicture &&
+				active.turn === livePicture.speaking &&
+				active.selectionSize?.width === livePicture.width &&
+				active.selectionSize.height === livePicture.height
+			if ((this.requireLocalPicture || draft) && !picture && !namedSelection) {
+				this.diagnose('screenFrameLocal')
 				batch.unrecognized ??= 'voiceIntentFrame'
 				return
 			}

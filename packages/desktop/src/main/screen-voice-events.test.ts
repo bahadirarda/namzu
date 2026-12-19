@@ -1180,6 +1180,68 @@ describe('recovering an interrupted live command', () => {
 		{ ...begin('placed'), input_video_capture_ntp_ms: stamp },
 		{ ...ready(select, 'placed'), input_video_capture_ntp_ms: stamp },
 	]
+	it.each([
+		['screenFrameMissing', undefined, stamp + 110],
+		['screenFrameMismatch', stamp + 110, stamp + 111],
+		['screenFrameStale', stamp - 5000, stamp - 5000],
+		['screenFrameStale', stamp + 121, stamp + 121],
+		['screenFrameRetired', stamp + 100, stamp + 100],
+		['screenFrameLocal', stamp + 110, stamp + 110],
+	] as const)('reports only a coarse picture rejection (%s)', (reason, first, last) => {
+		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.pictureGap()
+		vi.advanceTimersByTime(20)
+		events.receive(
+			batch(
+				1,
+				{ ...placed[0], input_video_capture_ntp_ms: first },
+				{ ...placed[1], input_video_capture_ntp_ms: last },
+			),
+		)
+		expect(issue).toHaveBeenCalledExactlyOnceWith(reason)
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentFrame')
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		events.close()
+	})
+	it('never lends a live selection picture to a draft, sequence or pointer pair', () => {
+		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
+		const live = { ...picture.size, speaking: 2 }
+		events.receive(created)
+		events.pictureGap()
+		vi.advanceTimersByTime(20)
+		const send = (seq: number, body: string) => {
+			const id = String(seq)
+			const input_video_capture_ntp_ms = stamp + 100 + seq
+			events.receive(
+				batch(
+					seq,
+					{ ...begin(id), input_video_capture_ntp_ms },
+					{ ...ready(body, id), input_video_capture_ntp_ms },
+				),
+				undefined,
+				true,
+				live,
+			)
+		}
+		send(1, '{"kind":"clearDraft","app":"Notes","at":"20,45"}')
+		send(2, '{"kind":"sequence","steps":[{"text":"One","at":"1,2"},{"text":"Two","at":"3,4"}]}')
+		const pair = selection.map((update) => ({
+			...update,
+			input_video_capture_ntp_ms: stamp + 103,
+		}))
+		events.receive(batch(3, ...pair), undefined, true, live)
+		expect(unrecognized.mock.calls).toEqual([
+			['voiceIntentFrame'],
+			['voiceIntentFrame'],
+			['voiceIntentPointTurn'],
+		])
+		expect(issue.mock.calls).toEqual([['screenFrameLocal'], ['screenFrameLocal']])
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		events.close()
+	})
 	it.each([1, 2, 3, 4])(
 		'drains an old pointer across a verified change at boundary %i and admits a newer capture',
 		(cut) => {
@@ -1327,6 +1389,7 @@ describe('recovering an interrupted live command', () => {
 		events.receive(batch(3, ...next('stale', floor)), { ...picture, turn: 2 })
 		events.receive(batch(4, ...next('oldTurn', floor + 1)), picture)
 		expect(result).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledWith('screenFrameTurn')
 		events.receive(batch(5, ...next('fresh', floor + 2)), { ...picture, turn: 3 })
 		expect(result).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ kind: 'task', task: 'Click "Save".' }),
@@ -1511,7 +1574,7 @@ describe('recovering an interrupted live command', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 
-	it.each([click, ready(), ready(reply)])(
+	it.each([click, ready(), ready(reply), ready(text, 'shortcut', 'computer.press')])(
 		'drains atomic updates without a begin, never their instructions %#',
 		(atomic) => {
 			const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
@@ -1552,6 +1615,23 @@ describe('recovering an interrupted live command', () => {
 		expect(vi.getTimerCount()).toBe(0)
 	})
 
+	it('discards a raw press before the first utterance without dispatching it or disconnecting', () => {
+		const { events, result, failed, issue } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(
+			batch(1, {
+				op: 'ready',
+				command_id: 'early',
+				command: { type: 'computer.press', key: 'enter' },
+			}),
+		)
+		expect(result).not.toHaveBeenCalled()
+		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedReady')
+		expect(events.idle).toBe(true)
+		events.receive(complete(2, 'new'))
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(failed).not.toHaveBeenCalled()
+	})
 	it('does not recover an unexpected atomic command during review', () => {
 		const { events, result, failed } = fixture(vi.fn())
 		events.receive(created)

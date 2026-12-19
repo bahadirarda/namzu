@@ -601,15 +601,20 @@ describe('ongoing live work', () => {
 		voice.attach(session)
 		voice.receive(created)
 		let seq = 0
-		const receive = (turn: number | { speaking: number; live?: boolean }, ...updates: unknown[]) =>
-			voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn)
+		const receive = (
+			turn: number | { speaking: number; live?: boolean; tail?: boolean },
+			...updates: unknown[]
+		) => voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn)
 		const begin = (id: string) => ({ op: 'begin', command_id: id, command_type: 'computer.text' })
 		const ready = (id: string, value: unknown) => ({
 			op: 'ready',
 			command_id: id,
 			command: { type: 'computer.text', text: JSON.stringify(value) },
 		})
-		const push = (turn: number | { speaking: number; live?: boolean }, value: unknown) => {
+		const push = (
+			turn: number | { speaking: number; live?: boolean; tail?: boolean },
+			value: unknown,
+		) => {
 			const id = String(seq + 1)
 			receive(turn, begin(id), ready(id, value))
 		}
@@ -720,7 +725,7 @@ describe('ongoing live work', () => {
 			const stamp = Date.now() + 2_208_988_800_000 - 10
 			const send = (
 				seq: number,
-				turn: number | { speaking: number; live?: boolean },
+				turn: number | { speaking: number; live?: boolean; tail?: boolean },
 				update: object,
 			) =>
 				voice.receive(
@@ -751,19 +756,22 @@ describe('ongoing live work', () => {
 			voice.close()
 		},
 	)
-	it('hands off a single launch at ready during speech and spends the serial only once', () => {
+	it('a launch needs foreground speech to subside and spends the serial only once', () => {
 		const { host, voice, receive, begin, ready, push } = harness()
 		const input = { speaking: 4, live: true }
 		const app = { kind: 'task', text: 'Launch Work Chat.' }
 		receive(input, begin('launch'))
 		expect(host.dispatch).not.toHaveBeenCalled()
 		receive(input, ready('launch', app))
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.liveLaunch).not.toHaveBeenCalled()
+		push({ speaking: 4, tail: true }, app)
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(app.text)
 		expect(host.liveLaunch).toHaveBeenCalledOnce()
 		push(input, app)
 		push(4, app)
 		expect(host.dispatch).toHaveBeenCalledOnce()
-		push({ speaking: 5, live: true }, { kind: 'task', text: 'Launch Notes.' })
+		push({ speaking: 5, live: true, tail: true }, { kind: 'task', text: 'Launch Notes.' })
 		expect(host.dispatch).toHaveBeenLastCalledWith('Launch Notes.')
 		expect(host.dispatch).toHaveBeenCalledTimes(2)
 		voice.close()
@@ -840,9 +848,69 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
+		it('drops a premature app name and admits the complete named route once over quieter background audio', () => {
+			const { host, voice, send, command } = selectionSession()
+			send(live, picture, ...command('early', { kind: 'task', text: 'Launch Studio.' }))
+			expect(host.dispatch).not.toHaveBeenCalled()
+			vi.advanceTimersByTime(200)
+			const text = 'Launch Studio then click "People" then click "Ada".'
+			send(tail, picture, ...command('goal', { kind: 'task', text }))
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(text)
+			vi.advanceTimersByTime(200)
+			send(1, picture, ...command('repeat', { kind: 'task', text }))
+			expect(host.dispatch).toHaveBeenCalledOnce()
+			expect(host.liveLaunch).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it.each([
+			'early',
+			'speech resumes',
+			'expired',
+			'interrupted',
+			'different picture',
+			'gap',
+			'sensitive',
+			'general',
+			'no initial picture',
+			'stale size',
+			'turn changed',
+		])('does not use a drop for a navigation goal after %s', (reason) => {
+			const { host, voice, send, command } = selectionSession()
+			const text =
+				reason === 'general'
+					? 'Click first and then the button.'
+					: reason === 'sensitive'
+						? 'Launch Studio then click "Send".'
+						: 'Launch Studio then click "People" then click "Ada".'
+			const [begin, ready] = command('goal', { kind: 'task', text })
+			send(
+				reason === 'early' ? live : tail,
+				reason === 'no initial picture' ? undefined : picture,
+				begin,
+			)
+			if (reason === 'gap') voice.pictureGap(session)
+			if (reason === 'interrupted') voice.receive({ type: 'computer.input.nack' })
+			if (reason === 'expired') vi.advanceTimersByTime(6000)
+			if (reason === 'different picture') ready.input_video_capture_ntp_ms++
+			send(
+				reason === 'speech resumes'
+					? live
+					: reason === 'turn changed'
+						? { ...tail, speaking: 2 }
+						: tail,
+				reason === 'stale size' ? { ...picture, width: 1200 } : picture,
+				ready,
+			)
+			vi.advanceTimersByTime(6000)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
+			voice.close()
+		})
+
 		it('requires a new utterance and a newer picture after an app launch', () => {
 			const { host, voice, send, command } = selectionSession()
-			send(live, picture, ...command('launch', { kind: 'task', text: 'Launch Work Chat.' }))
+			send(tail, picture, ...command('launch', { kind: 'task', text: 'Launch Work Chat.' }))
 			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Launch Work Chat.')
 			const previous = stamp()
 			voice.effectObserved()
@@ -858,6 +926,73 @@ describe('ongoing live work', () => {
 				expect.objectContaining({ screenId: session, x: 412, y: 685 }),
 			)
 			expect(host.liveLaunch).toHaveBeenCalledOnce()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it.each([true, false])(
+			'only accepts a fresh turn after recovery (initial picture %s)',
+			(measured) => {
+				const { host, voice, send, command } = selectionSession()
+				const [begin, ready] = command('interrupted')
+				send(live, measured ? picture : undefined, begin)
+				voice.pictureGap(session)
+				vi.advanceTimersByTime(100)
+				send(tail, picture, ready)
+				expect(host.issue).toHaveBeenCalledWith('screenFrameRetired')
+				send(tail, picture, ...command('renamed'))
+				vi.advanceTimersByTime(100)
+				send(1, picture, ...command('renamed-settled'))
+				expect(host.dispatch).not.toHaveBeenCalled()
+				vi.advanceTimersByTime(100)
+				const [start, finish] = command('fresh')
+				send({ ...live, speaking: 2 }, picture, start)
+				expect(host.dispatch).not.toHaveBeenCalled()
+				send({ ...tail, speaking: 2 }, { ...picture }, finish)
+				expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(
+					'Click "Calendar".',
+					expect.objectContaining({ screenId: session, x: 412, y: 685 }),
+				)
+				vi.advanceTimersByTime(100)
+				send(2, picture, ...command('repeated'))
+				expect(host.dispatch).toHaveBeenCalledOnce()
+				expect(host.steer).not.toHaveBeenCalled()
+				expect(host.failed).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
+
+		it.each([
+			'no initial picture',
+			'no final picture',
+			'changed size',
+			'pre-gap picture',
+			'changed turn',
+			'strong speech without a tail',
+		])('rejects a post-gap selection with %s', (reason) => {
+			const { host, voice, send, command } = selectionSession()
+			const previous = stamp()
+			voice.pictureGap(session)
+			vi.advanceTimersByTime(100)
+			const [begin, ready] = command(
+				'calendar',
+				select,
+				reason === 'pre-gap picture' ? previous : stamp(),
+			)
+			send(live, reason === 'no initial picture' ? undefined : picture, begin)
+			const size = reason === 'changed size' ? { ...picture, width: 1599 } : picture
+			const turn = reason === 'changed turn' ? { ...tail, speaking: 2 } : tail
+			send(
+				reason === 'strong speech without a tail' ? live : turn,
+				reason === 'no final picture' ? undefined : size,
+				ready,
+			)
+			if (reason === 'strong speech without a tail')
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceTurnSpeaking')
+			else expect(host.turnIssue).toHaveBeenCalledWith('voiceIntentFrame')
+			vi.advanceTimersByTime(6000)
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.steer).not.toHaveBeenCalled()
 			expect(host.failed).not.toHaveBeenCalled()
 			voice.close()
 		})

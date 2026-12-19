@@ -869,6 +869,31 @@ function selectedTabAdded(
 	)
 }
 
+// A macOS button can expose “Search… (⌘F)” when the picture only says
+// “Search”. Count the plain name and every decorated variant together.
+// A shortcut is display text only. The action remains one reviewed invoke.
+function decoratedButton(rows: Rows, label: string): Rows[number] | undefined {
+	if (!/^\p{L}/u.test(label) || !/[\p{L}\p{M}\p{N}]$/u.test(label)) return
+	const matches = rows.filter((row) => {
+		if (!scopedRole.test(row.role) && !row.actions?.length) return false
+		const name = normal(row.name)
+		return (
+			name.startsWith(label) &&
+			/^(?:…|\.{3})?(?: (?:\(⌃?⌥?⇧?⌘[a-z0-9]\)|⌃?⌥?⇧?⌘[a-z0-9]))?$/u.test(name.slice(label.length))
+		)
+	})
+	const button = matches[0]
+	if (
+		matches.length === 1 &&
+		normal(button.name) !== label &&
+		/^(?:AX)?Button$/iu.test(button.role) &&
+		button.visible === true &&
+		!button.disabled &&
+		button.actions?.includes('invoke')
+	)
+		return button
+}
+
 function* invokeVisible(
 	query: string,
 	windows: readonly WindowEvidence[],
@@ -885,6 +910,7 @@ function* invokeVisible(
 	const candidates = visibleWindows(windows, exclude, live, point)
 	if (!candidates) return
 	const label = normal(query)
+	let controlLabel = label
 	const role = mode === 'live' && scope ? scopedRole : live ? liveRole : foregroundRole
 	const read = (target: WindowEvidence, filter = query) =>
 		({ type: 'ui_snapshot', window_id: target.id, query: filter, full: true }) as const
@@ -903,6 +929,19 @@ function* invokeVisible(
 		const rows = rowsFor(yield read(target), target)
 		if (!rows) return
 		const named = rows.filter((row) => namedControl(row, label, role) && row.visible === true)
+		if (
+			!named.length &&
+			mode === 'live' &&
+			point &&
+			freshPoint(point) &&
+			isWindowInFront(windows, target)
+		) {
+			const button = decoratedButton(rows, label)
+			if (button) {
+				named.push(button)
+				controlLabel = normal(button.name)
+			}
+		}
 		if (named.some((row) => !row.bounds || !sameBox(row.bounds, row.bounds))) return
 		const visible = named.filter(
 			(row) => (!point || atPoint(row.bounds, point)) && exposed(row.bounds, target, windows),
@@ -922,12 +961,16 @@ function* invokeVisible(
 			}
 			continue
 		}
-		const ref = controlRef(rows, [label], true, !(live && isCold(visible[0])), role, point)
+		const ref = controlRef(rows, [controlLabel], true, !(live && isCold(visible[0])), role, point)
 		if (match || !ref || visible.length !== 1 || visible[0].ref !== ref) return
 		match = { target, item: visible[0], ref }
 	}
 	if (!match) return
 	const { target, item, ref } = match
+	const boundRef = (rows: Rows, requireInvoke: boolean) => {
+		if (controlLabel !== label && decoratedButton(rows, label)?.ref !== ref) return
+		return controlRef(rows, [controlLabel], true, requireInvoke, role, point)
+	}
 	const resultRow = resultRowRole.test(item.role)
 	if (resultRow && item.selected) return
 	const disclosure =
@@ -971,7 +1014,7 @@ function* invokeVisible(
 		if (
 			!refreshed ||
 			!current ||
-			controlRef(refreshed, [label], true, false, role, point) !== ref ||
+			boundRef(refreshed, false) !== ref ||
 			current.name !== item.name ||
 			current.role !== item.role ||
 			current.depth !== item.depth ||
@@ -1017,7 +1060,7 @@ function* invokeVisible(
 			if (!rows) return 'unverified'
 			if (opensSurface && matchingSurfaceOpened(refreshed, rows, owner, after, label))
 				return 'opened'
-			if (controlRef(rows, [label], true, true, role, point) !== ref) return 'unverified'
+			if (boundRef(rows, true) !== ref) return 'unverified'
 			const row = rows.find((r) => r.ref === ref)
 			if (!row || !exposed(row.bounds, owner, after)) return 'unverified'
 			if (isDeepStrictEqual(expected, row)) return resultRow ? 'selected' : 'opened'
@@ -1032,7 +1075,7 @@ function* invokeVisible(
 		if (selectedTabAdded(refreshed, rows, current, owner, after, tab[1])) return 'opened'
 		if (
 			!isDeepStrictEqual(windows, after) ||
-			controlRef(rows, [label], true, true, role, point) !== ref ||
+			boundRef(rows, true) !== ref ||
 			!unchangedTabStrip(refreshed, rows, current, owner, after, tab[1])
 		)
 			return 'unverified'
@@ -1091,7 +1134,7 @@ function* invokeVisible(
 			if (
 				rows &&
 				row &&
-				controlRef(rows, [label], true, false, role, point) === ref &&
+				boundRef(rows, false) === ref &&
 				row.role === before.role &&
 				row.name === before.name &&
 				row.depth === before.depth &&

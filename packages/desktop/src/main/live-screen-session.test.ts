@@ -5,6 +5,8 @@ function fixture(navigation = false) {
 	let busy = false
 	const host = {
 		navigation,
+		navigationStage: vi.fn(),
+		outcome: vi.fn(),
 		clickResult: vi.fn(),
 		effectObserved: vi.fn(),
 		current: vi.fn(() => true),
@@ -36,6 +38,23 @@ describe('live turn ownership', () => {
 		screenId: 'live',
 		expiresAt: Date.now() + 3000,
 		current: () => true,
+	})
+	it('records one private outcome per owned receipt without exposing task or application data', async () => {
+		const { live, host, finish } = fixture(true)
+		host.outcome.mockImplementation(() => {
+			throw new Error('no diagnostics')
+		})
+		live.settled('reported')
+		expect(live.submit('Launch Chat then click "People".')).toBe(true)
+		live.settled('activated', 'Still busy')
+		expect(host.outcome).not.toHaveBeenCalled()
+		await finish('activated', 'Work Chat')
+		expect(host.run).toHaveBeenLastCalledWith('Click "People" in foreground "Work Chat".')
+		await finish('unverified')
+		await finish('reported')
+		expect(host.outcome.mock.calls).toEqual([['activated'], ['unverified']])
+		expect(host.effectObserved).toHaveBeenCalledOnce()
+		expect(host.navigationStage).toHaveBeenLastCalledWith('stopped')
 	})
 	it('reports only the verified press on the original session, after the operator is idle', async () => {
 		const { live, host, finish } = fixture()
@@ -252,7 +271,7 @@ describe('live turn ownership', () => {
 		}
 		expect(host.run).toHaveBeenCalledExactlyOnceWith('Launch Chat.')
 		if (mode === 'correction') expect(live.submit('Launch Notes.', true)).toBe(true)
-		if (mode === 'deadline') vi.advanceTimersByTime(4000)
+		if (mode === 'deadline') vi.advanceTimersByTime(8000)
 		if (mode === 'denied') host.current.mockReturnValue(false)
 		if (mode === 'display') host.sameTarget.mockReturnValue(false)
 		if (mode === 'gap') live.pictureGap()
@@ -269,6 +288,211 @@ describe('live turn ownership', () => {
 			expect(host.run).toHaveBeenCalledTimes(2)
 		} else expect(host.run).toHaveBeenCalledOnce()
 	})
+	const launchPath = 'Launch Chat then click "People" then click "Ada Lovelace".'
+	const activePath = 'Click "People" then click "Ada Lovelace" in foreground "Work Chat".'
+	const people = 'Click "People" in foreground "Work Chat".'
+	const ada = 'Click "Ada Lovelace" in foreground "Work Chat".'
+	it('accepts a six-second activation but still expires the next handoff at four seconds', async () => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(launchPath)).toBe(true)
+		vi.advanceTimersByTime(6000)
+		expect(host.run).toHaveBeenCalledExactlyOnceWith('Launch Chat.')
+		await finish('activated', 'Work Chat')
+		expect(host.run.mock.calls).toEqual([['Launch Chat.'], [people]])
+		vi.advanceTimersByTime(4000)
+		await finish('reported')
+		expect(host.run).toHaveBeenCalledTimes(2)
+		expect(host.navigationStage).toHaveBeenLastCalledWith('stopped')
+		expect(host.expired).toHaveBeenCalledOnce()
+	})
+	it.each([true, false])('resolves one named step at a time (launch=%s)', async (launch) => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(launch ? launchPath : activePath)).toBe(true)
+		if (launch) {
+			expect(host.run.mock.calls).toEqual([['Launch Chat.']])
+			vi.advanceTimersByTime(3000)
+			await finish('activated', 'Work Chat')
+		}
+		expect(host.run).toHaveBeenLastCalledWith(people)
+		expect(live.submit('Other task')).toBe(false)
+		live.settled('reported')
+		await Promise.resolve()
+		expect(host.run).toHaveBeenLastCalledWith(people)
+		vi.advanceTimersByTime(3000)
+		await finish('reported')
+		expect(host.run).toHaveBeenLastCalledWith(ada)
+		expect(host.navigationStage.mock.calls).toEqual([['started']])
+		expect(live.working).toBe(true)
+		await finish('reported')
+		await finish('reported')
+		expect(live.working).toBe(false)
+		expect(host.run.mock.calls).toEqual([...(launch ? [['Launch Chat.']] : []), [people], [ada]])
+		expect(host.effectObserved).toHaveBeenCalledTimes(launch ? 3 : 2)
+		expect(host.clickResult).not.toHaveBeenCalled()
+		expect(host.navigationStage.mock.calls).toEqual([['started'], ['complete']])
+	})
+
+	it.each([
+		'Launch Browser then click "People" then click "people".',
+		'Launch Work -- then click "People" then click "Ada".',
+		'Launch Work açmadan then click "People" then click "Ada".',
+		'Launch Browser then click "Details" then click "Ｄｅｔａｉｌｓ".',
+		'Launch Browser then click "People" then click "Send".',
+		'Launch Browser then click "People" then click "Approve request".',
+		'Launch Browser then click "People" then click "Log out".',
+		'Launch Browser then click "People" then click "Şifre".',
+		'Launch Browser then click "People" then click "First result".',
+		'Launch Browser then click "People" then click "1".',
+		'Launch Browser then click "People" then click "Ada " .',
+		'Launch Browser then click "People" then click "A\u200bda".',
+		'Launch Browser then click "People" then click "Ada" if visible.',
+		'Launch Browser then click "People" then click "Ada" in foreground "Other".',
+		'Click "People" then click "Ada".',
+		'Click "People" and click "Ada" in foreground "Work Chat".',
+		'Click "People" then click "Ada" in foreground "the selected window".',
+		'Click "People" then click "Ada" in foreground "Work Chat".\nLaunch Other.',
+		'Launch Chat then click "People" then click "Ada" then click "Overview" then click "Colors" then click "Tools" then click "Blue".',
+	])('never extracts partial navigation from a different task (%s)', async (task) => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(task)).toBe(true)
+		await finish('activated', 'Browser')
+		expect(host.run).toHaveBeenCalledExactlyOnceWith(task)
+		expect(host.navigationStage).not.toHaveBeenCalled()
+	})
+
+	it.each([launchPath, activePath])(
+		'does not upgrade a reviewed or positioned task (%s)',
+		async (task) => {
+			const { live, host } = fixture(true)
+			expect(live.submit(task, false, selection('point'))).toBe(false)
+			expect(await live.reviewed(task)).toBe(false)
+			host.navigation = false
+			expect(live.submit(task)).toBe(false)
+			expect(host.run).not.toHaveBeenCalled()
+		},
+	)
+
+	it('never attaches an earlier picture to an app handoff even with a reviewed proposal', async () => {
+		const { live, host } = fixture(true)
+		const task = 'Launch Chat then click "People".'
+		expect(live.submit(task, false, selection('point'))).toBe(false)
+		expect(await live.reviewed(task, selection('point'))).toBe(false)
+		expect(host.run).not.toHaveBeenCalled()
+	})
+
+	it.each(['failed', 'cancelled', 'unverified', 'activated'] as const)(
+		'requires a verified click before a subsequent step (%s)',
+		async (outcome) => {
+			const { live, host, finish } = fixture(true)
+			expect(live.submit(launchPath)).toBe(true)
+			await finish('activated', 'Work Chat')
+			await finish(outcome, 'Other App')
+			await finish('reported')
+			expect(host.run.mock.calls).toEqual([['Launch Chat.'], [people]])
+			expect(host.navigationStage.mock.calls).toEqual([['started'], ['stopped']])
+			expect(live.working).toBe(false)
+		},
+	)
+
+	it.each([
+		'review',
+		'disabled',
+		'access',
+		'target',
+		'gap',
+		'pause',
+		'correction',
+		'interrupt',
+		'close',
+		'late',
+	] as const)('withdraws the next named step before dispatch on %s', async (cause) => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(activePath)).toBe(true)
+		const handoff = finish('reported')
+		if (cause === 'review') host.reviewing.mockReturnValue(true)
+		if (cause === 'disabled') host.navigation = false
+		if (cause === 'access') host.current.mockReturnValue(false)
+		if (cause === 'target') host.sameTarget.mockReturnValue(false)
+		if (cause === 'gap') live.pictureGap()
+		if (cause === 'pause') live.clearPending()
+		if (cause === 'correction') expect(live.submit('Replacement', true)).toBe(false)
+		if (cause === 'interrupt') live.interrupt()
+		if (cause === 'close') live.close()
+		if (cause === 'late') vi.advanceTimersByTime(4000)
+		await handoff
+		expect(host.run).toHaveBeenCalledExactlyOnceWith(people)
+		expect(host.navigationStage.mock.calls).toEqual([['started'], ['stopped']])
+		expect(live.working).toBe(false)
+	})
+
+	it.each([1000, 3000])('bounds five named steps even with fresh handoffs (%s ms)', async (ms) => {
+		const { live, host, finish } = fixture(true)
+		const labels = ['People', 'Ada Lovelace', 'Details', 'Topics', 'Blue']
+		expect(live.submit(`Launch Chat${labels.map((s) => ` then click "${s}"`).join('')}.`)).toBe(
+			true,
+		)
+		for (let i = 0; i <= labels.length; i++) {
+			vi.advanceTimersByTime(ms)
+			if (i === 0) await finish('activated', 'Work Chat')
+			else await finish('reported')
+		}
+		const steps = ms === 3000 ? 3 : 5
+		expect(host.run.mock.calls).toEqual([
+			['Launch Chat.'],
+			...labels.slice(0, steps).map((s) => [`Click "${s}" in foreground "Work Chat".`]),
+		])
+		expect(host.navigationStage).toHaveBeenLastCalledWith(ms === 3000 ? 'stopped' : 'complete')
+	})
+
+	it('preempts the remaining labels only through acknowledged cancellation', async () => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(launchPath)).toBe(true)
+		await finish('activated', 'Work Chat')
+		expect(live.submit('Launch Notes.', true)).toBe(true)
+		expect(host.halt).toHaveBeenCalledOnce()
+		expect(host.run).toHaveBeenLastCalledWith(people)
+		await finish('cancelled')
+		await finish('activated', 'Notes')
+		expect(host.run.mock.calls).toEqual([['Launch Chat.'], [people], ['Launch Notes.']])
+		expect(host.navigationStage.mock.calls).toEqual([['started'], ['stopped']])
+	})
+
+	it('does not treat an app activation as the last verified click when draining a follow-up', async () => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(activePath)).toBe(true)
+		await finish('reported')
+		expect(live.submit('New task')).toBe(true)
+		await finish('activated', 'Other App')
+		expect(host.run.mock.calls).toEqual([[people], [ada]])
+		expect(host.navigationStage).toHaveBeenLastCalledWith('stopped')
+		expect(host.expired).toHaveBeenCalledOnce()
+	})
+
+	it('drops a queued path across a picture gap without replaying the command', async () => {
+		const { live, host, finish } = fixture(true)
+		live.submit('First')
+		expect(live.submit(activePath)).toBe(true)
+		live.pictureGap()
+		await finish('reported')
+		expect(host.run).toHaveBeenCalledExactlyOnceWith('First')
+		expect(host.navigationStage).not.toHaveBeenCalled()
+	})
+
+	it('releases ownership on dispatch failure even if stage reporting fails', async () => {
+		const { live, host, finish } = fixture(true)
+		host.navigationStage.mockImplementation(() => {
+			throw new Error('no diagnostics')
+		})
+		expect(live.submit(activePath)).toBe(true)
+		host.run.mockRejectedValueOnce(new Error('interrupted'))
+		await finish('reported')
+		await Promise.resolve()
+		expect(live.working).toBe(false)
+		expect(host.run.mock.calls).toEqual([[people], [ada]])
+		expect(host.navigationStage.mock.calls).toEqual([['started'], ['stopped']])
+		expect(live.submit('New task')).toBe(true)
+	})
+
 	it('checks the display context even on the first submission', () => {
 		const { live, host } = fixture()
 		host.sameTarget.mockReturnValue(false)
