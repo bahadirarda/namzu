@@ -72,6 +72,9 @@ it('records voice checks as informational events with only allowlisted operation
 	const { sink } = create()
 	const phases = [
 		'voiceHealth.firstPicture',
+		'voiceHealth.endMicToggle',
+		'voiceHealth.endHostStop',
+		'voiceHealth.endHostFailure',
 		'voiceHealth.pictureFlow',
 		'voiceHealth.videoSourceIdle',
 		'voiceHealth.videoEncodeIdle',
@@ -90,6 +93,11 @@ it('records voice checks as informational events with only allowlisted operation
 		'voiceHealth.commandBeginSpeaking',
 		'voiceHealth.commandReadySettled',
 		'voiceHealth.commandBothMissing',
+		'voiceSessionClosed',
+		'voiceBlockedTask',
+		'voiceBlockedSelection',
+		'voiceBlockedDraft',
+		'voiceBlockedClear',
 		'voiceTurnSpeaking',
 		'voiceTurnChanged',
 		'voiceTurnConsumed',

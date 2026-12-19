@@ -49,7 +49,12 @@ import { markProtectedByDefault } from './recording/protection.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
 import { ScreenVoiceEvents, type ScreenVoiceFailure } from './screen-voice-events.js'
-import { type DraftBoundary, ScreenVoice, type VoiceTurnIssue } from './screen-voice.js'
+import {
+	type BlockedVoiceAction,
+	type DraftBoundary,
+	ScreenVoice,
+	type VoiceTurnIssue,
+} from './screen-voice.js'
 import { isControlCorrection, isControlStop } from './voice-endpointing.js'
 import type { PillView, WorkingPill } from './working-pill.js'
 
@@ -129,6 +134,8 @@ interface ControlOptions {
 type VoiceDiagnosticOperation =
 	| `voiceHealth.${ScreenVoiceHealthStage}`
 	| VoiceTurnIssue
+	| BlockedVoiceAction
+	| 'voiceSessionClosed'
 	| 'voiceSessionVerified'
 	| 'voiceAnswer'
 	| 'voiceTask'
@@ -568,6 +575,7 @@ export class ControlBar {
 	}
 
 	private cancelVoice(p: Panel) {
+		if (p.shared?.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (p.shared && this.panel === p) this.clearPresentation(p)
 		p.question?.finish()
 		p.display?.clear()
@@ -599,6 +607,8 @@ export class ControlBar {
 		const check = p.voiceDiagnostics
 		const startup =
 			operation === 'voiceSessionVerified' ||
+			operation === 'voiceSessionClosed' ||
+			operation.startsWith('voiceHealth.end') ||
 			operation === 'voiceHealth.firstPicture' ||
 			operation === 'voiceHealth.pictureFlow' ||
 			operation === 'voiceHealth.inputBeforeReady' ||
@@ -947,6 +957,7 @@ export class ControlBar {
 			},
 			issue: this.options.screenIssue,
 			turnIssue: (cause) => this.voiceOperation(p, cause),
+			blockedAction: (kind) => this.voiceOperation(p, kind),
 			available: (): boolean =>
 				visible() && p.shared === shared && !p.session.state.running && !p.session.state.approval,
 			targetIssue: () => (p.sharedTaskTarget?.current() ? undefined : changedScreenTarget),
@@ -998,6 +1009,7 @@ export class ControlBar {
 			mark,
 			failed: (reason) => {
 				if (p.shared !== shared) return
+				this.voiceOperation(p, 'voiceHealth.endHostFailure')
 				this.cancelVoice(p)
 				if (!p.window.isDestroyed())
 					p.window.webContents.send('control-bar:voice-failed', screenFailure[reason])
@@ -1605,6 +1617,7 @@ export class ControlBar {
 	interruptVoice(localOnly = false) {
 		const p = this.panel
 		if (!p || (localOnly && (p.plan || p.shared))) return
+		if (p.shared?.signaled) this.voiceOperation(p, 'voiceHealth.endHostStop')
 		this.cancelVoice(p)
 		if (!p.window.isDestroyed())
 			p.window.webContents.send('control-bar:voice-failed', 'Voice input stopped.')

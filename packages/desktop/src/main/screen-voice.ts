@@ -41,6 +41,12 @@ function draftKey(task: string, final: boolean): string | undefined {
 }
 
 /** Diagnostic distinctions only. No audio, identifiers or remote command data. */
+export type BlockedVoiceAction =
+	| 'voiceBlockedTask'
+	| 'voiceBlockedSelection'
+	| 'voiceBlockedDraft'
+	| 'voiceBlockedClear'
+
 export type VoiceTurnIssue =
 	| ScreenIntentIssue
 	| 'voiceQuestionTimeout'
@@ -96,6 +102,7 @@ interface Output {
 		stamp?: string,
 	): Promise<DraftPermit>
 	turnIssue?(cause: VoiceTurnIssue): void
+	blockedAction?(kind: BlockedVoiceAction): void
 	clickResult?(result: ScreenClickResult): void
 	answered?(eventId: string, answered: boolean): void
 	inspect?(request: ScreenInspection): void
@@ -145,6 +152,7 @@ export class ScreenVoice {
 	private startedTurn = 0
 	private speaking = 0
 	private beganSpeaking = 0
+	private blockedAt?: number
 	private pendingEdit?: { turn: number; key: string; until: number }
 	private last?: { at: number; text: string; turn: number }
 	voiceNote?: ControlBarState['voiceNote']
@@ -223,7 +231,7 @@ export class ScreenVoice {
 		if (this.notice) clearTimeout(this.notice.timer)
 		this.notice = undefined
 	}
-	private rejectTurn(priorTurn: number) {
+	private rejectTurn(priorTurn: number, kind: BlockedVoiceAction) {
 		let cause: VoiceTurnIssue
 		if (this.speaking) cause = 'voiceTurnSpeaking'
 		else if (this.beganSpeaking && this.beganSpeaking === this.currentTurn) cause = 'voiceTurnEarly'
@@ -232,16 +240,25 @@ export class ScreenVoice {
 		else if (this.currentTurn && this.currentTurn <= priorTurn) cause = 'voiceTurnConsumed'
 		else cause = 'voiceTurnUnbound'
 		this.host.turnIssue?.(cause)
+		this.host.blockedAction?.(kind)
 		this.host.issue?.('screenNoTurn')
 		if (!this.host.available() || this.host.working?.()) return
+		// A speculative command can arrive mid-sentence. Keep only the time
+		// of the first miss, never an action to replay after a pause.
+		if (this.speaking) {
+			const now = performance.now()
+			const elapsed = now - (this.blockedAt ?? Number.NEGATIVE_INFINITY)
+			if (elapsed > 30_000) this.blockedAt = now
+			if (elapsed < 1_000 || elapsed > 30_000) return
+			this.blockedAt = undefined
+		}
 		this.last = undefined
-		// Never queue an early proposal. While the person is still speaking,
-		// wait for a complete command without prompting them to repeat it.
-		if (!this.speaking) this.showRejection(cause)
+		this.showRejection(cause)
 		this.host.refresh()
 	}
 	private showRejection(cause: VoiceTurnIssue) {
 		const message: Partial<Record<VoiceTurnIssue, string>> = {
+			voiceTurnSpeaking: 'Still hearing audio. I didn’t act. Pause briefly or type the request.',
 			voiceTurnEarly: 'The command arrived too early. Please repeat, then pause.',
 			voiceTurnChanged: 'Two requests overlapped. Please repeat the last one.',
 			voiceTurnConsumed: 'I can’t reuse that request. Please say it again.',
@@ -300,6 +317,7 @@ export class ScreenVoice {
 		this.drawingRevision++
 		this.consumeTurn()
 		this.startedTurn = 0
+		this.blockedAt = undefined
 		this.last = undefined
 		const eventId = randomUUID()
 		this.question = { id: eventId, accepted: false, deadline: performance.now() + 15000 }
@@ -398,6 +416,8 @@ export class ScreenVoice {
 		const fresh = this.startedTurn === this.currentTurn && this.startedTurn > priorTurn
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
 		if (this.closed) return
+		if (fresh || value.kind === 'reply' || value.kind === 'clarify' || value.kind === 'stop')
+			this.blockedAt = undefined
 		if (value.kind === 'stop') {
 			if (fresh || !this.host.direct) {
 				this.host.interrupt?.()
@@ -473,7 +493,11 @@ export class ScreenVoice {
 			}
 		}
 		if (value.kind === 'draft' || value.kind === 'clearDraft') {
-			if (!fresh) return this.rejectTurn(priorTurn)
+			if (!fresh)
+				return this.rejectTurn(
+					priorTurn,
+					value.kind === 'draft' ? 'voiceBlockedDraft' : 'voiceBlockedClear',
+				)
 			if (
 				!point ||
 				!this.host.available() ||
@@ -564,7 +588,9 @@ export class ScreenVoice {
 			screenReply(value.text) === previous
 		)
 			return
-		this.reset()
+		// An early task cannot erase the last readable answer.
+		if (!(this.host.direct && this.speaking && value.kind === 'task' && this.view?.result))
+			this.reset()
 		if (
 			this.host.direct &&
 			this.speaking &&
@@ -648,7 +674,8 @@ export class ScreenVoice {
 	) {
 		this.last = undefined
 		// A timeout may require review, but cannot relax the original turn checks.
-		if (this.host.direct && !fresh) return this.rejectTurn(priorTurn)
+		if (this.host.direct && !fresh)
+			return this.rejectTurn(priorTurn, point ? 'voiceBlockedSelection' : 'voiceBlockedTask')
 		if (this.automaticActions) {
 			if (point ? this.host.dispatch?.(value.task, point) : this.host.dispatch?.(value.task)) return
 			this.host.issue?.('screenTaskBlocked')
@@ -926,6 +953,7 @@ export class ScreenVoice {
 		this.clearPresentation()
 	}
 	private clearPresentation() {
+		this.blockedAt = undefined
 		this.reset()
 		this.last = undefined
 		this.host.refresh()

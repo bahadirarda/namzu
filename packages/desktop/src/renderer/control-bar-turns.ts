@@ -182,11 +182,16 @@ export class MicrophoneTurns {
 		const levels = this.floorSamples
 		levels.push(rms)
 		if (levels.length < 12) return
-		const low = Math.min(...levels)
-		const high = Math.max(...levels)
+		// Ignore at most two downward dips. Retain every peak so a louder
+		// or fluctuating passage cannot be averaged into the background.
+		const sorted = [...levels].sort((a, b) => a - b)
+		const low = sorted[2]
+		const high = sorted[sorted.length - 1]
 		levels.shift()
 		if (high < INPUT_LEVEL) {
-			this.quietLimit = INPUT_LEVEL
+			// Ease a learned threshold down with the measured floor. A small
+			// dip below INPUT_LEVEL must not make the same background a new turn.
+			this.quietLimit = Math.min(this.quietLimit, Math.max(INPUT_LEVEL, low * 1.4))
 			return
 		}
 		if (high > low * 1.35) return
@@ -238,6 +243,13 @@ export class MicrophoneTurns {
 			this.resumedFrames = rms >= CLEAR_LEVEL ? this.resumedFrames + 1 : 0
 		}
 		this.quietFrames = 0
+		// Once calibrated, use a higher threshold to start than to settle.
+		// A small rise above the floor is neither silence nor a new request.
+		if (this.quietLimit > INPUT_LEVEL && this.frames < 3 && rms < CLEAR_LEVEL) {
+			this.frames = 0
+			this.strongFrames = 0
+			return false
+		}
 		this.last = now
 		if (rms >= CLEAR_LEVEL * 2) this.strongFrames++
 		if (++this.frames === 3 || this.resumedFrames === 3) {

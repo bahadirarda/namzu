@@ -244,6 +244,7 @@ describe('optional hands-free mode', () => {
 		await voice.toggle()
 		api.onVoiceFailed.mock.calls[0]?.[0]('Voice input stopped.')
 		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		expect(api.screenVoiceHealth).not.toHaveBeenCalled()
 		expect(track.stop).toHaveBeenCalledOnce()
 		expect(callbacks.onError).not.toHaveBeenCalled()
 		expect(environment.getUserMedia).toHaveBeenCalledOnce()
@@ -693,6 +694,59 @@ describe('automatic display sharing', () => {
 		return { getDisplayMedia, getUserMedia, microphone, track, channel, pc, receive }
 	}
 
+	it.each([
+		['mute', 'endMicToggle'],
+		['cancel', 'endCancel'],
+		['track', 'endFailure'],
+		['host stop', 'endHostStop'],
+		['host failure', 'endHostFailure'],
+	] as const)('reports a single local end stage for a live share on %s', async (cause, stage) => {
+		vi.useFakeTimers()
+		const { track, microphone } = screenBridge(() => 2)
+		const { api, callbacks, voice } = setup(true)
+		await voice.toggle(true, 'auto', true)
+		buffer(true)
+		await vi.advanceTimersByTimeAsync(2500)
+		expect(callbacks.onActivity).toHaveBeenLastCalledWith('screenStalled')
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('listening')
+		expect(api.screenVoiceHealth.mock.calls.flat().some((v) => v.startsWith('end'))).toBe(false)
+		api.screenVoiceHealth.mockClear()
+		if (cause === 'mute') await voice.toggle()
+		else if (cause === 'cancel') voice.cancel()
+		else if (cause === 'track') track.dispatchEvent(new Event('ended'))
+		else
+			api.onVoiceFailed.mock.calls[0][0](cause === 'host stop' ? 'Voice input stopped.' : 'private')
+		voice.cancel()
+		track.dispatchEvent(new Event('ended'))
+		expect(api.screenVoiceHealth).toHaveBeenCalledExactlyOnceWith(stage)
+		expect(microphone.stop).toHaveBeenCalledBefore(api.screenVoiceHealth)
+		expect(api.screenVoiceHealth).toHaveBeenCalledBefore(api.voiceCancel)
+		expect(api.voiceCancel).toHaveBeenCalledOnce()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		expect(callbacks.onError).toHaveBeenCalledTimes(
+			cause === 'track' || cause === 'host failure' ? 1 : 0,
+		)
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
+	it('still stops the peer and host if the final diagnostic throws', async () => {
+		vi.useFakeTimers()
+		const { track, microphone } = screenBridge()
+		const { api, callbacks, voice } = setup(true)
+		await voice.toggle(true, 'auto', true)
+		buffer(true)
+		api.screenVoiceHealth.mockImplementationOnce(() => {
+			throw new Error('diagnostics unavailable')
+		})
+		await voice.toggle()
+		expect(track.stop).toHaveBeenCalledOnce()
+		expect(microphone.stop).toHaveBeenCalledOnce()
+		expect(api.voiceCancel).toHaveBeenCalledOnce()
+		expect(callbacks.onPhase).toHaveBeenLastCalledWith('off')
+		expect(callbacks.onError).not.toHaveBeenCalled()
+		expect(vi.getTimerCount()).toBe(0)
+	})
+
 	it('reports local meter and batch stages without reading the turn twice or logging event data', async () => {
 		vi.useFakeTimers()
 		const { receive } = screenBridge()
@@ -752,9 +806,11 @@ describe('automatic display sharing', () => {
 		})
 		receive(packet(['begin']))
 		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet(['begin']))
+		expect(api.screenVoiceHealth).toHaveBeenCalledTimes(7)
+		api.screenVoiceHealth.mockClear()
 		voice.cancel()
 		health('noiseAdapted')
-		expect(api.screenVoiceHealth).toHaveBeenCalledTimes(7)
+		expect(api.screenVoiceHealth).toHaveBeenCalledExactlyOnceWith('endCancel')
 	})
 
 	it('forwards early commands without automatic input authority and never replays them', async () => {

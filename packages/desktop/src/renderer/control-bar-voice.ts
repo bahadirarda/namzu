@@ -168,8 +168,8 @@ export class ControlBarVoiceController {
 
 	connect(): () => void {
 		const unsubscribe = this.api.onVoiceFailed((message) => {
-			if (!message || message === 'Voice input stopped.') this.cancel()
-			else if (this.current) this.fail(this.current, message)
+			if (!message || message === 'Voice input stopped.') this.end('endHostStop')
+			else if (this.current) this.fail(this.current, message, 'endHostFailure')
 		})
 		const unsubscribeProgress = this.api.onPlanProgress?.((final = false) => {
 			const run = this.current
@@ -213,7 +213,9 @@ export class ControlBarVoiceController {
 		this.current?.feedback?.reset()
 	}
 
-	cancel = (): void => {
+	cancel = (): void => this.end('endCancel')
+
+	private end(stage: Extract<ScreenVoiceHealthStage, `end${string}`>): void {
 		const run = this.current
 		if (!run) return
 		this.current = undefined
@@ -225,13 +227,26 @@ export class ControlBarVoiceController {
 		run.peer?.close()
 		run.capture?.stop()
 		if (run.shareScreen) this.callbacks.onScreenShare?.(false)
+		// An idle picker alone cannot tell us why a live share ended. Report
+		// one local cause after releasing media, before cancelling the host.
+		if (run.shareScreen && run.screenReady) {
+			try {
+				this.api.screenVoiceHealth?.(stage)
+			} catch {
+				// A disconnected diagnostic bridge must not block teardown.
+			}
+		}
 		if (run.hostStarted) void this.api.voiceCancel().catch(() => {})
 		this.callbacks.onPhase('off')
 	}
 
-	private fail(run: CaptureRun, message: string): void {
+	private fail(
+		run: CaptureRun,
+		message: string,
+		stage: 'endFailure' | 'endHostFailure' = 'endFailure',
+	): void {
 		if (run !== this.current) return
-		this.cancel()
+		this.end(stage)
 		this.callbacks.onError(message, message === messages.consent || message === messages.setup)
 	}
 
@@ -684,7 +699,7 @@ export class ControlBarVoiceController {
 	toggle = async (plan = false, language?: string, shareScreen = false): Promise<void> => {
 		const run = this.current
 		if (!run) return this.start(plan, language, shareScreen)
-		if (!run.listening || run.continuous) return this.cancel()
+		if (!run.listening || run.continuous) return this.end('endMicToggle')
 		run.listening = false
 		run.capture?.stop()
 		this.callbacks.onPhase('transcribing')

@@ -37,6 +37,61 @@ it('separates two requests over a steady low background without treating the bac
 	}
 })
 
+function backgroundMeter() {
+	const health = vi.fn()
+	const turns = new MicrophoneTurns(health)
+	let at = 0
+	const sample = (rms: number) => {
+		at += 32
+		return turns.sample(rms, at)
+	}
+	return { health, sample, command: (delay = 0) => turns.recent(at + delay, 'command') }
+}
+
+it('learns a steady low background through brief dips without granting a turn for the noise', () => {
+	const { health, sample, command } = backgroundMeter()
+	for (let i = 0; i < 60; i++) {
+		sample(i % 6 === 5 ? 0.0028 : i % 2 ? 0.0056 : 0.0051)
+		expect(command()).toBeUndefined()
+	}
+	expect(health.mock.calls.filter(([stage]) => stage === 'noiseAdapted')).toHaveLength(1)
+	for (const rms of [0.022, 0.032, 0.019, 0.035, 0.0053, 0.0052]) sample(rms)
+	expect(command()).toBeUndefined()
+	expect(health).toHaveBeenLastCalledWith('quietPending')
+	sample(0.0055)
+	expect(command()).toBeGreaterThan(0)
+	expect(command(101)).toBeUndefined()
+})
+
+it('does not treat a background rebound after a slight volume dip as another request', () => {
+	const { sample, command } = backgroundMeter()
+	for (let i = 0; i < 24; i++) sample(0.005)
+	for (const rms of [0.022, 0.032, 0.019, 0.035, 0.0053, 0.0052, 0.0052]) sample(rms)
+	const turn = command()
+	expect(turn).toBeGreaterThan(0)
+	for (let i = 0; i < 16; i++) sample(0.0039)
+	for (let i = 0; i < 8; i++) {
+		expect(sample(0.005)).toBe(false)
+		expect(command()).toBe(turn)
+	}
+	for (let i = 0; i < 210; i++) sample(0.005)
+	expect(command()).toBeUndefined()
+	// Genuine quiet lowers the learned limit again.
+	for (let i = 0; i < 16; i++) sample(0.001)
+	expect(sample(0.005)).toBe(true)
+})
+
+it('requires clear speech to start a turn above a learned background', () => {
+	const { sample, command } = backgroundMeter()
+	for (let i = 0; i < 24; i++) sample(i % 6 === 5 ? 0.0028 : 0.005)
+	for (const rms of [0.0074, 0.0076, 0.0075, 0.0074, 0.005, 0.005, 0.005]) {
+		sample(rms)
+		expect(command()).toBeUndefined()
+	}
+	for (const rms of [0.012, 0.011, 0.014, 0.005, 0.005, 0.005]) sample(rms)
+	expect(command()).toBeGreaterThan(0)
+})
+
 it('never learns a loud passage, an unstable tail or a sparse stream as silence', () => {
 	for (const [low, high, step] of [
 		[0.02, 0.02, 32],
@@ -383,6 +438,34 @@ function fakeMeter(
 	const connect = () => attach?.(mic as unknown as MediaStreamTrack)
 	return { context, lifetime, mic, connect, source, node, port, ready }
 }
+
+it('settles speech over a learned background without reopening feedback on the rebound', async () => {
+	vi.useFakeTimers()
+	const show = vi.fn()
+	const feedback = new ScreenVoiceFeedback(() => true, show)
+	const { context, lifetime, connect, port, ready } = fakeMeter(feedback)
+	await ready
+	const recent = connect()
+	let at = 0
+	const sample = (level: number) => {
+		at += 32
+		vi.advanceTimersByTime(32)
+		context.currentTime = at / 1000
+		port.onmessage?.({ data: [level, context.currentTime] })
+	}
+	for (const rms of [0.022, 0.032, 0.019, 0.035]) sample(rms)
+	expect(recent?.('command')).toEqual({ speaking: 1 })
+	for (let i = 0; i < 32; i++) sample(i % 6 === 5 ? 0.0028 : 0.005)
+	expect(recent?.('command')).toBe(1)
+	for (let i = 0; i < 16; i++) sample(0.0039)
+	for (let i = 0; i < 8; i++) sample(0.005)
+	expect(show.mock.calls).toEqual([['audio'], ['waiting']])
+	expect(recent?.('command')).toBe(1)
+	for (const rms of [0.024, 0.023, 0.022, 0.025]) sample(rms)
+	expect(show).toHaveBeenLastCalledWith('audio')
+	expect(recent?.('command')).toEqual({ speaking: 2 })
+	lifetime.abort()
+})
 
 it('reports only fresh live buffers without treating silence as speech or forwarding samples', async () => {
 	const first = vi.fn()

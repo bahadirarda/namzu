@@ -573,6 +573,7 @@ describe('ongoing live work', () => {
 			direct,
 			issue: vi.fn(),
 			turnIssue: vi.fn(),
+			blockedAction: vi.fn(),
 			prepareDraft: vi.fn(),
 			prepareClear: vi.fn(),
 			locate: vi.fn((at: { x: number; y: number }, expiresAt: number) => ({
@@ -744,6 +745,41 @@ describe('ongoing live work', () => {
 			voice.close()
 		},
 	)
+	it('explains repeated speech overlap without retaining or later replaying the blocked actions', () => {
+		const { host, voice, push } = harness()
+		const task = { kind: 'task', text: 'Open Work Chat.' }
+		push({ speaking: 1 }, task)
+		vi.advanceTimersByTime(200)
+		push({ speaking: 1 }, task)
+		expect(voice.view).toBeUndefined()
+		vi.advanceTimersByTime(9680)
+		push({ speaking: 2 }, task)
+		expect(voice.view?.error).toMatch(/hearing audio/i)
+		expect(host.blockedAction.mock.calls.flat()).toEqual(Array(3).fill('voiceBlockedTask'))
+		expect(JSON.stringify(voice.view)).not.toContain('Work Chat')
+		vi.advanceTimersByTime(3200)
+		expect(voice.view).toBeUndefined()
+		expect(host.dispatch).not.toHaveBeenCalled()
+		push(3, { kind: 'task', text: 'Open Notes.' })
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
+		voice.close()
+	})
+	it('keeps a real answer through a speculative action and resets the overlap count', () => {
+		const { host, voice, push } = harness()
+		const task = { kind: 'task', text: 'Open Work Chat.' }
+		push({ speaking: 1 }, task)
+		vi.advanceTimersByTime(1800)
+		push(1, { kind: 'reply', text: 'I can see the Dock.' })
+		const previous = voice.view
+		expect(previous?.result).toBe('I can see the Dock.')
+		push({ speaking: 2 }, task)
+		expect(voice.view).toBe(previous)
+		vi.advanceTimersByTime(31_000)
+		push({ speaking: 3 }, task)
+		expect(voice.view).toBe(previous)
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+	})
 	it('waits for a complete spoken shortcut and discards speculative input without a repeat prompt', () => {
 		const { host, voice, push } = harness()
 		push({ speaking: 1 }, { kind: 'task', text: 'Press Ctrl+U in the Work Chat app.' })
