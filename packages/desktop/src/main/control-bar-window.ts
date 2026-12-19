@@ -126,6 +126,7 @@ interface ControlOptions {
 			y: number
 			stamp?: string
 			literal?: true
+			app?: string
 			focusIfNeeded?: () => boolean
 		},
 		signal: AbortSignal,
@@ -1033,7 +1034,7 @@ export class ControlBar {
 								},
 								signal,
 							)
-							const { x, y, pressed, boundary, atEnd, stamp } = result
+							const { x, y, pressed, boundary, atEnd, stamp, review } = result
 							if (
 								!current() ||
 								!matches(result) ||
@@ -1044,7 +1045,7 @@ export class ControlBar {
 								throw new Error('Draft focus changed.')
 							if (pressed) this.pointer.show({ kind: 'click', x, y }, true)
 							this.voiceOperation(p, pressed ? 'voiceDraftPressed' : 'voiceDraftAlreadyFocused')
-							return { boundary, atEnd, stamp, pressed }
+							return { boundary, atEnd, stamp, pressed, ...(review ? { review } : {}) }
 						} finally {
 							open = false
 						}
@@ -1079,7 +1080,7 @@ export class ControlBar {
 					},
 				}
 			},
-			prepareDraft: async (text, point, signal, stamp, literal) => {
+			prepareDraft: async (text, point, signal, stamp, literal, app) => {
 				const current = () => currentDraft(point, signal)
 				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
 				// Only a live Full Access request may raise a visible editor. Never
@@ -1094,6 +1095,7 @@ export class ControlBar {
 						text,
 						...(stamp ? { stamp } : {}),
 						...(literal ? { literal } : {}),
+						...(app ? { app } : {}),
 						...(focusIfNeeded ? { focusIfNeeded } : {}),
 					},
 					signal,

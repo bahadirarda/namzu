@@ -288,6 +288,18 @@ describe('verified macOS helper connection', () => {
 			},
 		)
 
+		it('passes on that a drawn editor needs a review', async () => {
+			const { run, receipt, summary, target } = focusFixture(false)
+			Object.assign(receipt, { review: true })
+			await expect(run()).resolves.toEqual({
+				...summary,
+				x: target.x,
+				y: target.y,
+				pressed: false,
+				review: true,
+			})
+		})
+
 		it('rejects invalid or expired requests before opening a helper', async () => {
 			const { current, controller, run, ensure } = focusFixture()
 			for (const override of [
@@ -370,6 +382,8 @@ describe('verified macOS helper connection', () => {
 			{ stamp: 'x' },
 			{ atEnd: 0 },
 			{ boundary: 'unknown' },
+			{ review: false },
+			{ review: 1 },
 		])('rejects mismatched focus evidence without retry %#', async (patch) => {
 			const { run, receipt, commit, helper } = focusFixture()
 			Object.assign(receipt, patch)
@@ -839,6 +853,50 @@ describe('verified macOS helper connection', () => {
 					mode === 'unstamped'
 						? []
 						: ['permissions', 'prepare_terminal_draft', 'draft_boundary', 'quit'],
+				)
+			},
+		)
+
+		it.each(['same', 'changed', 'other app', 'unstamped', 'invalid app'])(
+			'binds a drawn editor to its app and focus stamp (%s)',
+			async (mode) => {
+				const stamp = 'a'.repeat(64)
+				const { env, helper } = draftFixture({
+					prepare_terminal_draft: () => ({
+						...target,
+						app: mode === 'other app' ? 'Other' : 'Canvas',
+					}),
+					draft_boundary: () => ({ atEnd: false, boundary: 'empty', stamp }),
+					insert_terminal_draft: () => ({ done: true, verified: true }),
+				})
+				const prepared = prepareMacTerminalDraft(
+					{
+						...request,
+						app: mode === 'invalid app' ? ' Canvas' : 'Canvas',
+						...(mode === 'unstamped'
+							? {}
+							: { stamp: mode === 'changed' ? 'b'.repeat(64) : stamp, literal: true as const }),
+					},
+					{ env, signal: signal() },
+				)
+				if (mode === 'same') {
+					expect(await (await prepared).insert(signal())).toBe(true)
+					const { x, y } = request
+					expect(helper.asked.slice(1, 3)).toEqual([
+						{ id: 2, cmd: 'prepare_terminal_draft', version: 1, ...request, app: 'Canvas' },
+						{ id: 3, cmd: 'draft_boundary', version: 1, x, y, app: 'Canvas', review: true },
+					])
+				} else
+					await expect(prepared).rejects.toMatchObject({
+						code:
+							mode === 'changed'
+								? 'target_changed'
+								: mode === 'other app'
+									? 'bad_reply'
+									: 'bad_request',
+					})
+				expect(helper.asked.filter((r) => r.cmd === 'insert_terminal_draft')).toHaveLength(
+					mode === 'same' ? 1 : 0,
 				)
 			},
 		)

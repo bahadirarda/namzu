@@ -2607,39 +2607,161 @@ private func validDraftText(_ text: String) -> Bool {
     }
 }
 
-private func promptSpace(_ ch: Character) -> Bool { ch == " " || ch == "\u{a0}" }
-
-// Both separators and the two supported prompt markers occupy one UTF-16 unit.
-// Keep this calculation shared with the caret code. Never normalize the buffer.
-private func promptWidth(_ line: String) -> Int? {
-    let indent = line.prefix(while: promptSpace)
-    let prefix = line.dropFirst(indent.count)
-    guard prefix.first == "›" || prefix.first == "❯",
-          let next = prefix.dropFirst().first, promptSpace(next) else { return nil }
-    return indent.count + 2
+private func textMatches(_ text: String, _ pattern: String) -> Bool {
+    text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
 }
 
-/// A terminal is also a viewer, shell and menu. Require an insertion point
-/// inside a message prompt. A selected option can have the same leading glyph.
-private func draftRow(_ visible: String, caret: Int) -> NSRange? {
+private func blankText(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).isEmpty }
+
+/// A drawn frame: box or block characters and padding, nothing else.
+private func borderText(_ text: String) -> Bool {
+    !blankText(text) && text.unicodeScalars.allSatisfy {
+        $0.properties.isWhitespace || (0x2500...0x259F).contains($0.value)
+    }
+}
+
+// Every divider occupies one UTF-16 unit, so AX offsets need no conversion.
+private let paneDividers: Set<unichar> = Set("│┃║┆┇┊┋╎╏▏▕".utf16)
+
+/// The part of one visible row between drawn vertical dividers. A single text
+/// control can show a sidebar, output and an editor side by side.
+private struct DraftPane {
+    let row: NSRange
+    let range: NSRange
+    let ordinal: Int
+    let count: Int
+
+    init?(_ text: NSString, at index: Int, ordinal wanted: Int? = nil) {
+        guard index >= 0, index <= text.length else { return nil }
+        let line = text.lineRange(for: NSRange(location: index, length: 0))
+        var end = NSMaxRange(line)
+        while end > line.location, let unit = UnicodeScalar(text.character(at: end - 1)),
+              CharacterSet.newlines.contains(unit) { end -= 1 }
+        guard index <= end else { return nil }
+        let cuts = (line.location..<end).filter { paneDividers.contains(text.character(at: $0)) }
+        let chosen = wanted ?? cuts.filter { $0 < index }.count
+        guard chosen >= 0, chosen <= cuts.count else { return nil }
+        let first = chosen == 0 ? line.location : cuts[chosen - 1] + 1
+        let last = chosen == cuts.count ? end : cuts[chosen]
+        row = line
+        range = NSRange(location: first, length: last - first)
+        ordinal = chosen
+        count = cuts.count + 1
+    }
+}
+
+private func adjacentRow(_ text: NSString, _ row: NSRange, below: Bool) -> NSRange? {
+    let index = below ? NSMaxRange(row) : row.location - 1
+    guard index >= 0, index < text.length else { return nil }
+    return text.lineRange(for: NSRange(location: index, length: 0))
+}
+
+/// Nearby rows of the same pane, nearest first. A row that does not have this
+/// pane, such as a frame or a full-width line, is nil.
+private func paneRows(_ text: NSString, from pane: DraftPane, below: Bool, limit: Int) -> [String?] {
+    var rows: [String?] = []
+    var row = pane.row
+    while rows.count < limit, let next = adjacentRow(text, row, below: below) {
+        rows.append(DraftPane(text, at: next.location, ordinal: pane.ordinal).map { text.substring(with: $0.range) })
+        row = next
+    }
+    return rows
+}
+
+/// A wrapped draft covers several rows. Unbroken text in the same pane is one
+/// target. A blank row or a frame ends it.
+private func draftRowsJoined(_ text: NSString, _ a: DraftPane, _ b: DraftPane) -> Bool {
+    guard a.ordinal == b.ordinal else { return false }
+    let top = a.row.location <= b.row.location ? a : b
+    let bottom = a.row.location <= b.row.location ? b : a
+    var row = top.row
+    for _ in 0..<8 {
+        guard let pane = DraftPane(text, at: row.location, ordinal: top.ordinal) else { return false }
+        let body = text.substring(with: pane.range)
+        guard !blankText(body), !borderText(body) else { return false }
+        if row.location == bottom.row.location { return true }
+        guard let next = adjacentRow(text, row, below: true) else { return false }
+        row = next
+    }
+    return false
+}
+
+/// UTF-16 width of a short leading symbol and one separator, whatever the symbol is.
+private func markerWidth(_ body: String) -> Int {
+    let found = (body as NSString).range(of: #"^\s*[^\p{L}\p{N}\s]{1,2}\s"#, options: .regularExpression)
+    return found.location == NSNotFound ? 0 : found.length
+}
+
+private let credentialWords =
+    #"(?:password|passphrase|passcode|passwort|parola|şifre|sifre|\bpin\b|\botp\b|one[- ]?time code|verification code|doğrulama kodu|security code|api key|secret key|access token)"#
+
+/// Nothing here recognizes an editor. These checks only veto rows that look
+/// like a credential, command line, menu or pager. A row that passes still
+/// requires a person to review the exact text before it is inserted.
+private func draftRow(_ visible: String, caret: Int, command: Bool = true) -> DraftPane? {
     let text = visible as NSString
-    guard caret > 0, caret <= text.length else { return nil }
-    let row = text.lineRange(for: NSRange(location: caret, length: 0))
-    let before = text.substring(with: NSRange(location: row.location, length: caret - row.location))
-    guard promptWidth(before) != nil else { return nil }
-    let body = text.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines).dropFirst()
-    let content = String(body).trimmingCharacters(in: .whitespaces)
+    guard let pane = DraftPane(text, at: caret) else { return nil }
+    let body = text.substring(with: pane.range)
+    let before = text.substring(with: NSRange(location: pane.range.location, length: caret - pane.range.location))
+    let above = paneRows(text, from: pane, below: false, limit: 6)
+    let heading = above.prefix(3).compactMap { $0 }.first { !blankText($0) && !borderText($0) } ?? ""
+    let content = body.trimmingCharacters(in: .whitespaces)
+    // The row itself can be the secret field's placeholder.
+    let secretRequest = #"^\W*(?:enter|type|paste)\b.{0,40}"# + credentialWords
+    guard !textMatches(before, credentialWords + #"[^:：]{0,60}[:：]\s*[*•●]*\s*$"#),
+          !textMatches(heading, credentialWords + #"[^:：?]{0,40}[:：?]\s*$"#),
+          ![heading, content].contains(where: { textMatches($0, secretRequest) }),
+          !borderText(body) else { return nil }
+    guard command else { return pane }
+
+    let below = paneRows(text, from: pane, below: true, limit: 12)
+    if content.isEmpty {
+        // A hidden cursor can rest on any blank row. Require a drawn field.
+        let framed = (pane.ordinal > 0 && pane.ordinal < pane.count - 1) ||
+            [above, below].contains { rows in rows.prefix(1).contains { $0.map(borderText) ?? true } }
+        return framed ? pane : nil
+    }
+    let marker = markerWidth(body)
+    guard caret - pane.range.location >= marker else { return nil }
+    let rest = (body as NSString).substring(from: marker).trimmingCharacters(in: .whitespaces)
+
+    let shell = [#"(?:^|\s)[$%#](?:\s|$)"#,
+                 #"^\s*\S*[@~/\\:\])]\S*(?:\s\S+)?\s?(?<!\d)[$%#](?:\s|$)"#,
+                 #"^\s*-?(?:ba|z|k|da|c|tc|fi)?sh[-\d.]*[$%#]"#,
+                 #"\S [❯➜λ>](?:\s|$)"#,
+                 #"^\s*\S+>(?:\s|$)"#,
+                 // PowerShell and drive prompts can contain spaces in the path.
+                 #"^\s*(?:\([^)]*\)\s*)?(?:PS\s|[A-Z]:\\)[^>]*>(?:\s|$)"#]
+    guard !shell.contains(where: { textMatches(before, $0) }) else { return nil }
     let choice = #"^(?:\p{Nd}{1,4}[.)](?:\s|$)|\[[^\]]{1,12}\]|\([^)]{1,12}\)|[○●◉☐☑▶▸›❯])"#
-    guard content.isEmpty || (draftPrefixAllowed(content) &&
-          content.range(of: choice, options: .regularExpression) == nil &&
-          content.range(of: #"[\[(][^\])]{1,8}/[^\])]{1,8}[\])]"#, options: .regularExpression) == nil &&
-          !content.allSatisfy({ "•*".contains($0) })) else { return nil }
-    // Reject alternate options below the cursor, even if this choice is unnumbered.
-    let rest = text.substring(from: NSMaxRange(row))
-    guard !rest.split(whereSeparator: { $0.isNewline }).contains(where: {
-        $0.trimmingCharacters(in: .whitespaces).range(of: choice, options: .regularExpression) != nil
-    }) else { return nil }
-    return row
+    // A leading command, search or shell-mode sign is not a message marker.
+    // Only a yes/no hint vetoes, so placeholders such as (shift/enter) pass.
+    guard !textMatches(content, #"^(?:[!/?:]|\(END\)|--\s?More|-- [A-Z ]+ --)"#),
+          rest.isEmpty || (draftPrefixAllowed(rest) && !textMatches(rest, choice) &&
+              !textMatches(rest, #"[\[(]\s*(?:y(?:es)?\s*/\s*n(?:o)?|n\s*/\s*y|e\s*/\s*h)\s*[\])]"#) &&
+              !rest.allSatisfy({ "•*●".contains($0) })) else { return nil }
+
+    // Options beside this row make it a menu, even when this one is unnumbered.
+    // Output in another pane or above a break is not part of the target.
+    let joined = above.prefix { $0.map { !blankText($0) && !borderText($0) } ?? false }.compactMap { $0 }
+    let nearby = joined + below.compactMap { $0 }
+    let option = #"^\s*(?:[❯›>]\s*)?(?:\p{Nd}{1,2}[.)](?:\s|$)|\[[ xX*]?\]|\([ xX*]?\)|[○◉☐☑])"#
+    let answer = #"^\s*(?:[^\p{L}\p{N}\s]\s*)?(?:yes|no|allow|deny|approve|reject|cancel|continue|proceed|evet|hayır|izin ver|reddet|iptal|devam)\b[^.!?]{0,40}$"#
+    guard !([content] + nearby).contains(where: { textMatches($0, option) }),
+          !(textMatches(content, answer) && nearby.contains { textMatches($0, answer) }) else { return nil }
+    return pane
+}
+
+private func draftLine(_ text: NSString, _ pane: DraftPane) -> Int {
+    text.substring(to: pane.row.location).utf16.filter { $0 == 10 }.count
+}
+
+/// Only the exact literal directly before the caret confirms delivery. A draft
+/// that the editor wrapped or reformatted stays unverified.
+private func draftDelivered(_ text: NSString, caret: Int, literal: String) -> Bool {
+    guard let pane = DraftPane(text, at: caret) else { return false }
+    let before = text.substring(with: NSRange(location: pane.range.location, length: caret - pane.range.location))
+    return Data(before.utf8).suffix(literal.utf8.count).elementsEqual(literal.utf8)
 }
 
 private func draftRange(_ value: CFTypeRef?) -> CFRange? {
@@ -2652,25 +2774,38 @@ private func draftRange(_ value: CFTypeRef?) -> CFRange? {
 }
 
 private struct DraftContext: Equatable {
-    let visibleStart: Int
+    /// Where the caret is now. Output elsewhere can shift this offset without
+    /// changing the target, so it is read again before each use.
     let caret: Int
+    let pane: DraftPane
+    let line: Int
+    let column: Int
     let digest: SHA256.Digest
-    let row: NSRange
     let boundary: DraftBoundary?
 
-    init?(_ visible: String, start: Int, insertion: Int) {
-        guard insertion >= start, let line = draftRow(visible, caret: insertion - start) else { return nil }
-        visibleStart = start
+    init?(_ visible: String, start: Int, insertion: Int, command: Bool = true) {
+        guard insertion >= start, let pane = draftRow(visible, caret: insertion - start, command: command)
+        else { return nil }
+        let text = visible as NSString
+        self.pane = pane
         caret = insertion
-        digest = SHA256.hash(data: Data(visible.utf8))
-        row = NSRange(location: start + line.location, length: line.length)
-        // The prompt marker and line terminator are outside the editable text.
-        // Preserve any spaces after the caret. They are not proof of an append.
-        let prompt = (visible as NSString).substring(with: line)
-        guard let marker = promptWidth(prompt) else { return nil }
-        var body = prompt.dropFirst(marker)
-        if body.last?.isNewline == true { body.removeLast() }
-        boundary = DraftBoundary(String(body), caret: insertion - row.location - marker)
+        line = draftLine(text, pane)
+        column = insertion - start - pane.range.location
+        let body = text.substring(with: pane.range) as NSString
+        digest = SHA256.hash(data: Data((body as String).utf8))
+        // A leading symbol and the padding drawn to the edge are outside the
+        // draft. A placeholder cannot be told from text, so it is not an end.
+        let marker = command ? markerWidth(body as String) : 0
+        guard column >= marker else { return nil }
+        let before = body.substring(with: NSRange(location: marker, length: column - marker))
+        let after = body.substring(from: column)
+        boundary = DraftBoundary(before + (blankText(after) ? "" : after), caret: column - marker)
+    }
+
+    /// Bind to the caret's own row. Progress and output in other rows or panes
+    /// must not cancel an edit, and must not authorize one either.
+    static func == (a: DraftContext, b: DraftContext) -> Bool {
+        a.line == b.line && a.column == b.column && a.pane.ordinal == b.pane.ordinal && a.digest == b.digest
     }
 }
 
@@ -2680,10 +2815,20 @@ private struct DraftSurface {
     let element: AXUIElement
     let point: CGPoint
     let scale: Double
+    /// The app draws this text itself and offers no settable value. Every
+    /// insertion needs a review, because editability cannot be proven.
+    var drawn = false
+    /// The drawn text belongs to a terminal, which can also be a shell or menu.
+    var command = false
+    /// The field was found around the hit. Not part of the identity: the hit can
+    /// change between the field and its text while the field stays the same.
+    var enclosed = false
 
     func matches(_ other: DraftSurface) -> Bool {
+        // A terminal program can animate its title. The window and element identify it.
         entry.id == other.entry.id && entry.pid == other.entry.pid && launched == other.launched &&
-        entry.bounds == other.entry.bounds && entry.title.utf8.elementsEqual(other.entry.title.utf8) &&
+        drawn == other.drawn && command == other.command &&
+        entry.bounds == other.entry.bounds && (command || entry.title.utf8.elementsEqual(other.entry.title.utf8)) &&
         CFEqual(element, other.element) && point == other.point && scale == other.scale
     }
 }
@@ -2713,7 +2858,8 @@ private func draftSurface(_ point: CGPoint, requireFocus: Bool = true) throws ->
           !requireFocus || attr(app, "AXFocusedUIElement").map({ CFEqual($0, node) }) == true,
           let window = attr(node, "AXWindow"), nativeWindowId(window) == entry.id,
           cfBool(attr(window as! AXUIElement, "AXModal")) != true else { throw draftRefusal }
-    return DraftSurface(entry: entry, launched: launch, element: node, point: point, scale: mainScale())
+    return DraftSurface(entry: entry, launched: launch, element: node, point: point, scale: mainScale(),
+                        drawn: true, command: true)
 }
 
 private func draftCaret(_ node: AXUIElement) throws -> Int {
@@ -2722,29 +2868,68 @@ private func draftCaret(_ node: AXUIElement) throws -> Int {
     return selected.location
 }
 
-private func draftContext(_ surface: DraftSurface) throws -> DraftContext {
+private func visibleDraft(_ surface: DraftSurface) throws -> (text: NSString, start: Int) {
     let node = surface.element
-    let caret = try draftCaret(node)
-    guard var visible = draftRange(attr(node, "AXVisibleCharacterRange")), visible.length > 0,
-          let key = AXValueCreate(.cfRange, &visible),
-          let text = cfString(valueFor(node, "AXStringForRange", key)), text.utf16.count == visible.length
-    else { throw draftRefusal }
-    guard let context = DraftContext(text, start: visible.location, insertion: caret) else { throw promptRefusal }
-    // The character immediately before the caret has a measurable height even
-    // for a zero-width insertion point. The aim must be on that same row.
-    var column = CFRange(location: caret - 1, length: 1)
-    var bounds = CGRect.zero
-    if let key = AXValueCreate(.cfRange, &column), let box = valueFor(node, "AXBoundsForRange", key),
-       CFGetTypeID(box) == AXValueGetTypeID(), AXValueGetValue(box as! AXValue, .cgRect, &bounds),
-       bounds.height > 0 {
-        guard surface.point.y >= bounds.minY && surface.point.y < bounds.maxY else { throw rowRefusal }
-    } else {
-        var point = surface.point
-        guard let key = AXValueCreate(.cgPoint, &point),
-              let hit = draftRange(valueFor(node, "AXRangeForPosition", key)),
-              NSLocationInRange(hit.location, context.row) else { throw rowRefusal }
+    if var visible = draftRange(attr(node, "AXVisibleCharacterRange")), visible.length > 0,
+       let key = AXValueCreate(.cfRange, &visible),
+       let text = cfString(valueFor(node, "AXStringForRange", key)), text.utf16.count == visible.length {
+        return (text as NSString, visible.location)
     }
-    return context
+    // A custom text view may expose its value without a visible range. A
+    // terminal's complete scrollback is not what the person can see.
+    guard !surface.command, let text = cfString(attr(node, "AXValue")), text.utf16.count <= 65536
+    else { throw draftRefusal }
+    return (text as NSString, 0)
+}
+
+/// On-screen bounds of one pane row. The outer panes reach the control's edge
+/// even if the app did not pad the row with spaces.
+private func draftRowBox(_ surface: DraftSurface, _ pane: DraftPane, start: Int) -> CGRect? {
+    let node = surface.element
+    var range = CFRange(location: start + pane.range.location, length: pane.range.length)
+    var box = CGRect.zero
+    guard pane.range.length > 0, let key = AXValueCreate(.cfRange, &range),
+          let value = valueFor(node, "AXBoundsForRange", key), CFGetTypeID(value) == AXValueGetTypeID(),
+          AXValueGetValue(value as! AXValue, .cgRect, &box), box.height > 0,
+          let origin = axPoint(attr(node, "AXPosition")), let size = axSize(attr(node, "AXSize")) else { return nil }
+    let left = pane.ordinal == 0 ? origin.x : box.minX
+    let right = pane.ordinal == pane.count - 1 ? origin.x + size.width : box.maxX
+    return CGRect(x: left, y: box.minY, width: max(0, right - left), height: box.height)
+}
+
+private func draftPaneAtPoint(_ surface: DraftSurface, _ text: NSString, start: Int) -> DraftPane? {
+    var point = surface.point
+    guard let key = AXValueCreate(.cgPoint, &point),
+          let hit = draftRange(valueFor(surface.element, "AXRangeForPosition", key)) else { return nil }
+    return DraftPane(text, at: hit.location - start)
+}
+
+/// The caret decides where text goes. The proposed point must be in the same
+/// pane, on the caret's row or on another row of the same unbroken draft.
+private func draftAimed(_ surface: DraftSurface, _ context: DraftContext, _ text: NSString, start: Int) -> Bool {
+    if let box = draftRowBox(surface, context.pane, start: start), box.contains(surface.point) { return true }
+    guard let target = draftPaneAtPoint(surface, text, start: start) else { return false }
+    if target.row.location == context.pane.row.location { return target.ordinal == context.pane.ordinal }
+    guard let box = draftRowBox(surface, target, start: start), box.contains(surface.point) else { return false }
+    return draftRowsJoined(text, target, context.pane)
+}
+
+private func draftContext(_ surface: DraftSurface) throws -> DraftContext {
+    // A program can move the caret while it repaints. Read again briefly for
+    // one consistent observation. Nothing is ever delivered in this loop.
+    var refusal = draftRefusal
+    for attempt in 0..<4 {
+        if attempt > 0 { Thread.sleep(forTimeInterval: 0.016) }
+        let caret = try draftCaret(surface.element)
+        guard let (text, start) = try? visibleDraft(surface), try draftCaret(surface.element) == caret
+        else { refusal = draftRefusal; continue }
+        guard let context = DraftContext(text as String, start: start, insertion: caret, command: surface.command)
+        else { refusal = promptRefusal; continue }
+        guard !surface.command || draftAimed(surface, context, text, start: start)
+        else { refusal = rowRefusal; continue }
+        return context
+    }
+    throw refusal
 }
 
 private struct TerminalDraft {
@@ -2755,10 +2940,24 @@ private struct TerminalDraft {
     let context: DraftContext
     let literal: Data
     let escapes: Int
+    /// Nil for the original Terminal request, which names no app.
+    var app: String? = nil
 
     func current(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime, now: Date = Date()) -> Bool {
         uptime < expires && now < wallExpiry
     }
+}
+
+private func isAppleTerminal(_ pid: pid_t) -> Bool {
+    onMain { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.Terminal" }
+}
+
+/// The focused drawn editor for a reviewed insertion, re-read in full each time.
+private func reviewedSurface(_ app: String?, at point: CGPoint) throws -> DraftSurface {
+    guard let app else { return try draftSurface(point) }
+    let entry = try draftWindow(app, at: point)
+    guard !isAppleTerminal(entry.pid) else { throw draftRefusal }
+    return try draftFieldSurface(entry, at: point, drawn: true)
 }
 
 private let draftLock = NSLock()
@@ -2768,18 +2967,20 @@ private func prepareTerminalDraft(_ req: Json) throws -> Json {
     guard draftLock.try() else { throw draftRefusal }
     defer { draftLock.unlock() }
     pendingDraft = nil
-    guard Set(req.keys).isSubset(of: ["cmd", "id", "version", "x", "y", "text"]),
-          draftNumber(req["version"]) == 1, let x = draftNumber(req["x"]), let y = draftNumber(req["y"]),
-          let text = req["text"] as? String, validDraftText(text) else { throw draftBadRequest }
+    var input = req
+    guard let text = input.removeValue(forKey: "text") as? String, validDraftText(text) else { throw draftBadRequest }
+    let app = req["app"] as? String
+    if req["app"] == nil { input["app"] = "Terminal" }
+    let (_, x, y) = try draftPointRequest(input)
     try requireAccessibility()
     escapeWatcher.start()
     let revision = physicalInputRevision(), escapes = escapeWatcher.count, scale = mainScale()
     let point = CGPoint(x: x / scale, y: y / scale)
-    let surface = try draftSurface(point)
+    let surface = try reviewedSurface(app, at: point)
     let context = try draftContext(surface)
     guard surface.scale == scale, revision == physicalInputRevision(), escapes == escapeWatcher.count
     else { throw draftRefusal }
-    let grant = TerminalDraft(surface: surface, context: context, literal: Data(text.utf8), escapes: escapes)
+    let grant = TerminalDraft(surface: surface, context: context, literal: Data(text.utf8), escapes: escapes, app: app)
     pendingDraft = grant
     let token = grant.token
     DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
@@ -2787,7 +2988,7 @@ private func prepareTerminalDraft(_ req: Json) throws -> Json {
         if pendingDraft?.token == token { pendingDraft = nil }
     }
     return ["token": token, "hwnd": surface.entry.id, "pid": Int(surface.entry.pid),
-            "x": point.x, "y": point.y, "app": "Terminal"]
+            "x": point.x, "y": point.y, "app": app == nil ? "Terminal" : surface.entry.owner]
 }
 
 /// Consume before validation. Neither a bad request nor an uncertain post can
@@ -2826,28 +3027,31 @@ private func insertTerminalDraft(_ req: Json) throws -> Json {
         grant.current() && grant.escapes == escapeWatcher.count && inputClearForPress() &&
         onMain { !IsSecureEventInputEnabled() } && physicalInputRevision() == revision
     }
-    guard surface.matches(try draftSurface(surface.point)), grant.context == (try draftContext(surface)),
-          surface.matches(try draftSurface(surface.point)), try draftCaret(surface.element) == grant.context.caret,
-          unchanged() else { throw draftRefusal }
+    guard surface.matches(try reviewedSurface(grant.app, at: surface.point)) else { throw draftRefusal }
+    let context = try draftContext(surface)
+    guard grant.context == context, surface.matches(try reviewedSurface(grant.app, at: surface.point)),
+          try draftCaret(surface.element) == context.caret, unchanged() else { throw draftRefusal }
     snapshots.invalidate(surface.entry.id)
     for event in events { event.postToPid(surface.entry.pid) }
-    // After a post, failures are uncertain. Only the newly advanced caret and
-    // exact text at the original insertion point can confirm the draft.
-    var inserted = CFRange(location: grant.context.caret, length: units.count)
-    let expected = inserted.location + inserted.length
-    // Terminal can update its AX caret a frame or two after the event. Wait
-    // only while the old caret is still present. Never post the text again.
-    let deadline = ProcessInfo.processInfo.systemUptime + 0.45
-    while unchanged(), ProcessInfo.processInfo.systemUptime < deadline {
-        guard let caret = try? draftCaret(surface.element) else { break }
-        if caret != inserted.location { break }
-        Thread.sleep(forTimeInterval: 0.016)
+    // After a post, failures are uncertain. Only a caret that moved within the
+    // pane, with the literal directly before it, can confirm the draft. The app
+    // may need several frames to draw it. Never post the text again.
+    func delivered() -> Bool {
+        guard let caret = try? draftCaret(surface.element), let (seen, start) = try? visibleDraft(surface),
+              (try? draftCaret(surface.element)) == caret, let pane = DraftPane(seen, at: caret - start),
+              pane.ordinal == context.pane.ordinal,
+              draftLine(seen, pane) != context.line || caret - start - pane.range.location != context.column
+        else { return false }
+        return draftDelivered(seen, caret: caret - start, literal: text)
     }
-    guard unchanged(), let current = try? draftSurface(surface.point), surface.matches(current),
-          (try? draftCaret(surface.element)) == expected,
-          let key = AXValueCreate(.cfRange, &inserted),
-          let observed = cfString(valueFor(surface.element, "AXStringForRange", key)),
-          observed.utf8.elementsEqual(text.utf8), unchanged() else { return ["done": true, "verified": false] }
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+    var confirmed = delivered()
+    while !confirmed, unchanged(), ProcessInfo.processInfo.systemUptime < deadline {
+        Thread.sleep(forTimeInterval: 0.016)
+        confirmed = delivered()
+    }
+    guard confirmed, unchanged(), let current = try? reviewedSurface(grant.app, at: surface.point),
+          surface.matches(current), unchanged() else { return ["done": true, "verified": false] }
     return ["done": true, "verified": true]
 }
 
@@ -2894,7 +3098,8 @@ private struct DraftBoundary: Equatable {
         // Stable across helper processes. No AX pointers, locale-dependent
         // formatting or retained field contents. Encode field boundaries too.
         var identity = [String(entry.pid), String(surface.launched.bitPattern), entry.owner,
-                        String(entry.id), entry.title, role, identifier, String(caret), String(visibleStart)]
+                        String(entry.id), surface.command ? "" : entry.title, role, identifier,
+                        String(caret), String(visibleStart)]
         for rect in [entry.bounds, bounds] {
             identity += [rect.origin.x, rect.origin.y, rect.width, rect.height].map { String($0.bitPattern) }
         }
@@ -2906,8 +3111,112 @@ private struct DraftBoundary: Equatable {
     }
 }
 
+private let draftFieldRoles: Set<String> = ["AXTextArea", "AXTextField", "AXSearchField"]
+
+/// What one control between the hit and its text field reports. Anything that
+/// could not be read stays nil and is refused where it matters.
+private struct DraftContent {
+    var role: String?
+    var subrole: String? = nil
+    var labels: [String] = []
+    var enabled: Bool? = nil
+    var hidden: Bool? = nil
+    var protected: Bool? = nil
+    var modal: Bool? = nil
+    var popup: Bool? = nil
+    var linked = false
+    /// Nil when the actions could not be read.
+    var actions: [String]? = []
+    var bounds: CGRect?
+    /// The process and both window references match the original window.
+    var owned = true
+
+    var isField: Bool { role.map(draftFieldRoles.contains) == true }
+
+    /// Required of the field and of every control inside it.
+    func eligible(at point: CGPoint) -> Bool {
+        guard owned, let role, let bounds, bounds.width > 0, bounds.height > 0,
+              [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy(\.isFinite), bounds.contains(point),
+              enabled != false, hidden != true, protected != true, modal != true else { return false }
+        return ([role, subrole ?? ""] + labels).allSatisfy {
+            ordinaryInsertionLabel($0) && !textMatches($0, "AXSecureTextField|" + credentialWords)
+        }
+    }
+
+    /// Text and layout only. A control with its own behavior is never passed
+    /// through, so a click meant for it cannot become a click in the editor.
+    var passive: Bool {
+        guard !linked, popup != true, let role, let actions,
+              actions.allSatisfy({ $0 == "AXShowMenu" || $0 == "AXScrollToVisible" }) else { return false }
+        let kind = subrole ?? ""
+        if role == "AXList" { return kind == "AXContentList" }
+        return ["AXStaticText", "AXGroup", "AXHeading"].contains(role) &&
+            (["", "AXUnknown", "AXEmptyGroup"].contains(kind) || kind.hasSuffix("StyleGroup"))
+    }
+}
+
+/// The first text field around the hit. Only parents are read, never siblings
+/// or children. The first control that is not plain content ends the search.
+private func enclosingDraftField<Node>(_ leaf: Node, at point: CGPoint, same: (Node, Node) -> Bool,
+                                       read: (Node) -> (content: DraftContent, parent: Node?)) -> Node? {
+    var node = leaf
+    var seen: [Node] = []
+    for _ in 0..<16 {
+        guard !seen.contains(where: { same($0, node) }) else { return nil }
+        let (content, parent) = read(node)
+        guard content.eligible(at: point) else { return nil }
+        if content.isField { return node }
+        guard content.passive, let parent else { return nil }
+        seen.append(node)
+        node = parent
+    }
+    return nil
+}
+
+private func enclosingDraftField(_ leaf: AXUIElement, in entry: WindowEntry, at point: CGPoint) -> AXUIElement? {
+    var ax = AXRead()
+    return enclosingDraftField(leaf, at: point, same: { CFEqual($0, $1) }, read: { node in
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(node, &pid) == .success, pid == entry.pid, nativeWindowId(node) == entry.id
+        else { return (DraftContent(role: nil, bounds: nil, owned: false), nil) }
+        let v = ax.attributes(node, ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue",
+                                     "AXIdentifier", "AXRoleDescription", "AXEnabled", "AXHidden",
+                                     "AXProtectedContent", "AXModal", "AXHasPopup", "AXURL", "AXPosition",
+                                     "AXSize", "AXWindow", "AXParent"])
+        var raw: CFArray?
+        let status = AXUIElementCopyActionNames(node, &raw)
+        var actions: [String]?
+        if status == .success { actions = raw as? [String] } else if status == .noValue { actions = [] }
+        var bounds: CGRect?
+        if let origin = axPoint(v[13]), let size = axSize(v[14]) { bounds = CGRect(origin: origin, size: size) }
+        var parent: AXUIElement?
+        if let value = v[16], CFGetTypeID(value) == AXUIElementGetTypeID() { parent = (value as! AXUIElement) }
+        let content = DraftContent(
+            role: cfString(v[0]), subrole: cfString(v[1]), labels: v[2...6].compactMap { cfString($0) },
+            enabled: cfBool(v[7]), hidden: cfBool(v[8]), protected: cfBool(v[9]), modal: cfBool(v[10]),
+            popup: cfBool(v[11]), linked: v[12] != nil, actions: actions, bounds: bounds,
+            owned: nativeWindowId(v[15]) == entry.id)
+        return (content, parent)
+    })
+}
+
+/// A field found through its content must not itself sit in another field or in
+/// a control that a click would activate.
+private func draftEnclosureAllowed(role: String?, subrole: String?) -> Bool {
+    guard let role, subrole != "AXApplicationAlertDialog" else { return false }
+    return !draftFieldRoles.contains(role) &&
+        !["AXLink", "AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
+          "AXMenu", "AXMenuItem", "AXMenuBar", "AXMenuBarItem"].contains(role)
+}
+
 private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint, clearing: Bool = false,
-                               requireFocus: Bool = true) throws -> DraftSurface {
+                               requireFocus: Bool = true, drawn: Bool = false) throws -> DraftSurface {
+    var command = false
+    if drawn {
+        guard let bundle = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier }),
+              !riskyInsertionLabel(entry.owner), !riskyInsertionLabel(bundle) else { throw boundaryRefusal }
+        command = terminalLabel(entry.owner) || terminalLabel(bundle)
+    }
     let desktop = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(desktop, 0.2)
     var hit: AXUIElement?
@@ -2915,26 +3224,45 @@ private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint, clearing
     let launch = procInfo.start(entry.pid)
     guard launch > 0, (!requireFocus || isVerifiedKeyboardWindow(entry.id, entry.pid)),
           AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit) == .success,
-          let node = hit, AXUIElementGetPid(node, &pid) == .success, pid == entry.pid,
+          let leaf = hit,
+          // A rich editor can report a paragraph inside the field as the hit. Only
+          // a reviewed insertion may use the field around it.
+          let node = drawn && !clearing && cfString(attr(leaf, "AXRole")).map(draftFieldRoles.contains) != true
+              ? enclosingDraftField(leaf, in: entry, at: point) : leaf,
+          AXUIElementGetPid(node, &pid) == .success, pid == entry.pid,
           nativeWindowId(node) == entry.id, let window = attr(node, "AXWindow"), nativeWindowId(window) == entry.id,
           !requireFocus || (attr(appElement(pid), "AXFocusedUIElement").map({ CFEqual($0, node) }) == true &&
-                            cfBool(attr(node, "AXFocused")) == true), isSettable(node, "AXValue"),
-          let role = cfString(attr(node, "AXRole")), ["AXTextArea", "AXTextField", "AXSearchField"].contains(role)
+                            (drawn || cfBool(attr(node, "AXFocused")) == true)),
+          drawn || isSettable(node, "AXValue"),
+          let role = cfString(attr(node, "AXRole")), draftFieldRoles.contains(role)
     else { throw boundaryRefusal }
+    let enclosed = !CFEqual(leaf, node)
 
     // Check the field and its enclosing controls before asking for AXValue.
     var current = node
     var ax = AXRead()
     for _ in 0..<64 {
-        let attrs = ax.attributes(current, ["AXRole", "AXSubrole", "AXTitle", "AXDescription",
+        var attrs = ax.attributes(current, ["AXRole", "AXSubrole", "AXTitle", "AXDescription",
                                             "AXPlaceholderValue", "AXEnabled", "AXHidden", "AXProtectedContent", "AXParent",
                                             "AXIdentifier", "AXRoleDescription", "AXModal"])
+        // A terminal's title names the running task. Elsewhere it can name a sign-in form.
+        if command && CFEqual(current, window) { attrs[2] = nil }
         guard cfString(attrs[0]) != nil, cfBool(attrs[5]) != false, cfBool(attrs[6]) != true,
               cfBool(attrs[7]) != true, attrs.prefix(5).compactMap(cfString).allSatisfy({
                   $0.range(of: "AXSecureTextField|password|passcode|passwort|parola|şifre|sifre",
                            options: [.regularExpression, .caseInsensitive]) == nil
               }) else { throw boundaryRefusal }
-        if !requireFocus {
+        if drawn {
+            let labels = [0, 1, 2, 3, 4, 9, 10].compactMap { cfString(attrs[$0]) }
+            guard cfBool(attrs[11]) != true, !labels.contains(where: riskyInsertionLabel) else { throw boundaryRefusal }
+            command = command || labels.contains(where: terminalLabel)
+            if enclosed {
+                // No command surface here, so every label also passes the ordinary checks.
+                guard !command, CFEqual(current, node) ||
+                        draftEnclosureAllowed(role: cfString(attrs[0]), subrole: cfString(attrs[1]))
+                else { throw boundaryRefusal }
+            }
+        } else if !requireFocus {
             // A click must not select a credential, modal, terminal or command surface.
             guard cfBool(attrs[11]) != true, [0, 1, 2, 3, 4, 9, 10].compactMap({ cfString(attrs[$0]) })
                 .allSatisfy(ordinaryInsertionLabel) else { throw boundaryRefusal }
@@ -2945,7 +3273,8 @@ private func draftFieldSurface(_ entry: WindowEntry, at point: CGPoint, clearing
             else { throw clearDraftRefusal }
         }
         if CFEqual(current, window) {
-            return DraftSurface(entry: entry, launched: launch, element: node, point: point, scale: mainScale())
+            return DraftSurface(entry: entry, launched: launch, element: node, point: point, scale: mainScale(),
+                                drawn: drawn, command: command, enclosed: enclosed)
         }
         guard let parent = attrs[8], CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
         current = parent as! AXUIElement
@@ -2999,21 +3328,30 @@ private extension DraftField {
 }
 
 private func draftBoundaryReply(_ req: Json) throws -> Json {
-    let (app, x, y) = try draftPointRequest(req)
+    // Ordinary callers type without a separate grant, so they must never get a
+    // boundary for a drawn editor. Only the reviewed path asks for one.
+    var input = req
+    let review = input.removeValue(forKey: "review")
+    guard review == nil || review as? Bool == true else { throw draftBadRequest }
+    let (app, x, y) = try draftPointRequest(input)
     try requireAccessibility()
     let revision = physicalInputRevision(), scale = mainScale()
     let point = CGPoint(x: x / scale, y: y / scale)
     let entry = try draftWindow(app, at: point)
-    let terminal = onMain { NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier == "com.apple.Terminal" }
-    guard let surface = try? terminal ? draftSurface(point) : draftFieldSurface(entry, at: point),
+    let terminal = isAppleTerminal(entry.pid)
+    guard let surface = try? terminal ? draftSurface(point) : draftFieldSurface(entry, at: point, drawn: review != nil),
           surface.entry.id == entry.id, surface.entry.pid == entry.pid, surface.scale == scale
     else { throw boundaryRefusal }
-    let node = surface.element, field = try DraftField(surface), caret = field.caret
+    let node = surface.element, field = try DraftField(surface)
+    var caret = field.caret
     let boundary: DraftBoundary, digest: SHA256.Digest, start: Int
-    if terminal {
-        let context = try draftContext(surface)
-        guard context.caret == caret, let edge = context.boundary else { throw boundaryRefusal }
-        (boundary, digest, start) = (edge, context.digest, context.visibleStart)
+    var context: DraftContext?
+    if surface.drawn {
+        let drawn = try draftContext(surface)
+        guard let edge = drawn.boundary else { throw boundaryRefusal }
+        // The stamp names a place in the visible editor, not a buffer offset.
+        (boundary, digest, start, caret) = (edge, drawn.digest, drawn.line, drawn.column)
+        context = drawn
     } else {
         // Read the complete value, never a snapshot prefix or a visible line.
         guard let text = cfString(attr(node, "AXValue")), let edge = DraftBoundary(text, caret: caret)
@@ -3026,7 +3364,8 @@ private func draftBoundaryReply(_ req: Json) throws -> Json {
     }
     guard isVerifiedKeyboardWindow(entry.id, entry.pid),
           let focused = attr(appElement(entry.pid), "AXFocusedUIElement"), CFEqual(focused, node),
-          (try? draftCaret(node)) == caret, inputClearForPress(), onMain({ !IsSecureEventInputEnabled() }),
+          context == nil ? (try? draftCaret(node)) == caret : (try? draftContext(surface)) == context,
+          inputClearForPress(), onMain({ !IsSecureEventInputEnabled() }),
           physicalInputRevision() == revision else { throw boundaryRefusal }
     return try boundary.reply(surface: surface, role: field.role, identifier: field.identifier,
                               bounds: field.bounds, caret: caret, text: digest, visibleStart: start)
@@ -3036,9 +3375,16 @@ private func draftBoundaryReply(_ req: Json) throws -> Json {
 
 // The model chooses a point in the shared picture. Hit testing only vetoes an
 // unsafe or changed target. Never search for a different field or set AXFocus.
+private func terminalLabel(_ label: String) -> Bool {
+    textMatches(label, #"terminal|xterm|iterm|ghostty|wezterm|alacritty|termius|\b(?:kitty|warp|tabby|hyper|konsole|shell|console)\b"#)
+}
+
+private func riskyInsertionLabel(_ label: String) -> Bool {
+    textMatches(label, #"AXDialog|AXSystemDialog|AXSheet|\b(?:otp|pin)\b|one[- ]?time|verification code|doğrulama kodu|security code|authenticator"#)
+}
+
 private func ordinaryInsertionLabel(_ label: String) -> Bool {
-    label.range(of: #"terminal|xterm|iterm|ghostty|wezterm|alacritty|termius|AXDialog|AXSheet|\b(?:kitty|warp|tabby|hyper|konsole|shell|console|otp|pin)\b|one[- ]?time|verification code|doğrulama kodu|security code|authenticator"#,
-                options: [.regularExpression, .caseInsensitive]) == nil
+    !terminalLabel(label) && !riskyInsertionLabel(label)
 }
 
 private let focusChanged = HelperError(code: "target_changed",
@@ -3075,11 +3421,21 @@ private func draftFocusSurface(_ entry: WindowEntry, _ point: CGPoint, terminal:
     if terminal {
         surface = try draftSurface(point, requireFocus: false)
     } else {
-        guard ordinaryInsertionLabel(entry.owner),
-              let bundle = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier }),
-              bundle != "com.apple.Terminal", ordinaryInsertionLabel(bundle) else { throw boundaryRefusal }
+        guard let bundle = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier }),
+              bundle != "com.apple.Terminal" else { throw boundaryRefusal }
         if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
-        surface = try draftFieldSurface(entry, at: point, requireFocus: false)
+        if ordinaryInsertionLabel(entry.owner), ordinaryInsertionLabel(bundle),
+           let field = try? draftFieldSurface(entry, at: point, requireFocus: false) {
+            surface = field
+        } else {
+            // Same credential, modal and identity checks, but it always needs a review.
+            surface = try draftFieldSurface(entry, at: point, requireFocus: false, drawn: true)
+            // A later ordinary read accepts any settable field. One that failed
+            // the checks above must not reach it, even if a review flag is lost.
+            // An enclosing field passed those same checks. Only its hit differed,
+            // and an ordinary read still refuses that hit.
+            guard surface.enclosed || !isSettable(surface.element, "AXValue") else { throw boundaryRefusal }
+        }
     }
     guard entry.id == surface.entry.id, entry.pid == surface.entry.pid,
           let pos = axPoint(attr(surface.element, "AXPosition")), let size = axSize(attr(surface.element, "AXSize")),
@@ -3094,31 +3450,20 @@ private func ownsDraftFocus(_ surface: DraftSurface) -> Bool {
     return CFEqual(focused, surface.element)
 }
 
-// Some terminal renderers temporarily place the AX caret on a status line
-// while repainting. A proposed point must still be on a visible message row.
-private func terminalMessageAtPoint(_ surface: DraftSurface) -> Bool {
-    let node = surface.element
-    var point = surface.point
-    guard let key = AXValueCreate(.cgPoint, &point),
-          let range = draftRange(valueFor(node, "AXRangeForPosition", key)),
-          var visible = draftRange(attr(node, "AXVisibleCharacterRange")), visible.length > 0,
-          NSLocationInRange(range.location, NSRange(location: visible.location, length: visible.length)),
-          let query = AXValueCreate(.cfRange, &visible),
-          let text = cfString(valueFor(node, "AXStringForRange", query)) as NSString?,
-          text.length == visible.length else { return false }
-    let line = text.lineRange(for: NSRange(location: range.location - visible.location, length: 0))
-    guard let width = promptWidth(text.substring(with: line)),
-          draftRow(text as String, caret: line.location + width) == line else { return false }
-    var column = CFRange(location: visible.location + line.location + width - 1, length: 1)
-    var rect = CGRect.zero
-    guard let col = AXValueCreate(.cfRange, &column), let bounds = valueFor(node, "AXBoundsForRange", col),
-          CFGetTypeID(bounds) == AXValueGetTypeID(), AXValueGetValue(bounds as! AXValue, .cgRect, &rect)
-    else { return false }
-    return point.y >= rect.minY && point.y < rect.maxY
+// The caret can rest on a status line, or in another pane, until the editor is
+// clicked. A click is allowed only where a caret would pass the same checks.
+// It does not authorize typing: the real caret must arrive there afterwards.
+private func draftRowAtPoint(_ surface: DraftSurface) -> Bool {
+    guard let (text, start) = try? visibleDraft(surface),
+          let pane = draftPaneAtPoint(surface, text, start: start),
+          let box = draftRowBox(surface, pane, start: start), box.contains(surface.point) else { return false }
+    return draftRow(text as String, caret: NSMaxRange(pane.range)) != nil
 }
 
-private func requiresDraftPress(_ surface: DraftSurface, terminal: Bool) throws -> Bool {
-    if terminal {
+private func requiresDraftPress(_ surface: DraftSurface) throws -> Bool {
+    let focused = ownsDraftFocus(surface)
+    if surface.drawn && !surface.command && focused { _ = try draftContext(surface) }
+    if surface.command {
         // The AX control spans the whole terminal. Checking its role alone
         // would allow clicks on a choice, shell command or earlier output.
         _ = try draftCaret(surface.element)
@@ -3126,11 +3471,11 @@ private func requiresDraftPress(_ surface: DraftSurface, terminal: Bool) throws 
             _ = try draftContext(surface)
         } catch let error as HelperError {
             guard (error.code == promptRefusal.code || error.code == rowRefusal.code),
-                  terminalMessageAtPoint(surface) else { throw error }
+                  draftRowAtPoint(surface) else { throw error }
             return true
         }
     }
-    return !ownsDraftFocus(surface)
+    return !focused
 }
 
 private func prepareDraftFocus(_ req: Json) throws -> Json {
@@ -3151,9 +3496,9 @@ private func prepareDraftFocus(_ req: Json) throws -> Json {
     let point = CGPoint(x: x / scale, y: y / scale)
     guard let front = frontmostPid(), let id = focusedWindowId(pid: front) else { throw focusChanged }
     let entry = try draftWindow(app, at: point)
-    let terminal = onMain { NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier == "com.apple.Terminal" }
+    let terminal = isAppleTerminal(entry.pid)
     let surface = try draftFocusSurface(entry, point, terminal: terminal)
-    let press = try requiresDraftPress(surface, terminal: terminal)
+    let press = try requiresDraftPress(surface)
     let grant = DraftFocus(surface: surface, front: front, window: id, revision: revision,
                            escapes: escapes, deadline: deadline, expires: expiry.doubleValue,
                            press: press, terminal: terminal)
@@ -3190,7 +3535,7 @@ private func commitDraftFocus(_ req: Json) throws -> Json {
     }
     try recheck()
     guard isVerifiedKeyboardWindow(grant.window, grant.front),
-          try requiresDraftPress(surface, terminal: grant.terminal) == grant.press else { throw focusChanged }
+          try requiresDraftPress(surface) == grant.press else { throw focusChanged }
     if grant.press {
         // A process-directed event does not necessarily activate a window.
         // Bring up only the window already under the pointer, then hit-test
@@ -3208,7 +3553,7 @@ private func commitDraftFocus(_ req: Json) throws -> Json {
         }
         let events = try windowEvents(point, in: entry)
         try recheck()
-        if grant.terminal { _ = try requiresDraftPress(surface, terminal: true) }
+        if surface.command { _ = try requiresDraftPress(surface) }
         guard isVerifiedKeyboardWindow(entry.id, entry.pid), grant.valid() else { throw focusChanged }
         snapshots.invalidate(entry.id)
         for event in events { event.postToPid(entry.pid) }
@@ -3216,9 +3561,9 @@ private func commitDraftFocus(_ req: Json) throws -> Json {
         let until = ProcessInfo.processInfo.systemUptime + 0.45
         repeat {
             guard grant.valid(), isVerifiedKeyboardWindow(entry.id, entry.pid) else { throw focusChanged }
-            if ownsDraftFocus(surface) && (!grant.terminal || (try? draftContext(surface)) != nil) { break }
+            if ownsDraftFocus(surface) && (!surface.drawn || (try? draftContext(surface)) != nil) { break }
             guard ProcessInfo.processInfo.systemUptime < until else {
-                if grant.terminal && ownsDraftFocus(surface) { _ = try draftContext(surface) }
+                if surface.drawn && ownsDraftFocus(surface) { _ = try draftContext(surface) }
                 throw boundaryRefusal
             }
             Thread.sleep(forTimeInterval: 0.012)
@@ -3226,13 +3571,16 @@ private func commitDraftFocus(_ req: Json) throws -> Json {
     }
     try recheck()
     guard ownsDraftFocus(surface) else { throw focusChanged }
-    var result = try draftBoundaryReply(["version": 1, "app": entry.owner,
-        "x": point.x * surface.scale, "y": point.y * surface.scale])
+    var query: Json = ["version": 1, "app": entry.owner,
+                       "x": point.x * surface.scale, "y": point.y * surface.scale]
+    if surface.drawn && !grant.terminal { query["review"] = true }
+    var result = try draftBoundaryReply(query)
     try recheck()
     guard ownsDraftFocus(surface) else { throw focusChanged }
     result["hwnd"] = entry.id
     result["pid"] = Int(entry.pid)
     result["pressed"] = grant.press
+    if surface.drawn { result["review"] = true }
     return result
 }
 
@@ -3677,12 +4025,8 @@ func testDraftBoundary() {
             let text = "🍊\r\n" + prefix + "Selam"
             let context = DraftContext(text + "\r\n", start: 25, insertion: 25 + text.utf16.count)
             precondition(context?.boundary?.atEnd == true && context?.boundary?.category == "word")
-            precondition(promptWidth(prefix) == prefix.utf16.count)
             precondition(draftRow(prefix + "1. Proceed", caret: prefix.utf16.count) == nil)
         }
-    }
-    for line in ["\t❯ ", " \n› ", "\u{2009}› ", "›", "❯\u{200b}", "> "] {
-        precondition(promptWidth(line) == nil)
     }
     for label in ["Integrated terminal", "AXSheet", "One-time code", "OTP", "Doğrulama kodu", "Verification code"] {
         precondition(!ordinaryInsertionLabel(label))
@@ -3726,7 +4070,8 @@ func testDraftBoundary() {
     let row = DraftContext(visible, start: 100, insertion: caret)
     precondition(row?.boundary?.atEnd == true && row?.boundary?.category == "word")
     precondition(DraftContext(visible, start: 100, insertion: caret - 1)?.boundary?.atEnd == false)
-    precondition(DraftContext(prompt + "  \n", start: 100, insertion: caret)?.boundary?.atEnd == false)
+    // Padding drawn to the edge is not text after the caret.
+    precondition(DraftContext(prompt + "  \n", start: 100, insertion: caret)?.boundary?.atEnd == true)
     precondition(DraftContext("❯ \n", start: 100, insertion: 102)?.boundary?.category == "empty")
 
     // Produce deterministic summaries without requesting permissions or reading any windows.
@@ -3762,6 +4107,182 @@ func testDraftBoundary() {
     }
 }
 
+func testDrawnEditors() {
+    // A sidebar, a divider and a composer with a placeholder after the caret.
+    func pad(_ text: String, _ width: Int) -> String { text.padding(toLength: width, withPad: " ", startingAt: 0) }
+    func split(_ rows: [(String, String)]) -> String {
+        rows.map { pad($0.0, 30) + "┃" + pad($0.1, 90) }.joined(separator: "\n")
+    }
+    func offset(_ row: Int, _ column: Int) -> Int { row * 122 + 31 + column }
+    let idle = split([("Files", "Output"), ("", ""), ("1. notes", " ∷ Ask anything"), ("", "")])
+    let empty = DraftContext(idle, start: 7, insertion: 7 + offset(2, 3))!
+    precondition(empty.boundary?.category == "empty" && empty.boundary?.atEnd == false)
+    // Other output, and a shifted buffer, keep the same target. Its own row does not.
+    let busy = split([("Files", "Output 42%"), ("working", ""), ("2. other", " ∷ Ask anything"), ("", "")])
+    precondition(DraftContext(busy, start: 900, insertion: 900 + offset(2, 3)) == empty)
+    let edited = split([("Files", "Output"), ("", ""), ("1. notes", " ∷ Ask something"), ("", "")])
+    precondition(DraftContext(edited, start: 7, insertion: 7 + offset(2, 3)) != empty)
+    precondition(DraftContext(idle, start: 7, insertion: 7 + offset(2, 4)) != empty)
+    precondition(DraftContext("\n" + idle, start: 7, insertion: 8 + offset(2, 3)) != empty)
+
+    // No marker is needed, including on a wrapped second row.
+    let wrapped = split([("Files", ""), ("", " ∷ first words"), ("", "   second line"), ("", "")])
+    let next = DraftContext(wrapped, start: 0, insertion: offset(2, 14))
+    precondition(next?.boundary?.category == "word" && next?.boundary?.atEnd == true)
+    let grid = wrapped as NSString
+    let caretPane = DraftPane(grid, at: offset(2, 14))!
+    precondition(draftRowsJoined(grid, DraftPane(grid, at: offset(1, 5))!, caretPane))
+    precondition(!draftRowsJoined(grid, DraftPane(grid, at: offset(0, 5))!, caretPane))
+    precondition(!draftRowsJoined(grid, DraftPane(grid, at: offset(1, 5) - 33)!, caretPane))
+    precondition(DraftContext("Merhaba", start: 0, insertion: 7)?.boundary?.atEnd == true)
+
+    // A blank row is a target only inside a drawn field.
+    precondition(draftRow("output\n   \nstatus", caret: 8) == nil)
+    let box = "╭────╮\n│    │\n╰────╯"
+    precondition(draftRow(box, caret: 9) != nil && draftRow(box, caret: 2) == nil)
+
+    for line in ["me@host dir % ", "me@host:~$ ", "[me@host ~]# ", "sh-5.2$ ls", "~/code ❯ ", "PS C:\\> ", "db=> ",
+                 "PS C:\\Program Files> ", "(env) C:\\My Files> dir",
+                 ">>> ", "[sudo] password for me: ", "Parola: ", "Passphrase: ****", "(END)", ":", "-- INSERT --"] {
+        precondition(draftRow(line, caret: line.utf16.count) == nil, "unsafe row \(line)")
+    }
+    precondition(draftRow("Enter your password\n∷ ", caret: 22) == nil)
+    precondition(draftRow("∷ Yes\n  No", caret: 5) == nil)
+    precondition(draftRow("  Allow once\n∷ Deny", caret: 19) == nil)
+    precondition(draftRow("Password: ", caret: 10, command: false) == nil)
+    precondition(draftRow("1. A list item", caret: 14, command: false) != nil)
+
+    let sent = split([("Files", ""), ("", " ∷ Hello there"), ("", "")])
+    precondition(draftDelivered(sent as NSString, caret: offset(1, 14), literal: "Hello there"))
+    precondition(!draftDelivered(sent as NSString, caret: offset(1, 13), literal: "Hello there"))
+    precondition(!draftDelivered(sent as NSString, caret: offset(1, 14), literal: "Hello  there"))
+    // A wrap can drop the space at the break. Only the caret's row is evidence.
+    precondition(!draftDelivered(wrapped as NSString, caret: offset(2, 14), literal: "words second line"))
+    let broken = split([("Files", ""), ("", " ∷ Hello there"), ("", "   friend"), ("", "")])
+    precondition(!draftDelivered(broken as NSString, caret: offset(2, 9), literal: "Hello there friend"))
+
+    // A draft typed over a placeholder, beside a sidebar and changing output.
+    func editor(_ output: String, _ side: String, _ input: String) -> String {
+        [("Files", output), ("", ""), (side, input), ("", "")]
+            .map { pad($0.0, 36) + "│" + pad($0.1, 60) }.joined(separator: "\n")
+    }
+    let inputStart = 2 * 98 + 37
+    let waiting = editor("building 10%", "notes", " » Type a message")
+    let target = DraftContext(waiting, start: 40, insertion: 40 + inputStart + 3)!
+    precondition(target.boundary?.category == "empty")
+    let moved = editor("building 80%", "other", " » Type a message")
+    precondition(DraftContext(moved, start: 500, insertion: 500 + inputStart + 3) == target)
+    let literal = "Merhaba, dünya ışığı"
+    let typed = editor("done", "other", " » " + literal) as NSString
+    let end = inputStart + 3 + literal.utf16.count
+    precondition(draftDelivered(typed, caret: end, literal: literal))
+    precondition(!draftDelivered(typed, caret: end, literal: literal.decomposedStringWithCanonicalMapping))
+    precondition(!draftDelivered(typed, caret: end, literal: literal + " "))
+    precondition(!draftDelivered(waiting as NSString, caret: inputStart + 3, literal: literal))
+
+    let bounds = CGRect(x: 0, y: 0, width: 400, height: 200)
+    func surface(_ title: String, command: Bool) -> DraftSurface {
+        DraftSurface(entry: WindowEntry(id: 1, pid: 5, owner: "Any", title: title, bounds: bounds, layer: 0, z: 0),
+                     launched: 1, element: AXUIElementCreateApplication(5), point: .zero, scale: 2,
+                     drawn: true, command: command)
+    }
+    precondition(surface("a", command: true).matches(surface("b", command: true)))
+    precondition(!surface("a", command: false).matches(surface("b", command: false)))
+    precondition(!surface("a", command: true).matches(surface("a", command: false)))
+    for invalid in [["review": false], ["review": "yes"]] as [Json] {
+        let request: Json = ["version": 1, "x": 1, "y": 1, "app": "Any"]
+        do {
+            _ = try dispatchNow("draft_boundary", request.merging(invalid) { _, value in value })
+            preconditionFailure("invalid review flag")
+        } catch let error as HelperError {
+            precondition(error.code == "bad_request")
+        } catch { preconditionFailure("unexpected error") }
+    }
+}
+
+func testEnclosingDraftField() {
+    // Plain values stand in for controls. Each node's parent is the next index.
+    let point = CGPoint(x: 30, y: 40)
+    let area = CGRect(x: 0, y: 0, width: 400, height: 200)
+    let text = DraftContent(role: "AXStaticText", bounds: CGRect(x: 20, y: 30, width: 80, height: 20))
+    let group = DraftContent(role: "AXGroup", bounds: area)
+    let field = DraftContent(role: "AXTextArea", bounds: area)
+    var reads: [Int] = []
+    func find(_ chain: [DraftContent], loop: Bool = false) -> Int? {
+        reads = []
+        return enclosingDraftField(0, at: point, same: { $0 == $1 }, read: { index in
+            reads.append(index)
+            let next: Int? = index + 1 < chain.count ? index + 1 : (loop ? 0 : nil)
+            return (chain[index], next)
+        })
+    }
+    func changed(_ base: DraftContent, _ edit: (inout DraftContent) -> Void) -> DraftContent {
+        var copy = base
+        edit(&copy)
+        return copy
+    }
+
+    precondition(find([field]) == 0)
+    precondition(find([text, field]) == 1)
+    precondition(find([text, group, field]) == 2)
+    // The first field ends the search. Nothing outside it is read here.
+    precondition(find([text, field, group, field]) == 1 && reads == [0, 1])
+    for role in ["AXTextField", "AXSearchField"] {
+        precondition(find([text, changed(field) { $0.role = role }]) == 1)
+    }
+    precondition(find([text, changed(group) { $0.role = "AXList"; $0.subrole = "AXContentList" }, field]) == 2)
+    precondition(find([changed(text) { $0.role = "AXHeading" }, field]) == 1)
+    precondition(find([text, changed(group) { $0.subrole = "AXStrongStyleGroup" }, field]) == 2)
+    precondition(find([changed(text) { $0.actions = ["AXShowMenu", "AXScrollToVisible"] }, field]) == 1)
+    // A field may offer its own actions, as it can when it is hit directly.
+    precondition(find([text, changed(field) { $0.actions = ["AXPress", "AXConfirm"] }]) == 1)
+
+    // No field, a loop and a chain past the limit are all refused.
+    precondition(find([text]) == nil && find([text, group]) == nil)
+    precondition(find([text, group], loop: true) == nil && reads == [0, 1])
+    precondition(find(Array(repeating: group, count: 15) + [field]) == 15)
+    precondition(find(Array(repeating: group, count: 16) + [field]) == nil && reads.count == 16)
+
+    // Refused at the hit, between it and the field, and on the field itself.
+    let vetoes: [(inout DraftContent) -> Void] = [
+        { $0.role = nil }, { $0.owned = false }, { $0.enabled = false }, { $0.hidden = true },
+        { $0.protected = true }, { $0.modal = true }, { $0.bounds = nil },
+        { $0.bounds = CGRect(x: 100, y: 100, width: 50, height: 20) },
+        { $0.bounds = CGRect(x: 30, y: 40, width: 0, height: 20) },
+        { $0.bounds = CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 200) },
+        { $0.subrole = "AXSecureTextField" }, { $0.subrole = "AXDialog" },
+        { $0.labels = ["Password"] }, { $0.labels = ["", "Şifre"] }, { $0.labels = ["API key"] },
+        { $0.labels = ["One-time code"] }, { $0.labels = ["Integrated Terminal"] },
+    ]
+    for (index, veto) in vetoes.enumerated() {
+        precondition(find([changed(text, veto), group, field]) == nil, "hit veto \(index)")
+        precondition(find([text, changed(group, veto), field]) == nil, "content veto \(index)")
+        precondition(find([text, group, changed(field, veto)]) == nil, "field veto \(index)")
+    }
+    // Interactive or unrecognized content is never passed through.
+    var active: [(inout DraftContent) -> Void] = [
+        { $0.linked = true }, { $0.popup = true }, { $0.actions = nil }, { $0.actions = ["AXPress"] },
+        { $0.actions = ["AXShowMenu", "AXPick"] }, { $0.subrole = "AXApplicationDialog" },
+        { $0.role = "AXList"; $0.subrole = nil },
+    ]
+    for role in ["AXLink", "AXButton", "AXCheckBox", "AXMenuItem", "AXImage", "AXCanvas", "AXCell",
+                 "AXWebArea", "AXScrollArea", "AXWindow", "AXUnknown"] {
+        active.append { $0.role = role }
+    }
+    for (index, veto) in active.enumerated() {
+        precondition(find([changed(text, veto), field]) == nil, "active hit \(index)")
+        precondition(find([text, changed(group, veto), field]) == nil, "active content \(index)")
+    }
+
+    precondition(draftEnclosureAllowed(role: "AXGroup", subrole: nil))
+    precondition(draftEnclosureAllowed(role: "AXWindow", subrole: "AXStandardWindow"))
+    precondition(!draftEnclosureAllowed(role: nil, subrole: nil))
+    precondition(!draftEnclosureAllowed(role: "AXGroup", subrole: "AXApplicationAlertDialog"))
+    for role in ["AXTextArea", "AXLink", "AXButton", "AXMenuItem"] {
+        precondition(!draftEnclosureAllowed(role: role, subrole: nil))
+    }
+}
+
 func testTerminalDraft() {
     precondition(validDraftText("  Selam, bugün nasılsın? "))
     precondition(validDraftText(String(repeating: "🍊", count: 120)))
@@ -3776,7 +4297,8 @@ func testTerminalDraft() {
     let insertion = start + visible.utf16.count - 1
     let context = DraftContext(visible, start: start, insertion: insertion)!
     precondition(context != DraftContext(visible, start: start, insertion: insertion - 1))
-    precondition(context != DraftContext("Change\n  › existing draft\n", start: start, insertion: insertion))
+    precondition(context == DraftContext("Change\n  › existing draft\n", start: start, insertion: insertion))
+    precondition(context != DraftContext("Output\n  › existing draff\n", start: start, insertion: insertion))
     precondition(draftRow("› ", caret: 2) != nil)
     precondition(draftRow("› \n\n", caret: 2) != nil)
     precondition(draftRow("› ", caret: 0) == nil)
@@ -3798,10 +4320,6 @@ func testTerminalDraft() {
         precondition(draftRow(prompt, caret: 3) == nil)
         for suffix in ["!exec", "/request", "1. Proceed", "Yes [Y/n]", "•••", "One\n  2. Other"] {
             precondition(draftRow(prompt + suffix, caret: 4) == nil)
-        }
-        for separator in ["", "\t", "\n", "\u{200b}", "\u{2009}"] {
-            let line = marker + separator + "Text"
-            precondition(draftRow(line, caret: line.utf16.count) == nil)
         }
     }
     let req: Json = ["version": 1, "x": -12.5, "y": 102.25, "text": "ok"]
@@ -3973,6 +4491,8 @@ func testAXSnapshotPlanning() {
 }
 testClearDraft()
 testDraftBoundary()
+testDrawnEditors()
+testEnclosingDraftField()
 testTerminalDraft()
 testActionReadWaits()
 testAXSnapshotPlanning()

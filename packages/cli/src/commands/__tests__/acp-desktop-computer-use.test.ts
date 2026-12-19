@@ -124,23 +124,55 @@ it.each([
 			expect(prompt).not.toContain('Focused input edits take precedence')
 			expect(prompt).toContain('Never click or type in that box based on its presence')
 			expect(prompt).toMatch(
-				/one clearly identified visible text field.*one draft or prose command.*lacks focus or is in another visible window/,
+				/one clearly identified visible text field or message composer.*one draft or prose command.*lacks focus or is in another visible window/,
 			)
+			expect(prompt).toContain('including editors the app draws itself')
+			expect(prompt).toContain(
+				'No accessibility field, prompt symbol, placeholder wording or layout is required',
+			)
+			expect(prompt).not.toMatch(/[│»❯]/u)
 			expect(prompt).toContain('Never issue a separate click, select or focus command to type')
+			expect(prompt).toContain('do not first navigate to or locate a visible editor by its label')
 			expect(prompt).toContain(
 				'visible caret row or a point inside the intended field in the current picture',
 			)
+			expect(prompt).toContain(
+				'In an empty editor, prefer a safe interior point well away from toolbars, edges and adjacent search bars, even one holding the caret, unless the search bar is requested',
+			)
+			expect(prompt).toContain('With several panes or editors, use the one the request identifies')
 			expect(prompt).toContain('ambiguous, covered or unreadable, ask for clarification')
 			expect(prompt).toMatch(
-				/verifies the field.*virtual pointer only if needed.*checks focus before inserting without sending/,
+				/host checks the target.*virtual pointer only if needed.*insert without sending, ask for review or refuse/,
 			)
+			expect(prompt).toContain(
+				'Never announce that text will be or was entered before the host reports it',
+			)
+			expect(prompt).toContain('never reissue an insertion unless the speaker asks again')
+			expect(prompt).toMatch(
+				/In every app, never draft into a shell prompt.*permission prompt, or password or credential field/,
+			)
+			expect(prompt).toContain('without Return or other control characters')
+			expect(prompt).toContain('Never include passwords, tokens or other secrets')
 			expect(prompt).toContain('For text entry requiring navigation to another view')
 			expect(prompt).not.toMatch(/require a focused editor|navigation or a focus change/)
 			expect(prompt).not.toContain('For one visible target prefer select')
 			expect(prompt).toContain('For relative or qualified clicks, edits across views')
 			expect(prompt).toContain('Clear the entire focused unsent message only on explicit request')
-			expect(prompt).toContain('For Apple Terminal use app "Terminal" and a separate host preview')
-			expect(prompt).toContain('Never use a task to bypass a Terminal preview')
+			expect(prompt).toContain(
+				'real name of the application that owns the window, not of a website, tool or interface running inside it',
+			)
+			expect(prompt).toContain('The host decides whether a preview or confirmation is required')
+			expect(prompt).toMatch(
+				/visible message composer in a console interface is still valid for a plain unsent draft.*other panes show code or logs/,
+			)
+			expect(prompt).toContain(
+				'Never propose a shell command, menu choice, control key, credential or permission response as a draft',
+			)
+			expect(prompt).toContain('Never use for a terminal, document, partial edit')
+			expect(prompt).not.toMatch(/Apple Terminal|app "Terminal"|Terminal preview/)
+			expect(prompt).toContain(
+				'Never use a task or another command to bypass a host check, refusal or preview',
+			)
 			expect(prompt).toContain('Never request or fill passwords or verification codes')
 			expect(prompt).toContain('{"kind":"clearDraft","app":"Exact app name","at":"412,685"}')
 			expect(prompt).toContain('Never simulate deletion with keys')
@@ -153,6 +185,7 @@ it.each([
 			expect(prompt).toContain('For one visible target prefer select')
 			expect(prompt).toContain('For text entry, use Type "<literal>"')
 			expect(prompt).not.toContain('one draft or prose command')
+			expect(prompt).not.toContain('In an empty editor')
 		}
 		expect(prompt.includes('cannot type, paste')).toBe(!allowed)
 		const typed = await runtime.computerScreenVoice?.(id, offer, 'What is visible?')

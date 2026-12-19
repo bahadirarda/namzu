@@ -33,6 +33,8 @@ interface TerminalDraftRequest {
 	readonly y: number
 	readonly text: string
 	readonly stamp?: string
+	/** Another app whose focused drawn editor was already checked. Default: Terminal. */
+	readonly app?: string
 	/** Exact text may use a verified mid-line caret. Prose must still append. */
 	readonly literal?: true
 	/** Supplied only by the trusted live panel while window activation is authorized. */
@@ -61,6 +63,14 @@ function draftBoundaryReceipt({ stamp, atEnd, boundary }: Record<string, unknown
 	)
 		throw new A11yError('bad_reply', 'The helper could not verify the insertion point.')
 	return { stamp, atEnd, boundary } as const
+}
+
+function validAppName(app: unknown): app is string {
+	return (
+		typeof app === 'string' &&
+		app.trim() === app &&
+		/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app)
+	)
 }
 
 function validApplicationPath(path: string): boolean {
@@ -615,21 +625,16 @@ export class MacA11yHost extends WindowsA11yHost {
 	/** No text leaves the helper. The stamp binds the observation to the same
 	 * process, control, value and insertion point for the later action. */
 	async draftBoundary(
-		{ x, y, app }: { x: number; y: number; app: string },
+		{ x, y, app, review }: { x: number; y: number; app: string; review?: true },
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
 	) {
-		if (
-			!screenCoordinate(x) ||
-			!screenCoordinate(y) ||
-			typeof app !== 'string' ||
-			app.trim() !== app ||
-			!/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app)
-		)
+		if (!screenCoordinate(x) || !screenCoordinate(y) || !validAppName(app))
 			throw new A11yError('bad_request', 'Invalid dictation target.')
+		// Without the flag the helper refuses an editor that needs a review.
 		const receipt = await this.request(
 			'draft_boundary',
-			{ version: 1, x, y, app },
+			{ version: 1, x, y, app, ...(review ? { review } : {}) },
 			1800,
 			signal,
 			beforeSend,
@@ -737,9 +742,20 @@ export class MacA11yHost extends WindowsA11yHost {
 				allowed,
 			)
 			check()
-			if (receipt.hwnd !== hwnd || receipt.pid !== pid || receipt.pressed !== press)
+			if (
+				receipt.hwnd !== hwnd ||
+				receipt.pid !== pid ||
+				receipt.pressed !== press ||
+				(receipt.review !== undefined && receipt.review !== true)
+			)
 				throw new A11yError('bad_reply', 'The helper could not confirm the draft target.')
-			return { ...draftBoundaryReceipt(receipt), pressed: press, ...point }
+			return {
+				...draftBoundaryReceipt(receipt),
+				pressed: press,
+				// The app draws this editor itself. Its text needs a person's approval.
+				...(receipt.review === true ? { review: true as const } : {}),
+				...point,
+			}
 		} finally {
 			await host.close()
 		}
@@ -889,9 +905,10 @@ export class MacA11yHost extends WindowsA11yHost {
 		}
 	}
 
-	/** Prepare one Terminal insertion on a dedicated, verified helper connection. */
+	/** Prepare one reviewed insertion on a dedicated, verified helper connection.
+	 * Terminal is the default. Another app needs the stamp of its focus check. */
 	static async prepareTerminalDraft(
-		{ x, y, text, stamp, literal, focusIfNeeded }: TerminalDraftRequest,
+		{ x, y, text, stamp, literal, focusIfNeeded, app = 'Terminal' }: TerminalDraftRequest,
 		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 	): Promise<{
 		x: number
@@ -903,12 +920,14 @@ export class MacA11yHost extends WindowsA11yHost {
 			!screenCoordinate(x) ||
 			!screenCoordinate(y) ||
 			!validDraftText(text) ||
+			!validAppName(app) ||
+			(app !== 'Terminal' && stamp === undefined) ||
 			(literal !== undefined &&
 				(literal !== true || typeof stamp !== 'string' || !/^[0-9a-f]{64}$/u.test(stamp)))
 		)
 			throw new A11yError('bad_request', 'Invalid Terminal draft or target point.')
 		const grant = await MacA11yHost.prepareFieldEdit(
-			{ x, y, text, stamp, literal, app: 'Terminal', focusIfNeeded },
+			{ x, y, text, stamp, literal, app, focusIfNeeded },
 			{ env, signal },
 		)
 		return { x: grant.x, y: grant.y, insert: grant.commit, close: grant.close }
@@ -959,6 +978,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal },
 	) {
 		const clearing = text === undefined
+		const terminal = expected === 'Terminal'
 		const { host, accessibility, screenCapture } = await openVerifiedMacHelper({ env, signal })
 		let used = false
 		const close = async () => {
@@ -995,13 +1015,18 @@ export class MacA11yHost extends WindowsA11yHost {
 			requireConnection()
 			const preview = await host.request(
 				clearing ? 'prepare_clear_draft' : 'prepare_terminal_draft',
-				clearing ? { version: 1, x, y, app: expected } : { version: 1, x, y, text },
+				clearing
+					? { version: 1, x, y, app: expected }
+					: { version: 1, x, y, text, ...(terminal ? {} : { app: expected }) },
 				5_000,
 				signal,
 				focus ? () => focus() === true : undefined,
 			)
 			if (stamp !== undefined) {
-				const current = await host.draftBoundary({ x, y, app: 'Terminal' }, signal)
+				const current = await host.draftBoundary(
+					{ x, y, app: expected, ...(terminal ? {} : { review: true as const }) },
+					signal,
+				)
 				if (current.stamp !== stamp || (literal !== true && !current.atEnd))
 					throw new A11yError('target_changed', 'The message input changed before review.')
 			}
@@ -1013,7 +1038,7 @@ export class MacA11yHost extends WindowsA11yHost {
 				(window && (hwnd !== cgWindowId(window.windowId) || pid !== window.processId)) ||
 				typeof app !== 'string' ||
 				app.normalize('NFC').toLowerCase() !== expected.normalize('NFC').toLowerCase() ||
-				(!clearing && app !== 'Terminal') ||
+				(!clearing && terminal && app !== 'Terminal') ||
 				typeof characters !== 'number' ||
 				!Number.isSafeInteger(characters) ||
 				(clearing && (characters < 1 || characters > 2000)) ||

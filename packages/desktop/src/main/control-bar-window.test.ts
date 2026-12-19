@@ -1897,6 +1897,51 @@ describe('screen and microphone on a private panel', () => {
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
+	it.each(['allow', 'deny', 'revoked'])(
+		'reviews a drawn editor in any app after one virtual click (%s)',
+		async (mode) => {
+			const {
+				start,
+				wire,
+				send,
+				focus,
+				call,
+				disableFullAccess,
+				prepareDraft,
+				draftPermit,
+				pointer,
+			} = focusSetup()
+			focus.mockImplementationOnce(async ({ preview }) => {
+				expect(await preview(editPoint)).toBe(true)
+				return { ...focused, atEnd: false, pressed: true, review: true }
+			})
+			await start()
+			wire(batch(editor), 1, picture)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(prepareDraft).toHaveBeenCalledExactlyOnceWith(
+				{
+					x: -420,
+					y: 460,
+					text: editor.text,
+					stamp: focused.stamp,
+					literal: true,
+					app: editor.app,
+				},
+				expect.any(AbortSignal),
+			)
+			expect(pointer.show).toHaveBeenCalledExactlyOnceWith({ kind: 'click', ...editPoint }, true)
+			expect(draftPermit.insert).not.toHaveBeenCalled()
+			const { value } = (await call('state')) as {
+				value: { approval: { id: string; detail: string } }
+			}
+			expect(value.approval.detail).toBe(JSON.stringify(editor.text))
+			if (mode === 'revoked') disableFullAccess()
+			await call('answer', value.approval.id, mode === 'deny' ? 'deny' : 'allow')
+			await vi.advanceTimersByTimeAsync(0)
+			expect(draftPermit.insert).toHaveBeenCalledTimes(mode === 'allow' ? 1 : 0)
+			expect(send).not.toHaveBeenCalled()
+		},
+	)
 	it('keeps the next fresh draft separate from a rejected prompt and a stray ready update', async () => {
 		const { start, wire, send, call, bar, prepareDraft, draftPermit, voiceHealth } = setup(
 			true,

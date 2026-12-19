@@ -218,6 +218,99 @@ describe('Dictation in focused editors', () => {
 		if (reason === 'interrupted') expect(voice.view?.result).toBe('OK')
 		voice.close()
 	})
+	it.each([
+		['draft', { boundary: 'word', atEnd: false }, '  Selam İstanbul!  ', true],
+		['prose', { boundary: 'word', atEnd: true }, ' Selam', undefined],
+		['prose', { boundary: 'empty', atEnd: false }, 'Selam', true],
+		['draft', { boundary: 'space', atEnd: false }, '  Selam İstanbul!  ', true],
+	] as const)(
+		'reviews a %s once in a drawn editor with %j, even with direct access',
+		async (kind, edge, text, literal) => {
+			const { host, push, grant, voice } = setup()
+			const focusDraft = vi.fn(async () => ({ ...end, ...edge, pressed: true, review: true }))
+			Object.assign(host, { focusDraft })
+			push(1, { ...draft, kind, app: 'Canvas', text: kind === 'draft' ? draft.text : 'Selam' })
+			await vi.advanceTimersByTimeAsync(1)
+			expect(host.prepareDraft).toHaveBeenCalledExactlyOnceWith(
+				text,
+				expect.objectContaining({ x: 410, y: 716 }),
+				expect.any(AbortSignal),
+				end.stamp,
+				literal,
+				'Canvas',
+			)
+			const card = voice.view!.approval!
+			expect(card.title).toBe(
+				edge.atEnd
+					? 'Insert into Canvas without sending?'
+					: 'Insert at the caret in Canvas, before existing content or placeholder, without sending?',
+			)
+			expect(card.detail).toBe(JSON.stringify(text))
+			expect(grant.insert).not.toHaveBeenCalled()
+			voice.takeProposal(card.id, true)
+			voice.takeProposal(card.id, true)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(focusDraft).toHaveBeenCalledOnce()
+			expect(grant.insert).toHaveBeenCalledOnce()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(voice.view?.result).toMatch(/Nothing was sent/)
+			voice.close()
+		},
+	)
+	it('refuses dictation after a space when text follows the caret', async () => {
+		const { host, push, grant, voice } = setup()
+		const focusDraft = vi.fn(async () => ({
+			...end,
+			boundary: 'space' as const,
+			atEnd: false,
+			pressed: false,
+			review: true,
+		}))
+		Object.assign(host, { focusDraft })
+		push(1, { ...prose, app: 'Canvas' })
+		await vi.advanceTimersByTimeAsync(1)
+		expect(focusDraft).toHaveBeenCalledOnce()
+		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceDraftBoundary')
+		expect(voice.view?.error).toBe(
+			'I couldn’t verify the end of the draft. Place the caret there and try again.',
+		)
+		expect(voice.view?.approval).toBeUndefined()
+		expect(host.prepareDraft).not.toHaveBeenCalled()
+		expect(grant.insert).not.toHaveBeenCalled()
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it.each(['mid-word prose', 'no review path', 'refused', 'interrupted'])(
+		'never types into a drawn editor on %s',
+		async (reason) => {
+			const { host, push, grant, voice } = setup()
+			const focusDraft = vi.fn(async () => ({
+				...end,
+				atEnd: reason !== 'mid-word prose',
+				pressed: false,
+				review: true,
+			}))
+			Object.assign(host, { focusDraft })
+			if (reason === 'no review path') Object.assign(host, { prepareDraft: undefined })
+			if (reason === 'refused') host.prepareDraft.mockRejectedValueOnce(new Error('private input'))
+			push(1, { ...prose, app: 'Canvas' })
+			await vi.advanceTimersByTimeAsync(1)
+			const id = voice.view?.approval?.id
+			if (reason === 'interrupted') {
+				push(2, { kind: 'reply', text: 'OK' })
+				voice.takeProposal(id!, true)
+				await vi.advanceTimersByTimeAsync(1)
+				expect(grant.close).toHaveBeenCalledOnce()
+			} else {
+				expect(id).toBeUndefined()
+				expect(voice.view?.error).toBeTruthy()
+				expect(voice.view?.error).not.toContain('private input')
+			}
+			expect(grant.insert).not.toHaveBeenCalled()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
 	it('refuses another edit on a picture from before a verified virtual click', async () => {
 		const { host, push, voice } = setup()
 		const focusDraft = vi.fn(async () => ({ ...end, pressed: true }))
@@ -508,12 +601,12 @@ describe('Terminal drafts in a live speech session', () => {
 		expect(voice.view).toBeUndefined()
 	})
 	it.each([
-		['terminal_row_mismatch', 'voiceDraftRow', 'cursor row'],
-		['terminal_prompt_unverified', 'voiceDraftPrompt', 'message prompt'],
+		['terminal_row_mismatch', 'voiceDraftRow', 'confirm the text field'],
+		['terminal_prompt_unverified', 'voiceDraftPrompt', 'confirm the text field'],
 		['target_changed', 'voiceDraftTarget', 'changed'],
 		['accessibility_denied', 'voiceDraftPermissions', 'Accessibility'],
 		['helper_exited', 'voiceDraftHelper', 'prepare'],
-		['private input', 'voiceDraftUnavailable', 'focused'],
+		['private input', 'voiceDraftUnavailable', 'confirm the text field'],
 	])('keeps a failed %s preview private and accepts a new request', async (code, reason, hint) => {
 		const { host, push, grant, voice } = setup()
 		host.prepareDraft.mockRejectedValueOnce(Object.assign(new Error('private input'), { code }))
@@ -534,6 +627,43 @@ describe('Terminal drafts in a live speech session', () => {
 		expect(host.dispatch).not.toHaveBeenCalled()
 		expect(grant.insert).not.toHaveBeenCalled()
 		voice.close()
+	})
+	const unconfirmed = 'I couldn’t confirm the text field. Nothing was typed.'
+	it.each([
+		['terminal_draft_unverified', unconfirmed],
+		['terminal_prompt_unverified', unconfirmed],
+		['terminal_row_mismatch', unconfirmed],
+		['private_code', unconfirmed],
+		['target_changed', 'The window changed or was covered. Nothing was typed.'],
+		[
+			'accessibility_denied',
+			'Check Accessibility and Screen Recording for Namzu Computer Use. Nothing was typed.',
+		],
+		[
+			'draft_boundary_unverified',
+			'I couldn’t verify the end of the draft. Place the caret there and try again.',
+		],
+	])('reports %s the same way for every editor', async (code, message) => {
+		for (const app of ['Terminal', 'Canvas', 'Notes']) {
+			for (const stage of ['focus', 'preview']) {
+				const { host, push, grant, voice } = setup()
+				const error = Object.assign(new Error('private prompt'), { code })
+				const focusDraft = vi.fn(async () => {
+					if (stage === 'focus') throw error
+					return { ...end, pressed: false, review: true }
+				})
+				Object.assign(host, { focusDraft })
+				host.prepareDraft.mockRejectedValueOnce(error)
+				push(1, { ...prose, app })
+				await vi.advanceTimersByTimeAsync(1)
+				expect(host.prepareDraft).toHaveBeenCalledTimes(stage === 'focus' ? 0 : 1)
+				expect(voice.view?.error).toBe(message)
+				expect(voice.view?.approval).toBeUndefined()
+				expect(grant.insert).not.toHaveBeenCalled()
+				expect(host.dispatch).not.toHaveBeenCalled()
+				voice.close()
+			}
+		}
 	})
 	it('never confirms or replays uncertain delivery', async () => {
 		const { push, grant, voice } = setup()

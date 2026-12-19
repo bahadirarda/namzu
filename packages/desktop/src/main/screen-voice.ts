@@ -99,14 +99,13 @@ function draftIssue(error: unknown): VoiceTurnIssue {
 	}
 }
 
-function terminalRefusal(reason: VoiceTurnIssue) {
+/** Shared by every editor. The reason alone selects the text. */
+function draftRefusal(reason: VoiceTurnIssue) {
 	switch (reason) {
-		case 'voiceDraftRow':
-			return 'The target missed the Terminal cursor row. Nothing was typed.'
-		case 'voiceDraftPrompt':
-			return 'The current Terminal line isn’t a verified message prompt. Nothing was typed.'
 		case 'voiceDraftTarget':
-			return 'The Terminal window changed or was covered. Nothing was typed.'
+			return 'The window changed or was covered. Nothing was typed.'
+		case 'voiceDraftBoundary':
+			return 'I couldn’t verify the end of the draft. Place the caret there and try again.'
 		case 'voiceDraftStale':
 			return 'The screen changed before review. Nothing was typed.'
 		case 'voiceDraftPermissions':
@@ -116,7 +115,7 @@ function terminalRefusal(reason: VoiceTurnIssue) {
 		case 'voiceDraftInvalid':
 			return 'Use a single line of plain message text. Nothing was typed.'
 		default:
-			return 'I couldn’t verify a focused Terminal message input. Nothing was typed.'
+			return 'I couldn’t confirm the text field. Nothing was typed.'
 	}
 }
 
@@ -135,6 +134,8 @@ export interface DraftBoundary {
 	readonly boundary: 'empty' | 'word' | 'space' | 'punctuation' | 'other'
 	readonly atEnd: boolean
 	readonly stamp: string
+	/** The app draws this editor itself. Insert only after a person approves the exact text. */
+	readonly review?: true
 }
 
 const draftTask = 'Type the draft in the focused text field without sending.'
@@ -189,6 +190,8 @@ interface Output {
 		signal: AbortSignal,
 		stamp?: string,
 		literal?: true,
+		/** Set only for a drawn editor outside Terminal. */
+		app?: string,
 	): Promise<DraftPermit>
 	turnIssue?(cause: VoiceTurnIssue): void
 	draftStage?(
@@ -1163,15 +1166,7 @@ export class ScreenVoice {
 			this.host.turnIssue?.(reason)
 			this.reset()
 			if (this.host.available() && !this.host.working?.())
-				this.view = {
-					running: false,
-					error:
-						value.app.toLowerCase() === 'terminal' && reason !== 'voiceDraftBoundary'
-							? terminalRefusal(reason)
-							: focus && reason !== 'voiceDraftBoundary'
-								? 'I couldn’t verify the text field. Nothing was typed.'
-								: 'I couldn’t verify the end of the draft. Place the caret there and try again.',
-				}
+				this.view = { running: false, error: draftRefusal(reason) }
 			this.host.refresh()
 		}
 		this.timer = setTimeout(() => refuse('voiceDraftStale'), remaining)
@@ -1187,20 +1182,40 @@ export class ScreenVoice {
 			// remains pinned to its post-focus stamp and original expiry.
 			if (focus && boundary && 'pressed' in boundary && boundary.pressed)
 				this.events?.retirePictures()
+			const terminal = value.app.toLowerCase() === 'terminal'
+			const drawn = !!focus && boundary?.review === true
+			const reviewed = terminal || drawn
+			// Placeholder text can follow the caret at the empty start of a drawn
+			// editor, so dictation can start there once it is approved. After a
+			// space it could join onto the following word, so it is refused.
+			const atCaret = drawn && boundary.atEnd === false && boundary.boundary === 'empty'
 			if (
 				!boundary ||
 				typeof boundary.atEnd !== 'boolean' ||
-				(!boundary.atEnd && (value.prose || value.app.toLowerCase() !== 'terminal')) ||
+				(!boundary.atEnd && !atCaret && (value.prose || !reviewed)) ||
 				typeof boundary.stamp !== 'string' ||
 				!/^[0-9a-f]{64}$/u.test(boundary.stamp)
 			)
 				return refuse()
-			const text = value.prose ? joinDictation(value.text, boundary) : value.text
+			const text = value.prose
+				? joinDictation(value.text, atCaret ? { ...boundary, atEnd: true } : boundary)
+				: value.text
 			if (!text) return refuse()
+			const prepare = this.host.prepareDraft
+			// A drawn editor never falls back to the ordinary typing path.
+			if (reviewed && !prepare) return refuse('voiceDraftUnavailable')
 			this.reset()
-			if (value.app.toLowerCase() === 'terminal') {
-				if (this.host.prepareDraft)
-					void this.previewDraft(text, point, this.host.prepareDraft, boundary.stamp, !value.prose)
+			if (reviewed) {
+				if (prepare)
+					void this.previewDraft(
+						text,
+						point,
+						prepare,
+						boundary.stamp,
+						!value.prose || atCaret,
+						terminal ? undefined : value.app,
+						!boundary.atEnd,
+					)
 				return
 			}
 			this.offerTask(
@@ -1247,17 +1262,21 @@ export class ScreenVoice {
 		prepare: NonNullable<Output['prepareDraft']>,
 		stamp?: string,
 		literal = false,
+		app?: string,
+		beforeContent = false,
 	) {
 		return this.previewEdit(
-			'Terminal',
+			app ?? 'Terminal',
 			point,
 			(signal) => {
 				if (!stamp) return prepare(text, point, signal)
+				if (app) return prepare(text, point, signal, stamp, literal || undefined, app)
 				return literal
 					? prepare(text, point, signal, stamp, true)
 					: prepare(text, point, signal, stamp)
 			},
 			text,
+			beforeContent,
 		)
 	}
 	private async previewEdit(
@@ -1265,6 +1284,8 @@ export class ScreenVoice {
 		point: LiveScreenPoint,
 		prepare: (signal: AbortSignal) => Promise<DraftPermit | ClearPermit>,
 		text?: string,
+		/** Known content or a placeholder follows the caret: this is not an append. */
+		beforeContent = false,
 	) {
 		this.reset()
 		this.last = undefined
@@ -1276,7 +1297,7 @@ export class ScreenVoice {
 		}, 18000)
 		this.view = {
 			running: true,
-			step: text === undefined ? 'Checking draft…' : 'Checking Terminal…',
+			step: text === undefined ? 'Checking draft…' : `Checking ${app}…`,
 		}
 		this.host.refresh()
 		try {
@@ -1307,7 +1328,9 @@ export class ScreenVoice {
 							}
 						: {
 								id,
-								title: 'Insert into Terminal without sending?',
+								title: beforeContent
+									? `Insert at the caret in ${app}, before existing content or placeholder, without sending?`
+									: `Insert into ${app} without sending?`,
 								detail: JSON.stringify(text),
 								once: false,
 								provider: { allow: 'Insert draft', keep: 'Dismiss' },
@@ -1324,7 +1347,7 @@ export class ScreenVoice {
 				error:
 					text === undefined
 						? 'I couldn’t verify the focused draft. Nothing was cleared.'
-						: terminalRefusal(reason),
+						: draftRefusal(reason),
 			}
 			this.host.refresh()
 		}
@@ -1367,7 +1390,7 @@ export class ScreenVoice {
 					running: false,
 					error: clearing
 						? 'I couldn’t confirm the clear. Check the field before trying again.'
-						: 'I couldn’t verify the draft. Check Terminal before trying again.',
+						: 'I couldn’t verify the draft. Check the message before trying again.',
 				}
 		this.host.refresh()
 	}
