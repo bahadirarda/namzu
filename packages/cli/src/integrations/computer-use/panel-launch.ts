@@ -369,6 +369,89 @@ async function installedApp(
 	if (bundle) onSuggestion(bundle, bundle.aliases?.[0] ?? '')
 }
 
+// Shorthand for a single in-app lookup. Keep the query in the original user
+// message, never pass it to the app inventory or interpret it as a launch.
+function searchApp(text: string): string | undefined {
+	if (text.length > 180 || /[\p{Cc}\p{Cf}]/u.test(text)) return
+	const normalized = appKey(text).replaceAll('’', "'")
+	const line = normalized.replace(/[.?!]$/u, '').trim()
+	const english =
+		/^(?:please |(?:can|could|would) you (?:please )?)?(?:find|search for|look up) (.+?) in (?:the )?(.+)$/u.exec(
+			line,
+		)
+	let app: string
+	let query: string
+	if (english) {
+		if (normalized.endsWith('?') && !/^(?:can|could|would) you /u.test(line)) return
+		query = english[1]
+		app = english[2]
+	} else {
+		// "Ara" alone could also ask for a phone call. Only accept a clear
+		// request to find something, with a locative or ablative app name.
+		const turkish = /^(.+?) (bul|bulur musun|bulabilir misin)(?: (.+))?$/u.exec(
+			line.replace(/^lütfen /u, ''),
+		)
+		if (!turkish || (normalized.endsWith('?') && turkish[2] === 'bul')) return
+		const trailing = turkish[3]
+		const location = trailing
+			? /^(.+?)[' ]?[dt][ae]n?$/u.exec(trailing)
+			: /^(.+?)[' ]?[dt][ae]n? (.+)$/u.exec(turkish[1])
+		if (!location) return
+		app = location[1]
+		query = trailing ? turkish[1] : location[2]
+	}
+	if (
+		!query ||
+		query.length > 80 ||
+		!/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+){0,5}(?:'y?[ıiuü])?$/u.test(query) ||
+		!app ||
+		app.length < 3 ||
+		app.length > 64 ||
+		genericSuffixes.has(app) ||
+		!/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+){0,3}$/u.test(app) ||
+		refersToInterface(app) ||
+		/(?:^|[ -])(?:and|or|then|if|unless|never|not|without|how|why|example|say|translate|in|from|for|app|application|send|click|open|delete|call|type|it|someone|something|ve|veya|ya|sonra|eğer|sakın|asla|nasıl|neden|niye|örnek|demek|dedim|desem|yapma|bulma|aç|tıkla|gönder|sil|yaz|ara|onu|birini|uygulamasında|uygulamasından)(?:$|[ -])/u.test(
+			`${app} ${query}`,
+		)
+	)
+		return
+	return app
+}
+
+/** Resolve only a unique, permitted app. The operator still verifies the
+ * window and search field before any input. This lookup never opens an app. */
+export async function panelSearchTarget(
+	text: string,
+	signal: AbortSignal,
+	deniedApps: readonly string[],
+): Promise<string | undefined> {
+	if (process.platform !== 'darwin') return
+	const app = searchApp(text)
+	if (!app || isDenied(app, app, deniedApps)) return
+	signal.throwIfAborted()
+	const bundle = await installedApp(
+		{ app, tr: false, explicitApp: false },
+		signal,
+		deniedApps,
+	).catch(() => undefined)
+	signal.throwIfAborted()
+	if (
+		!bundle ||
+		!/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*$/u.test(bundle.name) ||
+		bundle.name.length > 64
+	)
+		return
+	if (
+		isDenied(app, bundle.name, deniedApps) ||
+		(deniedApps.length > 0 &&
+			(!bundle.aliases || bundle.aliases.some((name) => isDenied(app, name, deniedApps))))
+	)
+		return
+	const denied = await deniedByBundleIdentity(bundle, deniedApps, signal)
+	signal.throwIfAborted()
+	if (!denied) return bundle.name
+}
+
 export async function panelLaunch(
 	text: string,
 	deniedApps: readonly string[],

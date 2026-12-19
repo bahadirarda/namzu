@@ -75,6 +75,7 @@ import {
 	readMacHelperPermissions,
 } from '../index.js'
 import { inCallScope } from '../util/call-scope.js'
+import * as spawn from '../util/spawn.js'
 import { FakeMonitor, baseState, makeLadder } from './foreground-fakes.js'
 
 type Handler = (request: Record<string, unknown>) => Record<string, unknown>
@@ -221,6 +222,197 @@ describe('verified macOS helper connection', () => {
 			connection.reply.screenCapture = true
 			return connection
 		}
+		function visibleTerminal(refused = false) {
+			const check = vi.spyOn(spawn, 'runCommand').mockResolvedValue({
+				exitCode: 0,
+				stdout: Buffer.from(
+					'/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal\n',
+				),
+				stderr: '',
+				timedOut: false,
+				signal: null,
+			})
+			onTestFinished(() => check.mockRestore())
+			const controller = new AbortController()
+			const state = {
+				allowed: true,
+				focused: false,
+				verified: true,
+				revision: 12,
+				escapes: 0,
+				permit: { ...target },
+				before: () => {},
+				after: () => {},
+			}
+			const win = {
+				hwnd: target.hwnd,
+				pid: target.pid,
+				process: 'Terminal',
+				title: 'Private',
+				x: -400,
+				y: 500,
+				width: 400,
+				height: 500,
+				z: 1,
+			}
+			const covering = { ...win, hwnd: 26, pid: 987, process: 'Editor', x: 0, z: 0 }
+			const current = draftFixture({
+				windows: () => ({
+					windows: [
+						{ ...win, focused: state.focused },
+						{ ...covering, focused: !state.focused },
+					],
+				}),
+				presence: () => {
+					if (!state.focused && check.mock.calls.length) state.before()
+					const w = state.focused ? win : covering
+					return {
+						front: { windowId: w.hwnd, pid: w.pid, app: w.process },
+						escapes: state.escapes,
+						inputRevision: state.revision,
+					}
+				},
+				focus: ({ verifyOnly }) => {
+					if (!verifyOnly) {
+						state.focused = true
+						state.after()
+					}
+					return { focusedId: !verifyOnly || state.verified ? win.hwnd : null }
+				},
+				prepare_terminal_draft: () =>
+					refused ? { ok: false, code: 'terminal_draft_unverified' } : state.permit,
+			})
+			const prepare = () =>
+				prepareMacTerminalDraft(
+					{ ...request, focusIfNeeded: () => state.allowed },
+					{ env: current.env, signal: controller.signal },
+				)
+			return { ...current, state, win, covering, controller, check, prepare }
+		}
+		it('raises only the visible authorized window, verifies it and leaves insertion for review', async () => {
+			const { prepare, check, helper } = visibleTerminal()
+			const grant = await prepare()
+			expect(check).toHaveBeenCalledExactlyOnceWith(
+				'/bin/ps',
+				['-ww', '-p', '123', '-o', 'comm='],
+				expect.any(Object),
+			)
+			expect(helper.asked.filter((r) => r.cmd === 'focus')).toEqual([
+				{ id: expect.any(Number), cmd: 'focus', hwnd: target.hwnd },
+				{ id: expect.any(Number), cmd: 'focus', hwnd: target.hwnd, verifyOnly: true },
+			])
+			expect(helper.asked.at(-1)).toEqual({
+				id: expect.any(Number),
+				cmd: 'prepare_terminal_draft',
+				version: 1,
+				...request,
+			})
+			expect(JSON.stringify(helper.asked.slice(0, -1))).not.toContain(request.text)
+			expect(
+				helper.asked.some((r) =>
+					['click', 'type', 'key', 'act', 'insert_terminal_draft'].includes(String(r.cmd)),
+				),
+			).toBe(false)
+			await grant.close()
+		})
+		it('never reactivates an already focused Terminal', async () => {
+			const { prepare, state, check, helper } = visibleTerminal()
+			state.focused = true
+			const grant = await prepare()
+			expect(check).not.toHaveBeenCalled()
+			expect(helper.asked.some((r) => r.cmd === 'focus')).toBe(false)
+			await grant.close()
+		})
+		it('stops after a native prompt refusal even when the requested window did focus', async () => {
+			const { prepare, helper } = visibleTerminal(true)
+			await expect(prepare()).rejects.toMatchObject({ code: 'terminal_draft_unverified' })
+			expect(helper.asked.slice(-2).map(({ cmd }) => cmd)).toEqual([
+				'prepare_terminal_draft',
+				'quit',
+			])
+		})
+		it.each([
+			'revoked',
+			'cancelled',
+			'covered',
+			'ambiguous',
+			'identity',
+			'input',
+			'escape',
+			'moved',
+			'pid',
+			'focus lost',
+			'late input',
+			'late revocation',
+			'wrong permit',
+		])('never inserts or retries a focused draft on %s', async (failure) => {
+			const { state, win, covering, check, prepare, helper, controller } = visibleTerminal()
+			if (failure === 'covered' || failure === 'ambiguous') {
+				covering.x = win.x
+				if (failure === 'ambiguous') covering.z = win.z
+			}
+			if (failure === 'identity')
+				check.mockResolvedValueOnce({
+					exitCode: 0,
+					stdout: Buffer.from('/Other/Terminal'),
+					stderr: '',
+					timedOut: false,
+					signal: null,
+				})
+			if (failure === 'input')
+				state.before = () => {
+					state.revision++
+				}
+			if (failure === 'escape')
+				state.before = () => {
+					state.escapes++
+				}
+			if (failure === 'revoked')
+				state.before = () => {
+					state.allowed = false
+				}
+			if (failure === 'cancelled') state.before = () => controller.abort()
+			if (failure === 'moved')
+				state.after = () => {
+					win.x++
+				}
+			if (failure === 'pid')
+				state.after = () => {
+					win.pid++
+				}
+			if (failure === 'focus lost') state.verified = false
+			if (failure === 'late input')
+				state.after = () => {
+					state.revision++
+				}
+			if (failure === 'late revocation')
+				state.after = () => {
+					state.allowed = false
+				}
+			if (failure === 'wrong permit') state.permit.hwnd++
+			await expect(prepare()).rejects.toBeInstanceOf(A11yError)
+			const calls = helper.asked
+			expect(calls.at(-1)?.cmd).toBe('quit')
+			const attempted = [
+				'moved',
+				'pid',
+				'focus lost',
+				'late input',
+				'late revocation',
+				'wrong permit',
+			].includes(failure)
+			expect(calls.filter((r) => r.cmd === 'focus' && !r.verifyOnly)).toHaveLength(
+				attempted ? 1 : 0,
+			)
+			expect(calls.filter((r) => r.cmd === 'prepare_terminal_draft')).toHaveLength(
+				failure === 'wrong permit' ? 1 : 0,
+			)
+			expect(
+				calls.some((r) =>
+					['click', 'type', 'key', 'act', 'insert_terminal_draft'].includes(String(r.cmd)),
+				),
+			).toBe(false)
+		})
 		it('clears the reviewed field once without reading or sending text', async () => {
 			const input = { x: 300, y: 100, app: 'Editor' }
 			const { env, helper } = draftFixture({
@@ -300,8 +492,12 @@ describe('verified macOS helper connection', () => {
 				draft_boundary: () => ({ atEnd: true, boundary: 'word', stamp: 'a'.repeat(64) }),
 			})
 			await expect(
-				prepareMacTerminalDraft({ ...request, stamp: 'b'.repeat(64) }, { env }),
+				prepareMacTerminalDraft(
+					{ ...request, stamp: 'b'.repeat(64), focusIfNeeded: () => true },
+					{ env, signal: signal() },
+				),
 			).rejects.toMatchObject({ code: 'target_changed' })
+			expect(helper.asked.some((r) => r.cmd === 'focus' || r.cmd === 'windows')).toBe(false)
 			expect(helper.asked.some((r) => r.cmd === 'insert_terminal_draft')).toBe(false)
 		})
 

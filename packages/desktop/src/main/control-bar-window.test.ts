@@ -419,6 +419,13 @@ describe('screen and microphone on a private panel', () => {
 			close: vi.fn(async () => {}),
 		}
 		const prepareClear = vi.fn(async () => clearPermit)
+		const draftPermit = {
+			x: -210,
+			y: 230,
+			insert: vi.fn(async () => true),
+			close: vi.fn(async () => {}),
+		}
+		const prepareDraft = vi.fn(async (_input: { focusIfNeeded?: () => boolean }) => draftPermit)
 		const voiceHealth = vi.fn()
 		const send = vi.fn()
 		const cancel = vi.fn(async () => {})
@@ -429,6 +436,7 @@ describe('screen and microphone on a private panel', () => {
 			fullAccess: () => fullAccess,
 			readDraftBoundary,
 			prepareClear,
+			prepareDraft,
 			voiceHealth,
 			operator: { computerScreenVoice },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
@@ -514,6 +522,8 @@ describe('screen and microphone on a private panel', () => {
 			computerScreenVoice,
 			readDraftBoundary,
 			prepareClear,
+			prepareDraft,
+			draftPermit,
 			clearPermit,
 			voiceHealth,
 			bar,
@@ -1408,6 +1418,43 @@ describe('screen and microphone on a private panel', () => {
 			expect(point.current()).toBe(true)
 			display.taskContext.mockReturnValue('43:other')
 			expect(point.current()).toBe(false)
+		},
+	)
+	it('sends the complete spoken lookup to the operator once, without a separate launch', async () => {
+		const { start, task, send } = setup(true)
+		await start()
+		const request = 'Search for "Ada Lovelace" in the Work Chat app.'
+		task(1, 'Search for "Ada Lovelace" in Work Chat.')
+		await vi.advanceTimersByTimeAsync(0)
+		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', request)
+	})
+	it.each([true, false])(
+		'limits raising the editor to a current direct literal draft (direct=%s)',
+		async (direct) => {
+			const { start, wire, send, prepareDraft, draftPermit, display, bar, call } = setup(
+				direct,
+				true,
+			)
+			const show = vi.fn()
+			Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+			await start()
+			wire(batch({ kind: 'draft', app: 'Terminal', text: 'Hello', at: '510,242' }), 1, {
+				width: 1408,
+				height: 914,
+			})
+			await vi.advanceTimersByTimeAsync(0)
+			expect(prepareDraft).toHaveBeenCalledOnce()
+			const current = prepareDraft.mock.calls[0]?.[0].focusIfNeeded
+			if (direct) {
+				expect(current?.()).toBe(true)
+				expect(show).toHaveBeenCalledBefore(prepareDraft)
+			} else expect(current).toBeUndefined()
+			const { value } = (await call('state')) as { value: { approval?: { title: string } } }
+			expect(value.approval?.title).toMatch(/without sending/)
+			display.taskContext.mockReturnValue('changed')
+			if (direct) expect(current?.()).toBe(false)
+			expect(draftPermit.insert).not.toHaveBeenCalled()
+			expect(send).not.toHaveBeenCalled()
 		},
 	)
 	it.each([true, false])(

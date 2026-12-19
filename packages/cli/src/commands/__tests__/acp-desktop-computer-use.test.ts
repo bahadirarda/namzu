@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { type AcpPermissionAsker, generateSessionId } from '@namzu/sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { removeTempDir } from '../../__fixtures__/temp-dir.js'
+import * as panelApps from '../../integrations/computer-use/panel-launch.js'
 import { isScreenVoiceOffer } from '../../integrations/computer-use/screen-voice.js'
 import {
 	closeSessions,
@@ -95,9 +96,7 @@ it.each([
 		expect(connection?.id).toBe('connection')
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
-		expect(prompt).toMatch(
-			/finish the entire instruction and pause briefly.*including the first move/,
-		)
+		expect(prompt).toMatch(/finish the entire instruction and pause briefly.*including a selection/)
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
 		expect(prompt.includes('"kind":"prose"')).toBe(allowed)
 		expect(prompt.includes('"kind":"clearDraft"')).toBe(allowed)
@@ -174,7 +173,12 @@ it('signals only an open screen session with the same subscription account', asy
 		expect(instructions).toContain('Never start a launch from a name alone')
 		expect(instructions).toContain('Do not turn an edit into a launch or a separate focus request')
 		expect(instructions).toContain('Drafting alone never authorizes submission')
-		expect(instructions).toMatch(/target, select and every step of a sequence.*exact visible label/)
+		expect(instructions).toMatch(/select and every step of a sequence.*exact visible label/)
+		expect(instructions).toContain('{"kind":"select","text":"exact visible name","at":"412,685"}')
+		expect(instructions).not.toContain('"kind":"target"')
+		expect(instructions).toContain(
+			JSON.stringify({ kind: 'task', text: 'Search for "Ada Lovelace" in the Work Chat app.' }),
+		)
 		expect(instructions).toMatch(/icon-only control.*interface language from nearby controls/)
 		expect(instructions).toMatch(/sequence:.*each control in its own interface language/)
 		expect(instructions).toMatch(
@@ -633,6 +637,40 @@ it('checks every coordinate and the line count up to the six-click limit', async
 		)
 	} finally {
 		await close()
+	}
+})
+
+it('routes an identified app lookup intact and keeps the next question conversational', async () => {
+	const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+	const id = generateSessionId()
+	const lookup = vi
+		.spyOn(panelApps, 'panelSearchTarget')
+		.mockResolvedValueOnce('Work Chat')
+		.mockResolvedValue(undefined)
+	const { runtime, prompt, sent } = computerFixture(
+		{ computerUse: true },
+		{ computerUse: { enabled: true, deniedApps: ['Private'] } },
+	)
+	try {
+		Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
+		await runtime.computerSession?.(id, 'open')
+		const request = 'Chat’ten Ada Lovelace’ı bulur musun?'
+		await prompt(id, undefined, request)
+		expect(lookup).toHaveBeenCalledWith(request, expect.any(AbortSignal), ['Private'])
+		expect(sent[0]?.options).toMatchObject({
+			typedInput: request,
+			onlyTools: ['computer_use', 'computer_task'],
+			permissionMode: 'prompt',
+		})
+		await prompt(id, undefined, 'How do I find someone?')
+		expect(sent[1]?.options.onlyTools).toEqual([])
+		await prompt(id, undefined, 'Search for "Ada Lovelace" in the Work Chat app.')
+		expect(sent[2]?.options.onlyTools).toEqual(['computer_use', 'computer_task'])
+		expect(lookup).toHaveBeenCalledTimes(2)
+	} finally {
+		lookup.mockRestore()
+		if (platform) Object.defineProperty(process, 'platform', platform)
+		await runtime.close()
 	}
 })
 

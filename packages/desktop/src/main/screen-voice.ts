@@ -247,6 +247,8 @@ export class ScreenVoice {
 			voiceIntentSelection: 'I couldn’t verify the selected control. Nothing was clicked.',
 			voiceIntentLabel: 'I couldn’t verify the label. Nothing was clicked.',
 			voiceIntentPoint: 'The click didn’t match the picture. Nothing was clicked.',
+			voiceIntentPointTurn:
+				'The voice request changed or ended before the click. Nothing was clicked.',
 			voiceIntentFrame: 'The screen image was out of date or unavailable. Still listening.',
 			voiceIntentCoordinates: 'The screen position was unclear. Nothing was changed.',
 			voiceIntentAnswer: 'I couldn’t display that response. Still listening.',
@@ -347,11 +349,12 @@ export class ScreenVoice {
 		// Review mode attaches speech metadata only to text events for draft
 		// previews. A preceding move/click has no turn, so keep its label on
 		// the same reviewed picture. Direct actions must match the local turn.
+		const missingTurn = !!this.host.direct && !this.question && this.currentTurn <= this.lastTurn
 		const picture =
-			size && !this.question && (!this.host.direct || this.currentTurn > this.lastTurn)
+			size && !this.question && !missingTurn
 				? { size, turn: this.host.direct ? this.currentTurn : 0 }
 				: undefined
-		return this.events?.receive(raw, picture)
+		return this.events?.receive(raw, picture, missingTurn)
 	}
 	private consumeTurn() {
 		this.pendingEdit = undefined
@@ -783,7 +786,7 @@ export class ScreenVoice {
 							},
 			}
 			this.host.refresh()
-		} catch {
+		} catch (error) {
 			if (this.draft?.id !== id) return
 			this.reset()
 			this.view = {
@@ -791,7 +794,9 @@ export class ScreenVoice {
 				error:
 					text === undefined
 						? 'I couldn’t verify the focused draft. Nothing was cleared.'
-						: 'I couldn’t verify a focused Terminal message input. Nothing was typed.',
+						: error instanceof Error && 'code' in error && error.code === 'target_changed'
+							? 'The Terminal window changed or was covered. Nothing was typed.'
+							: 'I couldn’t verify a focused Terminal message input. Nothing was typed.',
 			}
 			this.host.refresh()
 		}

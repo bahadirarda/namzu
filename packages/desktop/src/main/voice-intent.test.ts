@@ -3,6 +3,29 @@ import { parseLiveIntent, parseVoiceIntent, rejectedLiveIntent } from './voice-i
 
 const result = (kind: string, text: string) => JSON.stringify({ kind, text })
 
+describe('live application lookups', () => {
+	it.each([
+		[
+			'Search for "Ada Yılmaz" in Microsoft Teams.',
+			'Search for "Ada Yılmaz" in the Microsoft Teams app.',
+		],
+		['Find the "alışveriş listesi" in Notes.', 'Search for "alışveriş listesi" in the Notes app.'],
+		['Find "Use" in the Work Chat app.', 'Search for "Use" in the Work Chat app.'],
+	])('preserves an explicit query and application from %s', (input, task) => {
+		expect(parseLiveIntent(result('task', input))).toEqual({ kind: 'task', task })
+		expect(parseLiveIntent(result('reply', input))).toEqual({ kind: 'reply', text: input })
+	})
+	it.each([
+		'Do not search for "Ada" in Chat.',
+		'Find the "Ada" in Notes?',
+		'Find "Ada" in Chat or Mail.',
+		'Find "Ada" in Chat. Say hello.',
+		'Find "Ada".',
+	])('will not promote %s', (input) => {
+		expect(parseLiveIntent(result('task', input))).toBeUndefined()
+	})
+})
+
 describe('live intent rejection diagnostics', () => {
 	it.each([
 		['not JSON', 'voiceIntentJson'],

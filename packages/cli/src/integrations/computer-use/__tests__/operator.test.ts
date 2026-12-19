@@ -324,6 +324,12 @@ describe('screenshots going to another provider', () => {
 })
 
 describe('the operator prompt', () => {
+	it('keeps the goal through a view change and stops a lookup at the results', () => {
+		expect(COMPUTER_BAR_PROMPT).toContain('continue from the returned state')
+		expect(COMPUTER_BAR_PROMPT).toContain('Verify its search field')
+		expect(COMPUTER_BAR_PROMPT).toContain('stop on the results')
+		expect(COMPUTER_BAR_PROMPT).toContain('never authorizes opening a conversation')
+	})
 	it('keeps the bar and delegated operator on the same window input contract', () => {
 		for (const prompt of [COMPUTER_BAR_PROMPT, COMPUTER_OPERATOR_PROMPT]) {
 			expect(prompt).toContain('Do not repeat list_windows, ui_snapshot or screenshot')

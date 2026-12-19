@@ -81,6 +81,7 @@ export type ScreenIntentIssue =
 	| 'voiceIntentReply'
 	| 'voiceIntentCommand'
 	| 'voiceIntentPoint'
+	| 'voiceIntentPointTurn'
 	| 'voiceIntentLabel'
 	| 'voiceIntentFrame'
 	| 'voiceIntentPartial'
@@ -125,6 +126,7 @@ interface PointerHint {
 	clickId?: string
 	readonly deadline: number
 	context: PictureContext | undefined
+	rejection?: 'voiceIntentPoint' | 'voiceIntentPointTurn'
 	move?: Record<string, unknown>
 	pair?: ReturnType<typeof livePointerPair>
 	timer: ReturnType<typeof setTimeout>
@@ -214,6 +216,7 @@ export class ScreenVoiceEvents {
 		this.requireLocalPicture = true
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		if (this.pointer) {
+			this.pointer.rejection ??= 'voiceIntentPoint'
 			this.pointer.context = undefined
 			this.pointer.pair = undefined
 			this.pointer.clickId = undefined
@@ -231,7 +234,7 @@ export class ScreenVoiceEvents {
 		return true
 	}
 
-	receive(raw: unknown, picture?: PictureContext) {
+	receive(raw: unknown, picture?: PictureContext, missingTurn = false) {
 		if (this.phase === 'closed') return
 		if (this.review && performance.now() >= this.review.deadline) return this.fail('safety')
 		// An overdue ready update can reach the event loop before its timer.
@@ -337,7 +340,7 @@ export class ScreenVoiceEvents {
 			inert: false,
 			results: [],
 		}
-		const updates = this.pointerPrefix(event.updates, batch, picture)
+		const updates = this.pointerPrefix(event.updates, batch, picture, missingTurn)
 		if (!updates?.length) return
 		// The move already bound the whole selection to its utterance. Its
 		// streamed name may arrive after the speaker has started another one.
@@ -439,7 +442,8 @@ export class ScreenVoiceEvents {
 	private pointerPrefix(
 		updates: unknown[],
 		batch: CommandBatch,
-		picture?: PictureContext,
+		picture: PictureContext | undefined,
+		missingTurn: boolean,
 	): unknown[] | undefined {
 		let i = 0
 		const first = updates[0]
@@ -469,14 +473,18 @@ export class ScreenVoiceEvents {
 		const hint = this.pointer
 		if (!hint) return updates
 		const original = hint.context
+		const turnLost = missingTurn || (original && picture && original.turn !== picture.turn)
 		if (
+			turnLost ||
 			!picture ||
 			!original ||
-			original.turn !== picture.turn ||
 			original.size.width !== picture.size.width ||
 			original.size.height !== picture.size.height ||
 			this.reviewing
 		) {
+			// Preserve the first broken boundary. A later packet can neither
+			// restore the pair nor turn a lost utterance into a picture error.
+			hint.rejection ??= turnLost ? 'voiceIntentPointTurn' : 'voiceIntentPoint'
 			hint.context = undefined
 			hint.pair = undefined
 		}
@@ -494,6 +502,7 @@ export class ScreenVoiceEvents {
 			const clickId = this.reservePointer(click)
 			if (!clickId) return
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
+			if (!hint.pair) hint.rejection ??= 'voiceIntentPoint'
 			hint.clickId = clickId
 			hint.move = undefined
 		}
@@ -556,10 +565,10 @@ export class ScreenVoiceEvents {
 			this.pointer?.pair?.capturedAt ??
 			recentScreenCapture(this.pointer?.move?.input_video_capture_ntp_ms, this.pictureFloor)
 		if (capture !== undefined) this.pictureFloor = Math.max(this.pictureFloor, capture)
+		batch.unrecognized = this.pointer?.rejection ?? 'voiceIntentPoint'
 		this.discardActive()
 		batch.recovered ??= 'screenDroppedPointer'
 		batch.inert = true
-		batch.unrecognized = 'voiceIntentPoint'
 	}
 
 	private reservePointer(update: Record<string, unknown>) {
@@ -791,6 +800,8 @@ export class ScreenVoiceEvents {
 				return
 			}
 			this.seen.set(id, 'reserved')
+			if (this.pointer?.pair && this.pointer.pair.captureNtp !== update.input_video_capture_ntp_ms)
+				this.pointer.rejection ??= 'voiceIntentPoint'
 			this.active = {
 				id,
 				type,
@@ -899,7 +910,7 @@ export class ScreenVoiceEvents {
 				hint.pair.captureNtp !== active.captureNtp ||
 				Object.keys(update.command).length !== 2)
 		) {
-			batch.unrecognized ??= 'voiceIntentPoint'
+			batch.unrecognized ??= hint.rejection ?? 'voiceIntentPoint'
 			return
 		}
 		const result = hint

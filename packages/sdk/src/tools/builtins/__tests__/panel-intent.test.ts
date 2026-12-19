@@ -2,6 +2,26 @@ import { expect, it } from 'vitest'
 import { panelTools } from '../panel-intent.js'
 
 it.each([
+	'Search for "Ada Lovelace" in the Work Chat app.',
+	'Search for "München" in the Calendar app.',
+	'Search for "click Send" in the Notes app.',
+])('offers the existing operator for a complete in-app lookup %s', (text) => {
+	expect(panelTools(text)).toEqual(['computer_use', 'computer_task'])
+})
+
+it.each([
+	'Search for "Ada".',
+	'Search for "" in the Messenger app.',
+	'Search for " " in the Messenger app.',
+	'How do I search for "Ada" in the Messenger app?',
+	'Do not search for "Ada" in the Messenger app.',
+	'Search for "Ada" in the Chat or Mail app.',
+	'Search for "Ada" in the Chat app. Say hello.',
+	'What if I search for "Ada" in the Messenger app?',
+	'Search for "Ada\nLovelace" in the Notes app.',
+])('does not infer an in-app task from %s', (text) => expect(panelTools(text)).toEqual([]))
+
+it.each([
 	'Type " merhaba" immediately after "selam" in OpenCode, preserving the existing text.',
 	'Type " merhaba" immediately after "selam" in the existing text in OpenCode, preserving the existing text.',
 	'Insert "午前" before "9時" in the existing text of Memo. Do not send.',

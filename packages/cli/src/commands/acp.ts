@@ -31,7 +31,10 @@ import {
 } from '@namzu/sdk'
 import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
 import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
-import { explicitPanelLaunch } from '../integrations/computer-use/panel-launch.js'
+import {
+	explicitPanelLaunch,
+	panelSearchTarget,
+} from '../integrations/computer-use/panel-launch.js'
 import {
 	draftVoiceInstructions,
 	isScreenVoiceOffer,
@@ -544,6 +547,7 @@ interface AcpRuntimeRecord {
 	readonly ownedPal: boolean
 	readonly palId?: string
 	readonly readyComputer?: () => PalEnvironmentLease | undefined
+	readonly searchApp?: (text: string, signal: AbortSignal) => Promise<string | undefined>
 	readonly provider: string
 	/** What the configuration decides about every turn of this conversation (hypermode, refusal fallback). */
 	readonly turnOptions: ReturnType<typeof turnOptionsFromConfig>
@@ -2150,6 +2154,15 @@ export function createCliAcpRuntime(
 					workspace,
 					session: candidate,
 					ownedPal: !!palBinding,
+					...(computer && process.platform === 'darwin' && runtimeOptions.computerUse
+						? {
+								searchApp: async (text: string, signal: AbortSignal) => {
+									const config = liveConfig()
+									if (!computerUseEnabled(config)) return
+									return panelSearchTarget(text, signal, config.computerUse?.deniedApps ?? [])
+								},
+							}
+						: {}),
 					...(palBinding
 						? { palId: palBinding.pal.id, readyComputer: palEnvironment?.readyComputer }
 						: {}),
@@ -2722,13 +2735,27 @@ export function createCliAcpRuntime(
 				const staleResults = record.session.clearStaleResultsAfterIdle
 					? record.staleResults.staleResultsRequest()
 					: undefined
+				// Short app references in a typed search need local resolution. Keep
+				// the entire original goal on the normal permissioned operator path.
+				let panelScope = standalone ? panelTools(prompt) : undefined
+				if (
+					panelScope?.length === 0 &&
+					!livePoint &&
+					!repeatFailed &&
+					!pasted?.length &&
+					!attachments?.length &&
+					(await record.searchApp?.(prompt, signal))
+				) {
+					signal.throwIfAborted()
+					if (computerSessions.get(sessionId) !== access)
+						throw new Error('The computer session ended.')
+					panelScope = ['computer_use', 'computer_task']
+				}
 				for await (const event of record.session.send(messages, {
 					...settings,
 					// The configuration's per-turn choices: hypermode, refusal fallback.
 					...record.turnOptions,
-					...(standalone
-						? { onlyTools: panelTools(prompt), permissionMode: 'prompt' as const }
-						: {}),
+					...(panelScope ? { onlyTools: panelScope, permissionMode: 'prompt' as const } : {}),
 					...(livePoint ? { livePoint, refusalFallback: 'off' as const } : {}),
 					// The composer's own choice for this conversation wins over the saved one, and is
 					// never sent while dynamic workflows are off.

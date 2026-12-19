@@ -205,6 +205,7 @@ const OPERATIONS = new Set([
 	'voiceIntentReply',
 	'voiceIntentCommand',
 	'voiceIntentPoint',
+	'voiceIntentPointTurn',
 	'voiceIntentLabel',
 	'voiceIntentFrame',
 	'voiceIntentShape',

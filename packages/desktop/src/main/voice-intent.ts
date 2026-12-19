@@ -101,14 +101,30 @@ export function rejectedLiveIntent(raw: string): RejectedLiveIntent {
 	}
 }
 
+// The live peer may omit "app" or phrase a lookup as "Find the … in …".
+// Canonicalize only a complete task, never a question or free-form answer.
+// Keep the quoted query intact, including words that look like commands.
+function liveLookup(text: unknown) {
+	if (typeof text !== 'string' || text.length > 260) return
+	const match =
+		/^(?:Search for|Find(?: the)?|Look up) "([^"\p{C}\p{Zl}\p{Zp}]{1,160})" in (?:the )?([\p{L}\p{N}][\p{L}\p{M}\p{N} +&_-]{0,62}?)(?: app)?\.?$/iu.exec(
+			text,
+		)
+	if (!match) return
+	const [, query, app] = match
+	if (!query || !app || query.trim() !== query || app.trim() !== app) return
+	return `Search for "${query}" in the ${app} app.`
+}
+
 /** The live peer already sees the screen. A description or a request for
  * better detail must never turn into a second, executable operator turn. */
 function liveTask(text: unknown) {
-	const intent = parseVoiceIntent(JSON.stringify({ kind: 'task', text }))
+	const lookup = liveLookup(text)
+	const intent = parseVoiceIntent(JSON.stringify({ kind: 'task', text: lookup ?? text }))
 	if (intent?.kind !== 'task') return
 	// English is the internal action format regardless of the spoken language.
 	// "Use" alone can describe an observation. Require a separate action.
-	const action = intent.task.replace(/\b(?:use|using)\b/giu, ' ')
+	const action = lookup ?? intent.task.replace(/\b(?:use|using)\b/giu, ' ')
 	if (panelTools(action).includes('computer_task')) return intent
 }
 

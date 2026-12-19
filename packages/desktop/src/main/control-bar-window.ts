@@ -97,7 +97,7 @@ interface ControlOptions {
 		close(): Promise<void>
 	}>
 	prepareDraft?(
-		input: { text: string; x: number; y: number; stamp?: string },
+		input: { text: string; x: number; y: number; stamp?: string; focusIfNeeded?: () => boolean },
 		signal: AbortSignal,
 	): Promise<{
 		x: number
@@ -894,11 +894,31 @@ export class ControlBar {
 			prepareDraft: async (text, point, signal, stamp) => {
 				const current = () => currentDraft(point, signal)
 				if (!this.options.prepareDraft || !current() || !point.current()) throw new Error()
+				// Only a live Full Access request may raise a visible editor. Never
+				// move a stamped insertion to a new focus or bypass draft review.
+				const focusIfNeeded = () =>
+					current() && point.current() && this.options.fullAccess?.() === true
+				const canFocus = direct && !stamp && focusIfNeeded()
+				if (canFocus) {
+					const preview = display.pointerPoint(point)
+					if (preview) this.pointer.show({ kind: 'move', ...preview })
+				}
 				const permit = await this.options.prepareDraft(
-					{ x: point.x, y: point.y, text, ...(stamp ? { stamp } : {}) },
+					{
+						x: point.x,
+						y: point.y,
+						text,
+						...(stamp ? { stamp } : {}),
+						...(canFocus ? { focusIfNeeded } : {}),
+					},
 					signal,
 				)
-				if (!current() || !point.current() || !this.onTaskDisplay(p, permit)) {
+				if (
+					!current() ||
+					!point.current() ||
+					!this.onTaskDisplay(p, permit) ||
+					(canFocus && !focusIfNeeded())
+				) {
 					await permit.close()
 					throw new Error()
 				}
@@ -907,6 +927,7 @@ export class ControlBar {
 					close: () => permit.close(),
 					insert: async (abort) => {
 						if (!current() || abort.aborted || !this.onTaskDisplay(p, permit)) throw new Error()
+						if (canFocus && !this.options.fullAccess?.()) throw new Error()
 						return permit.insert(abort)
 					},
 				}

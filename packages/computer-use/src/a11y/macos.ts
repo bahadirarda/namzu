@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
+import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
 import {
@@ -9,6 +10,7 @@ import {
 	type A11yNode,
 	type A11yRect,
 	type A11ySnapshotRequest,
+	type A11yWindow,
 } from './interface.js'
 import {
 	type EnsureMacHelperOptions,
@@ -24,6 +26,15 @@ interface ApplicationIcon {
 	readonly x: number
 	readonly y: number
 	readonly revision: string
+}
+
+interface TerminalDraftRequest {
+	readonly x: number
+	readonly y: number
+	readonly text: string
+	readonly stamp?: string
+	/** Supplied only by the trusted live panel while window activation is authorized. */
+	readonly focusIfNeeded?: () => boolean
 }
 
 function validApplicationPath(path: string): boolean {
@@ -413,6 +424,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		windowId: string | number,
 		signal?: AbortSignal,
 		verifyOnly = false,
+		beforeSend?: () => boolean,
 	): Promise<{ ok: boolean; focusedId: string | null }> {
 		const hwnd = cgWindowId(windowId)
 		const reply = await this.request(
@@ -420,6 +432,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			{ hwnd, ...(verifyOnly ? { verifyOnly } : {}) },
 			8_000,
 			signal,
+			beforeSend,
 		)
 		return {
 			// The socket's ok bit confirms the RPC completed, even if another window won focus.
@@ -604,9 +617,115 @@ export class MacA11yHost extends WindowsA11yHost {
 		return { stamp, atEnd, boundary } as const
 	}
 
+	/** Raise only the window already visible under this point. Never click
+	 * inside a terminal or move the caret to satisfy the native draft check. */
+	private async focusDraftWindow(
+		x: number,
+		y: number,
+		allowed: () => boolean,
+		signal: AbortSignal,
+	): Promise<A11yWindow> {
+		const refuse = (): never => {
+			throw new A11yError('target_changed', 'The visible Terminal window changed.')
+		}
+		const current = () => !signal.aborted && this.isReady && allowed() === true
+		const visible = async () => {
+			if (!current()) return refuse()
+			const windows = await this.listWindows({ includeOwned: true }, signal)
+			const hits = windows
+				.filter(
+					({ bounds: b, minimized }) =>
+						!minimized && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height,
+				)
+				.sort((a, b) => a.z - b.z)
+			const win = hits[0]
+			if (
+				!win ||
+				hits[1]?.z === win.z ||
+				!Number.isSafeInteger(win.z) ||
+				win.z < 0 ||
+				win.processName !== 'Terminal' ||
+				!Number.isSafeInteger(win.processId) ||
+				win.processId <= 0 ||
+				win.processId > 0x7fffffff ||
+				cgWindowId(win.windowId) > 0xffffffff
+			)
+				return refuse()
+			return win
+		}
+		if (!current()) return refuse()
+		const initial = await this.presence(signal)
+		const win = await visible()
+		if (win.focused) return win
+		if (
+			!initial.front ||
+			initial.front.windowId === cgWindowId(win.windowId) ||
+			initial.inputRevision === undefined ||
+			initial.inputRevision < 0 ||
+			!current()
+		)
+			return refuse()
+		// Read just the executable for the candidate PID, never arguments or
+		// the terminal's contents. The native grant checks the bundle as well.
+		const identity = await runCommand(
+			'/bin/ps',
+			['-ww', '-p', String(win.processId), '-o', 'comm='],
+			{
+				timeoutMs: 500,
+				env: { LC_ALL: 'C' },
+			},
+		)
+		if (
+			identity.timedOut ||
+			identity.exitCode !== 0 ||
+			identity.stdout.toString().trim() !==
+				'/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal'
+		)
+			return refuse()
+		const check = async (focused: boolean) => {
+			const seen = await visible()
+			const a = seen.bounds
+			const b = win.bounds
+			if (
+				seen.windowId !== win.windowId ||
+				seen.processId !== win.processId ||
+				seen.title !== win.title ||
+				seen.focused !== focused ||
+				a.x !== b.x ||
+				a.y !== b.y ||
+				a.width !== b.width ||
+				a.height !== b.height ||
+				!current()
+			)
+				return refuse()
+			const now = await this.presence(signal)
+			const front = focused
+				? { windowId: cgWindowId(win.windowId), pid: win.processId }
+				: initial.front
+			if (
+				!front ||
+				now.front?.windowId !== front.windowId ||
+				now.front.pid !== front.pid ||
+				now.inputRevision !== initial.inputRevision ||
+				now.escapes !== initial.escapes ||
+				!current()
+			)
+				return refuse()
+		}
+		await check(false)
+		if (
+			!(await this.focus(win.windowId, signal, false, current)).ok ||
+			!current() ||
+			!(await this.focus(win.windowId, signal, true, current)).ok
+		)
+			return refuse()
+		await check(true)
+		return win
+	}
+
 	/** Prepare one Terminal insertion on a dedicated, verified helper connection. */
 	static async prepareTerminalDraft(
-		{ x, y, text, stamp }: { x: number; y: number; text: string; stamp?: string },
+		{ x, y, text, stamp, focusIfNeeded }: TerminalDraftRequest,
 		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 	): Promise<{
 		x: number
@@ -617,7 +736,7 @@ export class MacA11yHost extends WindowsA11yHost {
 		if (!screenCoordinate(x) || !screenCoordinate(y) || !validDraftText(text))
 			throw new A11yError('bad_request', 'Invalid Terminal draft or target point.')
 		const grant = await MacA11yHost.prepareFieldEdit(
-			{ x, y, text, stamp, app: 'Terminal' },
+			{ x, y, text, stamp, app: 'Terminal', focusIfNeeded },
 			{ env, signal },
 		)
 		return { x: grant.x, y: grant.y, insert: grant.commit, close: grant.close }
@@ -654,7 +773,15 @@ export class MacA11yHost extends WindowsA11yHost {
 			app: expected,
 			text,
 			stamp,
-		}: { x: number; y: number; app: string; text?: string; stamp?: string },
+			focusIfNeeded,
+		}: {
+			x: number
+			y: number
+			app: string
+			text?: string
+			stamp?: string
+			focusIfNeeded?: () => boolean
+		},
 		{ env, signal }: { env?: NodeJS.ProcessEnv; signal?: AbortSignal },
 	) {
 		const clearing = text === undefined
@@ -676,11 +803,28 @@ export class MacA11yHost extends WindowsA11yHost {
 			if (!screenCapture)
 				throw new A11yError('screen_capture_denied', 'Drafts require Screen Recording access.')
 			requireConnection()
+			const focus = !clearing && stamp === undefined ? focusIfNeeded : undefined
+			if (focus && !signal) throw new A11yError('bad_request', 'Live focus requires cancellation.')
+			let window: A11yWindow | undefined
+			if (focus && signal) {
+				try {
+					window = await host.focusDraftWindow(x, y, focus, signal)
+				} catch (error) {
+					if (signal.aborted || (error instanceof A11yError && error.code === 'aborted'))
+						throw error
+					throw new A11yError(
+						'target_changed',
+						'Focus the visible Terminal message input and try again.',
+					)
+				}
+			}
+			requireConnection()
 			const preview = await host.request(
 				clearing ? 'prepare_clear_draft' : 'prepare_terminal_draft',
 				clearing ? { version: 1, x, y, app: expected } : { version: 1, x, y, text },
 				5_000,
 				signal,
+				focus ? () => focus() === true : undefined,
 			)
 			if (stamp !== undefined) {
 				const current = await host.draftBoundary({ x, y, app: 'Terminal' }, signal)
@@ -692,6 +836,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			const characters = clearing ? preview.characters : 0
 			if (
 				!helperToken(token) ||
+				(window && (hwnd !== cgWindowId(window.windowId) || pid !== window.processId)) ||
 				typeof app !== 'string' ||
 				app.normalize('NFC').toLowerCase() !== expected.normalize('NFC').toLowerCase() ||
 				(!clearing && app !== 'Terminal') ||

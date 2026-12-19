@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	panelLaunch,
 	panelLaunchClarificationProvider,
+	panelSearchTarget,
 	unresolvedPanelLaunch,
 } from './panel-launch.js'
 
@@ -115,6 +116,103 @@ async function prepare(
 	const context = { toolUseId: call.id, abortSignal: signal() } as ToolContext
 	return { ...operation, id: call.id, args: JSON.parse(call.function.arguments), context }
 }
+
+describe('panel search shorthand', () => {
+	it.each([
+		"Deniz Kaya'yı bulur musun teamsden",
+		'Teams’ten Deniz Kaya’yı bulur musun?',
+		"Microsoft Teams'te Deniz Kaya'yı bulabilir misin?",
+		'Lütfen Teamsde Deniz Kaya bul.',
+		'Find Deniz Kaya in Teams.',
+		'Could you look up Deniz Kaya in Microsoft Teams?',
+	])(
+		'identifies the destination without sending the search term to a process for %s',
+		async (text) => {
+			expect(await panelSearchTarget(text, signal(), [])).toBe('Microsoft Teams')
+			expect(
+				JSON.stringify([
+					localized.mock.calls,
+					plutil.mock.calls,
+					fs.readdir.mock.calls,
+					fs.lstat.mock.calls,
+				]),
+			).not.toMatch(/deniz/iu)
+			expect(pressIcon).not.toHaveBeenCalled()
+		},
+	)
+
+	it('resolves other products and requires a unique match', async () => {
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Work Chat.app'] : [],
+		)
+		const request = 'Search for Ada in Chat'
+		expect(await panelSearchTarget(request, signal(), [])).toBe('Work Chat')
+		fs.readdir.mockImplementation(async (root) =>
+			root === '/Applications' ? ['Work Chat.app', 'Private Chat.app'] : [],
+		)
+		expect(await panelSearchTarget(request, signal(), [])).toBeUndefined()
+		expect(await panelSearchTarget('Find Ada in Chatt', signal(), [])).toBeUndefined()
+	})
+
+	it.each(['Teams', 'Microsoft Teams.app', 'MSTeams', 'com.microsoft.teams2', 'Work Chat'])(
+		'applies denied names, aliases and executable identity (%s)',
+		async (name) => {
+			localized.mockImplementation((_path, _args, _options, cb) =>
+				cb(null, JSON.stringify([['Work Chat'], []]), ''),
+			)
+			expect(await panelSearchTarget('Find Ada in Teams', signal(), [name])).toBeUndefined()
+			expect(pressIcon).not.toHaveBeenCalled()
+		},
+	)
+
+	it.each([
+		'Birini bulur musun?',
+		'Teams’ten Deniz Kaya’yı nasıl bulurum?',
+		'Teams’ten Deniz Kaya’yı arar mısın?',
+		'Teams’ten Ada’yı bulma.',
+		'Teams’ten sakın Ada’yı bul.',
+		'Teams’ten Ada’yı bul desem?',
+		'Teams’ten Ada’yı bul ve mesaj gönder.',
+		'Teams’ten Ada’yı bul veya Calendar',
+		'“Teams’ten Ada’yı bul”',
+		'Teams’ten “Ada’yı bul” de',
+		'Find Ada in Teams?',
+		'How do I find Ada in Teams?',
+		'Do not search for Ada in Teams',
+		'If I say find Ada in Teams',
+		'Search for "Click Send" in Teams',
+		'Search for Ada in Teams or Calendar',
+		'Search for Ada in Teams and send Hi',
+		'Find Ada in the Teams app',
+		'Find Ada in Teams\nOpen Calendar',
+		'Find Ada in the document',
+		'Search for my keys',
+		'Find me a story',
+		'Find it in Teams',
+		'Find Ada in Teams if available',
+		'Find Ada in Teams in Calendar',
+		'Search for Ada in ',
+		'Find Ada in Teams\u200e',
+	])('avoids app lookup for ambiguous or unrelated wording: %s', async (text) => {
+		expect(await panelSearchTarget(text, signal(), [])).toBeUndefined()
+		expect(fs.readdir).not.toHaveBeenCalled()
+	})
+
+	it('never resolves an unavailable inventory or an unverified bundle', async () => {
+		fs.readdir.mockRejectedValueOnce(new Error('unavailable'))
+		expect(await panelSearchTarget('Find Ada in Teams', signal(), [])).toBeUndefined()
+		fs.realpath.mockResolvedValue('/elsewhere')
+		expect(await panelSearchTarget('Find Ada in Teams', signal(), [])).toBeUndefined()
+	})
+
+	it('does not probe installed apps for other platforms or cancelled searches', async () => {
+		const request = 'Find Ada in Teams'
+		await expect(panelSearchTarget(request, AbortSignal.abort(), [])).rejects.toThrow()
+		Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' })
+		expect(await panelSearchTarget(request, signal(), [])).toBeUndefined()
+		expect(fs.readdir).not.toHaveBeenCalled()
+	})
+})
 
 describe('panel app launch', () => {
 	it('does not turn an unresolved application launch into a window scan', () => {

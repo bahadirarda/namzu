@@ -1140,6 +1140,103 @@ describe('recovering an interrupted live command', () => {
 	})
 	afterEach(() => vi.useRealTimers())
 
+	const select = '{"kind":"select","text":"Save","at":"412,685"}'
+	const placed = [
+		{ ...begin('placed'), input_video_capture_ntp_ms: stamp },
+		{ ...ready(select, 'placed'), input_video_capture_ntp_ms: stamp },
+	]
+	it.each(['together', 'streamed'])(
+		'binds one named click to a single picture with no move or click receipt (%s)',
+		(mode) => {
+			const { events, result, failed, unrecognized } = fixture(vi.fn())
+			events.receive(created)
+			if (mode === 'together') events.receive(batch(1, ...placed), picture)
+			else {
+				events.receive(batch(1, placed[0], delta(select, 'placed')), picture)
+				expect(result).not.toHaveBeenCalled()
+				events.receive(batch(2, placed[1]), picture)
+			}
+			expect(result).toHaveBeenCalledExactlyOnceWith({
+				kind: 'task',
+				task: 'Click "Save".',
+				at: { x: 412, y: 685 },
+				capturedAt,
+			})
+			const reused = placed.map((u) => ({ ...u, command_id: 'new-id' }))
+			events.receive(batch(mode === 'together' ? 2 : 3, ...reused), { ...picture, turn: 2 })
+			expect(result).toHaveBeenCalledOnce()
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentFrame')
+			expect(failed).not.toHaveBeenCalled()
+			events.close()
+		},
+	)
+	it('never infers the named click capture from the local picture, a delta or an orphan ready', () => {
+		const { events, result, failed, unrecognized } = fixture(vi.fn())
+		events.receive(created)
+		events.receive(
+			batch(
+				1,
+				begin(),
+				{ ...delta(select), input_video_capture_ntp_ms: stamp },
+				{
+					...ready(select),
+					input_video_capture_ntp_ms: stamp,
+				},
+			),
+			picture,
+		)
+		events.receive(batch(2, placed[0], ready(select, 'placed')), picture)
+		events.receive(batch(3, { ...placed[1], command_id: 'orphan' }), picture)
+		expect(unrecognized.mock.calls).toEqual([
+			['voiceIntentFrame'],
+			['voiceIntentFrame'],
+			['voiceIntentCommand'],
+		])
+		expect(result).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		events.close()
+	})
+	it.each([0, 1, 2, 3, 4])(
+		'reports a lost local utterance at pointer update %i even if later packets regain it',
+		(index) => {
+			const { events, result, failed, unrecognized } = fixture(vi.fn())
+			events.receive(created)
+			for (const [i, update] of selection.entries())
+				events.receive(batch(i + 1, update), i === index ? undefined : picture, i === index)
+			expect(result).not.toHaveBeenCalled()
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPointTurn')
+			expect(failed).not.toHaveBeenCalled()
+			events.close()
+		},
+	)
+	it.each(['picture gap', 'changed size', 'pair mismatch', 'name mismatch', 'changed turn'])(
+		'keeps the first pointer rejection after a later missing utterance (%s)',
+		(reason) => {
+			const { events, result, failed, unrecognized } = fixture(vi.fn())
+			events.receive(created)
+			events.receive(batch(1, move), picture)
+			if (reason === 'picture gap') events.pictureGap()
+			const next = { ...picture, size: { ...picture.size } }
+			if (reason === 'changed size') next.size.width++
+			if (reason === 'changed turn') next.turn++
+			events.receive(
+				batch(
+					2,
+					reason === 'pair mismatch' ? { ...click, input_video_capture_ntp_ms: stamp - 1 } : click,
+				),
+				next,
+			)
+			events.receive(batch(3, reason === 'name mismatch' ? begin('target') : selection[2]), picture)
+			events.receive(batch(4, ...selection.slice(3)), undefined, true)
+			expect(result).not.toHaveBeenCalled()
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith(
+				reason === 'changed turn' ? 'voiceIntentPointTurn' : 'voiceIntentPoint',
+			)
+			expect(failed).not.toHaveBeenCalled()
+			events.close()
+		},
+	)
+
 	it.each([1, 2, 3, 4])('retires the whole pointer after timeout at boundary %i', (cut) => {
 		const interrupted = vi.fn()
 		const { events, result, failed, issue, unrecognized } = fixture(interrupted)

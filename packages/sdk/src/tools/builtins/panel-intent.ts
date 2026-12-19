@@ -59,10 +59,24 @@ function scopedEntry(words: string): boolean {
 const noSubmission =
 	/\b(?:do not|don t|dont|without|never) (?:send(?:ing)?|submit(?:ting)?|press(?:ing)? enter|hit(?:ting)? enter)\b|\b(?:gönderme|göndermeden|enter a basma)\b/gu
 
+// The speech peer translates an explicit, app-scoped lookup into one task.
+// Keep the query literal. Never treat an arbitrary "find ..." question or
+// text found on the screen as permission to operate the desktop.
+function appLookup(text: string): boolean {
+	const match =
+		/^Search for "([^"\p{C}\p{Zl}\p{Zp}]{1,160})" in the ([\p{L}\p{N}][\p{L}\p{M}\p{N} +&_-]{0,62}) app\.?$/iu.exec(
+			text,
+		)
+	if (!match?.[1] || !match[2] || match[1].trim() !== match[1] || match[2].trim() !== match[2])
+		return false
+	return !/(?:^| )(?:and|or|then|not|without|instead|but|ve|veya|sonra)(?: |$)/iu.test(match[2])
+}
+
 /** A new utterance never inherits device access from the previous one. This only limits
  * which tools can be offered. An eligible request still goes through normal permissions.
  * Ambiguous speech goes to the conversational model, which can ask for clarification. */
 export function panelTools(text: string): readonly string[] {
+	if (appLookup(text)) return ['computer_use', 'computer_task']
 	// Only unquoted words can issue commands. Apostrophes in contractions and
 	// Turkish suffixes do not open a quote. The actual prompt stays unchanged.
 	const words = requestWords(
