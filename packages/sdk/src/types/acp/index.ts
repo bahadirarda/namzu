@@ -402,6 +402,8 @@ export type AcpSessionUpdate =
 			readonly panelReport?: 'app' | 'window'
 			/** The app handler verified that the requested app is frontmost. */
 			readonly panelAppFrontmost?: true
+			/** Bounded display name accompanying this turn's verified foreground receipt. */
+			readonly panelAppName?: string
 			/** A live control's observed effect. Absent for unverified actions and app launches. */
 			readonly panelEffect?: 'selected' | 'opened'
 			/** Explicit live on-to-off transition, never inferred from an absent check mark. */

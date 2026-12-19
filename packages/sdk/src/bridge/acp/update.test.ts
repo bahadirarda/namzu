@@ -381,13 +381,14 @@ describe('what this protocol has a word for', () => {
 			result: 'OpenCode is in front.',
 			panelReport: 'app',
 			panelAppFrontmost: true,
+			panelAppName: 'OpenCode',
 		} as SessionEvent
 		for (const patch of [{ panelEffect: 'selected' }, { panelToggleOff: true }]) {
 			const mixed = toAcpSessionUpdate(
 				{ ...event, panelReport: 'window', ...patch } as SessionEvent,
 				presenter,
 			)
-			for (const key of ['panelAppFrontmost', 'panelEffect', 'panelToggleOff'])
+			for (const key of ['panelAppFrontmost', 'panelAppName', 'panelEffect', 'panelToggleOff'])
 				expect(mixed).not.toHaveProperty(key)
 		}
 		expect(toAcpSessionUpdate(event, presenter)).toMatchObject({
@@ -395,7 +396,31 @@ describe('what this protocol has a word for', () => {
 			turnId: TID,
 			panelReport: 'app',
 			panelAppFrontmost: true,
+			panelAppName: 'OpenCode',
 		})
+		for (const panelAppName of ['90s Studio', 'İş & Araçlar_1.2+-', 'A'.repeat(64)]) {
+			const update = toAcpSessionUpdate({ ...event, panelAppName } as SessionEvent, presenter)
+			expect(update).toMatchObject({ panelAppFrontmost: true, panelAppName })
+		}
+		for (const panelAppName of [
+			undefined,
+			null,
+			23,
+			'',
+			' App',
+			'App ',
+			'App\n',
+			'App\r\n',
+			'App\u2028',
+			'App\tName',
+			'.Hidden',
+			'App/Other',
+			'A'.repeat(65),
+		]) {
+			const update = toAcpSessionUpdate({ ...event, panelAppName } as SessionEvent, presenter)
+			expect(update).toHaveProperty('panelAppFrontmost', true)
+			expect(update).not.toHaveProperty('panelAppName')
+		}
 		for (const patch of [
 			{ stopReason: 'cancelled' },
 			{ stopReason: undefined },
@@ -410,21 +435,16 @@ describe('what this protocol has a word for', () => {
 			{ error: 'failed' },
 			{ panelEffect: 'selected' },
 			{ panelToggleOff: true },
+			{ panelDraftInserted: true },
 			{ panelAppFrontmost: false },
 			{ panelAppFrontmost: undefined },
 			{ panelAppFrontmost: 'true' },
-		]) {
-			expect(
-				toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter),
-			).not.toHaveProperty('panelAppFrontmost')
-		}
-		for (const patch of [
 			{ type: 'turn_failed', error: 'failed' },
 			{ type: 'turn_paused', reason: 'paused' },
 		]) {
-			expect(
-				toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter),
-			).not.toHaveProperty('panelAppFrontmost')
+			const update = toAcpSessionUpdate({ ...event, ...patch } as SessionEvent, presenter)
+			expect(update).not.toHaveProperty('panelAppFrontmost')
+			expect(update).not.toHaveProperty('panelAppName')
 		}
 	})
 

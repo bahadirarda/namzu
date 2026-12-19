@@ -943,6 +943,41 @@ describe('ongoing live work', () => {
 		expect(voice.view?.result).toBe('Second.')
 	})
 
+	it('presents a repeated answer once per numbered utterance, while retiring both command IDs', () => {
+		const { host, voice, push, begin, ready, receive } = harness()
+		const answer = { kind: 'reply', text: 'Home.' }
+		push(1, answer)
+		const first = voice.view?.replyId
+		expect(first).toEqual(expect.any(String))
+		vi.advanceTimersByTime(100)
+		receive(1, begin('duplicate'), ready('duplicate', answer))
+		expect(voice.view).toEqual({ running: false, result: 'Home.', replyId: first })
+		expect(host.completed).toHaveBeenCalledExactlyOnceWith('Home.')
+		push(2, answer)
+		expect(voice.view?.result).toBe('Home.')
+		expect(voice.view?.replyId).not.toBe(first)
+		expect(host.completed).toHaveBeenCalledTimes(2)
+		receive(2, begin('duplicate'), ready('duplicate', answer))
+		expect(host.issue).toHaveBeenCalledWith('screenReplay')
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+
+	it('keeps distinct answer fragments and does not extend the stitching window on an echo', () => {
+		const { host, voice, push } = harness()
+		push(1, { kind: 'reply', text: 'Two' })
+		push(1, { kind: 'reply', text: 'tabs.' })
+		expect(voice.view?.result).toBe('Two tabs.')
+		vi.advanceTimersByTime(600)
+		push(1, { kind: 'reply', text: 'Two tabs.' })
+		vi.advanceTimersByTime(100)
+		push(1, { kind: 'reply', text: 'Home.' })
+		expect(voice.view?.result).toBe('Home.')
+		expect(host.completed).toHaveBeenCalledTimes(3)
+		push(1, { kind: 'task', text: 'Open Maps' })
+		expect(host.dispatch).not.toHaveBeenCalled()
+		expect(host.turnIssue).toHaveBeenCalledWith('voiceTurnConsumed')
+	})
+
 	it('shows follow-up answers during work and host release without steering or replacing the task', () => {
 		const { host, voice, push } = harness()
 		host.available.mockReturnValue(false)
@@ -963,6 +998,20 @@ describe('ongoing live work', () => {
 		expect(voice.voiceNote).toBeUndefined()
 	})
 
+	it('preserves an independent named request streaming across a verified UI change', () => {
+		const { host, voice, begin, ready, receive } = harness()
+		host.working.mockReturnValue(true)
+		host.available.mockReturnValue(false)
+		receive(2, begin('next'))
+		voice.effectObserved()
+		host.working.mockReturnValue(false)
+		host.available.mockReturnValue(true)
+		receive(2, ready('next', { kind: 'task', text: 'Click "Overview".' }))
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Click "Overview".')
+		expect(host.interrupt).not.toHaveBeenCalled()
+		expect(host.failed).not.toHaveBeenCalled()
+		voice.close()
+	})
 	it('ignores a correction without a new utterance and consumes stop once', () => {
 		const { host, push } = harness()
 		host.available.mockReturnValue(false)

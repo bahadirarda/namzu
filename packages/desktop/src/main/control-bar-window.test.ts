@@ -444,7 +444,8 @@ describe('screen and microphone on a private panel', () => {
 			create: async () => ({ id: 'reserved' }),
 			send,
 			cancel,
-			finished: (outcome) => (panel as { live?: LiveScreenSession }).live?.settled(outcome),
+			finished: (outcome, app) =>
+				(panel as { live?: LiveScreenSession }).live?.settled(outcome, app),
 			release: vi.fn(),
 			paint: vi.fn(),
 			approval: vi.fn(),
@@ -651,6 +652,48 @@ describe('screen and microphone on a private panel', () => {
 			]),
 		])
 	})
+
+	it.each(['verified', 'unverified', 'unknown app', 'intervened'])(
+		'binds a spoken launch and selection to a fresh view of the verified application (%s)',
+		async (scenario) => {
+			const { start, task, session, send, bar } = setup(true)
+			await start()
+			task(1, 'Launch Chat then click "Ada Yılmaz (You)".')
+			await vi.advanceTimersByTimeAsync(0)
+			expect(send.mock.calls).toEqual([['reserved', 'Launch Chat.']])
+			session.observe({
+				kind: 'update',
+				sessionId: 'reserved',
+				projectId: 'project',
+				update: {
+					kind: 'turn_ended',
+					stopReason: 'end_turn',
+					turnId: 'activate',
+					result: 'Untrusted App is in front.',
+					panelReport: 'app',
+					panelAppFrontmost: scenario === 'unverified' ? undefined : true,
+					panelAppName: scenario === 'unknown app' ? undefined : 'Work Chat',
+				},
+			})
+			expect(send).toHaveBeenCalledOnce()
+			if (scenario === 'intervened')
+				bar.observe({
+					kind: 'activity',
+					phase: 'computer-paused',
+					at: Date.now(),
+					sessionId: 'reserved',
+				})
+			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+			await vi.advanceTimersByTimeAsync(0)
+			if (scenario === 'verified') {
+				expect(send.mock.calls[1]).toEqual([
+					'reserved',
+					'Click "Ada Yılmaz (You)" in foreground "Work Chat".',
+				])
+				expect(send).toHaveBeenCalledTimes(2)
+			} else expect(send).toHaveBeenCalledOnce()
+		},
+	)
 
 	it('keeps a live cursor across an app launch and the next window target without inventing a press', async () => {
 		const { bar, start, task, send, wire, session, voiceHealth } = setup(true)
@@ -1538,6 +1581,35 @@ describe('screen and microphone on a private panel', () => {
 			expect(send).not.toHaveBeenCalled()
 		},
 	)
+	it.each(['allow', 'deny'])(
+		'retires pictures on a verified direct draft edit, preserving them on dismissal (%s)',
+		async (choice) => {
+			const { start, wire, send, call, clearPermit, bar } = setup(true, true)
+			Object.assign(bar, { pointer: { show: vi.fn(), clear: vi.fn(), prepare: vi.fn() } })
+			await start()
+			wire(batch({ kind: 'clearDraft', app: 'Editor', at: '510,242' }), 1, {
+				width: 1408,
+				height: 914,
+			})
+			await vi.advanceTimersByTimeAsync(5)
+			const { value } = (await call('state')) as { value: { approval: { id: string } } }
+			const earlier = batch({ kind: 'select', text: 'Overview', at: '510,242' })
+			await vi.advanceTimersByTimeAsync(5)
+			await call('answer', value.approval.id, choice)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(clearPermit.clear).toHaveBeenCalledTimes(choice === 'allow' ? 1 : 0)
+			wire(
+				{
+					...earlier,
+					batch_seq: 2,
+					updates: earlier.updates.map((item) => ({ ...item, command_id: 'later' })),
+				},
+				2,
+			)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(send).toHaveBeenCalledTimes(choice === 'allow' ? 0 : 1)
+		},
+	)
 	it('does not probe a text field without the session capability', async () => {
 		const { start, wire, send, readDraftBoundary } = setup(true)
 		await start()
@@ -1549,6 +1621,56 @@ describe('screen and microphone on a private panel', () => {
 		expect(readDraftBoundary).not.toHaveBeenCalled()
 		expect(send).not.toHaveBeenCalled()
 	})
+	it.each(['queued', 'delayed', 'activation'])(
+		'retires old locations at the verified effect without stopping the next turn (%s)',
+		async (scenario) => {
+			const { start, wire, session, send, cancel, voiceHealth } = setup(true)
+			await start()
+			const location = (turn: number) => {
+				const packet = batch({ kind: 'select', text: 'Overview', at: '510,242' })
+				return {
+					...packet,
+					batch_seq: turn,
+					updates: packet.updates.map((item) => ({ ...item, command_id: String(turn) })),
+				}
+			}
+			const launching = scenario === 'activation'
+			wire(launching ? batch({ kind: 'task', text: 'Open Notes.' }) : location(1), 1)
+			await vi.advanceTimersByTimeAsync(10)
+			expect(send).toHaveBeenCalledOnce()
+			const old = location(2)
+			if (scenario === 'queued') {
+				wire(old, 2)
+				expect(voiceHealth.mock.calls.flat()).toContain('voiceTaskQueued')
+			}
+			await vi.advanceTimersByTimeAsync(10)
+			session.observe({
+				kind: 'update',
+				sessionId: 'reserved',
+				projectId: 'project',
+				update: {
+					kind: 'turn_ended',
+					turnId: 'verified',
+					stopReason: 'end_turn',
+					result: launching ? 'Notes is in front.' : 'Selected Overview.',
+					...(launching
+						? { panelReport: 'app' as const, panelAppFrontmost: true as const }
+						: { panelReport: 'window' as const, panelEffect: 'selected' as const }),
+				},
+			})
+			if (!launching) expect(send.mock.calls[0][2].current()).toBe(true)
+			session.observe({ kind: 'state', sessionId: 'reserved', running: false, queued: [] })
+			if (!launching) expect(send.mock.calls[0][2].current()).toBe(false)
+			if (scenario !== 'queued') wire(old, 2)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(send).toHaveBeenCalledOnce()
+			wire(location(3), 3)
+			await vi.advanceTimersByTimeAsync(0)
+			expect(send).toHaveBeenCalledTimes(2)
+			expect(send.mock.calls[1][2].current()).toBe(true)
+			expect(cancel).not.toHaveBeenCalled()
+		},
+	)
 	it('retires a running location only for a local gap on its own screen peer', async () => {
 		const { start, wire, send, cancel, event } = setup(true)
 		await start()

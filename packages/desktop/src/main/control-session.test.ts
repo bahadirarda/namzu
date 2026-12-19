@@ -38,6 +38,46 @@ const reported = {
 } as const satisfies DesktopEvent
 
 describe('releasing a live follow-up', () => {
+	it.each(['completed', 'cancelled', 'late'])(
+		'never reuses an older %s activation after an intervening turn',
+		async (mode) => {
+			const { task, host } = fixture()
+			const activation = (turnId: string, name: string) =>
+				({
+					...done,
+					update: {
+						...done.update,
+						turnId,
+						panelReport: 'app',
+						panelAppFrontmost: true,
+						panelAppName: name,
+					},
+				}) as const
+			await task.send('Launch Mail.')
+			if (mode === 'cancelled') {
+				task.stop()
+				task.observe({
+					...done,
+					update: { ...done.update, turnId: 'first', stopReason: 'cancelled' },
+				})
+			} else if (mode === 'late') {
+				task.observe({ ...idle, error: 'Failed' })
+			}
+			task.observe(activation('first', 'Mail'))
+			task.observe(idle)
+			await task.send('Click "Inbox".')
+			task.observe(reported)
+			task.observe(idle)
+			host.finished.mockClear()
+			await task.send('Launch Chat.')
+			task.observe(activation('first', 'Mail'))
+			task.observe(idle)
+			expect(host.finished).not.toHaveBeenCalled()
+			expect(task.state.running).toBe(true)
+			task.observe(activation('third', 'Work Chat'))
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith('activated', 'Work Chat')
+		},
+	)
 	it.each(['match', 'absent', 'wrong input', 'conflict', 'empty'])(
 		'validates field receipts independently of clicks (%s)',
 		async (mode) => {
@@ -74,6 +114,7 @@ describe('releasing a live follow-up', () => {
 		'verified',
 		'idle first',
 		'no id',
+		'blank id',
 		'accepted',
 		'wrong report',
 		'conflict',
@@ -104,22 +145,68 @@ describe('releasing a live follow-up', () => {
 				sessionId: scenario === 'other session' ? 'other' : 'own',
 				update: {
 					...done.update,
-					turnId: scenario === 'no id' ? undefined : 'app-id',
+					turnId: scenario === 'no id' ? undefined : scenario === 'blank id' ? ' ' : 'app-id',
 					result: 'App is in front.',
 					panelReport: scenario === 'wrong report' ? 'window' : 'app',
 					panelAppFrontmost: scenario === 'accepted' ? undefined : true,
+					panelAppName: 'İş & Notes 2.0',
 					panelEffect: scenario === 'conflict' ? 'opened' : undefined,
 					error: scenario === 'error' ? 'interrupted' : undefined,
 				},
 			})
-			if (scenario !== 'idle first') expect(host.finished).not.toHaveBeenCalledWith('activated')
+			if (scenario !== 'idle first')
+				expect(host.finished.mock.calls.some(([outcome]) => outcome === 'activated')).toBe(false)
 			task.observe(scenario === 'queued' ? { ...idle, queued: ['next'] } : idle)
 			if (scenario === 'verified' || scenario === 'idle first')
-				expect(host.finished).toHaveBeenCalledExactlyOnceWith('activated')
-			else expect(host.finished).not.toHaveBeenCalledWith('activated')
+				expect(host.finished).toHaveBeenCalledExactlyOnceWith('activated', 'İş & Notes 2.0')
+			else
+				for (const args of host.finished.mock.calls) {
+					expect(args).toHaveLength(1)
+					expect(args[0]).not.toBe('activated')
+				}
 			expect(host.finished).not.toHaveBeenCalledWith('reported')
 		},
 	)
+	it.each([undefined, '', ' Notes', 'Notes ', 'Notes\n', 'Notes/Other', 'A'.repeat(65)])(
+		'keeps the original unnamed activation when the receipt has no safe name (%#)',
+		async (panelAppName) => {
+			const { task, host } = fixture()
+			await task.send('Open Notes')
+			task.observe({
+				...done,
+				update: {
+					...done.update,
+					turnId: 'launch',
+					panelReport: 'app',
+					panelAppFrontmost: true,
+					panelAppName,
+					result: 'Notes is in front.',
+				},
+			})
+			task.observe(idle)
+			expect(host.finished).toHaveBeenCalledExactlyOnceWith('activated')
+		},
+	)
+	it('drops the pending app name if stopped before idle and never reuses it', async () => {
+		const { task, host } = fixture()
+		await task.send('Open Notes')
+		task.observe({
+			...done,
+			update: {
+				...done.update,
+				turnId: 'launch',
+				panelReport: 'app',
+				panelAppFrontmost: true,
+				panelAppName: 'Notes',
+			},
+		})
+		task.stop()
+		task.observe(idle)
+		await task.send('Open a tab')
+		task.observe(reported)
+		task.observe(idle)
+		expect(host.finished.mock.calls).toEqual([['failed'], ['reported']])
+	})
 	it('keeps a live click reserved when an idle notification overtakes the outcome', async () => {
 		const { task, host } = fixture()
 		await task.send('Click "Riva".', {

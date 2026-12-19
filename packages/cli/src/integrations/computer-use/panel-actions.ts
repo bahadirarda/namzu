@@ -8,6 +8,8 @@ type Box = { x: number; y: number; width: number; height: number }
 type VisualObservation = 'changed' | 'unchanged' | 'unknown'
 /** One turn only. The local tool supplies these observations after its own checks. */
 export interface PanelEvidence {
+	/** Require a visible press after a verified launch. */
+	afterActivation?: true
 	livePointExpiresAt?: number
 	draftRequired?: boolean
 	draftInserted?: true
@@ -74,7 +76,7 @@ type Rows = NonNullable<PanelEvidence['tree']>['rows']
 type Calculation = { left: string; right: string; operator: string; result: number }
 type Request =
 	| { app: string; tr: boolean; calculation?: Calculation; button?: string }
-	| { label: string; tr: boolean; scope?: string; literalLabel?: string }
+	| { label: string; tr: boolean; scope?: string; literalLabel?: string; foregroundOnly?: boolean }
 
 const normal = (text: string) =>
 	text
@@ -259,9 +261,17 @@ export function liveSelectionPrompt(text: string, sequence = false): boolean {
 	return true
 }
 
+/** Private post-activation selection. No point or general model fallback. */
+export const isForegroundSelection = (text: string) =>
+	/^Click "[^"\r\n]+" in foreground "/u.test(text)
+
 // Recognize a complete instruction, never a fragment of a transcript or screen contents.
 function parse(text: string, live: boolean): Request | undefined {
 	if (text.length > 240 || /[\r\n]/u.test(text)) return
+	if (live && isForegroundSelection(text)) {
+		const click = quotedClick(text.replace('" in foreground "', '" in "'))
+		return click?.scope ? { ...click, foregroundOnly: true } : undefined
+	}
 	if (live && /^click ["“]/iu.test(text.trim())) return quotedClick(text)
 	const line = normal(text)
 		.replace(/[’‘]/gu, "'")
@@ -332,6 +342,8 @@ function parse(text: string, live: boolean): Request | undefined {
 const foregroundRole = /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
 const liveRole =
 	/^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton|Switch|Toggle|DisclosureTriangle|PopUpButton|MenuButton|MenuItem)$/iu
+const resultRowRole = /^(?:AX)?(?:Row|ListItem)$/iu
+const scopedRole = new RegExp(`${liveRole.source}|${resultRowRole.source}`, 'iu')
 
 const namedControl = (row: Rows[number], label: string, role = foregroundRole) =>
 	(role.test(row.role) || row.actions?.length) && normal(row.name) === label
@@ -370,6 +382,9 @@ function controlRef(
 		(point &&
 			named.some((r) => r !== hit && r.bounds && hit.bounds && overlaps(r.bounds, hit.bounds))) ||
 		!role.test(hit.role) ||
+		// A point must not choose between people with identical names. A row
+		// exposing selection alone is not a press target.
+		(resultRowRole.test(hit.role) && (named.length !== 1 || !hit.actions?.includes('invoke'))) ||
 		(foreground && hit.visible !== true) ||
 		!/^e[1-9]\d{0,7}$/u.test(hit.ref) ||
 		hit.disabled ||
@@ -856,7 +871,7 @@ function* invokeVisible(
 	query: string,
 	windows: readonly WindowEvidence[],
 	exclude: WindowEvidence | undefined,
-	live: boolean,
+	mode: 'ordinary' | 'live' | 'sequence',
 	scope?: string,
 	point?: LivePoint,
 ): Generator<
@@ -864,10 +879,11 @@ function* invokeVisible(
 	'selected' | 'opened' | 'unchecked' | 'no-control' | 'unverified' | undefined,
 	PanelEvidence
 > {
+	const live = mode !== 'ordinary'
 	const candidates = visibleWindows(windows, exclude, live, point)
 	if (!candidates) return
 	const label = normal(query)
-	const role = live ? liveRole : foregroundRole
+	const role = mode === 'live' && scope ? scopedRole : live ? liveRole : foregroundRole
 	const read = (target: WindowEvidence, filter = query) =>
 		({ type: 'ui_snapshot', window_id: target.id, query: filter, full: true }) as const
 	const rowsFor = ({ tree }: PanelEvidence, target: WindowEvidence, filter = query) =>
@@ -910,6 +926,8 @@ function* invokeVisible(
 	}
 	if (!match) return
 	const { target, item, ref } = match
+	const resultRow = resultRowRole.test(item.role)
+	if (resultRow && item.selected) return
 	const disclosure =
 		live &&
 		(/^(?:AX)?DisclosureTriangle$/iu.test(item.role) ||
@@ -955,7 +973,7 @@ function* invokeVisible(
 			current.name !== item.name ||
 			current.role !== item.role ||
 			current.depth !== item.depth ||
-			((disclosure || stateful) && !sameState(item, current)) ||
+			((disclosure || stateful || resultRow) && !sameState(item, current)) ||
 			(live && item.expanded !== current.expanded) ||
 			!sameBox(current.bounds, item.bounds) ||
 			!exposed(current.bounds, refreshedTarget, latest)
@@ -970,17 +988,29 @@ function* invokeVisible(
 	// delay a second observation only if the original strip is still intact.
 	let { windows: after } = yield { type: 'list_windows' }
 	if (!after) return 'unverified'
-	if (disclosure) {
-		// Only an explicit collapsed-to-expanded transition on the same control
-		// proves it opened. A selection, missing flag or collapse cannot do so.
-		if (current.expanded !== false) return 'unverified'
-		const opened = { ...current, expanded: true }
-		const opensSurface = !/^(?:AX)?DisclosureTriangle$/iu.test(current.role)
+	if (disclosure || resultRow) {
+		// Observe the exact requested state on the same control. A popup or
+		// changed title cannot stand in for selection of a named result.
+		if (disclosure && current.expanded !== false) return 'unverified'
+		const expected = resultRow ? { ...current, selected: true } : { ...current, expanded: true }
+		const opensSurface = disclosure && !/^(?:AX)?DisclosureTriangle$/iu.test(current.role)
 		for (let attempt = 0; ; attempt++) {
 			if (!after) return 'unverified'
 			if (opensSurface && matchingWindowOpened(windows, after, target, label)) return 'opened'
-			if (!isDeepStrictEqual(windows, after)) return 'unverified'
+			// A selected list entry can rename its own window. A matching title
+			// only permits the new observation. The original row must still become
+			// selected, with the same reference, owner, geometry and role.
 			const owner = after[windows.indexOf(target)]
+			if (
+				!isDeepStrictEqual(windows, after) &&
+				!(
+					resultRow &&
+					owner?.focused &&
+					sameWindows(after, true) &&
+					owner.title.split(/ [|–—-] /u).some((part) => normal(part) === label)
+				)
+			)
+				return 'unverified'
 			const rows = rowsFor(yield readTarget, owner, readTarget.query)
 			if (!rows) return 'unverified'
 			if (opensSurface && matchingSurfaceOpened(refreshed, rows, owner, after, label))
@@ -988,7 +1018,7 @@ function* invokeVisible(
 			if (controlRef(rows, [label], true, true, role, point) !== ref) return 'unverified'
 			const row = rows.find((r) => r.ref === ref)
 			if (!row || !exposed(row.bounds, owner, after)) return 'unverified'
-			if (isDeepStrictEqual(opened, row)) return 'opened'
+			if (isDeepStrictEqual(expected, row)) return resultRow ? 'selected' : 'opened'
 			if (attempt || !isDeepStrictEqual(refreshed, rows)) return 'unverified'
 			after = (yield postActionCheck).windows
 		}
@@ -1226,6 +1256,22 @@ function* actions(
 		: 'I couldn’t find a single visible match. Which control do you mean?'
 	const { windows } = yield { type: 'list_windows' }
 	if (!windows) return failed
+	// A launch invalidates every earlier position. Only the newly observed
+	// foreground window may supply a target.
+	if (foreground && request.foregroundOnly) {
+		const owners = windows.filter((w) => !w.minimized && normal(w.app) === scope)
+		const owner = owners[0]
+		if (
+			!scope ||
+			options.livePoint ||
+			!options.visiblePress ||
+			!options.liveTargets ||
+			!owner ||
+			owners.length !== 1 ||
+			!isWindowInFront(windows, owner)
+		)
+			return 'I couldn’t verify a single foreground window for that control. Nothing was clicked.'
+	}
 	const visibleSearch = foreground && options.visiblePress === true
 	const clickUnverified = tr
 		? 'Tıklamanın sonucunu doğrulayamadım.'
@@ -1235,7 +1281,7 @@ function* actions(
 			label,
 			candidates,
 			exclude,
-			options.liveTargets === true,
+			options.liveTargets === true ? 'live' : 'ordinary',
 			scope,
 			options.livePoint,
 		)
@@ -1449,7 +1495,7 @@ function* clickSequence(
 			!sameLiveTitle(owner.title, before.title)
 		)
 			return incomplete
-		const result = yield* invokeVisible(click.label, windows, undefined, true, click.scope, p)
+		const result = yield* invokeVisible(click.label, windows, undefined, 'sequence', click.scope, p)
 		if (!result || result === 'unverified' || result === 'no-control') return incomplete
 		if (i === points.length - 1) {
 			if (result === 'unchecked') evidence.panelToggleOff = true
@@ -1528,7 +1574,9 @@ export function createPanelActions(
 			? quotedClick(text, true)
 			: undefined
 		: parse(text, live)
-	if (!request && !point) return
+	if (!request && !point && !isForegroundSelection(text)) return
+	if (request && 'foregroundOnly' in request && request.foregroundOnly)
+		evidence.afterActivation = true
 	if (point) evidence.livePointExpiresAt = point.expiresAt
 	evidence.panelEffect = undefined
 	evidence.visualTarget = undefined

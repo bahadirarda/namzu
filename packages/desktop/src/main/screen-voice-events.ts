@@ -210,10 +210,14 @@ export class ScreenVoiceEvents {
 		return this.isReady() && !this.active && !this.reviewing && !this.pointer
 	}
 
-	/** Keep the wire sequence intact across a local video gap. A click still
-	 * in transit must be consumed, but it can no longer bind to the old move. */
 	pictureGap() {
 		this.requireLocalPicture = true
+		this.retirePictures()
+	}
+
+	/** Capture times are NTP converted to Unix milliseconds. Keep the wire
+	 * sequence intact while draining any move from before the UI changed. */
+	retirePictures() {
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		if (this.pointer) {
 			this.pointer.rejection ??= 'voiceIntentPoint'

@@ -14,6 +14,16 @@ function clipSearchLabel(text: string): string {
 	return Array.from(text.slice(0, 120)).slice(0, 60).join('')
 }
 
+function foregroundReceipt(name: unknown) {
+	const receipt = { panelAppFrontmost: true } as const
+	return typeof name === 'string' &&
+		name.length <= 64 &&
+		name === name.trim() &&
+		/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(name)
+		? { ...receipt, panelAppName: name }
+		: receipt
+}
+
 /**
  * Internal session events, in the peer's vocabulary.
  *
@@ -298,7 +308,7 @@ export function toAcpSessionUpdate(
 							event.panelEffect === undefined &&
 							event.panelDraftInserted === undefined &&
 							event.panelToggleOff === undefined
-								? { panelAppFrontmost: true as const }
+								? foregroundReceipt(event.panelAppName)
 								: {}),
 							...(event.panelReport === 'window' &&
 							event.panelAppFrontmost === undefined &&

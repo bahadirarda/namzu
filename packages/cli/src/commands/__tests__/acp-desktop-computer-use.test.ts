@@ -152,6 +152,11 @@ it('signals only an open screen session with the same subscription account', asy
 			{ inspect: true },
 		)
 		const instructions = screenVoice.signal.mock.calls[0]?.[3]
+		expect(instructions).toContain('Consecutive audio observations may overlap')
+		expect(instructions).toContain(
+			JSON.stringify({ kind: 'task', text: 'Launch Work Chat then click "Ada Lovelace".' }),
+		)
+		expect(instructions).toContain('Never guess a point in a view that has not opened')
 		expect(instructions).toContain('language of the latest spoken request')
 		expect(instructions).toContain('Keep spoken requests separate from typed questions')
 		expect(instructions).toMatch(/follow-up questions.*never to repeat or authorize an action/)

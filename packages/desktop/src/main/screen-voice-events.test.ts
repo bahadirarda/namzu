@@ -1145,6 +1145,37 @@ describe('recovering an interrupted live command', () => {
 		{ ...begin('placed'), input_video_capture_ntp_ms: stamp },
 		{ ...ready(select, 'placed'), input_video_capture_ntp_ms: stamp },
 	]
+	it.each([1, 2, 3, 4])(
+		'drains an old pointer across a verified change at boundary %i and admits a newer capture',
+		(cut) => {
+			const interrupted = vi.fn()
+			const { events, result, failed, unrecognized } = fixture(interrupted)
+			events.receive(created)
+			events.receive(batch(1, ...selection.slice(0, cut)), picture)
+			events.retirePictures()
+			events.receive(batch(2, ...selection.slice(cut)), picture)
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentPoint')
+			const at = (id: string, offset: number) =>
+				placed.map((update) => ({
+					...update,
+					command_id: id,
+					input_video_capture_ntp_ms: stamp + offset,
+				}))
+			// A later delivery cannot make a pre-change or same-millisecond picture fresh.
+			vi.advanceTimersByTime(10)
+			events.receive(batch(3, ...at('earlier', 99)), picture)
+			events.receive(batch(4, ...at('equal', 100)), picture)
+			expect(result).not.toHaveBeenCalled()
+			expect(unrecognized).toHaveBeenLastCalledWith('voiceIntentFrame')
+			events.receive(batch(5, ...at('later', 101)), picture)
+			expect(result).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ capturedAt: capturedAt + 101, task: 'Click "Save".' }),
+			)
+			expect(interrupted).not.toHaveBeenCalled()
+			expect(failed).not.toHaveBeenCalled()
+			events.close()
+		},
+	)
 	it.each(['together', 'streamed'])(
 		'binds one named click to a single picture with no move or click receipt (%s)',
 		(mode) => {

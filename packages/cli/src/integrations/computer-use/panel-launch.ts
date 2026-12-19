@@ -463,6 +463,7 @@ export async function panelLaunch(
 ): Promise<
 	| {
 			tool: ToolDefinition
+			appName: string
 			provider: LLMProvider
 			appForReview(input: unknown): string | undefined
 			hostUnavailable: string
@@ -669,6 +670,7 @@ export async function panelLaunch(
 	}
 	return {
 		tool,
+		appName: name,
 		provider,
 		appForReview: (input) => (isAction(input) ? name : undefined),
 		hostUnavailable: request.tr

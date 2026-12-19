@@ -8,7 +8,7 @@ import { PanelRecall } from './panel-recall.js'
 export type TaskOutcome = 'reported' | 'activated' | 'cancelled' | 'failed' | 'unverified'
 const uncertainPress = 'I couldn’t verify the click. Check the control before trying again.'
 interface TaskHost {
-	finished?(outcome: TaskOutcome): void
+	finished?(outcome: TaskOutcome, appName?: string): void
 	create(): Promise<{ id: string }>
 	send(id: string, text: string, point?: LiveScreenPoint): void | Promise<void>
 	cancel(id: string): Promise<void>
@@ -34,10 +34,10 @@ export class ControlSession {
 	readonly answers = new PanelRecall()
 	private awaitingTurn = false
 	private hostIdle = false
-	private continuation?: 'reported' | 'activated' | 'cancelled'
+	private continuation?: { outcome: 'reported' | 'activated' | 'cancelled'; appName?: string }
 	private selection?: 'pending' | 'pointing' | 'uncertain'
 	private fieldDraft = false
-	private lastTurn?: string
+	private readonly endedTurns = new Set<string>()
 	private current: ControlBarState = { running: false }
 	private epoch = 0
 	private phase: 'host' | 'local' | 'stopping' = 'host'
@@ -63,16 +63,17 @@ export class ControlSession {
 	// The streamed turn_ended can precede the operator releasing its turn.
 	// Paint the answer immediately. A follow-up or correction needs both a
 	// terminal receipt and an idle host before it can be admitted.
-	private finish(outcome: TaskOutcome) {
+	private finish(outcome: TaskOutcome, appName?: string) {
 		if (
 			!this.hostIdle &&
 			(outcome === 'reported' || outcome === 'activated' || outcome === 'cancelled')
 		) {
-			this.continuation = outcome
+			this.continuation = { outcome, appName }
 			return
 		}
 		this.continuation = undefined
-		this.host.finished?.(outcome)
+		if (outcome === 'activated' && appName) this.host.finished?.(outcome, appName)
+		else this.host.finished?.(outcome)
 	}
 
 	// Overlap the private session handshake with speech. A partial transcript never
@@ -161,11 +162,22 @@ export class ControlSession {
 		if (!id || this.closed) return
 		if (event.kind === 'conversation-removed' && event.sessionId === id) {
 			this.session = undefined
+			this.endedTurns.clear()
 			this.awaitingTurn = false
 			if (this.phase !== 'local')
 				this.paint({ running: false, error: 'The computer session has ended.' })
 			this.finish('failed')
 			return
+		}
+		// Retire every terminal identity on this private session, including
+		// late events while idle. An old activation must never release a
+		// different request just because another turn finished in between.
+		if (event.kind === 'update' && event.sessionId === id && event.update.kind === 'turn_ended') {
+			const turn = event.update.turnId
+			if (turn) {
+				if (this.endedTurns.has(turn)) return
+				this.endedTurns.add(turn)
+			}
 		}
 		// The private session is reused. A late permission or answer must not
 		// revive a stopped turn or overwrite a local reply.
@@ -177,7 +189,7 @@ export class ControlSession {
 				this.finish('failed')
 			} else if (!event.running) {
 				this.hostIdle = true
-				this.finish(this.continuation)
+				this.finish(this.continuation.outcome, this.continuation.appName)
 			}
 			return
 		}
@@ -191,8 +203,6 @@ export class ControlSession {
 			) {
 				const terminal =
 					event.kind === 'update' && event.update.kind === 'turn_ended' ? event.update : undefined
-				if (terminal?.turnId && this.lastTurn === terminal.turnId) return
-				if (terminal?.turnId) this.lastTurn = terminal.turnId
 				this.paint({ running: false, error: this.current.error })
 				this.finish(
 					terminal?.stopReason === 'cancelled' && !terminal.error ? 'cancelled' : 'failed',
@@ -275,8 +285,7 @@ export class ControlSession {
 			}
 		} else if (event.kind === 'update' && event.update.kind === 'turn_ended') {
 			const { turnId, stopReason, result, error, panelReport } = event.update
-			if (!this.awaitingTurn || (turnId && turnId === this.lastTurn)) return
-			this.lastTurn = turnId
+			if (!this.awaitingTurn) return
 			this.awaitingTurn = false
 			// The engine can interrupt a live selection before its first pointer
 			// event reaches the bar. Its generic retry advice is unsafe for a toggle.
@@ -342,12 +351,25 @@ export class ControlSession {
 			if (
 				local &&
 				panelReport === 'app' &&
+				typeof turnId === 'string' &&
+				turnId.trim() &&
+				error === undefined &&
 				!this.selection &&
 				event.update.panelAppFrontmost === true &&
 				event.update.panelEffect === undefined &&
 				event.update.panelToggleOff === undefined
-			)
-				return this.finish('activated')
+			) {
+				const name = event.update.panelAppName
+				return this.finish(
+					'activated',
+					typeof name === 'string' &&
+						name.length <= 64 &&
+						name === name.trim() &&
+						/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(name)
+						? name
+						: undefined,
+				)
+			}
 			this.finish(
 				local &&
 					panelReport === 'window' &&
@@ -404,6 +426,7 @@ export class ControlSession {
 		if (this.closed) return
 		this.closed = true
 		this.continuation = undefined
+		this.endedTurns.clear()
 		this.answers.clear()
 		this.discardPreparation()
 		this.epoch++

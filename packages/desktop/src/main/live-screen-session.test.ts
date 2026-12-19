@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LiveScreenSession } from './live-screen-session.js'
 
-function fixture() {
+function fixture(navigation = false) {
 	let busy = false
 	const host = {
+		navigation,
 		clickResult: vi.fn(),
+		effectObserved: vi.fn(),
 		current: vi.fn(() => true),
 		sameTarget: vi.fn(() => true),
 		busy: () => busy,
@@ -16,9 +18,9 @@ function fixture() {
 		expired: vi.fn(),
 	}
 	const live = new LiveScreenSession(host)
-	const finish = async (status: Parameters<typeof live.settled>[0]) => {
+	const finish = async (status: Parameters<typeof live.settled>[0], app?: string) => {
 		busy = false
-		live.settled(status)
+		live.settled(status, app)
 		await Promise.resolve()
 	}
 	return { live, host, finish }
@@ -188,6 +190,85 @@ describe('live turn ownership', () => {
 		},
 	)
 
+	it('retires pre-effect points before draining the queue and keeps the completed receipt', async () => {
+		const { live, host, finish } = fixture()
+		let valid = true
+		host.effectObserved.mockImplementation(() => {
+			valid = false
+		})
+		expect(live.submit('First', false, selection('sent'))).toBe(true)
+		expect(live.submit('Next', false, { ...selection('old'), current: () => valid })).toBe(true)
+		await finish('reported')
+		expect(host.effectObserved).toHaveBeenCalledOnce()
+		expect(host.clickResult.mock.calls).toEqual([
+			[{ sessionId: 'live', commandId: 'sent', status: 'succeeded' }],
+			[{ sessionId: 'live', commandId: 'old', status: 'skipped' }],
+		])
+		expect(host.run).toHaveBeenCalledOnce()
+		expect(host.expired).toHaveBeenCalledOnce()
+		expect(live.submit('Fresh', false, selection('fresh'))).toBe(true)
+		await finish('unverified')
+		expect(host.effectObserved).toHaveBeenCalledOnce()
+	})
+	it.each([
+		'Search for "Ada" in the Work Chat app.',
+		'Open Work Chat then click "Ada" and send a message.',
+		'Open the first result and click "Ada".',
+		'Open first link then click "Details".',
+		'Open selected document then click "Zoom".',
+		'Launch next panel then click "More".',
+		'Open Work Chat if ready then click "Ada".',
+		'Do not open Work Chat then click "Ada".',
+		'Launch Work Chat then click "Ada" twice.',
+		'Open Work Chat and click "Ada" in Favorites.',
+		'Open Work Chat then click "Ada"\nOpen Mail.',
+	])('keeps ambiguous, conditional and longer goals intact (%s)', async (task) => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(task)).toBe(true)
+		await finish('reported')
+		expect(host.run).toHaveBeenCalledExactlyOnceWith(task)
+	})
+	it.each([
+		'off',
+		'reviewed',
+		'correction',
+		'display',
+		'deadline',
+		'wrong outcome',
+		'denied',
+		'gap',
+		'stop',
+		'bad name',
+		'ok',
+	])('keeps the app handoff bounded to the original live request (%s)', async (mode) => {
+		const { live, host, finish } = fixture(mode !== 'off')
+		const task = 'Launch Chat, then click "Şule Öztürk".'
+		if (mode === 'reviewed') expect(await live.reviewed(task)).toBe(true)
+		else expect(live.submit(task)).toBe(true)
+		if (mode === 'reviewed' || mode === 'off') {
+			await finish('activated')
+			expect(host.run).toHaveBeenCalledExactlyOnceWith(task)
+			return
+		}
+		expect(host.run).toHaveBeenCalledExactlyOnceWith('Launch Chat.')
+		if (mode === 'correction') expect(live.submit('Launch Notes.', true)).toBe(true)
+		if (mode === 'deadline') vi.advanceTimersByTime(4000)
+		if (mode === 'denied') host.current.mockReturnValue(false)
+		if (mode === 'display') host.sameTarget.mockReturnValue(false)
+		if (mode === 'gap') live.pictureGap()
+		if (mode === 'stop') live.interrupt()
+		await finish(
+			mode === 'wrong outcome' ? 'reported' : mode === 'correction' ? 'cancelled' : 'activated',
+			mode === 'bad name' ? 'bad" app' : 'Work Chat',
+		)
+		if (mode === 'ok' || mode === 'correction') {
+			expect(host.run.mock.calls[1]).toEqual([
+				mode === 'ok' ? 'Click "Şule Öztürk" in foreground "Work Chat".' : 'Launch Notes.',
+			])
+			await finish('reported')
+			expect(host.run).toHaveBeenCalledTimes(2)
+		} else expect(host.run).toHaveBeenCalledOnce()
+	})
 	it('checks the display context even on the first submission', () => {
 		const { live, host } = fixture()
 		host.sameTarget.mockReturnValue(false)

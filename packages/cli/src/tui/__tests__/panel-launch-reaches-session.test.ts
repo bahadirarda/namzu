@@ -41,11 +41,12 @@ vi.mock('../../integrations/computer-use/panel-launch.js', async (actual) => {
 			clarify: (message: string) => void,
 		) => {
 			if (text === 'Timsi aç') clarify('Microsoft Teams mi?')
-			if (text !== 'Teams’i aç') return undefined
+			if (text !== 'Teams’i aç' && text !== 'Launch Teams.') return undefined
 			return {
+				appName: 'Microsoft Teams',
 				appForReview: () => 'Microsoft Teams',
 				settledResult: () => 'Launch requested.',
-				verifiedFrontmost: () => false,
+				verifiedFrontmost: () => text === 'Launch Teams.',
 				tool: defineTool({
 					name: 'computer_use',
 					description: 'Open Teams',
@@ -156,10 +157,20 @@ it('starts the host for a reviewed panel press without a model call, then restor
 			}),
 		)
 		expect(fixture.launch).toHaveBeenCalledOnce()
+		expect(ended.at(-1)).not.toHaveProperty('panelAppName')
+		await send('Launch Teams.', ['computer_use', 'computer_task'])
+		expect(ended.at(-1)).toMatchObject({
+			panelReport: 'app',
+			result: 'Launch requested.',
+			panelAppFrontmost: true,
+			panelAppName: 'Microsoft Teams',
+		})
+		expect(review).toHaveBeenCalledTimes(2)
+		expect(fixture.launch).toHaveBeenCalledTimes(2)
 		await send('Hello', [])
 		expect(ended.at(-1)?.panelReport).toBeUndefined()
 		expect(provider.requests).toHaveLength(1)
-		expect(fixture.launch).toHaveBeenCalledOnce()
+		expect(fixture.launch).toHaveBeenCalledTimes(2)
 		await send('Inspect the screen', ['computer_use'])
 		expect(JSON.stringify(provider.requests[1]?.messages)).not.toContain('Teams’i açtım.')
 		expect(fixture.initialize).toHaveBeenCalledOnce()
@@ -170,7 +181,7 @@ it('starts the host for a reviewed panel press without a model call, then restor
 		await send('Timsi aç', ['computer_use', 'computer_task'])
 		expect(ended.at(-1)?.result).toBe('Microsoft Teams mi?')
 		expect(fixture.execute).not.toHaveBeenCalled()
-		expect(fixture.launch).toHaveBeenCalledOnce()
+		expect(fixture.launch).toHaveBeenCalledTimes(2)
 		expect(provider.requests).toHaveLength(2)
 		// A private live selection is bound to the matching subscription route.
 		// An unsupported provider must never turn it into a launch or an ordinary prompt.
@@ -188,7 +199,7 @@ it('starts the host for a reviewed panel press without a model call, then restor
 		await expect(select()).rejects.toThrow(/Live screen selection is unavailable/)
 		expect(livePoint).not.toHaveBeenCalled()
 		expect(fixture.execute).not.toHaveBeenCalled()
-		expect(fixture.launch).toHaveBeenCalledOnce()
+		expect(fixture.launch).toHaveBeenCalledTimes(2)
 		expect(provider.requests).toHaveLength(2)
 	} finally {
 		await session.close()

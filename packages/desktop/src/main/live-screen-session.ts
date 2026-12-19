@@ -8,7 +8,11 @@ import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
  * to the private computer kernel, which re-resolves and reviews each action.
  */
 interface LiveHost {
+	/** Only the macOS subscription bar supports a verified application handoff. */
+	navigation?: boolean
 	clickResult?(result: ScreenClickResult): void
+	/** Invalidate pre-effect images without interrupting the completed command. */
+	effectObserved?(): void
 	current(): boolean
 	sameTarget(): boolean
 	busy(): boolean
@@ -17,6 +21,25 @@ interface LiveHost {
 	halt(): void
 	expired(): void
 }
+
+// One explicit two-step goal. Never infer a click from a lookup, an app
+// mention, a partial command or a label found in the previous picture.
+function navigation(task: string) {
+	if (task.length > 200 || /[\p{C}\p{Zl}\p{Zp}]/u.test(task)) return
+	const match =
+		/^Launch ([\p{L}\p{N}][\p{L}\p{N}-]*(?: [\p{L}\p{N}-]+){0,3})(?:,? then| and) click "(\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]{0,95})"\.?$/iu.exec(
+			task,
+		)
+	if (!match || match[1].length > 64 || match[2] !== match[2].trim()) return
+	if (
+		/(?:^|[ -])(?:and|or|not|never|without|instead|if|then|with|the|in|on|from|button|menu|window|tab|file|folder|result|row|item|icon|first|last|next|previous|selected|highlighted|visible|link|document|panel|ve|veya|sonra)(?:$|[ -])/iu.test(
+			match[1],
+		)
+	)
+		return
+	return { launch: `Launch ${match[1]}.`, label: match[2] }
+}
+
 export class LiveScreenSession {
 	private located = false
 	private click?: Pick<ScreenClickResult, 'sessionId' | 'commandId'>
@@ -25,6 +48,7 @@ export class LiveScreenSession {
 	private revision = 0
 	private next?: {
 		task: string
+		afterActivation?: true
 		deadline: number
 		replace: boolean
 		point?: LiveScreenPoint
@@ -68,7 +92,15 @@ export class LiveScreenSession {
 		if (this.next || this.host.busy() || replace) return false
 		// The private session already paints dispatch errors. The synchronous
 		// return value confirms admission only, never execution.
-		void this.begin(task, point).catch(() => undefined)
+		const plan = this.host.navigation && !point ? navigation(task) : undefined
+		if (plan)
+			this.next = {
+				task: plan.label,
+				afterActivation: true,
+				deadline: performance.now() + 4000,
+				replace: false,
+			}
+		void this.begin(plan?.launch ?? task, point).catch(() => undefined)
 		return true
 	}
 
@@ -107,7 +139,7 @@ export class LiveScreenSession {
 	}
 
 	/** Called by the host on task completion, including cancellation and failure. */
-	settled(outcome: TaskOutcome) {
+	settled(outcome: TaskOutcome, activatedApp?: string) {
 		if (!this.running || this.host.busy()) return
 		const located = this.located
 		this.running = false
@@ -115,6 +147,8 @@ export class LiveScreenSession {
 		const click = this.click
 		this.click = undefined
 		const next = this.next
+		if ((outcome === 'reported' || outcome === 'activated') && this.host.sameTarget())
+			this.host.effectObserved?.()
 		// Only the private operator can report a verified effect. A cancelled or
 		// uncertain press must never invite an automatic retry by the peer.
 		if (click && outcome === 'reported' && this.host.sameTarget())
@@ -130,14 +164,25 @@ export class LiveScreenSession {
 			const completed =
 				outcome === 'reported' || (outcome === 'activated' && !located && !next.point)
 			if (next.replace ? outcome !== 'cancelled' : !completed) return this.host.expired()
-			if (
-				performance.now() >= next.deadline ||
-				(next.point && Date.now() >= next.point.expiresAt)
-			) {
+			if (performance.now() >= next.deadline || (next.point && !selectionCurrent(next.point))) {
 				this.skipQueuedClick(next.point)
 				return this.host.expired()
 			}
-			if (!this.submit(next.task, false, next.point)) this.host.expired()
+			let task = next.task
+			if (next.afterActivation) {
+				// Never substitute the spoken app alias or parse a model's answer.
+				// The CLI resolves the label again in this foreground app alone.
+				if (
+					outcome !== 'activated' ||
+					located ||
+					!activatedApp ||
+					activatedApp !== activatedApp.trim() ||
+					!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(activatedApp)
+				)
+					return this.host.expired()
+				task = `Click "${next.task}" in foreground "${activatedApp}".`
+			}
+			if (!this.submit(task, false, next.point)) this.host.expired()
 		})
 	}
 
@@ -165,7 +210,7 @@ export class LiveScreenSession {
 
 	pictureGap() {
 		if (this.located) this.interrupt()
-		else if (this.next?.point) this.clearPending()
+		else if (this.next?.point || this.next?.afterActivation) this.clearPending()
 	}
 
 	private reset() {

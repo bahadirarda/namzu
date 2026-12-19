@@ -31,6 +31,7 @@ import {
 import {
 	type PanelEvidence,
 	createPanelActions,
+	isForegroundSelection,
 	liveSelectionPrompt,
 } from '../integrations/computer-use/panel-actions.js'
 import { type FieldDraft, draftPrompt } from '../integrations/computer-use/panel-draft.js'
@@ -5148,7 +5149,9 @@ export async function createAgentSession(
 								// Bind a live point to one hit-tested press, even in the front
 								// window. An ordinary turn retains its normal control actions.
 								requireVisibleInvoke: () =>
-									process.platform === 'darwin' && panelEvidence?.livePointExpiresAt !== undefined,
+									process.platform === 'darwin' &&
+									(panelEvidence?.livePointExpiresAt !== undefined ||
+										panelEvidence?.afterActivation === true),
 								visualWindowObservations: true,
 								// A local sequence reads the AX tree explicitly. The next turn can
 								// still request images and gets the normal observation defaults.
@@ -9550,7 +9553,10 @@ export async function createAgentSession(
 							turnComputerOffered = false
 							turnComputerChoice = { kind: 'same' }
 						}
-						if (resolvePoint && !panelEvidence)
+						if (
+							(resolvePoint || (panel && isForegroundSelection(lastPromptText(messages)))) &&
+							!panelEvidence
+						)
 							throw new Error('Live screen selection is unavailable.')
 						// A computer action is scoped to the device. A provider-hosted
 						// search should not run alongside it or receive screen content.
@@ -10222,7 +10228,7 @@ export async function createAgentSession(
 													? { panelDraftInserted: true as const }
 													: {}),
 												...(report === 'app' && turnLaunch?.verifiedFrontmost()
-													? { panelAppFrontmost: true as const }
+													? { panelAppFrontmost: true as const, panelAppName: turnLaunch.appName }
 													: {}),
 												...(report === 'window' && panelEvidence?.panelEffect
 													? { panelEffect: panelEvidence.panelEffect }

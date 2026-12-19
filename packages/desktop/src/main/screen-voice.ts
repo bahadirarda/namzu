@@ -318,13 +318,23 @@ export class ScreenVoice {
 		this.host.refresh()
 		this.host.answered?.(id, !!this.view?.result)
 	}
+	private retirePoints() {
+		this.pictureRevision++
+		if (this.proposal?.point || this.draft) this.clearPresentation()
+	}
+	/** Invalidate queued placements before the next task can start. A verified
+	 * effect leaves the video stream and an independent utterance intact. */
+	effectObserved() {
+		if (this.closed || !this.events) return
+		this.events.retirePictures()
+		this.retirePoints()
+	}
 	pictureGap(id: unknown) {
 		if (this.closed || !this.events || id !== this.sessionId) return false
 		this.pendingEdit = undefined
 		this.beganSpeaking = 0
-		this.pictureRevision++
 		this.events.pictureGap()
-		if (this.proposal?.point || this.draft) this.clearPresentation()
+		this.retirePoints()
 		return true
 	}
 	receive(raw: unknown, microphoneTurn?: unknown, size?: LivePictureSize) {
@@ -522,6 +532,25 @@ export class ScreenVoice {
 			return
 		}
 		if (!this.host.available()) return
+		const previous =
+			value.kind === 'reply' &&
+			this.last &&
+			this.last.turn === this.startedTurn &&
+			this.view?.result === this.last.text &&
+			!this.voiceNote &&
+			performance.now() - this.last.at < 700
+				? this.last.text
+				: undefined
+		// Distinct command IDs can repeat the complete answer within one utterance.
+		// Preserve its presentation and original deadline without suppressing a new turn.
+		if (
+			previous &&
+			value.kind === 'reply' &&
+			this.startedTurn > 0 &&
+			this.currentTurn === this.startedTurn &&
+			screenReply(value.text) === previous
+		)
+			return
 		this.reset()
 		if (
 			this.host.direct &&
@@ -594,7 +623,7 @@ export class ScreenVoice {
 		if (value.kind === 'task') {
 			return this.offerTask(value, point, fresh, priorTurn)
 		}
-		this.showAnswer(value)
+		this.showAnswer(value, previous)
 		this.host.refresh()
 	}
 
@@ -691,7 +720,7 @@ export class ScreenVoice {
 		}
 	}
 
-	private showAnswer(value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>) {
+	private showAnswer(value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>, previous?: string) {
 		const text = screenReply(value.kind === 'reply' ? value.text : value.question)
 		const error = text && panelActionWarning(text)
 		if (!text || error) {
@@ -703,10 +732,7 @@ export class ScreenVoice {
 		} else {
 			const at = performance.now()
 			// The service can return separate text commands for parts of one answer.
-			const joined =
-				this.last && this.last.turn === this.startedTurn && at - this.last.at < 700
-					? screenReply(`${this.last.text} ${text}`)
-					: undefined
+			const joined = previous && screenReply(`${previous} ${text}`)
 			const result = joined || text
 			const warning = joined && panelActionWarning(joined)
 			if (warning) {
@@ -825,6 +851,7 @@ export class ScreenVoice {
 		}
 		if (this.draft?.id !== id) return
 		this.reset()
+		if (verified) this.effectObserved()
 		this.view = verified
 			? {
 					running: false,

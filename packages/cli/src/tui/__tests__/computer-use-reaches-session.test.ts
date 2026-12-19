@@ -989,6 +989,18 @@ describe('computer use on the fast model', () => {
 				expect(queriedCommandPrefix).toBeUndefined()
 				expect(querySystemPrompt).not.toContain('@cu-')
 				expect(queryToolNames).toEqual(['computer_use'])
+				// A continuation must not go to a remote fallback or reclassify
+				// its literal row label as a new spoken instruction.
+				if (process.platform === 'darwin') {
+					for await (const _ of session.send([
+						{ role: 'user', content: 'Click "Ada Yılmaz (You)" in foreground "Work Chat".' },
+					])) {
+						// Drain the local continuation to the same query boundary.
+					}
+					expect(queriedModel).toBe('panel-actions')
+					expect(queriedCommandPrefix).toBeUndefined()
+					expect(queryToolNames).toEqual(['computer_use'])
+				}
 				// A failed effort lookup does not delay either request with a retry.
 				expect(listModels).toHaveBeenCalledTimes(1)
 				expect(decisionList).not.toHaveBeenCalled()

@@ -791,7 +791,9 @@ export class ControlBar {
 			}
 		}
 		const live = new LiveScreenSession({
+			navigation: direct && process.platform === 'darwin',
 			clickResult,
+			effectObserved: () => shared.effectObserved(),
 			current: () =>
 				visible() &&
 				this.options.fullAccess?.() === true &&
@@ -1434,7 +1436,7 @@ export class ControlBar {
 					answers: [{ questionId: 'computer-use-other-provider', selectedOptionIds: [selected] }],
 				}),
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
-			finished: (outcome) => panel.live?.settled(outcome),
+			finished: (outcome, app) => panel.live?.settled(outcome, app),
 			settled: (answer) =>
 				answer ? this.placeReply(panel, answer) : this.clearPresentation(panel),
 			paint: (state) => this.showState(panel, state),

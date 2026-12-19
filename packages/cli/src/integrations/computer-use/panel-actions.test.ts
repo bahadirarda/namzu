@@ -691,6 +691,7 @@ describe('live bar targets', () => {
 	})
 	it('binds a quoted label to a named app, even when it is not focused', async () => {
 		const f = driver('Click "Ayarlar & Gizlilik…" in "Editor".', live)
+		expect(f.evidence.afterActivation).toBeUndefined()
 		expect(await f.next()).toEqual(list)
 		const windows = [{ ...windowAt(), app: 'Other' }, windowAt(1)]
 		f.windows(windows)
@@ -701,6 +702,106 @@ describe('live bar targets', () => {
 		expect(await f.next()).toEqual(read(1))
 		f.tree(tree(1))
 		expect(await f.next()).toEqual(invoke)
+	})
+	describe('foreground click after application activation', () => {
+		const click = 'Click "Ada" in foreground "Work Chat".'
+		const owner = { ...windowAt(1), app: 'Work Chat', focused: true }
+		const other = { ...windowAt(), pid: 55, focused: false }
+		const row = { ...item(1), role: 'AXRow', name: 'Ada' }
+		const snapshot = { ...read(1), query: 'ada' }
+		const results = { ...tree(1, [row]), app: owner.app, query: snapshot.query }
+		async function observe(f: ReturnType<typeof driver>) {
+			expect(await f.next()).toEqual(list)
+			f.windows([owner, other])
+			expect(await f.next()).toEqual(snapshot)
+		}
+		it('re-reads the newly focused app before one press and confirms its selected row', async () => {
+			const f = driver(click, live)
+			expect(f.evidence.afterActivation).toBe(true)
+			await observe(f)
+			f.tree(results)
+			await observe(f)
+			f.tree(results)
+			expect(await f.next()).toEqual(invoke)
+			await observe(f)
+			f.tree({ ...results, rows: [{ ...row, selected: true }] })
+			expect(await f.next()).toBe('Control selected.')
+			expect(f.evidence.panelEffect).toBe('selected')
+		})
+		it.each(['selected', 'title alone', 'different title', 'different process'])(
+			'requires the original row selection when a window changes title (%s)',
+			async (mode) => {
+				const f = driver(click, live)
+				await observe(f)
+				f.tree(results)
+				await observe(f)
+				f.tree(results)
+				expect(await f.next()).toEqual(invoke)
+				expect(await f.next()).toEqual(list)
+				f.windows([
+					{
+						...owner,
+						title: mode === 'different title' ? 'Eva | Work Chat' : 'Ada | Work Chat',
+						pid: mode === 'different process' ? 30 : owner.pid,
+					},
+					other,
+				])
+				if (mode === 'different process' || mode === 'different title') {
+					expect(await f.next()).toMatch(/verify the effect/u)
+					return
+				}
+				expect(await f.next()).toEqual(snapshot)
+				f.tree({ ...results, rows: [{ ...row, selected: mode === 'selected' }] })
+				const result = await f.next()
+				if (mode === 'selected') expect(result).toBe('Control selected.')
+				else expect(result).toMatch(/verify the effect/u)
+			},
+		)
+		it.each(['missing', 'wrong', 'duplicate focus', 'duplicate window'])(
+			'refuses %s before inspecting any control',
+			async (mode) => {
+				const f = driver(click, live)
+				expect(await f.next()).toEqual(list)
+				f.windows([
+					{ ...owner, focused: mode !== 'missing' && mode !== 'wrong' },
+					{
+						...other,
+						app: mode === 'duplicate window' ? owner.app : other.app,
+						focused: mode === 'wrong' || mode === 'duplicate focus',
+					},
+				])
+				expect(await f.next()).toMatch(/foreground window/u)
+			},
+		)
+		it.each(['focus changed', 'stale snapshot', 'duplicate label'])(
+			'stops before input when the second observation fails (%s)',
+			async (mode) => {
+				const f = driver(click, live)
+				await observe(f)
+				f.tree(results)
+				expect(await f.next()).toEqual(list)
+				if (mode === 'focus changed') {
+					f.windows([
+						{ ...other, focused: true },
+						{ ...owner, focused: false },
+					])
+				} else {
+					f.windows([owner, other])
+					expect(await f.next()).toEqual(snapshot)
+					if (mode === 'stale snapshot') f.tree({ ...results, callId: 'before-activation' })
+					else f.tree({ ...results, rows: [row, { ...row, ref: 'e48' }] })
+				}
+				expect(await f.next()).toMatch(/single visible match/u)
+				expect(f.evidence.panelEffect).toBeUndefined()
+			},
+		)
+		it('rejects a point supplied before activation', async () => {
+			const f = driver(click, {
+				...live,
+				livePoint: { x: 100, y: 110, expiresAt: Number.MAX_SAFE_INTEGER },
+			})
+			expect(await f.next()).toMatch(/visible control at that point/u)
+		})
 	})
 	it.each(['unrelated title', 'target title', 'unrelated moved', 'changed owner'] as const)(
 		'revalidates identity and occlusion inside a named app scope (%s)',
@@ -1560,6 +1661,106 @@ describe('live bar targets', () => {
 			await lateList(f)
 			expect(f.evidence.panelToggleOff).toBeUndefined()
 		}
+		describe('app-scoped result row', () => {
+			const click = 'Click "Ada Lovelace" in "Editor".'
+			const owner = [windowAt(1)]
+			const row = { ...item(1), name: 'Ada Lovelace', role: 'AXRow' }
+			const duplicate = {
+				...row,
+				ref: 'e38',
+				bounds: { ...row.bounds, y: 140 },
+			}
+			const positioned = {
+				...live,
+				livePoint: { x: 100, y: 110, expiresAt: 1050 },
+			}
+			async function readRows(f: ReturnType<typeof driver>, rows: Tree['rows']) {
+				const query = 'ada lovelace'
+				expect(await f.next()).toEqual({ ...read(1), query })
+				f.tree({ ...tree(1, rows), query })
+			}
+			async function observe(f: ReturnType<typeof driver>, rows: Tree['rows']) {
+				expect(await f.next()).toEqual(list)
+				f.windows(owner)
+				await readRows(f, rows)
+			}
+			it.each(['AXRow', 'ListItem'])('verifies %s selection after one press', async (role) => {
+				const delayed = role === 'ListItem'
+				const f = driver(click, delayed ? live : positioned)
+				const result = { ...row, role }
+				await observe(f, [result])
+				await observe(f, [result])
+				expect(await f.next()).toEqual(invoke)
+				const selected = { ...result, selected: true }
+				if (delayed) {
+					await observe(f, [result])
+					await waitForRead(f)
+					f.windows(owner)
+					await readRows(f, [selected])
+				} else await observe(f, [selected])
+				expect(await f.next()).toBe('Control selected.')
+				expect(f.evidence.panelEffect).toBe('selected')
+			})
+			it('requires a named app even when the row is at the live point', async () => {
+				const f = driver('Click "Ada Lovelace".', positioned)
+				await observe(f, [row])
+				expect(await f.next()).toMatch(/single visible match/u)
+			})
+			it.each([
+				[row, duplicate],
+				[{ ...row, disabled: true }],
+				[{ ...row, role: 'AXStaticText' }],
+				[{ ...row, actions: ['select'] }],
+				[{ ...row, selected: true }],
+			])('refuses ambiguous or unavailable rows before dispatch (%#)', async (...items) => {
+				const f = driver(click, positioned)
+				await observe(f, items)
+				expect(await f.next()).toMatch(/single visible match/u)
+			})
+			it.each(['duplicate', 'disabled', 'moved', 'replaced', 'selected'])(
+				'rechecks the same row before pressing (%s)',
+				async (change) => {
+					const f = driver(click, positioned)
+					await observe(f, [row])
+					await observe(
+						f,
+						change === 'duplicate'
+							? [row, duplicate]
+							: [
+									{
+										...row,
+										disabled: change === 'disabled',
+										ref: change === 'replaced' ? 'e42' : row.ref,
+										bounds: change === 'moved' ? { ...row.bounds, x: 85 } : row.bounds,
+										...(change === 'selected' && { selected: true }),
+									},
+								],
+					)
+					expect(await f.next()).toMatch(/single visible match/u)
+				},
+			)
+			it.each(['checked', 'replaced', 'duplicate'])(
+				'does not confirm from a %s row',
+				async (change) => {
+					const f = driver(click, positioned)
+					await observe(f, [row])
+					await observe(f, [row])
+					expect(await f.next()).toEqual(invoke)
+					await observe(f, [
+						change === 'checked'
+							? { ...row, checked: true }
+							: {
+									...row,
+									selected: true,
+									ref: change === 'replaced' ? 'e38' : row.ref,
+								},
+						...(change === 'duplicate' ? [duplicate] : []),
+					])
+					expect(await f.next()).toBe(unverified)
+					expect(f.evidence.panelEffect).toBeUndefined()
+				},
+			)
+		})
 		const disclosure = {
 			...item(1),
 			role: 'AXDisclosureTriangle',

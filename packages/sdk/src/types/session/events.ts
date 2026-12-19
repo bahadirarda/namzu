@@ -888,6 +888,8 @@ type CoreSessionEvent =
 			panelReport?: 'app' | 'window'
 			/** The app handler verified that the requested app is frontmost. */
 			panelAppFrontmost?: true
+			/** Display name of the app the handler verified as frontmost on this turn. */
+			panelAppName?: string
 			/** Positive postcondition verified by the live control handler for this window turn. */
 			panelEffect?: 'selected' | 'opened'
 			/** The live handler observed the same toggle change from on to off. */
