@@ -5153,6 +5153,10 @@ export async function createAgentSession(
 						? {
 								requireFocusedWindow: true,
 								allowVisibleControlPress: process.platform === 'darwin',
+								// The helper sends an exact press to the window itself.
+								allowUnfocusedClick: (id) =>
+									panelEvidence?.visualTarget?.pointMode === true &&
+									panelEvidence.visualTarget.windowId === id,
 								// Bind a live point to one hit-tested press, even in the front
 								// window. An ordinary turn retains its normal control actions.
 								requireVisibleInvoke: () =>

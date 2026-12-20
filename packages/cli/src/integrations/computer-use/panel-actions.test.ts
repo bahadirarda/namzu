@@ -1309,16 +1309,29 @@ describe('live bar targets', () => {
 				expect(await f.next()).toBe(outcome)
 			})
 
-			it('presses by name, once, in a visible window that is not focused', async () => {
-				const f = driver(`Click "${label}".`, {
-					...granted(),
-					livePoint: { ...pointAt(1), fullAccess: true as const },
-				})
-				expect(await f.next()).toEqual(list)
-				f.windows([windowAt(), windowAt(1)])
-				expect(await f.next()).toMatchObject({ type: 'ui_snapshot', window_id: windowAt(1).id })
-				expect(f.evidence.visualTarget).toBeUndefined()
-			})
+			it.each(['never focused', 'lost focus', 'new title'])(
+				'presses the point in the visible window without focus (%s)',
+				async (state) => {
+					const f = driver(`Click "${label}".`, {
+						...granted(),
+						livePoint: { ...pointAt(1), fullAccess: true as const },
+					})
+					const before = { ...windowAt(1), focused: state !== 'never focused' }
+					const after = {
+						...windowAt(1),
+						focused: false,
+						...(state === 'new title' ? { title: '(1) Draft' } : {}),
+					}
+					expect(await f.next()).toEqual(list)
+					f.windows([{ ...windowAt(), focused: !before.focused }, before])
+					expect(await f.next()).toEqual({ type: 'screenshot', window_id: before.id })
+					f.frame({ id: 's1', width: 250, height: 250, window: after })
+					expect(await f.next()).toEqual(list)
+					f.windows([windowAt(), after])
+					expect(await f.next()).toMatchObject({ type: 'mouse_click', screenshot_id: 's1' })
+					expect(f.evidence.visualTarget).toMatchObject({ windowId: before.id, pointMode: true })
+				},
+			)
 
 			it('keeps the name check of an approval that outlived its picture', async () => {
 				const f = driver('Click "Sign in".', {
@@ -1376,19 +1389,19 @@ describe('live bar targets', () => {
 				}
 			})
 
-			it.each(['lost focus', 'expired'])('still refuses an unsafe target: %s', async (reason) => {
+			it.each(['moved', 'expired'])('still refuses an unsafe target: %s', async (reason) => {
 				const name = 'Sign in'
 				const app = 'Microsoft Teams'
 				const f = driver(`Click "${name}".`, granted())
 				expect(await f.next()).toEqual(list)
 				f.windows([{ ...windowAt(), app }])
-				if (reason === 'lost focus') {
-					const lost = { ...windowAt(), app, focused: false }
+				if (reason === 'moved') {
+					const moved = { ...windowAt(), app, bounds: { ...windowAt().bounds, y: 24 } }
 					expect(await f.next()).toEqual({
 						type: 'screenshot',
-						window_id: lost.id,
+						window_id: moved.id,
 					})
-					f.frame({ id: 's1', width: 250, height: 250, window: lost })
+					f.frame({ id: 's1', width: 250, height: 250, window: moved })
 				}
 				if (reason === 'expired') vi.setSystemTime(expiresAt)
 				expect(await f.next()).toMatch(/Which control|Nothing was clicked/)

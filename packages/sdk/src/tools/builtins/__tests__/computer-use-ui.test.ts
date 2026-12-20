@@ -406,6 +406,60 @@ describe('visible control presses', () => {
 		},
 	)
 
+	it.each([
+		['allowed', {}, 'left', true],
+		['allowed', { title: 'Renamed' }, 'left', true],
+		['allowed', { minimized: true }, 'left', false],
+		['allowed', { pid: 9 }, 'left', false],
+		['allowed', { bounds: { x: 4, y: 0, width: 1280, height: 800 } }, 'left', false],
+		['allowed', {}, 'right', false],
+		['another window', {}, 'left', false],
+		['not allowed', {}, 'left', false],
+	] as const)(
+		'lets only a click the host delivers itself reach an unfocused window (%s, %j, %s)',
+		async (grant, change, button, sent) => {
+			const window: WindowInfo = {
+				id: '42',
+				pid: 123,
+				app: 'Editor',
+				title: 'Draft',
+				bounds: { x: 0, y: 0, width: 1280, height: 800 },
+				focused: true,
+				minimized: false,
+			}
+			const { host } = makeUiHost({ capabilities: { windowCapture: true } })
+			const executeWindow = vi.fn(async () => {})
+			host.executeWindow = executeWindow
+			host.captureWindow = async () => ({
+				data: png,
+				mimeType: 'image/png',
+				width: 1280,
+				height: 800,
+				window,
+				captureId: 'c1',
+			})
+			host.listWindows = vi.fn(async () => [{ ...window, focused: false, ...change }])
+			const tool = createComputerUseTool(host, {
+				requireFocusedWindow: true,
+				screenshotAfterActions: false,
+				...(grant === 'not allowed'
+					? {}
+					: { allowUnfocusedClick: (id) => id === (grant === 'allowed' ? '42' : '43') }),
+			})
+			const shot = await run(tool, { type: 'screenshot', window_id: window.id })
+			expect(shot.success).toBe(true)
+			const id = /\bs\d+\b/u.exec(JSON.stringify(shot))?.[0]
+			const result = await run(tool, {
+				type: 'mouse_click',
+				button,
+				screenshot_id: id,
+				at: { x: 20, y: 20 },
+			})
+			expect(result.success).toBe(sent)
+			expect(executeWindow).toHaveBeenCalledTimes(sent ? 1 : 0)
+		},
+	)
+
 	it.each(['Vento', 'Suggestion'])(
 		'uses a new control read for %s instead of an old focused image',
 		async (name) => {

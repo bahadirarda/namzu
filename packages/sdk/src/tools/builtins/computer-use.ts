@@ -413,6 +413,10 @@ export interface ComputerUseToolOptions {
 	readonly requireFocusedWindow?: boolean
 	/** Allow a single visible control press through a host that can verify it without focus. Default false. */
 	readonly allowVisibleControlPress?: boolean
+	/** Return true to let this one click reach the window without focus, or after its title changed.
+	 * Only for a host that delivers the click to that window itself and proves its identity.
+	 * The window must still be open, in place and not minimized. Default never. */
+	readonly allowUnfocusedClick?: (windowId: string) => boolean
 	/** Require the visibility-checked route even in front for this turn's ui_act invoke.
 	 * Restricts allowVisibleControlPress, never grants it. A denied press is not retried. */
 	readonly requireVisibleInvoke?: () => boolean
@@ -2613,10 +2617,14 @@ export function createComputerUseTool(
 	 * and a closed one has nothing left to click. Nothing is sent. A host that cannot list windows
 	 * leaves the check to its own.
 	 */
-	const checkPointerWindow = async (frame: ScreenshotFrame): Promise<void> => {
+	const checkPointerWindow = async (frame: ScreenshotFrame, click = false): Promise<void> => {
 		const shown = frame.window?.window
 		// Both checks must see the same fresh state. Never carry it across input steps.
-		let now = await requireFocusedWindow(shown?.id, shown)
+		let now = await requireFocusedWindow(
+			shown?.id,
+			shown,
+			click && shown && options.allowUnfocusedClick?.(shown.id) === true ? 'direct' : false,
+		)
 		if (!shown || typeof host.listWindows !== 'function') return
 		if (!now) {
 			try {
@@ -2650,7 +2658,7 @@ export function createComputerUseTool(
 	const requireFocusedWindow = async (
 		windowId: string | undefined,
 		expected?: WindowInfo,
-		allowUnfocused = false,
+		allowUnfocused: boolean | 'direct' = false,
 	): Promise<WindowInfo | undefined> => {
 		if (!options.requireFocusedWindow) return
 		if (windowId === undefined)
@@ -2681,7 +2689,7 @@ export function createComputerUseTool(
 			expected &&
 			(expected.pid !== target.pid ||
 				expected.app !== target.app ||
-				expected.title !== target.title)
+				(allowUnfocused !== 'direct' && expected.title !== target.title))
 		)
 			throw new StepFailure(
 				'The target window changed since the screenshot. Nothing was sent. Verify the new window before acting.',
@@ -2690,7 +2698,7 @@ export function createComputerUseTool(
 			throw new StepFailure(
 				`computer_use will not act in minimized window ${visibleWindowId(windowId)}. Bring it to the front, then try again.`,
 			)
-		if (!target.focused && (!allowUnfocused || expected?.focused)) {
+		if (!target.focused && allowUnfocused !== 'direct' && (!allowUnfocused || expected?.focused)) {
 			const front = windows.find((window) => window.focused && !window.minimized)
 			throw new StepFailure(
 				`computer_use will not act in unfocused window ${visibleWindowId(windowId)}${front ? `; window ${visibleWindowId(front.id)} is focused` : ''}. Bring the target to the front, verify it, then try again.`,
@@ -2948,7 +2956,7 @@ export function createComputerUseTool(
 				const frame = frameFor(frameId)
 				const at = mapPoint(frame, item.at, 'at')
 				return step(async (_, rechecked) => {
-					await checkPointerWindow(frame)
+					await checkPointerWindow(frame, item.button === 'left' && count === 1)
 					const outcome = await runHost(
 						{
 							type: 'mouse_click',

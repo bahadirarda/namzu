@@ -597,6 +597,7 @@ export class MacAxSurface {
 		frame: CaptureFrame,
 		point: { x: number; y: number },
 		onCause?: (cause: VisualRefusalCause) => void,
+		direct = false,
 	): Promise<boolean> {
 		const { window, desktopScale } = frame
 		if (this.frames.get(window.id) !== frame) {
@@ -608,10 +609,9 @@ export class MacAxSurface {
 		if (!(await this.previewPoint(point))) return false
 		if (!this.options.previewPointer) return true
 		// A failed window listing is not evidence of another owner.
-		const covers = await this.stillCoversPoint(
-			frame,
-			point.x * desktopScale,
-			point.y * desktopScale,
+		const covers = await (direct
+			? this.stillInPlace(frame)
+			: this.stillCoversPoint(frame, point.x * desktopScale, point.y * desktopScale)
 		).catch(() => undefined)
 		if (covers !== true) {
 			if (covers === false) onCause?.('owner')
@@ -650,7 +650,8 @@ export class MacAxSurface {
 		}
 		const changed = 'The target changed or is covered. Check the foreground window again.'
 		if (
-			!target.focused ||
+			// An exact press goes to the window itself and needs neither focus nor the front.
+			(!target.focused && visual?.pointMode !== true) ||
 			target.minimized ||
 			!target.pid ||
 			!contains({ x: 0, y: 0, width: frame.width, height: frame.height }, x, y)
@@ -722,9 +723,14 @@ export class MacAxSurface {
 			signal?.throwIfAborted()
 			const proposal = { ...visual }
 			let cause: VisualRefusalCause | undefined
-			const previewed = await this.previewPress(frame, point, (value) => {
-				cause = value
-			})
+			const previewed = await this.previewPress(
+				frame,
+				point,
+				(value) => {
+					cause = value
+				},
+				visual.pointMode === true,
+			)
 			if (!previewed) return refuse(changed, cause)
 			if (this.options.previewPointer) {
 				try {
@@ -866,6 +872,22 @@ export class MacAxSurface {
 			...(result.detail ? { detail: result.detail } : {}),
 			...(result.readBack ? { readBack: result.readBack } : {}),
 		}
+	}
+
+	/** The window in the picture is still open where it was, whatever is in front of it now. */
+	private async stillInPlace({ window }: CaptureFrame): Promise<boolean> {
+		const b = window.bounds
+		return (await this.host.listWindows({ includeOwned: true })).some(
+			(w) =>
+				String(cgWindowId(w.windowId)) === window.id &&
+				!w.minimized &&
+				w.processId === window.pid &&
+				w.processName === window.app &&
+				w.bounds.x === b.x &&
+				w.bounds.y === b.y &&
+				w.bounds.width === b.width &&
+				w.bounds.height === b.height,
+		)
 	}
 
 	private async stillCoversPoint(
@@ -1198,11 +1220,11 @@ export class MacAxSurface {
 						}
 					if (action.button !== 'right' && (action.count ?? 1) === 1) {
 						if (
-							!current.focused ||
 							current.minimized ||
 							current.pid !== frame.window.pid ||
-							current.title !== frame.window.title ||
-							current.app !== frame.window.app
+							current.app !== frame.window.app ||
+							(visual?.pointMode !== true &&
+								(!current.focused || current.title !== frame.window.title))
 						) {
 							reportRefusal('owner')
 							return {

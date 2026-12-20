@@ -1418,13 +1418,22 @@ private func labelImageRect(_ frame: VisualFrame, label: CGRect) throws -> CGRec
 
 /// A change at the proposed point is useful feedback, not a semantic success.
 /// Never recapture a newly focused window or retry an unconfirmed click.
-private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Double) -> String {
+/// The press goes to the window itself, so it needs neither focus nor the front. It only has to be
+/// the window in the picture, where it was. Its title can change while it stays the same window.
+private func inPlace(_ entry: WindowEntry) -> Bool {
+    listWindowEntries().contains {
+        $0.id == entry.id && $0.pid == entry.pid && $0.owner == entry.owner && $0.bounds == entry.bounds
+    }
+}
+
+private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Double, exact: Bool = false) -> String {
     let w = frame.entry, image = frame.image
     let sx = CGFloat(image.width) / w.bounds.width, sy = CGFloat(image.height) / w.bounds.height
     let region = CGRect(x: (point.x - w.bounds.minX - 16) * sx,
                         y: (point.y - w.bounds.minY - 6) * sy, width: 32 * sx, height: 12 * sy)
         .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
     func sameWindow() -> Bool {
+        if exact { return personActionRevision() == frame.actions && inPlace(w) && mainScale() == scale }
         guard personActionRevision() == frame.actions, isVerifiedKeyboardWindow(w.id, w.pid),
               let current = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
         return current.id == w.id && current.pid == w.pid && current.bounds == w.bounds &&
@@ -1432,7 +1441,7 @@ private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Dou
     }
     guard let before = patchBytes(image, region), sameWindow(),
           let after = captureWithScreenCaptureKit(windowId: w.id, scale: scale, rect: w.bounds,
-                                                 verifiedPid: w.pid).0,
+                                                 verifiedPid: exact ? nil : w.pid).0,
           after.width == image.width, after.height == image.height, sameWindow(),
           let now = patchBytes(after, region) else { return "unknown" }
     return before == now ? "unchanged" : "changed"
@@ -1482,11 +1491,11 @@ private func pointModeFlag(_ raw: Any?) -> Bool? {
     return flag.boolValue
 }
 
-/// Web content can live in another process or report no window. The host already proved that this
-/// window is in front at the point, so only a conflicting window ID is evidence of another owner.
-/// A sheet's controls name the window it is attached to as theirs, so the nearest surface decides.
+/// Web content can live in another process or report no window, and an app can draw it in a hidden
+/// window of its own, whose ID the control then reports. The top-level element is the window a person
+/// sees. For a sheet's controls that is the sheet, although they also name the window it is attached to.
 private func ownsPoint(direct: Int?, top: Int?, window: Int?, expected: Int, samePid: Bool) -> Bool {
-    guard let id = direct ?? top ?? window else { return samePid }
+    guard let id = top ?? direct ?? window else { return samePid }
     return id == expected
 }
 
@@ -1652,6 +1661,8 @@ private func coveredByAnotherApp(_ point: CGPoint, _ entry: WindowEntry) -> Bool
         if window[kCGWindowNumber as String] as? Int == entry.id { return false }
         guard window[kCGWindowOwnerPID as String] as? Int == Int(owner),
               (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+              // Left out of every picture, so nobody pointed at it.
+              window[kCGWindowSharingState as String] as? Int != 0,
               let b = window[kCGWindowBounds as String] as? [String: Any] else { continue }
         if CGRect(x: num(b["X"]), y: num(b["Y"]), width: num(b["Width"]), height: num(b["Height"])).contains(point) {
             return true
@@ -1750,7 +1761,7 @@ private func pressExactPoint(_ frame: VisualFrame, point: CGPoint, name: String,
             guard let box = pointPatch(frame.image, bounds: entry.bounds, point: point),
                   let old = patchBytes(frame.image, box), described || patchHasDetail(old),
                   let current = captureWithScreenCaptureKit(windowId: id, scale: scale, rect: entry.bounds,
-                                                            verifiedPid: entry.pid, deadline: deadline).0,
+                                                            deadline: deadline).0,
                   current.width == frame.image.width, current.height == frame.image.height,
                   let now = patchBytes(current, box), samePicture(old, now)
             else { try check(); throw visualFailure("visual_patch") }
@@ -1763,7 +1774,7 @@ private func pressExactPoint(_ frame: VisualFrame, point: CGPoint, name: String,
         usleep(28_000)
         // Never leave the button down, whatever changed in the meantime.
         events[1].postToPid(entry.pid)
-        return ["done": true, "hwnd": id, "observation": observeVisualPress(frame, point: point, scale: scale)]
+        return ["done": true, "hwnd": id, "observation": observeVisualPress(frame, point: point, scale: scale, exact: true)]
     }
     throw visualFailure("visual_surface")
 }
@@ -1799,11 +1810,14 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
     escapeWatcher.start()
     let escapes = escapeWatcher.count
     func check() throws {
-        guard CGPreflightScreenCaptureAccess(), isVerifiedKeyboardWindow(id, entry.pid),
-              let first = listWindowEntries().first(where: { $0.bounds.contains(point) }),
-              first.id == id, first.pid == entry.pid, first.owner == entry.owner,
-              first.bounds == bounds, first.title == entry.title,
-              mainScale() == scale, !exact || !coveredByAnotherApp(point, entry) else { throw refusal("visual_owner") }
+        func inFront() -> Bool {
+            guard isVerifiedKeyboardWindow(id, entry.pid),
+                  let first = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
+            return first.id == id && first.pid == entry.pid && first.owner == entry.owner &&
+                first.bounds == bounds && first.title == entry.title
+        }
+        guard CGPreflightScreenCaptureAccess(), exact ? inPlace(entry) : inFront(),
+              mainScale() == scale else { throw refusal("visual_owner") }
         guard exact ? personActionRevision() == frame.actions : physicalInputRevision() == revision,
               escapes == escapeWatcher.count, inputClearForPress(),
               !exact || onMain({ !IsSecureEventInputEnabled() }) else { throw refusal("visual_input") }
@@ -1812,7 +1826,9 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
     func valid() -> Bool { (try? check()) != nil }
     try check()
     if exact {
-        return try pressExactPoint(frame, point: point, name: name, strict: strict, scale: scale, deadline: deadline,
+        // A notification or floating panel can be what the person saw at the point. The name then decides.
+        return try pressExactPoint(frame, point: point, name: name,
+                                   strict: strict || coveredByAnotherApp(point, entry), scale: scale, deadline: deadline,
                                    check: check)
     }
     let hit = try visualSurface(at: point, in: entry)
@@ -4832,6 +4848,8 @@ func testExactPointMode() {
     precondition(!owns(8, 7) && !owns(nil, 8) && !owns(nil, 8, false))
     // The button of a sheet: window 7 is the sheet, window 8 is the one it is attached to.
     precondition(owns(7, 8) && owns(nil, 8, top: 7) && !owns(nil, 7, top: 8))
+    // Web content that an app draws in a hidden window of its own.
+    precondition(owns(8, 7, top: 7) && owns(8, 7, false, top: 7) && !owns(7, 7, top: 8))
 
     precondition(sameLabel("  Open\u{a0} File ", "open file") && sameLabel("Cafe\u{301}", "CAF\u{e9}"))
     precondition(!sameLabel("Open File", "Open") && !sameLabel("OpenFile", "Open File") && !sameLabel(" ", " "))

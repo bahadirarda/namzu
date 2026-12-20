@@ -3191,7 +3191,38 @@ describe('input to a captured window', () => {
 			}
 		},
 	)
-	it.each(['moved', 'lost focus', 'closed'])(
+	it.each([true, false])(
+		'sends an exact press to the window itself, without focus or the same title (exact: %s)',
+		async (exact) => {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+			onTestFinished(() => clock.mockRestore())
+			const { surface, helper, shot } = await captured(
+				{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
+				true,
+				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
+				() => ({
+					...(exact ? { pointMode: true as const } : {}),
+					imageWidth: 1200,
+					imageHeight: 800,
+					windowId: '501',
+					pid: 7,
+					x: 303,
+					y: 205,
+					label: 'Target',
+					expiresAt: 4000,
+				}),
+			)
+			const list = surface.listWindows.bind(surface)
+			vi.spyOn(surface, 'listWindows').mockImplementation(async () =>
+				(await list()).map((w) =>
+					w.id === '501' ? { ...w, focused: false, title: `(1) ${w.title}` } : w,
+				),
+			)
+			await surface.executeWindow(shot.captureId, left).catch(() => undefined)
+			expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(exact ? 1 : 0)
+		},
+	)
+	it.each(['moved', 'other process', 'closed'])(
 		'names a refusal before the press instead of an uncertain one (%s)',
 		async (reason) => {
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
@@ -3224,7 +3255,7 @@ describe('input to a captured window', () => {
 							: [
 									reason === 'moved'
 										? { ...w, bounds: { ...w.bounds, x: w.bounds.x + 4 } }
-										: { ...w, focused: false },
+										: { ...w, pid: 8 },
 								],
 				),
 			)

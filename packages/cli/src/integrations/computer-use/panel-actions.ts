@@ -1183,19 +1183,18 @@ function* visualPress(
 	const exact = exactPoint(point)
 	if (!freshPoint(point)) return 'frame'
 	const target = visibleWindows(windows, exclude, true, point)?.[0]
+	// An exact press goes to the window that is visible at the point. It needs no focus.
 	if (
 		!target?.pid ||
-		!target.focused ||
 		(scope && scopedElsewhere(target, scope, windows, exact)) ||
-		!isWindowInFront(windows, target) ||
+		(!exact && (!target.focused || !isWindowInFront(windows, target))) ||
 		!validPointBox(target.bounds)
 	)
 		return 'owner'
 	const { frame } = yield { type: 'screenshot', window_id: target.id }
 	if (!frame || !/^s[1-9]\d*$/u.test(frame.id) || !freshPoint(point)) return 'frame'
 	if (
-		!frame.window.focused ||
-		frame.window.title !== target.title ||
+		(!exact && (!frame.window.focused || frame.window.title !== target.title)) ||
 		!sameWindowIdentity(frame.window, target)
 	)
 		return 'owner'
@@ -1207,8 +1206,7 @@ function* visualPress(
 	const owner = current && visibleWindows(current, exclude, true, point)?.[0]
 	if (
 		!owner ||
-		!isWindowInFront(current, target) ||
-		owner.title !== target.title ||
+		(!exact && (!isWindowInFront(current, target) || owner.title !== target.title)) ||
 		!sameWindowIdentity(owner, target)
 	)
 		return 'owner'
@@ -1282,14 +1280,7 @@ function* actions(
 		// The tree can be incomplete, late or use another name than the picture, and a
 		// web view can accept an invoke without acting on it. The host still checks
 		// the window, the control and the input at the point before the one click.
-		// A window that is visible but not focused takes the named press below instead.
-		const under = point && visibleWindows(candidates, exclude, true, point)?.[0]
-		if (
-			options.visualPointPress &&
-			literalLabel &&
-			exactPoint(point) &&
-			!(under && !under.focused && !isWindowInFront(candidates, under))
-		) {
+		if (options.visualPointPress && literalLabel && exactPoint(point)) {
 			const refused = yield* visualPress(point, literalLabel, candidates, exclude, scope)
 			return refused ? (visualRefusals.get(refused) ?? visualRefused) : visualClickUnverified
 		}
