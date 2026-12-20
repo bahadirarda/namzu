@@ -1720,6 +1720,17 @@ private func patchHasDetail(_ rgba: Data) -> Bool {
     zip(rgba, rgba.dropFirst(4)).contains { $0 != $1 }
 }
 
+/// An app spends the first click on a window that is not its focused one on focusing it, so the control
+/// never gets it. Make the window its app's main one first. The app itself is not brought to the front.
+/// A window that cannot be focused this way is pressed as it is.
+func focusWindowForPress(_ id: Int, focused: () -> Int?, makeMain: () -> Bool, limit: TimeInterval = 0.15,
+                         now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                         pause: () -> Void = { usleep(3_000) }) {
+    guard focused() != id, makeMain() else { return }
+    let until = now() + limit
+    while focused() != id, now() < until { pause() }
+}
+
 /// Deliver one click as the window's own mouse events, whatever the control is. A web view can
 /// answer AXPress with success and do nothing, so AX only finds reasons not to click.
 /// `check` throws if the window, input or deadline no longer holds.
@@ -1728,6 +1739,12 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
     guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
     if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
+    focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
+        guard let window = axWindowElement(entry) else { return false }
+        var id: CGWindowID = 0
+        guard _AXUIElementGetWindow(window, &id) == .success, Int(id) == entry.id else { return false }
+        return AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue) == .success
+    })
     func read() throws -> PointTarget {
         try pointTarget(at: point, in: entry, name: name, strict: strict, deadline: deadline)
     }
@@ -4982,6 +4999,18 @@ func testExactPointMode() {
     precondition(patchBytes(blank, center)! != patchBytes(marked, center)!)
     precondition(patchBytes(blank, corner)! == patchBytes(marked, corner)!)
     precondition(!patchHasDetail(patchBytes(marked, corner)!) && patchHasDetail(patchBytes(marked, center)!))
+
+    // The window under the point gets focus inside its app first, once, and the wait has an end.
+    func woken(_ states: [Int?], makes: Bool = true) -> (asked: Int, waited: Int) {
+        var reads = 0, asked = 0, clock = 0.0
+        focusWindowForPress(7, focused: { defer { reads += 1 }; return states[min(reads, states.count - 1)] },
+                            makeMain: { asked += 1; return makes }, limit: 0.15, now: { clock }, pause: { clock += 0.003 })
+        return (asked, Int((clock / 0.003).rounded()))
+    }
+    precondition(woken([7]) == (0, 0))
+    precondition(woken([9, 7]) == (1, 0) && woken([nil, 9, 9, 7]) == (1, 2))
+    precondition(woken([9], makes: false) == (1, 0))
+    precondition(woken([9]).asked == 1 && (50...51).contains(woken([9]).waited))
     print("Exact point mode tests passed")
 }
 testExactPointMode()
