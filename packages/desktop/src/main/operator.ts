@@ -68,6 +68,7 @@ import {
 	type ContextReport,
 	readContextReport,
 } from '../shared/context-protocol.js'
+import type { LiveInputReply, LiveInputRequest } from '../shared/control-bar-voice.js'
 import { conversationOfFilesId } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type {
@@ -7336,6 +7337,47 @@ export class Operator {
 				? { terminalDraft: true as const }
 				: {}),
 		}
+	}
+	/**
+	 * One key or wheel input a live screen session asked for, in a private computer session opened
+	 * with Full access. The engine checks the screen, the window and the person's own input again.
+	 */
+	async computerLiveInput(
+		id: string,
+		screenId: string,
+		input: LiveInputRequest,
+	): Promise<LiveInputReply> {
+		const session = this.conversations.get(id)
+		if (
+			!session?.computerSession ||
+			!session.computerFullAccess ||
+			this.options.screenTaskFullAccess?.() !== true ||
+			session.computerClosing ||
+			session.needsLoad ||
+			!screenId
+		)
+			throw new ExpectedHostAnswer('Full access ended. Reopen Computer Use.')
+		const reply = (await session.client.request(
+			'namzu/computer/live-input',
+			// This app's own windows never take a live key or wheel input.
+			{
+				sessionId: session.runtimeSessionId,
+				screenId,
+				input: { ...input, exclude: [process.pid] },
+			},
+			0,
+		)) as unknown
+		if (reply && typeof reply === 'object' && 'status' in reply) {
+			if (reply.status === 'sent') return { status: 'sent' }
+			if (
+				reply.status === 'refused' &&
+				'cause' in reply &&
+				typeof reply.cause === 'string' &&
+				/^[a-z_]{1,32}$/u.test(reply.cause)
+			)
+				return { status: 'refused', cause: reply.cause }
+		}
+		return { status: 'uncertain' }
 	}
 	async closeComputerSession(id: string): Promise<void> {
 		const session = this.conversations.get(id)

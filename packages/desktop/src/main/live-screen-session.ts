@@ -143,10 +143,24 @@ export class LiveScreenSession {
 		point?: LiveScreenPoint
 	}
 
+	private idleWaiters: (() => void)[] = []
+
 	constructor(private readonly host: LiveHost) {}
 
 	get working() {
 		return this.running && !this.closed
+	}
+
+	/** Settles once no task or click of this session runs. */
+	whenIdle(): Promise<void> {
+		if (!this.working) return Promise.resolve()
+		return new Promise((resolve) => this.idleWaiters.push(resolve))
+	}
+
+	private wakeIdle() {
+		const waiters = this.idleWaiters
+		this.idleWaiters = []
+		for (const wake of waiters) wake()
 	}
 
 	/** Only one *new* utterance may wait. Never drop a user request to make room. */
@@ -258,6 +272,8 @@ export class LiveScreenSession {
 		this.located = false
 		const click = this.click
 		this.click = undefined
+		// The click's receipt goes out below, before anything waiting for idle runs.
+		queueMicrotask(() => this.wakeIdle())
 		const next = this.next
 		const path = this.path
 		try {
@@ -390,6 +406,7 @@ export class LiveScreenSession {
 		this.click = undefined
 		this.running = false
 		this.clearPending()
+		this.wakeIdle()
 	}
 
 	interrupt() {

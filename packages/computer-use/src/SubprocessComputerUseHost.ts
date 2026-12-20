@@ -21,6 +21,7 @@ import type {
 	WindowScreenshotResult,
 } from '@namzu/sdk'
 import {
+	A11yError,
 	type AccessibilityBackend,
 	type MacA11yHandle,
 	createMacA11yHost,
@@ -58,6 +59,7 @@ import {
 } from './foreground/index.js'
 import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
 import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
+import { type LiveInput, type LiveInputOutcome, refusedBeforeSending } from './live-input.js'
 import {
 	type Presence,
 	type RunEndReason,
@@ -656,6 +658,93 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			await this.checkDispatch()
 			return !this.neverTakeInput() && !signal.aborted
 		})
+	}
+
+	/**
+	 * One key or wheel input that a live voice session asked for, outside any model turn. The helper
+	 * checks the window, the keyboard owner and the person's own input right before it posts, and
+	 * sends it to that app only, so the person's pointer never moves.
+	 */
+	async liveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
+		const refused = (cause: string): LiveInputOutcome => ({ status: 'refused', cause })
+		const helper = this.macHelper?.host
+		if (!helper || this._capabilities.displayServer !== 'darwin' || this.neverTakeInput())
+			return refused('unavailable')
+		// A turn that uses the computer has the screen; a live input never cuts into it.
+		if (this.activeTurn !== undefined) return refused('busy')
+		const now = Date.now()
+		if (
+			!Number.isSafeInteger(input.expiresAt) ||
+			input.expiresAt <= now ||
+			input.expiresAt > now + 5000
+		)
+			return refused('frame')
+		if (await this.locked().catch(() => true)) return refused('locked')
+		const flags = [...new Set(input.modifiers)]
+		try {
+			if (input.kind === 'key') {
+				const { keyEventOf } = await import('./adapters/darwin.js')
+				let code: number
+				try {
+					code = keyEventOf(input.key).code
+				} catch {
+					return refused('key')
+				}
+				const { front } = await helper.presence(signal)
+				if (
+					!front ||
+					front.pid <= 0 ||
+					input.exclude.includes(front.pid) ||
+					input.refuseApp?.(front.app) !== false
+				)
+					return refused('owner')
+				await helper.liveKey(
+					{
+						windowId: String(front.windowId),
+						pid: front.pid,
+						code,
+						flags,
+						expiresAt: input.expiresAt,
+						exclude: input.exclude,
+					},
+					signal,
+				)
+			} else {
+				const { x, y } = input
+				const { scaleFactor } = await this.getDisplayGeometry()
+				// The window a person sees at the point, front to back. The helper checks it again.
+				const target = (await helper.listWindows({ includeOwned: true }, signal))
+					.filter(
+						({ bounds: b, minimized }) =>
+							!minimized && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height,
+					)
+					.sort((a, b) => a.z - b.z)[0]
+				if (
+					!target ||
+					input.exclude.includes(target.processId) ||
+					input.refuseApp?.(target.processName) !== false
+				)
+					return refused('owner')
+				await helper.liveScroll(
+					{
+						windowId: target.windowId,
+						x,
+						y,
+						scale: scaleFactor,
+						dy: input.dy,
+						dx: input.dx,
+						flags,
+						expiresAt: input.expiresAt,
+						exclude: input.exclude,
+					},
+					signal,
+				)
+			}
+			return { status: 'sent' }
+		} catch (error) {
+			if (error instanceof A11yError && refusedBeforeSending(error.code)) return refused(error.code)
+			return { status: 'uncertain' }
+		}
 	}
 
 	/** Press a visible macOS application icon. A false result may mean delivery was uncertain. */

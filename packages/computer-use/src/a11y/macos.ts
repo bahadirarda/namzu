@@ -623,6 +623,47 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
 	}
 
+	/** One key for the window that has the keyboard, which must still be `windowId` of `pid`. */
+	async liveKey(
+		request: {
+			readonly windowId: string
+			readonly pid: number
+			readonly code: number
+			readonly flags: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+	): Promise<void> {
+		const { windowId, ...rest } = request
+		const hwnd = cgWindowId(windowId)
+		const reply = await this.request('live_key', { version: 1, hwnd, ...rest }, 3_000, signal)
+		if (reply.done !== true || reply.hwnd !== hwnd)
+			throw new A11yError('bad_reply', 'The helper could not confirm key delivery.')
+	}
+
+	/** A wheel input in pixels at a point, physical pixels of the window list, for the window seen there. */
+	async liveScroll(
+		request: {
+			readonly windowId: string
+			readonly x: number
+			readonly y: number
+			readonly scale: number
+			readonly dy: number
+			readonly dx: number
+			readonly flags: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+	): Promise<void> {
+		const { windowId, ...rest } = request
+		const hwnd = cgWindowId(windowId)
+		const reply = await this.request('live_scroll', { version: 1, hwnd, ...rest }, 3_000, signal)
+		if (reply.done !== true || reply.hwnd !== hwnd)
+			throw new A11yError('bad_reply', 'The helper could not confirm wheel delivery.')
+	}
+
 	async locateApplicationIcon(path: string, signal?: AbortSignal): Promise<ApplicationIcon> {
 		if (!validApplicationPath(path)) throw new A11yError('bad_request', 'Invalid application path.')
 		const { x, y, revision } = await this.request('locate_app_icon', { path }, 5_000, signal)

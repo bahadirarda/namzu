@@ -921,6 +921,35 @@ function onlyScrollKeys(keys: unknown): boolean {
 	return parts.length > 0 && parts.every((part) => SCROLL_KEYS.test(part))
 }
 
+/**
+ * Whether a live voice session may send `keys` (`return`, `command+t`) to an application, by the
+ * name the host reports for the window that has the keyboard. The rules of the `key` action: never a
+ * denied application, a terminal, an editor or a remote-desktop client. In a browser only keys that
+ * move the page, unless the browser windows setting lets computer use act there.
+ */
+export function liveKeyAllowed(
+	app: string,
+	keys: string,
+	options: {
+		readonly deniedApps?: readonly string[]
+		readonly browserWindows: BrowserWindowsSetting
+	},
+): boolean {
+	const key = deniedAppKey(app)
+	if (!key || (options.deniedApps ?? []).some((denied) => deniedAppKey(denied) === key))
+		return false
+	if (appIs(REMOTE_DESKTOP_APPS, app)) return false
+	const tier = appTier(app)
+	if (tier === 'click') return false
+	return tier === 'full' || options.browserWindows === 'act' || onlyScrollKeys(keys)
+}
+
+/** Whether a live voice session may send a wheel input to an application: any but a denied one. */
+export function liveWheelAllowed(app: string, deniedApps: readonly string[] = []): boolean {
+	const key = deniedAppKey(app)
+	return key !== '' && !deniedApps.some((denied) => deniedAppKey(denied) === key)
+}
+
 /** Actions that type: refused in a click-only application. */
 const TYPING_ACTIONS = new Set<string>(['type_text', 'key'])
 /** Actions that press or drive a control: refused in a view-only application too. */

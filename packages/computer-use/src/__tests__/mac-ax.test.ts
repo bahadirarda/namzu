@@ -1168,6 +1168,149 @@ function setup(
 	return { helper, host, surface, onPointer }
 }
 
+describe('live keys and wheel input from a voice session', () => {
+	const front = { windowId: 501, pid: 42, app: 'Notes' }
+	async function prepare(handlers: Record<string, Handler> = {}) {
+		const monitor = new FakeMonitor()
+		const { ladder } = makeLadder({ monitor })
+		const { helper, host } = setup({
+			displays: () => ({
+				displays: [{ x: 0, y: 0, width: 2000, height: 1200, scale: 2, primary: true }],
+			}),
+			permissions: () => ({ accessibility: true, screenCapture: true }),
+			presence: () => ({ idleMs: 5000, escapes: 0, front }),
+			live_key: ({ hwnd }) => ({ done: true, hwnd }),
+			live_scroll: ({ hwnd }) => ({ done: true, hwnd }),
+			...handlers,
+		})
+		const computer = new SubprocessComputerUseHost({
+			platform: 'darwin',
+			verifyForegroundPointer: true,
+			macHelper: { host, prepare: async () => ({ ok: true }) },
+			foreground: { ladder },
+			ocr: false,
+		})
+		onTestFinished(() => computer.dispose())
+		await computer.initialize()
+		const sent = (cmd: string) => helper.asked.filter((call) => call.cmd === cmd)
+		return { computer, helper, sent }
+	}
+	const signal = () => new AbortController().signal
+	const key = (extra: Record<string, unknown> = {}) => ({
+		kind: 'key' as const,
+		key: 't',
+		modifiers: ['command' as const],
+		expiresAt: Date.now() + 2000,
+		exclude: [7],
+		refuseApp: () => false,
+		...extra,
+	})
+
+	it('sends a key to the window that has the keyboard, without a turn', async () => {
+		const { computer, sent } = await prepare()
+		const input = key()
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(sent('live_key')).toEqual([
+			expect.objectContaining({
+				version: 1,
+				hwnd: 501,
+				pid: 42,
+				code: 17,
+				flags: ['command'],
+				expiresAt: input.expiresAt,
+				exclude: [7],
+			}),
+		])
+	})
+
+	it.each([
+		['an excluded app in front', key({ exclude: [42] }), 'owner'],
+		['an app that takes no keys', key({ refuseApp: (app: string) => app === 'Notes' }), 'owner'],
+		['no answer on which apps take keys', key({ refuseApp: undefined }), 'owner'],
+		['an unknown key', key({ key: 'warp' }), 'key'],
+		['an expired request', key({ expiresAt: Date.now() - 1 }), 'frame'],
+		['a request too far ahead', key({ expiresAt: Date.now() + 9000 }), 'frame'],
+	])('sends nothing for %s', async (_, input, cause) => {
+		const { computer, sent } = await prepare()
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause })
+		expect(sent('live_key')).toHaveLength(0)
+	})
+
+	it('tells a refusal before sending from an input that may have gone out', async () => {
+		const refuse = (code: string) => () => {
+			throw Object.assign(new Error('no'), { code })
+		}
+		let { computer } = await prepare({ live_key: refuse('visual_input') })
+		expect(await computer.liveInput(key(), signal())).toEqual({
+			status: 'refused',
+			cause: 'visual_input',
+		})
+		;({ computer } = await prepare({ live_key: () => ({ done: true, hwnd: 999 }) }))
+		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'uncertain' })
+		;({ computer } = await prepare({ live_key: refuse('event_failed') }))
+		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'uncertain' })
+	})
+
+	it('sends a wheel input in pixels at a physical point, with the display scale', async () => {
+		const { computer, sent } = await prepare()
+		const expiresAt = Date.now() + 2000
+		const seen: string[] = []
+		const input = {
+			kind: 'scroll' as const,
+			x: 800,
+			y: 600,
+			dy: -120,
+			dx: 0,
+			modifiers: [],
+			expiresAt,
+			exclude: [99],
+			refuseApp: (app: string) => {
+				seen.push(app)
+				return false
+			},
+		}
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		// WINDOWS[0] covers the point; the window behind it never takes the wheel.
+		expect(seen).toEqual([WINDOWS[0]?.process])
+		expect(sent('live_scroll')).toEqual([
+			expect.objectContaining({
+				version: 1,
+				hwnd: 501,
+				x: 800,
+				y: 600,
+				scale: 2,
+				dy: -120,
+				dx: 0,
+				flags: [],
+				exclude: [99],
+			}),
+		])
+		expect(sent('presence')).toHaveLength(0)
+	})
+
+	it.each([
+		['an app that takes no wheel input', { refuseApp: () => true }],
+		['an excluded app', { exclude: [WINDOWS[0]?.pid ?? 0] }],
+		['a point no window covers', { x: 60_000, y: 60_000 }],
+	])('sends no wheel input to %s', async (_, extra) => {
+		const { computer, sent } = await prepare()
+		const input = {
+			kind: 'scroll' as const,
+			x: 800,
+			y: 600,
+			dy: 40,
+			dx: 0,
+			modifiers: [],
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+			...extra,
+		}
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause: 'owner' })
+		expect(sent('live_scroll')).toHaveLength(0)
+	})
+})
+
 describe('verified application icon presses and window previews', () => {
 	const path = '/Applications/OpenCode.app'
 	const icon = { x: -212.5, y: 980, revision: 'dock-revision' }

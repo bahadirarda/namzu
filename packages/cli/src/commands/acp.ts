@@ -192,6 +192,7 @@ import { type TerminalHost, createTerminalHost } from '../terminal/host.js'
 import { childMessageNotice } from '../tui/agent-transcript-rows.js'
 import {
 	type AgentSession,
+	type LiveSessionInput,
 	type SendOptions,
 	createAgentSession,
 	describeProviderModels,
@@ -463,6 +464,8 @@ type AcpLiveSession = Pick<
 	readonly abandonTurn?: AgentSession['abandonTurn']
 	/** The agent's browser, when this conversation has one; a fake session leaves it out. */
 	readonly browser?: AgentSession['browser']
+	/** A live voice session's key or wheel input; absent without computer use. */
+	readonly liveInput?: AgentSession['liveInput']
 	readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
 	readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
 	readonly teammateAsking?: AgentSession['teammateAsking']
@@ -763,6 +766,16 @@ export interface CliAcpRuntime {
 		screenId: string,
 		livePoint: unknown,
 	): ReturnType<AcpAgentGateway['prompt']>
+	/**
+	 * One key or wheel input from the live screen session of a conversation the desktop opened with
+	 * Full access, outside any turn. Throws only before anything was sent.
+	 */
+	computerLiveInput?(
+		sessionId: string,
+		screenId: string,
+		input: unknown,
+		cwd: string,
+	): Promise<{ status: 'sent' } | { status: 'refused'; cause: string } | { status: 'uncertain' }>
 	/**
 	 * The small model's commit message for a conversation's changed files, or undefined when it has
 	 * none or cannot answer. Counted like any side request; never asked without a person's click.
@@ -3452,6 +3465,44 @@ export function createCliAcpRuntime(
 				finished = true
 			}
 		},
+		async computerLiveInput(sessionId, screenId, input, cwd) {
+			const screen = liveScreens.get(sessionId)
+			const parsed = liveInputOf(input)
+			const now = Date.now()
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				computerSessions.get(sessionId) !== 'full' ||
+				!screen ||
+				screen.id !== screenId ||
+				!parsed ||
+				parsed.expiresAt <= now ||
+				parsed.expiresAt > now + 5000
+			)
+				throw new Error('Invalid or expired live input.')
+			const signal = AbortSignal.any([
+				screen.stop.signal,
+				AbortSignal.timeout(parsed.expiresAt - now + CLAIMED_INPUT_MS),
+			])
+			// The first command of a voice session can come before any task built the conversation.
+			const record =
+				records.get(sessionId) ?? (await ensureSession(sessionId, cwd, signal, 'selection'))
+			const send = record.session.liveInput
+			if (!send || liveScreens.get(sessionId) !== screen) throw new Error('Invalid live input.')
+			if (Date.now() >= parsed.expiresAt) return { status: 'refused', cause: 'frame' }
+			// Full access is a grant held by the desktop for its screen tools only; a managed
+			// restriction on bypass still applies, as for a Full access turn.
+			const refusal = launchRefusal('bypass', { settings: record.permissionSettings })
+			if (refusal) throw new Error(refusal)
+			try {
+				return await send(
+					{ ...parsed, exclude: [...parsed.exclude, process.pid] } as LiveSessionInput,
+					signal,
+				)
+			} catch {
+				return { status: 'uncertain' }
+			}
+		},
 		async computerScreenVoice(sessionId, sdp, question) {
 			if (
 				closed ||
@@ -4881,3 +4932,78 @@ export const acpCommand: CommandDef = {
 		return runAcpCommand(ctx, parsed.desktop, process.env, parsed.addDirs)
 	},
 }
+
+/** A live key or wheel input exactly as the desktop sends it, or undefined. */
+function liveInputOf(value: unknown):
+	| (
+			| {
+					kind: 'key'
+					key: string
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'scroll'
+					x: number
+					y: number
+					dy: number
+					dx: number
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+	  )
+	| undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return
+	const input = value as Record<string, unknown>
+	const { kind, modifiers, expiresAt, exclude } = input
+	const names: readonly LiveModifierName[] = ['command', 'control', 'option', 'shift']
+	if (
+		!Array.isArray(modifiers) ||
+		modifiers.length > 4 ||
+		new Set(modifiers).size !== modifiers.length ||
+		!modifiers.every((m) => names.includes(m)) ||
+		typeof expiresAt !== 'number' ||
+		!Number.isSafeInteger(expiresAt) ||
+		!Array.isArray(exclude) ||
+		exclude.length > 4 ||
+		!exclude.every((pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+	)
+		return
+	const common = {
+		modifiers: modifiers as LiveModifierName[],
+		expiresAt,
+		exclude: exclude as number[],
+	}
+	const keys = Object.keys(input).sort().join(',')
+	if (kind === 'key') {
+		const { key } = input
+		if (
+			keys !== 'exclude,expiresAt,key,kind,modifiers' ||
+			typeof key !== 'string' ||
+			!/^(?:[a-z0-9_]{1,16}|[=\-[\]';\\,./`])$/u.test(key)
+		)
+			return
+		return { kind, key, ...common }
+	}
+	if (kind === 'scroll') {
+		const { x, y, dy, dx } = input
+		if (
+			keys !== 'dx,dy,exclude,expiresAt,kind,modifiers,x,y' ||
+			typeof x !== 'number' ||
+			typeof y !== 'number' ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			Math.max(Math.abs(x), Math.abs(y)) > 131072 ||
+			!Number.isSafeInteger(dy) ||
+			!Number.isSafeInteger(dx) ||
+			Math.max(Math.abs(dy as number), Math.abs(dx as number)) > 10_000 ||
+			(dy === 0 && dx === 0)
+		)
+			return
+		return { kind, x, y, dy: dy as number, dx: dx as number, ...common }
+	}
+}
+
+type LiveModifierName = 'command' | 'control' | 'option' | 'shift'

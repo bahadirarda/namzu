@@ -2,12 +2,23 @@
 export const SCREEN_TEXT_COMMAND = 'computer.text'
 export const SCREEN_INSPECT_COMMAND = 'computer.inspect'
 
-/** Accepted for their framing only. Their body never reaches a tool. */
+/** Accepted for their framing only, where native commands do not run. Their body never reaches a tool. */
 export const INERT_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.click',
 	'computer.move',
 	'computer.task.activate',
 	'computer.press',
+])
+
+/** the live service's keyboard, wheel and timing commands. Each one is run and answered on its own. */
+export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
+	'computer.press',
+	'computer.hold',
+	'computer.release',
+	'computer.scroll',
+	'computer.hotkey',
+	'computer.sleep',
+	'computer.wait',
 ])
 
 /** A command type the host can drop: opaque, never an intent. Lifecycle, safety and interruption
@@ -30,6 +41,7 @@ export function unsupportedScreenCommand(type: unknown): boolean {
 		type !== SCREEN_TEXT_COMMAND &&
 		type !== SCREEN_INSPECT_COMMAND &&
 		!INERT_SCREEN_COMMANDS.has(type) &&
+		!NATIVE_SCREEN_COMMANDS.has(type) &&
 		droppableScreenCommand(type)
 	)
 }

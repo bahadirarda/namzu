@@ -278,6 +278,8 @@ export {
 	STANDARD_SCREENSHOT_LIMITS,
 	computerUseUnavailableReason,
 	createComputerUseTool,
+	liveKeyAllowed,
+	liveWheelAllowed,
 	screenshotLimitsForModel,
 	screenshotTargetSize,
 } from './tools/builtins/computer-use.js'

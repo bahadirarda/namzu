@@ -2,12 +2,13 @@ import { type Hash, createHash } from 'node:crypto'
 import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import {
 	INERT_SCREEN_COMMANDS,
+	NATIVE_SCREEN_COMMANDS,
 	SCREEN_INSPECT_COMMAND,
 	SCREEN_TEXT_COMMAND,
 	droppableScreenCommand,
 } from '../shared/screen-command-types.js'
-import { type LivePictureSize, livePointerPair } from './live-pointer-pair.js'
-import { recentScreenCapture, selectionCapture } from './live-screen-point.js'
+import { type LivePictureSize, liveMovePoint, livePointerPair } from './live-pointer-pair.js'
+import { type DisplayPoint, recentScreenCapture, selectionCapture } from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
 import {
 	type LiveIntent,
@@ -104,8 +105,18 @@ export type ScreenIntentIssue =
 	| 'voiceIntentPointerTimeout'
 	| ReturnType<typeof rejectedLiveIntent>
 
+/** A complete keyboard, wheel or timing command, in the order the session sent it. */
+export interface NativeReady {
+	readonly id: string
+	readonly command: Record<string, unknown>
+	/** Where the last absolute move put the pointer, in the picture it was measured on. */
+	readonly pointer?: DisplayPoint
+}
+
 interface ScreenVoiceEventsOptions {
 	readonly id: string
+	/** Present only where native commands run. Each one must get a result. */
+	readonly native?: (commands: readonly NativeReady[]) => void
 	readonly result: (value: LiveIntent, clickId?: string) => void
 	readonly interrupted?: () => void
 	readonly questionPending?: () => boolean
@@ -126,6 +137,7 @@ interface ActiveCommand {
 	readonly id: string
 	readonly type: string
 	readonly beganAfterResult: boolean
+	readonly native?: boolean
 	text: string
 	discard: boolean
 	interrupted?: boolean
@@ -208,6 +220,7 @@ interface CommandBatch {
 	cancelled?: boolean
 	expired: number
 	results: { id: string; value: LiveIntent; clickId?: string }[]
+	natives: NativeReady[]
 }
 
 // Keep enough framing to drain late fragments without retaining any text.
@@ -227,6 +240,7 @@ export class ScreenVoiceEvents {
 	>()
 	private active?: ActiveCommand
 	private pointer?: PointerHint
+	private nativePointer?: DisplayPoint
 	private pictureFloor = 0
 	private expiredTurn = 0
 	private readonly expiredCaptures = new Set<number>()
@@ -244,6 +258,35 @@ export class ScreenVoiceEvents {
 	}
 
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
+
+	/** Native commands run only in a continuous session that can answer them, outside a review,
+	 * and never while a typed question, which is read-only, waits for its answer. */
+	private runsNative(type: unknown): boolean {
+		return (
+			typeof type === 'string' &&
+			NATIVE_SCREEN_COMMANDS.has(type) &&
+			!!this.options.native &&
+			!!this.options.interrupted &&
+			!this.reviewing &&
+			!this.options.questionPending?.()
+		)
+	}
+
+	private nativeUpdate(update: unknown): boolean {
+		return (
+			record(update) &&
+			((update.op === 'ready' && record(update.command) && this.runsNative(update.command.type)) ||
+				(update.op === 'begin' && this.runsNative(update.command_type)))
+		)
+	}
+
+	private queueNative(id: string, command: Record<string, unknown>, batch: CommandBatch) {
+		batch.natives.push({
+			id,
+			command,
+			...(this.nativePointer ? { pointer: this.nativePointer } : {}),
+		})
+	}
 
 	get idle() {
 		return this.isReady() && !this.active && !this.reviewing && !this.pointer
@@ -388,6 +431,7 @@ export class ScreenVoiceEvents {
 			expired: 0,
 			inert: false,
 			results: [],
+			natives: [],
 		}
 		const updates = this.pointerPrefix(event.updates, batch, picture, missingTurn)
 		if (!updates?.length) return
@@ -420,6 +464,9 @@ export class ScreenVoiceEvents {
 			this.options.interrupted?.()
 			return
 		}
+		// Native commands run in order, each answered on its own. The text intents of the same
+		// packet are published below, in the same turn of the event loop.
+		if (batch.natives.length && this.isReady()) this.options.native?.(batch.natives)
 		// Only a standalone ready request can affect the current sender. It
 		// cannot consume a local utterance or authorize a neighboring command.
 		if (
@@ -564,6 +611,16 @@ export class ScreenVoiceEvents {
 		if (i === updates.length) return
 		if (hint.move) {
 			const click = updates[i++]
+			// A move followed by a native command only places the pointer, as in the live session.
+			if (this.nativeUpdate(click)) {
+				const placed =
+					hint.context && !hint.rejection
+						? liveMovePoint(hint.move, hint.context.size, this.pictureFloor)
+						: undefined
+				this.nativePointer = placed?.at
+				this.clearPointer()
+				return updates.slice(i - 1)
+			}
 			if (
 				!record(click) ||
 				click.op !== 'ready' ||
@@ -864,9 +921,13 @@ export class ScreenVoiceEvents {
 			const type = update.command_type
 			if (
 				typeof type !== 'string' ||
-				(type !== COMMAND_TYPE && type !== INSPECT_TYPE && !inertTypes.has(type))
+				(type !== COMMAND_TYPE &&
+					type !== INSPECT_TYPE &&
+					!inertTypes.has(type) &&
+					!NATIVE_SCREEN_COMMANDS.has(type))
 			)
 				return 'screenCommandType'
+			const native = this.runsNative(type)
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			if (expired && type === COMMAND_TYPE) {
 				this.retirePartial(id, type, '')
@@ -892,8 +953,9 @@ export class ScreenVoiceEvents {
 					(!!batch.recovered && type !== COMMAND_TYPE) ||
 					(type === INSPECT_TYPE && batch.completed > 0),
 				beganAfterResult: batch.completed > 0,
+				...(native ? { native } : {}),
 			}
-			if (type !== INSPECT_TYPE) {
+			if (type !== INSPECT_TYPE && !native) {
 				batch.began = true
 				if (type !== COMMAND_TYPE) batch.inert = true
 			}
@@ -913,6 +975,15 @@ export class ScreenVoiceEvents {
 				typeof command.type !== 'string'
 			)
 				return 'screenMissingBegin'
+			// A keyboard, wheel or timing command can arrive whole, with no begin.
+			if (this.runsNative(command.type)) {
+				if ('append' in update || 'field' in update || 'command_type' in update)
+					return 'screenEnvelope'
+				if (this.seen.size >= MAX_COMMANDS) return 'limit'
+				this.seen.set(id, 'reserved')
+				this.queueNative(id, command, batch)
+				return
+			}
 			const unfamiliar = command.type !== COMMAND_TYPE && !inertTypes.has(command.type)
 			if (unfamiliar && !canDropUnknownReady(command.type)) return 'screenMissingBegin'
 			if (
@@ -970,6 +1041,10 @@ export class ScreenVoiceEvents {
 		if (!record(update.command)) return 'screenEnvelope'
 		if (update.command.type !== active.type) return 'screenCommandType'
 		this.clearActive()
+		if (active.native && !active.discard && this.runsNative(active.type)) {
+			this.queueNative(id, update.command, batch)
+			return
+		}
 		batch.completed++
 		if (active.type === INSPECT_TYPE) {
 			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'

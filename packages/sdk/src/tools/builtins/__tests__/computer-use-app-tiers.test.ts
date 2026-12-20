@@ -2,7 +2,12 @@ import { encode } from 'fast-png'
 import { describe, expect, it } from 'vitest'
 import type { ComputerUseHost, WindowInfo } from '../../../types/computer-use/index.js'
 import type { ToolContext, ToolResult } from '../../../types/tool/index.js'
-import { appTier, createComputerUseTool } from '../computer-use.js'
+import {
+	appTier,
+	createComputerUseTool,
+	liveKeyAllowed,
+	liveWheelAllowed,
+} from '../computer-use.js'
 
 const png = Buffer.from(
 	encode({
@@ -316,5 +321,40 @@ describe('appTier with macOS display names', () => {
 	})
 	it('leaves other applications full', () => {
 		expect(appTier('Notes')).toBe('full')
+	})
+})
+
+describe('keys and wheel input a live voice session may send', () => {
+	const act = { browserWindows: 'act' as const }
+	const ask = { browserWindows: 'ask' as const }
+
+	it('sends keys to an ordinary app and never to a terminal, an editor or a remote desktop', () => {
+		expect(liveKeyAllowed('Notes', 'command+t', ask)).toBe(true)
+		for (const app of [
+			'Terminal',
+			'iTerm2',
+			'Code',
+			'Xcode',
+			'Microsoft Remote Desktop',
+			'AnyDesk',
+		])
+			expect(liveKeyAllowed(app, 'return', act)).toBe(false)
+	})
+
+	it('sends only page keys to a browser unless browser windows allow acting', () => {
+		expect(liveKeyAllowed('Google Chrome', 'page_down', ask)).toBe(true)
+		expect(liveKeyAllowed('Safari', 'space', { browserWindows: 'look' })).toBe(true)
+		expect(liveKeyAllowed('Google Chrome', 'command+t', ask)).toBe(false)
+		expect(liveKeyAllowed('Google Chrome', 'return', { browserWindows: 'look' })).toBe(false)
+		expect(liveKeyAllowed('Google Chrome', 'command+t', act)).toBe(true)
+	})
+
+	it('sends nothing to a denied app or one without a name', () => {
+		expect(liveKeyAllowed('Notes', 'a', { ...act, deniedApps: [' notes '] })).toBe(false)
+		expect(liveKeyAllowed('Slack.exe', 'a', { ...act, deniedApps: ['slack'] })).toBe(false)
+		expect(liveKeyAllowed('  ', 'a', act)).toBe(false)
+		expect(liveWheelAllowed('Terminal')).toBe(true)
+		expect(liveWheelAllowed('Google Chrome', ['Google Chrome'])).toBe(false)
+		expect(liveWheelAllowed('')).toBe(false)
 	})
 })

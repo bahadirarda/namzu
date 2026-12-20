@@ -86,3 +86,38 @@ export function livePointerPair(
 	const pixel = { x: px, y: py, width: size.width, height: size.height }
 	return { at: { x, y, pixel }, capturedAt, captureNtp }
 }
+
+/** Where one absolute move put the pointer, in the exact recorded picture. A later wheel input
+ * goes there. Nothing is pressed. */
+export function liveMovePoint(
+	move: unknown,
+	size: LivePictureSize | undefined,
+	floor: number,
+): { at: DisplayPoint; capturedAt: number; captureNtp: number } | undefined {
+	const update = ready(move)
+	if (
+		!update ||
+		!fields(size, 'width', 'height') ||
+		!Number.isSafeInteger(floor) ||
+		floor < 0 ||
+		!fields(update.command, 'type', 'x', 'y') ||
+		update.command.type !== 'computer.move'
+	)
+		return
+	const captureNtp = update.input_video_capture_ntp_ms
+	if (typeof captureNtp !== 'number') return
+	const capturedAt = recentScreenCapture(captureNtp, floor)
+	if (capturedAt === undefined) return
+	if (!fields(update.command.x, 'absolute') || !fields(update.command.y, 'absolute')) return
+	const px = update.command.x.absolute
+	const py = update.command.y.absolute
+	if (typeof px !== 'number' || typeof py !== 'number') return
+	const x = normalizedPixel(px, size.width)
+	const y = normalizedPixel(py, size.height)
+	if (x === undefined || y === undefined) return
+	return {
+		at: { x, y, pixel: { x: px, y: py, width: size.width, height: size.height } },
+		capturedAt,
+		captureNtp,
+	}
+}

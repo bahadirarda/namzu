@@ -364,6 +364,7 @@
     "methods": [
       "namzu/computer/screen_voice",
       "namzu/computer/live-select",
+      "namzu/computer/live-input",
       "namzu/config/get",
       "namzu/config/set",
       "namzu/conversations/archive",

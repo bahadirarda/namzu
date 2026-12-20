@@ -1819,6 +1819,131 @@ private func pressPointReply(_ req: Json) throws -> Json {
     return ["done": true, "hwnd": id]
 }
 
+/// A key, button or wheel input from the person in the last `seconds`. Pointer movement alone does not count.
+func personActedWithin(_ seconds: Double) -> Bool {
+    personInputKinds.filter { $0 != .mouseMoved }.contains { kind in
+        let since = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: kind)
+        return since >= 0 && since < seconds
+    }
+}
+
+/// What a live key or wheel request carries, checked before anything is read from the screen.
+struct LiveInputRequest: Equatable {
+    let expires: Double
+    let flags: [String]
+    let code: Int?
+    let dy: Int32, dx: Int32
+    let point: CGPoint?
+    var scale: Double? = nil
+    let hwnd: Int?, pid: pid_t?
+    let exclude: [pid_t]
+}
+
+func liveInputRequest(_ req: Json, wheel: Bool) -> LiveInputRequest? {
+    func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    func integer(_ value: Any?) -> Int? { number(value).flatMap { Int(exactly: $0) } }
+    let modifiers = ["command", "control", "option", "shift"]
+    guard integer(req["version"]) == 1, let expires = number(req["expiresAt"]), expires.rounded() == expires,
+          let flags = req["flags"] as? [String], flags.count <= 4, Set(flags).count == flags.count,
+          flags.allSatisfy(modifiers.contains),
+          let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ integer($0).map { pid_t($0) } }),
+          exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else { return nil }
+    if wheel {
+        // Physical pixels of the global window list, as a live session reports them.
+        guard let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
+              abs(x) <= 131_072, abs(y) <= 131_072, let dy = integer(req["dy"]), let dx = integer(req["dx"]),
+              abs(dy) <= 10_000, abs(dx) <= 10_000, dy != 0 || dx != 0, let hwnd = integer(req["hwnd"]), hwnd > 0,
+              req["code"] == nil, req["pid"] == nil else { return nil }
+        return LiveInputRequest(expires: expires, flags: flags, code: nil, dy: Int32(dy), dx: Int32(dx),
+                                point: CGPoint(x: x / scale, y: y / scale), scale: scale, hwnd: hwnd, pid: nil,
+                                exclude: exclude)
+    }
+    guard let code = integer(req["code"]), (0...127).contains(code), let hwnd = integer(req["hwnd"]), hwnd > 0,
+          let pid = integer(req["pid"]), pid > 0, req["x"] == nil, req["dy"] == nil else { return nil }
+    return LiveInputRequest(expires: expires, flags: flags, code: code, dy: 0, dx: 0, point: nil,
+                            hwnd: hwnd, pid: pid_t(pid), exclude: exclude)
+}
+
+private func bundleOf(_ pid: pid_t) -> String? {
+    onMain { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+}
+
+/// Checks shared by a live key and a live wheel input. The person's own key, button or wheel input,
+/// now or a moment ago, an Escape, a held key or a secure field stops it. The deadline is short.
+private func liveInputGuard(_ request: LiveInputRequest) throws -> () throws -> Void {
+    let remaining = request.expires / 1000 - Date().timeIntervalSince1970
+    guard remaining > 0, remaining <= 5 else { throw visualFailure("visual_frame") }
+    try requireAccessibility()
+    escapeWatcher.start()
+    let actions = personActionRevision(), escapes = escapeWatcher.count
+    let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 1)
+    return {
+        guard personActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(0.25),
+              inputClearForPress(), !onMain({ IsSecureEventInputEnabled() }) else { throw visualFailure("visual_input") }
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+    }
+}
+
+/// One key, with modifiers, for the window that has the keyboard. The host names the app and window it
+/// saw in front. Nothing goes out if either changed. The events go to that app only, never to the screen.
+private func liveKeyReply(_ req: Json) throws -> Json {
+    guard let request = liveInputRequest(req, wheel: false), let code = request.code, let id = request.hwnd,
+          let pid = request.pid else {
+        throw HelperError(code: "bad_request", message: "A key, the window in front and a deadline are required.")
+    }
+    let inputs = try liveInputGuard(request)
+    func check() throws {
+        guard pid != getpid(), !request.exclude.contains(pid), isVerifiedKeyboardWindow(id, pid)
+        else { throw visualFailure("visual_owner") }
+        guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_surface") }
+        try inputs()
+    }
+    try check()
+    let mask = flagsOf(request.flags)
+    let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0) }
+    guard events.count == 2 else { throw visualFailure("visual_event") }
+    for event in events { event.flags = mask }
+    try check()
+    snapshots.invalidate(id)
+    events[0].postToPid(pid)
+    usleep(8_000)
+    // Never leave the key down, whatever changed in the meantime.
+    events[1].postToPid(pid)
+    return ["done": true, "hwnd": id]
+}
+
+/// A wheel input in pixels at a point, for the window a person sees there, which the host named. It goes to that window's
+/// app only, so the person's pointer stays where it is.
+private func liveScrollReply(_ req: Json) throws -> Json {
+    guard let request = liveInputRequest(req, wheel: true), let point = request.point, let id = request.hwnd else {
+        throw HelperError(code: "bad_request", message: "A point, its window, a wheel distance and a deadline are required.")
+    }
+    let inputs = try liveInputGuard(request)
+    // The window the host named must still be the one a person sees at the point.
+    guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
+        throw visualFailure("visual_owner")
+    }
+    func check() throws {
+        guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == request.scale,
+              visibleAt(point, entry),
+              !coveredByAnotherApp(point, entry) else { throw visualFailure("visual_owner") }
+        guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+        try inputs()
+    }
+    try check()
+    guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                              wheel1: request.dy, wheel2: request.dx, wheel3: 0) else { throw visualFailure("visual_event") }
+    event.location = point
+    event.flags = flagsOf(request.flags)
+    try check()
+    snapshots.invalidate(entry.id)
+    event.postToPid(entry.pid)
+    return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+}
+
 private func pressVisualPointReply(_ req: Json) throws -> Json {
     func number(_ value: Any?) -> Double? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
@@ -4143,6 +4268,8 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "press_at_point": return try pressAtPointReply(req)
     case "press_visual_point": return try pressVisualPointReply(req)
     case "press_point": return try pressPointReply(req)
+    case "live_key": return try liveKeyReply(req)
+    case "live_scroll": return try liveScrollReply(req)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
     case "click": return try clickReply(req)
@@ -5011,6 +5138,23 @@ func testExactPointMode() {
     precondition(woken([9, 7]) == (1, 0) && woken([nil, 9, 9, 7]) == (1, 2))
     precondition(woken([9], makes: false) == (1, 0))
     precondition(woken([9]).asked == 1 && (50...51).contains(woken([9]).waited))
+
+    // A live key or wheel request is read whole or refused before anything is looked at.
+    let key: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": ["command"], "exclude": [42],
+                     "code": 17, "hwnd": 7, "pid": 99]
+    precondition(liveInputRequest(key, wheel: false)?.code == 17 && liveInputRequest(key, wheel: true) == nil)
+    for bad: Json in [["flags": ["command", "command"]], ["flags": ["fn"]], ["code": 128], ["code": 1.5],
+                      ["hwnd": 0], ["expiresAt": 1.5], ["version": true], ["x": 1], ["code": true]] {
+        precondition(liveInputRequest(key.merging(bad) { $1 }, wheel: false) == nil)
+    }
+    let wheel: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": [], "exclude": [],
+                       "x": 20, "y": 41, "scale": 2, "dy": -120, "dx": 0, "hwnd": 7]
+    precondition(liveInputRequest(wheel, wheel: true)?.point == CGPoint(x: 10, y: 20.5))
+    precondition(liveInputRequest(wheel, wheel: true)?.dy == -120 && liveInputRequest(wheel, wheel: false) == nil)
+    for bad: Json in [["dy": 0], ["dy": 10_001], ["dx": 0.5], ["code": 3], ["hwnd": 0], ["pid": 9], ["y": "1"], ["scale": 0],
+                      ["x": 200_000]] {
+        precondition(liveInputRequest(wheel.merging(bad) { $1 }, wheel: true) == nil)
+    }
     print("Exact point mode tests passed")
 }
 testExactPointMode()

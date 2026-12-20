@@ -1334,6 +1334,7 @@ export function createDesktopHostExtensions(
 	const computerSession = runtime.computerSession?.bind(runtime)
 	const computerScreenVoice = runtime.computerScreenVoice?.bind(runtime)
 	const computerLiveSelect = runtime.computerLiveSelect?.bind(runtime)
+	const computerLiveInput = runtime.computerLiveInput?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1467,6 +1468,26 @@ export function createDesktopHostExtensions(
 						return runHostPrompt(id, { permissionMode: 'prompt' }, (request) =>
 							computerLiveSelect({ ...request, prompt }, screenId, params.livePoint),
 						)
+					},
+				}
+			: {}),
+		...(computerLiveInput && publishedSessionCwd
+			? {
+					'namzu/computer/live-input': async (params: Record<string, unknown>) => {
+						if (
+							Object.keys(params).some((key) => !['sessionId', 'screenId', 'input'].includes(key))
+						)
+							throw new Error('Invalid live input.')
+						const screenId = text(params, 'screenId', 256)
+						const id = await withReadScope(async (state) => {
+							const owner = await liveOwner(params, state)
+							if (await state.store.getSession(asSessionId(owner), state.tenantId))
+								throw new Error('A saved conversation cannot use this request.')
+							return owner
+						})
+						const cwd = publishedSessionCwd(id)
+						if (!cwd) throw new Error('Invalid live input.')
+						return computerLiveInput(id, screenId, params.input, cwd)
 					},
 				}
 			: {}),

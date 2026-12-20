@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { panelActionWarning } from '@namzu/sdk'
 import {
 	COMMAND_SETTLE_MS,
+	type LiveInputReply,
+	type LiveInputRequest,
 	type ScreenClickResult,
 	type ScreenInput,
 	type ScreenInspection,
@@ -17,8 +19,15 @@ import {
 	selectionLifetimeMs,
 } from './live-screen-point.js'
 import { canReviewNavigation, isNamedNavigation } from './live-screen-session.js'
+import {
+	MAX_NATIVE_WAIT_MS,
+	type NativeCommand,
+	NativeKeyboard,
+	parseNativeCommand,
+} from './screen-native-commands.js'
 import { screenReply } from './screen-replies.js'
 import {
+	type NativeReady,
 	type ScreenIntentIssue,
 	type ScreenProtocolIssue,
 	ScreenVoiceEvents,
@@ -202,6 +211,10 @@ interface Output {
 	): void
 	blockedAction?(kind: BlockedVoiceAction): void
 	clickResult?(result: ScreenClickResult): void
+	/** One key or wheel input on the shared screen, outside any task. Present with Full access only. */
+	liveInput?(input: LiveInputRequest, signal: AbortSignal): Promise<LiveInputReply>
+	/** Settles once no task or click of this session is running. */
+	idle?(): Promise<void>
 	answered?(eventId: string, answered: boolean): void
 	inspect?(request: ScreenInspection): void
 	available(): boolean
@@ -278,6 +291,11 @@ export class ScreenVoice {
 		timer: ReturnType<typeof setTimeout>
 	}
 	private last?: { at: number; text: string; turn: number }
+	private readonly keyboard = new NativeKeyboard()
+	private nativeChain: Promise<void> = Promise.resolve()
+	/** Moves on at every interruption, so a queued native command never runs after one. */
+	private nativeEpoch = 0
+	private readonly nativeStop = new AbortController()
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
@@ -307,8 +325,10 @@ export class ScreenVoice {
 			},
 			issue: (code) => this.host.issue?.(code),
 			inspect: (request) => this.host.inspect?.(request),
+			...(this.host.clickResult ? { native: (commands) => this.runNative(commands) } : {}),
 			failed: (reason) => this.fail(reason),
 			interrupted: () => {
+				this.nativeEpoch++
 				if (this.question) return this.fail('interrupted')
 				// A NACK can arrive before quiet or without a meter reading.
 				// Retire the interrupted serial even if the peer changes command IDs.
@@ -1493,7 +1513,167 @@ export class ScreenVoice {
 		if (wasShowing) this.host.refresh()
 		this.host.failed(reason)
 	}
+	/** Native commands run one after another, after any click or task they follow. */
+	private runNative(commands: readonly NativeReady[]) {
+		const epoch = this.nativeEpoch
+		for (const command of commands)
+			this.nativeChain = this.nativeChain
+				.then(() => this.executeNative(command, epoch))
+				.catch(() => undefined)
+	}
+
+	private async executeNative({ id, command, pointer }: NativeReady, epoch: number) {
+		const sessionId = this.sessionId
+		const signal = this.nativeStop.signal
+		const answer = (
+			status: ScreenClickResult['status'],
+			code?: ScreenClickResult['code'],
+			output?: string,
+		) => {
+			if (!sessionId || this.closed) return
+			this.host.clickResult?.({
+				sessionId,
+				commandId: id,
+				status,
+				...(code ? { code } : {}),
+				...(output ? { output } : {}),
+				held: this.keyboard.names(),
+				timestamp: monotonicSeconds(),
+			})
+		}
+		const parsed = parseNativeCommand(command)
+		if (!parsed) return answer('failed', 'invalid_command', 'Invalid the live session command.')
+		if ('invalid' in parsed) return answer('failed', 'invalid_command', parsed.invalid)
+		if (epoch !== this.nativeEpoch || signal.aborted)
+			return answer('interrupted', 'user_input', 'The person interrupted.')
+		switch (parsed.type) {
+			case 'hold':
+				this.keyboard.hold(parsed.label, parsed.modifier)
+				return answer('succeeded')
+			case 'release':
+				return this.keyboard.release()
+					? answer('succeeded')
+					: answer('failed', 'invalid_command', 'Nothing is held.')
+			case 'sleep':
+				await pause(parsed.ms, signal)
+				return answer('succeeded')
+			case 'wait': {
+				const ms = (parsed.timestamp - monotonicSeconds()) * 1000
+				if (ms > MAX_NATIVE_WAIT_MS)
+					return answer('failed', 'invalid_command', 'The wait timestamp is too large.')
+				if (ms > 0) await pause(ms, signal)
+				return answer('succeeded')
+			}
+			case 'hotkey':
+				return this.keyboard.empty
+					? answer(
+							'failed',
+							'execution_failed',
+							'Symbolic hotkeys are unavailable here. Send the request as a task.',
+						)
+					: answer(
+							'failed',
+							'invalid_command',
+							'Use release before a symbolic hotkey when keys or mouse buttons are held.',
+						)
+			case 'press':
+				if (this.keyboard.holding(parsed.key))
+					return answer(
+						'failed',
+						'invalid_command',
+						`Key ${parsed.label} is already held. Use release before tapping it.`,
+					)
+				break
+			case 'scroll':
+				if (!pointer)
+					return answer(
+						'failed',
+						'execution_failed',
+						'Move the pointer to an absolute position on the picture before scrolling.',
+					)
+				break
+		}
+		const reply = await this.sendNative(parsed, pointer, epoch, signal)
+		if (!reply) return
+		if ('code' in reply) return answer(reply.status, reply.code, reply.output)
+		return answer('succeeded')
+	}
+
+	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
+	private async sendNative(
+		command: Extract<NativeCommand, { type: 'press' | 'scroll' }>,
+		pointer: DisplayPoint | undefined,
+		epoch: number,
+		signal: AbortSignal,
+	): Promise<
+		| { status: 'succeeded' }
+		| {
+				status: Exclude<ScreenClickResult['status'], 'succeeded'>
+				code: NonNullable<ScreenClickResult['code']>
+				output: string
+		  }
+		| undefined
+	> {
+		const unavailable = {
+			status: 'failed',
+			code: 'execution_failed',
+			output: 'Keys and scrolling need Full access for the shared screen.',
+		} as const
+		const input = this.host.liveInput
+		if (!input || !this.host.direct) return unavailable
+		// A click or task from the same packet is admitted in this turn of the event loop. Let it start,
+		// then wait for it, so that the key goes after it, as the session sent them.
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		if (this.host.working?.()) await Promise.race([this.host.idle?.(), pause(3000, signal)])
+		if (this.closed || signal.aborted) return
+		if (epoch !== this.nativeEpoch)
+			return { status: 'interrupted', code: 'user_input', output: 'The person interrupted.' }
+		if (this.host.working?.())
+			return { status: 'failed', code: 'execution_failed', output: 'A task is using the computer.' }
+		// Room for the engine to build the conversation the first time; the helper's own deadline stays short.
+		const expiresAt = Date.now() + 4000
+		let request: LiveInputRequest
+		if (command.type === 'scroll') {
+			const placed = pointer && this.host.locate?.(pointer, expiresAt)
+			if (!placed || !placed.current())
+				return {
+					status: 'skipped',
+					code: 'stale_context',
+					output: 'The pointer position is no longer on the shared screen.',
+				}
+			request = {
+				kind: 'scroll',
+				x: placed.x,
+				y: placed.y,
+				dy: command.dy,
+				dx: command.dx,
+				modifiers: this.keyboard.modifiers(),
+				expiresAt,
+			}
+		} else {
+			request = {
+				kind: 'key',
+				key: command.key,
+				modifiers: this.keyboard.modifiers(command.modifiers),
+				expiresAt,
+			}
+		}
+		let reply: LiveInputReply
+		try {
+			reply = await input(request, signal)
+		} catch {
+			// The engine answers with an error only before anything is sent.
+			if (this.closed) return
+			return unavailable
+		}
+		if (reply.status === 'sent') return { status: 'succeeded' }
+		// The click path never answers an uncertain press, so that nothing invites a retry.
+		if (reply.status === 'uncertain') return
+		return nativeRefusal(reply.cause)
+	}
+
 	close() {
+		this.nativeStop.abort()
 		this.pendingEdit = undefined
 		this.closed = true
 		this.settleConnection(false)
@@ -1502,5 +1682,67 @@ export class ScreenVoice {
 		clearTimeout(this.timer)
 		this.last = undefined
 		this.reset()
+	}
+}
+
+/** The host's monotonic clock in seconds, the reference of `computer.wait`. */
+function monotonicSeconds(): number {
+	return Number(process.hrtime.bigint()) / 1e9
+}
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal.aborted) return resolve()
+		const timer = setTimeout(done, ms)
+		function done() {
+			clearTimeout(timer)
+			signal.removeEventListener('abort', done)
+			resolve()
+		}
+		signal.addEventListener('abort', done, { once: true })
+	})
+}
+
+/** Why the engine sent nothing, in the live service's terms. */
+function nativeRefusal(cause: string): {
+	status: 'failed' | 'skipped' | 'interrupted'
+	code: 'execution_failed' | 'stale_context' | 'user_input'
+	output: string
+} {
+	if (cause === 'input' || cause === 'visual_input')
+		return {
+			status: 'interrupted',
+			code: 'user_input',
+			output: 'The person is using the keyboard or mouse. Nothing was sent.',
+		}
+	if (cause === 'frame' || cause === 'visual_frame')
+		return {
+			status: 'skipped',
+			code: 'stale_context',
+			output: 'The command expired. Nothing was sent.',
+		}
+	if (cause === 'owner' || cause === 'visual_owner' || cause === 'visual_surface')
+		return {
+			status: 'failed',
+			code: 'execution_failed',
+			output:
+				'That window does not take this input from a live session. Nothing was sent. Send the request as a task.',
+		}
+	if (cause === 'key')
+		return {
+			status: 'failed',
+			code: 'execution_failed',
+			output: 'That key is unavailable. Nothing was sent.',
+		}
+	if (cause === 'busy')
+		return {
+			status: 'failed',
+			code: 'execution_failed',
+			output: 'A task is using the computer. Nothing was sent.',
+		}
+	return {
+		status: 'failed',
+		code: 'execution_failed',
+		output: 'Computer use is unavailable. Nothing was sent.',
 	}
 }

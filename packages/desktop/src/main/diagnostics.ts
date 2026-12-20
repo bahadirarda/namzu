@@ -545,6 +545,7 @@ const OPERATIONS = new Set([
 	'namzu/pals/computer/return_control',
 	'namzu/pals/computer/input',
 	'namzu/computer/live-select',
+	'namzu/computer/live-input',
 ])
 
 export type LiveSelectionRefusal = 'label-review' | 'invalid' | 'invalid-or-expired'

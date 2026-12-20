@@ -4,7 +4,7 @@ import type {
 	ScreenInspection,
 } from '../shared/control-bar-voice.js'
 import { recentScreenCapture } from '../shared/screen-capture-time.js'
-import { unsupportedScreenCommand } from '../shared/screen-command-types.js'
+import { NATIVE_SCREEN_COMMANDS, unsupportedScreenCommand } from '../shared/screen-command-types.js'
 import { SCREEN_MAX_FPS, ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
@@ -19,6 +19,50 @@ type ScreenHealth =
 	| 'noiseSuppressionOn'
 	| 'noiseSuppressionOff'
 	| 'noiseSuppressionUnknown'
+
+/** A click's receipt never carries the host's own code or detail. */
+function clickResult(commandId: string, status: ScreenClickResult['status']) {
+	return {
+		command_id: commandId,
+		status,
+		...(status === 'failed' ? { code: 'failed' } : {}),
+		...(status === 'skipped' ? { code: 'stale_context' } : {}),
+	}
+}
+
+const NATIVE_CODES = new Set([
+	'invalid_command',
+	'execution_failed',
+	'user_input',
+	'stale_context',
+	'turn_ended',
+])
+
+/** A native command's result in the live service's shape: a code for anything but success, and a short reason. */
+function nativeResult({ commandId, status, code, output, timestamp }: ScreenClickResult) {
+	const fallback =
+		status === 'interrupted'
+			? 'user_input'
+			: status === 'skipped'
+				? 'stale_context'
+				: 'execution_failed'
+	const reason =
+		typeof output === 'string'
+			? output
+					.replace(/[\p{C}]/gu, ' ')
+					.trim()
+					.slice(0, 240)
+			: ''
+	return {
+		command_id: commandId,
+		status,
+		...(status === 'succeeded' ? {} : { code: code && NATIVE_CODES.has(code) ? code : fallback }),
+		...(typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp >= 0
+			? { timestamp }
+			: {}),
+		...(status !== 'succeeded' && reason ? { output: reason } : {}),
+	}
+}
 
 interface PendingCancellation {
 	late: Promise<boolean>
@@ -263,6 +307,8 @@ export class PlanVoicePeer {
 	private screenSession?: string
 	/** Retire IDs in place so that a replay cannot create a second receipt. */
 	private clickReceipts?: Map<string, 'pending' | 'retired' | PendingCancellation>
+	/** The receipts above that belong to a keyboard, wheel or timing command. */
+	private nativeReceipts?: Set<string>
 	/** Command IDs this peer already answered as unsupported. */
 	private refused?: Set<string>
 	private closed = false
@@ -1092,14 +1138,17 @@ export class PlanVoicePeer {
 				continue
 			}
 			if (receipts.size >= MAX_COMMANDS) continue
+			const native = typeof command?.type === 'string' && NATIVE_SCREEN_COMMANDS.has(command.type)
 			const eligible =
 				op === 'ready' &&
-				command?.type === 'computer.click' &&
-				command.button === 'left' &&
-				Object.keys(command).length === 2 &&
+				(native ||
+					(command?.type === 'computer.click' &&
+						command.button === 'left' &&
+						Object.keys(command).length === 2)) &&
 				this.ready &&
 				this.connectedScreen()
 			receipts.set(id, eligible ? 'pending' : 'retired')
+			if (eligible && native) this.nativeReceipts?.add(id)
 		}
 		if (cancelled) this.retireClicks()
 	}
@@ -1140,9 +1189,10 @@ export class PlanVoicePeer {
 		if (!receipts || !result) return
 		const { sessionId, commandId, status } = result
 		if (sessionId !== this.screenSession) return
+		const native = this.nativeReceipts?.has(commandId) === true
 		const receipt = receipts.get(commandId)
 		if (typeof receipt === 'object') {
-			receipt.result ??= { sessionId, commandId, status }
+			receipt.result ??= native ? result : { sessionId, commandId, status }
 			return
 		}
 		if (receipt !== 'pending') return
@@ -1153,7 +1203,10 @@ export class PlanVoicePeer {
 			this.screenOnly ||
 			!this.channel ||
 			!this.connectedScreen() ||
-			(status !== 'succeeded' && status !== 'failed' && status !== 'skipped')
+			(status !== 'succeeded' &&
+				status !== 'failed' &&
+				status !== 'skipped' &&
+				(status !== 'interrupted' || !native))
 		)
 			return
 		const video = this.screen?.getTracks()[0]
@@ -1173,14 +1226,8 @@ export class PlanVoicePeer {
 				JSON.stringify({
 					type: 'computer.command.results',
 					event_id: crypto.randomUUID(),
-					results: [
-						{
-							command_id: commandId,
-							status,
-							...(status === 'failed' ? { code: 'failed' } : {}),
-							...(status === 'skipped' ? { code: 'stale_context' } : {}),
-						},
-					],
+					results: [native ? nativeResult(result) : clickResult(commandId, status)],
+					...(native && result.held?.length ? { held_modifiers: [...result.held] } : {}),
 				}),
 			)
 		} catch {
@@ -1312,6 +1359,7 @@ export class PlanVoicePeer {
 				}
 				if (terminalEvents.has(event.type)) {
 					this.clickReceipts = undefined
+					this.nativeReceipts = undefined
 					this.refused = undefined
 					this.discardPicture(true)
 				}
@@ -1326,6 +1374,7 @@ export class PlanVoicePeer {
 				) {
 					if (this.screenSession) this.discardPicture(true)
 					this.clickReceipts = this.screenSession || this.screenOnly ? undefined : new Map()
+					this.nativeReceipts = this.clickReceipts && new Set()
 					this.refused = this.clickReceipts && new Set()
 					this.screenSession = event.session.id
 				}
@@ -1407,6 +1456,7 @@ export class PlanVoicePeer {
 		this.stopMicrophoneWatch = undefined
 		this.microphoneSender = undefined
 		this.clickReceipts = undefined
+		this.nativeReceipts = undefined
 		this.refused = undefined
 		clearInterval(this.frameCheck)
 		this.discardPicture(true)

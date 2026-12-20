@@ -19,8 +19,47 @@ export interface ScreenInspection {
 export type ScreenClickResult = {
 	readonly sessionId: string
 	readonly commandId: string
-	readonly status: 'succeeded' | 'failed' | 'skipped'
+	readonly status: 'succeeded' | 'failed' | 'skipped' | 'interrupted'
+	/** the live service's reason, for a native command: `invalid_command`, `execution_failed`, `user_input`… */
+	readonly code?: ScreenResultCode
+	/** Modifier keys still held after a native command, by the live service's names. */
+	readonly held?: readonly string[]
+	/** Why a native command did not run, for the model. Never screen content. */
+	readonly output?: string
+	/** When a native command finished, in seconds of the host's monotonic clock, which `wait` uses. */
+	readonly timestamp?: number
 }
+
+/** A key or wheel input a live session asked for. The host adds the shared screen. */
+export type LiveInputRequest =
+	| {
+			readonly kind: 'key'
+			readonly key: string
+			readonly modifiers: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly expiresAt: number
+	  }
+	| {
+			readonly kind: 'scroll'
+			readonly x: number
+			readonly y: number
+			readonly dy: number
+			readonly dx: number
+			readonly modifiers: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly expiresAt: number
+	  }
+
+/** `refused` means nothing was sent. `uncertain` means the input may have gone out. */
+export type LiveInputReply =
+	| { readonly status: 'sent' }
+	| { readonly status: 'refused'; readonly cause: string }
+	| { readonly status: 'uncertain' }
+
+export type ScreenResultCode =
+	| 'invalid_command'
+	| 'execution_failed'
+	| 'user_input'
+	| 'stale_context'
+	| 'turn_ended'
 
 /** One explicit question for the display already being shared, never an action grant. */
 export interface ScreenInput {

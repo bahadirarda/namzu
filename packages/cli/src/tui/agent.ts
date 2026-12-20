@@ -300,6 +300,8 @@ import {
 	isReviewExempt,
 	isTurnInProgressError,
 	lastPromptText,
+	liveKeyAllowed,
+	liveWheelAllowed,
 	mapTools,
 	modeReviewsAllowedCalls,
 	panelActionWarning,
@@ -335,6 +337,8 @@ import {
 
 import {
 	type ComputerUseBackendNotice,
+	type LiveInput,
+	type LiveInputOutcome,
 	SubprocessComputerUseHost,
 	type SubprocessComputerUseHostOptions,
 	type TrailRow,
@@ -1759,6 +1763,13 @@ export type SessionMonitors = MonitorInbox & {
 	stats(jobId: string): { readonly stdoutChars: number }
 }
 
+/** A live key or wheel input as a voice session sends it; the session decides which apps take it. */
+export type LiveSessionInput = LiveInput extends infer T
+	? T extends LiveInput
+		? Omit<T, 'refuseApp'>
+		: never
+	: never
+
 export interface AgentSession {
 	/**
 	 * Requests beside the conversation, on a small model: its title and the
@@ -1793,6 +1804,12 @@ export interface AgentSession {
 	 * session mounted them (`AgentSessionOptions.browser`). Absent otherwise.
 	 */
 	readonly browser?: BrowserControl
+	/**
+	 * One key or wheel input a live voice session asked for, outside any turn. The session applies
+	 * its own computer use switch, foreground policy, denied apps and browser windows setting first.
+	 * Absent where this session has no computer use.
+	 */
+	readonly liveInput?: (input: LiveSessionInput, signal: AbortSignal) => Promise<LiveInputOutcome>
 	/**
 	 * What changed in the work still going since the previous call: a workflow
 	 * run's next phase, a quiet background command to look at. The first call
@@ -9045,6 +9062,37 @@ export async function createAgentSession(
 		},
 		...(options.toolServers === 'background' ? { onMcpSettled: mcp.onSettled } : {}),
 		...(browserControl ? { browser: browserControl } : {}),
+		...(computerUseLive
+			? {
+					liveInput: async (input: LiveSessionInput, signal: AbortSignal) => {
+						const live = computerUseLive
+						const unavailable = { status: 'refused', cause: 'unavailable' } as const
+						const allowed = () =>
+							live?.wanted() === true &&
+							(options.readForegroundPolicy?.() ?? options.foregroundPolicy) !== 'never'
+						if (!live || signal.aborted) return unavailable
+						await live.refresh()
+						const host = computerUseHost
+						if (!host || !live.ready() || !allowed() || signal.aborted) return unavailable
+						const deniedApps = options.deniedComputerApps ?? []
+						if (input.kind === 'scroll')
+							return host.liveInput(
+								{ ...input, refuseApp: (app) => !allowed() || !liveWheelAllowed(app, deniedApps) },
+								signal,
+							)
+						const keys = [...input.modifiers, input.key].join('+')
+						const browserWindows = options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask'
+						return host.liveInput(
+							{
+								...input,
+								refuseApp: (app) =>
+									!allowed() || !liveKeyAllowed(app, keys, { deniedApps, browserWindows }),
+							},
+							signal,
+						)
+					},
+				}
+			: {}),
 		configNotices: [
 			// Git for Windows is missing and the shell tool runs cmd.exe: said once, here.
 			...(sandbox.provider === undefined && windowsShellNotice() !== undefined

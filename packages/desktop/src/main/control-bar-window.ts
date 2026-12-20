@@ -14,6 +14,7 @@ import {
 import type { ComputerPointer } from '../shared/computer-protocol.js'
 import {
 	BAR_VOICE_MESSAGES,
+	type LiveInputRequest,
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
 	type ScreenVoiceHealthStage,
@@ -139,6 +140,7 @@ interface ControlOptions {
 		| 'send'
 		| 'answerQuestion'
 		| 'computerScreenVoice'
+		| 'computerLiveInput'
 	>
 	pill: WorkingPill
 	helper?: MacHelperSetup
@@ -886,9 +888,11 @@ export class ControlBar {
 				p.sharedTaskTarget?.current() &&
 				result.sessionId === screenId
 			) {
-				if (result.status === 'succeeded' && effectVerified)
+				// A native command's result carries its clock; only a click's receipt is a click.
+				const click = result.timestamp === undefined
+				if (click && result.status === 'succeeded' && effectVerified)
 					this.voiceOperation(p, 'voiceClickVerified')
-				if (result.status === 'skipped') this.voiceOperation(p, 'voiceClickSkipped')
+				if (click && result.status === 'skipped') this.voiceOperation(p, 'voiceClickSkipped')
 				p.window.webContents.send('control-bar:screen-click-result', result)
 			}
 		}
@@ -992,6 +996,26 @@ export class ControlBar {
 		const shared: ScreenVoice = new ScreenVoice({
 			direct,
 			clickResult,
+			...(direct
+				? {
+						liveInput: async (input: LiveInputRequest) => {
+							const target = p.sharedTaskTarget
+							if (
+								!screenId ||
+								!target?.current() ||
+								!visible() ||
+								!shared.signaled ||
+								!shared.automaticActions ||
+								this.options.fullAccess?.() !== true ||
+								p.drafting ||
+								!display.selected
+							)
+								throw new ExpectedHostAnswer('The shared screen changed.')
+							return this.options.operator.computerLiveInput(target.sessionId, screenId, input)
+						},
+						idle: () => live.whenIdle(),
+					}
+				: {}),
 			focusDraft: focusAtPoint
 				? async (app, point, signal) => {
 						let open = true

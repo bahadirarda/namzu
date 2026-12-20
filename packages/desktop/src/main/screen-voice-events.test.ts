@@ -1770,7 +1770,8 @@ describe('recovering an interrupted live command', () => {
 		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.confirm'))],
 		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.unsafe type'))],
 		['screenMissingBegin', batch(1, ready(text, 'id', 'other'))],
-		['screenCommandType', batch(1, begin('scroll', 'computer.scroll'))],
+		// A native command's begin is accepted for its framing; an unknown one still closes.
+		['screenCommandType', batch(1, begin('drag', 'computer.drag'))],
 		['screenCommandId', batch(1, begin(), scroll)],
 		['screenEnvelope', batch(1, { ...scroll, append: 'private' })],
 		['screenEnvelope', batch(1, { ...scroll, input_video_capture_ntp_ms: 'private' })],
@@ -1871,5 +1872,124 @@ describe('live display label', () => {
 		expect(failed).not.toHaveBeenCalled()
 		events.receive(batch(5, label()))
 		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+	})
+})
+
+describe('native keyboard, wheel and timing commands', () => {
+	const picture = { turn: 1, size: { width: 800, height: 600 } }
+	const capturedAt = 1_900_000_000_000
+	const stamp = capturedAt + 2_208_988_800_000
+	const move = {
+		op: 'ready',
+		command_id: 'move',
+		input_video_capture_ntp_ms: stamp,
+		command: { type: 'computer.move', x: { absolute: 400 }, y: { absolute: 300 } },
+	}
+	const nativeReady = (id: string, command: object) => ({ op: 'ready', command_id: id, command })
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(capturedAt + 100)
+	})
+	afterEach(() => vi.useRealTimers())
+
+	function nativeFixture(continuous = true, questionPending = () => false) {
+		const native = vi.fn()
+		const result = vi.fn()
+		const failed = vi.fn()
+		const issue = vi.fn()
+		const unrecognized = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result,
+			failed,
+			issue,
+			unrecognized,
+			native,
+			questionPending,
+			...(continuous ? { interrupted: vi.fn() } : {}),
+		})
+		events.receive(created)
+		return { events, native, result, failed, issue, unrecognized }
+	}
+
+	it('hands over each streamed or whole native command once, in order, without a protocol error', () => {
+		const { events, native, failed, issue, unrecognized } = nativeFixture()
+		const hold = { type: 'computer.hold', key: 'cmd' }
+		const press = { type: 'computer.press', key: 't' }
+		events.receive(batch(1, begin('hold', 'computer.hold'), nativeReady('hold', hold)))
+		events.receive(
+			batch(2, nativeReady('press', press), nativeReady('release', { type: 'computer.release' })),
+		)
+		expect(native.mock.calls).toEqual([
+			[[{ id: 'hold', command: hold }]],
+			[
+				[
+					{ id: 'press', command: press },
+					{ id: 'release', command: { type: 'computer.release' } },
+				],
+			],
+		])
+		expect(events.idle).toBe(true)
+		events.receive(batch(3, nativeReady('press', press)))
+		expect(issue).toHaveBeenLastCalledWith('screenReplay')
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(unrecognized).not.toHaveBeenCalled()
+	})
+
+	it('places the pointer with a move, so the wheel goes where the picture showed', () => {
+		const { events, native, failed } = nativeFixture()
+		const scroll = { type: 'computer.scroll', dy: -120, dx: 0 }
+		events.receive(batch(1, move), picture)
+		events.receive(batch(2, nativeReady('scroll', scroll)), picture)
+		expect(native).toHaveBeenCalledExactlyOnceWith([
+			{
+				id: 'scroll',
+				command: scroll,
+				pointer: { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } },
+			},
+		])
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('publishes a text intent and the native command after it from one packet', () => {
+		const { events, native, result } = nativeFixture()
+		events.receive(
+			batch(1, begin(), ready(), nativeReady('enter', { type: 'computer.press', key: 'enter' })),
+		)
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(native).toHaveBeenCalledOnce()
+	})
+
+	it('never runs a native command in a one-shot question, during a review or for a typed question', () => {
+		const once = nativeFixture(false)
+		once.events.receive(
+			batch(
+				1,
+				begin('p', 'computer.press'),
+				nativeReady('p', { type: 'computer.press', key: 'a' }),
+			),
+		)
+		expect(once.native).not.toHaveBeenCalled()
+		const review = nativeFixture()
+		review.events.receive({ type: 'computer.safety.started' })
+		review.events.receive(batch(1, begin('p', 'computer.press')))
+		review.events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+		review.events.receive(batch(2, nativeReady('p', { type: 'computer.press', key: 'a' })))
+		expect(review.native).not.toHaveBeenCalled()
+		const question = nativeFixture(true, () => true)
+		question.events.receive(batch(1, nativeReady('p', { type: 'computer.press', key: 'a' })))
+		expect(question.native).not.toHaveBeenCalled()
+	})
+
+	it('drops a native command whose packet was cancelled', () => {
+		const { events, native, failed } = nativeFixture()
+		events.receive(
+			batch(1, nativeReady('p', { type: 'computer.press', key: 'a' }), begin(), {
+				op: 'cancelled',
+				command_id: 'cmd-1',
+			}),
+		)
+		expect(native).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
 	})
 })

@@ -540,7 +540,8 @@ describe('live click results', () => {
 		'sends exactly one minimal %s result on the originating peer',
 		async (status, expectedFields) => {
 			const { peer, commands, channel } = await connected()
-			const host = { ...result, status, detail: 'private', start: -1, code: 'untrusted' }
+			// A click's receipt never carries the host's own code or detail.
+			const host = { ...result, status, detail: 'private', start: -1, code: 'untrusted' as never }
 			peer.clickResult(host)
 			commands(
 				{
@@ -570,28 +571,97 @@ describe('live click results', () => {
 		const { peer, commands, channel } = await connected()
 		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
 		commands(
-			ready('key', { type: 'computer.hotkey', keys: ['cmd', 't'] }),
+			ready('key', { type: 'computer.drag', button: 'left' }),
 			ready('text', { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' }),
 			ready('look', { type: 'computer.inspect' }),
 			ready('press', { type: 'computer.press', key: 'return' }),
 			ready('stop', { type: 'computer.session.stop' }),
-			{ op: 'begin', command_id: 'later', command_type: 'computer.scroll' },
+			{ op: 'begin', command_id: 'later', command_type: 'computer.drag' },
 		)
-		commands(ready('key', { type: 'computer.hotkey', keys: ['cmd', 't'] }), click())
+		commands(ready('key', { type: 'computer.drag', button: 'left' }), click())
 		expect(channel.send).toHaveBeenCalledOnce()
 		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
 			type: 'computer.command.results',
 			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
 			results: [{ command_id: 'key', status: 'failed', code: 'unsupported' }],
 		})
-		commands(ready('later', { type: 'computer.scroll', dy: 3 }))
+		commands(ready('later', { type: 'computer.drag', button: 'left' }))
 		expect(channel.send).toHaveBeenCalledTimes(2)
 		expect(JSON.parse(channel.send.mock.calls[1][0]).results).toEqual([
 			{ command_id: 'later', status: 'failed', code: 'unsupported' },
 		])
 		peer.close()
-		commands(ready('after', { type: 'computer.hotkey', keys: ['cmd', 'l'] }))
+		commands(ready('after', { type: 'computer.drag', button: 'right' }))
 		expect(channel.send).toHaveBeenCalledTimes(2)
+	})
+
+	it("sends a native command's result in the live service's shape, once, with its code, reason and held keys", async () => {
+		const { peer, commands, channel } = await connected()
+		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
+		commands(
+			ready('hold', { type: 'computer.hold', key: 'cmd' }),
+			ready('key', { type: 'computer.press', key: 'warp' }),
+		)
+		peer.clickResult({
+			sessionId: 'peer',
+			commandId: 'hold',
+			status: 'succeeded',
+			held: ['cmd'],
+			timestamp: 12.5,
+		})
+		peer.clickResult({
+			sessionId: 'peer',
+			commandId: 'key',
+			status: 'failed',
+			code: 'invalid_command',
+			output: 'Key warp is unavailable.\u0007',
+			held: ['cmd'],
+			timestamp: 12.75,
+		})
+		peer.clickResult({ sessionId: 'peer', commandId: 'key', status: 'succeeded' })
+		expect(channel.send).toHaveBeenCalledTimes(2)
+		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+			type: 'computer.command.results',
+			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+			results: [{ command_id: 'hold', status: 'succeeded', timestamp: 12.5 }],
+			held_modifiers: ['cmd'],
+		})
+		expect(JSON.parse(channel.send.mock.calls[1][0])).toEqual({
+			type: 'computer.command.results',
+			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+			results: [
+				{
+					command_id: 'key',
+					status: 'failed',
+					code: 'invalid_command',
+					timestamp: 12.75,
+					output: 'Key warp is unavailable.',
+				},
+			],
+			held_modifiers: ['cmd'],
+		})
+		peer.close()
+	})
+
+	it('answers an interrupted native command, never an interrupted click', async () => {
+		const { peer, commands, channel } = await connected()
+		commands(click(), {
+			op: 'ready',
+			command_id: 'key',
+			command: { type: 'computer.press', key: 'a' },
+		})
+		peer.clickResult({ ...result, status: 'interrupted' as never })
+		peer.clickResult({
+			sessionId: 'peer',
+			commandId: 'key',
+			status: 'interrupted',
+			code: 'user_input',
+		})
+		expect(channel.send).toHaveBeenCalledOnce()
+		expect(JSON.parse(channel.send.mock.calls[0][0]).results).toEqual([
+			{ command_id: 'key', status: 'interrupted', code: 'user_input' },
+		])
+		peer.close()
 	})
 
 	it('answers nothing on a typed question peer', async () => {

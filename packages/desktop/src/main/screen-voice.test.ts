@@ -2237,3 +2237,149 @@ describe('ongoing live work', () => {
 		expect(host.failed).toHaveBeenCalledWith('protocol')
 	})
 })
+
+describe('native keyboard, wheel and timing commands', () => {
+	function native(options: { direct?: boolean; reply?: unknown; working?: () => boolean } = {}) {
+		const results: Record<string, unknown>[] = []
+		const liveInput = vi.fn(async () => options.reply ?? { status: 'sent' })
+		let settle: (() => void) | undefined
+		const host = {
+			available: vi.fn(() => true),
+			direct: options.direct ?? true,
+			refresh: vi.fn(),
+			failed: vi.fn(),
+			completed: vi.fn(),
+			working: options.working ?? (() => false),
+			idle: () =>
+				new Promise<void>((resolve) => {
+					settle = resolve
+				}),
+			clickResult: (result: Record<string, unknown>) => {
+				const { timestamp, ...rest } = result
+				expect(typeof timestamp).toBe('number')
+				results.push(rest)
+			},
+			liveInput,
+		}
+		const voice = new ScreenVoice(host as never)
+		voice.attach(session)
+		voice.receive(created)
+		let seq = 0
+		const send = (...commands: object[]) =>
+			voice.receive({
+				type: 'computer.commands',
+				batch_seq: ++seq,
+				updates: commands.map((command, i) => ({
+					op: 'ready',
+					command_id: `c${seq}-${i}`,
+					command,
+				})),
+			})
+		return { voice, results, liveInput, send, idle: () => settle?.() }
+	}
+	const ok = (commandId: string, held: string[] = []) => ({
+		sessionId: session,
+		commandId,
+		status: 'succeeded',
+		held,
+	})
+
+	it('sends a shortcut as one key with its held modifiers, and answers every command', async () => {
+		const { results, liveInput, send } = native()
+		send(
+			{ type: 'computer.hold', key: 'cmd' },
+			{ type: 'computer.press', key: 't' },
+			{ type: 'computer.release' },
+		)
+		await vi.runAllTimersAsync()
+		expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+			{ kind: 'key', key: 't', modifiers: ['command'], expiresAt: expect.any(Number) },
+			expect.any(AbortSignal),
+		)
+		expect(results).toEqual([ok('c1-0', ['cmd']), ok('c1-1', ['cmd']), ok('c1-2')])
+	})
+
+	it.each([
+		[{ type: 'computer.press', key: 'fn' }, 'invalid_command'],
+		[{ type: 'computer.release' }, 'invalid_command'],
+		[{ type: 'computer.hotkey', name: 'spotlight' }, 'execution_failed'],
+		[{ type: 'computer.scroll', dy: -120, dx: 0 }, 'execution_failed'],
+	])('answers %j as failed with a reason and sends nothing', async (command, code) => {
+		const { results, liveInput, send } = native()
+		send(command)
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results).toEqual([
+			{
+				sessionId: session,
+				commandId: 'c1-0',
+				status: 'failed',
+				code,
+				output: expect.any(String),
+				held: [],
+			},
+		])
+	})
+
+	it('sends no key without Full access', async () => {
+		const { results, liveInput, send } = native({ direct: false })
+		send({ type: 'computer.press', key: 'enter' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results[0]).toMatchObject({ status: 'failed', code: 'execution_failed' })
+	})
+
+	it.each([
+		[
+			{ status: 'refused', cause: 'visual_input' },
+			{ status: 'interrupted', code: 'user_input' },
+		],
+		[
+			{ status: 'refused', cause: 'owner' },
+			{ status: 'failed', code: 'execution_failed' },
+		],
+		[
+			{ status: 'refused', cause: 'frame' },
+			{ status: 'skipped', code: 'stale_context' },
+		],
+	])('reports a refusal before sending (%j) in the live session terms', async (reply, expected) => {
+		const { results, send } = native({ reply })
+		send({ type: 'computer.press', key: 'enter' })
+		await vi.runAllTimersAsync()
+		expect(results).toEqual([
+			{ sessionId: session, commandId: 'c1-0', output: expect.any(String), held: [], ...expected },
+		])
+	})
+
+	it('never answers a key that may have gone out, so nothing invites a repeat', async () => {
+		const { results, send } = native({ reply: { status: 'uncertain' } })
+		send({ type: 'computer.press', key: 'enter' })
+		await vi.runAllTimersAsync()
+		expect(results).toEqual([])
+	})
+
+	it('waits for a running click before the key that follows it, and times a sleep', async () => {
+		let working = true
+		const { results, liveInput, send, idle } = native({ working: () => working })
+		send({ type: 'computer.press', key: 'enter' }, { type: 'computer.sleep', ms: 500 })
+		await vi.advanceTimersByTimeAsync(100)
+		expect(liveInput).not.toHaveBeenCalled()
+		working = false
+		idle()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(liveInput).toHaveBeenCalledOnce()
+		await vi.advanceTimersByTimeAsync(400)
+		expect(results).toEqual([ok('c1-0')])
+		await vi.advanceTimersByTimeAsync(100)
+		expect(results).toEqual([ok('c1-0'), ok('c1-1')])
+	})
+
+	it('runs nothing queued after the session closes', async () => {
+		const { voice, results, liveInput, send } = native({ working: () => true })
+		send({ type: 'computer.press', key: 'enter' })
+		voice.close()
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results).toEqual([])
+	})
+})

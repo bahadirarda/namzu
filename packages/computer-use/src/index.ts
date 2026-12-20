@@ -5,6 +5,7 @@ export type {
 	SubprocessComputerUseHostWindowsOptions,
 } from './SubprocessComputerUseHost.js'
 export type { Win32Backend } from './adapters/win32.js'
+export type { LiveInput, LiveInputOutcome, LiveModifier } from './live-input.js'
 export { detectDisplayServer } from './detect/index.js'
 export {
 	ComputerUseOutcomeUnknownError,

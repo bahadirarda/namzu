@@ -21,6 +21,7 @@ import {
 import { createDesktopHostExtensions } from '../desktop-host.js'
 
 const screenVoice = vi.hoisted(() => ({ signal: vi.fn(), credential: vi.fn() }))
+const liveKeys = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ status: 'sent' })))
 vi.mock('../../integrations/decision/realtime-screen.js', async (original) => ({
 	...(await original<object>()),
 	signalScreenSession: screenVoice.signal,
@@ -111,7 +112,10 @@ it.each([
 		const keyTask = { kind: 'task', text: 'Press Tab in the Work Chat app.' }
 		expect(prompt).toContain(JSON.stringify(keyTask))
 		expect(panelTools(keyTask.text)).toContain('computer_task')
-		expect(prompt).toContain('Never emit raw key commands, send keys to a terminal')
+		// Keys and scrolling go; a failed one comes back once as a task.
+		expect(prompt).toContain('{"type":"computer.press","key":"tab"}')
+		expect(prompt).toContain('{"type":"computer.scroll","dy":-240,"dx":0}')
+		expect(prompt).toContain('Never send keys to a terminal')
 		expect(prompt).not.toMatch(/"kind":"(?:key|press|hold|release)"|ctrl\+u/iu)
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
 		expect(prompt.includes('"kind":"prose"')).toBe(allowed)
@@ -375,6 +379,7 @@ function computerFixture(
 					presentResult: () => ({ kind: 'generic', label: 'Fixture' }),
 				},
 				jobs: () => [],
+				liveInput: liveKeys,
 			}
 		},
 	} as unknown as AcpRuntimeDependencies
@@ -1662,4 +1667,92 @@ it('stays quiet about activity when computer use is not offered', async () => {
 		| undefined
 	startup?.('session-cu', true)
 	expect(announce).not.toHaveBeenCalled()
+})
+
+it('sends a live key or wheel input only in a Full access session with its own live screen', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	const input = (extra: Record<string, unknown> = {}) => ({
+		kind: 'key',
+		key: 't',
+		modifiers: ['command'],
+		expiresAt: Date.now() + 4000,
+		exclude: [4242],
+		...extra,
+	})
+	const send = (params: Record<string, unknown>) =>
+		host['namzu/computer/live-input']({
+			sessionId,
+			screenId: 'connection',
+			input: input(),
+			...params,
+		})
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await expect(send({})).rejects.toThrow(/Invalid/)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		// Built on demand: no task ran in this conversation yet.
+		await expect(send({})).resolves.toEqual({ status: 'sent' })
+		expect(liveKeys).toHaveBeenCalledExactlyOnceWith(
+			{ ...input(), expiresAt: expect.any(Number), exclude: [4242, process.pid] },
+			expect.any(AbortSignal),
+		)
+		const wheel = {
+			kind: 'scroll',
+			x: -201.25,
+			y: 801,
+			dy: -120,
+			dx: 0,
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+			exclude: [],
+		}
+		await expect(send({ input: wheel })).resolves.toEqual({ status: 'sent' })
+		for (const params of [
+			{ screenId: 'other' },
+			{ extra: true },
+			{ input: input({ key: 'command+t' }) },
+			{ input: input({ modifiers: ['command', 'command'] }) },
+			{ input: input({ modifiers: ['fn'] }) },
+			{ input: input({ expiresAt: Date.now() - 1 }) },
+			{ input: input({ expiresAt: Date.now() + 5001 }) },
+			{ input: input({ exclude: [0] }) },
+			{ input: input({ text: 'hello' }) },
+			{ input: { ...wheel, dy: 0 } },
+			{ input: { ...wheel, dy: 1.5 } },
+			{ input: { ...wheel, x: 131073 } },
+			{ input: { ...wheel, key: 't' } },
+		])
+			await expect(send(params)).rejects.toThrow()
+		expect(liveKeys).toHaveBeenCalledTimes(2)
+		liveKeys.mockRejectedValueOnce(new Error('lost'))
+		await expect(send({})).resolves.toEqual({ status: 'uncertain' })
+	} finally {
+		await close()
+	}
+})
+
+it('sends no live input in a session opened without Full access', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open')
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		await expect(
+			host['namzu/computer/live-input']({
+				sessionId,
+				screenId: 'connection',
+				input: { kind: 'key', key: 'a', modifiers: [], expiresAt: Date.now() + 4000, exclude: [] },
+			}),
+		).rejects.toThrow()
+		expect(liveKeys).not.toHaveBeenCalled()
+	} finally {
+		await close()
+	}
 })
