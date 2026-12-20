@@ -2876,6 +2876,9 @@ describe('input to a captured window', () => {
 			const sent = mode === 'point' || mode === 'visual' || mode === 'right'
 			expect(result?.delivery).toBe(sent ? 'delivered_unverified' : 'not_delivered')
 			expect(onRefused).toHaveBeenCalledTimes(sent || mode === 'aborted preview' ? 0 : 1)
+			if (mode === 'expired' || mode === 'replaced') expect(onRefused).toHaveBeenCalledWith('frame')
+			if (mode === 'covered') expect(onRefused).toHaveBeenCalledWith('owner')
+			if (mode === 'failed preview') expect(onRefused).toHaveBeenCalledWith()
 			if (sent) {
 				expect(order).toEqual([
 					'preview',
@@ -3121,6 +3124,75 @@ describe('input to a captured window', () => {
 			expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(1)
 		},
 	)
+	it.each([true, undefined])(
+		'forwards point mode only from the trusted target (%s)',
+		async (pointMode) => {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+			onTestFinished(() => clock.mockRestore())
+			const { surface, helper, shot } = await captured(
+				{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
+				true,
+				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
+				() => ({
+					...(pointMode ? { pointMode } : {}),
+					imageWidth: 1200,
+					imageHeight: 800,
+					windowId: '501',
+					pid: 7,
+					x: 303,
+					y: 205,
+					label: 'Target',
+					expiresAt: 4000,
+				}),
+			)
+			// An extra field on the action carries no authority.
+			const action = { ...left, pointMode: true }
+			await surface.executeWindow(shot.captureId, action)
+			const sent = helper.asked.filter((r) => r.cmd === 'press_visual_point')
+			expect(sent).toHaveLength(1)
+			expect(sent[0]?.pointMode).toBe(pointMode)
+			expect(Object.hasOwn(sent[0] ?? {}, 'pointMode')).toBe(pointMode === true)
+		},
+	)
+	it.each([
+		['visual_frame', 'frame'],
+		['visual_owner', 'owner'],
+		['visual_input', 'input'],
+		['visual_surface', 'surface'],
+		['visual_label', 'label'],
+		['visual_patch', 'patch'],
+		['visual_event', 'event'],
+		['visual_other', undefined],
+		['constructor', undefined],
+		['pointer_delivery_unknown', undefined],
+	] as const)('maps only allowlisted visual refusals (%s)', async (code, cause) => {
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+		onTestFinished(() => clock.mockRestore())
+		const onRefused = vi.fn()
+		const { surface, helper, shot } = await captured(
+			{ press_visual_point: () => ({ ok: false, code }) },
+			true,
+			{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
+			() => ({
+				onRefused,
+				imageWidth: 1200,
+				imageHeight: 800,
+				windowId: '501',
+				pid: 7,
+				x: 303,
+				y: 205,
+				label: 'Target',
+				expiresAt: 4000,
+			}),
+		)
+		expect(await surface.executeWindow(shot.captureId, left)).toMatchObject({
+			delivery: cause ? 'not_delivered' : 'delivered_unverified',
+			retrySafety: cause ? 'safe' : 'unsafe',
+		})
+		if (cause) expect(onRefused).toHaveBeenCalledExactlyOnceWith(cause)
+		else expect(onRefused).not.toHaveBeenCalled()
+		expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(1)
+	})
 	it.each([
 		'no revision',
 		'no token',

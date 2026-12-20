@@ -1448,8 +1448,12 @@ describe('live bar targets', () => {
 			const unverified = 'I couldn’t verify the effect of the click.'
 			const absent = 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
 
-			async function prepare(initial = owner) {
-				const f = driver(request, { ...at(), visualPointPress: true })
+			async function prepare(initial = owner, fullAccess = false) {
+				const f = driver(request, {
+					...live,
+					livePoint: { ...pointAt(), ...(fullAccess ? { fullAccess: true as const } : {}) },
+					visualPointPress: true,
+				})
 				expect(await f.next()).toEqual(list)
 				f.windows([initial])
 				expect(await f.next()).toEqual(read())
@@ -1457,8 +1461,8 @@ describe('live bar targets', () => {
 				return f
 			}
 
-			async function arm(signal?: AbortSignal) {
-				const f = await prepare()
+			async function arm(signal?: AbortSignal, fullAccess = false) {
+				const f = await prepare(owner, fullAccess)
 				expect(await f.next()).toEqual(screenshot)
 				expect(f.evidence.visualTarget).toBeUndefined()
 				f.frame(view)
@@ -1619,6 +1623,68 @@ describe('live bar targets', () => {
 					expect(f.evidence.panelEffect).toBeUndefined()
 					expect(f.evidence.visualTarget).toBeUndefined()
 					expect(await f.next()).toBe(result)
+				},
+			)
+
+			it.each([true, false])(
+				'marks point mode only for a Full Access press (%s)',
+				async (fullAccess) => {
+					// arm() also proves the tool payload is unchanged.
+					const f = await arm(undefined, fullAccess)
+					if (fullAccess) expect(f.evidence.visualTarget?.pointMode).toBe(true)
+					else expect(f.evidence.visualTarget).not.toHaveProperty('pointMode')
+				},
+			)
+
+			it.each([
+				['following', /requested controls/],
+				['draft', /Nothing was typed/],
+			] as const)('never arms point mode for a %s turn', async (mode, message) => {
+				const f = driver(request, {
+					...live,
+					visualPointPress: true,
+					livePoint: {
+						...pointAt(),
+						fullAccess: true,
+						...(mode === 'following'
+							? { following: [pointAt(1)] }
+							: { draft: { app: owner.app, text: 'Draft' } }),
+					},
+				})
+				expect(await f.next()).toMatch(message)
+				expect(f.evidence.visualTarget).toBeUndefined()
+			})
+
+			it.each([
+				['frame', 'I couldn’t verify the screen image. Nothing was clicked.'],
+				['owner', 'The window changed. Nothing was clicked.'],
+				['input', 'I couldn’t verify the input state. Nothing was clicked.'],
+				['surface', 'I couldn’t verify the surface at that spot. Nothing was clicked.'],
+				['label', 'I couldn’t confirm the label at that spot. Nothing was clicked.'],
+				['patch', 'I couldn’t verify the area around that spot. Nothing was clicked.'],
+				['event', 'I couldn’t prepare the click. Nothing was clicked.'],
+				[undefined, 'I couldn’t confirm the target at that spot. Nothing was clicked.'],
+				['private detail', 'I couldn’t confirm the target at that spot. Nothing was clicked.'],
+				['toString', 'I couldn’t confirm the target at that spot. Nothing was clicked.'],
+			])('reports a fixed message for the first refusal cause %s', async (cause, message) => {
+				const f = await arm(undefined, true)
+				const target = f.evidence.visualTarget
+				if (!target?.onRefused) throw new Error('Missing visual press callback')
+				target.onRefused(cause)
+				target.onRefused('patch')
+				target.onPosted?.('changed')
+				expect(await f.next({ failed: true })).toBe(message)
+				expect(f.evidence.visualTarget).toBeUndefined()
+				expect(f.evidence.panelEffect).toBeUndefined()
+				expect(await f.next()).toBe(message)
+			})
+
+			it.each([{ failed: false }, { failed: true, wrongId: true }, { rejected: true }])(
+				'never claims non-delivery from a cause without a matching failure (%j)',
+				async (reply) => {
+					const f = await arm(undefined, true)
+					f.evidence.visualTarget?.onRefused?.('owner')
+					expect(await f.next(reply)).toBe('rejected' in reply ? 'The action stopped.' : unverified)
 				},
 			)
 

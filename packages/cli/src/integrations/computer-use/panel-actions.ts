@@ -32,8 +32,11 @@ export interface PanelEvidence {
 		readonly y: number
 		readonly label: string
 		readonly expiresAt: number
+		/** Copied from the session host's grant for one Full Access click. */
+		readonly pointMode?: true
 		readonly onPosted?: (observation: VisualObservation) => void
-		readonly onRefused?: () => void
+		/** Definite non-delivery only. An unlisted cause gets the generic message. */
+		readonly onRefused?: (cause?: string) => void
 	}
 	settledResult?: string
 	/** Present only for a verified live AX press from this turn. */
@@ -638,6 +641,17 @@ type PanelStep =
 	  }
 
 const visualClickUnverified = 'I couldn’t verify the effect of the click.'
+const visualRefused = 'I couldn’t confirm the target at that spot. Nothing was clicked.'
+// The desktop matches these exactly, so they must never carry observed data.
+const visualRefusals = new Map([
+	['frame', 'I couldn’t verify the screen image. Nothing was clicked.'],
+	['owner', 'The window changed. Nothing was clicked.'],
+	['input', 'I couldn’t verify the input state. Nothing was clicked.'],
+	['surface', 'I couldn’t verify the surface at that spot. Nothing was clicked.'],
+	['label', 'I couldn’t confirm the label at that spot. Nothing was clicked.'],
+	['patch', 'I couldn’t verify the area around that spot. Nothing was clicked.'],
+	['event', 'I couldn’t prepare the click. Nothing was clicked.'],
+])
 
 function freshPoint(point: LivePoint): boolean {
 	return (
@@ -1448,6 +1462,9 @@ function* visualPress(
 			y: point.y,
 			label,
 			expiresAt: point.expiresAt,
+			...(point.fullAccess === true && point.following === undefined && point.draft === undefined
+				? { pointMode: true as const }
+				: {}),
 		},
 	}
 	return true
@@ -1841,7 +1858,7 @@ export function createPanelActions(
 	let effectChecks = 0
 	let visualSignal: AbortSignal | undefined
 	let pendingVisual = false
-	let visualObservation: VisualObservation | 'refused' | undefined
+	let visualObservation: VisualObservation | { readonly refused: string } | undefined
 	const clearVisualTarget = () => {
 		evidence.visualTarget = undefined
 		evidence.draftTarget = undefined
@@ -1879,10 +1896,8 @@ export function createPanelActions(
 					typeof reply.isError === 'boolean' &&
 					reply.outcome === undefined
 				) {
-					if (report === 'refused')
-						done = reply.isError
-							? 'I couldn’t confirm the target at that spot. Nothing was clicked.'
-							: visualClickUnverified
+					if (typeof report === 'object')
+						done = reply.isError ? report.refused : visualClickUnverified
 					else
 						done =
 							report === 'changed'
@@ -1959,7 +1974,7 @@ export function createPanelActions(
 							signal?.addEventListener('abort', clearVisualTarget, { once: true })
 						}
 						if (visual) {
-							const record = (observation: VisualObservation | 'refused') => {
+							const record = (observation: NonNullable<typeof visualObservation>) => {
 								if (
 									evidence.visualTarget === target &&
 									!signal?.aborted &&
@@ -1970,7 +1985,8 @@ export function createPanelActions(
 							const target: NonNullable<PanelEvidence['visualTarget']> = {
 								...visual,
 								onPosted: record,
-								onRefused: () => record('refused'),
+								onRefused: (cause) =>
+									record({ refused: visualRefusals.get(cause ?? '') ?? visualRefused }),
 							}
 							evidence.visualTarget = target
 							visualSignal = signal

@@ -1460,6 +1460,218 @@ private func windowEvents(_ point: CGPoint, in entry: WindowEntry) throws -> [CG
     }
 }
 
+// MARK: - Exact point mode for a trusted live selection
+
+private func visualFailure(_ code: String) -> HelperError {
+    HelperError(code: code, message: visualRefusal.message)
+}
+
+/// Absent means ordinary mode. Nil means a malformed flag: 1, "true" and null are not booleans.
+private func pointModeFlag(_ raw: Any?) -> Bool? {
+    guard let raw else { return false }
+    guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+    return flag.boolValue
+}
+
+/// Some custom views have no direct native ID, only an AXWindow. Use either, but never conflicting ones.
+private func ownsPoint(direct: Int?, window: Int?, expected: Int) -> Bool {
+    let ids = [direct, window].compactMap { $0 }
+    return !ids.isEmpty && ids.allSatisfy { $0 == expected }
+}
+
+/// Ignores case, outer padding and repeated spacing. Swift compares canonical equivalents as equal.
+private func sameLabel(_ a: String, _ b: String) -> Bool {
+    func key(_ s: String) -> String { s.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    return !key(a).isEmpty && key(a) == key(b)
+}
+
+private let pointSurfaceRoles: Set<String> = ["AXStaticText", "AXImage", "AXGroup", "AXLayoutArea", "AXLayoutItem",
+                                              "AXWebArea", "AXScrollArea", "AXCanvas"]
+private let protectedPointKinds: Set<String> = ["AXSecureTextField", "AXSheet", "AXDialog", "AXSystemDialog",
+    "AXSystemFloatingWindow", "AXApplicationDialog", "AXApplicationAlertDialog"]
+/// macOS's own authentication and consent prompts, never ordinary apps.
+private let protectedPointOwners: Set<String> = ["com.apple.loginwindow", "com.apple.SecurityAgent",
+    "com.apple.UserNotificationCenter", "com.apple.LocalAuthentication.UIAgent", "com.apple.coreservices.uiagent"]
+
+private struct PointNode: Equatable {
+    var role: String
+    var subrole = ""
+    var name = ""
+    var identifier = ""
+    var enabled: Bool? = nil
+    var hidden: Bool? = nil
+    var protected: Bool? = nil
+    var modal: Bool? = nil
+    var popup: Bool? = nil
+    /// Nil when the actions could not be read.
+    var actions: [String]? = []
+    var bounds: CGRect? = nil
+    var owned = true
+
+    /// Required of every node from the hit to its window.
+    var safe: Bool {
+        !role.isEmpty && enabled != false && hidden != true && protected != true && modal != true &&
+            !protectedPointKinds.contains(role) && !protectedPointKinds.contains(subrole)
+    }
+
+    var inert: Bool {
+        popup != true && actions?.allSatisfy({ $0 == "AXShowMenu" || $0.hasPrefix("AXScroll") }) == true
+    }
+
+    /// No subrole: close, minimize, toggle and similar buttons have their own.
+    func normalButton(at point: CGPoint) -> Bool {
+        guard role == "AXButton", ["", "AXUnknown"].contains(subrole), enabled == true,
+              actions?.contains(kAXPressAction) == true, let bounds else { return false }
+        return !bounds.isEmpty && bounds.contains(point) &&
+            [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy(\.isFinite)
+    }
+}
+
+/// The chain runs from the hit to its window. Returns the index of the matching button, or nil
+/// for a safe drawn surface. A control that does not qualify never falls back to the surface.
+private func choosePointTarget(_ chain: [PointNode], at point: CGPoint, name: String) throws -> Int? {
+    guard let leaf = chain.first, chain.allSatisfy(\.owned) else { throw visualFailure("visual_owner") }
+    guard chain.last?.role == "AXWindow", chain.allSatisfy(\.safe) else { throw visualFailure("visual_surface") }
+    if let index = chain.firstIndex(where: { $0.actions?.contains(kAXPressAction) == true }) {
+        guard chain[index].normalButton(at: point),
+              chain[..<index].allSatisfy({ pointSurfaceRoles.contains($0.role) && $0.inert })
+        else { throw visualFailure("visual_surface") }
+        guard sameLabel(chain[index].name, name) else { throw visualFailure("visual_label") }
+        return index
+    }
+    guard pointSurfaceRoles.contains(leaf.role) || leaf.role == "AXTextArea", leaf.inert,
+          chain.dropFirst().dropLast().allSatisfy({
+              (pointSurfaceRoles.contains($0.role) || $0.role == "AXSplitGroup") && $0.inert
+          }) else { throw visualFailure("visual_surface") }
+    if leaf.role == "AXStaticText", !leaf.name.isEmpty, !sameLabel(leaf.name, name) {
+        throw visualFailure("visual_label")
+    }
+    return nil
+}
+
+private struct PointTarget {
+    let element: AXUIElement
+    let node: PointNode
+    let press: Bool
+
+    func matches(_ other: PointTarget) -> Bool {
+        press == other.press && node == other.node && CFEqual(element, other.element)
+    }
+}
+
+private func readPointNode(_ element: AXUIElement, in entry: WindowEntry) -> (node: PointNode, parent: AXUIElement?) {
+    var ax = AXRead()
+    let v = ax.attributes(element, ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXIdentifier", "AXEnabled",
+                                    "AXHidden", "AXProtectedContent", "AXModal", "AXHasPopup", "AXPosition", "AXSize",
+                                    "AXWindow", "AXParent"], fallback: true)
+    let role = cfString(v[0]) ?? ""
+    var raw: CFArray?
+    let status = AXUIElementCopyActionNames(element, &raw)
+    var bounds: CGRect?
+    if let origin = axPoint(v[10]), let size = axSize(v[11]) { bounds = CGRect(origin: origin, size: size) }
+    var pid: pid_t = 0
+    let owned = AXUIElementGetPid(element, &pid) == .success && pid == entry.pid &&
+        ownsPoint(direct: nativeWindowId(element), window: nativeWindowId(v[12]), expected: entry.id)
+    let node = PointNode(
+        role: role, subrole: cfString(v[1]) ?? "",
+        // Read a value only from static text, never from an editable field.
+        name: nodeName(role: role, title: cfString(v[2]) ?? "", desc: cfString(v[3]) ?? "", placeholder: "",
+                       value: role == "AXStaticText" ? cfString(attr(element, "AXValue")) : nil),
+        identifier: cfString(v[4]) ?? "", enabled: cfBool(v[5]), hidden: cfBool(v[6]), protected: cfBool(v[7]),
+        modal: cfBool(v[8]), popup: cfBool(v[9]),
+        actions: status == .success ? raw as? [String] : (status == .noValue ? [] : nil),
+        bounds: bounds, owned: owned)
+    guard let parent = v[13], CFGetTypeID(parent) == AXUIElementGetTypeID() else { return (node, nil) }
+    return (node, (parent as! AXUIElement))
+}
+
+private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String) throws -> PointTarget {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.2)
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+          var element = hit else { throw visualFailure("visual_surface") }
+    var chain: [(element: AXUIElement, node: PointNode)] = []
+    for _ in 0..<64 {
+        let (node, parent) = readPointNode(element, in: entry)
+        chain.append((element, node))
+        guard node.owned, !node.role.isEmpty, node.role != "AXWindow", let parent else { break }
+        element = parent
+    }
+    let index = try choosePointTarget(chain.map { $0.node }, at: point, name: name)
+    let control = pressableAt(point, window: entry)
+    guard let index else {
+        guard control == nil else { throw visualFailure("visual_surface") }
+        return PointTarget(element: chain[0].element, node: chain[0].node, press: false)
+    }
+    let button = chain[index]
+    // The window's default button can confirm something other than the visible label.
+    guard let control, CFEqual(control.element, button.element), control.bounds == button.node.bounds,
+          attr(element, "AXDefaultButton").map({ CFEqual($0, button.element) }) != true
+    else { throw visualFailure("visual_surface") }
+    return PointTarget(element: button.element, node: button.node, press: true)
+}
+
+/// Image pixels around the exact point, clipped to the window.
+private func pointPatch(_ image: CGImage, bounds: CGRect, point: CGPoint) -> CGRect? {
+    guard bounds.contains(point) else { return nil }
+    let sx = CGFloat(image.width) / bounds.width, sy = CGFloat(image.height) / bounds.height
+    let box = CGRect(x: (point.x - bounds.minX - 32) * sx, y: (point.y - bounds.minY - 16) * sy,
+                     width: 64 * sx, height: 32 * sy)
+        .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    return box.isEmpty ? nil : box
+}
+
+/// One flat color is no evidence that anything is drawn at the point.
+private func patchHasDetail(_ rgba: Data) -> Bool {
+    zip(rgba, rgba.dropFirst(4)).contains { $0 != $1 }
+}
+
+/// Deliver once, by AXPress for a matching button or by window events for a drawn surface.
+/// `check` throws if the window, input or deadline no longer holds.
+private func pressExactPoint(_ frame: VisualFrame, point: CGPoint, name: String, scale: Double,
+                             deadline: TimeInterval, check: () throws -> Void) throws -> Json {
+    let entry = frame.entry, id = entry.id
+    let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
+    guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
+    guard let box = pointPatch(frame.image, bounds: entry.bounds, point: point),
+          let old = patchBytes(frame.image, box) else { throw visualFailure("visual_patch") }
+    if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
+    var target = try pointTarget(at: point, in: entry, name: name)
+    while true {
+        var events: [CGEvent] = []
+        if !target.press {
+            guard patchHasDetail(old) else { throw visualFailure("visual_patch") }
+            do { events = try windowEvents(point, in: entry) } catch { throw visualFailure("visual_event") }
+        }
+        let current = captureWithScreenCaptureKit(windowId: id, scale: scale, rect: entry.bounds,
+                                                  verifiedPid: entry.pid, deadline: deadline).0
+        try check()
+        guard let current, current.width == frame.image.width, current.height == frame.image.height,
+              patchBytes(current, box) == old else { throw visualFailure("visual_patch") }
+        let latest = try pointTarget(at: point, in: entry, name: name)
+        guard latest.matches(target) else {
+            // AX can expose a button late. Confirm it again with another image. This happens at
+            // most once, before any delivery. Every other change is a refusal.
+            guard !target.press, latest.press else { throw visualFailure("visual_surface") }
+            target = latest
+            continue
+        }
+        if target.press { AXUIElementSetMessagingTimeout(latest.element, 2.0) }
+        try check()
+        snapshots.invalidate(id)
+        if target.press {
+            defer { snapshots.invalidate(id) }
+            guard perform(latest.element, kAXPressAction) == .success else {
+                throw HelperError(code: "pointer_delivery_unknown", message: "Check the control before any further action.")
+            }
+        } else {
+            for event in events { event.postToPid(entry.pid) }
+        }
+        return ["done": true, "hwnd": id, "observation": observeVisualPress(frame, point: point, scale: scale)]
+    }
+}
+
 private func pressVisualPointReply(_ req: Json) throws -> Json {
     func number(_ value: Any?) -> Double? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
@@ -1472,31 +1684,38 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
           let expires = number(req["expiresAt"]), expires.rounded() == expires,
           let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
           let raw = number(req["revision"]), let revision = UInt64(exactly: raw),
-          let b = req["bounds"] as? Json else {
+          let b = req["bounds"] as? Json, let exact = pointModeFlag(req["pointMode"]) else {
         throw HelperError(code: "bad_request", message: "A recent window frame and visible label are required.")
     }
-    guard let frame = visualFrames.consume(token), frame.revision == revision else { throw visualRefusal }
+    func refusal(_ code: String) -> HelperError { exact ? visualFailure(code) : visualRefusal }
+    guard let frame = visualFrames.consume(token), frame.revision == revision else { throw refusal("visual_frame") }
     let entry = frame.entry, id = entry.id, bounds = entry.bounds, point = CGPoint(x: x, y: y)
     let remaining = expires / 1000 - Date().timeIntervalSince1970
-    guard remaining > 0, remaining <= 5, number(req["hwnd"]) == Double(id), number(req["pid"]) == Double(entry.pid),
+    guard remaining > 0, remaining <= 5 else { throw refusal("visual_frame") }
+    guard number(req["hwnd"]) == Double(id), number(req["pid"]) == Double(entry.pid),
           entry.pid != getpid(), req["app"] as? String == entry.owner, req["title"] as? String == entry.title,
           number(b["x"]) == (bounds.minX * scale).rounded(), number(b["y"]) == (bounds.minY * scale).rounded(),
           number(b["width"]) == (bounds.width * scale).rounded(), number(b["height"]) == (bounds.height * scale).rounded(),
-          bounds.contains(point) else { throw visualRefusal }
+          bounds.contains(point) else { throw refusal("visual_owner") }
     let deadline = min(frame.expires, ProcessInfo.processInfo.systemUptime + min(remaining, 2))
     try requireAccessibility()
     escapeWatcher.start()
     let escapes = escapeWatcher.count
-    func valid() -> Bool {
+    func check() throws {
         guard CGPreflightScreenCaptureAccess(), isVerifiedKeyboardWindow(id, entry.pid),
               let first = listWindowEntries().first(where: { $0.bounds.contains(point) }),
               first.id == id, first.pid == entry.pid, first.owner == entry.owner,
               first.bounds == bounds, first.title == entry.title,
-              mainScale() == scale, physicalInputRevision() == revision, escapes == escapeWatcher.count,
-              inputClearForPress(), ProcessInfo.processInfo.systemUptime < deadline else { return false }
-        return true
+              mainScale() == scale else { throw refusal("visual_owner") }
+        guard physicalInputRevision() == revision, escapes == escapeWatcher.count, inputClearForPress(),
+              !exact || onMain({ !IsSecureEventInputEnabled() }) else { throw refusal("visual_input") }
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw refusal("visual_frame") }
     }
-    guard valid() else { throw visualRefusal }
+    func valid() -> Bool { (try? check()) != nil }
+    try check()
+    if exact {
+        return try pressExactPoint(frame, point: point, name: name, scale: scale, deadline: deadline, check: check)
+    }
     let hit = try visualSurface(at: point, in: entry)
     let events = try windowEvents(point, in: entry)
     let first = try rangeLabel(hit, point: point, name: name)
@@ -4479,7 +4698,8 @@ func testAXSnapshotPlanning() {
     let visualRequest = pointRequest.merging(["token": UUID().uuidString, "label": "1. Bravo",
         "expiresAt": (Date().timeIntervalSince1970 * 1000).rounded() + 1000] as Json) { _, next in next }
     for invalid in [["token": ""], ["label": "mixed\nrows"], ["expiresAt": true],
-                    ["label": "   "], ["label": "Text\u{202e}"], ["revision": -1]] as [Json] {
+                    ["label": "   "], ["label": "Text\u{202e}"], ["revision": -1],
+                    ["pointMode": 1], ["pointMode": "true"], ["pointMode": NSNull()]] as [Json] {
         do {
             _ = try dispatchNow("press_visual_point", visualRequest.merging(invalid) { _, next in next })
             preconditionFailure("invalid visual click")
@@ -4487,8 +4707,108 @@ func testAXSnapshotPlanning() {
             precondition(e.code == "bad_request")
         } catch { preconditionFailure("unexpected error") }
     }
+    // An unknown token is refused before any window lookup. Only point mode names the reason.
+    for (mode, code) in [([:], "pointer_target_unverified"), (["pointMode": false], "pointer_target_unverified"),
+                         (["pointMode": true], "visual_frame")] as [(Json, String)] {
+        do {
+            _ = try dispatchNow("press_visual_point", visualRequest.merging(mode) { _, next in next })
+            preconditionFailure("unknown frame accepted")
+        } catch let e as HelperError {
+            precondition(e.code == code)
+        } catch { preconditionFailure("unexpected error") }
+    }
     print("AX snapshot planning tests passed")
 }
+
+func testExactPointMode() {
+    let json = try! JSONSerialization.jsonObject(with: Data(#"{"yes":true,"no":false,"one":1,"text":"true"}"#.utf8)) as! Json
+    precondition(pointModeFlag(nil) == false && pointModeFlag(json["no"]) == false && pointModeFlag(json["yes"]) == true)
+    precondition(pointModeFlag(json["one"]) == nil && pointModeFlag(json["text"]) == nil)
+
+    precondition(ownsPoint(direct: 7, window: 7, expected: 7))
+    precondition(ownsPoint(direct: nil, window: 7, expected: 7))
+    precondition(ownsPoint(direct: 7, window: nil, expected: 7))
+    precondition(!ownsPoint(direct: nil, window: nil, expected: 7))
+    precondition(!ownsPoint(direct: 8, window: 7, expected: 7) && !ownsPoint(direct: 7, window: 8, expected: 7))
+
+    precondition(sameLabel("  Open\u{a0} File ", "open file") && sameLabel("Cafe\u{301}", "CAF\u{e9}"))
+    precondition(!sameLabel("Open File", "Open") && !sameLabel("OpenFile", "Open File") && !sameLabel(" ", " "))
+
+    let point = CGPoint(x: 5, y: 5)
+    let window = PointNode(role: "AXWindow", subrole: "AXStandardWindow", actions: ["AXRaise"])
+    let canvas = PointNode(role: "AXGroup"), text = PointNode(role: "AXStaticText", name: "Open")
+    let button = PointNode(role: "AXButton", name: "Open", enabled: true, actions: ["AXPress"],
+                           bounds: CGRect(x: 0, y: 0, width: 10, height: 10))
+    func outcome(_ chain: [PointNode]) -> String {
+        do { return try choosePointTarget(chain, at: point, name: "Open").map { "press \($0)" } ?? "surface" }
+        catch { return (error as? HelperError)?.code ?? "unexpected" }
+    }
+    func with(_ node: PointNode, _ change: (inout PointNode) -> Void) -> PointNode {
+        var copy = node
+        change(&copy)
+        return copy
+    }
+    precondition(outcome([button, window]) == "press 0")
+    precondition(outcome([text, button, PointNode(role: "AXToolbar"), window]) == "press 1")
+    precondition(outcome([with(button) { $0.name = "Open all" }, window]) == "visual_label")
+    precondition(outcome([with(button) { $0.name = "" }, window]) == "visual_label")
+    let badButtons: [(inout PointNode) -> Void] = [
+        { $0.enabled = false }, { $0.enabled = nil }, { $0.role = "AXCheckBox" }, { $0.subrole = "AXCloseButton" },
+        { $0.bounds = nil }, { $0.bounds = CGRect(x: 6, y: 0, width: 10, height: 10) },
+    ]
+    for change in badButtons { precondition(outcome([with(button, change), window]) == "visual_surface") }
+
+    precondition(outcome([canvas, window]) == "surface")
+    precondition(outcome([text, canvas, window]) == "surface")
+    precondition(outcome([PointNode(role: "AXTextArea", actions: ["AXShowMenu"]),
+                          PointNode(role: "AXScrollArea", actions: ["AXScrollDownByPage"]),
+                          PointNode(role: "AXSplitGroup"), window]) == "surface")
+    precondition(outcome([with(text) { $0.name = "Delete" }, window]) == "visual_label")
+    precondition(outcome([with(canvas) { $0.owned = false }, window]) == "visual_owner")
+    precondition(outcome([]) == "visual_owner")
+    for chain in [[canvas], [window], [canvas, PointNode(role: "AXTextArea"), window],
+                  [canvas, PointNode(role: "AXLink"), window], [PointNode(role: "AXUnknown"), window],
+                  [canvas, with(canvas) { $0.actions = ["AXPress"] }, window]] {
+        precondition(outcome(chain) == "visual_surface")
+    }
+    let protections: [(inout PointNode) -> Void] = [
+        { $0.enabled = false }, { $0.hidden = true }, { $0.protected = true }, { $0.modal = true },
+        { $0.subrole = "AXSecureTextField" }, { $0.subrole = "AXApplicationAlertDialog" }, { $0.role = "AXSheet" },
+    ]
+    for change in protections {
+        precondition(outcome([canvas, with(canvas, change), window]) == "visual_surface")
+        precondition(outcome([button, with(canvas, change), window]) == "visual_surface")
+    }
+    precondition(outcome([with(canvas) { $0.actions = nil }, window]) == "visual_surface")
+    precondition(outcome([with(canvas) { $0.popup = true }, window]) == "visual_surface")
+    precondition(outcome([canvas, with(window) { $0.subrole = "AXDialog" }]) == "visual_surface")
+
+    // Opaque handles only. Nothing here reads or presses an element.
+    let handle = AXUIElementCreateApplication(getpid())
+    let target = PointTarget(element: handle, node: button, press: true)
+    precondition(target.matches(PointTarget(element: AXUIElementCreateApplication(getpid()), node: button, press: true)))
+    precondition(!target.matches(PointTarget(element: AXUIElementCreateSystemWide(), node: button, press: true)))
+    precondition(!target.matches(PointTarget(element: handle, node: button, press: false)))
+    precondition(!target.matches(PointTarget(element: handle, node: with(button) { $0.identifier = "new" }, press: true)))
+
+    let context = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 800,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let blank = context.makeImage()!
+    context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 90, y: 45, width: 20, height: 10))
+    let marked = context.makeImage()!
+    let bounds = CGRect(x: -50, y: 10, width: 100, height: 50)
+    let corner = pointPatch(blank, bounds: bounds, point: CGPoint(x: -50, y: 10))
+    let center = pointPatch(blank, bounds: bounds, point: CGPoint(x: 0, y: 35))
+    precondition(corner == CGRect(x: 0, y: 0, width: 64, height: 32))
+    precondition(center == CGRect(x: 36, y: 18, width: 128, height: 64))
+    precondition(pointPatch(blank, bounds: bounds, point: CGPoint(x: 50, y: 10)) == nil)
+    precondition(patchBytes(blank, center!)! != patchBytes(marked, center!)!)
+    precondition(patchBytes(blank, corner!)! == patchBytes(marked, corner!)!)
+    precondition(!patchHasDetail(patchBytes(marked, corner!)!) && patchHasDetail(patchBytes(marked, center!)!))
+    print("Exact point mode tests passed")
+}
+testExactPointMode()
 testClearDraft()
 testDraftBoundary()
 testDrawnEditors()

@@ -116,10 +116,25 @@ export interface LiveVisualTarget {
 	readonly y: number
 	readonly label: string
 	readonly expiresAt: number
+	/** Set only by the trusted host, for a single bound click under Full Access. */
+	readonly pointMode?: true
 	/** Host-only evidence that the visual press was refused before dispatch. */
-	readonly onRefused?: () => void
+	readonly onRefused?: (cause?: string) => void
 	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown') => void
 }
+
+type VisualRefusalCause = 'frame' | 'owner' | 'input' | 'surface' | 'label' | 'patch' | 'event'
+
+/** Helper codes that prove a visual press was refused before any input. */
+const VISUAL_REFUSALS: ReadonlyMap<string, VisualRefusalCause> = new Map([
+	['visual_frame', 'frame'],
+	['visual_owner', 'owner'],
+	['visual_input', 'input'],
+	['visual_surface', 'surface'],
+	['visual_label', 'label'],
+	['visual_patch', 'patch'],
+	['visual_event', 'event'],
+])
 
 /** A single panel request. Coordinates are global backing pixels, like window bounds. */
 export interface LiveDraftTarget {
@@ -579,20 +594,32 @@ export class MacAxSurface {
 	private async previewPress(
 		frame: CaptureFrame,
 		point: { x: number; y: number },
+		onCause?: (cause: VisualRefusalCause) => void,
 	): Promise<boolean> {
 		const { window, desktopScale } = frame
-		if (this.frames.get(window.id) !== frame) return false
+		if (this.frames.get(window.id) !== frame) {
+			onCause?.('frame')
+			return false
+		}
 		this.frames.delete(window.id)
 		const capture = this.captureCounter
 		if (!(await this.previewPoint(point))) return false
 		if (!this.options.previewPointer) return true
-		return (
-			(await this.stillCoversPoint(frame, point.x * desktopScale, point.y * desktopScale).catch(
-				() => false,
-			)) &&
-			capture === this.captureCounter &&
-			!currentCallSignal()?.aborted
-		)
+		// A failed window listing is not evidence of another owner.
+		const covers = await this.stillCoversPoint(
+			frame,
+			point.x * desktopScale,
+			point.y * desktopScale,
+		).catch(() => undefined)
+		if (covers !== true) {
+			if (covers === false) onCause?.('owner')
+			return false
+		}
+		if (capture !== this.captureCounter) {
+			onCause?.('frame')
+			return false
+		}
+		return !currentCallSignal()?.aborted
 	}
 
 	/**
@@ -609,10 +636,10 @@ export class MacAxSurface {
 		const target = frame.window
 		const signal = currentCallSignal()
 		const onRefused = visual?.onRefused
-		const refuse = (detail: string): WindowInputResult => {
+		const refuse = (detail: string, cause?: VisualRefusalCause): WindowInputResult => {
 			if (onRefused && !signal?.aborted) {
 				try {
-					void Promise.resolve(onRefused()).catch(() => undefined)
+					void Promise.resolve(cause ? onRefused(cause) : onRefused()).catch(() => undefined)
 				} catch {
 					/* Observation reporting cannot change delivery. */
 				}
@@ -690,14 +717,18 @@ export class MacAxSurface {
 			const point = { x: visual.x / scale, y: visual.y / scale }
 			signal?.throwIfAborted()
 			const proposal = { ...visual }
-			if (!(await this.previewPress(frame, point))) return refuse(changed)
+			let cause: VisualRefusalCause | undefined
+			const previewed = await this.previewPress(frame, point, (value) => {
+				cause = value
+			})
+			if (!previewed) return refuse(changed, cause)
 			if (this.options.previewPointer) {
 				try {
 					if (
 						proposal.expiresAt <= Date.now() ||
 						!isDeepStrictEqual(this.options.liveVisualTarget?.(), proposal)
 					)
-						return refuse(changed)
+						return refuse(changed, 'frame')
 				} catch {
 					return refuse(changed)
 				}
@@ -717,6 +748,7 @@ export class MacAxSurface {
 						...point,
 						label: proposal.label,
 						expiresAt: proposal.expiresAt,
+						...(proposal.pointMode === true ? { pointMode: true as const } : {}),
 					},
 					signal,
 				)
@@ -724,6 +756,8 @@ export class MacAxSurface {
 				if (signal?.aborted) throw error
 				// pressVisualPointReply can only throw these before posting to the PID.
 				// A malformed reply or a lost connection leaves delivery uncertain.
+				const refusal = error instanceof A11yError ? VISUAL_REFUSALS.get(error.code) : undefined
+				if (error instanceof A11yError && refusal) return refuse(error.message, refusal)
 				if (
 					error instanceof A11yError &&
 					[

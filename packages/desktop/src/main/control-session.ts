@@ -21,6 +21,13 @@ export const unverifiedVoiceCauses = [
 	'voiceWindowPointUnverified',
 	'voiceWindowOwnerUnverified',
 	'voiceWindowVisualRefused',
+	'voiceWindowVisualFrame',
+	'voiceWindowVisualOwner',
+	'voiceWindowVisualInput',
+	'voiceWindowVisualSurface',
+	'voiceWindowVisualLabel',
+	'voiceWindowVisualPatch',
+	'voiceWindowVisualEvent',
 	'voiceWindowVisualChanged',
 	'voiceWindowVisualUnknown',
 	'voiceWindowClickUnverified',
@@ -43,6 +50,20 @@ function windowCause(result: string | undefined): UnverifiedVoiceCause {
 			return 'voiceWindowOwnerUnverified'
 		case 'I couldn’t confirm the target at that spot. Nothing was clicked.':
 			return 'voiceWindowVisualRefused'
+		case 'I couldn’t verify the screen image. Nothing was clicked.':
+			return 'voiceWindowVisualFrame'
+		case 'The window changed. Nothing was clicked.':
+			return 'voiceWindowVisualOwner'
+		case 'I couldn’t verify the input state. Nothing was clicked.':
+			return 'voiceWindowVisualInput'
+		case 'I couldn’t verify the surface at that spot. Nothing was clicked.':
+			return 'voiceWindowVisualSurface'
+		case 'I couldn’t confirm the label at that spot. Nothing was clicked.':
+			return 'voiceWindowVisualLabel'
+		case 'I couldn’t verify the area around that spot. Nothing was clicked.':
+			return 'voiceWindowVisualPatch'
+		case 'I couldn’t prepare the click. Nothing was clicked.':
+			return 'voiceWindowVisualEvent'
 		case 'Click sent. The target area changed.':
 			return 'voiceWindowVisualChanged'
 		case 'Click sent. I couldn’t verify the result.':
