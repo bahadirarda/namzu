@@ -1309,15 +1309,63 @@ describe('live bar targets', () => {
 				expect(await f.next()).toBe(outcome)
 			})
 
-			it('accepts a shorter app name but never another app', async () => {
-				const owner = { ...windowAt(), app: 'Microsoft Teams' }
-				for (const [spoken, ok] of [
-					['Teams', true],
-					['Notes', false],
-				] as const) {
-					const f = driver(`Click "Sign in" in "${spoken}".`, granted())
+			it('presses by name, once, in a visible window that is not focused', async () => {
+				const f = driver(`Click "${label}".`, {
+					...granted(),
+					livePoint: { ...pointAt(1), fullAccess: true as const },
+				})
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt(), windowAt(1)])
+				expect(await f.next()).toMatchObject({ type: 'ui_snapshot', window_id: windowAt(1).id })
+				expect(f.evidence.visualTarget).toBeUndefined()
+			})
+
+			it('keeps the name check of an approval that outlived its picture', async () => {
+				const f = driver('Click "Sign in".', {
+					...granted(),
+					livePoint: { ...pointAt(), fullAccess: true as const, named: true as const },
+				})
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt()])
+				await f.next()
+				f.frame({ id: 's1', width: 250, height: 250, window: windowAt() })
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt()])
+				expect(await f.next()).toMatchObject({ type: 'mouse_click' })
+				expect(f.evidence.visualTarget).toMatchObject({ pointMode: true, named: true })
+			})
+
+			it.each([40, 41, 42, 43, 44])(
+				'accepts every point of a window larger than its picture (%s)',
+				async (offset) => {
+					const owner = { ...windowAt(), bounds: { x: -500, y: 20, width: 5000, height: 2500 } }
+					const f = driver('Click "Sign in".', {
+						...granted(),
+						livePoint: { x: owner.bounds.x + offset, y: 20 + offset, expiresAt, fullAccess: true },
+					})
 					expect(await f.next()).toEqual(list)
 					f.windows([owner])
+					await f.next()
+					f.frame({ id: 's1', width: 1000, height: 500, window: owner })
+					expect(await f.next()).toEqual(list)
+					f.windows([owner])
+					expect(await f.next()).toMatchObject({ type: 'mouse_click', at: { x: 8, y: 8 } })
+				},
+			)
+
+			it('accepts a shorter, longer or translated app name but never another listed app', async () => {
+				for (const [spoken, app, ok] of [
+					['Teams', 'Microsoft Teams', true],
+					['Zoom', 'zoom.us', true],
+					['Visual Studio Code', 'Code', true],
+					['Calendar', 'Takvim', true],
+					['Notes', 'Microsoft Teams', false],
+				] as const) {
+					const owner = { ...windowAt(), app }
+					const notes = { ...windowAt(), id: 'w-notes', pid: 77, app: 'Notes', focused: false }
+					const f = driver(`Click "Sign in" in "${spoken}".`, granted())
+					expect(await f.next()).toEqual(list)
+					f.windows([owner, notes])
 					const outcome = await f.next()
 					if (ok)
 						expect(outcome).toEqual({

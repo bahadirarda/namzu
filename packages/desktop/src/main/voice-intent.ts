@@ -274,26 +274,25 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	if (kind !== 'select') return
 	// A list number is part of a visible label, never a key press or a row
 	// index. Require a picture position before accepting a digit-led name.
+	// With a position the label only describes the spot, so any punctuation
+	// that cannot leave the quotes is data: "Report.pdf", "Ada, Grace", "@team".
 	if (
 		typeof text !== 'string' ||
 		text.length > 96 ||
 		text.trim() !== text ||
 		!(
 			/^\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]*$/u.test(text) ||
-			(placed && /^\p{Nd}{1,4}(?:[.)]? \p{L}[\p{L}\p{M}\p{N} ,.&()_+’'\u002d…]*)?$/u.test(text))
+			(placed &&
+				(/^\p{Nd}{1,4}(?:[.)]? \p{L}[\p{L}\p{M}\p{N} ,.&()_+’'\u002d…]*)?$/u.test(text) ||
+					/^(?!\p{N})(?=.*\p{L})[^"“”\p{C}\p{Zl}\p{Zp}]+$/u.test(text)))
 		)
 	)
 		return
-	const intent = parseVoiceIntent(
-		JSON.stringify({
-			kind: 'task',
-			text: app ? `Click "${text}" in "${app}".` : `Click "${text}".`,
-		}),
-	)
-	if (!placed) return intent?.kind === 'task' ? { ...intent, ...confirm } : intent
+	const task = app ? `Click "${text}" in "${app}".` : `Click "${text}".`
+	if (!placed) return { kind: 'task', task, ...confirm }
 	const at = 'at' in message && picturePoint(message.at)
-	if (intent?.kind !== 'task' || !at) return
-	return { ...intent, at, ...confirm }
+	if (!at) return
+	return { kind: 'task', task, at, ...confirm }
 }
 
 // A quoted address being entered in a field is data. Keep the URL check for

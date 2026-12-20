@@ -3155,6 +3155,85 @@ describe('input to a captured window', () => {
 		},
 	)
 	it.each([
+		[300, true],
+		[302, true],
+		[304, true],
+		[302, false],
+		[300, false],
+	] as const)(
+		'accepts any point inside its coarse image pixel only in exact mode (%s, exact: %s)',
+		async (x, exact) => {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+			onTestFinished(() => clock.mockRestore())
+			// The window is 1200 pixels wide and the tool image 240, so one image pixel covers five.
+			const { surface, helper, shot } = await captured(
+				{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
+				true,
+				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
+				() => ({
+					...(exact ? { pointMode: true as const, named: true as const } : {}),
+					imageWidth: 240,
+					imageHeight: 800,
+					windowId: '501',
+					pid: 7,
+					x,
+					y: 205,
+					label: 'Target',
+					expiresAt: 4000,
+				}),
+			)
+			await surface.executeWindow(shot.captureId, { ...left, at: { x: 202, y: 105 } })
+			const sent = helper.asked.filter((r) => r.cmd === 'press_visual_point')
+			expect(sent).toHaveLength(exact || x === 302 ? 1 : 0)
+			for (const request of sent) {
+				expect(request).toMatchObject({ x: x / 2, y: 102.5 })
+				expect(request.named).toBe(exact ? true : undefined)
+			}
+		},
+	)
+	it.each(['moved', 'lost focus', 'closed'])(
+		'names a refusal before the press instead of an uncertain one (%s)',
+		async (reason) => {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+			onTestFinished(() => clock.mockRestore())
+			const onRefused = vi.fn()
+			const { surface, helper, shot } = await captured(
+				{},
+				true,
+				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
+				() => ({
+					pointMode: true as const,
+					onRefused,
+					imageWidth: 1200,
+					imageHeight: 800,
+					windowId: '501',
+					pid: 7,
+					x: 303,
+					y: 205,
+					label: 'Target',
+					expiresAt: 4000,
+				}),
+			)
+			const list = surface.listWindows.bind(surface)
+			vi.spyOn(surface, 'listWindows').mockImplementation(async () =>
+				(await list()).flatMap((w) =>
+					w.id !== '501'
+						? [w]
+						: reason === 'closed'
+							? []
+							: [
+									reason === 'moved'
+										? { ...w, bounds: { ...w.bounds, x: w.bounds.x + 4 } }
+										: { ...w, focused: false },
+								],
+				),
+			)
+			await surface.executeWindow(shot.captureId, left).catch(() => undefined)
+			expect(onRefused).toHaveBeenCalledExactlyOnceWith('owner')
+			expect(helper.asked.some((r) => r.cmd === 'press_visual_point')).toBe(false)
+		},
+	)
+	it.each([
 		['visual_frame', 'frame'],
 		['visual_owner', 'owner'],
 		['visual_input', 'input'],

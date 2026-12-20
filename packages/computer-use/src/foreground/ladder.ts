@@ -759,6 +759,7 @@ export class ForegroundLadder {
 	 */
 	async quietFor(target: QuietTarget, signal?: AbortSignal): Promise<QuietOutcome> {
 		if (this.stop) return { kind: 'stopped', text: STOPPED_TEXT }
+		if (target.requested) return { kind: 'go' }
 		const monitor = await this.ensureMonitor()
 		if (!monitor.ok) return { kind: 'go', unseen: true }
 		const read = async (): Promise<MonitorState | undefined> => {

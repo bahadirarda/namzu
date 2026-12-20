@@ -118,6 +118,8 @@ export interface LiveVisualTarget {
 	readonly expiresAt: number
 	/** Set only by the trusted host, for a single bound click under Full Access. */
 	readonly pointMode?: true
+	/** The approval is newer than the picture, so a name at the point has to fit `label`. */
+	readonly named?: true
 	/** Host-only evidence that the visual press was refused before dispatch. */
 	readonly onRefused?: (cause?: string) => void
 	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown') => void
@@ -167,9 +169,9 @@ export interface MacAxSurfaceOptions {
 	/**
 	 * Asks whether the person is working in that window: a sentence when the
 	 * action must wait (nothing was sent), undefined when it may go. Absent,
-	 * actions go at once.
+	 * actions go at once. `requested` marks a click the person asked for at this point.
 	 */
-	readonly quiet?: (windowId: string, app: string) => Promise<string | undefined>
+	readonly quiet?: (windowId: string, app: string, requested?: true) => Promise<string | undefined>
 	/** For tests. */
 	readonly now?: () => number
 	/** Waits between looks at a panel that is still listing a folder; for tests. */
@@ -687,7 +689,9 @@ export class MacAxSurface {
 				const projected = Math.min(image - 1, Math.floor(((offset + 0.5) * image) / size))
 				const mapped = Math.min(size - 1, Math.floor(((projected + 0.5) * size) / image))
 				const expected = Math.min(png - 1, Math.floor(((projected + 0.5) * png) / image))
-				return pixel === expected && Math.abs(offset - mapped) <= 1
+				// An exact point travels beside the pixel, which only has to contain it.
+				const slack = visual.pointMode === true ? Math.ceil(size / image / 2) : 0
+				return pixel === expected && Math.abs(offset - mapped) <= 1 + slack
 			}
 			const scale = frame.desktopScale
 			const now = Date.now()
@@ -749,6 +753,7 @@ export class MacAxSurface {
 						label: proposal.label,
 						expiresAt: proposal.expiresAt,
 						...(proposal.pointMode === true ? { pointMode: true as const } : {}),
+						...(proposal.named === true ? { named: true as const } : {}),
 					},
 					signal,
 				)
@@ -1056,6 +1061,17 @@ export class MacAxSurface {
 		}
 	}
 
+	/** One click at the point the person just named. The helper refuses it after a key, a button or a scroll. */
+	private requestedPoint(action: WindowInputAction): LiveVisualTarget | undefined {
+		if (action.type !== 'mouse_click' || !this.options.verifyPointerOwner) return
+		try {
+			const target = this.options.liveVisualTarget?.()
+			return target?.pointMode === true ? target : undefined
+		} catch {
+			return
+		}
+	}
+
 	async executeWindow(
 		captureId: string,
 		action: WindowInputAction,
@@ -1099,13 +1115,30 @@ export class MacAxSurface {
 				this.checkingInput = false
 			}
 		}
-		const current = await this.windowById(frame.window.id)
+		const requested = this.requestedPoint(action)
+		/** Nothing was sent yet, so the person hears why instead of an uncertain result. */
+		const reportRefusal = (cause: VisualRefusalCause) => {
+			try {
+				if (!currentCallSignal()?.aborted) requested?.onRefused?.(cause)
+			} catch {
+				/* Observation reporting cannot change delivery. */
+			}
+		}
+		const current = await this.windowById(frame.window.id).catch((error: unknown) => {
+			reportRefusal('owner')
+			throw error
+		})
 		const a = frame.window.bounds
 		const b = current.bounds
-		if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height)
+		if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) {
+			reportRefusal('owner')
 			throw new Error('the window moved or changed size since the capture; capture it again')
+		}
 		const windowId = frame.window.id
-		const held = await this.options.quiet?.(windowId, frame.window.app)
+		const held = await (requested
+			? this.options.quiet?.(windowId, frame.window.app, true)
+			: this.options.quiet?.(windowId, frame.window.app))
+		if (held) reportRefusal('input')
 		if (held)
 			return { delivery: 'not_delivered' as ActionDelivery, retrySafety: 'safe', detail: held }
 		this.marks.set(windowId, await this.host.seq(windowId).catch(() => 0))
@@ -1170,12 +1203,14 @@ export class MacAxSurface {
 							current.pid !== frame.window.pid ||
 							current.title !== frame.window.title ||
 							current.app !== frame.window.app
-						)
+						) {
+							reportRefusal('owner')
 							return {
 								delivery: 'not_delivered',
 								retrySafety: 'safe',
 								detail: 'The focused window changed. Check the target before continuing.',
 							}
+						}
 						return this.virtualPress(frame, action.at.x, action.at.y, visual)
 					}
 				}

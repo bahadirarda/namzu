@@ -2738,7 +2738,12 @@ export function createCliAcpRuntime(
 					: undefined
 				// Short app references in a typed search need local resolution. Keep
 				// the entire original goal on the normal permissioned operator path.
-				let panelScope = standalone ? panelTools(prompt) : undefined
+				// A live point carries its own validated request. The words of a label decide nothing.
+				let panelScope: readonly string[] | undefined = !standalone
+					? undefined
+					: livePoint
+						? ['computer_use', 'computer_task']
+						: panelTools(prompt)
 				if (
 					panelScope?.length === 0 &&
 					!livePoint &&
@@ -3340,13 +3345,12 @@ export function createCliAcpRuntime(
 				!(draft
 					? screen.drafts && canPreviewDraft(sessionId)
 					: liveSelectionPrompt(prompt, true)) ||
-				!prompt.split('\n').every((line) => panelTools(line).includes('computer_task')) ||
-				!panelTools(prompt).includes('computer_task') ||
 				!point ||
 				typeof point !== 'object' ||
 				Array.isArray(point) ||
 				('draft' in point && !draft) ||
-				Object.keys(point).length !== ('following' in point || draft ? 4 : 3)
+				('named' in point && (point.named !== true || draft || 'following' in point)) ||
+				Object.keys(point).length !== ('following' in point || 'named' in point || draft ? 4 : 3)
 			)
 				throw new Error('Invalid live screen selection.')
 			const { x, y, expiresAt, following: rest } = point as Record<string, unknown>
@@ -3430,6 +3434,7 @@ export function createCliAcpRuntime(
 					y,
 					expiresAt,
 					...(fullAccess ? { fullAccess: true as const } : {}),
+					...('named' in point ? { named: true as const } : {}),
 					...(draft
 						? {
 								draft,

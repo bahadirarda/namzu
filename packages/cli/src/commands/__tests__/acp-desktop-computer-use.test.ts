@@ -725,6 +725,17 @@ it('admits a visible click in any app after a launch in the same Full access ses
 			/^Invalid live screen selection\.$/,
 		)
 		expect(sent).toHaveLength(admitted)
+		// No word of a label decides whether the visible control may be pressed.
+		for (const label of ['Not now', 'Don’t save', 'How it works', 'Nasıl çalışır']) {
+			vi.setSystemTime(Date.now() + 1)
+			const admitted = sent.length
+			await select({
+				prompt: `Click "${label}" in "Browser".`,
+				livePoint: { ...livePoint, expiresAt: Date.now() + 5000 },
+			})
+			expect(sent).toHaveLength(admitted + 1)
+			expect(sent[admitted].options.onlyTools).toEqual(['computer_use', 'computer_task'])
+		}
 		await runtime.computerSession?.(sessionId, 'close')
 		expect(() => sent[sent.length - 1].options.livePoint?.('account')).toThrow()
 		await expect(select({ prompt: 'Click "Sign in".' })).rejects.toThrow(
