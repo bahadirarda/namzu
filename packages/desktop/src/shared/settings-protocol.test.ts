@@ -59,7 +59,7 @@ it('reads a stored file entry by entry and ignores what it does not know', () =>
 		screenRecordingVoice: false,
 		screenTaskReplies: false,
 		screenTaskNotch: false,
-		screenTaskFullAccess: false,
+		screenTaskFullAccess: true,
 		screenTaskContinuousVoice: true,
 		hardwareAcceleration: true,
 		attentionSignals: true,
@@ -116,7 +116,7 @@ it('documents the defaults the spec names', () => {
 		screenRecordingVoice: false,
 		screenTaskReplies: false,
 		screenTaskNotch: false,
-		screenTaskFullAccess: false,
+		screenTaskFullAccess: true,
 		screenTaskContinuousVoice: true,
 		hardwareAcceleration: true,
 		attentionSignals: true,
@@ -180,9 +180,10 @@ it('knows the sections, the Desktop app one among them', () => {
 
 it('voice input is not agreed to until the person says so, and only a boolean says it', () => {
 	expect(DEFAULT_DESKTOP_SETTINGS.voiceInputAccepted).toBe(false)
-	expect(DEFAULT_DESKTOP_SETTINGS.screenTaskFullAccess).toBe(false)
-	expect(storedDesktopSettings({ screenTaskFullAccess: true }).screenTaskFullAccess).toBe(true)
-	expect(storedDesktopSettings({ screenTaskFullAccess: 'true' }).screenTaskFullAccess).toBe(false)
+	// Full access is on until the person turns it off, and turning it off is kept.
+	expect(DEFAULT_DESKTOP_SETTINGS.screenTaskFullAccess).toBe(true)
+	expect(storedDesktopSettings({ screenTaskFullAccess: false }).screenTaskFullAccess).toBe(false)
+	expect(storedDesktopSettings({ screenTaskFullAccess: 'false' }).screenTaskFullAccess).toBe(true)
 	expect(desktopSettingsPatch({ voiceInputAccepted: true })).toEqual({
 		voiceInputAccepted: true,
 	})

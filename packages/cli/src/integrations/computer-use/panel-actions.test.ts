@@ -23,6 +23,19 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 	},
 )
 
+it.each([screenVoiceInstructions, draftVoiceInstructions])(
+	'routes a website and an unsupported command to a task instead of a refusal',
+	(instructions) => {
+		const example = /\{"kind":"task","text":"Open [^"]+ in the browser\."\}/u.exec(
+			instructions,
+		)?.[0]
+		expect(JSON.parse(example ?? 'null')).toMatchObject({ kind: 'task' })
+		expect(instructions).toContain(
+			'If the host reports a command as unsupported, send that request once as a task.',
+		)
+	},
+)
+
 const request = 'Bring Calculator to the front.'
 const calculator = { id: '34597', title: 'Calculator', app: 'Calculator', focused: true }
 type Tree = NonNullable<PanelEvidence['tree']>

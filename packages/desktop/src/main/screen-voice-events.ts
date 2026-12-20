@@ -1,5 +1,11 @@
 import { type Hash, createHash } from 'node:crypto'
 import type { ScreenInspection } from '../shared/control-bar-voice.js'
+import {
+	INERT_SCREEN_COMMANDS,
+	SCREEN_INSPECT_COMMAND,
+	SCREEN_TEXT_COMMAND,
+	droppableScreenCommand,
+} from '../shared/screen-command-types.js'
 import { type LivePictureSize, livePointerPair } from './live-pointer-pair.js'
 import { recentScreenCapture, selectionCapture } from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
@@ -15,27 +21,11 @@ const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
 const MAX_COMMANDS = 1024
 const PARTIAL_TIMEOUT_MS = 15_000
-const COMMAND_TYPE = 'computer.text'
-const INSPECT_TYPE = 'computer.inspect'
-// Accept only the framing of these commands. Their body never reaches a tool.
-const inertTypes = new Set([
-	'computer.click',
-	'computer.move',
-	'computer.task.activate',
-	'computer.press',
-])
-
-// An unfamiliar standalone ready body is opaque, never an intent. Lifecycle, safety and
-// interruption events in a command envelope are still protocol errors.
-function canDropUnknownReady(type: string) {
-	return (
-		type.length <= 128 &&
-		/^computer\.[a-z][a-zA-Z0-9_]*(?:\.[a-z][a-zA-Z0-9_]*)*$/u.test(type) &&
-		!/\.(?:safety|confirm|cancel|review|permission|approval|session|command|input|nack|interrupt|error|hangup|stop|finish)/iu.test(
-			type,
-		)
-	)
-}
+const COMMAND_TYPE = SCREEN_TEXT_COMMAND
+const INSPECT_TYPE = SCREEN_INSPECT_COMMAND
+const inertTypes = INERT_SCREEN_COMMANDS
+// An unfamiliar standalone ready body is opaque, never an intent.
+const canDropUnknownReady = droppableScreenCommand
 
 export type ScreenVoiceFailure =
 	| 'handshake'

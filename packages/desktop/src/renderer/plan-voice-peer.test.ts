@@ -566,6 +566,44 @@ describe('live click results', () => {
 		},
 	)
 
+	it('answers a command the host never runs once, as failed, and nothing it does run', async () => {
+		const { peer, commands, channel } = await connected()
+		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
+		commands(
+			ready('key', { type: 'computer.hotkey', keys: ['cmd', 't'] }),
+			ready('text', { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' }),
+			ready('look', { type: 'computer.inspect' }),
+			ready('press', { type: 'computer.press', key: 'return' }),
+			ready('stop', { type: 'computer.session.stop' }),
+			{ op: 'begin', command_id: 'later', command_type: 'computer.scroll' },
+		)
+		commands(ready('key', { type: 'computer.hotkey', keys: ['cmd', 't'] }), click())
+		expect(channel.send).toHaveBeenCalledOnce()
+		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+			type: 'computer.command.results',
+			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+			results: [{ command_id: 'key', status: 'failed', code: 'unsupported' }],
+		})
+		commands(ready('later', { type: 'computer.scroll', dy: 3 }))
+		expect(channel.send).toHaveBeenCalledTimes(2)
+		expect(JSON.parse(channel.send.mock.calls[1][0]).results).toEqual([
+			{ command_id: 'later', status: 'failed', code: 'unsupported' },
+		])
+		peer.close()
+		commands(ready('after', { type: 'computer.hotkey', keys: ['cmd', 'l'] }))
+		expect(channel.send).toHaveBeenCalledTimes(2)
+	})
+
+	it('answers nothing on a typed question peer', async () => {
+		const { commands, channel } = await connected('question')
+		commands({
+			op: 'ready',
+			command_id: 'key',
+			command: { type: 'computer.hotkey', keys: ['cmd', 't'] },
+		})
+		expect(channel.send).not.toHaveBeenCalled()
+	})
+
 	it.each(['late', 'host refused', 'nack', 'replay', 'closed', 'new peer', 'other click'])(
 		'preserves only a verified unrelated click across an old cancellation (%s)',
 		async (mode) => {

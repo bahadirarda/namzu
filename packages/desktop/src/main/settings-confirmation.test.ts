@@ -3,9 +3,9 @@ import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettings } from '../shared/settin
 import { FolderAccessTokens } from './folder-access.js'
 import { SettingsConfirmation } from './settings-confirmation.js'
 
-function setup() {
+function setup(start: Partial<DesktopSettings> = {}) {
 	let now = 1_000
-	let current: DesktopSettings = { ...DEFAULT_DESKTOP_SETTINGS }
+	let current: DesktopSettings = { ...DEFAULT_DESKTOP_SETTINGS, ...start }
 	const set = vi.fn((patch: Partial<DesktopSettings>) => {
 		current = { ...current, ...patch }
 		return current
@@ -31,7 +31,8 @@ const off = { retrustOnConfigChange: false }
 
 describe('SettingsConfirmation', () => {
 	it('requires a window and change bound token only to enable full access', () => {
-		const s = setup()
+		// Full access is on by default; this is turning it back on after the person turned it off.
+		const s = setup({ screenTaskFullAccess: false })
 		const patch = { screenTaskFullAccess: true }
 		const result = s.confirmation.change('w1', patch)
 		if (result.status !== 'confirm') throw new Error('expected confirmation')

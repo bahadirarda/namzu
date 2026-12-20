@@ -726,7 +726,7 @@ const CATALOGUE_ROWS: readonly Omit<CatalogueEntry, 'section'>[] = [
 		description:
 			'Skip action prompts in the bar. Screenshots may go to the current provider. Changing this ends the current session.',
 		control: toggle,
-		default: false,
+		default: true,
 		appliesWhen: 'now',
 		keywords: ['computer use', 'control bar', 'permissions', 'full access'],
 	},

@@ -4,6 +4,7 @@ import type {
 	ScreenInspection,
 } from '../shared/control-bar-voice.js'
 import { recentScreenCapture } from '../shared/screen-capture-time.js'
+import { unsupportedScreenCommand } from '../shared/screen-command-types.js'
 import { SCREEN_MAX_FPS, ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
@@ -262,6 +263,8 @@ export class PlanVoicePeer {
 	private screenSession?: string
 	/** Retire IDs in place so that a replay cannot create a second receipt. */
 	private clickReceipts?: Map<string, 'pending' | 'retired' | PendingCancellation>
+	/** Command IDs this peer already answered as unsupported. */
+	private refused?: Set<string>
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
@@ -1101,6 +1104,37 @@ export class PlanVoicePeer {
 		if (cancelled) this.retireClicks()
 	}
 
+	/** Every command gets a result, as in the live session. One the host never runs is answered at once, so the
+	 * model can send the request another way instead of telling the speaker it cannot be done.
+	 * Nothing ran, so this can never repeat an action. */
+	private refuseUnsupported(updates: unknown) {
+		const refused = this.refused
+		if (!refused || !Array.isArray(updates) || !updates.length || updates.length > MAX_UPDATES)
+			return
+		for (const update of updates) {
+			if (!update || typeof update !== 'object' || update.op !== 'ready') continue
+			const { command_id: id, command } = update
+			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id) || refused.has(id))
+				continue
+			if (!command || typeof command !== 'object' || !unsupportedScreenCommand(command.type))
+				continue
+			if (refused.size >= MAX_COMMANDS || !this.ready || this.closed || !this.channel) return
+			refused.add(id)
+			try {
+				this.channel.send(
+					JSON.stringify({
+						type: 'computer.command.results',
+						event_id: crypto.randomUUID(),
+						results: [{ command_id: id, status: 'failed', code: 'unsupported' }],
+					}),
+				)
+			} catch {
+				this.lost()
+				return
+			}
+		}
+	}
+
 	clickResult(result: ScreenClickResult): void {
 		const receipts = this.clickReceipts
 		if (!receipts || !result) return
@@ -1278,6 +1312,7 @@ export class PlanVoicePeer {
 				}
 				if (terminalEvents.has(event.type)) {
 					this.clickReceipts = undefined
+					this.refused = undefined
 					this.discardPicture(true)
 				}
 				if (
@@ -1291,6 +1326,7 @@ export class PlanVoicePeer {
 				) {
 					if (this.screenSession) this.discardPicture(true)
 					this.clickReceipts = this.screenSession || this.screenOnly ? undefined : new Map()
+					this.refused = this.clickReceipts && new Set()
 					this.screenSession = event.session.id
 				}
 				if (event.type === 'computer.input.nack' || event.type === 'computer.safety.started') {
@@ -1315,6 +1351,7 @@ export class PlanVoicePeer {
 				if (event.type === 'computer.commands') {
 					const updates = 'updates' in event ? event.updates : undefined
 					this.observeClicks(updates)
+					this.refuseUnsupported(updates)
 					// Main may still drain an expired command's fragments after a newer
 					// begin. Only the matching terminal update ends disconnect protection.
 					if (!Array.isArray(updates) || !updates.length || updates.length > MAX_UPDATES)
@@ -1370,6 +1407,7 @@ export class PlanVoicePeer {
 		this.stopMicrophoneWatch = undefined
 		this.microphoneSender = undefined
 		this.clickReceipts = undefined
+		this.refused = undefined
 		clearInterval(this.frameCheck)
 		this.discardPicture(true)
 		this.detail?.close()
