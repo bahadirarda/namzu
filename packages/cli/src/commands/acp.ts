@@ -1200,7 +1200,7 @@ export function createCliAcpRuntime(
 	// ACP slots last until disconnect. A closed slot must never reopen as a saved conversation.
 	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
 	const screenVoiceCalls = new Map<string, AbortController>()
-	const DRAFT_READBACK_MS = 1_000
+	const CLAIMED_INPUT_MS = 1_000
 	// Only a successful two-way negotiation can authorize a point. Never cache a target
 	// or a coordinate, and invalidate in-flight requests on replacement or close.
 	const liveScreens = new Map<
@@ -3396,16 +3396,17 @@ export function createCliAcpRuntime(
 			const remaining = expiresAt - now
 			const deadline = performance.now() + remaining
 			const expiry = AbortSignal.timeout(remaining)
-			// The adapter can claim one draft at the socket write. Only a claimed
-			// edit can outlive the picture, to read back its effect and settle.
+			// The adapter can claim one draft or one exact click right before it is sent.
+			// Only claimed input can outlive the picture, so that its outcome is not lost.
+			const exactClick = fullAccess && !draft && !following.length
 			let claimed = false
 			let finished = false
-			const draftExpiry = draft ? new AbortController() : undefined
-			if (draftExpiry) {
+			const unclaimed = draft || exactClick ? new AbortController() : undefined
+			if (unclaimed) {
 				expiry.addEventListener(
 					'abort',
 					() => {
-						if (!claimed) draftExpiry.abort(expiry.reason)
+						if (!claimed) unclaimed.abort(expiry.reason)
 					},
 					{ once: true },
 				)
@@ -3413,8 +3414,8 @@ export function createCliAcpRuntime(
 			const signal = AbortSignal.any([
 				request.signal,
 				screen.stop.signal,
-				...(draftExpiry
-					? [draftExpiry.signal, AbortSignal.timeout(remaining + DRAFT_READBACK_MS)]
+				...(unclaimed
+					? [unclaimed.signal, AbortSignal.timeout(remaining + CLAIMED_INPUT_MS)]
 					: [expiry]),
 			])
 			const current = (account: string | undefined) =>
@@ -3425,26 +3426,23 @@ export function createCliAcpRuntime(
 				liveScreens.get(sessionId) === screen &&
 				screen.lastExpiry === expiresAt &&
 				Date.now() < expiresAt &&
-				(!draft || performance.now() < deadline)
+				(!unclaimed || performance.now() < deadline)
 			const turn = prompts.run({ ...request, signal }, false, (account) => {
 				if (!current(account) || (fullAccess && computerSessions.get(sessionId) !== 'full'))
 					throw new Error('This screen selection is no longer available.')
+				const claim = () => {
+					if (finished || !current(account)) return false
+					claimed = true
+					return true
+				}
 				return {
 					x,
 					y,
 					expiresAt,
 					...(fullAccess ? { fullAccess: true as const } : {}),
+					...(exactClick ? { claimPress: claim } : {}),
 					...('named' in point ? { named: true as const } : {}),
-					...(draft
-						? {
-								draft,
-								claimDraftWrite: () => {
-									if (finished || !current(account)) return false
-									claimed = true
-									return true
-								},
-							}
-						: {}),
+					...(draft ? { draft, claimDraftWrite: claim } : {}),
 					...(following.length ? { following } : {}),
 				}
 			})

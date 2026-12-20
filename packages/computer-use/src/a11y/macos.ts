@@ -575,20 +575,16 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly token: string
 			readonly label: string
 			readonly expiresAt: number
-			readonly pointMode?: true
-			readonly named?: true
 		},
 		signal?: AbortSignal,
 	): Promise<'changed' | 'unchanged' | 'unknown'> {
-		const { windowId, pointMode, named, ...target } = request
+		const { windowId, ...target } = request
 		const reply = await this.request(
 			'press_visual_point',
 			{
 				hwnd: cgWindowId(windowId),
 				version: 1,
 				...target,
-				...(pointMode === true ? { pointMode } : {}),
-				...(named === true ? { named } : {}),
 			},
 			5_000,
 			signal,
@@ -602,6 +598,29 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
 		return reply.observation
+	}
+
+	/** One click at a live point. Resolves once both mouse events were posted, whatever their effect. */
+	async pressPoint(
+		request: {
+			readonly windowId: string
+			readonly pid: number
+			readonly app: string
+			readonly bounds: A11yRect
+			readonly scale: number
+			readonly x: number
+			readonly y: number
+			readonly label: string
+			readonly expiresAt: number
+			readonly named?: true
+		},
+		signal?: AbortSignal,
+	): Promise<void> {
+		const { windowId, ...target } = request
+		const hwnd = cgWindowId(windowId)
+		const reply = await this.request('press_point', { hwnd, version: 1, ...target }, 5_000, signal)
+		if (reply.done !== true || reply.hwnd !== hwnd)
+			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
 	}
 
 	async locateApplicationIcon(path: string, signal?: AbortSignal): Promise<ApplicationIcon> {

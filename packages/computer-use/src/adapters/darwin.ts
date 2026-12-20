@@ -15,6 +15,7 @@ import type {
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowBinding,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -401,6 +402,10 @@ export class DarwinAdapter implements Adapter {
 
 	async captureWindow(id: string): Promise<WindowScreenshotResult> {
 		return this.requireAx().captureWindow(id)
+	}
+
+	async bindWindow(id: string): Promise<WindowBinding> {
+		return this.requireAx().bindWindow(id)
 	}
 
 	isFocusedWindow(window: WindowInfo): Promise<boolean> {

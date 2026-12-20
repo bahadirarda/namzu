@@ -13,6 +13,7 @@ import type {
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowBinding,
 	WindowCaptureOptions,
 	WindowInfo,
 	WindowInputAction,
@@ -772,6 +773,20 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		this.stopWindowSampling()
 		const shot = await this.readWindowCapture(id, signal, true)
 		return options?.marks ? this.withMarks(shot, signal) : shot
+	}
+
+	/** Name a window for one live click. Same stop and lock checks as a capture, but no picture. */
+	async bindWindow(id: string, signal?: AbortSignal): Promise<WindowBinding> {
+		const adapter = this.requireAdapter()
+		if (!adapter.bindWindow) throw unsupported('bindWindow', this._capabilities.displayServer)
+		this.authorizedSampleWindow = undefined
+		this.stopWindowSampling()
+		const bound = await this.scoped(signal, async () => {
+			await this.refuseWhenLocked()
+			return (adapter.bindWindow as NonNullable<Adapter['bindWindow']>)(id)
+		})
+		this.trailRecorder?.noteCapture(bound.captureId, bound.window)
+		return bound
 	}
 
 	private async readWindowCapture(

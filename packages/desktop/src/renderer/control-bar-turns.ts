@@ -247,6 +247,9 @@ export class MicrophoneTurns {
 	private readonly strongTimes: number[] = []
 	// Count a resumption only after a command has seen this turn as settled.
 	private resumedFrames?: number
+	// When the last finished turn ended. A newer sound suspends it at once, as it may be the
+	// next request. A click or a cough ends too soon to be one, and the turn then counts again.
+	private finished?: number
 
 	constructor(private readonly health?: (stage: TurnHealth) => void) {}
 
@@ -305,6 +308,7 @@ export class MicrophoneTurns {
 		this.strongFrames = 0
 		this.strongTimes.length = 0
 		this.resumedFrames = undefined
+		this.finished = undefined
 	}
 
 	sample(rms: number, now: number) {
@@ -325,6 +329,7 @@ export class MicrophoneTurns {
 			return false
 		}
 		if (now - this.last > 350) {
+			if (this.frames >= 3) this.finished = this.last
 			this.frames = 0
 			this.strongFrames = 0
 			this.strongTimes.length = 0
@@ -358,15 +363,17 @@ export class MicrophoneTurns {
 			if (this.resumedFrames === 3) this.foreground.resume(now)
 			this.serial++
 			this.resumedFrames = undefined
+			this.finished = undefined
 		}
 		return true
 	}
 
 	recent(now: number, purpose: 'observe' | 'command' = 'observe') {
-		const elapsed = now - this.last
+		const last = this.frames >= 3 ? this.last : this.quietFrames >= 3 ? this.finished : undefined
+		const elapsed = last === undefined ? Number.NaN : now - last
 		const command = purpose === 'command'
-		if (this.frames < 3 || elapsed < 0 || elapsed > VOICE_RESPONSE_WINDOW_MS) {
-			if (command) this.health?.(this.frames < 3 ? 'speechBrief' : 'speechExpired')
+		if (!(elapsed >= 0 && elapsed <= VOICE_RESPONSE_WINDOW_MS)) {
+			if (command) this.health?.(last === undefined ? 'speechBrief' : 'speechExpired')
 			return
 		}
 		// A command may arrive while the speaker is still naming the app.
@@ -385,6 +392,13 @@ export class MicrophoneTurns {
 			this.health?.('quietReady')
 		}
 		return this.serial
+	}
+
+	/** Read the turn that a missing picture or a typed question ends. A suspended one cannot return. */
+	retire(now: number) {
+		const serial = this.recent(now)
+		this.finished = undefined
+		return serial
 	}
 
 	/** Only the existing quiet check can return a settled numeric turn.
@@ -501,9 +515,10 @@ export function prepareMicrophoneObserver(
 				mic.addEventListener('unmute', interrupt, { signal: lifetime })
 				clock.addEventListener('statechange', interrupt, { signal: lifetime })
 				if (node) source.connect(node)
-				return (purpose?: 'observe' | 'command') => {
+				return (purpose?: 'observe' | 'command' | 'retire') => {
 					if (!live()) return
 					const at = clock.currentTime * 1000
+					if (purpose === 'retire') return turns.retire(at)
 					return purpose === 'command' ? turns.commandTurn(at) : turns.recent(at)
 				}
 			} catch {

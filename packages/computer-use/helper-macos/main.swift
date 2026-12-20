@@ -1417,23 +1417,21 @@ private func labelImageRect(_ frame: VisualFrame, label: CGRect) throws -> CGRec
 }
 
 /// A change at the proposed point is useful feedback, not a semantic success.
-/// Never recapture a newly focused window or retry an unconfirmed click.
-/// The press goes to the window itself, so it needs neither focus nor the front. It only has to be
-/// the window in the picture, where it was. Its title can change while it stays the same window.
-private func inPlace(_ entry: WindowEntry) -> Bool {
-    listWindowEntries().contains {
-        $0.id == entry.id && $0.pid == entry.pid && $0.owner == entry.owner && $0.bounds == entry.bounds
-    }
+/// The press goes to the window itself, so it needs neither focus nor the front. It has to be the
+/// window that is visible at the point, where it was. Its title can change while it stays the same.
+private func visibleAt(_ point: CGPoint, _ entry: WindowEntry) -> Bool {
+    guard let top = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
+    return top.id == entry.id && top.pid == entry.pid && top.owner == entry.owner && top.bounds == entry.bounds
 }
 
-private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Double, exact: Bool = false) -> String {
+/// Never recapture a newly focused window or retry an unconfirmed click.
+private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Double) -> String {
     let w = frame.entry, image = frame.image
     let sx = CGFloat(image.width) / w.bounds.width, sy = CGFloat(image.height) / w.bounds.height
     let region = CGRect(x: (point.x - w.bounds.minX - 16) * sx,
                         y: (point.y - w.bounds.minY - 6) * sy, width: 32 * sx, height: 12 * sy)
         .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
     func sameWindow() -> Bool {
-        if exact { return personActionRevision() == frame.actions && inPlace(w) && mainScale() == scale }
         guard personActionRevision() == frame.actions, isVerifiedKeyboardWindow(w.id, w.pid),
               let current = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
         return current.id == w.id && current.pid == w.pid && current.bounds == w.bounds &&
@@ -1441,7 +1439,7 @@ private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Dou
     }
     guard let before = patchBytes(image, region), sameWindow(),
           let after = captureWithScreenCaptureKit(windowId: w.id, scale: scale, rect: w.bounds,
-                                                 verifiedPid: exact ? nil : w.pid).0,
+                                                 verifiedPid: w.pid).0,
           after.width == image.width, after.height == image.height, sameWindow(),
           let now = patchBytes(after, region) else { return "unknown" }
     return before == now ? "unchanged" : "changed"
@@ -1600,8 +1598,6 @@ private struct PointTarget {
     let element: AXUIElement?
     let node: PointNode?
     let control: Bool
-    /// The requested label names this target, so a changed picture still shows the same one.
-    var named = false
 
     func matches(_ other: PointTarget) -> Bool {
         guard control == other.control, node == other.node else { return false }
@@ -1708,17 +1704,14 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
     }
     let index = try choosePointTarget(chain.map { $0.node }, name: name, strict: strict)
     let chosen = chain[index ?? 0]
-    return PointTarget(element: chosen.element, node: chosen.node, control: index != nil,
-                       named: chain[...(index ?? 0)].contains { $0.node.fits(name) })
+    return PointTarget(element: chosen.element, node: chosen.node, control: index != nil)
 }
 
-/// Image pixels around the exact point, clipped to the window.
-private func pointPatch(_ image: CGImage, bounds: CGRect, point: CGPoint) -> CGRect? {
+/// Window points around the exact point, clipped to the window.
+private func pointPatch(in bounds: CGRect, point: CGPoint) -> CGRect? {
     guard bounds.contains(point) else { return nil }
-    let sx = CGFloat(image.width) / bounds.width, sy = CGFloat(image.height) / bounds.height
-    let box = CGRect(x: (point.x - bounds.minX - 32) * sx, y: (point.y - bounds.minY - 16) * sy,
-                     width: 64 * sx, height: 32 * sy)
-        .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    let box = CGRect(x: point.x - bounds.minX - 32, y: point.y - bounds.minY - 16, width: 64, height: 32)
+        .integral.intersection(CGRect(origin: .zero, size: bounds.size))
     return box.isEmpty ? nil : box
 }
 
@@ -1727,22 +1720,11 @@ private func patchHasDetail(_ rgba: Data) -> Bool {
     zip(rgba, rgba.dropFirst(4)).contains { $0 != $1 }
 }
 
-/// A blinking caret or a small animation is not another picture. A moved layout is.
-private func samePicture(_ a: Data, _ b: Data) -> Bool {
-    guard a.count == b.count, a.count >= 4 else { return false }
-    var changed = 0
-    for i in stride(from: 0, to: a.count - 3, by: 4) where (0..<3).contains(where: {
-        abs(Int(a[a.startIndex + i + $0]) - Int(b[b.startIndex + i + $0])) > 24
-    }) { changed += 1 }
-    return changed * 10 <= a.count / 4
-}
-
 /// Deliver one click as the window's own mouse events, whatever the control is. A web view can
 /// answer AXPress with success and do nothing, so AX only finds reasons not to click.
 /// `check` throws if the window, input or deadline no longer holds.
-private func pressExactPoint(_ frame: VisualFrame, point: CGPoint, name: String, strict: Bool, scale: Double,
-                             deadline: TimeInterval, check: () throws -> Void) throws -> Json {
-    let entry = frame.entry, id = entry.id
+private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String, strict: Bool, scale: Double,
+                             deadline: TimeInterval, check: () throws -> Void) throws {
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
     guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
     if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
@@ -1754,29 +1736,70 @@ private func pressExactPoint(_ frame: VisualFrame, point: CGPoint, name: String,
     for _ in 0..<3 {
         let events: [CGEvent]
         do { events = try windowEvents(point, in: entry) } catch { throw visualFailure("visual_event") }
-        // A list can move between the picture and the press. A fitting name or the same picture shows
-        // that it did not. Without a control, only the picture shows that something is drawn here.
-        let described = target.control || target.node?.isInput == true
-        if !(described && target.named) {
-            guard let box = pointPatch(frame.image, bounds: entry.bounds, point: point),
-                  let old = patchBytes(frame.image, box), described || patchHasDetail(old),
-                  let current = captureWithScreenCaptureKit(windowId: id, scale: scale, rect: entry.bounds,
-                                                            deadline: deadline).0,
-                  current.width == frame.image.width, current.height == frame.image.height,
-                  let now = patchBytes(current, box), samePicture(old, now)
+        // Where the app describes no control, only pixels show that something is drawn at the point.
+        if !(target.control || target.node?.isInput == true) {
+            guard let box = pointPatch(in: entry.bounds, point: point),
+                  let image = captureWithScreenCaptureKit(windowId: entry.id, scale: scale, rect: entry.bounds,
+                                                          part: box, deadline: deadline).0,
+                  let pixels = patchBytes(image, CGRect(x: 0, y: 0, width: image.width, height: image.height)),
+                  patchHasDetail(pixels)
             else { try check(); throw visualFailure("visual_patch") }
         }
         let latest = try read()
         try check()
         guard latest.matches(target) else { target = latest; continue }
-        snapshots.invalidate(id)
+        snapshots.invalidate(entry.id)
         events[0].postToPid(entry.pid)
         usleep(28_000)
         // Never leave the button down, whatever changed in the meantime.
         events[1].postToPid(entry.pid)
-        return ["done": true, "hwnd": id, "observation": observeVisualPress(frame, point: point, scale: scale, exact: true)]
+        return
     }
     throw visualFailure("visual_surface")
+}
+
+/// One click at a point that a person's live session chose. It needs no picture of its own: the window
+/// and the control are read here, right before the events go out, and the reply does not wait for an
+/// effect. `done` means that both events were posted, nothing more.
+private func pressPointReply(_ req: Json) throws -> Json {
+    func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    guard number(req["version"]) == 1, let name = req["label"] as? String, !name.isEmpty, name.utf16.count <= 160,
+          name.trimmingCharacters(in: .whitespacesAndNewlines) == name,
+          name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+          let expires = number(req["expiresAt"]), expires.rounded() == expires,
+          let hwnd = number(req["hwnd"]), let id = Int(exactly: hwnd), id > 0, let pid = number(req["pid"]), pid > 0,
+          let app = req["app"] as? String, let x = number(req["x"]), let y = number(req["y"]),
+          let scale = number(req["scale"]), scale > 0, let b = req["bounds"] as? Json,
+          let strict = pointModeFlag(req["named"]) else {
+        throw HelperError(code: "bad_request", message: "A window, a point and a label are required.")
+    }
+    // Any key, button or scroll from here on is the person's own and stops the press.
+    let actions = personActionRevision()
+    let remaining = expires / 1000 - Date().timeIntervalSince1970
+    guard remaining > 0, remaining <= 5 else { throw visualFailure("visual_frame") }
+    let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 2), point = CGPoint(x: x, y: y)
+    guard let entry = listWindowEntries().first(where: { $0.id == id }), Double(entry.pid) == pid, entry.pid != getpid(),
+          entry.owner == app, mainScale() == scale, entry.bounds.contains(point),
+          number(b["x"]) == (entry.bounds.minX * scale).rounded(), number(b["y"]) == (entry.bounds.minY * scale).rounded(),
+          number(b["width"]) == (entry.bounds.width * scale).rounded(),
+          number(b["height"]) == (entry.bounds.height * scale).rounded() else { throw visualFailure("visual_owner") }
+    try requireAccessibility()
+    escapeWatcher.start()
+    let escapes = escapeWatcher.count
+    func check() throws {
+        guard visibleAt(point, entry), mainScale() == scale else { throw visualFailure("visual_owner") }
+        guard personActionRevision() == actions, escapes == escapeWatcher.count, inputClearForPress(),
+              !onMain({ IsSecureEventInputEnabled() }) else { throw visualFailure("visual_input") }
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+    }
+    try check()
+    // A window, notification or floating panel can be what the person saw at the point. The name then decides.
+    try pressExactPoint(in: entry, point: point, name: name, strict: strict || coveredByAnotherApp(point, entry),
+                        scale: scale, deadline: deadline, check: check)
+    return ["done": true, "hwnd": id]
 }
 
 private func pressVisualPointReply(_ req: Json) throws -> Json {
@@ -1791,46 +1814,31 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
           let expires = number(req["expiresAt"]), expires.rounded() == expires,
           let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
           let raw = number(req["revision"]), let revision = UInt64(exactly: raw),
-          let b = req["bounds"] as? Json, let exact = pointModeFlag(req["pointMode"]),
-          let strict = pointModeFlag(req["named"]), exact || !strict else {
+          let b = req["bounds"] as? Json else {
         throw HelperError(code: "bad_request", message: "A recent window frame and visible label are required.")
     }
-    func refusal(_ code: String) -> HelperError { exact ? visualFailure(code) : visualRefusal }
-    guard let frame = visualFrames.consume(token), frame.revision == revision else { throw refusal("visual_frame") }
+    guard let frame = visualFrames.consume(token), frame.revision == revision else { throw visualRefusal }
     let entry = frame.entry, id = entry.id, bounds = entry.bounds, point = CGPoint(x: x, y: y)
     let remaining = expires / 1000 - Date().timeIntervalSince1970
-    guard remaining > 0, remaining <= 5 else { throw refusal("visual_frame") }
+    guard remaining > 0, remaining <= 5 else { throw visualRefusal }
     guard number(req["hwnd"]) == Double(id), number(req["pid"]) == Double(entry.pid),
           entry.pid != getpid(), req["app"] as? String == entry.owner, req["title"] as? String == entry.title,
           number(b["x"]) == (bounds.minX * scale).rounded(), number(b["y"]) == (bounds.minY * scale).rounded(),
           number(b["width"]) == (bounds.width * scale).rounded(), number(b["height"]) == (bounds.height * scale).rounded(),
-          bounds.contains(point) else { throw refusal("visual_owner") }
+          bounds.contains(point) else { throw visualRefusal }
     let deadline = min(frame.expires, ProcessInfo.processInfo.systemUptime + min(remaining, 2))
     try requireAccessibility()
     escapeWatcher.start()
     let escapes = escapeWatcher.count
-    func check() throws {
-        func inFront() -> Bool {
-            guard isVerifiedKeyboardWindow(id, entry.pid),
-                  let first = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
-            return first.id == id && first.pid == entry.pid && first.owner == entry.owner &&
-                first.bounds == bounds && first.title == entry.title
-        }
-        guard CGPreflightScreenCaptureAccess(), exact ? inPlace(entry) : inFront(),
-              mainScale() == scale else { throw refusal("visual_owner") }
-        guard exact ? personActionRevision() == frame.actions : physicalInputRevision() == revision,
-              escapes == escapeWatcher.count, inputClearForPress(),
-              !exact || onMain({ !IsSecureEventInputEnabled() }) else { throw refusal("visual_input") }
-        guard ProcessInfo.processInfo.systemUptime < deadline else { throw refusal("visual_frame") }
+    func valid() -> Bool {
+        guard CGPreflightScreenCaptureAccess(), isVerifiedKeyboardWindow(id, entry.pid),
+              let first = listWindowEntries().first(where: { $0.bounds.contains(point) }) else { return false }
+        return first.id == id && first.pid == entry.pid && first.owner == entry.owner &&
+            first.bounds == bounds && first.title == entry.title && mainScale() == scale &&
+            physicalInputRevision() == revision && escapes == escapeWatcher.count && inputClearForPress() &&
+            ProcessInfo.processInfo.systemUptime < deadline
     }
-    func valid() -> Bool { (try? check()) != nil }
-    try check()
-    if exact {
-        // A notification or floating panel can be what the person saw at the point. The name then decides.
-        return try pressExactPoint(frame, point: point, name: name,
-                                   strict: strict || coveredByAnotherApp(point, entry), scale: scale, deadline: deadline,
-                                   check: check)
-    }
+    guard valid() else { throw visualRefusal }
     let hit = try visualSurface(at: point, in: entry)
     let events = try windowEvents(point, in: entry)
     let first = try rangeLabel(hit, point: point, name: name)
@@ -2320,8 +2328,9 @@ func pngData(_ image: CGImage) -> Data? {
     return rep.representation(using: .png, properties: [:])
 }
 
+/// `part` limits the picture to a rectangle of the window, in window points.
 func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect, verifiedPid: pid_t? = nil,
-                                 deadline: TimeInterval? = nil) -> (CGImage?, String?) {
+                                 part: CGRect? = nil, deadline: TimeInterval? = nil) -> (CGImage?, String?) {
     var result: CGImage?
     var failure: String?
     let sem = DispatchSemaphore(value: 0)
@@ -2342,8 +2351,10 @@ func captureWithScreenCaptureKit(windowId: Int, scale: Double, rect: CGRect, ver
                 if native.isFinite && native > 0 { pixelScale = native }
                 cfg.ignoreShadowsSingleWindow = true
             }
-            cfg.width = max(1, Int((rect.width * pixelScale).rounded()))
-            cfg.height = max(1, Int((rect.height * pixelScale).rounded()))
+            if let part { cfg.sourceRect = part }
+            let size = (part ?? rect).size
+            cfg.width = max(1, Int((size.width * pixelScale).rounded()))
+            cfg.height = max(1, Int((size.height * pixelScale).rounded()))
             cfg.scalesToFit = true
             cfg.showsCursor = false
             cfg.capturesAudio = false
@@ -4114,6 +4125,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "invoke_visible": return try actReply(req, visibleOnly: true)
     case "press_at_point": return try pressAtPointReply(req)
     case "press_visual_point": return try pressVisualPointReply(req)
+    case "press_point": return try pressPointReply(req)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
     case "click": return try clickReply(req)
@@ -4813,8 +4825,7 @@ func testAXSnapshotPlanning() {
     let visualRequest = pointRequest.merging(["token": UUID().uuidString, "label": "1. Bravo",
         "expiresAt": (Date().timeIntervalSince1970 * 1000).rounded() + 1000] as Json) { _, next in next }
     for invalid in [["token": ""], ["label": "mixed\nrows"], ["expiresAt": true],
-                    ["label": "   "], ["label": "Text\u{202e}"], ["revision": -1],
-                    ["pointMode": 1], ["pointMode": "true"], ["pointMode": NSNull()]] as [Json] {
+                    ["label": "   "], ["label": "Text\u{202e}"], ["revision": -1]] as [Json] {
         do {
             _ = try dispatchNow("press_visual_point", visualRequest.merging(invalid) { _, next in next })
             preconditionFailure("invalid visual click")
@@ -4822,16 +4833,13 @@ func testAXSnapshotPlanning() {
             precondition(e.code == "bad_request")
         } catch { preconditionFailure("unexpected error") }
     }
-    // An unknown token is refused before any window lookup. Only point mode names the reason.
-    for (mode, code) in [([:], "pointer_target_unverified"), (["pointMode": false], "pointer_target_unverified"),
-                         (["pointMode": true], "visual_frame")] as [(Json, String)] {
-        do {
-            _ = try dispatchNow("press_visual_point", visualRequest.merging(mode) { _, next in next })
-            preconditionFailure("unknown frame accepted")
-        } catch let e as HelperError {
-            precondition(e.code == code)
-        } catch { preconditionFailure("unexpected error") }
-    }
+    // An unknown token is refused before any window lookup.
+    do {
+        _ = try dispatchNow("press_visual_point", visualRequest)
+        preconditionFailure("unknown frame accepted")
+    } catch let e as HelperError {
+        precondition(e.code == "pointer_target_unverified")
+    } catch { preconditionFailure("unexpected error") }
     print("AX snapshot planning tests passed")
 }
 
@@ -4839,6 +4847,27 @@ func testExactPointMode() {
     let json = try! JSONSerialization.jsonObject(with: Data(#"{"yes":true,"no":false,"one":1,"text":"true"}"#.utf8)) as! Json
     precondition(pointModeFlag(nil) == false && pointModeFlag(json["no"]) == false && pointModeFlag(json["yes"]) == true)
     precondition(pointModeFlag(json["one"]) == nil && pointModeFlag(json["text"]) == nil)
+
+    // Every refusal below happens before a control is read, and names its reason.
+    func point(_ change: Json) -> String {
+        let soon = (Date().timeIntervalSince1970 * 1000).rounded() + 1000
+        let request = (["version": 1, "pid": 1, "hwnd": 999_999_999, "app": "Fixture", "label": "Open", "expiresAt": soon,
+                        "bounds": ["x": 0, "y": 0, "width": 200, "height": 100], "scale": 2, "x": 1, "y": 2] as Json)
+            .merging(change) { _, next in next }
+        do {
+            _ = try dispatchNow("press_point", request)
+            return "pressed"
+        } catch { return (error as? HelperError)?.code ?? "unexpected" }
+    }
+    precondition(point([:]) == "visual_owner")
+    for invalid in [["version": 2], ["label": ""], ["label": "mixed\nrows"], ["label": " Open"], ["expiresAt": true],
+                    ["pid": true], ["hwnd": 0.5], ["hwnd": 0], ["x": Double.nan], ["scale": 0], ["bounds": 1],
+                    ["named": 1], ["named": "true"], ["named": NSNull()]] as [Json] {
+        precondition(point(invalid) == "bad_request")
+    }
+    for expired in [-1, 6000] as [Double] {
+        precondition(point(["expiresAt": (Date().timeIntervalSince1970 * 1000).rounded() + expired]) == "visual_frame")
+    }
 
     func owns(_ direct: Int?, _ window: Int?, _ samePid: Bool = true, top: Int? = nil) -> Bool {
         ownsPoint(direct: direct, top: top, window: window, expected: 7, samePid: samePid)
@@ -4946,21 +4975,13 @@ func testExactPointMode() {
     context.fill(CGRect(x: 90, y: 45, width: 20, height: 10))
     let marked = context.makeImage()!
     let bounds = CGRect(x: -50, y: 10, width: 100, height: 50)
-    let corner = pointPatch(blank, bounds: bounds, point: CGPoint(x: -50, y: 10))
-    let center = pointPatch(blank, bounds: bounds, point: CGPoint(x: 0, y: 35))
-    precondition(corner == CGRect(x: 0, y: 0, width: 64, height: 32))
-    precondition(center == CGRect(x: 36, y: 18, width: 128, height: 64))
-    precondition(pointPatch(blank, bounds: bounds, point: CGPoint(x: 50, y: 10)) == nil)
-    precondition(patchBytes(blank, center!)! != patchBytes(marked, center!)!)
-    precondition(patchBytes(blank, corner!)! == patchBytes(marked, corner!)!)
-    precondition(!patchHasDetail(patchBytes(marked, corner!)!) && patchHasDetail(patchBytes(marked, center!)!))
-    let before = Data(repeating: 0, count: 400)
-    var caret = before, moved = before, faint = before
-    for i in 0..<40 { caret[i] = 255 }
-    for i in 0..<80 { moved[i] = 255 }
-    for i in 0..<400 { faint[i] = 20 }
-    precondition(samePicture(before, before) && samePicture(before, caret) && samePicture(before, faint))
-    precondition(!samePicture(before, moved) && !samePicture(before, Data()) && !samePicture(before, before.dropLast(4)))
+    precondition(pointPatch(in: bounds, point: CGPoint(x: -50, y: 10)) == CGRect(x: 0, y: 0, width: 32, height: 16))
+    precondition(pointPatch(in: bounds, point: CGPoint(x: 0, y: 35)) == CGRect(x: 18, y: 9, width: 64, height: 32))
+    precondition(pointPatch(in: bounds, point: CGPoint(x: 50, y: 10)) == nil)
+    let corner = CGRect(x: 0, y: 0, width: 64, height: 32), center = CGRect(x: 36, y: 18, width: 128, height: 64)
+    precondition(patchBytes(blank, center)! != patchBytes(marked, center)!)
+    precondition(patchBytes(blank, corner)! == patchBytes(marked, corner)!)
+    precondition(!patchHasDetail(patchBytes(marked, corner)!) && patchHasDetail(patchBytes(marked, center)!))
     print("Exact point mode tests passed")
 }
 testExactPointMode()

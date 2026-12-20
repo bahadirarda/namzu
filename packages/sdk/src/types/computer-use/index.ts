@@ -239,6 +239,17 @@ export interface WindowScreenshotResult {
 	readonly marksNote?: string
 }
 
+/**
+ * One window named for a single click at a point the host already knows. It has no picture.
+ * Coordinates are pixels of `window.bounds`.
+ *
+ * @experimental
+ */
+export type WindowBinding = Pick<
+	WindowScreenshotResult,
+	'desktopScale' | 'width' | 'height' | 'window' | 'captureId'
+>
+
 /** How input is delivered to a captured window. Foreground may briefly activate it. */
 export type WindowDeliveryMode = 'background' | 'foreground'
 
@@ -687,6 +698,15 @@ export interface ComputerUseHost {
 	 * @experimental
 	 */
 	invokeVisible?(ref: string, signal?: AbortSignal): Promise<UiActResult>
+
+	/**
+	 * Name one window for a single click without capturing it. `captureId` follows the same rules as
+	 * the one of a window capture. The host must refuse any other input that names it, and must check
+	 * the window and the point itself right before it sends the click.
+	 *
+	 * @experimental
+	 */
+	bindWindow?(windowId: string, signal?: AbortSignal): Promise<WindowBinding>
 
 	/**
 	 * Wait until the window the last action went to has stopped changing,

@@ -5,7 +5,8 @@ import type { ActionInput, LLMProvider } from '@namzu/sdk'
 import { type FieldDraft, draftPrompt, fieldDraft } from './panel-draft.js'
 
 type Box = { x: number; y: number; width: number; height: number }
-type VisualObservation = 'changed' | 'unchanged' | 'unknown'
+/** `sent` means that the click went out and nobody looked at its effect. */
+type VisualObservation = 'changed' | 'unchanged' | 'unknown' | 'sent'
 /** One turn only. The local tool supplies these observations after its own checks. */
 export interface PanelEvidence {
 	/** Require a visible press after a verified launch. */
@@ -35,6 +36,8 @@ export interface PanelEvidence {
 		/** Copied from the session host's grant for one Full Access click. */
 		readonly pointMode?: true
 		readonly named?: true
+		/** Once true, the click may be on its way and the picture's age no longer ends the turn. */
+		readonly claim?: () => boolean
 		readonly onPosted?: (observation: VisualObservation) => void
 		/** Definite non-delivery only. An unlisted cause gets the generic message. */
 		readonly onRefused?: (cause?: string) => void
@@ -352,6 +355,7 @@ type LivePoint = Center & {
 	readonly following?: readonly Center[]
 	readonly draft?: FieldDraft
 	readonly claimDraftWrite?: () => boolean
+	readonly claimPress?: () => boolean
 }
 type PanelActionOptions = {
 	visiblePress?: boolean
@@ -1202,14 +1206,18 @@ function* visualPress(
 	const x = imageAxis(point.x - bounds.x, bounds.width, frame.width, exact)
 	const y = imageAxis(point.y - bounds.y, bounds.height, frame.height, exact)
 	if (x === undefined || y === undefined) return 'frame'
-	const { windows: current } = yield { type: 'list_windows' }
-	const owner = current && visibleWindows(current, exclude, true, point)?.[0]
-	if (
-		!owner ||
-		(!exact && (!isWindowInFront(current, target) || owner.title !== target.title)) ||
-		!sameWindowIdentity(owner, target)
-	)
-		return 'owner'
+	// For an exact press the helper reads the window at the point itself, right before it sends.
+	if (!exact) {
+		const { windows: current } = yield { type: 'list_windows' }
+		const owner = current && visibleWindows(current, exclude, true, point)?.[0]
+		if (
+			!owner ||
+			!isWindowInFront(current, target) ||
+			owner.title !== target.title ||
+			!sameWindowIdentity(owner, target)
+		)
+			return 'owner'
+	}
 	yield {
 		action: { type: 'mouse_click', button: 'left', screenshot_id: frame.id, at: { x, y } },
 		visualTarget: {
@@ -1223,6 +1231,7 @@ function* visualPress(
 			expiresAt: point.expiresAt,
 			...(exact ? { pointMode: true as const } : {}),
 			...(exact && point.named ? { named: true as const } : {}),
+			...(exact && point.claimPress ? { claim: point.claimPress } : {}),
 		},
 	}
 	return undefined
@@ -1628,9 +1637,11 @@ export function createPanelActions(
 						done = reply.isError ? report.refused : visualClickUnverified
 					else
 						done =
-							report === 'changed'
-								? 'Click sent. The target area changed.'
-								: 'Click sent. I couldn’t verify the result.'
+							report === 'sent'
+								? 'Click sent.'
+								: report === 'changed'
+									? 'Click sent. The target area changed.'
+									: 'Click sent. I couldn’t verify the result.'
 				} else if (
 					replies.length !== 1 ||
 					reply?.role !== 'tool' ||

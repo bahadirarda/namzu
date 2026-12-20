@@ -318,6 +318,51 @@ it('invalidates an old turn immediately when a separate utterance starts', () =>
 	expect(turns.recent(914)).toBe(2)
 })
 
+describe('a short sound after a finished request', () => {
+	const spoken = (blocks: number) => {
+		const health = vi.fn()
+		const turns = new MicrophoneTurns(health)
+		for (const at of [100, 132, 164]) turns.sample(0.03, at)
+		for (let i = 0; i < blocks; i++) turns.sample(0.03, 850 + i * 32)
+		const end = 850 + (blocks - 1) * 32
+		return { turns, health, quiet: (n: number) => turns.sample(0, end + n * 32), end }
+	}
+
+	it.each([1, 2])('suspends the request and gives it back after %s blocks', (blocks) => {
+		const { turns, quiet, end } = spoken(blocks)
+		expect(turns.commandTurn(end)).toBeUndefined()
+		quiet(1)
+		quiet(2)
+		expect(turns.commandTurn(end + 64)).toBeUndefined()
+		quiet(3)
+		expect(turns.commandTurn(end + 96)).toBe(1)
+	})
+
+	it('never gives it back once the sound is a request of its own', () => {
+		const { turns, quiet, end } = spoken(3)
+		for (const n of [1, 2, 3]) quiet(n)
+		expect(turns.commandTurn(end + 96)).toBe(2)
+	})
+
+	it('keeps the age of the request, not of the sound', () => {
+		const { turns, health } = spoken(1)
+		for (let at = 882; at <= 6164; at += 32) turns.sample(0, at)
+		expect(turns.commandTurn(6164)).toBe(1)
+		expect(turns.commandTurn(6165)).toBeUndefined()
+		expect(health).toHaveBeenLastCalledWith('speechExpired')
+	})
+
+	it('forgets it after a missing picture, a question or an interruption', () => {
+		for (const end of ['retire', 'interrupt'] as const) {
+			const { turns, quiet, end: at } = spoken(1)
+			turns[end](at)
+			for (const n of [1, 2, 3]) quiet(n)
+			expect(turns.recent(at + 96)).toBeUndefined()
+			expect(turns.commandTurn(at + 96)).toBeUndefined()
+		}
+	})
+})
+
 it('requires fresh, distinct samples after an interruption', () => {
 	const turns = new MicrophoneTurns()
 	for (const at of [100, 132, 164]) turns.sample(0.1, at)

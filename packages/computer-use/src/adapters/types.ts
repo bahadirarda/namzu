@@ -10,6 +10,7 @@ import type {
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowBinding,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -48,6 +49,8 @@ export interface Adapter {
 	focusWindow?(id: string): Promise<FocusWindowResult>
 	/** With `capabilities.windowCapture`. */
 	captureWindow?(id: string): Promise<WindowScreenshotResult>
+	/** Name a window for one live click without a picture. */
+	bindWindow?(id: string): Promise<WindowBinding>
 	/** Optional passive capture; the callback publishes its input token only when used. */
 	sampleFocusedWindow?(window: WindowInfo): Promise<(() => WindowScreenshotResult) | undefined>
 	isFocusedWindow?(window: WindowInfo): Promise<boolean>

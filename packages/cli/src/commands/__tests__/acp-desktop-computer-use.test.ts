@@ -541,80 +541,89 @@ it('binds unsent text to the live account and keeps it out of the task prompt', 
 	}
 })
 
-it.each(['claimed', 'cancelled', 'unclaimed', 'wall', 'monotonic', 'click'] as const)(
-	'only keeps the readback of an already claimed draft alive after selection expiry (%s)',
-	async (mode) => {
-		const expiry = new AbortController()
-		const readback = new AbortController()
-		const ttl = 4769
-		const timeout = AbortSignal.timeout.bind(AbortSignal)
-		const timer = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-			if (ms === ttl) return expiry.signal
-			if (ms === ttl + 1000) return readback.signal
-			return timeout(ms)
-		})
-		let inspect!: () => void
-		const f = await selectionFixture(async () => inspect(), { computerUse: { enabled: true } })
-		vi.stubGlobal('process', { ...process, platform: 'darwin' })
-		try {
-			await f.host['namzu/project/trust']({ confirmed: true, cwd })
-			await f.runtime.computerSession?.(f.sessionId, 'open')
-			await f.runtime.computerScreenVoice?.(f.sessionId, offer)
-			const point = { ...f.livePoint, expiresAt: Date.now() + ttl }
-			let inspected = false
-			inspect = () => {
-				const options = f.sent[0].options
-				const claim = options.livePoint?.('account').claimDraftWrite
-				expect(options.refusalFallback).toBe('off')
-				expect(options.signal?.aborted).toBe(false)
-				if (mode === 'click') expect(claim).toBeUndefined()
-				else expect(claim).toBeTypeOf('function')
-				if (mode === 'wall') {
-					f.clock.mockReturnValue(point.expiresAt)
-					expect(claim?.()).toBe(false)
-				}
-				if (mode === 'monotonic') {
-					const ticks = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + ttl)
-					try {
-						expect(claim?.()).toBe(false)
-					} finally {
-						ticks.mockRestore()
-					}
-				}
-				const claimed = mode === 'claimed' || mode === 'cancelled'
-				if (claimed) {
-					expect(claim?.()).toBe(true)
-					expect(claim?.()).toBe(false)
-					expect(() => options.livePoint?.('account')).toThrow()
-				}
-				expiry.abort()
-				expect(options.signal?.aborted).toBe(!claimed)
-				if (claim) expect(claim()).toBe(false)
-				expect(() => options.livePoint?.('account')).toThrow()
-				if (mode === 'cancelled') f.stop.abort()
-				else readback.abort()
-				expect(options.signal?.aborted).toBe(true)
-				inspected = true
+it.each([
+	'claimed',
+	'cancelled',
+	'unclaimed',
+	'wall',
+	'monotonic',
+	'click',
+	'exact sent',
+	'exact not sent',
+] as const)('lets only input that already went out outlive the selection (%s)', async (mode) => {
+	const expiry = new AbortController()
+	const readback = new AbortController()
+	const ttl = 4769
+	const timeout = AbortSignal.timeout.bind(AbortSignal)
+	const timer = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+		if (ms === ttl) return expiry.signal
+		if (ms === ttl + 1000) return readback.signal
+		return timeout(ms)
+	})
+	let inspect!: () => void
+	const f = await selectionFixture(async () => inspect(), { computerUse: { enabled: true } })
+	vi.stubGlobal('process', { ...process, platform: 'darwin' })
+	try {
+		await f.host['namzu/project/trust']({ confirmed: true, cwd })
+		const exact = mode.startsWith('exact')
+		const plain = exact || mode === 'click'
+		await f.runtime.computerSession?.(f.sessionId, 'open', exact)
+		await f.runtime.computerScreenVoice?.(f.sessionId, offer)
+		const point = { ...f.livePoint, expiresAt: Date.now() + ttl }
+		let inspected = false
+		inspect = () => {
+			const options = f.sent[0].options
+			const granted = options.livePoint?.('account')
+			const claim = exact ? granted?.claimPress : granted?.claimDraftWrite
+			if (!exact) expect(granted?.claimPress).toBeUndefined()
+			expect(options.refusalFallback).toBe('off')
+			expect(options.signal?.aborted).toBe(false)
+			if (mode === 'click') expect(claim).toBeUndefined()
+			else expect(claim).toBeTypeOf('function')
+			if (mode === 'wall') {
+				f.clock.mockReturnValue(point.expiresAt)
+				expect(claim?.()).toBe(false)
 			}
-			const request =
-				mode === 'click'
-					? { livePoint: point }
-					: {
-							prompt: 'Type the draft in the focused text field without sending.',
-							livePoint: { ...point, draft: { app: 'Notes', text: 'Hello' } },
-						}
-			await f.select(request)
-			expect(inspected).toBe(true)
-			expect(f.sent).toHaveLength(1)
-			expect(timer).toHaveBeenCalledWith(ttl)
-			if (mode === 'click') expect(timer).not.toHaveBeenCalledWith(ttl + 1000)
-		} finally {
-			timer.mockRestore()
-			vi.unstubAllGlobals()
-			await f.close()
+			if (mode === 'monotonic') {
+				const ticks = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + ttl)
+				try {
+					expect(claim?.()).toBe(false)
+				} finally {
+					ticks.mockRestore()
+				}
+			}
+			const claimed = mode === 'claimed' || mode === 'cancelled' || mode === 'exact sent'
+			if (claimed) {
+				expect(claim?.()).toBe(true)
+				expect(claim?.()).toBe(false)
+				expect(() => options.livePoint?.('account')).toThrow()
+			}
+			expiry.abort()
+			expect(options.signal?.aborted).toBe(!claimed)
+			if (claim) expect(claim()).toBe(false)
+			expect(() => options.livePoint?.('account')).toThrow()
+			if (mode === 'cancelled') f.stop.abort()
+			else readback.abort()
+			expect(options.signal?.aborted).toBe(true)
+			inspected = true
 		}
-	},
-)
+		const request = plain
+			? { livePoint: point }
+			: {
+					prompt: 'Type the draft in the focused text field without sending.',
+					livePoint: { ...point, draft: { app: 'Notes', text: 'Hello' } },
+				}
+		await f.select(request)
+		expect(inspected).toBe(true)
+		expect(f.sent).toHaveLength(1)
+		expect(timer).toHaveBeenCalledWith(ttl)
+		if (mode === 'click') expect(timer).not.toHaveBeenCalledWith(ttl + 1000)
+	} finally {
+		timer.mockRestore()
+		vi.unstubAllGlobals()
+		await f.close()
+	}
+})
 
 it('binds a private selection to one recent interactive screen and the corresponding account', async () => {
 	const { fixture, runtime, sent, sessionId, saved, host, select, livePoint, close } =
@@ -714,7 +723,11 @@ it('admits a visible click in any app after a launch in the same Full access ses
 				permissionMode: 'prompt',
 				refusalFallback: 'off',
 			})
-			expect(options.livePoint?.('account')).toEqual({ ...point, fullAccess: true })
+			expect(options.livePoint?.('account')).toEqual({
+				...point,
+				fullAccess: true,
+				claimPress: expect.any(Function),
+			})
 			expect(() => options.livePoint?.('other')).toThrow()
 			await expect(select({ prompt, livePoint: point })).rejects.toThrow(/expired/)
 			expect(sent).toHaveLength(index + 2)
@@ -788,7 +801,7 @@ it.each([
 			expect(sent).toHaveLength(1)
 			expect(sent[0].options.livePoint?.('account')).toEqual({
 				...livePoint,
-				...(full ? { fullAccess: true } : {}),
+				...(full ? { fullAccess: true, claimPress: expect.any(Function) } : {}),
 			})
 			await expect(select({ prompt })).rejects.toThrow(invalid)
 		} finally {

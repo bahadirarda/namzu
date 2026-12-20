@@ -294,6 +294,7 @@ const OPERATIONS = new Set([
 	'voiceWindowVisualEvent',
 	'voiceWindowVisualChanged',
 	'voiceWindowVisualUnknown',
+	'voiceWindowClickSent',
 	'voiceWindowClickUnverified',
 	'voiceWindowActionStopped',
 	'voicePointerPreviewAttempt',

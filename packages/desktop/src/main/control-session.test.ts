@@ -66,6 +66,7 @@ describe('releasing a live follow-up', () => {
 		['I couldn’t prepare the click. Nothing was clicked.', 'voiceWindowVisualEvent'],
 		['Click sent. The target area changed.', 'voiceWindowVisualChanged'],
 		['Click sent. I couldn’t verify the result.', 'voiceWindowVisualUnknown'],
+		['Click sent.', 'voiceWindowClickSent'],
 		['I couldn’t verify the effect of the click.', 'voiceWindowClickUnverified'],
 		['The action stopped.', 'voiceWindowActionStopped'],
 		['The action stopped. ', 'voiceWindowUnverified'],
@@ -566,6 +567,73 @@ describe('releasing a live follow-up', () => {
 			expect(host.send).toHaveBeenCalledTimes(1)
 		},
 	)
+})
+
+describe('a click that went out before its turn was cut short', () => {
+	const cut = {
+		...done,
+		update: {
+			kind: 'turn_ended',
+			turnId: 'cut',
+			stopReason: 'cancelled',
+			reason: 'stopped_by_engine',
+		},
+	} as const satisfies DesktopEvent
+	const pointer = (kind: 'move' | 'control'): DesktopEvent => ({
+		kind: 'computer-pointer',
+		sessionId: 'own',
+		point: { x: 1, y: 2, kind },
+	})
+	const point = () => ({
+		x: 1,
+		y: 2,
+		screenId: 's',
+		expiresAt: Date.now() + 4000,
+		current: () => true,
+	})
+	const press = async (full: boolean, change = {}) => {
+		const { task, host } = fixture()
+		Object.assign(host, { fullAccess: () => full })
+		await task.send('Click "Next".', { ...point(), ...change }, 'live')
+		task.observe(pointer('move'))
+		return { task, host }
+	}
+
+	it('says that it was sent and never asks for another try', async () => {
+		const { task, host } = await press(true)
+		task.observe(pointer('control'))
+		task.observe(cut)
+		task.observe(idle)
+		expect(task.state).toMatchObject({ running: false, result: 'Click sent.' })
+		expect(task.state.error).toBeUndefined()
+		expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceWindowClickSent')
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('delivered')
+	})
+
+	it.each([
+		['no report of the press', true, {}, false],
+		['a reviewed click', false, {}, true],
+		['more clicks to come', true, { following: [{ x: 3, y: 4 }] }, true],
+	] as const)('stays uncertain with %s', async (_, full, change, reported) => {
+		const { task, host } = await press(full, change)
+		if (reported) task.observe(pointer('control'))
+		task.observe(cut)
+		expect(task.state.error).toBe(
+			'I couldn’t verify the click. Check the control before trying again.',
+		)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+	})
+
+	it('does not carry the report over to the next click', async () => {
+		const { task, host } = await press(true)
+		task.observe(pointer('control'))
+		task.observe(cut)
+		task.observe(idle)
+		await task.send('Click "Back".', point(), 'live')
+		task.observe(pointer('move'))
+		task.observe({ ...cut, update: { ...cut.update, turnId: 'second' } })
+		expect(host.finished).toHaveBeenLastCalledWith('unverified')
+	})
 })
 
 describe('refused live selection', () => {

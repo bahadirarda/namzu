@@ -1290,8 +1290,6 @@ describe('live bar targets', () => {
 					window_id: owner.id,
 				})
 				f.frame({ id: 's1', width: 250, height: 250, window: owner })
-				expect(await f.next()).toEqual(list)
-				f.windows([owner])
 				expect(await f.next()).toEqual({
 					type: 'mouse_click',
 					button: 'left',
@@ -1302,9 +1300,9 @@ describe('live bar targets', () => {
 					exactPoint: true,
 					visualTarget: { ...pointAt(), label: name, pointMode: true },
 				})
-				f.evidence.visualTarget?.onPosted?.('changed')
+				f.evidence.visualTarget?.onPosted?.('sent')
 				const outcome = await f.next()
-				expect(outcome).toBe('Click sent. The target area changed.')
+				expect(outcome).toBe('Click sent.')
 				expect(f.evidence.panelEffect).toBeUndefined()
 				expect(await f.next()).toBe(outcome)
 			})
@@ -1326,26 +1324,32 @@ describe('live bar targets', () => {
 					f.windows([{ ...windowAt(), focused: !before.focused }, before])
 					expect(await f.next()).toEqual({ type: 'screenshot', window_id: before.id })
 					f.frame({ id: 's1', width: 250, height: 250, window: after })
-					expect(await f.next()).toEqual(list)
-					f.windows([windowAt(), after])
 					expect(await f.next()).toMatchObject({ type: 'mouse_click', screenshot_id: 's1' })
 					expect(f.evidence.visualTarget).toMatchObject({ windowId: before.id, pointMode: true })
 				},
 			)
 
-			it('keeps the name check of an approval that outlived its picture', async () => {
+			it('hands on the name check of an old approval and the session’s claim', async () => {
+				const claimPress = () => true
 				const f = driver('Click "Sign in".', {
 					...granted(),
-					livePoint: { ...pointAt(), fullAccess: true as const, named: true as const },
+					livePoint: {
+						...pointAt(),
+						fullAccess: true as const,
+						named: true as const,
+						claimPress,
+					},
 				})
 				expect(await f.next()).toEqual(list)
 				f.windows([windowAt()])
 				await f.next()
 				f.frame({ id: 's1', width: 250, height: 250, window: windowAt() })
-				expect(await f.next()).toEqual(list)
-				f.windows([windowAt()])
 				expect(await f.next()).toMatchObject({ type: 'mouse_click' })
-				expect(f.evidence.visualTarget).toMatchObject({ pointMode: true, named: true })
+				expect(f.evidence.visualTarget).toMatchObject({
+					pointMode: true,
+					named: true,
+					claim: claimPress,
+				})
 			})
 
 			it.each([40, 41, 42, 43, 44])(
@@ -1360,8 +1364,6 @@ describe('live bar targets', () => {
 					f.windows([owner])
 					await f.next()
 					f.frame({ id: 's1', width: 1000, height: 500, window: owner })
-					expect(await f.next()).toEqual(list)
-					f.windows([owner])
 					expect(await f.next()).toMatchObject({ type: 'mouse_click', at: { x: 8, y: 8 } })
 				},
 			)
@@ -1503,9 +1505,11 @@ describe('live bar targets', () => {
 				expect(await f.next()).toEqual(screenshot)
 				expect(f.evidence.visualTarget).toBeUndefined()
 				f.frame(view)
-				expect(await f.next()).toEqual(list)
-				expect(f.evidence.visualTarget).toBeUndefined()
-				f.windows([owner])
+				if (!fullAccess) {
+					expect(await f.next()).toEqual(list)
+					expect(f.evidence.visualTarget).toBeUndefined()
+					f.windows([owner])
+				}
 				expect(await f.next({ signal })).toEqual(click)
 				return f
 			}

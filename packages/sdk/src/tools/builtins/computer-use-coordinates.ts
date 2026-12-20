@@ -2,6 +2,7 @@ import type {
 	DisplayInfo,
 	Point,
 	Rect,
+	WindowBinding,
 	WindowScreenshotResult,
 } from '../../types/computer-use/index.js'
 
@@ -62,9 +63,14 @@ export class ScreenshotFrames {
 		return frame
 	}
 
+	/** A window named without a picture: its own pixels are the coordinates. */
+	recordBinding(window: WindowBinding): ScreenshotFrame {
+		return this.recordWindow(window, { ...window, mimeType: 'image/png' })
+	}
+
 	recordWindow(
 		image: { width: number; height: number },
-		window: WindowScreenshotResult,
+		window: NonNullable<ScreenshotFrame['window']>,
 	): ScreenshotFrame {
 		this.discardOldWindowPixels()
 		this.counter += 1

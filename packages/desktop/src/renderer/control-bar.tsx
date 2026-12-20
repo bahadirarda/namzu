@@ -702,9 +702,18 @@ export function ControlBarView({ api, state }: { api: ControlBarApi; state?: Con
 					/>
 				)}
 				{taskError && (
-					<section className="control-note">
-						<p role="alert">{taskError}</p>
-					</section>
+					// A finished task's message goes away like every other notice. One about a
+					// task that still runs stays until that task changes.
+					<TemporaryControlNote
+						key={taskError}
+						label="Task notice"
+						durationMs={12000}
+						paused={state.running}
+					>
+						<section className="control-note">
+							<p role="alert">{taskError}</p>
+						</section>
+					</TemporaryControlNote>
 				)}
 				{transientIssue?.message === BAR_VOICE_MESSAGES.screenAccess && api.screenAccess ? (
 					<ControlBarAccess api={api} dismiss={() => setIssue(undefined)} />

@@ -176,8 +176,12 @@ function context(): ToolContext {
 async function run(
 	tool: ReturnType<typeof createComputerUseTool>,
 	input: unknown,
+	toolUseId?: string,
 ): Promise<ToolResult> {
-	return tool.execute(tool.inputSchema.parse(input), context())
+	return tool.execute(tool.inputSchema.parse(input), {
+		...context(),
+		...(toolUseId ? { toolUseId } : {}),
+	})
 }
 
 describe('visible control presses', () => {
@@ -459,6 +463,106 @@ describe('visible control presses', () => {
 			expect(executeWindow).toHaveBeenCalledTimes(sent ? 1 : 0)
 		},
 	)
+
+	describe('a window named for one click without a picture', () => {
+		const window: WindowInfo = {
+			id: '42',
+			pid: 123,
+			app: 'Editor',
+			title: 'Draft',
+			bounds: { x: 10, y: 20, width: 2560, height: 1600 },
+			focused: false,
+			minimized: false,
+		}
+		function setup(options: Parameters<typeof createComputerUseTool>[1] = {}) {
+			const { host } = makeUiHost({ capabilities: { windowCapture: true } })
+			const executeWindow = vi.fn(async () => {})
+			const captureWindow = vi.fn(async () => ({
+				data: png,
+				mimeType: 'image/png' as const,
+				width: 1280,
+				height: 800,
+				window,
+				captureId: 'picture',
+			}))
+			const bindWindow = vi.fn(async () => ({
+				desktopScale: 2,
+				width: 2560,
+				height: 1600,
+				window,
+				captureId: 'bound',
+			}))
+			host.executeWindow = executeWindow
+			host.captureWindow = captureWindow
+			host.bindWindow = bindWindow
+			host.listWindows = vi.fn(async () => [window])
+			const frames: { id: string; width: number }[] = []
+			const tool = createComputerUseTool(host, {
+				requireFocusedWindow: true,
+				visualWindowObservations: true,
+				screenshotAfterActions: false,
+				allowUnfocusedClick: () => true,
+				bindWithoutPicture: (id) => id === '42',
+				onWindowFrame: (frame) => frames.push(frame),
+				...options,
+			})
+			return { host, tool, executeWindow, captureWindow, bindWindow, frames }
+		}
+
+		it('clicks the exact window pixel and never captures', async () => {
+			const f = setup()
+			const named = await run(f.tool, { type: 'screenshot', window_id: '42' }, 'call')
+			expect(named.success).toBe(true)
+			expect(JSON.stringify(named)).not.toMatch(/image\/|base64/)
+			expect(f.frames).toMatchObject([{ id: 's1', width: 2560, height: 1600 }])
+			const click = await run(f.tool, {
+				type: 'mouse_click',
+				button: 'left',
+				screenshot_id: 's1',
+				at: { x: 2001, y: 1503 },
+			})
+			expect(click.success).toBe(true)
+			expect(f.executeWindow).toHaveBeenCalledExactlyOnceWith(
+				'bound',
+				expect.objectContaining({ type: 'mouse_click', at: { x: 2001, y: 1503 } }),
+				expect.anything(),
+			)
+			expect(f.captureWindow).not.toHaveBeenCalled()
+		})
+
+		it.each([
+			['not asked for', { bindWithoutPicture: () => false }],
+			['the default', { bindWithoutPicture: undefined }],
+		])('still takes the picture when that is %s', async (_, options) => {
+			const f = setup(options)
+			expect((await run(f.tool, { type: 'screenshot', window_id: '42' })).success).toBe(true)
+			expect(f.bindWindow).not.toHaveBeenCalled()
+			expect(f.captureWindow).toHaveBeenCalledOnce()
+		})
+
+		it('still takes the picture on a host that cannot name a window', async () => {
+			const f = setup()
+			f.host.bindWindow = undefined
+			expect((await run(f.tool, { type: 'screenshot', window_id: '42' })).success).toBe(true)
+			expect(f.captureWindow).toHaveBeenCalledOnce()
+		})
+
+		it('keeps the denied apps and never accepts another window', async () => {
+			const denied = setup({ deniedApps: ['Editor'] })
+			expect((await run(denied.tool, { type: 'screenshot', window_id: '42' })).success).toBe(false)
+			expect(denied.bindWindow).not.toHaveBeenCalled()
+			const other = setup()
+			other.bindWindow.mockResolvedValueOnce({
+				desktopScale: 2,
+				width: 2560,
+				height: 1600,
+				window: { ...window, id: '43' },
+				captureId: 'other',
+			})
+			expect((await run(other.tool, { type: 'screenshot', window_id: '42' })).success).toBe(false)
+			expect(other.frames).toEqual([])
+		})
+	})
 
 	it.each(['Vento', 'Suggestion'])(
 		'uses a new control read for %s instead of an old focused image',

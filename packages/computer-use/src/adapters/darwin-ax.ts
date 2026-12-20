@@ -12,6 +12,7 @@ import type {
 	UiElementAction,
 	UiSnapshot,
 	UiSnapshotOptions,
+	WindowBinding,
 	WindowInfo,
 	WindowInputAction,
 	WindowInputResult,
@@ -76,6 +77,8 @@ interface CaptureFrame {
 	readonly pointPressRevision?: number
 	readonly pointPressToken?: string
 	readonly modifiersClear: boolean
+	/** Named without a picture. Only the live point it was named for may use it. */
+	readonly bound?: true
 }
 
 /** Global screen points sent to macOS. Window clicks need not move the person's cursor. */
@@ -116,13 +119,16 @@ export interface LiveVisualTarget {
 	readonly y: number
 	readonly label: string
 	readonly expiresAt: number
-	/** Set only by the trusted host, for a single bound click under Full Access. */
+	/** Set only by the trusted host, for a single bound click under Full Access. It needs no picture. */
 	readonly pointMode?: true
 	/** The approval is newer than the picture, so a name at the point has to fit `label`. */
 	readonly named?: true
 	/** Host-only evidence that the visual press was refused before dispatch. */
 	readonly onRefused?: (cause?: string) => void
-	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown') => void
+	/** `sent` means that the click went out and its effect was not looked at. */
+	readonly onPosted?: (observation: 'changed' | 'unchanged' | 'unknown' | 'sent') => void
+	/** Called once, right before a `pointMode` click is sent. False means it may no longer go out. */
+	readonly claim?: () => boolean
 }
 
 type VisualRefusalCause = 'frame' | 'owner' | 'input' | 'surface' | 'label' | 'patch' | 'event'
@@ -137,6 +143,21 @@ const VISUAL_REFUSALS: ReadonlyMap<string, VisualRefusalCause> = new Map([
 	['visual_patch', 'patch'],
 	['visual_event', 'event'],
 ])
+
+/** Other answers the helper gives only before it sends anything. */
+const PRE_DISPATCH_CODES: ReadonlySet<string> = new Set([
+	'unknown_command',
+	'bad_request',
+	'pointer_target_unverified',
+	'window_gone',
+	'accessibility_denied',
+])
+
+const UNCERTAIN_PRESS: WindowInputResult = {
+	delivery: 'delivered_unverified',
+	retrySafety: 'unsafe',
+	detail: 'Pointer delivery is uncertain. Check the result before any further action.',
+}
 
 /** A single panel request. Coordinates are global backing pixels, like window bounds. */
 export interface LiveDraftTarget {
@@ -514,6 +535,24 @@ export class MacAxSurface {
 		return this.publishCapture(window, shot, await this.scaleOf())
 	}
 
+	/** Window pixels map one to one, so the live point needs no conversion through a picture. */
+	async bindWindow(id: string): Promise<WindowBinding> {
+		const window = await this.windowById(id)
+		const desktopScale = await this.scaleOf()
+		const captureId = `mac-${window.id}-${++this.captureCounter}`
+		const { width, height } = window.bounds
+		this.frames.set(window.id, {
+			captureId,
+			window,
+			desktopScale,
+			modifiersClear: false,
+			bound: true,
+			width,
+			height,
+		})
+		return { desktopScale, width, height, window, captureId }
+	}
+
 	async isFocusedWindow(expected: WindowInfo): Promise<boolean> {
 		const current = await this.windowById(expected.id)
 		const a = expected.bounds
@@ -608,11 +647,13 @@ export class MacAxSurface {
 		const capture = this.captureCounter
 		if (!(await this.previewPoint(point))) return false
 		if (!this.options.previewPointer) return true
-		// A failed window listing is not evidence of another owner.
-		const covers = await (direct
-			? this.stillInPlace(frame)
-			: this.stillCoversPoint(frame, point.x * desktopScale, point.y * desktopScale)
-		).catch(() => undefined)
+		// For a live point the helper reads the window itself, right before it posts.
+		const covers =
+			direct ||
+			// A failed window listing is not evidence of another owner.
+			(await this.stillCoversPoint(frame, point.x * desktopScale, point.y * desktopScale).catch(
+				() => undefined,
+			))
 		if (covers !== true) {
 			if (covers === false) onCause?.('owner')
 			return false
@@ -622,6 +663,109 @@ export class MacAxSurface {
 			return false
 		}
 		return !currentCallSignal()?.aborted
+	}
+
+	private refusal(visual?: LiveVisualTarget) {
+		const signal = currentCallSignal()
+		const onRefused = visual?.onRefused
+		return (detail: string, cause?: VisualRefusalCause): WindowInputResult => {
+			if (onRefused && !signal?.aborted) {
+				try {
+					void Promise.resolve(cause ? onRefused(cause) : onRefused()).catch(() => undefined)
+				} catch {
+					/* Observation reporting cannot change delivery. */
+				}
+			}
+			return { delivery: 'not_delivered', retrySafety: 'safe', detail }
+		}
+	}
+
+	/**
+	 * One click at the point a live session chose. The helper reads the window and the control
+	 * right before it posts, so nothing here captures, compares or waits for an effect.
+	 */
+	private async pressLivePoint(
+		frame: CaptureFrame,
+		visual: LiveVisualTarget,
+	): Promise<WindowInputResult> {
+		const { window: target, desktopScale: scale } = frame
+		const signal = currentCallSignal()
+		const refuse = this.refusal(visual)
+		const changed = 'The target changed or is covered. Check the window again.'
+		const now = Date.now()
+		if (
+			this.frames.get(target.id) !== frame ||
+			visual.windowId !== target.id ||
+			!target.pid ||
+			visual.pid !== target.pid ||
+			!Number.isFinite(scale) ||
+			scale <= 0 ||
+			!Number.isFinite(visual.x) ||
+			!Number.isFinite(visual.y) ||
+			!contains(target.bounds, visual.x, visual.y) ||
+			!Number.isSafeInteger(visual.expiresAt) ||
+			visual.expiresAt <= now ||
+			visual.expiresAt > now + 5000 ||
+			typeof visual.label !== 'string' ||
+			!visual.label.trim() ||
+			visual.label.length > 160 ||
+			/[\p{C}\p{Zl}\p{Zp}]/u.test(visual.label)
+		)
+			return refuse(changed)
+		const point = { x: visual.x / scale, y: visual.y / scale }
+		const proposal = { ...visual }
+		let cause: VisualRefusalCause | undefined
+		const previewed = await this.previewPress(
+			frame,
+			point,
+			(value) => {
+				cause = value
+			},
+			true,
+		)
+		if (!previewed) return refuse(changed, cause)
+		try {
+			if (
+				proposal.expiresAt <= Date.now() ||
+				!isDeepStrictEqual(this.options.liveVisualTarget?.(), proposal) ||
+				// From here on the click may be on its way, so the picture's age no longer ends the turn.
+				proposal.claim?.() === false
+			)
+				return refuse(changed, 'frame')
+		} catch {
+			return refuse(changed)
+		}
+		try {
+			await this.host.pressPoint(
+				{
+					windowId: target.id,
+					pid: target.pid,
+					app: target.app,
+					bounds: target.bounds,
+					scale,
+					...point,
+					label: proposal.label,
+					expiresAt: proposal.expiresAt,
+					...(proposal.named === true ? { named: true as const } : {}),
+				},
+				signal,
+			)
+		} catch (error) {
+			if (signal?.aborted) throw error
+			// The helper can only answer with these before it posts. A malformed reply or a lost
+			// connection leaves delivery uncertain.
+			const refusal = error instanceof A11yError ? VISUAL_REFUSALS.get(error.code) : undefined
+			if (error instanceof A11yError && (refusal || PRE_DISPATCH_CODES.has(error.code)))
+				return refuse(error.message, refusal)
+			return UNCERTAIN_PRESS
+		}
+		try {
+			proposal.onPosted?.('sent')
+		} catch {
+			/* Observation reporting cannot change delivery. */
+		}
+		reportPointer(this.options.onPointer, 'control', point)
+		return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
 	}
 
 	/**
@@ -637,21 +781,10 @@ export class MacAxSurface {
 	): Promise<WindowInputResult> {
 		const target = frame.window
 		const signal = currentCallSignal()
-		const onRefused = visual?.onRefused
-		const refuse = (detail: string, cause?: VisualRefusalCause): WindowInputResult => {
-			if (onRefused && !signal?.aborted) {
-				try {
-					void Promise.resolve(cause ? onRefused(cause) : onRefused()).catch(() => undefined)
-				} catch {
-					/* Observation reporting cannot change delivery. */
-				}
-			}
-			return { delivery: 'not_delivered', retrySafety: 'safe', detail }
-		}
+		const refuse = this.refusal(visual)
 		const changed = 'The target changed or is covered. Check the foreground window again.'
 		if (
-			// An exact press goes to the window itself and needs neither focus nor the front.
-			(!target.focused && visual?.pointMode !== true) ||
+			!target.focused ||
 			target.minimized ||
 			!target.pid ||
 			!contains({ x: 0, y: 0, width: frame.width, height: frame.height }, x, y)
@@ -690,9 +823,7 @@ export class MacAxSurface {
 				const projected = Math.min(image - 1, Math.floor(((offset + 0.5) * image) / size))
 				const mapped = Math.min(size - 1, Math.floor(((projected + 0.5) * size) / image))
 				const expected = Math.min(png - 1, Math.floor(((projected + 0.5) * png) / image))
-				// An exact point travels beside the pixel, which only has to contain it.
-				const slack = visual.pointMode === true ? Math.ceil(size / image / 2) : 0
-				return pixel === expected && Math.abs(offset - mapped) <= 1 + slack
+				return pixel === expected && Math.abs(offset - mapped) <= 1
 			}
 			const scale = frame.desktopScale
 			const now = Date.now()
@@ -723,14 +854,9 @@ export class MacAxSurface {
 			signal?.throwIfAborted()
 			const proposal = { ...visual }
 			let cause: VisualRefusalCause | undefined
-			const previewed = await this.previewPress(
-				frame,
-				point,
-				(value) => {
-					cause = value
-				},
-				visual.pointMode === true,
-			)
+			const previewed = await this.previewPress(frame, point, (value) => {
+				cause = value
+			})
 			if (!previewed) return refuse(changed, cause)
 			if (this.options.previewPointer) {
 				try {
@@ -758,8 +884,6 @@ export class MacAxSurface {
 						...point,
 						label: proposal.label,
 						expiresAt: proposal.expiresAt,
-						...(proposal.pointMode === true ? { pointMode: true as const } : {}),
-						...(proposal.named === true ? { named: true as const } : {}),
 					},
 					signal,
 				)
@@ -769,22 +893,9 @@ export class MacAxSurface {
 				// A malformed reply or a lost connection leaves delivery uncertain.
 				const refusal = error instanceof A11yError ? VISUAL_REFUSALS.get(error.code) : undefined
 				if (error instanceof A11yError && refusal) return refuse(error.message, refusal)
-				if (
-					error instanceof A11yError &&
-					[
-						'unknown_command',
-						'bad_request',
-						'pointer_target_unverified',
-						'window_gone',
-						'accessibility_denied',
-					].includes(error.code)
-				)
+				if (error instanceof A11yError && PRE_DISPATCH_CODES.has(error.code))
 					return refuse(error.message)
-				return {
-					delivery: 'delivered_unverified',
-					retrySafety: 'unsafe',
-					detail: 'Pointer delivery is uncertain. Check the result before any further action.',
-				}
+				return UNCERTAIN_PRESS
 			}
 			signal?.throwIfAborted()
 			try {
@@ -817,22 +928,9 @@ export class MacAxSurface {
 					signal,
 				)
 			} catch (error) {
-				if (
-					error instanceof A11yError &&
-					[
-						'unknown_command',
-						'bad_request',
-						'pointer_target_unverified',
-						'window_gone',
-						'accessibility_denied',
-					].includes(error.code)
-				)
+				if (error instanceof A11yError && PRE_DISPATCH_CODES.has(error.code))
 					return refuse(error.message)
-				return {
-					delivery: 'delivered_unverified',
-					retrySafety: 'unsafe',
-					detail: 'Pointer delivery is uncertain. Check the result before any further action.',
-				}
+				return UNCERTAIN_PRESS
 			}
 			reportPointer(this.options.onPointer, 'control', point)
 			return { delivery: 'delivered_unverified', retrySafety: 'unsafe' }
@@ -875,21 +973,6 @@ export class MacAxSurface {
 	}
 
 	/** The window in the picture is still open where it was, whatever is in front of it now. */
-	private async stillInPlace({ window }: CaptureFrame): Promise<boolean> {
-		const b = window.bounds
-		return (await this.host.listWindows({ includeOwned: true })).some(
-			(w) =>
-				String(cgWindowId(w.windowId)) === window.id &&
-				!w.minimized &&
-				w.processId === window.pid &&
-				w.processName === window.app &&
-				w.bounds.x === b.x &&
-				w.bounds.y === b.y &&
-				w.bounds.width === b.width &&
-				w.bounds.height === b.height,
-		)
-	}
-
 	private async stillCoversPoint(
 		frame: CaptureFrame,
 		px: number,
@@ -1103,6 +1186,13 @@ export class MacAxSurface {
 		const frame = [...this.frames.values()].find((f) => f.captureId === captureId)
 		if (!frame || this.frames.get(frame.window.id)?.captureId !== captureId)
 			throw new Error('that capture is out of date; capture the window again before acting on it')
+		const requested = this.requestedPoint(action)
+		if (frame.bound && !requested)
+			return {
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+				detail: 'This window was named for one live click and has no picture. Capture it first.',
+			}
 		if (
 			this.options.verifyPointerOwner &&
 			(this.options.liveDraftTarget || this.options.previewPointer)
@@ -1137,7 +1227,6 @@ export class MacAxSurface {
 				this.checkingInput = false
 			}
 		}
-		const requested = this.requestedPoint(action)
 		/** Nothing was sent yet, so the person hears why instead of an uncertain result. */
 		const reportRefusal = (cause: VisualRefusalCause) => {
 			try {
@@ -1223,8 +1312,7 @@ export class MacAxSurface {
 							current.minimized ||
 							current.pid !== frame.window.pid ||
 							current.app !== frame.window.app ||
-							(visual?.pointMode !== true &&
-								(!current.focused || current.title !== frame.window.title))
+							(!requested && (!current.focused || current.title !== frame.window.title))
 						) {
 							reportRefusal('owner')
 							return {
@@ -1233,7 +1321,9 @@ export class MacAxSurface {
 								detail: 'The focused window changed. Check the target before continuing.',
 							}
 						}
-						return this.virtualPress(frame, action.at.x, action.at.y, visual)
+						return requested
+							? this.pressLivePoint(frame, requested)
+							: this.virtualPress(frame, action.at.x, action.at.y, visual)
 					}
 				}
 				const at = await this.pointOf(frame, action.at.x, action.at.y)

@@ -417,6 +417,10 @@ export interface ComputerUseToolOptions {
 	 * Only for a host that delivers the click to that window itself and proves its identity.
 	 * The window must still be open, in place and not minimized. Default never. */
 	readonly allowUnfocusedClick?: (windowId: string) => boolean
+	/** Return true when this turn's only use of a window screenshot is one click at a point the host
+	 * already knows. The window is then named through {@link ComputerUseHost.bindWindow} and no picture
+	 * is taken, sent or kept. Default never. */
+	readonly bindWithoutPicture?: (windowId: string) => boolean
 	/** Require the visibility-checked route even in front for this turn's ui_act invoke.
 	 * Restricts allowVisibleControlPress, never grants it. A denied press is not retried. */
 	readonly requireVisibleInvoke?: () => boolean
@@ -2611,6 +2615,27 @@ export function createComputerUseTool(
 		return { frame, image }
 	}
 
+	/** Name a window for one click at a point the host knows. Nothing is captured. */
+	const bind = async (windowId: string): Promise<ToolResult> => {
+		const revision = visualWindow ? host.interventionRevision : undefined
+		const bound = await (host.bindWindow as NonNullable<ComputerUseHost['bindWindow']>)(
+			windowId,
+			callSignal,
+		)
+		if (bound.window.id !== windowId)
+			throw new StepFailure('The window changed. Check the target before continuing.')
+		requireCurrentRevision(revision)
+		sampledWindowId = undefined
+		// An earlier picture says nothing about this window. The host checks the person's input itself.
+		frameLook = undefined
+		const frame = frames.recordBinding(bound)
+		return {
+			success: true,
+			output: `Window ${visibleWindowId(windowId)} named as ${frame.id} (${frame.imageWidth}x${frame.imageHeight}) for one click. No picture was taken.`,
+			data: { screenshot: { id: frame.id, width: frame.imageWidth, height: frame.imageHeight } },
+		}
+	}
+
 	/**
 	 * Before a click, drag or scroll on a window screenshot: the window must still be where that
 	 * picture was taken. A moved or resized window turns every coordinate into a different control,
@@ -4353,6 +4378,8 @@ export function createComputerUseTool(
 		const beforeLook =
 			settings.localCheck &&
 			frameBefore !== undefined &&
+			// A window named without a picture has nothing to compare.
+			(!frameBefore.window || frameBefore.window.data !== undefined) &&
 			planned.some((step, index) => (submitAt < 0 || index < submitAt) && isCheckedStep(step.item))
 				? await measure('local_check', () => lookBefore(frameBefore)).catch((error) => {
 						if (callSignal?.aborted) throw error
@@ -5343,6 +5370,14 @@ export function createComputerUseTool(
 							await requireFocusedWindow(input.window_id)
 							return screenshotResult(await capture(input.window_id, false, undefined, true))
 						}
+						if (
+							input.window_id !== undefined &&
+							!input.marks &&
+							typeof host.bindWindow === 'function' &&
+							windowCaptureAvailable(host, caps) &&
+							options.bindWithoutPicture?.(input.window_id) === true
+						)
+							return await bind(input.window_id)
 						// The person's whole screen is not the target: once a window has been read, a plain
 						// look is that window, unless the model says why it needs the display.
 						const target =

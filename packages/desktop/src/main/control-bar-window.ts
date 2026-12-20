@@ -1630,6 +1630,7 @@ export class ControlBar {
 					answers: [{ questionId: 'computer-use-other-provider', selectedOptionIds: [selected] }],
 				}),
 			answer: (id, request, choice) => pill.answerFor(id, request, choice),
+			fullAccess: () => this.options.fullAccess?.() === true,
 			finished: (outcome, app) => panel.live?.settled(outcome, app),
 			unverified: (cause) => {
 				if (this.panel === panel && panel.live?.working) this.voiceOperation(panel, cause)

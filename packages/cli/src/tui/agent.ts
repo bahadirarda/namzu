@@ -1341,6 +1341,8 @@ export interface SendOptions {
 	readonly livePoint?: (accountId: string | undefined) => {
 		readonly draft?: FieldDraft
 		readonly claimDraftWrite?: () => boolean
+		/** One exact click asks this right before it is sent. False means it may no longer go out. */
+		readonly claimPress?: () => boolean
 		readonly x: number
 		readonly y: number
 		readonly expiresAt: number
@@ -5166,8 +5168,13 @@ export async function createAgentSession(
 								visualWindowObservations: true,
 								// A local sequence reads the AX tree explicitly. The next turn can
 								// still request images and gets the normal observation defaults.
+								// An exact press ends its turn. The voice session sends its own next picture.
 								screenshotAfterActions: () =>
-									panelEvidence === undefined || panelEvidence.visual === true,
+									panelEvidence === undefined ||
+									(panelEvidence.visual === true && panelEvidence.exactPoint !== true),
+								// The point is already known, so its window is named without a picture.
+								bindWithoutPicture: () =>
+									process.platform === 'darwin' && panelEvidence?.exactPoint === true,
 								onWindowFrame: (frame) => {
 									if (panelEvidence) {
 										panelEvidence.frame = frame

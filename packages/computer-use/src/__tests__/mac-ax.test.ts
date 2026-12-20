@@ -3124,45 +3124,9 @@ describe('input to a captured window', () => {
 			expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(1)
 		},
 	)
-	it.each([true, undefined])(
-		'forwards point mode only from the trusted target (%s)',
-		async (pointMode) => {
-			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
-			onTestFinished(() => clock.mockRestore())
-			const { surface, helper, shot } = await captured(
-				{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
-				true,
-				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
-				() => ({
-					...(pointMode ? { pointMode } : {}),
-					imageWidth: 1200,
-					imageHeight: 800,
-					windowId: '501',
-					pid: 7,
-					x: 303,
-					y: 205,
-					label: 'Target',
-					expiresAt: 4000,
-				}),
-			)
-			// An extra field on the action carries no authority.
-			const action = { ...left, pointMode: true }
-			await surface.executeWindow(shot.captureId, action)
-			const sent = helper.asked.filter((r) => r.cmd === 'press_visual_point')
-			expect(sent).toHaveLength(1)
-			expect(sent[0]?.pointMode).toBe(pointMode)
-			expect(Object.hasOwn(sent[0] ?? {}, 'pointMode')).toBe(pointMode === true)
-		},
-	)
-	it.each([
-		[300, true],
-		[302, true],
-		[304, true],
-		[302, false],
-		[300, false],
-	] as const)(
-		'accepts any point inside its coarse image pixel only in exact mode (%s, exact: %s)',
-		async (x, exact) => {
+	it.each([300, 302])(
+		'takes a point only at the center of its coarse image pixel without an exact press (%s)',
+		async (x) => {
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
 			onTestFinished(() => clock.mockRestore())
 			// The window is 1200 pixels wide and the tool image 240, so one image pixel covers five.
@@ -3171,7 +3135,6 @@ describe('input to a captured window', () => {
 				true,
 				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
 				() => ({
-					...(exact ? { pointMode: true as const, named: true as const } : {}),
 					imageWidth: 240,
 					imageHeight: 800,
 					windowId: '501',
@@ -3183,45 +3146,165 @@ describe('input to a captured window', () => {
 				}),
 			)
 			await surface.executeWindow(shot.captureId, { ...left, at: { x: 202, y: 105 } })
-			const sent = helper.asked.filter((r) => r.cmd === 'press_visual_point')
-			expect(sent).toHaveLength(exact || x === 302 ? 1 : 0)
-			for (const request of sent) {
-				expect(request).toMatchObject({ x: x / 2, y: 102.5 })
-				expect(request.named).toBe(exact ? true : undefined)
-			}
+			expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(
+				x === 302 ? 1 : 0,
+			)
 		},
 	)
-	it.each([true, false])(
-		'sends an exact press to the window itself, without focus or the same title (exact: %s)',
-		async (exact) => {
+
+	describe('one exact click at a live point', () => {
+		async function named(
+			press: Handler = () => ({ done: true, hwnd: 501 }),
+			change: Partial<LiveVisualTarget> = {},
+		) {
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
 			onTestFinished(() => clock.mockRestore())
-			const { surface, helper, shot } = await captured(
-				{ press_visual_point: () => ({ done: true, hwnd: 501, observation: 'changed' }) },
-				true,
-				{ ...supported, token: '12345678-1234-1234-1234-123456789abc' },
-				() => ({
-					...(exact ? { pointMode: true as const } : {}),
-					imageWidth: 1200,
-					imageHeight: 800,
-					windowId: '501',
-					pid: 7,
-					x: 303,
-					y: 205,
-					label: 'Target',
-					expiresAt: 4000,
-				}),
-			)
-			const list = surface.listWindows.bind(surface)
-			vi.spyOn(surface, 'listWindows').mockImplementation(async () =>
+			const target: LiveVisualTarget = {
+				pointMode: true,
+				imageWidth: 600,
+				imageHeight: 400,
+				windowId: '501',
+				pid: 7,
+				x: 301,
+				y: 205,
+				label: 'Target',
+				expiresAt: 4000,
+				onPosted: vi.fn(),
+				onRefused: vi.fn(),
+				claim: vi.fn(() => true),
+				...change,
+			}
+			let offered: LiveVisualTarget | undefined = target
+			const ctx = await captured({ press_point: press }, true, undefined, () => offered)
+			const before = ctx.helper.asked.length
+			const bound = await ctx.surface.bindWindow('501')
+			return {
+				...ctx,
+				target,
+				bound,
+				clock,
+				since: () => ctx.helper.asked.slice(before),
+				withdraw: () => {
+					offered = undefined
+				},
+			}
+		}
+
+		it('names the window and sends the click without a single picture', async () => {
+			const f = await named()
+			expect(f.bound).not.toHaveProperty('data')
+			expect(f.bound.width).toBe(f.bound.window.bounds.width)
+			// An extra field on the action carries no authority.
+			const action = { ...left, named: true }
+			expect(await f.surface.executeWindow(f.bound.captureId, action)).toEqual({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+			})
+			const sent = f.since().filter((r) => r.cmd === 'press_point')
+			expect(sent).toHaveLength(1)
+			expect(sent[0]).toMatchObject({ hwnd: 501, pid: 7, x: 150.5, y: 102.5, label: 'Target' })
+			expect(sent[0]).not.toHaveProperty('named')
+			expect(f.since().some((r) => /capture|visual/.test(String(r.cmd)))).toBe(false)
+			expect(f.target.claim).toHaveBeenCalledOnce()
+			expect(f.target.onPosted).toHaveBeenCalledExactlyOnceWith('sent')
+			expect(f.target.onRefused).not.toHaveBeenCalled()
+			expect(f.onPointer).toHaveBeenLastCalledWith({ kind: 'control', x: 150.5, y: 102.5 })
+		})
+
+		it('passes on that an approval outlived its picture', async () => {
+			const f = await named(undefined, { named: true })
+			await f.surface.executeWindow(f.bound.captureId, left)
+			expect(f.since().find((r) => r.cmd === 'press_point')).toMatchObject({ named: true })
+		})
+
+		it('needs neither focus nor the same title', async () => {
+			const f = await named()
+			const list = f.surface.listWindows.bind(f.surface)
+			vi.spyOn(f.surface, 'listWindows').mockImplementation(async () =>
 				(await list()).map((w) =>
 					w.id === '501' ? { ...w, focused: false, title: `(1) ${w.title}` } : w,
 				),
 			)
-			await surface.executeWindow(shot.captureId, left).catch(() => undefined)
-			expect(helper.asked.filter((r) => r.cmd === 'press_visual_point')).toHaveLength(exact ? 1 : 0)
-		},
-	)
+			await f.surface.executeWindow(f.bound.captureId, left)
+			expect(f.since().filter((r) => r.cmd === 'press_point')).toHaveLength(1)
+		})
+
+		it('sends nothing once the session no longer lets the click go out', async () => {
+			const f = await named(undefined, { claim: () => false })
+			expect(await f.surface.executeWindow(f.bound.captureId, left)).toMatchObject({
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+			})
+			expect(f.target.onRefused).toHaveBeenCalledExactlyOnceWith('frame')
+			expect(f.since().some((r) => r.cmd === 'press_point')).toBe(false)
+		})
+
+		it.each([
+			['another window', { windowId: '502' }],
+			['another process', { pid: 8 }],
+			['a point outside the window', { x: 100_000 }],
+			['an expired picture', { expiresAt: 1000 }],
+			['a far expiry', { expiresAt: 6001 }],
+			['an empty name', { label: ' ' }],
+			['a name with control characters', { label: 'a\nb' }],
+		])('refuses %s before it asks to send', async (_, change) => {
+			const f = await named(undefined, change)
+			expect(await f.surface.executeWindow(f.bound.captureId, left)).toMatchObject({
+				delivery: 'not_delivered',
+			})
+			expect(f.target.claim).not.toHaveBeenCalled()
+			expect(f.since().some((r) => r.cmd === 'press_point')).toBe(false)
+		})
+
+		it.each([
+			['visual_owner', 'owner'],
+			['visual_input', 'input'],
+			['visual_label', 'label'],
+			['window_gone', undefined],
+		] as const)('reports a refusal of the helper as not sent (%s)', async (code, cause) => {
+			const f = await named(() => ({ ok: false, code }))
+			expect(await f.surface.executeWindow(f.bound.captureId, left)).toMatchObject({
+				delivery: 'not_delivered',
+				retrySafety: 'safe',
+			})
+			expect(f.target.onRefused).toHaveBeenCalledExactlyOnceWith(...(cause ? [cause] : []))
+			expect(f.target.onPosted).not.toHaveBeenCalled()
+		})
+
+		it.each([
+			['a lost helper', () => ({ ok: false, code: 'helper_exited' })],
+			['a reply for another window', () => ({ done: true, hwnd: 502 })],
+			['a malformed reply', () => ({ hwnd: 501 })],
+		])('stays uncertain and never sends again after %s', async (_, press) => {
+			const f = await named(press)
+			expect(await f.surface.executeWindow(f.bound.captureId, left)).toMatchObject({
+				delivery: 'delivered_unverified',
+				retrySafety: 'unsafe',
+				detail: expect.stringContaining('uncertain'),
+			})
+			expect(f.target.onPosted).not.toHaveBeenCalled()
+			expect(f.target.onRefused).not.toHaveBeenCalled()
+			expect(f.onPointer).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'control' }))
+			expect(f.since().filter((r) => r.cmd === 'press_point')).toHaveLength(1)
+		})
+
+		it('gives a window without a picture no other use', async () => {
+			const f = await named()
+			f.withdraw()
+			for (const action of [
+				left,
+				{ type: 'type_text', text: 'x', delivery_mode: 'foreground' },
+				{ type: 'scroll', at: { x: 1, y: 1 }, direction: 'down', amount: 1 },
+			] as const)
+				expect(await f.surface.executeWindow(f.bound.captureId, action)).toMatchObject({
+					delivery: 'not_delivered',
+					retrySafety: 'safe',
+				})
+			expect(f.since().map((r) => r.cmd)).not.toEqual(
+				expect.arrayContaining([expect.stringMatching(/press|click|type|scroll/)]),
+			)
+		})
+	})
 	it.each(['moved', 'other process', 'closed'])(
 		'names a refusal before the press instead of an uncertain one (%s)',
 		async (reason) => {

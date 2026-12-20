@@ -335,6 +335,36 @@ it('renews the reply timer for a new delivery of the same words, never for a sta
 	expect(noteKey({ running: false, result: delivery.result })).toBe(delivery.result)
 })
 
+it('lets the error of a finished task go away, and keeps one about a running task', () => {
+	function note(state: ControlBarState) {
+		let found: { durationMs?: number; paused?: boolean } | undefined
+		function visit(node: ReactNode) {
+			if (Array.isArray(node)) return node.forEach(visit)
+			if (
+				!isValidElement<{
+					label?: string
+					durationMs?: number
+					paused?: boolean
+					children?: ReactNode
+				}>(node)
+			)
+				return
+			if (node.props.label === 'Task notice') found = node.props
+			else visit(node.props.children)
+		}
+		function Capture() {
+			visit(ControlBarView({ state, api: bridge() }))
+			return null
+		}
+		renderToStaticMarkup(createElement(Capture))
+		return found
+	}
+	const error = 'I couldn’t verify the click. Check the control before trying again.'
+	expect(note({ running: false, error })).toMatchObject({ durationMs: 12000, paused: false })
+	expect(note({ running: true, error })).toMatchObject({ paused: true })
+	expect(note({ running: false })).toBeUndefined()
+})
+
 it('does not replace a new approval with a late snapshot or apply a snapshot after teardown', async () => {
 	for (const publish of [true, false]) {
 		const snapshot = Promise.resolve({ running: false })

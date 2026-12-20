@@ -522,7 +522,7 @@ export class ControlBarVoiceController {
 				}
 				// Audio dictation and screen events use separate host handlers.
 				let microphoneTurn:
-					| ((purpose?: 'observe' | 'command') => MicrophoneTurn | undefined)
+					| ((purpose?: 'observe' | 'command' | 'retire') => MicrophoneTurn | undefined)
 					| undefined
 				let retiredTurn = 0
 				let retiredLive = 0
@@ -536,7 +536,7 @@ export class ControlBarVoiceController {
 				let reviewOnly = false
 				const retireTurn = (reason: 'question' | 'gap' | 'picture') => {
 					boundary = undefined
-					const recent = microphoneTurn?.()
+					const recent = microphoneTurn?.('retire')
 					const serial = typeof recent === 'number' ? recent : (recent?.speaking ?? 0)
 					// Short picture losses and typed questions must not carry live
 					// speech evidence into a later command. Keep settled-turn policy.

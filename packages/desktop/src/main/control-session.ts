@@ -39,10 +39,18 @@ export const unverifiedVoiceCauses = [
 	'voiceWindowVisualEvent',
 	'voiceWindowVisualChanged',
 	'voiceWindowVisualUnknown',
+	'voiceWindowClickSent',
 	'voiceWindowClickUnverified',
 	'voiceWindowActionStopped',
 ] as const
 export type UnverifiedVoiceCause = (typeof unverifiedVoiceCauses)[number]
+
+/** Results the host words as “Click sent”. */
+const deliveredCauses: ReadonlySet<UnverifiedVoiceCause> = new Set<UnverifiedVoiceCause>([
+	'voiceWindowVisualChanged',
+	'voiceWindowVisualUnknown',
+	'voiceWindowClickSent',
+])
 
 /** Results the host words as “Nothing was clicked”. */
 const refusedCauses: ReadonlySet<UnverifiedVoiceCause> = new Set<UnverifiedVoiceCause>([
@@ -57,6 +65,8 @@ const refusedCauses: ReadonlySet<UnverifiedVoiceCause> = new Set<UnverifiedVoice
 	'voiceWindowVisualPatch',
 	'voiceWindowVisualEvent',
 ])
+
+const clickSent = 'Click sent.'
 
 // Only exact, locally attested panel-actions results can refine a window
 // diagnostic. Text never establishes delivery or authorizes a follow-up.
@@ -90,6 +100,8 @@ function windowCause(result: string | undefined): UnverifiedVoiceCause {
 			return 'voiceWindowVisualChanged'
 		case 'Click sent. I couldn’t verify the result.':
 			return 'voiceWindowVisualUnknown'
+		case clickSent:
+			return 'voiceWindowClickSent'
 		case 'I couldn’t verify the effect of the click.':
 			return 'voiceWindowClickUnverified'
 		case 'The action stopped.':
@@ -120,6 +132,8 @@ interface TaskHost {
 	paint(state: ControlBarState): void
 	settled?(answer?: string, silent?: 'verified-action'): void
 	approval(id: string): ControlBarState['approval']
+	/** Under Full access one located click is a single exact press. */
+	fullAccess?(): boolean
 	provider(id: string, request: string, selected: 'allow' | 'keep'): Promise<void>
 	answer(id: string, request: string, choice: 'allow' | 'once' | 'deny'): void
 }
@@ -156,6 +170,8 @@ export class ControlSession {
 		appName?: string
 	}
 	private selection?: 'pending' | 'pointing' | 'uncertain'
+	/** One exact press, and whether the helper reported that it went out. */
+	private press?: 'asked' | 'sent'
 	private fieldDraft = false
 	private live = false
 	private readonly endedTurns = new Set<string>()
@@ -262,6 +278,10 @@ export class ControlSession {
 		this.hostIdle = false
 		this.live = source === 'live'
 		this.selection = point ? 'pending' : undefined
+		this.press =
+			point && !point.draft && !point.following && this.host.fullAccess?.() === true
+				? 'asked'
+				: undefined
 		this.fieldDraft = !!point?.draft && !point.clickId && !point.following
 		this.paint({ running: true })
 		try {
@@ -386,6 +406,8 @@ export class ControlSession {
 			// AXPress may take effect before the native receipt arrives. The
 			// preview marks this risk, but never proves that the click landed.
 			if (this.awaitingTurn && this.selection === 'pending') this.selection = 'pointing'
+			// Reported only after both mouse events were posted.
+			if (this.awaitingTurn && this.press && event.point.kind === 'control') this.press = 'sent'
 		} else if (event.kind === 'activity') {
 			if (!this.current.running || this.current.approval || this.current.error) return
 			const step = activitySteps[event.phase]
@@ -422,6 +444,15 @@ export class ControlSession {
 			const { turnId, stopReason, result, error, panelReport } = event.update
 			if (!this.awaitingTurn) return
 			this.awaitingTurn = false
+			// The press went out before the turn was cut short. Asking to check it again
+			// would invite a second press of a control that already reacted.
+			if (stopReason !== 'end_turn' && this.press === 'sent') {
+				this.host.settled?.(clickSent)
+				this.paint({ running: false, result: clickSent })
+				this.noteUnverified('voiceWindowClickSent')
+				this.finish('delivered')
+				return
+			}
 			// The engine can interrupt a live selection before its first pointer
 			// event reaches the bar. Its generic retry advice is unsafe for a toggle.
 			if (
@@ -550,8 +581,7 @@ export class ControlSession {
 				else if (noEffectMetadata) {
 					const cause = windowCause(result)
 					this.noteUnverified(cause)
-					if (cause === 'voiceWindowVisualChanged' || cause === 'voiceWindowVisualUnknown')
-						outcome = 'delivered'
+					if (deliveredCauses.has(cause)) outcome = 'delivered'
 					else if (refusedCauses.has(cause)) outcome = 'refused'
 				} else this.noteUnverified('voiceWindowUnverified')
 			}
