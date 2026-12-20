@@ -79,11 +79,11 @@ describe('live turn ownership', () => {
 		})
 	})
 	it.each([
-		['delivered', 'succeeded'],
-		['refused', 'failed'],
+		['delivered', 'succeeded', 1],
+		['refused', 'failed', 0],
 	] as const)(
-		'tells the peer that its click was %s without claiming an effect',
-		async (outcome, status) => {
+		'tells the peer that its click was %s and retires older pictures only if input went out',
+		async (outcome, status, retired) => {
 			const { live, host, finish } = fixture()
 			expect(live.submit('First', false, selection('a'))).toBe(true)
 			await finish(outcome)
@@ -92,8 +92,39 @@ describe('live turn ownership', () => {
 				commandId: 'a',
 				status,
 			})
-			expect(host.effectObserved).not.toHaveBeenCalled()
+			expect(host.effectObserved).toHaveBeenCalledTimes(retired)
 			expect(host.run).toHaveBeenCalledOnce()
+		},
+	)
+	it.each(['delivered', 'refused'] as const)(
+		'runs a queued request without a point only after a click that went out (%s)',
+		async (outcome) => {
+			const { live, host, finish } = fixture()
+			expect(live.submit('First', false, selection('a'))).toBe(true)
+			expect(live.submit('Open Notes.')).toBe(true)
+			await finish(outcome)
+			expect(host.run.mock.calls.slice(1)).toEqual(outcome === 'delivered' ? [['Open Notes.']] : [])
+			expect(host.expired).toHaveBeenCalledTimes(outcome === 'delivered' ? 0 : 1)
+		},
+	)
+	it.each(['delivered', 'refused'] as const)(
+		'tells the peer that a queued click from before a %s one was never sent',
+		async (outcome) => {
+			const { live, host, finish } = fixture()
+			let valid = true
+			host.effectObserved.mockImplementation(() => {
+				valid = false
+			})
+			expect(live.submit('First', false, selection('a'))).toBe(true)
+			expect(live.submit('Next', false, { ...selection('b'), current: () => valid })).toBe(true)
+			await finish(outcome)
+			expect(host.run).toHaveBeenCalledOnce()
+			expect(host.clickResult).toHaveBeenLastCalledWith({
+				sessionId: 'live',
+				commandId: 'b',
+				status: 'skipped',
+			})
+			expect(host.expired).toHaveBeenCalledOnce()
 		},
 	)
 	it.each([
@@ -244,8 +275,9 @@ describe('live turn ownership', () => {
 		expect(host.run).toHaveBeenCalledOnce()
 		expect(host.expired).toHaveBeenCalledOnce()
 		expect(live.submit('Fresh', false, selection('fresh'))).toBe(true)
+		// Input may have gone out, so pictures from before it are stale as well.
 		await finish('unverified')
-		expect(host.effectObserved).toHaveBeenCalledOnce()
+		expect(host.effectObserved).toHaveBeenCalledTimes(2)
 	})
 	it.each([
 		'Search for "Ada" in the Work Chat app.',

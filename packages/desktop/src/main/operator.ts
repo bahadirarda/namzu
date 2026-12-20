@@ -10978,6 +10978,7 @@ export class Operator {
 								x: point.x,
 								y: point.y,
 								expiresAt: point.expiresAt,
+								...(point.named ? { named: true } : {}),
 								...(point.draft
 									? {
 											draft: {

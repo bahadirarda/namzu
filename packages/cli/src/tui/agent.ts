@@ -1346,6 +1346,8 @@ export interface SendOptions {
 		readonly expiresAt: number
 		/** The session's own Full access grant, for one click only. */
 		readonly fullAccess?: true
+		/** Approved after the picture expired: the name at the point has to fit. */
+		readonly named?: true
 		readonly following?: readonly { readonly x: number; readonly y: number }[]
 	}
 	/** Host-owned durable peer input; the SDK records and acknowledges it at safe boundaries. */

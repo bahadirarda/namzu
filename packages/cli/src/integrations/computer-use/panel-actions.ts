@@ -34,6 +34,7 @@ export interface PanelEvidence {
 		readonly expiresAt: number
 		/** Copied from the session host's grant for one Full Access click. */
 		readonly pointMode?: true
+		readonly named?: true
 		readonly onPosted?: (observation: VisualObservation) => void
 		/** Definite non-delivery only. An unlisted cause gets the generic message. */
 		readonly onRefused?: (cause?: string) => void
@@ -416,6 +417,8 @@ type LivePoint = Center & {
 	readonly expiresAt: number
 	/** Set by the session host for one click, never read from a request. */
 	readonly fullAccess?: true
+	/** The person approved the click after the picture expired, so the name has to fit. */
+	readonly named?: true
 	readonly following?: readonly Center[]
 	readonly draft?: FieldDraft
 	readonly claimDraftWrite?: () => boolean
@@ -475,11 +478,18 @@ function atPoint(box: Box | undefined, point: LivePoint): boolean {
 	)
 }
 
-function imageAxis(offset: number, size: number, image: number): number | undefined {
+/** An exact point travels beside its image pixel, so the pixel only has to contain it. */
+function imageAxis(
+	offset: number,
+	size: number,
+	image: number,
+	exact: boolean,
+): number | undefined {
 	if (!Number.isSafeInteger(image) || image < 1) return
 	const pixel = Math.min(image - 1, Math.floor(((offset + 0.5) * image) / size))
 	const mapped = Math.min(size - 1, Math.floor(((pixel + 0.5) * size) / image))
-	if (pixel >= 0 && Math.abs(offset - mapped) <= 1) return pixel
+	const slack = exact ? Math.ceil(size / image / 2) : 0
+	if (pixel >= 0 && Math.abs(offset - mapped) <= 1 + slack) return pixel
 }
 
 const panelApp = (app: string) => /^(?:namzu|electron)(?:\b|$)/iu.test(app.trim())
@@ -1209,10 +1219,25 @@ function exactPoint(point: LivePoint | undefined): point is LivePoint {
 	return point?.fullAccess === true && point.following === undefined && point.draft === undefined
 }
 
-/** “Teams” can name “Microsoft Teams”. The point, not the name, selects the window. */
-function sameApp(app: string, scope: string, exact: boolean): boolean {
-	const name = normal(app)
-	return name === scope || (exact && ` ${name} `.includes(` ${scope} `))
+/** “Teams” can name “Microsoft Teams”, “Zoom” can name “zoom.us”. */
+function namesApp(app: string, scope: string): boolean {
+	const words = (text: string) =>
+		` ${(normal(text).match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(' ')} `
+	const name = words(app)
+	const asked = words(scope)
+	return name.trim() !== '' && asked.trim() !== '' && (name.includes(asked) || asked.includes(name))
+}
+
+/** The point, not the name, selects the window. macOS can list an app under a translated
+ * name, so only a name that belongs to another listed window is evidence of a mistake. */
+function scopedElsewhere(
+	target: WindowEvidence,
+	scope: string,
+	windows: readonly WindowEvidence[],
+	exact: boolean,
+): boolean {
+	if (!exact) return normal(target.app) !== scope
+	return !namesApp(target.app, scope) && windows.some((w) => namesApp(w.app, scope))
 }
 
 /** Keep the candidate in the verified owner and the image returned by the screenshot
@@ -1231,7 +1256,7 @@ function* visualPress(
 	if (
 		!target?.pid ||
 		!target.focused ||
-		(scope && !sameApp(target.app, scope, exact)) ||
+		(scope && scopedElsewhere(target, scope, windows, exact)) ||
 		!isWindowInFront(windows, target) ||
 		!validPointBox(target.bounds)
 	)
@@ -1245,8 +1270,8 @@ function* visualPress(
 	)
 		return 'owner'
 	const bounds = target.bounds
-	const x = imageAxis(point.x - bounds.x, bounds.width, frame.width)
-	const y = imageAxis(point.y - bounds.y, bounds.height, frame.height)
+	const x = imageAxis(point.x - bounds.x, bounds.width, frame.width, exact)
+	const y = imageAxis(point.y - bounds.y, bounds.height, frame.height, exact)
 	if (x === undefined || y === undefined) return 'frame'
 	const { windows: current } = yield { type: 'list_windows' }
 	const owner = current && visibleWindows(current, exclude, true, point)?.[0]
@@ -1269,6 +1294,7 @@ function* visualPress(
 			label,
 			expiresAt: point.expiresAt,
 			...(exact ? { pointMode: true as const } : {}),
+			...(exact && point.named ? { named: true as const } : {}),
 		},
 	}
 	return undefined
@@ -1326,7 +1352,14 @@ function* actions(
 		// The tree can be incomplete, late or use another name than the picture, and a
 		// web view can accept an invoke without acting on it. The host still checks
 		// the window, the control and the input at the point before the one click.
-		if (options.visualPointPress && literalLabel && exactPoint(point)) {
+		// A window that is visible but not focused takes the named press below instead.
+		const under = point && visibleWindows(candidates, exclude, true, point)?.[0]
+		if (
+			options.visualPointPress &&
+			literalLabel &&
+			exactPoint(point) &&
+			!(under && !under.focused && !isWindowInFront(candidates, under))
+		) {
 			const refused = yield* visualPress(point, literalLabel, candidates, exclude, scope)
 			return refused ? (visualRefusals.get(refused) ?? visualRefused) : visualClickUnverified
 		}

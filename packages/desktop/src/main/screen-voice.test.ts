@@ -1063,6 +1063,53 @@ describe('ongoing live work', () => {
 			return { host, voice, send, command }
 		}
 
+		it.each([
+			[true, true],
+			[true, false],
+			[false, true],
+			[false, false],
+		])(
+			'queues a press behind a running task only without a flag (flagged: %s, placed: %s)',
+			(flagged, placed) => {
+				const { voice, host, send, command } = selectionSession()
+				host.working.mockReturnValue(true)
+				const value = {
+					kind: 'select',
+					text: 'Senden',
+					...(placed ? { at: select.at } : {}),
+					...(flagged ? { confirm: true } : {}),
+				}
+				send(1, picture, ...command('press', value))
+				expect(host.steer).toHaveBeenCalledTimes(flagged ? 0 : 1)
+				expect(host.dispatch).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
+		it.each(['fresh', 'late', 'changed', 'expired'])(
+			'keeps a flagged press reviewable after its picture expires (%s)',
+			(when) => {
+				const { voice, host, send, command } = selectionSession()
+				send(1, picture, ...command('press', { ...select, confirm: true }))
+				const id = voice.view?.approval?.id ?? ''
+				expect(id).toMatch(/^voice-proposal:/)
+				expect(host.locate).toHaveBeenCalledOnce()
+				// The picture lasts five seconds and the card twenty.
+				if (when !== 'fresh') vi.advanceTimersByTime(when === 'expired' ? 20_000 : 9_000)
+				if (when === 'changed') voice.effectObserved()
+				const task = voice.takeProposal(id, true)
+				if (when === 'fresh') {
+					expect(task).toMatchObject({ task: 'Click "Calendar".', point: { screenId: session } })
+					expect(task).not.toHaveProperty('point.named')
+				} else if (when === 'late') {
+					expect(task).toMatchObject({ task: 'Click "Calendar".', point: { named: true } })
+					expect(host.locate).toHaveBeenCalledTimes(2)
+				} else expect(task).toBeUndefined()
+				if (when === 'expired') expect(voice.view?.error).toMatch(/expired/)
+				expect(host.dispatch).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
+
 		const draft = { kind: 'draft', app: 'Notes', text: 'Hello', at: select.at }
 		function draftSession() {
 			const f = selectionSession()

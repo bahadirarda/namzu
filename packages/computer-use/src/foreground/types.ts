@@ -383,6 +383,11 @@ export interface QuietTarget {
 	readonly hwnd: string
 	/** Display name, as `list_windows` shows it. */
 	readonly app: string
+	/**
+	 * The person asked for this very click a moment ago, so they need not stop moving the
+	 * mouse first. The caller refuses it itself after any other input of theirs.
+	 */
+	readonly requested?: true
 }
 
 /** Namzu stopped acting for the moment because the person is working. */

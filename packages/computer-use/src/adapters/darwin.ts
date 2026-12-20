@@ -355,8 +355,12 @@ export class DarwinAdapter implements Adapter {
 					keyEvent: keyEventOf,
 					...(options.foreground
 						? {
-								quiet: (windowId: string, app: string) =>
-									holdForPerson(options.foreground, { hwnd: windowId, app }),
+								quiet: (windowId: string, app: string, requested?: true) =>
+									holdForPerson(options.foreground, {
+										hwnd: windowId,
+										app,
+										...(requested ? { requested } : {}),
+									}),
 							}
 						: {}),
 				})

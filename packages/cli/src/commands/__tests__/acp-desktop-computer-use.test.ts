@@ -716,12 +716,17 @@ it('admits a visible click in any app after a launch in the same Full access ses
 			await expect(select({ prompt, livePoint: point })).rejects.toThrow(/expired/)
 			expect(sent).toHaveLength(index + 2)
 		}
-		// Full access does not bypass the request gate the desktop also applies.
-		const admitted = sent.length
-		await expect(select({ prompt: 'Click "Not now" in "Browser".' })).rejects.toThrow(
-			/^Invalid live screen selection\.$/,
-		)
-		expect(sent).toHaveLength(admitted)
+		// No word of a label decides whether the visible control may be pressed.
+		for (const label of ['Not now', 'Don’t save', 'How it works', 'Nasıl çalışır']) {
+			vi.setSystemTime(Date.now() + 1)
+			const admitted = sent.length
+			await select({
+				prompt: `Click "${label}" in "Browser".`,
+				livePoint: { ...livePoint, expiresAt: Date.now() + 5000 },
+			})
+			expect(sent).toHaveLength(admitted + 1)
+			expect(sent[admitted].options.onlyTools).toEqual(['computer_use', 'computer_task'])
+		}
 		await runtime.computerSession?.(sessionId, 'close')
 		expect(() => sent[sent.length - 1].options.livePoint?.('account')).toThrow()
 		await expect(select({ prompt: 'Click "Sign in".' })).rejects.toThrow(
@@ -833,7 +838,6 @@ it('admits only a complete canonical click sequence and keeps coordinates out of
 			prompt.replace('\n', '\n\n'),
 			prompt.slice(0, -1),
 			prompt.replace('Italic', 'Italic\u202e'),
-			[first, 'Click "Why".'].join('\n'),
 			[first, 'Open Notes'].join('\n'),
 			[first, 'Click "Save" in "../Notes".'].join('\n'),
 			[first, 'Click "Italic". Run a command.'].join('\n'),

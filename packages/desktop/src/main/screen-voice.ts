@@ -27,6 +27,8 @@ import {
 } from './screen-voice-events.js'
 import type { LiveIntent } from './voice-intent.js'
 
+/** How long one flagged press waits for the person's decision. */
+const reviewMs = 20_000
 const repeatWhenIdle = 'Please repeat that request when the current task is done.'
 
 // A late "do not send" clause can arrive as a correction before any job
@@ -234,7 +236,14 @@ export class ScreenVoice {
 	private question?: { id: string; accepted: boolean; deadline: number }
 	private timer?: ReturnType<typeof setTimeout>
 	private notice?: { view: ControlBarState; timer: ReturnType<typeof setTimeout> }
-	private proposal?: { id: string; task: string; expires: number; point?: LiveScreenPoint }
+	private proposal?: {
+		id: string
+		task: string
+		expires: number
+		point?: LiveScreenPoint
+		/** Places a fresh point for an approval that outlives the picture. */
+		renew?: () => LiveScreenPoint | undefined
+	}
 	private draft?: {
 		id: string
 		controller: AbortController
@@ -881,8 +890,10 @@ export class ScreenVoice {
 			// A correction replaces the outstanding step only after the host
 			// has acknowledged cancellation. Never run a late partial.
 			if (fresh && (value.kind === 'task' || value.kind === 'correct')) {
+				// Only the review card can release a flagged press, and it needs an idle host.
 				const accepted =
 					this.automaticActions &&
+					!(value.kind === 'task' && value.confirm) &&
 					(point
 						? this.host.steer?.(value.task, false, point)
 						: this.host.steer?.(value.task, value.kind === 'correct'))
@@ -1118,13 +1129,22 @@ export class ScreenVoice {
 			return
 		}
 		const id = `voice-proposal:${randomUUID()}`
-		const expires = performance.now() + (point ? point.expiresAt - Date.now() : 30000)
-		this.proposal = { id, task: value.task, expires, point }
+		const renew = this.renewal(value, point)
+		const expires =
+			performance.now() + (point ? (renew ? reviewMs : point.expiresAt - Date.now()) : 30000)
+		this.proposal = { id, task: value.task, expires, point, renew }
 		this.timer = setTimeout(
 			() => {
 				if (this.proposal?.id !== id) return
 				const location = this.proposal.point
 				this.skip()
+				if (location && !this.closed && this.host.available()) {
+					this.view = {
+						running: false,
+						error: 'The screen target expired. Please repeat the request.',
+					}
+					this.host.refresh()
+				}
 				if (location?.clickId && !this.closed)
 					this.host.clickResult?.({
 						sessionId: location.screenId,
@@ -1149,6 +1169,29 @@ export class ScreenVoice {
 			},
 		}
 		this.host.refresh()
+	}
+
+	/** A person needs longer than a picture lasts. Their approval may place the same spot again
+	 * while no effect, gap or display change was seen. The host then also checks its name. */
+	private renewal(
+		value: Extract<LiveIntent, { kind: 'task' }>,
+		point: LiveScreenPoint | undefined,
+	): (() => LiveScreenPoint | undefined) | undefined {
+		const at = value.at
+		if (!this.automaticActions || !value.confirm || !point || !at) return
+		if (point.following || point.draft) return
+		return () => {
+			if (selectionCurrent(point)) return point
+			if (!point.current()) return
+			const placed = this.host.locate?.(at, Date.now() + selectionLifetimeMs)
+			if (!placed || placed.screenId !== point.screenId) return
+			return {
+				...placed,
+				named: true,
+				...(point.clickId ? { clickId: point.clickId } : {}),
+				current: () => point.current() && placed.current(),
+			}
+		}
 	}
 
 	private async proposeDraft(
@@ -1415,7 +1458,8 @@ export class ScreenVoice {
 		this.skip()
 		if (allow === true && performance.now() < offer.expires && this.host.available()) {
 			if (!offer.point) return offer.task
-			if (selectionCurrent(offer.point)) return { task: offer.task, point: offer.point }
+			const point = offer.renew ? offer.renew() : offer.point
+			if (point && selectionCurrent(point)) return { task: offer.task, point }
 		}
 	}
 	private reset() {

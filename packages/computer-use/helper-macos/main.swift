@@ -1484,9 +1484,10 @@ private func pointModeFlag(_ raw: Any?) -> Bool? {
 
 /// Web content can live in another process or report no window. The host already proved that this
 /// window is in front at the point, so only a conflicting window ID is evidence of another owner.
-private func ownsPoint(direct: Int?, window: Int?, expected: Int, samePid: Bool) -> Bool {
-    let ids = [direct, window].compactMap { $0 }
-    return ids.allSatisfy { $0 == expected } && (samePid || !ids.isEmpty)
+/// A sheet's controls name the window it is attached to as theirs, so the nearest surface decides.
+private func ownsPoint(direct: Int?, top: Int?, window: Int?, expected: Int, samePid: Bool) -> Bool {
+    guard let id = direct ?? top ?? window else { return samePid }
+    return id == expected
 }
 
 /// Ignores case, outer padding and repeated spacing. Swift compares canonical equivalents as equal.
@@ -1495,6 +1496,8 @@ private func sameLabel(_ a: String, _ b: String) -> Bool {
     return !key(a).isEmpty && key(a) == key(b)
 }
 
+/// Pressing a text input only moves the caret there.
+private let pointInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox"]
 private let pointControlRoles: Set<String> = ["AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton",
                                               "AXMenuButton", "AXMenuItem", "AXComboBox", "AXDisclosureTriangle",
                                               "AXSwitch", "AXToggle", "AXTab", "AXCell", "AXRow"]
@@ -1524,6 +1527,8 @@ private struct PointNode: Equatable {
     var role: String
     var subrole = ""
     var name = ""
+    /// What a pop-up button shows, beside its own caption.
+    var shown = ""
     var identifier = ""
     var enabled: Bool? = nil
     var hidden: Bool? = nil
@@ -1550,18 +1555,32 @@ private struct PointNode: Equatable {
 
     var isControl: Bool { actions?.contains(kAXPressAction) == true || pointControlRoles.contains(role) }
 
+    var isInput: Bool { pointInputRoles.contains(role) }
+
+    /// Nothing above it belongs to the same surface.
+    var isTop: Bool { role == "AXWindow" || role == "AXSheet" || role == "AXDrawer" }
+
+    var isNamed: Bool { !labelWords(name).isEmpty || !labelWords(shown).isEmpty }
+
+    func fits(_ label: String) -> Bool { labelFits(name, label) || labelFits(shown, label) }
 }
 
 /// The chain runs from the hit towards its window. The point chooses the control, as it would for
-/// a person. A name can only stop a press in a dialog, where it has to fit. No list of words can judge
-/// a control in every language, so that judgment belongs to whoever sees the screen.
+/// a person. A name can only stop a press in a dialog, or when `strict` says that the picture behind the
+/// request is old. There it has to fit. No list of words can judge a control in every language, so that
+/// judgment belongs to whoever sees the screen.
 /// Returns the index of the control, or nil for a surface without one.
-private func choosePointTarget(_ chain: [PointNode], name: String) throws -> Int? {
+private func choosePointTarget(_ chain: [PointNode], name: String, strict: Bool = false) throws -> Int? {
     guard chain.allSatisfy(\.owned) else { throw visualFailure("visual_owner") }
     guard chain.allSatisfy(\.safe) else { throw visualFailure("visual_surface") }
     let index = chain.firstIndex(where: \.isControl)
-    // Text inside a control can name it when the control itself does not.
-    if let index, chain.contains(where: \.careful), !chain[...index].contains(where: { labelFits($0.name, name) }) {
+    guard strict || chain.contains(where: \.careful) else { return index }
+    if let index {
+        if chain[index].isInput && !strict { return index }
+        // Text inside a control can name it when the control itself does not.
+        guard chain[...index].contains(where: { $0.fits(name) }) else { throw visualFailure("visual_label") }
+    } else if let leaf = chain.first, strict || (leaf.role == "AXStaticText" && leaf.isNamed), !leaf.fits(name) {
+        // Text alone can be a button that the page never described as one.
         throw visualFailure("visual_label")
     }
     return index
@@ -1572,6 +1591,8 @@ private struct PointTarget {
     let element: AXUIElement?
     let node: PointNode?
     let control: Bool
+    /// The requested label names this target, so a changed picture still shows the same one.
+    var named = false
 
     func matches(_ other: PointTarget) -> Bool {
         guard control == other.control, node == other.node else { return false }
@@ -1580,25 +1601,38 @@ private struct PointTarget {
     }
 }
 
-private func readPointNode(_ element: AXUIElement, in entry: WindowEntry) -> (node: PointNode, parent: AXUIElement?) {
+/// An app that does not answer in time may be hiding a password field or a dialog here.
+private func answered(_ element: AXUIElement, _ name: String) -> Bool {
+    var raw: CFTypeRef?
+    switch AXUIElementCopyAttributeValue(element, name as CFString, &raw) {
+    case .success, .noValue, .attributeUnsupported, .notImplemented: return true
+    default: return false
+    }
+}
+
+private func readPointNode(_ element: AXUIElement, in entry: WindowEntry) throws -> (node: PointNode, parent: AXUIElement?) {
     var ax = AXRead()
     let v = ax.attributes(element, ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXIdentifier", "AXEnabled",
                                     "AXHidden", "AXProtectedContent", "AXModal", "AXHasPopup", "AXPosition", "AXSize",
-                                    "AXWindow", "AXParent"], fallback: true)
+                                    "AXWindow", "AXParent", "AXTopLevelUIElement"], fallback: true)
     let role = cfString(v[0]) ?? ""
+    guard !role.isEmpty || answered(element, "AXRole"), v[13] != nil || answered(element, "AXParent") else {
+        throw visualFailure("visual_surface")
+    }
     var raw: CFArray?
     let status = AXUIElementCopyActionNames(element, &raw)
     var bounds: CGRect?
     if let origin = axPoint(v[10]), let size = axSize(v[11]) { bounds = CGRect(origin: origin, size: size) }
     var pid: pid_t = 0
     let owned = AXUIElementGetPid(element, &pid) == .success &&
-        ownsPoint(direct: nativeWindowId(element), window: nativeWindowId(v[12]), expected: entry.id,
-                  samePid: pid == entry.pid)
+        ownsPoint(direct: nativeWindowId(element), top: nativeWindowId(v[14]), window: nativeWindowId(v[12]),
+                  expected: entry.id, samePid: pid == entry.pid)
     let node = PointNode(
         role: role, subrole: cfString(v[1]) ?? "",
         // Read a value only from static text, never from an editable field.
         name: nodeName(role: role, title: cfString(v[2]) ?? "", desc: cfString(v[3]) ?? "", placeholder: "",
                        value: role == "AXStaticText" ? cfString(attr(element, "AXValue")) : nil),
+        shown: ["AXPopUpButton", "AXMenuButton"].contains(role) ? cfString(attr(element, "AXValue")) ?? "" : "",
         identifier: cfString(v[4]) ?? "", enabled: cfBool(v[5]), hidden: cfBool(v[6]), protected: cfBool(v[7]),
         modal: cfBool(v[8]), popup: cfBool(v[9]),
         actions: status == .success ? raw as? [String] : (status == .noValue ? [] : nil),
@@ -1607,18 +1641,53 @@ private func readPointNode(_ element: AXUIElement, in entry: WindowEntry) -> (no
     return (node, (parent as! AXUIElement))
 }
 
+/// Another app's floating window, menu or notification can cover the point without an entry in
+/// `listWindowEntries`. The app below would still answer for its own control. The system-wide test
+/// passes through click-through overlays, and web content has a process but no window of its own.
+private func coveredByAnotherApp(_ point: CGPoint, _ entry: WindowEntry) -> Bool {
+    guard let owner = pointerOwner(point), owner != entry.pid,
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]] else { return false }
+    for window in windows {
+        if window[kCGWindowNumber as String] as? Int == entry.id { return false }
+        guard window[kCGWindowOwnerPID as String] as? Int == Int(owner),
+              (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+              let b = window[kCGWindowBounds as String] as? [String: Any] else { continue }
+        if CGRect(x: num(b["X"]), y: num(b["Y"]), width: num(b["Width"]), height: num(b["Height"])).contains(point) {
+            return true
+        }
+    }
+    return false
+}
+
 /// Ask the app itself, so that an overlay above its window is not the answer.
-private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String) throws -> PointTarget {
+private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String, strict: Bool,
+                         deadline: TimeInterval) throws -> PointTarget {
+    // Set on the system-wide element, the limit covers every element that this process reads.
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
     let app = AXUIElementCreateApplication(entry.pid)
     AXUIElementSetMessagingTimeout(app, 0.2)
     var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
-          var element = hit else { return PointTarget(element: nil, node: nil, control: false) }
+    var status = AXError.cannotComplete
+    // A web view can be busy building its tree. Nothing was sent yet, so asking again is safe.
+    while status == .cannotComplete {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_surface") }
+        status = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+    }
+    guard status == .success, var element = hit else {
+        guard [.success, .noValue, .notImplemented, .attributeUnsupported].contains(status) else {
+            throw visualFailure("visual_surface")
+        }
+        // Without any name an old picture cannot be checked against the screen.
+        if strict { throw visualFailure("visual_label") }
+        return PointTarget(element: nil, node: nil, control: false)
+    }
     var chain: [(element: AXUIElement, node: PointNode)] = []
     for _ in 0..<128 {
-        let (node, parent) = readPointNode(element, in: entry)
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+        let (node, parent) = try readPointNode(element, in: entry)
         chain.append((element, node))
-        guard node.owned, node.role != "AXWindow", let parent, !CFEqual(parent, element) else { break }
+        guard node.owned, !node.isTop, let parent, !CFEqual(parent, element) else { break }
         element = parent
     }
     if let index = chain.firstIndex(where: { $0.node.isControl }),
@@ -1626,9 +1695,10 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String)
            ? attr($0 as! AXUIElement, "AXDefaultButton") : nil }) {
         chain[index].node.isDefault = CFEqual(button, chain[index].element)
     }
-    let index = try choosePointTarget(chain.map { $0.node }, name: name)
+    let index = try choosePointTarget(chain.map { $0.node }, name: name, strict: strict)
     let chosen = chain[index ?? 0]
-    return PointTarget(element: chosen.element, node: chosen.node, control: index != nil)
+    return PointTarget(element: chosen.element, node: chosen.node, control: index != nil,
+                       named: chain[...(index ?? 0)].contains { $0.node.fits(name) })
 }
 
 /// Image pixels around the exact point, clipped to the window.
@@ -1659,32 +1729,40 @@ private func samePicture(_ a: Data, _ b: Data) -> Bool {
 /// Deliver one click as the window's own mouse events, whatever the control is. A web view can
 /// answer AXPress with success and do nothing, so AX only finds reasons not to click.
 /// `check` throws if the window, input or deadline no longer holds.
-private func pressExactPoint(_ frame: VisualFrame, point: CGPoint, name: String, scale: Double,
+private func pressExactPoint(_ frame: VisualFrame, point: CGPoint, name: String, strict: Bool, scale: Double,
                              deadline: TimeInterval, check: () throws -> Void) throws -> Json {
     let entry = frame.entry, id = entry.id
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
     guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
     if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
-    var target = try pointTarget(at: point, in: entry, name: name)
+    func read() throws -> PointTarget {
+        try pointTarget(at: point, in: entry, name: name, strict: strict, deadline: deadline)
+    }
+    var target = try read()
     // AX can expose a control late. Reading it again is safe: nothing was sent yet.
     for _ in 0..<3 {
         let events: [CGEvent]
         do { events = try windowEvents(point, in: entry) } catch { throw visualFailure("visual_event") }
-        if !target.control {
-            // Without a control, only the picture shows that something is still drawn here.
+        // A list can move between the picture and the press. A fitting name or the same picture shows
+        // that it did not. Without a control, only the picture shows that something is drawn here.
+        let described = target.control || target.node?.isInput == true
+        if !(described && target.named) {
             guard let box = pointPatch(frame.image, bounds: entry.bounds, point: point),
-                  let old = patchBytes(frame.image, box), patchHasDetail(old),
+                  let old = patchBytes(frame.image, box), described || patchHasDetail(old),
                   let current = captureWithScreenCaptureKit(windowId: id, scale: scale, rect: entry.bounds,
                                                             verifiedPid: entry.pid, deadline: deadline).0,
                   current.width == frame.image.width, current.height == frame.image.height,
                   let now = patchBytes(current, box), samePicture(old, now)
             else { try check(); throw visualFailure("visual_patch") }
         }
-        let latest = try pointTarget(at: point, in: entry, name: name)
+        let latest = try read()
         try check()
         guard latest.matches(target) else { target = latest; continue }
         snapshots.invalidate(id)
-        for event in events { event.postToPid(entry.pid) }
+        events[0].postToPid(entry.pid)
+        usleep(28_000)
+        // Never leave the button down, whatever changed in the meantime.
+        events[1].postToPid(entry.pid)
         return ["done": true, "hwnd": id, "observation": observeVisualPress(frame, point: point, scale: scale)]
     }
     throw visualFailure("visual_surface")
@@ -1702,7 +1780,8 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
           let expires = number(req["expiresAt"]), expires.rounded() == expires,
           let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
           let raw = number(req["revision"]), let revision = UInt64(exactly: raw),
-          let b = req["bounds"] as? Json, let exact = pointModeFlag(req["pointMode"]) else {
+          let b = req["bounds"] as? Json, let exact = pointModeFlag(req["pointMode"]),
+          let strict = pointModeFlag(req["named"]), exact || !strict else {
         throw HelperError(code: "bad_request", message: "A recent window frame and visible label are required.")
     }
     func refusal(_ code: String) -> HelperError { exact ? visualFailure(code) : visualRefusal }
@@ -1724,7 +1803,7 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
               let first = listWindowEntries().first(where: { $0.bounds.contains(point) }),
               first.id == id, first.pid == entry.pid, first.owner == entry.owner,
               first.bounds == bounds, first.title == entry.title,
-              mainScale() == scale else { throw refusal("visual_owner") }
+              mainScale() == scale, !exact || !coveredByAnotherApp(point, entry) else { throw refusal("visual_owner") }
         guard exact ? personActionRevision() == frame.actions : physicalInputRevision() == revision,
               escapes == escapeWatcher.count, inputClearForPress(),
               !exact || onMain({ !IsSecureEventInputEnabled() }) else { throw refusal("visual_input") }
@@ -1733,7 +1812,8 @@ private func pressVisualPointReply(_ req: Json) throws -> Json {
     func valid() -> Bool { (try? check()) != nil }
     try check()
     if exact {
-        return try pressExactPoint(frame, point: point, name: name, scale: scale, deadline: deadline, check: check)
+        return try pressExactPoint(frame, point: point, name: name, strict: strict, scale: scale, deadline: deadline,
+                                   check: check)
     }
     let hit = try visualSurface(at: point, in: entry)
     let events = try windowEvents(point, in: entry)
@@ -4744,12 +4824,14 @@ func testExactPointMode() {
     precondition(pointModeFlag(nil) == false && pointModeFlag(json["no"]) == false && pointModeFlag(json["yes"]) == true)
     precondition(pointModeFlag(json["one"]) == nil && pointModeFlag(json["text"]) == nil)
 
-    func owns(_ direct: Int?, _ window: Int?, _ samePid: Bool = true) -> Bool {
-        ownsPoint(direct: direct, window: window, expected: 7, samePid: samePid)
+    func owns(_ direct: Int?, _ window: Int?, _ samePid: Bool = true, top: Int? = nil) -> Bool {
+        ownsPoint(direct: direct, top: top, window: window, expected: 7, samePid: samePid)
     }
     precondition(owns(7, 7) && owns(nil, 7) && owns(7, nil) && owns(nil, nil))
     precondition(owns(nil, 7, false) && !owns(nil, nil, false))
-    precondition(!owns(8, 7) && !owns(7, 8) && !owns(nil, 8, false))
+    precondition(!owns(8, 7) && !owns(nil, 8) && !owns(nil, 8, false))
+    // The button of a sheet: window 7 is the sheet, window 8 is the one it is attached to.
+    precondition(owns(7, 8) && owns(nil, 8, top: 7) && !owns(nil, 7, top: 8))
 
     precondition(sameLabel("  Open\u{a0} File ", "open file") && sameLabel("Cafe\u{301}", "CAF\u{e9}"))
     precondition(!sameLabel("Open File", "Open") && !sameLabel("OpenFile", "Open File") && !sameLabel(" ", " "))
@@ -4762,9 +4844,9 @@ func testExactPointMode() {
     let canvas = PointNode(role: "AXGroup"), text = PointNode(role: "AXStaticText", name: "Open")
     let button = PointNode(role: "AXButton", name: "Open", enabled: true, actions: ["AXPress"],
                            bounds: CGRect(x: 0, y: 0, width: 10, height: 10))
-    func outcome(_ chain: [PointNode]) -> String {
+    func outcome(_ chain: [PointNode], strict: Bool = false) -> String {
         do {
-            return try choosePointTarget(chain, name: "Open").map { "control \($0)" } ?? "surface"
+            return try choosePointTarget(chain, name: "Open", strict: strict).map { "control \($0)" } ?? "surface"
         } catch { return (error as? HelperError)?.code ?? "unexpected" }
     }
     func with(_ node: PointNode, _ change: (inout PointNode) -> Void) -> PointNode {
@@ -4794,7 +4876,25 @@ func testExactPointMode() {
         precondition(outcome([with(button) { $0.name = "Other" }, with(canvas, change), window]) == "visual_label")
         precondition(outcome([with(button) { $0.name = "" }, with(canvas, change), window]) == "visual_label")
         precondition(outcome([canvas, with(canvas, change), window]) == "surface")
+        // Text that the page never described as a button.
+        precondition(outcome([text, with(canvas, change), window]) == "surface")
+        precondition(outcome([with(text) { $0.name = "Other" }, with(canvas, change), window]) == "visual_label")
+        // A field takes the caret, whatever it is called. A pop-up shows its choice, not its caption.
+        for role in ["AXTextField", "AXTextArea"] {
+            precondition(outcome([with(canvas) { $0.role = role }, with(canvas, change), window]) == "surface")
+            precondition(outcome([with(button) { $0.role = role; $0.name = "Other" }, with(canvas, change), window]) == "control 0")
+        }
+        precondition(outcome([with(button) { $0.role = "AXPopUpButton"; $0.name = "Other"; $0.shown = "Open" },
+                              with(canvas, change), window]) == "control 0")
     }
+    // An approval that came after the picture expired: something at the point has to carry the name.
+    precondition(outcome([button, window], strict: true) == "control 0")
+    precondition(outcome([text, with(button) { $0.name = "" }, window], strict: true) == "control 1")
+    precondition(outcome([text, canvas, window], strict: true) == "surface")
+    for chain in [[with(button) { $0.name = "Other" }, window], [with(button) { $0.name = "" }, window], [canvas, window]] {
+        precondition(outcome(chain, strict: true) == "visual_label")
+    }
+    precondition(PointNode(role: "AXSheet").isTop && window.isTop && !canvas.isTop)
     precondition(outcome([with(button) { $0.isDefault = true }, window]) == "control 0")
     precondition(outcome([with(button) { $0.isDefault = true; $0.name = "Other" }, window]) == "visual_label")
     precondition(outcome([with(button) { $0.subrole = "AXCloseButton"; $0.name = "" }, window]) == "visual_label")

@@ -284,7 +284,9 @@ export class LiveScreenSession {
 			// Receipt diagnostics cannot suppress verification or the next step.
 		}
 		const observed = (outcome === 'reported' || outcome === 'activated') && this.host.sameTarget()
-		if (observed) this.host.effectObserved?.()
+		// Input that went out, or may have, makes every older picture of the screen stale.
+		const sent = outcome === 'delivered' || (located && outcome === 'unverified')
+		if (observed || (sent && this.host.sameTarget())) this.host.effectObserved?.()
 		// The peer's receipt says whether its command ran. The next picture shows the
 		// effect. A cancelled or uncertain press gets no receipt, so that it never
 		// invites an automatic retry.
@@ -340,7 +342,11 @@ export class LiveScreenSession {
 			// Activation can change every pixel. A separately spoken request
 			// can resolve its target afresh, but never reuse an earlier point.
 			const completed =
-				outcome === 'reported' || (outcome === 'activated' && !path && !located && !next.point)
+				outcome === 'reported' ||
+				outcome === 'delivered' ||
+				(outcome === 'activated' && !path && !located && !next.point)
+			// The queued press depended on one that did not happen. It was never sent.
+			if (outcome === 'refused' && !next.replace) this.skipQueuedClick(next.point)
 			if (next.replace ? outcome !== 'cancelled' : !completed) return this.host.expired()
 			if (performance.now() >= next.deadline || (next.point && !selectionCurrent(next.point))) {
 				this.skipQueuedClick(next.point)

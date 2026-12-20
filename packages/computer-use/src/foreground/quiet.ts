@@ -11,7 +11,7 @@ import type { ForegroundLadder } from './ladder.js'
  */
 export async function holdForPerson(
 	ladder: ForegroundLadder | undefined,
-	target: { readonly hwnd: string; readonly app: string },
+	target: { readonly hwnd: string; readonly app: string; readonly requested?: true },
 	signal: AbortSignal | undefined = currentCallSignal(),
 ): Promise<string | undefined> {
 	if (!ladder) return undefined

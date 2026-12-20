@@ -576,10 +576,11 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly label: string
 			readonly expiresAt: number
 			readonly pointMode?: true
+			readonly named?: true
 		},
 		signal?: AbortSignal,
 	): Promise<'changed' | 'unchanged' | 'unknown'> {
-		const { windowId, pointMode, ...target } = request
+		const { windowId, pointMode, named, ...target } = request
 		const reply = await this.request(
 			'press_visual_point',
 			{
@@ -587,6 +588,7 @@ export class MacA11yHost extends WindowsA11yHost {
 				version: 1,
 				...target,
 				...(pointMode === true ? { pointMode } : {}),
+				...(named === true ? { named } : {}),
 			},
 			5_000,
 			signal,

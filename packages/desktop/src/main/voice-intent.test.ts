@@ -293,6 +293,21 @@ describe('voice intent suggestions', () => {
 			...plain,
 			confirm: true,
 		})
+		// With a position, any visible name is data. None of its words or marks decides.
+		for (const text of [
+			'Not now',
+			'Don’t save',
+			'report.pdf',
+			'Ada, Grace',
+			'Proje / Ekip',
+			'@team',
+		])
+			expect(parseLiveIntent(JSON.stringify({ ...select, text }))).toMatchObject({
+				kind: 'task',
+				task: `Click "${text}".`,
+			})
+		for (const text of ['say "hi"', 'a\nb', '“x', '12:30', '…'])
+			expect(parseLiveIntent(JSON.stringify({ ...select, text }))).toBeUndefined()
 		for (const confirm of ['true', 1, null, {}])
 			expect(parseLiveIntent(JSON.stringify({ ...select, confirm }))).toBeUndefined()
 		const steps = [
