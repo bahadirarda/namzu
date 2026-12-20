@@ -41,7 +41,6 @@ const reported = {
 describe('releasing a live follow-up', () => {
 	it.each([
 		['I couldn’t find a single visible match. Which control do you mean?', 'voiceWindowNoMatch'],
-		['Tek bir görünür eşleşme bulamadım. Hangi öğeyi kastettiniz?', 'voiceWindowNoMatch'],
 		[
 			'I couldn’t find a clickable control at that spot. Nothing was clicked.',
 			'voiceWindowNoControl',
@@ -68,9 +67,7 @@ describe('releasing a live follow-up', () => {
 		['Click sent. The target area changed.', 'voiceWindowVisualChanged'],
 		['Click sent. I couldn’t verify the result.', 'voiceWindowVisualUnknown'],
 		['I couldn’t verify the effect of the click.', 'voiceWindowClickUnverified'],
-		['Tıklamanın sonucunu doğrulayamadım.', 'voiceWindowClickUnverified'],
 		['The action stopped.', 'voiceWindowActionStopped'],
-		['İşlem durdu.', 'voiceWindowActionStopped'],
 		['The action stopped. ', 'voiceWindowUnverified'],
 		['Private result', 'voiceWindowUnverified'],
 	])('reports the coarse cause %s once and only a certain delivery', async (result, cause) => {
@@ -242,11 +239,8 @@ describe('releasing a live follow-up', () => {
 
 	it.each([
 		['Control selected.', 'selected', undefined],
-		['Öğe seçildi.', 'selected', undefined],
 		['A matching view opened.', 'opened', undefined],
-		['İstenen görünüm açıldı.', 'opened', undefined],
 		['Control turned off.', undefined, true],
-		['Seçenek kapatıldı.', undefined, true],
 	] as const)(
 		'keeps a verified live control quiet only for its matching effect (%s)',
 		async (result, panelEffect, panelToggleOff) => {

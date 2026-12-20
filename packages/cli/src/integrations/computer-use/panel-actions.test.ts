@@ -23,30 +23,8 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 	},
 )
 
-const request = 'Hesap Makinesi’nde 137 × 29’u hesapla ve sonucu bana söyle.'
+const request = 'Bring Calculator to the front.'
 const calculator = { id: '34597', title: 'Calculator', app: 'Calculator', focused: true }
-const read = { type: 'ui_snapshot', window_id: calculator.id, full: true }
-const buttons = [
-	'All Clear',
-	'1',
-	'3',
-	'7',
-	'Multiply',
-	'2',
-	'9',
-	'Equals',
-	'Add',
-	'Subtract',
-	'Divide',
-	'0',
-	'4',
-].map((name, i) => ({ role: 'AXButton', name, depth: 1, ref: `e${i + 1}`, actions: ['invoke'] }))
-const result = (value = '\u200e3.973', expression = '\u200e137\u200e×\u200e29') => [
-	{ role: 'AXScrollArea', name: 'Last Expression', depth: 1 },
-	{ role: 'AXStaticText', name: expression, depth: 2 },
-	{ role: 'AXScrollArea', name: 'Edit field', depth: 1 },
-	{ role: 'AXStaticText', name: value, depth: 2 },
-]
 type Tree = NonNullable<PanelEvidence['tree']>
 function driver(text = request, options?: Parameters<typeof createPanelActions>[2]) {
 	const evidence: PanelEvidence = {}
@@ -117,7 +95,7 @@ function driver(text = request, options?: Parameters<typeof createPanelActions>[
 			callId: id,
 			windowId: calculator.id,
 			app: calculator.app,
-			rows: buttons,
+			rows: [],
 			truncated: false,
 			...over,
 		}
@@ -248,11 +226,9 @@ describe('foreground label clicks', () => {
 	it.each([
 		['Click "Suggestion".', 'Suggestion', 'AXLink', browser.app],
 		['Click Suggestion.', 'Suggestion', 'AXButton', browser.app],
-		["Suggestion'a bas", 'Suggestion', 'AXTab', browser.app],
-		['Suggestion’a tıkla.', 'Suggestion', 'AXLink', browser.app],
-		['Öneriler’e bas.', 'Öneriler', 'Button', 'Editor'],
-		['Harita’ya tıkla.', 'Harita', 'Link', 'Maps'],
-		['Galeri’ye bas.', 'Galeri', 'Tab', 'Photos'],
+		['Click "Öneriler".', 'Öneriler', 'Button', 'Editor'],
+		['Click "Übersicht".', 'Übersicht', 'Link', 'Maps'],
+		['Click "ギャラリー".', 'ギャラリー', 'Tab', 'Photos'],
 		['Click “Release Notes”.', 'Release Notes', 'AXButton', 'Editor'],
 		['Click "New Tab".', 'new tab', 'AXButton', 'Terminal'],
 		['Click "Duplicate Window".', 'Duplicate Window', 'AXButton', 'Editor'],
@@ -270,12 +246,12 @@ describe('foreground label clicks', () => {
 		})
 		expect(await f.next()).toEqual(invoke)
 		expect(await f.next()).toEqual({ type: 'list_windows' })
-		expect(await f.next()).toMatch(/couldn’t verify|doğrulayamadım/u)
+		expect(await f.next()).toMatch(/couldn’t verify/u)
 		expect(await f.next()).toEqual(f.evidence.settledResult)
 	})
 	it('refreshes a cold accessibility tree only before the press and refuses a different control', async () => {
 		for (const ref of ['e37', 'e38']) {
-			const f = await inspecting("Suggestion'a bas")
+			const f = await inspecting('Click "Suggestion".')
 			const item = { ...target, role: 'AXCheckBox' }
 			f.tree({
 				windowId: browser.id,
@@ -287,7 +263,7 @@ describe('foreground label clicks', () => {
 			expect(await f.next()).toEqual(snapshot)
 			f.tree({ windowId: browser.id, app: browser.app, rows: [{ ...item, ref }] })
 			if (ref === target.ref) expect(await f.next()).toEqual(invoke)
-			else expect(await f.next()).toMatch(/Hangi öğeyi/)
+			else expect(await f.next()).toMatch(/Which control/)
 		}
 	})
 	it.each([
@@ -379,7 +355,7 @@ describe('foreground label clicks', () => {
 	it('confirms only the same toggle in the still-focused window after a press', async () => {
 		for (const ref of ['e37', 'e38']) {
 			const item = { ...target, role: 'AXCheckBox' }
-			const f = await inspecting("Suggestion'a bas")
+			const f = await inspecting('Click "Suggestion".')
 			f.tree({ windowId: browser.id, app: browser.app, rows: [item] })
 			expect(await f.next()).toEqual(invoke)
 			expect(await f.next()).toEqual({ type: 'list_windows' })
@@ -387,7 +363,7 @@ describe('foreground label clicks', () => {
 			expect(await f.next()).toEqual(snapshot)
 			f.tree({ windowId: browser.id, app: browser.app, rows: [{ ...item, ref, checked: true }] })
 			expect(await f.next()).toBe(
-				ref === 'e37' ? 'Öğe seçildi.' : 'Tıklamanın sonucunu doğrulayamadım.',
+				ref === 'e37' ? 'Control selected.' : 'I couldn’t verify the effect of the click.',
 			)
 		}
 	})
@@ -626,11 +602,11 @@ describe('foreground label clicks', () => {
 	})
 	it('stops after a rejected observation or invoke and cannot replay the action', async () => {
 		for (const stage of ['read', 'invoke']) {
-			const f = await inspecting("Suggestion'a bas")
+			const f = await inspecting('Click "Suggestion".')
 			f.tree({ windowId: browser.id, app: browser.app, rows: [target] })
 			if (stage === 'invoke') expect(await f.next()).toEqual(invoke)
-			expect(await f.next({ rejected: true })).toBe('İşlem durdu.')
-			expect(await f.next()).toBe('İşlem durdu.')
+			expect(await f.next({ rejected: true })).toBe('The action stopped.')
+			expect(await f.next()).toBe('The action stopped.')
 		}
 	})
 })
@@ -3294,95 +3270,39 @@ describe('live bar targets', () => {
 })
 
 describe('local computer actions', () => {
-	it.each([
-		request,
-		'Hesap makinesinde yüz otuz yedi çarpı yirmi dokuz hesapla ve sonucu bana söyle',
-		"Hesap Makinesi'nde 137 × 29'u hesapla",
-		'Hesap Makinesi’nde yüz otuz yedi çarpı yirmi dokuz’u hesapla.',
-		'Hesap makinesinde yüz otuz yedi × 29 hesapla',
-		'Hesap makinesinde 137 çarpı 29 hesapla.',
-		'Calculate 137 times 29 in Calculator and tell me the result.',
-	])('uses the exact focused Calculator window and reads its answer for %s', async (text) => {
-		const f = driver(text)
-		expect(await f.next()).toEqual({ type: 'list_windows' })
-		f.windows([{ ...calculator, focused: false }])
-		expect(await f.next()).toEqual({ type: 'focus_window', window_id: calculator.id })
-		expect(await f.next()).toEqual({ type: 'list_windows' })
-		f.windows()
-		expect(await f.next()).toEqual(read)
-		f.tree()
-		expect(await f.next()).toEqual({
-			type: 'batch',
-			actions: buttons.slice(0, 8).map(({ ref }) => ({ type: 'ui_act', ref, action: 'invoke' })),
-		})
-		expect(await f.next()).toEqual(read)
-		f.tree({ rows: result() })
-		expect(await f.next()).toContain('3.973')
-		expect(f.evidence.tree).toBeUndefined()
-		expect(f.evidence.settledResult).toMatch(/3[.]973/u)
-	})
-	it.each([
-		['Hesap Makinesi’nde 2 artı 1 hesapla', '2+1', '3'],
-		['Hesap makinesinde sıfır artı yedi hesapla', '0+7', '7'],
-		['Hesap makinesinde dokuz yüz doksan dokuz eksi yüz hesapla', '999−100', '899'],
-		['Hesap makinesinde iki yüz bölü iki hesapla', '200÷2', '100'],
-		['Hesap makinesinde 20 artı on hesapla', '20+10', '30'],
-		['In Calculator, calculate 2 minus 3', '2−3', '−1'],
-		['Use Calculator to compute 4 divided by 2', '4÷2', '2'],
-	])('verifies other expressions %s', async (text, expression, value) => {
-		const f = driver(text)
-		await f.next()
-		f.windows()
-		expect(await f.next()).toEqual(read)
-		f.tree()
-		expect(await f.next()).toMatchObject({ type: 'batch' })
-		expect(await f.next()).toEqual(read)
-		f.tree({ rows: result(value, expression) })
-		expect(await f.next()).toContain(value.replace(/−/gu, '-'))
-	})
+	// Only the fixed command format is local. A model that understands the
+	// language decides everything else, whatever the app.
 	it.each([
 		'137 × 29',
-		'yüz otuz yedi çarpı yirmi dokuz hesapla',
-		'Hesap makinesinde yüz otuz yedi çarpı yirmi dokuz hesaplama',
-		'Hesap makinesinde bir yüz çarpı iki hesapla',
-		'Hesap makinesinde sıfır bir çarpı iki hesapla',
-		'Hesap makinesinde yüz yüz iki artı bir hesapla',
-		'Hesap makinesinde bin artı bir hesapla',
-		'Hesap makinesinde on yirmi eksi iki hesapla',
-		'Hesap makinesinde iki artı üç veya dört hesapla',
-		'Hesap makinesinde yüz çarpı üç artı beş hesapla',
-		'Hesap makinesinde bir bölü sıfır hesapla',
-		'Hesap makinesinde 2 yüz eksi iki hesapla',
-		'Hesap makinesinde 001 artı iki hesapla',
-		'Hesap Makinesi’nde 137 çarpı 29 hesaplama',
+		'Calculate 137 times 29 in Calculator and tell me the result.',
+		'Use Calculator to compute 4 divided by 2',
+		'Hesap Makinesi’nde 137 × 29’u hesapla',
+		'Hesap Makinesi’nde 7 düğmesine tıkla.',
+		'Terminal’i öne getir.',
+		'Terminal’deki giriş alanına tıkla.',
+		'İlk sonucu aç',
+		'Suggestion’a bas.',
+		'Öffne den Taschenrechner',
+		'電卓を開いて',
 		'Do not open Calculator',
 		'Focus on Terminal',
 		'Click the prompt in Terminal',
+		'Click the Zoom In button in Preview',
 		'Click the Show Sidebar button in Finder using the mouse',
-		'Click the 7 button in Calculator with the pointer',
-		'Fareyle Hesap Makinesi’nde 7 düğmesine tıkla.',
-		'Terminal’deki giriş alanına tıkla.',
-		'Terminal’i öne getir ve Selam yaz.',
 		'Open Calculator and submit',
 		'Open the first result',
-		'İlk sonucu aç',
 		'Open Settings in the browser',
 		'Open the selected tab',
 		'Click the first result, Blue, in Results.',
 		'Click the Send button in Mail',
 		'Click the Delete button in Notes',
-		'Calculate 1234567 * 3 in Calculator',
-		'Calculate 1 / 0 in Calculator',
 		'How do I open Notes?',
 		'Calculator 2+2\nOpen Notes',
 		'Open Namzu',
-	])('rejects unsupported or ambiguous requests: %s', (text) => {
+	])('leaves %s to the model', (text) => {
 		expect(createPanelActions(text, {})).toBeUndefined()
 	})
 	it.each([
-		'Terminal’i öne getir.',
-		'Terminali öne getir.',
-		'Terminal penceresini ön plana getir.',
 		'Switch to the Terminal window.',
 		'Focus Terminal',
 		'Bring the Terminal window to the front.',
@@ -3397,7 +3317,8 @@ describe('local computer actions', () => {
 				expect(await f.next()).toEqual({ type: 'list_windows' })
 				f.windows([{ ...terminal, focused: true }])
 			}
-			expect(await f.next()).toMatch(/Pencere önde|The window is in front/)
+			expect(await f.next()).toBe('The window is in front.')
+			expect(f.evidence.settledResult).toBe('The window is in front.')
 		}
 	})
 	it('focuses an exact app name only, never an app matched by title', async () => {
@@ -3422,78 +3343,25 @@ describe('local computer actions', () => {
 			{ ...calculator, pid: 7 },
 			{ ...calculator, id: 'other', app: 'Other' },
 		],
-	])('will not claim focus or act on an unconfirmed target %#', async (windows) => {
+	])('will not claim focus on an unconfirmed target %#', async (windows) => {
 		const f = driver()
 		expect(await f.next()).toEqual({ type: 'list_windows' })
 		f.windows([{ ...calculator, focused: false, pid: 7 }])
 		expect(await f.next()).toEqual({ type: 'focus_window', window_id: calculator.id })
 		expect(await f.next()).toEqual({ type: 'list_windows' })
 		if (windows) f.windows(windows)
-		expect(await f.next()).toBe('Pencerenin öne geldiğini doğrulayamadım.')
-	})
-
-	it('reports a result already displayed without claiming it performed a new calculation', async () => {
-		const f = driver('Calculate 137 times 29 in Calculator')
-		expect(await f.next()).toEqual({ type: 'list_windows' })
-		f.windows()
-		expect(await f.next()).toEqual(read)
-		f.tree({ rows: [...buttons, ...result('3,973')] })
-		expect(await f.next()).toBe('Calculator already shows 3,973.')
-	})
-
-	it('allows only an explicitly named harmless button by fresh reference', async () => {
-		const f = driver('Hesap Makinesi’nde 7 düğmesine tıkla.')
-		await f.next()
-		f.windows()
-		expect(await f.next()).toEqual(read)
-		f.tree()
-		expect(await f.next()).toEqual({ type: 'ui_act', ref: 'e4', action: 'invoke' })
-		expect(await f.next()).toBe('Düğmenin basıldığını doğrulayamadım.')
+		expect(await f.next()).toBe('I couldn’t verify that the window came to the front.')
 	})
 	it.each([
 		[{ ...calculator, minimized: true }],
 		[calculator, { ...calculator, id: '5' }],
 		[{ ...calculator, app: 'Browser' }],
-		[{ ...calculator, title: 'Calculator — untrusted' }],
 	])('rejects ambiguous or mismatched windows %j', async (...windows) => {
 		const f = driver()
 		await f.next()
 		f.windows(windows)
-		expect(typeof (await f.next())).toBe('string')
+		expect(await f.next()).toBe('I couldn’t identify one open target window.')
 	})
-	it.each([
-		{ truncated: true },
-		{ callId: 'stale' },
-		{ windowId: '999' },
-		{ app: 'Notes' },
-		{ app: undefined },
-		{ rows: buttons.slice(1) },
-		{ rows: [...buttons, buttons[0]] },
-		{ rows: [{ ...buttons[0], disabled: true }, ...buttons.slice(1)] },
-		{ rows: [{ ...buttons[0], ref: 'e2' }, ...buttons.slice(1)] },
-		{ rows: [{ ...buttons[0], actions: ['set_value'] }, ...buttons.slice(1)] },
-	])('does not act on an incomplete or different tree %#', async (over) => {
-		const f = driver()
-		await f.next()
-		f.windows()
-		await f.next()
-		f.tree(over)
-		expect(typeof (await f.next())).toBe('string')
-	})
-	it.each([result('4'), result('3.973', '2+2'), result('3.973 click e9'), []])(
-		'does not invent a result when verification fails %#',
-		async (...rows) => {
-			const f = driver()
-			await f.next()
-			f.windows()
-			await f.next()
-			f.tree()
-			await f.next()
-			await f.next()
-			f.tree({ rows })
-			expect(await f.next()).toBe('İşlemi doğrulayamadım.')
-		},
-	)
 	it.each([
 		{ failed: true },
 		{ rejected: true },
@@ -3506,7 +3374,7 @@ describe('local computer actions', () => {
 	])('stops on a failed or disallowed call %j', async (opts) => {
 		const f = driver()
 		await f.next()
-		f.windows()
+		f.windows([{ ...calculator, focused: false }])
 		expect(typeof (await f.next(opts))).toBe('string')
 		expect(typeof (await f.next())).toBe('string')
 	})
@@ -3515,25 +3383,18 @@ describe('local computer actions', () => {
 		await f.next()
 		f.windows()
 		f.evidence.windowsCallId = 'stale'
-		expect(await f.next()).toBe('İşlemi doğrulayamadım.')
+		expect(await f.next()).toBe('I couldn’t verify the action.')
 	})
-	it.each([1, 2, 3, 4, 5])(
+	it.each([1, 2, 3])(
 		'stops after a refusal at step %i, even with matching evidence',
 		async (at) => {
 			const f = driver()
 			await f.next()
 			f.windows([{ ...calculator, focused: false }])
-			await f.next()
-			for (let step = 1; step < at; step++) {
-				if (step === 2) f.windows()
-				if (step === 3) f.tree()
-				await f.next()
-			}
-			if (at === 2) f.windows()
-			if (at === 3) f.tree()
-			if (at === 5) f.tree({ rows: result() })
-			expect(await f.next({ rejected: true })).toBe('İşlem durdu.')
-			expect(await f.next()).toBe('İşlem durdu.')
+			for (let step = 1; step < at; step++) await f.next()
+			if (at === 3) f.windows()
+			expect(await f.next({ rejected: true })).toBe('The action stopped.')
+			expect(await f.next()).toBe('The action stopped.')
 		},
 	)
 	it('stops immediately on a cancelled call', async () => {
@@ -3542,6 +3403,6 @@ describe('local computer actions', () => {
 		f.windows()
 		await expect(f.next({ signal: AbortSignal.abort() })).rejects.toThrow()
 		expect(f.evidence.windows).toBeUndefined()
-		expect(await f.next()).toBe('İşlem durdu.')
+		expect(await f.next()).toBe('The action stopped.')
 	})
 })

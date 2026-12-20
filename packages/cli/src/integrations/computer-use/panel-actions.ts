@@ -79,10 +79,9 @@ export interface PanelEvidence {
 }
 
 type Rows = NonNullable<PanelEvidence['tree']>['rows']
-type Calculation = { left: string; right: string; operator: string; result: number }
 type Request =
-	| { app: string; tr: boolean; calculation?: Calculation; button?: string }
-	| { label: string; tr: boolean; scope?: string; literalLabel?: string; foregroundOnly?: boolean }
+	| { app: string }
+	| { label: string; scope?: string; literalLabel?: string; foregroundOnly?: boolean }
 
 const normal = (text: string) =>
 	text
@@ -90,73 +89,6 @@ const normal = (text: string) =>
 		.toLowerCase()
 		.replace(/\u0307/gu, '')
 		.trim()
-const calculator = (name: string) => ['calculator', 'hesap makinesi'].includes(normal(name))
-const operators = [
-	{ symbol: '+', words: ['+', 'plus', 'artı'], buttons: ['add', 'topla', 'artı', '+'] },
-	{
-		symbol: '-',
-		words: ['-', '−', 'minus', 'eksi'],
-		buttons: ['subtract', 'çıkar', 'eksi', '−', '-'],
-	},
-	{
-		symbol: '×',
-		words: ['×', '*', 'x', 'times', 'multiplied by', 'çarpı'],
-		buttons: ['multiply', 'çarp', 'çarpı', '×'],
-	},
-	{ symbol: '÷', words: ['÷', '/', 'divided by', 'bölü'], buttons: ['divide', 'böl', 'bölü', '÷'] },
-]
-
-const units = ['', 'bir', 'iki', 'üç', 'dört', 'beş', 'altı', 'yedi', 'sekiz', 'dokuz']
-const tens = ['', 'on', 'yirmi', 'otuz', 'kırk', 'elli', 'altmış', 'yetmiş', 'seksen', 'doksan']
-
-/** Turkish uses “yüz” for 100, “iki yüz” through “dokuz yüz” for 200–900. */
-function operand(text: string): string | undefined {
-	if (/^(?:0|[1-9]\d{0,5})$/u.test(text)) return text
-	if (text === 'sıfır') return '0'
-	const words = text.split(' ')
-	let index = 0
-	let value = 0
-	if (words[0] === 'yüz') {
-		value = 100
-		index++
-	} else if (words[1] === 'yüz') {
-		const hundreds = units.indexOf(words[0])
-		if (hundreds < 2) return
-		value = hundreds * 100
-		index += 2
-	}
-	const ten = tens.indexOf(words[index])
-	if (ten > 0) {
-		value += ten * 10
-		index++
-	}
-	const unit = units.indexOf(words[index])
-	if (unit > 0) {
-		value += unit
-		index++
-	}
-	return value > 0 && index === words.length ? String(value) : undefined
-}
-
-function calculation(expression: string, tr: boolean): Calculation | undefined {
-	// Strip a marked object suffix without dropping the last vowel of “iki”, “altı” or “yedi”.
-	const input = tr ? expression.replace(/(?:[' ]|(?<=\d))y?[ıiuü]$/u, '') : expression
-	const parts =
-		/^(\d+) *([^\d]+?) *(\d+)$/u.exec(input) ??
-		(tr && /^(.+?) (artı|eksi|çarpı|bölü|[-+×÷−*/x]) (.+)$/u.exec(input))
-	if (!parts) return
-	const left = operand(parts[1])
-	const right = operand(parts[3])
-	const operator = operators.find((op) => op.words.includes(parts[2]))?.symbol
-	if (!left || !right || !operator) return
-	const a = Number(left)
-	const b = Number(right)
-	const result =
-		operator === '+' ? a + b : operator === '-' ? a - b : operator === '×' ? a * b : a / b
-	if (!Number.isFinite(result)) return
-	return { left, right, operator, result }
-}
-
 // Send descriptions, modifiers and consequential controls through the usual
 // reasoning path. This filter does not grant permission to invoke a control.
 const ordinalWords = new Set(
@@ -232,10 +164,8 @@ export function liveControlLabel(
 
 /** Match a short literal label in the current window. Never guess an inflection or a prefix. */
 function foregroundClick(text: string): Request | undefined {
-	const line = normal(text).replace(/[’‘]/gu, "'").replace(/[“”]/gu, '"').replace(/[.!]$/u, '')
-	const en = /^click (.+)$/u.exec(line)
-	const tr = /^(.+)'y?[ae] (?:bas|tıkla)$/u.exec(line)
-	const target = (en ?? tr)?.[1]
+	const line = normal(text).replace(/[“”]/gu, '"').replace(/[.!]$/u, '')
+	const target = /^click (.+)$/u.exec(line)?.[1]
 	if (!target) return
 	const quoted = /^"([^"]+)"$/u.exec(target)
 	const label = quoted?.[1] ?? target
@@ -243,7 +173,7 @@ function foregroundClick(text: string): Request | undefined {
 		return
 	const words = label.split(/[ -]/u)
 	if (words.length > (quoted ? 5 : 3) || requiresLabelReview(words, !!quoted)) return
-	return { label, tr: !!tr }
+	return { label }
 }
 
 function quotedClick(
@@ -260,13 +190,12 @@ function quotedClick(
 		if (!label || scoped[2].trim() !== scoped[2]) return
 		return {
 			label: label.toLowerCase(),
-			tr: false,
 			scope: normal(scoped[2]),
 			literalLabel: label,
 		}
 	}
 	// Match the host's substring filter, which lowercases without stripping marks.
-	return label ? { label: label.toLowerCase(), tr: false, literalLabel: label } : undefined
+	return label ? { label: label.toLowerCase(), literalLabel: label } : undefined
 }
 
 // A spoken follow-up may put the app before the click or spell out "the … app".
@@ -339,66 +268,21 @@ function parse(text: string, live: boolean): Request | undefined {
 		.replace(/[’‘]/gu, "'")
 		.replace(/\s+/gu, ' ')
 		.replace(/[.?!]+$/u, '')
-		.replace(/^(?:lütfen|please|(?:can|could|would) you(?: please)?) /u, '')
-		.replace(/ (?:lütfen|please)$/u, '')
+		.replace(/^(?:please|(?:can|could|would) you(?: please)?) /u, '')
+		.replace(/ please$/u, '')
 	// A request to use a pointer is not permission to substitute a control invocation.
-	if (/(?:^| )(?:mouse|pointer|cursor|fare|fareyle|fareyi|imleç|imleci|imleçle)(?: |$)/u.test(line))
-		return
-	const tr =
-		/^(?:hesap makinesi|calculator)(?:'?nde|'?de| uygulamasında| kullanarak| üzerinden) ([^,]+?) (?:işlemini )?(?:hesapla|hesaplar mısın|hesaplayabilir misin)(?: ve (?:sonucu|sonucunu) (?:bana )?(?:söyle|oku|göster))?$/u.exec(
-			line,
-		)
-	const en =
-		/^(?:in (?:the )?calculator,? (?:calculate |compute )?|use (?:the )?calculator to (?:calculate|compute) )(.+?)(?: and tell me the result)?$/u.exec(
-			line,
-		) ??
-		/^(?:calculate|compute) (.+?) (?:in|using) (?:the )?calculator(?: and tell me the result)?$/u.exec(
-			line,
-		)
-	const expression = (tr ?? en)?.[1]
-	if (expression) {
-		const math = calculation(expression, !!tr)
-		return math ? { app: 'calculator', tr: !!tr, calculation: math } : undefined
-	}
-	const clickEn = /^click (?:the )?(.+?) button in (.+)$/u.exec(line)
-	const clickTr =
-		/^(.+?)'?(?:nde|nda|da|de|ta|te) (.+?) (?:düğmesine|butonuna) (?:tıkla|bas)$/u.exec(line)
-	const focusEn =
-		/^(?:focus|switch to) (?:the )?(?!on )(.+?)(?: window)?$/u.exec(line) ??
-		/^bring (?:the )?(.+?)(?: window)? to (?:the )?front$/u.exec(line)
+	if (/(?:^| )(?:mouse|pointer|cursor)(?: |$)/u.test(line)) return
+	const app = (/^(?:focus|switch to) (?:the )?(?!on )(.+?)(?: window)?$/u.exec(line) ??
+		/^bring (?:the )?(.+?)(?: window)? to (?:the )?front$/u.exec(line))?.[1]
 	// Launches are resolved before this provider. Remaining "open" requests
 	// can refer to arbitrary UI targets. Never reinterpret them as window names.
-	const focusTr = /^(.+?)(?:'n?[ıiuü]| penceresini)? (?:öne getir|ön plana getir)$/u.exec(line)
-	// Dictation can omit the apostrophe in “Terminal’i”. Don't strip a final vowel
-	// from arbitrary application names.
-	const app =
-		clickEn?.[2] ??
-		clickTr?.[1] ??
-		focusEn?.[1] ??
-		focusTr?.[1].replace(/^(terminal|textedit|finder) ?i$/u, '$1')
 	if (!app) return foregroundClick(text)
 	if (
 		!/^[\p{L}\p{N}][\p{L}\p{N} .-]{0,47}$/u.test(app) ||
-		/\b(?:namzu|and|then|not|without|ve|sonra|sakın)\b/u.test(app)
+		/\b(?:namzu|and|then|not|without)\b/u.test(app)
 	)
 		return
-	const button = (clickEn?.[1] ?? clickTr?.[2])?.replace(/^["'](.+)["']$/u, '$1')
-	if (
-		button &&
-		![
-			'zoom in',
-			'zoom out',
-			'show sidebar',
-			'hide sidebar',
-			'yakınlaştır',
-			'uzaklaştır',
-			'kenar çubuğunu göster',
-			'kenar çubuğunu gizle',
-		].includes(button) &&
-		!(calculator(app) && /^\d$/u.test(button))
-	)
-		return
-	return { app: app === 'notlar' ? 'notes' : app, tr: !!(clickTr || focusTr), button }
+	return { app }
 }
 
 const foregroundRole = /^(?:AX)?(?:Button|Link|Tab|CheckBox|RadioButton)$/iu
@@ -455,61 +339,6 @@ function controlRef(
 	)
 		return
 	return hit.ref
-}
-
-function keysFor(rows: Rows, math: Calculation): ActionInput | undefined {
-	const op = operators.find((o) => o.symbol === math.operator)
-	if (!op) return
-	const names = [
-		['all clear', 'tümünü temizle', 'ac'],
-		...[...math.left].map((digit) => [digit]),
-		op.buttons,
-		...[...math.right].map((digit) => [digit]),
-		['equals', 'eşittir', '='],
-	]
-	const actions = []
-	for (const alternatives of names) {
-		const ref = controlRef(rows, alternatives)
-		if (!ref) return
-		actions.push({ type: 'ui_act' as const, ref, action: 'invoke' as const })
-	}
-	return { type: 'batch', actions }
-}
-
-/** Only a single static display inside the specified calculator area counts as a reading. */
-function display(rows: Rows, labels: string[]): string | undefined {
-	const areas = rows.filter(
-		(row) => /^(?:AX)?ScrollArea$/iu.test(row.role) && labels.includes(normal(row.name)),
-	)
-	if (areas.length !== 1) return
-	const area = areas[0]
-	const values = []
-	for (const row of rows.slice(rows.indexOf(area) + 1)) {
-		if (row.depth <= area.depth) break
-		if (/^(?:AX)?StaticText$/iu.test(row.role))
-			values.push(
-				(row.value || row.name).replace(/[\u200e\u200f\u061c\s]/gu, '').replace(/−/gu, '-'),
-			)
-	}
-	return values.length === 1 ? values[0] : undefined
-}
-
-function verifiedResult(rows: Rows, math: Calculation): string | undefined {
-	const expression = display(rows, ['last expression', 'son ifade', 'son işlem'])
-	const value = display(rows, ['edit field', 'düzenleme alanı', 'düzenleme sahası'])
-	if (!expression || !value) return
-	const shown = expression.replace(/[x*]/gu, '×').replace(/\//gu, '÷').replace(/=$/u, '')
-	for (const locale of ['tr-TR', 'en-US']) {
-		const format = new Intl.NumberFormat(locale, { maximumFractionDigits: 12 })
-		if (
-			shown !==
-				format.format(Number(math.left)) + math.operator + format.format(Number(math.right)) &&
-			shown !== math.left + math.operator + math.right
-		)
-			continue
-		if (value === format.format(math.result) || value === String(math.result)) return value
-	}
-	return
 }
 
 const coldActionDelays = [120, 310, 680, 890] as const
@@ -1454,16 +1283,11 @@ function* actions(
 ): Generator<PanelStep, string, PanelEvidence> {
 	if (!request || (options.livePoint && !freshPoint(options.livePoint)))
 		return 'I couldn’t verify a visible control at that point.'
-	const { tr } = request
 	const foreground = 'label' in request
 	const scope = foreground ? request.scope : undefined
 	const literalLabel = foreground ? request.literalLabel : undefined
-	const math = foreground ? undefined : request.calculation
-	const button = foreground ? request.label : request.button
-	const failed = tr ? 'İşlemi doğrulayamadım.' : 'I couldn’t verify the action.'
-	const unclear = tr
-		? 'Tek bir görünür eşleşme bulamadım. Hangi öğeyi kastettiniz?'
-		: 'I couldn’t find a single visible match. Which control do you mean?'
+	const failed = 'I couldn’t verify the action.'
+	const unclear = 'I couldn’t find a single visible match. Which control do you mean?'
 	let { windows } = yield { type: 'list_windows' }
 	if (!windows) return failed
 	// A launch invalidates every earlier position. Only the newly observed
@@ -1495,9 +1319,7 @@ function* actions(
 			return 'I couldn’t verify a single foreground window for that control. Nothing was clicked.'
 	}
 	const visibleSearch = foreground && options.visiblePress === true
-	const clickUnverified = tr
-		? 'Tıklamanın sonucunu doğrulayamadım.'
-		: 'I couldn’t verify the effect of the click.'
+	const clickUnverified = 'I couldn’t verify the effect of the click.'
 	function* search(label: string, candidates: readonly WindowEvidence[], exclude?: WindowEvidence) {
 		const point = options.livePoint
 		// With the session's grant the current point decides, as it would for a person.
@@ -1521,10 +1343,10 @@ function* actions(
 			receipt.panelEffect = result
 		if (options.liveTargets && result === 'unchecked') {
 			receipt.panelToggleOff = true
-			return tr ? 'Seçenek kapatıldı.' : 'Control turned off.'
+			return 'Control turned off.'
 		}
-		if (result === 'selected') return tr ? 'Öğe seçildi.' : 'Control selected.'
-		if (result === 'opened') return tr ? 'İstenen görünüm açıldı.' : 'A matching view opened.'
+		if (result === 'selected') return 'Control selected.'
+		if (result === 'opened') return 'A matching view opened.'
 		if (result === 'no-control') {
 			if (
 				options.visualPointPress &&
@@ -1541,7 +1363,7 @@ function* actions(
 	if (foreground && request.scope) return unclear
 	const targets = windows.filter((w) => {
 		if (foreground) return w.focused === true
-		return calculator(request.app) ? calculator(w.app) : normal(w.app) === request.app
+		return normal(w.app) === request.app
 	})
 	const target = targets[0]
 	if (visibleSearch && (!target || (targets.length === 1 && panelApp(target.app))))
@@ -1552,23 +1374,18 @@ function* actions(
 		target.minimized ||
 		!/^[\w.:-]{1,64}$/u.test(target.id) ||
 		windows.filter((w) => w.id === target.id).length !== 1 ||
-		(foreground
-			? !normal(target.app) || normal(target.app) === 'namzu'
-			: calculator(request.app) && !calculator(target.title))
+		(foreground && (!normal(target.app) || normal(target.app) === 'namzu'))
 	)
-		return tr
-			? 'Tek bir açık hedef penceresi bulamadım.'
-			: 'I couldn’t identify one open target window.'
+		return 'I couldn’t identify one open target window.'
 	if (!isWindowInFront(windows, target)) {
 		if (foreground) return failed
 		yield { type: 'focus_window', window_id: target.id }
 		const { windows: afterFocus } = yield { type: 'list_windows' }
 		if (!isWindowInFront(afterFocus, target))
-			return tr
-				? 'Pencerenin öne geldiğini doğrulayamadım.'
-				: 'I couldn’t verify that the window came to the front.'
+			return 'I couldn’t verify that the window came to the front.'
 	}
-	if (!math && !button) return tr ? 'Pencere önde.' : 'The window is in front.'
+	if (!foreground) return 'The window is in front.'
+	const button = request.label
 	const query = visibleSearch ? request.label : undefined
 	const read = {
 		type: 'ui_snapshot',
@@ -1586,96 +1403,73 @@ function* actions(
 			? tree.rows
 			: undefined
 	let rows = trustedTarget(yield read)
-	if (!rows) return foreground ? unclear : failed
+	if (!rows) return unclear
 	if (visibleSearch && !rows.some((row) => namedControl(row, request.label)))
 		return yield* search(request.label, windows, target)
-	if (button) {
-		// A newly enabled Chromium tree can expose the control before AXPress.
-		// Re-read only the same control, before the single invocation.
-		if (foreground) {
-			const initialRef = controlRef(rows, [button], true, false)
-			const hit = rows.find((row) => row.ref === initialRef)
-			if (initialRef && hit && isCold(hit)) {
-				const unavailable = tr
-					? 'Öğeyi buldum ancak henüz etkinleştiremedim.'
-					: 'I found the control, but it wasn’t ready to activate.'
-				for (let attempt = 0; attempt < coldActionDelays.length; attempt++) {
-					const { windows: current } = yield coldWindowCheck
-					const window = current?.find((entry) => entry.id === target.id)
-					if (
-						!window ||
-						!isWindowInFront(current, target) ||
-						window.title !== target.title ||
-						window.pid !== target.pid ||
-						!sameBox(target.bounds, window.bounds)
-					)
-						return unclear
-					const refreshed = trustedTarget(yield read)
-					if (!refreshed || controlRef(refreshed, [button], true, false) !== initialRef)
-						return unclear
-					const next = refreshed.find((row) => row.ref === initialRef)
-					if (
-						!next ||
-						next.name !== hit.name ||
-						next.role !== hit.role ||
-						next.depth !== hit.depth ||
-						!sameBox(hit.bounds, next.bounds)
-					)
-						return unclear
-					rows = refreshed
-					if (next.actions?.includes('invoke')) break
-					if (!isCold(next) || attempt === coldActionDelays.length - 1) return unavailable
-				}
-			}
-		}
-
-		const ref = controlRef(rows, [button], foreground)
-		if (!ref) return foreground ? unclear : failed
-		yield { type: 'ui_act', ref, action: 'invoke' }
-		// A browser can expose a pressed button as a checkbox. Verify the
-		// same scoped control after delivery, without ever pressing twice.
-		if (foreground) {
-			const prior = rows.find((item) => item.ref === ref)
-			const { windows: after } = yield { type: 'list_windows' }
-			const currentWindow = after?.find((window) => window.id === target.id)
+	// A newly enabled Chromium tree can expose the control before AXPress.
+	// Re-read only the same control, before the single invocation.
+	const initialRef = controlRef(rows, [button], true, false)
+	const hit = rows.find((row) => row.ref === initialRef)
+	if (initialRef && hit && isCold(hit)) {
+		const unavailable = 'I found the control, but it wasn’t ready to activate.'
+		for (let attempt = 0; attempt < coldActionDelays.length; attempt++) {
+			const { windows: current } = yield coldWindowCheck
+			const window = current?.find((entry) => entry.id === target.id)
 			if (
-				prior &&
-				isWindowInFront(after, target) &&
-				(!visibleSearch || (currentWindow && sameWindowIdentity(currentWindow, target)))
-			) {
-				const updated = trustedTarget(yield read)
-				const current = updated?.find((item) => item.ref === ref)
-				if (
-					updated &&
-					current &&
-					current.role === prior.role &&
-					(!visibleSearch ||
-						(current.name === prior.name &&
-							current.depth === prior.depth &&
-							sameBox(current.bounds, prior.bounds))) &&
-					controlRef(updated, [button], true, false) === ref &&
-					((current.checked && !prior.checked) || (current.selected && !prior.selected))
-				)
-					return tr ? 'Öğe seçildi.' : 'Control selected.'
-			}
+				!window ||
+				!isWindowInFront(current, target) ||
+				window.title !== target.title ||
+				window.pid !== target.pid ||
+				!sameBox(target.bounds, window.bounds)
+			)
+				return unclear
+			const refreshed = trustedTarget(yield read)
+			if (!refreshed || controlRef(refreshed, [button], true, false) !== initialRef) return unclear
+			const next = refreshed.find((row) => row.ref === initialRef)
+			if (
+				!next ||
+				next.name !== hit.name ||
+				next.role !== hit.role ||
+				next.depth !== hit.depth ||
+				!sameBox(hit.bounds, next.bounds)
+			)
+				return unclear
+			rows = refreshed
+			if (next.actions?.includes('invoke')) break
+			if (!isCold(next) || attempt === coldActionDelays.length - 1) return unavailable
 		}
-		// This receipt confirms that the tool returned, but does not carry the control's delivery verdict.
-		if (foreground) return clickUnverified
-		return tr ? 'Düğmenin basıldığını doğrulayamadım.' : 'I couldn’t verify the button press.'
 	}
-	if (!math) return failed
-	const alreadyShown = verifiedResult(rows, math)
-	if (alreadyShown)
-		return tr
-			? `Hesap Makinesi’nde sonuç zaten ${alreadyShown} olarak görünüyor.`
-			: `Calculator already shows ${alreadyShown}.`
-	const batch = keysFor(rows, math)
-	if (!batch) return failed
-	yield batch
-	const after = trustedTarget(yield read)
-	const value = after && verifiedResult(after, math)
-	if (!value) return failed
-	return tr ? `Sonuç ${value}.` : `The result is ${value}.`
+
+	const ref = controlRef(rows, [button], true)
+	if (!ref) return unclear
+	yield { type: 'ui_act', ref, action: 'invoke' }
+	// A browser can expose a pressed button as a checkbox. Verify the
+	// same scoped control after delivery, without ever pressing twice.
+	const prior = rows.find((item) => item.ref === ref)
+	const { windows: after } = yield { type: 'list_windows' }
+	const currentWindow = after?.find((window) => window.id === target.id)
+	if (
+		prior &&
+		isWindowInFront(after, target) &&
+		(!visibleSearch || (currentWindow && sameWindowIdentity(currentWindow, target)))
+	) {
+		const updated = trustedTarget(yield read)
+		const current = updated?.find((item) => item.ref === ref)
+		if (
+			updated &&
+			current &&
+			current.role === prior.role &&
+			(!visibleSearch ||
+				(current.name === prior.name &&
+					current.depth === prior.depth &&
+					sameBox(current.bounds, prior.bounds))) &&
+			controlRef(updated, [button], true, false) === ref &&
+			((current.checked && !prior.checked) || (current.selected && !prior.selected))
+		)
+			return 'Control selected.'
+	}
+	// This receipt confirms that the tool returned, but does not carry the control's delivery verdict.
+	return clickUnverified
 }
 
 /** Bind every target to the original screen, but resolve each control again
@@ -1831,7 +1625,7 @@ export function createPanelActions(
 		: live && point && (point.following !== undefined || text.includes('\n'))
 			? clickSequence(text, point, evidence)
 			: actions(request, point ? { ...options, livePoint: point } : options, evidence, readiness)
-	const stopped = request?.tr ? 'İşlem durdu.' : 'The action stopped.'
+	const stopped = 'The action stopped.'
 	let pending: string | undefined
 	let done: string | undefined
 	let coldRetry = 0
@@ -1982,7 +1776,7 @@ export function createPanelActions(
 						yield { id, delta: { toolCalls: [call] }, finishReason: 'tool_calls', usage }
 						return
 					}
-				} else done = request?.tr ? 'Bilgisayar kullanımı kapalı.' : 'Computer use is unavailable.'
+				} else done = 'Computer use is unavailable.'
 			}
 			evidence.settledResult = done
 			yield { id, delta: { content: done }, finishReason: 'stop', usage }

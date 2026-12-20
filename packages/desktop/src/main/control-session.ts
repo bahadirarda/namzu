@@ -63,7 +63,6 @@ const refusedCauses: ReadonlySet<UnverifiedVoiceCause> = new Set<UnverifiedVoice
 function windowCause(result: string | undefined): UnverifiedVoiceCause {
 	switch (result) {
 		case 'I couldn’t find a single visible match. Which control do you mean?':
-		case 'Tek bir görünür eşleşme bulamadım. Hangi öğeyi kastettiniz?':
 			return 'voiceWindowNoMatch'
 		case 'I couldn’t find a clickable control at that spot. Nothing was clicked.':
 			return 'voiceWindowNoControl'
@@ -92,10 +91,8 @@ function windowCause(result: string | undefined): UnverifiedVoiceCause {
 		case 'Click sent. I couldn’t verify the result.':
 			return 'voiceWindowVisualUnknown'
 		case 'I couldn’t verify the effect of the click.':
-		case 'Tıklamanın sonucunu doğrulayamadım.':
 			return 'voiceWindowClickUnverified'
 		case 'The action stopped.':
-		case 'İşlem durdu.':
 			return 'voiceWindowActionStopped'
 		default:
 			return 'voiceWindowUnverified'
@@ -134,15 +131,9 @@ function routineControlResult(
 	effect: 'opened' | 'selected' | undefined,
 	off: boolean | undefined,
 ) {
-	if (off !== undefined)
-		return (
-			off &&
-			effect === undefined &&
-			(result === 'Control turned off.' || result === 'Seçenek kapatıldı.')
-		)
-	if (effect === 'selected') return result === 'Control selected.' || result === 'Öğe seçildi.'
-	if (effect === 'opened')
-		return result === 'A matching view opened.' || result === 'İstenen görünüm açıldı.'
+	if (off !== undefined) return off && effect === undefined && result === 'Control turned off.'
+	if (effect === 'selected') return result === 'Control selected.'
+	if (effect === 'opened') return result === 'A matching view opened.'
 	return false
 }
 

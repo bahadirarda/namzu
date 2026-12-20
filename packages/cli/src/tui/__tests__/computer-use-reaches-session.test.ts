@@ -981,7 +981,7 @@ describe('computer use on the fast model', () => {
 				expect(querySystemPrompt).toContain(`${queriedCommandPrefix} windows\n.`)
 				expect(queryToolNames).toEqual(['computer_use'])
 				for await (const _ of session.send([
-					{ role: 'user', content: 'Hesap Makinesi’nde 137 × 29 hesapla' },
+					{ role: 'user', content: 'Bring Notes to the front.' },
 				])) {
 					// Drain the second request into the same query boundary.
 				}
