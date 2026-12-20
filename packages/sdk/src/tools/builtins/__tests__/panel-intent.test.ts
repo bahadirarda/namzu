@@ -9,6 +9,55 @@ it.each([
 	expect(panelTools(text)).toEqual(['computer_use', 'computer_task'])
 })
 
+// Labels and app names are data in the fixed command format, whatever the language.
+it.each([
+	'Click "Not now".',
+	'Click "Don’t save" in "Notes".',
+	'Click "How it works" in foreground "Work Chat".',
+	'Click "Nasıl çalışır?".',
+	'Click "Jetzt nicht" in "Kalender".',
+	'Click "Ne pas enregistrer".',
+	'Click "今はしない".',
+	'Click "ليس الآن".',
+	'Click "Highlight".\nClick "Не сейчас".',
+	'Click "Explain" then click "Draw" in foreground "Notes".',
+	'Launch Draw Things.',
+	'Launch カレンダー.',
+	'Launch कैलेंडर.',
+	'Launch Notes then click "Example" then click "Highlight".',
+	'Open the How We Feel app.',
+	'Open the Work Chat app, then click "Never".',
+])('offers the permissioned tools for the fixed command %s', (text) => {
+	expect(panelTools(text)).toEqual(['computer_use', 'computer_task'])
+})
+
+// Outside the fixed format a quoted label is still data. Only the words around it count.
+it.each([
+	'Click "Not now" in the Notes app.',
+	'Can you click "Don’t save"?',
+	'“Nasıl çalışır?” düğmesine tıkla',
+	'Press "Warum nicht?" in the window.',
+	'Type "How are you? Don’t wait." in the chat box.',
+])('does not judge the words of a quoted label in %s', (text) => {
+	expect(panelTools(text)).toEqual(['computer_use', 'computer_task'])
+})
+
+it.each([
+	'Do not click "Not now".',
+	'Do not click "Not now" in the Notes app.',
+	'“Nasıl çalışır?” düğmesine basma',
+	'What does "don’t click" mean on this button?',
+	'How do I click "Not now"?',
+	'What if I click "Not now".',
+	'“Click "Not now".”',
+	'Click "Not now". I did not mean it.',
+	'Click "Not now".\nDo not click "Later".',
+	'Do not launch Draw Things.',
+	'Why launch Draw Things?',
+])('does not read a fixed command into %s', (text) => {
+	expect(panelTools(text)).toEqual([])
+})
+
 it.each([
 	'Search for "Ada".',
 	'Search for "" in the Messenger app.',

@@ -168,7 +168,7 @@ function planVoiceBar() {
 		create,
 		send,
 		cancel: vi.fn(),
-		release: vi.fn(),
+		release: vi.fn(async () => {}),
 		paint: vi.fn(),
 		approval: vi.fn(),
 		provider: vi.fn(),
@@ -222,13 +222,48 @@ it('resolves a typed or authenticated spoken search locally even when the term i
 	session.close()
 })
 
-it('offers recovery for a follow-up after a local terminal reply without forwarding its transcript', async () => {
+it.each([
+	'Can you use my computer?',
+	'Bilgisayarımı kullanabilir misin?',
+	'Kannst du meinen Computer benutzen?',
+	'¿Puedes ver mi pantalla?',
+	'パソコンを操作できますか？',
+	'Please type hello into the Terminal window.',
+	'Terminal’e Selam yaz.',
+	'Schreib Hallo ins Terminal',
+])('leaves a question about computer use to the model in any language: %s', async (text) => {
+	const { create, send, session, submit } = planVoiceBar()
+	create.mockResolvedValue({ id: 'private' })
+	await expect(submit(text)).resolves.toEqual({ value: undefined })
+	expect(send).toHaveBeenCalledExactlyOnceWith('private', text)
+	expect(session.state).toEqual({ running: true })
+	session.close()
+})
+
+it.each([
+	'Kannst du meinen Computer benutzen?',
+	'¿Puedes ver mi pantalla?',
+	'パソコンを操作できますか？',
+])(
+	'shows the voice model’s own answer to a spoken question about computer use: %s',
+	async (text) => {
+		const { send, session, dictation, replies, submit } = planVoiceBar()
+		replies.observeUser(true)
+		await expect(submit(text, dictation.offer(text, false))).resolves.toEqual({ value: undefined })
+		replies.reply('Access is checked for each task.')
+		expect(replies.view).toEqual({ running: false, result: 'Access is checked for each task.' })
+		expect(send).not.toHaveBeenCalled()
+		session.close()
+	},
+)
+
+it('offers recovery for a follow-up after a local reply without forwarding its transcript', async () => {
 	const { create, send, session, dictation, replies, submit } = planVoiceBar()
-	const first = 'Terminale mesaj yazabilir misin?'
+	session.answers.add('Eight tabs.')
+	const first = 'Show the last answer'
 	replies.observeUser(true)
 	await submit(first, dictation.offer(first, false))
-	expect(session.state.result).toContain('metin yazmaya veya tuş göndermeye izin vermiyor')
-	const terminalAnswer = session.state.result
+	expect(session.state.result).toBe('Previous answer · Eight tabs.')
 	const next = 'Türkiye’nin başkenti neresi?'
 	replies.observeUser(true)
 	replies.reply('The delayed assistant answer to the first utterance.')
@@ -242,7 +277,7 @@ it('offers recovery for a follow-up after a local terminal reply without forward
 	replies.reply('Another uncorrelated final.')
 	expect(replies.view).toBeUndefined()
 	expect(session.state.result).toContain('Restart the microphone and repeat your question.')
-	expect(session.answers.lookup('Show the last answer')).toContain(terminalAnswer)
+	expect(session.answers.lookup('Show the last answer')).toBe('Previous answer · Eight tabs.')
 	const ambiguous = 'Teams’i aç?'
 	replies.observeUser(true)
 	await submit(ambiguous, dictation.offer(ambiguous, false))

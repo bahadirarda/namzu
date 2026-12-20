@@ -1324,8 +1324,42 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
+		it.each(['Weiter', 'Kaydet', '送信', 'Delete'])(
+			'reviews a flagged click or route that ends in speech and runs an unflagged one (%s)',
+			(name) => {
+				const route = { kind: 'navigate', start: 'launch', app: 'Studio', steps: ['Ada', name] }
+				for (const value of [route, { ...select, text: name }])
+					for (const confirm of [false, true]) {
+						const { host, voice, send, command } = selectionSession()
+						send(live, picture, ...command('goal', { ...value, confirm }))
+						expect(host.dispatch).not.toHaveBeenCalled()
+						voice.speechSettled(1, picture, session)
+						expect(host.dispatch).toHaveBeenCalledTimes(confirm ? 0 : 1)
+						if (confirm) expect(voice.view?.approval?.detail).toContain(`"${name}".`)
+						else expect(voice.view?.approval).toBeUndefined()
+						voice.close()
+					}
+			},
+		)
+		it('reviews a flagged sequence with all of its points and labels', () => {
+			const { host, voice, send, command } = selectionSession()
+			const steps = [
+				{ text: 'Entwürfe', at: '100,100' },
+				{ text: 'Löschen', at: '200,200', confirm: true },
+			]
+			send(1, picture, ...command('steps', { kind: 'sequence', steps }))
+			const approval = voice.view?.approval
+			expect(approval?.detail).toBe('Click "Entwürfe".\nClick "Löschen".')
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(voice.takeProposal(approval?.id ?? '', true)).toMatchObject({
+				task: approval?.detail,
+				point: { x: 100, y: 100, following: [{ x: 200, y: 200 }] },
+			})
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.close()
+		})
+
 		it.each([
-			{ kind: 'task', text: 'Launch Studio then click "Delete".' },
 			{ kind: 'task', text: 'Press Enter.' },
 			{ kind: 'draft', app: 'Notes', text: 'Hello', at: select.at },
 			{ kind: 'select', text: 'Calendar' },
@@ -1429,7 +1463,6 @@ describe('ongoing live work', () => {
 			'interrupted',
 			'different picture',
 			'gap',
-			'sensitive',
 			'general',
 			'no initial picture',
 			'stale size',
@@ -1439,9 +1472,7 @@ describe('ongoing live work', () => {
 			const text =
 				reason === 'general'
 					? 'Click first and then the button.'
-					: reason === 'sensitive'
-						? 'Launch Studio then click "Send".'
-						: 'Launch Studio then click "People" then click "Ada".'
+					: 'Launch Studio then click "People" then click "Ada".'
 			const [begin, ready] = command('goal', { kind: 'task', text })
 			send(
 				reason === 'early' ? live : tail,
@@ -1673,8 +1704,6 @@ describe('ongoing live work', () => {
 	})
 	it.each([
 		'Launch Work Chat then click "Ada".',
-		'Launch Red and Blue.',
-		'Launch Chat or Notes.',
 		'Open Notes.',
 		'Type "Launch Notes." in Chat.',
 		'Launch Notes. Send.',
@@ -1687,6 +1716,74 @@ describe('ongoing live work', () => {
 		voice.speechSettled(1, undefined, session)
 		expect(host.dispatch).not.toHaveBeenCalled()
 		expect(host.liveLaunch).not.toHaveBeenCalled()
+		voice.close()
+	})
+	it.each([
+		'Launch Red and Blue.',
+		'Launch Keep in Touch.',
+		'Launch Ses ve Müzik.',
+		'Launch Musik und Mehr.',
+		'Launch カレンダー.',
+		'Launch कैलेंडर.',
+	])('takes everything after Launch as one app name in any language: %s', (text) => {
+		const { host, voice, push } = harness()
+		push({ speaking: 1, live: true }, { kind: 'task', text })
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.speechSettled(1, undefined, session)
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(text)
+		voice.close()
+	})
+	const route = { kind: 'navigate', app: 'Mail', confirm: true }
+	const flagged = [
+		['a launch route', { ...route, start: 'launch', steps: ['Entwürfe', 'Löschen'] }],
+		['a one-step route', { ...route, start: 'launch', steps: ['送信'] }],
+		['a route in the open app', { ...route, start: 'foreground', steps: ['Taslaklar', 'Sil'] }],
+		['an unplaced click', { kind: 'select', text: 'Envoyer', confirm: true }],
+		['a click sent as a task', { kind: 'task', text: 'Click "Gönder" in "Mail".', confirm: true }],
+	] as const
+	it.each(flagged)(
+		'asks before %s that the peer flagged, and runs nothing by itself',
+		(_, value) => {
+			for (const choice of [true, false]) {
+				const { host, voice, push } = harness()
+				push(1, value)
+				const approval = voice.view?.approval
+				expect(approval).toMatchObject({ title: 'Run this task?', once: false })
+				expect(host.dispatch).not.toHaveBeenCalled()
+				const task = voice.takeProposal(approval?.id ?? '', choice)
+				expect(task).toBe(choice ? approval?.detail : undefined)
+				expect(voice.takeProposal(approval?.id ?? '', true)).toBeUndefined()
+				push(1, value)
+				expect(voice.view?.approval).toBeUndefined()
+				expect(host.dispatch).not.toHaveBeenCalled()
+				expect(host.steer).not.toHaveBeenCalled()
+				voice.close()
+			}
+		},
+	)
+	it.each([
+		...flagged,
+		['a correction', { kind: 'correct', text: 'Click "Gönder".', confirm: true }] as const,
+	])('never queues %s that the peer flagged behind running work', (_, value) => {
+		const { host, voice, push } = harness()
+		host.available.mockReturnValue(false)
+		host.working.mockReturnValue(true)
+		push(1, value)
+		expect(host.steer).not.toHaveBeenCalled()
+		expect(host.dispatch).not.toHaveBeenCalled()
+		// Only a correction stops the running work. Nothing starts in its place.
+		expect(host.interrupt).toHaveBeenCalledTimes(value.kind === 'correct' ? 1 : 0)
+		expect(voice.voiceNote?.text).toContain('repeat')
+		voice.close()
+	})
+	it('keeps one card per step where the session reviews every action', () => {
+		const { host, voice, push } = harness(false)
+		push(1, flagged[0][1])
+		expect(voice.view?.approval).toBeUndefined()
+		expect(voice.view?.error).toContain('one step at a time')
+		push(2, flagged[1][1])
+		expect(voice.view?.approval?.detail).toBe('Launch Mail then click "送信".')
+		expect(host.dispatch).not.toHaveBeenCalled()
 		voice.close()
 	})
 	it('records repeated speech overlap silently without retaining or later replaying the blocked actions', () => {

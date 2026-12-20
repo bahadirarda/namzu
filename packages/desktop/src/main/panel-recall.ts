@@ -1,6 +1,8 @@
 import { screenReply } from './screen-replies.js'
 
-/** Only completed, displayable answers live for the lifetime of one panel. */
+/** Only completed, displayable answers live for the lifetime of one panel.
+ * The phrases below cover only English and Turkish. The model behind the bar remembers
+ * just its own last two exchanges, so it cannot serve a request for the other answers. */
 export class PanelRecall {
 	private answers: string[] = []
 

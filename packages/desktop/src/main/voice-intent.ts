@@ -28,11 +28,11 @@ export type LiveIntent =
 			at?: DisplayPoint
 			following?: readonly DisplayPoint[]
 			capturedAt?: number
-			/** The peer expects this press to have an effect that needs a person. */
+			/** The peer expects this request to have an effect that needs a person. */
 			confirm?: true
 	  }
 	| { kind: 'stop' }
-	| { kind: 'correct'; task: string }
+	| { kind: 'correct'; task: string; confirm?: true }
 	| { kind: 'point'; x: number; y: number }
 	| { kind: 'mark'; mark: ControlMark | 'clear' }
 
@@ -184,24 +184,34 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		}
 	}
 	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'navigate') {
+		const flag = 'confirm' in message ? message.confirm : false
 		if (
-			Object.keys(message).length !== 4 ||
+			Object.keys(message).length !== 4 + Number('confirm' in message) ||
+			typeof flag !== 'boolean' ||
 			!('app' in message) ||
 			!('start' in message) ||
 			!('steps' in message)
 		)
 			return
 		const task = namedRoute(message.start, message.app, message.steps)
-		return task ? liveTask(task) : undefined
+		const route = task && parseVoiceIntent(JSON.stringify({ kind: 'task', text: task }))
+		if (!route || route.kind !== 'task') return
+		return { ...route, ...(flag ? { confirm: true as const } : {}) }
 	}
 	if (message && typeof message === 'object' && 'kind' in message && message.kind === 'sequence') {
-		if (Object.keys(message).length !== 2 || !('steps' in message) || !Array.isArray(message.steps))
+		const flag = 'confirm' in message ? message.confirm : false
+		if (
+			Object.keys(message).length !== 2 + Number('confirm' in message) ||
+			typeof flag !== 'boolean' ||
+			!('steps' in message) ||
+			!Array.isArray(message.steps)
+		)
 			return
 		if (message.steps.length < 2 || message.steps.length > 6) return
 		const labels = new Set<string>()
 		const lines: string[] = []
 		const points: DisplayPoint[] = []
-		let confirm = false
+		let confirm = flag
 		for (const step of message.steps) {
 			if (!step || typeof step !== 'object' || Array.isArray(step) || 'kind' in step) return
 			const next = parseLiveIntent(JSON.stringify({ ...step, kind: 'select' }))
@@ -238,7 +248,8 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	const { kind, text } = message
 	const scoped = kind === 'select' && 'app' in message
 	const placed = kind === 'select' && 'at' in message
-	const judged = kind === 'select' && 'confirm' in message
+	const judged =
+		(kind === 'select' || kind === 'task' || kind === 'correct') && 'confirm' in message
 	if (Object.keys(message).length !== 2 + Number(scoped) + Number(placed) + Number(judged)) return
 	const flag = 'confirm' in message ? message.confirm : undefined
 	if (judged && typeof flag !== 'boolean') return
@@ -252,10 +263,9 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		if (x > 1000 || y > 1000) return
 		return { kind, x, y }
 	}
-	if (kind === 'task') return liveTask(text)
-	if (kind === 'correct') {
+	if (kind === 'task' || kind === 'correct') {
 		const intent = liveTask(text)
-		return intent?.kind === 'task' ? { kind: 'correct', task: intent.task } : undefined
+		return intent?.kind === 'task' ? { kind, task: intent.task, ...confirm } : undefined
 	}
 	if (kind === 'reply' || kind === 'clarify') {
 		if (typeof text !== 'string') return

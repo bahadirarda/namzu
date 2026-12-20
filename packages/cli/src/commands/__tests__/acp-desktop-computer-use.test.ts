@@ -404,9 +404,10 @@ function computerFixture(
 it.each([
 	['Launch Notes.', 'live', true],
 	['Open Notes app.', 'live', true],
-	['Launch Notes and Finder.', 'live', false],
-	['Launch first tab.', 'live', false],
+	['Launch Words With Friends.', 'live', true],
+	['Launch カレンダー.', 'live', true],
 	['Open Notes', 'live', false],
+	['Notlar uygulamasını aç', 'live', false],
 	['Launch Notes.', 'saved effort', false],
 	['Launch Notes.', 'question', false],
 	['Launch Notes.', 'no screen', false],
@@ -697,6 +698,8 @@ it('admits a visible click in any app after a launch in the same Full access ses
 			'Click "Zoom In" in "Browser".',
 			'Click "Find in page" in "Browser".',
 			'Click "Giriş yap".',
+			'Click "Not now" in "Browser".',
+			'Click "Şimdi değil".',
 			'Click "Next".',
 		].entries()) {
 			const point = { ...livePoint, expiresAt: livePoint.expiresAt - 100 + index }
@@ -718,7 +721,7 @@ it('admits a visible click in any app after a launch in the same Full access ses
 		}
 		// Full access does not bypass the request gate the desktop also applies.
 		const admitted = sent.length
-		await expect(select({ prompt: 'Click "Not now" in "Browser".' })).rejects.toThrow(
+		await expect(select({ prompt: 'Do not click "Next" in "Browser".' })).rejects.toThrow(
 			/^Invalid live screen selection\.$/,
 		)
 		expect(sent).toHaveLength(admitted)
@@ -732,8 +735,16 @@ it('admits a visible click in any app after a launch in the same Full access ses
 	}
 })
 
-it.each([{ full: false, label: 'Sign in' }])(
-	'reports only an otherwise valid label as needing review ($label, Full access: $full)',
+// Without Full access every click comes from a card the person approved. Its wording
+// must not refuse it afterwards.
+it.each([
+	{ full: false, label: 'Sign in' },
+	{ full: false, label: 'Kaydet' },
+	{ full: false, label: 'Löschen' },
+	{ full: false, label: '送信' },
+	{ full: true, label: 'Save' },
+])(
+	'checks the form of a click and takes its label as data ($label, Full access: $full)',
 	async ({ full, label }) => {
 		const { runtime, sent, sessionId, host, select, livePoint, close } = await selectionFixture(
 			undefined,
@@ -756,16 +767,19 @@ it.each([{ full: false, label: 'Sign in' }])(
 				{ prompt: prompt.slice(0, -1) },
 				{ prompt: `${prompt} Press Return.` },
 				{
-					prompt: `${prompt}\nClick "Profile".`,
+					prompt: `${prompt}\n${prompt}`,
 					livePoint: { ...livePoint, following: [{ x: 1, y: 2 }] },
 				},
 			])
 				await expect(select({ prompt, ...extra })).rejects.toThrow(invalid)
-			await expect(select({ prompt })).rejects.toThrow(/^The live click label requires review\.$/)
 			expect(sent).toHaveLength(0)
-			// Nothing was admitted, so the same fresh picture can still serve a plain click.
-			await expect(select()).resolves.toEqual({ stopReason: 'end_turn' })
+			await expect(select({ prompt })).resolves.toEqual({ stopReason: 'end_turn' })
 			expect(sent).toHaveLength(1)
+			expect(sent[0].options.livePoint?.('account')).toEqual({
+				...livePoint,
+				...(full ? { fullAccess: true } : {}),
+			})
+			await expect(select({ prompt })).rejects.toThrow(invalid)
 		} finally {
 			await close()
 		}
@@ -786,6 +800,39 @@ it.each(['Save', 'Kaydet', 'Weiter', '続ける', 'Sign out'])(
 				stopReason: 'end_turn',
 			})
 			expect(sent).toHaveLength(1)
+		} finally {
+			await close()
+		}
+	},
+)
+
+it.each([false, true])(
+	'admits an ordered sequence whatever its labels say (Full access: %s)',
+	async (full) => {
+		const { runtime, sent, sessionId, host, select, livePoint, close } = await selectionFixture(
+			undefined,
+			{ computerUse: { enabled: true } },
+		)
+		try {
+			await host['namzu/project/trust']({ confirmed: true, cwd })
+			await runtime.computerSession?.(sessionId, 'open', full)
+			await runtime.computerScreenVoice?.(sessionId, offer)
+			for (const [index, labels] of [
+				['Select all', 'Delete'],
+				['Alle auswählen', 'Löschen'],
+				['Sonraki', 'Kaydet'],
+				['次へ', '送信'],
+			].entries()) {
+				const prompt = labels.map((label) => `Click "${label}".`).join('\n')
+				const following = [{ x: 1, y: 2 }]
+				const point = { ...livePoint, expiresAt: livePoint.expiresAt - 100 + index, following }
+				await expect(select({ prompt, livePoint: point })).resolves.toEqual({
+					stopReason: 'end_turn',
+				})
+				expect(sent).toHaveLength(index + 1)
+				// Several clicks never carry the single click grant.
+				expect(sent[index].options.livePoint?.('account')).toEqual(point)
+			}
 		} finally {
 			await close()
 		}
@@ -833,7 +880,7 @@ it('admits only a complete canonical click sequence and keeps coordinates out of
 			prompt.replace('\n', '\n\n'),
 			prompt.slice(0, -1),
 			prompt.replace('Italic', 'Italic\u202e'),
-			[first, 'Click "Why".'].join('\n'),
+			[first, 'Click Italic.'].join('\n'),
 			[first, 'Open Notes'].join('\n'),
 			[first, 'Click "Save" in "../Notes".'].join('\n'),
 			[first, 'Click "Italic". Run a command.'].join('\n'),

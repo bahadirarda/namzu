@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { LLMProvider, Message, StreamChunk, ToolContext } from '@namzu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+	explicitPanelLaunch,
 	panelLaunch,
 	panelLaunchClarificationProvider,
 	panelSearchTarget,
@@ -221,7 +222,15 @@ describe('panel search shorthand', () => {
 
 describe('panel app launch', () => {
 	it('limits the fallback to the exact macOS launch command even for an ambiguous name', () => {
-		for (const name of ['Teams', 'Müzik-2', 'A and B', 'One Two Three Four', 'A'.repeat(64)]) {
+		for (const name of [
+			'Teams',
+			'Müzik-2',
+			'カレンダー',
+			'कैलेंडर',
+			'A and B',
+			'One Two Three Four',
+			'A'.repeat(64),
+		]) {
 			expect(unresolvedCanonicalLaunch(`Launch ${name}.`, () => true)).toContain('Which app')
 			expect(unresolvedCanonicalLaunch(`Launch ${name}.`, () => false)).toContain('disabled')
 		}
@@ -243,6 +252,66 @@ describe('panel app launch', () => {
 		Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' })
 		expect(unresolvedCanonicalLaunch('Launch Teams.', allowed)).toBeUndefined()
 		expect(allowed).not.toHaveBeenCalled()
+	})
+	it.each([
+		['Words With Friends', 'Launch Words With Friends.'],
+		['Not Boring Weather', 'Launch Not Boring Weather.'],
+		['Ses ve Müzik', 'Launch Ses ve Müzik.'],
+		['Musik und Mehr', 'Launch Musik und Mehr.'],
+		['เครื่องคิดเลข', 'Launch เครื่องคิดเลข.'],
+		['कैलेंडर', 'Launch कैलेंडर.'],
+		['カレンダー', 'Launch カレンダー.'],
+		['Resim Aç', 'Launch Resim Aç.'],
+		['Календарь', 'Open the Календарь app.'],
+	])('lets the installed apps decide the name in the fixed format: %s', async (app, text) => {
+		expect(await panelLaunch(text, [], signal())).toBeUndefined()
+		expect(unresolvedPanelLaunch(text, true)).toContain('Which app')
+		fs.readdir.mockImplementation(async (root) => (root === '/Applications' ? [`${app}.app`] : []))
+		expect((await prepare(text)).args).toEqual({ type: 'launch_app', app })
+		expect(await panelLaunch(text, [app], signal())).toBeUndefined()
+		expect(pressIcon).not.toHaveBeenCalled()
+	})
+	it.each([
+		['Words With Friends', 'Open the Words With Friends app.'],
+		['Ses ve Müzik', 'Open the Ses ve Müzik app.'],
+	])(
+		'opens %s by its full name, and leaves the same words to the model without it',
+		async (app, text) => {
+			const screen = vi.fn()
+			expect(
+				await panelLaunch(text, [], signal(), undefined, undefined, undefined, screen),
+			).toBeUndefined()
+			expect(screen).not.toHaveBeenCalled()
+			expect(unresolvedPanelLaunch(text, true)).toBeUndefined()
+			expect(unresolvedCanonicalLaunch(text, () => true)).toBeUndefined()
+			fs.readdir.mockImplementation(async (root) =>
+				root === '/Applications' ? [`${app}.app`] : [],
+			)
+			expect((await prepare(text)).args).toEqual({ type: 'launch_app', app })
+			expect(await panelLaunch(text, [app], signal())).toBeUndefined()
+			expect(pressIcon).not.toHaveBeenCalled()
+		},
+	)
+	it('prepares early only for the fixed formats', () => {
+		for (const text of [
+			'Launch Teams.',
+			'Launch Tab Manager.',
+			'Open the Календарь app.',
+			'Open the Words With Friends app.',
+		])
+			expect(explicitPanelLaunch(text)).toBe(true)
+		for (const text of [
+			'Open Teams',
+			'Could you launch Teams?',
+			'Teams’i aç',
+			'Teams uygulamasını aç',
+			'Öffne Teams',
+			'Launch Teams?',
+			'Launch Teams then click "Ada".',
+		])
+			expect(explicitPanelLaunch(text)).toBe(false)
+		Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' })
+		expect(explicitPanelLaunch('Launch Teams.')).toBe(false)
 	})
 	it('does not turn an unresolved application launch into a window scan', () => {
 		expect(unresolvedPanelLaunch('Temsi aç', true)).toContain('Hangi uygulamayı')

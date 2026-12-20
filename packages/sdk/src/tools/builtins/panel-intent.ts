@@ -72,11 +72,24 @@ function appLookup(text: string): boolean {
 	return !/(?:^| )(?:and|or|then|not|without|instead|but|ve|veya|sonra)(?: |$)/iu.test(match[2])
 }
 
+// The fixed command format, one command per line. Labels and app names are data in
+// any language: a button "Not now" or an app Draw Things must not read as a refusal.
+// Matching starts at the command itself, so a negated or quoted one never fits.
+const quotedLabel = '"[^"\\p{C}\\p{Zl}\\p{Zp}]+"'
+const nextClick = `(?:(?:,? then| and) click ${quotedLabel})*`
+const appWord = '[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N}-]*'
+const spokenApp = `${appWord}(?: ${appWord}){0,3}`
+const hostCommand = new RegExp(
+	`^(?:Click ${quotedLabel}${nextClick}(?: in(?: foreground)? ${quotedLabel})?|(?:Launch ${spokenApp}|Open the ${spokenApp} app)${nextClick})\\.$`,
+	'u',
+)
+
 /** A new utterance never inherits device access from the previous one. This only limits
  * which tools can be offered. An eligible request still goes through normal permissions.
  * Ambiguous speech goes to the conversational model, which can ask for clarification. */
 export function panelTools(text: string): readonly string[] {
-	if (appLookup(text)) return ['computer_use', 'computer_task']
+	if (appLookup(text) || text.split('\n').every((line) => hostCommand.test(line)))
+		return ['computer_use', 'computer_task']
 	// Only unquoted words can issue commands. Apostrophes in contractions and
 	// Turkish suffixes do not open a quote. The actual prompt stays unchanged.
 	const words = requestWords(
@@ -107,7 +120,7 @@ export function panelTools(text: string): readonly string[] {
 				/\b(?:do not|don t|dont|without|never) (?:press(?:ing)? return|hit(?:ting)? return|click(?:ing)?|switch(?:ing)? windows)\b|\b(?:sakın )?(?:tıklama|gönderme|(?:enter|return) (?:a |tuşuna )?basma)\b/gu,
 				' ',
 			)
-		: requestWords(text)
+		: words
 	const veto = ` ${guarded.replace(noSubmission, ' ')} `
 	if (
 		!words ||

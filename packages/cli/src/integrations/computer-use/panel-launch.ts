@@ -81,6 +81,22 @@ function refersToInterface(name: string): boolean {
 	)
 }
 
+const appName = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[ -][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*$/u
+
+/** The name in the host's own "Launch <name>." format, in any language. */
+function canonicalName(text: string): string | undefined {
+	const name = /^Launch (.+)\.$/u.exec(text)?.[1]
+	return name && appName.test(name) ? name : undefined
+}
+
+// In these formats the whole rest of the line is one name, and only the installed
+// apps decide whether it is one.
+const launchFormat = /^(?:Launch .+|Open (?:the )?.+ app)\.$/u
+const joinsRequests =
+	/(?:^|[ -])(?:and|then|or|not|never|without|instead|with|ve|veya|sonra|sakın|açma|açmadan)(?:$|[ -])/u
+
+// The bar's operator can only act in windows that are already open, so it cannot
+// open an app itself. The natural forms below stay until it has an action for that.
 function parse(text: string): LaunchRequest | undefined {
 	if (text.length > 160 || /[\p{Cc}\p{Cf}]/u.test(text)) return
 	const question = /\?\s*$/u.test(text)
@@ -96,7 +112,8 @@ function parse(text: string): LaunchRequest | undefined {
 		.replace(/[.!?]+$/u, '')
 		.replace(/^(?:lütfen|please|(?:can|could|would) you(?: please)?) /u, '')
 		.replace(/ (?:lütfen|please)$/u, '')
-	const turkish = /^(.+?) (?:aç|açar mısın|açabilir misin)$/u.exec(line)
+	const fixed = launchFormat.test(text)
+	const turkish = fixed ? null : /^(.+?) (?:aç|açar mısın|açabilir misin)$/u.exec(line)
 	const english = /^(?:open|launch) (?:the )?(.+)$/u.exec(line)
 	const app = turkish
 		? turkish[1].replace(/ uygulamasını$/u, '').replace(/(?:[' ]y?n?[ıiuü])$/u, '')
@@ -109,10 +126,8 @@ function parse(text: string): LaunchRequest | undefined {
 		!app ||
 		app.length > 64 ||
 		(!explicitApp && refersToInterface(app)) ||
-		!/^[\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*$/u.test(app) ||
-		/(?:^|[ -])(?:and|then|or|not|never|without|instead|with|ve|veya|sonra|sakın|açma|açmadan)(?:$|[ -])/u.test(
-			app,
-		)
+		!appName.test(app) ||
+		(!fixed && joinsRequests.test(app))
 	)
 		return
 	// Dictation may join the accusative to the application name. Never
@@ -125,13 +140,11 @@ function parse(text: string): LaunchRequest | undefined {
 	return { app, explicitApp, tr: Boolean(turkish), ...(stem ? { stem } : {}) }
 }
 
-/** Scheduling hint only. Device lookup, policy and approval still run in panelLaunch. */
+/** Scheduling hint for the fixed formats only. Device lookup, policy and approval still run in panelLaunch. */
 export function explicitPanelLaunch(text: string): boolean {
 	if (process.platform !== 'darwin') return false
-	const request = parse(text)
-	return (
-		!!request?.explicitApp && request.app.split(' ').length <= 4 && !refersToInterface(request.app)
-	)
+	const request = launchFormat.test(text) ? parse(text) : undefined
+	return !!request && request.app.split(' ').length <= 4
 }
 
 interface Bundle {
@@ -156,6 +169,8 @@ export function unresolvedPanelLaunch(
 	if (process.platform !== 'darwin') return
 	const request = parse(text)
 	if (!request || request.app.split(' ').length > 4) return
+	// "Open the file with the TextEdit app." names no installed app. The model reads it.
+	if (canonicalName(text) === undefined && joinsRequests.test(request.app)) return
 	return launchClarification(request.tr, activationAllowed)
 }
 
@@ -166,7 +181,7 @@ export function unresolvedCanonicalLaunch(
 	allowsActivation: () => boolean,
 ): string | undefined {
 	if (process.platform !== 'darwin' || text.length > 160) return
-	const name = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)\.$/u.exec(text)?.[1]
+	const name = canonicalName(text)
 	if (!name || name.length > 64 || name.split(' ').length > 4) return
 	return launchClarification(false, allowsActivation())
 }

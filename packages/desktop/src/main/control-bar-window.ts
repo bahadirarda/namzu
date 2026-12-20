@@ -24,11 +24,6 @@ import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.j
 import type { DesktopEvent } from '../shared/protocol.js'
 import { ControlBarPosition } from './control-bar-position.js'
 import { ControlBarVoice } from './control-bar-voice.js'
-import {
-	isControlCapabilityQuestion,
-	resolveControlCapability,
-	terminalEditReply,
-} from './control-capability.js'
 import { ControlDisplay } from './control-display.js'
 import { controlDrawing } from './control-drawing.js'
 import { ControlInk, type ControlMark } from './control-ink.js'
@@ -397,23 +392,11 @@ export class ControlBar {
 				!p.session.state.running
 			) {
 				const recalled = p.session.answers.lookup(text)
-				const limitation = recalled === undefined ? terminalEditReply(text) : undefined
-				if (recalled !== undefined || limitation || isControlCapabilityQuestion(text)) {
+				if (recalled !== undefined) {
 					p.plan?.replies.skip()
 					this.clearPresentation(p)
 					this.ink.clear()
-					if (recalled !== undefined) return p.session.showReply(async () => recalled, false)
-					if (limitation) return p.session.showReply(async () => limitation)
-					return p.session.showReply(() =>
-						resolveControlCapability(
-							text,
-							() => options.computerAllowed(p.projectId),
-							async () => {
-								const status = await options.helper?.permissions()
-								return status?.status === 'ready' ? status : undefined
-							},
-						),
-					)
+					return p.session.showReply(async () => recalled, false)
 				}
 				const marks = controlDrawing(text)
 				this.clearPresentation(p)

@@ -89,64 +89,11 @@ const normal = (text: string) =>
 		.toLowerCase()
 		.replace(/\u0307/gu, '')
 		.trim()
-// Send descriptions, modifiers and consequential controls through the usual
-// reasoning path. This filter does not grant permission to invoke a control.
-const ordinalWords = new Set(
-	'first second third fourth fifth sixth seventh eighth ninth tenth ilk ikinci üçüncü dördüncü beşinci'.split(
-		' ',
-	),
-)
-const wordsIn = (lines: string[]) => lines.flatMap((line) => line.split(' '))
-const reviewWords = new Set(
-	wordsIn([
-		'delete remove clear erase discard reset trash send submit post publish save share',
-		'buy purchase order checkout pay transfer subscribe install download upload run execute',
-		'confirm approve allow authorize accept agree continue apply yes ok close quit cancel',
-		'disable enable grant access block report',
-		'sil kaldır temizle sıfırla gönder paylaş yayınla yayımla kaydet satın öde aktar abone',
-		'yükle indir kur çalıştır onayla izin kabul devam uygula evet tamam kapat iptal',
-		'a an the this that it here there current selected other above below top bottom left right',
-		'last next previous',
-		'in on at with using from or and then if not never without again twice please',
-		'button link tab window item result click press type mouse pointer cursor namzu',
-		'bu şu o son diğer seçili önceki sonraki',
-		've veya ile sonra sakın değil tekrar bas tıkla düğme buton fare imleç',
-		'login sign enter return giriş çıkış',
-	]),
-)
 
-/**
- * `ordinary` sends ambiguous wording to review. `framed` checks only the form of
- * one freshly positioned click: the point identifies the control, and no word
- * list can judge a label in every language. It grants nothing.
- */
-export type LiveLabelPolicy = 'ordinary' | 'framed'
-
-/** The whole message for a well-formed click whose label was not admitted. The
- * desktop matches it exactly, so it must never carry the label or other data. */
-export const liveLabelReviewMessage = 'The live click label requires review.'
-
-function requiresLabelReview(words: string[], quoted: boolean, numbered = false): boolean {
-	return words.some(
-		(word, index) =>
-			(ordinalWords.has(word) && !(numbered && index === 1)) ||
-			(reviewWords.has(word) &&
-				!(
-					quoted &&
-					words.length > 1 &&
-					/^(?:tab|window|button|link|item|sekme|düğme|buton)$/u.test(word)
-				)) ||
-			/^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
-	)
-}
-
-/** A whole, quoted display name from the live bar. Keep the literal for lookup;
- * punctuation and width variants must not hide a word that requires review. */
-export function liveControlLabel(
-	text: string,
-	positioned = false,
-	policy: LiveLabelPolicy = 'ordinary',
-): string | undefined {
+/** A whole, quoted display name from the live bar. The label is data in any language, so
+ * only its form is checked. Whether the press needs a person is the sender's "confirm"
+ * flag and the approval card, never a word in the label. */
+export function liveControlLabel(text: string, positioned = false): string | undefined {
 	if (typeof text !== 'string' || text.length > 180 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return
 	const match = /^click (?:"([^"“”]+)"|“([^"“”]+)”)\.?$/iu.exec(text)
 	const label = match?.[1] ?? match?.[2]
@@ -155,37 +102,32 @@ export function liveControlLabel(
 		positioned && /^\p{Nd}{1,4}(?:[.)]? \p{L}[\p{L}\p{M}\p{N} ,.&()_+’'\u002d…]*)?$/u.test(label)
 	if (!numbered && (!/\p{L}/u.test(label) || /^\p{N}/u.test(label))) return
 	if (label.toLowerCase().length > 200) return // ui_snapshot query bound
-	const words = normal(label.normalize('NFKC')).match(/[\p{L}\p{M}\p{N}]+/gu)
-	if (!words?.length) return
-	// An ordinal inside a literal numbered label is not a relative selection.
-	if (policy === 'ordinary' && requiresLabelReview(words, true, numbered)) return
 	return label
 }
 
-/** Match a short literal label in the current window. Never guess an inflection or a prefix. */
+/** Match a short quoted label in the current window. Unquoted words can be a description
+ * such as "the second result", which only the model that sees the screen can resolve. */
 function foregroundClick(text: string): Request | undefined {
 	const line = normal(text).replace(/[“”]/gu, '"').replace(/[.!]$/u, '')
-	const target = /^click (.+)$/u.exec(line)?.[1]
-	if (!target) return
-	const quoted = /^"([^"]+)"$/u.exec(target)
-	const label = quoted?.[1] ?? target
-	if (label.length > 64 || !/^\p{L}[\p{L}\p{M}\p{N}]*(?:[ -][\p{L}\p{M}\p{N}]+)*$/u.test(label))
+	const label = /^click "([^"]+)"$/u.exec(line)?.[1]
+	if (
+		!label ||
+		label.length > 64 ||
+		!/^\p{L}[\p{L}\p{M}\p{N}]*(?:[ -][\p{L}\p{M}\p{N}]+){0,4}$/u.test(label)
+	)
 		return
-	const words = label.split(/[ -]/u)
-	if (words.length > (quoted ? 5 : 3) || requiresLabelReview(words, !!quoted)) return
 	return { label }
 }
 
 function quotedClick(
 	text: string,
 	positioned = false,
-	policy: LiveLabelPolicy = 'ordinary',
 ): Extract<Request, { label: string }> | undefined {
 	if (text.length > 240 || /[\r\n]/u.test(text)) return
 	const scoped = /^(click "[^"“”]+") in "([\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63})"\.?$/iu.exec(
 		text,
 	)
-	const label = liveControlLabel(scoped?.[1] ?? text, positioned, policy)
+	const label = liveControlLabel(scoped?.[1] ?? text, positioned)
 	if (scoped) {
 		if (!label || scoped[2].trim() !== scoped[2]) return
 		return {
@@ -199,7 +141,8 @@ function quotedClick(
 }
 
 // A spoken follow-up may put the app before the click or spell out "the … app".
-// Retain both exact names. A bare location can be a document, tab or window.
+// Both names are quoted data. An unquoted location can be a description, a document,
+// a tab or a window, so it stays with the model.
 // Never apply these variants to the stricter point or sequence protocol.
 function spokenClick(text: string) {
 	const suffix = /^click (?:on )?("[^"“”]+"|“[^"“”]+”)(?: in (.+?))?\.?$/iu.exec(text)
@@ -211,28 +154,17 @@ function spokenClick(text: string) {
 	if (!destination) return /^click on /iu.test(text) ? quotedClick(click) : undefined
 	const app = /^(?:the )?(.+) (?:app|application)$/iu.exec(destination)?.[1]
 	const quoted = /^(?:"([^"“”]+)"|“([^"“”]+)”)$/u.exec(app ?? destination)
-	const scope = quoted?.[1] ?? quoted?.[2] ?? app
-	if (!scope || scope.includes('  ') || /["“”]/u.test(scope)) return
-	const words = normal(scope.normalize('NFKC')).match(/[\p{L}\p{M}\p{N}]+/gu)
-	if (
-		!words ||
-		requiresLabelReview(words, false) ||
-		words.some((word) =>
-			/^(?:app|application|foreground|background|active|when|unless|after|before|while|only)$/u.test(
-				word,
-			),
-		)
-	)
-		return
+	const scope = quoted?.[1] ?? quoted?.[2]
+	if (!scope || scope.includes('  ')) return
 	return quotedClick(`${click} in "${scope}".`)
 }
 
-/** A point can only narrow the explicitly named live control. A policy other
- * than `ordinary` never applies to more than one click. */
+/** A point can only narrow the explicitly named live control. Every caller gets the
+ * same check of the form, so the policy that agent.ts still passes decides nothing. */
 export function liveSelectionPrompt(
 	text: string,
 	sequence = false,
-	policy: LiveLabelPolicy = 'ordinary',
+	_policy?: 'ordinary' | 'framed',
 ): boolean {
 	if (typeof text !== 'string') return false
 	if (!sequence) return quotedClick(text) !== undefined
@@ -240,7 +172,7 @@ export function liveSelectionPrompt(
 	const labels = new Set<string>()
 	if (lines.length > 6) return false
 	for (const line of lines) {
-		const click = quotedClick(line, true, lines.length === 1 ? policy : 'ordinary')
+		const click = quotedClick(line, true)
 		if (!click || !/^Click "[^"\r\n]+"(?: in "[^"\r\n]+")?\.$/u.test(line)) return false
 		const label = normal(click.label)
 		if (labels.has(label)) return false
@@ -260,10 +192,8 @@ function parse(text: string, live: boolean): Request | undefined {
 		const click = quotedClick(text.replace('" in foreground "', '" in "'))
 		return click?.scope ? { ...click, foregroundOnly: true } : undefined
 	}
-	if (live) {
-		const click = quotedClick(text) ?? spokenClick(text)
-		if (click || /^click ["“]/iu.test(text.trim())) return click
-	}
+	const click = live ? (quotedClick(text) ?? spokenClick(text)) : foregroundClick(text)
+	if (click || /^click ["“]/iu.test(text.trim())) return click
 	const line = normal(text)
 		.replace(/[’‘]/gu, "'")
 		.replace(/\s+/gu, ' ')
@@ -276,8 +206,8 @@ function parse(text: string, live: boolean): Request | undefined {
 		/^bring (?:the )?(.+?)(?: window)? to (?:the )?front$/u.exec(line))?.[1]
 	// Launches are resolved before this provider. Remaining "open" requests
 	// can refer to arbitrary UI targets. Never reinterpret them as window names.
-	if (!app) return foregroundClick(text)
 	if (
+		!app ||
 		!/^[\p{L}\p{N}][\p{L}\p{N} .-]{0,47}$/u.test(app) ||
 		/\b(?:namzu|and|then|not|without)\b/u.test(app)
 	)
@@ -1597,7 +1527,7 @@ export function createPanelActions(
 	const draftTurn = point && (point.draft !== undefined || text === draftPrompt)
 	const request = point
 		? live && !draftTurn
-			? quotedClick(text, true, exactPoint(point) ? 'framed' : 'ordinary')
+			? quotedClick(text, true)
 			: undefined
 		: parse(text, live)
 	if (!request && !point && !isForegroundSelection(text)) return

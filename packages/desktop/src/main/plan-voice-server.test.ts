@@ -245,6 +245,13 @@ describe('PlanVoiceServer', () => {
 		expect(start?.params).toMatchObject({
 			prompt: expect.stringContaining('Transcribe standalone stop requests without answering'),
 		})
+		// No phrase list answers these in the host, so the voice model has to.
+		expect(start?.params).toMatchObject({
+			prompt: expect.stringContaining('If asked whether you can see or use the computer'),
+		})
+		expect(start?.params).toMatchObject({
+			prompt: expect.stringContaining('cannot send keyboard input there'),
+		})
 		const threadStart = child.messages.find((entry) => entry.method === 'thread/start')
 		expect(threadStart?.params).toMatchObject({
 			baseInstructions: expect.stringContaining(

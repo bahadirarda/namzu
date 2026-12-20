@@ -29,10 +29,7 @@ import {
 	openSessionIndex,
 	resolveWorkflowLimits,
 } from '@namzu/sdk'
-import {
-	liveLabelReviewMessage,
-	liveSelectionPrompt,
-} from '../integrations/computer-use/panel-actions.js'
+import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
 import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
 import {
 	explicitPanelLaunch,
@@ -3330,9 +3327,6 @@ export function createCliAcpRuntime(
 				computerSessions.get(sessionId) === 'full' &&
 				typeof prompt === 'string' &&
 				!prompt.includes('\n')
-			const admitted =
-				!draft && liveSelectionPrompt(prompt, true, fullAccess ? 'framed' : 'ordinary')
-			const needsReview = !draft && !admitted && liveSelectionPrompt(prompt, true, 'framed')
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -3343,7 +3337,9 @@ export function createCliAcpRuntime(
 				request.attachments?.length ||
 				request.pasted?.length ||
 				typeof prompt !== 'string' ||
-				!(draft ? screen.drafts && canPreviewDraft(sessionId) : admitted || needsReview) ||
+				!(draft
+					? screen.drafts && canPreviewDraft(sessionId)
+					: liveSelectionPrompt(prompt, true)) ||
 				!prompt.split('\n').every((line) => panelTools(line).includes('computer_task')) ||
 				!panelTools(prompt).includes('computer_task') ||
 				!point ||
@@ -3391,8 +3387,6 @@ export function createCliAcpRuntime(
 					following.push({ x: p.x, y: p.y })
 				}
 			}
-			// Everything but the label is valid. No turn starts and nothing is clicked.
-			if (needsReview) throw new Error(liveLabelReviewMessage)
 			// Consume before admission to the turn so even a failed attempt cannot be replayed.
 			screen.lastExpiry = expiresAt
 			const remaining = expiresAt - now

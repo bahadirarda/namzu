@@ -20,18 +20,58 @@ describe('named cross-view steps', () => {
 	})
 	it.each([
 		{ steps: [] },
-		{ steps: ['People', 'Send'] },
 		{ steps: ['People', 'people'] },
 		{ steps: ['People" then click "Profile'] },
 		{ steps: ['People', { text: 'Mail' }] },
-		{ steps: ['People', 'Second item'] },
+		{ steps: ['People', 'PEOPLE '] },
 		{ steps: ['a', 'b', 'c', 'd', 'e', 'f'] },
 		{ app: 'Mail" then click "People' },
 		{ start: 'open' },
 		{ at: '22,33' },
 		{ submit: true },
+		{ confirm: 'true' },
+		{ confirm: null },
+		{ confirm: true, submit: true },
 	])('rejects the entire unsafe or incomplete route %#', (change) => {
 		expect(parseLiveIntent(JSON.stringify({ ...command, ...change }))).toBeUndefined()
+	})
+})
+
+describe('a request for review', () => {
+	const names = ['Senden', '削除', 'Kaydet', 'Enregistrer', 'Second item']
+	it.each(names)('keeps the flag on a route and never judges the name %s', (name) => {
+		const command = { kind: 'navigate', app: 'Work Chat', start: 'launch', steps: ['Ada', name] }
+		const task = `Launch Work Chat then click "Ada" then click "${name}".`
+		expect(parseLiveIntent(JSON.stringify(command))).toEqual({ kind: 'task', task })
+		expect(parseLiveIntent(JSON.stringify({ ...command, confirm: false }))).toEqual({
+			kind: 'task',
+			task,
+		})
+		expect(parseLiveIntent(JSON.stringify({ ...command, confirm: true }))).toEqual({
+			kind: 'task',
+			task,
+			confirm: true,
+		})
+	})
+	it('accepts the flag on a whole sequence, a task and a correction', () => {
+		const steps = [
+			{ text: 'Fett', at: '100,100' },
+			{ text: 'Senden', at: '200,200' },
+		]
+		const text = 'Click "Senden" in "Mail".'
+		for (const [command, kind] of [
+			[{ kind: 'sequence', steps }, 'task'],
+			[{ kind: 'task', text }, 'task'],
+			[{ kind: 'correct', text }, 'correct'],
+		] as const) {
+			expect(parseLiveIntent(JSON.stringify(command))).not.toHaveProperty('confirm')
+			expect(parseLiveIntent(JSON.stringify({ ...command, confirm: true }))).toMatchObject({
+				kind,
+				confirm: true,
+			})
+			for (const confirm of ['true', 1, null])
+				expect(parseLiveIntent(JSON.stringify({ ...command, confirm }))).toBeUndefined()
+		}
 	})
 })
 

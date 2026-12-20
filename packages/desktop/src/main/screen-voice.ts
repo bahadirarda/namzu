@@ -157,19 +157,16 @@ export function joinDictation(text: string, context: DraftBoundary): string | un
 	return next.length <= 240 ? next : undefined
 }
 
-// A named application can be the first part of a longer instruction.
-// The CLI resolves and verifies the Dock target.
+// The complete launch form. Everything after "Launch" is one application name: the
+// CLI presses only an icon it resolved and otherwise asks which app was meant, so a
+// longer instruction in this form cannot do anything else.
 function singleAppLaunch(task: string) {
 	if (task.length > 72) return false
-	const name = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)\.$/u.exec(task)?.[1]
-	return (
-		!!name &&
-		name.length <= 64 &&
-		name.split(' ').length <= 4 &&
-		!/(?:^|[ -])(?:and|or|then|not|never|without|instead|with|in|on|from|after|before|click|press|type|send|ve|veya|sonra|sakın|açma|açmadan)(?:$|[ -])/iu.test(
-			name,
-		)
-	)
+	const name =
+		/^Launch ([\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[ -][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*)\.$/u.exec(
+			task,
+		)?.[1]
+	return !!name && name.length <= 64 && name.split(' ').length <= 4
 }
 
 interface Output {
@@ -881,8 +878,13 @@ export class ScreenVoice {
 			// A correction replaces the outstanding step only after the host
 			// has acknowledged cancellation. Never run a late partial.
 			if (fresh && (value.kind === 'task' || value.kind === 'correct')) {
+				// A flagged request needs its own card. Never queue it behind running work,
+				// but a flagged correction still withdraws the work it replaces.
+				if (this.automaticActions && value.kind === 'correct' && value.confirm)
+					this.host.interrupt?.()
 				const accepted =
 					this.automaticActions &&
+					!value.confirm &&
 					(point
 						? this.host.steer?.(value.task, false, point)
 						: this.host.steer?.(value.task, value.kind === 'correct'))
@@ -1018,7 +1020,7 @@ export class ScreenVoice {
 			performance.now() < pendingEdit.until &&
 			pendingEdit.key === draftKey(value.task, true)
 		) {
-			value = { kind: 'task', task: value.task }
+			value = { ...value, kind: 'task' }
 		}
 		if (value.kind === 'correct') {
 			this.view = {
@@ -1109,7 +1111,8 @@ export class ScreenVoice {
 			this.host.refresh()
 			return
 		}
-		if (!canReviewNavigation(value.task, point)) {
+		const automatic = this.automaticActions && this.host.allowLiveNavigation === true
+		if (!canReviewNavigation(value.task, point, automatic)) {
 			this.view = {
 				running: false,
 				error: 'Please request one step at a time so you can review each action.',

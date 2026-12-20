@@ -29,41 +29,10 @@ const handoffMs = 4_000
 const launchHandoffMs = 8_000
 const navigationMs = 12_000
 
-// Keep qualified targets and consequential controls in the normal task
-// path. The CLI still validates and resolves every foreground label.
-const reviewWords = new Set(
-	[
-		'a an the this that it here there current selected highlighted other above below top bottom left right',
-		'first second third fourth fifth sixth seventh eighth ninth tenth last next previous visible',
-		'in on at with using from or and then if not never without instead again twice please after before',
-		'unless when while until once except but',
-		'result row file folder icon document panel click press type mouse pointer cursor namzu',
-		'delete remove clear erase discard reset trash send submit post publish save share call dial',
-		'buy purchase order checkout pay payment transfer subscribe install download upload run execute',
-		'confirm approve allow authorize accept agree continue apply yes ok close quit cancel',
-		'login logout log signin sign enter return disable enable grant revoke access block report',
-		'password passcode pin secret credentials',
-		'bu şu o son diğer seçili önceki sonraki ilk ikinci üçüncü dördüncü beşinci',
-		've veya ile sonra sakın değil tekrar bas tıkla eğer fare imleç açma açmadan',
-		'sil kaldır temizle sıfırla gönder paylaş yayınla yayımla kaydet satın öde aktar abone',
-		'yükle indir kur çalıştır onayla izin kabul devam uygula evet tamam kapat iptal giriş çıkış şifre parola',
-	].flatMap((line) => line.split(' ')),
-)
-
-function plainName(text: string, app: boolean) {
+/** For comparison only. The words of a name are data in any language, never judged. */
+function nameKey(text: string) {
 	if (text !== text.trim() || text.includes('  ')) return
-	const normal = text.normalize('NFKC').replaceAll('İ', 'i').toLowerCase()
-	const words = normal.match(/[\p{L}\p{M}\p{N}]+/gu)
-	if (
-		!words ||
-		words.some(
-			(word) => reviewWords.has(word) || /^(?:e\d+|\d+(?:st|nd|rd|th))$|(?:daki|deki)$/u.test(word),
-		) ||
-		((app || words.length === 1) &&
-			words.some((word) => /^(?:button|menu|window|tab|item|link|sekme|düğme|buton)$/u.test(word)))
-	)
-		return
-	return normal
+	return text.normalize('NFKC').replaceAll('İ', 'i').toLowerCase()
 }
 
 function foregroundName(app: string | undefined): app is string {
@@ -84,13 +53,15 @@ function foregroundClick(label: string, app: string) {
 function navigation(task: string) {
 	if (task.length > 650 || /[\p{C}\p{Zl}\p{Zp}]/u.test(task)) return
 	const line = task.replace(/\.$/u, '')
-	const launch = /^Launch ([\p{L}\p{N}]+(?:[ -][\p{L}\p{N}]+)*)(,? then| and) (click ".+")$/iu.exec(
-		line.replace(/^Open (?:the )?([^"]+) app(?=(?:,? then| and) click ")/iu, 'Launch $1'),
-	)
+	// The app name is data too. The CLI opens only an app it finds under that name.
+	const launch =
+		/^Launch ([\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:[ -][\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*)(,? then| and) (click ".+")$/iu.exec(
+			line.replace(/^Open (?:the )?([^"]+) app(?=(?:,? then| and) click ")/iu, 'Launch $1'),
+		)
 	if (launch && launch[1].split(' ').length > 4) return
 	const scoped = /^Click (".+") in foreground "([^"]+)"$/u.exec(line)
 	const app = launch?.[1] ?? scoped?.[2]
-	if (!foregroundName(app) || !plainName(app, true)) return
+	if (!foregroundName(app) || !nameKey(app)) return
 	const parts = (launch?.[3] ?? `click ${scoped?.[1]}`).split(/(?<="),? then (?=click ")/iu)
 	if (parts.length > 5) return
 	if (launch && parts.length > 1 && launch[2].toLowerCase() === ' and') return
@@ -99,7 +70,7 @@ function navigation(task: string) {
 	for (const part of parts) {
 		const label = /^click "(\p{L}[\p{L}\p{M}\p{N} .&()_+’'\u002d…]{0,95})"$/iu.exec(part)?.[1]
 		if (!label || label.length > 96) return
-		const key = plainName(label, false)
+		const key = nameKey(label)
 		if (!key || seen.has(key)) return
 		seen.add(key)
 		labels.push(label)
@@ -113,10 +84,15 @@ export function isNamedNavigation(task: string): boolean {
 }
 
 /** The review card approves one unchanged task. It cannot authorize a chain
- * of newly resolved controls or attach a previous point to navigation. */
-export function canReviewNavigation(task: string, point?: LiveScreenPoint): boolean {
+ * of newly resolved controls or attach a previous point to navigation. Where the
+ * session may run the chain without a card, one can still ask first (`automatic`). */
+export function canReviewNavigation(
+	task: string,
+	point?: LiveScreenPoint,
+	automatic = false,
+): boolean {
 	const plan = navigation(task)
-	return !plan || (!point && plan.labels.length === 1)
+	return !plan || (!point && (automatic || plan.labels.length === 1))
 }
 
 /** Labels are data. Require a lossless round trip through the same policy
@@ -216,18 +192,7 @@ export class LiveScreenSession {
 		if (this.next || this.path || this.host.busy() || replace) return false
 		// The private session already paints dispatch errors. The synchronous
 		// return value confirms admission only, never execution.
-		let first = task
-		if (plan && this.host.navigation) {
-			const now = performance.now()
-			this.path = {
-				app: plan.launch ? undefined : plan.app,
-				remaining: plan.launch ? plan.labels : plan.labels.slice(1),
-				deadline: now + (plan.launch ? launchHandoffMs : handoffMs),
-				until: now + navigationMs,
-			}
-			first = plan.launch ? `Launch ${plan.app}.` : foregroundClick(plan.labels[0], plan.app)
-			this.stage('started')
-		}
+		const first = plan && this.host.navigation ? this.start(plan) : task
 		void this.begin(first, point).catch(() => undefined)
 		return true
 	}
@@ -235,19 +200,36 @@ export class LiveScreenSession {
 	/** A person already approved this exact proposal. Own it for interruption
 	 * and completion just like a direct turn, without granting direct mode. */
 	async reviewed(task: string, point?: LiveScreenPoint) {
+		// An approved route keeps the same verified steps it would take without a card.
+		const automatic = this.host.navigation === true && this.host.current()
+		const plan = automatic ? navigation(task) : undefined
 		if (
 			this.closed ||
 			this.running ||
 			this.next ||
 			this.path ||
-			!canReviewNavigation(task, point) ||
+			!canReviewNavigation(task, point, automatic) ||
 			this.host.busy() ||
 			this.host.reviewing() ||
-			(point && (!this.host.sameTarget() || !selectionCurrent(point)))
+			((plan || point) && !this.host.sameTarget()) ||
+			(point && !selectionCurrent(point))
 		)
 			return false
-		await this.begin(task, point)
+		await this.begin(plan ? this.start(plan) : task, point)
 		return true
+	}
+
+	/** Keep the later labels here and return only the first step. */
+	private start(plan: NonNullable<ReturnType<typeof navigation>>) {
+		const now = performance.now()
+		this.path = {
+			app: plan.launch ? undefined : plan.app,
+			remaining: plan.launch ? plan.labels : plan.labels.slice(1),
+			deadline: now + (plan.launch ? launchHandoffMs : handoffMs),
+			until: now + navigationMs,
+		}
+		this.stage('started')
+		return plan.launch ? `Launch ${plan.app}.` : foregroundClick(plan.labels[0], plan.app)
 	}
 
 	private async begin(task: string, point?: LiveScreenPoint) {

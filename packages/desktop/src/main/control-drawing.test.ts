@@ -19,6 +19,8 @@ it('draws only explicit, unambiguous display-relative marks', () => {
 	expect(controlDrawing('Draw a line')?.[0]?.kind).toBe('line')
 	expect(controlDrawing('Çizimleri temizle')).toEqual([])
 	expect(controlDrawing('Clear annotations')).toEqual([])
+	expect(controlDrawing('Ekrandaki tüm işaretleri sil lütfen')).toEqual([])
+	expect(controlDrawing('Please clear all the marks from the screen')).toEqual([])
 	expect(controlDrawing('annotations.clear')).toEqual([])
 	expect(controlDrawing('  annotations.clear  ')).toEqual([])
 })
@@ -54,6 +56,9 @@ it.each([
 	'Fotoğrafta bir çizgi çiz',
 	'Draw a line and a circle',
 	'Her şeyi sil',
+	'Erase the drawing layer in Figma',
+	'Clear the marks column in this spreadsheet',
+	'Figma’daki çizimi sil',
 	'Çember nedir?',
 ])('does not interpret %s as a local annotation', (text) => {
 	expect(controlDrawing(text)).toBeUndefined()

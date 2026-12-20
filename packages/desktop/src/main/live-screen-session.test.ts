@@ -253,7 +253,6 @@ describe('live turn ownership', () => {
 		'Open the first result and click "Ada".',
 		'Open first link then click "Details".',
 		'Open selected document then click "Zoom".',
-		'Launch next panel then click "More".',
 		'Open Work Chat if ready then click "Ada".',
 		'Do not open Work Chat then click "Ada".',
 		'Launch Work Chat then click "Ada" twice.',
@@ -280,8 +279,10 @@ describe('live turn ownership', () => {
 	])('keeps the app handoff bounded to the original live request (%s)', async (mode) => {
 		const { live, host, finish } = fixture(mode !== 'off')
 		const task = 'Launch Chat, then click "Şule Öztürk".'
-		if (mode === 'reviewed') expect(await live.reviewed(task)).toBe(true)
-		else expect(live.submit(task)).toBe(true)
+		if (mode === 'reviewed') {
+			host.current.mockReturnValue(false)
+			expect(await live.reviewed(task)).toBe(true)
+		} else expect(live.submit(task)).toBe(true)
 		if (mode === 'reviewed' || mode === 'off') {
 			await finish('activated')
 			expect(host.run).toHaveBeenCalledExactlyOnceWith(task)
@@ -353,13 +354,8 @@ describe('live turn ownership', () => {
 	it.each([
 		'Launch Browser then click "People" then click "people".',
 		'Launch Work -- then click "People" then click "Ada".',
-		'Launch Work açmadan then click "People" then click "Ada".',
 		'Launch Browser then click "Details" then click "Ｄｅｔａｉｌｓ".',
-		'Launch Browser then click "People" then click "Send".',
-		'Launch Browser then click "People" then click "Approve request".',
-		'Launch Browser then click "People" then click "Log out".',
-		'Launch Browser then click "People" then click "Şifre".',
-		'Launch Browser then click "People" then click "First result".',
+		'Launch One Two Three Four Five then click "People".',
 		'Launch Browser then click "People" then click "1".',
 		'Launch Browser then click "People" then click "Ada " .',
 		'Launch Browser then click "People" then click "A\u200bda".',
@@ -367,7 +363,6 @@ describe('live turn ownership', () => {
 		'Launch Browser then click "People" then click "Ada" in foreground "Other".',
 		'Click "People" then click "Ada".',
 		'Click "People" and click "Ada" in foreground "Work Chat".',
-		'Click "People" then click "Ada" in foreground "the selected window".',
 		'Click "People" then click "Ada" in foreground "Work Chat".\nLaunch Other.',
 		'Launch Chat then click "People" then click "Ada" then click "Overview" then click "Colors" then click "Tools" then click "Blue".',
 	])('never extracts partial navigation from a different task (%s)', async (task) => {
@@ -378,12 +373,67 @@ describe('live turn ownership', () => {
 		expect(host.navigationStage).not.toHaveBeenCalled()
 	})
 
+	it.each([
+		['Chat', 'People', 'Send'],
+		['Microsoft Access', 'File', 'Save'],
+		['Notizen', 'Datei', 'Weiter'],
+		['Ses ve Müzik', 'Seçili klasör', 'Kaydet'],
+		['Éditeur', 'Partager', 'Enregistrer'],
+		['カレンダー', '次へ', '削除'],
+		['कैलेंडर', 'साझा करें', 'जारी रखें'],
+		['Track and Field', 'First result', 'Log out'],
+	])('takes the names in a route as data in any language: %s, %s, %s', async (app, one, two) => {
+		const { live, host, finish } = fixture(true)
+		expect(live.submit(`Launch ${app} then click "${one}" then click "${two}".`)).toBe(true)
+		await finish('activated', app)
+		await finish('reported')
+		await finish('reported')
+		expect(host.run.mock.calls).toEqual([
+			[`Launch ${app}.`],
+			[`Click "${one}" in foreground "${app}".`],
+			[`Click "${two}" in foreground "${app}".`],
+		])
+		expect(host.navigationStage).toHaveBeenLastCalledWith('complete')
+	})
+
 	it.each([launchPath, activePath])(
-		'does not upgrade a reviewed or positioned task (%s)',
+		'runs an approved route by the same verified steps, once (%s)',
+		async (task) => {
+			const { live, host, finish } = fixture(true)
+			host.sameTarget.mockReturnValue(false)
+			expect(await live.reviewed(task)).toBe(false)
+			host.sameTarget.mockReturnValue(true)
+			expect(await live.reviewed(task, selection('point'))).toBe(false)
+			expect(host.run).not.toHaveBeenCalled()
+			expect(await live.reviewed(task)).toBe(true)
+			expect(await live.reviewed(task)).toBe(false)
+			const launch = task === launchPath
+			if (launch) await finish('activated', 'Work Chat')
+			expect(host.run).toHaveBeenLastCalledWith(people)
+			await finish('reported')
+			expect(host.run).toHaveBeenLastCalledWith(ada)
+			await finish('reported')
+			expect(host.run).toHaveBeenCalledTimes(launch ? 3 : 2)
+			expect(host.navigationStage.mock.calls).toEqual([['started'], ['complete']])
+		},
+	)
+
+	it('stops an approved route at its first unverified step', async () => {
+		const { live, host, finish } = fixture(true)
+		expect(await live.reviewed(activePath)).toBe(true)
+		await finish('unverified')
+		expect(host.run).toHaveBeenCalledExactlyOnceWith(people)
+		expect(host.navigationStage).toHaveBeenLastCalledWith('stopped')
+	})
+
+	it.each([launchPath, activePath])(
+		'does not upgrade a task from a review-only session or a positioned task (%s)',
 		async (task) => {
 			const { live, host } = fixture(true)
 			expect(live.submit(task, false, selection('point'))).toBe(false)
+			host.current.mockReturnValue(false)
 			expect(await live.reviewed(task)).toBe(false)
+			host.current.mockReturnValue(true)
 			host.navigation = false
 			expect(live.submit(task)).toBe(false)
 			expect(host.run).not.toHaveBeenCalled()

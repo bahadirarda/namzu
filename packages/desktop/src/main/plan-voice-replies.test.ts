@@ -26,6 +26,8 @@ it.each([
 	'',
 	'Merhaba, Hesap Makinesi’ni aç',
 	'Open Calculator',
+	'Launch Draw Things.',
+	'Launch カレンダー.',
 	'Hesap Makinesi’nde 137 × 29’u hesapla',
 	'Open Notes and type 2+2',
 	'Ekranda ne var?',

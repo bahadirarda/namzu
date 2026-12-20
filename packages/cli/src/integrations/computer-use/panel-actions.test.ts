@@ -225,14 +225,18 @@ describe('foreground label clicks', () => {
 	}
 	it.each([
 		['Click "Suggestion".', 'Suggestion', 'AXLink', browser.app],
-		['Click Suggestion.', 'Suggestion', 'AXButton', browser.app],
+		['Click "Save".', 'Save', 'AXButton', browser.app],
+		['Click "Kaydet".', 'Kaydet', 'AXButton', browser.app],
+		['Click "Weiter".', 'Weiter', 'AXButton', browser.app],
+		['Click "続ける".', '続ける', 'AXButton', browser.app],
+		['Click "Mouse Settings".', 'Mouse Settings', 'AXLink', browser.app],
+		['Click "the next suggestion".', 'The next suggestion', 'AXLink', browser.app],
 		['Click "Öneriler".', 'Öneriler', 'Button', 'Editor'],
 		['Click "Übersicht".', 'Übersicht', 'Link', 'Maps'],
 		['Click "ギャラリー".', 'ギャラリー', 'Tab', 'Photos'],
 		['Click “Release Notes”.', 'Release Notes', 'AXButton', 'Editor'],
 		['Click "New Tab".', 'new tab', 'AXButton', 'Terminal'],
 		['Click "Duplicate Window".', 'Duplicate Window', 'AXButton', 'Editor'],
-		['Click Help Center.', 'Help Center', 'AXLink', 'Browser'],
 	])('invokes only the literal foreground control for %s', async (text, name, role, app) => {
 		const f = await inspecting(text, { ...browser, app })
 		f.tree({
@@ -368,14 +372,14 @@ describe('foreground label clicks', () => {
 		}
 	})
 	it.each([
-		'Click "Send".',
+		'Click Suggestion.',
+		'Click Help Center.',
 		'Click Delete Account.',
-		'Click "Approve".',
-		'Click "Close Tab".',
-		'Click "Send Button".',
 		'Click Buy Now.',
 		'Click the first result.',
-		'Click "the next suggestion".',
+		'Click the second result.',
+		'Click das zweite Ergebnis.',
+		'Click 2 番目の結果.',
 		'Click it.',
 		'Click there.',
 		'Click Suggestion in Brave.',
@@ -399,8 +403,9 @@ describe('foreground label clicks', () => {
 		'Suggestion’a basma.',
 		'Suggestion’a bas ve yaz.',
 		'Sakın Suggestion’a bas.',
-	])('leaves broader and consequential requests with the model for %s', (text) => {
+	])('leaves every request without a quoted label with the model for %s', (text) => {
 		expect(createPanelActions(text, {})).toBeUndefined()
+		expect(createPanelActions(text, {}, { visiblePress: true, liveTargets: true })).toBeUndefined()
 	})
 	it.each([
 		[{ ...browser, focused: false }],
@@ -659,6 +664,17 @@ describe('live bar targets', () => {
 			'Click "Team workspace display settings layout options".',
 			'Team workspace display settings layout options',
 		],
+		// The words of a label are data. None of them decides where a click goes.
+		['Click "Left — Menu".', 'Left — Menu'],
+		['Click "the next suggestion".', 'the next suggestion'],
+		['Click "Buy…".', 'Buy…'],
+		['Click "Gönder…".', 'Gönder…'],
+		['Click "Ｄｅｌｅｔｅ".', 'Ｄｅｌｅｔｅ'],
+		['Click "Delete/account".', 'Delete/account'],
+		['Click "Profile [e37]".', 'Profile [e37]'],
+		['Click "Nicht speichern".', 'Nicht speichern'],
+		['Click "Enregistrer sous…".', 'Enregistrer sous…'],
+		['Click "変更を保存しない".', '変更を保存しない'],
 	])('matches only the complete literal for %s', (text, expected) => {
 		expect(liveControlLabel(text)).toBe(expected)
 		expect(createPanelActions(text, {}, live)).toBeDefined()
@@ -667,13 +683,6 @@ describe('live bar targets', () => {
 		'Click "Suggestion"?',
 		'Click "Suggestion". Click "More".',
 		'Click "Suggestion" then press Enter.',
-		'Click "Left — Menu".',
-		'Click "the next suggestion".',
-		'Click "Buy…".',
-		'Click "Send…".',
-		'Click "Ｄｅｌｅｔｅ".',
-		'Click "Delete/account".',
-		'Click "Profile [e37]".',
 		'Click "Go\nHome".',
 		'Click "One\u202e".',
 		'Click "One\u200bTwo".',
@@ -688,11 +697,9 @@ describe('live bar targets', () => {
 	})
 	it.each([
 		'Click "Ayarlar & Gizlilik…" in "Editor".',
-		'Click "Ayarlar & Gizlilik…" in the Editor app.',
-		'Click on "Ayarlar & Gizlilik…" in Editor application.',
 		'Click on “Ayarlar & Gizlilik…” in “Editor”.',
 		'Click "Ayarlar & Gizlilik…" in the "Editor" app.',
-		'In the Editor app, click on "Ayarlar & Gizlilik…".',
+		'In "Editor", click on "Ayarlar & Gizlilik…".',
 		'In the “Editor” application, click “Ayarlar & Gizlilik…”.',
 	])('binds a quoted label to the named app and verifies one press for %s', async (text) => {
 		const f = driver(text, live)
@@ -719,8 +726,9 @@ describe('live bar targets', () => {
 
 	it.each([
 		'Click on "People".',
-		'Click "People" in the Work Chat app.',
-		'In the Work Chat app, click on “People”.',
+		'Click "Save" in the "Work Chat" app.',
+		'Click on "送信" in "カレンダー".',
+		'In the "Active Window" app, click on “Kaydet”.',
 	])('keeps a spoken variant local only for unpositioned live requests (%s)', async (text) => {
 		expect(createPanelActions(text, {}, live)).toBeDefined()
 		for (const options of [{}, { visiblePress: true }, { liveTargets: true }])
@@ -739,6 +747,8 @@ describe('live bar targets', () => {
 	it.each([
 		'Click on "People" in Editor.',
 		'Click on "People" in the Editor tab.',
+		'Click "People" in the Editor app.',
+		'In the Work Chat app, click on “People”.',
 		'Click "People" in the foreground app.',
 		'Click "People" in the selected app.',
 		'Click on "People" in Editor or Notes app.',
@@ -746,14 +756,12 @@ describe('live bar targets', () => {
 		'Click on "People" in the Editor app if available.',
 		'Click on "People" in the Editor app with the mouse.',
 		'Click the "People" button in the Editor app.',
-		'Click on "Send" in the Editor app.',
-		'In the Editor app, click on “Ｄｅｌｅｔｅ”.',
-		'Click on "1" in the Editor app.',
-		'Click on "People” in the Editor app.',
+		'Click on "1" in the "Editor" app.',
+		'Click on "People” in the "Editor" app.',
 		'Click "People" in the "Editor” app.',
 		'Click on "People" in the Editor app?',
 		'Click on "People" in the Editor app.\nClick "News".',
-	])('does not simplify an ambiguous or constrained action to a click (%s)', (text) => {
+	])('leaves a described place, a constraint or a broken quote with the model (%s)', (text) => {
 		expect(createPanelActions(text, {}, live)).toBeUndefined()
 	})
 	describe('foreground click after application activation', () => {
@@ -900,6 +908,21 @@ describe('live bar targets', () => {
 			expect(await f.next()).toBe('Control selected.')
 			expect(f.evidence.panelEffect).toBe('selected')
 		})
+		it.each([
+			['Save', 'Microsoft Access'],
+			['Kaydet', 'Ses ve Müzik'],
+			['Weiter', 'Notizen'],
+			['First result', 'Window 2'],
+			['削除', 'カレンダー'],
+		])(
+			'looks for the exact name in the verified app, whatever its words: %s in %s',
+			async (name, app) => {
+				const f = driver(`Click "${name}" in foreground "${app}".`, live)
+				expect(await f.next()).toEqual(list)
+				f.windows([{ ...owner, app }, other])
+				expect(await f.next()).toEqual({ ...snapshot, query: name.toLowerCase() })
+			},
+		)
 		it.each(['selected', 'title alone', 'different title', 'different process'])(
 			'requires the original row selection when a window changes title (%s)',
 			async (mode) => {
@@ -1213,14 +1236,13 @@ describe('live bar targets', () => {
 			}
 			expect(await f.next()).toEqual(invoke)
 		})
-		it('does not allow numeric labels without a live point or bypass action review', () => {
+		it('allows a numbered label only at a live point, whatever its words', () => {
 			expect(createPanelActions('Click "1".', {}, live)).toBeUndefined()
 			expect(liveControlLabel('Click "1".')).toBeUndefined()
-			expect(liveControlLabel('Click "1. Gönder".', true)).toBeUndefined()
-			expect(liveControlLabel('Click "1. İlk gönder".', true)).toBeUndefined()
-			expect(liveControlLabel('Click "1. First delete".', true)).toBeUndefined()
-			expect(liveControlLabel('Click "1. First e37".', true)).toBeUndefined()
-			expect(liveControlLabel('Click "1. Next option".', true)).toBeUndefined()
+			for (const label of ['1. Gönder', '2) İlk seçenek', '3. Löschen', '4 次へ', '1. First e37']) {
+				expect(liveControlLabel(`Click "${label}".`, true)).toBe(label)
+				expect(liveControlLabel(`Click "${label}".`)).toBeUndefined()
+			}
 			expect(liveControlLabel('Click "12345".', true)).toBeUndefined()
 			expect(liveControlLabel('Click "12345. Label".', true)).toBeUndefined()
 			expect(liveControlLabel('Click 1.', true)).toBeUndefined()
@@ -1257,7 +1279,7 @@ describe('live bar targets', () => {
 				['Editor', '1. Gönder'],
 			])('presses the exact control in %s once: %s', async (app, name) => {
 				const literal = `Click "${name}" in "${app}".`
-				expect(liveSelectionPrompt(literal, true, 'framed')).toBe(true)
+				expect(liveSelectionPrompt(literal, true)).toBe(true)
 				// No tree is read and nothing is invoked: the point is the target.
 				const f = driver(literal, granted())
 				const owner = { ...windowAt(), app }
@@ -1328,23 +1350,30 @@ describe('live bar targets', () => {
 			it.each([
 				'Click "Sign in"',
 				'Click Sign in.',
+				'Click the second result.',
 				'Click "Sign in" then type hi.',
 				'Click "Sign in" in "../Apps".',
 				'Click "Sign\u202ein".',
 				'Click "12345".',
 				'Click "24/7: How?".',
-				'Click "Sign in".\nClick "Profile".',
+				'Click "Sign in".\nClick "sign in".',
+				'Click "Sign in".\nClick Profile.',
+				'Click "Sign in".\nPress Return.',
 				'Press Return.',
 			])('is not a broader command grammar: %s', (text) => {
-				for (const policy of ['ordinary', 'framed'] as const)
-					expect(liveSelectionPrompt(text, true, policy)).toBe(false)
+				expect(liveSelectionPrompt(text, true)).toBe(false)
 			})
 
-			it('needs the grant, a point and a single click', async () => {
+			it('needs the grant, a point and a single click to press a point without a named control', async () => {
 				const literal = 'Click "Sign in".'
-				expect(liveSelectionPrompt(literal, true)).toBe(false)
-				expect(createPanelActions(literal, {}, live)).toBeUndefined()
-				expect(await driver(literal, at()).next()).toMatch(/verify a visible control/)
+				const query = 'sign in'
+				for (const options of [live, at()]) {
+					const f = driver(literal, options)
+					expect(await f.next()).toEqual(list)
+					f.windows([windowAt()])
+					expect(await f.next()).toEqual({ ...read(), query })
+					expect(f.evidence.exactPoint).toBe(false)
+				}
 				const point = { ...granted().livePoint, following: [{ x: 1, y: 1 }] }
 				expect(await driver(literal, { ...live, livePoint: point }).next()).toBe(
 					'I couldn’t verify the requested controls.',
@@ -1755,7 +1784,7 @@ describe('live bar targets', () => {
 
 		it.each([
 			'Click Suggestion.',
-			'Click "Save".',
+			'Click the second result.',
 			'Click "Suggestion" then type hi.',
 			'Click "Suggestion" in Editor.',
 			'Focus Editor.',
@@ -2070,6 +2099,23 @@ describe('live bar targets', () => {
 			expect(f.evidence.panelEffect).toBe('selected')
 			expect(f.evidence.panelToggleOff).toBeUndefined()
 			expect(await f.next()).toBe(result)
+		})
+		it.each([
+			['Save', 'Send'],
+			['Weiter', 'Löschen'],
+			['Sonraki', 'Kaydet'],
+			['次へ', '削除'],
+		])('presses two approved labels whatever their words: %s, %s', async (one, two) => {
+			const rows = [
+				{ ...bold, name: one },
+				{ ...italic, name: two },
+			]
+			const f = driver(`Click "${one}".\nClick "${two}".`, { ...live, livePoint: point })
+			for (const row of rows) {
+				await press(f, row)
+				report(f, row, !row.checked)
+			}
+			expect(await f.next()).toBe('Verified all 2 clicks.')
 		})
 		it.each(['first', 'second'])(
 			'requires confirmation of the %s press to settle successfully',
