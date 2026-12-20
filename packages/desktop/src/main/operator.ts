@@ -351,6 +351,7 @@ import {
 } from './attachments.js'
 import { type BackgroundWorkOwner, BackgroundWorkStatusTracker } from './background-work-status.js'
 import { ComputerGrants } from './computer-grants.js'
+import { liveSelectionFeedback } from './control-session.js'
 import { findConversationScratch } from './conversation-scratch.js'
 import { ConversationUnread } from './conversation-unread.js'
 import type { ExportConversation, ExportProject } from './data-export.js'
@@ -11041,12 +11042,17 @@ export class Operator {
 		} catch (error) {
 			failed = true
 			if (item.firstTurn) session.hasPrompted = false
+			const refusal = point ? liveSelectionFeedback(error, !!point.draft) : undefined
 			if (!session.projection.stopReason)
 				this.emit({
 					kind: 'update',
 					projectId: session.view.projectId,
 					sessionId: session.view.id,
-					update: { kind: 'turn_ended', stopReason: 'error' },
+					update: {
+						kind: 'turn_ended',
+						stopReason: 'error',
+						...(refusal ? { error: refusal } : {}),
+					},
 				})
 			// The engine says the prompt failed before its turn started: no message or turn was
 			// recorded. The bubble stays, marked unsent, and the text goes back to an empty box.
@@ -11055,8 +11061,8 @@ export class Operator {
 			} else if (!repeatFailed && wasNotSent(error)) {
 				notSent = true
 				this.emit({ kind: 'prompt-unsent', sessionId: session.view.id, messageId })
-				this.state(session, notSentText(error))
-			} else this.state(session, engineFailureText(error))
+				this.state(session, refusal ?? notSentText(error))
+			} else this.state(session, refusal ?? engineFailureText(error))
 		} finally {
 			if (item.firstTurn) session.quietFirstTurn = false
 			if (

@@ -534,7 +534,24 @@ const OPERATIONS = new Set([
 	'namzu/pals/computer/take_over',
 	'namzu/pals/computer/return_control',
 	'namzu/pals/computer/input',
+	'namzu/computer/live-select',
 ])
+
+export type LiveSelectionRefusal = 'label-review' | 'invalid' | 'invalid-or-expired'
+
+/** Exact CLI refusals made before any input. Anything else leaves delivery unproved. */
+export function liveSelectionRefusal(message: string): LiveSelectionRefusal | undefined {
+	switch (message) {
+		case 'The live click label requires review.':
+			return 'label-review'
+		case 'Invalid live screen selection.':
+			return 'invalid'
+		case 'Invalid or expired live screen selection.':
+			return 'invalid-or-expired'
+		default:
+			return undefined
+	}
+}
 
 /** The typed setup codes of the Windows Linux container engine, mapped to fixed reasons. */
 const WSLC_SETUP_REASONS: Record<string, string | undefined> = {
@@ -597,8 +614,11 @@ export function desktopFailure(
 			error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
 				? WSLC_SETUP_REASONS[error.code]
 				: undefined
+		const refusal =
+			operation === 'namzu/computer/live-select' ? liveSelectionRefusal(message) : undefined
 		if (error instanceof SupersededConversationSettingsError)
 			reason = 'conversation-settings-superseded'
+		else if (refusal) reason = `live-selection-${refusal}`
 		else if (setupReason) reason = setupReason
 		// A saved folder that is gone, closed to us or not a folder: each has its own remedy, and none
 		// of the sentences carries an operating-system code for the generic classes below.

@@ -1344,6 +1344,8 @@ export interface SendOptions {
 		readonly x: number
 		readonly y: number
 		readonly expiresAt: number
+		/** The session's own Full access grant, for one click only. */
+		readonly fullAccess?: true
 		readonly following?: readonly { readonly x: number; readonly y: number }[]
 	}
 	/** Host-owned durable peer input; the SDK records and acknowledges it at safe boundaries. */
@@ -9425,8 +9427,10 @@ export async function createAgentSession(
 								!computerUseLive.ready() ||
 								!computerUseTool ||
 								!computerToolsOffered(turnOnlyTools) ||
+								// The form only. The label is checked once the point has
+								// supplied the session's access, below.
 								(lastPromptText(messages) !== draftPrompt &&
-									!liveSelectionPrompt(lastPromptText(messages), true)))
+									!liveSelectionPrompt(lastPromptText(messages), true, 'framed')))
 						)
 							throw new Error('Live screen selection is unavailable.')
 						// A reviewed application press has an exclusive tool and receipt path.
@@ -9505,6 +9509,16 @@ export async function createAgentSession(
 								if (resolvePoint && !point) throw new Error('Missing live screen selection.')
 								if (resolvePoint && (lastPromptText(messages) === draftPrompt) !== !!point?.draft)
 									throw new Error('Invalid draft target.')
+								if (
+									point &&
+									!point.draft &&
+									!liveSelectionPrompt(
+										lastPromptText(messages),
+										true,
+										point.fullAccess === true ? 'fullAccess' : 'ordinary',
+									)
+								)
+									throw new Error('Live screen selection is unavailable.')
 								const direct = createPanelActions(lastPromptText(messages), observed, {
 									visiblePress: process.platform === 'darwin',
 									liveTargets: process.platform === 'darwin',

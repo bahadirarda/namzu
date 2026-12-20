@@ -715,6 +715,30 @@ it('still classifies the closed error that carries an exit code as a dropped con
 	expect(desktopFailure(error, 'initialize').reason).toBe('cli-disconnected')
 })
 
+it('names a refused live selection by a fixed reason and keeps no message text', () => {
+	const { sink } = create()
+	const operation = 'namzu/computer/live-select'
+	for (const message of [
+		'The live click label requires review.',
+		'Invalid live screen selection.',
+		'Invalid or expired live screen selection.',
+		'Invalid live screen selection. SECRET',
+	])
+		sink.record('cli_request_failed', { operation, rpcCode: -32603, error: new Error(message) })
+	const lines = records(sink)
+	expect(lines.map((line) => line.attributes['namzu.desktop.failure.reason'])).toEqual([
+		'live-selection-label-review',
+		'live-selection-invalid',
+		'live-selection-invalid-or-expired',
+		'unclassified',
+	])
+	for (const line of lines) expect(line.attributes['namzu.desktop.operation']).toBe(operation)
+	expect(JSON.stringify(lines)).not.toMatch(/SECRET|requires review|screen selection\./)
+	expect(desktopFailure('Invalid live screen selection.', 'send').reason).not.toMatch(
+		/^live-selection/,
+	)
+})
+
 it('records a stalled main process, whichever way it stalled', async () => {
 	let clock = 0
 	const record = vi.fn()

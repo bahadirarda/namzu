@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
-import { ControlSession } from './control-session.js'
+import { ControlSession, liveSelectionFeedback } from './control-session.js'
 import { LiveScreenSession } from './live-screen-session.js'
 
 function fixture() {
@@ -553,6 +553,79 @@ describe('releasing a live follow-up', () => {
 			expect(host.send).toHaveBeenCalledTimes(1)
 		},
 	)
+})
+
+describe('refused live selection', () => {
+	const point = () => ({
+		x: 1,
+		y: 2,
+		screenId: 's',
+		expiresAt: Date.now() + 4000,
+		current: () => true,
+	})
+	const failure = (error?: string) =>
+		({ ...done, update: { kind: 'turn_ended', stopReason: 'error', error } }) as const
+
+	it.each([
+		'The live click label requires review.',
+		'Invalid live screen selection.',
+		'Invalid or expired live screen selection.',
+	])('explains a second click after opening an app (%s)', async (message) => {
+		const { task, host } = fixture()
+		await task.send('Open Notes')
+		task.observe({
+			...done,
+			update: {
+				...done.update,
+				turnId: 'launch',
+				panelReport: 'app',
+				panelAppFrontmost: true,
+				panelAppName: 'Notes',
+			},
+		})
+		task.observe(idle)
+		await task.send('Click "Private".', point())
+		const feedback = liveSelectionFeedback(new Error(message), false)
+		expect(feedback).toContain('Nothing was clicked.')
+		expect(feedback).not.toContain('Private')
+		task.observe(failure(feedback))
+		task.observe({ ...idle, running: true, error: feedback })
+		task.observe(idle)
+		expect(task.state).toMatchObject({ running: false, error: feedback })
+		expect(host.finished).toHaveBeenLastCalledWith('failed')
+		expect(host.send).toHaveBeenCalledTimes(2)
+	})
+
+	it('keeps delivery uncertain once the pointer was reported', async () => {
+		const { task, host } = fixture()
+		await task.send('Click "Private".', point())
+		task.observe({
+			kind: 'computer-pointer',
+			sessionId: 'own',
+			point: { kind: 'move', x: 1, y: 2 },
+		})
+		task.observe(failure(liveSelectionFeedback(new Error('Invalid live screen selection.'), false)))
+		expect(task.state.error).toContain('Check the control')
+		expect(task.state.error).not.toContain('Nothing was clicked')
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(host.send).toHaveBeenCalledOnce()
+	})
+
+	it.each([
+		new Error('Private failure'),
+		new Error('Invalid live screen selection. Private'),
+		new Error('This screen selection is no longer available.'),
+		'Invalid live screen selection.',
+		undefined,
+	])('makes no claim about an unknown failure (%#)', (error) => {
+		expect(liveSelectionFeedback(error, false)).toBeUndefined()
+	})
+
+	it('words a refused draft as typing, not clicking', () => {
+		const feedback = liveSelectionFeedback(new Error('Invalid live screen selection.'), true)
+		expect(feedback).toContain('Nothing was typed.')
+		expect(feedback).not.toContain('clicked')
+	})
 })
 
 describe('floating computer task', () => {

@@ -29,7 +29,10 @@ import {
 	openSessionIndex,
 	resolveWorkflowLimits,
 } from '@namzu/sdk'
-import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
+import {
+	liveLabelReviewMessage,
+	liveSelectionPrompt,
+} from '../integrations/computer-use/panel-actions.js'
 import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
 import {
 	explicitPanelLaunch,
@@ -3320,6 +3323,16 @@ export function createCliAcpRuntime(
 				prompt === draftPrompt && point && typeof point === 'object' && 'draft' in point
 					? fieldDraft(point.draft)
 					: undefined
+			// One positioned click in a session the desktop opened with Full access.
+			// The grant comes from that session, never from this request.
+			const fullAccess =
+				!draft &&
+				computerSessions.get(sessionId) === 'full' &&
+				typeof prompt === 'string' &&
+				!prompt.includes('\n')
+			const admitted =
+				!draft && liveSelectionPrompt(prompt, true, fullAccess ? 'fullAccess' : 'ordinary')
+			const needsReview = !draft && !admitted && liveSelectionPrompt(prompt, true, 'framed')
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -3330,9 +3343,7 @@ export function createCliAcpRuntime(
 				request.attachments?.length ||
 				request.pasted?.length ||
 				typeof prompt !== 'string' ||
-				!(draft
-					? screen.drafts && canPreviewDraft(sessionId)
-					: liveSelectionPrompt(prompt, true)) ||
+				!(draft ? screen.drafts && canPreviewDraft(sessionId) : admitted || needsReview) ||
 				!prompt.split('\n').every((line) => panelTools(line).includes('computer_task')) ||
 				!panelTools(prompt).includes('computer_task') ||
 				!point ||
@@ -3380,6 +3391,8 @@ export function createCliAcpRuntime(
 					following.push({ x: p.x, y: p.y })
 				}
 			}
+			// Everything but the label is valid. No turn starts and nothing is clicked.
+			if (needsReview) throw new Error(liveLabelReviewMessage)
 			// Consume before admission to the turn so even a failed attempt cannot be replayed.
 			screen.lastExpiry = expiresAt
 			const remaining = expiresAt - now
@@ -3416,11 +3429,13 @@ export function createCliAcpRuntime(
 				Date.now() < expiresAt &&
 				(!draft || performance.now() < deadline)
 			const turn = prompts.run({ ...request, signal }, false, (account) => {
-				if (!current(account)) throw new Error('This screen selection is no longer available.')
+				if (!current(account) || (fullAccess && computerSessions.get(sessionId) !== 'full'))
+					throw new Error('This screen selection is no longer available.')
 				return {
 					x,
 					y,
 					expiresAt,
+					...(fullAccess ? { fullAccess: true as const } : {}),
 					...(draft
 						? {
 								draft,

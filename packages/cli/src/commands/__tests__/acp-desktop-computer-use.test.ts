@@ -681,6 +681,122 @@ it('binds a private selection to one recent interactive screen and the correspon
 	}
 })
 
+it('admits a visible click in any app after a launch in the same Full access session', async () => {
+	const { fixture, runtime, sent, sessionId, host, select, livePoint, close } =
+		await selectionFixture(undefined, { computerUse: { enabled: true } })
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		await fixture.prompt(sessionId, undefined, 'Open Microsoft Teams.')
+		expect(sent).toHaveLength(1)
+		for (const [index, prompt] of [
+			'Click "Sign in" in "Microsoft Teams".',
+			'Click "Sign in".',
+			'Click "Back to the last item" in "Work Chat".',
+			'Click "Zoom In" in "Browser".',
+			'Click "Find in page" in "Browser".',
+			'Click "Giriş yap".',
+			'Click "Next".',
+		].entries()) {
+			const point = { ...livePoint, expiresAt: livePoint.expiresAt - 100 + index }
+			await expect(select({ prompt, livePoint: point })).resolves.toEqual({
+				stopReason: 'end_turn',
+			})
+			expect(sent).toHaveLength(index + 2)
+			const { options } = sent[index + 1]
+			expect(options).toMatchObject({
+				typedInput: prompt,
+				onlyTools: ['computer_use', 'computer_task'],
+				permissionMode: 'prompt',
+				refusalFallback: 'off',
+			})
+			expect(options.livePoint?.('account')).toEqual({ ...point, fullAccess: true })
+			expect(() => options.livePoint?.('other')).toThrow()
+			await expect(select({ prompt, livePoint: point })).rejects.toThrow(/expired/)
+			expect(sent).toHaveLength(index + 2)
+		}
+		// Full access does not bypass the request gate the desktop also applies.
+		const admitted = sent.length
+		await expect(select({ prompt: 'Click "Not now" in "Browser".' })).rejects.toThrow(
+			/^Invalid live screen selection\.$/,
+		)
+		expect(sent).toHaveLength(admitted)
+		await runtime.computerSession?.(sessionId, 'close')
+		expect(() => sent[sent.length - 1].options.livePoint?.('account')).toThrow()
+		await expect(select({ prompt: 'Click "Sign in".' })).rejects.toThrow(
+			/^Invalid live screen selection\.$/,
+		)
+	} finally {
+		await close()
+	}
+})
+
+it.each([
+	{ full: false, label: 'Sign in' },
+	{ full: true, label: 'Send' },
+	{ full: true, label: 'Sign document' },
+	{ full: true, label: 'Sign out' },
+	{ full: true, label: 'Enter PIN' },
+	{ full: true, label: 'Enter verification code' },
+])(
+	'reports only an otherwise valid label as needing review ($label, Full access: $full)',
+	async ({ full, label }) => {
+		const { runtime, sent, sessionId, host, select, livePoint, close } = await selectionFixture(
+			undefined,
+			{ computerUse: { enabled: true } },
+		)
+		const prompt = `Click "${label}" in "Microsoft Teams".`
+		const invalid = /^Invalid (?:or expired )?live screen selection\.$/
+		try {
+			await host['namzu/project/trust']({ confirmed: true, cwd })
+			await runtime.computerSession?.(sessionId, 'open', full)
+			await expect(select({ prompt })).rejects.toThrow(invalid)
+			await runtime.computerScreenVoice?.(sessionId, offer)
+			for (const extra of [
+				{ screenId: 'other' },
+				{ livePoint: undefined },
+				{ livePoint: { ...livePoint, fullAccess: true } },
+				{ livePoint: { ...livePoint, x: Number.NaN } },
+				{ livePoint: { ...livePoint, expiresAt: Date.now() } },
+				{ livePoint: { ...livePoint, following: [] } },
+				{ prompt: prompt.slice(0, -1) },
+				{ prompt: `${prompt} Press Return.` },
+				{
+					prompt: `${prompt}\nClick "Profile".`,
+					livePoint: { ...livePoint, following: [{ x: 1, y: 2 }] },
+				},
+			])
+				await expect(select({ prompt, ...extra })).rejects.toThrow(invalid)
+			await expect(select({ prompt })).rejects.toThrow(/^The live click label requires review\.$/)
+			expect(sent).toHaveLength(0)
+			// Nothing was admitted, so the same fresh picture can still serve a plain click.
+			await expect(select()).resolves.toEqual({ stopReason: 'end_turn' })
+			expect(sent).toHaveLength(1)
+		} finally {
+			await close()
+		}
+	},
+)
+
+it('does not let a Full access click override a managed restriction', async () => {
+	const { runtime, sent, sessionId, host, select, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+		permissionSettings: { allowBypassMode: true, disableBypassMode: true },
+	})
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		await expect(select({ prompt: 'Click "Sign in".' })).rejects.toThrow(
+			'permissions.disableBypassMode',
+		)
+		expect(sent).toHaveLength(0)
+	} finally {
+		await close()
+	}
+})
+
 it('admits only a complete canonical click sequence and keeps coordinates out of the prompt and ordinary turns', async () => {
 	const { fixture, runtime, sent, sessionId, host, select, livePoint, close, clock } =
 		await selectionFixture()

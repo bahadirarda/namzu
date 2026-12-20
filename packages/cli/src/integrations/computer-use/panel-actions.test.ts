@@ -8,8 +8,20 @@ import {
 	liveSelectionPrompt,
 } from './panel-actions.js'
 import { draftPrompt } from './panel-draft.js'
+import { draftVoiceInstructions, screenVoiceInstructions } from './screen-voice.js'
 
 vi.mock('node:timers/promises', { spy: true })
+
+it.each([screenVoiceInstructions, draftVoiceInstructions])(
+	'shows the voice model an admissible sequence example',
+	(instructions) => {
+		const example = /\{"kind":"sequence","steps":\[.*?\]\}/u.exec(instructions)?.[0]
+		const { steps } = JSON.parse(example ?? 'null') as { steps: { text: string }[] }
+		expect(steps.length).toBeGreaterThanOrEqual(2)
+		const prompt = steps.map((step) => `Click "${step.text}".`).join('\n')
+		expect(liveSelectionPrompt(prompt, true)).toBe(true)
+	},
+)
 
 const request = 'Hesap Makinesi’nde 137 × 29’u hesapla ve sonucu bana söyle.'
 const calculator = { id: '34597', title: 'Calculator', app: 'Calculator', focused: true }
@@ -1241,6 +1253,159 @@ describe('live bar targets', () => {
 			expect(liveSelectionPrompt('Click "1. First option".')).toBe(false)
 		})
 
+		describe('one click with the session’s Full access', () => {
+			const granted = () => ({
+				...live,
+				livePoint: { ...pointAt(), fullAccess: true as const },
+				visualPointPress: true,
+			})
+			async function observe(
+				f: ReturnType<typeof driver>,
+				app: string,
+				name: string,
+				rows: Tree['rows'],
+			) {
+				const query = name.toLowerCase()
+				expect(await f.next()).toEqual(list)
+				f.windows([{ ...windowAt(), app }])
+				expect(await f.next()).toEqual({ ...read(), query })
+				f.tree({ windowId: windowAt().id, app, query, rows })
+			}
+
+			it.each([
+				['Microsoft Teams', 'Sign in'],
+				['Editor', 'Sign in'],
+				['Browser', 'Sign-in options…'],
+				['Work Chat', 'Back to the last item'],
+				['Browser', 'Zoom In'],
+				['Browser', 'Find in page'],
+				['Browser', 'Pin tab'],
+				['Files', 'Return to window 2 (current)'],
+				['Help Desk', 'Next'],
+				['Takvim', 'Giriş yap'],
+			])('presses the exact control in %s once: %s', async (app, name) => {
+				const literal = `Click "${name}" in "${app}".`
+				expect(liveSelectionPrompt(literal, true, 'fullAccess')).toBe(true)
+				const f = driver(literal, granted())
+				const control = { ...item(), name }
+				await observe(f, app, name, [control])
+				await observe(f, app, name, [control])
+				expect(await f.next()).toEqual(invoke)
+				expect(f.evidence.panelEffect).toBeUndefined()
+				await observe(f, app, name, [{ ...control, selected: true }])
+				expect(await f.next()).toBe('Control selected.')
+				expect(f.evidence.panelEffect).toBe('selected')
+				expect(f.evidence.settledResult).toBe('Control selected.')
+				expect(await f.next()).toBe('Control selected.')
+			})
+
+			it('keeps one visual press and its receipt when no control is exposed', async () => {
+				const name = 'Sign in'
+				const app = 'Microsoft Teams'
+				const f = driver(`Click "${name}".`, granted())
+				await observe(f, app, name, [{ ...item(), name, role: 'AXStaticText', actions: [] }])
+				expect(await f.next()).toEqual({ type: 'screenshot', window_id: windowAt().id })
+				f.frame({ id: 's1', width: 250, height: 250, window: { ...windowAt(), app } })
+				expect(await f.next()).toEqual(list)
+				f.windows([{ ...windowAt(), app }])
+				expect(await f.next()).toEqual({
+					type: 'mouse_click',
+					button: 'left',
+					screenshot_id: 's1',
+					at: { x: 50, y: 45 },
+				})
+				expect(f.evidence.visualTarget).toMatchObject({ ...pointAt(), label: name })
+				f.evidence.visualTarget?.onPosted?.('changed')
+				const outcome = await f.next()
+				expect(outcome).toBe('Click sent. The target area changed.')
+				expect(f.evidence.panelEffect).toBeUndefined()
+				expect(await f.next()).toBe(outcome)
+			})
+
+			it.each(['disabled', 'duplicate', 'lost focus', 'expired'])(
+				'still refuses an unsafe target: %s',
+				async (reason) => {
+					const name = 'Sign in'
+					const app = 'Microsoft Teams'
+					const control = { ...item(), name, disabled: reason === 'disabled' }
+					const f = driver(`Click "${name}".`, granted())
+					await observe(f, app, name, [
+						control,
+						...(reason === 'duplicate' ? [{ ...control, ref: 'e51' }] : []),
+					])
+					if (reason === 'lost focus') {
+						expect(await f.next()).toEqual(list)
+						f.windows([{ ...windowAt(), app, focused: false }])
+					}
+					if (reason === 'expired') vi.setSystemTime(expiresAt)
+					expect(await f.next()).toMatch(/Which control/)
+					expect(f.evidence.panelEffect).toBeUndefined()
+				},
+			)
+
+			it.each([
+				'Send',
+				'Delete the last item',
+				'Ｄｅｌｅｔｅ',
+				'Buy now',
+				'Sign in and pay',
+				'Always allow',
+				'Accept',
+				'Continue',
+				'Sign',
+				'Sign document',
+				'Sign up',
+				'Sign out',
+				'Sign off',
+				'Log out',
+				'Log off',
+				'Logout',
+				'Çıkış yap',
+				'PIN',
+				'Enter PIN',
+				'Security code',
+				'Enter password',
+				'Enter verification code',
+				'Şifre',
+				'Şifremi unuttum',
+				'1. Gönder',
+				'Profile [e37]',
+			])('keeps %s for review without any tool call', async (name) => {
+				const literal = `Click "${name}".`
+				expect(liveSelectionPrompt(literal, true, 'fullAccess')).toBe(false)
+				expect(liveSelectionPrompt(literal, true, 'framed')).toBe(true)
+				const f = driver(literal, granted())
+				expect(await f.next()).toMatch(/verify a visible control/)
+				expect(await f.next()).toMatch(/verify a visible control/)
+			})
+
+			it.each([
+				'Click "Sign in"',
+				'Click Sign in.',
+				'Click "Sign in" then type hi.',
+				'Click "Sign in" in "../Apps".',
+				'Click "Sign\u202ein".',
+				'Click "12345".',
+				'Click "24/7: How?".',
+				'Click "Sign in".\nClick "Profile".',
+				'Press Return.',
+			])('is not a broader command grammar: %s', (text) => {
+				for (const policy of ['ordinary', 'fullAccess', 'framed'] as const)
+					expect(liveSelectionPrompt(text, true, policy)).toBe(false)
+			})
+
+			it('needs the grant, a point and a single click', async () => {
+				const literal = 'Click "Sign in".'
+				expect(liveSelectionPrompt(literal, true)).toBe(false)
+				expect(createPanelActions(literal, {}, live)).toBeUndefined()
+				expect(await driver(literal, at()).next()).toMatch(/verify a visible control/)
+				const point = { ...granted().livePoint, following: [{ x: 1, y: 1 }] }
+				expect(await driver(literal, { ...live, livePoint: point }).next()).toBe(
+					'I couldn’t verify the requested controls.',
+				)
+			})
+		})
+
 		it.each(['text', 'terminal surface', 'empty', 'truncated', 'expired'] as const)(
 			'explains a missing clickable control only from a complete current snapshot (%s)',
 			async (mode) => {
@@ -1303,6 +1468,87 @@ describe('live bar targets', () => {
 				expect(await f.next({ signal })).toEqual(click)
 				return f
 			}
+
+			describe('an initially empty accessibility tree', () => {
+				const empty = () => ({ ...tree(0, []), app: owner.app })
+				async function waiting(signal?: AbortSignal) {
+					vi.mocked(delay).mockClear()
+					const f = driver(request, { ...at(), visualPointPress: true })
+					expect(await f.next({ signal })).toEqual(list)
+					f.windows([owner])
+					expect(await f.next({ signal })).toEqual(read())
+					f.tree(empty())
+					return f
+				}
+				const waitedOnce = () =>
+					expect(delay).toHaveBeenCalledExactlyOnceWith(80, undefined, expect.anything())
+
+				it('waits 80 ms, not 1040 ms, before the verified visual press', async () => {
+					const f = await waiting()
+					vi.mocked(delay).mockImplementationOnce(async () => {})
+					expect(await f.next()).toEqual(list)
+					f.windows([owner])
+					expect(await f.next()).toEqual(read())
+					f.tree(empty())
+					expect(await f.next()).toEqual(screenshot)
+					f.frame(view)
+					expect(await f.next()).toEqual(list)
+					f.windows([owner])
+					expect(await f.next()).toEqual(click)
+					expect(await f.next()).toBe(unverified)
+					waitedOnce()
+				})
+
+				it('uses only the invoke path for a button found by the second check', async () => {
+					const f = await waiting()
+					vi.mocked(delay).mockImplementationOnce(async () => {})
+					expect(await f.next()).toEqual(list)
+					f.windows([owner])
+					expect(await f.next()).toEqual(read())
+					f.tree({ ...tree(), app: owner.app })
+					expect(await f.next()).toEqual(list)
+					f.windows([owner])
+					expect(await f.next()).toEqual(read())
+					f.tree({ ...tree(), app: owner.app })
+					expect(await f.next()).toEqual(invoke)
+					expect(f.evidence.visualTarget).toBeUndefined()
+					expect(await f.next({ failed: true })).toBe('The action stopped.')
+					expect(await f.next()).toBe('The action stopped.')
+					waitedOnce()
+				})
+
+				it.each(['lost focus', 'new process', 'new title', 'covered', 'expired', 'cancelled'])(
+					'never presses after the wait finds the target %s',
+					async (mode) => {
+						const controller = new AbortController()
+						const f = await waiting(controller.signal)
+						vi.mocked(delay).mockImplementationOnce(async () => {
+							if (mode === 'expired') vi.setSystemTime(expiresAt)
+							if (mode === 'cancelled') controller.abort()
+						})
+						if (mode === 'cancelled') {
+							await expect(f.next({ signal: controller.signal })).rejects.toThrow()
+							expect(await f.next()).toBe('The action stopped.')
+						} else if (mode === 'expired') {
+							expect(await f.next()).toBe('The action stopped.')
+						} else {
+							expect(await f.next()).toEqual(list)
+							f.windows([
+								...(mode === 'covered' ? [{ ...owner, id: '900', focused: false }] : []),
+								{
+									...owner,
+									focused: mode !== 'lost focus',
+									pid: mode === 'new process' ? 900 : owner.pid,
+									title: mode === 'new title' ? 'Other draft' : owner.title,
+								},
+							])
+							expect(await f.next()).toMatch(/Which control/)
+						}
+						expect(f.evidence.visualTarget).toBeUndefined()
+						waitedOnce()
+					},
+				)
+			})
 
 			it.each(['accepted', 'tool error', 'rejected', 'missing receipt'] as const)(
 				'never reports a verified effect or retries after %s',

@@ -2,6 +2,7 @@ import { panelActionWarning } from '@namzu/sdk'
 import type { ControlBarState } from '../shared/control-bar.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import type { DesktopEvent } from '../shared/protocol.js'
+import { liveSelectionRefusal } from './diagnostics.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { PanelRecall } from './panel-recall.js'
 
@@ -58,6 +59,16 @@ function windowCause(result: string | undefined): UnverifiedVoiceCause {
 }
 
 const uncertainPress = 'I couldn’t verify the click. Check the control before trying again.'
+
+/** Actionable words for a proven pre-input refusal; undefined keeps the ordinary failure. */
+export function liveSelectionFeedback(error: unknown, draft: boolean): string | undefined {
+	const refusal = error instanceof Error ? liveSelectionRefusal(error.message) : undefined
+	if (!refusal) return
+	const nothing = draft ? 'Nothing was typed.' : 'Nothing was clicked.'
+	if (refusal === 'label-review')
+		return `That control’s name needs your review. ${nothing} Check it and use it yourself.`
+	return `That screen target couldn’t be used. ${nothing} Point at it again and repeat the request.`
+}
 interface TaskHost {
 	finished?(outcome: TaskOutcome, appName?: string): void
 	unverified?(cause: UnverifiedVoiceCause): void

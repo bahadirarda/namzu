@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
+import { liveSelectionFeedback } from './control-session.js'
 import { Operator } from './operator.js'
 import { RuntimeClient } from './rpc-client.js'
 import { tmpRoot } from './test-temp-root.js'
@@ -331,6 +332,59 @@ it('sends a scoped center only to the live computer extension and never reuses i
 	expect(ordinary).toMatchObject({ prompt: 'Open Notes.' })
 	expect(ordinary).not.toHaveProperty('livePoint')
 	expect(ordinary).not.toHaveProperty('screenId')
+})
+
+it('ends a refused live selection safely after a successful turn, without fallback or retry', async () => {
+	const { owner, wait, events } = harness({ FIXTURE_COMPUTER_SESSION: '1' })
+	const project = await owner.openProject(process.cwd())
+	const control = await owner.newComputerSession(project.id)
+	const point = {
+		x: 4,
+		y: 8,
+		expiresAt: Date.now() + 5000,
+		screenId: 'remote',
+		current: () => true,
+	}
+	const rpc = vi.spyOn(RuntimeClient.prototype, 'request')
+	const seen: DesktopEvent[] = []
+	events.on('update', (event: DesktopEvent) => seen.push(event))
+	const turn = async (prompt: string, target?: typeof point) => {
+		rpc.mockClear()
+		seen.length = 0
+		const done = wait((e) => e.kind === 'state' && e.sessionId === control.id && !e.running)
+		await owner.send(control.id, prompt, { permissionMode: 'prompt' }, target)
+		await done
+	}
+	const sent = () =>
+		rpc.mock.calls
+			.map(([method]) => method)
+			.filter((method) =>
+				['namzu/computer/live-select', 'session/prompt', 'namzu/sessions/retry-last-turn'].includes(
+					method,
+				),
+			)
+	const ends = () =>
+		seen.flatMap((e) => (e.kind === 'update' && e.update.kind === 'turn_ended' ? [e.update] : []))
+
+	rpc.mockResolvedValueOnce({ stopReason: 'end_turn' })
+	await turn('Click "Bold".', point)
+
+	const raw = 'The live click label requires review.'
+	rpc.mockRejectedValueOnce(new Error(raw))
+	await turn('Click "Italic".', point)
+	const error = liveSelectionFeedback(new Error(raw), false)
+	expect(error).toBeDefined()
+	expect(ends()).toEqual([{ kind: 'turn_ended', stopReason: 'error', error }])
+	// The prompt event is the person's own message; nothing else may repeat its label.
+	const reported = JSON.stringify(seen.filter((e) => e.kind !== 'prompt'))
+	expect(reported).not.toContain('Italic')
+	expect(reported).not.toContain(raw)
+	expect(sent()).toEqual(['namzu/computer/live-select'])
+
+	rpc.mockResolvedValueOnce({ stopReason: 'end_turn' })
+	await turn('Open Notes.')
+	expect(sent()).toEqual(['session/prompt'])
+	expect(ends()).toEqual([{ kind: 'turn_ended', stopReason: 'end_turn' }])
 })
 
 it('honours a confirmed full access session for the bar only and checks revocation on every turn', async () => {

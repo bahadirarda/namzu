@@ -159,22 +159,71 @@ const ordinalWords = new Set(
 		' ',
 	),
 )
-const reviewWords = new Set(
-	[
+const wordsIn = (lines: string[]) => lines.flatMap((line) => line.split(' '))
+// Effects that need a person's review under every kind of access.
+const consequentialWords = new Set(
+	wordsIn([
+		'delete remove clear erase discard reset trash send submit post publish save share',
+		'buy purchase order checkout pay transfer subscribe install download upload run execute',
+		'confirm approve allow authorize accept agree continue apply yes ok close quit cancel',
+		'disable enable grant access block report',
+		'sil kaldır temizle sıfırla gönder paylaş yayınla yayımla kaydet satın öde aktar abone',
+		'yükle indir kur çalıştır onayla izin kabul devam uygula evet tamam kapat iptal',
+	]),
+)
+// Words that make an unpositioned or ordinary label ambiguous, not consequential.
+const reviewWords = new Set([
+	...consequentialWords,
+	...wordsIn([
 		'a an the this that it here there current selected other above below top bottom left right',
 		'last next previous',
 		'in on at with using from or and then if not never without again twice please',
 		'button link tab window item result click press type mouse pointer cursor namzu',
 		'bu şu o son diğer seçili önceki sonraki',
 		've veya ile sonra sakın değil tekrar bas tıkla düğme buton fare imleç',
-		'delete remove clear erase discard reset trash send submit post publish save share',
-		'buy purchase order checkout pay transfer subscribe install download upload run execute',
-		'confirm approve allow authorize accept agree continue apply yes ok close quit cancel',
-		'login sign enter return disable enable grant access block report',
-		'sil kaldır temizle sıfırla gönder paylaş yayınla yayımla kaydet satın öde aktar abone',
-		'yükle indir kur çalıştır onayla izin kabul devam uygula evet tamam kapat iptal giriş çıkış',
-	].flatMap((line) => line.split(' ')),
+		'login sign enter return giriş çıkış',
+	]),
+])
+// Full access drops the ambiguity filter, so it names these targets itself.
+const protectedWords = new Set(
+	wordsIn([
+		'password passwords passcode passphrase pincode passkey otp cvv cvc',
+		'credential credentials verification doğrulama',
+		'payment revoke consent',
+		'signout signoff logout logoff çıkış çık',
+	]),
 )
+const credentialCode = /(?:^| )(?:(?:security|access|login|one time) codes?|güvenlik kodu)(?: |$)/u
+
+/**
+ * `ordinary` sends ambiguous wording to review. `fullAccess` is only for one
+ * freshly positioned click in a granted session: the point, not the wording,
+ * identifies the control. `framed` checks the request's form and grants nothing.
+ */
+export type LiveLabelPolicy = 'ordinary' | 'fullAccess' | 'framed'
+
+/** The whole message for a well-formed click whose label was not admitted. The
+ * desktop matches it exactly, so it must never carry the label or other data. */
+export const liveLabelReviewMessage = 'The live click label requires review.'
+
+/** Quoted text is the control's name. Only its possible effect matters here. */
+function requiresFullAccessReview(words: string[]): boolean {
+	if (credentialCode.test(words.join(' '))) return true
+	return words.some(
+		(word, index) =>
+			consequentialWords.has(word) ||
+			protectedWords.has(word) ||
+			/^(?:şifre|parola)/u.test(word) ||
+			// Opening a sign-in view is navigation. Signing a document is consent,
+			// and signing out ends a session.
+			(word === 'sign' && !/^(?:in|on)$/u.test(words[index + 1] ?? '')) ||
+			(word === 'log' && words.slice(index + 1).some((next) => /^(?:out|off)$/u.test(next))) ||
+			// “Pin tab” is not a credential. Every other use needs a person.
+			(word === 'pin' &&
+				!(index === 0 && /^(?:tab|message|chat|conversation|note)$/u.test(words[1] ?? ''))) ||
+			/^e\d+$/u.test(word),
+	)
+}
 
 function requiresLabelReview(words: string[], quoted: boolean, numbered = false): boolean {
 	return words.some(
@@ -192,18 +241,24 @@ function requiresLabelReview(words: string[], quoted: boolean, numbered = false)
 
 /** A whole, quoted display name from the live bar. Keep the literal for lookup;
  * punctuation and width variants must not hide a word that requires review. */
-export function liveControlLabel(text: string, positioned = false): string | undefined {
+export function liveControlLabel(
+	text: string,
+	positioned = false,
+	policy: LiveLabelPolicy = 'ordinary',
+): string | undefined {
 	if (typeof text !== 'string' || text.length > 180 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return
 	const match = /^click (?:"([^"“”]+)"|“([^"“”]+)”)\.?$/iu.exec(text)
 	const label = match?.[1] ?? match?.[2]
 	if (!label || label.length > 160 || label.trim() !== label) return
 	const numbered =
 		positioned && /^\p{Nd}{1,4}(?:[.)]? \p{L}[\p{L}\p{M}\p{N} ,.&()_+’'\u002d…]*)?$/u.test(label)
-	if (!numbered && (/^\p{N}/u.test(label) || !/\p{L}/u.test(label))) return
+	if (!numbered && (!/\p{L}/u.test(label) || /^\p{N}/u.test(label))) return
 	if (label.toLowerCase().length > 200) return // ui_snapshot query bound
 	const words = normal(label.normalize('NFKC')).match(/[\p{L}\p{M}\p{N}]+/gu)
+	if (!words?.length) return
+	if (policy === 'fullAccess' && requiresFullAccessReview(words)) return
 	// An ordinal inside a literal numbered label is not a relative selection.
-	if (!words?.length || requiresLabelReview(words, true, numbered)) return
+	if (policy === 'ordinary' && requiresLabelReview(words, true, numbered)) return
 	return label
 }
 
@@ -226,12 +281,13 @@ function foregroundClick(text: string): Request | undefined {
 function quotedClick(
 	text: string,
 	positioned = false,
+	policy: LiveLabelPolicy = 'ordinary',
 ): Extract<Request, { label: string }> | undefined {
 	if (text.length > 240 || /[\r\n]/u.test(text)) return
 	const scoped = /^(click "[^"“”]+") in "([\p{L}\p{N}][\p{L}\p{M}\p{N} ._+&-]{0,63})"\.?$/iu.exec(
 		text,
 	)
-	const label = liveControlLabel(scoped?.[1] ?? text, positioned)
+	const label = liveControlLabel(scoped?.[1] ?? text, positioned, policy)
 	if (scoped) {
 		if (!label || scoped[2].trim() !== scoped[2]) return
 		return {
@@ -274,15 +330,20 @@ function spokenClick(text: string) {
 	return quotedClick(`${click} in "${scope}".`)
 }
 
-/** A point can only narrow the explicitly named live control. */
-export function liveSelectionPrompt(text: string, sequence = false): boolean {
+/** A point can only narrow the explicitly named live control. A policy other
+ * than `ordinary` never applies to more than one click. */
+export function liveSelectionPrompt(
+	text: string,
+	sequence = false,
+	policy: LiveLabelPolicy = 'ordinary',
+): boolean {
 	if (typeof text !== 'string') return false
 	if (!sequence) return quotedClick(text) !== undefined
 	const lines = text.split('\n')
 	const labels = new Set<string>()
 	if (lines.length > 6) return false
 	for (const line of lines) {
-		const click = quotedClick(line, true)
+		const click = quotedClick(line, true, lines.length === 1 ? policy : 'ordinary')
 		if (!click || !/^Click "[^"\r\n]+"(?: in "[^"\r\n]+")?\.$/u.test(line)) return false
 		const label = normal(click.label)
 		if (labels.has(label)) return false
@@ -504,8 +565,9 @@ function pendingLabel(rows: Rows) {
 class TargetReadiness {
 	private attempts = 0
 	private readonly until = performance.now() + 1_600
+	constructor(private readonly limit: number = readinessDelays.length) {}
 	get remaining() {
-		const pause = readinessDelays[this.attempts]
+		const pause = this.attempts < this.limit ? readinessDelays[this.attempts] : undefined
 		return pause !== undefined && performance.now() + pause < this.until
 	}
 	next() {
@@ -555,6 +617,8 @@ function isWindowInFront(
 type Center = { readonly x: number; readonly y: number }
 type LivePoint = Center & {
 	readonly expiresAt: number
+	/** Set by the session host for one click, never read from a request. */
+	readonly fullAccess?: true
 	readonly following?: readonly Center[]
 	readonly draft?: FieldDraft
 	readonly claimDraftWrite?: () => boolean
@@ -1739,7 +1803,11 @@ export function createPanelActions(
 	const draftTurn = point && (point.draft !== undefined || text === draftPrompt)
 	const request = point
 		? live && !draftTurn
-			? quotedClick(text, true)
+			? quotedClick(
+					text,
+					true,
+					point.fullAccess === true && point.following === undefined ? 'fullAccess' : 'ordinary',
+				)
 			: undefined
 		: parse(text, live)
 	if (!request && !point && !isForegroundSelection(text)) return
@@ -1749,7 +1817,8 @@ export function createPanelActions(
 		live &&
 		!draftTurn &&
 		(evidence.afterActivation || (point && !point.following && options.visualPointPress))
-			? new TargetReadiness()
+			? // A point with a visual fallback needs only one short check for a late control.
+				new TargetReadiness(point && options.visualPointPress ? 1 : undefined)
 			: undefined
 	if (point) evidence.livePointExpiresAt = point.expiresAt
 	evidence.panelEffect = undefined
