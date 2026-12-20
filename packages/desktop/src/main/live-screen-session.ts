@@ -285,10 +285,16 @@ export class LiveScreenSession {
 		}
 		const observed = (outcome === 'reported' || outcome === 'activated') && this.host.sameTarget()
 		if (observed) this.host.effectObserved?.()
-		// Only the private operator can report a verified effect. A cancelled or
-		// uncertain press must never invite an automatic retry by the peer.
-		if (click && outcome === 'reported' && this.host.sameTarget())
-			this.host.clickResult?.({ ...click, status: 'succeeded' })
+		// The peer's receipt says whether its command ran. The next picture shows the
+		// effect. A cancelled or uncertain press gets no receipt, so that it never
+		// invites an automatic retry.
+		const status =
+			outcome === 'reported' || outcome === 'delivered'
+				? 'succeeded'
+				: outcome === 'refused'
+					? 'failed'
+					: undefined
+		if (click && status && this.host.sameTarget()) this.host.clickResult?.({ ...click, status })
 		if (path && this.path === path) {
 			const app = path.app ?? activatedApp
 			const verified =

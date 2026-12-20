@@ -15,7 +15,7 @@ export interface ScreenInspection {
 	readonly captureNtp: number
 }
 
-/** A host-verified outcome, routed only to the original live display peer. */
+/** Whether the host ran the command, routed only to the original live display peer. */
 export type ScreenClickResult = {
 	readonly sessionId: string
 	readonly commandId: string

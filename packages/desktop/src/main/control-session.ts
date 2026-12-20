@@ -6,7 +6,16 @@ import { liveSelectionRefusal } from './diagnostics.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { PanelRecall } from './panel-recall.js'
 
-export type TaskOutcome = 'reported' | 'activated' | 'cancelled' | 'failed' | 'unverified'
+export type TaskOutcome =
+	| 'reported'
+	| 'activated'
+	| 'cancelled'
+	| 'failed'
+	| 'unverified'
+	/** One click went out. Its effect is for the next picture to show. */
+	| 'delivered'
+	/** Definitely no input. Asking again cannot repeat anything. */
+	| 'refused'
 export const unverifiedVoiceCauses = [
 	'voiceReceiptMissing',
 	'voiceReceiptNoResult',
@@ -34,6 +43,20 @@ export const unverifiedVoiceCauses = [
 	'voiceWindowActionStopped',
 ] as const
 export type UnverifiedVoiceCause = (typeof unverifiedVoiceCauses)[number]
+
+/** Results the host words as “Nothing was clicked”. */
+const refusedCauses: ReadonlySet<UnverifiedVoiceCause> = new Set<UnverifiedVoiceCause>([
+	'voiceWindowNoControl',
+	'voiceWindowOwnerUnverified',
+	'voiceWindowVisualRefused',
+	'voiceWindowVisualFrame',
+	'voiceWindowVisualOwner',
+	'voiceWindowVisualInput',
+	'voiceWindowVisualSurface',
+	'voiceWindowVisualLabel',
+	'voiceWindowVisualPatch',
+	'voiceWindowVisualEvent',
+])
 
 // Only exact, locally attested panel-actions results can refine a window
 // diagnostic. Text never establishes delivery or authorizes a follow-up.
@@ -137,7 +160,10 @@ export class ControlSession {
 	readonly answers = new PanelRecall()
 	private awaitingTurn = false
 	private hostIdle = false
-	private continuation?: { outcome: 'reported' | 'activated' | 'cancelled'; appName?: string }
+	private continuation?: {
+		outcome: Exclude<TaskOutcome, 'failed' | 'unverified'>
+		appName?: string
+	}
 	private selection?: 'pending' | 'pointing' | 'uncertain'
 	private fieldDraft = false
 	private live = false
@@ -179,7 +205,11 @@ export class ControlSession {
 	private finish(outcome: TaskOutcome, appName?: string) {
 		if (
 			!this.hostIdle &&
-			(outcome === 'reported' || outcome === 'activated' || outcome === 'cancelled')
+			(outcome === 'reported' ||
+				outcome === 'activated' ||
+				outcome === 'cancelled' ||
+				outcome === 'delivered' ||
+				outcome === 'refused')
 		) {
 			this.continuation = { outcome, appName }
 			return
@@ -512,6 +542,7 @@ export class ControlSession {
 				(event.update.panelEffect === 'selected' ||
 					event.update.panelEffect === 'opened' ||
 					(event.update.panelEffect === undefined && event.update.panelToggleOff === true))
+			let outcome: TaskOutcome = reported ? 'reported' : 'unverified'
 			if (!reported && this.live) {
 				const noEffectMetadata =
 					event.update.panelAppFrontmost === undefined &&
@@ -525,10 +556,15 @@ export class ControlSession {
 					this.noteUnverified('voiceReceiptTextOnly')
 				else if (!local || error !== undefined) this.noteUnverified('voiceReceiptMissing')
 				else if (panelReport === 'app') this.noteUnverified('voiceAppUnverified')
-				else if (noEffectMetadata) this.noteUnverified(windowCause(result))
-				else this.noteUnverified('voiceWindowUnverified')
+				else if (noEffectMetadata) {
+					const cause = windowCause(result)
+					this.noteUnverified(cause)
+					if (cause === 'voiceWindowVisualChanged' || cause === 'voiceWindowVisualUnknown')
+						outcome = 'delivered'
+					else if (refusedCauses.has(cause)) outcome = 'refused'
+				} else this.noteUnverified('voiceWindowUnverified')
 			}
-			this.finish(reported ? 'reported' : 'unverified')
+			this.finish(outcome)
 		}
 	}
 

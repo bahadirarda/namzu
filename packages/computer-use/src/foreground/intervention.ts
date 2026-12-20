@@ -6,6 +6,7 @@ const IDLE_MARGIN_MS = 2
 interface InputReading {
 	readonly idleMs: number
 	readonly inputRevision?: number
+	readonly actionRevision?: number
 }
 
 interface IdleSample extends InputReading {
@@ -14,6 +15,7 @@ interface IdleSample extends InputReading {
 
 interface Watch {
 	readonly notify: () => void
+	readonly movementCounts: (() => boolean) | undefined
 	readonly timer: NodeJS.Timeout
 	previous: IdleSample | undefined
 	intervened: boolean
@@ -30,13 +32,20 @@ export class HumanIntervention {
 		private readonly now = () => performance.now(),
 	) {}
 
-	start(notify: () => void): () => void {
+	/** `movementCounts` returning false keeps plain pointer movement from ending the turn. */
+	start(notify: () => void, movementCounts?: () => boolean): () => void {
 		this.stop()
 		const timer = setInterval(() => {
 			if (!this.pending) void this.sample()
 		}, POLL_MS)
 		timer.unref()
-		const watch: Watch = { notify, timer, previous: undefined, intervened: false }
+		const watch: Watch = {
+			notify,
+			movementCounts,
+			timer,
+			previous: undefined,
+			intervened: false,
+		}
 		this.watch = watch
 		void this.check()
 		return () => {
@@ -79,10 +88,14 @@ export class HumanIntervention {
 		// With no input, idle grows by at least the time between the two requests.
 		// A reset can be visible even when the new idle value is greater than the old one.
 		const intervened =
-			previous.inputRevision !== undefined && input.inputRevision !== undefined
-				? input.inputRevision !== previous.inputRevision
-				: input.idleMs + IDLE_MARGIN_MS <
-					previous.idleMs + Math.max(0, startedAt - previous.endedAt)
+			previous.actionRevision !== undefined &&
+			input.actionRevision !== undefined &&
+			watch.movementCounts?.() === false
+				? input.actionRevision !== previous.actionRevision
+				: previous.inputRevision !== undefined && input.inputRevision !== undefined
+					? input.inputRevision !== previous.inputRevision
+					: input.idleMs + IDLE_MARGIN_MS <
+						previous.idleMs + Math.max(0, startedAt - previous.endedAt)
 		if (intervened) {
 			watch.intervened = true
 			clearInterval(watch.timer)

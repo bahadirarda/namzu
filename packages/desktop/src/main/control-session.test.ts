@@ -73,7 +73,7 @@ describe('releasing a live follow-up', () => {
 		['İşlem durdu.', 'voiceWindowActionStopped'],
 		['The action stopped. ', 'voiceWindowUnverified'],
 		['Private result', 'voiceWindowUnverified'],
-	])('reports the coarse cause %s once without changing the outcome', async (result, cause) => {
+	])('reports the coarse cause %s once and only a certain delivery', async (result, cause) => {
 		const { task, host } = fixture()
 		await task.send('Click "Private".', undefined, 'live')
 		const event = {
@@ -82,8 +82,17 @@ describe('releasing a live follow-up', () => {
 		}
 		task.observe(event)
 		task.observe(event)
+		const outcome = result.startsWith('Click sent.')
+			? 'delivered'
+			: result.endsWith('Nothing was clicked.')
+				? 'refused'
+				: 'unverified'
+		// A receipt for the peer waits until the operator released the turn.
+		if (outcome !== 'unverified') expect(host.finished).not.toHaveBeenCalled()
+		task.observe(idle)
+		task.observe(idle)
 		expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
-		expect(host.finished).toHaveBeenCalledExactlyOnceWith('unverified')
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith(outcome)
 		expect(task.state.result).toBe(result.trim())
 	})
 

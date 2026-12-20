@@ -127,6 +127,9 @@ export interface SubprocessComputerUseHostOptions {
 	readonly liveDraftTarget?: () => LiveDraftTarget | undefined
 	/** macOS only. Stop the current turn when the person physically takes over. */
 	readonly onIntervention?: () => void
+	/** Return false while the turn never uses the person's pointer, so that moving it does not stop the
+	 * turn. Keys, buttons, scrolling and Escape still do. */
+	readonly pointerMovementIntervenes?: () => boolean
 	/**
 	 * Text marks for windows that have no accessibility tree: the text in a
 	 * window picture is read on this machine (Windows.Media.Ocr through the
@@ -1173,7 +1176,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				this.interventionAbort?.abort()
 				this.stopWindowSampling()
 				this.options.onIntervention?.()
-			})
+			}, this.options.pointerMovementIntervenes)
 		}
 	}
 

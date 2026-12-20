@@ -183,6 +183,8 @@ type VoiceDiagnosticOperation =
 	| 'voiceNavigationStopped'
 	| 'voiceEffectVerified'
 	| 'voiceEffectUnverified'
+	| 'voiceClickSent'
+	| 'voiceClickRefused'
 	| 'voiceAppActivated'
 	| 'voiceActionFailed'
 	| 'voiceActionCancelled'
@@ -204,6 +206,8 @@ const outcomeOperations = {
 	reported: 'voiceEffectVerified',
 	activated: 'voiceAppActivated',
 	unverified: 'voiceEffectUnverified',
+	delivered: 'voiceClickSent',
+	refused: 'voiceClickRefused',
 	failed: 'voiceActionFailed',
 	cancelled: 'voiceActionCancelled',
 } as const
@@ -890,6 +894,7 @@ export class ControlBar {
 		const display = p.display
 		const context = display.taskContext()
 		const taskSession = p.session
+		let effectVerified = false
 		const clickResult = (result: ScreenClickResult) => {
 			if (
 				visible() &&
@@ -898,7 +903,8 @@ export class ControlBar {
 				p.sharedTaskTarget?.current() &&
 				result.sessionId === screenId
 			) {
-				if (result.status === 'succeeded') this.voiceOperation(p, 'voiceClickVerified')
+				if (result.status === 'succeeded' && effectVerified)
+					this.voiceOperation(p, 'voiceClickVerified')
 				if (result.status === 'skipped') this.voiceOperation(p, 'voiceClickSkipped')
 				p.window.webContents.send('control-bar:screen-click-result', result)
 			}
@@ -907,7 +913,10 @@ export class ControlBar {
 		const live = new LiveScreenSession({
 			navigation: direct && process.platform === 'darwin',
 			navigationStage: (stage) => this.voiceOperation(p, navigationOperations[stage]),
-			outcome: (result) => this.voiceOperation(p, outcomeOperations[result]),
+			outcome: (result) => {
+				effectVerified = result === 'reported'
+				this.voiceOperation(p, outcomeOperations[result])
+			},
 			clickResult,
 			effectObserved: () => shared.effectObserved(),
 			current: () =>

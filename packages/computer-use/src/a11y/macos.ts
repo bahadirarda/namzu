@@ -175,6 +175,8 @@ export interface MacActResult {
 /** What the helper reads of the person: see {@link MacA11yHost.presence}. */
 export interface MacPresence {
 	readonly inputRevision?: number
+	/** The same counter without plain pointer movement. */
+	readonly actionRevision?: number
 	readonly idleMs: number
 	readonly escapes: number
 	readonly front: {
@@ -439,6 +441,9 @@ export class MacA11yHost extends WindowsA11yHost {
 			idleMs: num(reply.idleMs, Number.MAX_SAFE_INTEGER),
 			...(typeof reply.inputRevision === 'number' && Number.isSafeInteger(reply.inputRevision)
 				? { inputRevision: reply.inputRevision }
+				: {}),
+			...(typeof reply.actionRevision === 'number' && Number.isSafeInteger(reply.actionRevision)
+				? { actionRevision: reply.actionRevision }
 				: {}),
 			escapes: num(reply.escapes),
 			front:

@@ -24,6 +24,7 @@ export function createMacProbe(host: Pick<MacA11yHost, 'presence'>): UnixDesktop
 			return {
 				idleMs: p.idleMs,
 				...(p.inputRevision !== undefined ? { inputRevision: p.inputRevision } : {}),
+				...(p.actionRevision !== undefined ? { actionRevision: p.actionRevision } : {}),
 				escapes: p.escapes,
 				front: p.front
 					? {

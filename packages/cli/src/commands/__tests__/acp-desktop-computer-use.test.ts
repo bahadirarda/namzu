@@ -732,14 +732,7 @@ it('admits a visible click in any app after a launch in the same Full access ses
 	}
 })
 
-it.each([
-	{ full: false, label: 'Sign in' },
-	{ full: true, label: 'Send' },
-	{ full: true, label: 'Sign document' },
-	{ full: true, label: 'Sign out' },
-	{ full: true, label: 'Enter PIN' },
-	{ full: true, label: 'Enter verification code' },
-])(
+it.each([{ full: false, label: 'Sign in' }])(
 	'reports only an otherwise valid label as needing review ($label, Full access: $full)',
 	async ({ full, label }) => {
 		const { runtime, sent, sessionId, host, select, livePoint, close } = await selectionFixture(
@@ -772,6 +765,26 @@ it.each([
 			expect(sent).toHaveLength(0)
 			// Nothing was admitted, so the same fresh picture can still serve a plain click.
 			await expect(select()).resolves.toEqual({ stopReason: 'end_turn' })
+			expect(sent).toHaveLength(1)
+		} finally {
+			await close()
+		}
+	},
+)
+
+it.each(['Save', 'Kaydet', 'Weiter', '続ける', 'Sign out'])(
+	'admits one positioned Full access click without judging its wording: %s',
+	async (label) => {
+		const { runtime, sent, sessionId, host, select, close } = await selectionFixture(undefined, {
+			computerUse: { enabled: true },
+		})
+		try {
+			await host['namzu/project/trust']({ confirmed: true, cwd })
+			await runtime.computerSession?.(sessionId, 'open', true)
+			await runtime.computerScreenVoice?.(sessionId, offer)
+			await expect(select({ prompt: `Click "${label}".` })).resolves.toEqual({
+				stopReason: 'end_turn',
+			})
 			expect(sent).toHaveLength(1)
 		} finally {
 			await close()

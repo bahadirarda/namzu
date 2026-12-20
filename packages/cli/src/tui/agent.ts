@@ -5052,6 +5052,7 @@ export async function createAgentSession(
 									throw new Error('Draft target is no longer available.')
 								return panelEvidence?.draftTarget
 							},
+							pointerMovementIntervenes: () => panelEvidence?.exactPoint !== true,
 							onIntervention: () =>
 								panelInterrupt?.abort(
 									new DOMException('User took control of the computer', 'AbortError'),
@@ -9515,7 +9516,7 @@ export async function createAgentSession(
 									!liveSelectionPrompt(
 										lastPromptText(messages),
 										true,
-										point.fullAccess === true ? 'fullAccess' : 'ordinary',
+										point.fullAccess === true ? 'framed' : 'ordinary',
 									)
 								)
 									throw new Error('Live screen selection is unavailable.')

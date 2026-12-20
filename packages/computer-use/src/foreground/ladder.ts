@@ -275,6 +275,7 @@ export class ForegroundLadder {
 		return {
 			idleMs: state.userIdleMs,
 			...(state.inputRevision !== undefined ? { inputRevision: state.inputRevision } : {}),
+			...(state.actionRevision !== undefined ? { actionRevision: state.actionRevision } : {}),
 		}
 	})
 	private queue: Promise<unknown> = Promise.resolve()
@@ -459,8 +460,8 @@ export class ForegroundLadder {
 	}
 
 	/** Watches a turn for physical input, including while the model is thinking. */
-	watchIntervention(onIntervene: () => void): () => void {
-		return this.intervention.start(onIntervene)
+	watchIntervention(onIntervene: () => void, movementCounts?: () => boolean): () => void {
+		return this.intervention.start(onIntervene, movementCounts)
 	}
 
 	/** Gets a fresh reading before dispatching an action that was planned this turn. */

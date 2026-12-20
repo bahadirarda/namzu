@@ -79,6 +79,24 @@ describe('live turn ownership', () => {
 		})
 	})
 	it.each([
+		['delivered', 'succeeded'],
+		['refused', 'failed'],
+	] as const)(
+		'tells the peer that its click was %s without claiming an effect',
+		async (outcome, status) => {
+			const { live, host, finish } = fixture()
+			expect(live.submit('First', false, selection('a'))).toBe(true)
+			await finish(outcome)
+			expect(host.clickResult).toHaveBeenCalledExactlyOnceWith({
+				sessionId: 'live',
+				commandId: 'a',
+				status,
+			})
+			expect(host.effectObserved).not.toHaveBeenCalled()
+			expect(host.run).toHaveBeenCalledOnce()
+		},
+	)
+	it.each([
 		'unverified',
 		'failed',
 		'cancelled',

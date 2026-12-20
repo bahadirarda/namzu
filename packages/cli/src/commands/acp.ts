@@ -3331,7 +3331,7 @@ export function createCliAcpRuntime(
 				typeof prompt === 'string' &&
 				!prompt.includes('\n')
 			const admitted =
-				!draft && liveSelectionPrompt(prompt, true, fullAccess ? 'fullAccess' : 'ordinary')
+				!draft && liveSelectionPrompt(prompt, true, fullAccess ? 'framed' : 'ordinary')
 			const needsReview = !draft && !admitted && liveSelectionPrompt(prompt, true, 'framed')
 			if (
 				closed ||

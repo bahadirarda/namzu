@@ -284,6 +284,28 @@ describe('voice intent suggestions', () => {
 	])('rejects an invalid numbered selection %s', (text) => {
 		expect(parseLiveIntent(JSON.stringify({ kind: 'select', text, at: '410,433' }))).toBeUndefined()
 	})
+	it('keeps the peer’s request for a review and accepts nothing else as one', () => {
+		const select = { kind: 'select', text: '送信', at: '410,433' }
+		const plain = { kind: 'task', task: 'Click "送信".', at: { x: 410, y: 433 } }
+		expect(parseLiveIntent(JSON.stringify(select))).toEqual(plain)
+		expect(parseLiveIntent(JSON.stringify({ ...select, confirm: false }))).toEqual(plain)
+		expect(parseLiveIntent(JSON.stringify({ ...select, confirm: true }))).toEqual({
+			...plain,
+			confirm: true,
+		})
+		for (const confirm of ['true', 1, null, {}])
+			expect(parseLiveIntent(JSON.stringify({ ...select, confirm }))).toBeUndefined()
+		const steps = [
+			{ text: 'Fett', at: '100,100' },
+			{ text: 'Senden', at: '200,200', confirm: true },
+		]
+		expect(parseLiveIntent(JSON.stringify({ kind: 'sequence', steps }))).toMatchObject({
+			confirm: true,
+		})
+		expect(
+			parseLiveIntent(JSON.stringify({ kind: 'reply', text: 'Hallo', confirm: true })),
+		).toBeUndefined()
+	})
 	it('allows a control center only on a named selection', () => {
 		const select = { kind: 'select', text: 'Öneriler', app: 'Editor', at: '999,0' }
 		expect(parseLiveIntent(JSON.stringify(select))).toEqual({

@@ -39,6 +39,8 @@ export interface MonitorState {
 	readonly userInputs: number
 	/** The hardware input counter from the desktop, when available. */
 	readonly inputRevision?: number
+	/** The same counter without plain pointer movement, when available. */
+	readonly actionRevision?: number
 	/** Count of real Escape key presses since the monitor started. */
 	readonly escapes: number
 	readonly foreground: {

@@ -1078,7 +1078,8 @@ export class ScreenVoice {
 		// A timeout may require review, but cannot relax the original turn checks.
 		if (this.host.direct && !fresh)
 			return this.rejectTurn(priorTurn, point ? 'voiceBlockedSelection' : 'voiceBlockedTask')
-		if (this.automaticActions) {
+		// The peer sees the control in any language. Its flag can only add a review.
+		if (this.automaticActions && !value.confirm) {
 			const accepted = point
 				? this.host.dispatch?.(value.task, point)
 				: this.host.dispatch?.(value.task)

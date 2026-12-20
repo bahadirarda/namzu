@@ -157,6 +157,8 @@ it('records voice checks as informational events with only allowlisted operation
 		'voiceNavigationStopped',
 		'voiceEffectVerified',
 		'voiceEffectUnverified',
+		'voiceClickSent',
+		'voiceClickRefused',
 		'voiceAppActivated',
 		'voiceActionFailed',
 		'voiceActionCancelled',

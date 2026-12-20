@@ -11,6 +11,8 @@ export interface UnixDesktopReading {
 	readonly idleMs: number
 	/** The native count of physical keyboard and mouse events, when available. */
 	readonly inputRevision?: number
+	/** The same count without plain pointer movement, when available. */
+	readonly actionRevision?: number
 	/** Count of real Escape presses since the probe started; absent when it cannot see them. */
 	readonly escapes?: number
 	/**
@@ -85,6 +87,7 @@ export class UnixInputMonitor implements ForegroundMonitor {
 		return {
 			userIdleMs: reading.idleMs,
 			...(reading.inputRevision !== undefined ? { inputRevision: reading.inputRevision } : {}),
+			...(reading.actionRevision !== undefined ? { actionRevision: reading.actionRevision } : {}),
 			userInputs: this.inputs,
 			escapes: this.escapes,
 			foreground: reading.front

@@ -39,6 +39,8 @@ export interface PanelEvidence {
 		readonly onRefused?: (cause?: string) => void
 	}
 	settledResult?: string
+	/** This turn is one point click that never uses the person's pointer. */
+	exactPoint?: boolean
 	/** Present only for a verified live AX press from this turn. */
 	panelEffect?: 'selected' | 'opened'
 	/** Explicit on → off transition, never inferred from a missing state. */
@@ -163,8 +165,7 @@ const ordinalWords = new Set(
 	),
 )
 const wordsIn = (lines: string[]) => lines.flatMap((line) => line.split(' '))
-// Effects that need a person's review under every kind of access.
-const consequentialWords = new Set(
+const reviewWords = new Set(
 	wordsIn([
 		'delete remove clear erase discard reset trash send submit post publish save share',
 		'buy purchase order checkout pay transfer subscribe install download upload run execute',
@@ -172,12 +173,6 @@ const consequentialWords = new Set(
 		'disable enable grant access block report',
 		'sil kaldır temizle sıfırla gönder paylaş yayınla yayımla kaydet satın öde aktar abone',
 		'yükle indir kur çalıştır onayla izin kabul devam uygula evet tamam kapat iptal',
-	]),
-)
-// Words that make an unpositioned or ordinary label ambiguous, not consequential.
-const reviewWords = new Set([
-	...consequentialWords,
-	...wordsIn([
 		'a an the this that it here there current selected other above below top bottom left right',
 		'last next previous',
 		'in on at with using from or and then if not never without again twice please',
@@ -186,47 +181,18 @@ const reviewWords = new Set([
 		've veya ile sonra sakın değil tekrar bas tıkla düğme buton fare imleç',
 		'login sign enter return giriş çıkış',
 	]),
-])
-// Full access drops the ambiguity filter, so it names these targets itself.
-const protectedWords = new Set(
-	wordsIn([
-		'password passwords passcode passphrase pincode passkey otp cvv cvc',
-		'credential credentials verification doğrulama',
-		'payment revoke consent',
-		'signout signoff logout logoff çıkış çık',
-	]),
 )
-const credentialCode = /(?:^| )(?:(?:security|access|login|one time) codes?|güvenlik kodu)(?: |$)/u
 
 /**
- * `ordinary` sends ambiguous wording to review. `fullAccess` is only for one
- * freshly positioned click in a granted session: the point, not the wording,
- * identifies the control. `framed` checks the request's form and grants nothing.
+ * `ordinary` sends ambiguous wording to review. `framed` checks only the form of
+ * one freshly positioned click: the point identifies the control, and no word
+ * list can judge a label in every language. It grants nothing.
  */
-export type LiveLabelPolicy = 'ordinary' | 'fullAccess' | 'framed'
+export type LiveLabelPolicy = 'ordinary' | 'framed'
 
 /** The whole message for a well-formed click whose label was not admitted. The
  * desktop matches it exactly, so it must never carry the label or other data. */
 export const liveLabelReviewMessage = 'The live click label requires review.'
-
-/** Quoted text is the control's name. Only its possible effect matters here. */
-function requiresFullAccessReview(words: string[]): boolean {
-	if (credentialCode.test(words.join(' '))) return true
-	return words.some(
-		(word, index) =>
-			consequentialWords.has(word) ||
-			protectedWords.has(word) ||
-			/^(?:şifre|parola)/u.test(word) ||
-			// Opening a sign-in view is navigation. Signing a document is consent,
-			// and signing out ends a session.
-			(word === 'sign' && !/^(?:in|on)$/u.test(words[index + 1] ?? '')) ||
-			(word === 'log' && words.slice(index + 1).some((next) => /^(?:out|off)$/u.test(next))) ||
-			// “Pin tab” is not a credential. Every other use needs a person.
-			(word === 'pin' &&
-				!(index === 0 && /^(?:tab|message|chat|conversation|note)$/u.test(words[1] ?? ''))) ||
-			/^e\d+$/u.test(word),
-	)
-}
 
 function requiresLabelReview(words: string[], quoted: boolean, numbered = false): boolean {
 	return words.some(
@@ -259,7 +225,6 @@ export function liveControlLabel(
 	if (label.toLowerCase().length > 200) return // ui_snapshot query bound
 	const words = normal(label.normalize('NFKC')).match(/[\p{L}\p{M}\p{N}]+/gu)
 	if (!words?.length) return
-	if (policy === 'fullAccess' && requiresFullAccessReview(words)) return
 	// An ordinal inside a literal numbered label is not a relative selection.
 	if (policy === 'ordinary' && requiresLabelReview(words, true, numbered)) return
 	return label
@@ -1410,38 +1375,50 @@ function* invokeVisible(
 	return 'unverified'
 }
 
+/** One click whose session grant lets the point itself choose the control. */
+function exactPoint(point: LivePoint | undefined): point is LivePoint {
+	return point?.fullAccess === true && point.following === undefined && point.draft === undefined
+}
+
+/** “Teams” can name “Microsoft Teams”. The point, not the name, selects the window. */
+function sameApp(app: string, scope: string, exact: boolean): boolean {
+	const name = normal(app)
+	return name === scope || (exact && ` ${name} `.includes(` ${scope} `))
+}
+
 /** Keep the candidate in the verified owner and the image returned by the screenshot
- * tool. The host verifies the label on that capture before sending input. */
+ * tool. The host checks that capture and the point again before sending input.
+ * Returns why no press was requested, or undefined once one was. */
 function* visualPress(
 	point: LivePoint,
 	label: string,
 	windows: readonly WindowEvidence[],
 	exclude: WindowEvidence | undefined,
 	scope?: string,
-): Generator<PanelStep, boolean, PanelEvidence> {
+): Generator<PanelStep, 'owner' | 'frame' | undefined, PanelEvidence> {
+	const exact = exactPoint(point)
+	if (!freshPoint(point)) return 'frame'
 	const target = visibleWindows(windows, exclude, true, point)?.[0]
 	if (
 		!target?.pid ||
 		!target.focused ||
-		(scope && normal(target.app) !== scope) ||
+		(scope && !sameApp(target.app, scope, exact)) ||
 		!isWindowInFront(windows, target) ||
 		!validPointBox(target.bounds)
 	)
-		return false
+		return 'owner'
 	const { frame } = yield { type: 'screenshot', window_id: target.id }
+	if (!frame || !/^s[1-9]\d*$/u.test(frame.id) || !freshPoint(point)) return 'frame'
 	if (
-		!frame ||
-		!/^s[1-9]\d*$/u.test(frame.id) ||
 		!frame.window.focused ||
 		frame.window.title !== target.title ||
-		!sameWindowIdentity(frame.window, target) ||
-		!freshPoint(point)
+		!sameWindowIdentity(frame.window, target)
 	)
-		return false
+		return 'owner'
 	const bounds = target.bounds
 	const x = imageAxis(point.x - bounds.x, bounds.width, frame.width)
 	const y = imageAxis(point.y - bounds.y, bounds.height, frame.height)
-	if (x === undefined || y === undefined) return false
+	if (x === undefined || y === undefined) return 'frame'
 	const { windows: current } = yield { type: 'list_windows' }
 	const owner = current && visibleWindows(current, exclude, true, point)?.[0]
 	if (
@@ -1450,7 +1427,7 @@ function* visualPress(
 		owner.title !== target.title ||
 		!sameWindowIdentity(owner, target)
 	)
-		return false
+		return 'owner'
 	yield {
 		action: { type: 'mouse_click', button: 'left', screenshot_id: frame.id, at: { x, y } },
 		visualTarget: {
@@ -1462,12 +1439,10 @@ function* visualPress(
 			y: point.y,
 			label,
 			expiresAt: point.expiresAt,
-			...(point.fullAccess === true && point.following === undefined && point.draft === undefined
-				? { pointMode: true as const }
-				: {}),
+			...(exact ? { pointMode: true as const } : {}),
 		},
 	}
-	return true
+	return undefined
 }
 
 /** The kernel still validates, authorizes and executes each call. */
@@ -1524,6 +1499,15 @@ function* actions(
 		? 'Tıklamanın sonucunu doğrulayamadım.'
 		: 'I couldn’t verify the effect of the click.'
 	function* search(label: string, candidates: readonly WindowEvidence[], exclude?: WindowEvidence) {
+		const point = options.livePoint
+		// With the session's grant the current point decides, as it would for a person.
+		// The tree can be incomplete, late or use another name than the picture, and a
+		// web view can accept an invoke without acting on it. The host still checks
+		// the window, the control and the input at the point before the one click.
+		if (options.visualPointPress && literalLabel && exactPoint(point)) {
+			const refused = yield* visualPress(point, literalLabel, candidates, exclude, scope)
+			return refused ? (visualRefusals.get(refused) ?? visualRefused) : visualClickUnverified
+		}
 		const result = yield* invokeVisible(
 			label,
 			candidates,
@@ -1542,12 +1526,11 @@ function* actions(
 		if (result === 'selected') return tr ? 'Öğe seçildi.' : 'Control selected.'
 		if (result === 'opened') return tr ? 'İstenen görünüm açıldı.' : 'A matching view opened.'
 		if (result === 'no-control') {
-			const point = options.livePoint
 			if (
 				options.visualPointPress &&
 				point &&
 				literalLabel &&
-				(yield* visualPress(point, literalLabel, candidates, exclude, scope))
+				!(yield* visualPress(point, literalLabel, candidates, exclude, scope))
 			)
 				return visualClickUnverified
 			return 'I couldn’t find a clickable control at that spot. Nothing was clicked.'
@@ -1820,11 +1803,7 @@ export function createPanelActions(
 	const draftTurn = point && (point.draft !== undefined || text === draftPrompt)
 	const request = point
 		? live && !draftTurn
-			? quotedClick(
-					text,
-					true,
-					point.fullAccess === true && point.following === undefined ? 'fullAccess' : 'ordinary',
-				)
+			? quotedClick(text, true, exactPoint(point) ? 'framed' : 'ordinary')
 			: undefined
 		: parse(text, live)
 	if (!request && !point && !isForegroundSelection(text)) return
@@ -1838,6 +1817,7 @@ export function createPanelActions(
 				new TargetReadiness(point && options.visualPointPress ? 1 : undefined)
 			: undefined
 	if (point) evidence.livePointExpiresAt = point.expiresAt
+	evidence.exactPoint = live && !draftTurn && exactPoint(point)
 	evidence.panelEffect = undefined
 	evidence.visualTarget = undefined
 	if ('panelToggleOff' in evidence) evidence.panelToggleOff = undefined

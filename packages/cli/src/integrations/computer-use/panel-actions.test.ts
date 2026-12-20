@@ -1259,19 +1259,6 @@ describe('live bar targets', () => {
 				livePoint: { ...pointAt(), fullAccess: true as const },
 				visualPointPress: true,
 			})
-			async function observe(
-				f: ReturnType<typeof driver>,
-				app: string,
-				name: string,
-				rows: Tree['rows'],
-			) {
-				const query = name.toLowerCase()
-				expect(await f.next()).toEqual(list)
-				f.windows([{ ...windowAt(), app }])
-				expect(await f.next()).toEqual({ ...read(), query })
-				f.tree({ windowId: windowAt().id, app, query, rows })
-			}
-
 			it.each([
 				['Microsoft Teams', 'Sign in'],
 				['Editor', 'Sign in'],
@@ -1282,39 +1269,41 @@ describe('live bar targets', () => {
 				['Browser', 'Pin tab'],
 				['Files', 'Return to window 2 (current)'],
 				['Help Desk', 'Next'],
+				// The same rule in every language. Only the effect matters, and the
+				// peer that sees the screen asks for a review of it.
 				['Takvim', 'Giriş yap'],
+				['Notizen', 'Weiter'],
+				['Éditeur', 'Enregistrer'],
+				['メモ', '続ける'],
+				['Editor', 'Save'],
+				['Editor', 'Kaydet'],
+				['Editor', 'Close'],
+				['Editor', '1. Gönder'],
 			])('presses the exact control in %s once: %s', async (app, name) => {
 				const literal = `Click "${name}" in "${app}".`
-				expect(liveSelectionPrompt(literal, true, 'fullAccess')).toBe(true)
+				expect(liveSelectionPrompt(literal, true, 'framed')).toBe(true)
+				// No tree is read and nothing is invoked: the point is the target.
 				const f = driver(literal, granted())
-				const control = { ...item(), name }
-				await observe(f, app, name, [control])
-				await observe(f, app, name, [control])
-				expect(await f.next()).toEqual(invoke)
-				expect(f.evidence.panelEffect).toBeUndefined()
-				await observe(f, app, name, [{ ...control, selected: true }])
-				expect(await f.next()).toBe('Control selected.')
-				expect(f.evidence.panelEffect).toBe('selected')
-				expect(f.evidence.settledResult).toBe('Control selected.')
-				expect(await f.next()).toBe('Control selected.')
-			})
-
-			it('keeps one visual press and its receipt when no control is exposed', async () => {
-				const name = 'Sign in'
-				const app = 'Microsoft Teams'
-				const f = driver(`Click "${name}".`, granted())
-				await observe(f, app, name, [{ ...item(), name, role: 'AXStaticText', actions: [] }])
-				expect(await f.next()).toEqual({ type: 'screenshot', window_id: windowAt().id })
-				f.frame({ id: 's1', width: 250, height: 250, window: { ...windowAt(), app } })
+				const owner = { ...windowAt(), app }
 				expect(await f.next()).toEqual(list)
-				f.windows([{ ...windowAt(), app }])
+				f.windows([owner])
+				expect(await f.next()).toEqual({
+					type: 'screenshot',
+					window_id: owner.id,
+				})
+				f.frame({ id: 's1', width: 250, height: 250, window: owner })
+				expect(await f.next()).toEqual(list)
+				f.windows([owner])
 				expect(await f.next()).toEqual({
 					type: 'mouse_click',
 					button: 'left',
 					screenshot_id: 's1',
 					at: { x: 50, y: 45 },
 				})
-				expect(f.evidence.visualTarget).toMatchObject({ ...pointAt(), label: name })
+				expect(f.evidence).toMatchObject({
+					exactPoint: true,
+					visualTarget: { ...pointAt(), label: name, pointMode: true },
+				})
 				f.evidence.visualTarget?.onPosted?.('changed')
 				const outcome = await f.next()
 				expect(outcome).toBe('Click sent. The target area changed.')
@@ -1322,61 +1311,42 @@ describe('live bar targets', () => {
 				expect(await f.next()).toBe(outcome)
 			})
 
-			it.each(['disabled', 'duplicate', 'lost focus', 'expired'])(
-				'still refuses an unsafe target: %s',
-				async (reason) => {
-					const name = 'Sign in'
-					const app = 'Microsoft Teams'
-					const control = { ...item(), name, disabled: reason === 'disabled' }
-					const f = driver(`Click "${name}".`, granted())
-					await observe(f, app, name, [
-						control,
-						...(reason === 'duplicate' ? [{ ...control, ref: 'e51' }] : []),
-					])
-					if (reason === 'lost focus') {
-						expect(await f.next()).toEqual(list)
-						f.windows([{ ...windowAt(), app, focused: false }])
-					}
-					if (reason === 'expired') vi.setSystemTime(expiresAt)
-					expect(await f.next()).toMatch(/Which control/)
-					expect(f.evidence.panelEffect).toBeUndefined()
-				},
-			)
+			it('accepts a shorter app name but never another app', async () => {
+				const owner = { ...windowAt(), app: 'Microsoft Teams' }
+				for (const [spoken, ok] of [
+					['Teams', true],
+					['Notes', false],
+				] as const) {
+					const f = driver(`Click "Sign in" in "${spoken}".`, granted())
+					expect(await f.next()).toEqual(list)
+					f.windows([owner])
+					const outcome = await f.next()
+					if (ok)
+						expect(outcome).toEqual({
+							type: 'screenshot',
+							window_id: owner.id,
+						})
+					else expect(outcome).toBe('The window changed. Nothing was clicked.')
+				}
+			})
 
-			it.each([
-				'Send',
-				'Delete the last item',
-				'Ｄｅｌｅｔｅ',
-				'Buy now',
-				'Sign in and pay',
-				'Always allow',
-				'Accept',
-				'Continue',
-				'Sign',
-				'Sign document',
-				'Sign up',
-				'Sign out',
-				'Sign off',
-				'Log out',
-				'Log off',
-				'Logout',
-				'Çıkış yap',
-				'PIN',
-				'Enter PIN',
-				'Security code',
-				'Enter password',
-				'Enter verification code',
-				'Şifre',
-				'Şifremi unuttum',
-				'1. Gönder',
-				'Profile [e37]',
-			])('keeps %s for review without any tool call', async (name) => {
-				const literal = `Click "${name}".`
-				expect(liveSelectionPrompt(literal, true, 'fullAccess')).toBe(false)
-				expect(liveSelectionPrompt(literal, true, 'framed')).toBe(true)
-				const f = driver(literal, granted())
-				expect(await f.next()).toMatch(/verify a visible control/)
-				expect(await f.next()).toMatch(/verify a visible control/)
+			it.each(['lost focus', 'expired'])('still refuses an unsafe target: %s', async (reason) => {
+				const name = 'Sign in'
+				const app = 'Microsoft Teams'
+				const f = driver(`Click "${name}".`, granted())
+				expect(await f.next()).toEqual(list)
+				f.windows([{ ...windowAt(), app }])
+				if (reason === 'lost focus') {
+					const lost = { ...windowAt(), app, focused: false }
+					expect(await f.next()).toEqual({
+						type: 'screenshot',
+						window_id: lost.id,
+					})
+					f.frame({ id: 's1', width: 250, height: 250, window: lost })
+				}
+				if (reason === 'expired') vi.setSystemTime(expiresAt)
+				expect(await f.next()).toMatch(/Which control|Nothing was clicked/)
+				expect(f.evidence.panelEffect).toBeUndefined()
 			})
 
 			it.each([
@@ -1390,7 +1360,7 @@ describe('live bar targets', () => {
 				'Click "Sign in".\nClick "Profile".',
 				'Press Return.',
 			])('is not a broader command grammar: %s', (text) => {
-				for (const policy of ['ordinary', 'fullAccess', 'framed'] as const)
+				for (const policy of ['ordinary', 'framed'] as const)
 					expect(liveSelectionPrompt(text, true, policy)).toBe(false)
 			})
 
@@ -1456,6 +1426,7 @@ describe('live bar targets', () => {
 				})
 				expect(await f.next()).toEqual(list)
 				f.windows([initial])
+				if (fullAccess) return f
 				expect(await f.next()).toEqual(read())
 				f.tree({ ...tree(0, [{ ...item(), role: 'AXStaticText', actions: [] }]), app: owner.app })
 				return f

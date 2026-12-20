@@ -187,14 +187,19 @@ function namedPointer(text: string, hint: PointerHint) {
 	if (
 		!record(value) ||
 		value.kind !== 'target' ||
-		Object.keys(value).length !== 2 ||
+		Object.keys(value).length !== 2 + Number('confirm' in value) ||
 		typeof value.text !== 'string'
 	)
 		return
 	if (!hint.pair) return
 	const { x, y } = hint.pair.at
 	const intent = parseLiveIntent(
-		JSON.stringify({ kind: 'select', text: value.text, at: `${x},${y}` }),
+		JSON.stringify({
+			kind: 'select',
+			text: value.text,
+			at: `${x},${y}`,
+			...('confirm' in value ? { confirm: value.confirm } : {}),
+		}),
 	)
 	// Keep the label validator, but do not round-trip measured pixels through its 0–999 grid.
 	if (intent?.kind === 'task' && intent.at?.x === x && intent.at.y === y)

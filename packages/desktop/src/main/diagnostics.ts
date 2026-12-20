@@ -265,6 +265,8 @@ const OPERATIONS = new Set([
 	'voiceNavigationStopped',
 	'voiceEffectVerified',
 	'voiceEffectUnverified',
+	'voiceClickSent',
+	'voiceClickRefused',
 	'voiceAppActivated',
 	'voiceActionFailed',
 	'voiceActionCancelled',

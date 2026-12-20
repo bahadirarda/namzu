@@ -28,6 +28,8 @@ export type LiveIntent =
 			at?: DisplayPoint
 			following?: readonly DisplayPoint[]
 			capturedAt?: number
+			/** The peer expects this press to have an effect that needs a person. */
+			confirm?: true
 	  }
 	| { kind: 'stop' }
 	| { kind: 'correct'; task: string }
@@ -199,6 +201,7 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 		const labels = new Set<string>()
 		const lines: string[] = []
 		const points: DisplayPoint[] = []
+		let confirm = false
 		for (const step of message.steps) {
 			if (!step || typeof step !== 'object' || Array.isArray(step) || 'kind' in step) return
 			const next = parseLiveIntent(JSON.stringify({ ...step, kind: 'select' }))
@@ -213,9 +216,16 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 			const { x, y } = next.at
 			if (points.some((p) => p.x === x && p.y === y)) return
 			points.push(next.at)
+			confirm ||= next.confirm === true
 			lines.push(next.task)
 		}
-		return { kind: 'task', task: lines.join('\n'), at: points[0], following: points.slice(1) }
+		return {
+			kind: 'task',
+			task: lines.join('\n'),
+			at: points[0],
+			following: points.slice(1),
+			...(confirm ? { confirm } : {}),
+		}
 	}
 	if (
 		!message ||
@@ -228,7 +238,11 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	const { kind, text } = message
 	const scoped = kind === 'select' && 'app' in message
 	const placed = kind === 'select' && 'at' in message
-	if (Object.keys(message).length !== 2 + Number(scoped) + Number(placed)) return
+	const judged = kind === 'select' && 'confirm' in message
+	if (Object.keys(message).length !== 2 + Number(scoped) + Number(placed) + Number(judged)) return
+	const flag = 'confirm' in message ? message.confirm : undefined
+	if (judged && typeof flag !== 'boolean') return
+	const confirm = flag === true ? { confirm: true as const } : {}
 	const app = 'app' in message ? message.app : undefined
 	if (scoped && !appName(app)) return
 	if (kind === 'stop') return text === '' ? { kind: 'stop' } : undefined
@@ -266,10 +280,10 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 			text: app ? `Click "${text}" in "${app}".` : `Click "${text}".`,
 		}),
 	)
-	if (!placed) return intent
+	if (!placed) return intent?.kind === 'task' ? { ...intent, ...confirm } : intent
 	const at = 'at' in message && picturePoint(message.at)
 	if (intent?.kind !== 'task' || !at) return
-	return { ...intent, at }
+	return { ...intent, at, ...confirm }
 }
 
 // A quoted address being entered in a field is data. Keep the URL check for

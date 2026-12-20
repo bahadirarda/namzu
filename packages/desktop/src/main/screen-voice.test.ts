@@ -362,11 +362,11 @@ describe('screen voice presentation', () => {
 		},
 	)
 
-	function pointerUpdates(withClick = true) {
+	function pointerUpdates(withClick = true, extra = '') {
 		const stamp = Date.now() + 2_208_988_800_000
 		const text = withClick
-			? '{"kind":"target","text":"Search"}'
-			: '{"kind":"select","text":"Search","at":"19,79"}'
+			? `{"kind":"target","text":"Search"${extra}}`
+			: `{"kind":"select","text":"Search","at":"19,79"${extra}}`
 		return [
 			{
 				op: 'ready',
@@ -384,6 +384,43 @@ describe('screen voice presentation', () => {
 			.slice(withClick ? 0 : 2)
 			.map((update) => ({ ...update, input_video_capture_ntp_ms: stamp }))
 	}
+
+	it.each([
+		[true, 'approve'],
+		[false, 'approve'],
+		[true, 'dismiss'],
+	] as const)(
+		'never presses before a person approves what the peer flagged (click command: %s, %s)',
+		(withClick, choice) => {
+			const { voice, host } = fixture()
+			const dispatch = vi.fn(() => true)
+			Object.assign(host, {
+				direct: true,
+				dispatch,
+				locate: (at: { x: number; y: number }, expiresAt: number) => ({
+					...at,
+					expiresAt,
+					screenId: session,
+					current: () => true,
+				}),
+			})
+			const updates = pointerUpdates(withClick, ',"confirm":true')
+			voice.receive({ type: 'computer.commands', batch_seq: 1, updates }, 1, {
+				width: 1600,
+				height: 900,
+			})
+			const approval = voice.view?.approval
+			expect(approval).toMatchObject({ detail: 'Click "Search".', once: false })
+			expect(dispatch).not.toHaveBeenCalled()
+			const task = voice.takeProposal(approval?.id ?? '', choice === 'approve')
+			if (choice === 'approve')
+				expect(task).toMatchObject({ task: 'Click "Search".', point: { screenId: session } })
+			else expect(task).toBeUndefined()
+			expect(voice.takeProposal(approval?.id ?? '', true)).toBeUndefined()
+			expect(dispatch).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
 
 	it.each([
 		'refused',

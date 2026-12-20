@@ -28,6 +28,30 @@ describe('human input during a turn', () => {
 		expect(notify).toHaveBeenCalledTimes(1)
 	})
 
+	it.each([
+		['movement that counts', () => true, 0, 1],
+		['movement by default', undefined, 0, 1],
+		['movement that does not count', () => false, 0, 0],
+		['a key or button although movement does not count', () => false, 1, 1],
+	] as [string, (() => boolean) | undefined, number, number][])(
+		'decides on %s',
+		async (_, movementCounts, actions, calls) => {
+			let moved = 0
+			const watch = new HumanIntervention(async () => ({
+				idleMs: 500,
+				inputRevision: 10 + moved,
+				actionRevision: 5 + (moved ? actions : 0),
+			}))
+			const notify = vi.fn()
+			const stop = watch.start(notify, movementCounts)
+			await watch.check()
+			moved = 3
+			await watch.check()
+			expect(notify).toHaveBeenCalledTimes(calls)
+			stop()
+		},
+	)
+
 	it('discards a reading that completes after its turn was replaced', async () => {
 		vi.useFakeTimers()
 		let release!: (input: { idleMs: number; inputRevision: number }) => void

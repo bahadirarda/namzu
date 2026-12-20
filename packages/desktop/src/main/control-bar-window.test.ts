@@ -1351,10 +1351,11 @@ describe('screen and microphone on a private panel', () => {
 			})
 			if (!verified) {
 				expect(await call('state')).toMatchObject({ value: { running: false, result } })
-				expect(receipts()).toEqual([])
+				// The peer learns that nothing was pressed, once, instead of guessing.
+				expect(receipts()).toEqual([{ sessionId: 'private', commandId: 'press', status: 'failed' }])
 				expect(show).toHaveBeenCalledOnce()
 				expect(voiceHealth.mock.calls.flat()).not.toContain('voiceClickVerified')
-				expect(voiceHealth.mock.calls.flat()).toContain('voiceEffectUnverified')
+				expect(voiceHealth.mock.calls.flat()).toContain('voiceClickRefused')
 				return
 			}
 			expect(receipts()).toEqual([
