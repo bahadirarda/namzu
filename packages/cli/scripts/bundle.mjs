@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { applyEdits, asciiRegexEdits } from './bundle-edits.mjs'
 import { productionDefine } from './bundle-options.mjs'
 import { external } from './externals.mjs'
 
@@ -64,6 +65,81 @@ const importMetaUrl = {
 	},
 }
 
+/**
+ * The characters `src/display-width.ts` knows to be one column wide, as the inside of a character
+ * class. The list is TypeScript and Node 22 does not read that, so it is built on the way in.
+ */
+async function oneColumnClass() {
+	const { outputFiles } = await build({
+		stdin: {
+			contents: "export { ONE_COLUMN_RANGES } from './src/display-width.ts'",
+			resolveDir: pkgDir,
+		},
+		bundle: true,
+		write: false,
+		format: 'esm',
+		platform: 'node',
+		logLevel: 'warning',
+	})
+	const code = Buffer.from(outputFiles[0].contents).toString('base64')
+	const { ONE_COLUMN_RANGES } = await import(`data:text/javascript;base64,${code}`)
+	const escape = (point) => {
+		if (point > 0xffff) throw new Error('A one-column range beyond U+FFFF needs another escape.')
+		return `\\u${point.toString(16).padStart(4, '0')}`
+	}
+	return ONE_COLUMN_RANGES.map(([from, to]) => `${escape(from)}-${escape(to)}`).join('')
+}
+
+/**
+ * Changes to third-party modules that the start pays for. Each replaces one exact text; a new
+ * version of the package that no longer has it stops the build, so a change cannot go missing
+ * without anyone seeing it.
+ */
+const thirdPartyEdits = [
+	{
+		// On top of patches/string-width@8.2.1.patch, which builds the emoji tables on first use and
+		// skips them for ASCII. The box lines, dots and arrows of the first screen are not ASCII, so
+		// the tables were still built before it. An ambiguous character is one column only while
+		// `ambiguousIsNarrow` says so; without it only ASCII is known.
+		what: 'string-width: the width of plain one-column text is its length',
+		file: /[\\/]string-width[\\/]index\.js$/,
+		from: String.raw`if (/^[\u0020-\u007E]*$/.test(string)) {`,
+		to: `if ((ambiguousIsNarrow ? /^[${await oneColumnClass()}]*$/ : /^[\\u0020-\\u007E]*$/).test(string)) {`,
+	},
+	{
+		// The layout engine carries its WebAssembly as a base64 text and reads it with `fetch()` of a
+		// `data:` address, which loads Node's whole HTTP client for bytes already here: 25 ms in a
+		// process that has no other use for it, 2 to 3 ms in a start that loads it later anyway.
+		what: 'yoga-layout: decode the embedded WebAssembly without fetch()',
+		file: /[\\/]yoga-layout[\\/]dist[\\/]binaries[\\/]yoga-wasm-base64-esm\.js$/,
+		from: `function ya(){return w||"function"!=typeof fetch?Promise.resolve().then(function(){return wa()}):fetch(H,{credentials:"same-origin"}).then(function(a){if(!a.ok)throw"failed to load wasm binary file at '"+H+"'";return a.arrayBuffer()}).catch(function(){return wa()})}`,
+		to: `function ya(){return Promise.resolve().then(function(){return w?wa():Buffer.from(H.slice(H.indexOf(",")+1),"base64")})}`,
+	},
+]
+
+const thirdParty = {
+	name: 'third-party-edits',
+	setup(b) {
+		const applied = new Set()
+		for (const edit of thirdPartyEdits) {
+			b.onLoad({ filter: edit.file }, (args) => {
+				const parts = readFileSync(args.path, 'utf8').split(edit.from)
+				if (parts.length !== 2)
+					throw new Error(
+						`${edit.what}: the text to replace is in ${args.path} ${parts.length - 1} times, not once.`,
+					)
+				applied.add(edit)
+				return { contents: parts.join(edit.to), loader: 'js' }
+			})
+		}
+		b.onEnd(() => ({
+			errors: thirdPartyEdits
+				.filter((edit) => !applied.has(edit))
+				.map((edit) => ({ text: `${edit.what}: no module matched ${edit.file}.` })),
+		}))
+	},
+}
+
 function* walk(dir) {
 	for (const name of readdirSync(dir)) {
 		const path = join(dir, name)
@@ -96,28 +172,93 @@ const result = await build({
 	banner: {
 		js: "import { createRequire as __namzuCreateRequire } from 'node:module';\nconst require = __namzuCreateRequire(import.meta.url);",
 	},
-	plugins: [importMetaUrl],
+	plugins: [importMetaUrl, thirdParty],
 	jsx: 'automatic',
 	define: productionDefine,
 	tsconfig: join(pkgDir, 'tsconfig.json'),
 	treeShaking: true,
+	// Every start reads and compiles this text, so it carries no indentation and no spare syntax.
+	// Names stay, for the stack of a crash report, and so do licence comments. Lines are ended after
+	// a while: Node prints the whole source line of an error nobody caught.
+	minifyWhitespace: true,
+	minifySyntax: true,
+	lineLimit: 200,
 })
 
-// Resolve each file's dist root now that its place is known.
+// Resolve each file's dist root now that its place is known, and take the last characters beyond
+// ASCII out of its code.
 let rewritten = 0
 for (const path of Object.keys(result.metafile.outputs)) {
 	if (!path.endsWith('.js')) continue
 	const file = resolve(pkgDir, path)
 	const text = readFileSync(file, 'utf8')
-	if (!text.includes(ROOT_TOKEN)) continue
 	const depth = relative(outDir, dirname(file)).split(sep).filter(Boolean).length
 	const rel = depth === 0 ? './' : '../'.repeat(depth)
-	writeFileSync(
-		file,
-		text.replaceAll(ROOT_TOKEN, `new URL(${JSON.stringify(rel)}, import.meta.url).href`),
-	)
-	rewritten++
+	const roots = [...text.matchAll(new RegExp(ROOT_TOKEN, 'g'))].map(({ index }) => ({
+		start: index,
+		end: index + ROOT_TOKEN.length,
+		text: `new URL(${JSON.stringify(rel)},import.meta.url).href`,
+	}))
+	const edits = [...roots, ...asciiRegexEdits(path, text)]
+	if (edits.length === 0) continue
+	const edited = applyEdits(text, JSON.parse(readFileSync(`${file}.map`, 'utf8')), edits)
+	writeFileSync(file, edited.text)
+	writeFileSync(`${file}.map`, JSON.stringify(edited.map))
+	if (roots.length > 0) rewritten++
 }
+
+// What the interactive start reads before it draws: these modules and everything they import
+// statically. Two facts about that text are held here, because no clock would notice them go: it
+// fits in one byte a character (Node keeps a file at two bytes a character for a single one above
+// U+00FF), and it does not grow without anyone deciding so.
+const START_MODULES = [
+	'src/bin.ts',
+	'src/bin-main.ts',
+	'src/cli-runtime.ts',
+	'src/config/session-options.ts',
+	'src/tui/index.tsx',
+]
+const START_MAX_BYTES = 14_600_000
+const startBytes = checkStart(result.metafile.outputs)
+
+function checkStart(outputs) {
+	const files = new Set()
+	const read = (path) => {
+		if (files.has(path)) return
+		files.add(path)
+		for (const { kind, external: outside, path: next } of outputs[path].imports)
+			if (kind === 'import-statement' && !outside) read(next)
+	}
+	for (const module of START_MODULES) {
+		const path = Object.keys(outputs).find((p) => outputs[p].entryPoint === module)
+		if (path === undefined)
+			throw new Error(`${module} is not loaded on its own any more; correct START_MODULES.`)
+		read(path)
+	}
+	let bytes = 0
+	const from = new Map()
+	for (const path of files) {
+		const text = readFileSync(resolve(pkgDir, path))
+		bytes += text.length
+		const wide = /.{0,40}[^\x00-\xff].{0,40}/.exec(text.toString('utf8'))
+		if (wide)
+			throw new Error(
+				`${path} is read by every start and has a character above U+00FF, so Node keeps all of it at two bytes a character: ${wide[0]}`,
+			)
+		for (const [input, { bytesInOutput }] of Object.entries(outputs[path].inputs)) {
+			const name = /.*(?:node_modules|\.\.)\/((?:@[^/]+\/)?[^/]+)/.exec(input)?.[1] ?? 'this package'
+			from.set(name, (from.get(name) ?? 0) + bytesInOutput)
+		}
+	}
+	if (bytes > START_MAX_BYTES) {
+		const largest = [...from].sort(([, a], [, b]) => b - a).slice(0, 12)
+		throw new Error(
+			`The interactive start reads ${bytes} bytes of code; the limit is ${START_MAX_BYTES}. Load what the first screen does not need on first use, or raise START_MAX_BYTES on purpose. Largest parts: ${largest.map(([name, size]) => `${name} ${size}`).join(', ')}.`,
+		)
+	}
+	return bytes
+}
+
 // The document helpers the `document` skill runs by path (`node dist/office/word.mjs ...`): three
 // self-contained files, one per format, so a machine with no extra installs can make a Word,
 // spreadsheet or slide file with the Node the engine already runs on. Their libraries are bundled
@@ -168,4 +309,6 @@ const officeResult = await build({
 }
 mkdirSync(outDir, { recursive: true })
 const files = Object.keys(result.metafile.outputs).filter((p) => p.endsWith('.js')).length
-process.stdout.write(`bundled ${files} files (${rewritten} resolve their dist root)\n`)
+process.stdout.write(
+	`bundled ${files} files (${rewritten} resolve their dist root; the start reads ${startBytes} bytes)\n`,
+)
