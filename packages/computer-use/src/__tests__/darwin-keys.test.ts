@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { keyEventOf, parseKeyCombo } from '../adapters/darwin.js'
+import { keyEventOf, liveKeyOf, parseKeyCombo } from '../adapters/darwin.js'
 
 it.each([
 	['ctrl+a', 0, 'control'],
@@ -8,8 +8,67 @@ it.each([
 	['cmd+left', 123, 'command'],
 	['cmd+right', 124, 'command'],
 	['cmd+f', 3, 'command'],
+	['shift+f13', 105, 'shift'],
+	['cmd+help', 114, 'command'],
 ] as const)('maps %s to a single modified window key', (keys, code, flag) => {
 	expect(keyEventOf(keys)).toEqual({ code, flags: [flag] })
+})
+
+describe('liveKeyOf', () => {
+	it.each([
+		['f13', 105],
+		['f14', 107],
+		['f15', 113],
+		['f16', 106],
+		['f17', 64],
+		['f18', 79],
+		['f19', 80],
+		['f20', 90],
+		['help', 114],
+		['F12', 111],
+		['Return', 36],
+		['space', 49],
+	])('gives the named key %s its fixed code', (name, code) => {
+		expect(liveKeyOf(name)).toEqual({ code })
+	})
+
+	it.each([
+		['shift', 56],
+		['command', 55],
+		['option', 58],
+		['control', 59],
+		['fn', 63],
+	])('gives the modifier %s on its own its key code', (name, code) => {
+		expect(liveKeyOf(name)).toEqual({ code, modifier: name })
+	})
+
+	it('leaves one character, in its composed form and its case, to the keyboard layout', () => {
+		for (const character of ['t', 'T', '?', '+', '1', 'ı', 'ç', '\u{1F44D}\u{1F3FD}'])
+			expect(liveKeyOf(character)).toEqual({ character })
+		expect(liveKeyOf('e\u0301')).toEqual({ character: '\u00e9' })
+	})
+
+	it('reads a combination by its last key, as before', () => {
+		expect(liveKeyOf('cmd+t')).toEqual({ character: 't' })
+		expect(liveKeyOf('ctrl+shift+page_up')).toEqual({ code: 116 })
+	})
+
+	it.each([
+		['warp'],
+		['ab'],
+		[''],
+		['\n'],
+		['\t'],
+		['\u2028'],
+		['cmd+'],
+		['cmd+warp'],
+		['hyper+t'],
+		['constructor'],
+		['__proto__'],
+		['cmd+constructor'],
+	])('has no key for %j', (name) => {
+		expect(liveKeyOf(name)).toBeUndefined()
+	})
 })
 
 describe('parseKeyCombo', () => {

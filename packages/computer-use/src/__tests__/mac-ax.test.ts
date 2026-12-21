@@ -75,6 +75,7 @@ import {
 	readMacDraftBoundary,
 	readMacHelperPermissions,
 } from '../index.js'
+import type { LiveButton, LiveInput, LiveModifier } from '../live-input.js'
 import { inCallScope } from '../util/call-scope.js'
 import * as spawn from '../util/spawn.js'
 import { FakeMonitor, baseState, makeLadder } from './foreground-fakes.js'
@@ -1210,17 +1211,102 @@ describe('live keys and wheel input from a voice session', () => {
 		const { computer, sent } = await prepare()
 		const input = key()
 		expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		// One character is left to the helper, which finds it on the layout selected when it presses.
 		expect(sent('live_key')).toEqual([
 			expect.objectContaining({
 				version: 1,
 				hwnd: 501,
 				pid: 42,
-				code: 17,
+				character: 't',
 				flags: ['command'],
 				expiresAt: input.expiresAt,
 				exclude: [7],
 			}),
 		])
+		expect(sent('live_key')[0]).not.toHaveProperty('code')
+	})
+
+	it.each([
+		['return', 36],
+		['Page_Down', 121],
+		['f13', 105],
+		['f20', 90],
+		['help', 114],
+		['cmd+f5', 96],
+	])('sends the named key %s by its fixed code, whatever the layout', async (name, code) => {
+		const { computer, sent } = await prepare()
+		expect(await computer.liveInput(key({ key: name, modifiers: [] }), signal())).toEqual({
+			status: 'sent',
+		})
+		expect(sent('live_key')).toEqual([expect.objectContaining({ code, flags: [] })])
+		expect(sent('live_key')[0]).not.toHaveProperty('character')
+	})
+
+	it.each([
+		['?', '?'],
+		['+', '+'],
+		['Ö', 'Ö'],
+		['o\u0308', 'ö'],
+		['\u{1F9D1}\u{1F3FD}\u200D\u{1F4BB}', '\u{1F9D1}\u{1F3FD}\u200D\u{1F4BB}'],
+		['cmd+t', 't'],
+	])('sends the character of %s as one composed character', async (name, character) => {
+		const { computer, sent } = await prepare()
+		expect(await computer.liveInput(key({ key: name, modifiers: [] }), signal())).toEqual({
+			status: 'sent',
+		})
+		expect(sent('live_key')).toEqual([expect.objectContaining({ character, flags: [] })])
+	})
+
+	it('presses a modifier on its own by its key code, and holds fn like any modifier', async () => {
+		const { computer, sent } = await prepare()
+		for (const input of [
+			key({ key: 'shift', modifiers: ['command'] }),
+			key({ key: 'fn', modifiers: [] }),
+			key({ key: 'left', modifiers: ['fn'] }),
+		])
+			expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(sent('live_key')).toEqual([
+			expect.objectContaining({ code: 56, flags: ['command'] }),
+			expect.objectContaining({ code: 63, flags: [] }),
+			expect.objectContaining({ code: 123, flags: ['fn'] }),
+		])
+	})
+
+	it('answers a character the selected layout cannot type as an unavailable key', async () => {
+		const { computer, sent } = await prepare({
+			live_key: () => {
+				throw Object.assign(new Error('no'), { code: 'key_unavailable' })
+			},
+		})
+		expect(await computer.liveInput(key({ key: '\u00df' }), signal())).toEqual({
+			status: 'refused',
+			cause: 'key',
+		})
+		expect(sent('live_key')).toEqual([expect.objectContaining({ character: '\u00df' })])
+	})
+
+	it('tells a secure field that has the keyboard apart from the person typing', async () => {
+		const refuse = () => {
+			throw Object.assign(new Error('no'), { code: 'visual_secure' })
+		}
+		const { computer } = await prepare({ live_key: refuse, live_click: refuse })
+		expect(await computer.liveInput(key(), signal())).toEqual({
+			status: 'refused',
+			cause: 'visual_secure',
+		})
+		const click = {
+			kind: 'click' as const,
+			x: 800,
+			y: 600,
+			modifiers: [],
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		}
+		expect(await computer.liveInput(click, signal())).toEqual({
+			status: 'refused',
+			cause: 'visual_secure',
+		})
 	})
 
 	// Each input is built when its test runs: a deadline taken while tests are collected could pass first.
@@ -1233,6 +1319,14 @@ describe('live keys and wheel input from a voice session', () => {
 		],
 		['no answer on which apps take keys', () => key({ refuseApp: undefined }), 'owner'],
 		['an unknown key', () => key({ key: 'warp' }), 'key'],
+		['two characters', () => key({ key: 'ab' }), 'key'],
+		['a control character', () => key({ key: '\n' }), 'key'],
+		['no key at all', () => key({ key: '' }), 'key'],
+		[
+			'a modifier pressed while it is held',
+			() => key({ key: 'shift', modifiers: ['shift'] }),
+			'key',
+		],
 		['an expired request', () => key({ expiresAt: Date.now() - 1 }), 'frame'],
 		['a request too far ahead', () => key({ expiresAt: Date.now() + 9000 }), 'frame'],
 	])('sends nothing for %s', async (_, input, cause) => {
@@ -1391,11 +1485,57 @@ describe('live keys and wheel input from a voice session', () => {
 				exclude: [99],
 			}),
 		])
+		expect(sent('live_click')[0]).not.toHaveProperty('button')
 		const refused = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
 		expect(await refused.computer.liveInput({ ...input, refuseApp: () => true }, signal())).toEqual(
 			{ status: 'refused', cause: 'owner' },
 		)
 		expect(refused.sent('live_click')).toHaveLength(0)
+	})
+
+	it('clicks with the right or middle button and the modifiers held', async () => {
+		const { computer, sent } = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
+		const click = (button: LiveButton | undefined, modifiers: readonly LiveModifier[]) => ({
+			kind: 'click' as const,
+			x: 800,
+			y: 600,
+			...(button ? { button } : {}),
+			modifiers,
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		})
+		for (const input of [
+			click('right', []),
+			click('middle', ['option']),
+			click(undefined, ['shift', 'command']),
+		])
+			expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(sent('live_click')).toEqual([
+			expect.objectContaining({ hwnd: 501, button: 'right', flags: [] }),
+			expect.objectContaining({ hwnd: 501, button: 'middle', flags: ['option'] }),
+			expect.objectContaining({ hwnd: 501, flags: ['shift', 'command'] }),
+		])
+		expect(sent('live_click')[2]).not.toHaveProperty('button')
+	})
+
+	it('sends nothing for a button the helper does not know', async () => {
+		const { computer, sent } = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
+		const input = {
+			kind: 'click',
+			x: 800,
+			y: 600,
+			button: 'back',
+			modifiers: [],
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		}
+		expect(await computer.liveInput(input as unknown as LiveInput, signal())).toEqual({
+			status: 'refused',
+			cause: 'button',
+		})
+		expect(sent('live_click')).toHaveLength(0)
 	})
 })
 
@@ -4169,6 +4309,29 @@ describe('the helper build', () => {
 		expect(source).toContain('AXUIElementCopyMultipleAttributeValues')
 		expect(source).toContain('AXManualAccessibility')
 		expect(source).toContain('getpeereid')
+	})
+
+	it('ships Swift source that reads live keys and clicks from the system, not from tables', () => {
+		const source = readFileSync(new URL('../../helper-macos/main.swift', import.meta.url), 'utf8')
+		// Characters come from the selected keyboard layout, rebuilt when it changes.
+		for (const name of [
+			'TISCopyCurrentKeyboardLayoutInputSource',
+			'kTISPropertyUnicodeKeyLayoutData',
+			'LMGetKbdType',
+			'UCKeyTranslate',
+			'kUCKeyTranslateNoDeadKeysMask',
+			'"key_unavailable"',
+		])
+			expect(source).toContain(name)
+		// A double-click follows the person's own setting, on both events of the click.
+		expect(source).toContain('NSEvent.doubleClickInterval')
+		expect(source).toContain('.mouseEventClickState')
+		expect(source).toContain('.otherMouseDown')
+		expect(source).toContain('.rightMouseDown')
+		// A modifier on its own is a flags-changed pair; a secure field has a cause of its own.
+		expect(source).toContain('.flagsChanged')
+		expect(source).toContain('"visual_secure"')
+		expect(source).toContain('testLiveInputParts()')
 	})
 
 	it('says plainly what to install when there is no compiler', async () => {

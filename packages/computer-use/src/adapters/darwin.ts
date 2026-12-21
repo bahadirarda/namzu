@@ -24,6 +24,7 @@ import type {
 import type { MacA11yHandle } from '../a11y/macos.js'
 import type { ForegroundLadder } from '../foreground/ladder.js'
 import { holdForPerson } from '../foreground/quiet.js'
+import type { LiveModifier } from '../live-input.js'
 import { hasExecutable, runCommand, runCommandOrThrow } from '../util/spawn.js'
 import {
 	type LiveDraftTarget,
@@ -72,6 +73,73 @@ const KEY_CODES: Readonly<Record<string, number>> = {
 	f10: 109,
 	f11: 103,
 	f12: 111,
+	f13: 105,
+	f14: 107,
+	f15: 113,
+	f16: 106,
+	f17: 64,
+	f18: 79,
+	f19: 80,
+	f20: 90,
+	help: 114,
+}
+
+/** The virtual key codes of the left-hand modifier keys, for a modifier pressed on its own. */
+const MODIFIER_KEY_CODES: Readonly<Record<LiveModifier, number>> = {
+	command: 55,
+	shift: 56,
+	option: 58,
+	control: 59,
+	fn: 63,
+}
+
+let graphemes: Intl.Segmenter | undefined
+
+/** One user-perceived character, without control characters or line and paragraph separators. */
+function oneCharacter(text: string): boolean {
+	if (!text || text.length > 16 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) return false
+	graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+	return [...graphemes.segment(text)].length === 1
+}
+
+/** The fixed code of a named key, never a name inherited from `Object.prototype`. */
+function namedKeyCode(name: string): number | undefined {
+	return Object.hasOwn(KEY_CODES, name) ? KEY_CODES[name] : undefined
+}
+
+/**
+ * What a live key names, for the macOS helper. A named key and a modifier on its own have fixed key
+ * codes; `modifier` says which modifier the code is. One character is left to the helper, which finds
+ * it on the keyboard layout selected at the moment of the press. A combination such as `cmd+t` names
+ * its last key, as it always has here: the modifiers of a live key come from the input itself.
+ * Undefined for a name no key has.
+ */
+export function liveKeyOf(
+	key: string,
+):
+	| { readonly code: number; readonly modifier?: LiveModifier }
+	| { readonly character: string }
+	| undefined {
+	const name = key.toLowerCase()
+	const named = namedKeyCode(name)
+	if (named !== undefined) return { code: named }
+	if (Object.hasOwn(MODIFIER_KEY_CODES, name)) {
+		const modifier = name as LiveModifier
+		return { code: MODIFIER_KEY_CODES[modifier], modifier }
+	}
+	const character = key.normalize('NFC')
+	if (oneCharacter(character)) return { character }
+	if (!key.includes('+')) return undefined
+	let mainKey: string
+	try {
+		mainKey = parseKeyCombo(key).mainKey
+	} catch {
+		return undefined
+	}
+	const code = namedKeyCode(mainKey.toLowerCase())
+	if (code !== undefined) return { code }
+	const last = mainKey.normalize('NFC')
+	return oneCharacter(last) ? { character: last } : undefined
 }
 
 const MODIFIER_ALIASES: Readonly<Record<string, 'command' | 'control' | 'option' | 'shift'>> = {

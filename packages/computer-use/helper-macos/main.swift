@@ -17,6 +17,10 @@
 import AppKit
 import ApplicationServices
 import func Carbon.IsSecureEventInputEnabled
+import func Carbon.LMGetKbdType
+import func Carbon.TISCopyCurrentKeyboardLayoutInputSource
+import func Carbon.TISGetInputSourceProperty
+import var Carbon.kTISPropertyUnicodeKeyLayoutData
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -1448,7 +1452,9 @@ private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Dou
 /// AppKit's destination window and the two Quartz hit-test fields are distinct.
 /// A PID-directed event also needs the window-local, top-left offset. This SPI is
 /// optional. Do not fall back to a global pointer or a second delivery mechanism.
-private func windowEvents(_ point: CGPoint, in entry: WindowEntry) throws -> [CGEvent] {
+/// The button, the modifier flags and the click count default to one plain left click.
+private func windowEvents(_ point: CGPoint, in entry: WindowEntry, button: LiveButton = .left,
+                          flags: CGEventFlags = [], clickCount: Int = 1) throws -> [CGEvent] {
     typealias SetLocation = @convention(c) (CGEvent, CGPoint) -> Void
     typealias GetLocation = @convention(c) (CGEvent) -> CGPoint
     guard let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation"),
@@ -1457,14 +1463,18 @@ private func windowEvents(_ point: CGPoint, in entry: WindowEntry) throws -> [CG
     }
     let local = CGPoint(x: point.x - entry.bounds.minX, y: point.y - entry.bounds.minY)
     let appKit = CGPoint(x: local.x, y: entry.bounds.height - local.y)
+    // The device-independent modifier bits are the same in AppKit and in Quartz.
+    let modifiers = NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue))
     return try onMain {
-        try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { type -> CGEvent in
-            guard let mouse = NSEvent.mouseEvent(with: type, location: appKit, modifierFlags: [],
+        try [button.down, button.up].map { type -> CGEvent in
+            guard let mouse = NSEvent.mouseEvent(with: type, location: appKit, modifierFlags: modifiers,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: entry.id, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0),
+                eventNumber: 1, clickCount: clickCount, pressure: type == button.down ? 1 : 0),
                 let event = mouse.cgEvent else { throw visualRefusal }
             event.location = point
-            event.flags = []
+            event.flags = flags
+            event.setIntegerValueField(.mouseEventButtonNumber, value: button.number)
+            event.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
             event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(entry.id))
             event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(entry.id))
             unsafeBitCast(set, to: SetLocation.self)(event, local)
@@ -1733,12 +1743,16 @@ func focusWindowForPress(_ id: Int, focused: () -> Int?, makeMain: () -> Bool, l
 
 /// Deliver one click as the window's own mouse events, whatever the control is. A web view can
 /// answer AXPress with success and do nothing, so AX only finds reasons not to click.
-/// `check` throws if the window, input or deadline no longer holds.
+/// `check` throws if the window, input or deadline no longer holds. Returns the uptime of the button's release.
+@discardableResult
 private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String, strict: Bool, scale: Double,
-                             deadline: TimeInterval, check: () throws -> Void) throws {
+                             deadline: TimeInterval, button: LiveButton = .left, flags: CGEventFlags = [],
+                             clickCount: Int = 1, check: () throws -> Void) throws -> TimeInterval {
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
     guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
     if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
+    // A window that already has its app's focus is pressed at once, without a wait, so a second click
+    // of a double-click lands while the first still counts.
     focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
         guard let window = axWindowElement(entry) else { return false }
         var id: CGWindowID = 0
@@ -1752,7 +1766,8 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
     // AX can expose a control late. Reading it again is safe: nothing was sent yet.
     for _ in 0..<3 {
         let events: [CGEvent]
-        do { events = try windowEvents(point, in: entry) } catch { throw visualFailure("visual_event") }
+        do { events = try windowEvents(point, in: entry, button: button, flags: flags, clickCount: clickCount) }
+        catch { throw visualFailure("visual_event") }
         // Where the app describes no control, only pixels show that something is drawn at the point.
         if !(target.control || target.node?.isInput == true) {
             guard let box = pointPatch(in: entry.bounds, point: point),
@@ -1770,7 +1785,7 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         usleep(28_000)
         // Never leave the button down, whatever changed in the meantime.
         events[1].postToPid(entry.pid)
-        return
+        return ProcessInfo.processInfo.systemUptime
     }
     throw visualFailure("visual_surface")
 }
@@ -1827,6 +1842,226 @@ func personActedWithin(_ seconds: Double) -> Bool {
     }
 }
 
+// MARK: - Live input parts that read nothing from the screen
+
+/// The mouse button of a live click names them.
+enum LiveButton: String {
+    case left, right, middle
+
+    var down: NSEvent.EventType {
+        switch self {
+        case .left: return .leftMouseDown
+        case .right: return .rightMouseDown
+        case .middle: return .otherMouseDown
+        }
+    }
+
+    var up: NSEvent.EventType {
+        switch self {
+        case .left: return .leftMouseUp
+        case .right: return .rightMouseUp
+        case .middle: return .otherMouseUp
+        }
+    }
+
+    /// Quartz numbers the buttons from 0, and every button past the second is an "other" one.
+    var number: Int64 {
+        switch self {
+        case .left: return 0
+        case .right: return 1
+        case .middle: return 2
+        }
+    }
+}
+
+/// Absent means a left click. Nil means a malformed button.
+func liveButton(_ raw: Any?) -> LiveButton? {
+    guard let raw else { return .left }
+    return (raw as? String).flatMap(LiveButton.init(rawValue:))
+}
+
+/// A modifier key's own virtual key code and the flags it sets while it is down, the side-specific
+/// device bit included, as the keyboard itself reports them. Pressed on its own, such a key goes out as
+/// a flags-changed pair, never as a key down and up.
+let modifierKeyFlags: [Int: CGEventFlags] = [
+    55: CGEventFlags(rawValue: 0x100008), 54: CGEventFlags(rawValue: 0x100010),
+    56: CGEventFlags(rawValue: 0x20002), 60: CGEventFlags(rawValue: 0x20004),
+    58: CGEventFlags(rawValue: 0x80020), 61: CGEventFlags(rawValue: 0x80040),
+    59: CGEventFlags(rawValue: 0x40001), 62: CGEventFlags(rawValue: 0x42000),
+    63: .maskSecondaryFn,
+]
+
+/// The device-independent part of modifier flags, which a held modifier name sets.
+let deviceIndependentModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
+
+/// The down and up of a modifier key pressed on its own, with whatever else is held, or nil for a key
+/// that is no modifier. A modifier that is already held cannot be pressed again: that is a malformed request.
+func modifierTapFlags(code: Int, held: CGEventFlags) throws -> (down: CGEventFlags, up: CGEventFlags)? {
+    guard let own = modifierKeyFlags[code] else { return nil }
+    guard held.intersection(own).intersection(deviceIndependentModifiers).isEmpty else {
+        throw HelperError(code: "bad_request", message: "That modifier is already held.")
+    }
+    return (held.union(own), held)
+}
+
+/// One live click that went out, so that the next one at the same place can count as its second.
+struct LiveClick: Equatable {
+    let window: Int
+    let pid: pid_t
+    let bounds: CGRect
+    let point: CGPoint
+    let button: LiveButton
+    /// System uptime when the button went up.
+    let up: TimeInterval
+    let count: Int
+    /// The person's key, button and wheel input, and their Escape presses, when the click arrived.
+    let actions: UInt64
+    let escapes: Int
+}
+
+/// The click count for a live click that arrived at `arrival` counts one: the same window,
+/// where it was, the same process, button and point, no input of the person's in between, and at most the
+/// system's double-click interval from the last release. Then it is one more than the last count, with no
+/// upper limit and a mouse on macOS count. Anything else is a single click.
+func liveClickCount(after last: LiveClick?, window: Int, pid: pid_t, bounds: CGRect, point: CGPoint,
+                    button: LiveButton, arrival: TimeInterval, interval: TimeInterval,
+                    actions: UInt64, escapes: Int) -> Int {
+    guard let last, last.window == window, last.pid == pid, last.bounds == bounds, last.point == point,
+          last.button == button, last.actions == actions, last.escapes == escapes,
+          arrival >= last.up, arrival - last.up <= interval, last.count < Int.max else { return 1 }
+    return last.count + 1
+}
+
+/// The last live click. Any helper command that can act, a refused click, a window change or the person's
+/// own input ends the run of clicks. An input the host refuses never reaches the helper and sends nothing,
+/// so the run goes on across it.
+final class LiveClicks {
+    private let lock = NSLock()
+    private var last: LiveClick?
+    private var generation: UInt64 = 0
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        last = nil
+        generation &+= 1
+    }
+
+    /// Taken when a click arrives. Whatever resets the record from then on keeps that click from counting.
+    func begin() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return generation
+    }
+
+    func count(since turn: UInt64, _ decide: (LiveClick?) -> Int) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return generation == turn ? decide(last) : 1
+    }
+
+    func record(_ click: LiveClick, since turn: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        guard generation == turn else { return }
+        last = click
+    }
+}
+
+let liveClicks = LiveClicks()
+
+/// Commands that neither send input nor change a window, so a run of live clicks goes on across them.
+let liveClickNeutralCommands: Set<String> = [
+    "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
+    "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
+]
+
+/// The key for one character on a keyboard layout, with the shift and option it needs.
+struct LayoutKey: Equatable {
+    let code: Int
+    let shift: Bool
+    let option: Bool
+
+    var flags: [String] { (shift ? ["shift"] : []) + (option ? ["option"] : []) }
+}
+
+/// The keypad's keys. They often type what other keys type, and apps tell the two apart, so a keypad key
+/// is only the fallback for a character that no other key types, as in the live session.
+let keypadKeyCodes: Set<Int> = [65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 95]
+
+/// Which key types each character, from what `translate` says a key types under Carbon's modifier bits
+/// (command 1, shift 2, option 8, as UCKeyTranslate takes them). `translate` answers nil for a key that types
+/// nothing at once. Among the keys off the keypad fewest modifiers win, then the lowest code, so a character
+/// with a key of its own never needs shift or option. A keypad key counts only for a character that no other
+/// key types in any of the four states: any such key replaces it, and it never replaces anything.
+/// Only single characters count, and no control character: keys such as Return or an arrow keep their names.
+func layoutKeyMap(command: Bool, translate: (Int, UInt32) -> String?) -> [String: LayoutKey] {
+    var map: [String: LayoutKey] = [:]
+    for (shift, option) in [(false, false), (true, false), (false, true), (true, true)] {
+        let bits: UInt32 = (command ? 1 : 0) | (shift ? 2 : 0) | (option ? 8 : 0)
+        for code in 0..<128 {
+            guard let typed = translate(code, bits)?.precomposedStringWithCanonicalMapping, typed.count == 1,
+                  !typed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { continue }
+            if let kept = map[typed],
+               keypadKeyCodes.contains(code) || !keypadKeyCodes.contains(kept.code) { continue }
+            map[typed] = LayoutKey(code: code, shift: shift, option: option)
+        }
+    }
+    return map
+}
+
+/// What one key types on `layout`. Without command a dead key types nothing until the next key, so it stands
+/// for no character there. With command a key is a shortcut, and its dead-key state does not matter.
+private func translateKey(_ layout: UnsafePointer<UCKeyboardLayout>, kind: UInt32, code: Int, bits: UInt32) -> String? {
+    var dead: UInt32 = 0, length = 0
+    var units = [UniChar](repeating: 0, count: 8)
+    let options = bits & 1 == 0 ? OptionBits(0) : OptionBits(kUCKeyTranslateNoDeadKeysMask)
+    guard UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDown), bits, kind, options, &dead,
+                         units.count, &length, &units) == noErr, length > 0, dead == 0 else { return nil }
+    return String(utf16CodeUnits: units, count: length)
+}
+
+/// The keys of the keyboard layout selected now reads them: one map without command and one with
+/// it, kept until another layout or keyboard type is selected. Nothing about a language is written down here.
+final class LayoutKeys {
+    private let lock = NSLock()
+    private var layout: Data?
+    private var kind: UInt32 = 0
+    private var plain: [String: LayoutKey] = [:]
+    private var command: [String: LayoutKey] = [:]
+
+    /// Nil when the selected layout has no key for the character.
+    func key(for character: String, command held: Bool) -> LayoutKey? {
+        // The text input source APIs belong to the main thread.
+        let current = onMain { () -> (Data, UInt32)? in
+            guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+                  let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+            return (Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data, UInt32(LMGetKbdType()))
+        }
+        guard let current, current.0.count >= MemoryLayout<UCKeyboardLayout>.size else { return nil }
+        let (data, kind) = current
+        lock.lock(); defer { lock.unlock() }
+        if data != layout || kind != self.kind {
+            data.withUnsafeBytes { bytes in
+                guard let layout = bytes.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
+                plain = layoutKeyMap(command: false) { translateKey(layout, kind: kind, code: $0, bits: $1) }
+                command = layoutKeyMap(command: true) { translateKey(layout, kind: kind, code: $0, bits: $1) }
+            }
+            layout = data
+            self.kind = kind
+        }
+        return (held ? command : plain)[character.precomposedStringWithCanonicalMapping]
+    }
+}
+
+let layoutKeys = LayoutKeys()
+
+/// One character for a live key: a single grapheme, at most 16 UTF-16 units, without control characters
+/// or line and paragraph separators. Nil otherwise.
+func liveCharacter(_ raw: Any?) -> String? {
+    guard let text = (raw as? String)?.precomposedStringWithCanonicalMapping, text.count == 1, text.utf16.count <= 16,
+          !text.unicodeScalars.contains(where: {
+              [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+          }) else { return nil }
+    return text
+}
+
 /// What a live key or wheel request carries, checked before anything is read from the screen.
 struct LiveInputRequest: Equatable {
     let expires: Double
@@ -1837,6 +2072,9 @@ struct LiveInputRequest: Equatable {
     var scale: Double? = nil
     let hwnd: Int?, pid: pid_t?
     let exclude: [pid_t]
+    /// A key named by the character it types, instead of `code`.
+    var character: String? = nil
+    var button: LiveButton = .left
 }
 
 func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInputRequest? {
@@ -1845,23 +2083,25 @@ func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInpu
         return n.doubleValue
     }
     func integer(_ value: Any?) -> Int? { number(value).flatMap { Int(exactly: $0) } }
-    let modifiers = ["command", "control", "option", "shift"]
+    let modifiers = ["command", "control", "option", "shift", "fn"]
     guard integer(req["version"]) == 1, let expires = number(req["expiresAt"]), expires.rounded() == expires,
-          let flags = req["flags"] as? [String], flags.count <= 4, Set(flags).count == flags.count,
+          let flags = req["flags"] as? [String], flags.count <= modifiers.count, Set(flags).count == flags.count,
           flags.allSatisfy(modifiers.contains),
           let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ integer($0).map { pid_t($0) } }),
           exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else { return nil }
+    // Only a click names a button, and only a key a character.
+    guard click || req["button"] == nil, !wheel || req["character"] == nil else { return nil }
     if wheel {
         // Physical pixels of the global window list, as a live session reports them.
         guard let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
               abs(x) <= 131_072, abs(y) <= 131_072, let hwnd = integer(req["hwnd"]), hwnd > 0,
               req["code"] == nil, req["pid"] == nil else { return nil }
         if click {
-            // A click carries no wheel distance and no modifiers: the live session holds those with its own commands.
-            guard req["dy"] == nil, req["dx"] == nil, flags.isEmpty else { return nil }
-            return LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0,
+            // A click carries no wheel distance. Held modifiers go on both of its events, as in the live session.
+            guard req["dy"] == nil, req["dx"] == nil, let button = liveButton(req["button"]) else { return nil }
+            return LiveInputRequest(expires: expires, flags: flags, code: nil, dy: 0, dx: 0,
                                     point: CGPoint(x: x / scale, y: y / scale), scale: scale, hwnd: hwnd, pid: nil,
-                                    exclude: exclude)
+                                    exclude: exclude, button: button)
         }
         guard let dy = integer(req["dy"]), let dx = integer(req["dx"]), abs(dy) <= 10_000, abs(dx) <= 10_000,
               dy != 0 || dx != 0 else { return nil }
@@ -1869,8 +2109,15 @@ func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInpu
                                 point: CGPoint(x: x / scale, y: y / scale), scale: scale, hwnd: hwnd, pid: nil,
                                 exclude: exclude)
     }
-    guard let code = integer(req["code"]), (0...127).contains(code), let hwnd = integer(req["hwnd"]), hwnd > 0,
-          let pid = integer(req["pid"]), pid > 0, req["x"] == nil, req["dy"] == nil else { return nil }
+    guard let hwnd = integer(req["hwnd"]), hwnd > 0, let pid = integer(req["pid"]), pid > 0, req["x"] == nil,
+          req["dy"] == nil else { return nil }
+    // A key is named by its code or by the one character it types, never both.
+    if req["character"] != nil {
+        guard req["code"] == nil, let character = liveCharacter(req["character"]) else { return nil }
+        return LiveInputRequest(expires: expires, flags: flags, code: nil, dy: 0, dx: 0, point: nil,
+                                hwnd: hwnd, pid: pid_t(pid), exclude: exclude, character: character)
+    }
+    guard let code = integer(req["code"]), (0...127).contains(code) else { return nil }
     return LiveInputRequest(expires: expires, flags: flags, code: code, dy: 0, dx: 0, point: nil,
                             hwnd: hwnd, pid: pid_t(pid), exclude: exclude)
 }
@@ -1881,6 +2128,7 @@ private func bundleOf(_ pid: pid_t) -> String? {
 
 /// Checks shared by a live key and a live wheel input. The person's own key, button or wheel input,
 /// now or a moment ago, an Escape, a held key or a secure field stops it. The deadline is short.
+/// A secure field, such as a password, has its own cause, so that nobody is told the person is typing.
 private func liveInputGuard(_ request: LiveInputRequest) throws -> () throws -> Void {
     let remaining = request.expires / 1000 - Date().timeIntervalSince1970
     guard remaining > 0, remaining <= 5 else { throw visualFailure("visual_frame") }
@@ -1889,17 +2137,21 @@ private func liveInputGuard(_ request: LiveInputRequest) throws -> () throws -> 
     let actions = personActionRevision(), escapes = escapeWatcher.count
     let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 1)
     return {
+        guard !onMain({ IsSecureEventInputEnabled() }) else { throw visualFailure("visual_secure") }
         guard personActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(0.25),
-              inputClearForPress(), !onMain({ IsSecureEventInputEnabled() }) else { throw visualFailure("visual_input") }
+              inputClearForPress() else { throw visualFailure("visual_input") }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
     }
 }
 
 /// One key, with modifiers, for the window that has the keyboard. The host names the app and window it
 /// saw in front. Nothing goes out if either changed. The events go to that app only, never to the screen.
+/// A key named by its character is looked up on the keyboard layout selected at this moment, as in the live session,
+/// with the shift or option that it needs there. With command held, the layout's command keys decide.
+/// A modifier key on its own goes out as the flags-changed pair a keyboard sends for it.
 private func liveKeyReply(_ req: Json) throws -> Json {
-    guard let request = liveInputRequest(req, wheel: false), let code = request.code, let id = request.hwnd,
-          let pid = request.pid else {
+    guard let request = liveInputRequest(req, wheel: false), let id = request.hwnd, let pid = request.pid,
+          request.code != nil || request.character != nil else {
         throw HelperError(code: "bad_request", message: "A key, the window in front and a deadline are required.")
     }
     let inputs = try liveInputGuard(request)
@@ -1910,10 +2162,26 @@ private func liveKeyReply(_ req: Json) throws -> Json {
         try inputs()
     }
     try check()
-    let mask = flagsOf(request.flags)
+    var mask = flagsOf(request.flags)
+    let code: Int
+    if let character = request.character {
+        guard let key = layoutKeys.key(for: character, command: request.flags.contains("command")) else {
+            throw HelperError(code: "key_unavailable", message: "The keyboard layout has no key for that.")
+        }
+        code = key.code
+        mask.formUnion(flagsOf(key.flags))
+    } else {
+        code = request.code ?? 0
+    }
     let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0) }
     guard events.count == 2 else { throw visualFailure("visual_event") }
-    for event in events { event.flags = mask }
+    if let tap = try modifierTapFlags(code: code, held: mask) {
+        for event in events { event.type = .flagsChanged }
+        events[0].flags = tap.down
+        events[1].flags = tap.up
+    } else {
+        for event in events { event.flags = mask }
+    }
     try check()
     snapshots.invalidate(id)
     events[0].postToPid(pid)
@@ -2005,27 +2273,49 @@ private func liveTextReply(_ req: Json) throws -> Json {
 /// One click at a point for the window a person sees there, as the live service's `computer.click`: no control name
 /// is needed. The checks of a live press run right before the events go out. Where a control would itself
 /// send, delete or pay, no name says what it is, so the press is refused. The person's pointer stays put.
+/// The left, right or middle button, with the modifiers held. A click at the same place as the last one, soon
+/// enough after it, counts on from it (a double click, a triple click and so on): the interval runs to the moment
+/// this request arrived, so the checks here never turn a double-click into two single ones. Still one press and
+/// one release, never sent again.
 private func liveClickReply(_ req: Json) throws -> Json {
-    guard let request = liveInputRequest(req, wheel: true, click: true), let point = request.point,
-          let scale = request.scale, let id = request.hwnd else {
-        throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
+    let arrival = ProcessInfo.processInfo.systemUptime, turn = liveClicks.begin()
+    escapeWatcher.start()
+    let actions = personActionRevision(), escapes = escapeWatcher.count
+    do {
+        guard let request = liveInputRequest(req, wheel: true, click: true), let point = request.point,
+              let scale = request.scale, let id = request.hwnd else {
+            throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
+        }
+        let inputs = try liveInputGuard(request)
+        // The window the host named must still be the one a person sees at the point.
+        guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
+            throw visualFailure("visual_owner")
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 2)
+        func check() throws {
+            guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
+                  visibleAt(point, entry) else { throw visualFailure("visual_owner") }
+            guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+            try inputs()
+        }
+        try check()
+        let interval = onMain { NSEvent.doubleClickInterval }
+        let count = liveClicks.count(since: turn) { last in
+            liveClickCount(after: last, window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
+                           button: request.button, arrival: arrival, interval: interval, actions: actions, escapes: escapes)
+        }
+        let up = try pressExactPoint(in: entry, point: point, name: "", strict: coveredByAnotherApp(point, entry),
+                                     scale: scale, deadline: deadline, button: request.button,
+                                     flags: flagsOf(request.flags), clickCount: count, check: check)
+        liveClicks.record(LiveClick(window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
+                                    button: request.button, up: up, count: count, actions: actions, escapes: escapes),
+                          since: turn)
+        return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+    } catch {
+        // Nothing went out, and the next click starts a new run.
+        liveClicks.reset()
+        throw error
     }
-    let inputs = try liveInputGuard(request)
-    // The window the host named must still be the one a person sees at the point.
-    guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
-        throw visualFailure("visual_owner")
-    }
-    let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 2)
-    func check() throws {
-        guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
-              visibleAt(point, entry) else { throw visualFailure("visual_owner") }
-        guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
-        try inputs()
-    }
-    try check()
-    try pressExactPoint(in: entry, point: point, name: "", strict: coveredByAnotherApp(point, entry),
-                        scale: scale, deadline: deadline, check: check)
-    return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
 }
 
 private func pressVisualPointReply(_ req: Json) throws -> Json {
@@ -2390,6 +2680,7 @@ func flagsOf(_ names: [String]) -> CGEventFlags {
         case "control": f.insert(.maskControl)
         case "option": f.insert(.maskAlternate)
         case "shift": f.insert(.maskShift)
+        case "fn": f.insert(.maskSecondaryFn)
         default: break
         }
     }
@@ -4321,6 +4612,8 @@ private func clearDraft(_ req: Json) throws -> Json {
 let controlCommands: Set<String> = ["snapshot", "act", "invoke_visible", "press_at_point", "resolve", "identity", "scroll", "click", "click_foreground_window", "type", "key"]
 
 func dispatch(_ cmd: String, _ req: Json) throws -> Json {
+    // A key, text, wheel input or any other command that can act ends a run of live clicks.
+    if !liveClickNeutralCommands.contains(cmd) { liveClicks.reset() }
     if controlCommands.contains(cmd), ownWindows.contains(intOf(req["hwnd"])) {
         return try onMain { try dispatchNow(cmd, req) }
     }
@@ -5073,6 +5366,115 @@ func testAXSnapshotPlanning() {
     print("AX snapshot planning tests passed")
 }
 
+// BEGIN live input part tests
+func testLiveInputParts() {
+    // A button: absent is the left one, and only the three names count.
+    precondition(liveButton(nil) == .left && liveButton("right") == .right && liveButton("middle") == .middle)
+    for bad: Any in ["back", "Left", "", 1, true] { precondition(liveButton(bad) == nil) }
+    precondition(LiveButton.right.down == .rightMouseDown && LiveButton.right.up == .rightMouseUp)
+    precondition(LiveButton.middle.down == .otherMouseDown && LiveButton.middle.up == .otherMouseUp)
+    precondition(LiveButton.left.number == 0 && LiveButton.right.number == 1 && LiveButton.middle.number == 2)
+
+    // A click carries its button and the modifiers held, and nothing of a key or a wheel.
+    let click: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": ["shift", "fn"], "exclude": [],
+                       "x": 20, "y": 41, "scale": 2, "hwnd": 7]
+    precondition(liveInputRequest(click, wheel: true, click: true)?.button == .left)
+    precondition(liveInputRequest(click, wheel: true, click: true)?.flags == ["shift", "fn"])
+    precondition(liveInputRequest(click.merging(["button": "middle"]) { $1 }, wheel: true, click: true)?.button == .middle)
+    for bad: Json in [["button": "back"], ["button": true], ["dy": 1], ["flags": ["hyper"]], ["character": "a"],
+                      ["code": 3], ["pid": 9]] {
+        precondition(liveInputRequest(click.merging(bad) { $1 }, wheel: true, click: true) == nil)
+    }
+
+    // A key is named by a code or by one character, never both.
+    let key: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": ["command"], "exclude": [],
+                     "hwnd": 7, "pid": 99]
+    precondition(liveInputRequest(key.merging(["character": "ö"]) { $1 }, wheel: false)?.character == "ö")
+    precondition(liveInputRequest(key.merging(["character": "o\u{308}"]) { $1 }, wheel: false)?
+        .character?.unicodeScalars.count == 1)
+    precondition(liveInputRequest(key.merging(["character": "+"]) { $1 }, wheel: false)?.code == nil)
+    for bad: Json in [[:], ["character": "ab"], ["character": ""], ["character": "\n"], ["character": "\u{2028}"],
+                      ["character": 1], ["character": "a", "code": 0]] {
+        precondition(liveInputRequest(key.merging(bad) { $1 }, wheel: false) == nil)
+    }
+    precondition(liveCharacter("\u{1F44D}\u{1F3FD}") != nil && liveCharacter("\u{1F468}\u{200D}\u{1F469}") != nil)
+    precondition(liveCharacter("\t") == nil && liveCharacter("\u{7f}") == nil && liveCharacter(String(repeating: "\u{301}", count: 17)) == nil)
+
+    // A modifier on its own: its own flag, side bit included, on the press only. One that is held already is refused.
+    let shift = try! modifierTapFlags(code: 56, held: .maskCommand)!
+    precondition(shift.down == CGEventFlags(rawValue: 0x120002) && shift.up == .maskCommand)
+    let fn = try! modifierTapFlags(code: 63, held: [])!
+    precondition(fn.down == .maskSecondaryFn && fn.up == [])
+    precondition(try! modifierTapFlags(code: 17, held: .maskShift) == nil)
+    for (code, held) in [(56, CGEventFlags.maskShift), (60, .maskShift), (63, .maskSecondaryFn), (55, .maskCommand)] {
+        do { _ = try modifierTapFlags(code: code, held: held); preconditionFailure("a held modifier pressed again") }
+        catch let error as HelperError { precondition(error.code == "bad_request") }
+        catch { preconditionFailure("unexpected error") }
+    }
+    precondition(flagsOf(["fn", "shift"]) == [.maskSecondaryFn, .maskShift])
+
+    // A second click at the same place soon enough is a double-click, a third a triple, and so on
+    // counts them. Exactly the interval still counts.
+    let first = LiveClick(window: 7, pid: 99, bounds: CGRect(x: 0, y: 0, width: 400, height: 300),
+                          point: CGPoint(x: 10, y: 20), button: .left, up: 100, count: 1, actions: 5, escapes: 0)
+    func again(_ count: Int) -> LiveClick {
+        LiveClick(window: first.window, pid: first.pid, bounds: first.bounds, point: first.point, button: first.button,
+                  up: first.up, count: count, actions: first.actions, escapes: first.escapes)
+    }
+    func next(_ last: LiveClick?, window: Int = 7, pid: pid_t = 99, bounds: CGRect = CGRect(x: 0, y: 0, width: 400, height: 300),
+              point: CGPoint = CGPoint(x: 10, y: 20), button: LiveButton = .left, arrival: TimeInterval = 100.3,
+              actions: UInt64 = 5, escapes: Int = 0) -> Int {
+        liveClickCount(after: last, window: window, pid: pid, bounds: bounds, point: point, button: button,
+                       arrival: arrival, interval: 0.5, actions: actions, escapes: escapes)
+    }
+    precondition(next(nil) == 1 && next(first) == 2 && next(again(2)) == 3 && next(again(3)) == 4 && next(again(4)) == 5)
+    precondition(next(first, arrival: 100.5) == 2 && next(again(Int.max)) == 1)
+    for count in [next(first, window: 8), next(first, pid: 1), next(first, bounds: CGRect(x: 1, y: 0, width: 400, height: 300)),
+                  next(first, point: CGPoint(x: 10.5, y: 20)), next(first, button: .right), next(first, arrival: 100.51),
+                  next(first, arrival: 99.9), next(first, actions: 6), next(first, escapes: 1)] {
+        precondition(count == 1)
+    }
+    // Whatever resets the record while a click is under way keeps it from counting, and from being kept.
+    let clicks = LiveClicks()
+    clicks.record(first, since: clicks.begin())
+    precondition(clicks.count(since: clicks.begin()) { next($0) } == 2)
+    let late = clicks.begin()
+    clicks.reset()
+    precondition(clicks.count(since: late) { _ in 2 } == 1)
+    clicks.record(first, since: late)
+    precondition(clicks.count(since: clicks.begin()) { next($0) } == 1)
+    precondition(liveClickNeutralCommands.contains("windows") && liveClickNeutralCommands.contains("live_click"))
+    for command in ["live_key", "live_text", "live_scroll", "press_point", "key", "click", "focus", "act"] {
+        precondition(!liveClickNeutralCommands.contains(command))
+    }
+
+    // A made-up layout. Key 0 types a and A, with or without command. Key 1 types ö with option, key 2 types it
+    // decomposed with nothing. The keypad's key 83 types 1, and key 4 types it with shift. Only the keypad
+    // types 0 (key 82) and 2 (key 84, and key 85 with shift), and with command + (key 69). Key 5 types two
+    // characters, key 36 a Return, and key 6 nothing, as a dead key does.
+    let fake: [Int: [UInt32: String]] = [
+        0: [0: "a", 2: "A", 1: "a", 3: "A"], 1: [8: "ö"], 2: [0: "o\u{308}"], 83: [0: "1"], 4: [2: "1"],
+        82: [0: "0"], 84: [0: "2"], 85: [2: "2"], 69: [1: "+"], 5: [0: "ch"], 36: [0: "\r"], 7: [10: "Ω"],
+    ]
+    let plain = layoutKeyMap(command: false) { fake[$0]?[$1] }
+    precondition(plain["a"] == LayoutKey(code: 0, shift: false, option: false))
+    precondition(plain["A"] == LayoutKey(code: 0, shift: true, option: false))
+    precondition(plain["ö"] == LayoutKey(code: 2, shift: false, option: false))
+    // A key off the keypad wins even when it needs shift. The keypad stands in for what nothing else types,
+    // and one keypad key never replaces another.
+    precondition(plain["1"] == LayoutKey(code: 4, shift: true, option: false))
+    precondition(plain["0"] == LayoutKey(code: 82, shift: false, option: false))
+    precondition(plain["2"] == LayoutKey(code: 84, shift: false, option: false))
+    precondition(plain["Ω"] == LayoutKey(code: 7, shift: true, option: true) && plain["Ω"]?.flags == ["shift", "option"])
+    precondition(plain["ch"] == nil && plain["c"] == nil && plain["\r"] == nil && plain["+"] == nil && plain.count == 7)
+    let command = layoutKeyMap(command: true) { fake[$0]?[$1] }
+    precondition(command["a"] == LayoutKey(code: 0, shift: false, option: false))
+    precondition(command["+"] == LayoutKey(code: 69, shift: false, option: false))
+    precondition(command["A"] == LayoutKey(code: 0, shift: true, option: false) && command.count == 3)
+    print("Live input part tests passed")
+}
+// END live input part tests
+
 func testExactPointMode() {
     let json = try! JSONSerialization.jsonObject(with: Data(#"{"yes":true,"no":false,"one":1,"text":"true"}"#.utf8)) as! Json
     precondition(pointModeFlag(nil) == false && pointModeFlag(json["no"]) == false && pointModeFlag(json["yes"]) == true)
@@ -5229,8 +5631,10 @@ func testExactPointMode() {
     let key: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": ["command"], "exclude": [42],
                      "code": 17, "hwnd": 7, "pid": 99]
     precondition(liveInputRequest(key, wheel: false)?.code == 17 && liveInputRequest(key, wheel: true) == nil)
-    for bad: Json in [["flags": ["command", "command"]], ["flags": ["fn"]], ["code": 128], ["code": 1.5],
-                      ["hwnd": 0], ["expiresAt": 1.5], ["version": true], ["x": 1], ["code": true]] {
+    precondition(liveInputRequest(key.merging(["flags": ["fn", "shift"]]) { $1 }, wheel: false)?.flags == ["fn", "shift"])
+    for bad: Json in [["flags": ["command", "command"]], ["flags": ["hyper"]], ["code": 128], ["code": 1.5],
+                      ["hwnd": 0], ["expiresAt": 1.5], ["version": true], ["x": 1], ["code": true], ["character": "t"],
+                      ["button": "left"]] {
         precondition(liveInputRequest(key.merging(bad) { $1 }, wheel: false) == nil)
     }
     let wheel: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": [], "exclude": [],
@@ -5238,11 +5642,12 @@ func testExactPointMode() {
     precondition(liveInputRequest(wheel, wheel: true)?.point == CGPoint(x: 10, y: 20.5))
     precondition(liveInputRequest(wheel, wheel: true)?.dy == -120 && liveInputRequest(wheel, wheel: false) == nil)
     for bad: Json in [["dy": 0], ["dy": 10_001], ["dx": 0.5], ["code": 3], ["hwnd": 0], ["pid": 9], ["y": "1"], ["scale": 0],
-                      ["x": 200_000]] {
+                      ["x": 200_000], ["button": "left"], ["character": "a"]] {
         precondition(liveInputRequest(wheel.merging(bad) { $1 }, wheel: true) == nil)
     }
     print("Exact point mode tests passed")
 }
+testLiveInputParts()
 testExactPointMode()
 testClearDraft()
 testDraftBoundary()

@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
+import type { LiveButton, LiveModifier } from '../live-input.js'
 import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
@@ -623,16 +624,19 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm pointer delivery.')
 	}
 
-	/** One key for the window that has the keyboard, which must still be `windowId` of `pid`. */
+	/**
+	 * One key for the window that has the keyboard, which must still be `windowId` of `pid`. A key is a
+	 * virtual key code, or one character that the helper finds on the keyboard layout selected when it
+	 * presses, with the shift or option it needs there. A modifier's own code presses it on its own.
+	 */
 	async liveKey(
 		request: {
 			readonly windowId: string
 			readonly pid: number
-			readonly code: number
-			readonly flags: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly flags: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
-		},
+		} & ({ readonly code: number } | { readonly character: string }),
 		signal?: AbortSignal,
 	): Promise<void> {
 		const { windowId, ...rest } = request
@@ -671,23 +675,28 @@ export class MacA11yHost extends WindowsA11yHost {
 		return typed
 	}
 
-	/** One click at a point, physical pixels of the window list, for the window seen there. */
+	/**
+	 * One click at a point, physical pixels of the window list, for the window seen there: the left
+	 * button unless another is named, with the modifiers in `flags` held for it.
+	 */
 	async liveClick(
 		request: {
 			readonly windowId: string
 			readonly x: number
 			readonly y: number
 			readonly scale: number
+			readonly button?: LiveButton
+			readonly flags?: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 		},
 		signal?: AbortSignal,
 	): Promise<void> {
-		const { windowId, ...rest } = request
+		const { windowId, flags = [], ...rest } = request
 		const hwnd = cgWindowId(windowId)
 		const reply = await this.request(
 			'live_click',
-			{ version: 1, hwnd, ...rest, flags: [] },
+			{ version: 1, hwnd, ...rest, flags },
 			3_000,
 			signal,
 		)
@@ -704,7 +713,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly scale: number
 			readonly dy: number
 			readonly dx: number
-			readonly flags: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly flags: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 		},

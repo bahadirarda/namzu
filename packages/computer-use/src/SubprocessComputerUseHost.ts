@@ -59,7 +59,12 @@ import {
 } from './foreground/index.js'
 import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
 import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
-import { type LiveInput, type LiveInputOutcome, refusedBeforeSending } from './live-input.js'
+import {
+	type LiveButton,
+	type LiveInput,
+	type LiveInputOutcome,
+	refusedBeforeSending,
+} from './live-input.js'
 import {
 	type Presence,
 	type RunEndReason,
@@ -96,6 +101,8 @@ const UNSAFE_TO_REPLAY_AFTER_START = new Set<ComputerUseAction['type']>([
 	'key',
 ])
 
+/** The buttons a live click can name. */
+const LIVE_BUTTONS: readonly string[] = ['left', 'right', 'middle'] satisfies readonly LiveButton[]
 /** How long an unused host keeps its adapter's process (see `idleReleaseMs`). */
 const DEFAULT_IDLE_RELEASE_MS = 60_000
 const WINDOW_SAMPLE_INTERVAL_MS = 750
@@ -661,9 +668,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/**
-	 * One key or wheel input that a live voice session asked for, outside any model turn. The helper
-	 * checks the window, the keyboard owner and the person's own input right before it posts, and
-	 * sends it to that app only, so the person's pointer never moves.
+	 * One key, text, click or wheel input that a live voice session asked for, outside any model turn.
+	 * The helper checks the window, the keyboard owner and the person's own input right before it
+	 * posts, and sends it to that app only, so the person's pointer never moves.
 	 */
 	async liveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
 		const refused = (cause: string): LiveInputOutcome => ({ status: 'refused', cause })
@@ -707,13 +714,12 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
 			}
 			if (input.kind === 'key') {
-				const { keyEventOf } = await import('./adapters/darwin.js')
-				let code: number
-				try {
-					code = keyEventOf(input.key).code
-				} catch {
+				const { liveKeyOf } = await import('./adapters/darwin.js')
+				// A character goes to the helper, which finds it on the layout selected when it presses.
+				const key = liveKeyOf(input.key)
+				// A modifier pressed on its own cannot be one that is already held.
+				if (!key || ('modifier' in key && key.modifier && flags.includes(key.modifier)))
 					return refused('key')
-				}
 				const { front } = await helper.presence(signal)
 				if (
 					!front ||
@@ -726,7 +732,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					{
 						windowId: String(front.windowId),
 						pid: front.pid,
-						code,
+						...('character' in key ? { character: key.character } : { code: key.code }),
 						flags,
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
@@ -735,8 +741,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				)
 			} else {
 				const { x, y } = input
+				const button = input.kind === 'click' ? (input.button ?? 'left') : undefined
+				if (button !== undefined && !LIVE_BUTTONS.includes(button)) return refused('button')
 				const { scaleFactor } = await this.getDisplayGeometry()
-				if (input.kind === 'click' && flags.length) return refused('modifiers')
 				// The window a person sees at the point, front to back. The helper checks it again.
 				const target = (await helper.listWindows({ includeOwned: true }, signal))
 					.filter(
@@ -757,6 +764,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							x,
 							y,
 							scale: scaleFactor,
+							...(button && button !== 'left' ? { button } : {}),
+							flags,
 							expiresAt: input.expiresAt,
 							exclude: input.exclude,
 						},
@@ -780,6 +789,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			}
 			return { status: 'sent' }
 		} catch (error) {
+			// The selected keyboard layout has no key for that character.
+			if (error instanceof A11yError && error.code === 'key_unavailable') return refused('key')
 			if (error instanceof A11yError && refusedBeforeSending(error.code)) return refused(error.code)
 			return { status: 'uncertain' }
 		}
