@@ -2143,6 +2143,38 @@ describe('ongoing live work', () => {
 		expect(voice.voiceNote).toBeUndefined()
 	})
 
+	it('runs each new action the person asks for while still speaking does', () => {
+		const { host, voice, push } = harness()
+		const edge = { kind: 'task', text: 'Open Edge.' }
+		push(1, edge)
+		push(1, { kind: 'task', text: 'Click "Search".' })
+		// The same action again on the same utterance is the model repeating itself.
+		push(1, edge)
+		expect(host.dispatch.mock.calls).toEqual([['Open Edge.'], ['Click "Search".']])
+		expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceTurnConsumed')
+		voice.close()
+	})
+
+	it.each(['interrupted', 'picture gap', 'refused', 'held for approval'])(
+		'keeps an utterance spent once it was %s',
+		(how) => {
+			const { host, voice, push } = harness()
+			if (how === 'refused') host.dispatch.mockReturnValue(false)
+			push(1, {
+				kind: 'task',
+				text: 'Open Edge.',
+				...(how === 'held for approval' ? { confirm: true } : {}),
+			})
+			if (how === 'held for approval') voice.takeProposal(voice.view?.approval?.id ?? '', false)
+			if (how === 'interrupted') voice.receive({ type: 'computer.input.nack' }, 1)
+			if (how === 'picture gap') voice.pictureGap(session)
+			host.dispatch.mockClear()
+			push(1, { kind: 'task', text: 'Click "Search".' })
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.close()
+		},
+	)
+
 	it('preserves an independent named request streaming across a verified UI change', () => {
 		const { host, voice, begin, ready, receive } = harness()
 		host.working.mockReturnValue(true)
@@ -2157,17 +2189,19 @@ describe('ongoing live work', () => {
 		expect(host.failed).not.toHaveBeenCalled()
 		voice.close()
 	})
-	it('ignores a correction without a new utterance and consumes stop once', () => {
+	it('takes a correction in the same breath once the task ran, and consumes stop once', () => {
 		const { host, push } = harness()
 		host.available.mockReturnValue(false)
 		host.working.mockReturnValue(true)
 		push(1, { kind: 'task', text: 'Open Editor' })
+		push(1, { kind: 'correct', text: 'Open Maps' })
 		push(1, { kind: 'correct', text: 'Open Maps' })
 		push(2, { kind: 'correct', text: 'Open Files' })
 		push(3, { kind: 'stop', text: '' })
 		push(3, { kind: 'stop', text: '' })
 		expect(host.steer.mock.calls).toEqual([
 			['Open Editor', false],
+			['Open Maps', true],
 			['Open Files', true],
 		])
 		expect(host.interrupt).toHaveBeenCalledOnce()

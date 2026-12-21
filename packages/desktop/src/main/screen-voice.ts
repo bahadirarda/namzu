@@ -10,6 +10,7 @@ import {
 	VOICE_RESPONSE_WINDOW_MS,
 } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
+import { NATIVE_SCREEN_COMMANDS } from '../shared/screen-command-types.js'
 import type { ControlMark } from './control-ink.js'
 import type { LivePictureSize } from './live-pointer-pair.js'
 import {
@@ -42,6 +43,8 @@ const reviewMs = 20_000
 const SKIP_HOLD_MS = 2500
 const MAX_HELD_SKIPS = 8
 const MAX_SKIP_WAITS = 4
+const MAX_OPENED_COMMANDS = 256
+const MAX_ACTIONS_PER_UTTERANCE = 16
 const repeatWhenIdle = 'Please repeat that request when the current task is done.'
 
 // A late "do not send" clause can arrive as a correction before any job
@@ -271,6 +274,13 @@ export class ScreenVoice {
 	private closed = false
 	private reviewAfterTimeout = false
 	private lastTurn = 0
+	/** The utterance whose action ran, while nothing has retired it since. */
+	private actedTurn = 0
+	/** The intents that ran on it, so a repeat of one of them is not run again. */
+	private readonly actedKeys = new Set<string>()
+	/** The utterance reopened for a new command, and the intent an action now runs for. */
+	private reopenedTurn = 0
+	private presentKey?: string
 	private currentTurn = 0
 	private startedTurn = 0
 	private speaking = 0
@@ -296,6 +306,8 @@ export class ScreenVoice {
 		timer: ReturnType<typeof setTimeout>
 		/** The text command it came from, answered if it never runs. */
 		commandId?: string
+		/** The intent as the session sent it, so a repeat of it is not run again. */
+		key?: string
 	}
 	private last?: { at: number; text: string; turn: number }
 	private readonly keyboard = new NativeKeyboard()
@@ -303,6 +315,8 @@ export class ScreenVoice {
 	private publishing?: string
 	private answering?: string
 	private heldSkips: string[] = []
+	/** Commands that have already reopened the utterance they came with. */
+	private openedCommands = new Set<string>()
 	private skipTimer?: ReturnType<typeof setTimeout>
 	private nativeChain: Promise<void> = Promise.resolve()
 	/** Moves on at every interruption, so a queued native command never runs after one. */
@@ -355,6 +369,7 @@ export class ScreenVoice {
 				// A NACK can arrive before quiet or without a meter reading.
 				// Retire the interrupted serial even if the peer changes command IDs.
 				this.lastTurn = Math.max(this.lastTurn, this.startedTurn, this.beganSpeaking, this.speaking)
+				this.actedTurn = 0
 				this.consumeTurn()
 				this.startedTurn = 0
 				this.host.interrupt?.()
@@ -523,6 +538,7 @@ export class ScreenVoice {
 		this.startedTurn = 0
 		this.last = undefined
 		const eventId = randomUUID()
+		this.actedTurn = 0
 		this.question = { id: eventId, accepted: false, deadline: performance.now() + 15000 }
 		this.view = { running: true, step: 'Reading the screen…' }
 		this.timer = setTimeout(() => this.questionTimeout(), 15000)
@@ -559,6 +575,7 @@ export class ScreenVoice {
 	}
 	pictureGap(id: unknown) {
 		if (this.closed || !this.events || id !== this.sessionId) return false
+		this.actedTurn = 0
 		// An interrupted selection must not acquire a newer frame under a
 		// different command ID while still using the pre-gap utterance.
 		if (this.host.allowLiveNavigation && this.automaticActions)
@@ -585,6 +602,28 @@ export class ScreenVoice {
 			if (this.draft || this.proposal) this.clearPresentation()
 		}
 		if (this.question && performance.now() >= this.question.deadline) return this.questionTimeout()
+		// As in the live session, each new command of the session may act once, however long the person keeps
+		// talking. With Full access an utterance whose action ran reopens for a command it has not
+		// seen. A command still acts only once: the event stream refuses a repeated ID. An utterance
+		// spent any other way (interrupted, answered, refused, held for review) stays spent.
+		const opens = this.host.direct ? this.opensCommand(raw) : false
+		if (
+			opens &&
+			!reviewOnly &&
+			!this.reviewAfterTimeout &&
+			!this.question &&
+			!this.pendingBoundary &&
+			!this.draft &&
+			!this.proposal &&
+			typeof microphoneTurn === 'number' &&
+			Number.isSafeInteger(microphoneTurn) &&
+			microphoneTurn > 0 &&
+			microphoneTurn === this.lastTurn &&
+			microphoneTurn === this.actedTurn
+		) {
+			this.lastTurn = microphoneTurn - 1
+			this.reopenedTurn = microphoneTurn
+		}
 		// Local media metadata is passed separately from the untrusted peer message.
 		const reading =
 			microphoneTurn && typeof microphoneTurn === 'object' && 'speaking' in microphoneTurn
@@ -655,6 +694,39 @@ export class ScreenVoice {
 		return received
 	}
 	/** `skip` when the held command will never run, so its sender hears that. */
+	private acted() {
+		if (this.actedTurn !== this.lastTurn) this.actedKeys.clear()
+		this.actedTurn = this.lastTurn
+		// Bounded: an utterance that has run this many actions is not reopened again.
+		if (this.presentKey && this.actedKeys.size < MAX_ACTIONS_PER_UTTERANCE)
+			this.actedKeys.add(this.presentKey)
+		else this.actedTurn = 0
+	}
+	/** Whether the packet starts a command, other than a key, wheel or timing one, not seen before. */
+	private opensCommand(raw: unknown): boolean {
+		if (!raw || typeof raw !== 'object' || !('type' in raw) || raw.type !== 'computer.commands')
+			return false
+		const updates = 'updates' in raw && Array.isArray(raw.updates) ? raw.updates : []
+		let opens = false
+		for (const update of updates.slice(0, 64)) {
+			if (!update || typeof update !== 'object') continue
+			const { op, command_id: id, command, command_type: type } = update as Record<string, unknown>
+			if ((op !== 'begin' && op !== 'ready') || typeof id !== 'string' || !id) continue
+			const kind =
+				op === 'begin'
+					? type
+					: command && typeof command === 'object' && 'type' in command
+						? command.type
+						: undefined
+			if (typeof kind !== 'string' || NATIVE_SCREEN_COMMANDS.has(kind)) continue
+			if (this.openedCommands.has(id)) continue
+			if (this.openedCommands.size >= MAX_OPENED_COMMANDS)
+				this.openedCommands.delete(this.openedCommands.values().next().value as string)
+			this.openedCommands.add(id)
+			opens = true
+		}
+		return opens
+	}
 	private discardBoundary(skip = false) {
 		const pending = this.pendingBoundary
 		if (pending) clearTimeout(pending.timer)
@@ -689,6 +761,7 @@ export class ScreenVoice {
 			// Expiration only discards. A timer cannot establish silence.
 			timer: setTimeout(() => this.expireBoundary(), until - performance.now()),
 			...(this.answering ? { commandId: this.answering } : {}),
+			...(this.presentKey ? { key: this.presentKey } : {}),
 		}
 		this.host.speechBoundary?.('voiceBoundaryPending')
 	}
@@ -752,6 +825,7 @@ export class ScreenVoice {
 		if (drop && !singleAppLaunch(value.task) && !(point && isSingleNamedSelection(value))) return
 		const priorTurn = this.lastTurn
 		this.lastTurn = pending.turn
+		this.presentKey = pending.key
 		this.reset()
 		this.host.speechBoundary?.(drop ? 'voiceBoundaryDrop' : 'voiceBoundaryQuiet')
 		if (drop && !picture) this.host.liveLaunch?.()
@@ -780,8 +854,17 @@ export class ScreenVoice {
 		this.selectionStart = undefined
 		const launchTurn = this.launchTurn
 		this.launchTurn = 0
-		const priorTurn = this.lastTurn
-		const fresh = this.startedTurn === this.currentTurn && this.startedTurn > priorTurn
+		let priorTurn = this.lastTurn
+		let fresh = this.startedTurn === this.currentTurn && this.startedTurn > priorTurn
+		// The capture time belongs to the packet, not to what was asked.
+		const key = JSON.stringify({ ...intent, capturedAt: undefined })
+		this.presentKey = key
+		if (fresh && this.reopenedTurn === this.startedTurn && this.actedKeys.has(key)) {
+			// The same action again on the same utterance is the model repeating itself.
+			fresh = false
+			priorTurn = this.startedTurn
+		}
+		this.reopenedTurn = 0
 		this.lastTurn = Math.max(this.lastTurn, this.startedTurn)
 		if (this.closed) return
 		// An answered question cannot also authorize a later action on the
@@ -962,6 +1045,7 @@ export class ScreenVoice {
 					(point
 						? this.host.steer?.(value.task, false, point)
 						: this.host.steer?.(value.task, value.kind === 'correct'))
+				if (accepted) this.acted()
 				if (!accepted) {
 					this.host.issue?.('screenTaskBlocked')
 					this.voiceNote = { id: randomUUID(), text: repeatWhenIdle }
@@ -1159,7 +1243,7 @@ export class ScreenVoice {
 			const accepted = point
 				? this.host.dispatch?.(value.task, point)
 				: this.host.dispatch?.(value.task)
-			if (accepted) return
+			if (accepted) return this.acted()
 			// Only an explicit refusal proves the host neither started nor queued
 			// the click. Missing or uncertain execution results are not refusals.
 			if (
@@ -1267,6 +1351,7 @@ export class ScreenVoice {
 	) {
 		this.reset()
 		this.last = undefined
+		const key = this.presentKey
 		const id = randomUUID()
 		const controller = new AbortController()
 		const remaining = Math.max(0, point.expiresAt - Date.now())
@@ -1328,6 +1413,7 @@ export class ScreenVoice {
 					)
 				return
 			}
+			this.presentKey = key
 			this.offerTask(
 				{ kind: 'task', task: draftTask },
 				{ ...point, draft: { app: value.app, text, stamp: boundary.stamp } },
