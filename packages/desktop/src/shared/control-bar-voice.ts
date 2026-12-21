@@ -30,7 +30,7 @@ export type ScreenClickResult = {
 	readonly timestamp?: number
 }
 
-/** A key, text, click or wheel input a live session asked for. The host adds the shared screen. */
+/** A key, text, click, wheel or drag input a live session asked for. The host adds the shared screen. */
 export type LiveModifierName = 'command' | 'control' | 'option' | 'shift' | 'fn'
 
 export type LiveInputRequest =
@@ -66,12 +66,30 @@ export type LiveInputRequest =
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
 	  }
+	| {
+			/** One drag inside one window, sent whole: the button goes down at the first point, passes
+			 * each later one and comes up at the last. Points of the shared screen, like a click's. */
+			readonly kind: 'drag'
+			/** 2 to 32 points. */
+			readonly path: readonly { readonly x: number; readonly y: number }[]
+			/** Milliseconds for each leg between consecutive points, 0 to 5000 each and at most 10000
+			 * together. 0 leaves the pace of that leg to the helper. */
+			readonly durations: readonly number[]
+			/** Left when absent. */
+			readonly button?: 'left' | 'right' | 'middle'
+			readonly modifiers: readonly LiveModifierName[]
+			/** Bounds when the drag may start, not how long it lasts. */
+			readonly expiresAt: number
+	  }
 
-/** `refused` means nothing was sent. `uncertain` means the input may have gone out. */
+/** `refused` means nothing was sent. `uncertain` means the input may have gone out; for a drag the
+ * engine stopped partway, its `cause` says what stopped it (`drag_input` for the person's own input
+ * or Escape, `drag_stopped` for a stop the session asked for, `drag_cut`, `drag_system`), and the
+ * button was let go before the answer. */
 export type LiveInputReply =
 	| { readonly status: 'sent' }
 	| { readonly status: 'refused'; readonly cause: string }
-	| { readonly status: 'uncertain' }
+	| { readonly status: 'uncertain'; readonly cause?: string }
 
 export type ScreenResultCode =
 	| 'invalid_command'

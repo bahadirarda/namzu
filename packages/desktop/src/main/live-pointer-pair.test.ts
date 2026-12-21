@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { livePointerPair } from './live-pointer-pair.js'
+import { liveDragPoint, liveMovePoint, livePointerPair } from './live-pointer-pair.js'
 
 const now = 1_800_000_000_000
 const capturedAt = now - 150
@@ -164,5 +164,58 @@ describe('live pointer location hint', () => {
 		])
 			expect(livePointerPair(updates, size, 0)).toBeUndefined()
 		expect(getter).not.toHaveBeenCalled()
+	})
+})
+
+describe('a move on its own and a move of a drag', () => {
+	const timed = (ms: unknown) => ({ ...move, command: { ...move.command, ms } })
+	const offset = (x: unknown, y: unknown) => ({ ...move, command: { type: 'computer.move', x, y } })
+	const at = { x: 787, y: 797, pixel: { x: 2140, y: 610, ...size } }
+
+	it('places a timed move where an untimed one goes, and keeps its time for a drag', () => {
+		expect(liveMovePoint(move, size, 0)?.at).toEqual(at)
+		expect(liveMovePoint(timed(400), size, 0)).toEqual({ at, capturedAt, captureNtp })
+		expect(liveDragPoint(timed(400), size, 0, undefined)).toEqual({
+			at,
+			capturedAt,
+			captureNtp,
+			ms: 400,
+		})
+		expect(liveDragPoint(move, size, 0, undefined)?.ms).toBe(0)
+		for (const ms of [-1, 5001, 1.5, '400', null, Number.NaN]) {
+			expect(liveMovePoint(timed(ms), size, 0)).toBeUndefined()
+			expect(liveDragPoint(timed(ms), size, 0, undefined)).toBeUndefined()
+		}
+		// Another field is still not read.
+		expect(liveMovePoint({ ...move, command: { ...move.command, speed: 20 } }, size, 0)).toBe(
+			undefined,
+		)
+	})
+
+	it('takes an offset only in a drag, from a point measured on a picture of the same size', () => {
+		const step = offset({ relative: -140 }, { relative: 5 })
+		expect(liveMovePoint(step, size, 0)).toBeUndefined()
+		expect(liveDragPoint(step, size, 0, undefined)).toBeUndefined()
+		expect(liveDragPoint(step, size, 0, at)?.at.pixel).toEqual({ x: 2000, y: 615, ...size })
+		// One axis may stay absolute.
+		expect(
+			liveDragPoint(offset({ absolute: 10 }, { relative: -10 }), size, 0, at)?.at.pixel,
+		).toEqual({ x: 10, y: 600, ...size })
+		expect(
+			liveDragPoint(step, size, 0, { ...at, pixel: { ...at.pixel, width: 1360 } }),
+		).toBeUndefined()
+		expect(liveDragPoint(step, size, 0, { x: at.x, y: at.y })).toBeUndefined()
+		// The point it reaches stays inside the picture.
+		for (const [x, y] of [
+			[-2141, 0],
+			[580, 0],
+			[0, 155],
+			[0, -611],
+			[0.5, 0],
+		])
+			expect(liveDragPoint(offset({ relative: x }, { relative: y }), size, 0, at)).toBeUndefined()
+		expect(
+			liveDragPoint(offset({ relative: 1, absolute: 1 }, { relative: 0 }), size, 0, at),
+		).toBeUndefined()
 	})
 })

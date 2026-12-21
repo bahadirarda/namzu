@@ -14,6 +14,7 @@ import {
 import type { ComputerPointer } from '../shared/computer-protocol.js'
 import {
 	BAR_VOICE_MESSAGES,
+	type LiveInputReply,
 	type LiveInputRequest,
 	SCREEN_TYPED_BYTES,
 	SCREEN_VOICE_HEALTH_STAGES,
@@ -48,6 +49,7 @@ import { PlanVoiceInput } from './plan-voice-input.js'
 import { PlanVoiceReplies, ambiguousSpokenLaunch, quickQuestion } from './plan-voice-replies.js'
 import { PlanVoiceServer } from './plan-voice-server.js'
 import { markProtectedByDefault } from './recording/protection.js'
+import { dragArrivals } from './screen-native-commands.js'
 import { screenReply } from './screen-replies.js'
 import { showActionReply } from './screen-reply-window.js'
 import { ScreenVoiceEvents, type ScreenVoiceFailure } from './screen-voice-events.js'
@@ -145,6 +147,7 @@ interface ControlOptions {
 		| 'computerScreenVoice'
 		| 'computerLiveInput'
 		| 'computerLiveEscapes'
+		| 'computerLiveStop'
 	>
 	pill: WorkingPill
 	helper?: MacHelperSetup
@@ -1036,7 +1039,7 @@ export class ControlBar {
 			clickResult,
 			...(direct
 				? {
-						liveInput: async (input: LiveInputRequest) => {
+						liveInput: async (input: LiveInputRequest, signal?: AbortSignal) => {
 							const target = p.sharedTaskTarget
 							if (
 								!screenId ||
@@ -1049,23 +1052,73 @@ export class ControlBar {
 								!display.selected
 							)
 								throw new ExpectedHostAnswer('The shared screen changed.')
-							// The virtual pointer shows where a click or scroll goes
-							// view while it works. The person's own pointer stays put.
-							const at =
+							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
+							// the live service's pointer stays in view while it works. The person's own pointer stays put.
+							const from =
 								input.kind === 'click' || input.kind === 'scroll'
-									? display.pointerPoint({ x: input.x, y: input.y })
-									: undefined
+									? input
+									: input.kind === 'drag'
+										? input.path[0]
+										: undefined
+							const at = from && display.pointerPoint({ x: from.x, y: from.y })
+							const last = input.kind === 'drag' ? input.path.at(-1) : undefined
+							const end = last && display.pointerPoint({ x: last.x, y: last.y })
 							if (at) this.pointer.show({ kind: 'move', x: at.x, y: at.y })
-							const reply = await this.options.operator.computerLiveInput(
-								target.sessionId,
-								screenId,
-								input,
-							)
-							if (at && reply.status === 'sent')
-								this.pointer.show(
-									{ kind: input.kind === 'scroll' ? 'scroll' : 'click', x: at.x, y: at.y },
-									true,
+							// While a drag runs, the session's pointer passes its points as the helper's pace
+							// reaches them. The helper's checks before the
+							// button goes down come first, so it leads by those.
+							const steps: ReturnType<typeof setTimeout>[] = []
+							let moved = false
+							const shown =
+								input.kind === 'drag'
+									? input.path.map((point) => display.pointerPoint({ x: point.x, y: point.y }))
+									: []
+							const along = shown.filter((point) => point !== undefined)
+							if (input.kind === 'drag' && at && along.length === shown.length) {
+								const arrivals = dragArrivals(along, input.durations)
+								along.slice(1).forEach((point, i) => {
+									steps.push(
+										setTimeout(() => {
+											moved = true
+											this.pointer.show({ kind: 'drag', x: point.x, y: point.y })
+										}, arrivals[i] ?? 0),
+									)
+								})
+							}
+							// A drag the session stops on its way or while it runs is stopped in the engine,
+							// which lifts its button where it is. The drag still answers its own request.
+							const liveScreen = screenId
+							const stop = () =>
+								void this.options.operator
+									.computerLiveStop(target.sessionId, liveScreen, input.expiresAt)
+									.catch(() => {})
+							if (input.kind === 'drag') {
+								if (signal?.aborted) stop()
+								else signal?.addEventListener('abort', stop, { once: true })
+							}
+							let reply: LiveInputReply
+							try {
+								reply = await this.options.operator.computerLiveInput(
+									target.sessionId,
+									screenId,
+									input,
 								)
+							} finally {
+								signal?.removeEventListener('abort', stop)
+								for (const step of steps) clearTimeout(step)
+							}
+							if (reply.status === 'sent') {
+								// A drag that went out ends where its button came up.
+								if (input.kind === 'drag') {
+									if (end) this.pointer.show({ kind: 'drag', x: end.x, y: end.y }, true)
+								} else if (at)
+									this.pointer.show(
+										{ kind: input.kind === 'scroll' ? 'scroll' : 'click', x: at.x, y: at.y },
+										true,
+									)
+							} else if (reply.status === 'refused' && moved && at)
+								// Nothing of a refused drag happened: back to where it would have started.
+								this.pointer.show({ kind: 'move', x: at.x, y: at.y })
 							return reply
 						},
 						idle: () => live.whenIdle(),

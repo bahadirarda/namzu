@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { NativeKeyboard, parseNativeCommand } from './screen-native-commands.js'
+import {
+	DRAG_POINTS_PER_SECOND,
+	MAX_DRAG_MS,
+	NativeKeyboard,
+	dragArrivals,
+	parseNativeCommand,
+} from './screen-native-commands.js'
 
 describe("the live service's native commands", () => {
 	it.each([
@@ -91,6 +97,22 @@ describe("the live service's native commands", () => {
 			{ type: 'computer.click', button: 'middle' },
 			{ type: 'click', button: 'middle' },
 		],
+		// A drag goes down where the pointer is, so it names only its button.
+		[
+			{ type: 'computer.drag', button: 'left' },
+			{ type: 'drag', button: 'left' },
+		],
+		[
+			{ type: 'computer.drag', button: 'right' },
+			{ type: 'drag', button: 'right' },
+		],
+		// Where a move goes is read with its picture; here only how long it takes as a leg of a drag.
+		[{ type: 'computer.move', x: { absolute: 1 }, y: { absolute: 2 } }, { type: 'move' }],
+		[
+			{ type: 'computer.move', x: { absolute: 1 }, y: { absolute: 2 }, ms: 300 },
+			{ type: 'move', ms: 300 },
+		],
+		[{ type: 'computer.move', x: { absolute: 1 }, y: { absolute: 2 }, ms: 0 }, { type: 'move' }],
 		[
 			{ type: 'computer.hotkey', name: 'spotlight' },
 			{ type: 'hotkey', name: 'spotlight' },
@@ -123,6 +145,13 @@ describe("the live service's native commands", () => {
 		{ type: 'computer.click', button: 'back' },
 		{ type: 'computer.click' },
 		{ type: 'computer.click', button: 'left', x: 4 },
+		{ type: 'computer.drag' },
+		{ type: 'computer.drag', button: 'Left' },
+		{ type: 'computer.drag', button: 'left', x: 4 },
+		{ type: 'computer.move', x: { absolute: 1 }, y: { absolute: 2 }, ms: -1 },
+		{ type: 'computer.move', x: { absolute: 1 }, y: { absolute: 2 }, ms: 5001 },
+		{ type: 'computer.move', x: { absolute: 1 }, y: { absolute: 2 }, ms: 2.5 },
+		{ type: 'computer.move', x: { absolute: 1 }, y: { absolute: 2 }, ms: '300' },
 		{ type: 'computer.hotkey', name: 'mission_control' },
 		{ type: 'computer.sleep', ms: -1 },
 		{ type: 'computer.sleep', ms: 600_000 },
@@ -150,5 +179,30 @@ describe("the live service's native commands", () => {
 		expect(keyboard.release()).toBe(true)
 		expect(keyboard.empty).toBe(true)
 		expect(keyboard.modifiers()).toEqual([])
+	})
+})
+
+describe('when a live drag reaches each of its points', () => {
+	it('keeps a timed leg, paces the others by their length, and holds still through a pause', () => {
+		const points = [
+			{ x: 0, y: 0 },
+			{ x: 520, y: 0 },
+			{ x: 520, y: 0 },
+			{ x: 520, y: 2600 },
+		]
+		expect(DRAG_POINTS_PER_SECOND).toBe(5200)
+		expect(dragArrivals(points, [0, 300, 0])).toEqual([100, 400, 900])
+		expect(dragArrivals(points, [250, 0, 0])).toEqual([250, 250, 750])
+	})
+
+	it('speeds up only the paced legs, all alike, when the drag would pass its 10 seconds', () => {
+		const far = [
+			{ x: 0, y: 0 },
+			{ x: 52_000, y: 0 },
+			{ x: 52_000, y: 52_000 },
+		]
+		expect(dragArrivals(far, [0, 0])).toEqual([5000, MAX_DRAG_MS])
+		expect(dragArrivals(far, [0, 5000])).toEqual([5000, MAX_DRAG_MS])
+		expect(dragArrivals(far, [5000, 5000])).toEqual([5000, MAX_DRAG_MS])
 	})
 })

@@ -7,7 +7,12 @@ import {
 	SCREEN_TEXT_COMMAND,
 	droppableScreenCommand,
 } from '../shared/screen-command-types.js'
-import { type LivePictureSize, liveMovePoint, livePointerPair } from './live-pointer-pair.js'
+import {
+	type LivePictureSize,
+	liveDragPoint,
+	liveMovePoint,
+	livePointerPair,
+} from './live-pointer-pair.js'
 import { type DisplayPoint, recentScreenCapture, selectionCapture } from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
 import {
@@ -113,8 +118,13 @@ export type ScreenIntentIssue =
 export interface NativeReady {
 	readonly id: string
 	readonly command: Record<string, unknown>
-	/** Where the last absolute move put the pointer, in the picture it was measured on. */
+	/** Where the last absolute move put the pointer, in the picture it was measured on. For a move of
+	 * a drag, where that move puts it. */
 	readonly pointer?: DisplayPoint
+	/** The drag that was recording when this command came, or that this computer.drag starts. Each
+	 * drag has its own number. Without one, nothing of a drag is recording, so a drag the host still
+	 * holds ended before this command. */
+	readonly drag?: number
 }
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
@@ -163,6 +173,9 @@ interface ScreenVoiceEventsOptions {
 	readonly connected?: () => void
 	readonly accepted?: (id: string) => void
 	readonly inspect?: (request: ScreenInspection) => void
+	/** Something other than a move, a pause or the release came while this drag recorded, after the
+	 * native commands of the same packet were handed over. The drag is never sent. */
+	readonly dragEnded?: (drag: number) => void
 }
 
 interface ActiveCommand {
@@ -269,6 +282,8 @@ interface CommandBatch {
 	natives: NativeReady[]
 	/** Every complete text command of this packet. None runs unless the packet is published. */
 	texts: string[]
+	/** A drag this packet ended without its release. */
+	dragEnded?: number
 }
 
 // Keep enough framing to drain late fragments without retaining any text.
@@ -289,6 +304,10 @@ export class ScreenVoiceEvents {
 	private active?: ActiveCommand
 	private pointer?: PointerHint
 	private nativePointer?: DisplayPoint
+	/** The drag recording from its computer.drag to its release, 0 when none is. While one records,
+	 * every move is a point of its path, wherever it comes in a packet. */
+	private dragging = 0
+	private drags = 0
 	private pictureFloor = 0
 	private expiredTurn = 0
 	private readonly expiredCaptures = new Set<number>()
@@ -322,7 +341,9 @@ export class ScreenVoiceEvents {
 	private runsNative(type: unknown): boolean {
 		return (
 			typeof type === 'string' &&
-			(NATIVE_SCREEN_COMMANDS.has(type) || (type === 'computer.click' && !!this.options.clicks)) &&
+			(NATIVE_SCREEN_COMMANDS.has(type) ||
+				(type === 'computer.click' && !!this.options.clicks) ||
+				(type === 'computer.move' && !!this.dragging)) &&
 			!!this.options.native &&
 			!!this.options.interrupted &&
 			!this.reviewing &&
@@ -338,12 +359,57 @@ export class ScreenVoiceEvents {
 		)
 	}
 
-	private queueNative(id: string, command: Record<string, unknown>, batch: CommandBatch) {
+	private queueNative(
+		id: string,
+		command: Record<string, unknown>,
+		batch: CommandBatch,
+		update: Record<string, unknown>,
+		picture: PictureContext | undefined,
+	) {
+		const type = command.type
+		const during = this.dragging
+		if (during && type === 'computer.move') {
+			// A point of the drag's path, placed on its own picture. The pointer is where the drag's
+			// moves put it.
+			const placed =
+				picture && this.options.interrupted && !this.reviewing
+					? liveDragPoint(update, picture.size, this.pictureFloor, this.nativePointer)
+					: undefined
+			this.nativePointer = placed?.at
+			batch.natives.push({ id, command, ...(placed ? { pointer: placed.at } : {}), drag: during })
+			return
+		}
+		// A drag starts a recording; a second one while it records does not start another. The release
+		// ends it, and so does anything else but a pause.
+		if (type === 'computer.drag') this.dragging ||= ++this.drags
+		else if (type !== 'computer.sleep' && type !== 'computer.wait') this.dragging = 0
+		const drag = during || this.dragging
 		batch.natives.push({
 			id,
 			command,
 			...(this.nativePointer ? { pointer: this.nativePointer } : {}),
+			...(drag ? { drag } : {}),
 		})
+	}
+
+	/** Whatever ends a recording drag here, other than a native command, ends it in the host after
+	 * the native commands handed over before it. */
+	private endDragging(batch?: CommandBatch) {
+		const drag = this.dragging
+		if (!drag) return
+		this.dragging = 0
+		if (batch) batch.dragEnded = drag
+		else this.options.dragEnded?.(drag)
+	}
+
+	/** After the packet's native commands, so that the host ends the drag after what came before. */
+	private dragOver(batch: CommandBatch) {
+		if (batch.dragEnded && this.isReady()) this.options.dragEnded?.(batch.dragEnded)
+	}
+
+	/** The host dropped the drag itself: an interruption, a picture gap, Escape. */
+	endDrag(): void {
+		this.dragging = 0
 	}
 
 	get idle() {
@@ -468,6 +534,7 @@ export class ScreenVoiceEvents {
 			}
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
+			this.endDragging()
 			this.options.invalidate?.()
 			return
 		}
@@ -513,7 +580,10 @@ export class ScreenVoiceEvents {
 		}
 		// A delayed packet containing only retired IDs cannot cancel or
 		// rebind the current partial. Mixed packets remain inert below.
-		if (batch.expired === updates.length && !batch.recovered) return this.skipTexts(batch.texts)
+		if (batch.expired === updates.length && !batch.recovered) {
+			this.dragOver(batch)
+			return this.skipTexts(batch.texts)
+		}
 		this.watchPartial()
 		if (batch.recovered) this.diagnose(batch.recovered)
 		// An isolated unknown completion cannot answer a pending read-only
@@ -524,7 +594,7 @@ export class ScreenVoiceEvents {
 			event.updates.length === 1 &&
 			this.options.questionPending?.()
 		)
-			return
+			return this.dragOver(batch)
 		if (batch.cancelled) {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
@@ -534,6 +604,7 @@ export class ScreenVoiceEvents {
 		// Native commands run in order, each answered on its own. The text intents of the same
 		// packet are published below, in the same turn of the event loop.
 		if (batch.natives.length && this.isReady()) this.options.native?.(batch.natives)
+		this.dragOver(batch)
 		// Only a standalone ready request can affect the current sender. It
 		// cannot consume a local utterance or authorize a neighboring command.
 		if (
@@ -647,7 +718,9 @@ export class ScreenVoiceEvents {
 				this.pointer.native = undefined
 			} else this.clickNow(this.pointer)
 		}
+		// While a drag records, a move is a point of its path, never an aim for a click or a name.
 		if (
+			!this.dragging &&
 			!this.active &&
 			!this.pointer &&
 			record(first) &&
@@ -770,7 +843,7 @@ export class ScreenVoiceEvents {
 					this.nativePointer = placed?.at
 					this.clearPointer()
 					if (move) batch.natives.push(move)
-					this.queueNative(clickId, click.command, batch)
+					this.queueNative(clickId, click.command, batch, click, picture)
 					return updates.slice(i)
 				}
 			}
@@ -1036,6 +1109,8 @@ export class ScreenVoiceEvents {
 		}
 		const previous = this.seen.get(id)
 		if (typeof previous === 'object') return this.drainExpired(id, previous, update, batch)
+		// A drag records only moves, pauses and its release. Anything else ends it, unsent.
+		if (this.dragging && !this.nativeUpdate(update)) this.endDragging(batch)
 		const expiredPicture =
 			typeof update.input_video_capture_ntp_ms === 'number' &&
 			this.expiredCaptures.has(update.input_video_capture_ntp_ms)
@@ -1173,7 +1248,7 @@ export class ScreenVoiceEvents {
 					return 'screenEnvelope'
 				if (this.seen.size >= MAX_COMMANDS) return 'limit'
 				this.seen.set(id, 'reserved')
-				this.queueNative(id, command, batch)
+				this.queueNative(id, command, batch, update, picture)
 				return
 			}
 			const unfamiliar = command.type !== COMMAND_TYPE && !inertTypes.has(command.type)
@@ -1237,7 +1312,7 @@ export class ScreenVoiceEvents {
 		if (update.command.type !== active.type) return 'screenCommandType'
 		this.clearActive()
 		if (active.native && !active.discard && this.runsNative(active.type)) {
-			this.queueNative(id, update.command, batch)
+			this.queueNative(id, update.command, batch, update, picture)
 			return
 		}
 		batch.completed++
@@ -1401,6 +1476,7 @@ export class ScreenVoiceEvents {
 
 	close(): void {
 		this.phase = 'closed'
+		this.dragging = 0
 		this.clearReview()
 		this.clearPointer()
 		this.clearActive()

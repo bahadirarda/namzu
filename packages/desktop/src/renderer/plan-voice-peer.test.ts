@@ -578,27 +578,29 @@ describe('live click results', () => {
 		const { peer, commands, channel } = await connected()
 		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
 		commands(
-			ready('key', { type: 'computer.drag', button: 'left' }),
+			ready('key', { type: 'computer.draw' }),
 			ready('text', { type: 'computer.text', text: '{"kind":"reply","text":"Hi"}' }),
 			ready('look', { type: 'computer.inspect' }),
 			ready('press', { type: 'computer.press', key: 'return' }),
+			// A drag runs here, recorded until its release, so it is never refused as unsupported.
+			ready('drag', { type: 'computer.drag', button: 'left' }),
 			ready('stop', { type: 'computer.session.stop' }),
-			{ op: 'begin', command_id: 'later', command_type: 'computer.drag' },
+			{ op: 'begin', command_id: 'later', command_type: 'computer.draw' },
 		)
-		commands(ready('key', { type: 'computer.drag', button: 'left' }), click())
+		commands(ready('key', { type: 'computer.draw' }), click())
 		expect(channel.send).toHaveBeenCalledOnce()
 		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
 			type: 'computer.command.results',
 			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
 			results: [{ command_id: 'key', status: 'failed', code: 'unsupported' }],
 		})
-		commands(ready('later', { type: 'computer.drag', button: 'left' }))
+		commands(ready('later', { type: 'computer.draw' }))
 		expect(channel.send).toHaveBeenCalledTimes(2)
 		expect(JSON.parse(channel.send.mock.calls[1][0]).results).toEqual([
 			{ command_id: 'later', status: 'failed', code: 'unsupported' },
 		])
 		peer.close()
-		commands(ready('after', { type: 'computer.drag', button: 'right' }))
+		commands(ready('after', { type: 'computer.draw' }))
 		expect(channel.send).toHaveBeenCalledTimes(2)
 	})
 

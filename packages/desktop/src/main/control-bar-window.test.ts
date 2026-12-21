@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { LiveInputReply, LiveInputRequest } from '../shared/control-bar-voice.js'
 import type { ControlBarApi } from '../shared/control-bar.js'
 import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
 import { ControlInk } from './control-ink.js'
@@ -469,6 +470,14 @@ describe('screen and microphone on a private panel', () => {
 		const computerLiveEscapes = vi.fn(
 			async (_id: string, _screen: string): Promise<number | undefined> => 0,
 		)
+		const computerLiveInput = vi.fn(
+			async (_id: string, _screen: string, _input: LiveInputRequest): Promise<LiveInputReply> => ({
+				status: 'sent',
+			}),
+		)
+		const computerLiveStop = vi.fn(
+			async (_id: string, _screen: string, _expiresAt: number): Promise<void> => {},
+		)
 		const bar = new ControlBar({
 			page: 'file:///app/index.html',
 			continuous: () => true,
@@ -479,7 +488,7 @@ describe('screen and microphone on a private panel', () => {
 			prepareClear,
 			prepareDraft,
 			voiceHealth,
-			operator: { computerScreenVoice, computerLiveEscapes },
+			operator: { computerScreenVoice, computerLiveEscapes, computerLiveInput, computerLiveStop },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
 		const session = new ControlSession({
 			create: async () => ({ id: 'reserved' }),
@@ -563,6 +572,8 @@ describe('screen and microphone on a private panel', () => {
 			session,
 			computerScreenVoice,
 			computerLiveEscapes,
+			computerLiveInput,
+			computerLiveStop,
 			readDraftBoundary,
 			prepareClear,
 			prepareDraft,
@@ -601,6 +612,107 @@ describe('screen and microphone on a private panel', () => {
 		const reads = computerLiveEscapes.mock.calls.length
 		await vi.advanceTimersByTimeAsync(1000)
 		expect(computerLiveEscapes).toHaveBeenCalledTimes(reads)
+	})
+
+	it('shows the session pointer where a live drag starts and, once it went out, where it ends', async () => {
+		const { start, bar, computerLiveInput } = setup(true)
+		const show = vi.fn()
+		Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+		await start()
+		const shared = bar['panel']?.shared
+		if (!shared) throw new Error('Expected a shared voice session')
+		const liveInput = shared['host'].liveInput
+		if (!liveInput) throw new Error('Expected live input with Full access')
+		const drag: LiveInputRequest = {
+			kind: 'drag',
+			path: [
+				{ x: 100, y: 200 },
+				{ x: 140, y: 220 },
+				{ x: 300, y: 400 },
+			],
+			durations: [0, 250],
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+		}
+		await expect(liveInput(drag, new AbortController().signal)).resolves.toEqual({
+			status: 'sent',
+		})
+		expect(computerLiveInput).toHaveBeenCalledExactlyOnceWith('reserved', 'private', drag)
+		// The person's own pointer stays put; the session's own one shows the drag.
+		expect(show.mock.calls).toEqual([
+			[{ kind: 'move', x: 50, y: 100 }],
+			[{ kind: 'drag', x: 150, y: 200 }, true],
+		])
+		// A drag that was refused, or may not have gone out, shows only where it would start.
+		show.mockClear()
+		computerLiveInput.mockResolvedValueOnce({ status: 'refused', cause: 'path' })
+		await liveInput(drag, new AbortController().signal)
+		expect(show.mock.calls).toEqual([[{ kind: 'move', x: 50, y: 100 }]])
+	})
+
+	it('moves the session pointer along a live drag as it runs, and stops it in the engine when the session does', async () => {
+		const { start, bar, computerLiveInput, computerLiveStop } = setup(true)
+		const show = vi.fn()
+		Object.assign(bar, { pointer: { show, clear: vi.fn(), prepare: vi.fn() } })
+		await start()
+		const liveInput = bar['panel']?.shared?.['host'].liveInput
+		if (!liveInput) throw new Error('Expected live input with Full access')
+		const drag: LiveInputRequest = {
+			kind: 'drag',
+			path: [
+				{ x: 100, y: 200 },
+				{ x: 140, y: 220 },
+				{ x: 300, y: 400 },
+			],
+			durations: [0, 250],
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+		}
+		let answer: (reply: LiveInputReply) => void = () => {}
+		computerLiveInput.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve
+				}),
+		)
+		const controller = new AbortController()
+		const pending = liveInput(drag, controller.signal)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(show.mock.calls).toEqual([[{ kind: 'move', x: 50, y: 100 }]])
+		// The first leg is about 22 points at the helper's pace, about 4 ms; the second takes its 250.
+		await vi.advanceTimersByTimeAsync(5)
+		expect(show).toHaveBeenLastCalledWith({ kind: 'drag', x: 70, y: 110 })
+		await vi.advanceTimersByTimeAsync(240)
+		expect(show).toHaveBeenCalledTimes(2)
+		await vi.advanceTimersByTimeAsync(10)
+		expect(show).toHaveBeenLastCalledWith({ kind: 'drag', x: 150, y: 200 })
+		expect(computerLiveStop).not.toHaveBeenCalled()
+		// The reply it belongs to is interrupted: the engine stops the drag where it is.
+		controller.abort()
+		expect(computerLiveStop).toHaveBeenCalledExactlyOnceWith('reserved', 'private', drag.expiresAt)
+		answer({ status: 'uncertain', cause: 'drag_stopped' })
+		await expect(pending).resolves.toEqual({ status: 'uncertain', cause: 'drag_stopped' })
+		expect(show).toHaveBeenCalledTimes(3)
+		// A drag refused after its pointer set off goes back to where it would have started, and one
+		// that answered at once never sets off.
+		show.mockClear()
+		computerLiveInput.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve
+				}),
+		)
+		const refused = liveInput(drag, new AbortController().signal)
+		await vi.advanceTimersByTimeAsync(5)
+		answer({ status: 'refused', cause: 'visual_input' })
+		await expect(refused).resolves.toEqual({ status: 'refused', cause: 'visual_input' })
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(show.mock.calls).toEqual([
+			[{ kind: 'move', x: 50, y: 100 }],
+			[{ kind: 'drag', x: 70, y: 110 }],
+			[{ kind: 'move', x: 50, y: 100 }],
+		])
+		expect(computerLiveStop).toHaveBeenCalledOnce()
 	})
 
 	it('reads no Escape count for a voice session without Full access', async () => {

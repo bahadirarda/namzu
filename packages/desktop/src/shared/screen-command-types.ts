@@ -21,6 +21,9 @@ export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.wait',
 	/** Turns the live service's drawn pointer. Answered, so a begun one does not end the session. */
 	'computer.angle',
+	/** Holds a button where the pointer is. The moves after it are its path, and release sends the
+	 * whole drag at once: no button is ever left down between commands. */
+	'computer.drag',
 	/** Ends the session once the commands before it are answered, as the stop button would. */
 	'computer.hangup',
 ])

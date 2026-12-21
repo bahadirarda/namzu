@@ -7376,8 +7376,35 @@ export class Operator {
 				/^[a-z_]{1,32}$/u.test(reply.cause)
 			)
 				return { status: 'refused', cause: reply.cause }
+			// What stopped a drag partway, a fixed code word, or nothing.
+			if (
+				reply.status === 'uncertain' &&
+				'cause' in reply &&
+				typeof reply.cause === 'string' &&
+				/^[a-z_]{1,32}$/u.test(reply.cause)
+			)
+				return { status: 'uncertain', cause: reply.cause }
 		}
 		return { status: 'uncertain' }
+	}
+	/**
+	 * Stops the live drag a live screen session sent with this expiry, while it is on its way or
+	 * running: the engine lifts its button where it is, and the drag still answers its own request.
+	 * Nothing is said back, and nothing is stopped when the conversation or its screen is gone.
+	 */
+	async computerLiveStop(id: string, screenId: string, expiresAt: number): Promise<void> {
+		const session = this.conversations.get(id)
+		if (!session?.computerSession || session.computerClosing || session.needsLoad || !screenId)
+			return
+		try {
+			await session.client.request(
+				'namzu/computer/live-stop',
+				{ sessionId: session.runtimeSessionId, screenId, expiresAt },
+				2_000,
+			)
+		} catch {
+			// An older engine, or a closing session: the drag ends on its own.
+		}
 	}
 	/** How many times the person pressed Escape on the keyboard, for a live voice session's stop. Only a
 	 * count, and undefined whenever it cannot be read, so a missed reading never stops anything. */

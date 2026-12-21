@@ -24,8 +24,15 @@ export type NativeCommand =
 	 * same place it becomes a double or triple click, as the helper counts it. */
 	| { readonly type: 'click'; readonly button: NativeButton }
 	/** Places the live session's own pointer; the person's cursor does not move. The events layer
-	 * reads the position, so here it is only answered. */
-	| { readonly type: 'move' }
+	 * reads the position, so here it is only answered, or recorded as a point of a drag. */
+	| {
+			readonly type: 'move'
+			/** How long the move takes as a leg of a drag. Absent, the helper sets the pace. */
+			readonly ms?: number
+	  }
+	/** Holds a button where the pointer is. Nothing is pressed here: the moves
+	 * after it are recorded, and release sends the whole drag at once. */
+	| { readonly type: 'drag'; readonly button: NativeButton }
 	/** The model ends the voice session. */
 	| { readonly type: 'hangup' }
 	/** Turns the live service's drawn pointer. Nothing here turns. */
@@ -39,6 +46,54 @@ export type NativeParse = NativeCommand | { readonly invalid: string }
 /** The longest sleep or wait a single command may ask for. */
 /** A sleep or wait ends early when the reply is interrupted; this only bounds one that nothing ends. */
 export const MAX_NATIVE_WAIT_MS = 120_000
+
+/** The longest one leg of a live drag may take, in milliseconds. */
+export const MAX_DRAG_LEG_MS = 5000
+/** The longest a whole live drag may take, in milliseconds. */
+export const MAX_DRAG_MS = 10_000
+/** Where the button goes down, and the points it passes up to where it comes up. */
+export const MAX_DRAG_POINTS = 32
+/** The pace of a drag leg that names no time, in points per second, as the helper moves it. */
+export const DRAG_POINTS_PER_SECOND = 5200
+
+/**
+ * When a drag reaches each of its points after the first, in milliseconds from its start, as the
+ * helper times it: a leg with a time keeps it, and one without moves at DRAG_POINTS_PER_SECOND over
+ * its length in screen points. Those are made faster together if the drag would last past
+ * MAX_DRAG_MS. The helper's checks before the button goes down come on top.
+ */
+export function dragArrivals(
+	points: readonly { readonly x: number; readonly y: number }[],
+	durations: readonly number[],
+): number[] {
+	const paced = durations.map((_, i) => {
+		const from = points[i]
+		const to = points[i + 1]
+		return from && to
+			? (Math.hypot(to.x - from.x, to.y - from.y) * 1000) / DRAG_POINTS_PER_SECOND
+			: 0
+	})
+	const timed = durations.reduce((sum, ms) => sum + ms, 0)
+	const own = durations.reduce((sum, ms, i) => sum + (ms === 0 ? (paced[i] ?? 0) : 0), 0)
+	const room = Math.max(MAX_DRAG_MS - timed, 0)
+	const factor = own > room ? room / own : 1
+	let at = 0
+	return durations.map((ms, i) => {
+		at += ms > 0 ? ms : (paced[i] ?? 0) * factor
+		return at
+	})
+}
+
+/** How long a move asks to take as a leg of a drag: its `ms`, whole milliseconds up to
+ * MAX_DRAG_LEG_MS, or 0 without one, which leaves the pace to the helper. Undefined when `ms` is
+ * there but unusable. Outside a drag the session's own pointer moves at once either way. */
+export function moveMilliseconds(command: Record<string, unknown>): number | undefined {
+	if (!Object.hasOwn(command, 'ms')) return 0
+	const { ms } = command
+	return typeof ms === 'number' && Number.isSafeInteger(ms) && ms >= 0 && ms <= MAX_DRAG_LEG_MS
+		? ms + 0
+		: undefined
+}
 
 const MODIFIERS: Readonly<Record<string, NativeModifier>> = {
 	cmd: 'command',
@@ -181,8 +236,18 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 			return exactly(command, 'type')
 				? { type: 'release' }
 				: { invalid: 'Release takes no fields.' }
-		case 'computer.move':
-			return { type: 'move' }
+		case 'computer.move': {
+			// Where it goes is read by the events layer, on the picture it was measured on.
+			const ms = moveMilliseconds(command)
+			if (ms === undefined)
+				return { invalid: `A timed move takes whole milliseconds, 0 to ${MAX_DRAG_LEG_MS}.` }
+			return ms ? { type: 'move', ms } : { type: 'move' }
+		}
+		case 'computer.drag':
+			return exactly(command, 'type', 'button') &&
+				(command.button === 'left' || command.button === 'right' || command.button === 'middle')
+				? { type: 'drag', button: command.button }
+				: { invalid: 'A drag takes one button: left, right or middle.' }
 		case 'computer.angle':
 			return { type: 'angle' }
 		case 'computer.hangup':

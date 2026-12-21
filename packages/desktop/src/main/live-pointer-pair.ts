@@ -1,4 +1,5 @@
 import { type DisplayPoint, recentScreenCapture } from './live-screen-point.js'
+import { moveMilliseconds } from './screen-native-commands.js'
 
 export type LivePictureSize = { readonly width: number; readonly height: number }
 
@@ -87,31 +88,51 @@ export function livePointerPair(
 	return { at: { x, y, pixel }, capturedAt, captureNtp }
 }
 
-/** Where one absolute move put the pointer, in the exact recorded picture. A later wheel input
- * goes there. Nothing is pressed. */
-export function liveMovePoint(
+/** A move's own fields: where it goes and, for a timed one, how long it takes. */
+function moveCommand(update: Record<string, unknown>) {
+	const command = update.command
+	if (
+		!(fields(command, 'type', 'x', 'y') || fields(command, 'type', 'x', 'y', 'ms')) ||
+		command.type !== 'computer.move'
+	)
+		return
+	const ms = moveMilliseconds(command)
+	if (ms === undefined) return
+	return { x: command.x, y: command.y, ms }
+}
+
+/** One axis of a move: an absolute pixel, or with `from` an offset from it. */
+function axisPixel(axis: unknown, from: number | undefined): number | undefined {
+	if (fields(axis, 'absolute')) return typeof axis.absolute === 'number' ? axis.absolute : undefined
+	if (from === undefined || !fields(axis, 'relative')) return
+	const offset = axis.relative
+	if (typeof offset !== 'number' || !Number.isSafeInteger(offset)) return
+	return from + offset
+}
+
+function placeMove(
 	move: unknown,
 	size: LivePictureSize | undefined,
 	floor: number,
-): { at: DisplayPoint; capturedAt: number; captureNtp: number } | undefined {
+	from?: DisplayPoint,
+): { at: DisplayPoint; capturedAt: number; captureNtp: number; ms: number } | undefined {
 	const update = ready(move)
-	if (
-		!update ||
-		!fields(size, 'width', 'height') ||
-		!Number.isSafeInteger(floor) ||
-		floor < 0 ||
-		!fields(update.command, 'type', 'x', 'y') ||
-		update.command.type !== 'computer.move'
-	)
+	if (!update || !fields(size, 'width', 'height') || !Number.isSafeInteger(floor) || floor < 0)
 		return
+	const command = moveCommand(update)
+	if (!command) return
 	const captureNtp = update.input_video_capture_ntp_ms
 	if (typeof captureNtp !== 'number') return
 	const capturedAt = recentScreenCapture(captureNtp, floor)
 	if (capturedAt === undefined) return
-	if (!fields(update.command.x, 'absolute') || !fields(update.command.y, 'absolute')) return
-	const px = update.command.x.absolute
-	const py = update.command.y.absolute
-	if (typeof px !== 'number' || typeof py !== 'number') return
+	// An offset counts only from a point measured on a picture of the same size.
+	const base =
+		from?.pixel && from.pixel.width === size.width && from.pixel.height === size.height
+			? from.pixel
+			: undefined
+	const px = axisPixel(command.x, base?.x)
+	const py = axisPixel(command.y, base?.y)
+	if (px === undefined || py === undefined) return
 	const x = normalizedPixel(px, size.width)
 	const y = normalizedPixel(py, size.height)
 	if (x === undefined || y === undefined) return
@@ -119,5 +140,32 @@ export function liveMovePoint(
 		at: { x, y, pixel: { x: px, y: py, width: size.width, height: size.height } },
 		capturedAt,
 		captureNtp,
+		ms: command.ms,
 	}
+}
+
+/** Where one absolute move put the pointer, in the exact recorded picture. A later wheel input
+ * goes there. Nothing is pressed. A timed move goes to the same place: the session's own pointer
+ * does not travel. */
+export function liveMovePoint(
+	move: unknown,
+	size: LivePictureSize | undefined,
+	floor: number,
+): { at: DisplayPoint; capturedAt: number; captureNtp: number } | undefined {
+	const placed = placeMove(move, size, floor)
+	if (!placed) return
+	return { at: placed.at, capturedAt: placed.capturedAt, captureNtp: placed.captureNtp }
+}
+
+/** Where one move of a drag puts the pointer, in the exact recorded picture, and how long its leg
+ * takes. As in the live session, a move while a button is held may also be an offset from the point before
+ * it, `from`, when that was measured on a picture of the same size; it must stay inside the picture.
+ * Nothing is pressed here. */
+export function liveDragPoint(
+	move: unknown,
+	size: LivePictureSize | undefined,
+	floor: number,
+	from: DisplayPoint | undefined,
+): { at: DisplayPoint; capturedAt: number; captureNtp: number; ms: number } | undefined {
+	return placeMove(move, size, floor, from)
 }

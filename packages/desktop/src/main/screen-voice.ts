@@ -27,9 +27,14 @@ import {
 	monotonicSeconds,
 } from './live-screen-session.js'
 import {
+	MAX_DRAG_LEG_MS,
+	MAX_DRAG_MS,
+	MAX_DRAG_POINTS,
 	MAX_NATIVE_WAIT_MS,
+	type NativeButton,
 	type NativeCommand,
 	NativeKeyboard,
+	type NativeModifier,
 	parseNativeCommand,
 } from './screen-native-commands.js'
 import { screenReply } from './screen-replies.js'
@@ -52,7 +57,57 @@ const MAX_HELD_SKIPS = 8
 const MAX_SKIP_WAITS = 4
 const MAX_OPENED_COMMANDS = 256
 const MAX_ACTIONS_PER_UTTERANCE = 16
+/** How long a drag waits for its release before it is dropped, unsent. */
+const DRAG_RECORD_MS = 15_000
 const repeatWhenIdle = 'Please repeat that request when the current task is done.'
+
+/** The native commands of one packet, as the session sent them together. Once one of them does not
+ * succeed, the rest do not run. */
+interface NativePacket {
+	broken: boolean
+}
+
+/** A drag from its computer.drag to its release. Nothing of it is sent before the release, which
+ * sends all of it at once, so no button is ever left down between commands. */
+interface DragRecording {
+	/** The events layer's number for it. */
+	readonly drag: number
+	readonly button: NativeButton
+	readonly start: DisplayPoint
+	/** Each point after the start, and how long the leg to it takes; 0 leaves the pace to the helper.
+	 * A wait's leg holds still until its time, `until` in monotonic seconds, with `ms` the most that
+	 * can be, as it was when the wait came. */
+	readonly legs: { readonly point: DisplayPoint; readonly ms: number; readonly until?: number }[]
+	readonly modifiers: readonly NativeModifier[]
+	/** The drag, then each move, sleep or wait of it, answered in this order once it is settled. */
+	readonly ids: string[]
+	/** Every packet a command of it came in. A drag that is not sent stops the rest of each. */
+	readonly packets: Set<NativePacket>
+	ms: number
+	readonly timer: ReturnType<typeof setTimeout>
+}
+
+/** What came of a drag that was sent, or might have been. `unknown` may have gone out, so neither the
+ * drag nor its moves are answered. */
+type DragOutcome =
+	| { readonly status: 'succeeded' }
+	| {
+			readonly status: Exclude<ScreenClickResult['status'], 'succeeded'>
+			readonly code: NonNullable<ScreenClickResult['code']>
+			readonly output: string
+	  }
+	| { readonly status: 'unknown' }
+
+/** Why a drag was dropped before anything of it was sent. */
+const dragDropped = {
+	other:
+		'The drag was not sent: a drag takes only moves and pauses, then release. Start it again from the current picture.',
+	timeout:
+		'The drag was not sent: no release came in time. Send the drag, its moves and the release together.',
+	place:
+		'The drag was not sent: a move of it was not inside the current picture. Start it again from the current picture.',
+	long: `The drag was not sent: it has at most ${MAX_DRAG_POINTS - 1} moves, each leg at most ${MAX_DRAG_LEG_MS} ms and ${MAX_DRAG_MS} ms in all. Send the request as a task.`,
+} as const
 
 // A late "do not send" clause can arrive as a correction before any job
 // exists. Match only a restated insertion with the same two literals,
@@ -107,7 +162,7 @@ export type VoiceTurnIssue =
 /** What became of a native key, scroll or click: refused here before input (unsent), refused by the
  * helper before input (refused), sent, or possibly sent. A command that could not be read is invalid. */
 type NativeIssue =
-	| `voiceNative${'Key' | 'Scroll' | 'Click'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
+	| `voiceNative${'Key' | 'Scroll' | 'Click' | 'Drag'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
 	| 'voiceNativeInvalid'
 	| 'voiceNativePermission'
 	| 'voiceHangup'
@@ -356,6 +411,7 @@ export class ScreenVoice {
 	/** Aborted when the reply its native commands belong to is interrupted. */
 	private nativeEpochStop = new AbortController()
 	private readonly nativeStop = new AbortController()
+	private drag?: DragRecording
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
 	constructor(private readonly host: Output) {}
@@ -396,6 +452,14 @@ export class ScreenVoice {
 				? {
 						...(this.host.direct && this.host.liveInput ? { clicks: true } : {}),
 						native: (commands) => this.runNative(commands),
+						// After the native commands before it, as the session sent them.
+						dragEnded: (drag) => {
+							this.nativeChain = this.nativeChain
+								.then(() => {
+									if (this.drag?.drag === drag) this.dropDrag(dragDropped.other)
+								})
+								.catch(() => {})
+						},
 						publishing: (id) => {
 							this.publishing = id
 						},
@@ -1880,10 +1944,59 @@ export class ScreenVoice {
 	/** Nothing queued from before runs. After a picture gap that is stale_context answers
 	 * the commands it drops while it waits for a new frame; otherwise the person interrupted. */
 	private endNativeEpoch(why: 'interrupted' | 'stale' = 'interrupted') {
+		// A recording drag is dropped unsent, answered like the commands this kept from running.
+		if (why === 'stale')
+			this.dropDrag(
+				'The shared picture stopped before the drag was released. Nothing was sent.',
+				'skipped',
+				'stale_context',
+			)
+		else this.dropDrag('The person interrupted. Nothing was sent.', 'interrupted', 'user_input')
+		this.events?.endDrag()
 		this.nativeEpoch++
 		this.nativeEpochStop.abort(why)
 		this.nativeEpochStop = new AbortController()
 		this.keyboard.release()
+	}
+
+	/** Ends the recording drag, if any, without sending anything of it, and answers what it recorded. */
+	private dropDrag(
+		output: string,
+		status: 'failed' | 'interrupted' | 'skipped' = 'failed',
+		code: NonNullable<ScreenClickResult['code']> = 'execution_failed',
+	) {
+		const drag = this.drag
+		if (!drag) return
+		this.drag = undefined
+		clearTimeout(drag.timer)
+		this.noteNative('drag', 'Unsent')
+		// What came after it in the same packets acted on a drag that did not happen: it does not run.
+		for (const packet of drag.packets) packet.broken = true
+		for (const id of drag.ids) this.answerNative(id, status, code, output)
+	}
+
+	/** Answers one native command in the live service's shape. True when it succeeded. */
+	private answerNative(
+		id: string,
+		status: ScreenClickResult['status'],
+		code?: ScreenClickResult['code'],
+		output?: string,
+	): boolean {
+		// Whatever does not succeed lets go of the held keys, so that no later input carries them by
+		// surprise. The result says so, as it lists what is still held.
+		if (status !== 'succeeded') this.keyboard.release()
+		const sessionId = this.sessionId
+		if (!sessionId || this.closed) return status === 'succeeded'
+		this.host.clickResult?.({
+			sessionId,
+			commandId: id,
+			status,
+			...(code ? { code } : {}),
+			...(output ? { output } : {}),
+			held: this.keyboard.names(),
+			timestamp: monotonicSeconds(),
+		})
+		return status === 'succeeded'
 	}
 
 	/** Native commands run one after another, after any click or task they follow. Once one of a packet
@@ -1907,11 +2020,11 @@ export class ScreenVoice {
 		}
 		const epoch = this.nativeEpoch
 		const stop = this.nativeEpochStop.signal
-		const packet = { broken: false }
+		const packet: NativePacket = { broken: false }
 		for (const command of commands)
 			this.nativeChain = this.nativeChain
 				.then(async () => {
-					if (!(await this.executeNative(command, epoch, stop, packet.broken))) packet.broken = true
+					if (!(await this.executeNative(command, epoch, stop, packet))) packet.broken = true
 				})
 				.catch(() => {
 					packet.broken = true
@@ -1921,35 +2034,57 @@ export class ScreenVoice {
 
 	/** True when the command succeeded. */
 	private async executeNative(
-		{ id, command, pointer }: NativeReady,
+		{ id, command, pointer, drag: during }: NativeReady,
 		epoch: number,
 		stop: AbortSignal,
-		broken: boolean,
+		packet: NativePacket,
 	): Promise<boolean> {
-		const sessionId = this.sessionId
 		const signal = this.nativeStop.signal
 		const answer = (
 			status: ScreenClickResult['status'],
 			code?: ScreenClickResult['code'],
 			output?: string,
-		) => {
-			// Whatever does not succeed lets go of the held keys, so that no later input carries them by
-			// surprise. The result says so, as it lists what is still held.
-			if (status !== 'succeeded') this.keyboard.release()
-			if (!sessionId || this.closed) return status === 'succeeded'
-			this.host.clickResult?.({
-				sessionId,
-				commandId: id,
-				status,
-				...(code ? { code } : {}),
-				...(output ? { output } : {}),
-				held: this.keyboard.names(),
-				timestamp: monotonicSeconds(),
-			})
-			return status === 'succeeded'
-		}
+		) => this.answerNative(id, status, code, output)
 		const parsed = parseNativeCommand(command)
 		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
+		const unsent = (...result: Parameters<typeof answer>) => {
+			if (
+				parsed &&
+				!('invalid' in parsed) &&
+				(parsed.type === 'press' ||
+					parsed.type === 'scroll' ||
+					parsed.type === 'click' ||
+					parsed.type === 'drag')
+			)
+				this.noteNative(parsed.type, 'Unsent')
+			return answer(...result)
+		}
+		// A drag the events layer saw end before this command, with no release, is dropped unsent. If it
+		// had a command in this packet, this one and the rest of the packet do not run.
+		if (this.drag && during !== this.drag.drag) this.dropDrag(dragDropped.other)
+		const broken = packet.broken
+		const recording = this.drag
+		if (recording) {
+			const step = parsed && !('invalid' in parsed) && !broken ? parsed : undefined
+			if (step?.type === 'release') return this.releaseDrag(recording, id, epoch, stop, signal)
+			if (step?.type === 'move' || step?.type === 'sleep' || step?.type === 'wait') {
+				const refused = this.recordDrag(recording, id, step, pointer)
+				if (!refused) {
+					recording.packets.add(packet)
+					return true
+				}
+				this.dropDrag(refused)
+				return answer('failed', 'execution_failed', refused)
+			}
+			// Anything else while the button would be held does not run, and the drag is not sent.
+			this.dropDrag(dragDropped.other)
+			if (step)
+				return unsent(
+					'failed',
+					'execution_failed',
+					'This did not run while a drag was recording, and the drag was not sent. Start it again from the current picture.',
+				)
+		}
 		if (!parsed) return answer('failed', 'invalid_command', 'Invalid the live session command.')
 		if ('invalid' in parsed) return answer('failed', 'invalid_command', parsed.invalid)
 		// Letting go sends nothing, so it always succeeds, even after an interruption or with nothing held.
@@ -1963,11 +2098,6 @@ export class ScreenVoice {
 			return answer(status, code, output)
 		}
 		if (interrupted() || signal.aborted) return stopped()
-		const unsent = (...result: Parameters<typeof answer>) => {
-			if (parsed.type === 'press' || parsed.type === 'scroll' || parsed.type === 'click')
-				this.noteNative(parsed.type, 'Unsent')
-			return answer(...result)
-		}
 		if (broken)
 			return unsent(
 				'failed',
@@ -2052,6 +2182,36 @@ export class ScreenVoice {
 						'Move the pointer to an absolute position on the picture before clicking.',
 					)
 				break
+			case 'drag': {
+				if (!pointer)
+					return unsent(
+						'failed',
+						'execution_failed',
+						'Move the pointer to an absolute position on the picture before a drag.',
+					)
+				if (!this.host.liveInput || !this.host.direct)
+					return unsent(
+						'failed',
+						'execution_failed',
+						'Drags need Full access for the shared screen. Nothing was sent.',
+					)
+				// Nothing is pressed yet. The moves after it are its path; release sends it whole.
+				const drag: DragRecording = {
+					drag: during ?? 0,
+					button: parsed.button,
+					start: pointer,
+					legs: [],
+					modifiers: this.keyboard.modifiers(),
+					ids: [id],
+					packets: new Set([packet]),
+					ms: 0,
+					timer: setTimeout(() => {
+						if (this.drag === drag) this.dropDrag(dragDropped.timeout)
+					}, DRAG_RECORD_MS),
+				}
+				this.drag = drag
+				return true
+			}
 		}
 		const reply = await this.sendNative(parsed, pointer, epoch, stop, signal)
 		if (!reply) {
@@ -2064,11 +2224,203 @@ export class ScreenVoice {
 	}
 
 	private noteNative(
-		type: 'press' | 'scroll' | 'click',
+		type: 'press' | 'scroll' | 'click' | 'drag',
 		outcome: 'Unsent' | 'Refused' | 'Sent' | 'Uncertain',
 	) {
-		const kind = type === 'press' ? 'Key' : type === 'scroll' ? 'Scroll' : 'Click'
+		const kind =
+			type === 'press' ? 'Key' : type === 'scroll' ? 'Scroll' : type === 'click' ? 'Click' : 'Drag'
 		this.host.turnIssue?.(`voiceNative${kind}${outcome}`)
+	}
+
+	/** Adds a move, sleep or wait to the recording drag. Its answer waits for the release. Says why
+	 * not when it cannot be part of the drag. */
+	private recordDrag(
+		drag: DragRecording,
+		id: string,
+		step: Extract<NativeCommand, { type: 'move' | 'sleep' | 'wait' }>,
+		pointer: DisplayPoint | undefined,
+	): string | undefined {
+		const point = step.type === 'move' ? pointer : (drag.legs.at(-1)?.point ?? drag.start)
+		if (!point) return dragDropped.place
+		// A pause keeps the button down where it is, as in the live session: a leg that stays still. A wait holds
+		// until its time, which the release works out from the legs before it; until then it counts for
+		// as long as it could take.
+		const ms =
+			step.type === 'move'
+				? (step.ms ?? 0)
+				: step.type === 'sleep'
+					? Math.ceil(step.ms)
+					: Math.max(0, Math.ceil((step.timestamp - monotonicSeconds()) * 1000))
+		const leg = step.type === 'move' || ms > 0
+		if (
+			ms > MAX_DRAG_LEG_MS ||
+			drag.ms + ms > MAX_DRAG_MS ||
+			(leg && drag.legs.length + 2 > MAX_DRAG_POINTS)
+		)
+			return dragDropped.long
+		if (leg)
+			drag.legs.push({ point, ms, ...(step.type === 'wait' ? { until: step.timestamp } : {}) })
+		drag.ms += ms
+		drag.ids.push(id)
+	}
+
+	/** Sends the recorded drag as one input, then lets go of the held keys, as release always does.
+	 * The drag and each command of it are answered first, in the order they came; one that may have
+	 * gone out is not answered, as an uncertain click is not. The release itself always succeeds: the
+	 * helper lifted the button before it answered, and the keys are let go here. True only when the
+	 * drag succeeded too, so that nothing after it in the packet acts on a drag that did not happen. */
+	private async releaseDrag(
+		drag: DragRecording,
+		id: string,
+		epoch: number,
+		stop: AbortSignal,
+		signal: AbortSignal,
+	): Promise<boolean> {
+		this.drag = undefined
+		clearTimeout(drag.timer)
+		const outcome = await this.sendDrag(drag, epoch, stop, signal)
+		// The session ended: nothing is answered.
+		if (!outcome) {
+			this.keyboard.release()
+			return false
+		}
+		if (outcome.status === 'succeeded')
+			for (const recorded of drag.ids) this.answerNative(recorded, 'succeeded')
+		else if (outcome.status !== 'unknown')
+			for (const recorded of drag.ids)
+				this.answerNative(recorded, outcome.status, outcome.code, outcome.output)
+		this.keyboard.release()
+		const released = this.answerNative(id, 'succeeded')
+		return outcome.status === 'succeeded' && released
+	}
+
+	/** Undefined when nothing can be said because the session ended. */
+	private async sendDrag(
+		drag: DragRecording,
+		epoch: number,
+		stop: AbortSignal,
+		signal: AbortSignal,
+	): Promise<DragOutcome | undefined> {
+		const unavailable = {
+			status: 'failed',
+			code: 'execution_failed',
+			output: 'Drags need Full access for the shared screen. Nothing was sent.',
+		} as const
+		const input = this.host.liveInput
+		if (!input || !this.host.direct) {
+			this.noteNative('drag', 'Unsent')
+			return unavailable
+		}
+		// As for a click: a task or click from before it goes first.
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		if (this.host.working?.()) await Promise.race([this.host.idle?.(), pause(3000, signal)])
+		if (this.closed || signal.aborted) return
+		if (epoch !== this.nativeEpoch || stop.aborted || this.host.working?.())
+			this.noteNative('drag', 'Unsent')
+		if (epoch !== this.nativeEpoch || stop.aborted) {
+			const [status, code, output] = nativeStopped(stop)
+			return { status, code, output }
+		}
+		if (this.host.working?.())
+			return { status: 'failed', code: 'execution_failed', output: 'A task is using the computer.' }
+		const expiresAt = Date.now() + 4000
+		const path: { x: number; y: number }[] = []
+		for (const point of [drag.start, ...drag.legs.map((leg) => leg.point)]) {
+			const placed = this.host.locate?.(point, expiresAt)
+			if (!placed || !placed.current()) {
+				this.noteNative('drag', 'Unsent')
+				return {
+					status: 'skipped',
+					code: 'stale_context',
+					output: 'A point of the drag is no longer on the shared screen. Nothing was sent.',
+				}
+			}
+			path.push({ x: placed.x, y: placed.y })
+		}
+		// With no move the button goes down and comes up where it is.
+		const [start] = path
+		if (start && path.length === 1) path.push({ ...start })
+		// A wait holds the button until its time: what is left of it once the legs
+		// before it are done. The legs at the helper's own pace take a moment more, which is not counted.
+		const now = monotonicSeconds()
+		let before = 0
+		const durations = drag.legs.map(({ ms, until }) => {
+			const leg =
+				until === undefined
+					? ms
+					: Math.min(ms, Math.max(0, Math.ceil((until - now) * 1000) - before))
+			before += leg
+			return leg
+		})
+		const request: LiveInputRequest = {
+			kind: 'drag',
+			path,
+			durations: durations.length ? durations : [0],
+			...(drag.button === 'left' ? {} : { button: drag.button }),
+			modifiers: drag.modifiers,
+			expiresAt,
+		}
+		let reply: LiveInputReply
+		try {
+			// An interruption or a picture gap stops the drag where it is stops a command
+			// under way; so does the session ending.
+			reply = await input(request, AbortSignal.any([signal, stop]))
+		} catch {
+			// The engine answers with an error only before anything is sent.
+			if (this.closed) return
+			this.noteNative('drag', 'Unsent')
+			return unavailable
+		}
+		if (this.closed) return
+		this.noteNative(
+			'drag',
+			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
+		)
+		// A drag that went out, or may have, makes every older picture and point stale, as a click does.
+		if (reply.status !== 'refused') this.effectObserved()
+		// It ran to its end before any stop reached it.
+		if (reply.status === 'sent') return { status: 'succeeded' }
+		if (reply.status === 'uncertain') {
+			// The person's own pointer, keys or Escape stopped it under way, and the helper let the button go.
+			if (reply.cause === 'drag_input')
+				return {
+					status: 'interrupted',
+					code: 'user_input',
+					output: "The person's own input stopped the drag under way. Its button was let go.",
+				}
+			// The session stopped it under way: the reply was interrupted, or the shared picture stopped.
+			if (stop.aborted || reply.cause === 'drag_stopped')
+				return stop.reason === 'stale'
+					? {
+							status: 'skipped',
+							code: 'stale_context',
+							output:
+								'The shared picture stopped while the drag ran. It was stopped where it was and its button let go.',
+						}
+					: {
+							status: 'interrupted',
+							code: 'user_input',
+							output: 'The person interrupted the drag under way. Its button was let go.',
+						}
+			// Otherwise it may have gone out: nothing is answered, so nothing invites a repeat.
+			return { status: 'unknown' }
+		}
+		// Stopped before anything was sent.
+		if (stop.aborted) {
+			const [status, code, output] = nativeStopped(stop)
+			return { status, code, output }
+		}
+		if (reply.cause === 'accessibility_denied') this.host.turnIssue?.('voiceNativePermission')
+		if (reply.cause === 'visual_secure') this.host.turnIssue?.('voiceNativeSecureInput')
+		// A drag carries no name, so the click's advice to name the control would turn it into a click.
+		if (reply.cause === 'visual_label')
+			return {
+				status: 'failed',
+				code: 'execution_failed',
+				output:
+					"A live drag cannot start on a control of a dialog, a sheet or a window's own buttons. Nothing was sent. Send the request as a task.",
+			}
+		return nativeRefusal(reply.cause)
 	}
 
 	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
@@ -2176,6 +2528,9 @@ export class ScreenVoice {
 	close() {
 		this.dropHeldSkips()
 		this.nativeStop.abort()
+		// Nothing of a recording drag was sent, and nothing is answered once the session ends.
+		clearTimeout(this.drag?.timer)
+		this.drag = undefined
 		this.keyboard.release()
 		this.pendingEdit = undefined
 		this.closed = true
@@ -2227,6 +2582,15 @@ function nativeRefusal(cause: string): {
 			status: 'skipped',
 			code: 'stale_context',
 			output: 'The command expired. Nothing was sent.',
+		}
+	if (cause === 'drag')
+		return { status: 'failed', code: 'execution_failed', output: dragDropped.long }
+	if (cause === 'path' || cause === 'visual_path')
+		return {
+			status: 'failed',
+			code: 'execution_failed',
+			output:
+				'A live drag stays over the one window it starts in, and its path leaves that window or another window covers it. Nothing was sent. Send the request as a task.',
 		}
 	if (cause === 'owner' || cause === 'visual_owner' || cause === 'visual_surface')
 		return {

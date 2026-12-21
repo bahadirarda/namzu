@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COMMAND_SETTLE_MS } from '../shared/control-bar-voice.js'
 import type { LiveScreenPoint } from './live-screen-point.js'
+import { monotonicSeconds } from './live-screen-session.js'
 import { ScreenVoice } from './screen-voice.js'
 
 const session = 'screen-session'
@@ -1154,6 +1155,581 @@ describe('ongoing live work', () => {
 			expect(retire).toHaveBeenCalledOnce()
 			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeClickUncertain')
 			voice.close()
+		})
+	})
+
+	describe('a drag, recorded and sent whole at its release', () => {
+		const picture = { width: 1600, height: 900 }
+		function dragging(reply: unknown = { status: 'sent' }) {
+			const clickResult = vi.fn()
+			const liveInput = vi.fn(async (_request: unknown, _signal?: AbortSignal) => reply)
+			const f = harness(true, { clickResult, liveInput })
+			const retire = vi.spyOn(f.voice, 'effectObserved')
+			let seq = 0
+			const capture = Date.now() + 2_208_988_800_000 - 10
+			const send = (...updates: object[]) =>
+				f.voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, 1, picture)
+			const moveTo = (id: string, x: object, y: object, ms?: number) => ({
+				op: 'ready',
+				command_id: id,
+				input_video_capture_ntp_ms: capture,
+				command: { type: 'computer.move', x, y, ...(ms === undefined ? {} : { ms }) },
+			})
+			const to = (id: string, x: number, y: number, ms?: number) =>
+				moveTo(id, { absolute: x }, { absolute: y }, ms)
+			const native = (id: string, command: object) => ({ op: 'ready', command_id: id, command })
+			const drag = (id = 'drag', button = 'left') => native(id, { type: 'computer.drag', button })
+			const release = (id = 'release') => native(id, { type: 'computer.release' })
+			const answers = () =>
+				clickResult.mock.calls.map(([result]) => {
+					const { timestamp, ...rest } = result
+					return rest
+				})
+			const statuses = () =>
+				answers().map(({ commandId, status, code }) => [commandId, status, ...(code ? [code] : [])])
+			return {
+				...f,
+				clickResult,
+				liveInput,
+				retire,
+				send,
+				moveTo,
+				to,
+				native,
+				drag,
+				release,
+				answers,
+				statuses,
+			}
+		}
+		const ok = (commandId: string, held: string[] = []) => ({
+			sessionId: session,
+			commandId,
+			status: 'succeeded',
+			held,
+		})
+
+		it('sends a straight drag as one input with its two points and the time of its move', async () => {
+			const { voice, host, liveInput, retire, send, to, drag, release, answers } = dragging()
+			send(to('start', 800, 450), drag(), to('end', 1200, 450, 300), release())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				{
+					kind: 'drag',
+					path: [
+						{ x: 500, y: 500 },
+						{ x: 750, y: 500 },
+					],
+					durations: [300],
+					modifiers: [],
+					expiresAt: expect.any(Number),
+				},
+				expect.any(AbortSignal),
+			)
+			// The drag and its move are answered with the release, in the order they came.
+			expect(answers()).toEqual([ok('start'), ok('drag'), ok('end'), ok('release')])
+			expect(host.locate).toHaveBeenCalledTimes(2)
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeDragSent')
+			expect(retire).toHaveBeenCalledOnce()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('records a curved drag across packets with its waypoints, held keys and button', async () => {
+			const { voice, host, liveInput, send, to, moveTo, native, drag, release, answers, statuses } =
+				dragging()
+			send(native('hold', { type: 'computer.hold', key: 'shift' }))
+			// A begun drag is a command like any other; it does not end the session.
+			send(to('start', 400, 450), {
+				op: 'begin',
+				command_id: 'drag',
+				command_type: 'computer.drag',
+			})
+			expect(host.failed).not.toHaveBeenCalled()
+			send(drag('drag', 'right'))
+			send(to('a', 800, 225))
+			send(
+				native('pause', { type: 'computer.sleep', ms: 400 }),
+				moveTo('b', { relative: 400 }, { relative: 225 }),
+			)
+			await vi.advanceTimersByTimeAsync(200)
+			// Nothing is sent, and nothing of the drag is answered, before its release.
+			expect(liveInput).not.toHaveBeenCalled()
+			expect(statuses()).toEqual([
+				['hold', 'succeeded'],
+				['start', 'succeeded'],
+			])
+			send(release())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				{
+					kind: 'drag',
+					path: [
+						{ x: 250, y: 500 },
+						{ x: 500, y: 250 },
+						{ x: 500, y: 250 },
+						{ x: 750, y: 500 },
+					],
+					durations: [0, 400, 0],
+					button: 'right',
+					modifiers: ['shift'],
+					expiresAt: expect.any(Number),
+				},
+				expect.any(AbortSignal),
+			)
+			expect(answers().slice(2)).toEqual([
+				ok('drag', ['shift']),
+				ok('a', ['shift']),
+				ok('pause', ['shift']),
+				ok('b', ['shift']),
+				// Release lets go of the held keys, as it always does.
+				ok('release'),
+			])
+			send(native('key', { type: 'computer.press', key: 'a' }))
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).toHaveBeenLastCalledWith(
+				{ kind: 'key', key: 'a', modifiers: [], expiresAt: expect.any(Number) },
+				expect.any(AbortSignal),
+			)
+			voice.close()
+		})
+
+		it.each([
+			['the reply is interrupted', 'interrupted', 'user_input'],
+			['the person presses Escape', 'interrupted', 'user_input'],
+			['the picture stops', 'skipped', 'stale_context'],
+		])(
+			'sends nothing of a drag when %s before its release, and answers what it recorded',
+			async (when, status, code) => {
+				const { voice, host, liveInput, send, to, drag, release, statuses } = dragging()
+				send(to('start', 800, 450), drag(), to('end', 1200, 450))
+				await vi.advanceTimersByTimeAsync(200)
+				if (when === 'the reply is interrupted') voice.receive({ type: 'computer.input.nack' })
+				else if (when === 'the person presses Escape') voice.escapePressed(false)
+				else voice.pictureGap(session)
+				expect(statuses()).toEqual([
+					['start', 'succeeded'],
+					['drag', status, code],
+					['end', status, code],
+				])
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeDragUnsent')
+				// The release that comes after it is a plain one.
+				send(release())
+				await vi.advanceTimersByTimeAsync(200)
+				expect(statuses().at(-1)).toEqual(['release', 'succeeded'])
+				expect(liveInput).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
+
+		it('drops a drag, unsent, at a key that comes before its release, and runs the key only after that', async () => {
+			const { voice, liveInput, send, to, native, drag, release, statuses } = dragging()
+			send(
+				to('start', 800, 450),
+				drag(),
+				to('end', 1200, 450),
+				native('key', { type: 'computer.press', key: 'a' }),
+				release(),
+			)
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).not.toHaveBeenCalled()
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'failed', 'execution_failed'],
+				['end', 'failed', 'execution_failed'],
+				['key', 'failed', 'execution_failed'],
+				['release', 'succeeded'],
+			])
+			send(native('again', { type: 'computer.press', key: 'a' }))
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).toHaveBeenCalledOnce()
+			voice.close()
+		})
+
+		it('drops a drag, unsent, when a spoken answer comes before its release', async () => {
+			const { voice, liveInput, send, to, drag, release, statuses } = dragging()
+			send(to('start', 800, 450), drag())
+			send(
+				{ op: 'begin', command_id: 'say', command_type: 'computer.text' },
+				{
+					op: 'ready',
+					command_id: 'say',
+					command: {
+						type: 'computer.text',
+						text: JSON.stringify({ kind: 'reply', text: 'Done.' }),
+					},
+				},
+			)
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'failed', 'execution_failed'],
+			])
+			send(release())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses().at(-1)).toEqual(['release', 'succeeded'])
+			expect(liveInput).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('fails a drag with no pointer, and drops one whose release never comes', async () => {
+			const { voice, host, liveInput, send, to, drag, statuses } = dragging()
+			send(drag('early'))
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([['early', 'failed', 'execution_failed']])
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeDragUnsent')
+			send(to('start', 800, 450), drag())
+			await vi.advanceTimersByTimeAsync(14_000)
+			expect(statuses()).toHaveLength(2)
+			await vi.advanceTimersByTimeAsync(1000)
+			expect(statuses().at(-1)).toEqual(['drag', 'failed', 'execution_failed'])
+			expect(liveInput).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('drops a drag whose move leaves the picture, and one with a second drag in it', async () => {
+			const { voice, liveInput, send, to, drag, release, statuses } = dragging()
+			send(to('start', 800, 450), drag(), to('out', 1600, 450), release())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'failed', 'execution_failed'],
+				['out', 'failed', 'execution_failed'],
+				['release', 'succeeded'],
+			])
+			send(to('again', 800, 450), drag('first'), drag('second'))
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses().slice(4)).toEqual([
+				['again', 'succeeded'],
+				['first', 'failed', 'execution_failed'],
+				['second', 'failed', 'execution_failed'],
+			])
+			expect(liveInput).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('says a drag leaving its window was refused, so the model sends a task, and lets go of the keys', async () => {
+			const { voice, send, to, drag, release, answers } = dragging({
+				status: 'refused',
+				cause: 'path',
+			})
+			send(to('start', 800, 450), drag(), to('end', 1200, 450), release())
+			await vi.advanceTimersByTimeAsync(200)
+			const refused = {
+				status: 'failed',
+				code: 'execution_failed',
+				output: expect.stringMatching(/Send the request as a task/u),
+			}
+			expect(answers().slice(1)).toEqual([
+				expect.objectContaining({ commandId: 'drag', ...refused }),
+				expect.objectContaining({ commandId: 'end', ...refused }),
+				ok('release'),
+			])
+			voice.close()
+		})
+
+		it.each([
+			['no cause', { status: 'uncertain' }],
+			['a window that changed under it', { status: 'uncertain', cause: 'drag_cut' }],
+			['a drag-and-drop session', { status: 'uncertain', cause: 'drag_system' }],
+		])(
+			'never answers a drag that may have gone out, with %s, but its release, and retires the old picture',
+			async (_, reply) => {
+				const { voice, host, retire, send, to, native, drag, release, statuses } = dragging(reply)
+				send(
+					to('start', 800, 450),
+					drag(),
+					to('end', 1200, 450),
+					release(),
+					native('after', { type: 'computer.press', key: 'a' }),
+				)
+				await vi.advanceTimersByTimeAsync(200)
+				// The release's own effect is known: the button came up and the keys were let go. What came
+				// after it in the packet does not run.
+				expect(statuses()).toEqual([
+					['start', 'succeeded'],
+					['release', 'succeeded'],
+					['after', 'failed', 'execution_failed'],
+				])
+				expect(retire).toHaveBeenCalledOnce()
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeDragUncertain')
+				voice.close()
+			},
+		)
+
+		/** A drag whose engine answer waits for `settle`, with the signal it was sent with. */
+		function heldDrag(f: ReturnType<typeof dragging>) {
+			let settle: (reply: unknown) => void = () => {}
+			f.liveInput.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						settle = resolve
+					}),
+			)
+			const signal = () => {
+				const sent = f.liveInput.mock.calls.at(-1)?.[1]
+				if (!sent) throw new Error('Expected a drag on its way')
+				return sent
+			}
+			return { settle: (reply: unknown) => settle(reply), signal }
+		}
+
+		it.each([
+			['the person presses Escape', 'interrupted', 'user_input'],
+			['the reply is interrupted', 'interrupted', 'user_input'],
+			['the picture stops', 'skipped', 'stale_context'],
+		])(
+			'stops a drag under way when %s, and answers it and its moves as the command under way',
+			async (when, status, code) => {
+				const f = dragging()
+				const { voice, liveInput, send, to, native, drag, release, statuses, answers } = f
+				const held = heldDrag(f)
+				send(
+					to('start', 800, 450),
+					drag(),
+					to('end', 1200, 450, 4000),
+					release(),
+					native('after', { type: 'computer.press', key: 'a' }),
+				)
+				await vi.advanceTimersByTimeAsync(200)
+				expect(liveInput).toHaveBeenCalledOnce()
+				expect(held.signal().aborted).toBe(false)
+				if (when === 'the person presses Escape') voice.escapePressed(false)
+				else if (when === 'the reply is interrupted') voice.receive({ type: 'computer.input.nack' })
+				else voice.pictureGap(session)
+				// The engine is told at once, and lifts the button where it is.
+				expect(held.signal().aborted).toBe(true)
+				held.settle({ status: 'uncertain', cause: 'drag_stopped' })
+				await vi.advanceTimersByTimeAsync(200)
+				expect(statuses().slice(0, 4)).toEqual([
+					['start', 'succeeded'],
+					['drag', status, code],
+					['end', status, code],
+					['release', 'succeeded'],
+				])
+				expect(answers()[1]?.output).toMatch(/under way|while the drag ran/u)
+				expect(statuses().at(-1)?.[0]).toBe('after')
+				expect(statuses().at(-1)?.[1]).not.toBe('succeeded')
+				expect(liveInput).toHaveBeenCalledOnce()
+				voice.close()
+			},
+		)
+
+		it("answers a drag the person's own pointer or keys stopped as interrupted, and its release", async () => {
+			const { voice, liveInput, send, to, drag, release, statuses, answers } = dragging({
+				status: 'uncertain',
+				cause: 'drag_input',
+			})
+			send(to('start', 800, 450), drag(), to('end', 1200, 450, 1500), release())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).toHaveBeenCalledOnce()
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'interrupted', 'user_input'],
+				['end', 'interrupted', 'user_input'],
+				['release', 'succeeded'],
+			])
+			expect(answers()[1]?.output).toMatch(/own input stopped the drag/u)
+			voice.close()
+		})
+
+		it('answers a drag that ran to its end before the stop reached it as succeeded', async () => {
+			const f = dragging()
+			const { voice, send, to, drag, release, statuses } = f
+			const held = heldDrag(f)
+			send(to('start', 800, 450), drag(), to('end', 1200, 450), release())
+			await vi.advanceTimersByTimeAsync(200)
+			voice.escapePressed(false)
+			expect(held.signal().aborted).toBe(true)
+			held.settle({ status: 'sent' })
+			await vi.advanceTimersByTimeAsync(0)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'succeeded'],
+				['end', 'succeeded'],
+				['release', 'succeeded'],
+			])
+			voice.close()
+		})
+
+		it('answers a drag stopped before its button went down as stopped, with nothing sent', async () => {
+			const f = dragging()
+			const { voice, send, to, drag, release, statuses, answers } = f
+			const held = heldDrag(f)
+			send(to('start', 800, 450), drag(), to('end', 1200, 450), release())
+			await vi.advanceTimersByTimeAsync(200)
+			voice.pictureGap(session)
+			held.settle({ status: 'refused', cause: 'aborted' })
+			await vi.advanceTimersByTimeAsync(0)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'skipped', 'stale_context'],
+				['end', 'skipped', 'stale_context'],
+				['release', 'succeeded'],
+			])
+			expect(answers()[1]?.output).toMatch(/Nothing was sent/u)
+			voice.close()
+		})
+
+		it('never tells a drag refused on a control of a dialog to send a select, which would click', async () => {
+			const { voice, send, to, drag, release, answers } = dragging({
+				status: 'refused',
+				cause: 'visual_label',
+			})
+			send(to('start', 800, 450), drag(), to('end', 1200, 450), release())
+			await vi.advanceTimersByTimeAsync(200)
+			const refused = answers().slice(1, 3)
+			expect(refused).toEqual([
+				expect.objectContaining({ commandId: 'drag', status: 'failed', code: 'execution_failed' }),
+				expect.objectContaining({ commandId: 'end', status: 'failed', code: 'execution_failed' }),
+			])
+			for (const { output } of refused) {
+				expect(output).toMatch(/Send the request as a task/u)
+				expect(output).not.toMatch(/select/u)
+			}
+			voice.close()
+		})
+
+		it.each([
+			['refused', { status: 'refused', cause: 'path' }, 'failed', 'execution_failed'],
+			[
+				'refused before its press',
+				{ status: 'refused', cause: 'visual_input' },
+				'interrupted',
+				'user_input',
+			],
+		])(
+			'runs nothing after a drag that was %s, though its release succeeds',
+			async (_, reply, status, code) => {
+				const { voice, liveInput, send, to, native, drag, release, statuses } = dragging(reply)
+				send(
+					to('start', 800, 450),
+					drag(),
+					to('end', 1200, 450),
+					release(),
+					native('delete', { type: 'computer.press', key: 'delete' }),
+				)
+				await vi.advanceTimersByTimeAsync(200)
+				expect(statuses()).toEqual([
+					['start', 'succeeded'],
+					['drag', status, code],
+					['end', status, code],
+					['release', 'succeeded'],
+					['delete', 'failed', 'execution_failed'],
+				])
+				// The key never went out.
+				expect(liveInput).toHaveBeenCalledOnce()
+				voice.close()
+			},
+		)
+
+		it('runs nothing after a drag the picture no longer shows', async () => {
+			const { voice, host, liveInput, send, to, native, drag, release, statuses } = dragging()
+			host.locate.mockReturnValueOnce({
+				x: 0,
+				y: 0,
+				expiresAt: 0,
+				screenId: session,
+				current: () => false,
+			})
+			send(
+				to('start', 800, 450),
+				drag(),
+				to('end', 1200, 450),
+				release(),
+				native('delete', { type: 'computer.press', key: 'delete' }),
+			)
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'skipped', 'stale_context'],
+				['end', 'skipped', 'stale_context'],
+				['release', 'succeeded'],
+				['delete', 'failed', 'execution_failed'],
+			])
+			expect(liveInput).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('runs nothing of a packet whose drag a spoken answer ended before its release', async () => {
+			const { voice, liveInput, send, to, native, drag, statuses } = dragging()
+			send(
+				to('start', 800, 450),
+				drag(),
+				to('end', 1200, 450),
+				{ op: 'begin', command_id: 'say', command_type: 'computer.text' },
+				{
+					op: 'ready',
+					command_id: 'say',
+					command: {
+						type: 'computer.text',
+						text: JSON.stringify({ kind: 'reply', text: 'Done.' }),
+					},
+				},
+				native('delete', { type: 'computer.press', key: 'delete' }),
+			)
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'failed', 'execution_failed'],
+				['end', 'failed', 'execution_failed'],
+				['delete', 'failed', 'execution_failed'],
+			])
+			expect(liveInput).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('holds the button through a wait until its time, counting the legs before it', async () => {
+			const { voice, liveInput, send, to, native, drag, release, statuses } = dragging()
+			// The wait's time is a little past a second from now, so that its milliseconds round alike.
+			const until = monotonicSeconds() + 1.0005
+			send(
+				to('start', 800, 450),
+				drag(),
+				to('a', 1000, 450, 300),
+				native('hold', { type: 'computer.wait', timestamp: until }),
+				to('b', 1200, 450),
+				release(),
+			)
+			await vi.advanceTimersByTimeAsync(200)
+			// the live session holds still from the end of the 300 ms leg until the wait's time.
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ kind: 'drag', durations: [300, 701, 0] }),
+				expect.any(AbortSignal),
+			)
+			expect(statuses().map(([id]) => id)).toEqual(['start', 'drag', 'a', 'hold', 'b', 'release'])
+			voice.close()
+		})
+
+		it('lets go of the held keys at a release with no drag, as before', async () => {
+			const { voice, liveInput, send, native, statuses } = dragging()
+			send(
+				native('hold', { type: 'computer.hold', key: 'cmd' }),
+				native('release', { type: 'computer.release' }),
+			)
+			send(native('key', { type: 'computer.press', key: 't' }))
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([
+				['hold', 'succeeded'],
+				['release', 'succeeded'],
+				['key', 'succeeded'],
+			])
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				{ kind: 'key', key: 't', modifiers: [], expiresAt: expect.any(Number) },
+				expect.any(AbortSignal),
+			)
+			voice.close()
+		})
+
+		it('answers nothing of a drag the session closed on', async () => {
+			const { voice, liveInput, send, to, drag, statuses } = dragging()
+			send(to('start', 800, 450), drag(), to('end', 1200, 450))
+			await vi.advanceTimersByTimeAsync(200)
+			voice.close()
+			await vi.advanceTimersByTimeAsync(20_000)
+			expect(statuses()).toEqual([['start', 'succeeded']])
+			expect(liveInput).not.toHaveBeenCalled()
 		})
 	})
 

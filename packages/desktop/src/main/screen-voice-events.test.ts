@@ -1856,7 +1856,7 @@ describe('recovering an interrupted live command', () => {
 		['screenMissingBegin', batch(1, ready(text, 'id', 'computer.unsafe type'))],
 		['screenMissingBegin', batch(1, ready(text, 'id', 'other'))],
 		// A native command's begin is accepted for its framing; an unknown one still closes.
-		['screenCommandType', batch(1, begin('drag', 'computer.drag'))],
+		['screenCommandType', batch(1, begin('draw', 'computer.draw'))],
 		['screenCommandId', batch(1, begin(), scroll)],
 		['screenEnvelope', batch(1, { ...scroll, append: 'private' })],
 		['screenEnvelope', batch(1, { ...scroll, input_video_capture_ntp_ms: 'private' })],
@@ -2176,6 +2176,180 @@ describe('native keyboard, wheel and timing commands', () => {
 		)
 		expect(native).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
+	})
+})
+
+describe('a drag, recorded until its release', () => {
+	const picture = { turn: 1, size: { width: 800, height: 600 } }
+	const capturedAt = 1_900_000_000_000
+	const stamp = capturedAt + 2_208_988_800_000
+	const moveTo = (id: string, x: object, y: object, ms?: number) => ({
+		op: 'ready',
+		command_id: id,
+		input_video_capture_ntp_ms: stamp,
+		command: { type: 'computer.move', x, y, ...(ms === undefined ? {} : { ms }) },
+	})
+	const to = (id: string, x: number, y: number, ms?: number) =>
+		moveTo(id, { absolute: x }, { absolute: y }, ms)
+	const nativeReady = (id: string, command: object) => ({ op: 'ready', command_id: id, command })
+	const drag = (id = 'drag') => nativeReady(id, { type: 'computer.drag', button: 'left' })
+	const release = (id = 'release') => nativeReady(id, { type: 'computer.release' })
+	const point = (x: number, y: number) => ({
+		x: Math.round((x * 1000) / 800),
+		y: Math.round((y * 1000) / 600),
+		pixel: { x, y, width: 800, height: 600 },
+	})
+	beforeEach(() => {
+		vi.useFakeTimers()
+		vi.setSystemTime(capturedAt + 100)
+	})
+	afterEach(() => vi.useRealTimers())
+
+	function dragging(clicks = true) {
+		const native = vi.fn()
+		const dragEnded = vi.fn()
+		const result = vi.fn()
+		const failed = vi.fn()
+		const issue = vi.fn()
+		const unrecognized = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result,
+			failed,
+			issue,
+			unrecognized,
+			native,
+			dragEnded,
+			interrupted: vi.fn(),
+			...(clicks ? { clicks } : {}),
+		})
+		events.receive(created)
+		const ids = () =>
+			native.mock.calls.map(([commands]) =>
+				commands.map(({ id, drag }: { id: string; drag?: number }) =>
+					drag ? `${id}@${drag}` : id,
+				),
+			)
+		return { events, native, dragEnded, result, failed, issue, unrecognized, ids }
+	}
+
+	it('hands over a straight drag as the move, the drag, its timed move and the release', () => {
+		const { events, native, failed, unrecognized } = dragging()
+		events.receive(
+			batch(1, to('start', 400, 300), drag(), to('end', 600, 450, 250), release()),
+			picture,
+		)
+		expect(native).toHaveBeenCalledExactlyOnceWith([
+			{ id: 'start', command: expect.any(Object), pointer: point(400, 300) },
+			{
+				id: 'drag',
+				command: { type: 'computer.drag', button: 'left' },
+				pointer: point(400, 300),
+				drag: 1,
+			},
+			{
+				id: 'end',
+				command: expect.objectContaining({ ms: 250 }),
+				pointer: point(600, 450),
+				drag: 1,
+			},
+			{ id: 'release', command: { type: 'computer.release' }, pointer: point(600, 450), drag: 1 },
+		])
+		expect(unrecognized).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		expect(events.idle).toBe(true)
+	})
+
+	it('takes every move as a point of the path across packets, first in a packet or not, and offsets from the last one', () => {
+		const { events, native, ids, failed, unrecognized } = dragging()
+		events.receive(batch(1, to('start', 100, 100), drag()), picture)
+		events.receive(batch(2, to('a', 200, 150)), picture)
+		events.receive(
+			batch(3, nativeReady('pause', { type: 'computer.sleep', ms: 200 }), to('b', 300, 100)),
+			picture,
+		)
+		events.receive(batch(4, moveTo('c', { relative: -50 }, { relative: 20 }), release()), picture)
+		expect(ids()).toEqual([['start', 'drag@1'], ['a@1'], ['pause@1', 'b@1'], ['c@1', 'release@1']])
+		expect(native.mock.calls[3][0][0].pointer).toEqual(point(250, 120))
+		// Nothing waits for a click or a name, so no hover timer runs and nothing is a notice.
+		vi.advanceTimersByTime(20_000)
+		expect(native).toHaveBeenCalledTimes(4)
+		expect(unrecognized).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		// After the release a move is an aim again, answered on its own.
+		events.receive(batch(5, to('after', 10, 10)), picture)
+		vi.advanceTimersByTime(150)
+		expect(ids().at(-1)).toEqual(['after'])
+	})
+
+	it('accepts a begun drag and a begun move of it, without ending the session', () => {
+		const { events, ids, failed, issue } = dragging(false)
+		events.receive(batch(1, to('start', 400, 300)), picture)
+		events.receive(batch(2, begin('drag', 'computer.drag'), drag()), picture)
+		events.receive(batch(3, begin('end', 'computer.move')), picture)
+		events.receive(batch(4, to('end', 500, 300), release()), picture)
+		expect(failed).not.toHaveBeenCalled()
+		expect(issue).not.toHaveBeenCalled()
+		expect(ids()).toEqual([['drag@1'], ['end@1', 'release@1']])
+	})
+
+	it('leaves a move it cannot place without a point, for the host to drop the drag', () => {
+		const { events, native } = dragging()
+		events.receive(batch(1, to('start', 400, 300), drag()), picture)
+		events.receive(batch(2, to('out', 900, 300)), picture)
+		events.receive(batch(3, moveTo('then', { relative: 1 }, { relative: 1 })), picture)
+		expect(native.mock.calls.slice(1).map(([[command]]) => command)).toEqual([
+			{ id: 'out', command: expect.any(Object), drag: 1 },
+			{ id: 'then', command: expect.any(Object), drag: 1 },
+		])
+	})
+
+	it('ends the drag at a text command, after the native commands before it, and aims the next move', () => {
+		const { events, native, dragEnded, ids, result } = dragging()
+		events.receive(batch(1, to('start', 400, 300), drag(), begin('t'), ready(text, 't')), picture)
+		expect(ids()).toEqual([['start', 'drag@1']])
+		expect(dragEnded).toHaveBeenCalledExactlyOnceWith(1)
+		expect(dragEnded.mock.invocationCallOrder[0]).toBeGreaterThan(
+			native.mock.invocationCallOrder[0],
+		)
+		expect(result).toHaveBeenCalledOnce()
+		// The release that follows is a plain one, and the next drag has its own number.
+		events.receive(batch(2, release('r2')), picture)
+		events.receive(
+			batch(3, to('m', 100, 100), drag('d2'), to('n', 200, 100), release('r3')),
+			picture,
+		)
+		expect(ids().slice(1)).toEqual([['r2'], ['m', 'd2@2', 'n@2', 'r3@2']])
+	})
+
+	it('marks a key that comes while a drag records, and records nothing after it', () => {
+		const { events, ids, dragEnded } = dragging()
+		events.receive(
+			batch(
+				1,
+				to('start', 400, 300),
+				drag(),
+				nativeReady('key', { type: 'computer.press', key: 'a' }),
+			),
+			picture,
+		)
+		events.receive(batch(2, to('m', 100, 100)), picture)
+		vi.advanceTimersByTime(150)
+		expect(ids()).toEqual([['start', 'drag@1', 'key@1'], ['m']])
+		expect(dragEnded).not.toHaveBeenCalled()
+	})
+
+	it('records nothing more once the host dropped the drag, or a safety check started', () => {
+		const dropped = dragging()
+		dropped.events.receive(batch(1, to('start', 400, 300), drag()), picture)
+		dropped.events.endDrag()
+		dropped.events.receive(batch(2, to('m', 100, 100)), picture)
+		vi.advanceTimersByTime(150)
+		expect(dropped.ids()).toEqual([['start', 'drag@1'], ['m']])
+		const reviewed = dragging()
+		reviewed.events.receive(batch(1, to('start', 400, 300), drag()), picture)
+		reviewed.events.receive({ type: 'computer.safety.started' })
+		expect(reviewed.dragEnded).toHaveBeenCalledExactlyOnceWith(1)
 	})
 })
 
