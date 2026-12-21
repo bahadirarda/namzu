@@ -1442,7 +1442,10 @@ export function createDesktopHostExtensions(
 									throw new Error('Invalid screen question.')
 								return (await computerScreenVoice(id, params.sdp, params.question)) ?? {}
 							}
-							return (await computerScreenVoice(id, params.sdp)) ?? {}
+							return (
+								(await computerScreenVoice(id, params.sdp, undefined, publishedSessionCwd(id))) ??
+								{}
+							)
 						}),
 				}
 			: {}),

@@ -1798,3 +1798,90 @@ it('sends no live input in a session opened without Full access', async () => {
 		await close()
 	}
 })
+
+it('opens the conversation as the live screen session starts, so its first command does not wait for that', async () => {
+	liveKeys.mockClear()
+	const sessionId = generateSessionId()
+	let open!: () => void
+	const opened = new Promise<void>((resolve) => {
+		open = resolve
+	})
+	let began!: () => void
+	const beginning = new Promise<void>((resolve) => {
+		began = resolve
+	})
+	const createSession = vi.fn(async () => {
+		began()
+		await opened
+		return {
+			hasProvider: true,
+			errorHint: null,
+			mcpFailed: [],
+			send: async function* () {
+				yield { kind: 'done', stopReason: 'end_turn' }
+			},
+			close: async () => {},
+			presenter: {
+				presentCall: () => ({ kind: 'generic', label: 'Fixture' }),
+				presentResult: () => ({ kind: 'generic', label: 'Fixture' }),
+			},
+			jobs: () => [],
+			liveInput: liveKeys,
+		}
+	})
+	const runtime = createCliAcpRuntime(
+		{
+			config: { computerUse: { enabled: true } },
+			formatter: { name: 'text', print() {}, info() {}, error() {} },
+		},
+		{
+			probe: async () => ({
+				preferences: {
+					version: 3,
+					providers: [{ id: 'codex', model: 'fixture' }],
+					subagents: { active: [] },
+				},
+				detected: [{ entry: { id: 'codex' }, codex: { accountId: 'account' } }],
+			}),
+			decideTrust: ({ cwd }: { cwd: string }) => ({ allowed: true, cwd }),
+			resolveProjectContext: (value: unknown) => value,
+			resolveSession: async (id: string) => ({ sessionId: id }),
+			createSession,
+		} as unknown as AcpRuntimeDependencies,
+		{ computerUse: true },
+	)
+	const host = desktopServerExtensions(runtime, cwd, {
+		getSessionCwd: (id) => (id === sessionId ? cwd : undefined),
+		retrySession: vi.fn(),
+		runHostPrompt: vi.fn(),
+	})
+	screenVoice.credential.mockResolvedValue({ accountId: 'account', accessToken: 'fixture' })
+	screenVoice.signal.mockResolvedValue({ id: 'connection', sdp: 'answer' })
+	vi.stubGlobal('process', { ...process, platform: 'darwin' })
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		expect(createSession).not.toHaveBeenCalled()
+		await expect(
+			host['namzu/computer/screen_voice']({ sessionId, sdp: offer }),
+		).resolves.toMatchObject({
+			id: 'connection',
+		})
+		// The opening starts with the session, before any command.
+		await beginning
+		expect(createSession).toHaveBeenCalledOnce()
+		// A command that comes while it is still opening waits for it instead of failing.
+		const key = host['namzu/computer/live-input']({
+			sessionId,
+			screenId: 'connection',
+			input: { kind: 'key', key: 'a', modifiers: [], expiresAt: Date.now() + 4000, exclude: [] },
+		})
+		open()
+		await expect(key).resolves.toEqual({ status: 'sent' })
+		expect(createSession).toHaveBeenCalledOnce()
+		expect(liveKeys).toHaveBeenCalledOnce()
+	} finally {
+		vi.unstubAllGlobals()
+		await runtime.close()
+	}
+})

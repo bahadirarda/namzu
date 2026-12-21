@@ -816,6 +816,9 @@ export interface CliAcpRuntime {
 		sessionId: string,
 		sdp: string,
 		question?: string,
+		/** The conversation's folder. With it, a live session opens the conversation at once, so that
+		 * its first command does not wait for that acts on its first command at once. */
+		cwd?: string,
 	): Promise<{ id: string; sdp: string; terminalDraft?: true } | undefined>
 	/** Per-reply file undo; absent on a runtime that keeps no file history. */
 	readonly turnUndo?: CliTurnUndo
@@ -1332,6 +1335,8 @@ export function createCliAcpRuntime(
 	})
 	const liveInputs = new Map<string, LivePromptInbox>()
 	const constructing = new Map<string, string>()
+	/** A conversation a live screen session began to open before any command needed it. */
+	const prepared = new Map<string, Promise<AcpRuntimeRecord>>()
 	const selections = new Map<string, Preferences>()
 	// Auto is available when the user config has a `routing` block and the default when it also says
 	// `model: auto`. This holds the person's choice per conversation: true after choosing Auto, false
@@ -1730,6 +1735,18 @@ export function createCliAcpRuntime(
 				)
 			}
 			return existing
+		}
+		// The first command of a live screen session waits for the opening that session began, rather
+		// than failing; should that opening fail, the command opens the conversation itself.
+		const opening = prepared.get(sessionId)
+		if (opening && constructing.get(sessionId) === cwd) {
+			try {
+				return await waitForOperation(opening, signal)
+			} catch (error) {
+				signal.throwIfAborted()
+				if (records.has(sessionId) || constructing.has(sessionId)) throw error
+				return ensureSession(sessionId, requestedCwd, signal, localTurn)
+			}
 		}
 		if (constructing.has(sessionId)) {
 			throw engineFailure(
@@ -3502,7 +3519,7 @@ export function createCliAcpRuntime(
 				return { status: 'uncertain' }
 			}
 		},
-		async computerScreenVoice(sessionId, sdp, question) {
+		async computerScreenVoice(sessionId, sdp, question, cwd) {
 			if (
 				closed ||
 				!runtimeOptions.computerUse ||
@@ -3573,14 +3590,29 @@ export function createCliAcpRuntime(
 					!controller.signal.aborted &&
 					['open', 'full'].includes(computerSessions.get(sessionId) ?? '')
 				) {
-					if (question === undefined && result?.id)
-						liveScreens.set(sessionId, {
+					if (question === undefined && result?.id) {
+						const screen = {
 							id: result.id,
 							drafts: terminalDraft,
 							accountId: expected,
 							lastExpiry: 0,
 							stop: new AbortController(),
-						})
+						}
+						liveScreens.set(sessionId, screen)
+						// Open the conversation now, while the person speaks. A live selection has only a
+						// few seconds to act, and the first one must not spend them opening it.
+						if (cwd && !records.has(sessionId) && !constructing.has(sessionId)) {
+							// Opening runs to its end even when its caller stops waiting, so this one never stops
+							// waiting: a command that comes later finds it done or waits for it, never half-open.
+							const opening = ensureSession(sessionId, cwd, new AbortController().signal, 'launch')
+							prepared.set(sessionId, opening)
+							void opening
+								.catch(() => undefined)
+								.finally(() => {
+									if (prepared.get(sessionId) === opening) prepared.delete(sessionId)
+								})
+						}
+					}
 					return terminalDraft && result ? { ...result, terminalDraft: true as const } : result
 				}
 			} catch {
