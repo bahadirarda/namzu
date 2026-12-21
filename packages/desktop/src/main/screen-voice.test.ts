@@ -2499,6 +2499,34 @@ describe('text commands that never ran', () => {
 		voice.close()
 	})
 
+	it('holds the answer while a newer command is still streaming', () => {
+		const { voice, results, push } = skipping()
+		const first = push({ speaking: 1 }, task)
+		const reply = JSON.stringify({ kind: 'reply', text: 'One moment.' })
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 2,
+				updates: [{ op: 'begin', command_id: 'next', command_type: 'computer.text' }],
+			},
+			1,
+		)
+		vi.advanceTimersByTime(2500)
+		expect(results).toEqual([])
+		voice.receive(
+			{
+				type: 'computer.commands',
+				batch_seq: 3,
+				updates: [
+					{ op: 'ready', command_id: 'next', command: { type: 'computer.text', text: reply } },
+				],
+			},
+			1,
+		)
+		expect(results).toEqual([skipped(first)])
+		voice.close()
+	})
+
 	it('forgets a held answer when the session closes', () => {
 		const { voice, results, push } = skipping()
 		push({ speaking: 1 }, task)

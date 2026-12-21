@@ -809,14 +809,16 @@ describe('automatic display sharing', () => {
 			['noiseAdapted'],
 			['commandBeginMissing'],
 			['quietPending'],
+			['commandEndsSpeech'],
 			['commandReadySpeaking'],
 			['quietReady'],
 			['commandBothSettled'],
 		])
+		// A delta only streams. A ready from the session ends the utterance it answers.
 		expect(api.screenVoiceEvent.mock.calls.slice(1)).toEqual([
 			[packet(['begin'])],
 			[packet(['delta']), { speaking: 7 }],
-			[packet(['ready']), { speaking: 7 }],
+			[packet(['ready']), 7],
 			[packet(['begin', 'ready']), 7],
 		])
 		api.screenVoiceHealth.mockImplementationOnce(() => {
@@ -824,14 +826,14 @@ describe('automatic display sharing', () => {
 		})
 		receive(packet(['begin']))
 		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(packet(['begin']))
-		expect(api.screenVoiceHealth).toHaveBeenCalledTimes(7)
+		expect(api.screenVoiceHealth).toHaveBeenCalledTimes(8)
 		api.screenVoiceHealth.mockClear()
 		voice.cancel()
 		health('noiseAdapted')
 		expect(api.screenVoiceHealth).toHaveBeenCalledExactlyOnceWith('endCancel')
 	})
 
-	it('forwards early commands without automatic input authority and never replays them', async () => {
+	it('takes a command that arrives while the meter still hears speech as the end of it, once', async () => {
 		vi.useFakeTimers()
 		const { receive } = screenBridge(() => 2)
 		const { api, callbacks, voice } = setup(true)
@@ -845,7 +847,7 @@ describe('automatic display sharing', () => {
 		receive({ type: 'session.created', session: { id: 'peer' } })
 		const early = { type: 'computer.commands', batch_seq: 1, updates: [{ op: 'ready' }] }
 		receive(early)
-		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(early, { speaking: 1 })
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(early, 1)
 		speaking = false
 		const next = { ...early, batch_seq: 2 }
 		receive(next)
@@ -1263,8 +1265,12 @@ describe('automatic display sharing', () => {
 			expect(api.screenVoiceEvent.mock.calls[0]).toEqual(fullAccess ? [session, bare] : [session])
 			buffer(true)
 			for (const packet of draftPackets) receive(packet)
+			// With Full Access a begin or ready ends the utterance; a delta keeps the live reading.
 			expect(api.screenVoiceEvent.mock.calls.slice(1)).toEqual(
-				draftPackets.map((packet) => [packet, fullAccess ? live : bare]),
+				draftPackets.map((packet) => [
+					packet,
+					!fullAccess ? bare : packet.updates[0].op === 'delta' ? live : 4,
+				]),
 			)
 			const label = { type: 'computer.label.updated', microphoneTurn: live }
 			receive(label)
@@ -1277,20 +1283,22 @@ describe('automatic display sharing', () => {
 		},
 	)
 
-	it('finishes a live reading once on the same peer without replaying the text packet', async () => {
+	it('runs a command that arrives during live speech at once, without waiting for local quiet', async () => {
 		const { api, voice, receive, readTurn } = await withFeedback(true)
 		const size = { width: 1632, height: 458 }
 		vi.spyOn(PlanVoicePeer.prototype, 'pictureSize').mockReturnValue(size)
 		receive({ type: 'session.created', session: { id: 'current' } })
 		readTurn.mockReturnValue({ speaking: 8, live: true })
 		for (const packet of draftPackets) receive(packet)
-		readTurn.mockReturnValue({ speaking: 8 })
-		buffer(true)
-		expect(api.screenSpeechSettled).not.toHaveBeenCalled()
+		expect(api.screenVoiceEvent.mock.calls.slice(1).map(([, turn]) => turn)).toEqual([
+			8,
+			{ speaking: 8, live: true },
+			8,
+		])
 		readTurn.mockReturnValue(8)
 		buffer(true)
 		buffer(true)
-		expect(api.screenSpeechSettled).toHaveBeenCalledExactlyOnceWith(8, size, 'current')
+		expect(api.screenSpeechSettled).not.toHaveBeenCalled()
 		expect(api.screenVoiceEvent).toHaveBeenCalledTimes(4)
 		voice.cancel()
 	})
@@ -1305,10 +1313,9 @@ describe('automatic display sharing', () => {
 		buffer()
 		readTurn.mockReturnValue(8)
 		buffer(true)
-		expect(api.screenSpeechSettled.mock.calls.map(([turn]) => turn)).toEqual([
-			{ speaking: 8, tail: true },
-			8,
-		])
+		// The ready already ended the utterance, so neither the drop nor the quiet is reported again.
+		expect(api.screenSpeechSettled).not.toHaveBeenCalled()
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(draftPackets[2], 8)
 		voice.cancel()
 	})
 
@@ -1372,7 +1379,7 @@ describe('automatic display sharing', () => {
 		speaking++
 		const fresh = { ...draftPackets[0], batch_seq: 3 }
 		receive(fresh)
-		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(fresh, { speaking, live: true })
+		expect(api.screenVoiceEvent).toHaveBeenLastCalledWith(fresh, speaking)
 		voice.cancel()
 	})
 

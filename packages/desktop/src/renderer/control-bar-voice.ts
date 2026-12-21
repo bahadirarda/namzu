@@ -768,6 +768,24 @@ export class ControlBarVoiceController {
 							(run.turnAccess !== true || !textBatch || reviewOnly || turn.speaking <= retiredLive)
 						)
 							turn = { speaking: turn.speaking }
+						// As in the live session, a command means the session heard the request end. With Full access the
+						// utterance it answers counts as finished now, so the command runs without waiting for
+						// local quiet. A picture loss or typed question still retires older speech first.
+						const spoken = typeof turn === 'object'
+						const endsSpeech =
+							typeof turn === 'object' &&
+							!labelOnly &&
+							!run.asking &&
+							!reviewOnly &&
+							run.screenReady &&
+							this.callbacks.screenShareAvailable === true &&
+							this.callbacks.continuous === true &&
+							(typeof document === 'undefined' || !document.hidden) &&
+							run.turnAccess === true &&
+							this.callbacks.fullAccess === true &&
+							turn.speaking > retiredLive &&
+							!!updates?.some((update) => update?.op === 'begin' || update?.op === 'ready')
+						if (endsSpeech && typeof turn === 'object') turn = turn.speaking
 						if (readTurn && (!serial || turn) && updates?.length && updates.length <= 64) {
 							const begin = updates.some((update) => update?.op === 'begin')
 							const ready = updates.find((update) => update?.op === 'ready')
@@ -790,8 +808,9 @@ export class ControlBarVoiceController {
 								}
 							if (begin || ready) {
 								const phase = begin ? (ready ? 'Both' : 'Begin') : 'Ready'
-								const state = !turn ? 'Missing' : typeof turn === 'number' ? 'Settled' : 'Speaking'
+								const state = !turn ? 'Missing' : spoken ? 'Speaking' : 'Settled'
 								if (meterStage) reportTurnHealth(meterStage)
+								if (endsSpeech) reportTurnHealth('commandEndsSpeech')
 								if (typeof turn === 'object' && (turn.live || turn.tail))
 									reportTurnHealth(turn.tail ? 'foregroundDrop' : 'liveInput')
 								reportTurnHealth(`command${phase}${state}`)

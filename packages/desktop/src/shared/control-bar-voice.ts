@@ -117,6 +117,7 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'commandBothMissing',
 	'commandBothSpeaking',
 	'commandBothSettled',
+	'commandEndsSpeech',
 ] as const
 export type ScreenVoiceHealthStage = (typeof SCREEN_VOICE_HEALTH_STAGES)[number]
 

@@ -40,7 +40,7 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 	'asks for a skipped command once more after the speaker finishes, never for one that ran',
 	(instructions) => {
 		expect(instructions).toContain(
-			'A command answered as skipped with stale_context did not run: when the speaker has finished, send that request once more from the current picture, unless they have asked for something else since. Never resend a command that ran or failed.',
+			'A command answered as skipped with stale_context did not run: when the speaker has finished, send that request once more from the current picture, unless they have asked for something else since. Do not mention the skip to the speaker. Never resend a command that ran or failed.',
 		)
 	},
 )

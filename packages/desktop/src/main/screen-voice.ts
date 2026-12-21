@@ -41,6 +41,7 @@ const reviewMs = 20_000
 /** How long the answer to a skipped text command waits for the speaker to finish. */
 const SKIP_HOLD_MS = 2500
 const MAX_HELD_SKIPS = 8
+const MAX_SKIP_WAITS = 4
 const repeatWhenIdle = 'Please repeat that request when the current task is done.'
 
 // A late "do not send" clause can arrive as a correction before any job
@@ -648,8 +649,9 @@ export class ScreenVoice {
 					}
 				: undefined
 		const received = this.events?.receive(raw, picture, missingTurn, livePicture)
-		// After the message: an action it published has already replaced what was held.
-		if (!this.speaking && this.heldSkips.length) this.flushSkips()
+		// After the message: an action it published has already replaced what was held,
+		// and a command still streaming may replace it too.
+		if (!this.speaking && this.heldSkips.length && this.events?.idle) this.flushSkips()
 		return received
 	}
 	/** `skip` when the held command will never run, so its sender hears that. */
@@ -1565,7 +1567,18 @@ export class ScreenVoice {
 		if (!this.speaking) return this.answerSkip(id)
 		if (this.heldSkips.length >= MAX_HELD_SKIPS) this.heldSkips.shift()
 		this.heldSkips.push(id)
-		this.skipTimer ??= setTimeout(() => this.flushSkips(), SKIP_HOLD_MS)
+		this.skipTimer ??= setTimeout(() => this.flushHeldWhenIdle(), SKIP_HOLD_MS)
+	}
+	/** Held answers go out only while no newer command is streaming; the wait is retried, not stretched. */
+	private flushHeldWhenIdle(tries = 1) {
+		this.skipTimer = undefined
+		if (this.events && !this.events.idle && tries < MAX_SKIP_WAITS) {
+			this.skipTimer = setTimeout(() => this.flushHeldWhenIdle(tries + 1), SKIP_HOLD_MS)
+			return
+		}
+		// A command that streams this long has replaced what was held, or the session is gone.
+		if (this.events && !this.events.idle) return this.dropHeldSkips()
+		this.flushSkips()
 	}
 	private dropHeldSkips() {
 		clearTimeout(this.skipTimer)
