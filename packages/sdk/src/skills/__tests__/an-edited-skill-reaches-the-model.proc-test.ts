@@ -22,6 +22,10 @@ import { SkillRegistry } from '../registry.js'
 
 const dirs: string[] = []
 
+// Equal-length rewrites can land in the same filesystem tick.
+const original = new Date(2020, 0, 1)
+const edited = new Date(2020, 0, 2)
+
 afterEach(async () => {
 	await removeTempDirs(dirs)
 	dirs.length = 0
@@ -99,11 +103,14 @@ describe('an edited skill is re-read', () => {
 		// forever: every subsequent lookup re-reads, and the cache is gone
 		// after the first edit rather than after each one.
 		const dir = await skillDir('ONE')
+		const path = join(dir, 'SKILL.md')
+		await utimes(path, original, original)
 		const registry = new SkillRegistry(NOOP_LOGGER)
 		await registry.register(dir)
 		await registry.load('reconcile')
 
 		await rewrite(dir, 'TWO')
+		await utimes(path, edited, edited)
 		const afterEdit = await registry.load('reconcile')
 		const afterThat = await registry.load('reconcile')
 
@@ -137,11 +144,14 @@ describe('an edited skill is re-read', () => {
 		// Same length, different content. mtime is what catches this one, and
 		// it is why the check is not size alone.
 		const dir = await skillDir('AAAA')
+		const path = join(dir, 'SKILL.md')
+		await utimes(path, original, original)
 		const registry = new SkillRegistry(NOOP_LOGGER)
 		await registry.register(dir)
 		await registry.load('reconcile')
 
 		await rewrite(dir, 'BBBB')
+		await utimes(path, edited, edited)
 		const after = await registry.load('reconcile')
 
 		expect(after?.skill.body).toContain('BBBB')
