@@ -77,6 +77,9 @@ export type BlockedVoiceAction =
 export type VoiceTurnIssue =
 	| ScreenIntentIssue
 	| 'voiceQuestionTimeout'
+	| 'voiceQuestionInterrupted'
+	| 'voiceQuestionSkipped'
+	| 'voiceQuestionLate'
 	| 'voiceBoundaryExpired'
 	| 'voiceTurnSpeaking'
 	| 'voiceTurnEarly'
@@ -269,6 +272,9 @@ export class ScreenVoice {
 	})
 	private sessionId?: string
 	private question?: { id: string; accepted: boolean; deadline: number }
+	/** A typed question ended without its answer. Until the next spoken request, what comes may be
+	 * its late answer, which is dropped: it never acts and is not shown after the question ended. */
+	private lateQuestion = false
 	private timer?: ReturnType<typeof setTimeout>
 	private notice?: { view: ControlBarState; timer: ReturnType<typeof setTimeout> }
 	private proposal?: {
@@ -400,7 +406,7 @@ export class ScreenVoice {
 			},
 			interrupted: () => {
 				this.endNativeEpoch()
-				if (this.question) return this.fail('interrupted')
+				if (this.question) return this.endQuestion('voiceQuestionInterrupted')
 				// A NACK can arrive before quiet or without a meter reading.
 				// Retire the interrupted serial even if the peer changes command IDs.
 				this.lastTurn = Math.max(this.lastTurn, this.startedTurn, this.beganSpeaking, this.speaking)
@@ -551,8 +557,26 @@ export class ScreenVoice {
 		}
 	}
 	private questionTimeout() {
-		this.host.turnIssue?.('voiceQuestionTimeout')
-		this.fail('interrupted')
+		this.endQuestion('voiceQuestionTimeout')
+	}
+	/** Ends only the typed question, not the session, as a slow or interrupted answer in the live session does. */
+	private endQuestion(
+		issue: 'voiceQuestionTimeout' | 'voiceQuestionInterrupted' | 'voiceQuestionSkipped',
+	) {
+		const question = this.question
+		if (!question) return
+		this.host.turnIssue?.(issue)
+		clearTimeout(this.timer)
+		this.question = undefined
+		this.lateQuestion = true
+		this.consumeTurn()
+		this.startedTurn = 0
+		this.view =
+			this.host.available() && issue !== 'voiceQuestionSkipped'
+				? { running: false, error: 'No answer received. No action was taken.' }
+				: undefined
+		this.host.refresh()
+		if (question.accepted) this.host.answered?.(question.id, false)
 	}
 	/** The acknowledgement identifies the input, not any later action. Keep this
 	 * turn read-only even if a microphone turn overlaps the reply. */
@@ -637,7 +661,7 @@ export class ScreenVoice {
 			this.pendingEdit = undefined
 			if (this.draft || this.proposal) this.clearPresentation()
 		}
-		if (this.question && performance.now() >= this.question.deadline) return this.questionTimeout()
+		if (this.question && performance.now() >= this.question.deadline) this.questionTimeout()
 		// As in the live session, each new command of the session may act once, however long the person keeps
 		// talking. With Full access an utterance whose action ran reopens for a command it has not
 		// seen. A command still acts only once: the event stream refuses a repeated ID. An utterance
@@ -700,6 +724,8 @@ export class ScreenVoice {
 		)
 			this.selectionStart = undefined
 		if (this.draft && (this.speaking || this.currentTurn > this.lastTurn)) this.clearPresentation()
+		if (this.lateQuestion && (this.speaking || this.currentTurn > this.lastTurn))
+			this.lateQuestion = false
 		if (this.question) this.consumeTurn()
 		// Review mode attaches speech metadata only to text events for draft
 		// previews. A preceding move/click has no turn, so keep its label on
@@ -904,6 +930,11 @@ export class ScreenVoice {
 		const pendingEdit = this.pendingEdit
 		this.pendingEdit = undefined
 		if (this.question) return this.finishQuestion(value)
+		if (this.lateQuestion) {
+			this.lateQuestion = false
+			this.host.turnIssue?.('voiceQuestionLate')
+			return
+		}
 		// A late completion retires only the utterance it began on. It cannot
 		// authorize a task with, or consume, the next microphone turn.
 		const selection = this.selectionStart
@@ -1762,7 +1793,7 @@ export class ScreenVoice {
 		this.view = undefined
 	}
 	skip() {
-		if (this.question) return this.fail('interrupted')
+		if (this.question) return this.endQuestion('voiceQuestionSkipped')
 		this.consumeTurn()
 		this.events?.discardActive()
 		this.clearPresentation()
@@ -1839,6 +1870,21 @@ export class ScreenVoice {
 	 * does not succeed, the rest of it does not run, so that nothing acts on a state the model did not
 	 * expect. */
 	private runNative(commands: readonly NativeReady[]) {
+		if (this.lateQuestion) {
+			const sessionId = this.sessionId
+			for (const { id } of commands)
+				if (sessionId && !this.closed)
+					this.host.clickResult?.({
+						sessionId,
+						commandId: id,
+						status: 'failed',
+						code: 'invalid_command',
+						output: 'A typed question is read-only. Nothing was sent.',
+						held: this.keyboard.names(),
+						timestamp: monotonicSeconds(),
+					})
+			return
+		}
 		const epoch = this.nativeEpoch
 		const stop = this.nativeEpochStop.signal
 		const packet = { broken: false }

@@ -134,19 +134,23 @@ describe('a question on the existing display share', () => {
 		},
 	)
 	it.each(['cancel', 'timeout', 'nack'])(
-		'fails closed on %s without replaying any later responses',
+		'ends only the question on %s, and drops its late answer without acting on it',
 		(reason) => {
 			const { voice, host, complete } = fixture()
 			const question = voice.ask('Question')!
 			if (reason === 'cancel') voice.skip()
 			else if (reason === 'nack') voice.receive({ type: 'computer.input.nack' })
 			else vi.advanceTimersByTime(15000)
+			if (reason === 'cancel') expect(voice.view).toBeUndefined()
+			else expect(voice.view?.error).toContain('No action')
 			voice.receive(accepted(question.eventId))
-			complete('stale', 'reply', 'Old answer')
-			expect(voice.view).toBeUndefined()
-			expect(host.failed).toHaveBeenCalledExactlyOnceWith('interrupted')
+			complete('stale', 'task', 'Open TextEdit')
+			expect(voice.view?.approval).toBeUndefined()
+			expect(voice.view?.result).toBeUndefined()
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.failed).not.toHaveBeenCalled()
 			expect(host.completed).not.toHaveBeenCalled()
-			expect(voice.ask('new question')).toBeUndefined()
+			expect(voice.ask('new question')).toBeDefined()
 		},
 	)
 })
