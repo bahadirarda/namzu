@@ -717,6 +717,7 @@ describe('ongoing live work', () => {
 				() => true,
 			),
 			mark: vi.fn(() => true),
+			hover: vi.fn(),
 			interrupt: vi.fn(),
 			refresh: vi.fn(),
 			failed: vi.fn(),
@@ -1009,6 +1010,11 @@ describe('ongoing live work', () => {
 			expect(answers()).toEqual([
 				{ sessionId: session, commandId: 'move', status: 'succeeded', held: [] },
 			])
+			// The session's own pointer shows where the move went; nothing was sent.
+			expect(host.hover).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ x: 500, y: 500 }),
+			)
+			expect(liveInput).not.toHaveBeenCalled()
 			// The pointer stays where the move put it, for a scroll that comes later.
 			send({ op: 'ready', command_id: 'down', command: { type: 'computer.scroll', dy: -240 } })
 			await vi.advanceTimersByTimeAsync(200)
@@ -2844,6 +2850,17 @@ describe('native keyboard, wheel and timing commands', () => {
 				held: [],
 			}),
 		])
+	})
+
+	it('answers a pointer turn as not done and runs the commands after it', async () => {
+		const { results, liveInput, send } = native()
+		send({ type: 'computer.angle', degrees: 30 }, { type: 'computer.press', key: 'tab' })
+		await vi.runAllTimersAsync()
+		expect(results).toEqual([
+			expect.objectContaining({ commandId: 'c1-0', status: 'failed', code: 'invalid_command' }),
+			ok('c1-1'),
+		])
+		expect(liveInput).toHaveBeenCalledOnce()
 	})
 
 	it('sends no key without Full access', async () => {

@@ -19,6 +19,8 @@ export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.hotkey',
 	'computer.sleep',
 	'computer.wait',
+	/** Turns the live service's drawn pointer. Answered, so a begun one does not end the session. */
+	'computer.angle',
 	/** Ends the session once the commands before it are answered, as the stop button would. */
 	'computer.hangup',
 ])

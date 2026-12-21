@@ -261,6 +261,8 @@ interface Output {
 	targetIssue?(): string | undefined
 	steer?(task: string, replace: boolean, point?: LiveScreenPoint): boolean
 	locate?(at: DisplayPoint, expiresAt: number): LiveScreenPoint | undefined
+	/** Shows the session's own pointer at an answered move. The person's pointer stays put. */
+	hover?(at: DisplayPoint): void
 	interrupt?(): void
 	point?(x: number, y: number, current: () => boolean): boolean | Promise<boolean>
 	mark?(mark: ControlMark | 'clear', current: () => boolean): boolean | Promise<boolean>
@@ -1976,8 +1978,14 @@ export class ScreenVoice {
 				setImmediate(() => this.fail('ended'))
 				return done
 			}
+			case 'angle':
+				// the live session turns its drawn pointer; this one does not turn. Nothing else changed, so the
+				// commands after it still run.
+				answer('failed', 'invalid_command', 'The pointer does not turn here. Nothing changed.')
+				return true
 			case 'move':
 				// Only the session's own pointer moves, so there is nothing to send.
+				if (pointer && this.host.direct) this.host.hover?.(pointer)
 				return pointer
 					? answer('succeeded')
 					: answer(

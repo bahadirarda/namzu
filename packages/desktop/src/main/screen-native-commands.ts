@@ -28,6 +28,8 @@ export type NativeCommand =
 	| { readonly type: 'move' }
 	/** The model ends the voice session. */
 	| { readonly type: 'hangup' }
+	/** Turns the live service's drawn pointer. Nothing here turns. */
+	| { readonly type: 'angle' }
 	| { readonly type: 'hotkey'; readonly name: string }
 	| { readonly type: 'sleep'; readonly ms: number }
 	| { readonly type: 'wait'; readonly timestamp: number }
@@ -181,6 +183,8 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 				: { invalid: 'Release takes no fields.' }
 		case 'computer.move':
 			return { type: 'move' }
+		case 'computer.angle':
+			return { type: 'angle' }
 		case 'computer.hangup':
 			return exactly(command, 'type') ? { type: 'hangup' } : { invalid: 'Hangup takes no fields.' }
 		case 'computer.click':

@@ -1182,6 +1182,13 @@ export class ControlBar {
 				p.session.answers.add(text)
 				this.voiceOperation(p, 'voiceAnswer')
 			},
+			hover: (at) => {
+				if (!direct || !visible() || p.shared !== shared || this.options.fullAccess?.() !== true)
+					return
+				const control = display.controlPoint(at)
+				const shown = control && display.pointerPoint(control)
+				if (shown) this.pointer.show({ kind: 'move', x: shown.x, y: shown.y })
+			},
 			locate: (at, expiresAt) => {
 				const peer = screenId
 				const point = display.controlPoint(at)
