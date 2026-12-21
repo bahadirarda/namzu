@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { LiveButton, LiveModifier } from '../live-input.js'
 import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
@@ -31,6 +32,8 @@ import { a11yDisabledByEnv } from './windows.js'
  * whatever it is, comes before this one gives up.
  */
 const LIVE_DRAG_REQUEST_MS = 16_000
+/** How often a live input that waits for the person's own input asks whether it is over. */
+const PERSON_POLL_MS = 40
 /** How long a stop for a running drag may take to reach the helper. Nothing waits on its answer. */
 const LIVE_DRAG_STOP_MS = 2_000
 
@@ -574,6 +577,25 @@ export class MacA11yHost extends WindowsA11yHost {
 			...(cursor && typeof cursor === 'object'
 				? { cursor: { x: num(cursor.x), y: num(cursor.y) } }
 				: {}),
+		}
+	}
+
+	/**
+	 * Waits until the person's own key, button or wheel input is over, so that a live input it held up can
+	 * go out after it pauses its input and resumes it. False when Escape was pressed, `signal`
+	 * ended, `until` (epoch milliseconds) passed or the helper did not answer. Nothing is sent.
+	 */
+	async personDone(until: number, signal?: AbortSignal): Promise<boolean> {
+		try {
+			for (;;) {
+				if (Date.now() + PERSON_POLL_MS >= until) return false
+				await sleep(PERSON_POLL_MS, undefined, { signal })
+				const { acting, escaped } = await this.request('live_person', {}, 3_000, signal)
+				if (typeof acting !== 'boolean' || escaped !== false) return false
+				if (!acting) return Date.now() < until
+			}
+		} catch {
+			return false
 		}
 	}
 

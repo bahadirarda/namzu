@@ -335,8 +335,14 @@ final class EscapeWatcher {
     private let lock = NSLock()
     private var presses = 0
     private var keyboardPresses = 0
+    private var lastPress = -TimeInterval.infinity
     private var started = false
 
+    /// Escape went down in the last `seconds`.
+    func pressedWithin(_ seconds: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return ProcessInfo.processInfo.systemUptime - lastPress < seconds
+    }
     var count: Int { lock.lock(); defer { lock.unlock() }; return presses }
     /// Presses of the Escape key itself. An Escape that Namzu or any other program posts never counts.
     var keyboardCount: Int { lock.lock(); defer { lock.unlock() }; return keyboardPresses }
@@ -352,7 +358,7 @@ final class EscapeWatcher {
                 let down = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53))
                 let pressed = CGEventSource.keyState(.hidSystemState, key: CGKeyCode(53))
                 if down && !wasDown {
-                    lock.lock(); presses += 1; lock.unlock()
+                    lock.lock(); presses += 1; lastPress = ProcessInfo.processInfo.systemUptime; lock.unlock()
                 }
                 if pressed && !wasPressed {
                     lock.lock(); keyboardPresses += 1; lock.unlock()
@@ -405,6 +411,18 @@ func personActionRevision() -> UInt64 {
 func liveEscapesReply() -> Json {
     escapeWatcher.start()
     return ["escapes": escapeWatcher.keyboardCount]
+}
+
+/// How long the person's own key, button or wheel input has to be over before a live input goes out. the live session adds
+/// no time of its own. This covers the gaps inside one scroll.
+private let personSettle = 0.1
+
+/// Whether the person presses, types or scrolls right now, so that the host can wait for the end of it and then send
+/// the live input that it held up. `escaped` says that Escape went down a moment ago, which ends such a wait. Nothing
+/// is read of any window, and no key is named.
+func livePersonReply() -> Json {
+    escapeWatcher.start()
+    return ["acting": personActedWithin(personSettle) || personHoldsInput(), "escaped": escapeWatcher.pressedWithin(1)]
 }
 
 /// What the host needs to tell whether the person is working in a window: idle milliseconds, Escape
@@ -2241,7 +2259,7 @@ let liveClicks = LiveClicks()
 let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
-    "live_escapes", "live_drag_stop", "live_target",
+    "live_escapes", "live_drag_stop", "live_target", "live_person",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -2691,7 +2709,7 @@ private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil)
                                            isApp: { pid in onMain { NSRunningApplication(processIdentifier: pid) != nil } }) {
             throw visualFailure("visual_secure")
         }
-        guard personActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(0.25),
+        guard personActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(personSettle),
               inputClearForPress() else { throw visualFailure("visual_input") }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
     }
@@ -4086,10 +4104,15 @@ private func inputClearForPress() -> Bool {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
           session["kCGSSessionOnConsoleKey"] as? Bool == true,
           session["CGSSessionScreenIsLocked"] as? Bool != true else { return false }
-    return !CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53)) &&
-        !CGEventSource.buttonState(.hidSystemState, button: .left) &&
-        !CGEventSource.buttonState(.hidSystemState, button: .right) &&
-        !CGEventSource.buttonState(.hidSystemState, button: .center) && heldModifiers().isEmpty
+    return !personHoldsInput()
+}
+
+/// Escape, a mouse button or a modifier key is down.
+private func personHoldsInput() -> Bool {
+    CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53)) ||
+        CGEventSource.buttonState(.hidSystemState, button: .left) ||
+        CGEventSource.buttonState(.hidSystemState, button: .right) ||
+        CGEventSource.buttonState(.hidSystemState, button: .center) || !heldModifiers().isEmpty
 }
 
 private func appIconChildren(_ el: AXUIElement) throws -> [AXUIElement] {
@@ -5507,6 +5530,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "live_key": return try liveKeyReply(req)
     case "live_text": return try liveTextReply(req)
     case "live_target": return try liveTargetReply(req)
+    case "live_person": return livePersonReply()
     case "live_click": return try liveClickReply(req)
     case "live_drag": return try liveDragReply(req)
     case "live_drag_stop": return try liveDragStopReply(req)

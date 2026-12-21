@@ -61,6 +61,7 @@ import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
 import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
 import {
 	LIVE_DRAG_STOPS,
+	LIVE_RESEND_MS,
 	type LiveButton,
 	type LiveInput,
 	type LiveInputOutcome,
@@ -153,6 +154,9 @@ export interface SubprocessComputerUseHostOptions {
 	/** Return false while the turn never uses the person's pointer, so that moving it does not stop the
 	 * turn. Keys, buttons, scrolling and Escape still do. */
 	readonly pointerMovementIntervenes?: () => boolean
+	/** Return false while the turn waits for the person's keys, buttons and scrolling to end instead of
+	 * stopping for them, as a click at a live point does. Escape still stops it. */
+	readonly personInputIntervenes?: () => boolean
 	/**
 	 * Text marks for windows that have no accessibility tree: the text in a
 	 * window picture is read on this machine (Windows.Media.Ocr through the
@@ -709,11 +713,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 */
 	async liveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
-		if (input.kind !== 'drag') return this.sendLiveInput(input, signal)
+		if (input.kind !== 'drag')
+			return this.afterPerson(input.expiresAt, signal, (aim) =>
+				this.sendLiveInput(input, signal, aim),
+			)
 		// Taken before the first await, so an input asked for while this drag is checked waits for nothing.
 		this.liveDragging = true
 		try {
-			return await this.sendLiveInput(input, signal)
+			return await this.afterPerson(input.expiresAt, signal, (aim) =>
+				this.sendLiveInput(input, signal, aim),
+			)
 		} finally {
 			this.liveDragging = false
 		}
@@ -732,10 +741,22 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
 		const { label, claim, ...click } = press
-		const outcome = await this.sendLiveInput({ kind: 'click', modifiers: [], ...click }, signal, {
+		// Asked once: a click that waited for the person is still the one that was claimed.
+		let claimed = false
+		const surface = {
 			label,
-			...(claim ? { claim } : {}),
-		})
+			...(claim
+				? {
+						claim: () => {
+							claimed ||= claim()
+							return claimed
+						},
+					}
+				: {}),
+		}
+		const outcome = await this.afterPerson(click.expiresAt, signal, (aim) =>
+			this.sendLiveInput({ kind: 'click', modifiers: [], ...click }, signal, aim, surface),
+		)
 		if (outcome.status === 'sent' && screenSignalEnabled(this.options)) {
 			const scale = (await this.getDisplayGeometry().catch(() => undefined))?.scaleFactor
 			if (scale) {
@@ -746,15 +767,41 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		return outcome
 	}
 
-	private async sendLiveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome>
+	/**
+	 * Sends a live input again after the person's own input held it up. The helper refuses with
+	 * `visual_input` only before anything is posted, so nothing can go out twice. `aim` keeps the window of
+	 * the first try: what the person did meanwhile can put another one there, which was never meant.
+	 */
+	private async afterPerson<T extends LiveInputOutcome | { readonly status: 'window' }>(
+		expiresAt: number,
+		signal: AbortSignal,
+		send: (aim: { window?: string }) => Promise<T>,
+	): Promise<T> {
+		const aim = {}
+		for (;;) {
+			const outcome = await send(aim)
+			if (outcome.status !== 'refused' || outcome.cause !== 'visual_input') return outcome
+			if (!(await this.macHelper?.host?.personDone(expiresAt - LIVE_RESEND_MS, signal)))
+				return outcome
+		}
+	}
+
 	private async sendLiveInput(
 		input: LiveInput,
 		signal: AbortSignal,
+		aim: { window?: string },
+	): Promise<LiveInputOutcome>
+	private async sendLiveInput(
+		input: LiveInput,
+		signal: AbortSignal,
+		aim: { window?: string },
 		surface: { readonly label: string; readonly claim?: () => boolean },
 	): Promise<LiveInputOutcome | { readonly status: 'window' }>
 	private async sendLiveInput(
 		input: LiveInput,
 		signal: AbortSignal,
+		/** The window an earlier try of the same input was for. */
+		aim: { window?: string },
 		/** The turn's own click, for a surface only. */
 		surface?: { readonly label: string; readonly claim?: () => boolean },
 	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
@@ -780,6 +827,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			if (surface?.claim?.() === false) return false
 			written = true
 			return true
+		}
+		/** False when an earlier try was for another window. */
+		const sameAim = (window: string | number) => {
+			aim.window ??= String(window)
+			return aim.window === String(window)
 		}
 		/** A read-only question to the helper. Its failure sends nothing. */
 		const read = async <T>(ask: () => Promise<T>): Promise<T> => {
@@ -813,6 +865,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						!sameAppName(front.app, window.app))
 				)
 					return refused('visual_owner')
+				if (!sameAim(front.windowId)) return refused('visual_owner')
 				const typed = await helper.liveText(
 					{
 						windowId: String(front.windowId),
@@ -842,6 +895,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					input.refuseApp?.(front.app) !== false
 				)
 					return refused('owner')
+				if (!sameAim(front.windowId)) return refused('visual_owner')
 				await helper.liveKey(
 					{
 						windowId: String(front.windowId),
@@ -881,6 +935,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// The whole drag stays in that one window, which nothing else covers at any of its points.
 				if (path.some((point) => seenAt(point)?.windowId !== target.windowId))
 					return refused('path')
+				if (!sameAim(target.windowId)) return refused('visual_owner')
 				await helper.liveDrag(
 					{
 						windowId: target.windowId,
@@ -912,6 +967,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					target.apps.some((app) => input.refuseApp?.(app) !== false)
 				)
 					return refused('owner')
+				if (!sameAim(target.windowId)) return refused('visual_owner')
 				if (input.kind === 'click') {
 					const clicked = await helper.liveClick(
 						{
@@ -1510,13 +1566,19 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		this.activeTurn = turnId
 		if (this._capabilities.displayServer === 'darwin' && this.options.onIntervention) {
 			if (this.ladder) this.interventionAbort = new AbortController()
-			this.unwatchIntervention = this.ladder?.watchIntervention(() => {
-				this.revision += 1
-				this.intervened = true
-				this.interventionAbort?.abort()
-				this.stopWindowSampling()
-				this.options.onIntervention?.()
-			}, this.options.pointerMovementIntervenes)
+			this.unwatchIntervention = this.ladder?.watchIntervention(
+				() => {
+					this.revision += 1
+					this.intervened = true
+					this.interventionAbort?.abort()
+					this.stopWindowSampling()
+					this.options.onIntervention?.()
+				},
+				{
+					movementCounts: this.options.pointerMovementIntervenes,
+					actionsCount: this.options.personInputIntervenes,
+				},
+			)
 		}
 	}
 

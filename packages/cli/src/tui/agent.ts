@@ -5103,6 +5103,8 @@ export async function createAgentSession(
 								return panelEvidence?.draftTarget
 							},
 							pointerMovementIntervenes: () => panelEvidence?.exactPoint !== true,
+							// The click at a live point waits until the person is done, as in the live session.
+							personInputIntervenes: () => panelEvidence?.exactPoint !== true,
 							onIntervention: () =>
 								panelInterrupt?.abort(
 									new DOMException('User took control of the computer', 'AbortError'),

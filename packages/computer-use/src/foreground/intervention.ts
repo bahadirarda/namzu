@@ -7,6 +7,15 @@ interface InputReading {
 	readonly idleMs: number
 	readonly inputRevision?: number
 	readonly actionRevision?: number
+	readonly escapes?: number
+}
+
+/** What of the person's input ends the turn. Both are asked at each reading, and count by default. */
+export interface InterventionRules {
+	/** False keeps plain pointer movement from ending it. */
+	readonly movementCounts?: () => boolean
+	/** False keeps keys, buttons and scrolling from ending it as well. Escape still does. */
+	readonly actionsCount?: () => boolean
 }
 
 interface IdleSample extends InputReading {
@@ -15,7 +24,7 @@ interface IdleSample extends InputReading {
 
 interface Watch {
 	readonly notify: () => void
-	readonly movementCounts: (() => boolean) | undefined
+	readonly rules: InterventionRules
 	readonly timer: NodeJS.Timeout
 	previous: IdleSample | undefined
 	intervened: boolean
@@ -32,8 +41,7 @@ export class HumanIntervention {
 		private readonly now = () => performance.now(),
 	) {}
 
-	/** `movementCounts` returning false keeps plain pointer movement from ending the turn. */
-	start(notify: () => void, movementCounts?: () => boolean): () => void {
+	start(notify: () => void, rules: InterventionRules = {}): () => void {
 		this.stop()
 		const timer = setInterval(() => {
 			if (!this.pending) void this.sample()
@@ -41,7 +49,7 @@ export class HumanIntervention {
 		timer.unref()
 		const watch: Watch = {
 			notify,
-			movementCounts,
+			rules,
 			timer,
 			previous: undefined,
 			intervened: false,
@@ -88,14 +96,18 @@ export class HumanIntervention {
 		// With no input, idle grows by at least the time between the two requests.
 		// A reset can be visible even when the new idle value is greater than the old one.
 		const intervened =
-			previous.actionRevision !== undefined &&
-			input.actionRevision !== undefined &&
-			watch.movementCounts?.() === false
-				? input.actionRevision !== previous.actionRevision
-				: previous.inputRevision !== undefined && input.inputRevision !== undefined
-					? input.inputRevision !== previous.inputRevision
-					: input.idleMs + IDLE_MARGIN_MS <
-						previous.idleMs + Math.max(0, startedAt - previous.endedAt)
+			previous.escapes !== undefined &&
+			input.escapes !== undefined &&
+			watch.rules.actionsCount?.() === false
+				? input.escapes !== previous.escapes
+				: previous.actionRevision !== undefined &&
+						input.actionRevision !== undefined &&
+						watch.rules.movementCounts?.() === false
+					? input.actionRevision !== previous.actionRevision
+					: previous.inputRevision !== undefined && input.inputRevision !== undefined
+						? input.inputRevision !== previous.inputRevision
+						: input.idleMs + IDLE_MARGIN_MS <
+							previous.idleMs + Math.max(0, startedAt - previous.endedAt)
 		if (intervened) {
 			watch.intervened = true
 			clearInterval(watch.timer)

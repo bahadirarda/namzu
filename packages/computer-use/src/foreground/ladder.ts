@@ -1,7 +1,7 @@
 import { type PauseReason, notSentText, pausedLine } from '../presence/notice.js'
 import { CallAbortedError, abortable } from '../util/call-scope.js'
 import { timeStage } from '../util/stage-timing.js'
-import { HumanIntervention } from './intervention.js'
+import { HumanIntervention, type InterventionRules } from './intervention.js'
 import { type LeaseAttempt, ScreenLease } from './lease.js'
 import {
 	type BurstContext,
@@ -276,6 +276,7 @@ export class ForegroundLadder {
 			idleMs: state.userIdleMs,
 			...(state.inputRevision !== undefined ? { inputRevision: state.inputRevision } : {}),
 			...(state.actionRevision !== undefined ? { actionRevision: state.actionRevision } : {}),
+			escapes: state.escapes,
 		}
 	})
 	private queue: Promise<unknown> = Promise.resolve()
@@ -460,8 +461,8 @@ export class ForegroundLadder {
 	}
 
 	/** Watches a turn for physical input, including while the model is thinking. */
-	watchIntervention(onIntervene: () => void, movementCounts?: () => boolean): () => void {
-		return this.intervention.start(onIntervene, movementCounts)
+	watchIntervention(onIntervene: () => void, rules?: InterventionRules): () => void {
+		return this.intervention.start(onIntervene, rules)
 	}
 
 	/** Gets a fresh reading before dispatching an action that was planned this turn. */

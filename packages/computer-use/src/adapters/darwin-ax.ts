@@ -22,6 +22,7 @@ import type { A11ySeq, A11yWindow } from '../a11y/interface.js'
 import { A11yError } from '../a11y/interface.js'
 import { cgWindowId } from '../a11y/macos.js'
 import type { MacA11yHost, MacControlAction, MacNode, MacTree } from '../a11y/macos.js'
+import { LIVE_RESEND_MS } from '../live-input.js'
 import { currentCallSignal } from '../util/call-scope.js'
 import { decodePngSize } from './png.js'
 
@@ -735,11 +736,12 @@ export class MacAxSurface {
 		} catch {
 			return refuse(changed)
 		}
-		try {
-			await this.host.pressPoint(
+		const { pid } = target
+		const press = () =>
+			this.host.pressPoint(
 				{
 					windowId: target.id,
-					pid: target.pid,
+					pid,
 					app: target.app,
 					bounds: target.bounds,
 					scale,
@@ -750,6 +752,19 @@ export class MacAxSurface {
 				},
 				signal,
 			)
+		try {
+			for (;;) {
+				try {
+					await press()
+					break
+				} catch (error) {
+					// Refused before anything was posted because the person pressed, typed or scrolled. Like
+					// the live session, wait until they are done and go on, while the picture still counts.
+					if (!(error instanceof A11yError) || error.code !== 'visual_input') throw error
+					if (!(await this.host.personDone(proposal.expiresAt - LIVE_RESEND_MS, signal)))
+						throw error
+				}
+			}
 		} catch (error) {
 			if (signal?.aborted) throw error
 			// The helper can only answer with these before it posts. A malformed reply or a lost

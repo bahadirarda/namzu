@@ -176,6 +176,12 @@ export const LIVE_DRAG_STOPS: readonly string[] = [
 ]
 
 /**
+ * What a live input that waited for the person's own input must have left of its time to be sent again:
+ * enough for the helper to check its window and target once more.
+ */
+export const LIVE_RESEND_MS = 300
+
+/**
  * Whether two app names are the same app's name: equal once both are in Unicode composed form and lower
  * case. No other name stands for an app: there are no aliases or lists of apps.
  */

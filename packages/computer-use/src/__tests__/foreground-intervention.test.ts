@@ -43,9 +43,36 @@ describe('human input during a turn', () => {
 				actionRevision: 5 + (moved ? actions : 0),
 			}))
 			const notify = vi.fn()
-			const stop = watch.start(notify, movementCounts)
+			const stop = watch.start(notify, { movementCounts })
 			await watch.check()
 			moved = 3
+			await watch.check()
+			expect(notify).toHaveBeenCalledTimes(calls)
+			stop()
+		},
+	)
+
+	it.each([
+		['a key, button or scroll', 1, 0, 0],
+		['Escape', 1, 1, 1],
+		['a key, where Escape cannot be seen', 1, undefined, 1],
+	] as [string, number, number | undefined, number][])(
+		'while the turn waits for the person instead, decides on %s',
+		async (_, actions, escapes, calls) => {
+			let acted = false
+			const watch = new HumanIntervention(async () => ({
+				idleMs: 500,
+				inputRevision: 10 + (acted ? actions : 0),
+				actionRevision: 5 + (acted ? actions : 0),
+				...(escapes !== undefined ? { escapes: 2 + (acted ? escapes : 0) } : {}),
+			}))
+			const notify = vi.fn()
+			const stop = watch.start(notify, {
+				movementCounts: () => false,
+				actionsCount: () => false,
+			})
+			await watch.check()
+			acted = true
 			await watch.check()
 			expect(notify).toHaveBeenCalledTimes(calls)
 			stop()

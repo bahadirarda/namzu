@@ -18,7 +18,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock(import('node:fs'), async (importOriginal) => {
 	const fs = await importOriginal()
@@ -1470,6 +1470,117 @@ describe('live keys and wheel input from a voice session', () => {
 		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'uncertain' })
 		;({ computer } = await prepare({ live_key: refuse('event_failed') }))
 		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'uncertain' })
+	})
+
+	describe("while the person's own key, button or wheel is in use", () => {
+		const inUse = () => {
+			throw Object.assign(new Error('no'), { code: 'visual_input' })
+		}
+		// The clock stands still, so that only the helper's answers decide.
+		beforeEach(() => {
+			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+			onTestFinished(() => clock.mockRestore())
+		})
+		/** Refused once for the person, who is still busy for one more look. */
+		const busyOnce = (then: Handler): Handler => {
+			let asked = 0
+			return (call) => (asked++ ? then(call) : inUse())
+		}
+		const doneSoon = (): Handler => {
+			let looks = 0
+			return () => ({ acting: looks++ < 1, escaped: false })
+		}
+
+		it('waits until they are done, then sends the input once', async () => {
+			const { computer, sent } = await prepare({
+				live_key: busyOnce(({ hwnd }) => ({ done: true, hwnd })),
+				live_person: doneSoon(),
+			})
+			expect(await computer.liveInput(key(), signal())).toEqual({ status: 'sent' })
+			expect(sent('live_person')).toHaveLength(2)
+			expect(sent('live_key')).toHaveLength(2)
+		})
+
+		it('never sends it to another window than the one it was for', async () => {
+			let id = 501
+			const { computer, sent } = await prepare({
+				presence: () => ({ idleMs: 5000, escapes: 0, front: { ...front, windowId: id } }),
+				live_key: busyOnce(({ hwnd }) => ({ done: true, hwnd })),
+				live_person: () => {
+					id = 777
+					return { acting: false, escaped: false }
+				},
+			})
+			expect(await computer.liveInput(key(), signal())).toEqual({
+				status: 'refused',
+				cause: 'visual_owner',
+			})
+			expect(sent('live_key')).toHaveLength(1)
+		})
+
+		it.each([
+			['Escape was pressed', { acting: false, escaped: true }],
+			['the answer cannot be read', {}],
+		])('sends nothing when %s', async (_, reply) => {
+			const { computer, sent } = await prepare({ live_key: inUse, live_person: () => reply })
+			expect(await computer.liveInput(key(), signal())).toEqual({
+				status: 'refused',
+				cause: 'visual_input',
+			})
+			expect(sent('live_person')).toHaveLength(1)
+			expect(sent('live_key')).toHaveLength(1)
+		})
+
+		it('gives up when the time of the input runs out, and when it is stopped', async () => {
+			let now = 1000
+			vi.mocked(Date.now).mockImplementation(() => now)
+			const { computer, sent } = await prepare({
+				live_key: inUse,
+				live_person: () => {
+					now += 600
+					return { acting: true, escaped: false }
+				},
+			})
+			expect(await computer.liveInput(key(), signal())).toMatchObject({ status: 'refused' })
+			// Too little of its two seconds is left after the third look to send it again.
+			expect(sent('live_person')).toHaveLength(3)
+			expect(sent('live_key')).toHaveLength(1)
+
+			const stop = new AbortController()
+			const other = await prepare({
+				live_key: inUse,
+				live_person: () => {
+					stop.abort()
+					return { acting: true, escaped: false }
+				},
+			})
+			expect(await other.computer.liveInput(key(), stop.signal)).toMatchObject({
+				status: 'refused',
+			})
+			expect(other.sent('live_key')).toHaveLength(1)
+		})
+
+		it('asks for a claimed click only once', async () => {
+			const claim = vi.fn(() => true)
+			const { computer, sent } = await prepare({
+				live_target: () => ({ window: menuBarItem }),
+				live_click: busyOnce(({ hwnd }) => ({ done: true, hwnd })),
+				live_person: doneSoon(),
+			})
+			computer.beginTurn('turn')
+			const press = {
+				x: 1730,
+				y: 19,
+				label: 'Wi\u2011Fi',
+				expiresAt: Date.now() + 2000,
+				exclude: [],
+				refuseApp: () => false,
+				claim,
+			}
+			expect(await computer.pressLiveSurface(press, signal())).toEqual({ status: 'sent' })
+			expect(claim).toHaveBeenCalledOnce()
+			expect(sent('live_click')).toHaveLength(2)
+		})
 	})
 
 	it('sends a wheel input in pixels at a physical point, with the display scale', async () => {
@@ -4302,6 +4413,7 @@ describe('input to a captured window', () => {
 		async function named(
 			press: Handler = () => ({ done: true, hwnd: 501 }),
 			change: Partial<LiveVisualTarget> = {},
+			more: Record<string, Handler> = {},
 		) {
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
 			onTestFinished(() => clock.mockRestore())
@@ -4321,7 +4433,7 @@ describe('input to a captured window', () => {
 				...change,
 			}
 			let offered: LiveVisualTarget | undefined = target
-			const ctx = await captured({ press_point: press }, true, undefined, () => offered)
+			const ctx = await captured({ press_point: press, ...more }, true, undefined, () => offered)
 			const before = ctx.helper.asked.length
 			const bound = await ctx.surface.bindWindow('501')
 			return {
@@ -4415,6 +4527,22 @@ describe('input to a captured window', () => {
 			})
 			expect(f.target.onRefused).toHaveBeenCalledExactlyOnceWith(...(cause ? [cause] : []))
 			expect(f.target.onPosted).not.toHaveBeenCalled()
+		})
+
+		it('waits for the person to be done, then sends the click it had claimed', async () => {
+			let asked = 0
+			const f = await named(
+				() => (asked++ ? { done: true, hwnd: 501 } : { ok: false, code: 'visual_input' }),
+				{},
+				{ live_person: () => ({ acting: false, escaped: false }) },
+			)
+			expect(await f.surface.executeWindow(f.bound.captureId, left)).toMatchObject({
+				delivery: 'delivered_unverified',
+			})
+			expect(f.since().filter((r) => r.cmd === 'press_point')).toHaveLength(2)
+			expect(f.target.claim).toHaveBeenCalledOnce()
+			expect(f.target.onPosted).toHaveBeenCalledExactlyOnceWith('sent')
+			expect(f.target.onRefused).not.toHaveBeenCalled()
 		})
 
 		it.each([
