@@ -97,11 +97,17 @@ it.each([
 		expect(connection?.id).toBe('connection')
 		expect(connection?.terminalDraft === true).toBe(allowed)
 		const prompt = screenVoice.signal.mock.calls[0][3] as string
-		expect(prompt).toContain('Never send a standalone launch first')
-		expect(prompt).toMatch(/Never act on a fragment.*first part of a longer task/)
-		expect(prompt).toMatch(
-			/Wait for the speaker to finish the entire instruction.*including a selection or a launch without adding a delay/,
+		// As in the live session, each step runs as soon as it is heard, not once the whole goal is spoken.
+		expect(prompt).not.toContain('Never send a standalone launch first')
+		expect(prompt).not.toContain('Wait for the speaker to finish')
+		expect(prompt).toContain(
+			'open the app at once unless it is already in front, then send each further step as soon as it is heard',
 		)
+		expect(prompt).toMatch(
+			/Act as soon as a request is clear, even while the speaker keeps talking.*including a selection or a launch, without adding a delay/,
+		)
+		expect(prompt).toContain('never repeat one blindly')
+		expect(prompt).toMatch(/Never act on a fragment.*never guess the rest of a sentence/)
 		expect(prompt).toContain('Stay silent for noise, silence and incomplete speech')
 		expect(prompt).toContain('A pause mid-sentence is not a request')
 		expect(prompt).toContain(
@@ -268,7 +274,7 @@ it('signals only an open screen session with the same subscription account', asy
 		)
 		expect(instructions).toMatch(/cannot type, paste or send keystrokes to a terminal/)
 		expect(instructions).toContain('Type " world" immediately after "Hello" in the message field')
-		expect(instructions).toContain('Never start a launch from a name alone')
+		expect(instructions).toContain('Never start a launch from an app merely mentioned')
 		expect(instructions).toContain('Do not turn an edit into a launch or a separate focus request')
 		expect(instructions).toContain('Drafting alone never authorizes submission')
 		expect(instructions).toMatch(/select and every step of a sequence.*exact visible label/)
