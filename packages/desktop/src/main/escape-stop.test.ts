@@ -90,7 +90,12 @@ describe('two Escape presses stop a live voice session', () => {
 
 	it('reads one after another and stops reading once stopped', async () => {
 		let release: (count: number) => void = () => {}
-		const read = vi.fn(() => new Promise<number>((resolve) => (release = resolve)))
+		const read = vi.fn(
+			() =>
+				new Promise<number>((resolve) => {
+					release = resolve
+				}),
+		)
 		const stop = new EscapeStop(read, { single: vi.fn(), double: vi.fn() })
 		stop.start()
 		await vi.advanceTimersByTimeAsync(ESCAPE_READ_MS * 5)
