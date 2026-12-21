@@ -168,6 +168,7 @@ export const DRAFT_INPUT_CAUSES = [
 	'visual_surface',
 	'visual_input',
 	'visual_secure',
+	'visual_terminal',
 	'visual_label',
 	'visual_patch',
 	'visual_event',

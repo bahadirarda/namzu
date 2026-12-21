@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { LiveButton, LiveModifier } from '../live-input.js'
+import type { LiveButton, LiveHotkey, LiveModifier } from '../live-input.js'
 import { runCommand } from '../util/spawn.js'
 import { WindowsA11yHost, toNode } from './a11y.js'
 import type { A11yProcess, WindowsA11yOptions } from './a11y.js'
@@ -32,6 +32,9 @@ import { a11yDisabledByEnv } from './windows.js'
  * whatever it is, comes before this one gives up.
  */
 const LIVE_DRAG_REQUEST_MS = 16_000
+/** The version of a live key or text. One for an app that can hold a terminal has its own, so that an older
+ * helper, which does not look for the terminal, refuses it before anything goes out. */
+const liveInputVersion = ({ editor }: { readonly editor?: boolean }) => (editor ? 2 : 1)
 /** How often a live input that waits for the person's own input asks whether it is over. */
 const PERSON_POLL_MS = 40
 /** How long a stop for a running drag may take to reach the helper. Nothing waits on its answer. */
@@ -295,6 +298,16 @@ export interface MacPresence {
 		readonly pid: number
 		readonly app: string
 	} | null
+	/** The app in front when it has no window, as on an empty desktop. `front` is then null. */
+	readonly windowless?: { readonly pid: number; readonly app: string }
+	/** The panel that has the keyboard while another app stays in front, such as Spotlight. Absent when
+	 * the app in front has it, or a process that only runs a part of that app's window, as an open or save
+	 * dialog. */
+	readonly keyboard?: {
+		readonly windowId: number
+		readonly pid: number
+		readonly app: string
+	}
 	readonly cursor?: { readonly x: number; readonly y: number }
 }
 
@@ -557,7 +570,21 @@ export class MacA11yHost extends WindowsA11yHost {
 		const reply = await this.request('presence', {}, 3_000, signal)
 		const front = reply.front as Record<string, unknown> | null | undefined
 		const cursor = reply.cursor as Record<string, unknown> | null | undefined
+		const keyboard = reply.keyboard as Record<string, unknown> | null | undefined
+		const windowless = reply.windowless as Record<string, unknown> | null | undefined
 		return {
+			...(windowless && typeof windowless === 'object'
+				? { windowless: { pid: num(windowless.pid), app: str(windowless.app) } }
+				: {}),
+			...(keyboard && typeof keyboard === 'object'
+				? {
+						keyboard: {
+							windowId: num(keyboard.windowId),
+							pid: num(keyboard.pid),
+							app: str(keyboard.app),
+						},
+					}
+				: {}),
 			idleMs: num(reply.idleMs, Number.MAX_SAFE_INTEGER),
 			...(typeof reply.inputRevision === 'number' && Number.isSafeInteger(reply.inputRevision)
 				? { inputRevision: reply.inputRevision }
@@ -765,32 +792,59 @@ export class MacA11yHost extends WindowsA11yHost {
 	/**
 	 * One key for the window that has the keyboard, which must still be `windowId` of `pid`. A key is a
 	 * virtual key code, or one character that the helper finds on the keyboard layout selected when it
-	 * presses, with the shift or option it needs there. A modifier's own code presses it on its own.
+	 * presses, with the shift or option it needs there. A modifier's own code presses it on its own. A
+	 * shortcut can also reach macOS or another app that has it, as from a keyboard. Without `windowId` the
+	 * app is in front with no window, and only a shortcut goes out.
 	 */
 	async liveKey(
 		request: {
-			readonly windowId: string
+			readonly windowId?: string
 			readonly pid: number
 			readonly flags: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 			/** Give this window the keyboard first, as a person's click there would have. */
 			readonly take?: boolean
+			/** The app is an editor that can hold a terminal, which must not be what has the keyboard. */
+			readonly editor?: boolean
 		} & ({ readonly code: number } | { readonly character: string }),
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
 	): Promise<void> {
 		const { windowId, ...rest } = request
-		const hwnd = cgWindowId(windowId)
+		const hwnd = windowId === undefined ? undefined : cgWindowId(windowId)
 		const reply = await this.request(
 			'live_key',
-			{ version: 1, hwnd, ...rest },
+			{ version: liveInputVersion(rest), ...(hwnd === undefined ? {} : { hwnd }), ...rest },
 			3_000,
 			signal,
 			beforeSend,
 		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm key delivery.')
+	}
+
+	/** One system shortcut by the key the person's settings give it. A shortcut that is turned off is
+	 * refused (`key_unavailable`). `spotlight` answers once its window has the keyboard, and opens it again
+	 * when it was open and the shortcut closed it. */
+	async liveHotkey(
+		request: {
+			readonly name: LiveHotkey
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+		beforeSend?: () => boolean,
+	): Promise<void> {
+		const reply = await this.request(
+			'live_hotkey',
+			{ version: 1, ...request },
+			3_000,
+			signal,
+			beforeSend,
+		)
+		if (reply.done !== true)
+			throw new A11yError('bad_reply', 'The helper could not confirm the system shortcut.')
 	}
 
 	/**
@@ -809,6 +863,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly app?: string
 			/** Give this window the keyboard first, as a person's click there would have. */
 			readonly take?: boolean
+			/** The app is an editor that can hold a terminal, which must not be what has the keyboard. */
+			readonly editor?: boolean
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
@@ -819,7 +875,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_request', 'An app name must be a plain name.')
 		const reply = await this.request(
 			'live_text',
-			{ version: 1, hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
+			{ version: liveInputVersion(rest), hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
 			10_000,
 			signal,
 			beforeSend,

@@ -32,16 +32,26 @@ export type ScreenClickResult = {
 	readonly timestamp?: number
 }
 
-/** A key, text, click, wheel or drag input a live session asked for. The host adds the shared screen. */
+/** A key, system shortcut, text, click, wheel or drag input a live session asked for. The host adds the
+ * shared screen. */
 export type LiveModifierName = 'command' | 'control' | 'option' | 'shift' | 'fn'
 
 export type LiveInputRequest =
+	| {
+			/** A system shortcut by name. macOS takes it, whichever window has the keyboard. */
+			readonly kind: 'hotkey'
+			readonly name: 'spotlight' | 'space_left' | 'space_right'
+			readonly modifiers: readonly []
+			readonly expiresAt: number
+	  }
 	| {
 			/** A named key, a modifier tapped on its own, or one character the helper finds on the layout. */
 			readonly kind: 'key'
 			readonly key: string
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
+			/** The rest of a typed text: it goes only to the app that took the part before it. */
+			readonly continues?: true
 	  }
 	| {
 			/** Typed into the field that has the keyboard, as Unicode. No control characters. */
@@ -51,6 +61,8 @@ export type LiveInputRequest =
 			readonly expiresAt: number
 			/** The only window the text may go to. Without it, the window that has the keyboard. */
 			readonly window?: LiveTextWindow
+			/** As for a key. */
+			readonly continues?: true
 	  }
 	| {
 			/** One click without a control name, at a point of the shared screen, with the held keys. */

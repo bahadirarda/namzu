@@ -42,7 +42,7 @@ export type NativeCommand =
 	| { readonly type: 'hangup' }
 	/** Turns the live service's drawn pointer. Nothing here turns. */
 	| { readonly type: 'angle' }
-	| { readonly type: 'hotkey'; readonly name: string }
+	| { readonly type: 'hotkey'; readonly name: LiveHotkey }
 	| { readonly type: 'sleep'; readonly ms: number }
 	| { readonly type: 'wait'; readonly timestamp: number }
 	/** Writes or draws on the screen, on the picture it came with. No input is sent. */
@@ -177,7 +177,8 @@ function oneCharacter(value: string): string | undefined {
 	return text
 }
 
-const LIVE_HOTKEYS = new Set(['spotlight', 'space_left', 'space_right'])
+const LIVE_HOTKEYS = ['spotlight', 'space_left', 'space_right'] as const
+type LiveHotkey = (typeof LIVE_HOTKEYS)[number]
 
 /** Only plain records, without inherited fields or accessors. */
 function plain(value: unknown): value is Record<string, unknown> {
@@ -294,12 +295,8 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 			return { type: 'scroll', dy: dy as number, dx: dx as number }
 		}
 		case 'computer.hotkey': {
-			const { name } = command
-			if (
-				!exactly(command, 'type', 'name') ||
-				typeof name !== 'string' ||
-				!LIVE_HOTKEYS.has(name)
-			)
+			const name = LIVE_HOTKEYS.find((known) => known === command.name)
+			if (!exactly(command, 'type', 'name') || !name)
 				return { invalid: 'Unsupported the live session hotkey.' }
 			return { type: 'hotkey', name }
 		}

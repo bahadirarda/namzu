@@ -882,6 +882,16 @@ const BROWSER_APPS =
 const IDE_APPS =
 	/^(code(-insiders|-oss)?|visual-studio-code(-insiders)?|intellij-idea(-ce)?|cursor|windsurf|zed|devenv|idea(64)?|pycharm(64)?|webstorm(64)?|goland(64)?|clion(64)?|rider(64)?|phpstorm(64)?|rubymine(64)?|datagrip(64)?|studio64|android-studio|jetbrains-[a-z-]+|sublime_text|subl|atom-editor|eclipse|netbeans(64)?|xcode|nova-editor|vscodium|codium|kate|gedit|vim|gvim|nvim-qt|emacs|lapce|jetbrains-fleet)$/i
 
+/** Editors without a terminal of their own: a live voice session can type in them. */
+const PLAIN_EDITOR_APPS = /^(xcode|sublime_text|subl|atom-editor|gedit)$/i
+
+/**
+ * Editors whose built-in terminal names itself in the accessibility tree, so that a live voice session
+ * can type in the editor and still never in the terminal. In every other editor it types nothing.
+ */
+const TERMINAL_EDITOR_APPS =
+	/^(code(-+(insiders|oss))?|visual-studio-code(-+insiders)?|cursor|windsurf|vscodium|codium)$/i
+
 /** How far the tool works in an application: only looks, looks and clicks, or everything. */
 export type AppTier = 'view' | 'click' | 'full'
 
@@ -923,9 +933,9 @@ function onlyScrollKeys(keys: unknown): boolean {
 
 /**
  * Whether a live voice session may send `keys` (`return`, `command+t`) to an application, by the
- * name the host reports for the window that has the keyboard. The rules of the `key` action: never a
- * denied application, a terminal, an editor or a remote-desktop client. In a browser only keys that
- * move the page, unless the browser windows setting lets computer use act there.
+ * name the host reports for the window that has the keyboard. Never a denied application, a terminal or
+ * a remote-desktop client, and an editor only with `terminalChecked`. In a browser only keys that move the
+ * page, unless the browser windows setting lets computer use act there.
  */
 export function liveKeyAllowed(
 	app: string,
@@ -933,6 +943,12 @@ export function liveKeyAllowed(
 	options: {
 		readonly deniedApps?: readonly string[]
 		readonly browserWindows: BrowserWindowsSetting
+		/**
+		 * The caller sends nothing to an app that `liveEditorMayHoldTerminal` names while the terminal
+		 * inside it has the keyboard, or while that is not known. Editors without a terminal, and those,
+		 * are then allowed. Without it every editor is refused, as for the `key` action.
+		 */
+		readonly terminalChecked?: boolean
 	},
 ): boolean {
 	const key = deniedAppKey(app)
@@ -940,8 +956,17 @@ export function liveKeyAllowed(
 		return false
 	if (appIs(REMOTE_DESKTOP_APPS, app)) return false
 	const tier = appTier(app)
-	if (tier === 'click') return false
+	if (tier === 'click')
+		return (
+			options.terminalChecked === true &&
+			(appIs(PLAIN_EDITOR_APPS, app) || liveEditorMayHoldTerminal(app))
+		)
 	return tier === 'full' || options.browserWindows === 'act' || onlyScrollKeys(keys)
+}
+
+/** Whether an app is an editor with a terminal inside, for which `terminalChecked` has to hold. */
+export function liveEditorMayHoldTerminal(app: string): boolean {
+	return appIs(TERMINAL_EDITOR_APPS, app)
 }
 
 /** Whether a live voice session may send a wheel input to an application: any but a denied one. */

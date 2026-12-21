@@ -178,7 +178,7 @@ const CLICK_FOCUS_MS = 80
  * helper before input (refused), sent, or possibly sent. A command that could not be read is invalid. */
 type NativeIssue =
 	| `voiceNativeText${'Unsent' | 'Refused' | 'Uncertain'}`
-	| `voiceNative${'Key' | 'Scroll' | 'Click' | 'Drag'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
+	| `voiceNative${'Key' | 'Hotkey' | 'Scroll' | 'Click' | 'Drag'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
 	| 'voiceNativeInvalid'
 	| 'voiceDrawn'
 	| 'voiceDrawFailed'
@@ -188,7 +188,7 @@ type NativeIssue =
 	| 'voiceEscapeStop'
 	| UnknownCommandName
 	| 'voiceNativeSecureInput'
-	| `voiceNativeCause${'Owner' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Pointer' | 'Busy' | 'Other'}`
+	| `voiceNativeCause${'Owner' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Pointer' | 'Busy' | 'Terminal' | 'Other'}`
 
 /** Why a draft's field check refused, in fixed words. Each is also one of the turn's issues. */
 type DraftRefusal =
@@ -2243,7 +2243,13 @@ export class ScreenVoice {
 		for (const command of commands)
 			this.nativeChain = this.nativeChain
 				.then(async () => {
-					if (!(await this.executeNative(command, epoch, stop, packet))) packet.broken = true
+					const done = await this.executeNative(command, epoch, stop, packet)
+					if (!done) packet.broken = true
+					// What the model types after the system search opened goes into it. Another desktop shows other
+					// windows, and after a search that did not open its words would go to the app behind it.
+					const { type, name } = command.command
+					if (type === 'computer.hotkey' && !(done && name === 'spotlight'))
+						this.events?.shortcutChanged()
 				})
 				.catch(() => {
 					packet.broken = true
@@ -2268,6 +2274,7 @@ export class ScreenVoice {
 				parsed &&
 				!('invalid' in parsed) &&
 				(parsed.type === 'press' ||
+					parsed.type === 'hotkey' ||
 					parsed.type === 'scroll' ||
 					parsed.type === 'click' ||
 					parsed.type === 'drag')
@@ -2329,6 +2336,16 @@ export class ScreenVoice {
 		}
 		if (interrupted() || signal.aborted) return stopped()
 		if (broken) return unsent('failed', 'execution_failed')
+		// Planned before a system shortcut that left something else to act on: the model looks again first.
+		const outdated = this.events?.plannedBeforeShortcut(id) === true
+		if (
+			outdated &&
+			(parsed.type === 'press' ||
+				parsed.type === 'scroll' ||
+				parsed.type === 'click' ||
+				parsed.type === 'drag')
+		)
+			return unsent('skipped', 'stale_context')
 		const waiting = AbortSignal.any([signal, stop])
 		switch (parsed.type) {
 			case 'hold':
@@ -2362,12 +2379,21 @@ export class ScreenVoice {
 				return interrupted() ? stopped() : answer('succeeded')
 			}
 			case 'hotkey':
-				return answer('failed', this.keyboard.empty ? 'execution_failed' : 'invalid_command')
+				// As in the live session, a held key would make another shortcut of it.
+				if (!this.keyboard.empty) return unsent('failed', 'invalid_command')
+				break
 			case 'press':
 				if (this.keyboard.holding(parsed.key)) return unsent('failed', 'invalid_command')
 				break
 			case 'type':
-				return this.typeText(id, typing ?? LiveTyping.whole(parsed.text), epoch, stop, signal)
+				return this.typeText(
+					id,
+					typing ?? LiveTyping.whole(parsed.text),
+					outdated,
+					epoch,
+					stop,
+					signal,
+				)
 			case 'scroll':
 			case 'click':
 				if (!pointer) {
@@ -2401,6 +2427,8 @@ export class ScreenVoice {
 		if (!reply) {
 			// Unanswered: the input may have gone out. Nothing more of this reply runs on top of it.
 			this.keyboard.release()
+			// A key can be the shortcut that opens the system search, or closes it.
+			if (parsed.type === 'press') this.events?.shortcutChanged()
 			return false
 		}
 		if ('code' in reply) return answer(reply.status, reply.code)
@@ -2412,6 +2440,8 @@ export class ScreenVoice {
 	private async typeText(
 		id: string,
 		typing: LiveTyping,
+		/** Planned before a system shortcut that left something else to type into. */
+		outdated: boolean,
 		epoch: number,
 		stop: AbortSignal,
 		signal: AbortSignal,
@@ -2428,6 +2458,10 @@ export class ScreenVoice {
 		const note = (word: 'Unsent' | 'Refused' | 'Uncertain' | 'Typed') =>
 			this.host.turnIssue?.(word === 'Typed' ? 'voiceTextTyped' : `voiceNativeText${word}`)
 		const input = this.host.liveInput
+		if (outdated) {
+			note('Unsent')
+			return answer('skipped', 'stale_context')
+		}
 		// As in the live session, held keys would make shortcuts of the words.
 		if (!this.keyboard.empty || !input || !this.host.direct) {
 			note('Unsent')
@@ -2460,12 +2494,15 @@ export class ScreenVoice {
 			}
 			const key = typedKey(piece)
 			const expiresAt = Date.now() + 4000
+			// A panel such as the system search closes at any click. The rest of its words are not for the app
+			// that has the keyboard then.
+			const rest = sent ? ({ continues: true } as const) : {}
 			let reply: LiveInputReply
 			try {
 				reply = await input(
 					key
-						? { kind: 'key', key, modifiers: [], expiresAt }
-						: { kind: 'text', text: piece, modifiers: [], expiresAt },
+						? { kind: 'key', key, modifiers: [], expiresAt, ...rest }
+						: { kind: 'text', text: piece, modifiers: [], expiresAt, ...rest },
 					signal,
 				)
 			} catch (error) {
@@ -2494,11 +2531,19 @@ export class ScreenVoice {
 	}
 
 	private noteNative(
-		type: 'press' | 'scroll' | 'click' | 'drag',
+		type: 'press' | 'hotkey' | 'scroll' | 'click' | 'drag',
 		outcome: 'Unsent' | 'Refused' | 'Sent' | 'Uncertain',
 	) {
 		const kind =
-			type === 'press' ? 'Key' : type === 'scroll' ? 'Scroll' : type === 'click' ? 'Click' : 'Drag'
+			type === 'press'
+				? 'Key'
+				: type === 'hotkey'
+					? 'Hotkey'
+					: type === 'scroll'
+						? 'Scroll'
+						: type === 'click'
+							? 'Click'
+							: 'Drag'
 		this.host.turnIssue?.(`voiceNative${kind}${outcome}`)
 	}
 
@@ -2670,7 +2715,7 @@ export class ScreenVoice {
 
 	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
 	private async sendNative(
-		command: Extract<NativeCommand, { type: 'press' | 'scroll' | 'click' }>,
+		command: Extract<NativeCommand, { type: 'press' | 'hotkey' | 'scroll' | 'click' }>,
 		pointer: DisplayPoint | undefined,
 		epoch: number,
 		stop: AbortSignal,
@@ -2722,6 +2767,8 @@ export class ScreenVoice {
 							modifiers: this.keyboard.modifiers(),
 							expiresAt,
 						}
+		} else if (command.type === 'hotkey') {
+			request = { kind: 'hotkey', name: command.name, modifiers: [], expiresAt }
 		} else {
 			request = {
 				kind: 'key',
@@ -2730,6 +2777,17 @@ export class ScreenVoice {
 				expiresAt,
 			}
 		}
+		// A click or a system shortcut that went out, or may have, makes every older picture and point stale, as
+		// a task's effect does. What the model planned on the picture before a click still runs. So does what it
+		// types into the system search, which only opens on top; another desktop shows other windows.
+		const changed = () => {
+			if (command.type === 'click') this.effectObserved(true)
+			else if (command.type === 'hotkey') this.effectObserved(command.name === 'spotlight')
+		}
+		// A search that did not show in time is answered: its shortcut only ever opens it, so the model can try
+		// it again. Nothing else that may have gone out is.
+		const unknown =
+			command.type === 'hotkey' && command.name === 'spotlight' ? unavailable : undefined
 		let reply: LiveInputReply
 		try {
 			reply = await input(request, signal)
@@ -2740,24 +2798,22 @@ export class ScreenVoice {
 				this.noteNative(command.type, 'Unsent')
 				return unavailable
 			}
-			// Anything else may come after the input went out, a lost connection among them: it is not
-			// answered, and a click that may have run makes every older picture and point stale.
+			// Anything else may come after the input went out, a lost connection among them: it is not answered.
 			this.noteNative(command.type, 'Uncertain')
-			if (command.type === 'click') this.effectObserved(true)
-			return
+			changed()
+			return unknown
 		}
 		this.noteNative(
 			command.type,
 			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
 		)
-		// A click that went out, or may have, makes every older picture and point stale, as a task's does.
-		if (command.type === 'click' && reply.status !== 'refused') {
-			this.clickedAt = performance.now()
-			this.effectObserved(true)
+		if (reply.status !== 'refused') {
+			if (command.type === 'click') this.clickedAt = performance.now()
+			changed()
 		}
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
-		if (reply.status === 'uncertain') return
+		if (reply.status === 'uncertain') return unknown
 		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
 		return nativeRefusal(reply.cause)
 	}
@@ -2821,6 +2877,8 @@ function nativeRefusalIssue(cause: string): NativeIssue {
 			return 'voiceNativeCausePicture'
 		case 'busy':
 			return 'voiceNativeCauseBusy'
+		case 'terminal':
+			return 'voiceNativeCauseTerminal'
 		default:
 			return 'voiceNativeCauseOther'
 	}

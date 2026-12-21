@@ -1,11 +1,16 @@
 /** Modifier keys held for a live key, click or wheel input. `fn` is the fn (Globe) key. */
 export type LiveModifier = 'command' | 'control' | 'option' | 'shift' | 'fn'
 
+/** A system shortcut a live session can name. Its key is the one in the person's keyboard settings. */
+export type LiveHotkey = 'spotlight' | 'space_left' | 'space_right'
+export const LIVE_HOTKEYS: readonly LiveHotkey[] = ['space_left', 'space_right', 'spotlight']
+
 /** The mouse button of a live click. */
 export type LiveButton = 'left' | 'right' | 'middle'
 
 /**
- * One key, text, click, wheel input or drag a live voice session asked for, outside any model turn.
+ * One key, system shortcut, text, click, wheel input or drag a live voice session asked for, outside any
+ * model turn.
  * `key` uses the key names of the `key` action (`return`, `page_down`, `f13`, `help`). One character
  * (`t`, `?`, `ö`) is found on the keyboard layout selected when the key goes out, with the shift or
  * option it needs there, so it types that character whatever the layout. A modifier name alone
@@ -15,6 +20,16 @@ export type LiveButton = 'left' | 'right' | 'middle'
  */
 export type LiveInput =
 	| {
+			/** Goes to macOS, not to an app, so no app is asked about. `sent` for `spotlight` means that
+			 * its window is open and has the keyboard now, also when it was open before. */
+			readonly kind: 'hotkey'
+			readonly name: LiveHotkey
+			readonly modifiers: readonly []
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+			readonly refuseApp: (app: string) => boolean
+	  }
+	| {
 			readonly kind: 'key'
 			readonly key: string
 			readonly modifiers: readonly LiveModifier[]
@@ -22,6 +37,12 @@ export type LiveInput =
 			readonly exclude: readonly number[]
 			/** True for an app that must not take this input, by the name the host reports for it. */
 			readonly refuseApp: (app: string) => boolean
+			/** True for an editor that can hold a terminal: the key goes out only once the helper sees that
+			 * something else in it has the keyboard, and is refused (`visual_terminal`) otherwise. */
+			readonly mayHoldTerminal?: (app: string) => boolean
+			/** The rest of a text whose last part was the key or text sent before this one: refused (`owner`)
+			 * unless the keyboard is still in the app that took that part. */
+			readonly continues?: true
 	  }
 	| {
 			/** Typed as Unicode, so every keyboard layout and language types the same. No control characters. */
@@ -32,6 +53,10 @@ export type LiveInput =
 			readonly exclude: readonly number[]
 			/** True for an app that must not take this input, by the name the host reports for it. */
 			readonly refuseApp: (app: string) => boolean
+			/** As for a key. */
+			readonly mayHoldTerminal?: (app: string) => boolean
+			/** As for a key. */
+			readonly continues?: true
 			/**
 			 * The only window the text may go to, such as the one a live click just focused (its `sent`
 			 * outcome names it). Without it the text goes to whichever window has the keyboard. With it, the
@@ -129,7 +154,9 @@ export interface LiveTextWindow {
  * `refused` means nothing was sent. `uncertain` means the input may have gone out. A refusal's `cause` is
  * a fixed code word, such as `key` for a key the layout or the host does not have, `visual_input` for the
  * person's own input. `visual_secure` is for a key or text only: its app holds macOS's secure keyboard input,
- * as while a password field has the keyboard, or macOS does not say which app does.
+ * as while a password field has the keyboard, or macOS does not say which app does. So is `visual_terminal`:
+ * a terminal inside an editor has the keyboard, or the editor does not say what has it. A `hotkey` that the
+ * person's keyboard settings turn off is refused as `key`.
  * A drag adds `path` for a point that is not over the same visible window as the first, `drag` for a
  * path or timing outside its bounds, and `aborted` for a drag whose signal ended before its button went
  * down. A drag the helper stopped after its button went down is `uncertain`, its button lifted before the

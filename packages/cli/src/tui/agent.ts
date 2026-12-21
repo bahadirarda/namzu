@@ -300,6 +300,7 @@ import {
 	isReviewExempt,
 	isTurnInProgressError,
 	lastPromptText,
+	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
 	liveWheelAllowed,
 	mapTools,
@@ -1766,8 +1767,8 @@ export type SessionMonitors = MonitorInbox & {
 /** A live key or wheel input as a voice session sends it; the session decides which apps take it. */
 /**
  * Whether a live voice session's input must not reach `app`. A click, drag or wheel input may
- * reach any application but a denied one, as a live click does. Keys and text follow the rules of
- * the key action: never a terminal, an editor or a remote desktop. Live input runs only under Full
+ * reach any application but a denied one, as a live click does. Keys and text never reach a terminal or
+ * a remote desktop, and an editor only as `liveKeyAllowed` says. Live input runs only under Full
  * access, which answers "Ask me" for a browser window; "Only look" still keeps keys and text out of
  * browsers.
  */
@@ -1779,18 +1780,22 @@ export function liveInputRefused(
 		readonly browserWindows: 'look' | 'ask' | 'act'
 	},
 ): boolean {
+	// A system shortcut goes to macOS, never to an app.
+	if (input.kind === 'hotkey') return false
 	if (input.kind === 'scroll' || input.kind === 'click' || input.kind === 'drag')
 		return !liveWheelAllowed(app, rules.deniedApps)
 	const keys = input.kind === 'text' ? 'text' : [...input.modifiers, input.key].join('+')
 	return !liveKeyAllowed(app, keys, {
 		deniedApps: rules.deniedApps,
 		browserWindows: rules.browserWindows === 'look' ? 'look' : 'act',
+		// The session names those editors to the host (`mayHoldTerminal`), whose helper looks at the terminal.
+		terminalChecked: true,
 	})
 }
 
 export type LiveSessionInput = LiveInput extends infer T
 	? T extends LiveInput
-		? Omit<T, 'refuseApp'>
+		? Omit<T, 'refuseApp' | 'mayHoldTerminal'>
 		: never
 	: never
 
@@ -9113,6 +9118,9 @@ export async function createAgentSession(
 							{
 								...input,
 								refuseApp: (app) => !allowed() || liveInputRefused(input, app, rules),
+								...(input.kind === 'key' || input.kind === 'text'
+									? { mayHoldTerminal: liveEditorMayHoldTerminal }
+									: {}),
 							} as LiveInput,
 							signal,
 						)

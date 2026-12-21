@@ -27,6 +27,7 @@ import {
 	createMacA11yHost,
 	createWindowsA11yHost,
 } from './a11y/index.js'
+import type { MacPresence } from './a11y/macos.js'
 import { a11yDisabledByEnv } from './a11y/windows.js'
 import type {
 	LiveDraftTarget,
@@ -61,6 +62,7 @@ import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
 import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
 import {
 	LIVE_DRAG_STOPS,
+	LIVE_HOTKEYS,
 	LIVE_RESEND_MS,
 	type LiveButton,
 	type LiveInput,
@@ -348,6 +350,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				readonly front?: string
 		  }
 		| undefined
+	/** The process that took the last live key or text, for the rest of a text that goes on (`continues`). */
+	private liveTyped: number | undefined
 	private windowSampling: WindowSampling | undefined
 	private authorizedSampleWindow: WindowInfo | undefined
 	private samplingInFlight = false
@@ -712,9 +716,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/**
-	 * One key, text, click, wheel input or drag that a live voice session asked for, outside any model turn.
-	 * The helper checks the window, the keyboard owner and the person's own input right before it
-	 * posts, and sends it to that app only, so the person's pointer never moves. While a drag is out,
+	 * One key, system shortcut, text, click, wheel input or drag that a live voice session asked for,
+	 * outside any model turn. The helper checks the window, the keyboard owner and the person's own input
+	 * right before it posts. A click, wheel input, drag, plain key or text goes to that app only, so the
+	 * person's pointer never moves. A shortcut, and any key or text for a panel that has the keyboard while
+	 * another app stays in front, goes out as from a keyboard. While a drag is out,
 	 * every other live input is refused as `busy`: its button is down until the drag's answer. A drag's
 	 * `signal` ending while it runs stops it where it is (`uncertain`, cause `drag_stopped`); the drag
 	 * stays out until the helper has answered. Whatever fails before the helper is sent the input itself is
@@ -843,6 +849,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			aim.window ??= String(window)
 			return aim.window === String(window)
 		}
+		/** What has the keyboard: a panel such as Spotlight, while another app stays in front, or that app.
+		 * The bar that shows the session takes no live input, so while it has the keyboard, that app counts. */
+		const keyboardOf = ({ keyboard, front }: MacPresence) =>
+			keyboard && !input.exclude.includes(keyboard.pid) ? keyboard : front
 		/** A read-only question to the helper. Its failure sends nothing. */
 		const read = async <T>(ask: () => Promise<T>): Promise<T> => {
 			try {
@@ -854,27 +864,51 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		/**
 		 * Where a key or text goes: the window that has the keyboard. After a live click in a window behind
 		 * it that is the clicked one, as a person's click would have made it, until something else has come
-		 * to the front. The helper then gives it the keyboard first (`take`).
+		 * to the front. The helper then gives it the keyboard first (`take`), as it does for the app in front
+		 * while the session's own bar still has it.
 		 */
 		const keyboardTarget = async () => {
-			const { front } = await read(() => helper.presence(signal))
+			const seen = await read(() => helper.presence(signal))
+			const front = keyboardOf(seen)
+			// A shortcut still works in an app without a window, as one that opens a window. The helper refuses
+			// every other key there.
+			const bare = input.kind === 'key' ? seen.windowless : undefined
 			const had = front ? String(front.windowId) : undefined
 			const clicked = this.liveClicked
-			const target =
+			const target:
+				| {
+						readonly windowId?: string
+						readonly pid: number
+						readonly apps: readonly string[]
+						readonly take?: true
+				  }
+				| undefined =
 				clicked && had !== clicked.windowId && had === clicked.front
 					? {
 							windowId: clicked.windowId,
 							pid: clicked.pid,
 							apps: clicked.apps,
-							take: true as const,
+							take: true,
 						}
 					: front && front.pid > 0
-						? { windowId: String(front.windowId), pid: front.pid, apps: [front.app] }
-						: undefined
+						? {
+								windowId: String(front.windowId),
+								pid: front.pid,
+								apps: [front.app],
+								...(seen.keyboard && front !== seen.keyboard ? { take: true } : {}),
+							}
+						: bare && bare.pid > 0
+							? { pid: bare.pid, apps: [bare.app] }
+							: undefined
+			const terminal = 'mayHoldTerminal' in input ? input.mayHoldTerminal : undefined
 			return target &&
 				!input.exclude.includes(target.pid) &&
+				!('continues' in input && input.continues && target.pid !== this.liveTyped) &&
 				target.apps.every((app) => input.refuseApp?.(app) === false)
-				? target
+				? {
+						...target,
+						...(target.apps.some((app) => terminal?.(app)) ? { editor: true as const } : {}),
+					}
 				: undefined
 		}
 		try {
@@ -885,7 +919,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const window = input.window
 				if (window !== undefined && !liveTextWindowShape(window)) return refused('visual_owner')
 				const target = await keyboardTarget()
-				if (!target) return refused('owner')
+				if (!target?.windowId) return refused('owner')
 				// The text goes only to the window it was meant for, while it has the keyboard, and only if its app
 				// is the one named. The helper checks all of it again before the first character.
 				if (
@@ -901,6 +935,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						windowId: target.windowId,
 						pid: target.pid,
 						...(target.take ? { take: true } : {}),
+						...(target.editor ? { editor: true } : {}),
 						text: input.text,
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
@@ -910,9 +945,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					write,
 				)
 				if (target.take) this.liveClicked = undefined
+				this.liveTyped = target.pid
 				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
 			}
-			if (input.kind === 'key') {
+			if (input.kind === 'hotkey') {
+				if (!LIVE_HOTKEYS.includes(input.name) || flags.length) return refused('key')
+				const { name, expiresAt, exclude } = input
+				await helper.liveHotkey({ name, expiresAt, exclude }, signal, write)
+				// What was clicked before no longer says where the keyboard is.
+				this.liveClicked = undefined
+			} else if (input.kind === 'key') {
 				const { liveKeyOf } = await import('./adapters/darwin.js')
 				// A character goes to the helper, which finds it on the layout selected when it presses.
 				const key = liveKeyOf(input.key)
@@ -921,12 +963,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					return refused('key')
 				const target = await keyboardTarget()
 				if (!target) return refused('owner')
-				if (!sameAim(target.windowId)) return refused('visual_owner')
+				if (!sameAim(target.windowId ?? 'none')) return refused('visual_owner')
 				await helper.liveKey(
 					{
-						windowId: target.windowId,
+						...(target.windowId ? { windowId: target.windowId } : {}),
 						pid: target.pid,
 						...(target.take ? { take: true } : {}),
+						...(target.editor ? { editor: true } : {}),
 						...('character' in key ? { character: key.character } : { code: key.code }),
 						flags,
 						expiresAt: input.expiresAt,
@@ -936,6 +979,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					write,
 				)
 				if (target.take) this.liveClicked = undefined
+				this.liveTyped = target.pid
 			} else if (input.kind === 'drag') {
 				const button = input.button ?? 'left'
 				if (!LIVE_BUTTONS.includes(button)) return refused('button')
@@ -1015,12 +1059,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						signal,
 						write,
 					)
+					const had = before && keyboardOf(before)
 					if (before && clicked.pid !== undefined && !surface)
 						this.liveClicked = {
 							windowId: String(clicked.hwnd),
 							pid: clicked.pid,
 							apps: target.apps,
-							...(before.front ? { front: String(before.front.windowId) } : {}),
+							...(had ? { front: String(had.windowId) } : {}),
 						}
 					// The window the click went to, so that text meant for it goes nowhere else.
 					return clicked.pid !== undefined

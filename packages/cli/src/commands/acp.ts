@@ -1,4 +1,10 @@
-import { LIVE_DRAG_MAX_TOTAL_MS, liveDragShape, liveTextWindowShape } from '@namzu/computer-use'
+import {
+	LIVE_DRAG_MAX_TOTAL_MS,
+	LIVE_HOTKEYS,
+	type LiveHotkey,
+	liveDragShape,
+	liveTextWindowShape,
+} from '@namzu/computer-use'
 import {
 	ACPServer,
 	type AcpAgentGateway,
@@ -3678,6 +3684,9 @@ export function createCliAcpRuntime(
 									reasoningEffort: 'xhigh',
 									keys: liveScreenKeys(),
 									extensions: ['hangup'],
+									...(computerSessions.get(sessionId) === 'full' && process.platform === 'darwin'
+										? { hotkeys: ['space_left', 'space_right'] as const }
+										: {}),
 								},
 							)
 						: signalScreenSession(
@@ -5068,15 +5077,25 @@ export const acpCommand: CommandDef = {
 	},
 }
 
-/** A live key, text, click, wheel input or drag exactly as the desktop sends it, or undefined. */
+/** A live key, system shortcut, text, click, wheel input or drag exactly as the desktop sends it, or
+ * undefined. */
 function liveInputOf(value: unknown):
 	| (
+			| {
+					kind: 'hotkey'
+					name: LiveHotkey
+					modifiers: []
+					expiresAt: number
+					exclude: number[]
+			  }
 			| {
 					kind: 'key'
 					key: string
 					modifiers: LiveModifierName[]
 					expiresAt: number
 					exclude: number[]
+					/** The rest of a text: only for the app that took the part before it. */
+					continues?: true
 			  }
 			| {
 					kind: 'scroll'
@@ -5096,6 +5115,7 @@ function liveInputOf(value: unknown):
 					exclude: number[]
 					/** The only window the text may go to, as the click before it named it. */
 					window?: { hwnd: number; pid: number; app: string }
+					continues?: true
 			  }
 			| {
 					kind: 'click'
@@ -5119,7 +5139,7 @@ function liveInputOf(value: unknown):
 	| undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
 	const input = value as Record<string, unknown>
-	const { kind, modifiers, expiresAt, exclude } = input
+	const { kind, modifiers, expiresAt, exclude, continues } = input
 	const names: readonly LiveModifierName[] = ['command', 'control', 'option', 'shift', 'fn']
 	if (
 		!Array.isArray(modifiers) ||
@@ -5130,7 +5150,8 @@ function liveInputOf(value: unknown):
 		!Number.isSafeInteger(expiresAt) ||
 		!Array.isArray(exclude) ||
 		exclude.length > 4 ||
-		!exclude.every((pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+		!exclude.every((pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) ||
+		('continues' in input && (continues !== true || (kind !== 'key' && kind !== 'text')))
 	)
 		return
 	const common = {
@@ -5138,7 +5159,16 @@ function liveInputOf(value: unknown):
 		expiresAt,
 		exclude: exclude as number[],
 	}
-	const keys = Object.keys(input).sort().join(',')
+	const goesOn = continues ? { continues: true as const } : {}
+	const keys = Object.keys(input)
+		.filter((name) => name !== 'continues')
+		.sort()
+		.join(',')
+	if (kind === 'hotkey') {
+		const name = LIVE_HOTKEYS.find((known) => known === input.name)
+		if (keys !== 'exclude,expiresAt,kind,modifiers,name' || modifiers.length || !name) return
+		return { kind, name, modifiers: [], expiresAt, exclude: exclude as number[] }
+	}
 	if (kind === 'key') {
 		const { key } = input
 		if (
@@ -5147,7 +5177,7 @@ function liveInputOf(value: unknown):
 			!(/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
 		)
 			return
-		return { kind, key, ...common }
+		return { kind, key, ...common, ...goesOn }
 	}
 	if (kind === 'text') {
 		const { text, window } = input
@@ -5179,6 +5209,7 @@ function liveInputOf(value: unknown):
 			expiresAt,
 			exclude: exclude as number[],
 			...(target ? { window: target } : {}),
+			...goesOn,
 		}
 	}
 	if (kind === 'click') {

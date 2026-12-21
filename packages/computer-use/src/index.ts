@@ -7,6 +7,7 @@ export type {
 export type { Win32Backend } from './adapters/win32.js'
 export type {
 	LiveButton,
+	LiveHotkey,
 	LiveInput,
 	LiveInputOutcome,
 	LiveModifier,
@@ -18,6 +19,7 @@ export {
 	LIVE_DRAG_MAX_POINTS,
 	LIVE_DRAG_MAX_TOTAL_MS,
 	LIVE_DRAG_STOPS,
+	LIVE_HOTKEYS,
 	liveDragShape,
 	liveTextWindowShape,
 } from './live-input.js'

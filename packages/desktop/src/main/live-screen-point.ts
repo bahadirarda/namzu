@@ -1,6 +1,10 @@
-import { recentScreenCapture, selectionLifetimeMs } from '../shared/screen-capture-time.js'
+import {
+	recentScreenCapture,
+	screenCaptureTime,
+	selectionLifetimeMs,
+} from '../shared/screen-capture-time.js'
 
-export { recentScreenCapture, selectionLifetimeMs }
+export { recentScreenCapture, screenCaptureTime, selectionLifetimeMs }
 
 /** A control center relative to the entire selected display, never a device pixel. */
 export interface DisplayPoint {

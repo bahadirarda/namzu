@@ -83,12 +83,18 @@ export const SCREEN_REASONING_EFFORTS = [
 ] as const
 export type ScreenReasoningEffort = (typeof SCREEN_REASONING_EFFORTS)[number]
 
+/** The system shortcuts the live session lists. It takes `spotlight` as well, without listing it. */
+const SCREEN_HOTKEYS = ['space_left', 'space_right'] as const
+type ScreenHotkey = (typeof SCREEN_HOTKEYS)[number]
+
 export interface ScreenSessionOptions {
 	readonly inspect?: true
 	/** Sent sends it; absent leaves the level to the service. */
 	readonly reasoningEffort?: ScreenReasoningEffort
 	/** Keys beyond letters and the usual named keys that this client can press, such as f5. */
 	readonly keys?: readonly string[]
+	/** System shortcuts this client can press by name. */
+	readonly hotkeys?: readonly ScreenHotkey[]
 	/** Commands beyond the standard set that this client runs. Only `hangup` exists here. */
 	readonly extensions?: readonly 'hangup'[]
 }
@@ -108,6 +114,8 @@ export async function signalScreenSession(
 	if (effort !== undefined && !SCREEN_REASONING_EFFORTS.includes(effort)) invalid()
 	const keys = options?.keys ?? []
 	if (keys.length > 64 || !keys.every((key) => /^[a-z0-9_]{1,16}$/u.test(key))) invalid()
+	const hotkeys = [...new Set(options?.hotkeys ?? [])]
+	if (!hotkeys.every((name) => SCREEN_HOTKEYS.includes(name))) invalid()
 	const extensions = [...new Set(options?.extensions ?? [])]
 	if (!extensions.every((name) => name === 'hangup')) invalid()
 	const session = {
@@ -121,7 +129,7 @@ export async function signalScreenSession(
 						? 'windows'
 						: 'linux',
 			...(effort ? { reasoning_effort: effort } : {}),
-			keyboard: { keys: [...keys], symbolic_hotkeys: [] },
+			keyboard: { keys: [...keys], symbolic_hotkeys: hotkeys },
 			drawing: { supported: [] },
 			previews: [],
 			timing: { sleep_mode: 'relative', client_monotonic: true, client_action_freshness: true },

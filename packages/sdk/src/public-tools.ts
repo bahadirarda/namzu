@@ -278,6 +278,7 @@ export {
 	STANDARD_SCREENSHOT_LIMITS,
 	computerUseUnavailableReason,
 	createComputerUseTool,
+	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
 	liveWheelAllowed,
 	screenshotLimitsForModel,

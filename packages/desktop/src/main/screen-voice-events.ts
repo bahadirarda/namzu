@@ -19,7 +19,12 @@ import {
 	liveMovePoint,
 	livePointerPair,
 } from './live-pointer-pair.js'
-import { type DisplayPoint, recentScreenCapture, selectionCapture } from './live-screen-point.js'
+import {
+	type DisplayPoint,
+	recentScreenCapture,
+	screenCaptureTime,
+	selectionCapture,
+} from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
 import { LiveTyping, streamedTyping, typedText } from './live-typing.js'
 import {
@@ -445,6 +450,11 @@ export class ScreenVoiceEvents {
 	/** As `pictureFloor`, for native commands: a click of the model's own does not raise it. As in the live session,
 	 * the rest of what the model planned on one picture still runs after a click it made there. */
 	private nativeFloor = 0
+	/** When the picture each native command was planned on was taken, or when the command came if the
+	 * session did not say. */
+	private readonly planned = new Map<string, number>()
+	/** When a system shortcut last left something else to act on than the rest was planned for. */
+	private shortcutFloor = 0
 	/** Where the last move aimed, until a click is made there. */
 	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
@@ -498,12 +508,28 @@ export class ScreenVoiceEvents {
 		)
 	}
 
+	/** A system shortcut went to another desktop, or did not open what it was to open. Pointer commands,
+	 * keys and text planned on an older picture are not for what is there now, in whatever packet they come. */
+	shortcutChanged(): void {
+		this.shortcutFloor = Date.now()
+	}
+
+	/** Whether this native command was planned before the last such shortcut. */
+	plannedBeforeShortcut(id: string): boolean {
+		return (this.planned.get(id) ?? this.shortcutFloor) < this.shortcutFloor
+	}
+
+	private notePlanned(id: string, capture: unknown) {
+		this.planned.set(id, Math.min(screenCaptureTime(capture) ?? Date.now(), Date.now()))
+	}
+
 	private queueNative(
 		id: string,
 		command: Record<string, unknown>,
 		batch: CommandBatch,
 		update: Record<string, unknown>,
 	) {
+		this.notePlanned(id, update.input_video_capture_ntp_ms)
 		const type = command.type
 		if (typeof type === 'string' && DRAWING_SCREEN_COMMANDS.has(type)) {
 			// It moves no pointer and is no part of a drag. It only needs the picture it was placed on.
@@ -579,6 +605,7 @@ export class ScreenVoiceEvents {
 		const text = streamedTyping(active.text)
 		if (!text) return
 		active.typing = new LiveTyping(text)
+		this.notePlanned(active.id, active.captureNtp)
 		if (this.dragging) this.endDragging(batch)
 		batch.natives.push({
 			id: active.id,
