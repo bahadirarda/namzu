@@ -36,10 +36,9 @@ import {
 	panelSearchTarget,
 } from '../integrations/computer-use/panel-launch.js'
 import {
-	draftVoiceInstructions,
 	isScreenVoiceOffer,
+	liveVoiceInstructions,
 	screenQuestionInstructions,
-	screenVoiceInstructions,
 	screenVoicePlans,
 } from '../integrations/computer-use/screen-voice.js'
 import { signalScreenSession } from '../integrations/decision/realtime-screen.js'
@@ -3556,7 +3555,7 @@ export function createCliAcpRuntime(
 								credential,
 								sdp,
 								controller.signal,
-								terminalDraft ? draftVoiceInstructions : screenVoiceInstructions,
+								liveVoiceInstructions(terminalDraft, computerSessions.get(sessionId) === 'full'),
 								undefined,
 								{ inspect: true },
 							)

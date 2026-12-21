@@ -926,6 +926,110 @@ describe('ongoing live work', () => {
 		expect(host.dispatch).toHaveBeenCalledTimes(2)
 		voice.close()
 	})
+	describe('a pointer click sends one', () => {
+		const picture = { width: 1600, height: 900 }
+		function clicking(reply: unknown = { status: 'sent' }) {
+			const clickResult = vi.fn()
+			const liveInput = vi.fn(async () => reply)
+			const f = harness(true, { clickResult, liveInput })
+			let seq = 0
+			const capture = Date.now() + 2_208_988_800_000 - 10
+			const send = (...updates: object[]) =>
+				f.voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, 1, picture)
+			const move = {
+				op: 'ready',
+				command_id: 'move',
+				input_video_capture_ntp_ms: capture,
+				command: { type: 'computer.move', x: { absolute: 800 }, y: { absolute: 450 } },
+			}
+			const click = (id = 'click') => ({
+				op: 'ready',
+				command_id: id,
+				command: { type: 'computer.click', button: 'left' },
+			})
+			const answers = () =>
+				clickResult.mock.calls.map(([result]) => {
+					const { timestamp, ...rest } = result
+					return rest
+				})
+			return { ...f, clickResult, liveInput, send, move, click, answers }
+		}
+
+		it('clicks where the move put the pointer, with the virtual pointer, and answers once', async () => {
+			const { voice, host, liveInput, send, move, click, answers } = clicking()
+			send(move)
+			send(click())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(host.locate).toHaveBeenCalledOnce()
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				{ kind: 'click', x: 500, y: 500, modifiers: [], expiresAt: expect.any(Number) },
+				expect.any(AbortSignal),
+			)
+			expect(answers()).toEqual([
+				{ sessionId: session, commandId: 'click', status: 'succeeded', held: [] },
+			])
+			// Nothing waits for a name, and no task or select ran for it.
+			expect(host.dispatch).not.toHaveBeenCalled()
+			expect(host.turnIssue).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it('answers a click with no move before it, and sends nothing', async () => {
+			const { voice, liveInput, send, click, answers } = clicking()
+			send(click())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).not.toHaveBeenCalled()
+			expect(answers()).toEqual([
+				expect.objectContaining({ status: 'failed', code: 'execution_failed' }),
+			])
+			voice.close()
+		})
+
+		it('refuses a click while keys are held', async () => {
+			const { voice, liveInput, send, move, click, answers } = clicking()
+			send({ op: 'ready', command_id: 'hold', command: { type: 'computer.hold', key: 'cmd' } })
+			send(move)
+			send(click())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).not.toHaveBeenCalled()
+			expect(answers().at(-1)).toMatchObject({
+				commandId: 'click',
+				status: 'failed',
+				code: 'invalid_command',
+			})
+			voice.close()
+		})
+
+		it('asks for the name of a control the helper will not press unnamed', async () => {
+			const { voice, send, move, click, answers } = clicking({
+				status: 'refused',
+				cause: 'visual_label',
+			})
+			send(move)
+			send(click())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(answers()).toEqual([
+				expect.objectContaining({
+					status: 'failed',
+					code: 'execution_failed',
+					output: expect.stringMatching(/select with its exact name/),
+				}),
+			])
+			voice.close()
+		})
+
+		it('never answers a click that may have gone out, and retires the old picture', async () => {
+			const { voice, clickResult, send, move, click } = clicking({ status: 'uncertain' })
+			const retire = vi.spyOn(voice, 'effectObserved')
+			send(move)
+			send(click())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(clickResult).not.toHaveBeenCalled()
+			expect(retire).toHaveBeenCalledOnce()
+			voice.close()
+		})
+	})
+
 	describe('a result for each text command sends one', () => {
 		it('names the text command a task came from while the host starts it, and only then', () => {
 			const { host, voice, receive, begin, ready } = harness(true, { clickResult: vi.fn() })

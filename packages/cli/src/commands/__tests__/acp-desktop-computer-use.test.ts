@@ -121,6 +121,8 @@ it.each([
 		// Keys and scrolling go; a failed one comes back once as a task.
 		expect(prompt).toContain('{"type":"computer.press","key":"tab"}')
 		expect(prompt).toContain('{"type":"computer.scroll","dy":-240,"dx":0}')
+		// A pointer click runs only with Full access; this session was opened without it.
+		expect(prompt).not.toContain('computer.click')
 		expect(prompt).toContain('Never send keys to a terminal')
 		expect(prompt).not.toMatch(/"kind":"(?:key|press|hold|release)"|ctrl\+u/iu)
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)

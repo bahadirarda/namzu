@@ -369,6 +369,7 @@ export class ScreenVoice {
 			inspect: (request) => this.host.inspect?.(request),
 			...(this.host.clickResult
 				? {
+						...(this.host.direct && this.host.liveInput ? { clicks: true } : {}),
 						native: (commands) => this.runNative(commands),
 						publishing: (id) => {
 							this.publishing = id
@@ -1885,6 +1886,20 @@ export class ScreenVoice {
 						'Move the pointer to an absolute position on the picture before scrolling.',
 					)
 				break
+			case 'click':
+				if (!pointer)
+					return answer(
+						'failed',
+						'execution_failed',
+						'Move the pointer to an absolute position on the picture before clicking.',
+					)
+				if (this.keyboard.modifiers().length)
+					return answer(
+						'failed',
+						'invalid_command',
+						'A click with held keys is unavailable here. Use release first.',
+					)
+				break
 		}
 		const reply = await this.sendNative(parsed, pointer, epoch, signal)
 		if (!reply) return
@@ -1894,7 +1909,7 @@ export class ScreenVoice {
 
 	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
 	private async sendNative(
-		command: Extract<NativeCommand, { type: 'press' | 'scroll' }>,
+		command: Extract<NativeCommand, { type: 'press' | 'scroll' | 'click' }>,
 		pointer: DisplayPoint | undefined,
 		epoch: number,
 		signal: AbortSignal,
@@ -1926,7 +1941,7 @@ export class ScreenVoice {
 		// Room for the engine to build the conversation the first time; the helper's own deadline stays short.
 		const expiresAt = Date.now() + 4000
 		let request: LiveInputRequest
-		if (command.type === 'scroll') {
+		if (command.type === 'scroll' || command.type === 'click') {
 			const placed = pointer && this.host.locate?.(pointer, expiresAt)
 			if (!placed || !placed.current())
 				return {
@@ -1934,15 +1949,18 @@ export class ScreenVoice {
 					code: 'stale_context',
 					output: 'The pointer position is no longer on the shared screen.',
 				}
-			request = {
-				kind: 'scroll',
-				x: placed.x,
-				y: placed.y,
-				dy: command.dy,
-				dx: command.dx,
-				modifiers: this.keyboard.modifiers(),
-				expiresAt,
-			}
+			request =
+				command.type === 'click'
+					? { kind: 'click', x: placed.x, y: placed.y, modifiers: [], expiresAt }
+					: {
+							kind: 'scroll',
+							x: placed.x,
+							y: placed.y,
+							dy: command.dy,
+							dx: command.dx,
+							modifiers: this.keyboard.modifiers(),
+							expiresAt,
+						}
 		} else {
 			request = {
 				kind: 'key',
@@ -1959,6 +1977,8 @@ export class ScreenVoice {
 			if (this.closed) return
 			return unavailable
 		}
+		// A click that went out, or may have, makes every older picture and point stale, as a task's does.
+		if (command.type === 'click' && reply.status !== 'refused') this.effectObserved()
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
 		if (reply.status === 'uncertain') return
@@ -2016,6 +2036,13 @@ function nativeRefusal(cause: string): {
 			code: 'execution_failed',
 			output:
 				'That window does not take this input from a live session. Nothing was sent. Send the request as a task.',
+		}
+	if (cause === 'visual_label')
+		return {
+			status: 'failed',
+			code: 'execution_failed',
+			output:
+				'This control needs its visible name before a click. Nothing was sent. Send a select with its exact name.',
 		}
 	if (cause === 'key')
 		return {

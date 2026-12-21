@@ -22,6 +22,8 @@ const MAX_UPDATES = 64
 const MAX_TEXT_LENGTH = 4096
 const MAX_COMMANDS = 1024
 const PARTIAL_TIMEOUT_MS = 15_000
+/** How long a move and click wait for a name to begin before they run. */
+const NATIVE_CLICK_GRACE_MS = 150
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
 const INSPECT_TYPE = SCREEN_INSPECT_COMMAND
 const inertTypes = INERT_SCREEN_COMMANDS
@@ -117,6 +119,9 @@ interface ScreenVoiceEventsOptions {
 	readonly id: string
 	/** Present only where native commands run. Each one must get a result. */
 	readonly native?: (commands: readonly NativeReady[]) => void
+	/** With Full access, a left click after a move runs where the pointer is runs one,
+	 * instead of waiting for a name. */
+	readonly clicks?: boolean
 	readonly result: (value: LiveIntent, clickId?: string) => void
 	/** Names the command whose intent `result` publishes next. */
 	readonly publishing?: (commandId: string) => void
@@ -179,6 +184,12 @@ interface PointerHint {
 	move?: Record<string, unknown>
 	pair?: ReturnType<typeof livePointerPair>
 	timer: ReturnType<typeof setTimeout>
+	/** With Full access, the click that runs where the pointer is unless a name begins at once. */
+	native?: {
+		command: Record<string, unknown>
+		pointer?: DisplayPoint
+		timer: ReturnType<typeof setTimeout>
+	}
 }
 
 /** Only the name of one visible control can complete a point. No task supplied by
@@ -270,7 +281,7 @@ export class ScreenVoiceEvents {
 	private runsNative(type: unknown): boolean {
 		return (
 			typeof type === 'string' &&
-			NATIVE_SCREEN_COMMANDS.has(type) &&
+			(NATIVE_SCREEN_COMMANDS.has(type) || (type === 'computer.click' && !!this.options.clicks)) &&
 			!!this.options.native &&
 			!!this.options.interrupted &&
 			!this.reviewing &&
@@ -579,6 +590,14 @@ export class ScreenVoiceEvents {
 	): unknown[] | undefined {
 		let i = 0
 		const first = updates[0]
+		// A move and click wait only a moment for their name. Anything else runs the click first.
+		const waiting = this.pointer?.native
+		if (waiting && this.pointer) {
+			if (this.namesPointer(first)) {
+				clearTimeout(waiting.timer)
+				this.pointer.native = undefined
+			} else this.clickNow(this.pointer)
+		}
 		if (
 			!this.active &&
 			!this.pointer &&
@@ -623,8 +642,11 @@ export class ScreenVoiceEvents {
 		if (i === updates.length) return
 		if (hint.move) {
 			const click = updates[i++]
-			// A move followed by a native command only places the pointer, as in the live session.
-			if (this.nativeUpdate(click)) {
+			// A move followed by a native command only places the pointer, as in the live session. A click
+			// pairs with its move below, so that a name can still follow it.
+			const pairs =
+				record(click) && record(click.command) && click.command.type === 'computer.click'
+			if (!pairs && this.nativeUpdate(click)) {
 				const placed =
 					hint.context && !hint.rejection
 						? liveMovePoint(hint.move, hint.context.size, this.pictureFloor)
@@ -643,9 +665,33 @@ export class ScreenVoiceEvents {
 			}
 			const clickId = this.reservePointer(click)
 			if (!clickId) return
+			// Where the move put the pointer. The named check below also wants the click's own picture.
+			const placed =
+				hint.context && !hint.rejection
+					? liveMovePoint(hint.move, hint.context.size, this.pictureFloor)
+					: undefined
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
 			if (!hint.pair) hint.rejection ??= 'voiceIntentPoint'
 			hint.clickId = clickId
+			// With Full access the click runs where the move put the pointer, as in the live session, unless a
+			// name begins right after it and asks for the named check instead.
+			if (this.options.clicks && this.runsNative('computer.click') && record(click.command)) {
+				hint.move = undefined
+				if (i === updates.length) {
+					hint.native = {
+						command: click.command,
+						...(placed ? { pointer: placed.at } : {}),
+						timer: setTimeout(() => this.clickNow(hint), NATIVE_CLICK_GRACE_MS),
+					}
+					return
+				}
+				if (!this.namesPointer(updates[i])) {
+					this.nativePointer = placed?.at
+					this.clearPointer()
+					this.queueNative(clickId, click.command, batch)
+					return updates.slice(i)
+				}
+			}
 			hint.move = undefined
 		}
 		if (i === updates.length) return
@@ -780,7 +826,30 @@ export class ScreenVoiceEvents {
 
 	private clearPointer() {
 		clearTimeout(this.pointer?.timer)
+		clearTimeout(this.pointer?.native?.timer)
 		this.pointer = undefined
+	}
+
+	/** Runs the click of a move and click that no name followed, where the move put the pointer. */
+	private clickNow(hint: PointerHint) {
+		const native = hint.native
+		const id = hint.clickId
+		if (!native || this.pointer !== hint) return
+		this.nativePointer = native.pointer
+		this.clearPointer()
+		if (id && this.runsNative('computer.click'))
+			this.options.native?.([
+				{ id, command: native.command, ...(native.pointer ? { pointer: native.pointer } : {}) },
+			])
+	}
+
+	private namesPointer(update: unknown) {
+		return (
+			record(update) &&
+			(this.active
+				? update.op !== 'begin'
+				: update.op === 'begin' && update.command_type === COMMAND_TYPE)
+		)
 	}
 
 	private drainExpired(

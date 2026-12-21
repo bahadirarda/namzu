@@ -8,9 +8,36 @@ import {
 	liveSelectionPrompt,
 } from './panel-actions.js'
 import { draftPrompt } from './panel-draft.js'
-import { draftVoiceInstructions, screenVoiceInstructions } from './screen-voice.js'
+import {
+	draftVoiceInstructions,
+	liveVoiceInstructions,
+	screenVoiceInstructions,
+} from './screen-voice.js'
 
 vi.mock('node:timers/promises', { spy: true })
+
+it.each([true, false])(
+	'offers a pointer click for an unnamed target only with Full access (edits: %s)',
+	(edits) => {
+		const click = '{"type":"computer.click","button":"left"}'
+		const full = liveVoiceInstructions(edits, true)
+		expect(full).toContain(`send computer.move to its center, then ${click}`)
+		expect(full).toContain(
+			'Use select for anything with a visible name, and never name a click afterwards.',
+		)
+		// Everything else is the same text.
+		expect(
+			full.replace(
+				/ For a visible target that has no readable name.*?never name a click afterwards\./su,
+				'',
+			),
+		).toBe(liveVoiceInstructions(edits, false))
+		expect(liveVoiceInstructions(edits, false)).not.toContain('computer.click')
+		expect(liveVoiceInstructions(edits, false)).toBe(
+			edits ? draftVoiceInstructions : screenVoiceInstructions,
+		)
+	},
+)
 
 it.each([screenVoiceInstructions, draftVoiceInstructions])(
 	'shows the voice model an admissible sequence example',

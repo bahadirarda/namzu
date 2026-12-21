@@ -1209,7 +1209,9 @@ export class PlanVoicePeer {
 			else if (status === 'succeeded' || status === 'failed') this.sendResult(result, true)
 			return
 		}
-		const native = this.nativeReceipts?.has(commandId) === true
+		// A click the host ran as a native command, after a move, answers with its clock and reason too.
+		const native =
+			this.nativeReceipts?.has(commandId) === true || typeof result.timestamp === 'number'
 		const receipt = receipts.get(commandId)
 		if (typeof receipt === 'object') {
 			receipt.result ??= native ? result : { sessionId, commandId, status }

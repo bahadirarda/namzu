@@ -643,6 +643,29 @@ describe('live click results', () => {
 		peer.close()
 	})
 
+	it('answers a click the host ran natively after a move with its reason does', async () => {
+		const { peer, commands, channel } = await connected()
+		commands(click())
+		peer.clickResult({
+			...result,
+			status: 'failed',
+			code: 'execution_failed',
+			output: 'This control needs its visible name before a click.',
+			held: [],
+			timestamp: 7.5,
+		})
+		expect(JSON.parse(channel.send.mock.calls[0][0]).results).toEqual([
+			{
+				command_id: result.commandId,
+				status: 'failed',
+				code: 'execution_failed',
+				timestamp: 7.5,
+				output: 'This control needs its visible name before a click.',
+			},
+		])
+		peer.close()
+	})
+
 	it('answers an interrupted native command, never an interrupted click', async () => {
 		const { peer, commands, channel } = await connected()
 		commands(click(), {

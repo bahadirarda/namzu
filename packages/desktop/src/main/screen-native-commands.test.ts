@@ -44,6 +44,7 @@ describe("the live service's native commands", () => {
 			{ type: 'computer.scroll', dy: -120, dx: 0 },
 			{ type: 'scroll', dy: -120, dx: 0 },
 		],
+		[{ type: 'computer.click', button: 'left' }, { type: 'click' }],
 		[
 			{ type: 'computer.hotkey', name: 'spotlight' },
 			{ type: 'hotkey', name: 'spotlight' },
@@ -73,6 +74,9 @@ describe("the live service's native commands", () => {
 		{ type: 'computer.scroll', dy: 0, dx: 0 },
 		{ type: 'computer.scroll', dy: 20_000, dx: 0 },
 		{ type: 'computer.scroll', dy: 10 },
+		{ type: 'computer.click', button: 'right' },
+		{ type: 'computer.click' },
+		{ type: 'computer.click', button: 'left', x: 4 },
 		{ type: 'computer.hotkey', name: 'mission_control' },
 		{ type: 'computer.sleep', ms: -1 },
 		{ type: 'computer.sleep', ms: 60_000 },

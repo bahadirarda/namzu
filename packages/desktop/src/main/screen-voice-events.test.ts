@@ -1892,7 +1892,7 @@ describe('native keyboard, wheel and timing commands', () => {
 	})
 	afterEach(() => vi.useRealTimers())
 
-	function nativeFixture(continuous = true, questionPending = () => false) {
+	function nativeFixture(continuous = true, questionPending = () => false, clicks = false) {
 		const native = vi.fn()
 		const result = vi.fn()
 		const failed = vi.fn()
@@ -1907,6 +1907,7 @@ describe('native keyboard, wheel and timing commands', () => {
 			native,
 			questionPending,
 			...(continuous ? { interrupted: vi.fn() } : {}),
+			...(clicks ? { clicks } : {}),
 		})
 		events.receive(created)
 		return { events, native, result, failed, issue, unrecognized }
@@ -1949,6 +1950,73 @@ describe('native keyboard, wheel and timing commands', () => {
 			},
 		])
 		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('runs a left click after a move where the pointer is, with Full access does', () => {
+		const { events, native, failed, unrecognized } = nativeFixture(true, () => false, true)
+		const click = { type: 'computer.click', button: 'left' }
+		events.receive(batch(1, move), picture)
+		events.receive(batch(2, nativeReady('click', click)), picture)
+		// A name could still begin; after a moment the click runs where the move put the pointer.
+		expect(native).not.toHaveBeenCalled()
+		vi.advanceTimersByTime(150)
+		expect(native).toHaveBeenCalledExactlyOnceWith([
+			{
+				id: 'click',
+				command: click,
+				pointer: { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } },
+			},
+		])
+		expect(events.idle).toBe(true)
+		vi.advanceTimersByTime(20_000)
+		expect(failed).not.toHaveBeenCalled()
+		expect(unrecognized).not.toHaveBeenCalled()
+	})
+
+	it('runs the click at once when something other than a name follows it', () => {
+		const { events, native, failed } = nativeFixture(true, () => false, true)
+		const click = { type: 'computer.click', button: 'left' }
+		const enter = { type: 'computer.press', key: 'enter' }
+		events.receive(
+			batch(1, move, nativeReady('click', click), nativeReady('enter', enter)),
+			picture,
+		)
+		expect(native).toHaveBeenCalledExactlyOnceWith([
+			expect.objectContaining({ id: 'click', command: click, pointer: expect.any(Object) }),
+			expect.objectContaining({ id: 'enter', command: enter }),
+		])
+		events.receive(batch(2, { ...move, command_id: 'move-2' }), picture)
+		events.receive(batch(3, nativeReady('click-2', click)), picture)
+		events.receive(batch(4, nativeReady('enter-2', enter)), picture)
+		expect(
+			native.mock.calls.slice(1).map(([commands]) => commands.map(({ id }: { id: string }) => id)),
+		).toEqual([['click-2'], ['enter-2']])
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('keeps the named check when a name begins right after a move and click', () => {
+		const { events, native, failed } = nativeFixture(true, () => false, true)
+		events.receive(batch(1, move), picture)
+		events.receive(
+			batch(2, nativeReady('click', { type: 'computer.click', button: 'left' })),
+			picture,
+		)
+		events.receive(batch(3, begin('name')), picture)
+		vi.advanceTimersByTime(1000)
+		expect(native).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it('keeps a move and click waiting for their name without Full access', () => {
+		const { events, native, failed } = nativeFixture()
+		events.receive(batch(1, move), picture)
+		events.receive(
+			batch(2, nativeReady('click', { type: 'computer.click', button: 'left' })),
+			picture,
+		)
+		expect(native).not.toHaveBeenCalled()
+		expect(failed).not.toHaveBeenCalled()
+		expect(events.idle).toBe(false)
 	})
 
 	it('publishes a text intent and the native command after it from one packet', () => {
