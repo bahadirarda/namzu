@@ -97,6 +97,13 @@ export type VoiceTurnIssue =
 	| 'voiceTextSkipped'
 	| 'voiceTextTyped'
 	| 'voiceTextUncertain'
+	| NativeIssue
+
+/** What became of a native key, scroll or click: refused here before input (unsent), refused by the
+ * helper before input (refused), sent, or possibly sent. A command that could not be read is invalid. */
+type NativeIssue =
+	| `voiceNative${'Key' | 'Scroll' | 'Click'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
+	| 'voiceNativeInvalid'
 
 /** Never surface a native error message, command, field value or target name in diagnostics. */
 function draftIssue(error: unknown): VoiceTurnIssue {
@@ -1836,10 +1843,16 @@ export class ScreenVoice {
 			})
 		}
 		const parsed = parseNativeCommand(command)
+		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
 		if (!parsed) return answer('failed', 'invalid_command', 'Invalid the live session command.')
 		if ('invalid' in parsed) return answer('failed', 'invalid_command', parsed.invalid)
 		if (epoch !== this.nativeEpoch || signal.aborted)
 			return answer('interrupted', 'user_input', 'The person interrupted.')
+		const unsent = (...result: Parameters<typeof answer>) => {
+			if (parsed.type === 'press' || parsed.type === 'scroll' || parsed.type === 'click')
+				this.noteNative(parsed.type, 'Unsent')
+			return answer(...result)
+		}
 		switch (parsed.type) {
 			case 'hold':
 				this.keyboard.hold(parsed.label, parsed.modifier)
@@ -1872,7 +1885,7 @@ export class ScreenVoice {
 						)
 			case 'press':
 				if (this.keyboard.holding(parsed.key))
-					return answer(
+					return unsent(
 						'failed',
 						'invalid_command',
 						`Key ${parsed.label} is already held. Use release before tapping it.`,
@@ -1880,7 +1893,7 @@ export class ScreenVoice {
 				break
 			case 'scroll':
 				if (!pointer)
-					return answer(
+					return unsent(
 						'failed',
 						'execution_failed',
 						'Move the pointer to an absolute position on the picture before scrolling.',
@@ -1888,13 +1901,13 @@ export class ScreenVoice {
 				break
 			case 'click':
 				if (!pointer)
-					return answer(
+					return unsent(
 						'failed',
 						'execution_failed',
 						'Move the pointer to an absolute position on the picture before clicking.',
 					)
 				if (this.keyboard.modifiers().length)
-					return answer(
+					return unsent(
 						'failed',
 						'invalid_command',
 						'A click with held keys is unavailable here. Use release first.',
@@ -1905,6 +1918,14 @@ export class ScreenVoice {
 		if (!reply) return
 		if ('code' in reply) return answer(reply.status, reply.code, reply.output)
 		return answer('succeeded')
+	}
+
+	private noteNative(
+		type: 'press' | 'scroll' | 'click',
+		outcome: 'Unsent' | 'Refused' | 'Sent' | 'Uncertain',
+	) {
+		const kind = type === 'press' ? 'Key' : type === 'scroll' ? 'Scroll' : 'Click'
+		this.host.turnIssue?.(`voiceNative${kind}${outcome}`)
 	}
 
 	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
@@ -1928,12 +1949,16 @@ export class ScreenVoice {
 			output: 'Keys and scrolling need Full access for the shared screen.',
 		} as const
 		const input = this.host.liveInput
-		if (!input || !this.host.direct) return unavailable
+		if (!input || !this.host.direct) {
+			this.noteNative(command.type, 'Unsent')
+			return unavailable
+		}
 		// A click or task from the same packet is admitted in this turn of the event loop. Let it start,
 		// then wait for it, so that the key goes after it, as the session sent them.
 		await new Promise<void>((resolve) => setImmediate(resolve))
 		if (this.host.working?.()) await Promise.race([this.host.idle?.(), pause(3000, signal)])
 		if (this.closed || signal.aborted) return
+		if (epoch !== this.nativeEpoch || this.host.working?.()) this.noteNative(command.type, 'Unsent')
 		if (epoch !== this.nativeEpoch)
 			return { status: 'interrupted', code: 'user_input', output: 'The person interrupted.' }
 		if (this.host.working?.())
@@ -1943,12 +1968,14 @@ export class ScreenVoice {
 		let request: LiveInputRequest
 		if (command.type === 'scroll' || command.type === 'click') {
 			const placed = pointer && this.host.locate?.(pointer, expiresAt)
-			if (!placed || !placed.current())
+			if (!placed || !placed.current()) {
+				this.noteNative(command.type, 'Unsent')
 				return {
 					status: 'skipped',
 					code: 'stale_context',
 					output: 'The pointer position is no longer on the shared screen.',
 				}
+			}
 			request =
 				command.type === 'click'
 					? { kind: 'click', x: placed.x, y: placed.y, modifiers: [], expiresAt }
@@ -1975,8 +2002,13 @@ export class ScreenVoice {
 		} catch {
 			// The engine answers with an error only before anything is sent.
 			if (this.closed) return
+			this.noteNative(command.type, 'Unsent')
 			return unavailable
 		}
+		this.noteNative(
+			command.type,
+			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
+		)
 		// A click that went out, or may have, makes every older picture and point stale, as a task's does.
 		if (command.type === 'click' && reply.status !== 'refused') this.effectObserved()
 		if (reply.status === 'sent') return { status: 'succeeded' }

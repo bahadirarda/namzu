@@ -166,9 +166,11 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 				? { type: 'click' }
 				: { invalid: 'Only a left click is available here. Send the request as a task.' }
 		case 'computer.scroll': {
-			const { dy, dx } = command
+			// As in the live session, the horizontal distance may be left out and is then zero.
+			const { dy } = command
+			const dx = Object.hasOwn(command, 'dx') ? command.dx : 0
 			if (
-				!exactly(command, 'type', 'dy', 'dx') ||
+				!(exactly(command, 'type', 'dy', 'dx') || exactly(command, 'type', 'dy')) ||
 				!Number.isSafeInteger(dy) ||
 				!Number.isSafeInteger(dx) ||
 				Math.abs(dy as number) > 10_000 ||

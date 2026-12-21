@@ -930,7 +930,7 @@ describe('ongoing live work', () => {
 		const picture = { width: 1600, height: 900 }
 		function clicking(reply: unknown = { status: 'sent' }) {
 			const clickResult = vi.fn()
-			const liveInput = vi.fn(async () => reply)
+			const liveInput = vi.fn(async (_request: unknown, _signal?: AbortSignal) => reply)
 			const f = harness(true, { clickResult, liveInput })
 			let seq = 0
 			const capture = Date.now() + 2_208_988_800_000 - 10
@@ -970,15 +970,16 @@ describe('ongoing live work', () => {
 			])
 			// Nothing waits for a name, and no task or select ran for it.
 			expect(host.dispatch).not.toHaveBeenCalled()
-			expect(host.turnIssue).not.toHaveBeenCalled()
+			expect(host.turnIssue).toHaveBeenCalledExactlyOnceWith('voiceNativeClickSent')
 			voice.close()
 		})
 
 		it('answers a click with no move before it, and sends nothing', async () => {
-			const { voice, liveInput, send, click, answers } = clicking()
+			const { voice, host, liveInput, send, click, answers } = clicking()
 			send(click())
 			await vi.advanceTimersByTimeAsync(200)
 			expect(liveInput).not.toHaveBeenCalled()
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeClickUnsent')
 			expect(answers()).toEqual([
 				expect.objectContaining({ status: 'failed', code: 'execution_failed' }),
 			])
@@ -1018,14 +1019,46 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
+		it('scrolls where the move put the pointer, with no horizontal distance reads it', async () => {
+			const { voice, host, liveInput, send, move, answers } = clicking()
+			send(move)
+			send({ op: 'ready', command_id: 'down', command: { type: 'computer.scroll', dy: -240 } })
+			send({ op: 'ready', command_id: 'more', command: { type: 'computer.scroll', dy: -240 } })
+			await vi.advanceTimersByTimeAsync(200)
+			const scroll = { kind: 'scroll', x: 500, y: 500, dy: -240, dx: 0, modifiers: [] }
+			expect(liveInput.mock.calls.map(([request]) => request)).toEqual([
+				{ ...scroll, expiresAt: expect.any(Number) },
+				{ ...scroll, expiresAt: expect.any(Number) },
+			])
+			expect(answers().map(({ commandId, status }) => [commandId, status])).toEqual([
+				['down', 'succeeded'],
+				['more', 'succeeded'],
+			])
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeScrollSent')
+			voice.close()
+		})
+
+		it('records a scroll the helper refused, and one it could not read', async () => {
+			const { voice, host, send, move } = clicking({ status: 'refused', cause: 'visual_owner' })
+			send(move)
+			send({ op: 'ready', command_id: 'down', command: { type: 'computer.scroll', dy: -240 } })
+			send({ op: 'ready', command_id: 'bad', command: { type: 'computer.scroll', dx: 40 } })
+			await vi.advanceTimersByTimeAsync(200)
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeScrollRefused')
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeInvalid')
+			expect(host.turnIssue).not.toHaveBeenCalledWith('voiceNativeScrollSent')
+			voice.close()
+		})
+
 		it('never answers a click that may have gone out, and retires the old picture', async () => {
-			const { voice, clickResult, send, move, click } = clicking({ status: 'uncertain' })
+			const { voice, host, clickResult, send, move, click } = clicking({ status: 'uncertain' })
 			const retire = vi.spyOn(voice, 'effectObserved')
 			send(move)
 			send(click())
 			await vi.advanceTimersByTimeAsync(200)
 			expect(clickResult).not.toHaveBeenCalled()
 			expect(retire).toHaveBeenCalledOnce()
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeClickUncertain')
 			voice.close()
 		})
 	})

@@ -121,6 +121,9 @@ it.each([
 		// Keys and scrolling go; a failed one comes back once as a task.
 		expect(prompt).toContain('{"type":"computer.press","key":"tab"}')
 		expect(prompt).toContain('{"type":"computer.scroll","dy":-240,"dx":0}')
+		// The direction is the live service's: the wheel distance goes to the window as it is.
+		expect(prompt).toContain('a negative dy shows what is further down')
+		expect(prompt).toContain('Further scrolls in the same place need no new move.')
 		// A pointer click runs only with Full access; this session was opened without it.
 		expect(prompt).not.toContain('computer.click')
 		expect(prompt).toContain('Never send keys to a terminal')

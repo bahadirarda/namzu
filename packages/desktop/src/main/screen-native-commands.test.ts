@@ -44,6 +44,11 @@ describe("the live service's native commands", () => {
 			{ type: 'computer.scroll', dy: -120, dx: 0 },
 			{ type: 'scroll', dy: -120, dx: 0 },
 		],
+		// the live session reads the horizontal distance as zero when it is left out.
+		[
+			{ type: 'computer.scroll', dy: 240 },
+			{ type: 'scroll', dy: 240, dx: 0 },
+		],
 		[{ type: 'computer.click', button: 'left' }, { type: 'click' }],
 		[
 			{ type: 'computer.hotkey', name: 'spotlight' },
@@ -73,7 +78,8 @@ describe("the live service's native commands", () => {
 		{ type: 'computer.scroll', dy: 1.5, dx: 0 },
 		{ type: 'computer.scroll', dy: 0, dx: 0 },
 		{ type: 'computer.scroll', dy: 20_000, dx: 0 },
-		{ type: 'computer.scroll', dy: 10 },
+		{ type: 'computer.scroll', dx: 10 },
+		{ type: 'computer.scroll', dy: 10, dx: 0, x: 4 },
 		{ type: 'computer.click', button: 'right' },
 		{ type: 'computer.click' },
 		{ type: 'computer.click', button: 'left', x: 4 },
