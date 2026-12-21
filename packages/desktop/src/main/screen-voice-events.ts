@@ -115,6 +115,10 @@ export interface NativeReady {
 	readonly pointer?: DisplayPoint
 }
 
+/** How a safety check can end without allowing the action. `expired` is a check that never finished. */
+export type SafetyEnd = 'blocked' | 'cancelled' | 'unavailable' | 'expired'
+const SAFETY_ENDS: ReadonlySet<unknown> = new Set(['blocked', 'cancelled', 'unavailable'])
+
 interface ScreenVoiceEventsOptions {
 	readonly id: string
 	/** Present only where native commands run. Each one must get a result. */
@@ -133,6 +137,8 @@ interface ScreenVoiceEventsOptions {
 	readonly issue?: (code: ScreenProtocolIssue) => void
 	readonly unrecognized?: (cause: ScreenIntentIssue) => void
 	readonly invalidate?: () => void
+	/** A safety check ended without allowing the action: nothing of it ran, and the session goes on. */
+	readonly reviewEnded?: (outcome: SafetyEnd) => void
 	readonly connected?: () => void
 	readonly accepted?: (id: string) => void
 	readonly inspect?: (request: ScreenInspection) => void
@@ -274,6 +280,16 @@ export class ScreenVoiceEvents {
 		this.review = undefined
 	}
 
+	/** As in the live session, a check that does not allow the action drops it and the session goes on. Nothing
+	 * streamed during the check runs, and nothing is approved by the check ending this way. */
+	private endReview(outcome: SafetyEnd) {
+		if (!this.review) return
+		this.clearReview()
+		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+		this.discardActive()
+		this.options.reviewEnded?.(outcome)
+	}
+
 	constructor(private readonly options: ScreenVoiceEventsOptions) {}
 
 	/** Native commands run only in a continuous session that can answer them, outside a review,
@@ -344,7 +360,7 @@ export class ScreenVoiceEvents {
 		livePicture?: LiveSelectionPicture,
 	) {
 		if (this.phase === 'closed') return
-		if (this.review && performance.now() >= this.review.deadline) return this.fail('safety')
+		if (this.review && performance.now() >= this.review.deadline) this.endReview('expired')
 		// An overdue ready update can reach the event loop before its timer.
 		if (
 			(this.pointer && performance.now() >= this.pointer.deadline) ||
@@ -411,12 +427,12 @@ export class ScreenVoiceEvents {
 		}
 
 		if (event.type === 'computer.safety.started') {
-			if (this.reviewing) return this.fail('safety')
-			// A lost finish must not leave the microphone and screen live while
-			// silently discarding every subsequent answer. Timeout never approves.
+			// A check that starts during another one continues the same review, as in the live session. A lost
+			// finish must not discard every later answer: the review then ends, and never approves.
+			clearTimeout(this.review?.timer)
 			this.review = {
 				deadline: performance.now() + PARTIAL_TIMEOUT_MS,
-				timer: setTimeout(() => this.fail('safety'), PARTIAL_TIMEOUT_MS),
+				timer: setTimeout(() => this.endReview('expired'), PARTIAL_TIMEOUT_MS),
 			}
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 			this.discardActive()
@@ -425,6 +441,7 @@ export class ScreenVoiceEvents {
 		}
 		if (event.type === 'computer.safety.finished') {
 			if (event.outcome === 'allowed') this.clearReview()
+			else if (SAFETY_ENDS.has(event.outcome)) this.endReview(event.outcome as SafetyEnd)
 			else this.fail('safety')
 			return
 		}

@@ -604,6 +604,16 @@ describe('screen voice presentation', () => {
 		expect(host.completed).not.toHaveBeenCalled()
 	})
 
+	it('says a safety check stopped an action and keeps listening does', () => {
+		const { voice, host, complete } = fixture()
+		voice.receive({ type: 'computer.safety.started' })
+		voice.receive({ type: 'computer.safety.finished', outcome: 'blocked' })
+		expect(host.failed).not.toHaveBeenCalled()
+		expect(voice.view?.error).toMatch(/safety check stopped/u)
+		complete('after', 'task', 'Open TextEdit')
+		expect(voice.view?.approval).toBeDefined()
+	})
+
 	it('never records a proposal or an unverified action claim as a completed reply', () => {
 		const { voice, host, complete } = fixture()
 		complete('first', 'reply', 'I opened TextEdit.')

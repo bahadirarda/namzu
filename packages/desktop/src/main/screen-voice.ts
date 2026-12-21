@@ -97,6 +97,7 @@ export type VoiceTurnIssue =
 	| 'voiceTextSkipped'
 	| 'voiceTextTyped'
 	| 'voiceTextUncertain'
+	| `voiceSafety${'Blocked' | 'Cancelled' | 'Unavailable' | 'Expired'}`
 	| NativeIssue
 
 /** What became of a native key, scroll or click: refused here before input (unsent), refused by the
@@ -389,6 +390,14 @@ export class ScreenVoice {
 					}
 				: {}),
 			failed: (reason) => this.fail(reason),
+			reviewEnded: (outcome) => {
+				const issue = `voiceSafety${outcome[0]?.toUpperCase()}${outcome.slice(1)}` as VoiceTurnIssue
+				this.host.turnIssue?.(issue)
+				// Only a block is news to the person; the other endings stop nothing they asked for twice.
+				if (outcome !== 'blocked' || this.question || !this.host.available()) return
+				this.showRejection(issue)
+				this.host.refresh()
+			},
 			interrupted: () => {
 				this.endNativeEpoch()
 				if (this.question) return this.fail('interrupted')
@@ -522,6 +531,7 @@ export class ScreenVoice {
 			voiceIntentAnswer: 'I couldn’t display that response. Still listening.',
 			voiceIntentPartial: 'The command stopped midway. Still listening.',
 			voiceIntentPointerTimeout: 'The click was incomplete. Still listening.',
+			voiceSafetyBlocked: 'A safety check stopped that action. Nothing ran. Still listening.',
 		}
 		const view = {
 			running: false,

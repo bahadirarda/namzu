@@ -38,6 +38,7 @@ function fixture(interrupted?: () => void, questionPending?: () => boolean) {
 	const issue = vi.fn()
 	const unrecognized = vi.fn()
 	const invalidate = vi.fn()
+	const reviewEnded = vi.fn()
 	const events = new ScreenVoiceEvents({
 		id: created.session.id,
 		result,
@@ -45,10 +46,11 @@ function fixture(interrupted?: () => void, questionPending?: () => boolean) {
 		issue,
 		unrecognized,
 		invalidate,
+		reviewEnded,
 		interrupted,
 		questionPending,
 	})
-	return { events, result, failed, issue, unrecognized, invalidate }
+	return { events, result, failed, issue, unrecognized, invalidate, reviewEnded }
 }
 
 describe('continuous screen command deadline', () => {
@@ -83,21 +85,61 @@ describe('continuous screen command deadline', () => {
 	})
 
 	it.each(['lost', 'overdue'])(
-		'ends the session when a safety decision is %s without approving or replaying',
+		'ends a review whose decision is %s without approving or replaying, and keeps listening',
 		(mode) => {
-			const { events, result, failed } = fixture()
+			const { events, result, failed, reviewEnded } = fixture()
 			events.receive(created)
 			events.receive({ type: 'computer.safety.started' })
 			events.receive(complete(1))
 			if (mode === 'lost') vi.advanceTimersByTime(15_000)
 			else vi.spyOn(performance, 'now').mockReturnValueOnce(performance.now() + 15_000)
 			events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
-			events.receive(complete(2, 'later'))
-			expect(failed).toHaveBeenCalledExactlyOnceWith('safety')
+			expect(reviewEnded).toHaveBeenCalledExactlyOnceWith('expired')
+			// What streamed during the review never ran, even with a late approval; a new command runs.
 			expect(result).not.toHaveBeenCalled()
+			events.receive(complete(2, 'later'))
+			expect(result).toHaveBeenCalledOnce()
+			expect(failed).not.toHaveBeenCalled()
 			expect(vi.getTimerCount()).toBe(0)
 		},
 	)
+
+	it.each(['blocked', 'cancelled', 'unavailable'])(
+		'drops an action a safety check %s and keeps the session does',
+		(outcome) => {
+			const { events, result, failed, reviewEnded } = fixture()
+			events.receive(created)
+			events.receive(batch(1, begin()))
+			events.receive({ type: 'computer.safety.started' })
+			events.receive(batch(2, ready()))
+			events.receive({ type: 'computer.safety.finished', outcome })
+			expect(reviewEnded).toHaveBeenCalledExactlyOnceWith(outcome)
+			expect(result).not.toHaveBeenCalled()
+			// A second finish for the same check changes nothing.
+			events.receive({ type: 'computer.safety.finished', outcome })
+			expect(reviewEnded).toHaveBeenCalledOnce()
+			events.receive(complete(3, 'next'))
+			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(failed).not.toHaveBeenCalled()
+			expect(vi.getTimerCount()).toBe(0)
+		},
+	)
+
+	it('continues one review when a second check starts during it', () => {
+		const { events, result, failed, reviewEnded } = fixture()
+		events.receive(created)
+		events.receive({ type: 'computer.safety.started' })
+		vi.advanceTimersByTime(10_000)
+		events.receive({ type: 'computer.safety.started' })
+		vi.advanceTimersByTime(10_000)
+		expect(reviewEnded).not.toHaveBeenCalled()
+		events.receive(complete(1))
+		expect(result).not.toHaveBeenCalled()
+		events.receive({ type: 'computer.safety.finished', outcome: 'allowed' })
+		events.receive(complete(2, 'after'))
+		expect(result).toHaveBeenCalledOnce()
+		expect(failed).not.toHaveBeenCalled()
+	})
 
 	it.each(['allowed', 'closed'])('clears the safety timer when %s', (mode) => {
 		const { events, failed } = fixture()
@@ -1072,7 +1114,6 @@ describe('screen voice data channel', () => {
 	it.each([
 		['safety', { type: 'computer.safety.finished', outcome: 'denied' }],
 		['safety', { type: 'computer.safety.finished', allowed: true }],
-		['safety', { type: 'computer.safety.started' }],
 		['interrupted', { type: 'computer.input.nack' }],
 		['interrupted', { type: 'computer.command.cancelled' }],
 		['interrupted', batch(2, { op: 'cancelled', command_id: 'cmd-1' })],
@@ -1082,7 +1123,7 @@ describe('screen voice data channel', () => {
 		['transport', { type: 'hangup' }],
 		['transport', { type: 'error' }],
 	])(
-		'treats a denied review, duplicate review, cancellation, error or hangup as terminal %#',
+		'treats an unknown review outcome, cancellation, error or hangup as terminal %#',
 		(reason, event) => {
 			const { events, result, failed, issue } = fixture()
 			events.receive(created)
