@@ -447,8 +447,7 @@ export class ControlSession {
 			// The press went out before the turn was cut short. Asking to check it again
 			// would invite a second press of a control that already reacted.
 			if (stopReason !== 'end_turn' && this.press === 'sent') {
-				this.host.settled?.(clickSent)
-				this.paint({ running: false, result: clickSent })
+				this.settleClick(clickSent)
 				this.noteUnverified('voiceWindowClickSent')
 				this.finish('delivered')
 				return
@@ -534,7 +533,23 @@ export class ControlSession {
 				event.update.panelAppFrontmost === undefined &&
 				event.update.panelAppName === undefined &&
 				routineControlResult(result, panelEffect, panelToggleOff)
-			if (this.live && (quietLaunch || quietControl)) {
+			// The words are in the field, and the host read them back there.
+			const insertedDraft =
+				this.fieldDraft &&
+				local &&
+				panelReport === 'window' &&
+				event.update.panelDraftInserted === true &&
+				panelEffect === undefined &&
+				event.update.panelAppFrontmost === undefined &&
+				panelToggleOff === undefined
+			if (local && panelReport === 'window' && deliveredCauses.has(windowCause(result))) {
+				this.settleClick(answer)
+			} else if (
+				this.live &&
+				(quietLaunch ||
+					quietControl ||
+					(insertedDraft && result === 'Draft inserted. Nothing was sent.'))
+			) {
 				this.host.settled?.(undefined, 'verified-action')
 				this.paint({ running: false })
 			} else {
@@ -544,17 +559,7 @@ export class ControlSession {
 			}
 			if (activated) return this.finish('activated', app)
 			if (this.fieldDraft || event.update.panelDraftInserted !== undefined) {
-				this.finish(
-					this.fieldDraft &&
-						local &&
-						panelReport === 'window' &&
-						event.update.panelDraftInserted === true &&
-						event.update.panelEffect === undefined &&
-						event.update.panelAppFrontmost === undefined &&
-						event.update.panelToggleOff === undefined
-						? 'reported'
-						: 'unverified',
-				)
+				this.finish(insertedDraft ? 'reported' : 'unverified')
 				return
 			}
 			const reported =
@@ -587,6 +592,19 @@ export class ControlSession {
 			}
 			this.finish(outcome)
 		}
+	}
+
+	/** A click that went out. In a live session nothing is written about it, as in the live session: the pointer shows
+	 * where it went, the screen shows what it did, and the voice model gets its result. */
+	private settleClick(words: string) {
+		if (this.live) {
+			this.host.settled?.(undefined, 'verified-action')
+			this.paint({ running: false })
+			return
+		}
+		this.answers.add(words)
+		this.host.settled?.(words)
+		this.paint({ running: false, result: words })
 	}
 
 	private unverifiedInput() {

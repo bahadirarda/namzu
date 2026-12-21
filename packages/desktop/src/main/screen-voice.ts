@@ -180,7 +180,7 @@ type NativeIssue =
 	| 'voiceEscapeStop'
 	| UnknownCommandName
 	| 'voiceNativeSecureInput'
-	| `voiceNativeCause${'Owner' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Busy' | 'Other'}`
+	| `voiceNativeCause${'Owner' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Pointer' | 'Busy' | 'Other'}`
 
 /** Why a draft's field check refused, in fixed words. Each is also one of the turn's issues. */
 type DraftRefusal =
@@ -401,6 +401,7 @@ export class ScreenVoice {
 		expires: number
 		permit?: DraftPermit | ClearPermit
 	}
+	private settledStart?: ScreenVoice['selectionStart']
 	private selectionDeadline = 0
 	private pictureRevision = 0
 	private drawingRevision = 0
@@ -604,6 +605,8 @@ export class ScreenVoice {
 								afterDrop: this.trailingTurn === turn,
 							}
 						: undefined
+				// Speech that starts later does not withdraw a command begun on a finished utterance.
+				this.settledStart = this.currentTurn ? this.selectionStart : undefined
 				this.selectionDeadline = performance.now() + selectionLifetimeMs
 				// An old partial command cannot attach itself to the next utterance.
 				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
@@ -902,7 +905,14 @@ export class ScreenVoice {
 						...(this.liveSpeech && this.host.focusDraft ? { waitForDraft: true as const } : {}),
 					}
 				: undefined
-		const received = this.events?.receive(raw, picture, missingTurn, livePicture, !!size)
+		const received = this.events?.receive(
+			raw,
+			picture,
+			missingTurn,
+			livePicture,
+			!!size,
+			this.question ? undefined : size,
+		)
 		// After the message: an action it published has already replaced what was held,
 		// and a command still streaming may replace it too.
 		if (!this.speaking && this.heldSkips.length && this.events?.idle) this.flushSkips()
@@ -1110,6 +1120,8 @@ export class ScreenVoice {
 		// authorize a task with, or consume, the next microphone turn.
 		const selection = this.selectionStart
 		this.selectionStart = undefined
+		const settled = this.settledStart
+		this.settledStart = undefined
 		const launchTurn = this.launchTurn
 		this.launchTurn = 0
 		let priorTurn = this.lastTurn
@@ -1117,7 +1129,8 @@ export class ScreenVoice {
 		// The capture time belongs to the packet, not to what was asked.
 		const key = JSON.stringify({ ...intent, capturedAt: undefined })
 		this.presentKey = key
-		if (fresh && this.reopenedTurn === this.startedTurn && this.actedKeys.has(key)) {
+		const repeated = fresh && this.reopenedTurn === this.startedTurn && this.actedKeys.has(key)
+		if (repeated) {
 			// The same action again on the same utterance is the model repeating itself.
 			fresh = false
 			priorTurn = this.startedTurn
@@ -1342,6 +1355,30 @@ export class ScreenVoice {
 			this.reset()
 			this.host.liveLaunch?.()
 			return this.offerTask(value, undefined, true, priorTurn)
+		}
+		// The command began on a finished, unspent utterance, so that utterance asked for it. The person
+		// starting to speak again before its last packet does not withdraw it: the live session binds a command to its
+		// picture, never to the speech around it. The utterance is spent above, so a repeat stays refused.
+		if (
+			!fresh &&
+			!repeated &&
+			this.startedTurn > priorTurn &&
+			settled?.turn === this.startedTurn &&
+			settled.revision === this.pictureRevision &&
+			settled.picture.width === this.localPicture?.width &&
+			settled.picture.height === this.localPicture.height &&
+			this.host.direct &&
+			this.automaticActions &&
+			!pendingEdit &&
+			!clickId &&
+			isSingleNamedSelection(value) &&
+			point &&
+			selectionCurrent(point) &&
+			performance.now() < this.selectionDeadline
+		) {
+			this.reset()
+			this.host.liveSelection?.()
+			return this.offerTask(value, point, true, priorTurn)
 		}
 		// Do not spend an utterance on a premature launch. A full route can
 		// arrive later on the same turn, once foreground speech subsides.
@@ -2279,6 +2316,7 @@ export class ScreenVoice {
 			case 'move':
 				// Only the session's own pointer moves, so there is nothing to send.
 				if (pointer && this.host.direct) this.host.hover?.(pointer)
+				if (!pointer) this.host.turnIssue?.('voiceNativeCausePointer')
 				return pointer ? answer('succeeded') : answer('failed', 'execution_failed')
 			case 'sleep':
 				await pause(parsed.ms, waiting)
@@ -2296,7 +2334,11 @@ export class ScreenVoice {
 				break
 			case 'scroll':
 			case 'click':
-				if (!pointer) return unsent('failed', 'execution_failed')
+				if (!pointer) {
+					// No move before it could be placed on a current picture.
+					this.host.turnIssue?.('voiceNativeCausePointer')
+					return unsent('failed', 'execution_failed')
+				}
 				break
 			case 'drag': {
 				if (!pointer || !this.host.liveInput || !this.host.direct)

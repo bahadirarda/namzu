@@ -1018,6 +1018,56 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
+		it.each([
+			['strong speech', { speaking: 2, live: true }],
+			['speech that is ending', { speaking: 2, tail: true }],
+			['no utterance', undefined],
+		])('clicks at once with %s, since a click belongs to its picture', async (_, turn) => {
+			const { voice, liveInput, move, click, answers } = clicking()
+			const updates = [move, click()]
+			updates.forEach((update, i) =>
+				voice.receive(
+					{ type: 'computer.commands', batch_seq: i + 1, updates: [update] },
+					turn,
+					picture,
+				),
+			)
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ kind: 'click', x: 500, y: 500 }),
+				expect.any(AbortSignal),
+			)
+			expect(answers().map((a) => a.status)).toEqual(['succeeded', 'succeeded'])
+			voice.close()
+		})
+
+		it.each(['resized', 'lost', 'gap', 'effect'])(
+			'does not click during speech once the picture is %s between the move and the click',
+			async (reason) => {
+				const { voice, host, liveInput, move, click } = clicking()
+				const turn = { speaking: 2, live: true }
+				const packet = (batch_seq: number, update: object) => ({
+					type: 'computer.commands',
+					batch_seq,
+					updates: [update],
+				})
+				voice.receive(packet(1, move), turn, picture)
+				if (reason === 'gap') voice.pictureGap(session)
+				if (reason === 'effect') voice.effectObserved()
+				const size =
+					reason === 'lost'
+						? undefined
+						: reason === 'resized'
+							? { ...picture, width: 1200 }
+							: picture
+				voice.receive(packet(2, click()), turn, size)
+				await vi.advanceTimersByTimeAsync(200)
+				expect(liveInput).not.toHaveBeenCalled()
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeCausePointer')
+				voice.close()
+			},
+		)
+
 		it('answers a click with no move before it, and sends nothing', async () => {
 			const { voice, host, liveInput, send, click, answers } = clicking()
 			send(click())
@@ -2752,6 +2802,51 @@ describe('ongoing live work', () => {
 			expect(host.failed).not.toHaveBeenCalled()
 			voice.close()
 		})
+
+		it.each([
+			['the next request', 2],
+			['no utterance yet', undefined],
+		])('keeps a selection begun on a finished request when it ends on %s', (_, turn) => {
+			const { host, voice, send, command } = selectionSession()
+			const [begin, ready] = command('calendar')
+			send(1, picture, begin)
+			send(turn, picture, ready)
+			expect(host.dispatch).toHaveBeenCalledExactlyOnceWith(
+				'Click "Calendar".',
+				expect.objectContaining({ screenId: session, x: 412, y: 685 }),
+			)
+			// The request it came from is spent: the same click under a new ID does not run again on it.
+			vi.advanceTimersByTime(100)
+			send(1, picture, ...command('again'))
+			expect(host.dispatch).toHaveBeenCalledOnce()
+			voice.close()
+		})
+
+		it.each(['gap', 'effect', 'resized', 'changed point', 'expired', 'spent request'])(
+			'does not keep a selection begun on a finished request after %s',
+			(reason) => {
+				const { host, voice, send, command } = selectionSession()
+				let current = true
+				host.locate.mockImplementation((at, expiresAt) => ({
+					...at,
+					screenId: session,
+					expiresAt,
+					current: () => current,
+				}))
+				if (reason === 'spent request')
+					send(1, picture, ...command('answer', { kind: 'reply', text: 'Okay' }))
+				vi.advanceTimersByTime(100)
+				const [begin, ready] = command('calendar')
+				send(1, picture, begin)
+				if (reason === 'gap') voice.pictureGap(session)
+				if (reason === 'effect') voice.effectObserved()
+				if (reason === 'changed point') current = false
+				if (reason === 'expired') vi.advanceTimersByTime(6000)
+				send(2, reason === 'resized' ? { ...picture, width: 1200 } : picture, ready)
+				expect(host.dispatch).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
 
 		it('cannot use the residual audio of an answered question to make a selection', () => {
 			const { host, voice, send, command } = selectionSession()

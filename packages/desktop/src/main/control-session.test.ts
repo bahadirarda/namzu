@@ -91,7 +91,27 @@ describe('releasing a live follow-up', () => {
 		task.observe(idle)
 		expect(host.unverified).toHaveBeenCalledExactlyOnceWith(cause)
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith(outcome)
-		expect(task.state.result).toBe(result.trim())
+		// A click that went out is not written about in a live session. A refusal is.
+		if (outcome === 'delivered') {
+			expect(task.state).toEqual({ running: false })
+			expect(host.settled).toHaveBeenCalledExactlyOnceWith(undefined, 'verified-action')
+		} else expect(task.state.result).toBe(result.trim())
+	})
+
+	it('still says that a typed click was sent', async () => {
+		const { task } = fixture()
+		await task.send('Click "Private".')
+		task.observe({
+			...done,
+			update: {
+				...done.update,
+				turnId: 'private',
+				panelReport: 'window' as const,
+				result: 'Click sent.',
+			},
+		})
+		task.observe(idle)
+		expect(task.state.result).toBe('Click sent.')
 	})
 
 	it.each([
@@ -341,6 +361,35 @@ describe('releasing a live follow-up', () => {
 			expect(host.finished).toHaveBeenCalledExactlyOnceWith('activated', 'Work Chat')
 		},
 	)
+	it.each([
+		['a live session', 'live', 'Draft inserted. Nothing was sent.', undefined],
+		['a typed request', undefined, 'Draft inserted. Nothing was sent.', 'shown'],
+		['another answer', 'live', 'I couldn’t verify the draft.', 'shown'],
+	] as const)('shows typed text only by itself after %s', async (_, source, result, shown) => {
+		const { task, host } = fixture()
+		const point = {
+			x: 10,
+			y: 12,
+			screenId: 's',
+			expiresAt: Date.now() + 4000,
+			current: () => true,
+			draft: { app: 'Editor', text: 'Hi' },
+		}
+		await task.send('Type a draft', point, source)
+		task.observe({
+			...done,
+			update: {
+				...done.update,
+				turnId: 'abc',
+				panelReport: 'window',
+				result,
+				panelDraftInserted: true,
+			},
+		})
+		task.observe(idle)
+		expect(task.state.result).toBe(shown && result)
+		expect(host.finished).toHaveBeenCalledExactlyOnceWith('reported')
+	})
 	it.each(['match', 'absent', 'wrong input', 'conflict', 'empty'])(
 		'validates field receipts independently of clicks (%s)',
 		async (mode) => {
@@ -599,13 +648,13 @@ describe('a click that went out before its turn was cut short', () => {
 		return { task, host }
 	}
 
-	it('says that it was sent and never asks for another try', async () => {
+	it('shows nothing about it in a live session and never asks for another try', async () => {
 		const { task, host } = await press(true)
 		task.observe(pointer('control'))
 		task.observe(cut)
 		task.observe(idle)
-		expect(task.state).toMatchObject({ running: false, result: 'Click sent.' })
-		expect(task.state.error).toBeUndefined()
+		expect(task.state).toEqual({ running: false })
+		expect(host.settled).toHaveBeenCalledExactlyOnceWith(undefined, 'verified-action')
 		expect(host.unverified).toHaveBeenCalledExactlyOnceWith('voiceWindowClickSent')
 		expect(host.finished).toHaveBeenCalledExactlyOnceWith('delivered')
 	})

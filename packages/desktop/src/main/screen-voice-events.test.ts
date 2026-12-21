@@ -850,6 +850,25 @@ describe('screen voice data channel', () => {
 		expect(unknownCommand).toHaveBeenCalledExactlyOnceWith('voiceUnknownTaskFinish')
 	})
 
+	it.each([
+		['voiceUnknownDraw', 'computer.box'],
+		['voiceUnknownOther', 'computer.warp'],
+	])('counts a whole command that is dropped as %s and goes on', (name, type) => {
+		const unknownCommand = vi.fn()
+		const failed = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result: vi.fn(),
+			failed,
+			unknownCommand,
+			interrupted: vi.fn(),
+		})
+		events.receive(created)
+		events.receive(batch(1, inertReady('cmd-1', type)))
+		expect(failed).not.toHaveBeenCalled()
+		expect(unknownCommand).toHaveBeenCalledExactlyOnceWith(name)
+	})
+
 	it('still releases the session if the diagnostic callback fails', () => {
 		const { events, issue, failed } = fixture()
 		issue.mockImplementation(() => {

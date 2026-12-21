@@ -190,14 +190,32 @@ export type UnknownCommandName =
 	| 'voiceUnknownTaskDismiss'
 	| 'voiceUnknownStop'
 	| 'voiceUnknownConfirm'
+	| 'voiceUnknownDraw'
 	| 'voiceUnknownOther'
 
 /** Never the type itself: a name from a closed list, so nothing the service sends is kept. */
+const DRAWING_COMMANDS: ReadonlySet<unknown> = new Set(
+	[
+		'box',
+		'fill',
+		'rect',
+		'line',
+		'platter',
+		'circle',
+		'arc',
+		'polyline',
+		'label',
+		'canvas',
+		'ink',
+	].map((name) => `computer.${name}`),
+)
+
 export function unknownCommandName(type: unknown): UnknownCommandName {
 	if (type === 'computer.task.finish') return 'voiceUnknownTaskFinish'
 	if (type === 'computer.task.dismiss') return 'voiceUnknownTaskDismiss'
 	if (type === 'computer.stop') return 'voiceUnknownStop'
 	if (typeof type === 'string' && type.startsWith('computer.confirm')) return 'voiceUnknownConfirm'
+	if (DRAWING_COMMANDS.has(type)) return 'voiceUnknownDraw'
 	return 'voiceUnknownOther'
 }
 
@@ -293,6 +311,8 @@ interface PointerHint {
 	readonly turn?: number
 	clickId?: string
 	readonly deadline: number
+	/** The picture the move was measured on, whoever was speaking. A native move and click need no more. */
+	size: LivePictureSize | undefined
 	context: PictureContext | undefined
 	rejection?: 'voiceIntentPoint' | 'voiceIntentPointTurn'
 	move?: Record<string, unknown>
@@ -416,6 +436,8 @@ export class ScreenVoiceEvents {
 	private active?: ActiveCommand
 	private pointer?: PointerHint
 	private nativePointer?: DisplayPoint
+	/** The size of the picture on screen with the packet at hand, as the renderer measured it. */
+	private measured?: LivePictureSize
 	/** The drag recording from its computer.drag to its release, 0 when none is. While one records,
 	 * every move is a point of its path, wherever it comes in a packet. */
 	private dragging = 0
@@ -476,7 +498,6 @@ export class ScreenVoiceEvents {
 		command: Record<string, unknown>,
 		batch: CommandBatch,
 		update: Record<string, unknown>,
-		picture: PictureContext | undefined,
 	) {
 		const type = command.type
 		const during = this.dragging
@@ -484,8 +505,8 @@ export class ScreenVoiceEvents {
 			// A point of the drag's path, placed on its own picture. The pointer is where the drag's
 			// moves put it.
 			const placed =
-				picture && this.options.interrupted && !this.reviewing
-					? liveDragPoint(update, picture.size, this.pictureFloor, this.nativePointer)
+				this.measured && this.options.interrupted && !this.reviewing
+					? liveDragPoint(update, this.measured, this.pictureFloor, this.nativePointer)
 					: undefined
 			this.nativePointer = placed?.at
 			batch.natives.push({ id, command, ...(placed ? { pointer: placed.at } : {}), drag: during })
@@ -531,9 +552,9 @@ export class ScreenVoiceEvents {
 			input_video_capture_ntp_ms: update.input_video_capture_ntp_ms,
 			command,
 		}
-		if (this.runsNative(command.type)) this.queueNative(active.id, command, batch, own, picture)
+		if (this.runsNative(command.type)) this.queueNative(active.id, command, batch, own)
 		else if (command.type === 'computer.move' && this.hovers) {
-			const placed = picture && liveMovePoint(own, picture.size, this.pictureFloor)
+			const placed = this.measured && liveMovePoint(own, this.measured, this.pictureFloor)
 			this.nativePointer = placed?.at
 			batch.natives.push({
 				id: active.id,
@@ -580,6 +601,7 @@ export class ScreenVoiceEvents {
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
 		if (this.pointer) {
 			this.pointer.rejection ??= 'voiceIntentPoint'
+			this.pointer.size = undefined
 			this.pointer.context = undefined
 			this.pointer.pair = undefined
 			this.pointer.clickId = undefined
@@ -598,15 +620,18 @@ export class ScreenVoiceEvents {
 	}
 
 	/** `measured` is false when the renderer sent no size: then the picture is missing for that,
-	 * whether or not a local turn is bound too. */
+	 * whether or not a local turn is bound too. `size` places native moves, which are bound to their
+	 * picture and never to an utterance, as in the live session: one can come while the person still speaks. */
 	receive(
 		raw: unknown,
 		picture?: PictureContext,
 		missingTurn = false,
 		livePicture?: LiveSelectionPicture,
 		measured = true,
+		size: LivePictureSize | undefined = picture?.size,
 	) {
 		if (this.phase === 'closed') return
+		this.measured = size
 		if (this.review && performance.now() >= this.review.deadline) this.endReview('expired')
 		// An overdue ready update can reach the event loop before its timer.
 		if (
@@ -913,6 +938,7 @@ export class ScreenVoiceEvents {
 				moveId,
 				turn: picture?.turn,
 				deadline: performance.now() + PARTIAL_TIMEOUT_MS,
+				size: this.options.interrupted && !this.reviewing ? this.measured : undefined,
 				context: this.options.interrupted && !this.reviewing ? picture : undefined,
 				move: first,
 				timer: setTimeout(() => {
@@ -926,6 +952,13 @@ export class ScreenVoiceEvents {
 		if (!hint) return updates
 		clearTimeout(hint.hover)
 		hint.hover = undefined
+		// A lost or resized picture, or a review, leaves the move with nothing to be placed on.
+		if (
+			hint.size?.width !== this.measured?.width ||
+			hint.size?.height !== this.measured?.height ||
+			this.reviewing
+		)
+			hint.size = undefined
 		const original = hint.context
 		const turnLost = missingTurn || (original && picture && original.turn !== picture.turn)
 		if (
@@ -961,10 +994,7 @@ export class ScreenVoiceEvents {
 			if (!pairs && this.nativeUpdate(click)) {
 				if (this.hovers) this.placeMove(hint, batch)
 				else {
-					const placed =
-						hint.context && !hint.rejection
-							? liveMovePoint(hint.move, hint.context.size, this.pictureFloor)
-							: undefined
+					const placed = hint.size && liveMovePoint(hint.move, hint.size, this.pictureFloor)
 					this.nativePointer = placed?.at
 				}
 				this.clearPointer()
@@ -988,10 +1018,7 @@ export class ScreenVoiceEvents {
 			const clickId = this.reservePointer(click)
 			if (!clickId) return
 			// Where the move put the pointer. The named check below also wants the click's own picture.
-			const placed =
-				hint.context && !hint.rejection
-					? liveMovePoint(hint.move, hint.context.size, this.pictureFloor)
-					: undefined
+			const placed = hint.size && liveMovePoint(hint.move, hint.size, this.pictureFloor)
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
 			if (!hint.pair) hint.rejection ??= 'voiceIntentPoint'
 			hint.clickId = clickId
@@ -1022,7 +1049,7 @@ export class ScreenVoiceEvents {
 					this.nativePointer = placed?.at
 					this.clearPointer()
 					if (move) batch.natives.push(move)
-					this.queueNative(clickId, click.command, batch, click, picture)
+					this.queueNative(clickId, click.command, batch, click)
 					return updates.slice(i)
 				}
 			}
@@ -1179,10 +1206,7 @@ export class ScreenVoiceEvents {
 	private moveReady(hint: PointerHint): NativeReady | undefined {
 		const move = hint.move
 		if (!move || !record(move.command)) return
-		const placed =
-			hint.context && !hint.rejection
-				? liveMovePoint(move, hint.context.size, this.pictureFloor)
-				: undefined
+		const placed = hint.size && liveMovePoint(move, hint.size, this.pictureFloor)
 		return { id: hint.moveId, command: move.command, ...(placed ? { pointer: placed.at } : {}) }
 	}
 
@@ -1429,7 +1453,7 @@ export class ScreenVoiceEvents {
 					return 'screenEnvelope'
 				if (this.seen.size >= MAX_COMMANDS) return 'limit'
 				this.seen.set(id, 'reserved')
-				this.queueNative(id, command, batch, update, picture)
+				this.queueNative(id, command, batch, update)
 				return
 			}
 			const unfamiliar = command.type !== COMMAND_TYPE && !inertTypes.has(command.type)
@@ -1455,6 +1479,7 @@ export class ScreenVoiceEvents {
 				if (command.text.length > MAX_TEXT_LENGTH) return 'limit'
 			}
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
+			if (unfamiliar) this.options.unknownCommand?.(unknownCommandName(command.type))
 			this.seen.set(id, 'droppedTask')
 			const captured = recentScreenCapture(update.input_video_capture_ntp_ms, this.pictureFloor)
 			if (captured !== undefined) this.pictureFloor = captured
@@ -1493,7 +1518,7 @@ export class ScreenVoiceEvents {
 		if (update.command.type !== active.type) return 'screenCommandType'
 		this.clearActive()
 		if (active.native && !active.discard && this.runsNative(active.type)) {
-			this.queueNative(id, update.command, batch, update, picture)
+			this.queueNative(id, update.command, batch, update)
 			return
 		}
 		if (this.runsWrapped(active, update.command, batch, update, picture)) return
