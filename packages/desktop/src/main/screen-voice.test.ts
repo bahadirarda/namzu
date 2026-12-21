@@ -1020,18 +1020,49 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
-		it('refuses a click while keys are held', async () => {
-			const { voice, liveInput, send, move, click, answers } = clicking()
+		it('clicks with the held keys and the button asked for does', async () => {
+			const { voice, liveInput, send, move, answers } = clicking()
 			send({ op: 'ready', command_id: 'hold', command: { type: 'computer.hold', key: 'cmd' } })
 			send(move)
-			send(click())
+			send({
+				op: 'ready',
+				command_id: 'click',
+				command: { type: 'computer.click', button: 'right' },
+			})
 			await vi.advanceTimersByTimeAsync(200)
-			expect(liveInput).not.toHaveBeenCalled()
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				{
+					kind: 'click',
+					x: 500,
+					y: 500,
+					button: 'right',
+					modifiers: ['command'],
+					expiresAt: expect.any(Number),
+				},
+				expect.any(AbortSignal),
+			)
 			expect(answers().at(-1)).toMatchObject({
 				commandId: 'click',
-				status: 'failed',
-				code: 'invalid_command',
+				status: 'succeeded',
+				held: ['cmd'],
 			})
+			voice.close()
+		})
+
+		it('sends a second click at the same place with no new move, for the helper to count as a double click', async () => {
+			const { voice, liveInput, send, move, click, answers } = clicking()
+			send(move)
+			send(click('first'), click('second'))
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput.mock.calls.map(([input]) => input)).toEqual([
+				expect.objectContaining({ kind: 'click', x: 500, y: 500 }),
+				expect.objectContaining({ kind: 'click', x: 500, y: 500 }),
+			])
+			expect(answers().map(({ commandId, status }) => [commandId, status])).toEqual([
+				['move', 'succeeded'],
+				['first', 'succeeded'],
+				['second', 'succeeded'],
+			])
 			voice.close()
 		})
 
@@ -2666,7 +2697,7 @@ describe('native keyboard, wheel and timing commands', () => {
 	})
 
 	it.each([
-		[{ type: 'computer.press', key: 'fn' }, 'invalid_command'],
+		[{ type: 'computer.press', key: 'warp' }, 'invalid_command'],
 		[{ type: 'computer.hotkey', name: 'spotlight' }, 'execution_failed'],
 		[{ type: 'computer.scroll', dy: -120, dx: 0 }, 'execution_failed'],
 	])('answers %j as failed with a reason and sends nothing', async (command, code) => {

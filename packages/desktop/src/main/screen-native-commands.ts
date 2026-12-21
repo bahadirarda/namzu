@@ -4,7 +4,8 @@
  * and why a command cannot run.
  */
 
-export type NativeModifier = 'command' | 'control' | 'option' | 'shift'
+export type NativeModifier = 'command' | 'control' | 'option' | 'shift' | 'fn'
+export type NativeButton = 'left' | 'right' | 'middle'
 
 export type NativeCommand =
 	| {
@@ -19,8 +20,9 @@ export type NativeCommand =
 	| { readonly type: 'hold'; readonly modifier: NativeModifier; readonly label: string }
 	| { readonly type: 'release' }
 	| { readonly type: 'scroll'; readonly dy: number; readonly dx: number }
-	/** A left click where the last absolute move put the pointer sends one. */
-	| { readonly type: 'click' }
+	/** A click where the last absolute move put the pointer sends one. Repeated at the
+	 * same place it becomes a double or triple click, as the helper counts it. */
+	| { readonly type: 'click'; readonly button: NativeButton }
 	/** Places the live session's own pointer; the person's cursor does not move. The events layer
 	 * reads the position, so here it is only answered. */
 	| { readonly type: 'move' }
@@ -51,6 +53,7 @@ const MODIFIERS: Readonly<Record<string, NativeModifier>> = {
 	control: 'control',
 	right_ctrl: 'control',
 	right_control: 'control',
+	fn: 'fn',
 }
 
 /** the live service's names for keys that type nothing, mapped to the names of the `key` action. */
@@ -73,10 +76,11 @@ const NAMED: Readonly<Record<string, string>> = {
 	right: 'right',
 	up: 'up',
 	down: 'down',
-	...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, `f${i + 1}`])),
+	...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i + 1}`, `f${i + 1}`])),
+	help: 'help',
 }
 
-/** Punctuation by name spells it, and the character it is on a US layout. */
+/** Punctuation by name spells it. The helper finds its key on the person's layout. */
 const PUNCTUATION: Readonly<Record<string, string>> = {
 	equal: '=',
 	minus: '-',
@@ -96,8 +100,17 @@ const PUNCTUATION: Readonly<Record<string, string>> = {
 	grave: '`',
 }
 
-/** Characters with a key of their own on a US layout. */
-const PLAIN_CHARACTERS = /^[a-z0-9=\-[\]';\\,./`]$/u
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** One character the person's keyboard layout may type takes it: one grapheme, its
+ * case kept, no control or line separator. The helper finds the key and the shift or option it needs. */
+function oneCharacter(value: string): string | undefined {
+	const text = value.normalize('NFC')
+	if (!text || text.length > 16 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)) return
+	let count = 0
+	for (const _ of graphemes.segment(text)) if (++count > 1) return
+	return text
+}
 
 const LIVE_HOTKEYS = new Set(['spotlight', 'space_left', 'space_right'])
 
@@ -123,25 +136,23 @@ function keyOf(
 	const named = command.key
 	const character = command.character
 	if (exactly(command, 'type', 'key') && typeof named === 'string') {
-		const name = named.trim().toLowerCase()
-		if (!name || name.length > 32) return { invalid: 'The key name is empty or too long.' }
+		const raw = named.trim()
+		if (!raw || raw.length > 32) return { invalid: 'The key name is empty or too long.' }
+		// As in the live session, only a name longer than one character is read without its case.
+		const single = oneCharacter(raw)
+		if (single) return { key: single, label: single, modifiers: [] }
+		const name = raw.toLowerCase()
 		const modifier = MODIFIERS[name]
 		if (modifier) return { modifier, label: name }
-		if (name === 'fn') return { invalid: 'The fn key is unavailable. Use another key.' }
-		const key = NAMED[name] ?? PUNCTUATION[name] ?? (PLAIN_CHARACTERS.test(name) ? name : undefined)
+		const key = NAMED[name] ?? PUNCTUATION[name]
 		if (!key) return { invalid: `Key ${name} is unavailable. Use text for literal text.` }
 		return { key, label: name, modifiers: [] }
 	}
 	if (exactly(command, 'type', 'character') && typeof character === 'string') {
-		const text = character.normalize('NFC')
-		if ([...text].length !== 1)
-			return { invalid: 'A character command needs exactly one character.' }
-		if (text === ' ') return { key: 'space', label: text, modifiers: [] }
-		if (PLAIN_CHARACTERS.test(text)) return { key: text, label: text, modifiers: [] }
-		if (/^[A-Z]$/u.test(text)) return { key: text.toLowerCase(), label: text, modifiers: ['shift'] }
-		return {
-			invalid: `Key ${text} is unavailable in the current keyboard layout. Use text for literal text.`,
-		}
+		if (character === ' ') return { key: 'space', label: character, modifiers: [] }
+		const text = oneCharacter(character)
+		if (!text) return { invalid: 'A character command needs exactly one character.' }
+		return { key: text, label: text, modifiers: [] }
 	}
 	return { invalid: 'A key command needs one key or one character.' }
 }
@@ -152,8 +163,9 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 		case 'computer.press': {
 			const key = keyOf(command)
 			if ('invalid' in key) return key
+			// A modifier on its own is tapped taps one.
 			if ('modifier' in key)
-				return { invalid: `Use hold ${key.label}, then press the key, then release.` }
+				return { type: 'press', key: key.modifier, label: key.label, modifiers: [] }
 			return { type: 'press', ...key }
 		}
 		case 'computer.hold': {
@@ -172,9 +184,10 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 		case 'computer.hangup':
 			return exactly(command, 'type') ? { type: 'hangup' } : { invalid: 'Hangup takes no fields.' }
 		case 'computer.click':
-			return exactly(command, 'type', 'button') && command.button === 'left'
-				? { type: 'click' }
-				: { invalid: 'Only a left click is available here. Send the request as a task.' }
+			return exactly(command, 'type', 'button') &&
+				(command.button === 'left' || command.button === 'right' || command.button === 'middle')
+				? { type: 'click', button: command.button }
+				: { invalid: 'A click takes one button: left, right or middle.' }
 		case 'computer.scroll': {
 			// As in the live session, the horizontal distance may be left out and is then zero.
 			const { dy } = command
@@ -249,7 +262,7 @@ export class NativeKeyboard {
 	}
 
 	modifiers(extra: readonly NativeModifier[] = []): NativeModifier[] {
-		const order: NativeModifier[] = ['command', 'control', 'option', 'shift']
+		const order: NativeModifier[] = ['command', 'control', 'option', 'shift', 'fn']
 		const wanted = new Set([...this.held.values(), ...extra])
 		return order.filter((modifier) => wanted.has(modifier))
 	}

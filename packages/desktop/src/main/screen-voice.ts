@@ -2034,12 +2034,6 @@ export class ScreenVoice {
 						'execution_failed',
 						'Move the pointer to an absolute position on the picture before clicking.',
 					)
-				if (this.keyboard.modifiers().length)
-					return unsent(
-						'failed',
-						'invalid_command',
-						'A click with held keys is unavailable here. Use release first.',
-					)
 				break
 		}
 		const reply = await this.sendNative(parsed, pointer, epoch, stop, signal)
@@ -2113,7 +2107,15 @@ export class ScreenVoice {
 			}
 			request =
 				command.type === 'click'
-					? { kind: 'click', x: placed.x, y: placed.y, modifiers: [], expiresAt }
+					? {
+							kind: 'click',
+							x: placed.x,
+							y: placed.y,
+							...(command.button === 'left' ? {} : { button: command.button }),
+							// Held keys go with the click, as the live service's shift-click or command-click.
+							modifiers: this.keyboard.modifiers(),
+							expiresAt,
+						}
 					: {
 							kind: 'scroll',
 							x: placed.x,

@@ -23,9 +23,39 @@ describe("the live service's native commands", () => {
 			{ type: 'computer.press', key: 't' },
 			{ type: 'press', key: 't', label: 't', modifiers: [] },
 		],
+		// One character keeps its case; the helper finds its key and shift on the person's layout.
 		[
 			{ type: 'computer.press', character: 'A' },
-			{ type: 'press', key: 'a', label: 'A', modifiers: ['shift'] },
+			{ type: 'press', key: 'A', label: 'A', modifiers: [] },
+		],
+		[
+			{ type: 'computer.press', character: 'ş' },
+			{ type: 'press', key: 'ş', label: 'ş', modifiers: [] },
+		],
+		[
+			{ type: 'computer.press', key: 'Q' },
+			{ type: 'press', key: 'Q', label: 'Q', modifiers: [] },
+		],
+		// A modifier pressed alone is tapped, fn included.
+		[
+			{ type: 'computer.press', key: 'cmd' },
+			{ type: 'press', key: 'command', label: 'cmd', modifiers: [] },
+		],
+		[
+			{ type: 'computer.press', key: 'fn' },
+			{ type: 'press', key: 'fn', label: 'fn', modifiers: [] },
+		],
+		[
+			{ type: 'computer.hold', key: 'fn' },
+			{ type: 'hold', modifier: 'fn', label: 'fn' },
+		],
+		[
+			{ type: 'computer.press', key: 'F17' },
+			{ type: 'press', key: 'f17', label: 'f17', modifiers: [] },
+		],
+		[
+			{ type: 'computer.press', key: 'help' },
+			{ type: 'press', key: 'help', label: 'help', modifiers: [] },
 		],
 		[
 			{ type: 'computer.press', character: ' ' },
@@ -49,7 +79,18 @@ describe("the live service's native commands", () => {
 			{ type: 'computer.scroll', dy: 240 },
 			{ type: 'scroll', dy: 240, dx: 0 },
 		],
-		[{ type: 'computer.click', button: 'left' }, { type: 'click' }],
+		[
+			{ type: 'computer.click', button: 'left' },
+			{ type: 'click', button: 'left' },
+		],
+		[
+			{ type: 'computer.click', button: 'right' },
+			{ type: 'click', button: 'right' },
+		],
+		[
+			{ type: 'computer.click', button: 'middle' },
+			{ type: 'click', button: 'middle' },
+		],
 		[
 			{ type: 'computer.hotkey', name: 'spotlight' },
 			{ type: 'hotkey', name: 'spotlight' },
@@ -67,12 +108,11 @@ describe("the live service's native commands", () => {
 	})
 
 	it.each([
-		{ type: 'computer.press', key: 'cmd' },
-		{ type: 'computer.press', key: 'fn' },
 		{ type: 'computer.press', key: 'warp' },
+		{ type: 'computer.press', key: 'f21' },
 		{ type: 'computer.press', key: 'a', character: 'a' },
-		{ type: 'computer.press', character: 'ş' },
 		{ type: 'computer.press', character: 'ab' },
+		{ type: 'computer.press', character: '\n' },
 		{ type: 'computer.hold', key: 'a' },
 		{ type: 'computer.release', key: 'cmd' },
 		{ type: 'computer.scroll', dy: 1.5, dx: 0 },
@@ -80,7 +120,7 @@ describe("the live service's native commands", () => {
 		{ type: 'computer.scroll', dy: 20_000, dx: 0 },
 		{ type: 'computer.scroll', dx: 10 },
 		{ type: 'computer.scroll', dy: 10, dx: 0, x: 4 },
-		{ type: 'computer.click', button: 'right' },
+		{ type: 'computer.click', button: 'back' },
 		{ type: 'computer.click' },
 		{ type: 'computer.click', button: 'left', x: 4 },
 		{ type: 'computer.hotkey', name: 'mission_control' },

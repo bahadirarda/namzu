@@ -326,7 +326,7 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
 /** The function keys a live screen session's native commands press on macOS. */
 function liveScreenKeys(): string[] {
 	return process.platform === 'darwin'
-		? Array.from({ length: 12 }, (_, index) => `f${index + 1}`)
+		? [...Array.from({ length: 20 }, (_, index) => `f${index + 1}`), 'help']
 		: []
 }
 
@@ -4998,16 +4998,24 @@ function liveInputOf(value: unknown):
 					exclude: number[]
 			  }
 			| { kind: 'text'; text: string; modifiers: []; expiresAt: number; exclude: number[] }
-			| { kind: 'click'; x: number; y: number; modifiers: []; expiresAt: number; exclude: number[] }
+			| {
+					kind: 'click'
+					x: number
+					y: number
+					button?: 'right' | 'middle'
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
 	  )
 	| undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
 	const input = value as Record<string, unknown>
 	const { kind, modifiers, expiresAt, exclude } = input
-	const names: readonly LiveModifierName[] = ['command', 'control', 'option', 'shift']
+	const names: readonly LiveModifierName[] = ['command', 'control', 'option', 'shift', 'fn']
 	if (
 		!Array.isArray(modifiers) ||
-		modifiers.length > 4 ||
+		modifiers.length > names.length ||
 		new Set(modifiers).size !== modifiers.length ||
 		!modifiers.every((m) => names.includes(m)) ||
 		typeof expiresAt !== 'number' ||
@@ -5028,7 +5036,7 @@ function liveInputOf(value: unknown):
 		if (
 			keys !== 'exclude,expiresAt,key,kind,modifiers' ||
 			typeof key !== 'string' ||
-			!/^(?:[a-z0-9_]{1,16}|[=\-[\]';\\,./`])$/u.test(key)
+			!(/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
 		)
 			return
 		return { kind, key, ...common }
@@ -5048,10 +5056,11 @@ function liveInputOf(value: unknown):
 		return { kind, text, modifiers: [], expiresAt, exclude: exclude as number[] }
 	}
 	if (kind === 'click') {
-		const { x, y } = input
+		const { x, y, button } = input
 		if (
-			keys !== 'exclude,expiresAt,kind,modifiers,x,y' ||
-			modifiers.length ||
+			(keys !== 'exclude,expiresAt,kind,modifiers,x,y' &&
+				keys !== 'button,exclude,expiresAt,kind,modifiers,x,y') ||
+			(button !== undefined && button !== 'right' && button !== 'middle') ||
 			typeof x !== 'number' ||
 			typeof y !== 'number' ||
 			!Number.isFinite(x) ||
@@ -5059,7 +5068,7 @@ function liveInputOf(value: unknown):
 			Math.max(Math.abs(x), Math.abs(y)) > 131072
 		)
 			return
-		return { kind, x, y, modifiers: [], expiresAt, exclude: exclude as number[] }
+		return { kind, x, y, ...(button ? { button } : {}), ...common }
 	}
 	if (kind === 'scroll') {
 		const { x, y, dy, dx } = input
@@ -5080,4 +5089,14 @@ function liveInputOf(value: unknown):
 	}
 }
 
-type LiveModifierName = 'command' | 'control' | 'option' | 'shift'
+type LiveModifierName = 'command' | 'control' | 'option' | 'shift' | 'fn'
+
+const liveGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** One character for the helper to find on the person's layout: one grapheme, no control. */
+function oneLiveCharacter(key: string): boolean {
+	if (!key || key.length > 16 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(key)) return false
+	let count = 0
+	for (const _ of liveGraphemes.segment(key)) if (++count > 1) return false
+	return true
+}

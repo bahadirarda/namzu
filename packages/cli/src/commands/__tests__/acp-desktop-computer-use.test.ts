@@ -1749,12 +1749,26 @@ it('sends a live key or wheel input only in a Full access session with its own l
 			{ ...click, expiresAt: expect.any(Number), exclude: [process.pid] },
 			expect.any(AbortSignal),
 		)
+		// A right click with a held key, fn held, and one character for the helper's layout lookup.
+		for (const extra of [
+			{ ...click, button: 'right', modifiers: ['shift', 'command'] },
+			input({ modifiers: ['fn'], exclude: [] }),
+			input({ key: 'ş', exclude: [] }),
+		]) {
+			await expect(send({ input: extra })).resolves.toEqual({ status: 'sent' })
+			expect(liveKeys).toHaveBeenLastCalledWith(
+				{ ...extra, expiresAt: expect.any(Number), exclude: [process.pid] },
+				expect.any(AbortSignal),
+			)
+		}
 		for (const params of [
 			{ screenId: 'other' },
 			{ extra: true },
 			{ input: input({ key: 'command+t' }) },
 			{ input: input({ modifiers: ['command', 'command'] }) },
-			{ input: input({ modifiers: ['fn'] }) },
+			{ input: input({ modifiers: ['hyper'] }) },
+			{ input: input({ key: 'ş ş' }) },
+			{ input: input({ key: '\u0007' }) },
 			{ input: input({ expiresAt: Date.now() - 1 }) },
 			{ input: input({ expiresAt: Date.now() + 5001 }) },
 			{ input: input({ exclude: [0] }) },
@@ -1769,12 +1783,13 @@ it('sends a live key or wheel input only in a Full access session with its own l
 			{ input: { ...typed, text: '' } },
 			{ input: { ...typed, text: 'x'.repeat(2001) } },
 			{ input: { ...typed, modifiers: ['command'] } },
-			{ input: { ...click, modifiers: ['shift'] } },
+			{ input: { ...click, button: 'left' } },
+			{ input: { ...click, button: 'back' } },
 			{ input: { ...click, dy: 1 } },
 			{ input: { ...click, x: Number.NaN } },
 		])
 			await expect(send(params)).rejects.toThrow()
-		expect(liveKeys).toHaveBeenCalledTimes(4)
+		expect(liveKeys).toHaveBeenCalledTimes(7)
 		liveKeys.mockRejectedValueOnce(new Error('lost'))
 		await expect(send({})).resolves.toEqual({ status: 'uncertain' })
 	} finally {

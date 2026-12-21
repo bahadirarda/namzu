@@ -31,11 +31,14 @@ export type ScreenClickResult = {
 }
 
 /** A key, text, click or wheel input a live session asked for. The host adds the shared screen. */
+export type LiveModifierName = 'command' | 'control' | 'option' | 'shift' | 'fn'
+
 export type LiveInputRequest =
 	| {
+			/** A named key, a modifier tapped on its own, or one character the helper finds on the layout. */
 			readonly kind: 'key'
 			readonly key: string
-			readonly modifiers: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
 	  }
 	| {
@@ -46,11 +49,12 @@ export type LiveInputRequest =
 			readonly expiresAt: number
 	  }
 	| {
-			/** One click without a control name, at a point of the shared screen. */
+			/** One click without a control name, at a point of the shared screen, with the held keys. */
 			readonly kind: 'click'
 			readonly x: number
 			readonly y: number
-			readonly modifiers: readonly []
+			readonly button?: 'left' | 'right' | 'middle'
+			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
 	  }
 	| {
@@ -59,7 +63,7 @@ export type LiveInputRequest =
 			readonly y: number
 			readonly dy: number
 			readonly dx: number
-			readonly modifiers: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
 	  }
 
