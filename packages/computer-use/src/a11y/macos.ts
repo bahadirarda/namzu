@@ -271,6 +271,16 @@ export interface MacActResult {
 }
 
 /** What the helper reads of the person: see {@link MacA11yHost.presence}. */
+/** Where a live press at a point would go. */
+export interface MacLiveTarget {
+	readonly windowId: string
+	/** The process that owns the window, and the one that answers at the point when it is another. */
+	readonly pids: readonly number[]
+	readonly apps: readonly string[]
+	/** A menu, the menu bar, the Dock, a panel or a notification, rather than an ordinary window. */
+	readonly surface: boolean
+}
+
 export interface MacPresence {
 	readonly inputRevision?: number
 	/** The same counter without plain pointer movement. */
@@ -801,6 +811,55 @@ export class MacA11yHost extends WindowsA11yHost {
 	}
 
 	/**
+	 * The window that a press at a point, in physical pixels of the window list, would go to, as macOS
+	 * itself answers it: at any layer, so a menu bar item, the Dock, an open menu, a panel or a
+	 * notification counts, and an overlay that lets the pointer through does not. `surface` is true for
+	 * anything but an ordinary window. `apps` names every app the press would reach: the window's owner,
+	 * the app that answers at the point (Control Center holds the menu bar items of every app) and the
+	 * one a Dock icon opens. Undefined where nothing takes a press. Nothing is sent.
+	 */
+	async liveTarget(
+		request: {
+			readonly x: number
+			readonly y: number
+			readonly scale: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+	): Promise<MacLiveTarget | undefined> {
+		const { x, y, scale, exclude } = request
+		const reply = await this.request(
+			'live_target',
+			{ version: 1, x, y, scale, exclude },
+			3_000,
+			signal,
+		)
+		if (reply.window === null) return
+		const window = reply.window as Record<string, unknown> | undefined
+		const id = (value: unknown): value is number =>
+			typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+		const apps = window?.apps
+		if (
+			!window ||
+			typeof window !== 'object' ||
+			!id(window.hwnd) ||
+			!id(window.pid) ||
+			(window.appPid !== undefined && !id(window.appPid)) ||
+			typeof window.surface !== 'boolean' ||
+			!Array.isArray(apps) ||
+			!apps.length ||
+			!apps.every((app): app is string => typeof app === 'string')
+		)
+			throw new A11yError('bad_reply', 'The helper could not name the window at the point.')
+		return {
+			windowId: String(window.hwnd),
+			pids: [...new Set([window.pid, ...(window.appPid !== undefined ? [window.appPid] : [])])],
+			apps,
+			surface: window.surface,
+		}
+	}
+
+	/**
 	 * One click at a point, physical pixels of the window list, for the window seen there: the left
 	 * button unless another is named, with the modifiers in `flags` held for it. Resolves with the window
 	 * it went to, and that window's process when the helper names it.
@@ -813,6 +872,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly scale: number
 			readonly button?: LiveButton
 			readonly flags?: readonly LiveModifier[]
+			/** The visible name of the control, where one is known. In a dialog the control must fit it. */
+			readonly label?: string
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 		},

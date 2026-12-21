@@ -42,8 +42,9 @@ export type LiveInput =
 	  }
 	| {
 			/**
-			 * One click, without a control name, for the window a person sees at the point. A click at the
-			 * same point of the same window with the same button, within the system's double-click interval
+			 * One click, without a control name, for whatever takes a press at the point, as macOS decides it
+			 * for a real click: an ordinary window, a menu bar item, the menu bar, the Dock, an open menu, a
+			 * panel or a notification. The person's pointer stays where it is. A click at the same point of the same window with the same button, within the system's double-click interval
 			 * after the last one, counts on from it: a double click, a triple click and so on. A key, text or
 			 * scroll that reaches the helper, any other helper command that can act, a click the helper
 			 * refuses, a window change or the person's own input starts the count again. An input refused
@@ -99,6 +100,21 @@ export type LiveInput =
 			readonly refuseApp: (app: string) => boolean
 	  }
 
+/** One left click of a live session's turn, for a point that is not on an ordinary window. */
+export interface LiveSurfacePress {
+	/** Physical pixels of the global window list, like a live click. */
+	readonly x: number
+	readonly y: number
+	/** The visible name of the target, one line of at most 160 characters. */
+	readonly label: string
+	readonly expiresAt: number
+	readonly exclude: readonly number[]
+	/** True for an app that must not take this input, by the name the host reports for it. */
+	readonly refuseApp: (app: string) => boolean
+	/** Asked right before the click goes out. False keeps it from going out. */
+	readonly claim?: () => boolean
+}
+
 /** The window a live text must go to, as the `sent` outcome of a live click names it. */
 export interface LiveTextWindow {
 	/** The window number, as in the `sent` outcome of a live click. */
@@ -112,7 +128,8 @@ export interface LiveTextWindow {
 /**
  * `refused` means nothing was sent. `uncertain` means the input may have gone out. A refusal's `cause` is
  * a fixed code word, such as `key` for a key the layout or the host does not have, `visual_input` for the
- * person's own input and `visual_secure` for a secure field, such as a password, that has the keyboard.
+ * person's own input. `visual_secure` is for a key or text only: its app holds macOS's secure keyboard input,
+ * as while a password field has the keyboard, or macOS does not say which app does.
  * A drag adds `path` for a point that is not over the same visible window as the first, `drag` for a
  * path or timing outside its bounds, and `aborted` for a drag whose signal ended before its button went
  * down. A drag the helper stopped after its button went down is `uncertain`, its button lifted before the
@@ -147,8 +164,7 @@ export type LiveInputOutcome =
  * - `drag_input`: the person's own pointer, keys or Escape.
  * - `drag_stopped`: the drag's signal ended while it ran, as when the voice reply it belongs to was
  *   interrupted.
- * - `drag_cut`: the window changed, something of another app came in front of the path, a secure field
- *   took the keyboard or the screen locked.
+ * - `drag_cut`: the window changed, something of another app came in front of the path or the screen locked.
  * - `drag_system`: the drag began a drag-and-drop session of the system, which follows the person's real
  *   pointer, so it was stopped at once and its button lifted where it went down.
  */

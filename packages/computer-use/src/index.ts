@@ -10,6 +10,7 @@ export type {
 	LiveInput,
 	LiveInputOutcome,
 	LiveModifier,
+	LiveSurfacePress,
 	LiveTextWindow,
 } from './live-input.js'
 export {

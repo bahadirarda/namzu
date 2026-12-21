@@ -1245,6 +1245,19 @@ function setup(
 ) {
 	const helper = new ScriptedHelper({
 		windows: () => ({ windows: WINDOWS }),
+		// The front window at the point, as the window server would name it.
+		live_target: ({ x, y }) => {
+			const at = WINDOWS.find(
+				(w) =>
+					Number(x) >= w.x &&
+					Number(y) >= w.y &&
+					Number(x) < w.x + w.width &&
+					Number(y) < w.y + w.height,
+			)
+			return {
+				window: at ? { hwnd: at.hwnd, pid: at.pid, apps: [at.process], surface: false } : null,
+			}
+		},
 		focus: () => ({ focusedId: 501 }),
 		seq: () => ({ seq: 4 }),
 		...handlers,
@@ -1668,9 +1681,9 @@ describe('live keys and wheel input from a voice session', () => {
 			})
 			expect(inputCommands(helper.asked)).toHaveLength(0)
 		}
-		// The window list could not be read.
+		// The window at the point, or the window list, could not be read.
 		for (const input of [click(), scroll, drag()]) {
-			const { computer, helper } = await prepare({ windows: fail })
+			const { computer, helper } = await prepare({ windows: fail, live_target: fail })
 			expect(await computer.liveInput(input, signal())).toEqual({
 				status: 'refused',
 				cause: 'read',
@@ -1765,6 +1778,127 @@ describe('live keys and wheel input from a voice session', () => {
 		expect(refused.sent('live_click')).toHaveLength(0)
 	})
 
+	/** A menu bar item: Control Center owns its window, another app answers there, no ordinary window does. */
+	const menuBarItem = {
+		hwnd: 77,
+		pid: 673,
+		appPid: 7624,
+		apps: ['Control Center', 'Vault'],
+		surface: true,
+	}
+
+	it('clicks a menu bar item, which is in no list of ordinary windows', async () => {
+		const seen: string[] = []
+		const { computer, sent } = await prepare({
+			live_target: () => ({ window: menuBarItem }),
+			live_click: ({ hwnd }) => ({ done: true, hwnd }),
+		})
+		const input = {
+			kind: 'click' as const,
+			x: 1730,
+			y: 19,
+			modifiers: [] as const,
+			expiresAt: Date.now() + 2000,
+			exclude: [99],
+			refuseApp: (app: string) => {
+				seen.push(app)
+				return false
+			},
+		}
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(sent('live_target')).toEqual([
+			expect.objectContaining({ version: 1, x: 1730, y: 19, scale: 2, exclude: [99] }),
+		])
+		expect(sent('live_click')).toEqual([expect.objectContaining({ hwnd: 77, x: 1730, y: 19 })])
+		expect(sent('live_click')[0]).not.toHaveProperty('label')
+		expect(sent('windows')).toHaveLength(0)
+		// A rule about either app applies: the one that holds the item and the one it belongs to.
+		expect(seen).toEqual(['Control Center', 'Vault'])
+	})
+
+	it.each([
+		['a denied app behind a menu bar item', { refuseApp: (app: string) => app === 'Vault' }],
+		['an excluded app behind a menu bar item', { exclude: [7624] }],
+		['an excluded owner', { exclude: [673] }],
+		['no answer on which apps may be clicked', { refuseApp: undefined }],
+	])('clicks nothing for %s', async (_, extra) => {
+		const { computer, sent } = await prepare({
+			live_target: () => ({ window: menuBarItem }),
+			live_click: ({ hwnd }) => ({ done: true, hwnd }),
+		})
+		const point = { x: 1730, y: 19, expiresAt: Date.now() + 2000, exclude: [] }
+		const input = { kind: 'click' as const, modifiers: [], ...point, refuseApp: () => false }
+		expect(await computer.liveInput({ ...input, ...extra } as LiveInput, signal())).toEqual({
+			status: 'refused',
+			cause: 'owner',
+		})
+		expect(sent('live_click')).toHaveLength(0)
+	})
+
+	it('clicks nothing where no window takes a press, or where the answer cannot be read', async () => {
+		const input = {
+			kind: 'click' as const,
+			x: 800,
+			y: 600,
+			modifiers: [] as const,
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		}
+		for (const [reply, cause] of [
+			[{ window: null }, 'owner'],
+			[{}, 'read'],
+			[{ window: { ...menuBarItem, apps: [] } }, 'read'],
+			[{ window: { ...menuBarItem, apps: [1] } }, 'read'],
+			[{ window: { ...menuBarItem, hwnd: 0 } }, 'read'],
+			[{ window: { ...menuBarItem, appPid: 'x' } }, 'read'],
+			[{ window: { ...menuBarItem, surface: 1 } }, 'read'],
+		] as const) {
+			const { computer, sent } = await prepare({ live_target: () => reply })
+			expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause })
+			expect(sent('live_click')).toHaveLength(0)
+		}
+	})
+
+	it("presses a surface inside the session's own turn, and leaves an ordinary window to the turn", async () => {
+		const press = {
+			x: 1730,
+			y: 19,
+			label: 'Wi\u2011Fi',
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		}
+		const { computer, sent } = await prepare({
+			live_target: () => ({ window: menuBarItem }),
+			live_click: ({ hwnd }) => ({ done: true, hwnd }),
+		})
+		computer.beginTurn('turn')
+		// Every other live input still waits for the turn.
+		expect(await computer.liveInput({ kind: 'click', modifiers: [], ...press }, signal())).toEqual({
+			status: 'refused',
+			cause: 'busy',
+		})
+		// The claim is asked right before the click goes out, and false keeps it.
+		expect(await computer.pressLiveSurface({ ...press, claim: () => false }, signal())).toEqual({
+			status: 'refused',
+			cause: 'aborted',
+		})
+		expect(sent('live_click')).toHaveLength(0)
+		expect(await computer.pressLiveSurface({ ...press, claim: () => true }, signal())).toEqual({
+			status: 'sent',
+		})
+		expect(sent('live_click')).toEqual([
+			expect.objectContaining({ hwnd: 77, label: 'Wi\u2011Fi', flags: [] }),
+		])
+
+		const window = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
+		expect(await window.computer.pressLiveSurface({ ...press, x: 800, y: 600 }, signal())).toEqual({
+			status: 'window',
+		})
+		expect(window.sent('live_click')).toHaveLength(0)
+	})
+
 	it('clicks with the right or middle button and the modifiers held', async () => {
 		const { computer, sent } = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
 		const click = (button: LiveButton | undefined, modifiers: readonly LiveModifier[]) => ({
@@ -1828,7 +1962,9 @@ describe('live keys and wheel input from a voice session', () => {
 	const done: Handler = ({ hwnd }) => ({ done: true, hwnd })
 	/** Every helper command that could post input, whatever its name. */
 	const inputCommands = (asked: readonly Record<string, unknown>[]) =>
-		asked.filter(({ cmd }) => /^(live_|press_|click|key$|type$|scroll$)/.test(String(cmd)))
+		asked.filter(({ cmd }) =>
+			/^(live_(?!target$)|press_|click|key$|type$|scroll$)/.test(String(cmd)),
+		)
 
 	it('drags in the window seen at the first point, as one helper request', async () => {
 		const { computer, helper, sent } = await prepare({ live_drag: done })

@@ -64,6 +64,7 @@ import {
 	type LiveButton,
 	type LiveInput,
 	type LiveInputOutcome,
+	type LiveSurfacePress,
 	liveDragShape,
 	liveTextWindowShape,
 	refusedBeforeSending,
@@ -718,13 +719,51 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		}
 	}
 
-	private async sendLiveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
+	/**
+	 * One left click of a live session's turn at a point that is not on an ordinary window: a menu bar
+	 * item, the menu bar, the Dock, an open menu, a panel or a notification. No picture of a window can
+	 * show those, so the turn's own window press never reaches them. Answers `window`, with nothing sent,
+	 * when an ordinary window takes the press there. `label` is the visible name of the target; in a
+	 * dialog the control must fit it. `claim` is asked right before the click goes out, and false keeps it.
+	 */
+	async pressLiveSurface(
+		press: LiveSurfacePress,
+		signal: AbortSignal,
+	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
+		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
+		const { label, claim, ...click } = press
+		const outcome = await this.sendLiveInput({ kind: 'click', modifiers: [], ...click }, signal, {
+			label,
+			...(claim ? { claim } : {}),
+		})
+		if (outcome.status === 'sent' && screenSignalEnabled(this.options)) {
+			const scale = (await this.getDisplayGeometry().catch(() => undefined))?.scaleFactor
+			if (scale) {
+				const { reportPointer } = await import('./adapters/darwin-ax.js')
+				reportPointer(this.options.onPointer, 'control', { x: press.x / scale, y: press.y / scale })
+			}
+		}
+		return outcome
+	}
+
+	private async sendLiveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome>
+	private async sendLiveInput(
+		input: LiveInput,
+		signal: AbortSignal,
+		surface: { readonly label: string; readonly claim?: () => boolean },
+	): Promise<LiveInputOutcome | { readonly status: 'window' }>
+	private async sendLiveInput(
+		input: LiveInput,
+		signal: AbortSignal,
+		/** The turn's own click, for a surface only. */
+		surface?: { readonly label: string; readonly claim?: () => boolean },
+	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
 		const refused = (cause: string): LiveInputOutcome => ({ status: 'refused', cause })
 		const helper = this.macHelper?.host
 		if (!helper || this._capabilities.displayServer !== 'darwin' || this.neverTakeInput())
 			return refused('unavailable')
 		// A turn that uses the computer has the screen; a live input never cuts into it.
-		if (this.activeTurn !== undefined) return refused('busy')
+		if (this.activeTurn !== undefined && !surface) return refused('busy')
 		const now = Date.now()
 		if (
 			!Number.isSafeInteger(input.expiresAt) ||
@@ -738,6 +777,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		// failure before that, of a read-only question included, is a refusal. Only one after it is uncertain.
 		let written = false
 		const write = () => {
+			if (surface?.claim?.() === false) return false
 			written = true
 			return true
 		}
@@ -860,17 +900,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				const button = input.kind === 'click' ? (input.button ?? 'left') : undefined
 				if (button !== undefined && !LIVE_BUTTONS.includes(button)) return refused('button')
 				const { scaleFactor } = await read(() => this.getDisplayGeometry())
-				// The window a person sees at the point, front to back. The helper checks it again.
-				const target = (await read(() => helper.listWindows({ includeOwned: true }, signal)))
-					.filter(
-						({ bounds: b, minimized }) =>
-							!minimized && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height,
-					)
-					.sort((a, b) => a.z - b.z)[0]
+				// The window that takes a press at the point, at any layer, as macOS itself decides it for a
+				// real click. The helper checks it again.
+				const target = await read(() =>
+					helper.liveTarget({ x, y, scale: scaleFactor, exclude: input.exclude }, signal),
+				)
+				if (surface && target?.surface !== true) return { status: 'window' }
 				if (
 					!target ||
-					input.exclude.includes(target.processId) ||
-					input.refuseApp?.(target.processName) !== false
+					target.pids.some((pid) => input.exclude.includes(pid)) ||
+					target.apps.some((app) => input.refuseApp?.(app) !== false)
 				)
 					return refused('owner')
 				if (input.kind === 'click') {
@@ -882,6 +921,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							scale: scaleFactor,
 							...(button && button !== 'left' ? { button } : {}),
 							flags,
+							...(surface ? { label: surface.label } : {}),
 							expiresAt: input.expiresAt,
 							exclude: input.exclude,
 						},

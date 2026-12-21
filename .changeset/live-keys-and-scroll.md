@@ -11,7 +11,7 @@ A key goes only to the window that has the keyboard. A scroll goes only to the w
 
 - the screen is locked
 - the person is typing, clicking or scrolling
-- Escape was pressed or a secure field is active
+- Escape was pressed, or, for a key, a secure field is active
 - a task is using the computer
 - the window is Namzu's own, or a macOS sign-in or consent window
 

@@ -240,6 +240,46 @@ func listWindowEntries() -> [WindowEntry] {
     return out
 }
 
+/// The front window at `point`, in global points, that would take a press there, or that is behind window `below`.
+/// The window server answers, for every layer at once, and it skips a window that lets the pointer through.
+private func windowServerHit(_ point: CGPoint, below: Int) -> Int {
+    onMain {
+        let flipped = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+        return NSWindow.windowNumber(at: flipped, belowWindowWithWindowNumber: below)
+    }
+}
+
+/// One window as the window list describes it, and whether it is drawn and in pictures.
+private func describeWindow(_ id: Int) -> (entry: WindowEntry, shown: Bool)? {
+    guard id > 0, let window = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]])?.first,
+          let pid = window[kCGWindowOwnerPID as String] as? Int,
+          let b = window[kCGWindowBounds as String] as? [String: Any] else { return nil }
+    let shown = (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 &&
+        window[kCGWindowSharingState as String] as? Int != 0
+    let bounds = CGRect(x: num(b["X"]), y: num(b["Y"]), width: num(b["Width"]), height: num(b["Height"]))
+    return (WindowEntry(id: id, pid: pid_t(pid), owner: window[kCGWindowOwnerName as String] as? String ?? "",
+                        title: window[kCGWindowName as String] as? String ?? "", bounds: bounds,
+                        layer: window[kCGWindowLayer as String] as? Int ?? 0, z: 0), shown)
+}
+
+/// The window that a real click at `point` would go to. the live session looks for no window: it posts a click to the
+/// session, and the window server gives it to the front window there. This asks the window server the same
+/// question, so a menu bar item, the Dock, an open menu, a panel or a notification is found like any other window.
+/// `listWindowEntries` has only the windows people work in, on layer 0. A window left out of every picture is
+/// passed, as nobody pointed at it, and so is a floating window of a process in `passing`.
+func pressWindow(at point: CGPoint, passing: [pid_t] = [],
+                 hit: (CGPoint, Int) -> Int = { windowServerHit($0, below: $1) },
+                 describe: (Int) -> (entry: WindowEntry, shown: Bool)? = { describeWindow($0) }) -> WindowEntry? {
+    var below = 0
+    for _ in 0..<32 {
+        let id = hit(point, below)
+        guard id > 0, id != below, let (entry, shown) = describe(id) else { return nil }
+        if shown, entry.layer == 0 || !passing.contains(entry.pid) { return entry }
+        below = id
+    }
+    return nil
+}
+
 func appElement(_ pid: pid_t) -> AXUIElement {
     let el = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(el, 2.0)
@@ -1450,6 +1490,13 @@ private func visibleAt(_ point: CGPoint, _ entry: WindowEntry) -> Bool {
     return top.id == entry.id && top.pid == entry.pid && top.owner == entry.owner && top.bounds == entry.bounds
 }
 
+/// `entry` still takes a press at `point`, unmoved, whatever its layer.
+private func takesPress(_ point: CGPoint, _ entry: WindowEntry, passing: [pid_t]) -> Bool {
+    guard let top = pressWindow(at: point, passing: passing) else { return false }
+    return top.id == entry.id && top.pid == entry.pid && top.owner == entry.owner && top.bounds == entry.bounds &&
+        top.layer == entry.layer
+}
+
 /// Never recapture a newly focused window or retry an unconfirmed click.
 private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Double) -> String {
     let w = frame.entry, image = frame.image
@@ -1559,12 +1606,16 @@ private let pointControlRoles: Set<String> = ["AXButton", "AXLink", "AXCheckBox"
                                               "AXSwitch", "AXToggle", "AXTab", "AXCell", "AXRow"]
 /// Never pressed for a person, in any app.
 private let protectedPointKinds: Set<String> = ["AXSecureTextField", "AXSystemDialog", "AXSystemFloatingWindow"]
+/// What Control Center, Notification Center and macOS's own prompts all call their windows. On a system surface
+/// the process that owns it (`protectedPointOwners`) tells a prompt from a panel, so the kind alone refuses nothing.
+private let systemWindowKinds: Set<String> = ["AXSystemDialog", "AXSystemFloatingWindow"]
 /// A press here can confirm or close something, so the control's own name must fit the request.
 private let carefulPointKinds: Set<String> = ["AXSheet", "AXDialog", "AXApplicationDialog", "AXApplicationAlertDialog",
     "AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"]
 /// macOS's own authentication and consent prompts, never ordinary apps.
 private let protectedPointOwners: Set<String> = ["com.apple.loginwindow", "com.apple.SecurityAgent",
-    "com.apple.UserNotificationCenter", "com.apple.LocalAuthentication.UIAgent", "com.apple.coreservices.uiagent"]
+    "com.apple.UserNotificationCenter", "com.apple.LocalAuthentication.UIAgent",
+    "com.apple.LocalAuthenticationRemoteService", "com.apple.coreservices.uiagent"]
 
 private func labelWords(_ text: String) -> [String] {
     text.precomposedStringWithCompatibilityMapping.lowercased().replacingOccurrences(of: "i\u{307}", with: "i")
@@ -1599,10 +1650,14 @@ private struct PointNode: Equatable {
     /// The window's default button can confirm something other than the visible label.
     var isDefault = false
 
+    /// On a menu, the menu bar, the Dock or a floating panel, not in an ordinary window.
+    var onSurface = false
+
     /// Required of every node from the hit to its window.
     var safe: Bool {
         enabled != false && hidden != true && protected != true &&
-            !protectedPointKinds.contains(role) && !protectedPointKinds.contains(subrole)
+            !protectedPointKinds.contains(role) &&
+            (!protectedPointKinds.contains(subrole) || (onSurface && systemWindowKinds.contains(subrole)))
     }
 
     var careful: Bool {
@@ -1716,6 +1771,13 @@ private func coveredByAnotherApp(_ point: CGPoint, _ entry: WindowEntry) -> Bool
     return false
 }
 
+/// The control is the one its window presses for Return.
+private func isDefaultButton(_ element: AXUIElement) -> Bool {
+    guard let window = attr(element, "AXWindow"), CFGetTypeID(window) == AXUIElementGetTypeID(),
+          let button = attr(window as! AXUIElement, "AXDefaultButton") else { return false }
+    return CFEqual(button, element)
+}
+
 /// Ask the app itself, so that an overlay above its window is not the answer.
 private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String, strict: Bool,
                          deadline: TimeInterval) throws -> PointTarget {
@@ -1746,10 +1808,8 @@ private func pointTarget(at point: CGPoint, in entry: WindowEntry, name: String,
         guard node.owned, !node.isTop, let parent, !CFEqual(parent, element) else { break }
         element = parent
     }
-    if let index = chain.firstIndex(where: { $0.node.isControl }),
-       let button = attr(chain[index].element, "AXWindow").flatMap({ CFGetTypeID($0) == AXUIElementGetTypeID()
-           ? attr($0 as! AXUIElement, "AXDefaultButton") : nil }) {
-        chain[index].node.isDefault = CFEqual(button, chain[index].element)
+    if let index = chain.firstIndex(where: { $0.node.isControl }) {
+        chain[index].node.isDefault = isDefaultButton(chain[index].element)
     }
     let index = try choosePointTarget(chain.map { $0.node }, name: name, strict: strict)
     let chosen = chain[index ?? 0]
@@ -1834,6 +1894,164 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
     throw visualFailure("visual_surface")
 }
 
+// MARK: - Menus, the menu bar, the Dock and floating panels
+
+/// These follow the person's real pointer while they are open or under it, not the events their window gets: a row
+/// of an open menu, a title in the menu bar and an icon in the Dock. The control itself is pressed instead, so the
+/// person's pointer stays where it is. A menu bar item of its own (`AXMenuExtra`) is an ordinary window.
+private let pointerFollowingRoles: Set<String> = ["AXMenuItem", "AXMenuBarItem", "AXDockItem"]
+
+/// Which control of the chain, hit first, has to be pressed itself, or nil when the window's own events do. Inside a
+/// menu row it is the nearest control that can be pressed, as a row can hold controls of its own.
+private func pointerFollowingControl(_ chain: [PointNode]) -> Int? {
+    guard let follower = chain.firstIndex(where: {
+        pointerFollowingRoles.contains($0.role) && $0.subrole != "AXMenuExtra"
+    }) else { return nil }
+    return chain[...follower].firstIndex(where: { $0.actions?.contains(kAXPressAction) == true }) ?? follower
+}
+
+/// The action that stands for a click with `button` on such a control. A held modifier or the middle button has none.
+private func pointerFollowingAction(_ button: LiveButton, flags: CGEventFlags, actions: [String]) -> String? {
+    guard flags.isEmpty else { return nil }
+    switch button {
+    case .left: return [kAXPressAction, kAXPickAction].first(where: actions.contains)
+    case .right: return actions.contains(kAXShowMenuAction) ? kAXShowMenuAction : nil
+    case .middle: return nil
+    }
+}
+
+/// What the system's hit test finds on a system surface. The app that answers can be another one than the window's
+/// owner: Control Center holds the menu bar items of every app, and the window server the menu bar itself.
+private struct SurfaceTarget {
+    let elements: [AXUIElement]
+    let nodes: [PointNode]
+    /// Nil when nothing answers at the point.
+    let pid: pid_t?
+
+    func matches(_ other: SurfaceTarget) -> Bool {
+        pid == other.pid && nodes == other.nodes && elements.count == other.elements.count &&
+            zip(elements, other.elements).allSatisfy { CFEqual($0, $1) }
+    }
+}
+
+private func surfaceTarget(at point: CGPoint, in entry: WindowEntry, deadline: TimeInterval) throws -> SurfaceTarget {
+    let desktop = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(desktop, 0.2)
+    var hit: AXUIElement?
+    var status = AXError.cannotComplete
+    // Nothing was sent yet, so asking a busy app again is safe.
+    while status == .cannotComplete {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_surface") }
+        status = AXUIElementCopyElementAtPosition(desktop, Float(point.x), Float(point.y), &hit)
+    }
+    guard status == .success, var element = hit else { return SurfaceTarget(elements: [], nodes: [], pid: nil) }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { throw visualFailure("visual_surface") }
+    var elements: [AXUIElement] = [], nodes: [PointNode] = []
+    for _ in 0..<128 {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+        var (node, parent) = try readPointNode(element, in: entry)
+        // The window server already said which window this is.
+        node.owned = true
+        node.onSurface = true
+        elements.append(element)
+        nodes.append(node)
+        guard !node.isTop, let parent, !CFEqual(parent, element) else { break }
+        element = parent
+    }
+    if let index = nodes.firstIndex(where: \.isControl) { nodes[index].isDefault = isDefaultButton(elements[index]) }
+    return SurfaceTarget(elements: elements, nodes: nodes, pid: pid)
+}
+
+/// The names of the apps a press at `point` would reach: the window's owner, the app that answers there, and the app
+/// that a Dock icon opens. A rule about any of them applies.
+private func surfaceApps(at point: CGPoint, in entry: WindowEntry) throws -> (names: [String], pid: pid_t?) {
+    let target = try surfaceTarget(at: point, in: entry, deadline: ProcessInfo.processInfo.systemUptime + 0.5)
+    var names = [entry.owner]
+    if let pid = target.pid, pid != entry.pid,
+       let app = onMain({ NSRunningApplication(processIdentifier: pid)?.localizedName }) { names.append(app) }
+    for (element, node) in zip(target.elements, target.nodes) where node.role == "AXDockItem" {
+        guard let raw = attr(element, kAXURLAttribute as String), CFGetTypeID(raw) == CFURLGetTypeID(),
+              let url = raw as? URL, url.isFileURL else { continue }
+        names.append(FileManager.default.displayName(atPath: url.path))
+        names.append(url.deletingPathExtension().lastPathComponent)
+    }
+    return (names.filter { !$0.isEmpty }, target.pid)
+}
+
+/// One press on a system surface: a menu bar item, the menu bar, the Dock, an open menu, a panel or a notification.
+/// A window that an app draws gets the press as its own mouse events, like any window. A control that follows the
+/// real pointer is pressed itself, once. Its app may answer only after the menu it opened closes, so an answer that
+/// does not come in time is a press that went out, and it is never sent again.
+/// `check` throws if the window, input or deadline no longer holds. Returns the uptime of the button's release.
+private func pressSurfacePoint(in entry: WindowEntry, point: CGPoint, name: String, deadline: TimeInterval,
+                               button: LiveButton, flags: CGEventFlags, clickCount: Int, excluded: [pid_t],
+                               check: () throws -> Void) throws -> TimeInterval {
+    var target = try surfaceTarget(at: point, in: entry, deadline: deadline)
+    for _ in 0..<3 {
+        let latest = try surfaceTarget(at: point, in: entry, deadline: deadline)
+        try check()
+        guard latest.matches(target) else { target = latest; continue }
+        if let pid = latest.pid {
+            guard pid != getpid(), !excluded.contains(pid) else { throw visualFailure("visual_owner") }
+            guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_surface") }
+        }
+        _ = try choosePointTarget(latest.nodes, name: name)
+        if let index = pointerFollowingControl(latest.nodes) {
+            guard let action = pointerFollowingAction(button, flags: flags, actions: latest.nodes[index].actions ?? [])
+            else { throw visualFailure("visual_surface") }
+            let control = latest.elements[index]
+            AXUIElementSetMessagingTimeout(control, 0.5)
+            snapshots.invalidate(entry.id)
+            switch AXUIElementPerformAction(control, action as CFString) {
+            case .success, .cannotComplete: return ProcessInfo.processInfo.systemUptime
+            case .actionUnsupported, .invalidUIElement, .notImplemented, .illegalArgument, .apiDisabled:
+                throw visualFailure("visual_surface")
+            default: throw HelperError(code: "pointer_delivery_unknown", message: "The press may have gone out.")
+            }
+        }
+        // The window server draws the menu bar itself and takes no events posted to it.
+        guard onMain({ NSRunningApplication(processIdentifier: entry.pid) }) != nil else { throw visualFailure("visual_surface") }
+        let events: [CGEvent]
+        do { events = try windowEvents(point, in: entry, button: button, flags: flags, clickCount: clickCount) }
+        catch { throw visualFailure("visual_event") }
+        try check()
+        snapshots.invalidate(entry.id)
+        events[0].postToPid(entry.pid)
+        usleep(28_000)
+        // Never leave the button down, whatever changed in the meantime.
+        events[1].postToPid(entry.pid)
+        return ProcessInfo.processInfo.systemUptime
+    }
+    throw visualFailure("visual_surface")
+}
+
+/// Which window a press at a point would go to, in physical pixels like every live point, and whose it is. Only
+/// asked: nothing is sent, and no title, name of a control or value is in the answer. `surface` is true for anything
+/// but an ordinary window. `window` is null where nothing takes a press.
+private func liveTargetReply(_ req: Json) throws -> Json {
+    func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    guard number(req["version"]) == 1, let x = number(req["x"]), let y = number(req["y"]), abs(x) <= 131_072,
+          abs(y) <= 131_072, let scale = number(req["scale"]), scale > 0,
+          let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ number($0).flatMap { pid_t(exactly: $0) } }),
+          exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else {
+        throw HelperError(code: "bad_request", message: "A point is required.")
+    }
+    let point = CGPoint(x: x / scale, y: y / scale)
+    guard let entry = pressWindow(at: point, passing: exclude) else { return ["window": NSNull()] }
+    var window: Json = ["hwnd": entry.id, "pid": Int(entry.pid), "apps": [entry.owner], "surface": entry.layer != 0]
+    if entry.layer != 0 {
+        try requireAccessibility()
+        let (names, pid) = try surfaceApps(at: point, in: entry)
+        window["apps"] = names
+        if let pid { window["appPid"] = Int(pid) }
+    }
+    return ["window": window]
+}
+
 /// One click at a point that a person's live session chose. It needs no picture of its own: the window
 /// and the control are read here, right before the events go out, and the reply does not wait for an
 /// effect. `done` means that both events were posted, nothing more.
@@ -1867,8 +2085,8 @@ private func pressPointReply(_ req: Json) throws -> Json {
     let escapes = escapeWatcher.count
     func check() throws {
         guard visibleAt(point, entry), mainScale() == scale else { throw visualFailure("visual_owner") }
-        guard personActionRevision() == actions, escapes == escapeWatcher.count, inputClearForPress(),
-              !onMain({ IsSecureEventInputEnabled() }) else { throw visualFailure("visual_input") }
+        guard personActionRevision() == actions, escapes == escapeWatcher.count, inputClearForPress()
+        else { throw visualFailure("visual_input") }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
     }
     try check()
@@ -2023,7 +2241,7 @@ let liveClicks = LiveClicks()
 let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
-    "live_escapes", "live_drag_stop",
+    "live_escapes", "live_drag_stop", "live_target",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -2129,6 +2347,14 @@ struct LiveInputRequest: Equatable {
     /// A key named by the character it types, instead of `code`.
     var character: String? = nil
     var button: LiveButton = .left
+    /// The visible name of what a click is meant for, where the session gave one.
+    var label: String? = nil
+}
+
+/// The visible name of a control as a live session gives it: one line, not blank, without padding.
+private func visibleName(_ name: String) -> Bool {
+    !name.isEmpty && name.utf16.count <= 160 && name.trimmingCharacters(in: .whitespacesAndNewlines) == name &&
+        name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
 }
 
 func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInputRequest? {
@@ -2144,7 +2370,7 @@ func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInpu
           let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ integer($0).map { pid_t($0) } }),
           exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else { return nil }
     // Only a click names a button, and only a key a character.
-    guard click || req["button"] == nil, !wheel || req["character"] == nil else { return nil }
+    guard click || (req["button"] == nil && req["label"] == nil), !wheel || req["character"] == nil else { return nil }
     if wheel {
         // Physical pixels of the global window list, as a live session reports them.
         guard let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
@@ -2153,9 +2379,14 @@ func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInpu
         if click {
             // A click carries no wheel distance. Held modifiers go on both of its events, as in the live session.
             guard req["dy"] == nil, req["dx"] == nil, let button = liveButton(req["button"]) else { return nil }
+            var label: String?
+            if let raw = req["label"] {
+                guard let name = raw as? String, visibleName(name) else { return nil }
+                label = name
+            }
             return LiveInputRequest(expires: expires, flags: flags, code: nil, dy: 0, dx: 0,
                                     point: CGPoint(x: x / scale, y: y / scale), scale: scale, hwnd: hwnd, pid: nil,
-                                    exclude: exclude, button: button)
+                                    exclude: exclude, button: button, label: label)
         }
         guard let dy = integer(req["dy"]), let dx = integer(req["dx"]), abs(dy) <= 10_000, abs(dx) <= 10_000,
               dy != 0 || dx != 0 else { return nil }
@@ -2426,10 +2657,29 @@ private func bundleOf(_ pid: pid_t) -> String? {
     onMain { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
 }
 
-/// Checks shared by a live key and a live wheel input. The person's own key, button or wheel input,
-/// now or a moment ago, an Escape, a held key or a secure field stops it. The deadline is short.
-/// A secure field, such as a password, has its own cause, so that nobody is told the person is typing.
-private func liveInputGuard(_ request: LiveInputRequest) throws -> () throws -> Void {
+/// The process that holds macOS's secure keyboard input, as an app does while a password field has the keyboard.
+/// Nil when macOS names none.
+private func secureInputHolder() -> pid_t? {
+    let root = IORegistryGetRootEntry(kIOMainPortDefault)
+    defer { IOObjectRelease(root) }
+    let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?
+        .takeRetainedValue() as? [[String: Any]]
+    return users?.lazy.compactMap { ($0["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value }.first
+}
+
+/// Whether secure input keeps keys and text from `pid`: the app itself holds it, or macOS does not name another app
+/// that does. Any app in the background can hold it for as long as it likes, which says nothing about this one.
+func secureInputBlocks(_ pid: pid_t, enabled: Bool, holder: () -> pid_t?, isApp: (pid_t) -> Bool) -> Bool {
+    guard enabled else { return false }
+    guard let other = holder(), other != pid else { return true }
+    return !isApp(other)
+}
+
+/// Checks shared by the live inputs. The person's own key, button or wheel input, now or a moment ago, an Escape
+/// or a held key stops one. The deadline is short. `keyboard` is the process that a key or text goes to: a secure
+/// field there, such as a password, stops it with a cause of its own, so that nobody is told the person is typing.
+/// Secure input guards the keyboard alone, so a click, drag or wheel input does not ask about it.
+private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil) throws -> () throws -> Void {
     let remaining = request.expires / 1000 - Date().timeIntervalSince1970
     guard remaining > 0, remaining <= 5 else { throw visualFailure("visual_frame") }
     try requireAccessibility()
@@ -2437,7 +2687,10 @@ private func liveInputGuard(_ request: LiveInputRequest) throws -> () throws -> 
     let actions = personActionRevision(), escapes = escapeWatcher.count
     let deadline = ProcessInfo.processInfo.systemUptime + min(remaining, 1)
     return {
-        guard !onMain({ IsSecureEventInputEnabled() }) else { throw visualFailure("visual_secure") }
+        if let keyboard, secureInputBlocks(keyboard, enabled: onMain({ IsSecureEventInputEnabled() }), holder: secureInputHolder,
+                                           isApp: { pid in onMain { NSRunningApplication(processIdentifier: pid) != nil } }) {
+            throw visualFailure("visual_secure")
+        }
         guard personActionRevision() == actions, escapes == escapeWatcher.count, !personActedWithin(0.25),
               inputClearForPress() else { throw visualFailure("visual_input") }
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
@@ -2454,7 +2707,7 @@ private func liveKeyReply(_ req: Json) throws -> Json {
           request.code != nil || request.character != nil else {
         throw HelperError(code: "bad_request", message: "A key, the window in front and a deadline are required.")
     }
-    let inputs = try liveInputGuard(request)
+    let inputs = try liveInputGuard(request, keyboard: pid)
     func check() throws {
         guard pid != getpid(), !request.exclude.contains(pid), isVerifiedKeyboardWindow(id, pid)
         else { throw visualFailure("visual_owner") }
@@ -2498,14 +2751,13 @@ private func liveScrollReply(_ req: Json) throws -> Json {
         throw HelperError(code: "bad_request", message: "A point, its window, a wheel distance and a deadline are required.")
     }
     let inputs = try liveInputGuard(request)
-    // The window the host named must still be the one a person sees at the point.
-    guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
+    // The window the host named must still be the one that takes the wheel at the point.
+    guard let entry = pressWindow(at: point, passing: request.exclude), entry.id == id else {
         throw visualFailure("visual_owner")
     }
     func check() throws {
         guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == request.scale,
-              visibleAt(point, entry),
-              !coveredByAnotherApp(point, entry) else { throw visualFailure("visual_owner") }
+              takesPress(point, entry, passing: request.exclude) else { throw visualFailure("visual_owner") }
         guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
         try inputs()
     }
@@ -2545,7 +2797,7 @@ private func liveTextReply(_ req: Json) throws -> Json {
     }
     let pid = pid_t(rawPid)
     let inputs = try liveInputGuard(LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
-                                                    hwnd: id, pid: pid, exclude: exclude))
+                                                    hwnd: id, pid: pid, exclude: exclude), keyboard: pid)
     func check() throws {
         guard pid != getpid(), !exclude.contains(pid), isVerifiedKeyboardWindow(id, pid)
         else { throw visualFailure("visual_owner") }
@@ -2597,14 +2849,14 @@ private func liveClickReply(_ req: Json) throws -> Json {
             throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
         }
         let inputs = try liveInputGuard(request)
-        // The window the host named must still be the one a person sees at the point.
-        guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
+        // The window the host named must still be the one that takes a press at the point.
+        guard let entry = pressWindow(at: point, passing: request.exclude), entry.id == id else {
             throw visualFailure("visual_owner")
         }
         let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 2)
         func check() throws {
             guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
-                  visibleAt(point, entry) else { throw visualFailure("visual_owner") }
+                  takesPress(point, entry, passing: request.exclude) else { throw visualFailure("visual_owner") }
             guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
             try inputs()
         }
@@ -2614,13 +2866,18 @@ private func liveClickReply(_ req: Json) throws -> Json {
             liveClickCount(after: last, window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
                            button: request.button, arrival: arrival, interval: interval, actions: actions, escapes: escapes)
         }
-        let up = try pressExactPoint(in: entry, point: point, name: "", strict: coveredByAnotherApp(point, entry),
-                                     scale: scale, deadline: deadline, button: request.button,
-                                     flags: flagsOf(request.flags), clickCount: count, check: check)
+        let flags = flagsOf(request.flags), name = request.label ?? ""
+        let up = entry.layer == 0
+            ? try pressExactPoint(in: entry, point: point, name: name, strict: false, scale: scale, deadline: deadline,
+                                  button: request.button, flags: flags, clickCount: count, check: check)
+            : try pressSurfacePoint(in: entry, point: point, name: name, deadline: deadline, button: request.button,
+                                    flags: flags, clickCount: count, excluded: request.exclude, check: check)
         liveClicks.record(LiveClick(window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,
                                     button: request.button, up: up, count: count, actions: actions, escapes: escapes),
                           since: turn)
-        return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+        // Text can be meant for an ordinary window that was clicked. A menu or a panel passes the keyboard on by its
+        // own rules, so its click names no process.
+        return entry.layer == 0 ? ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)] : ["done": true, "hwnd": entry.id]
     } catch {
         // Nothing went out, and the next click starts a new run.
         liveClicks.reset()
@@ -2663,8 +2920,8 @@ private func roundTrip(_ pid: pid_t, seconds: Float = 0.2) {
 ///
 /// Once the button is down it always comes up, here, before the answer, and nothing is sent again. What stops the
 /// drag says its code. The person's own input (pointer movement included, which their app sees while the button is
-/// down) or Escape: `drag_input`. A `live_drag_stop` naming the drag's token: `drag_stopped`. A secure field, the
-/// screen locking, or a change to the window or to what covers the path: `drag_cut`. In each of those the button
+/// down) or Escape: `drag_input`. A `live_drag_stop` naming the drag's token: `drag_stopped`. The screen locking, or
+/// a change to the window or to what covers the path: `drag_cut`. In each of those the button
 /// comes up where the last step went. A drag-and-drop session of the system follows the real pointer, which
 /// posting to one app cannot move, so one that starts stops the drag at once: the button comes up where it went
 /// down, and the answer is `drag_system`. The drag pasteboard is watched for a moment after the button came up
@@ -2767,7 +3024,7 @@ private func liveDragReply(_ req: Json) throws -> Json {
         guard sessionOnConsole() else { throw cut }
         // With the session on the console, a key, a button or a modifier held is the person's.
         guard inputClearForPress() else { throw byPerson }
-        guard visibleAt(point, entry), mainScale() == scale, !onMain({ IsSecureEventInputEnabled() }) else { throw cut }
+        guard visibleAt(point, entry), mainScale() == scale else { throw cut }
         // Something of another app that came in front of the path since the button went down.
         guard let covers = liveDragCovers([point], in: entry, windows: screenWindows()) else { throw cut }
         for (window, _) in covers where !passing.contains(window.id) {
@@ -5249,6 +5506,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "press_point": return try pressPointReply(req)
     case "live_key": return try liveKeyReply(req)
     case "live_text": return try liveTextReply(req)
+    case "live_target": return try liveTargetReply(req)
     case "live_click": return try liveClickReply(req)
     case "live_drag": return try liveDragReply(req)
     case "live_drag_stop": return try liveDragStopReply(req)
@@ -6076,6 +6334,12 @@ func testLiveInputParts() {
         precondition(liveInputRequest(click.merging(bad) { $1 }, wheel: true, click: true) == nil)
     }
 
+    // It can carry the visible name of what it is meant for, one plain line. Nothing else names one.
+    precondition(liveInputRequest(click.merging(["label": "Wi\u{2011}Fi"]) { $1 }, wheel: true, click: true)?.label == "Wi\u{2011}Fi")
+    for bad: Any in ["", " Open", "two\nrows", String(repeating: "a", count: 161), 1, NSNull()] {
+        precondition(liveInputRequest(click.merging(["label": bad]) { $1 }, wheel: true, click: true) == nil)
+    }
+
     // A key is named by a code or by one character, never both.
     let key: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": ["command"], "exclude": [],
                      "hwnd": 7, "pid": 99]
@@ -6164,6 +6428,83 @@ func testLiveInputParts() {
     print("Live input part tests passed")
 }
 // END live input part tests
+
+/// No window is asked about and nothing is pressed: the window server's answers are made up.
+func testSurfacePress() {
+    func entry(_ id: Int, pid: pid_t, layer: Int) -> WindowEntry {
+        WindowEntry(id: id, pid: pid, owner: "Fixture", title: "", bounds: CGRect(x: 0, y: 0, width: 40, height: 40), layer: layer, z: 0)
+    }
+    // Front to back: a pointer drawn in no picture, the session's own bar, a menu bar item, an ordinary window.
+    let stack = [(entry(4, pid: 90, layer: 1000), false), (entry(3, pid: 42, layer: 101), true),
+                 (entry(2, pid: 673, layer: 25), true), (entry(1, pid: 7, layer: 0), true)]
+    func pressed(_ stack: [(WindowEntry, Bool)], passing: [pid_t] = []) -> Int? {
+        pressWindow(at: .zero, passing: passing, hit: { _, below in
+            guard below != 0 else { return stack.first?.0.id ?? 0 }
+            let next = stack.firstIndex { $0.0.id == below }.map { $0 + 1 } ?? stack.count
+            return next < stack.count ? stack[next].0.id : 0
+        }, describe: { id in stack.first { $0.0.id == id }.map { (entry: $0.0, shown: $0.1) } })?.id
+    }
+    precondition(pressed(stack, passing: [42]) == 2 && pressed(stack) == 3)
+    precondition(pressed(Array(stack.suffix(1))) == 1 && pressed([]) == nil && pressed(Array(stack.prefix(1))) == nil)
+    // An ordinary window of an excluded process is never looked through: whatever is behind it is not what is seen.
+    precondition(pressed([(entry(5, pid: 42, layer: 0), true)] + stack, passing: [42]) == 5)
+    // A window server that keeps naming one window ends the search.
+    precondition(pressWindow(at: .zero, hit: { _, _ in 4 }, describe: { _ in (entry: entry(4, pid: 90, layer: 1000), shown: false) }) == nil)
+
+    let press = [kAXPressAction as String]
+    let row = PointNode(role: "AXMenuItem", actions: [kAXCancelAction, kAXPickAction, kAXPressAction])
+    let menu = PointNode(role: "AXMenu"), app = PointNode(role: "AXApplication")
+    precondition(pointerFollowingControl([row, menu, app]) == 0)
+    // A control of its own inside a menu row is pressed before the row.
+    precondition(pointerFollowingControl([PointNode(role: "AXImage"), PointNode(role: "AXCheckBox", actions: press), row, menu]) == 1)
+    precondition(pointerFollowingControl([PointNode(role: "AXStaticText"), row, menu]) == 1)
+    precondition(pointerFollowingControl([PointNode(role: "AXDockItem", subrole: "AXApplicationDockItem", actions: press), app]) == 0)
+    precondition(pointerFollowingControl([PointNode(role: "AXMenuBarItem", actions: press), PointNode(role: "AXMenuBar"), app]) == 0)
+    // A menu bar item of an app is a window that takes the events, as a panel's controls do.
+    precondition(pointerFollowingControl([PointNode(role: "AXMenuBarItem", subrole: "AXMenuExtra", actions: press), app]) == nil)
+    precondition(pointerFollowingControl([PointNode(role: "AXCheckBox", actions: press), PointNode(role: "AXWindow")]) == nil)
+    precondition(pointerFollowingControl([]) == nil)
+
+    precondition(pointerFollowingAction(.left, flags: [], actions: [kAXPickAction, kAXPressAction]) == kAXPressAction)
+    precondition(pointerFollowingAction(.left, flags: [], actions: [kAXPickAction]) == kAXPickAction)
+    precondition(pointerFollowingAction(.right, flags: [], actions: [kAXPressAction, kAXShowMenuAction]) == kAXShowMenuAction)
+    // Pressing a control carries no held key and has no middle button, so nothing stands in for them.
+    precondition(pointerFollowingAction(.left, flags: .maskAlternate, actions: press) == nil)
+    precondition(pointerFollowingAction(.middle, flags: [], actions: press) == nil)
+    precondition(pointerFollowingAction(.right, flags: [], actions: press) == nil)
+
+    // Control Center and macOS's prompts give their windows one kind. Only on a system surface, where the process that
+    // owns it is checked, does the kind alone stop nothing. A password field stays refused everywhere.
+    let panel = PointNode(role: "AXWindow", subrole: "AXSystemDialog")
+    let toggle = PointNode(role: "AXCheckBox", name: "Wi\u{2011}Fi", enabled: true, actions: press)
+    func onSurface(_ node: PointNode) -> PointNode { var node = node; node.onSurface = true; return node }
+    precondition(!panel.safe && onSurface(panel).safe)
+    precondition(!onSurface(PointNode(role: "AXTextField", subrole: "AXSecureTextField")).safe)
+    precondition(!onSurface(PointNode(role: "AXMenuItem", enabled: false)).safe)
+    precondition(try! choosePointTarget([toggle, panel].map(onSurface), name: "") == 0)
+    // A dialog still needs the control's name.
+    let alert = PointNode(role: "AXWindow", subrole: "AXDialog")
+    for (name, refused) in [("", true), ("Other", true), ("Wi-Fi", false)] {
+        do { _ = try choosePointTarget([toggle, alert].map(onSurface), name: name); precondition(!refused) }
+        catch { precondition(refused && (error as? HelperError)?.code == "visual_label") }
+    }
+
+    // Secure input keeps keys from the app that holds it, and from any app while its holder is unknown.
+    func blocks(_ enabled: Bool, _ holder: pid_t?, app: Bool = true) -> Bool {
+        secureInputBlocks(7, enabled: enabled, holder: { holder }, isApp: { _ in app })
+    }
+    precondition(blocks(true, 7) && blocks(true, nil) && blocks(true, 8, app: false))
+    precondition(!blocks(true, 8) && !blocks(false, 7) && !blocks(false, nil))
+
+    // A malformed question is refused before anything is looked at.
+    for bad: Json in [[:], ["version": 1, "x": 1, "y": 2, "scale": 0, "exclude": []], ["version": 1, "x": 1, "y": 2, "scale": 2],
+                      ["version": 1, "x": 200_000, "y": 2, "scale": 2, "exclude": []],
+                      ["version": 1, "x": 1, "y": 2, "scale": 2, "exclude": [0]]] {
+        do { _ = try dispatchNow("live_target", bad); preconditionFailure("a malformed question was answered") }
+        catch { precondition((error as? HelperError)?.code == "bad_request") }
+    }
+    print("Surface press tests passed")
+}
 
 func testLiveDragParts() {
     precondition(LiveButton.left.dragged == .leftMouseDragged && LiveButton.right.dragged == .rightMouseDragged &&
@@ -6481,6 +6822,7 @@ func testExactPointMode() {
     print("Exact point mode tests passed")
 }
 testLiveInputParts()
+testSurfacePress()
 testLiveDragParts()
 testExactPointMode()
 testClearDraft()
