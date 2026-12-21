@@ -311,6 +311,8 @@ const OPERATIONS = new Set([
 	'voiceNativeCauseInput',
 	'voiceNativeCausePicture',
 	'voiceNativeCausePointer',
+	'voiceDrawn',
+	'voiceDrawFailed',
 	'voiceNativeCauseBusy',
 	'voiceNativeCauseOther',
 	'voiceBoundaryPending',

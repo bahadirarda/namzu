@@ -10,8 +10,23 @@ export const INERT_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.press',
 ])
 
-/** the live service's keyboard, wheel and timing commands. Each one is run and answered on its own. */
+/** Writes or draws on the screen, or clears it. Nothing is pressed or typed. */
+export const DRAWING_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
+	'computer.label',
+	'computer.box',
+	'computer.rect',
+	'computer.fill',
+	'computer.line',
+	'computer.circle',
+	'computer.arc',
+	'computer.polyline',
+	'computer.platter',
+	'computer.annotations.clear',
+])
+
+/** the live service's keyboard, wheel, timing and drawing commands. Each one is run and answered on its own. */
 export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
+	...DRAWING_SCREEN_COMMANDS,
 	'computer.press',
 	'computer.hold',
 	'computer.release',

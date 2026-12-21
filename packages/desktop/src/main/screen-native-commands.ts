@@ -1,3 +1,5 @@
+import { type LiveDrawing, parseLiveDrawing } from './live-drawing.js'
+
 /**
  * the live service's keyboard, wheel and timing commands, read exactly as the live session sends them.
  * Nothing here sends input: it only says which key, which wheel distance or how long to wait,
@@ -40,6 +42,9 @@ export type NativeCommand =
 	| { readonly type: 'hotkey'; readonly name: string }
 	| { readonly type: 'sleep'; readonly ms: number }
 	| { readonly type: 'wait'; readonly timestamp: number }
+	/** Writes or draws on the screen, on the picture it came with. No input is sent. */
+	| { readonly type: 'draw'; readonly drawing: LiveDrawing }
+	| { readonly type: 'clearDrawings' }
 
 export type NativeParse = NativeCommand | { readonly invalid: string }
 
@@ -216,7 +221,13 @@ function keyOf(
 
 export function parseNativeCommand(command: unknown): NativeParse | undefined {
 	if (!plain(command) || typeof command.type !== 'string') return
+	const drawing = parseLiveDrawing(command)
+	if (drawing) return 'invalid' in drawing ? drawing : { type: 'draw', drawing }
 	switch (command.type) {
+		case 'computer.annotations.clear':
+			return exactly(command, 'type')
+				? { type: 'clearDrawings' }
+				: { invalid: 'Clear takes no fields.' }
 		case 'computer.press': {
 			const key = keyOf(command)
 			if ('invalid' in key) return key

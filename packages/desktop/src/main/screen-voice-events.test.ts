@@ -851,7 +851,7 @@ describe('screen voice data channel', () => {
 	})
 
 	it.each([
-		['voiceUnknownDraw', 'computer.box'],
+		['voiceUnknownDraw', 'computer.ink'],
 		['voiceUnknownOther', 'computer.warp'],
 	])('counts a whole command that is dropped as %s and goes on', (name, type) => {
 		const unknownCommand = vi.fn()

@@ -1,6 +1,7 @@
 import { type Hash, createHash } from 'node:crypto'
 import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import {
+	DRAWING_SCREEN_COMMANDS,
 	INERT_SCREEN_COMMANDS,
 	NATIVE_SCREEN_COMMANDS,
 	type SCREEN_INPUT_AGES,
@@ -182,6 +183,8 @@ export interface NativeReady {
 	 * drag has its own number. Without one, nothing of a drag is recording, so a drag the host still
 	 * holds ended before this command. */
 	readonly drag?: number
+	/** The size of the picture a drawing was placed on. Absent when that picture is gone. */
+	readonly picture?: LivePictureSize
 }
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
@@ -194,28 +197,19 @@ export type UnknownCommandName =
 	| 'voiceUnknownOther'
 
 /** Never the type itself: a name from a closed list, so nothing the service sends is kept. */
-const DRAWING_COMMANDS: ReadonlySet<unknown> = new Set(
-	[
-		'box',
-		'fill',
-		'rect',
-		'line',
-		'platter',
-		'circle',
-		'arc',
-		'polyline',
-		'label',
-		'canvas',
-		'ink',
-	].map((name) => `computer.${name}`),
-)
+/** the live service's drawing commands that nothing here draws: freehand ink and windows of its own. */
+const UNDRAWN_COMMANDS: ReadonlySet<unknown> = new Set([
+	'computer.ink',
+	'computer.canvas',
+	'computer.canvas.list',
+])
 
 export function unknownCommandName(type: unknown): UnknownCommandName {
 	if (type === 'computer.task.finish') return 'voiceUnknownTaskFinish'
 	if (type === 'computer.task.dismiss') return 'voiceUnknownTaskDismiss'
 	if (type === 'computer.stop') return 'voiceUnknownStop'
 	if (typeof type === 'string' && type.startsWith('computer.confirm')) return 'voiceUnknownConfirm'
-	if (DRAWING_COMMANDS.has(type)) return 'voiceUnknownDraw'
+	if (UNDRAWN_COMMANDS.has(type)) return 'voiceUnknownDraw'
 	return 'voiceUnknownOther'
 }
 
@@ -500,6 +494,18 @@ export class ScreenVoiceEvents {
 		update: Record<string, unknown>,
 	) {
 		const type = command.type
+		if (typeof type === 'string' && DRAWING_SCREEN_COMMANDS.has(type)) {
+			// It moves no pointer and is no part of a drag. It only needs the picture it was placed on.
+			const capture = update.input_video_capture_ntp_ms
+			const current =
+				capture === undefined || recentScreenCapture(capture, this.pictureFloor) !== undefined
+			batch.natives.push({
+				id,
+				command,
+				...(this.measured && current ? { picture: this.measured } : {}),
+			})
+			return
+		}
 		const during = this.dragging
 		if (during && type === 'computer.move') {
 			// A point of the drag's path, placed on its own picture. The pointer is where the drag's
@@ -532,7 +538,6 @@ export class ScreenVoiceEvents {
 		wrapper: Record<string, unknown>,
 		batch: CommandBatch,
 		update: Record<string, unknown>,
-		picture: PictureContext | undefined,
 	): boolean {
 		const { text } = wrapper
 		if (
@@ -1337,14 +1342,23 @@ export class ScreenVoiceEvents {
 			batch.inspect = { id, capture: update.input_video_capture_ntp_ms }
 			return
 		}
-		// A display label can arrive atomically, with no begin/delta sequence.
+		// Where native commands run, a label is written on the screen at its place. One can come whole
+		// while the text of another command still streams, and leaves that command as it is.
+		const label =
+			update.op === 'ready' && record(update.command) && update.command.type === 'computer.label'
+		if (label && record(update.command) && this.runsNative('computer.label')) {
+			if (this.active?.id !== id) {
+				if (this.seen.has(id)) return 'screenReplay'
+				if (this.seen.size >= MAX_COMMANDS) return 'limit'
+				this.seen.set(id, 'reserved')
+				this.queueNative(id, update.command, batch, update)
+				return
+			}
+		}
+		// Elsewhere a display label can arrive atomically, with no begin/delta sequence.
 		// It is untrusted *display text* only. Ignore remote positioning and style.
 		// In particular, a label containing an intent must never submit a task.
-		if (
-			update.op === 'ready' &&
-			record(update.command) &&
-			update.command.type === 'computer.label'
-		) {
+		else if (label && record(update.command)) {
 			if (this.active && (!this.options.interrupted || this.reviewing)) return 'screenLabelOverlap'
 			if (this.seen.has(id)) return 'screenReplay'
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
@@ -1503,8 +1517,9 @@ export class ScreenVoiceEvents {
 			return
 		}
 		if (update.op === 'delta') {
+			// A label streams its words too. They are drawn whole, from the complete command.
 			if (
-				active.type !== COMMAND_TYPE ||
+				(active.type !== COMMAND_TYPE && active.type !== 'computer.label') ||
 				update.field !== 'text' ||
 				typeof update.append !== 'string' ||
 				!update.append
@@ -1521,7 +1536,7 @@ export class ScreenVoiceEvents {
 			this.queueNative(id, update.command, batch, update)
 			return
 		}
-		if (this.runsWrapped(active, update.command, batch, update, picture)) return
+		if (this.runsWrapped(active, update.command, batch, update)) return
 		batch.completed++
 		if (active.type === INSPECT_TYPE) {
 			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'

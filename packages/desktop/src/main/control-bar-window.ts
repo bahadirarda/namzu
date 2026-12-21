@@ -41,6 +41,7 @@ import {
 	unverifiedVoiceCauses,
 } from './control-session.js'
 import { EscapeStop } from './escape-stop.js'
+import { LiveBoard } from './live-board.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
@@ -365,6 +366,8 @@ interface Panel {
 export class ControlBar {
 	private panel?: Panel
 	private readonly ink = new ControlInk()
+	/** What the live voice model writes on the screen. It stays until the model or the person clears it. */
+	private readonly board = new LiveBoard()
 	private readonly pointer = new ControlPointer()
 	private readonly url: string
 
@@ -713,7 +716,9 @@ export class ControlBar {
 			},
 			{
 				single: () => {
-					if (current()) shared.escapePressed(false)
+					if (!current()) return
+					shared.escapePressed(false)
+					this.board.clear()
 				},
 				double: () => {
 					if (!current()) return
@@ -729,6 +734,7 @@ export class ControlBar {
 	private cancelVoice(p: Panel) {
 		p.escapes?.stop()
 		p.escapes = undefined
+		if (this.panel === p || !this.panel) this.board.clear()
 		if (p.shared?.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (p.shared && this.panel === p) this.clearPresentation(p)
 		p.question?.finish()
@@ -827,6 +833,7 @@ export class ControlBar {
 		p.plan?.replies.skip()
 		this.clearPresentation(p)
 		this.ink.clear()
+		this.board.clear()
 		p.status = undefined
 		if (p.session.state.running) p.session.stop()
 		else this.showState(p, p.session.state)
@@ -1045,16 +1052,17 @@ export class ControlBar {
 		p.live = live
 		let screenId: string | undefined
 		let draftsEnabled = false
+		const onTarget = (current: () => boolean) =>
+			current() &&
+			visible() &&
+			p.sharedTaskTarget?.current() === true &&
+			screen.getDisplayMatching(p.window.getBounds()).id === display.id
 		const mark = (item: ControlMark | 'clear', current: () => boolean) => {
-			const onTarget = () =>
-				current() &&
-				visible() &&
-				p.sharedTaskTarget?.current() === true &&
-				screen.getDisplayMatching(p.window.getBounds()).id === display.id
-			if (!onTarget()) return false
+			if (!onTarget(current)) return false
 			const target = screen.getDisplayMatching(p.window.getBounds())
-			if (item !== 'clear') return this.ink.show(target, [item], onTarget)
+			if (item !== 'clear') return this.ink.show(target, [item], () => onTarget(current))
 			this.ink.clear()
+			this.board.clear()
 			return true
 		}
 		const currentDraft = (point: LiveScreenPoint, signal: AbortSignal): boolean =>
@@ -1385,6 +1393,16 @@ export class ControlBar {
 			},
 			point: (x, y, current) => mark({ kind: 'circle', x, y, radius: 24, color: 'cyan' }, current),
 			mark,
+			draw: async (drawing, picture, current) =>
+				onTarget(current) &&
+				this.board.draw(screen.getDisplayMatching(p.window.getBounds()), drawing, picture, () =>
+					onTarget(current),
+				),
+			clearDrawings: () => {
+				if (p.shared !== shared) return
+				this.ink.clear()
+				this.board.clear()
+			},
 			failed: (reason) => {
 				if (p.shared !== shared) return
 				// Each kind by its own word, and always recorded: what ended the session is the first thing
@@ -2011,6 +2029,7 @@ export class ControlBar {
 		p.question?.finish()
 		this.clearPresentation(p)
 		this.ink.clear()
+		this.board.clear()
 		p.live?.interrupt()
 		p.shared?.skip()
 		if (p.plan?.replies.view?.running) {

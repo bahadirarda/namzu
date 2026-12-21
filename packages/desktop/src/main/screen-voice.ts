@@ -21,6 +21,7 @@ import {
 	draftInputCause,
 } from '../shared/screen-command-types.js'
 import type { ControlMark } from './control-ink.js'
+import type { LiveDrawing } from './live-drawing.js'
 import type { LivePictureSize } from './live-pointer-pair.js'
 import {
 	type DisplayPoint,
@@ -174,6 +175,8 @@ export type VoiceTurnIssue =
 type NativeIssue =
 	| `voiceNative${'Key' | 'Scroll' | 'Click' | 'Drag'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
 	| 'voiceNativeInvalid'
+	| 'voiceDrawn'
+	| 'voiceDrawFailed'
 	| 'voiceNativePermission'
 	| 'voiceHangup'
 	| 'voiceEscape'
@@ -366,6 +369,9 @@ interface Output {
 	locate?(at: DisplayPoint, expiresAt: number): LiveScreenPoint | undefined
 	/** Shows the session's own pointer at an answered move. The person's pointer stays put. */
 	hover?(at: DisplayPoint): void
+	/** Writes or draws on the shared screen. True once it shows. */
+	draw?(drawing: LiveDrawing, picture: LivePictureSize, current: () => boolean): Promise<boolean>
+	clearDrawings?(): void
 	interrupt?(): void
 	point?(x: number, y: number, current: () => boolean): boolean | Promise<boolean>
 	mark?(mark: ControlMark | 'clear', current: () => boolean): boolean | Promise<boolean>
@@ -2240,7 +2246,7 @@ export class ScreenVoice {
 
 	/** True when the command succeeded. */
 	private async executeNative(
-		{ id, command, pointer, drag: during }: NativeReady,
+		{ id, command, pointer, picture, drag: during }: NativeReady,
 		epoch: number,
 		stop: AbortSignal,
 		packet: NativePacket,
@@ -2261,6 +2267,27 @@ export class ScreenVoice {
 			)
 				this.noteNative(parsed.type, 'Unsent')
 			return answer(...result)
+		}
+		// A drawing sends no input, so it neither ends a drag nor waits for one.
+		if (
+			parsed &&
+			!('invalid' in parsed) &&
+			(parsed.type === 'draw' || parsed.type === 'clearDrawings')
+		) {
+			const current = () =>
+				epoch === this.nativeEpoch && !stop.aborted && !signal.aborted && !this.closed
+			if (!current()) {
+				const [status, code] = nativeStopped(stop)
+				return answer(status, code)
+			}
+			if (packet.broken) return answer('failed', 'execution_failed')
+			if (parsed.type === 'clearDrawings') {
+				this.host.clearDrawings?.()
+				return answer('succeeded')
+			}
+			const shown = !!picture && (await this.host.draw?.(parsed.drawing, picture, current)) === true
+			this.host.turnIssue?.(shown ? 'voiceDrawn' : 'voiceDrawFailed')
+			return shown ? answer('succeeded') : answer('failed', 'execution_failed')
 		}
 		// A drag the events layer saw end before this command, with no release, is dropped unsent. If it
 		// had a command in this packet, this one and the rest of the packet do not run.

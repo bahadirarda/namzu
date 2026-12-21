@@ -9,6 +9,7 @@ import { LiveInputNotSent } from '../shared/expected-host-answer.js'
 import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
 import { ControlInk } from './control-ink.js'
 import { ControlSession } from './control-session.js'
+import { LiveBoard } from './live-board.js'
 import type { LiveScreenSession } from './live-screen-session.js'
 import { PlanVoiceReplies } from './plan-voice-replies.js'
 import * as replyWindow from './screen-reply-window.js'
@@ -617,6 +618,53 @@ describe('screen and microphone on a private panel', () => {
 		await vi.advanceTimersByTimeAsync(1000)
 		expect(computerLiveEscapes).toHaveBeenCalledTimes(reads)
 	})
+
+	it.each(['clear', 'Escape', 'stop', 'session end'])(
+		'keeps what the model writes on the shared display through a task, until %s',
+		async (end) => {
+			const draw = vi.spyOn(LiveBoard.prototype, 'draw').mockResolvedValue(true)
+			const clear = vi.spyOn(LiveBoard.prototype, 'clear').mockReturnValue()
+			try {
+				const { start, wire, bar, send, computerLiveEscapes, revoke } = setup(true)
+				await start()
+				clear.mockClear()
+				const size = { width: 1600, height: 900 }
+				const drawing = (batch_seq: number, command_id: string, command: object) =>
+					wire(
+						{
+							type: 'computer.commands',
+							batch_seq,
+							updates: [{ op: 'ready', command_id, command }],
+						},
+						1,
+						size,
+					)
+				drawing(1, 'words', { type: 'computer.label', at: [800, 450], text: 'Here' })
+				await vi.advanceTimersByTimeAsync(50)
+				expect(draw).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ id: 42 }),
+					expect.objectContaining({ kind: 'label', text: 'Here' }),
+					size,
+					expect.any(Function),
+				)
+				expect((draw.mock.calls[0]?.[3] as () => boolean)()).toBe(true)
+				const begun = batch({ kind: 'task', text: 'Open Calculator.' })
+				wire({ ...begun, batch_seq: 2 }, 1, size)
+				await vi.advanceTimersByTimeAsync(50)
+				expect(send).toHaveBeenCalledOnce()
+				expect(clear).not.toHaveBeenCalled()
+				if (end === 'clear') drawing(3, 'clear', { type: 'computer.annotations.clear' })
+				if (end === 'Escape') computerLiveEscapes.mockResolvedValue(1)
+				if (end === 'stop') bar.stop()
+				if (end === 'session end') revoke()
+				await vi.advanceTimersByTimeAsync(150)
+				expect(clear).toHaveBeenCalled()
+			} finally {
+				draw.mockRestore()
+				clear.mockRestore()
+			}
+		},
+	)
 
 	it('shows the session pointer where a live drag starts and, once it went out, where it ends', async () => {
 		const { start, bar, computerLiveInput } = setup(true)

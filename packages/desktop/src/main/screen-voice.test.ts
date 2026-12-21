@@ -1068,6 +1068,127 @@ describe('ongoing live work', () => {
 			},
 		)
 
+		describe('writing on the screen does', () => {
+			const text = {
+				type: 'computer.label',
+				at: [800, 450],
+				text: 'Buradan başla',
+				style: { color: 'red' },
+			}
+			function drawing() {
+				const f = clicking()
+				const draw = vi.fn(async (..._: unknown[]) => true)
+				const clearDrawings = vi.fn()
+				Object.assign(f.host, { draw, clearDrawings })
+				let seq = 0
+				const packet = (turn: unknown, size: typeof picture | undefined, ...updates: object[]) =>
+					f.voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn, size)
+				const ready = (
+					id: string,
+					command: object,
+					capture = f.move.input_video_capture_ntp_ms,
+				) => ({
+					op: 'ready',
+					command_id: id,
+					input_video_capture_ntp_ms: capture,
+					command,
+				})
+				return { ...f, draw, clearDrawings, packet, ready }
+			}
+
+			it.each([
+				['a finished request', 1],
+				['ongoing speech', { speaking: 2, live: true }],
+				['no utterance', undefined],
+			])('writes a label on its picture during %s and answers it', async (_, turn) => {
+				const { voice, host, draw, liveInput, packet, ready, answers } = drawing()
+				packet(turn, picture, ready('words', text))
+				await vi.advanceTimersByTimeAsync(200)
+				expect(draw).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ kind: 'label', at: [800, 450], text: 'Buradan başla' }),
+					picture,
+					expect.any(Function),
+				)
+				expect(answers()).toEqual([
+					{ sessionId: session, commandId: 'words', status: 'succeeded', held: [] },
+				])
+				expect(liveInput).not.toHaveBeenCalled()
+				expect(host.dispatch).not.toHaveBeenCalled()
+				expect(voice.view).toBeUndefined()
+				voice.close()
+			})
+
+			it('leaves a command whose text still streams as it is', async () => {
+				const { voice, host, draw, packet, ready, begin, ready: whole } = drawing()
+				const stamp = { input_video_capture_ntp_ms: Date.now() + 2_208_988_800_000 - 10 }
+				packet(1, picture, { ...begin('launch'), ...stamp })
+				packet(1, picture, whole('words', text))
+				packet(
+					1,
+					picture,
+					ready('launch', {
+						type: 'computer.text',
+						text: JSON.stringify({ kind: 'task', text: 'Launch Studio.' }),
+					}),
+				)
+				await vi.advanceTimersByTimeAsync(200)
+				expect(draw).toHaveBeenCalledOnce()
+				expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Launch Studio.')
+				voice.close()
+			})
+
+			it('takes a label whose words stream in, and draws it once, whole', async () => {
+				const { voice, draw, packet, ready } = drawing()
+				packet(1, picture, {
+					op: 'begin',
+					command_id: 'words',
+					command_type: 'computer.label',
+					preview: { at: [800, 450] },
+				})
+				packet(1, picture, { op: 'delta', command_id: 'words', field: 'text', append: 'Buradan ' })
+				packet(1, picture, { op: 'delta', command_id: 'words', field: 'text', append: 'başla' })
+				packet(1, picture, ready('words', text))
+				await vi.advanceTimersByTimeAsync(200)
+				expect(draw).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ text: 'Buradan başla' }),
+					picture,
+					expect.any(Function),
+				)
+				voice.close()
+			})
+
+			it.each(['no picture', 'an effect', 'a gap', 'a surface that failed'])(
+				'answers a label as failed after %s',
+				async (reason) => {
+					const { voice, draw, host, packet, ready, answers } = drawing()
+					vi.advanceTimersByTime(20)
+					if (reason === 'an effect') voice.effectObserved()
+					if (reason === 'a gap') voice.pictureGap(session)
+					if (reason === 'a surface that failed') draw.mockResolvedValue(false)
+					packet(1, reason === 'no picture' ? undefined : picture, ready('words', text))
+					await vi.advanceTimersByTimeAsync(200)
+					expect(draw).toHaveBeenCalledTimes(reason === 'a surface that failed' ? 1 : 0)
+					expect(answers().at(-1)).toMatchObject({ commandId: 'words', status: 'failed' })
+					expect(host.turnIssue).toHaveBeenCalledWith('voiceDrawFailed')
+					voice.close()
+				},
+			)
+
+			it('clears on command, and leaves a pointer placed before it where it was', async () => {
+				const { voice, clearDrawings, liveInput, move, click, packet, ready, answers } = drawing()
+				packet(1, picture, move)
+				packet(1, picture, ready('clear', { type: 'computer.annotations.clear' }), click())
+				await vi.advanceTimersByTimeAsync(200)
+				expect(clearDrawings).toHaveBeenCalledOnce()
+				expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ kind: 'click', x: 500, y: 500 }),
+					expect.any(AbortSignal),
+				)
+				expect(answers().map((a) => a.status)).toEqual(['succeeded', 'succeeded', 'succeeded'])
+				voice.close()
+			})
+		})
+
 		it('answers a click with no move before it, and sends nothing', async () => {
 			const { voice, host, liveInput, send, click, answers } = clicking()
 			send(click())
