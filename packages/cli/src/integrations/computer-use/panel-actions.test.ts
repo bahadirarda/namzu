@@ -32,6 +32,11 @@ it.each([true, false])(
 		expect(full).toContain(
 			'A drag that does not run is never sent again as a click: take the request once as a task.',
 		)
+		// What is not an app window is clicked the same way, and a setting behind an icon needs no task.
+		expect(full).toContain('the menu bar and the icons at its end, the Dock, an open menu')
+		expect(full).toContain(
+			'click the icon, then click the switch or row in the next picture that shows it, one command at a time, without a task.',
+		)
 		// A drag inside one window: the button where the pointer is, moves as its points, then the
 		// release, which sends it all at once. Files and items between apps or windows stay a task.
 		expect(full).toContain(
@@ -1384,6 +1389,66 @@ describe('live bar targets', () => {
 				expect(outcome).toBe('Click sent.')
 				expect(f.evidence.panelEffect).toBeUndefined()
 				expect(await f.next()).toBe(outcome)
+			})
+
+			it('presses a point that no window list shows, such as a menu bar item, and asks for no picture', async () => {
+				for (const [press, words] of [
+					[{ status: 'sent' }, 'Click sent.'],
+					[{ status: 'uncertain' }, 'I couldn’t verify the effect of the click.'],
+					[{ status: 'refused', cause: 'owner' }, 'The window changed. Nothing was clicked.'],
+					[
+						{ status: 'refused', cause: 'visual_label' },
+						'I couldn’t confirm the label at that spot. Nothing was clicked.',
+					],
+					[
+						{ status: 'refused', cause: 'aborted' },
+						'I couldn’t confirm the target at that spot. Nothing was clicked.',
+					],
+				] as const) {
+					const pressSurface = vi.fn(async () => press)
+					const f = driver('Click "Wi-Fi".', { ...granted(), pressSurface })
+					expect(await f.next()).toBe(words)
+					expect(f.evidence.settledResult).toBe(words)
+					// It is asked once, with the point and the name, and never pressed again.
+					expect(await f.next()).toBe(words)
+					expect(pressSurface).toHaveBeenCalledOnce()
+					expect(pressSurface).toHaveBeenCalledWith(
+						expect.objectContaining(pointAt()),
+						'Wi-Fi',
+						undefined,
+					)
+				}
+			})
+
+			it('leaves an ordinary window to its own press, and never tries another way after a lost answer', async () => {
+				const ordinary = vi.fn(async () => ({ status: 'window' }) as const)
+				const f = driver(`Click "${label}".`, { ...granted(), pressSurface: ordinary })
+				expect(await f.next()).toEqual(list)
+				f.windows([windowAt()])
+				expect(await f.next()).toEqual({ type: 'screenshot', window_id: windowAt().id })
+				expect(ordinary).toHaveBeenCalledOnce()
+
+				const lost = driver(`Click "${label}".`, {
+					...granted(),
+					pressSurface: async () => {
+						throw new Error('gone')
+					},
+				})
+				expect(await lost.next()).toBe('I couldn’t verify the effect of the click.')
+			})
+
+			it('asks for no surface press without the grant, or in a turn without computer use', async () => {
+				const pressSurface = vi.fn(async () => ({ status: 'sent' }) as const)
+				const ungranted = driver(`Click "${label}".`, {
+					...live,
+					livePoint: pointAt(),
+					visualPointPress: true,
+					pressSurface,
+				})
+				expect(await ungranted.next()).toEqual(list)
+				const without = driver(`Click "${label}".`, { ...granted(), pressSurface })
+				expect(await without.next({ noTools: true })).toBe('Computer use is unavailable.')
+				expect(pressSurface).not.toHaveBeenCalled()
 			})
 
 			it.each(['never focused', 'lost focus', 'new title'])(

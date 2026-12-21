@@ -180,6 +180,7 @@ type NativeIssue =
 	| 'voiceEscapeStop'
 	| UnknownCommandName
 	| 'voiceNativeSecureInput'
+	| `voiceNativeCause${'Owner' | 'Surface' | 'Label' | 'Input' | 'Picture' | 'Busy' | 'Other'}`
 
 /** Why a draft's field check refused, in fixed words. Each is also one of the turn's issues. */
 type DraftRefusal =
@@ -2499,8 +2500,7 @@ export class ScreenVoice {
 			const [status, code] = nativeStopped(stop)
 			return { status, code }
 		}
-		if (reply.cause === 'accessibility_denied') this.host.turnIssue?.('voiceNativePermission')
-		if (reply.cause === 'visual_secure') this.host.turnIssue?.('voiceNativeSecureInput')
+		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
 		return nativeRefusal(reply.cause)
 	}
 
@@ -2591,8 +2591,7 @@ export class ScreenVoice {
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
 		if (reply.status === 'uncertain') return
-		if (reply.cause === 'accessibility_denied') this.host.turnIssue?.('voiceNativePermission')
-		if (reply.cause === 'visual_secure') this.host.turnIssue?.('voiceNativeSecureInput')
+		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
 		return nativeRefusal(reply.cause)
 	}
 
@@ -2636,6 +2635,30 @@ function nativeStopped(
 
 /** Why the engine sent nothing, in the live service's terms: the person's own input, a picture that is no
  * longer current, or anything else, which did not run. */
+/** Why a native input was refused before anything was sent, in fixed words. The cause itself is never logged. */
+function nativeRefusalIssue(cause: string): NativeIssue {
+	switch (cause.replace(/^visual_/u, '')) {
+		case 'accessibility_denied':
+			return 'voiceNativePermission'
+		case 'secure':
+			return 'voiceNativeSecureInput'
+		case 'owner':
+			return 'voiceNativeCauseOwner'
+		case 'surface':
+			return 'voiceNativeCauseSurface'
+		case 'label':
+			return 'voiceNativeCauseLabel'
+		case 'input':
+			return 'voiceNativeCauseInput'
+		case 'frame':
+			return 'voiceNativeCausePicture'
+		case 'busy':
+			return 'voiceNativeCauseBusy'
+		default:
+			return 'voiceNativeCauseOther'
+	}
+}
+
 function nativeRefusal(cause: string): Exclude<NativeAnswer, { status: 'succeeded' }> {
 	if (cause === 'input' || cause === 'visual_input')
 		return { status: 'interrupted', code: 'user_input' }

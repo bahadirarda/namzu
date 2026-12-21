@@ -9615,7 +9615,29 @@ export async function createAgentSession(
 									visiblePress: process.platform === 'darwin',
 									liveTargets: process.platform === 'darwin',
 									...(point
-										? { livePoint: point, visualPointPress: process.platform === 'darwin' }
+										? {
+												livePoint: point,
+												visualPointPress: process.platform === 'darwin',
+												pressSurface: async ({ x, y, expiresAt }, label, stop) => {
+													const host = computerUseHost
+													if (!host || !allowsActivation()) return { status: 'window' }
+													const denied = options.deniedComputerApps ?? []
+													return host.pressLiveSurface(
+														{
+															x,
+															y,
+															label,
+															expiresAt,
+															// This process and the desktop that shows the session.
+															exclude: [process.pid, process.ppid],
+															refuseApp: (app) =>
+																!allowsActivation() || !liveWheelAllowed(app, denied),
+															...(point.claimPress ? { claim: point.claimPress } : {}),
+														},
+														stop ? AbortSignal.any([signal, stop]) : signal,
+													)
+												},
+											}
 										: {}),
 								})
 								if (resolvePoint && !direct) throw new Error('Invalid live screen selection.')

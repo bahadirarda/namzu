@@ -363,7 +363,17 @@ type PanelActionOptions = {
 	visualPointPress?: boolean
 	/** Global window-list coordinates, valid only until this epoch millisecond. */
 	livePoint?: LivePoint
+	/**
+	 * Presses an exact point that is not on an ordinary window: a menu bar item, the menu bar, the Dock,
+	 * an open menu, a panel or a notification. The window list and a picture of one window show none of
+	 * them. `window` means an ordinary window takes the press, and nothing was sent.
+	 */
+	pressSurface?: (point: LivePoint, label: string, signal?: AbortSignal) => Promise<SurfacePress>
 }
+/** What came of such a press: `refused` proves that nothing went out. */
+export type SurfacePress =
+	| { readonly status: 'window' | 'sent' | 'uncertain' }
+	| { readonly status: 'refused'; readonly cause: string }
 type PanelStep =
 	| ActionInput
 	| {
@@ -1589,6 +1599,27 @@ export function createPanelActions(
 			? clickSequence(text, point, evidence)
 			: actions(request, point ? { ...options, livePoint: point } : options, evidence, readiness)
 	const stopped = 'The action stopped.'
+	const surfaceLabel =
+		live && !draftTurn && exactPoint(point) && request && 'label' in request
+			? (request.literalLabel ?? request.label)
+			: undefined
+	/** One press on a menu, the menu bar, the Dock or a panel, or undefined where an ordinary window is. */
+	const surfaceResult = async (signal?: AbortSignal): Promise<string | undefined> => {
+		if (!point || surfaceLabel === undefined || !options.pressSurface) return
+		if (!freshPoint(point)) return stopped
+		let press: SurfacePress
+		try {
+			press = await options.pressSurface(point, surfaceLabel, signal)
+		} catch {
+			// It may have gone out, so nothing else is tried at the point.
+			return visualClickUnverified
+		}
+		if (press.status === 'refused')
+			return visualRefusals.get(press.cause.replace(/^visual_/u, '')) ?? visualRefused
+		if (press.status === 'window') return
+		return press.status === 'sent' ? 'Click sent.' : visualClickUnverified
+	}
+	let surfaceAsked = false
 	let pending: string | undefined
 	let done: string | undefined
 	let coldRetry = 0
@@ -1662,14 +1693,19 @@ export function createPanelActions(
 				cachedTokens: 0,
 				cacheWriteTokens: 0,
 			}
+			const offered =
+				toolChoice !== 'none' &&
+				(typeof toolChoice !== 'object' || toolChoice.function.name === 'computer_use') &&
+				(!tools || tools.some((tool) => tool.function.name === 'computer_use'))
+			if (!done && offered && !surfaceAsked) {
+				surfaceAsked = true
+				done = await surfaceResult(signal)
+				signal?.throwIfAborted()
+			}
 			if (!done) {
 				const step = steps.next(observed)
 				if (step.done) done = step.value
-				else if (
-					toolChoice !== 'none' &&
-					(typeof toolChoice !== 'object' || toolChoice.function.name === 'computer_use') &&
-					(!tools || tools.some((tool) => tool.function.name === 'computer_use'))
-				) {
+				else if (offered) {
 					const visual = 'visualTarget' in step.value ? step.value.visualTarget : undefined
 					const action = 'visualTarget' in step.value ? step.value.action : step.value
 					if (

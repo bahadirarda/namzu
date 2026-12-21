@@ -1138,6 +1138,12 @@ describe('ongoing live work', () => {
 		it.each([
 			['accessibility_denied', 'voiceNativePermission'],
 			['visual_secure', 'voiceNativeSecureInput'],
+			['owner', 'voiceNativeCauseOwner'],
+			['visual_owner', 'voiceNativeCauseOwner'],
+			['visual_surface', 'voiceNativeCauseSurface'],
+			['visual_label', 'voiceNativeCauseLabel'],
+			['busy', 'voiceNativeCauseBusy'],
+			['something new: "text"', 'voiceNativeCauseOther'],
 		])('answers a refusal for %s as failed, and records why', async (cause, issue) => {
 			const { voice, host, send, move, answers } = clicking({ status: 'refused', cause })
 			send(move)
