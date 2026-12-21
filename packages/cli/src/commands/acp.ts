@@ -2814,9 +2814,11 @@ export function createCliAcpRuntime(
 				// Short app references in a typed search need local resolution. Keep
 				// the entire original goal on the normal permissioned operator path.
 				// A live point carries its own validated request. The words of a label decide nothing.
+				// In a live voice session the voice model has already decided that the request is a task
+				// for this screen, so the engine does not look for a verb it knows in it.
 				let panelScope: readonly string[] | undefined = !standalone
 					? undefined
-					: livePoint
+					: livePoint || liveScreens.has(sessionId)
 						? ['computer_use', 'computer_task']
 						: panelTools(prompt)
 				if (

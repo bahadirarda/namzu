@@ -77,24 +77,15 @@ describe('a request for review', () => {
 
 describe('live application lookups', () => {
 	it.each([
-		[
-			'Search for "Ada Yılmaz" in Microsoft Teams.',
-			'Search for "Ada Yılmaz" in the Microsoft Teams app.',
-		],
-		['Find the "alışveriş listesi" in Notes.', 'Search for "alışveriş listesi" in the Notes app.'],
-		['Find "Use" in the Work Chat app.', 'Search for "Use" in the Work Chat app.'],
-	])('preserves an explicit query and application from %s', (input, task) => {
-		expect(parseLiveIntent(result('task', input))).toEqual({ kind: 'task', task })
-		expect(parseLiveIntent(result('reply', input))).toEqual({ kind: 'reply', text: input })
-	})
-	it.each([
+		'Search for "Ada Yılmaz" in Microsoft Teams.',
+		'Find the "alışveriş listesi" in Notes.',
+		'Find "Use" in the Work Chat app.',
 		'Do not search for "Ada" in Chat.',
-		'Find the "Ada" in Notes?',
 		'Find "Ada" in Chat or Mail.',
 		'Find "Ada" in Chat. Say hello.',
-		'Find "Ada".',
-	])('will not promote %s', (input) => {
-		expect(parseLiveIntent(result('task', input))).toBeUndefined()
+	])('passes on %s in its own words', (input) => {
+		expect(parseLiveIntent(result('task', input))).toEqual({ kind: 'task', task: input })
+		expect(parseLiveIntent(result('reply', input))).toEqual({ kind: 'reply', text: input })
 	})
 })
 
@@ -110,8 +101,8 @@ describe('live intent rejection diagnostics', () => {
 		['[]', 'voiceIntentShape'],
 		['null', 'voiceIntentShape'],
 		['x'.repeat(4097), 'voiceIntentShape'],
-		[result('task', 'Describe the window.'), 'voiceIntentTask'],
-		[result('correct', 'Tell me a story'), 'voiceIntentTask'],
+		[result('task', 'Open Notes\nOpen Mail'), 'voiceIntentTask'],
+		[result('correct', ' Open Notes'), 'voiceIntentTask'],
 		[result('target', 'Open'), 'voiceIntentTarget'],
 		[result('draft', 'private draft'), 'voiceIntentDraft'],
 		['{"kind":"clearDraft","app":"Terminal","at":"1,2"}', 'voiceIntentDraft'],
@@ -236,27 +227,43 @@ describe('voice intent suggestions', () => {
 		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
 	})
 	it.each([
-		'Open "deniz832@example.invalid" in the address field.',
-		'Type "https://example.invalid" in the Email text field.',
-		'Type "me@site.invalid/path" in the Email text field.',
-		'Type "me@site.invalid" in the Email text field. Open other.invalid.',
-		'Type "me@site.invalid" in the address bar.',
-	])('rejects navigation and links in %s', (text) => {
-		expect(parseVoiceIntent(result('task', text))).toBeUndefined()
+		'Turn on Wi-Fi.',
+		'Turn off Bluetooth from the menu bar.',
+		'Set the volume to 50%.',
+		'Increase the brightness.',
+		'Mute the sound.',
+		'Pause the video.',
+		'Go back.',
+		'Undo the last change.',
+		'Check whether Wi-Fi is on and enable it.',
+		'Wi-Fi’ı aç',
+		'Schalte WLAN ein.',
+		'Wi-Fiをオンにして',
+		'شغّل الواي فاي',
+	])('takes the task the voice model chose, whatever its verb or language: %s', (text) => {
+		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
+		expect(parseLiveIntent(result('correct', text))).toEqual({ kind: 'correct', task: text })
 	})
+	it.each([
+		'Open example.com in the browser.',
+		'Open https://example.invalid/a?b=1 in the browser.',
+		'Type "https://example.invalid" in the Email text field.',
+		'Type "Kutlu olsun 🎉" in the message field of Chat. Do not send.',
+		'Type "می\u200cخواهم" in the document in TextEdit.',
+	])('takes a website, or text to type as it is, in %s', (text) => {
+		expect(parseLiveIntent(result('task', text))).toEqual({ kind: 'task', task: text })
+		expect(parseVoiceIntent(result('reply', text))).toBeUndefined()
+	})
+	it.each(['Open Notes\nOpen Mail', 'Open \u202eseliF', 'Open\u200b Notes', '\u0007Open Notes'])(
+		'refuses characters nobody can see in %j',
+		(text) => {
+			expect(parseLiveIntent(result('task', text))).toBeUndefined()
+		},
+	)
 	it('does not exempt addresses in replies', () => {
 		const text = 'Type "me@site.invalid" in the Email text field.'
 		expect(parseVoiceIntent(result('reply', text))).toBeUndefined()
 		expect(parseVoiceIntent(result('clarify', text))).toBeUndefined()
-	})
-	it.each([
-		'Read the code from the screen.',
-		'Use the inspect tool to examine the small on-screen text, then read the code in the center aloud.',
-		'Describe the window.',
-	])('keeps an observation in the current voice session: %s', (text) => {
-		expect(parseLiveIntent(result('task', text))).toBeUndefined()
-		expect(parseLiveIntent(result('correct', text))).toBeUndefined()
-		expect(parseVoiceIntent(result('task', text))?.kind).toBe('task')
 	})
 	it('preserves a complete compound operation that explicitly requests input', () => {
 		const text = 'Use the mouse to click the first visible button in this window.'
@@ -393,7 +400,7 @@ describe('voice intent suggestions', () => {
 		for (const key of ['capturedAt', 'expiresAt', 'screenId', 'fullAccess', 'command'])
 			expect(parseLiveIntent(JSON.stringify({ ...select, [key]: true }))).toBeUndefined()
 	})
-	it('accepts only the defined shapes, with device scope for tasks', () => {
+	it('accepts only the defined shapes', () => {
 		expect(parseVoiceIntent(result('reply', 'Hello'))).toEqual({ kind: 'reply', text: 'Hello' })
 		expect(parseVoiceIntent(result('task', 'Open Microsoft Teams'))).toEqual({
 			kind: 'task',
@@ -403,23 +410,25 @@ describe('voice intent suggestions', () => {
 			kind: 'clarify',
 			question: 'Hangi uygulamayı açayım?',
 		})
-		expect(parseVoiceIntent(result('task', 'Tell me a story'))).toBeUndefined()
 		expect(parseVoiceIntent(result('chat', 'Hello'))).toBeUndefined()
 		expect(parseVoiceIntent('{"kind":"chat","text":"","extra":true}')).toBeUndefined()
 		expect(parseVoiceIntent('{"kind":"chat"}')).toBeUndefined()
 		expect(parseVoiceIntent('not json')).toBeUndefined()
 	})
-	it.each([
-		'Open https://example.com',
-		'Open www.example.com',
-		'Open Notes\nSend it',
-		'Open Notes\u202e',
-		'Open Notes 🚀',
-		' Open Notes',
-	])('rejects unsafe or oversized text %j', (text) => {
-		expect(parseVoiceIntent(result('task', text))).toBeUndefined()
-		expect(parseVoiceIntent(result('clarify', text))).toBeUndefined()
-	})
+	it.each(['Open Notes\nSend it', 'Open Notes\u202e', ' Open Notes'])(
+		'rejects unsafe text %j',
+		(text) => {
+			expect(parseVoiceIntent(result('task', text))).toBeUndefined()
+			expect(parseVoiceIntent(result('clarify', text))).toBeUndefined()
+		},
+	)
+	it.each(['Open https://example.com', 'Open www.example.com', 'Open Notes 🚀'])(
+		'keeps links and pictographs out of what the person is shown as an answer: %j',
+		(text) => {
+			expect(parseVoiceIntent(result('clarify', text))).toBeUndefined()
+			expect(parseVoiceIntent(result('reply', text))).toBeUndefined()
+		},
+	)
 	it.each(['reply', 'clarify'])('keeps %s under 140 characters', (kind) => {
 		expect(parseVoiceIntent(result(kind, 'x'.repeat(140)))).toBeUndefined()
 	})

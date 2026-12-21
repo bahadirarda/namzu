@@ -584,7 +584,7 @@ describe('screen voice presentation', () => {
 		const { voice, host, complete } = fixture()
 		complete('a', 'task', 'Open Calculator.')
 		const id = voice.view?.approval?.id ?? ''
-		complete('b', 'task', 'What is the weather?')
+		complete('b', 'task', 'Open Mail.\nOpen Notes.')
 		expect(voice.takeProposal(id, true)).toBeUndefined()
 		expect(voice.view?.error).toBe('I couldn’t safely run that action. Still listening.')
 		expect(host.failed).not.toHaveBeenCalled()

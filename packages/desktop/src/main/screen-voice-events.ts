@@ -22,6 +22,7 @@ import { type DisplayPoint, recentScreenCapture, selectionCapture } from './live
 import { isNamedNavigation } from './live-screen-session.js'
 import {
 	type LiveIntent,
+	nativeInText,
 	parseLiveIntent,
 	parseVoiceIntent,
 	rejectedLiveIntent,
@@ -68,6 +69,7 @@ export type ScreenProtocolIssue =
 	| 'screenDroppedPointer'
 	| 'screenDroppedLabel'
 	| 'screenDroppedReady'
+	| 'screenNativeInText'
 	| 'screenDroppedUnknownReady'
 	| 'screenDroppedInspect'
 	| 'screenDroppedInterrupted'
@@ -500,6 +502,47 @@ export class ScreenVoiceEvents {
 			...(this.nativePointer ? { pointer: this.nativePointer } : {}),
 			...(drag ? { drag } : {}),
 		})
+	}
+
+	/** A native command that came as the text of a text command. It is a complete command that says what
+	 * to do, so it runs exactly as it would have on its own, on its own picture. */
+	private runsWrapped(
+		active: NonNullable<ScreenVoiceEvents['active']>,
+		wrapper: Record<string, unknown>,
+		batch: CommandBatch,
+		update: Record<string, unknown>,
+		picture: PictureContext | undefined,
+	): boolean {
+		const { text } = wrapper
+		if (
+			active.type !== COMMAND_TYPE ||
+			active.discard ||
+			this.pointer ||
+			typeof text !== 'string' ||
+			Object.keys(wrapper).length !== 2 ||
+			(active.text && active.text !== text)
+		)
+			return false
+		const command = nativeInText(text)
+		if (!command) return false
+		const own = {
+			op: 'ready',
+			command_id: active.id,
+			input_video_capture_ntp_ms: update.input_video_capture_ntp_ms,
+			command,
+		}
+		if (this.runsNative(command.type)) this.queueNative(active.id, command, batch, own, picture)
+		else if (command.type === 'computer.move' && this.hovers) {
+			const placed = picture && liveMovePoint(own, picture.size, this.pictureFloor)
+			this.nativePointer = placed?.at
+			batch.natives.push({
+				id: active.id,
+				command,
+				...(placed ? { pointer: placed.at } : {}),
+			})
+		} else return false
+		this.diagnose('screenNativeInText')
+		return true
 	}
 
 	/** Whatever ends a recording drag here, other than a native command, ends it in the host after
@@ -1453,6 +1496,7 @@ export class ScreenVoiceEvents {
 			this.queueNative(id, update.command, batch, update, picture)
 			return
 		}
+		if (this.runsWrapped(active, update.command, batch, update, picture)) return
 		batch.completed++
 		if (active.type === INSPECT_TYPE) {
 			if (Object.keys(update.command).length !== 1) return 'screenEnvelope'

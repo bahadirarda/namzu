@@ -565,7 +565,7 @@ describe('screen voice data channel', () => {
 	it.each([
 		['voiceIntentJson', 'private invalid text'],
 		['voiceIntentTarget', '{"kind":"target","text":"Private"}'],
-		['voiceIntentTask', '{"kind":"task","text":"Describe this screen."}'],
+		['voiceIntentTask', '{"kind":"task","text":" Open Notes"}'],
 		['voiceIntentCoordinates', '{"kind":"clearDraft","app":"Notes","at":"-1,50"}'],
 		['voiceIntentShape', '{"kind":"private","text":"Private"}'],
 	])('reports only the allowlisted cause %s for an invalid unpaired intent', (code, body) => {
@@ -947,7 +947,7 @@ describe('screen voice data channel', () => {
 		(event) => {
 			const { events, result, failed, unrecognized } = fixture()
 			events.receive(created)
-			events.receive(batch(1, begin(), ready('{"kind":"task","text":"How are you?"}')))
+			events.receive(batch(1, begin(), ready('{"kind":"task","text":""}')))
 			expect(unrecognized).toHaveBeenCalledOnce()
 			expect(failed).not.toHaveBeenCalled()
 			events.receive(event)
@@ -2093,6 +2093,75 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(issue).toHaveBeenLastCalledWith('screenReplay')
 		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
 		expect(unrecognized).not.toHaveBeenCalled()
+	})
+
+	describe('sent as the text of a text command', () => {
+		const wrapped = (id: string, command: object, ntp?: number) => ({
+			op: 'ready',
+			command_id: id,
+			...(ntp ? { input_video_capture_ntp_ms: ntp } : {}),
+			command: { type: 'computer.text', text: JSON.stringify(command) },
+		})
+		const click = { type: 'computer.click', button: 'left' }
+		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
+
+		it('runs each as the native command it is, on its own picture', () => {
+			const { events, native, result, issue, failed, unrecognized } = nativeFixture(
+				true,
+				undefined,
+				true,
+			)
+			const press = { type: 'computer.press', key: 't' }
+			events.receive(batch(1, begin('a'), wrapped('a', move.command, stamp)), picture)
+			events.receive(batch(2, begin('b'), wrapped('b', click)), picture)
+			events.receive(batch(3, begin('c'), wrapped('c', press)), picture)
+			expect(native.mock.calls).toEqual([
+				[[{ id: 'a', command: move.command, pointer }]],
+				[[{ id: 'b', command: click, pointer }]],
+				[[{ id: 'c', command: press, pointer }]],
+			])
+			expect(issue.mock.calls).toEqual(Array(3).fill(['screenNativeInText']))
+			for (const other of [result, failed, unrecognized]) expect(other).not.toHaveBeenCalled()
+		})
+
+		it('follows a move of its own, and places nothing without the picture of the move', () => {
+			const { events, native } = nativeFixture(true, undefined, true)
+			events.receive(batch(1, move, begin('b'), wrapped('b', click)), picture)
+			expect(native).toHaveBeenLastCalledWith([
+				{ id: 'move', command: move.command, pointer },
+				{ id: 'b', command: click, pointer },
+			])
+			events.receive(batch(2, begin('c'), wrapped('c', move.command)), picture)
+			events.receive(batch(3, begin('d'), wrapped('d', click)), picture)
+			expect(native.mock.calls.slice(1)).toEqual([
+				[[{ id: 'c', command: move.command }]],
+				[[{ id: 'd', command: click }]],
+			])
+		})
+
+		it('runs one that is named by its kind when it is complete, and guesses nothing otherwise', () => {
+			const { events, native, unrecognized } = nativeFixture(true, undefined, true)
+			events.receive(batch(1, move, nativeReady('b', click)), picture)
+			// The click waits a moment for a name.
+			vi.advanceTimersByTime(1_000)
+			native.mockClear()
+			const scroll = { dy: -240 }
+			events.receive(batch(2, begin('c'), wrapped('c', { kind: 'scroll', ...scroll })), picture)
+			expect(native).toHaveBeenCalledExactlyOnceWith([
+				{ id: 'c', command: { type: 'computer.scroll', ...scroll }, pointer },
+			])
+			events.receive(batch(3, begin('d'), wrapped('d', { kind: 'click', at: '10,20' })), picture)
+			expect(native).toHaveBeenCalledOnce()
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentNative')
+		})
+
+		it('gives it nothing that the native command itself does not have', () => {
+			const { events, native, unrecognized } = nativeFixture()
+			events.receive(batch(1, begin('a'), wrapped('a', click)), picture)
+			events.receive(batch(2, begin('b'), wrapped('b', { type: 'computer.teleport' })), picture)
+			expect(native).not.toHaveBeenCalled()
+			expect(unrecognized.mock.calls).toEqual([['voiceIntentNative'], ['voiceIntentNative']])
+		})
 	})
 
 	it('places the pointer with a move, so the wheel goes where the picture showed', () => {

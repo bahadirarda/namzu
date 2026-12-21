@@ -1,8 +1,8 @@
-import { panelTools } from '@namzu/sdk'
 import type { ControlMark } from './control-ink.js'
 import { parseLiveMark } from './live-mark.js'
 import type { DisplayPoint } from './live-screen-point.js'
 import { namedRoute } from './live-screen-session.js'
+import { parseNativeCommand } from './screen-native-commands.js'
 
 /** A voice intent is data. The host decides what the current session permits. */
 export type VoiceIntent =
@@ -128,31 +128,36 @@ export function rejectedLiveIntent(raw: string): RejectedLiveIntent {
 	}
 }
 
-// The live peer may omit "app" or phrase a lookup as "Find the … in …".
-// Canonicalize only a complete task, never a question or free-form answer.
-// Keep the quoted query intact, including words that look like commands.
-function liveLookup(text: unknown) {
-	if (typeof text !== 'string' || text.length > 260) return
-	const match =
-		/^(?:Search for|Find(?: the)?|Look up) "([^"\p{C}\p{Zl}\p{Zp}]{1,160})" in (?:the )?([\p{L}\p{N}][\p{L}\p{M}\p{N} +&_-]{0,62}?)(?: app)?\.?$/iu.exec(
-			text,
-		)
-	if (!match) return
-	const [, query, app] = match
-	if (!query || !app || query.trim() !== query || app.trim() !== app) return
-	return `Search for "${query}" in the ${app} app.`
+/** The live peer decides what is a task. No verb or language is looked up
+ * here, and its words are passed on as they are: a list of words refuses every request it does not
+ * know, such as "Turn on Wi-Fi." */
+function liveTask(text: unknown) {
+	return parseVoiceIntent(JSON.stringify({ kind: 'task', text }))
 }
 
-/** The live peer already sees the screen. A description or a request for
- * better detail must never turn into a second, executable operator turn. */
-function liveTask(text: unknown) {
-	const lookup = liveLookup(text)
-	const intent = parseVoiceIntent(JSON.stringify({ kind: 'task', text: lookup ?? text }))
-	if (intent?.kind !== 'task') return
-	// English is the internal action format regardless of the spoken language.
-	// "Use" alone can describe an observation. Require a separate action.
-	const action = lookup ?? intent.task.replace(/\b(?:use|using)\b/giu, ' ')
-	if (panelTools(action).includes('computer_task')) return intent
+/** One native command that the peer put into a text command, as the object it is. Named by `kind`, as the
+ * intents are, it counts only when it is complete and correct as that native command. The host decides
+ * whether it runs. */
+export function nativeInText(
+	raw: string,
+): (Record<string, unknown> & { type: string }) | undefined {
+	if (raw.length > 4096) return
+	let value: unknown
+	try {
+		value = JSON.parse(raw)
+	} catch {
+		return
+	}
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return
+	const { kind, ...rest } = value as Record<string, unknown>
+	if (kind === undefined)
+		return typeof rest.type === 'string' && rest.type.startsWith('computer.')
+			? { ...rest, type: rest.type }
+			: undefined
+	if (typeof kind !== 'string' || 'type' in rest) return
+	const command = { ...rest, type: `computer.${kind}` }
+	const parsed = parseNativeCommand(command)
+	return parsed && !('invalid' in parsed) ? command : undefined
 }
 
 export function parseLiveIntent(raw: string): LiveIntent | undefined {
@@ -318,18 +323,13 @@ export function parseLiveIntent(raw: string): LiveIntent | undefined {
 	return { kind: 'task', task, at, ...confirm }
 }
 
-// A quoted address being entered in a field is data. Keep the URL check for
-// navigation, replies, links inside the quotes and all text outside the value.
-function linkCheckText(kind: unknown, text: string): string {
-	if (kind !== 'task' || !/^(?:type|enter|fill)\b/iu.test(text) || !/\bfields?\b/iu.test(text))
-		return text
-	return text.replace(
-		/(?:^|\s)["“][a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@(?:[a-z0-9-]+\.)+[a-z]{2,}["”](?=\s|[.,;]|$)/giu,
-		' ',
-	)
-}
+/** What a reply or a question shown to the person never holds: a link or a pictograph. */
+const ANSWER_LIMITS =
+	/\p{Extended_Pictographic}|https?:\/\/|www\.|\b[a-z][a-z0-9+.-]*:\/\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#]|\b)|\[[^\]]+\]\([^)]*\)/iu
 
-/** Validate syntax and device scope before passing an intent to the host. */
+/** Validate the syntax of an intent. A task can name a website or hold text to type in any language,
+ * so only characters that nobody can see are refused in it. Two joiners that some scripts and emoji
+ * need are not. The host decides what a task may do. */
 export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 	if (typeof raw !== 'string' || raw.length > 4096) return
 	let value: unknown
@@ -352,14 +352,11 @@ export function parseVoiceIntent(raw: string): VoiceIntent | undefined {
 	if (
 		!text ||
 		text !== text.trim() ||
-		(kind !== 'task' && text.length >= 140) ||
-		/[\p{Cc}\p{Cf}\p{Extended_Pictographic}]/u.test(text) ||
-		/(?:https?:\/\/|www\.|\b[a-z][a-z0-9+.-]*:\/\/|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#]|\b)|\[[^\]]+\]\([^)]*\))/iu.test(
-			linkCheckText(kind, text),
-		)
+		/[\p{Cc}\p{Cf}]/u.test(kind === 'task' ? text.replace(/[\u200c\u200d]/gu, '') : text) ||
+		(kind !== 'task' && (text.length >= 140 || ANSWER_LIMITS.test(text)))
 	)
 		return
 	if (kind === 'reply') return { kind, text }
 	if (kind === 'clarify') return { kind, question: text }
-	return panelTools(text).includes('computer_use') ? { kind, task: text } : undefined
+	return { kind, task: text }
 }

@@ -1976,8 +1976,8 @@ describe('screen and microphone on a private panel', () => {
 	it('sends the complete spoken lookup to the operator once, without a separate launch', async () => {
 		const { start, task, send } = setup(true)
 		await start()
-		const request = 'Search for "Ada Lovelace" in the Work Chat app.'
-		task(1, 'Search for "Ada Lovelace" in Work Chat.')
+		const request = 'Search for "Ada Lovelace" in Work Chat.'
+		task(1, request)
 		await vi.advanceTimersByTimeAsync(0)
 		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', request)
 	})

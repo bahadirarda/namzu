@@ -466,6 +466,19 @@ it.each([
 			expect(seen().deferEffortCatalogue).toBe(defer ? true : undefined)
 			expect(sent[0]?.options.permissionMode).toBe('prompt')
 			expect(sent[0]?.options.livePoint).toBeUndefined()
+			// The voice model chose the task, so its tools never depend on a verb the engine knows.
+			if (mode === 'live') {
+				await prompt(sessionId, undefined, 'Turn on Wi-Fi.')
+				await prompt(sessionId, undefined, 'Schalte WLAN ein.')
+				for (const { options } of sent) {
+					expect(options.onlyTools).toEqual(['computer_use', 'computer_task'])
+					expect(options.permissionMode).toBe('prompt')
+				}
+			}
+			if (mode === 'no screen') {
+				await prompt(sessionId, undefined, 'What is two plus two?')
+				expect(sent[1]?.options.onlyTools).toEqual([])
+			}
 			if (defer) {
 				expect(sent[0]?.options.onlyTools).toEqual(['computer_use', 'computer_task'])
 				await expect(runtime.modelSettings('codex', 'fixture', sessionId)).resolves.toMatchObject({

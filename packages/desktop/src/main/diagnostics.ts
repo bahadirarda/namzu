@@ -226,6 +226,7 @@ const OPERATIONS = new Set([
 	'screenDroppedPointer',
 	'screenDroppedLabel',
 	'screenDroppedReady',
+	'screenNativeInText',
 	'screenDroppedUnknownReady',
 	'screenDroppedInspect',
 	'screenDroppedInterrupted',
