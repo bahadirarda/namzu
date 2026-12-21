@@ -4,6 +4,15 @@ import { liveInputRefused } from './agent.js'
 const base = { modifiers: [] as [], expiresAt: 0, exclude: [] }
 const text = { ...base, kind: 'text' as const, text: 'merhaba' }
 const click = { ...base, kind: 'click' as const, x: 1, y: 1 }
+const drag = {
+	...base,
+	kind: 'drag' as const,
+	path: [
+		{ x: 1, y: 1 },
+		{ x: 40, y: 1 },
+	],
+	durations: [0],
+}
 const key = { ...base, kind: 'key' as const, key: 't', modifiers: ['command' as const] }
 const rules = (browserWindows: 'look' | 'ask' | 'act', deniedApps: string[] = []) => ({
 	deniedApps,
@@ -33,5 +42,11 @@ describe('which application a live voice input may reach', () => {
 		expect(liveInputRefused(click, 'Terminal', rules('look'))).toBe(false)
 		expect(liveInputRefused(click, 'Microsoft Edge', rules('look'))).toBe(false)
 		expect(liveInputRefused(click, 'Notes', rules('act', ['notes']))).toBe(true)
+	})
+
+	it('drags where it would click: in any application but a denied one', () => {
+		for (const app of ['Terminal', 'Microsoft Edge'])
+			expect(liveInputRefused(drag, app, rules('look'))).toBe(false)
+		expect(liveInputRefused(drag, 'Notes', rules('act', ['notes']))).toBe(true)
 	})
 })

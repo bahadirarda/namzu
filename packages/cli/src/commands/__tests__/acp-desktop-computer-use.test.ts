@@ -125,8 +125,9 @@ it.each([
 		// The direction is the live service's: the wheel distance goes to the window as it is.
 		expect(prompt).toContain('a negative dy shows what is further down')
 		expect(prompt).toContain('Further scrolls in the same place need no new move.')
-		// A pointer click runs only with Full access; this session was opened without it.
+		// A pointer click or drag runs only with Full access; this session was opened without it.
 		expect(prompt).not.toContain('computer.click')
+		expect(prompt).not.toContain('computer.drag')
 		expect(prompt).toContain('Never send keys to a terminal')
 		expect(prompt).not.toMatch(/"kind":"(?:key|press|hold|release)"|ctrl\+u/iu)
 		expect(prompt.includes('"kind":"draft"')).toBe(allowed)
@@ -1794,6 +1795,203 @@ it('sends a live key or wheel input only in a Full access session with its own l
 		expect(liveKeys).toHaveBeenCalledTimes(7)
 		liveKeys.mockRejectedValueOnce(new Error('lost'))
 		await expect(send({})).resolves.toEqual({ status: 'uncertain' })
+	} finally {
+		await close()
+	}
+})
+
+it('passes a live drag on whole with this process excluded, and sends no other drag shape', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	const drag = (extra: Record<string, unknown> = {}) => ({
+		kind: 'drag',
+		path: [
+			{ x: 412, y: -685.5 },
+			{ x: 700.25, y: -600 },
+		],
+		durations: [0],
+		modifiers: [],
+		expiresAt: Date.now() + 4000,
+		exclude: [4242],
+		...extra,
+	})
+	const send = (input: unknown) =>
+		host['namzu/computer/live-input']({ sessionId, screenId: 'connection', input })
+	const point = (i: number) => ({ x: i * 10, y: -i })
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		// A straight drag at the helper's pace, then a curved one with the right button and a held key.
+		const curved = drag({
+			path: [point(0), point(1), point(2), point(3)],
+			durations: [300, 0, 5000],
+			button: 'right',
+			modifiers: ['option'],
+		})
+		const longest = drag({
+			path: Array.from({ length: 32 }, (_, i) => point(i)),
+			durations: [5000, 5000, ...Array.from({ length: 29 }, () => 0)],
+			exclude: [],
+		})
+		for (const input of [drag(), curved, drag({ button: 'middle' }), longest]) {
+			await expect(send(input)).resolves.toEqual({ status: 'sent' })
+			expect(liveKeys).toHaveBeenLastCalledWith(
+				{
+					...input,
+					expiresAt: expect.any(Number),
+					exclude: [...(input.exclude as number[]), process.pid],
+				},
+				expect.any(AbortSignal),
+			)
+		}
+		expect(liveKeys).toHaveBeenCalledTimes(4)
+		// The helper's own answers come back as they are.
+		liveKeys.mockResolvedValueOnce({ status: 'refused', cause: 'path' })
+		await expect(send(drag())).resolves.toEqual({ status: 'refused', cause: 'path' })
+		liveKeys.mockResolvedValueOnce({ status: 'uncertain' })
+		await expect(send(drag())).resolves.toEqual({ status: 'uncertain' })
+		liveKeys.mockResolvedValueOnce({ status: 'uncertain', cause: 'drag_input' })
+		await expect(send(drag())).resolves.toEqual({ status: 'uncertain', cause: 'drag_input' })
+		liveKeys.mockClear()
+		for (const input of [
+			// Left is the default and never named.
+			drag({ button: 'left' }),
+			drag({ button: 'back' }),
+			// Exactly durations, exclude, expiresAt, kind, modifiers and path.
+			drag({ x: 1, y: 1 }),
+			drag({ speed: 5200 }),
+			{ ...drag(), durations: undefined },
+			(({ durations: _, ...rest }) => rest)(drag()),
+			(({ path: _, ...rest }) => rest)(drag()),
+			// Two to 32 points, each exactly x and y, finite and within the window list.
+			drag({ path: [point(0)], durations: [] }),
+			drag({ path: [], durations: [] }),
+			drag({
+				path: Array.from({ length: 33 }, (_, i) => point(i)),
+				durations: Array.from({ length: 32 }, () => 0),
+			}),
+			drag({ path: [point(0), { x: 1, y: 2, z: 3 }] }),
+			drag({ path: [point(0), { x: 1 }] }),
+			drag({ path: [point(0), [1, 2]] }),
+			drag({ path: [point(0), null] }),
+			drag({ path: [point(0), { x: Number.NaN, y: 1 }] }),
+			drag({ path: [point(0), { x: 1, y: Number.POSITIVE_INFINITY }] }),
+			drag({ path: [point(0), { x: 131073, y: 1 }] }),
+			drag({ path: [point(0), { x: 1, y: -131073 }] }),
+			drag({ path: [point(0), { x: '1', y: 1 }] }),
+			drag({ path: { 0: point(0), 1: point(1), length: 2 } }),
+			// One whole number of milliseconds per leg, 0 to 5000, 10000 in all.
+			drag({ durations: [] }),
+			drag({ durations: [0, 0] }),
+			drag({ durations: [-1] }),
+			drag({ durations: [5001] }),
+			drag({ durations: [1.5] }),
+			drag({ durations: ['0'] }),
+			drag({
+				path: [point(0), point(1), point(2), point(3)],
+				durations: [5000, 5000, 1],
+			}),
+			// What every live input checks.
+			drag({ modifiers: ['hyper'] }),
+			drag({ expiresAt: Date.now() + 5001 }),
+			drag({ expiresAt: Date.now() - 1 }),
+			drag({ exclude: [0] }),
+		])
+			await expect(send(input)).rejects.toThrow(/Invalid/)
+		expect(liveKeys).not.toHaveBeenCalled()
+	} finally {
+		await close()
+	}
+})
+
+it('stops the live drag the desktop names by its expiry, even before it arrives, and nothing else', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	const stop = (expiresAt: number, params: Record<string, unknown> = {}) =>
+		host['namzu/computer/live-stop']({ sessionId, screenId: 'connection', expiresAt, ...params })
+	/** Sends one live input that stays under way until `finish`, and its signal once it reached the host. */
+	async function underWay(input: Record<string, unknown>) {
+		let finish: (outcome: unknown) => void = () => {}
+		let reached: () => void = () => {}
+		const arrived = new Promise<void>((resolve) => {
+			reached = resolve
+		})
+		liveKeys.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve
+					reached()
+				}),
+		)
+		const pending = host['namzu/computer/live-input']({ sessionId, screenId: 'connection', input })
+		await arrived
+		const [, signal] = liveKeys.mock.calls.at(-1) as unknown as [unknown, AbortSignal]
+		return { pending, signal, finish }
+	}
+	const drag = (expiresAt: number) => ({
+		kind: 'drag',
+		path: [
+			{ x: 10, y: 10 },
+			{ x: 90, y: 10 },
+		],
+		durations: [4000],
+		modifiers: [],
+		expiresAt,
+		exclude: [],
+	})
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		// No live screen yet: nothing to stop, and nothing is said.
+		await expect(stop(Date.now() + 4000)).resolves.toEqual({})
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		const expiresAt = Date.now() + 4000
+		const first = await underWay(drag(expiresAt))
+		expect(first.signal.aborted).toBe(false)
+		// Only for its own live screen and its own expiry, and only in its own shape.
+		await expect(stop(expiresAt, { screenId: 'other' })).resolves.toEqual({})
+		await expect(stop(expiresAt + 1)).resolves.toEqual({})
+		await expect(stop(expiresAt, { extra: true })).rejects.toThrow(/Invalid/)
+		await expect(stop(expiresAt + 0.5)).rejects.toThrow(/Invalid/)
+		await expect(
+			host['namzu/computer/live-stop']({ sessionId, screenId: 'connection' }),
+		).rejects.toThrow(/Invalid/)
+		expect(first.signal.aborted).toBe(false)
+		await expect(stop(expiresAt)).resolves.toEqual({})
+		expect(first.signal.aborted).toBe(true)
+		// The drag still answers its own request, with what the helper said.
+		first.finish({ status: 'uncertain', cause: 'drag_stopped' })
+		await expect(first.pending).resolves.toEqual({ status: 'uncertain', cause: 'drag_stopped' })
+		// A stop that overtakes its drag waits for it: the drag arrives already stopped.
+		const later = expiresAt + 1
+		await expect(stop(later)).resolves.toEqual({})
+		const second = await underWay(drag(later))
+		expect(second.signal.aborted).toBe(true)
+		second.finish({ status: 'refused', cause: 'aborted' })
+		await expect(second.pending).resolves.toEqual({ status: 'refused', cause: 'aborted' })
+		// A drag with another expiry is not stopped by either.
+		const third = await underWay(drag(later + 1))
+		expect(third.signal.aborted).toBe(false)
+		third.finish({ status: 'sent' })
+		await expect(third.pending).resolves.toEqual({ status: 'sent' })
+		// A key is never stopped this way.
+		const keyExpiry = later + 2
+		const key = await underWay({
+			kind: 'key',
+			key: 'a',
+			modifiers: [],
+			expiresAt: keyExpiry,
+			exclude: [],
+		})
+		await expect(stop(keyExpiry)).resolves.toEqual({})
+		expect(key.signal.aborted).toBe(false)
+		key.finish({ status: 'sent' })
+		await expect(key.pending).resolves.toEqual({ status: 'sent' })
 	} finally {
 		await close()
 	}

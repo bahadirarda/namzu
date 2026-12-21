@@ -1336,6 +1336,7 @@ export function createDesktopHostExtensions(
 	const computerLiveSelect = runtime.computerLiveSelect?.bind(runtime)
 	const computerLiveInput = runtime.computerLiveInput?.bind(runtime)
 	const computerLiveEscapes = runtime.computerLiveEscapes?.bind(runtime)
+	const computerLiveStop = runtime.computerLiveStop?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1507,6 +1508,30 @@ export function createDesktopHostExtensions(
 							text(params, 'screenId', 256),
 						)
 						return escapes === undefined ? {} : { escapes }
+					},
+				}
+			: {}),
+		...(computerLiveStop
+			? {
+					// Stops a live drag under way, named by the expiry it was sent with, as when the voice reply
+					// it belongs to is interrupted. The live screen's own id is the gate; the drag still answers
+					// its own request.
+					'namzu/computer/live-stop': async (params: Record<string, unknown>) => {
+						const { expiresAt } = params
+						if (
+							Object.keys(params).some(
+								(key) => !['sessionId', 'screenId', 'expiresAt'].includes(key),
+							) ||
+							typeof expiresAt !== 'number' ||
+							!Number.isSafeInteger(expiresAt)
+						)
+							throw new Error('Invalid live screen.')
+						await computerLiveStop(
+							text(params, 'sessionId', 256),
+							text(params, 'screenId', 256),
+							expiresAt,
+						)
+						return {}
 					},
 				}
 			: {}),

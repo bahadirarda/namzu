@@ -1,3 +1,4 @@
+import { LIVE_DRAG_MAX_TOTAL_MS, liveDragShape } from '@namzu/computer-use'
 import {
 	ACPServer,
 	type AcpAgentGateway,
@@ -774,15 +775,26 @@ export interface CliAcpRuntime {
 		livePoint: unknown,
 	): ReturnType<AcpAgentGateway['prompt']>
 	/**
-	 * One key or wheel input from the live screen session of a conversation the desktop opened with
-	 * Full access, outside any turn. Throws only before anything was sent.
+	 * One key, text, click, wheel input or drag from the live screen session of a conversation the
+	 * desktop opened with Full access, outside any turn. Throws only before anything was sent.
 	 */
 	computerLiveInput?(
 		sessionId: string,
 		screenId: string,
 		input: unknown,
 		cwd: string,
-	): Promise<{ status: 'sent' } | { status: 'refused'; cause: string } | { status: 'uncertain' }>
+	): Promise<
+		| { status: 'sent' }
+		| { status: 'refused'; cause: string }
+		| { status: 'uncertain'; cause?: string }
+	>
+	/**
+	 * Stops the live drag of that live screen session whose expiry is `expiresAt`, as the desktop sent
+	 * it: one not yet sent is not sent, and one that is running has its button lifted where it is. It
+	 * still answers its own request. A stop can overtake its drag, so one for a drag that has not
+	 * arrived waits for it until that expiry has passed. Nothing else is stopped.
+	 */
+	computerLiveStop?(sessionId: string, screenId: string, expiresAt: number): Promise<void>
 	/**
 	 * How many times the person pressed Escape on the keyboard, for the live screen session of a
 	 * conversation, so the desktop can stop it on two quick presses. Only a count. Undefined until
@@ -1230,6 +1242,22 @@ export function createCliAcpRuntime(
 	const computerSessions = new Map<string, 'open' | 'full' | 'closed'>()
 	const screenVoiceCalls = new Map<string, AbortController>()
 	const CLAIMED_INPUT_MS = 1_000
+	/** Past its legs, how long a live drag may take for the helper's checks and its watch after the release. */
+	const LIVE_DRAG_GRACE_MS = 4_000
+	/** The stop of each live drag under way, or stopped before it arrived, by conversation and by the
+	 * expiry the desktop gave the drag, which names it: one drag of a session at a time is out. */
+	const liveDragStops = new Map<string, Map<number, AbortController>>()
+	/** The stop for that drag, made if there is none. Stops of drags that can no longer start go. */
+	function liveDragStop(sessionId: string, expiresAt: number): AbortController {
+		const stops = liveDragStops.get(sessionId) ?? new Map<number, AbortController>()
+		liveDragStops.set(sessionId, stops)
+		const now = Date.now()
+		for (const [at, stop] of stops)
+			if (stop.signal.aborted && at + CLAIMED_INPUT_MS < now) stops.delete(at)
+		const stop = stops.get(expiresAt) ?? new AbortController()
+		stops.set(expiresAt, stop)
+		return stop
+	}
 	// Only a successful two-way negotiation can authorize a point. Never cache a target
 	// or a coordinate, and invalidate in-flight requests on replacement or close.
 	const liveScreens = new Map<
@@ -1239,6 +1267,8 @@ export function createCliAcpRuntime(
 	function clearLiveScreen(id: string) {
 		liveScreens.get(id)?.stop.abort()
 		liveScreens.delete(id)
+		// A drag under way stops with its screen; a stop kept for one that never came goes too.
+		liveDragStops.delete(id)
 	}
 	// Only the trusted desktop can offer an insertion preview. No terminal
 	// typing capability is added to ordinary ACP sessions or model tools.
@@ -3510,28 +3540,57 @@ export function createCliAcpRuntime(
 				parsed.expiresAt > now + 5000
 			)
 				throw new Error('Invalid or expired live input.')
+			// A drag's expiry bounds only when it may start: once out, it runs for its legs, and its signal
+			// ending then stops it partway. So its limit leaves room for its legs, and the desktop can stop it.
+			const stopper = parsed.kind === 'drag' ? liveDragStop(sessionId, parsed.expiresAt) : undefined
 			const signal = AbortSignal.any([
 				screen.stop.signal,
-				AbortSignal.timeout(parsed.expiresAt - now + CLAIMED_INPUT_MS),
+				AbortSignal.timeout(
+					parsed.expiresAt -
+						now +
+						CLAIMED_INPUT_MS +
+						(stopper ? LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0),
+				),
+				...(stopper ? [stopper.signal] : []),
 			])
-			// The first command of a voice session can come before any task built the conversation.
-			const record =
-				records.get(sessionId) ?? (await ensureSession(sessionId, cwd, signal, 'selection'))
-			const send = record.session.liveInput
-			if (!send || liveScreens.get(sessionId) !== screen) throw new Error('Invalid live input.')
-			if (Date.now() >= parsed.expiresAt) return { status: 'refused', cause: 'frame' }
-			// Full access is a grant held by the desktop for its screen tools only; a managed
-			// restriction on bypass still applies, as for a Full access turn.
-			const refusal = launchRefusal('bypass', { settings: record.permissionSettings })
-			if (refusal) throw new Error(refusal)
 			try {
-				return await send(
-					{ ...parsed, exclude: [...parsed.exclude, process.pid] } as LiveSessionInput,
-					signal,
-				)
-			} catch {
-				return { status: 'uncertain' }
+				// The first command of a voice session can come before any task built the conversation.
+				const record =
+					records.get(sessionId) ?? (await ensureSession(sessionId, cwd, signal, 'selection'))
+				const send = record.session.liveInput
+				if (!send || liveScreens.get(sessionId) !== screen) throw new Error('Invalid live input.')
+				if (Date.now() >= parsed.expiresAt) return { status: 'refused', cause: 'frame' }
+				// Full access is a grant held by the desktop for its screen tools only; a managed
+				// restriction on bypass still applies, as for a Full access turn.
+				const refusal = launchRefusal('bypass', { settings: record.permissionSettings })
+				if (refusal) throw new Error(refusal)
+				try {
+					return await send(
+						{ ...parsed, exclude: [...parsed.exclude, process.pid] } as LiveSessionInput,
+						signal,
+					)
+				} catch {
+					return { status: 'uncertain' }
+				}
+			} finally {
+				const stops = liveDragStops.get(sessionId)
+				if (stopper && stops?.get(parsed.expiresAt) === stopper) {
+					stops.delete(parsed.expiresAt)
+					if (stops.size === 0) liveDragStops.delete(sessionId)
+				}
 			}
+		},
+		async computerLiveStop(sessionId, screenId, expiresAt) {
+			const screen = liveScreens.get(sessionId)
+			if (closed || !screen || screen.id !== screenId || !Number.isSafeInteger(expiresAt)) return
+			// Too late to start, or later than any live input may expire: nothing to stop, and nothing kept.
+			const now = Date.now()
+			if (
+				(expiresAt + CLAIMED_INPUT_MS < now || expiresAt > now + 5000 + CLAIMED_INPUT_MS) &&
+				!liveDragStops.get(sessionId)?.has(expiresAt)
+			)
+				return
+			liveDragStop(sessionId, expiresAt).abort()
 		},
 		async computerLiveEscapes(sessionId, screenId) {
 			const screen = liveScreens.get(sessionId)
@@ -5000,7 +5059,7 @@ export const acpCommand: CommandDef = {
 	},
 }
 
-/** A live key or wheel input exactly as the desktop sends it, or undefined. */
+/** A live key, text, click, wheel input or drag exactly as the desktop sends it, or undefined. */
 function liveInputOf(value: unknown):
 	| (
 			| {
@@ -5025,6 +5084,15 @@ function liveInputOf(value: unknown):
 					kind: 'click'
 					x: number
 					y: number
+					button?: 'right' | 'middle'
+					modifiers: LiveModifierName[]
+					expiresAt: number
+					exclude: number[]
+			  }
+			| {
+					kind: 'drag'
+					path: { x: number; y: number }[]
+					durations: number[]
 					button?: 'right' | 'middle'
 					modifiers: LiveModifierName[]
 					expiresAt: number
@@ -5092,6 +5160,34 @@ function liveInputOf(value: unknown):
 		)
 			return
 		return { kind, x, y, ...(button ? { button } : {}), ...common }
+	}
+	if (kind === 'drag') {
+		// Every point and leg as the helper takes them: 2 to 32 points of exactly x and y, one whole
+		// number of milliseconds per leg. The whole drag goes to the helper as one request.
+		const { path, durations, button } = input
+		if (
+			(keys !== 'durations,exclude,expiresAt,kind,modifiers,path' &&
+				keys !== 'button,durations,exclude,expiresAt,kind,modifiers,path') ||
+			(button !== undefined && button !== 'right' && button !== 'middle') ||
+			!Array.isArray(path) ||
+			!Array.isArray(durations) ||
+			!liveDragShape(path, durations) ||
+			!path.every(
+				(point: unknown) =>
+					!!point &&
+					typeof point === 'object' &&
+					!Array.isArray(point) &&
+					Object.keys(point).sort().join(',') === 'x,y',
+			)
+		)
+			return
+		return {
+			kind,
+			path: (path as { x: number; y: number }[]).map(({ x, y }) => ({ x, y })),
+			durations: [...(durations as number[])],
+			...(button ? { button } : {}),
+			...common,
+		}
 	}
 	if (kind === 'scroll') {
 		const { x, y, dy, dx } = input

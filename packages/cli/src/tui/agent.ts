@@ -1765,10 +1765,11 @@ export type SessionMonitors = MonitorInbox & {
 
 /** A live key or wheel input as a voice session sends it; the session decides which apps take it. */
 /**
- * Whether a live voice session's input must not reach `app`. A click or wheel input may reach any
- * application but a denied one, as a live click does. Keys and text follow the rules of the key action:
- * never a terminal, an editor or a remote desktop. Live input runs only under Full access, which answers
- * "Ask me" for a browser window; "Only look" still keeps keys and text out of browsers.
+ * Whether a live voice session's input must not reach `app`. A click, drag or wheel input may
+ * reach any application but a denied one, as a live click does. Keys and text follow the rules of
+ * the key action: never a terminal, an editor or a remote desktop. Live input runs only under Full
+ * access, which answers "Ask me" for a browser window; "Only look" still keeps keys and text out of
+ * browsers.
  */
 export function liveInputRefused(
 	input: LiveSessionInput,
@@ -1778,7 +1779,7 @@ export function liveInputRefused(
 		readonly browserWindows: 'look' | 'ask' | 'act'
 	},
 ): boolean {
-	if (input.kind === 'scroll' || input.kind === 'click')
+	if (input.kind === 'scroll' || input.kind === 'click' || input.kind === 'drag')
 		return !liveWheelAllowed(app, rules.deniedApps)
 	const keys = input.kind === 'text' ? 'text' : [...input.modifiers, input.key].join('+')
 	return !liveKeyAllowed(app, keys, {
@@ -1828,9 +1829,9 @@ export interface AgentSession {
 	 */
 	readonly browser?: BrowserControl
 	/**
-	 * One key or wheel input a live voice session asked for, outside any turn. The session applies
-	 * its own computer use switch, foreground policy, denied apps and browser windows setting first.
-	 * Absent where this session has no computer use.
+	 * One key, text, click, wheel input or drag a live voice session asked for, outside any turn. The
+	 * session applies its own computer use switch, foreground policy, denied apps and browser windows
+	 * setting first. Absent where this session has no computer use.
 	 */
 	readonly liveInput?: (input: LiveSessionInput, signal: AbortSignal) => Promise<LiveInputOutcome>
 	/**

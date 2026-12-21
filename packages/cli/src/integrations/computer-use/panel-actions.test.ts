@@ -25,14 +25,26 @@ it.each([true, false])(
 		expect(full).toContain(
 			'Use select for anything with a visible name, and never name a click afterwards.',
 		)
+		// A drag inside one window: the button where the pointer is, moves as its points, then the
+		// release, which sends it all at once. Files and items between apps or windows stay a task.
+		expect(full).toContain(
+			'then {"type":"computer.drag","button":"left"}, one computer.move to where it ends or one for each point of a curved path, then {"type":"computer.release"}',
+		)
+		expect(full).toContain('the host sends nothing before the release')
+		expect(full).toContain('The host sets the pace.')
+		expect(full).not.toContain('"ms"')
+		// The host's own bounds, so that a long curve is not dropped whole.
+		expect(full).toContain('A drag has at most 31 moves and lasts at most 10 seconds in all')
+		expect(full).toContain('Dragging files, or items between apps or windows, is a task.')
 		// Everything else is the same text.
 		expect(
 			full.replace(
-				/ For a visible target that has no readable name.*?never name a click afterwards\./su,
+				/ For a visible target that has no readable name.*?between apps or windows, is a task\./su,
 				'',
 			),
 		).toBe(liveVoiceInstructions(edits, false))
 		expect(liveVoiceInstructions(edits, false)).not.toContain('computer.click')
+		expect(liveVoiceInstructions(edits, false)).not.toContain('computer.drag')
 		expect(liveVoiceInstructions(edits, false)).toBe(
 			edits ? draftVoiceInstructions : screenVoiceInstructions,
 		)
