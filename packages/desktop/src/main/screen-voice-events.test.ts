@@ -810,6 +810,46 @@ describe('screen voice data channel', () => {
 		expect(unrecognized).not.toHaveBeenCalled()
 	})
 
+	it.each([
+		['voiceUnknownTaskFinish', 'computer.task.finish'],
+		['voiceUnknownTaskDismiss', 'computer.task.dismiss'],
+		['voiceUnknownStop', 'computer.stop'],
+		['voiceUnknownConfirm', 'computer.confirm'],
+		['voiceUnknownOther', 'computer.warp'],
+	])(
+		'counts a begun command of an unknown type as %s, by name only, and still closes',
+		(name, type) => {
+			const unknownCommand = vi.fn()
+			const failed = vi.fn()
+			const events = new ScreenVoiceEvents({
+				id: created.session.id,
+				result: vi.fn(),
+				failed,
+				unknownCommand,
+			})
+			events.receive(created)
+			events.receive(batch(1, begin('cmd-1', type)))
+			expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+			expect(unknownCommand).toHaveBeenCalledExactlyOnceWith(name)
+		},
+	)
+
+	it('counts a whole command of an unknown type that cannot be dropped, by name only', () => {
+		const unknownCommand = vi.fn()
+		const failed = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result: vi.fn(),
+			failed,
+			unknownCommand,
+			interrupted: vi.fn(),
+		})
+		events.receive(created)
+		events.receive(batch(1, inertReady('cmd-1', 'computer.task.finish')))
+		expect(failed).toHaveBeenCalledExactlyOnceWith('protocol')
+		expect(unknownCommand).toHaveBeenCalledExactlyOnceWith('voiceUnknownTaskFinish')
+	})
+
 	it('still releases the session if the diagnostic callback fails', () => {
 		const { events, issue, failed } = fixture()
 		issue.mockImplementation(() => {

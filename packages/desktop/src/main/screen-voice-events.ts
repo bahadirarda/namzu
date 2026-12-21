@@ -118,6 +118,22 @@ export interface NativeReady {
 }
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
+export type UnknownCommandName =
+	| 'voiceUnknownTaskFinish'
+	| 'voiceUnknownTaskDismiss'
+	| 'voiceUnknownStop'
+	| 'voiceUnknownConfirm'
+	| 'voiceUnknownOther'
+
+/** Never the type itself: a name from a closed list, so nothing the service sends is kept. */
+export function unknownCommandName(type: unknown): UnknownCommandName {
+	if (type === 'computer.task.finish') return 'voiceUnknownTaskFinish'
+	if (type === 'computer.task.dismiss') return 'voiceUnknownTaskDismiss'
+	if (type === 'computer.stop') return 'voiceUnknownStop'
+	if (typeof type === 'string' && type.startsWith('computer.confirm')) return 'voiceUnknownConfirm'
+	return 'voiceUnknownOther'
+}
+
 export type SafetyEnd = 'blocked' | 'cancelled' | 'unavailable' | 'expired'
 const SAFETY_ENDS: ReadonlySet<unknown> = new Set(['blocked', 'cancelled', 'unavailable'])
 
@@ -138,6 +154,9 @@ interface ScreenVoiceEventsOptions {
 	readonly failed: (reason: ScreenVoiceFailure) => void
 	readonly issue?: (code: ScreenProtocolIssue) => void
 	readonly unrecognized?: (cause: ScreenIntentIssue) => void
+	/** A command type outside the ones this client knows ended the session; only its name from a
+	 * closed list is counted, to learn which of the live service's other commands the service sends. */
+	readonly unknownCommand?: (name: UnknownCommandName) => void
 	readonly invalidate?: () => void
 	/** A safety check ended without allowing the action: nothing of it ran, and the session goes on. */
 	readonly reviewEnded?: (outcome: SafetyEnd) => void
@@ -1096,8 +1115,10 @@ export class ScreenVoiceEvents {
 					type !== INSPECT_TYPE &&
 					!inertTypes.has(type) &&
 					!NATIVE_SCREEN_COMMANDS.has(type))
-			)
+			) {
+				this.options.unknownCommand?.(unknownCommandName(type))
 				return 'screenCommandType'
+			}
 			const native = this.runsNative(type)
 			if (this.seen.size >= MAX_COMMANDS) return 'limit'
 			if (expired && type === COMMAND_TYPE) {
@@ -1156,7 +1177,10 @@ export class ScreenVoiceEvents {
 				return
 			}
 			const unfamiliar = command.type !== COMMAND_TYPE && !inertTypes.has(command.type)
-			if (unfamiliar && !canDropUnknownReady(command.type)) return 'screenMissingBegin'
+			if (unfamiliar && !canDropUnknownReady(command.type)) {
+				this.options.unknownCommand?.(unknownCommandName(command.type))
+				return 'screenMissingBegin'
+			}
 			if (
 				unfamiliar &&
 				('append' in update ||

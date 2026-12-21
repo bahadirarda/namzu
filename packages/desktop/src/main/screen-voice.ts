@@ -39,6 +39,7 @@ import {
 	type ScreenProtocolIssue,
 	ScreenVoiceEvents,
 	type ScreenVoiceFailure,
+	type UnknownCommandName,
 	isSingleNamedSelection,
 } from './screen-voice-events.js'
 import type { LiveIntent } from './voice-intent.js'
@@ -110,6 +111,7 @@ type NativeIssue =
 	| 'voiceNativeInvalid'
 	| 'voiceNativePermission'
 	| 'voiceHangup'
+	| UnknownCommandName
 	| 'voiceNativeSecureInput'
 
 /** Never surface a native error message, command, field value or target name in diagnostics. */
@@ -419,6 +421,7 @@ export class ScreenVoice {
 				this.host.interrupt?.()
 				this.clearPresentation()
 			},
+			unknownCommand: (name) => this.host.turnIssue?.(name),
 			unrecognized: (cause) => {
 				this.host.turnIssue?.(cause)
 				if (cause === 'voiceIntentFrame' && this.speaking)
