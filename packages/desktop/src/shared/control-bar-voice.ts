@@ -104,6 +104,7 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'endFailure',
 	'endHostStop',
 	'endHostFailure',
+	'endSessionEnded',
 	'input',
 	'waiting',
 	'low',

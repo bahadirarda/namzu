@@ -37,6 +37,8 @@ export type ScreenVoiceFailure =
 	| 'safety'
 	| 'interrupted'
 	| 'limit'
+	/** The service ended the session in the ordinary way: it expired, or the server closed it. */
+	| 'ended'
 
 /** Closed diagnostic codes only. Never send event fields or payloads to diagnostics. */
 export type ScreenProtocolIssue =
@@ -379,7 +381,13 @@ export class ScreenVoiceEvents {
 			if (this.phase === 'opening') return this.fail('handshake')
 			return this.protocol('screenEnvelope')
 		}
-		if (transportEnded.has(event.type)) return this.fail('transport')
+		if (transportEnded.has(event.type)) {
+			// As the live session reads the reason, an expired or server-closed session is not a lost connection.
+			const ordinary =
+				event.type === 'session.closed' &&
+				(event.reason === 'expired' || event.reason === 'server_closed')
+			return this.fail(ordinary ? 'ended' : 'transport')
+		}
 
 		if (this.phase === 'opening') {
 			if (

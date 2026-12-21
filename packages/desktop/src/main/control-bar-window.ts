@@ -87,6 +87,7 @@ const screenFailure = {
 	safety: 'Screen sharing stopped during a safety check.',
 	interrupted: 'The screen command was interrupted. Start voice input again.',
 	limit: 'Screen session limit reached. Start voice input again.',
+	ended: 'The voice session ended. Start voice input again to go on.',
 } satisfies Record<ScreenVoiceFailure, string>
 
 interface ControlOptions {
@@ -1220,7 +1221,10 @@ export class ControlBar {
 			mark,
 			failed: (reason) => {
 				if (p.shared !== shared) return
-				this.voiceOperation(p, 'voiceHealth.endHostFailure')
+				this.voiceOperation(
+					p,
+					reason === 'ended' ? 'voiceHealth.endSessionEnded' : 'voiceHealth.endHostFailure',
+				)
 				this.cancelVoice(p)
 				if (!p.window.isDestroyed())
 					p.window.webContents.send('control-bar:voice-failed', screenFailure[reason])
