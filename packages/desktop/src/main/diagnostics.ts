@@ -261,6 +261,7 @@ const OPERATIONS = new Set([
 	'voiceIntentLabel',
 	'voiceIntentFrame',
 	'voiceIntentShape',
+	'voiceIntentNative',
 	'voiceIntentJson',
 	'voiceIntentTask',
 	'voiceIntentTarget',

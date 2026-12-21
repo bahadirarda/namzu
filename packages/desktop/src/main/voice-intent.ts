@@ -51,9 +51,27 @@ function picturePoint(value: unknown): DisplayPoint | undefined {
 	if (pair) return { x: Number(pair[1]), y: Number(pair[2]) }
 }
 
+/** Pointer and keyboard actions the live session sends as their own commands, not inside a text command.
+ * Only membership is recorded, never the value. */
+const NATIVE_ACTION_KINDS = new Set([
+	'click',
+	'double_click',
+	'drag',
+	'hotkey',
+	'key',
+	'keypress',
+	'move',
+	'press',
+	'right_click',
+	'scroll',
+	'type',
+	'wait',
+])
+
 export type RejectedLiveIntent =
 	| 'voiceIntentJson'
 	| 'voiceIntentShape'
+	| 'voiceIntentNative'
 	| 'voiceIntentTask'
 	| 'voiceIntentTarget'
 	| 'voiceIntentDraft'
@@ -71,8 +89,11 @@ export function rejectedLiveIntent(raw: string): RejectedLiveIntent {
 	} catch {
 		return 'voiceIntentJson'
 	}
-	if (!value || typeof value !== 'object' || Array.isArray(value) || !('kind' in value))
-		return 'voiceIntentShape'
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return 'voiceIntentShape'
+	if (!('kind' in value))
+		return 'type' in value && typeof value.type === 'string' && value.type.startsWith('computer.')
+			? 'voiceIntentNative'
+			: 'voiceIntentShape'
 	switch (value.kind) {
 		case 'task':
 		case 'correct':
@@ -101,7 +122,9 @@ export function rejectedLiveIntent(raw: string): RejectedLiveIntent {
 		case 'mark':
 			return 'voiceIntentDrawing'
 		default:
-			return 'voiceIntentShape'
+			return typeof value.kind === 'string' && NATIVE_ACTION_KINDS.has(value.kind.toLowerCase())
+				? 'voiceIntentNative'
+				: 'voiceIntentShape'
 	}
 }
 
