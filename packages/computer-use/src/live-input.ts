@@ -5,7 +5,7 @@ export type LiveModifier = 'command' | 'control' | 'option' | 'shift' | 'fn'
 export type LiveButton = 'left' | 'right' | 'middle'
 
 /**
- * One key, text, click or wheel input a live voice session asked for, outside any model turn.
+ * One key, text, click, wheel input or drag a live voice session asked for, outside any model turn.
  * `key` uses the key names of the `key` action (`return`, `page_down`, `f13`, `help`). One character
  * (`t`, `?`, `ö`) is found on the keyboard layout selected when the key goes out, with the shift or
  * option it needs there, so it types that character whatever the layout. A modifier name alone
@@ -66,16 +66,68 @@ export type LiveInput =
 			/** True for an app that must not take this input, by the name the host reports for it. */
 			readonly refuseApp: (app: string) => boolean
 	  }
+	| {
+			/**
+			 * One drag inside the window a person sees at the first point: the button goes down there, moves
+			 * through each waypoint and comes up at the last point, all in one request, so no button is ever
+			 * left down between requests. Every point has to lie over that same window, with nothing else
+			 * covering it. The events go to that window's app only, so the person's pointer never moves. A
+			 * drag that starts a drag-and-drop session of the system, such as a file picked up to go to
+			 * another app, is stopped at once and its button lifted where it went down: such a drag stays a
+			 * task. A run of live clicks starts again after a drag.
+			 */
+			readonly kind: 'drag'
+			/** Physical pixels of the global window list, like a live click: where the button goes down, each waypoint, and where it comes up. 2 to 32 points. */
+			readonly path: readonly { readonly x: number; readonly y: number }[]
+			/** Milliseconds for each leg between consecutive points: path.length - 1 integers, each 0 to 5000, sum at most 10000. 0 means the helper's own pace for that leg. */
+			readonly durations: readonly number[]
+			/** Left when absent. */
+			readonly button?: LiveButton
+			/** Held for the whole drag, as a shift-drag or an option-drag. */
+			readonly modifiers: readonly LiveModifier[]
+			/** Bounds when the drag may start; the drag itself may last up to the sum of durations. */
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+			/** True for an app that must not take this input, by the name the host reports for it. */
+			readonly refuseApp: (app: string) => boolean
+	  }
 
 /**
  * `refused` means nothing was sent. `uncertain` means the input may have gone out. A refusal's `cause` is
  * a fixed code word, such as `key` for a key the layout or the host does not have, `visual_input` for the
  * person's own input and `visual_secure` for a secure field, such as a password, that has the keyboard.
+ * A drag adds `path` for a point that is not over the same visible window as the first, `drag` for a
+ * path or timing outside its bounds, and `aborted` for a drag whose signal ended before its button went
+ * down. A drag the helper stopped after its button went down is `uncertain`, its button lifted before the
+ * answer came, with a `cause` that says what stopped it (see `LIVE_DRAG_STOPS`). An `uncertain` outcome
+ * without a cause says nothing more.
  */
 export type LiveInputOutcome =
 	| { readonly status: 'sent' }
 	| { readonly status: 'refused'; readonly cause: string }
-	| { readonly status: 'uncertain' }
+	| {
+			readonly status: 'uncertain'
+			/** A fixed code word for what stopped a drag partway, when it is known. */
+			readonly cause?: string
+	  }
+
+/**
+ * What can stop a live drag after its button went down, as the `cause` of an `uncertain` outcome. In each
+ * case the helper lifted the button before it answered, and nothing is sent again.
+ * - `drag_input`: the person's own pointer, keys or Escape.
+ * - `drag_stopped`: the drag's signal ended while it ran, as when the voice reply it belongs to was
+ *   interrupted.
+ * - `drag_cut`: the window changed, something of another app came in front of the path, a secure field
+ *   took the keyboard or the screen locked.
+ * - `drag_system`: the drag began a drag-and-drop session of the system, which follows the person's real
+ *   pointer, so it was stopped at once and its button lifted where it went down.
+ */
+export const LIVE_DRAG_STOPS: readonly string[] = [
+	'drag_input',
+	'drag_stopped',
+	'drag_cut',
+	'drag_system',
+]
 
 /** Helper answers that come only before anything was posted. */
 export function refusedBeforeSending(code: string): boolean {
@@ -86,4 +138,36 @@ export function refusedBeforeSending(code: string): boolean {
 		code === 'accessibility_denied' ||
 		code === 'key_unavailable'
 	)
+}
+
+/** At most this many points in a live drag's path. */
+export const LIVE_DRAG_MAX_POINTS = 32
+/** At most this many milliseconds for one leg of a live drag. */
+export const LIVE_DRAG_MAX_LEG_MS = 5_000
+/** At most this many milliseconds for all the legs of a live drag together. */
+export const LIVE_DRAG_MAX_TOTAL_MS = 10_000
+
+/**
+ * Whether a live drag's path and timing are within their bounds: 2 to 32 points with finite coordinates of
+ * at most 131072 either way, and one whole number of milliseconds from 0 to 5000 for each leg, 10000 at most
+ * in all.
+ */
+export function liveDragShape(path: unknown, durations: unknown): boolean {
+	if (!Array.isArray(path) || !Array.isArray(durations)) return false
+	if (path.length < 2 || path.length > LIVE_DRAG_MAX_POINTS || durations.length !== path.length - 1)
+		return false
+	const coordinate = (value: unknown) =>
+		typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 131_072
+	for (const point of path as unknown[]) {
+		if (typeof point !== 'object' || point === null) return false
+		const { x, y } = point as { readonly x?: unknown; readonly y?: unknown }
+		if (!coordinate(x) || !coordinate(y)) return false
+	}
+	let total = 0
+	for (const ms of durations as unknown[]) {
+		if (typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms < 0 || ms > LIVE_DRAG_MAX_LEG_MS)
+			return false
+		total += ms
+	}
+	return total <= LIVE_DRAG_MAX_TOTAL_MS
 }

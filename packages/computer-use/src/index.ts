@@ -6,6 +6,13 @@ export type {
 } from './SubprocessComputerUseHost.js'
 export type { Win32Backend } from './adapters/win32.js'
 export type { LiveButton, LiveInput, LiveInputOutcome, LiveModifier } from './live-input.js'
+export {
+	LIVE_DRAG_MAX_LEG_MS,
+	LIVE_DRAG_MAX_POINTS,
+	LIVE_DRAG_MAX_TOTAL_MS,
+	LIVE_DRAG_STOPS,
+	liveDragShape,
+} from './live-input.js'
 export { detectDisplayServer } from './detect/index.js'
 export {
 	ComputerUseOutcomeUnknownError,

@@ -60,9 +60,11 @@ import {
 import { markWindowPicture, resolveOcrEngine } from './grounding/engine.js'
 import type { HelperOcr, OcrEngine } from './grounding/ocr.js'
 import {
+	LIVE_DRAG_STOPS,
 	type LiveButton,
 	type LiveInput,
 	type LiveInputOutcome,
+	liveDragShape,
 	refusedBeforeSending,
 } from './live-input.js'
 import {
@@ -101,7 +103,7 @@ const UNSAFE_TO_REPLAY_AFTER_START = new Set<ComputerUseAction['type']>([
 	'key',
 ])
 
-/** The buttons a live click can name. */
+/** The buttons a live click or drag can name. */
 const LIVE_BUTTONS: readonly string[] = ['left', 'right', 'middle'] satisfies readonly LiveButton[]
 /** How long an unused host keeps its adapter's process (see `idleReleaseMs`). */
 const DEFAULT_IDLE_RELEASE_MS = 60_000
@@ -319,6 +321,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private useEpoch = 0
 
 	private activeTurn: string | undefined
+	/** True while a live drag is out: its button is down, so no other live input may go in between. */
+	private liveDragging = false
 	private windowSampling: WindowSampling | undefined
 	private authorizedSampleWindow: WindowInfo | undefined
 	private samplingInFlight = false
@@ -683,11 +687,26 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/**
-	 * One key, text, click or wheel input that a live voice session asked for, outside any model turn.
+	 * One key, text, click, wheel input or drag that a live voice session asked for, outside any model turn.
 	 * The helper checks the window, the keyboard owner and the person's own input right before it
-	 * posts, and sends it to that app only, so the person's pointer never moves.
+	 * posts, and sends it to that app only, so the person's pointer never moves. While a drag is out,
+	 * every other live input is refused as `busy`: its button is down until the drag's answer. A drag's
+	 * `signal` ending while it runs stops it where it is (`uncertain`, cause `drag_stopped`); the drag
+	 * stays out until the helper has answered.
 	 */
 	async liveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
+		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
+		if (input.kind !== 'drag') return this.sendLiveInput(input, signal)
+		// Taken before the first await, so an input asked for while this drag is checked waits for nothing.
+		this.liveDragging = true
+		try {
+			return await this.sendLiveInput(input, signal)
+		} finally {
+			this.liveDragging = false
+		}
+	}
+
+	private async sendLiveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
 		const refused = (cause: string): LiveInputOutcome => ({ status: 'refused', cause })
 		const helper = this.macHelper?.host
 		if (!helper || this._capabilities.displayServer !== 'darwin' || this.neverTakeInput())
@@ -754,6 +773,46 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					},
 					signal,
 				)
+			} else if (input.kind === 'drag') {
+				const button = input.button ?? 'left'
+				if (!LIVE_BUTTONS.includes(button)) return refused('button')
+				if (!liveDragShape(input.path, input.durations)) return refused('drag')
+				const path = input.path.map(({ x, y }) => ({ x, y }))
+				const { scaleFactor } = await this.getDisplayGeometry()
+				const windows = (await helper.listWindows({ includeOwned: true }, signal)).filter(
+					({ minimized }) => !minimized,
+				)
+				// The window a person sees at a point, front to back. The helper checks each point again.
+				const seenAt = ({ x, y }: { readonly x: number; readonly y: number }) =>
+					windows
+						.filter(
+							({ bounds: b }) => x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height,
+						)
+						.sort((a, b) => a.z - b.z)[0]
+				const [start] = path
+				const target = start && seenAt(start)
+				if (
+					!target ||
+					input.exclude.includes(target.processId) ||
+					input.refuseApp?.(target.processName) !== false
+				)
+					return refused('owner')
+				// The whole drag stays in that one window, which nothing else covers at any of its points.
+				if (path.some((point) => seenAt(point)?.windowId !== target.windowId))
+					return refused('path')
+				await helper.liveDrag(
+					{
+						windowId: target.windowId,
+						path,
+						durations: [...input.durations],
+						scale: scaleFactor,
+						...(button !== 'left' ? { button } : {}),
+						flags,
+						expiresAt: input.expiresAt,
+						exclude: input.exclude,
+					},
+					signal,
+				)
 			} else {
 				const { x, y } = input
 				const button = input.kind === 'click' ? (input.button ?? 'left') : undefined
@@ -806,7 +865,21 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		} catch (error) {
 			// The selected keyboard layout has no key for that character.
 			if (error instanceof A11yError && error.code === 'key_unavailable') return refused('key')
+			// A drag point the helper found outside the window, or under something else, before the button went down.
+			if (error instanceof A11yError && error.code === 'visual_path') return refused('path')
+			// A drag whose signal ended before its button went down, here or in the helper. Once it is out, a
+			// signal stops it partway, and its answer is awaited.
+			if (error instanceof A11yError && error.code === 'aborted' && input.kind === 'drag')
+				return refused('aborted')
 			if (error instanceof A11yError && refusedBeforeSending(error.code)) return refused(error.code)
+			// A drag stopped partway had its button lifted, but may have moved something. Its code says what
+			// stopped it.
+			if (
+				error instanceof A11yError &&
+				input.kind === 'drag' &&
+				LIVE_DRAG_STOPS.includes(error.code)
+			)
+				return { status: 'uncertain', cause: error.code }
 			return { status: 'uncertain' }
 		}
 	}

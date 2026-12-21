@@ -86,36 +86,57 @@ type Handler = (request: Record<string, unknown>) => Record<string, unknown>
 class ScriptedHelper implements A11yProcess {
 	readonly asked: Record<string, unknown>[] = []
 	private line: ((line: string) => void) | undefined
+	/** Requests of these commands wait for `answer`, as a helper still busy with them would. */
+	private readonly held = new Map<string, Record<string, unknown>[]>()
+	private readonly arrivals = new Map<string, (request: Record<string, unknown>) => void>()
 	constructor(private readonly handlers: Record<string, Handler>) {}
+	hold(cmd: string): void {
+		this.held.set(cmd, [])
+	}
+	/** The next request of a command, once it is written. */
+	arrival(cmd: string): Promise<Record<string, unknown>> {
+		return new Promise((resolve) => this.arrivals.set(cmd, resolve))
+	}
+	/** Answers the oldest held request of `cmd` from its handler, now. */
+	answer(cmd: string): void {
+		const request = this.held.get(cmd)?.shift()
+		if (request) this.reply(request)
+	}
 	write(text: string): void {
 		const request = JSON.parse(text) as Record<string, unknown>
+		const cmd = String(request.cmd)
 		this.asked.push(request)
+		this.arrivals.get(cmd)?.(request)
+		this.arrivals.delete(cmd)
+		const waiting = this.held.get(cmd)
+		if (waiting) waiting.push(request)
+		else queueMicrotask(() => this.reply(request))
+	}
+	private reply(request: Record<string, unknown>): void {
 		const handler = this.handlers[String(request.cmd)]
-		queueMicrotask(() => {
-			if (!handler) {
-				this.line?.(
-					JSON.stringify({
-						id: request.id,
-						ok: false,
-						code: 'unknown_command',
-					}),
-				)
-				return
-			}
-			try {
-				this.line?.(JSON.stringify({ id: request.id, ok: true, ...handler(request) }))
-			} catch (error) {
-				const e = error as { code?: string; message?: string }
-				this.line?.(
-					JSON.stringify({
-						id: request.id,
-						ok: false,
-						code: e.code ?? 'error',
-						message: e.message,
-					}),
-				)
-			}
-		})
+		if (!handler) {
+			this.line?.(
+				JSON.stringify({
+					id: request.id,
+					ok: false,
+					code: 'unknown_command',
+				}),
+			)
+			return
+		}
+		try {
+			this.line?.(JSON.stringify({ id: request.id, ok: true, ...handler(request) }))
+		} catch (error) {
+			const e = error as { code?: string; message?: string }
+			this.line?.(
+				JSON.stringify({
+					id: request.id,
+					ok: false,
+					code: e.code ?? 'error',
+					message: e.message,
+				}),
+			)
+		}
 	}
 	onLine(handler: (line: string) => void): void {
 		this.line = handler
@@ -1549,6 +1570,373 @@ describe('live keys and wheel input from a voice session', () => {
 			cause: 'button',
 		})
 		expect(sent('live_click')).toHaveLength(0)
+	})
+
+	// WINDOWS[0] (501, TextEdit) spans 100..1300 by 100..900 in front; WINDOWS[1] (502, Finder) is behind it.
+	const drag = (extra: Record<string, unknown> = {}) => ({
+		kind: 'drag' as const,
+		path: [
+			{ x: 800, y: 600 },
+			{ x: 1000, y: 650 },
+			{ x: 1250, y: 850 },
+		],
+		durations: [0, 250],
+		modifiers: ['shift' as const],
+		expiresAt: Date.now() + 2000,
+		exclude: [99],
+		refuseApp: () => false,
+		...extra,
+	})
+	const done: Handler = ({ hwnd }) => ({ done: true, hwnd })
+	/** Every helper command that could post input, whatever its name. */
+	const inputCommands = (asked: readonly Record<string, unknown>[]) =>
+		asked.filter(({ cmd }) => /^(live_|press_|click|key$|type$|scroll$)/.test(String(cmd)))
+
+	it('drags in the window seen at the first point, as one helper request', async () => {
+		const { computer, helper, sent } = await prepare({ live_drag: done })
+		const seen: string[] = []
+		const input = drag({
+			refuseApp: (app: string) => {
+				seen.push(app)
+				return false
+			},
+		})
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(seen).toEqual([WINDOWS[0]?.process])
+		expect(sent('live_drag')).toEqual([
+			{
+				id: expect.any(Number),
+				cmd: 'live_drag',
+				version: 1,
+				hwnd: 501,
+				path: input.path,
+				durations: [0, 250],
+				scale: 2,
+				flags: ['shift'],
+				expiresAt: input.expiresAt,
+				exclude: [99],
+				token: expect.any(Number),
+			},
+		])
+		// The whole drag is that one request: nothing else that could post input was asked.
+		expect(inputCommands(helper.asked)).toEqual(sent('live_drag'))
+		expect(sent('presence')).toHaveLength(0)
+	})
+
+	it('drags with the right or middle button, and sends only the coordinates of each point', async () => {
+		const { computer, sent } = await prepare({ live_drag: done })
+		for (const button of ['right', 'middle'] as const)
+			expect(
+				await computer.liveInput(
+					drag({
+						button,
+						path: [
+							{ x: 800, y: 600, label: 'start' },
+							{ x: 800, y: 600 },
+						],
+						durations: [0],
+						modifiers: [],
+					}),
+					signal(),
+				),
+			).toEqual({ status: 'sent' })
+		expect(sent('live_drag')).toEqual([
+			expect.objectContaining({
+				button: 'right',
+				path: [
+					{ x: 800, y: 600 },
+					{ x: 800, y: 600 },
+				],
+			}),
+			expect.objectContaining({ button: 'middle', durations: [0], flags: [] }),
+		])
+	})
+
+	it.each([
+		['a point over a window behind it', [{ x: 50, y: 50 }]],
+		['a point no window covers', [{ x: 60_000, y: 60_000 }]],
+		['a point just past its edge', [{ x: 1300, y: 600 }]],
+	])('refuses %s as off the path, sending no input', async (_, more) => {
+		const { computer, helper, sent } = await prepare({ live_drag: done })
+		const input = drag({ path: [{ x: 800, y: 600 }, ...more], durations: [0] })
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause: 'path' })
+		expect(sent('live_drag')).toHaveLength(0)
+		expect(inputCommands(helper.asked)).toHaveLength(0)
+	})
+
+	it('refuses a drag that passes a window in front of its own, but not a minimized one', async () => {
+		const front = (minimized: boolean) => () => ({
+			windows: [
+				{
+					...WINDOWS[0],
+					hwnd: 503,
+					pid: 9,
+					process: 'Notes',
+					x: 950,
+					y: 600,
+					width: 200,
+					height: 200,
+					z: 0,
+					minimized,
+				},
+				{ ...WINDOWS[0], z: 1 },
+				{ ...WINDOWS[1], z: 2 },
+			],
+		})
+		const covered = await prepare({ live_drag: done, windows: front(false) })
+		expect(await covered.computer.liveInput(drag(), signal())).toEqual({
+			status: 'refused',
+			cause: 'path',
+		})
+		expect(covered.sent('live_drag')).toHaveLength(0)
+		const hidden = await prepare({ live_drag: done, windows: front(true) })
+		expect(await hidden.computer.liveInput(drag(), signal())).toEqual({ status: 'sent' })
+		expect(hidden.sent('live_drag')).toEqual([expect.objectContaining({ hwnd: 501 })])
+	})
+
+	it.each([
+		['an excluded app', () => drag({ exclude: [WINDOWS[0]?.pid ?? 0] })],
+		[
+			'an app that takes no live input',
+			() => drag({ refuseApp: (app: string) => app === 'TextEdit' }),
+		],
+		['no answer on which apps take it', () => drag({ refuseApp: undefined })],
+		[
+			'a first point no window covers',
+			() =>
+				drag({
+					path: [
+						{ x: 60_000, y: 60_000 },
+						{ x: 800, y: 600 },
+					],
+					durations: [0],
+				}),
+		],
+	])('sends no drag to %s', async (_, input) => {
+		const { computer, helper } = await prepare({ live_drag: done })
+		expect(await computer.liveInput(input(), signal())).toEqual({
+			status: 'refused',
+			cause: 'owner',
+		})
+		expect(inputCommands(helper.asked)).toHaveLength(0)
+	})
+
+	const points = (count: number) =>
+		Array.from({ length: count }, (_, i) => ({ x: 800 + i, y: 600 }))
+	it.each([
+		['one point', { path: points(1), durations: [] }],
+		['33 points', { path: points(33), durations: Array(32).fill(0) }],
+		['a missing leg time', { durations: [0] }],
+		['an extra leg time', { durations: [0, 0, 0] }],
+		['a negative leg time', { durations: [-1, 0] }],
+		['a leg over 5 seconds', { durations: [5001, 0] }],
+		['legs over 10 seconds in all', { path: points(4), durations: [5000, 5000, 1] }],
+		['a fraction of a millisecond', { durations: [0.5, 0] }],
+		['a time that is no number', { durations: ['0', 0] }],
+		[
+			'a coordinate that is not finite',
+			{
+				path: [
+					{ x: 800, y: 600 },
+					{ x: Number.NaN, y: 600 },
+				],
+				durations: [0],
+			},
+		],
+		[
+			'a coordinate too far out',
+			{
+				path: [
+					{ x: 800, y: 600 },
+					{ x: 131_073, y: 600 },
+				],
+				durations: [0],
+			},
+		],
+		['a point without y', { path: [{ x: 800, y: 600 }, { x: 900 }], durations: [0] }],
+		['no path at all', { path: undefined }],
+	])('sends nothing for a drag with %s', async (_, extra) => {
+		const { computer, helper } = await prepare({ live_drag: done })
+		const input = drag(extra) as unknown as LiveInput
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause: 'drag' })
+		expect(inputCommands(helper.asked)).toHaveLength(0)
+	})
+
+	it('takes 32 points and 10 seconds of legs, at most 5 each', async () => {
+		const { computer, sent } = await prepare({ live_drag: done })
+		for (const input of [
+			drag({ path: points(32), durations: Array(31).fill(0) }),
+			drag({ path: points(3), durations: [5000, 5000] }),
+		])
+			expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(sent('live_drag')).toHaveLength(2)
+	})
+
+	it('sends nothing for an unknown button or an expired drag', async () => {
+		const { computer, helper } = await prepare({ live_drag: done })
+		expect(
+			await computer.liveInput(drag({ button: 'back' }) as unknown as LiveInput, signal()),
+		).toEqual({ status: 'refused', cause: 'button' })
+		expect(await computer.liveInput(drag({ expiresAt: Date.now() - 1 }), signal())).toEqual({
+			status: 'refused',
+			cause: 'frame',
+		})
+		expect(inputCommands(helper.asked)).toHaveLength(0)
+	})
+
+	it.each([
+		['the person moved the pointer or pressed Escape', 'drag_input'],
+		['it was stopped while it ran', 'drag_stopped'],
+		['the window changed under it', 'drag_cut'],
+		['it began a drag-and-drop session', 'drag_system'],
+	])('answers a drag as uncertain, saying why, when %s', async (_, code) => {
+		const { computer, sent } = await prepare({
+			live_drag: () => {
+				throw Object.assign(new Error('no'), { code })
+			},
+		})
+		expect(await computer.liveInput(drag(), signal())).toEqual({ status: 'uncertain', cause: code })
+		// Never sent again.
+		expect(sent('live_drag')).toHaveLength(1)
+	})
+
+	it.each([
+		['the helper failed in a way it does not name', 'event_failed'],
+		['the helper ran out of time', 'op_timeout'],
+	])('answers a drag as uncertain, with no cause, when %s', async (_, code) => {
+		const { computer, sent } = await prepare({
+			live_drag: () => {
+				throw Object.assign(new Error('no'), { code })
+			},
+		})
+		expect(await computer.liveInput(drag(), signal())).toEqual({ status: 'uncertain' })
+		expect(sent('live_drag')).toHaveLength(1)
+	})
+
+	it('answers a drag the helper does not confirm as uncertain', async () => {
+		const { computer } = await prepare({ live_drag: () => ({ done: true, hwnd: 999 }) })
+		expect(await computer.liveInput(drag(), signal())).toEqual({ status: 'uncertain' })
+	})
+
+	it.each([
+		['visual_path', 'path'],
+		['visual_input', 'visual_input'],
+		['visual_secure', 'visual_secure'],
+		['visual_owner', 'visual_owner'],
+		['visual_label', 'visual_label'],
+		['visual_frame', 'visual_frame'],
+		['unknown_command', 'unknown_command'],
+	])(
+		'answers the helper refusing a drag before its press with %s as refused',
+		async (code, cause) => {
+			const { computer } = await prepare({
+				live_drag: () => {
+					throw Object.assign(new Error('no'), { code })
+				},
+			})
+			expect(await computer.liveInput(drag(), signal())).toEqual({ status: 'refused', cause })
+		},
+	)
+
+	it('refuses every other live input while a drag is out, and none after it', async () => {
+		const { computer, sent } = await prepare({ live_drag: done })
+		const pending = computer.liveInput(drag(), signal())
+		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'refused', cause: 'busy' })
+		expect(await computer.liveInput(drag(), signal())).toEqual({ status: 'refused', cause: 'busy' })
+		expect(await pending).toEqual({ status: 'sent' })
+		expect(sent('live_drag')).toHaveLength(1)
+		expect(sent('live_key')).toHaveLength(0)
+		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'sent' })
+		// A drag refused before the helper is no longer out either.
+		expect(await computer.liveInput(drag({ durations: [] }), signal())).toEqual({
+			status: 'refused',
+			cause: 'drag',
+		})
+		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'sent' })
+	})
+
+	it('stops a drag that is out when its signal ends, and waits for the helper to answer', async () => {
+		const controller = new AbortController()
+		const { computer, helper, sent } = await prepare({
+			live_drag: () => {
+				throw Object.assign(new Error('no'), { code: 'drag_stopped' })
+			},
+			live_drag_stop: () => ({ done: true }),
+		})
+		helper.hold('live_drag')
+		const arrived = helper.arrival('live_drag')
+		const pending = computer.liveInput(drag(), controller.signal)
+		const out = await arrived
+		expect(sent('live_drag')).toEqual([out])
+		expect(sent('live_drag_stop')).toHaveLength(0)
+		// The voice reply it belongs to was interrupted while the helper held the button.
+		const stopped = helper.arrival('live_drag_stop')
+		controller.abort()
+		await stopped
+		expect(sent('live_drag_stop')).toEqual([
+			{ id: expect.any(Number), cmd: 'live_drag_stop', version: 1, token: out.token },
+		])
+		// Until the helper answers, the button may still be down: nothing else goes in between.
+		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'refused', cause: 'busy' })
+		helper.answer('live_drag')
+		expect(await pending).toEqual({ status: 'uncertain', cause: 'drag_stopped' })
+		expect(sent('live_key')).toHaveLength(0)
+		expect(await computer.liveInput(key(), signal())).toEqual({ status: 'sent' })
+		// Each drag has a token of its own, and a drag whose signal did not end sends no stop.
+		const again = helper.arrival('live_drag')
+		const second = computer.liveInput(drag(), signal())
+		await again
+		helper.answer('live_drag')
+		expect(await second).toEqual({ status: 'uncertain', cause: 'drag_stopped' })
+		expect(sent('live_drag')).toHaveLength(2)
+		expect(sent('live_drag')[1]?.token).not.toBe(out.token)
+		expect(sent('live_drag_stop')).toHaveLength(1)
+	})
+
+	it('answers a drag the helper finished as sent, even if its signal ended meanwhile', async () => {
+		const controller = new AbortController()
+		let busyMeanwhile: unknown
+		const { computer, sent } = await prepare({
+			live_drag: ({ hwnd }) => {
+				// The signal ends while the helper still holds the button; the drag came up at its end anyway.
+				controller.abort()
+				void computer.liveInput(key(), signal()).then((outcome) => {
+					busyMeanwhile = outcome
+				})
+				return { done: true, hwnd }
+			},
+			live_drag_stop: () => ({ done: true }),
+		})
+		expect(await computer.liveInput(drag(), controller.signal)).toEqual({ status: 'sent' })
+		expect(busyMeanwhile).toEqual({ status: 'refused', cause: 'busy' })
+		expect(sent('live_drag')).toHaveLength(1)
+		expect(sent('live_drag_stop')).toHaveLength(1)
+		expect(sent('live_key')).toHaveLength(0)
+	})
+
+	it('answers a drag the helper stopped before its button went down as refused', async () => {
+		const { computer } = await prepare({
+			live_drag: () => {
+				throw Object.assign(new Error('no'), { code: 'aborted' })
+			},
+		})
+		expect(await computer.liveInput(drag(), signal())).toEqual({
+			status: 'refused',
+			cause: 'aborted',
+		})
+	})
+
+	it('sends no drag whose signal ended before it went out', async () => {
+		const controller = new AbortController()
+		controller.abort()
+		const { computer, helper } = await prepare({ live_drag: done })
+		expect(await computer.liveInput(drag(), controller.signal)).toEqual({
+			status: 'refused',
+			cause: 'aborted',
+		})
+		expect(inputCommands(helper.asked)).toHaveLength(0)
+		// Nothing went out, so there is nothing to stop.
+		expect(helper.asked.filter(({ cmd }) => cmd === 'live_drag_stop')).toHaveLength(0)
 	})
 })
 

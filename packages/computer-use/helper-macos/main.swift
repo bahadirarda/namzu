@@ -1470,6 +1470,17 @@ private func observeVisualPress(_ frame: VisualFrame, point: CGPoint, scale: Dou
 /// The button, the modifier flags and the click count default to one plain left click.
 private func windowEvents(_ point: CGPoint, in entry: WindowEntry, button: LiveButton = .left,
                           flags: CGEventFlags = [], clickCount: Int = 1) throws -> [CGEvent] {
+    try [button.down, button.up].map { type in
+        try windowEvent(type, at: point, in: entry, button: button, flags: flags, clickCount: clickCount,
+                        pressure: type == button.down ? 1 : 0)
+    }
+}
+
+/// One of the window's own mouse events, made as `windowEvents` describes. A step of a drag also carries
+/// `delta`, how far it moved from the last one in whole points, for an app that reads that instead of the location.
+private func windowEvent(_ type: NSEvent.EventType, at point: CGPoint, in entry: WindowEntry, button: LiveButton,
+                         flags: CGEventFlags, clickCount: Int, pressure: Float,
+                         delta: (x: Int64, y: Int64)? = nil) throws -> CGEvent {
     typealias SetLocation = @convention(c) (CGEvent, CGPoint) -> Void
     typealias GetLocation = @convention(c) (CGEvent) -> CGPoint
     guard let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation"),
@@ -1481,23 +1492,29 @@ private func windowEvents(_ point: CGPoint, in entry: WindowEntry, button: LiveB
     // The device-independent modifier bits are the same in AppKit and in Quartz.
     let modifiers = NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue))
     return try onMain {
-        try [button.down, button.up].map { type -> CGEvent in
-            guard let mouse = NSEvent.mouseEvent(with: type, location: appKit, modifierFlags: modifiers,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: entry.id, context: nil,
-                eventNumber: 1, clickCount: clickCount, pressure: type == button.down ? 1 : 0),
-                let event = mouse.cgEvent else { throw visualRefusal }
-            event.location = point
-            event.flags = flags
-            event.setIntegerValueField(.mouseEventButtonNumber, value: button.number)
-            event.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(entry.id))
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(entry.id))
-            unsafeBitCast(set, to: SetLocation.self)(event, local)
-            let back = unsafeBitCast(get, to: GetLocation.self)(event)
-            guard abs(back.x - local.x) < 0.01, abs(back.y - local.y) < 0.01,
-                  NSEvent(cgEvent: event)?.windowNumber == entry.id else { throw visualRefusal }
-            return event
+        guard let mouse = NSEvent.mouseEvent(with: type, location: appKit, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: entry.id, context: nil,
+            eventNumber: 1, clickCount: clickCount, pressure: pressure),
+            let event = mouse.cgEvent else { throw visualRefusal }
+        event.location = point
+        event.flags = flags
+        event.setIntegerValueField(.mouseEventButtonNumber, value: button.number)
+        event.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(entry.id))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(entry.id))
+        if let delta {
+            event.setIntegerValueField(.mouseEventDeltaX, value: delta.x)
+            event.setIntegerValueField(.mouseEventDeltaY, value: delta.y)
+            // The unaccelerated movement, as a pointing device reports it beside the delta.
+            for (field, value) in [(170, delta.x), (171, delta.y)] {
+                if let field = CGEventField(rawValue: UInt32(field)) { event.setIntegerValueField(field, value: value) }
+            }
         }
+        unsafeBitCast(set, to: SetLocation.self)(event, local)
+        let back = unsafeBitCast(get, to: GetLocation.self)(event)
+        guard abs(back.x - local.x) < 0.01, abs(back.y - local.y) < 0.01,
+              NSEvent(cgEvent: event)?.windowNumber == entry.id else { throw visualRefusal }
+        return event
     }
 }
 
@@ -1756,6 +1773,17 @@ func focusWindowForPress(_ id: Int, focused: () -> Int?, makeMain: () -> Bool, l
     while focused() != id, now() < until { pause() }
 }
 
+/// What a press in `entry` needs first: Chromium's tree built, and the window its app's focused one.
+private func prepareWindowForPress(_ entry: WindowEntry) {
+    if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
+    focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
+        guard let window = axWindowElement(entry) else { return false }
+        var id: CGWindowID = 0
+        guard _AXUIElementGetWindow(window, &id) == .success, Int(id) == entry.id else { return false }
+        return AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue) == .success
+    })
+}
+
 /// Deliver one click as the window's own mouse events, whatever the control is. A web view can
 /// answer AXPress with success and do nothing, so AX only finds reasons not to click.
 /// `check` throws if the window, input or deadline no longer holds. Returns the uptime of the button's release.
@@ -1765,15 +1793,9 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
                              clickCount: Int = 1, check: () throws -> Void) throws -> TimeInterval {
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
     guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
-    if procInfo.isChromium(entry.pid) { procInfo.activateChromium(entry.pid, app: appElement(entry.pid)) }
     // A window that already has its app's focus is pressed at once, without a wait, so a second click
     // of a double-click lands while the first still counts.
-    focusWindowForPress(entry.id, focused: { focusedWindowId(pid: entry.pid) }, makeMain: {
-        guard let window = axWindowElement(entry) else { return false }
-        var id: CGWindowID = 0
-        guard _AXUIElementGetWindow(window, &id) == .success, Int(id) == entry.id else { return false }
-        return AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue) == .success
-    })
+    prepareWindowForPress(entry)
     func read() throws -> PointTarget {
         try pointTarget(at: point, in: entry, name: name, strict: strict, deadline: deadline)
     }
@@ -1876,6 +1898,15 @@ enum LiveButton: String {
         case .left: return .leftMouseUp
         case .right: return .rightMouseUp
         case .middle: return .otherMouseUp
+        }
+    }
+
+    /// A move while this button is down.
+    var dragged: NSEvent.EventType {
+        switch self {
+        case .left: return .leftMouseDragged
+        case .right: return .rightMouseDragged
+        case .middle: return .otherMouseDragged
         }
     }
 
@@ -1985,7 +2016,7 @@ let liveClicks = LiveClicks()
 let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
-    "live_escapes",
+    "live_escapes", "live_drag_stop",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -2136,6 +2167,252 @@ func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInpu
     guard let code = integer(req["code"]), (0...127).contains(code) else { return nil }
     return LiveInputRequest(expires: expires, flags: flags, code: code, dy: 0, dx: 0, point: nil,
                             hwnd: hwnd, pid: pid_t(pid), exclude: exclude)
+}
+
+/// The bounds of a live drag: points in its path, milliseconds for one leg and for all of them.
+let liveDragMaxPoints = 32, liveDragMaxLegMs = 5_000, liveDragMaxTotalMs = 10_000
+/// The pace of a leg that names no time, in points per second: the balanced cursor speed the live session drags at.
+let liveDragPointsPerSecond = 5_200.0
+/// Seconds between two steps of a drag steps a held button.
+let liveDragStepSeconds = 0.008
+/// How long the drag pasteboard is watched after the button came up: an app can begin a drag-and-drop session
+/// while it handles the last steps, after the helper's last look.
+let liveDragSettleSeconds = 0.3
+/// The largest token a drag may carry: every whole number up to it is exact in JSON's doubles.
+let liveDragMaxToken = 9_007_199_254_740_991
+
+/// What a live drag carries, checked before anything is read from the screen.
+struct LiveDragRequest: Equatable {
+    let expires: Double
+    let flags: [String]
+    let hwnd: Int
+    let scale: Double
+    let exclude: [pid_t]
+    let button: LiveButton
+    /// Global points: where the button goes down, each waypoint, and where it comes up.
+    let path: [CGPoint]
+    /// Milliseconds for each leg between two points, 0 for the helper's own pace.
+    let durations: [Int]
+    /// The host's name for this drag, which a `live_drag_stop` names to stop it.
+    let token: Int
+
+    /// What the checks of a live input see: the button goes down at the first point.
+    var guarded: LiveInputRequest {
+        LiveInputRequest(expires: expires, flags: flags, code: nil, dy: 0, dx: 0, point: path.first, scale: scale,
+                         hwnd: hwnd, pid: nil, exclude: exclude, button: button)
+    }
+}
+
+/// A live drag request, read whole, or nil. The path is in physical pixels of the window list, like a live
+/// click's point: 2 to 32 points, finite and at most 131072 either way. Each leg has a whole number of
+/// milliseconds from 0 to 5000, and all of them together at most 10000. The token is a whole number from 1.
+func liveDragRequest(_ req: Json) -> LiveDragRequest? {
+    func number(_ value: Any?) -> Double? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    func integer(_ value: Any?) -> Int? { number(value).flatMap { Int(exactly: $0) } }
+    let modifiers = ["command", "control", "option", "shift", "fn"]
+    guard integer(req["version"]) == 1, let expires = number(req["expiresAt"]), expires.rounded() == expires,
+          let flags = req["flags"] as? [String], flags.count <= modifiers.count, Set(flags).count == flags.count,
+          flags.allSatisfy(modifiers.contains),
+          let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ integer($0).map { pid_t($0) } }),
+          exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }),
+          let hwnd = integer(req["hwnd"]), hwnd > 0, let scale = number(req["scale"]), scale > 0,
+          let button = liveButton(req["button"]),
+          // The points are in the path: nothing of a single point, a key or a wheel.
+          ["x", "y", "to", "dy", "dx", "code", "character", "pid", "count"].allSatisfy({ req[$0] == nil }),
+          let rawPath = req["path"] as? [Any], (2...liveDragMaxPoints).contains(rawPath.count),
+          let rawDurations = req["durations"] as? [Any], rawDurations.count == rawPath.count - 1,
+          let token = liveDragToken(req["token"]) else { return nil }
+    var path: [CGPoint] = []
+    for raw in rawPath {
+        guard let point = raw as? Json, let x = number(point["x"]), let y = number(point["y"]),
+              abs(x) <= 131_072, abs(y) <= 131_072 else { return nil }
+        path.append(CGPoint(x: x / scale, y: y / scale))
+    }
+    var durations: [Int] = []
+    for raw in rawDurations {
+        guard let ms = integer(raw), (0...liveDragMaxLegMs).contains(ms) else { return nil }
+        durations.append(ms)
+    }
+    guard durations.reduce(0, +) <= liveDragMaxTotalMs else { return nil }
+    return LiveDragRequest(expires: expires, flags: flags, hwnd: hwnd, scale: scale, exclude: exclude, button: button,
+                           path: path, durations: durations, token: token)
+}
+
+/// A drag's token, or nil: a whole number from 1, never a boolean or text.
+func liveDragToken(_ value: Any?) -> Int? {
+    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite,
+          let token = Int(exactly: n.doubleValue), (1...liveDragMaxToken).contains(token) else { return nil }
+    return token
+}
+
+/// The drags the host asked to stop, by token. Requests run side by side, so a stop can come before the drag
+/// it names has begun: a stopped token is kept, among the latest few, for the drag to find when it starts.
+final class LiveDragStops {
+    private let lock = NSLock()
+    private var tokens: [Int] = []
+    private let keep: Int
+
+    init(keep: Int = 64) { self.keep = keep }
+
+    func stop(_ token: Int) {
+        lock.lock(); defer { lock.unlock() }
+        guard !tokens.contains(token) else { return }
+        tokens.append(token)
+        if tokens.count > keep { tokens.removeFirst(tokens.count - keep) }
+    }
+
+    func stopped(_ token: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return tokens.contains(token)
+    }
+}
+
+let liveDragStops = LiveDragStops()
+
+/// Stops the live drag with this token, now or as soon as it begins. Nothing is posted here: the drag lifts its
+/// own button where it is, and answers `drag_stopped`, or `aborted` if its button had not gone down yet.
+private func liveDragStopReply(_ req: Json) throws -> Json {
+    guard let version = req["version"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(),
+          version.intValue == 1, version.doubleValue == 1, let token = liveDragToken(req["token"]),
+          Set(req.keys).isSubset(of: ["id", "cmd", "version", "token"]) else {
+        throw HelperError(code: "bad_request", message: "A drag's token is required.")
+    }
+    liveDragStops.stop(token)
+    return ["done": true]
+}
+
+/// Seconds for each leg of a drag. A leg that names its time keeps it. One that does not moves at the helper's
+/// own pace, in a time that grows with its length moves a held button. If those legs would take the
+/// drag past its 10 seconds, only they are made faster, all by the same factor.
+func liveDragLegTimes(_ path: [CGPoint], durations: [Int]) -> [Double] {
+    let paced = zip(path, path.dropFirst()).map { Double(hypot($1.x - $0.x, $1.y - $0.y)) / liveDragPointsPerSecond }
+    let timed = durations.reduce(0, +)
+    let own = zip(durations, paced).reduce(0.0) { $0 + ($1.0 == 0 ? $1.1 : 0) }
+    let room = Double(max(liveDragMaxTotalMs - timed, 0)) / 1000
+    let factor = own > room ? room / own : 1
+    return zip(durations, paced).map { $0 > 0 ? Double($0) / 1000 : $1 * factor }
+}
+
+/// Smoothstep: a drag starts and ends gently eases a held button.
+func liveDragEase(_ progress: Double) -> Double {
+    let p = min(max(progress, 0), 1)
+    return p * p * (3 - 2 * p)
+}
+
+/// One step of a drag: where it goes, and how far it moved from the last step of its leg in whole points.
+struct LiveDragStep: Equatable {
+    let point: CGPoint
+    let dx: Int64, dy: Int64
+}
+
+/// Walks a drag's legs on a monotonic clock: a step every `interval`, placed by smoothstep, the last one of each
+/// leg exactly on its end. The first step of the first leg is where the button went down; a later leg skips its
+/// first step, which would only repeat the point before. A leg with no time is one step to its end. A leg of no
+/// length that has time holds still for it, and posts nothing. `check` runs before every step, and every
+/// `interval` while the drag holds still, with the point it is for. Whatever it throws stops the walk there.
+func walkLiveDrag(_ path: [CGPoint], legs: [Double], interval: Double = liveDragStepSeconds,
+                  now: () -> TimeInterval, sleep: (TimeInterval) -> Void,
+                  check: (CGPoint) throws -> Void, step: (LiveDragStep) throws -> Void) throws {
+    for (index, duration) in legs.enumerated() where index + 1 < path.count {
+        let from = path[index], to = path[index + 1]
+        let dx = Double(to.x - from.x), dy = Double(to.y - from.y)
+        let still = dx == 0 && dy == 0
+        var offset: (x: Int64, y: Int64) = (0, 0)
+        func post(_ progress: Double) throws {
+            let eased = progress >= 1 ? 1 : liveDragEase(progress)
+            let point = progress >= 1 ? to : CGPoint(x: Double(from.x) + eased * dx, y: Double(from.y) + eased * dy)
+            try check(point)
+            let next = (x: Int64((eased * dx).rounded()), y: Int64((eased * dy).rounded()))
+            try step(LiveDragStep(point: point, dx: next.x - offset.x, dy: next.y - offset.y))
+            offset = next
+        }
+        guard duration > 0 else {
+            if !still { try post(1) }
+            continue
+        }
+        let start = now(), end = start + duration
+        var first = true
+        while true {
+            let current = now()
+            let progress = current >= end ? 1 : (current - start) / duration
+            if still {
+                try check(to)
+            } else if !(first && index > 0 && progress < 1) {
+                try post(progress)
+            }
+            first = false
+            if progress >= 1 { break }
+            let after = now()
+            sleep(max(min(after + interval, end) - after, 0))
+        }
+    }
+}
+
+/// Every place along the path, at most `spacing` points apart, lies in `entry` and in no window in front of it.
+/// `windows` runs front to back, as the window list does.
+func liveDragPathVisible(_ path: [CGPoint], in entry: WindowEntry, windows: [WindowEntry], spacing: Double = 4) -> Bool {
+    func ours(_ point: CGPoint) -> Bool {
+        guard entry.bounds.contains(point), let top = windows.first(where: { $0.bounds.contains(point) }) else { return false }
+        return top.id == entry.id && top.pid == entry.pid && top.owner == entry.owner && top.bounds == entry.bounds
+    }
+    let samples = liveDragSamples(path, spacing: spacing)
+    return !samples.isEmpty && samples.allSatisfy(ours)
+}
+
+/// Places along the path, at most `spacing` points apart: its first point, then each leg's in-between places
+/// and its end.
+func liveDragSamples(_ path: [CGPoint], spacing: Double = 4) -> [CGPoint] {
+    guard let start = path.first else { return [] }
+    var samples = [start]
+    for (a, b) in zip(path, path.dropFirst()) {
+        let length = Double(hypot(b.x - a.x, b.y - a.y))
+        let count = max(1, Int((length / spacing).rounded(.up)))
+        for i in 1...count {
+            let t = CGFloat(i) / CGFloat(count)
+            samples.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        }
+    }
+    return samples
+}
+
+/// A window on screen at any layer, as the window list gives them front to back. Floating windows, panels, menus
+/// and notifications are here too, which the windows a person works in (`listWindowEntries`) leave out.
+struct ScreenWindow: Equatable {
+    let id: Int
+    let pid: pid_t
+    let bounds: CGRect
+    /// Drawn, and in pictures. A window left out of every picture, as Namzu's own pointer is, covers nothing that
+    /// anybody pointed at.
+    let shown: Bool
+}
+
+func screenWindows() -> [ScreenWindow] {
+    guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        as? [[String: Any]] else { return [] }
+    return raw.compactMap { window in
+        guard let id = window[kCGWindowNumber as String] as? Int, let pid = window[kCGWindowOwnerPID as String] as? Int,
+              let b = window[kCGWindowBounds as String] as? [String: Any] else { return nil }
+        let shown = (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 &&
+            window[kCGWindowSharingState as String] as? Int != 0
+        let bounds = CGRect(x: num(b["X"]), y: num(b["Y"]), width: num(b["Width"]), height: num(b["Height"]))
+        return ScreenWindow(id: id, pid: pid_t(pid), bounds: bounds, shown: shown)
+    }
+}
+
+/// The shown windows of other apps in front of `entry` that contain any of `points`, front to back, each with the
+/// first of those points it contains. Nil when `entry` is not on screen. Only the system's hit test can say whether
+/// one takes the pointer there or lets it through, as a click-through overlay does.
+func liveDragCovers(_ points: [CGPoint], in entry: WindowEntry,
+                    windows: [ScreenWindow]) -> [(window: ScreenWindow, point: CGPoint)]? {
+    guard let index = windows.firstIndex(where: { $0.id == entry.id }) else { return nil }
+    return windows[..<index].compactMap { window in
+        guard window.pid != entry.pid, window.shown,
+              let point = points.first(where: { window.bounds.contains($0) }) else { return nil }
+        return (window, point)
+    }
 }
 
 private func bundleOf(_ pid: pid_t) -> String? {
@@ -2332,6 +2609,193 @@ private func liveClickReply(_ req: Json) throws -> Json {
         liveClicks.reset()
         throw error
     }
+}
+
+/// The person's pointer has not moved for `seconds`, from the HID counters. Events posted to one app never count.
+private func pointerStill(for seconds: Double) -> Bool {
+    let since = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+    return since < 0 || since >= seconds
+}
+
+/// The drag pasteboard's change count. A drag-and-drop session of the system writes that pasteboard when it
+/// starts. Only the count is read, never what is on it.
+private func dragPasteboardCount() -> Int {
+    onMain { NSPasteboard(name: .drag).changeCount }
+}
+
+/// The session is on the console and its screen is not locked.
+private func sessionOnConsole() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return session["kCGSSessionOnConsoleKey"] as? Bool == true && session["CGSSessionScreenIsLocked"] as? Bool != true
+}
+
+/// One question to the app, which it answers on its main thread once it has handled the events posted to it
+/// before, at most `seconds` later. Nothing of the answer is read.
+private func roundTrip(_ pid: pid_t, seconds: Float = 0.2) {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, seconds)
+    var value: CFTypeRef?
+    _ = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &value)
+}
+
+/// One drag inside one window, moves and release, in a single request: the button goes down at
+/// the first point, moves through the others and comes up at the last, so no button waits between requests for a
+/// command that may never come. The checks of a live click run before the button goes down, at every point of the
+/// path, and nothing of another app, floating windows included, may cover any place along it. Every step goes to
+/// the window's app only, so the person's pointer stays where it is.
+///
+/// Once the button is down it always comes up, here, before the answer, and nothing is sent again. What stops the
+/// drag says its code. The person's own input (pointer movement included, which their app sees while the button is
+/// down) or Escape: `drag_input`. A `live_drag_stop` naming the drag's token: `drag_stopped`. A secure field, the
+/// screen locking, or a change to the window or to what covers the path: `drag_cut`. In each of those the button
+/// comes up where the last step went. A drag-and-drop session of the system follows the real pointer, which
+/// posting to one app cannot move, so one that starts stops the drag at once: the button comes up where it went
+/// down, and the answer is `drag_system`. The drag pasteboard is watched for a moment after the button came up
+/// too, as an app can begin a session while it handles the last steps. Every refusal before the button went down
+/// has a `visual_` code, `visual_path` for a place of the path that is not over the window seen at the first point,
+/// or is `aborted` for a stop that came first. A drag ends a run of live clicks.
+private func liveDragReply(_ req: Json) throws -> Json {
+    guard let request = liveDragRequest(req), let first = request.path.first, let last = request.path.last else {
+        throw HelperError(code: "bad_request", message: "A path in one window, its timing, a token and a deadline are required.")
+    }
+    let path = request.path, scale = request.scale, button = request.button, flags = flagsOf(request.flags)
+    let token = request.token
+    let aborted = HelperError(code: "aborted", message: "The drag was stopped before its button went down.")
+    guard !liveDragStops.stopped(token) else { throw aborted }
+    let inputs = try liveInputGuard(request.guarded)
+    // The window the host named must still be the one a person sees where the button goes down.
+    guard let entry = listWindowEntries().first(where: { $0.bounds.contains(first) }), entry.id == request.hwnd else {
+        throw visualFailure("visual_owner")
+    }
+    // The checks before the button goes down have the live input checks' own second.
+    let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 1)
+    func check() throws {
+        guard !liveDragStops.stopped(token) else { throw aborted }
+        guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
+              visibleAt(first, entry) else { throw visualFailure("visual_owner") }
+        guard liveDragPathVisible(path, in: entry, windows: listWindowEntries()) else { throw visualFailure("visual_path") }
+        guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+        try inputs()
+        // Pointer movement stops a drag once its button is down, so a pointer the person is moving refuses it first.
+        guard pointerStill(for: 0.25) else { throw visualFailure("visual_input") }
+    }
+    try check()
+    // Another app's floating window, panel, menu or notification at a point of the path, as the system's hit test
+    // finds it there.
+    var seen: [CGPoint] = []
+    for point in path where !seen.contains(point) {
+        seen.append(point)
+        guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+        if coveredByAnotherApp(point, entry) { throw visualFailure("visual_path") }
+    }
+    // And anywhere between them. The window list, at every layer, finds what is in front of a place along the path;
+    // the hit test, at the first such place, says whether it takes the pointer there or lets it through, as a
+    // click-through overlay does. One that spans the whole window was asked about at the points above already.
+    // `passing` keeps those found to let it through, so that a step looks only at what is new.
+    guard let covers = liveDragCovers(liveDragSamples(path), in: entry, windows: screenWindows()) else {
+        throw visualFailure("visual_owner")
+    }
+    var passing = Set<Int>()
+    for (window, point) in covers {
+        if !window.bounds.contains(entry.bounds) {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw visualFailure("visual_frame") }
+            if coveredByAnotherApp(point, entry) { throw visualFailure("visual_path") }
+        }
+        passing.insert(window.id)
+    }
+    prepareWindowForPress(entry)
+    // Where the button goes down, a live click's rules hold: never a protected field or a control of another window,
+    // and in a dialog a control needs its name, which a drag does not carry. Unlike a click, a plain surface needs
+    // nothing drawn under the point: a drag can start on an empty canvas. AX can expose a control late, so it is
+    // read until two readings agree. Nothing was sent yet, so reading again is safe.
+    func read() throws -> PointTarget {
+        try pointTarget(at: first, in: entry, name: "", strict: false, deadline: deadline)
+    }
+    var target = try read(), settled = false
+    for _ in 0..<3 {
+        let latest = try read()
+        try check()
+        if latest.matches(target) { settled = true; break }
+        target = latest
+    }
+    guard settled else { throw visualFailure("visual_surface") }
+    let down: CGEvent, lastResort: CGEvent
+    do {
+        down = try windowEvent(button.down, at: first, in: entry, button: button, flags: flags, clickCount: 1, pressure: 1)
+        lastResort = try windowEvent(button.up, at: first, in: entry, button: button, flags: flags, clickCount: 1, pressure: 0)
+    } catch { throw visualFailure("visual_event") }
+    try check()
+    let pasteboard = dragPasteboardCount(), moves = physicalInputRevision(), escapes = escapeWatcher.count
+    snapshots.invalidate(entry.id)
+    down.postToPid(entry.pid)
+    var at = first, lifted = false
+    // The button comes up where `point` is, made now so that it is the latest event. Should that fail, the up made
+    // before the button went down lifts it where it went down: never leave it down.
+    func lift(_ point: CGPoint) {
+        guard !lifted else { return }
+        lifted = true
+        let up = (try? windowEvent(button.up, at: point, in: entry, button: button, flags: flags, clickCount: 1,
+                                   pressure: 0)) ?? lastResort
+        up.postToPid(entry.pid)
+    }
+    defer { lift(at) }
+    let cut = HelperError(code: "drag_cut", message: "The drag stopped partway. Its button was lifted.")
+    let byPerson = HelperError(code: "drag_input", message: "The person's own input stopped the drag. Its button was lifted.")
+    let stopped = HelperError(code: "drag_stopped", message: "The drag was stopped partway. Its button was lifted.")
+    let system = HelperError(code: "drag_system", message: "The drag began a drag-and-drop session. Its button was lifted where it went down.")
+    func during(_ point: CGPoint) throws {
+        guard dragPasteboardCount() == pasteboard else { throw system }
+        guard !liveDragStops.stopped(token) else { throw stopped }
+        guard physicalInputRevision() == moves, escapes == escapeWatcher.count else { throw byPerson }
+        guard sessionOnConsole() else { throw cut }
+        // With the session on the console, a key, a button or a modifier held is the person's.
+        guard inputClearForPress() else { throw byPerson }
+        guard visibleAt(point, entry), mainScale() == scale, !onMain({ IsSecureEventInputEnabled() }) else { throw cut }
+        // Something of another app that came in front of the path since the button went down.
+        guard let covers = liveDragCovers([point], in: entry, windows: screenWindows()) else { throw cut }
+        for (window, _) in covers where !passing.contains(window.id) {
+            if coveredByAnotherApp(point, entry) { throw cut }
+            passing.insert(window.id)
+        }
+    }
+    do {
+        // One step's pause after the press and one before the release, where the live session has a command's turnaround.
+        usleep(useconds_t(liveDragStepSeconds * 1_000_000))
+        try walkLiveDrag(path, legs: liveDragLegTimes(path, durations: request.durations),
+                         now: { ProcessInfo.processInfo.systemUptime },
+                         sleep: { if $0 > 0 { usleep(useconds_t(min($0, 1) * 1_000_000)) } },
+                         check: during) { step in
+            guard let event = try? windowEvent(button.dragged, at: step.point, in: entry, button: button, flags: flags,
+                                               clickCount: 1, pressure: 1, delta: (step.dx, step.dy)) else { throw cut }
+            event.postToPid(entry.pid)
+            at = step.point
+        }
+        usleep(useconds_t(liveDragStepSeconds * 1_000_000))
+        // Posting only queues the steps for the app. Its answer to one question comes once it has handled them, so
+        // the last look below sees what the last steps began.
+        roundTrip(entry.pid)
+        try during(last)
+    } catch let error as HelperError where error.code == system.code {
+        // Lifted where it went down, so that whatever the session picked up drops back where it came from.
+        lift(first)
+        throw system
+    } catch let error as HelperError where error.code == byPerson.code || error.code == stopped.code {
+        lift(at)
+        throw error
+    } catch {
+        lift(at)
+        throw cut
+    }
+    lift(last)
+    // The app may still begin a drag-and-drop session as it handles the last steps or the release. The button is up
+    // already; such a session makes the outcome unknown, so it is said.
+    let settle = ProcessInfo.processInfo.systemUptime + liveDragSettleSeconds
+    repeat {
+        guard dragPasteboardCount() == pasteboard else { throw system }
+        usleep(useconds_t(liveDragStepSeconds * 2 * 1_000_000))
+    } while ProcessInfo.processInfo.systemUptime < settle
+    guard dragPasteboardCount() == pasteboard else { throw system }
+    return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
 }
 
 private func pressVisualPointReply(_ req: Json) throws -> Json {
@@ -4665,6 +5129,8 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "live_key": return try liveKeyReply(req)
     case "live_text": return try liveTextReply(req)
     case "live_click": return try liveClickReply(req)
+    case "live_drag": return try liveDragReply(req)
+    case "live_drag_stop": return try liveDragStopReply(req)
     case "live_scroll": return try liveScrollReply(req)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)
@@ -4699,6 +5165,9 @@ func opLimitSeconds(_ cmd: String, _ req: Json) -> Double {
     case "selftest": return 20
     case "capture_window", "sample_focused_window": return 25
     case "type": return 15 + Double((req["text"] as? String)?.count ?? 0) * 0.01
+    // A second of checks, at most 10 seconds of legs, the checks before each step and the watch after the release.
+    // The host waits as long.
+    case "live_drag": return 16
     default: return 12
     }
 }
@@ -5492,6 +5961,149 @@ func testLiveInputParts() {
 }
 // END live input part tests
 
+func testLiveDragParts() {
+    precondition(LiveButton.left.dragged == .leftMouseDragged && LiveButton.right.dragged == .rightMouseDragged &&
+                 LiveButton.middle.dragged == .otherMouseDragged)
+    // A drag ends a run of live clicks, and has the time its legs, its checks and the watch after it need. Stopping
+    // one posts nothing, so a run goes on across it.
+    precondition(!liveClickNeutralCommands.contains("live_drag") && opLimitSeconds("live_drag", [:]) >= 13)
+    precondition(liveClickNeutralCommands.contains("live_drag_stop"))
+
+    // A drag carries its path in physical pixels, a time for each leg, a button, the modifiers held and a token.
+    let drag: Json = ["version": 1, "expiresAt": 1_900_000_000_000.0, "flags": ["shift"], "exclude": [42], "hwnd": 7,
+                      "scale": 2, "path": [["x": 20, "y": 40], ["x": 220, "y": 40], ["x": 220, "y": 140]] as [Json],
+                      "durations": [0, 250], "token": 77]
+    func with(_ change: Json) -> LiveDragRequest? { liveDragRequest(drag.merging(change) { $1 }) }
+    let read = liveDragRequest(drag)
+    precondition(read?.token == 77 && with(["token": liveDragMaxToken])?.token == liveDragMaxToken)
+    precondition(read?.path == [CGPoint(x: 10, y: 20), CGPoint(x: 110, y: 20), CGPoint(x: 110, y: 70)])
+    precondition(read?.durations == [0, 250] && read?.button == .left && read?.flags == ["shift"] && read?.exclude == [42])
+    precondition(read?.hwnd == 7 && read?.scale == 2 && read?.guarded.point == CGPoint(x: 10, y: 20))
+    precondition(read?.guarded.flags == ["shift"] && read?.guarded.exclude == [42] && read?.guarded.hwnd == 7)
+    precondition(with(["button": "right"])?.button == .right && with(["button": "middle"])?.button == .middle)
+    func line(_ count: Int) -> [Json] { (0..<count).map { ["x": $0, "y": -$0] as Json } }
+    precondition(with(["path": line(2), "durations": [0]])?.path.count == 2)
+    precondition(with(["path": line(32), "durations": Array(repeating: 0, count: 31)])?.path.count == 32)
+    precondition(with(["durations": [5_000, 5_000]])?.durations == [5_000, 5_000])
+    precondition(with(["path": [["x": -131_072, "y": 131_072], ["x": 0.5, "y": 1]] as [Json], "durations": [0]]) != nil)
+    for bad: Json in [
+        ["version": 2], ["version": true], ["button": "back"], ["button": "Left"], ["button": true],
+        ["flags": ["hyper"]], ["flags": ["shift", "shift"]], ["hwnd": 0], ["hwnd": 1.5], ["scale": 0], ["expiresAt": 1.5],
+        ["exclude": [0]], ["x": 1], ["dy": 1], ["code": 3], ["character": "a"], ["pid": 9], ["to": ["x": 1, "y": 1]],
+        ["path": line(1), "durations": [Int]()], ["path": line(33), "durations": Array(repeating: 0, count: 32)],
+        ["durations": [0]], ["durations": [0, 0, 0]], ["durations": [-1, 0]], ["durations": [5_001, 0]],
+        ["path": line(4), "durations": [5_000, 5_000, 1]], ["durations": [0.5, 0]], ["durations": [true, 0]],
+        ["durations": ["0", 0]], ["durations": 0],
+        ["path": [["x": 0, "y": 0], ["x": 131_073, "y": 0], ["x": 1, "y": 1]] as [Json]],
+        ["path": [["x": 0, "y": 0], ["x": Double.nan, "y": 0], ["x": 1, "y": 1]] as [Json]],
+        ["path": [["x": 0, "y": 0], ["x": 1], ["x": 1, "y": 1]] as [Json]],
+        ["path": [["x": 0, "y": 0], ["x": "1", "y": 1], ["x": 1, "y": 1]] as [Json]],
+        ["path": [1, 2, 3]], ["path": "0,0"],
+        ["token": 0], ["token": -1], ["token": 1.5], ["token": true], ["token": "77"], ["token": Double.infinity],
+        ["token": Double(liveDragMaxToken) * 2],
+    ] {
+        precondition(with(bad) == nil)
+    }
+    precondition(liveDragRequest(drag.filter { $0.key != "path" }) == nil && liveDragRequest(drag.filter { $0.key != "durations" }) == nil)
+    precondition(liveDragRequest(drag.filter { $0.key != "token" }) == nil)
+
+    // A stop can come before its drag begins: the token waits for it, among the latest few.
+    let stops = LiveDragStops(keep: 3)
+    precondition(!stops.stopped(5))
+    stops.stop(5)
+    stops.stop(5)
+    precondition(stops.stopped(5) && !stops.stopped(6))
+    for token in 6...8 { stops.stop(token) }
+    precondition(!stops.stopped(5) && stops.stopped(6) && stops.stopped(8))
+    precondition(liveDragToken(1) == 1 && liveDragToken(0) == nil && liveDragToken(true) == nil && liveDragToken(nil) == nil)
+
+    // A leg without a time moves at the helper's own pace, a timed one keeps its time. Legs at that pace that would
+    // take the drag past 10 seconds are made faster, all alike, and never a timed one.
+    func close(_ a: [Double], _ b: [Double]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) < 1e-9 } }
+    let points = [CGPoint(x: 0, y: 0), CGPoint(x: 520, y: 0), CGPoint(x: 520, y: 0), CGPoint(x: 520, y: 2_600)]
+    precondition(close(liveDragLegTimes(points, durations: [0, 300, 0]), [0.1, 0.3, 0.5]))
+    precondition(close(liveDragLegTimes(points, durations: [250, 0, 0]), [0.25, 0, 0.5]))
+    let far = [CGPoint(x: 0, y: 0), CGPoint(x: 52_000, y: 0), CGPoint(x: 52_000, y: 52_000)]
+    precondition(close(liveDragLegTimes(far, durations: [0, 5_000]), [5, 5]))
+    precondition(close(liveDragLegTimes(far, durations: [0, 0]), [5, 5]))
+    precondition(close(liveDragLegTimes(points, durations: [5_000, 5_000, 0]), [5, 5, 0]))
+
+    // Smoothstep: gentle at both ends, half way at half time, and never past either end.
+    precondition(liveDragEase(0) == 0 && liveDragEase(1) == 1 && liveDragEase(0.5) == 0.5)
+    precondition(liveDragEase(-1) == 0 && liveDragEase(2) == 1 && liveDragEase(0.25) == 0.15625)
+    let eased = stride(from: 0.0, through: 1.0, by: 0.05).map(liveDragEase)
+    precondition(zip(eased, eased.dropFirst()).allSatisfy { $0 < $1 })
+
+    // The walk on a made-up clock: a timed leg, a still one that holds the button for its time, one with no time and
+    // a last timed one. Each leg ends exactly on its point, and its steps' deltas add up to the leg.
+    let route = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 40),
+                 CGPoint(x: 100, y: 80)]
+    func walk(stopAt: Int? = nil) -> (steps: [LiveDragStep], checks: [CGPoint], clock: Double, stopped: Bool) {
+        var clock = 0.0, steps: [LiveDragStep] = [], checks: [CGPoint] = [], stopped = false
+        do {
+            try walkLiveDrag(route, legs: [1, 0.5, 0, 0.5], interval: 0.25, now: { clock }, sleep: { clock += $0 },
+                             check: { point in
+                                 if checks.count == stopAt { throw HelperError(code: "drag_cut", message: "") }
+                                 checks.append(point)
+                             }, step: { steps.append($0) })
+        } catch { stopped = true }
+        return (steps, checks, clock, stopped)
+    }
+    let whole = walk()
+    precondition(!whole.stopped && whole.clock == 2)
+    precondition(whole.steps.map(\.point) == [CGPoint(x: 0, y: 0), CGPoint(x: 15.625, y: 0), CGPoint(x: 50, y: 0),
+                                              CGPoint(x: 84.375, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 40),
+                                              CGPoint(x: 100, y: 60), CGPoint(x: 100, y: 80)])
+    precondition(whole.steps.map(\.dx) == [0, 16, 34, 34, 16, 0, 0, 0])
+    precondition(whole.steps.map(\.dy) == [0, 0, 0, 0, 0, 40, 20, 20])
+    // The still leg is checked three times, and nothing is posted for it.
+    precondition(whole.checks.count == 11 && whole.checks[5...7].allSatisfy { $0 == CGPoint(x: 100, y: 0) })
+    // A check that fails stops the walk before its step: the steps before it are all that went out.
+    let stopped = walk(stopAt: 2)
+    precondition(stopped.stopped && stopped.steps.map(\.point) == [CGPoint(x: 0, y: 0), CGPoint(x: 15.625, y: 0)])
+    // A drag with no moves: the button goes down and comes up where it is, and nothing moves in between.
+    var nothing = 0
+    try! walkLiveDrag([CGPoint(x: 5, y: 5), CGPoint(x: 5, y: 5)], legs: [0], now: { 0 }, sleep: { _ in },
+                      check: { _ in nothing += 1 }, step: { _ in nothing += 1 })
+    precondition(nothing == 0)
+
+    // Every place along the path lies in the window and under no other window in front of it.
+    let bounds = CGRect(x: 0, y: 0, width: 400, height: 300)
+    let entry = WindowEntry(id: 7, pid: 99, owner: "Fixture", title: "", bounds: bounds, layer: 0, z: 1)
+    let front = WindowEntry(id: 8, pid: 98, owner: "Other", title: "", bounds: CGRect(x: 100, y: 100, width: 50, height: 50),
+                            layer: 0, z: 0)
+    let across = [CGPoint(x: 10, y: 10), CGPoint(x: 390, y: 10), CGPoint(x: 390, y: 290)]
+    precondition(liveDragPathVisible(across, in: entry, windows: [front, entry]))
+    precondition(!liveDragPathVisible([CGPoint(x: 10, y: 125), CGPoint(x: 390, y: 125)], in: entry, windows: [front, entry]))
+    precondition(!liveDragPathVisible([CGPoint(x: 120, y: 120), CGPoint(x: 10, y: 10)], in: entry, windows: [front, entry]))
+    precondition(!liveDragPathVisible([CGPoint(x: 10, y: 10), CGPoint(x: 410, y: 10)], in: entry, windows: [entry]))
+    let moved = WindowEntry(id: 7, pid: 99, owner: "Fixture", title: "", bounds: bounds.offsetBy(dx: 1, dy: 0), layer: 0, z: 0)
+    precondition(!liveDragPathVisible(across, in: entry, windows: [moved]) && !liveDragPathVisible([], in: entry, windows: [entry]))
+
+    // The places a path passes, at most the spacing apart, each leg ending on its point.
+    precondition(liveDragSamples([CGPoint(x: 0, y: 0), CGPoint(x: 8, y: 0), CGPoint(x: 8, y: 4)]) ==
+                 [CGPoint(x: 0, y: 0), CGPoint(x: 4, y: 0), CGPoint(x: 8, y: 0), CGPoint(x: 8, y: 4)])
+    precondition(liveDragSamples([CGPoint(x: 3, y: 3), CGPoint(x: 3, y: 3)]) == [CGPoint(x: 3, y: 3), CGPoint(x: 3, y: 3)])
+    precondition(liveDragSamples([]).isEmpty)
+
+    // What of other apps, at any layer, is in front of the window at a place of the path: never a window behind it,
+    // one of its own app, or one left out of every picture.
+    let crossing = liveDragSamples([CGPoint(x: 10, y: 125), CGPoint(x: 390, y: 125)])
+    let overlay = ScreenWindow(id: 30, pid: 5, bounds: CGRect(x: 0, y: 0, width: 1800, height: 1169), shown: true)
+    let banner = ScreenWindow(id: 31, pid: 6, bounds: CGRect(x: 100, y: 100, width: 50, height: 50), shown: true)
+    let unseen = ScreenWindow(id: 32, pid: 8, bounds: bounds, shown: false)
+    let palette = ScreenWindow(id: 33, pid: 99, bounds: bounds, shown: true)
+    let away = ScreenWindow(id: 34, pid: 10, bounds: CGRect(x: 0, y: 200, width: 400, height: 50), shown: true)
+    let target = ScreenWindow(id: 7, pid: 99, bounds: bounds, shown: true)
+    let behind = ScreenWindow(id: 35, pid: 9, bounds: bounds, shown: true)
+    let found = liveDragCovers(crossing, in: entry, windows: [overlay, banner, unseen, palette, away, target, behind])
+    precondition(found?.map(\.window.id) == [30, 31] && found?.first?.point == CGPoint(x: 10, y: 125))
+    precondition(found?.last.map { banner.bounds.contains($0.point) && $0.point.x <= 104 } == true)
+    precondition(liveDragCovers(crossing, in: entry, windows: [target, overlay])?.isEmpty == true)
+    precondition(liveDragCovers(crossing, in: entry, windows: [overlay, behind]) == nil)
+    print("Live drag part tests passed")
+}
+
 func testExactPointMode() {
     let json = try! JSONSerialization.jsonObject(with: Data(#"{"yes":true,"no":false,"one":1,"text":"true"}"#.utf8)) as! Json
     precondition(pointModeFlag(nil) == false && pointModeFlag(json["no"]) == false && pointModeFlag(json["yes"]) == true)
@@ -5665,6 +6277,7 @@ func testExactPointMode() {
     print("Exact point mode tests passed")
 }
 testLiveInputParts()
+testLiveDragParts()
 testExactPointMode()
 testClearDraft()
 testDraftBoundary()

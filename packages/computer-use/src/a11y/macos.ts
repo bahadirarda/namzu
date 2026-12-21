@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { readFile, unlink } from 'node:fs/promises'
 import { posix, resolve, sep } from 'node:path'
@@ -22,6 +23,16 @@ import {
 	socketProcess,
 } from './macos-helper.js'
 import { a11yDisabledByEnv } from './windows.js'
+
+/**
+ * How long a live drag may take to answer: up to a second of checks before its button goes down, its legs
+ * (the helper keeps them to 10 seconds in all), a margin for the checks before each step and the helper's
+ * short watch after the release. The helper's own limit for the command is the same, so its answer,
+ * whatever it is, comes before this one gives up.
+ */
+const LIVE_DRAG_REQUEST_MS = 16_000
+/** How long a stop for a running drag may take to reach the helper. Nothing waits on its answer. */
+const LIVE_DRAG_STOP_MS = 2_000
 
 interface ApplicationIcon {
 	readonly x: number
@@ -711,6 +722,71 @@ export class MacA11yHost extends WindowsA11yHost {
 		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm click delivery.')
+	}
+
+	/**
+	 * One drag for the window seen at the first point, physical pixels of the window list: the button goes
+	 * down at the first point, moves through the others with the time each leg names (0 for the helper's
+	 * own pace) and comes up at the last, with the modifiers in `flags` held throughout. Resolves once the
+	 * button came up where the drag ends. A helper refusal before the button went down has a `visual_` code,
+	 * or is `aborted`; `drag_input`, `drag_stopped`, `drag_cut` and `drag_system` say the drag stopped
+	 * partway, its button already lifted. The helper stops a drag itself on Escape or the person's input.
+	 * `signal` keeps a drag from being sent, and stops one that is out: the helper is told to lift the
+	 * button where it is. Either way the helper's own answer is awaited, so that no other input goes out
+	 * while it may still hold the button.
+	 */
+	async liveDrag(
+		request: {
+			readonly windowId: string
+			readonly path: readonly { readonly x: number; readonly y: number }[]
+			readonly durations: readonly number[]
+			readonly scale: number
+			readonly button?: LiveButton
+			readonly flags?: readonly LiveModifier[]
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+	): Promise<void> {
+		const { windowId, path, durations, flags = [], ...rest } = request
+		const hwnd = cgWindowId(windowId)
+		// Names this drag for its stop. Requests run side by side in the helper, so the stop can reach it
+		// before the drag begins; the helper keeps the token for the drag to find.
+		const token = randomInt(1, 2 ** 47)
+		let out = false
+		const stop = () => {
+			if (out)
+				void this.request('live_drag_stop', { version: 1, token }, LIVE_DRAG_STOP_MS).catch(
+					() => undefined,
+				)
+		}
+		signal?.addEventListener('abort', stop, { once: true })
+		try {
+			const reply = await this.request(
+				'live_drag',
+				{
+					version: 1,
+					hwnd,
+					...rest,
+					path: path.map(({ x, y }) => ({ x, y })),
+					durations: [...durations],
+					flags,
+					token,
+				},
+				// The checks before the button goes down, the legs (10 seconds at most in all) and a margin.
+				LIVE_DRAG_REQUEST_MS,
+				undefined,
+				() => {
+					// Called right before the request is written: from here on, a stop has a drag to stop.
+					out = !signal?.aborted
+					return out
+				},
+			)
+			if (reply.done !== true || reply.hwnd !== hwnd)
+				throw new A11yError('bad_reply', 'The helper could not confirm drag delivery.')
+		} finally {
+			signal?.removeEventListener('abort', stop)
+		}
 	}
 
 	/** A wheel input in pixels at a point, physical pixels of the window list, for the window seen there. */
