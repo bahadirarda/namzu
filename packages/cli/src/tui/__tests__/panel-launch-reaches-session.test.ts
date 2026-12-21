@@ -103,7 +103,7 @@ async function panelSession(enabled = () => true) {
 		{ version: 3, providers: [{ id: 'anthropic' }], subagents: { active: [] } },
 		[
 			{
-				entry: PROVIDER_REGISTRY.anthropic,
+				entry: PROVIDER_REGISTRY['anthropic'],
 				source: { kind: 'session' },
 				apiKey: 'fixture',
 				alternatives: [],

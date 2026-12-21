@@ -48,7 +48,7 @@ it('uses a frame for the next step but sends only short text exchanges on new pa
 		{ version: 3, providers: [{ id: 'anthropic' }], subagents: { active: [] } },
 		[
 			{
-				entry: PROVIDER_REGISTRY.anthropic,
+				entry: PROVIDER_REGISTRY['anthropic'],
 				source: { kind: 'session' },
 				apiKey: 'fixture',
 				alternatives: [],
