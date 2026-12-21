@@ -290,6 +290,8 @@ export type DecisionOfferAnswer = 'later' | 'never'
 
 /** The conversation "Set it up for me" opens: its title, the prepared first message, and its mode. */
 export interface DecisionSetupStart {
+	/** Issued by engines that track setup jobs. */
+	job?: string
 	recipe: string
 	title: string
 	message: string
@@ -305,6 +307,7 @@ export interface DecisionSetupStart {
 export function readDecisionSetupStart(value: unknown): DecisionSetupStart | null {
 	const row = record(value)
 	const model = record(row?.model)
+	const job = short(row?.job, 80)
 	const recipe = short(row?.recipe, 60)
 	const title = short(row?.title, 120)
 	const message = short(row?.message, 8000)
@@ -325,6 +328,7 @@ export function readDecisionSetupStart(value: unknown): DecisionSetupStart | nul
 	)
 		return null
 	return {
+		...(job ? { job } : {}),
 		recipe,
 		title,
 		message,

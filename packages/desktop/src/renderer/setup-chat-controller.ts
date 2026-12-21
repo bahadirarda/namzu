@@ -186,7 +186,7 @@ export class SetupChatController {
 		this.startedAt = this.timers.now()
 		this.idleGraceMs = start.idleGraceMs
 		this.maxWatchMs = start.maxWatchMs
-		this.job = `setup-${run}-${this.startedAt}`
+		this.job = start.job ?? `setup-${run}-${this.startedAt}`
 		this.sawRunning = false
 		this.sawPresent = false
 		this.idleSince = undefined
@@ -235,9 +235,7 @@ export class SetupChatController {
 			if (present) this.sawPresent = true
 			else if (this.sawPresent) {
 				// The person closed or deleted the conversation: the job is theirs to restart.
-				this.stopTimer()
-				this.generation += 1
-				this.set({ kind: 'idle' })
+				this.dismiss()
 				return
 			}
 			if (turn.running) {
@@ -368,7 +366,7 @@ export class SetupChatController {
 		this.stopTimer()
 		this.generation += 1
 		// A look still running at the engine must not save after this: tell it, and ignore its answer.
-		if (current.kind === 'working' && this.job)
+		if ((current.kind === 'working' || current.kind === 'found') && this.job)
 			void Promise.resolve(
 				this.bridge?.checkDecisionSetup?.({
 					recipe: current.recipe,

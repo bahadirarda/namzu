@@ -655,6 +655,7 @@ describe('"Set it up for me"', () => {
 		expect(Object.keys(start).sort()).toEqual(
 			[
 				'idleGraceMs',
+				'job',
 				'maxWatchMs',
 				'message',
 				'model',
@@ -712,13 +713,64 @@ describe('"Set it up for me"', () => {
 	})
 
 	describe('noticing it is done, from the engine read only', () => {
+		it.each([{}, { job: 'unknown' }, { use: true }, { job: 'unknown', use: true }])(
+			'reports without saving or testing an unstarted check %j',
+			async (extra) => {
+				const warm = vi.fn(async () => true)
+				const test = vi.fn(async () => ({ ok: true as const, ms: 50 }))
+				const host = bare({ discover: async () => [KEV_INSTALLED], warm, test })
+				const result = await host['namzu/decision/setup_check']({
+					recipe: 'decision-local',
+					model: 'kev-4b',
+					...extra,
+				})
+				expect(result).toMatchObject({ state: 'found' })
+				expect(warm).not.toHaveBeenCalled()
+				expect(test).not.toHaveBeenCalled()
+				expect(await host['namzu/decision/read']({})).toMatchObject({ place: 'off' })
+			},
+		)
+
+		async function startJob(host: ReturnType<typeof bare>) {
+			const start = (await host['namzu/decision/setup']({ recipe: 'decision-local' })) as Start & {
+				job: string
+			}
+			expect(start.job).toEqual(expect.any(String))
+			return { recipe: start.recipe, model: start.model.id, job: start.job }
+		}
+
+		it('rejects a different model and a cancelled job even with Use it', async () => {
+			let servers: FoundServer[] = []
+			const warm = vi.fn(async () => true)
+			const test = vi.fn(async () => ({ ok: true as const, ms: 50 }))
+			const host = bare({ discover: async () => servers, warm, test })
+			const job = await startJob(host)
+			servers = [{ ...KEV_INSTALLED, models: [{ name: 'kev:0.8b-q8_0' }] }]
+			const check = host['namzu/decision/setup_check']
+			expect(await check({ ...job, model: 'kev-0.8b', use: true })).toMatchObject({
+				state: 'found',
+			})
+			servers = [KEV_INSTALLED]
+			await check({ ...job, cancel: true })
+			await check({ ...job, use: true })
+			expect(await host['namzu/decision/read']({})).toMatchObject({ place: 'off' })
+			expect(warm).not.toHaveBeenCalled()
+			expect(test).not.toHaveBeenCalled()
+		})
+
 		it('waits while the model is on no server, then connects, tests, and says Ready', async () => {
 			let servers: FoundServer[] = []
 			const test = vi.fn(async () => ({ ok: true as const, ms: 50 }))
 			const warm = vi.fn(async () => true)
 			const host = bare({ discover: async () => servers, test, warm })
+			const { job } = await startJob(host)
 			const check = (extra: Record<string, unknown> = {}) =>
-				host['namzu/decision/setup_check']({ recipe: 'decision-local', model: 'kev-4b', ...extra })
+				host['namzu/decision/setup_check']({
+					recipe: 'decision-local',
+					model: 'kev-4b',
+					job,
+					...extra,
+				})
 			expect(await check()).toEqual({ state: 'waiting' })
 			expect(test).not.toHaveBeenCalled()
 			// The engine's read changes: the model appears on a local server.
@@ -738,6 +790,8 @@ describe('"Set it up for me"', () => {
 			expect(read.connection.label).toContain('kev:4b-q4_K_M')
 			// Connected now: a later look does not run the job again.
 			expect(await check()).toMatchObject({ state: 'connected' })
+			// A finished job cannot be replayed to force another test.
+			expect(await check({ use: true })).toMatchObject({ state: 'connected' })
 			expect(test).toHaveBeenCalledTimes(1)
 		})
 
@@ -746,8 +800,14 @@ describe('"Set it up for me"', () => {
 			const test = vi.fn(async () => ({ ok: true as const, ms: 50 }))
 			const warm = vi.fn(async () => true)
 			const host = bare({ discover: async () => servers, test, warm })
+			const { job } = await startJob(host)
 			const check = (extra: Record<string, unknown> = {}) =>
-				host['namzu/decision/setup_check']({ recipe: 'decision-local', model: 'kev-4b', ...extra })
+				host['namzu/decision/setup_check']({
+					recipe: 'decision-local',
+					model: 'kev-4b',
+					job,
+					...extra,
+				})
 			await host['namzu/decision/set']({
 				place: 'api',
 				kind: 'openrouter',
@@ -772,11 +832,13 @@ describe('"Set it up for me"', () => {
 
 		it('a saved connection whose test did not answer is not called unchanged', async () => {
 			const host = bare({
-				discover: async () => [KEV_INSTALLED],
+				discover: vi.fn(async () => [KEV_INSTALLED]).mockResolvedValueOnce([]),
 				test: async () => ({ ok: false as const, reason: 'timed out' }),
 				warm: async () => true,
 			})
+			const { job } = await startJob(host)
 			const answer = (await host['namzu/decision/setup_check']({
+				job,
 				recipe: 'decision-local',
 				model: 'kev-4b',
 			})) as { state: string; text: string }
@@ -789,11 +851,13 @@ describe('"Set it up for me"', () => {
 
 		it('says the uncalibrated line when the server gives no probabilities', async () => {
 			const host = bare({
-				discover: async () => [KEV_INSTALLED],
+				discover: vi.fn(async () => [KEV_INSTALLED]).mockResolvedValueOnce([]),
 				test: async () => ({ ok: true as const, ms: 40, uncalibrated: true }),
 				warm: async () => true,
 			})
+			const { job } = await startJob(host)
 			const answer = (await host['namzu/decision/setup_check']({
+				job,
 				recipe: 'decision-local',
 				model: 'kev-4b',
 			})) as { state: string; text: string }
@@ -805,10 +869,12 @@ describe('"Set it up for me"', () => {
 
 		it('a model that is there but does not load says why and does not claim Ready', async () => {
 			const host = bare({
-				discover: async () => [KEV_INSTALLED],
+				discover: vi.fn(async () => [KEV_INSTALLED]).mockResolvedValueOnce([]),
 				warm: async () => false,
 			})
+			const { job } = await startJob(host)
 			const answer = (await host['namzu/decision/setup_check']({
+				job,
 				recipe: 'decision-local',
 				model: 'kev-4b',
 			})) as { state: string; ok: boolean; text: string }
@@ -819,7 +885,9 @@ describe('"Set it up for me"', () => {
 
 		it('gives a reason line, and Nothing was changed in Namzu, when the conversation ended without it', async () => {
 			const host = bare()
+			const { job } = await startJob(host)
 			const answer = (await host['namzu/decision/setup_check']({
+				job,
 				recipe: 'decision-local',
 				model: 'kev-4b',
 				giveUp: 'winget is not installed',
@@ -840,11 +908,13 @@ describe('"Set it up for me"', () => {
 
 		it('a model that appeared by hand wins over a giving-up reason', async () => {
 			const host = bare({
-				discover: async () => [KEV_INSTALLED],
+				discover: vi.fn(async () => [KEV_INSTALLED]).mockResolvedValueOnce([]),
 				test: async () => ({ ok: true as const, ms: 60 }),
 				warm: async () => true,
 			})
+			const { job } = await startJob(host)
 			const answer = (await host['namzu/decision/setup_check']({
+				job,
 				recipe: 'decision-local',
 				model: 'kev-4b',
 				giveUp: 'timed out',
@@ -862,21 +932,23 @@ describe('"Set it up for me"', () => {
 				discover: async () => {
 					reads += 1
 					// The first look (the check's own read) is held until the cancel has arrived.
-					if (reads === 1) await gate
+					if (reads === 1) return []
+					if (reads === 2) await gate
 					return [KEV_INSTALLED]
 				},
 				test: async () => ({ ok: true as const, ms: 50 }),
 				warm: async () => true,
 			})
+			const { job } = await startJob(host)
 			const running = host['namzu/decision/setup_check']({
 				recipe: 'decision-local',
 				model: 'kev-4b',
-				job: 'job-1',
+				job,
 			})
 			await host['namzu/decision/setup_check']({
 				recipe: 'decision-local',
 				model: 'kev-4b',
-				job: 'job-1',
+				job,
 				cancel: true,
 			})
 			release?.()
@@ -890,19 +962,30 @@ describe('"Set it up for me"', () => {
 			const gate = new Promise<void>((resolve) => {
 				release = resolve
 			})
+			const test = vi.fn(async () => ({ ok: true as const, ms: 50 }))
 			const host = bare({
-				discover: async () => [KEV_INSTALLED],
-				test: async () => ({ ok: true as const, ms: 50 }),
+				discover: vi.fn(async () => [KEV_INSTALLED]).mockResolvedValueOnce([]),
+				test,
 				warm: async () => {
 					await gate
 					return true
 				},
 			})
+			const { job } = await startJob(host)
 			const running = host['namzu/decision/setup_check']({
 				recipe: 'decision-local',
 				model: 'kev-4b',
-				job: 'job-2',
+				job,
 			})
+			// A concurrent poll cannot finish the job or take over the pending test.
+			expect(
+				await host['namzu/decision/setup_check']({
+					recipe: 'decision-local',
+					model: 'kev-4b',
+					job,
+					use: true,
+				}),
+			).toEqual({ state: 'waiting' })
 			// The connection is saved before the model loads; the cancel comes during the load.
 			await vi.waitFor(async () => {
 				expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('local')
@@ -910,31 +993,37 @@ describe('"Set it up for me"', () => {
 			await host['namzu/decision/setup_check']({
 				recipe: 'decision-local',
 				model: 'kev-4b',
-				job: 'job-2',
+				job,
 				cancel: true,
 			})
 			release?.()
 			expect(await running).toEqual({ state: 'waiting', ok: false, text: '' })
+			expect(test).not.toHaveBeenCalled()
 			expect(((await host['namzu/decision/read']({})) as { place: string }).place).toBe('off')
 		})
 
 		it('a cancel for one job leaves another job alone', async () => {
 			const host = bare({
-				discover: async () => [KEV_INSTALLED],
+				discover: vi
+					.fn(async () => [KEV_INSTALLED])
+					.mockResolvedValueOnce([])
+					.mockResolvedValueOnce([]),
 				test: async () => ({ ok: true as const, ms: 50 }),
 				warm: async () => true,
 			})
+			const old = await startJob(host)
+			const current = await startJob(host)
 			await host['namzu/decision/setup_check']({
 				recipe: 'decision-local',
 				model: 'kev-4b',
-				job: 'old',
+				job: old.job,
 				cancel: true,
 			})
 			expect(
 				await host['namzu/decision/setup_check']({
 					recipe: 'decision-local',
 					model: 'kev-4b',
-					job: 'new',
+					job: current.job,
 				}),
 			).toMatchObject({ state: 'ready' })
 		})

@@ -11194,21 +11194,25 @@ function AppBody({
 		},
 		[setChoicePicker, setSelectedChoice],
 	)
-	const startLocalSetup = useCallback(async () => {
-		pushMessage('system', 'Looking for a model server on this computer…')
-		const fetchImpl = decisionSetup?.local?.fetch ?? decisionSetup?.fetch
-		const servers = await discoverLocalServers(fetchImpl ? { fetch: fetchImpl } : {})
-		const facts = await detectMachine({
-			...(decisionSetup?.local?.run ? { run: decisionSetup.local.run } : {}),
-			dataDir: machineDataDir(decisionOptions()),
-			...decisionSetup?.local?.machine,
-		})
-		if (appLifetime.signal.aborted) return
-		const choices = buildLocalChoices({ servers, machine: machineProfile(servers, facts) })
-		pushMessage('system', `This computer: ${describeMachine(facts) || 'nothing could be read'}.`)
-		pushMessage('system', choices.explain)
-		openLocalList(choices)
-	}, [appLifetime, decisionSetup, decisionOptions, openLocalList, pushMessage])
+	const startLocalSetup = useCallback(
+		async (otherGpu = false) => {
+			pushMessage('system', 'Looking for a model server on this computer…')
+			const fetchImpl = decisionSetup?.local?.fetch ?? decisionSetup?.fetch
+			const servers = await discoverLocalServers(fetchImpl ? { fetch: fetchImpl } : {})
+			const facts = await detectMachine({
+				...(decisionSetup?.local?.run ? { run: decisionSetup.local.run } : {}),
+				dataDir: machineDataDir(decisionOptions()),
+				...decisionSetup?.local?.machine,
+				windowsGpuProbe: otherGpu,
+			})
+			if (appLifetime.signal.aborted) return
+			const choices = buildLocalChoices({ servers, machine: machineProfile(servers, facts) })
+			pushMessage('system', `This computer: ${describeMachine(facts) || 'nothing could be read'}.`)
+			pushMessage('system', choices.explain)
+			openLocalList(choices)
+		},
+		[appLifetime, decisionSetup, decisionOptions, openLocalList, pushMessage],
+	)
 	const runLocalPull = useCallback(
 		async (candidate: Extract<LocalCandidate, { kind: 'pull' }>) => {
 			const report = createPullReporter(candidate.tag)
@@ -11245,6 +11249,7 @@ function AppBody({
 			...(decisionSetup?.local?.run ? { run: decisionSetup.local.run } : {}),
 			dataDir: machineDataDir(opts),
 			...decisionSetup?.local?.machine,
+			windowsGpuProbe: false,
 		})
 		return setupReadView(opts, localView(servers, facts))
 	}, [decisionSetup, decisionOptions])
@@ -11389,7 +11394,7 @@ function AppBody({
 			}
 			if (value === 'yes') {
 				decisionRecordRef.current = 'computer-use'
-				void startLocalSetup()
+				void startLocalSetup(true)
 				return
 			}
 			try {

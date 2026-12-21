@@ -176,6 +176,8 @@ export type SetupCheck =
 	  }
 
 export interface SetupCheckDeps {
+	/** Only a live setup started by the person may save or test, even with Use it. */
+	readonly started?: boolean
 	/** The engine's own read of this computer. */
 	readonly read: () => Promise<SetupReadView>
 	/** Saves the connection (place: local). */
@@ -193,7 +195,8 @@ export interface SetupCheckOptions {
 
 /**
  * One look at the engine. While the recommended model is on no local server this answers waiting
- * (or, when the conversation ended without it, the failure line). When it has appeared and nothing
+ * (or, when the conversation ended without it, the failure line). A check outside a started job
+ * only reports what it found, even with `use`. When it has appeared during a job and nothing
  * else was connected since the job started, connects it (place local), tests it, and answers the one
  * result line. When something else was connected meanwhile it connects nothing: it answers `found`,
  * and only a later look with `use` (the person's click) connects it. The agent's last message is
@@ -214,7 +217,7 @@ export async function checkSetup(
 			return { state: 'failed', ok: false, text: recipe.failureLine(giveUp) }
 		return { state: 'waiting' }
 	}
-	if (taken && !options.use) {
+	if (!deps.started || (taken && !options.use)) {
 		if (view.place === 'local' && view.connection?.model === verdict.name)
 			return { state: 'connected', ok: true, text: 'A decision model is already connected.' }
 		return { state: 'found', ok: true, text: recipe.foundLine(verdict.label) }
@@ -222,6 +225,7 @@ export async function checkSetup(
 	// A job the person cancelled while this look was running saves nothing.
 	if (deps.cancelled?.()) return { state: 'waiting' }
 	await deps.connect(verdict.url, verdict.name)
+	if (deps.cancelled?.()) return { state: 'waiting' }
 	let test: SetupTestOutcome
 	try {
 		test = await deps.test()

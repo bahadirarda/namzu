@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import {
 	CURATED_DECISION_MODELS,
@@ -378,8 +379,8 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				return true
 			}
 		})
-	/** Setup jobs the person cancelled (by the app's job id): a look for one saves nothing. */
-	const cancelledJobs = new Set<string>()
+	// Only a successful setup start issues a job, bound to its recipe and recommendation.
+	const setupJobs = new Map<string, { recipe: string; model: string; checking: boolean }>()
 	/** Downloads running now, by model id: a second request for the same model is refused. */
 	const downloads = new Map<string, AbortController>()
 	const stopDownloads = () => {
@@ -529,7 +530,11 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			if (refusal) throw new Error(`There is nothing to set up on this computer. ${refusal}`)
 			const start = buildSetupStart(recipe, view, setupSystem)
 			if (!start) throw new Error('Namzu found no model that suits this computer.')
-			return start
+			const job = randomUUID()
+			setupJobs.set(job, { recipe: start.recipe, model: start.model.id, checking: false })
+			// Bound abandoned conversations even when the client disappears without cancelling.
+			if (setupJobs.size > 50) setupJobs.delete(setupJobs.keys().next().value as string)
+			return { ...start, job }
 		},
 		[DECISION_SETUP_CHECK_METHOD]: async (params: Record<string, unknown>) => {
 			exact(params, ['recipe', 'model', 'giveUp', 'use', 'job', 'cancel'])
@@ -543,25 +548,26 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 			const recipe = setupRecipeOf(params)
 			const modelId = field(params, 'model') as string
 			if (!findCuratedDecisionModel(modelId)) throw new Error('Invalid model.')
+			const started = job ? setupJobs.get(job) : undefined
+			const active = started?.recipe === recipe.id && started?.model === modelId
 			if (params.cancel === true) {
-				// The person cancelled: a look still running for this job must save nothing.
-				if (job) {
-					cancelledJobs.add(job)
-					// Bounded: only recent cancellations matter, a job id is never reused.
-					if (cancelledJobs.size > 50)
-						cancelledJobs.delete(cancelledJobs.values().next().value as string)
-				}
+				if (active && job) setupJobs.delete(job)
 				return { state: 'waiting', ok: false, text: '' }
 			}
+			const cancelled = () => active && job !== undefined && !setupJobs.has(job)
 			const giveUp = params.giveUp === undefined ? undefined : String(params.giveUp).slice(0, 400)
 			const before = readBlock(env)
 			let saved = false
+			// Keep a second poll from finishing the job while the first is still loading the model.
+			if (active && started.checking) return { state: 'waiting' }
+			if (active) started.checking = true
 			const result = await checkSetup(
 				recipe,
 				modelId,
 				{
 					read: async () => (await read()) as SetupReadView,
-					cancelled: () => job !== undefined && cancelledJobs.has(job),
+					started: active,
+					cancelled,
 					connect: (url, name) => {
 						const target = normalizeDecisionAddress(url)
 						if (!target || !isLocalAddress(target))
@@ -575,7 +581,7 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 						const { points: _points, ...connection } = block
 						// A model loads on its first question: that step has its own long wait.
 						const loaded = await warm(connection as SavedConnection, env)
-						if (!loaded)
+						if (!loaded || cancelled())
 							return {
 								ok: false,
 								uncalibrated: false,
@@ -591,13 +597,17 @@ export function createDecisionMethods(deps: DecisionHostDeps = {}) {
 				},
 				giveUp,
 				{ use: params.use === true },
-			)
+			).finally(() => {
+				if (active) started.checking = false
+			})
 			// Cancelled while the connect or the test was running: put the saved state back as it was.
-			if (saved && job !== undefined && cancelledJobs.has(job)) {
+			if (saved && cancelled()) {
 				if (before) setUserConfigValue(['decision'], before, { env })
 				else deleteUserConfigValue(['decision'], { env })
 				return { state: 'waiting', ok: false, text: '' }
 			}
+			if (active && job && result.state !== 'waiting' && result.state !== 'found')
+				setupJobs.delete(job)
 			return result
 		},
 		[DECISION_OFFER_ANSWER_METHOD]: async (params: Record<string, unknown>) => {

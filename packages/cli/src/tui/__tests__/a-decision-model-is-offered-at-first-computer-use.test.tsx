@@ -360,6 +360,22 @@ it('asks nothing with NAMZU_NO_DECISION=1, or when the setting is off', async ()
 	expect(existsSync(cuFile())).toBe(false)
 })
 
+it('only probes other Windows graphics cards after Yes to the computer check', async () => {
+	usesComputer = true
+	const run = vi.fn(async (_command: string) => undefined)
+	const screen = await open({}, undefined, {
+		...nvidia24,
+		machine: { ...nvidia24.machine, platform: 'win32' },
+		run,
+	})
+	await turn(screen)
+	await shows(screen, OFFER)
+	expect(run.mock.calls.map(([command]) => command)).not.toContain('powershell.exe')
+	await press(screen, '\r')
+	await shows(screen, 'This computer:')
+	expect(run.mock.calls.map(([command]) => command)).toContain('powershell.exe')
+})
+
 it('Yes runs the machine check and goes into the "on this computer" list', async () => {
 	usesComputer = true
 	const screen = await open()
@@ -577,12 +593,15 @@ it('with a ChatGPT plan signed in, asks about the plan: no machine check, no dow
 it('keeps the local path for a person who wants it: "On this computer instead" runs the machine check', async () => {
 	usesComputer = true
 	detected = signedInPlan
-	const screen = await open({}, undefined, nvidia24, quickPlan)
+	const run = vi.fn(async (_command: string) => undefined)
+	const local = { ...nvidia24, machine: { ...nvidia24.machine, platform: 'win32' }, run }
+	const screen = await open({}, undefined, local, quickPlan)
 	await turn(screen)
 	await shows(screen, PLAN_OFFER)
 	await press(screen, '\x1b[B')
 	await press(screen, '\r')
 	await shows(screen, 'This computer:')
+	expect(run.mock.calls.map(([command]) => command)).not.toContain('powershell.exe')
 	expect(existsSync(join(home, '.namzu', 'decision-connection.json'))).toBe(false)
 })
 
