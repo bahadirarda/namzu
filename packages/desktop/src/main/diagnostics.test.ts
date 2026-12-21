@@ -634,6 +634,29 @@ it('records how the engine was chosen with its time and check mode, and a provid
 	expect(JSON.stringify(second)).not.toContain('secret')
 })
 
+it('keeps the code words of a stop nobody asked for, never a message', () => {
+	const { sink } = create()
+	sink.record('cli_turn_failed', {
+		reason: 'unasked-stop',
+		stopKind: 'cancelled',
+		stopCode: 'turn_deadline',
+	})
+	sink.record('cli_turn_failed', {
+		reason: 'unasked-stop',
+		stopKind: 'Cancelled by the private screen',
+		stopCode: 'x'.repeat(41),
+	})
+	const [first, second] = records(sink)
+	expect(first.attributes).toMatchObject({
+		'namzu.desktop.failure.reason': 'unasked-stop',
+		'namzu.desktop.stop.kind': 'cancelled',
+		'namzu.desktop.stop.code': 'turn_deadline',
+	})
+	expect(second.attributes).not.toHaveProperty('namzu.desktop.stop.kind')
+	expect(second.attributes).not.toHaveProperty('namzu.desktop.stop.code')
+	expect(JSON.stringify(second)).not.toContain('private')
+})
+
 it('names the wslc engine and classifies its setup failures without keeping their text', () => {
 	const { sink } = create()
 	sink.record('started', { engine: 'wslc', platform: 'win32' })

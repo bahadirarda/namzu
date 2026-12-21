@@ -106,6 +106,10 @@ export interface DesktopDiagnosticContext {
 	passed?: boolean
 	/** A failure record: which provider the call was about (an id such as `zen`, never a key or token). */
 	provider?: string
+	/** unasked-stop: how the engine ended the reply, such as `cancelled`, and the reason code it gave. Only
+	 * lower-case code words are kept, never a message. */
+	stopKind?: string
+	stopCode?: string
 	/** update_cache_cleared, install_leftover_removed: how many leftover installer files or folders were removed. */
 	count?: number
 	/** update_handover, update_sessions_checked: conversations counted before the hand-over and after the restart. */
@@ -920,6 +924,12 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				/^[a-z0-9][a-z0-9._-]{0,39}$/u.test(context.provider)
 			)
 				attributes['namzu.desktop.provider'] = context.provider
+			for (const [key, value] of [
+				['kind', context.stopKind],
+				['code', context.stopCode],
+			] as const)
+				if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,39}$/u.test(value))
+					attributes[`namzu.desktop.stop.${key}`] = value
 			if (context.engineId && ['codex-cli', 'claude-code'].includes(context.engineId))
 				attributes['namzu.desktop.engine.id'] = context.engineId
 			if (context.step && ['open', 'models'].includes(context.step))

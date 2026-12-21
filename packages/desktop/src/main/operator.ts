@@ -11048,7 +11048,7 @@ export class Operator {
 			// Preparation can stop before the runtime emits a terminal update.
 			// Admit the response once so a cancelled/paused turn has a stable end.
 			const unasked = this.stoppedWithoutAsking(session, result.stopReason, result.reason)
-			if (unasked) this.recordUnaskedStop(result.reason ?? result.stopReason)
+			if (unasked) this.recordUnaskedStop(result.stopReason, result.reason)
 			if (!session.projection.stopReason)
 				this.emit({
 					kind: 'update',
@@ -11338,12 +11338,16 @@ export class Operator {
 		if (session.view.harness && session.view.harness !== 'namzu') return false
 		return !session.turn.stopRequested
 	}
-	private recordUnaskedStop(reason: string | undefined): void {
+	private recordUnaskedStop(stopReason: string | undefined, reason: string | undefined): void {
+		const ended = reason ?? stopReason
 		this.diagnostics?.record('cli_turn_failed', {
 			severity: 'warn',
 			operation: 'session/prompt',
 			reason: 'unasked-stop',
-			...(reason ? { error: new Error(`The engine ended the reply as ${reason}.`) } : {}),
+			// Code words only: the diagnostics sink keeps lower-case codes and drops anything else.
+			...(stopReason ? { stopKind: stopReason } : {}),
+			...(reason ? { stopCode: reason } : {}),
+			...(ended ? { error: new Error(`The engine ended the reply as ${ended}.`) } : {}),
 		})
 	}
 	async cancel(sessionId: string): Promise<void> {
@@ -12042,7 +12046,7 @@ export class Operator {
 					streamed?.kind === 'turn_ended' &&
 					this.stoppedWithoutAsking(session, streamed.stopReason, streamed.reason)
 				if (unasked && streamed?.kind === 'turn_ended') {
-					this.recordUnaskedStop(streamed.reason ?? streamed.stopReason)
+					this.recordUnaskedStop(streamed.stopReason, streamed.reason)
 					streamed = { ...streamed, stopReason: 'error', reason: 'stopped_by_engine' }
 				}
 				this.emit({
