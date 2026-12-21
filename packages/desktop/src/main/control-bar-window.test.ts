@@ -1242,6 +1242,10 @@ describe('screen and microphone on a private panel', () => {
 		await start()
 		for (const invalid of [null, '   ', 'a\0b', 'x'.repeat(4001)])
 			expect(await ask(invalid)).toHaveProperty('problem')
+		// Under 4000 UTF-16 units, but past the service's 8192 bytes: refused here, by bytes alone.
+		expect(await ask('界'.repeat(2731))).toMatchObject({
+			problem: expect.stringMatching(/too long/u),
+		})
 		const response = (await ask(` ${screenQuestion} `)) as { value: { eventId: string } }
 		expect(response).toEqual({
 			value: { sessionId: 'private', eventId: expect.any(String), text: screenQuestion },

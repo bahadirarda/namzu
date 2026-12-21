@@ -15,6 +15,7 @@ import type { ComputerPointer } from '../shared/computer-protocol.js'
 import {
 	BAR_VOICE_MESSAGES,
 	type LiveInputRequest,
+	SCREEN_TYPED_BYTES,
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
 	type ScreenVoiceHealthStage,
@@ -526,6 +527,9 @@ export class ControlBar {
 				text.includes('\0')
 			)
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
+			// Refused here, so the session stays open instead of meeting the service's error.
+			if (new TextEncoder().encode(text.trim()).length > SCREEN_TYPED_BYTES)
+				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			this.clearPresentation(p)

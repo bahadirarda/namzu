@@ -197,4 +197,8 @@ export const BAR_VOICE_MESSAGES = {
 	offline: 'Local listening stopped responding. Try again.',
 	silence: 'No speech was recognized. Try speaking again.',
 	limit: 'The spoken request was too long. Try a shorter one.',
+	typedLimit: 'That question is too long for the screen session. Shorten it and try again.',
 } as const
+
+/** The service takes at most this many UTF-8 bytes of typed text in one event checks. */
+export const SCREEN_TYPED_BYTES = 8192
