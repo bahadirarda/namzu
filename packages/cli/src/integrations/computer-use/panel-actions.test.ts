@@ -25,6 +25,13 @@ it.each([true, false])(
 		expect(full).toContain(
 			'Use select for anything with a visible name, and never name a click afterwards.',
 		)
+		// What a click or drag that did not run calls for, since its answer carries only a code.
+		expect(full).toContain(
+			'If a click on a control that shows a name does not run, send one select with that exact name instead.',
+		)
+		expect(full).toContain(
+			'A drag that does not run is never sent again as a click: take the request once as a task.',
+		)
 		// A drag inside one window: the button where the pointer is, moves as its points, then the
 		// release, which sends it all at once. Files and items between apps or windows stay a task.
 		expect(full).toContain(
@@ -69,9 +76,11 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 			instructions,
 		)?.[0]
 		expect(JSON.parse(example ?? 'null')).toMatchObject({ kind: 'task' })
+		// A command the host never runs is answered failed with invalid_command, with no words.
 		expect(instructions).toContain(
-			'If the host reports a command as unsupported, send that request once as a task.',
+			'Failed with invalid_command means the host could not run the command as it was sent, for instance an unknown type, a text command it could not read, a value out of range or a key that is already held, and nothing ran: change the command before you send it again, or send the request once as a task.',
 		)
+		expect(instructions).not.toContain('unsupported')
 	},
 )
 
@@ -79,12 +88,16 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 	'asks for a skipped command once more after the speaker finishes, never for one that ran',
 	(instructions) => {
 		expect(instructions).toContain(
-			'A command answered as skipped with stale_context did not run: when the speaker has finished, send that request once more from the current picture, unless they have asked for something else since. Do not mention the skip to the speaker.',
+			'Skipped with stale_context means it did not run because the picture had moved on: when the speaker has finished, look at the current picture and send that request once more from it, unless they have asked for something else since. Do not mention the skip to the speaker.',
 		)
-		// As the live service's results do: done is never resent, a refusal invites another way, and an
-		// unanswered command is checked on the picture before anything could repeat it.
+		// As the live service's results do, keyed on their codes alone: done is never resent, a refusal
+		// invites another way, and an unanswered command is checked on the picture before anything
+		// could repeat it.
 		expect(instructions).toContain(
-			'Each command is answered once its effect is known. One answered as succeeded ran: never send it again. One answered as failed did not run: do not repeat it unchanged, but take another way once if the request still stands. Once a pointer, keyboard or timing command does not succeed, none after it in the same reply runs and every held key is let go: if the request still stands, start it again from the current picture, holds included. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.',
+			'Each command is answered once its effect is known, by its status and, unless it succeeded, a code. One answered as succeeded ran: never send it again. Failed with execution_failed means nothing ran: if the request still stands, take one different way, such as a task, rather than the same command again.',
+		)
+		expect(instructions).toContain(
+			"Interrupted with user_input means the person's own input or the end of the reply stopped it: do not send it again unless they ask. Once a pointer, keyboard or timing command does not succeed, none after it in the same reply runs and every held key is let go: if the request still stands, start it again from the current picture, holds included. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.",
 		)
 	},
 )

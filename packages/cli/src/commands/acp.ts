@@ -1,4 +1,4 @@
-import { LIVE_DRAG_MAX_TOTAL_MS, liveDragShape } from '@namzu/computer-use'
+import { LIVE_DRAG_MAX_TOTAL_MS, liveDragShape, liveTextWindowShape } from '@namzu/computer-use'
 import {
 	ACPServer,
 	type AcpAgentGateway,
@@ -776,7 +776,8 @@ export interface CliAcpRuntime {
 	): ReturnType<AcpAgentGateway['prompt']>
 	/**
 	 * One key, text, click, wheel input or drag from the live screen session of a conversation the
-	 * desktop opened with Full access, outside any turn. Throws only before anything was sent.
+	 * desktop opened with Full access, outside any turn. Throws only before anything was sent, and then
+	 * with `data.notSent`, so a front end can answer the input as one that did not run.
 	 */
 	computerLiveInput?(
 		sessionId: string,
@@ -784,7 +785,8 @@ export interface CliAcpRuntime {
 		input: unknown,
 		cwd: string,
 	): Promise<
-		| { status: 'sent' }
+		/** A click that went out names the window it went to and that window's process, when known. */
+		| { status: 'sent'; hwnd?: number; pid?: number }
 		| { status: 'refused'; cause: string }
 		| { status: 'uncertain'; cause?: string }
 	>
@@ -3539,7 +3541,9 @@ export function createCliAcpRuntime(
 				parsed.expiresAt <= now ||
 				parsed.expiresAt > now + 5000
 			)
-				throw new Error('Invalid or expired live input.')
+				// Every refusal before the send carries `data.notSent`, so the desktop answers it as an input
+				// that did not run. The send's own failure is `uncertain`, below.
+				throw markNotSent(new Error('Invalid or expired live input.'))
 			// A drag's expiry bounds only when it may start: once out, it runs for its legs, and its signal
 			// ending then stops it partway. So its limit leaves room for its legs, and the desktop can stop it.
 			const stopper = parsed.kind === 'drag' ? liveDragStop(sessionId, parsed.expiresAt) : undefined
@@ -3572,6 +3576,9 @@ export function createCliAcpRuntime(
 				} catch {
 					return { status: 'uncertain' }
 				}
+			} catch (error) {
+				// Only a refusal before the send reaches here: the send's own failure is answered above.
+				throw markNotSent(error)
 			} finally {
 				const stops = liveDragStops.get(sessionId)
 				if (stopper && stops?.get(parsed.expiresAt) === stopper) {
@@ -5079,7 +5086,15 @@ function liveInputOf(value: unknown):
 					expiresAt: number
 					exclude: number[]
 			  }
-			| { kind: 'text'; text: string; modifiers: []; expiresAt: number; exclude: number[] }
+			| {
+					kind: 'text'
+					text: string
+					modifiers: []
+					expiresAt: number
+					exclude: number[]
+					/** The only window the text may go to, as the click before it named it. */
+					window?: { hwnd: number; pid: number; app: string }
+			  }
 			| {
 					kind: 'click'
 					x: number
@@ -5133,10 +5148,11 @@ function liveInputOf(value: unknown):
 		return { kind, key, ...common }
 	}
 	if (kind === 'text') {
-		const { text } = input
+		const { text, window } = input
 		// Return, Tab and other controls are keys that submit or move focus, never text.
 		if (
-			keys !== 'exclude,expiresAt,kind,modifiers,text' ||
+			(keys !== 'exclude,expiresAt,kind,modifiers,text' &&
+				keys !== 'exclude,expiresAt,kind,modifiers,text,window') ||
 			modifiers.length ||
 			typeof text !== 'string' ||
 			!text ||
@@ -5144,7 +5160,24 @@ function liveInputOf(value: unknown):
 			/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)
 		)
 			return
-		return { kind, text, modifiers: [], expiresAt, exclude: exclude as number[] }
+		// A window is exactly its number, its process and the app's name, each within the helper's bounds.
+		const target =
+			window &&
+			typeof window === 'object' &&
+			!Array.isArray(window) &&
+			Object.keys(window).sort().join(',') === 'app,hwnd,pid' &&
+			liveTextWindowShape(window)
+				? { hwnd: window.hwnd, pid: window.pid, app: window.app }
+				: undefined
+		if (window !== undefined && !target) return
+		return {
+			kind,
+			text,
+			modifiers: [],
+			expiresAt,
+			exclude: exclude as number[],
+			...(target ? { window: target } : {}),
+		}
 	}
 	if (kind === 'click') {
 		const { x, y, button } = input

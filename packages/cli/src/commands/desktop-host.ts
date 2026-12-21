@@ -197,6 +197,17 @@ function userServersAnswer(name?: string) {
 	}
 }
 
+/**
+ * A live input refused before anything was sent keeps its words and adds `data.notSent`, the mark a
+ * failed prompt carries for the same reason, so the desktop can answer it as one that did not run.
+ */
+function liveInputNotSent(error: unknown): Error {
+	const failure = error instanceof Error ? error : new Error('Invalid live input.')
+	const data = (failure as { data?: unknown }).data
+	const known = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}
+	return Object.assign(failure, { data: { ...known, notSent: true } })
+}
+
 function text(params: Record<string, unknown>, key: string, max = 400): string {
 	const value = params[key]
 	if (typeof value !== 'string' || !value.trim() || value.length > max)
@@ -1479,20 +1490,26 @@ export function createDesktopHostExtensions(
 		...(computerLiveInput && publishedSessionCwd
 			? {
 					'namzu/computer/live-input': async (params: Record<string, unknown>) => {
-						if (
-							Object.keys(params).some((key) => !['sessionId', 'screenId', 'input'].includes(key))
-						)
-							throw new Error('Invalid live input.')
-						const screenId = text(params, 'screenId', 256)
-						const id = await withReadScope(async (state) => {
-							const owner = await liveOwner(params, state)
-							if (await state.store.getSession(asSessionId(owner), state.tenantId))
-								throw new Error('A saved conversation cannot use this request.')
-							return owner
-						})
-						const cwd = publishedSessionCwd(id)
-						if (!cwd) throw new Error('Invalid live input.')
-						return computerLiveInput(id, screenId, params.input, cwd)
+						try {
+							if (
+								Object.keys(params).some((key) => !['sessionId', 'screenId', 'input'].includes(key))
+							)
+								throw new Error('Invalid live input.')
+							const screenId = text(params, 'screenId', 256)
+							const id = await withReadScope(async (state) => {
+								const owner = await liveOwner(params, state)
+								if (await state.store.getSession(asSessionId(owner), state.tenantId))
+									throw new Error('A saved conversation cannot use this request.')
+								return owner
+							})
+							const cwd = publishedSessionCwd(id)
+							if (!cwd) throw new Error('Invalid live input.')
+							return await computerLiveInput(id, screenId, params.input, cwd)
+						} catch (error) {
+							// These checks, and the live input itself, throw only before anything was sent. The
+							// send's own failure is an `uncertain` answer, never a throw.
+							throw liveInputNotSent(error)
+						}
 					},
 				}
 			: {}),

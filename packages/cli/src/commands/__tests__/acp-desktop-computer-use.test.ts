@@ -905,6 +905,32 @@ it('does not let a Full access click override a managed restriction', async () =
 	}
 })
 
+it('refuses a live input under a managed restriction before anything is sent, and says so', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+		permissionSettings: { allowBypassMode: true, disableBypassMode: true },
+	})
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		await expect(
+			host['namzu/computer/live-input']({
+				sessionId,
+				screenId: 'connection',
+				input: { kind: 'key', key: 'a', modifiers: [], expiresAt: Date.now() + 4000, exclude: [] },
+			}),
+		).rejects.toMatchObject({
+			message: expect.stringContaining('permissions.disableBypassMode'),
+			data: { notSent: true },
+		})
+		expect(liveKeys).not.toHaveBeenCalled()
+	} finally {
+		await close()
+	}
+})
+
 it('admits only a complete canonical click sequence and keeps coordinates out of the prompt and ordinary turns', async () => {
 	const { fixture, runtime, sent, sessionId, host, select, livePoint, close, clock } =
 		await selectionFixture()
@@ -1764,6 +1790,7 @@ it('sends a live key or wheel input only in a Full access session with its own l
 				expect.any(AbortSignal),
 			)
 		}
+		// Refused before anything was sent, and marked so: the desktop answers it as one that did not run.
 		for (const params of [
 			{ screenId: 'other' },
 			{ extra: true },
@@ -1791,10 +1818,80 @@ it('sends a live key or wheel input only in a Full access session with its own l
 			{ input: { ...click, dy: 1 } },
 			{ input: { ...click, x: Number.NaN } },
 		])
-			await expect(send(params)).rejects.toThrow()
+			await expect(send(params)).rejects.toMatchObject({ data: { notSent: true } })
 		expect(liveKeys).toHaveBeenCalledTimes(7)
+		// The send's own failure may come after the input went out: an answer, never a throw.
 		liveKeys.mockRejectedValueOnce(new Error('lost'))
 		await expect(send({})).resolves.toEqual({ status: 'uncertain' })
+	} finally {
+		await close()
+	}
+})
+
+it('holds live text to the window a click named, exactly as the desktop sends it, and nothing else', async () => {
+	liveKeys.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	const window = { hwnd: 77, pid: 501, app: 'Notes' }
+	const typed = (extra: Record<string, unknown> = {}) => ({
+		kind: 'text',
+		text: 'merhaba',
+		modifiers: [],
+		expiresAt: Date.now() + 4000,
+		exclude: [],
+		window,
+		...extra,
+	})
+	const send = (input: unknown) =>
+		host['namzu/computer/live-input']({ sessionId, screenId: 'connection', input })
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		for (const input of [typed(), typed({ window: { ...window, app: 'Visual Studio Code' } })]) {
+			await expect(send(input)).resolves.toEqual({ status: 'sent' })
+			expect(liveKeys).toHaveBeenLastCalledWith(
+				{ ...input, expiresAt: expect.any(Number), exclude: [process.pid] },
+				expect.any(AbortSignal),
+			)
+		}
+		// A click that went out names its window and process for the text after it.
+		liveKeys.mockResolvedValueOnce({ status: 'sent', hwnd: 77, pid: 501 })
+		await expect(
+			send({ kind: 'click', x: 1, y: 2, modifiers: [], expiresAt: Date.now() + 4000, exclude: [] }),
+		).resolves.toEqual({ status: 'sent', hwnd: 77, pid: 501 })
+		liveKeys.mockClear()
+		for (const bad of [
+			null,
+			[],
+			'Notes',
+			{ hwnd: 77, pid: 501 },
+			{ ...window, extra: true },
+			{ ...window, hwnd: 0 },
+			{ ...window, hwnd: 2 ** 32 },
+			{ ...window, hwnd: 7.5 },
+			{ ...window, pid: 0 },
+			{ ...window, pid: 2 ** 31 },
+			{ ...window, pid: '501' },
+			{ ...window, app: '' },
+			{ ...window, app: ' Notes' },
+			{ ...window, app: 'Notes; rm' },
+			{ ...window, app: 'x'.repeat(65) },
+		])
+			await expect(send(typed({ window: bad }))).rejects.toThrow()
+		// Only text names a window.
+		await expect(
+			send({
+				kind: 'key',
+				key: 't',
+				modifiers: [],
+				expiresAt: Date.now() + 4000,
+				exclude: [],
+				window,
+			}),
+		).rejects.toThrow()
+		expect(liveKeys).not.toHaveBeenCalled()
 	} finally {
 		await close()
 	}
@@ -2044,7 +2141,7 @@ it('sends no live input in a session opened without Full access', async () => {
 				screenId: 'connection',
 				input: { kind: 'key', key: 'a', modifiers: [], expiresAt: Date.now() + 4000, exclude: [] },
 			}),
-		).rejects.toThrow()
+		).rejects.toMatchObject({ data: { notSent: true } })
 		expect(liveKeys).not.toHaveBeenCalled()
 	} finally {
 		await close()
