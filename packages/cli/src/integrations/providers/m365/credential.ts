@@ -23,6 +23,7 @@ import { namzuHomePath } from '../../state/home.js'
 import {
 	CredentialStoreError,
 	credentialEntryAbsent,
+	probeCredentialWriteUnlocked,
 	protectCredentialParentOnWindows,
 	restrictToOwner,
 	withCredentialStoreLock,
@@ -225,6 +226,13 @@ export function replaceStoredM365Credential(
 		writeCredentialBodyUnlocked(body(replacement), path)
 		return { replaced: true, current: replacement }
 	})
+}
+
+/** Prove that a sign-in could be kept now, and change nothing. Throws what a write would throw. */
+export function checkM365StoreWritable(home?: string): void {
+	const path = m365CredentialPath(home)
+	ensureCredentialFolder(path)
+	withCredentialStoreLock(path, () => probeCredentialWriteUnlocked(path))
 }
 
 /** Sign out: remove the file. Returns whether there was one. */

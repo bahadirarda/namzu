@@ -58,6 +58,7 @@ import {
 	primaryProvider,
 	readCodexCredentialFile,
 } from '../integrations/providers/index.js'
+import { keepSignInCurrent } from '../integrations/providers/renewing-provider.js'
 import { createTaskContextStep } from '../integrations/sessions/task-context.js'
 import { createLiveModeControl } from '../permissions/live-mode.js'
 import { PLAN_MODE_REFUSAL, type PermissionMode } from '../permissions/mode.js'
@@ -612,9 +613,9 @@ export async function createPalAgentSession(
 		// Display identity follows an authenticated rename; execution policy stays pinned.
 		identity = { name: owner.pal.name, appearance: owner.pal.appearance }
 	}
-	const prepareProvider = async (controller: AbortController) => {
+	const refreshCurrent = async (signal?: AbortSignal) => {
 		if (current?.entry.id === 'codex' && current.codex?.origin === 'stored') {
-			const credential = await ensureFreshStoredCodexCredential(controller.signal)
+			const credential = await ensureFreshStoredCodexCredential(signal)
 			current = {
 				...current,
 				apiKey: credential.accessToken,
@@ -640,10 +641,17 @@ export async function createPalAgentSession(
 					origin: 'codex-file',
 				},
 			}
-		} else current = await refresh(current, controller.signal)
+		} else current = await refresh(current, signal)
+		return current
+	}
+	const prepareProvider = async (controller: AbortController) => {
 		provider = guardProvider(
-			constructProvider(primary.id, current, model, {
-				sessionId: scope.sessionId,
+			// Checked again before each model request: a reply can outlive the token it began with.
+			keepSignInCurrent({
+				credential: await refreshCurrent(controller.signal),
+				build: (credential) =>
+					constructProvider(primary.id, credential, model, { sessionId: scope.sessionId }),
+				read: refreshCurrent,
 			}),
 			assertActive,
 			async () => {

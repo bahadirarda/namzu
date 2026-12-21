@@ -181,6 +181,7 @@ import {
 	describeCopy,
 } from '../integrations/clipboard/copy.js'
 import { claimSetupPrompt } from '../integrations/computer-use/setup-prompt.js'
+import { credentialBackendId } from '../integrations/credentials/mode.js'
 import {
 	connectionToBlock,
 	decisionStatusLine,
@@ -317,6 +318,7 @@ import {
 	signedInSubscriptionProviders,
 	writePreferences,
 } from '../integrations/providers/index.js'
+import { storageOffSentence } from '../integrations/providers/store-failure.js'
 import { createTitleAttempts, generateTitle } from '../integrations/sessions/ai-title.js'
 import {
 	displayConversationTitle,
@@ -15496,6 +15498,10 @@ function AppBody({
 	)
 	const signInCodexAccount = useCallback(
 		async (label: string): Promise<void> => {
+			if (credentialBackendId() === 'none') {
+				pushMessage('system', `Could not start a sign-in. ${storageOffSentence()}`)
+				return
+			}
 			const accounts = openAccounts()
 			const controller = new AbortController()
 			accountLoginRef.current = controller

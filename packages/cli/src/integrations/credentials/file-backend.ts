@@ -18,6 +18,7 @@ import { accountsFilePath } from '../providers/account-keys.js'
 import {
 	CredentialStoreError,
 	apiKeysPath,
+	checkSubscriptionStoreWritable,
 	clearAllStoredApiKeys,
 	clearAllStoredCredentials,
 	clearStoredApiKey,
@@ -44,6 +45,7 @@ import {
 	writeStoredSubscriptionCredential,
 } from '../providers/credential-store.js'
 import {
+	checkM365StoreWritable,
 	clearStoredM365Credential,
 	m365CredentialPath,
 	readStoredM365Credential,
@@ -179,6 +181,24 @@ export function createFileVault(home?: string): CredentialVault {
 						replacement as VaultValues['m365-sign-in'],
 						home,
 					) as VaultSwap<VaultValues[K]>
+				default:
+					return wrongKind(kind)
+			}
+		},
+		checkWritable(kind, held) {
+			switch (kind) {
+				case 'claude-sign-in':
+					return checkSubscriptionStoreWritable(
+						home,
+						held && { kind: 'claude', credential: held as VaultValues['claude-sign-in'] },
+					)
+				case 'chatgpt-sign-in':
+					return checkSubscriptionStoreWritable(
+						home,
+						held && { kind: 'chatgpt', credential: held as VaultValues['chatgpt-sign-in'] },
+					)
+				case 'm365-sign-in':
+					return checkM365StoreWritable(home)
 				default:
 					return wrongKind(kind)
 			}

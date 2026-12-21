@@ -397,6 +397,8 @@ export function createOsVault(options: OsVaultOptions): OsVault {
 				}
 			})
 		},
+		// The store is reached and its document read under the lock; nothing is written to it.
+		checkWritable: () => mutate(() => ({ entries: null, result: undefined })),
 		readAll() {
 			const all: Record<string, string> = Object.create(null)
 			for (const entry of read() ?? [])

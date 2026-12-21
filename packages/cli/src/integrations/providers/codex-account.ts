@@ -8,7 +8,9 @@
  * sign-in already uses: `readCodexCredentialFile` for the file shape,
  * `requestCodexRefresh` (the refresh call `ensureFreshStoredCodexCredential`
  * makes) for the grant, and the SDK's per-account refresh lock around the whole
- * read-refresh-write so two processes never spend one refresh token twice.
+ * read-refresh-write so two processes never spend one refresh token twice. The
+ * rules every renewal follows are in `sign-in-renewal.ts`; the lock file is made
+ * beside `auth.json`, so holding it also shows that the folder takes a new file.
  */
 
 import {
@@ -22,6 +24,7 @@ import {
 	writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
 import {
 	type AccountCredentialReaders,
 	CredentialWithdrawnError as AccountCredentialWithdrawnError,
@@ -30,13 +33,24 @@ import {
 } from '@namzu/sdk'
 import { temporaryNameFor } from '../../temp-name.js'
 
-import { codexCredentialIsDue, requestCodexRefresh } from './codex-oauth.js'
+import {
+	codexCredentialIsDue,
+	codexCredentialStillWorks,
+	requestCodexRefresh,
+} from './codex-oauth.js'
 import {
 	type CodexOAuthCredential,
 	codexCredentialFromTokens,
 	readCodexCredentialFile,
 } from './harness-credentials.js'
 import { CredentialRefreshRejectedError, CredentialWithdrawnError } from './oauth.js'
+import {
+	LOCK_ATTEMPTS,
+	LOCK_ATTEMPTS_WHILE_USABLE,
+	LOCK_PAUSE_MS,
+	spendAndSave,
+	waitUnlessCancelled,
+} from './sign-in-renewal.js'
 
 const MAX_AUTH_FILE_BYTES = 1024 * 1024
 
@@ -54,10 +68,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: null
-}
-
-function sleep(): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, 100))
 }
 
 function same(left: CodexOAuthCredential, right: CodexOAuthCredential): boolean {
@@ -141,43 +151,58 @@ export function createCodexHomeReader(
 		signal.throwIfAborted()
 		const path = join(account.source.dir, 'auth.json')
 		const withdrawn = (message: string) => new AccountCredentialWithdrawnError(account.id, message)
-		try {
-			return await withAccountRefreshLock(
-				account.source.dir,
-				async () => {
-					const current = readCodexCredentialFile(path)
-					if (!current) {
-						throw withdrawn(
-							'This Codex account has no usable sign-in. Add it again with the Codex sign-in.',
-						)
-					}
-					const now = options.now?.() ?? Date.now()
-					if (!codexCredentialIsDue(current, now)) return resolved(current)
-					const refreshed = await requestCodexRefresh(current, signal, {
-						...(options.fetch ? { fetch: options.fetch } : {}),
-						...(options.authOrigin ? { authOrigin: options.authOrigin } : {}),
-					})
-					// The refresh call stamps the successor with the account it was asked
-					// for, so a token that names another account is only visible in its claims.
-					const claimed = codexCredentialFromTokens({ accessToken: refreshed.accessToken })
-					if (claimed && claimed.accountId !== current.accountId) {
-						throw withdrawn(
-							'The refreshed sign-in belongs to a different account. Add this account again.',
-						)
-					}
-					signal.throwIfAborted()
-					return resolved(publish(path, current, refreshed, now))
-				},
-				{ attempts: options.lockAttempts ?? 300, wait: options.wait ?? sleep },
+		const usable = (): CodexOAuthCredential | undefined => {
+			const held = readCodexCredentialFile(path)
+			const now = options.now?.() ?? Date.now()
+			return held && codexCredentialStillWorks(held, now) ? held : undefined
+		}
+		const renew = async (): Promise<ResolvedAccountCredential> => {
+			const current = readCodexCredentialFile(path)
+			if (!current) {
+				throw withdrawn(
+					'This Codex account has no usable sign-in. Add it again with the Codex sign-in.',
+				)
+			}
+			const now = options.now?.() ?? Date.now()
+			if (!codexCredentialIsDue(current, now)) return resolved(current)
+			// The last moment a cancel can still stop the renewal.
+			signal.throwIfAborted()
+			return resolved(
+				await spendAndSave(
+					{ lockPath: path, refreshToken: current.refreshToken ?? '' },
+					async () => {
+						const refreshed = await requestCodexRefresh(current, options)
+						// The refresh call stamps the successor with the account it was asked
+						// for, so a token that names another account is only visible in its claims.
+						const claimed = codexCredentialFromTokens({ accessToken: refreshed.accessToken })
+						if (claimed && claimed.accountId !== current.accountId) {
+							throw withdrawn(
+								'The refreshed sign-in belongs to a different account. Add this account again.',
+							)
+						}
+						return refreshed
+					},
+					(refreshed) => publish(path, current, refreshed, now),
+				),
 			)
-		} catch (error) {
+		}
+		const work = withAccountRefreshLock(account.source.dir, renew, {
+			attempts: options.lockAttempts ?? (usable() ? LOCK_ATTEMPTS_WHILE_USABLE : LOCK_ATTEMPTS),
+			// Nothing is spent while waiting for the lock, so a cancel ends that wait.
+			wait: options.wait ?? (() => pause(LOCK_PAUSE_MS, undefined, { signal })),
+		}).catch((error: unknown) => {
+			if (error instanceof AccountCredentialWithdrawnError) throw error
 			if (
 				error instanceof CredentialWithdrawnError ||
 				error instanceof CredentialRefreshRejectedError
 			) {
 				throw withdrawn(error.message)
 			}
+			// Not renewed now (a busy lock, no connection), but the token it was for still works.
+			const held = usable()
+			if (held) return resolved(held)
 			throw error
-		}
+		})
+		return waitUnlessCancelled(work, signal)
 	}
 }

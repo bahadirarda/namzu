@@ -23,6 +23,7 @@ import { join } from 'node:path'
 import { cliLogger } from '../../logging.js'
 import {
 	CredentialStoreError,
+	probeCredentialWriteUnlocked,
 	restrictToOwner,
 	sameCodexCredential,
 	sameCredential,
@@ -343,6 +344,11 @@ export function createDpapiFileVault(
 				writeUnlocked(kind, replacement, undefined, path)
 				return { replaced: true, current: structuredClone(replacement) }
 			})
+		},
+		checkWritable(kind) {
+			requireHelper()
+			const path = dpapiFilePath(kind, undefined, home)
+			inEntry(path, () => probeCredentialWriteUnlocked(path))
 		},
 		readAll() {
 			const all: Record<string, string> = Object.create(null)

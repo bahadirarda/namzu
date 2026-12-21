@@ -537,6 +537,16 @@ import {
 	PickerProviderTimeoutError,
 	runPickerProviderOperation,
 } from '../integrations/providers/picker-operation.js'
+import {
+	createRenewingProvider,
+	keepSignInCurrent,
+	signInEnds,
+	signInExpiry,
+} from '../integrations/providers/renewing-provider.js'
+import {
+	CLAUDE_NOT_RENEWED,
+	SignInRenewalError,
+} from '../integrations/providers/sign-in-renewal.js'
 import { activeZenCatalogue, isOfferableModel } from '../integrations/providers/zen-catalogue.js'
 import { checkEmbeddingConsent } from '../integrations/semantic-search/consent.js'
 import { embeddingTarget } from '../integrations/semantic-search/embedding.js'
@@ -4118,6 +4128,16 @@ export async function createAgentSession(
 			},
 		)
 		signal?.throwIfAborted()
+		// The renewal got no answer and the old token is over: say that, rather than send it and read
+		// the refusal as a bad sign-in. With another sign-in to turn to, the request still goes out.
+		if (
+			fresh.refreshToken &&
+			fresh.expiresAt !== undefined &&
+			fresh.expiresAt <= Date.now() &&
+			(det?.sessionPick?.sessions.length ?? 0) < 2
+		) {
+			throw new SignInRenewalError(CLAUDE_NOT_RENEWED)
+		}
 		const oauth = {
 			refreshToken: fresh.refreshToken,
 			expiresAt: fresh.expiresAt,
@@ -4330,6 +4350,23 @@ export async function createAgentSession(
 		}
 		return readCurrentAuxiliaryCredential(found, signal)
 	}
+	/** `constructProvider` for a client that makes the requests of a run: its sign-in is kept current. */
+	const constructCurrentProvider: typeof constructProvider = (id, credential, modelId, context) =>
+		keepSignInCurrent({
+			credential,
+			build: (current) => constructProvider(id, current, modelId, context),
+			read: (signal) => currentCredentialFor(id, signal),
+		})
+	// The session's own client, as the runs of this session get it: one object for a whole reply, around
+	// the client that `prepareProviderCredential` replaces when the token changes.
+	const renewingPrimary = signInEnds(det)
+		? createRenewingProvider({
+				client: () => provider,
+				token: () => currentToken,
+				expiresAt: () => signInExpiry({ oauth: currentOAuth, codex: currentCodex }),
+				renew: prepareProviderCredential,
+			})
+		: undefined
 	// The TUI can replace its conversation without replacing this session object.
 	// Bind each admitted run to its captured conversation, including durable resumes;
 	// a Zen client must never generate a fresh Go session for each model call.
@@ -4346,7 +4383,7 @@ export async function createAgentSession(
 	const providerForSession = (sessionId: SessionId): LLMProvider =>
 		primary.id === 'zen' || primary.id === 'zen-go'
 			? constructProvider(primary.id, det, model, { sessionId })
-			: provider
+			: (renewingPrimary ?? provider)
 	// Session-owned discovery with one drain cursor per turn. A child shares the
 	// discovered scopes without being able to consume the parent's update, and
 	// an edit takes effect in this session rather than only after reconnecting.
@@ -5633,7 +5670,7 @@ export async function createAgentSession(
 			throw new Error('A delegated provider requires its invoking conversation.')
 		await ensureRegistered(providerId)
 		const credential = await currentCredentialFor(providerId)
-		return constructProvider(
+		return constructCurrentProvider(
 			providerId,
 			providerId === primary.id && credential
 				? { ...credential, apiKey: currentToken ?? credential.apiKey }
@@ -7427,7 +7464,9 @@ export async function createAgentSession(
 		const pinnedModel = pin.model ?? found.entry.defaultModel
 		await ensureRegistered(providerId)
 		const credential = await currentCredentialFor(providerId, signal)
-		const pinnedProvider = constructProvider(providerId, credential, pinnedModel, { sessionId })
+		const pinnedProvider = constructCurrentProvider(providerId, credential, pinnedModel, {
+			sessionId,
+		})
 		const effort = pin.effort as ReasoningEffort | undefined
 		if (effort !== undefined) await prepareDelegatedEffort(pinnedProvider, pinnedModel, signal)
 		return {
@@ -7751,7 +7790,9 @@ export async function createAgentSession(
 			try {
 				return await resumeSession({
 					provider: route?.provider ?? providerForSession(entry.sessionId),
-					fallbackProviders: route ? [] : fallbackPlan.build(currentToken, entry.sessionId),
+					fallbackProviders: route
+						? []
+						: fallbackPlan.build(currentToken, entry.sessionId, constructCurrentProvider),
 					toolsets: sessionToolsets,
 					...(screensConfig !== undefined ? { toolResultGuardrails: screensConfig } : {}),
 					pluginManager: pluginRuntime?.manager,
@@ -9625,10 +9666,12 @@ export async function createAgentSession(
 								// A routed turn has no fallback chain, like a pinned resume.
 								fallbackProviders: autoRoute
 									? []
-									: fallbackPlan.build(currentToken, turnScope.sessionId).map((member) => ({
-											...member,
-											provider: textOnlyModels.informing(member.provider),
-										})),
+									: fallbackPlan
+											.build(currentToken, turnScope.sessionId, constructCurrentProvider)
+											.map((member) => ({
+												...member,
+												provider: textOnlyModels.informing(member.provider),
+											})),
 								model: autoRoute?.model ?? model,
 								toolsets: runToolsets,
 								...(screensConfig !== undefined ? { toolResultGuardrails: screensConfig } : {}),
@@ -9888,8 +9931,13 @@ interface FallbackPlan {
 	 * as the head — a legitimate chain, and the one `describeInvalidChain`
 	 * explicitly permits when only the model differs — is built with the token
 	 * the head just refreshed rather than the one discovery found at startup.
+	 * `construct` builds each member; a run passes the one that keeps a sign-in current.
 	 */
-	build(headToken: string | undefined, sessionId?: SessionId): readonly ProviderChainMember[]
+	build(
+		headToken: string | undefined,
+		sessionId?: SessionId,
+		construct?: typeof constructProvider,
+	): readonly ProviderChainMember[]
 }
 
 function planFallbacks(
@@ -9935,17 +9983,20 @@ function planFallbacks(
 
 	return {
 		notices,
-		build(headToken, sessionId) {
+		build(headToken, sessionId, construct = constructProvider) {
 			const out: ProviderChainMember[] = []
 			for (const { choice, det } of usable) {
 				const entry = PROVIDER_REGISTRY[choice.id]
 				if (!entry) continue
 				const memberModel = choice.model ?? entry.defaultModel
 				try {
+					// Only a member on the head's own provider: another provider's sign-in has its own token.
 					const credential =
-						headToken !== undefined && det?.oauth ? { ...det, apiKey: headToken } : det
+						headToken !== undefined && det?.oauth && choice.id === members[0]?.id
+							? { ...det, apiKey: headToken }
+							: det
 					out.push({
-						provider: constructProvider(choice.id, credential, memberModel, {
+						provider: construct(choice.id, credential, memberModel, {
 							sessionId,
 						}),
 						model: memberModel,

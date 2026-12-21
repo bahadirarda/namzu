@@ -776,7 +776,7 @@ describe('ensureFreshAnthropicToken', () => {
 		expect(result?.oauth?.expiresAt).toBe(winner.expiresAt)
 	})
 
-	it('rechecks ownership after exchange resolution and before durable publication', async () => {
+	it('saves the new token when the caller leaves after the request was sent', async () => {
 		const controller = new AbortController()
 		const cause = new Error('turn stopped before credential publication')
 		mockFetch(
@@ -784,11 +784,10 @@ describe('ensureFreshAnthropicToken', () => {
 				({
 					ok: true,
 					json: async () => ({
-						access_token: 'cc-too-late',
-						refresh_token: 'rt-too-late',
-						// Read while the inner exchange constructs its result, after its
-						// own post-body fence. The queued abort runs before the outer await
-						// continuation reaches the durable store.
+						access_token: 'cc-after-cancel',
+						refresh_token: 'rt-after-cancel',
+						// Read while the inner exchange constructs its result: the queued abort
+						// runs before the answer reaches the durable store.
 						get expires_in() {
 							queueMicrotask(() => controller.abort(cause))
 							return 3600
@@ -800,11 +799,20 @@ describe('ensureFreshAnthropicToken', () => {
 		await expect(
 			ensureFreshAnthropicToken(
 				'cc-stale',
-				{ refreshToken: 'rt', expiresAt: 0, origin: 'stored' },
+				{ refreshToken: 'rt-cancelled', expiresAt: 0, origin: 'stored' },
 				controller.signal,
 			),
 		).rejects.toBe(cause)
-		expect(writeStored).not.toHaveBeenCalled()
+		// The request has spent the old refresh token. Dropping its successor would sign the
+		// person out, so the caller's cancel ends only the caller's waiting.
+		await vi.waitFor(() =>
+			expect(writeStored).toHaveBeenCalledWith(
+				expect.objectContaining({
+					accessToken: 'cc-after-cancel',
+					refreshToken: 'rt-after-cancel',
+				}),
+			),
+		)
 		expect(writeKeychain).not.toHaveBeenCalled()
 	})
 })

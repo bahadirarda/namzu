@@ -44,10 +44,12 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
+	accessSync,
 	chmodSync,
 	closeSync,
+	constants as fsConstants,
 	fsyncSync,
 	linkSync,
 	lstatSync,
@@ -61,10 +63,15 @@ import {
 	writeFileSync,
 	writeSync,
 } from 'node:fs'
-import { platform, tmpdir } from 'node:os'
+import { hostname, platform, tmpdir } from 'node:os'
 import { basename, dirname, join, toNamespacedPath } from 'node:path'
 
-import { createAccountRegistry, renameResilientSync } from '@namzu/sdk'
+import {
+	createAccountRegistry,
+	inspectFileLock,
+	renameResilientSync,
+	withAccountLockSync,
+} from '@namzu/sdk'
 
 import { cliLogger } from '../../logging.js'
 import { createAccountActivityStore } from '../accounts/activity.js'
@@ -91,7 +98,7 @@ export const CREDENTIALS_FILE_VERSION = 1 as const
  *  - `foreign-grant`: another account can open the folder or file
  *  - `inherits`: the folder or file still inherits permissions from its parent
  *  - `no-access`: the access list grants this account nothing
- *  - `lock-held`: another writer, or a leftover lock, holds the store
+ *  - `lock-held`: another writer, or a leftover lock that could not be recovered, holds the store
  *  - `lock-failed`: the store lock could not be prepared
  *  - `not-a-directory`: the folder is not a real folder (a link, a file)
  *  - `write-failed`: the file could not be written or put in place
@@ -128,13 +135,20 @@ export class CredentialStoreError extends Error {
 	 * second is not.
 	 */
 	readonly transient: boolean
+	/** For `lock-held`: the lock file to remove when no other Namzu is running. */
+	readonly lockPath: string | undefined
 	constructor(
 		message: string,
-		options: { readonly transient?: boolean; readonly reason?: CredentialFailureReason } = {},
+		options: {
+			readonly transient?: boolean
+			readonly reason?: CredentialFailureReason
+			readonly lockPath?: string
+		} = {},
 	) {
 		super(message)
 		this.transient = options.transient === true
 		this.reason = options.reason ?? 'other'
+		this.lockPath = options.lockPath
 	}
 }
 
@@ -747,6 +761,7 @@ function inStore<T>(store: StoredCredentialLocation, operation: (path: string) =
 		if (error instanceof CredentialStoreError) {
 			throw new CredentialStoreError(
 				`the sign-in shared from Namzu Desktop on Windows could not be updated safely (${error.message}). Namzu Desktop keeps it current while it runs; or sign in on this terminal to keep a sign-in of its own.`,
+				{ reason: error.reason, transient: error.transient, lockPath: error.lockPath },
 			)
 		}
 		throw error
@@ -785,6 +800,57 @@ export function replaceStoredSubscriptionCredential(
 		)
 		return { replaced: true, current: replacement }
 	})
+}
+
+/**
+ * Prove that a subscription sign-in could be kept now, and change nothing: take the store's lock and
+ * make, write and remove a file where the next version of the store would be made. Throws the
+ * `CredentialStoreError` a write would throw. `held` is the sign-in about to be renewed, so the file
+ * that is checked is the one its successor goes to; without it, the one a new sign-in goes to.
+ */
+export function checkSubscriptionStoreWritable(
+	home?: string,
+	held?:
+		| { readonly kind: 'claude'; readonly credential: AgentOAuthCredential }
+		| { readonly kind: 'chatgpt'; readonly credential: StoredCodexCredential },
+): void {
+	const store: StoredCredentialLocation =
+		held === undefined
+			? { path: credentialsPath(home), shared: null }
+			: held.kind === 'claude'
+				? storeForWrite('subscription', home, (current) =>
+						sameCredential(current ?? null, held.credential),
+					)
+				: storeForWrite('codexSubscription', home, (current) =>
+						sameCodexCredential(current ?? null, held.credential),
+					)
+	inStore(store, (path) => probeCredentialWriteUnlocked(path, store.shared !== null))
+}
+
+/** Make, write and remove a temporary file beside `path`'s store. The caller holds the store lock. */
+export function probeCredentialWriteUnlocked(path: string, inPlace = false): void {
+	const probe = join(
+		credentialWorkFolder(path, inPlace),
+		`${basename(path)}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`,
+	)
+	try {
+		// The finished file is renamed into this folder, which is not the one the probe is made in.
+		accessSync(dirname(path), fsConstants.W_OK)
+		const fd = openSync(probe, 'wx', FILE_MODE)
+		try {
+			writeSync(fd, Buffer.alloc(4096, 0x20))
+			fsyncSync(fd)
+		} finally {
+			closeSync(fd)
+		}
+	} catch (error) {
+		throw new CredentialStoreError(
+			`could not write ${path}: ${error instanceof Error ? error.message : String(error)}`,
+			{ reason: 'write-failed' },
+		)
+	} finally {
+		removeQuietly(probe)
+	}
 }
 
 /** What a test replaces: the proof of a file, and the waiting between two tries of it. */
@@ -1134,11 +1200,10 @@ export function sameCodexCredential(
  * Run one synchronous store mutation with cross-process exclusion.
  *
  * The lock is held only across local read/rename work, never across a network
- * request. A dead owner can leave a complete lock behind. It is deliberately
- * not stolen automatically: pathname-based stale reclamation cannot prove it
- * is unlinking the inode it inspected, so a delayed reclaimer can delete a new
- * owner's lock and admit two writers. A present lock is a refusal until an
- * operator proves no process owns the store and removes it.
+ * request, so another writer is waited for, but only briefly ({@link STORE_LOCK_WAIT_MS}).
+ * A lock left by a process that died on this machine is taken over (see
+ * `recoverAbandonedLock`). Any other present lock is a refusal until an operator
+ * proves no process owns the store and removes it.
  */
 export function withCredentialStoreLock<T>(
 	path: string,
@@ -1164,7 +1229,7 @@ export function withCredentialStoreLock<T>(
 		if (error.reason === 'not-a-directory') throw error
 		options.onFolderProofFailure(error)
 	}
-	const token = `${process.pid}:${Date.now()}:${randomBytes(12).toString('hex')}`
+	const token = `${process.pid}:${Date.now()}:${randomBytes(12).toString('hex')}:${THIS_MACHINE}`
 	// Two locks when the work folder is not the file's own folder. A build before the private
 	// folder existed locks `<path>.lock` in the home and does not know the new lock; if this build
 	// took only the new one, an old and a new build could write the same file at once. So the old
@@ -1187,11 +1252,11 @@ export function withCredentialStoreLock<T>(
 	}
 	try {
 		for (const lockPath of lockPaths) {
-			const published = publishLockAtomically(lockPath, token)
+			const published = acquireStoreLock(lockPath, token, options.inPlace !== true)
 			if (!published.acquired) {
 				throw new CredentialStoreError(
 					`could not acquire the credential-store lock for ${path}: another owner or an unrecovered process lock is present (${published.error instanceof Error ? published.error.message : String(published.error)}). Refusing concurrent mutation; after proving no Namzu process is using this credential store, remove ${lockPath} and retry.`,
-					{ reason: 'lock-held' },
+					{ reason: 'lock-held', lockPath },
 				)
 			}
 			held.push(lockPath)
@@ -1201,6 +1266,65 @@ export function withCredentialStoreLock<T>(
 	} finally {
 		release()
 	}
+}
+
+/** The pauses between the tries to take a store lock: another writer holds it for milliseconds. */
+export const STORE_LOCK_WAIT_MS: readonly number[] = [20, 40, 80, 160, 200]
+
+/**
+ * Which process list the number in a lock belongs to. The same folder can be open from Windows and
+ * WSL, or from a container, and each has its own numbers: there, "no such process" says nothing
+ * about the owner. macOS renames itself with the network it is on, so its host name is left out.
+ */
+const THIS_MACHINE = createHash('sha256')
+	.update(`${platform()}\u0000${platform() === 'darwin' ? '' : hostname()}`)
+	.digest('hex')
+	.slice(0, 8)
+
+type LockPublication =
+	| { readonly acquired: true }
+	| { readonly acquired: false; readonly error: unknown }
+
+function acquireStoreLock(lockPath: string, token: string, mayRecover: boolean): LockPublication {
+	let published = publishLockAtomically(lockPath, token)
+	for (const pause of STORE_LOCK_WAIT_MS) {
+		if (published.acquired) break
+		if ((published.error as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') break
+		if (!mayRecover || !recoverAbandonedLock(lockPath)) pauseSync(pause)
+		published = publishLockAtomically(lockPath, token)
+	}
+	return published
+}
+
+/**
+ * Remove a lock whose owner died, and say whether the name is free again.
+ *
+ * A dead owner cannot release its lock, so nobody but another recoverer can remove it between the
+ * look and the removal, and recoverers are serialised: the removal is the SDK's own, which takes a
+ * guard file and reads the lock again under it. A lock that names no process, or was made on another
+ * machine, is left alone. So is one with this process's own number, unless it is older than the
+ * process (the number was used before).
+ */
+function recoverAbandonedLock(lockPath: string): boolean {
+	let body: string
+	try {
+		body = readFileSync(lockPath, 'utf8')
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === 'ENOENT'
+	}
+	const [pid, takenAt, , machine] = body.split(':')
+	if (machine !== undefined && machine !== THIS_MACHINE) return false
+	const startedAt = Date.now() - process.uptime() * 1_000
+	if (Number(pid) === process.pid && !(Number(takenAt) < startedAt - 1_000)) return false
+	try {
+		const seen = inspectFileLock(lockPath)
+		if (seen.state !== 'stale' || seen.pid === undefined) return seen.state === 'free'
+		withAccountLockSync(lockPath, () => undefined)
+	} catch {
+		return false
+	}
+	cliLogger().info('A credential store lock left by a process that ended was removed')
+	return true
 }
 
 const SECRETS_FOLDER = 'secrets'
@@ -1285,10 +1409,7 @@ function removeCredentialTempsUnlocked(path: string, folder: string): void {
  * candidate is completed and synced first; `linkSync` is the exclusive claim.
  * A pre-link crash can leave candidate debris, but it never blocks the store.
  */
-function publishLockAtomically(
-	lockPath: string,
-	token: string,
-): { readonly acquired: true } | { readonly acquired: false; readonly error: unknown } {
+function publishLockAtomically(lockPath: string, token: string): LockPublication {
 	const candidatePath = `${lockPath}.candidate.${process.pid}.${randomBytes(12).toString('hex')}`
 	let fd: number | undefined
 	try {

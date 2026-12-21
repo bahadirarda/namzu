@@ -40,7 +40,7 @@ import {
 import type { AgentOAuthCredential } from './keychain.js'
 import { clearPendingLogin, readPendingLogin, writePendingLogin } from './pending-login.js'
 import { PROVIDER_REGISTRY } from './registry.js'
-import { reportStoreFailure } from './store-failure.js'
+import { reportStoreFailure, requireSignInStorage } from './store-failure.js'
 
 /** What a completed attempt produced. Never carries a secret in `reason`. */
 export type LoginOutcome =
@@ -85,11 +85,14 @@ export interface SubscriptionLoginOptions {
  * appropriate — is a property of the surface the operator is sitting in front
  * of, not of the protocol. A module that reached for a browser would be
  * unusable from the one place that most needs it: a machine that has none.
+ *
+ * Throws `SignInNotStartedError` when the sign-in it would obtain could not be kept.
  */
 export async function beginSubscriptionLogin(
 	options: SubscriptionLoginOptions = {},
 ): Promise<SubscriptionLogin> {
 	options.signal?.throwIfAborted()
+	requireSignInStorage('claude-sign-in', options.home)
 	const cancelController = new AbortController()
 	const attemptSignal = options.signal
 		? AbortSignal.any([options.signal, cancelController.signal])

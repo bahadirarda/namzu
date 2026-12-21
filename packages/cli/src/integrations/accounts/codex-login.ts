@@ -57,7 +57,15 @@ export async function runCodexLogin(options: CodexLoginOptions): Promise<CodexLo
 		rmSync(options.dir, { recursive: true, force: true })
 	}
 	if (options.signal.aborted) return { kind: 'cancelled' }
-	mkdirSync(options.dir, { recursive: true, mode: 0o700 })
+	try {
+		mkdirSync(options.dir, { recursive: true, mode: 0o700 })
+	} catch {
+		return {
+			kind: 'failed',
+			message:
+				'Namzu cannot write in its own folder, so a sign-in could not be kept. Check who may write there and the free space on the disk.',
+		}
+	}
 	const start = options.spawn ?? (nodeSpawn as NonNullable<CodexLoginOptions['spawn']>)
 	let child: ChildProcess
 	try {

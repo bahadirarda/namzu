@@ -3,7 +3,7 @@
 import { writeStoredCodexCredential } from '../credentials/index.js'
 import { credentialWorkFolder, credentialsPath } from './credential-store.js'
 import { type CodexOAuthCredential, codexCredentialFromTokens } from './harness-credentials.js'
-import { reportStoreFailure } from './store-failure.js'
+import { reportStoreFailure, requireSignInStorage } from './store-failure.js'
 
 export const CODEX_OAUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
 export const CODEX_AUTH_ORIGIN = 'https://auth.openai.com'
@@ -238,6 +238,7 @@ export async function beginCodexDeviceLogin(
 	options: CodexDeviceLoginOptions = {},
 ): Promise<CodexDeviceLogin> {
 	options.signal?.throwIfAborted()
+	requireSignInStorage('chatgpt-sign-in', options.home)
 	const owner = new AbortController()
 	const signal = options.signal ? AbortSignal.any([options.signal, owner.signal]) : owner.signal
 	const origin = (options.authOrigin ?? CODEX_AUTH_ORIGIN).replace(/\/$/, '')

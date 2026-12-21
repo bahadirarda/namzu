@@ -296,12 +296,8 @@ function writeRecord(file: string, record: OAuthRecord): void {
 	}
 }
 
-function withRecordLock<T>(
-	endpoint: string,
-	home: string | undefined,
-	work: (record: OAuthRecord) => T,
-	options: { readonly skipRead?: boolean } = {},
-): T {
+/** Throws when no MCP sign-in can be kept at all: storage is off, or the chosen store holds none. */
+export function requireMcpOAuthStorage(): void {
 	if (credentialBackendId() === 'none') {
 		throw new McpOAuthStoreError(`MCP sign-in was not stored: ${STORAGE_OFF_NOTE}`)
 	}
@@ -311,6 +307,15 @@ function withRecordLock<T>(
 			'MCP sign-in was not stored: the operating system store (NAMZU_CREDENTIAL_STORE=os) does not hold MCP sign-ins yet, and no plain file was written. Set NAMZU_CREDENTIAL_STORE=file to keep a plain file instead.',
 		)
 	}
+}
+
+function withRecordLock<T>(
+	endpoint: string,
+	home: string | undefined,
+	work: (record: OAuthRecord) => T,
+	options: { readonly skipRead?: boolean } = {},
+): T {
+	requireMcpOAuthStorage()
 	const exact = normalizedEndpoint(endpoint)
 	const file = mcpOAuthPath(exact, home)
 	ensurePrivateDirectory(file, home)
