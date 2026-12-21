@@ -243,7 +243,11 @@ it('signals only an open screen session with the same subscription account', asy
 			expect.any(AbortSignal),
 			expect.stringContaining('computer.text'),
 			undefined,
-			{ inspect: true },
+			{
+				inspect: true,
+				reasoningEffort: 'xhigh',
+				keys: process.platform === 'darwin' ? expect.arrayContaining(['f1', 'f12']) : [],
+			},
 		)
 		const instructions = screenVoice.signal.mock.calls[0]?.[3]
 		expect(instructions).toContain('Consecutive audio observations may overlap')

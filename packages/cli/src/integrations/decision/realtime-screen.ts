@@ -69,6 +69,28 @@ function classification(text: string): string {
 	return JSON.stringify({ answers: { q1: { answer, confidence } } })
 }
 
+/** The reasoning levels a screen session takes, lowest first. */
+export const SCREEN_REASONING_EFFORTS = [
+	'none',
+	'xlow',
+	'low',
+	'medium',
+	'high',
+	'xhigh',
+	'2xhigh',
+	'3xhigh',
+	'max',
+] as const
+export type ScreenReasoningEffort = (typeof SCREEN_REASONING_EFFORTS)[number]
+
+export interface ScreenSessionOptions {
+	readonly inspect?: true
+	/** Sent sends it; absent leaves the level to the service. */
+	readonly reasoningEffort?: ScreenReasoningEffort
+	/** Keys beyond letters and the usual named keys that this client can press, such as f5. */
+	readonly keys?: readonly string[]
+}
+
 /** Signaling only. The local peer owns all media and the credential stays here. */
 export async function signalScreenSession(
 	credential: SubscriptionCredential,
@@ -76,10 +98,14 @@ export async function signalScreenSession(
 	signal: AbortSignal,
 	context: string,
 	brief?: string,
-	options?: { inspect: true },
+	options?: ScreenSessionOptions,
 ) {
 	signal.throwIfAborted()
 	if (credential.baseURL || !sdp.trim() || sdp.length > MAX_ANSWER_BYTES) invalid()
+	const effort = options?.reasoningEffort
+	if (effort !== undefined && !SCREEN_REASONING_EFFORTS.includes(effort)) invalid()
+	const keys = options?.keys ?? []
+	if (keys.length > 64 || !keys.every((key) => /^[a-z0-9_]{1,16}$/u.test(key))) invalid()
 	const session = {
 		type: 'skydive',
 		computer: {
@@ -90,7 +116,8 @@ export async function signalScreenSession(
 					: process.platform === 'win32'
 						? 'windows'
 						: 'linux',
-			keyboard: { keys: [], symbolic_hotkeys: [] },
+			...(effort ? { reasoning_effort: effort } : {}),
+			keyboard: { keys: [...keys], symbolic_hotkeys: [] },
 			drawing: { supported: [] },
 			previews: [],
 			timing: { sleep_mode: 'relative', client_monotonic: true, client_action_freshness: true },

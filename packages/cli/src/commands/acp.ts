@@ -323,6 +323,13 @@ function defaultPrefs(detected: readonly DetectedProvider[]): Preferences | null
 		: null
 }
 
+/** The function keys a live screen session's native commands press on macOS. */
+function liveScreenKeys(): string[] {
+	return process.platform === 'darwin'
+		? Array.from({ length: 12 }, (_, index) => `f${index + 1}`)
+		: []
+}
+
 function waitForOperation<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 	if (signal.aborted) return Promise.reject(signal.reason)
 	return new Promise<T>((resolve, reject) => {
@@ -3574,7 +3581,8 @@ export function createCliAcpRuntime(
 								controller.signal,
 								liveVoiceInstructions(terminalDraft, computerSessions.get(sessionId) === 'full'),
 								undefined,
-								{ inspect: true },
+								// the live session opens every session at this level, and lists the function keys it can press.
+								{ inspect: true, reasoningEffort: 'xhigh', keys: liveScreenKeys() },
 							)
 						: signalScreenSession(
 								credential,

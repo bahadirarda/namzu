@@ -76,6 +76,39 @@ it.each([undefined, 'What is visible?'])(
 	},
 )
 
+it('sends a reasoning level and pressable keys only when asked, and checks both', async () => {
+	const post = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json(answer, { status: 201 }),
+	)
+	vi.stubGlobal('fetch', post)
+	const signal = new AbortController().signal
+	await signalScreenSession(credential(), 'offer', signal, 'Computer controls', undefined, {
+		inspect: true,
+		reasoningEffort: 'xhigh',
+		keys: ['f1', 'f12'],
+	})
+	const { computer } = JSON.parse(String(post.mock.calls[0]?.[1].body)).session
+	expect(computer.reasoning_effort).toBe('xhigh')
+	// As the live session orders them: the platform, then the reasoning level.
+	expect(Object.keys(computer).indexOf('reasoning_effort')).toBe(
+		Object.keys(computer).indexOf('platform') + 1,
+	)
+	expect(computer.keyboard).toEqual({ keys: ['f1', 'f12'], symbolic_hotkeys: [] })
+	await signalScreenSession(credential(), 'offer', signal, 'Computer controls')
+	const plain = JSON.parse(String(post.mock.calls[1]?.[1].body)).session.computer
+	expect(plain).not.toHaveProperty('reasoning_effort')
+	expect(plain.keyboard).toEqual({ keys: [], symbolic_hotkeys: [] })
+	for (const options of [
+		{ reasoningEffort: 'extreme' as 'max' },
+		{ keys: ['F1'] },
+		{ keys: ['a b'] },
+	])
+		await expect(
+			signalScreenSession(credential(), 'offer', signal, 'Computer controls', undefined, options),
+		).rejects.toThrow()
+	expect(post).toHaveBeenCalledTimes(2)
+})
+
 describe('the isolated screen sizing session', () => {
 	it('sends one offer with a bounded brief, takes only text from the matching session and keeps auth in Node', async () => {
 		const post = mockExchange([
