@@ -1016,9 +1016,10 @@ export class ControlBar {
 								!display.selected
 							)
 								throw new ExpectedHostAnswer('The shared screen changed.')
-							// The virtual pointer shows where a click goes. The person's own pointer stays put.
+							// The virtual pointer shows where a click or scroll goes
+							// view while it works. The person's own pointer stays put.
 							const at =
-								input.kind === 'click'
+								input.kind === 'click' || input.kind === 'scroll'
 									? display.pointerPoint({ x: input.x, y: input.y })
 									: undefined
 							if (at) this.pointer.show({ kind: 'move', x: at.x, y: at.y })
@@ -1028,7 +1029,10 @@ export class ControlBar {
 								input,
 							)
 							if (at && reply.status === 'sent')
-								this.pointer.show({ kind: 'click', x: at.x, y: at.y }, true)
+								this.pointer.show(
+									{ kind: input.kind === 'scroll' ? 'scroll' : 'click', x: at.x, y: at.y },
+									true,
+								)
 							return reply
 						},
 						idle: () => live.whenIdle(),
