@@ -1011,7 +1011,20 @@ export class ControlBar {
 								!display.selected
 							)
 								throw new ExpectedHostAnswer('The shared screen changed.')
-							return this.options.operator.computerLiveInput(target.sessionId, screenId, input)
+							// The virtual pointer shows where a click goes. The person's own pointer stays put.
+							const at =
+								input.kind === 'click'
+									? display.pointerPoint({ x: input.x, y: input.y })
+									: undefined
+							if (at) this.pointer.show({ kind: 'move', x: at.x, y: at.y })
+							const reply = await this.options.operator.computerLiveInput(
+								target.sessionId,
+								screenId,
+								input,
+							)
+							if (at && reply.status === 'sent')
+								this.pointer.show({ kind: 'click', x: at.x, y: at.y }, true)
+							return reply
 						},
 						idle: () => live.whenIdle(),
 					}

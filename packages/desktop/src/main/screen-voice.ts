@@ -89,6 +89,8 @@ export type VoiceTurnIssue =
 	| 'voiceDraftUnavailable'
 	| 'voiceFrameWhileSpeaking'
 	| 'voiceTextSkipped'
+	| 'voiceTextTyped'
+	| 'voiceTextUncertain'
 
 /** Never surface a native error message, command, field value or target name in diagnostics. */
 function draftIssue(error: unknown): VoiceTurnIssue {
@@ -158,6 +160,7 @@ export interface DraftBoundary {
 }
 
 const draftTask = 'Type the draft in the focused text field without sending.'
+const terminalApp = (app: string) => app.toLowerCase() === 'terminal'
 
 /** Spacing is opt-in for natural language. No suffix inference, casing changes
  * or punctuation edits here. A verbatim draft never reaches this function. */
@@ -1367,11 +1370,26 @@ export class ScreenVoice {
 		this.timer = setTimeout(() => refuse('voiceDraftStale'), remaining)
 		this.view = { running: true, step: 'Working' }
 		this.host.refresh()
+		// As the live session does, with Full access a field this check cannot read is still typed into: the virtual
+		// pointer clicks it unless it already has the keyboard, then the text goes to the field in front.
+		// A terminal keeps its own path. A secure field, such as a password, refuses the text in the helper.
+		const typeLive = (focused: boolean) =>
+			this.host.direct && this.automaticActions && this.host.liveInput && !terminalApp(value.app)
+				? this.typeLive(id, value.text, point, focused, key, refuse)
+				: refuse()
+		let boundary: DraftBoundary | (DraftBoundary & { pressed: boolean }) | undefined
 		try {
 			// A failed focus check must never fall back to typing into another field.
-			const boundary = focus
+			boundary = focus
 				? await focus(value.app, point, controller.signal)
 				: await this.host.boundary?.(value.app, point, controller.signal)
+		} catch (error) {
+			const issue = draftIssue(error)
+			if (issue === 'voiceDraftBoundary' && this.draftCurrent(id) && selectionCurrent(point))
+				return typeLive(false)
+			return refuse(issue)
+		}
+		try {
 			if (!this.draftCurrent(id) || !selectionCurrent(point)) return refuse('voiceDraftStale')
 			// Retire the pre-click picture for subsequent commands. The current draft
 			// remains pinned to its post-focus stamp and original expiry.
@@ -1383,7 +1401,7 @@ export class ScreenVoice {
 			// Placeholder text can follow the caret at the empty start of a drawn
 			// editor, so dictation can start there once it is approved. After a
 			// space it could join onto the following word, so it is refused.
-			const atCaret = drawn && boundary.atEnd === false && boundary.boundary === 'empty'
+			const atCaret = drawn && boundary?.atEnd === false && boundary?.boundary === 'empty'
 			if (
 				!boundary ||
 				typeof boundary.atEnd !== 'boolean' ||
@@ -1391,7 +1409,8 @@ export class ScreenVoice {
 				typeof boundary.stamp !== 'string' ||
 				!/^[0-9a-f]{64}$/u.test(boundary.stamp)
 			)
-				return refuse()
+				// The field has the keyboard now, so only the text is left to go.
+				return !boundary || (drawn && !atCaret) ? refuse() : typeLive(true)
 			const text = value.prose
 				? joinDictation(value.text, atCaret ? { ...boundary, atEnd: true } : boundary)
 				: value.text
@@ -1423,6 +1442,61 @@ export class ScreenVoice {
 		} catch (error) {
 			refuse(draftIssue(error))
 		}
+	}
+
+	/** the live service's click, then its text: each one answered by the helper, never repeated. */
+	private async typeLive(
+		id: string,
+		text: string,
+		point: LiveScreenPoint,
+		focused: boolean,
+		key: string | undefined,
+		refuse: (reason?: VoiceTurnIssue) => void,
+	) {
+		const input = this.host.liveInput
+		const signal = this.draft?.controller.signal
+		if (!input || !signal || this.draft?.id !== id) return refuse()
+		if (!focused) {
+			let click: LiveInputReply
+			try {
+				click = await input(
+					{
+						kind: 'click',
+						x: point.x,
+						y: point.y,
+						modifiers: [],
+						expiresAt: Math.min(point.expiresAt, Date.now() + 4000),
+					},
+					signal,
+				)
+			} catch {
+				return refuse('voiceDraftUnavailable')
+			}
+			// A click that may have gone out leaves focus unknown: nothing is typed and nothing is retried.
+			if (click.status !== 'sent') return refuse('voiceDraftFocus')
+			this.events?.retirePictures()
+			// The text no longer depends on the picture, only on the field the click focused.
+			clearTimeout(this.timer)
+			// A field takes the keyboard a moment after a click, as after a person's click.
+			await pause(80, signal).catch(() => {})
+		}
+		if (this.draft?.id !== id || signal.aborted) return
+		let typed: LiveInputReply
+		try {
+			typed = await input(
+				{ kind: 'text', text, modifiers: [], expiresAt: Date.now() + 4000 },
+				signal,
+			)
+		} catch {
+			return refuse('voiceDraftUnavailable')
+		}
+		if (typed.status === 'refused') return refuse('voiceDraftFocus')
+		if (this.draft?.id !== id) return
+		this.host.turnIssue?.(typed.status === 'sent' ? 'voiceTextTyped' : 'voiceTextUncertain')
+		this.presentKey = key
+		this.acted()
+		this.reset()
+		this.host.refresh()
 	}
 
 	private showAnswer(value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>, previous?: string) {

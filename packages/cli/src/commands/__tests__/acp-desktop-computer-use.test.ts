@@ -1717,6 +1717,28 @@ it('sends a live key or wheel input only in a Full access session with its own l
 			exclude: [],
 		}
 		await expect(send({ input: wheel })).resolves.toEqual({ status: 'sent' })
+		// the live service's text and click: Unicode text for the field in front, a click without a control name.
+		const typed = {
+			kind: 'text',
+			text: 'merhaba ğüşıöç',
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+			exclude: [],
+		}
+		await expect(send({ input: typed })).resolves.toEqual({ status: 'sent' })
+		const click = {
+			kind: 'click',
+			x: 412,
+			y: -685.5,
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+			exclude: [],
+		}
+		await expect(send({ input: click })).resolves.toEqual({ status: 'sent' })
+		expect(liveKeys).toHaveBeenLastCalledWith(
+			{ ...click, expiresAt: expect.any(Number), exclude: [process.pid] },
+			expect.any(AbortSignal),
+		)
 		for (const params of [
 			{ screenId: 'other' },
 			{ extra: true },
@@ -1731,9 +1753,18 @@ it('sends a live key or wheel input only in a Full access session with its own l
 			{ input: { ...wheel, dy: 1.5 } },
 			{ input: { ...wheel, x: 131073 } },
 			{ input: { ...wheel, key: 't' } },
+			// Return and Tab are keys: they would submit or move focus.
+			{ input: { ...typed, text: 'hi\n' } },
+			{ input: { ...typed, text: 'a\tb' } },
+			{ input: { ...typed, text: '' } },
+			{ input: { ...typed, text: 'x'.repeat(2001) } },
+			{ input: { ...typed, modifiers: ['command'] } },
+			{ input: { ...click, modifiers: ['shift'] } },
+			{ input: { ...click, dy: 1 } },
+			{ input: { ...click, x: Number.NaN } },
 		])
 			await expect(send(params)).rejects.toThrow()
-		expect(liveKeys).toHaveBeenCalledTimes(2)
+		expect(liveKeys).toHaveBeenCalledTimes(4)
 		liveKeys.mockRejectedValueOnce(new Error('lost'))
 		await expect(send({})).resolves.toEqual({ status: 'uncertain' })
 	} finally {

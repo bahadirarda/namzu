@@ -230,6 +230,8 @@ const OPERATIONS = new Set([
 	'voiceDraftUnavailable',
 	'voiceFrameWhileSpeaking',
 	'voiceTextSkipped',
+	'voiceTextTyped',
+	'voiceTextUncertain',
 	'voiceBoundaryPending',
 	'voiceBoundaryExpired',
 	'voiceBoundaryQuiet',

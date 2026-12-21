@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest'
+import { liveInputRefused } from './agent.js'
+
+const base = { modifiers: [] as [], expiresAt: 0, exclude: [] }
+const text = { ...base, kind: 'text' as const, text: 'merhaba' }
+const click = { ...base, kind: 'click' as const, x: 1, y: 1 }
+const key = { ...base, kind: 'key' as const, key: 't', modifiers: ['command' as const] }
+const rules = (browserWindows: 'look' | 'ask' | 'act', deniedApps: string[] = []) => ({
+	deniedApps,
+	browserWindows,
+})
+
+describe('which application a live voice input may reach', () => {
+	it('types and presses keys in a browser under Full access unless the setting is Only look', () => {
+		for (const input of [text, key]) {
+			expect(liveInputRefused(input, 'Microsoft Edge', rules('ask'))).toBe(false)
+			expect(liveInputRefused(input, 'Microsoft Edge', rules('act'))).toBe(false)
+			expect(liveInputRefused(input, 'Microsoft Edge', rules('look'))).toBe(true)
+		}
+		// A key that only moves the page is fine to look at.
+		expect(
+			liveInputRefused({ ...key, key: 'page_down', modifiers: [] }, 'Safari', rules('look')),
+		).toBe(false)
+	})
+
+	it('never types into a terminal, an editor, a remote desktop or a denied app', () => {
+		for (const app of ['Terminal', 'Visual Studio Code', 'Microsoft Remote Desktop', 'Notes'])
+			expect(liveInputRefused(text, app, rules('act', ['Notes']))).toBe(true)
+		expect(liveInputRefused(text, 'Notes', rules('act'))).toBe(false)
+	})
+
+	it('clicks in any application but a denied one, a terminal included', () => {
+		expect(liveInputRefused(click, 'Terminal', rules('look'))).toBe(false)
+		expect(liveInputRefused(click, 'Microsoft Edge', rules('look'))).toBe(false)
+		expect(liveInputRefused(click, 'Notes', rules('act', ['notes']))).toBe(true)
+	})
+})

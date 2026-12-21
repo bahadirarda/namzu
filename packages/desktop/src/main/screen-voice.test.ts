@@ -1162,6 +1162,85 @@ describe('ongoing live work', () => {
 				voice.close()
 			},
 		)
+		describe('a field the check cannot read types it', () => {
+			const unreadable = Object.assign(new Error('no'), { code: 'draft_boundary_unverified' })
+			function typing(reply: (input: { kind: string }) => unknown = () => ({ status: 'sent' })) {
+				const f = draftSession()
+				const liveInput = vi.fn(async (input: { kind: string }) => reply(input))
+				Object.assign(f.host, { liveInput })
+				return { ...f, liveInput }
+			}
+
+			it('clicks the field with the virtual pointer, then types the text into it', async () => {
+				const { voice, host, focus, send, command, liveInput } = typing()
+				focus.mockRejectedValue(unreadable)
+				send(1, picture, ...command('draft', draft))
+				await vi.advanceTimersByTimeAsync(200)
+				expect(liveInput.mock.calls.map(([input]) => input)).toEqual([
+					expect.objectContaining({ kind: 'click', x: 412, y: 685, modifiers: [] }),
+					expect.objectContaining({ kind: 'text', text: 'Hello', modifiers: [] }),
+				])
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextTyped')
+				expect(host.dispatch).not.toHaveBeenCalled()
+				expect(voice.view?.error).toBeUndefined()
+				voice.close()
+			})
+
+			it('types only the text when the field already has the keyboard but its end is unknown', async () => {
+				const { voice, focus, send, command, liveInput, boundary } = typing()
+				focus.mockResolvedValue({ ...boundary, atEnd: false })
+				send(1, picture, ...command('draft', { ...draft, kind: 'prose' }))
+				await vi.advanceTimersByTimeAsync(200)
+				expect(liveInput.mock.calls.map(([input]) => input)).toEqual([
+					expect.objectContaining({ kind: 'text', text: 'Hello' }),
+				])
+				voice.close()
+			})
+
+			it.each(['uncertain', 'refused'])(
+				'types nothing after a click that was %s, and never clicks again',
+				async (status) => {
+					const { voice, host, focus, send, command, liveInput } = typing(() =>
+						status === 'refused' ? { status, cause: 'visual_input' } : { status },
+					)
+					focus.mockRejectedValue(unreadable)
+					send(1, picture, ...command('draft', draft))
+					await vi.advanceTimersByTimeAsync(5000)
+					expect(liveInput).toHaveBeenCalledOnce()
+					expect(host.turnIssue).toHaveBeenCalledWith('voiceDraftFocus')
+					expect(voice.view?.error).toMatch(/Nothing was typed/)
+					voice.close()
+				},
+			)
+
+			it('reports text that may have stopped partway once, and never types it again', async () => {
+				const { voice, host, focus, send, command, liveInput } = typing((input) =>
+					input.kind === 'text' ? { status: 'uncertain' } : { status: 'sent' },
+				)
+				focus.mockRejectedValue(unreadable)
+				send(1, picture, ...command('draft', draft))
+				await vi.advanceTimersByTimeAsync(5000)
+				expect(liveInput).toHaveBeenCalledTimes(2)
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextUncertain')
+				voice.close()
+			})
+
+			it.each(['Terminal', 'no Full access'])('keeps the checked path for %s', async (which) => {
+				const { voice, host, focus, send, command, liveInput } = typing()
+				focus.mockRejectedValue(unreadable)
+				if (which === 'no Full access') Object.assign(host, { liveInput: undefined })
+				send(
+					1,
+					picture,
+					...command('draft', { ...draft, app: which === 'Terminal' ? 'Terminal' : 'Notes' }),
+				)
+				voice.speechSettled(1, picture, session)
+				await vi.advanceTimersByTimeAsync(200)
+				expect(liveInput).not.toHaveBeenCalled()
+				voice.close()
+			})
+		})
+
 		it('requires a separate Terminal preview after matching quiet and never inserts on its own', async () => {
 			const { voice, host, focus, send, command, insert, boundary } = draftSession()
 			send(live, picture, ...command('draft', { ...draft, app: 'Terminal' }))

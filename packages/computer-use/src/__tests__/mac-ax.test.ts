@@ -1223,16 +1223,21 @@ describe('live keys and wheel input from a voice session', () => {
 		])
 	})
 
+	// Each input is built when its test runs: a deadline taken while tests are collected could pass first.
 	it.each([
-		['an excluded app in front', key({ exclude: [42] }), 'owner'],
-		['an app that takes no keys', key({ refuseApp: (app: string) => app === 'Notes' }), 'owner'],
-		['no answer on which apps take keys', key({ refuseApp: undefined }), 'owner'],
-		['an unknown key', key({ key: 'warp' }), 'key'],
-		['an expired request', key({ expiresAt: Date.now() - 1 }), 'frame'],
-		['a request too far ahead', key({ expiresAt: Date.now() + 9000 }), 'frame'],
+		['an excluded app in front', () => key({ exclude: [42] }), 'owner'],
+		[
+			'an app that takes no keys',
+			() => key({ refuseApp: (app: string) => app === 'Notes' }),
+			'owner',
+		],
+		['no answer on which apps take keys', () => key({ refuseApp: undefined }), 'owner'],
+		['an unknown key', () => key({ key: 'warp' }), 'key'],
+		['an expired request', () => key({ expiresAt: Date.now() - 1 }), 'frame'],
+		['a request too far ahead', () => key({ expiresAt: Date.now() + 9000 }), 'frame'],
 	])('sends nothing for %s', async (_, input, cause) => {
 		const { computer, sent } = await prepare()
-		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause })
+		expect(await computer.liveInput(input(), signal())).toEqual({ status: 'refused', cause })
 		expect(sent('live_key')).toHaveLength(0)
 	})
 
@@ -1308,6 +1313,89 @@ describe('live keys and wheel input from a voice session', () => {
 		}
 		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause: 'owner' })
 		expect(sent('live_scroll')).toHaveLength(0)
+	})
+	const text = (extra: Record<string, unknown> = {}) => ({
+		kind: 'text' as const,
+		text: 'merhaba dünya ğüşıöç',
+		modifiers: [] as const,
+		expiresAt: Date.now() + 2000,
+		exclude: [7],
+		refuseApp: () => false,
+		...extra,
+	})
+
+	it('types text as Unicode into the window that has the keyboard', async () => {
+		const typed = { text: '' }
+		const { computer, sent } = await prepare({
+			live_text: ({ hwnd, text: value }) => {
+				typed.text = String(value)
+				return { done: true, typed: String(value).length, hwnd }
+			},
+		})
+		const input = text()
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(typed.text).toBe(input.text)
+		expect(sent('live_text')).toEqual([
+			expect.objectContaining({
+				version: 1,
+				hwnd: 501,
+				pid: 42,
+				expiresAt: input.expiresAt,
+				exclude: [7],
+			}),
+		])
+	})
+
+	it.each([
+		['a Return, which would submit', { text: 'hi\n' }, 'text'],
+		['a Tab, which would move focus', { text: 'a\tb' }, 'text'],
+		['nothing to type', { text: '' }, 'text'],
+		['an app that takes no text', { refuseApp: (app: string) => app === 'Notes' }, 'owner'],
+		['an excluded app in front', { exclude: [42] }, 'owner'],
+	])('types nothing for %s', async (_, extra, cause) => {
+		const input = text(extra)
+		const { computer, sent } = await prepare({
+			live_text: ({ hwnd }) => ({ done: true, typed: 1, hwnd }),
+		})
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'refused', cause })
+		expect(sent('live_text')).toHaveLength(0)
+	})
+
+	it('reports text the helper stopped partway as uncertain, never as nothing sent', async () => {
+		const { computer } = await prepare({
+			live_text: ({ hwnd }) => ({ done: false, typed: 3, hwnd }),
+		})
+		expect(await computer.liveInput(text(), signal())).toEqual({ status: 'uncertain' })
+	})
+
+	it('clicks the window seen at a physical point, without a control name', async () => {
+		const { computer, sent } = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
+		const input = {
+			kind: 'click' as const,
+			x: 800,
+			y: 600,
+			modifiers: [] as const,
+			expiresAt: Date.now() + 2000,
+			exclude: [99],
+			refuseApp: () => false,
+		}
+		expect(await computer.liveInput(input, signal())).toEqual({ status: 'sent' })
+		expect(sent('live_click')).toEqual([
+			expect.objectContaining({
+				version: 1,
+				hwnd: 501,
+				x: 800,
+				y: 600,
+				scale: 2,
+				flags: [],
+				exclude: [99],
+			}),
+		])
+		const refused = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd }) })
+		expect(await refused.computer.liveInput({ ...input, refuseApp: () => true }, signal())).toEqual(
+			{ status: 'refused', cause: 'owner' },
+		)
+		expect(refused.sent('live_click')).toHaveLength(0)
 	})
 })
 

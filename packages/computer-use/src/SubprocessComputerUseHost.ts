@@ -682,6 +682,30 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (await this.locked().catch(() => true)) return refused('locked')
 		const flags = [...new Set(input.modifiers)]
 		try {
+			if (input.kind === 'text') {
+				// Return, Tab and other controls are keys that submit or move focus, never text.
+				if (!input.text || input.text.length > 2000 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(input.text))
+					return refused('text')
+				const { front } = await helper.presence(signal)
+				if (
+					!front ||
+					front.pid <= 0 ||
+					input.exclude.includes(front.pid) ||
+					input.refuseApp?.(front.app) !== false
+				)
+					return refused('owner')
+				const typed = await helper.liveText(
+					{
+						windowId: String(front.windowId),
+						pid: front.pid,
+						text: input.text,
+						expiresAt: input.expiresAt,
+						exclude: input.exclude,
+					},
+					signal,
+				)
+				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
+			}
 			if (input.kind === 'key') {
 				const { keyEventOf } = await import('./adapters/darwin.js')
 				let code: number
@@ -712,6 +736,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			} else {
 				const { x, y } = input
 				const { scaleFactor } = await this.getDisplayGeometry()
+				if (input.kind === 'click' && flags.length) return refused('modifiers')
 				// The window a person sees at the point, front to back. The helper checks it again.
 				const target = (await helper.listWindows({ includeOwned: true }, signal))
 					.filter(
@@ -725,20 +750,33 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					input.refuseApp?.(target.processName) !== false
 				)
 					return refused('owner')
-				await helper.liveScroll(
-					{
-						windowId: target.windowId,
-						x,
-						y,
-						scale: scaleFactor,
-						dy: input.dy,
-						dx: input.dx,
-						flags,
-						expiresAt: input.expiresAt,
-						exclude: input.exclude,
-					},
-					signal,
-				)
+				if (input.kind === 'click')
+					await helper.liveClick(
+						{
+							windowId: target.windowId,
+							x,
+							y,
+							scale: scaleFactor,
+							expiresAt: input.expiresAt,
+							exclude: input.exclude,
+						},
+						signal,
+					)
+				else
+					await helper.liveScroll(
+						{
+							windowId: target.windowId,
+							x,
+							y,
+							scale: scaleFactor,
+							dy: input.dy,
+							dx: input.dx,
+							flags,
+							expiresAt: input.expiresAt,
+							exclude: input.exclude,
+						},
+						signal,
+					)
 			}
 			return { status: 'sent' }
 		} catch (error) {

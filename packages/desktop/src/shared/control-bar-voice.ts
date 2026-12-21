@@ -30,12 +30,27 @@ export type ScreenClickResult = {
 	readonly timestamp?: number
 }
 
-/** A key or wheel input a live session asked for. The host adds the shared screen. */
+/** A key, text, click or wheel input a live session asked for. The host adds the shared screen. */
 export type LiveInputRequest =
 	| {
 			readonly kind: 'key'
 			readonly key: string
 			readonly modifiers: readonly ('command' | 'control' | 'option' | 'shift')[]
+			readonly expiresAt: number
+	  }
+	| {
+			/** Typed into the field that has the keyboard, as Unicode. No control characters. */
+			readonly kind: 'text'
+			readonly text: string
+			readonly modifiers: readonly []
+			readonly expiresAt: number
+	  }
+	| {
+			/** One click without a control name, at a point of the shared screen. */
+			readonly kind: 'click'
+			readonly x: number
+			readonly y: number
+			readonly modifiers: readonly []
 			readonly expiresAt: number
 	  }
 	| {

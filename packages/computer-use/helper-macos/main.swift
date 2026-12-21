@@ -1839,7 +1839,7 @@ struct LiveInputRequest: Equatable {
     let exclude: [pid_t]
 }
 
-func liveInputRequest(_ req: Json, wheel: Bool) -> LiveInputRequest? {
+func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInputRequest? {
     func number(_ value: Any?) -> Double? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
         return n.doubleValue
@@ -1854,9 +1854,17 @@ func liveInputRequest(_ req: Json, wheel: Bool) -> LiveInputRequest? {
     if wheel {
         // Physical pixels of the global window list, as a live session reports them.
         guard let x = number(req["x"]), let y = number(req["y"]), let scale = number(req["scale"]), scale > 0,
-              abs(x) <= 131_072, abs(y) <= 131_072, let dy = integer(req["dy"]), let dx = integer(req["dx"]),
-              abs(dy) <= 10_000, abs(dx) <= 10_000, dy != 0 || dx != 0, let hwnd = integer(req["hwnd"]), hwnd > 0,
+              abs(x) <= 131_072, abs(y) <= 131_072, let hwnd = integer(req["hwnd"]), hwnd > 0,
               req["code"] == nil, req["pid"] == nil else { return nil }
+        if click {
+            // A click carries no wheel distance and no modifiers: the live session holds those with its own commands.
+            guard req["dy"] == nil, req["dx"] == nil, flags.isEmpty else { return nil }
+            return LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0,
+                                    point: CGPoint(x: x / scale, y: y / scale), scale: scale, hwnd: hwnd, pid: nil,
+                                    exclude: exclude)
+        }
+        guard let dy = integer(req["dy"]), let dx = integer(req["dx"]), abs(dy) <= 10_000, abs(dx) <= 10_000,
+              dy != 0 || dx != 0 else { return nil }
         return LiveInputRequest(expires: expires, flags: flags, code: nil, dy: Int32(dy), dx: Int32(dx),
                                 point: CGPoint(x: x / scale, y: y / scale), scale: scale, hwnd: hwnd, pid: nil,
                                 exclude: exclude)
@@ -1941,6 +1949,82 @@ private func liveScrollReply(_ req: Json) throws -> Json {
     try check()
     snapshots.invalidate(entry.id)
     event.postToPid(entry.pid)
+    return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
+}
+
+/// Text for the window that has the keyboard, as the live service's `computer.text`: one Unicode event pair per
+/// character, so every layout and language types the same, with no key codes. The checks of a live key run
+/// before each character, and a secure field, such as a password, refuses it. The reply counts the UTF-16
+/// units that went out, so a stop partway is never reported as nothing sent.
+private func liveTextReply(_ req: Json) throws -> Json {
+    func integer(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return Int(exactly: n.doubleValue)
+    }
+    guard integer(req["version"]) == 1, let text = req["text"] as? String, !text.isEmpty, text.utf16.count <= 2000,
+          // Return, Tab and other controls would submit or move focus: they are keys, never text.
+          text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+          let expires = integer(req["expiresAt"]).map(Double.init), let id = integer(req["hwnd"]), id > 0,
+          let rawPid = integer(req["pid"]), rawPid > 0,
+          let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ integer($0).map { pid_t($0) } }),
+          exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else {
+        throw HelperError(code: "bad_request", message: "Text, the window in front and a deadline are required.")
+    }
+    let pid = pid_t(rawPid)
+    let inputs = try liveInputGuard(LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
+                                                    hwnd: id, pid: pid, exclude: exclude))
+    func check() throws {
+        guard pid != getpid(), !exclude.contains(pid), isVerifiedKeyboardWindow(id, pid)
+        else { throw visualFailure("visual_owner") }
+        guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_surface") }
+        try inputs()
+    }
+    try check()
+    var sent = 0
+    for character in text {
+        let units = Array(String(character).utf16)
+        let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: $0) }
+        guard events.count == 2 else { break }
+        for event in events {
+            event.flags = []
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        }
+        do { try check() } catch { if sent == 0 { throw error }; break }
+        if sent == 0 { snapshots.invalidate(id) }
+        events[0].postToPid(pid)
+        // the live service's default gap between a text key-down and its key-up.
+        usleep(250)
+        // Never leave the key down, whatever changed in the meantime.
+        events[1].postToPid(pid)
+        sent += units.count
+        usleep(250)
+    }
+    return ["done": sent == text.utf16.count, "typed": sent, "hwnd": id]
+}
+
+/// One click at a point for the window a person sees there, as the live service's `computer.click`: no control name
+/// is needed. The checks of a live press run right before the events go out. Where a control would itself
+/// send, delete or pay, no name says what it is, so the press is refused. The person's pointer stays put.
+private func liveClickReply(_ req: Json) throws -> Json {
+    guard let request = liveInputRequest(req, wheel: true, click: true), let point = request.point,
+          let scale = request.scale, let id = request.hwnd else {
+        throw HelperError(code: "bad_request", message: "A point, its window and a deadline are required.")
+    }
+    let inputs = try liveInputGuard(request)
+    // The window the host named must still be the one a person sees at the point.
+    guard let entry = listWindowEntries().first(where: { $0.bounds.contains(point) }), entry.id == id else {
+        throw visualFailure("visual_owner")
+    }
+    let deadline = ProcessInfo.processInfo.systemUptime + min(max(request.expires / 1000 - Date().timeIntervalSince1970, 0), 2)
+    func check() throws {
+        guard entry.pid != getpid(), !request.exclude.contains(entry.pid), mainScale() == scale,
+              visibleAt(point, entry) else { throw visualFailure("visual_owner") }
+        guard !protectedPointOwners.contains(bundleOf(entry.pid) ?? "") else { throw visualFailure("visual_surface") }
+        try inputs()
+    }
+    try check()
+    try pressExactPoint(in: entry, point: point, name: "", strict: coveredByAnotherApp(point, entry),
+                        scale: scale, deadline: deadline, check: check)
     return ["done": true, "hwnd": entry.id, "pid": Int(entry.pid)]
 }
 
@@ -4269,6 +4353,8 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "press_visual_point": return try pressVisualPointReply(req)
     case "press_point": return try pressPointReply(req)
     case "live_key": return try liveKeyReply(req)
+    case "live_text": return try liveTextReply(req)
+    case "live_click": return try liveClickReply(req)
     case "live_scroll": return try liveScrollReply(req)
     case "focus": return try focusReply(req)
     case "scroll": return try scrollReply(req)

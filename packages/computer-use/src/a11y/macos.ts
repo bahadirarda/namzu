@@ -642,6 +642,59 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_reply', 'The helper could not confirm key delivery.')
 	}
 
+	/**
+	 * Text for the window that has the keyboard, which must still be `windowId` of `pid`. Returns the
+	 * UTF-16 units that went out: fewer than the text means the helper stopped partway.
+	 */
+	async liveText(
+		request: {
+			readonly windowId: string
+			readonly pid: number
+			readonly text: string
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+	): Promise<number> {
+		const { windowId, ...rest } = request
+		const hwnd = cgWindowId(windowId)
+		const reply = await this.request('live_text', { version: 1, hwnd, ...rest }, 10_000, signal)
+		const typed = reply.typed
+		if (
+			reply.hwnd !== hwnd ||
+			typeof typed !== 'number' ||
+			!Number.isSafeInteger(typed) ||
+			typed < 1 ||
+			typed > request.text.length
+		)
+			throw new A11yError('bad_reply', 'The helper could not confirm text delivery.')
+		return typed
+	}
+
+	/** One click at a point, physical pixels of the window list, for the window seen there. */
+	async liveClick(
+		request: {
+			readonly windowId: string
+			readonly x: number
+			readonly y: number
+			readonly scale: number
+			readonly expiresAt: number
+			readonly exclude: readonly number[]
+		},
+		signal?: AbortSignal,
+	): Promise<void> {
+		const { windowId, ...rest } = request
+		const hwnd = cgWindowId(windowId)
+		const reply = await this.request(
+			'live_click',
+			{ version: 1, hwnd, ...rest, flags: [] },
+			3_000,
+			signal,
+		)
+		if (reply.done !== true || reply.hwnd !== hwnd)
+			throw new A11yError('bad_reply', 'The helper could not confirm click delivery.')
+	}
+
 	/** A wheel input in pixels at a point, physical pixels of the window list, for the window seen there. */
 	async liveScroll(
 		request: {

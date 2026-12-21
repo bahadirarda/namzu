@@ -1764,6 +1764,29 @@ export type SessionMonitors = MonitorInbox & {
 }
 
 /** A live key or wheel input as a voice session sends it; the session decides which apps take it. */
+/**
+ * Whether a live voice session's input must not reach `app`. A click or wheel input may reach any
+ * application but a denied one, as a live click does. Keys and text follow the rules of the key action:
+ * never a terminal, an editor or a remote desktop. Live input runs only under Full access, which answers
+ * "Ask me" for a browser window; "Only look" still keeps keys and text out of browsers.
+ */
+export function liveInputRefused(
+	input: LiveSessionInput,
+	app: string,
+	rules: {
+		readonly deniedApps: readonly string[]
+		readonly browserWindows: 'look' | 'ask' | 'act'
+	},
+): boolean {
+	if (input.kind === 'scroll' || input.kind === 'click')
+		return !liveWheelAllowed(app, rules.deniedApps)
+	const keys = input.kind === 'text' ? 'text' : [...input.modifiers, input.key].join('+')
+	return !liveKeyAllowed(app, keys, {
+		deniedApps: rules.deniedApps,
+		browserWindows: rules.browserWindows === 'look' ? 'look' : 'act',
+	})
+}
+
 export type LiveSessionInput = LiveInput extends infer T
 	? T extends LiveInput
 		? Omit<T, 'refuseApp'>
@@ -9074,20 +9097,15 @@ export async function createAgentSession(
 						await live.refresh()
 						const host = computerUseHost
 						if (!host || !live.ready() || !allowed() || signal.aborted) return unavailable
-						const deniedApps = options.deniedComputerApps ?? []
-						if (input.kind === 'scroll')
-							return host.liveInput(
-								{ ...input, refuseApp: (app) => !allowed() || !liveWheelAllowed(app, deniedApps) },
-								signal,
-							)
-						const keys = [...input.modifiers, input.key].join('+')
-						const browserWindows = options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask'
+						const rules = {
+							deniedApps: options.deniedComputerApps ?? [],
+							browserWindows: options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask',
+						}
 						return host.liveInput(
 							{
 								...input,
-								refuseApp: (app) =>
-									!allowed() || !liveKeyAllowed(app, keys, { deniedApps, browserWindows }),
-							},
+								refuseApp: (app) => !allowed() || liveInputRefused(input, app, rules),
+							} as LiveInput,
 							signal,
 						)
 					},

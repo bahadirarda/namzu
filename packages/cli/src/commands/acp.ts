@@ -4953,6 +4953,8 @@ function liveInputOf(value: unknown):
 					expiresAt: number
 					exclude: number[]
 			  }
+			| { kind: 'text'; text: string; modifiers: []; expiresAt: number; exclude: number[] }
+			| { kind: 'click'; x: number; y: number; modifiers: []; expiresAt: number; exclude: number[] }
 	  )
 	| undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
@@ -4986,6 +4988,34 @@ function liveInputOf(value: unknown):
 		)
 			return
 		return { kind, key, ...common }
+	}
+	if (kind === 'text') {
+		const { text } = input
+		// Return, Tab and other controls are keys that submit or move focus, never text.
+		if (
+			keys !== 'exclude,expiresAt,kind,modifiers,text' ||
+			modifiers.length ||
+			typeof text !== 'string' ||
+			!text ||
+			text.length > 2000 ||
+			/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)
+		)
+			return
+		return { kind, text, modifiers: [], expiresAt, exclude: exclude as number[] }
+	}
+	if (kind === 'click') {
+		const { x, y } = input
+		if (
+			keys !== 'exclude,expiresAt,kind,modifiers,x,y' ||
+			modifiers.length ||
+			typeof x !== 'number' ||
+			typeof y !== 'number' ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			Math.max(Math.abs(x), Math.abs(y)) > 131072
+		)
+			return
+		return { kind, x, y, modifiers: [], expiresAt, exclude: exclude as number[] }
 	}
 	if (kind === 'scroll') {
 		const { x, y, dy, dx } = input
