@@ -2386,9 +2386,10 @@ private func visibleName(_ name: String) -> Bool {
         name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
 }
 
-/// The version of a live input. An app that can hold a terminal needs a helper that looks for it, so its key and text have
-/// one of their own, which a helper from before that check refuses instead of typing without it.
-private func liveInputVersion(_ req: Json) -> Int { plainFlag(req, "editor") == true ? 2 : 1 }
+/// The version of a live key, text or system shortcut that goes to the process and window it names, or nowhere. An older
+/// helper refuses it before anything goes out. A host from before it sends version 1, whose key and text go to that app
+/// only, as they did.
+private let liveKeyboardVersion = 3
 
 func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInputRequest? {
     func number(_ value: Any?) -> Double? {
@@ -2397,7 +2398,8 @@ func liveInputRequest(_ req: Json, wheel: Bool, click: Bool = false) -> LiveInpu
     }
     func integer(_ value: Any?) -> Int? { number(value).flatMap { Int(exactly: $0) } }
     let modifiers = ["command", "control", "option", "shift", "fn"]
-    guard integer(req["version"]) == liveInputVersion(req), let expires = number(req["expiresAt"]), expires.rounded() == expires,
+    guard let version = integer(req["version"]), version == 1 || (!wheel && version == liveKeyboardVersion),
+          let expires = number(req["expiresAt"]), expires.rounded() == expires,
           let flags = req["flags"] as? [String], flags.count <= modifiers.count, Set(flags).count == flags.count,
           flags.allSatisfy(modifiers.contains),
           let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ integer($0).map { pid_t($0) } }),
@@ -2738,14 +2740,15 @@ private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil)
 
 /// Gives the window a live click went to the keyboard, as a person's click there does: the click itself goes to the
 /// window's app only and leaves another app in front. Its app comes to the front with that window on top, and the
-/// person's pointer stays where it is. Answers the window that then has the keyboard, which can be a sheet or a
-/// panel of the same app. An app of `passing`, whose bar the person clicked to start the session, gives the keyboard
-/// back to the app in front. If it does not, that app is still the one that gets the events, and only it.
-/// Nothing is typed or pressed here.
-private func takeKeyboard(_ id: Int, _ pid: pid_t, passing: [pid_t], limit: TimeInterval = 0.6) throws -> Int {
-    func ready() -> Bool { isLiveKeyboardWindow(id, pid, passing: passing) }
+/// person's pointer stays where it is. Only that window will do: when another one has the keyboard afterwards, nothing
+/// goes out. An app of `passing`, whose bar the person clicked to start the session, gives the keyboard back to the app
+/// in front. If it does not, that app is still the one that gets the events, and only it. Nothing is typed or pressed here.
+private func takeKeyboard(_ id: Int, _ pid: pid_t, passing: [pid_t], legacy: Bool, limit: TimeInterval = 0.6) throws {
+    // While macOS does not say who has the keyboard, no window comes forward for input that would be refused anyway.
+    guard legacy || keyboardPid() != nil else { throw visualFailure("visual_owner") }
+    func ready() -> Bool { legacy ? isVerifiedKeyboardWindow(id, pid) : liveKeyRoute(id, pid, passing: passing) != nil }
     func arrived() -> Bool { ready() && keyboardPid().map(passing.contains) != true }
-    if arrived() { return id }
+    if arrived() { return }
     // The list has no floating window. One that its app already calls focused needs no raise.
     let entry = try? entryFor(windowId: id)
     guard entry.map({ $0.pid == pid }) ?? ready(), !protectedPointOwners.contains(bundleOf(pid) ?? "")
@@ -2758,29 +2761,31 @@ private func takeKeyboard(_ id: Int, _ pid: pid_t, passing: [pid_t], limit: Time
     }
     let until = ProcessInfo.processInfo.systemUptime + (ready() ? min(limit, 0.15) : limit)
     while ProcessInfo.processInfo.systemUptime < until {
-        if arrived() { return id }
+        if arrived() { return }
         usleep(5_000)
     }
-    if ready() { return id }
-    guard frontmostPid() == pid, let focused = focusedWindowId(pid: pid), isLiveKeyboardWindow(focused, pid, passing: passing)
-    else { throw visualFailure("visual_owner") }
-    return focused
+    guard ready() else { throw visualFailure("visual_owner") }
 }
 
-/// What a live key or text needs of its window, right before anything goes out: the keyboard is there, in an app that
-/// takes input. `id` is nil for the app in front when it has no window. `editor`: the app can hold a terminal, which must
-/// not be what has the keyboard.
-private func checkKeyboardWindow(_ id: Int?, _ pid: pid_t, passing: [pid_t], editor: Bool) throws {
-    guard pid != getpid(), !passing.contains(pid), isLiveKeyboardWindow(id, pid, passing: passing)
-    else { throw visualFailure("visual_owner") }
-    for owner in Set([pid, keyboardPid() ?? pid]) where protectedPointOwners.contains(bundleOf(owner) ?? "") {
-        throw visualFailure("visual_surface")
-    }
+/// What has to hold right before a key of a live input goes down, and which way it goes then: the keyboard is in the
+/// window it was meant for, in an app that takes input. `id` is nil for the app in front when it has no window.
+/// `editor`: the app can hold a terminal, which must not be what has the keyboard. Throws when it would not.
+private func keyTarget(_ id: Int?, _ pid: pid_t, passing: [pid_t], editor: Bool, legacy: Bool) throws -> KeyboardRoute {
+    guard pid != getpid(), !passing.contains(pid) else { throw visualFailure("visual_owner") }
+    guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_surface") }
     guard !editor || editorTerminalFocused(pid) == false else { throw visualFailure("visual_terminal") }
+    if legacy {
+        guard let id, isVerifiedKeyboardWindow(id, pid) else { throw visualFailure("visual_owner") }
+        return .app
+    }
+    // Read last, so that nothing slow lies between it and the key.
+    guard let (route, owner) = liveKeyRoute(id, pid, passing: passing) else { throw visualFailure("visual_owner") }
+    guard owner == pid || !protectedPointOwners.contains(bundleOf(owner) ?? "") else { throw visualFailure("visual_surface") }
+    return route
 }
 
 /// Which way input for the window that was just checked goes out.
-private enum KeyboardRoute {
+enum KeyboardRoute {
     /// To its app only. An app of `passing` has the keyboard, and would get whatever goes out for the whole system.
     case app
     /// To its app, except for what macOS or another app could want.
@@ -2788,11 +2793,6 @@ private enum KeyboardRoute {
     /// As a keyboard sends it. Another process than the app in front has the keyboard: a panel, or a part of that
     /// app's window that a process of the system runs, such as an open or save dialog.
     case system
-
-    init(for pid: pid_t, passing: [pid_t]) {
-        let owner = keyboardPid() ?? pid
-        self = passing.contains(owner) ? .app : owner == pid && frontmostPid() == pid ? .front : .system
-    }
 }
 
 /// Whether the request asks for the keyboard first (`take`), or nil when it is not a plain yes or no.
@@ -2801,65 +2801,75 @@ private func takesKeyboard(_ req: Json) -> Bool? { plainFlag(req, "take") }
 /// Whether the app is an editor that can hold a terminal (`editor`), or nil when it is not a plain yes or no.
 private func isEditor(_ req: Json) -> Bool? { plainFlag(req, "editor") }
 
+/// The reply for a shortcut that opens the search: done only when the search has the keyboard, and which it is.
+private func searchReply(_ search: (pid: pid_t, window: Int)?) -> Json {
+    guard let search else { return ["done": false] }
+    return ["done": true, "search": ["pid": Int(search.pid), "hwnd": search.window] as Json]
+}
+
 private func plainFlag(_ req: Json, _ name: String) -> Bool? {
     guard let value = req[name] else { return false }
     guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
     return flag.boolValue
 }
 
-/// One of the system shortcuts a live session can name. Its key comes from the person's own keyboard settings.
+/// One of the system shortcuts a live session can name. Its key comes from the person's own keyboard settings. The host
+/// names what it saw have the keyboard, as for a key, and the same checks run: nothing goes out if that changed.
 private func liveHotKeyReply(_ req: Json) throws -> Json {
     func integer(_ value: Any?) -> Int? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
         return Int(exactly: n.doubleValue)
     }
-    guard integer(req["version"]) == 1, let expires = integer(req["expiresAt"]).map(Double.init),
+    let window = integer(req["hwnd"])
+    guard integer(req["version"]) == liveKeyboardVersion, let expires = integer(req["expiresAt"]).map(Double.init),
           let id = (req["name"] as? String).flatMap({ liveHotKeys[$0] }),
+          req["hwnd"] == nil || (window ?? 0) > 0, let pid = integer(req["pid"]).map({ pid_t($0) }), pid > 0,
           let exclude = (req["exclude"] as? [NSNumber])?.compactMap({ integer($0).map { pid_t($0) } }),
           exclude.count <= 8, exclude.allSatisfy({ $0 > 0 }) else {
-        throw HelperError(code: "bad_request", message: "A system shortcut and a deadline are required.")
+        throw HelperError(code: "bad_request", message: "A system shortcut, what has the keyboard and a deadline are required.")
     }
     let inputs = try liveInputGuard(LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
-                                                     hwnd: nil, pid: nil, exclude: exclude))
-    try inputs()
+                                                     hwnd: window, pid: pid, exclude: exclude), keyboard: pid)
+    func target() throws -> KeyboardRoute { try keyTarget(window, pid, passing: exclude, editor: false, legacy: false) }
     guard let key = symbolicHotKey(id) else {
         throw HelperError(code: "key_unavailable", message: "That system shortcut is turned off in the keyboard settings.")
     }
     try inputs()
-    if id == spotlightHotKey {
-        // Its name asks for the search to be open, so one that was open and closed is opened again. Something already went out
-        // by then, so whatever stops the second press is not a refusal.
-        return ["done": try postOpening(code: key.code, flags: key.flags, passing: exclude, again: { (try? inputs()) != nil })]
-    }
-    try postChord(code: key.code, flags: key.flags)
-    return ["done": true]
+    let route = try target()
+    func unchanged() throws { guard try target() == route else { throw visualFailure("visual_owner") } }
+    if id == spotlightHotKey { return searchReply(try openSearch(code: key.code, flags: key.flags, check: unchanged)) }
+    let changed = try switchDesktop(code: key.code, flags: key.flags, check: unchanged)
+    return ["done": changed, "desktop": changed]
 }
 
 /// One key, with modifiers, for the window that has the keyboard. The host names the app and window it
-/// saw there, or only the app when it has no window. Nothing goes out if either changed. A plain key goes to that app
-/// only. A shortcut, a function key and a modifier on its own can belong to macOS or to another app, so they go out as a
+/// saw there, or only the app when it has no window. Nothing goes out unless the keyboard is still there right before
+/// the key goes down. A plain key goes to that app only, also one that needs option on the person's layout: that is
+/// text. A shortcut, a function key and a modifier on its own can belong to macOS or to another app, so they go out as a
 /// keyboard sends them, as every key of the live session does, and so does every key for a panel, which is not the app in front.
 /// A key named by its character is looked up on the keyboard layout selected at this moment, as in the live session,
 /// with the shift or option that it needs there. With command held, the layout's command keys decide.
 /// A modifier key on its own goes out as the flags-changed pair a keyboard sends for it.
+/// From a host of version 1 every key goes to the app only.
 private func liveKeyReply(_ req: Json) throws -> Json {
     guard let request = liveInputRequest(req, wheel: false), let pid = request.pid,
           request.code != nil || request.character != nil, let take = takesKeyboard(req), let editor = isEditor(req) else {
         throw HelperError(code: "bad_request", message: "A key, the window in front and a deadline are required.")
     }
-    let id = request.hwnd
-    var inputs = try liveInputGuard(request, keyboard: pid), keyboard = id
+    let id = request.hwnd, legacy = intOf(req["version"]) != liveKeyboardVersion
+    var inputs = try liveInputGuard(request, keyboard: pid)
     if take, let id, pid != getpid(), !request.exclude.contains(pid) {
         try inputs()
-        keyboard = try takeKeyboard(id, pid, passing: request.exclude)
+        try takeKeyboard(id, pid, passing: request.exclude, legacy: legacy)
+        // Nothing from the person while the window came forward. What goes out now has a deadline of its own.
+        try inputs()
         inputs = try liveInputGuard(request, keyboard: pid)
     }
-    func check() throws {
-        try checkKeyboardWindow(keyboard, pid, passing: request.exclude, editor: editor)
-        try inputs()
+    func target() throws -> KeyboardRoute {
+        try keyTarget(id, pid, passing: request.exclude, editor: editor, legacy: legacy)
     }
     if editor { readEditor(pid) }
-    try check()
+    try inputs()
     var mask = flagsOf(request.flags)
     let code: Int
     if let character = request.character {
@@ -2871,22 +2881,30 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     } else {
         code = request.code ?? 0
     }
-    let tap = try modifierTapFlags(code: code, held: mask), route = KeyboardRoute(for: pid, passing: request.exclude)
-    let shared = tap != nil || functionKeyCodes.contains(code) ||
-        !mask.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn])
+    // A shortcut by what was asked for: a shift or option that the layout needs for a character makes none.
+    let tap = try modifierTapFlags(code: code, held: mask)
+    let shared = !legacy && (tap != nil || functionKeyCodes.contains(code) ||
+        !flagsOf(request.flags).isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]))
     // Without a window there is nothing to type in, but a shortcut still works, as one that opens a window.
     guard id != nil || shared else { throw visualFailure("visual_owner") }
+    let opens = shared && isHotKey(spotlightHotKey, code, mask)
+    let leaves = shared && desktopHotKeys.contains { isHotKey($0, code, mask) }
+    let macos = shared && systemHotKeys.contains { isHotKey($0, code, mask) }
     var reply: Json = ["done": true]
     reply["hwnd"] = id
+    try inputs()
+    let route = try target()
     // While the session's own bar has the keyboard, only what macOS itself takes can go out for the whole system.
-    if route == .system || (shared && (route == .front || systemHotKeys.contains { isHotKey($0, code, mask) })) {
-        let opens = isHotKey(spotlightHotKey, code, mask)
-        try check()
+    if route == .system || (shared && (route == .front || macos)) {
+        func unchanged() throws { guard try target() == route else { throw visualFailure("visual_owner") } }
         if let id { snapshots.invalidate(id) }
         if opens {
-            reply["done"] = try postOpening(code: code, flags: mask, passing: request.exclude)
+            reply.merge(searchReply(try openSearch(code: code, flags: mask, check: unchanged))) { $1 }
+        } else if leaves {
+            // The key went out either way. Only a desktop that really changed outdates what was seen.
+            reply["desktop"] = try switchDesktop(code: code, flags: mask, check: unchanged)
         } else {
-            try postChord(code: code, flags: mask)
+            try postChord(code: code, flags: mask, check: unchanged)
         }
         return reply
     }
@@ -2899,12 +2917,11 @@ private func liveKeyReply(_ req: Json) throws -> Json {
     } else {
         for event in events { event.flags = mask }
     }
-    try check()
     if let id { snapshots.invalidate(id) }
-    events[0].postToPid(pid)
+    guard heldKeys.down(events[0], release: events[1], send: { $0.postToPid(pid) }) else { throw visualFailure("visual_event") }
     usleep(8_000)
     // Never leave the key down, whatever changed in the meantime.
-    events[1].postToPid(pid)
+    heldKeys.up(events[1])
     return reply
 }
 
@@ -2946,7 +2963,8 @@ private func liveTextReply(_ req: Json) throws -> Json {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
         return Int(exactly: n.doubleValue)
     }
-    guard integer(req["version"]) == liveInputVersion(req), let text = req["text"] as? String, !text.isEmpty, text.utf16.count <= 2000,
+    guard let version = integer(req["version"]), version == 1 || version == liveKeyboardVersion,
+          let text = req["text"] as? String, !text.isEmpty, text.utf16.count <= 2000,
           // Return, Tab and other controls would submit or move focus: they are keys, never text.
           text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
           let expires = integer(req["expiresAt"]).map(Double.init), let id = integer(req["hwnd"]), id > 0,
@@ -2962,25 +2980,26 @@ private func liveTextReply(_ req: Json) throws -> Json {
     let pid = pid_t(rawPid)
     let request = LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
                                    hwnd: id, pid: pid, exclude: exclude)
-    var inputs = try liveInputGuard(request, keyboard: pid), keyboard = id
+    let legacy = version != liveKeyboardVersion
+    var inputs = try liveInputGuard(request, keyboard: pid)
     if take, pid != getpid(), !exclude.contains(pid) {
         try inputs()
-        keyboard = try takeKeyboard(id, pid, passing: exclude)
+        try takeKeyboard(id, pid, passing: exclude, legacy: legacy)
+        // Nothing from the person while the window came forward. What goes out now has a deadline of its own.
+        try inputs()
         inputs = try liveInputGuard(request, keyboard: pid)
     }
-    func check() throws {
-        try checkKeyboardWindow(keyboard, pid, passing: exclude, editor: editor)
+    /// The person first, then the target, so that the target is what was read last before the key.
+    func check() throws -> KeyboardRoute {
         try inputs()
+        return try keyTarget(id, pid, passing: exclude, editor: editor, legacy: legacy)
     }
     if editor { readEditor(pid) }
-    try check()
+    _ = try check()
     // A window's app never changes, so once before the first character is enough.
     if let app = app as? String {
         guard let owner = windowOwnerName(id), sameAppName(owner, app) else { throw visualFailure("visual_owner") }
-        try check()
     }
-    let route = KeyboardRoute(for: pid, passing: exclude)
-    func post(_ event: CGEvent) { if route == .system { event.post(tap: .cghidEventTap) } else { event.postToPid(pid) } }
     var sent = 0
     for character in text {
         let units = Array(String(character).utf16)
@@ -2990,14 +3009,18 @@ private func liveTextReply(_ req: Json) throws -> Json {
             event.flags = []
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
-        // Everything again for each one: an editor can open its terminal a moment after a key asked for it.
-        do { try check() } catch { if sent == 0 { throw error }; break }
         if sent == 0 { snapshots.invalidate(id) }
-        post(events[0])
+        // Everything again for each one: a panel can close, and an editor can open its terminal a moment after a key
+        // asked for it.
+        let route: KeyboardRoute
+        do { route = try check() } catch { if sent == 0 { throw error }; break }
+        guard heldKeys.down(events[0], release: events[1], send: {
+            if route == .system { $0.post(tap: .cghidEventTap) } else { $0.postToPid(pid) }
+        }) else { break }
         // the live service's default gap between a text key-down and its key-up.
         usleep(250)
         // Never leave the key down, whatever changed in the meantime.
-        post(events[1])
+        heldKeys.up(events[1])
         sent += units.count
         usleep(250)
     }
@@ -3742,10 +3765,13 @@ func typeReply(_ req: Json) throws -> Json {
     while i < units.count {
         let chunk = Array(units[i..<min(i + 16, units.count)])
         i += chunk.count
-        for down in [true, false] {
+        let events = [true, false].compactMap { down -> CGEvent? in
             let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
             ev?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-            post(ev, pid: pid)
+            return ev
+        }
+        if events.count == 2, heldKeys.down(events[0], release: events[1], send: { post($0, pid: pid) }) {
+            heldKeys.up(events[1])
         }
         Thread.sleep(forTimeInterval: 0.008)
     }
@@ -3757,11 +3783,14 @@ func keyReply(_ req: Json) throws -> Json {
     guard let code = intOf(req["code"]) else { throw HelperError(code: "bad_request", message: "code is required") }
     let pid: pid_t? = try intOf(req["hwnd"]).map { try entryFor(windowId: $0).pid }
     let flags = flagsOf((req["flags"] as? [String]) ?? [])
-    for down in [true, false] {
-        let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down)
-        ev?.flags = flags
-        post(ev, pid: pid)
-        Thread.sleep(forTimeInterval: 0.01)
+    let events = [true, false].compactMap { CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: $0) }
+    if events.count == 2 {
+        for event in events { event.flags = flags }
+        if heldKeys.down(events[0], release: events[1], send: { post($0, pid: pid) }) {
+            Thread.sleep(forTimeInterval: 0.01)
+            heldKeys.up(events[1])
+            Thread.sleep(forTimeInterval: 0.01)
+        }
     }
     return ["done": true]
 }
@@ -3873,17 +3902,28 @@ func panelWindowIds(_ pid: pid_t) -> [Int] {
     return shown
 }
 
-/// Whether a live key or text for this window reaches it: the keyboard is there, in the app in front or in a panel.
-/// An app of `passing` shows the session itself. While it has the keyboard, the app in front counts. Without a window
-/// the app in front must have none.
-func isLiveKeyboardWindow(_ windowId: Int?, _ pid: pid_t, passing: [pid_t]) -> Bool {
-    let front = frontmostPid()
-    guard let owner = keyboardPid(), let front, owner != front, !passing.contains(owner), !runsPart(of: front, owner) else {
-        if let windowId { return isVerifiedKeyboardWindow(windowId, pid) }
-        return front == pid && AXIsProcessTrusted() && focusedWindowId(pid: pid) == nil
+/// Which way a live key or text for this window goes out now, and who has the keyboard, or nil when it would not reach
+/// the window: the keyboard is there, in the app in front or in a panel. An app of `passing` shows the session itself.
+/// While it has the keyboard, the app in front counts. Without a window the app in front must have none. macOS has to
+/// say who has the keyboard: an unknown owner is never taken for the app in front. What an app may be slow to answer is
+/// read first, then the owner, and that one reading both admits the window and picks the way.
+func liveKeyRoute(_ windowId: Int?, _ pid: pid_t, passing: [pid_t]) -> (route: KeyboardRoute, owner: pid_t)? {
+    guard AXIsProcessTrusted() else { return nil }
+    let focused = focusedWindowId(pid: pid)
+    guard let front = frontmostPid(), let owner = keyboardPid() else { return nil }
+    if owner == pid, front != pid {
+        // A panel, which is not the app in front.
+        guard let windowId else { return nil }
+        if focused != windowId {
+            guard panelWindowIds(pid).contains(windowId), keyboardPid() == owner else { return nil }
+        }
+        return (.system, owner)
     }
-    guard let windowId, owner == pid, AXIsProcessTrusted() else { return false }
-    return focusedWindowId(pid: pid) == windowId || panelWindowIds(pid).contains(windowId)
+    guard front == pid, focused == windowId else { return nil }
+    if owner == pid { return (.front, owner) }
+    if passing.contains(owner) { return (.app, owner) }
+    guard runsPart(of: front, owner), keyboardPid() == owner else { return nil }
+    return (.system, owner)
 }
 
 /// Whether a terminal inside an editor has the keyboard, by the class that its terminal component gives its input
@@ -3912,6 +3952,8 @@ private func symbolicHotKey(_ id: Int32) -> (code: Int, flags: CGEventFlags)? {
     return (Int(code), CGEventFlags(rawValue: flags).intersection(chordModifiers))
 }
 private let spotlightHotKey: Int32 = 64
+/// The keys that go to another desktop, as macOS numbers them: one to the side, or one by its number.
+private let desktopHotKeys: [Int32] = [79, 80, 81, 82] + Array(118..<134)
 private let liveHotKeys: [String: Int32] = ["spotlight": spotlightHotKey, "space_left": 79, "space_right": 81]
 /// macOS numbers its own shortcuts from 0. The highest one on macOS 26 is 260.
 private let systemHotKeys: Range<Int32> = 0..<300
@@ -3930,15 +3972,54 @@ private let chordKeys: [(flag: CGEventFlags, code: CGKeyCode)] =
 private let functionKeyCodes: Set<Int> =
     [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
 
+/// Every key and modifier this helper has put down and not yet let go, so that a stop lets them go before it ends.
+final class HeldKeys {
+    private let lock = NSLock()
+    private var held: [(up: CGEvent, send: (CGEvent) -> Void)] = []
+    private var stopping = false
+
+    /// Sends a key going down and keeps its release. False, with nothing sent, once a stop began.
+    func down(_ event: CGEvent, release: CGEvent, send: @escaping (CGEvent) -> Void) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !stopping else { return false }
+        held.append((release, send))
+        send(event)
+        return true
+    }
+
+    /// Lets the key go. Nothing when a stop already did.
+    func up(_ release: CGEvent) {
+        lock.lock(); defer { lock.unlock() }
+        guard let at = held.lastIndex(where: { $0.up === release }) else { return }
+        held.remove(at: at).send(release)
+    }
+
+    /// Lets every key go, the last one first, and keeps any other from going down.
+    func stop() {
+        lock.lock(); defer { lock.unlock() }
+        stopping = true
+        for key in held.reversed() { key.send(key.up) }
+        held = []
+    }
+}
+let heldKeys = HeldKeys()
+
+/// Ends the helper with nothing left down.
+func stopHelper() -> Never {
+    heldKeys.stop()
+    exit(0)
+}
+
 /// One key with its modifiers as a keyboard sends them, for the whole system: each modifier goes down, then the key, and
 /// all come up again. So a shortcut of macOS or of another app works, and any other one reaches the app that has the keyboard.
-/// Each modifier names its left key, as in the live session.
-private func postChord(code: Int, flags: CGEventFlags) throws {
+/// Each modifier names its left key, as in the live session. `check` runs before each of them goes down. When it refuses, what is
+/// down comes up again and the key itself has not gone out.
+private func postChord(code: Int, flags: CGEventFlags, check: () throws -> Void) throws {
     guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true),
           let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: false) else { throw visualFailure("visual_event") }
     // Arrows and function keys carry fn themselves, without the fn key.
     let own = down.flags.intersection([.maskSecondaryFn, .maskNumericPad])
-    var held: CGEventFlags = [], before: [CGEvent] = [], after: [CGEvent] = []
+    var held: CGEventFlags = [], keys: [(down: CGEvent, up: CGEvent)] = []
     for key in chordKeys where flags.contains(key.flag) && !own.contains(key.flag) {
         guard let press = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: true),
               let release = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: false) else { throw visualFailure("visual_event") }
@@ -3947,8 +4028,7 @@ private func postChord(code: Int, flags: CGEventFlags) throws {
         release.flags = held
         held.formUnion(modifierKeyFlags[Int(key.code)] ?? key.flag)
         press.flags = held
-        before.append(press)
-        after.insert(release, at: 0)
+        keys.append((press, release))
     }
     if let tap = try modifierTapFlags(code: code, held: held) {
         down.type = .flagsChanged
@@ -3960,38 +4040,89 @@ private func postChord(code: Int, flags: CGEventFlags) throws {
         // The last event names no modifier that is not held, so that none can seem to stay down.
         up.flags = held
     }
-    for event in before + [down] { event.post(tap: .cghidEventTap) }
-    usleep(8_000)
+    keys.append((down, up))
+    var pressed: [CGEvent] = []
     // Never leave a key down, whatever changed in the meantime.
-    for event in [up] + after { event.post(tap: .cghidEventTap) }
+    func release() { for event in pressed.reversed() { heldKeys.up(event) } }
+    do {
+        for key in keys {
+            try check()
+            guard heldKeys.down(key.down, release: key.up, send: { $0.post(tap: .cghidEventTap) })
+            else { throw visualFailure("visual_event") }
+            pressed.append(key.up)
+        }
+    } catch {
+        release()
+        throw error
+    }
+    usleep(8_000)
+    release()
     // What is still down when the next live input comes would count as the person's.
     let released = ProcessInfo.processInfo.systemUptime + 0.1
     while !heldModifiers().isEmpty || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(code)),
           ProcessInfo.processInfo.systemUptime < released { usleep(1_000) }
 }
 
-/// Presses a shortcut that shows or hides a window with a field in it, as Spotlight's does, and waits until that window has the
-/// keyboard: a panel, or an app that was not in front before. The keyboard back in the app in front is no such window: the
-/// press closed what was open. `again` then says whether it is pressed once more. False when nothing opened.
-private func postOpening(code: Int, flags: CGEventFlags, passing: [pid_t], again: (() -> Bool)? = nil) throws -> Bool {
-    let front = frontmostPid(), owner = keyboardPid()
-    let open = owner.map { $0 != front && !passing.contains($0) } == true
-    try postChord(code: code, flags: flags)
-    let start = ProcessInfo.processInfo.systemUptime
-    var back = Double.infinity
-    while true {
-        let now = ProcessInfo.processInfo.systemUptime, has = keyboardPid()
-        if let has, has != owner, has != front, !passing.contains(has), has == frontmostPid() || !panelWindowIds(has).isEmpty {
-            return true
-        }
-        back = open && has == front ? min(back, now) : .infinity
-        // The keyboard can pass through the app in front on its way from one panel to another, so it has to stay there.
-        if now - back > 0.3 {
-            return again?() == true && (try? postOpening(code: code, flags: flags, passing: passing)) == true
-        }
-        if now - start > 2 { return false }
+/// macOS's own search, while it has the keyboard itself. No other panel or app stands for it.
+private func keyboardSearch() -> (pid: pid_t, window: Int)? {
+    guard let pid = keyboardPid(), bundleOf(pid) == "com.apple.Spotlight",
+          let window = panelWindowIds(pid).first else { return nil }
+    return (pid, window)
+}
+
+/// Opens the search with its shortcut and waits until it has the keyboard. One that has it already stays as it is: the
+/// shortcut would close it. Nil when it did not come.
+private func openSearch(code: Int, flags: CGEventFlags, check: () throws -> Void) throws -> (pid: pid_t, window: Int)? {
+    if let open = keyboardSearch() { return open }
+    try postChord(code: code, flags: flags, check: check)
+    let until = ProcessInfo.processInfo.systemUptime + 2
+    while ProcessInfo.processInfo.systemUptime < until {
+        if let open = keyboardSearch() { return open }
         usleep(5_000)
     }
+    return nil
+}
+
+private typealias ConnectionCall = @convention(c) () -> Int32
+private typealias DisplaySpacesCall = @convention(c) (Int32) -> Unmanaged<CFArray>?
+private typealias DisplayMovingCall = @convention(c) (Int32, CFString) -> Bool
+private let connectionCall = systemCall(skyLight, "SLSMainConnectionID", ConnectionCall.self)
+private let displaySpacesCall = systemCall(skyLight, "SLSCopyManagedDisplaySpaces", DisplaySpacesCall.self)
+private let displayMovingCall = systemCall(skyLight, "SLSManagedDisplayIsAnimating", DisplayMovingCall.self)
+
+/// The desktop each display shows, by macOS's own numbers, and whether one is still on its way there.
+private func desktops() -> (shown: [Int], moving: Bool)? {
+    guard let connectionCall, let displaySpacesCall else { return nil }
+    let connection = connectionCall()
+    guard let displays = displaySpacesCall(connection)?.takeRetainedValue() as? [[String: Any]] else { return nil }
+    var shown: [Int] = [], moving = false
+    for display in displays {
+        guard let id = (display["Current Space"] as? [String: Any])?["id64"] as? NSNumber else { return nil }
+        shown.append(id.intValue)
+        if let name = display["Display Identifier"] as? String, displayMovingCall?(connection, name as CFString) == true {
+            moving = true
+        }
+    }
+    return (shown, moving)
+}
+
+/// Sends a shortcut that goes to another desktop. True only once a display shows another one and has arrived there.
+private func switchDesktop(code: Int, flags: CGEventFlags, check: () throws -> Void) throws -> Bool {
+    let before = desktops()
+    try postChord(code: code, flags: flags, check: check)
+    guard let before else { return false }
+    let start = ProcessInfo.processInfo.systemUptime
+    var changed = false
+    while ProcessInfo.processInfo.systemUptime - start < 2 {
+        if let now = desktops() {
+            changed = now.shown != before.shown
+            if changed && !now.moving { return true }
+        }
+        // Past the last desktop nothing changes.
+        if !changed && ProcessInfo.processInfo.systemUptime - start > 1 { return false }
+        usleep(5_000)
+    }
+    return changed
 }
 
 func heldModifiers() -> [String] {
@@ -5939,7 +6070,7 @@ final class Connection {
                 if cmd == "quit" { break readLoop }
                 if cmd == "shutdown" {
                     send(["id": id, "ok": true])
-                    exit(0)
+                    stopHelper()
                 }
                 // No request may leave its client without an answer: whatever one is stuck on, the client
                 // gets `op_timeout` when the limit passes, and the loop above keeps reading.
@@ -6028,7 +6159,7 @@ func startServer() {
         connectionLock.lock()
         let idle = activeConnections == 0 && Date().timeIntervalSince(lastActivity) > idleExitSeconds
         connectionLock.unlock()
-        if idle { unlink(socketPath); exit(0) }
+        if idle { unlink(socketPath); stopHelper() }
     }
 }
 
@@ -7188,7 +7319,14 @@ if CommandLine.arguments.contains("--selfcheck") {
 }
 
 signal(SIGPIPE, SIG_IGN)
-signal(SIGTERM) { _ in unlink(socketPath); exit(0) }
+// A stop from outside is taken on a queue of its own, where it can wait for a key to be let go.
+let stopSignals = [SIGTERM, SIGINT, SIGHUP].map { number -> DispatchSourceSignal in
+    signal(number, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInteractive))
+    source.setEventHandler { unlink(socketPath); stopHelper() }
+    source.resume()
+    return source
+}
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 startServer()

@@ -32,9 +32,9 @@ import { a11yDisabledByEnv } from './windows.js'
  * whatever it is, comes before this one gives up.
  */
 const LIVE_DRAG_REQUEST_MS = 16_000
-/** The version of a live key or text. One for an app that can hold a terminal has its own, so that an older
- * helper, which does not look for the terminal, refuses it before anything goes out. */
-const liveInputVersion = ({ editor }: { readonly editor?: boolean }) => (editor ? 2 : 1)
+/** The version of a live key, text or system shortcut: it goes to the process and window it names, or
+ * nowhere. An older helper, which cannot hold it to that, refuses it before anything goes out. */
+const LIVE_KEYBOARD_VERSION = 3
 /** How often a live input that waits for the person's own input asks whether it is over. */
 const PERSON_POLL_MS = 40
 /** How long a stop for a running drag may take to reach the helper. Nothing waits on its answer. */
@@ -274,6 +274,27 @@ export interface MacActResult {
 	readonly verified?: boolean
 	/** The live foreground control's center, in global macOS points at dispatch. */
 	readonly controlPoint?: { readonly x: number; readonly y: number }
+}
+
+/** What a live key or shortcut did beyond going out. */
+export interface MacLiveKeyEffect {
+	/** The system search, which has the keyboard now. */
+	readonly search?: { readonly windowId: string; readonly pid: number }
+	/** A display shows another desktop now. */
+	readonly desktop?: true
+}
+
+/** A shortcut that opens the search or goes to another desktop is done only once it has: `done: false`
+ * means it went out and nothing showed that it did. */
+function liveKeyEffect(reply: Record<string, unknown>, what: string): MacLiveKeyEffect {
+	const search = reply.search as Record<string, unknown> | undefined
+	const id = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0
+	if (reply.done !== true || (search !== undefined && !(id(search?.hwnd) && id(search?.pid))))
+		throw new A11yError('bad_reply', `The helper could not confirm ${what}.`)
+	return {
+		...(search ? { search: { windowId: String(search.hwnd), pid: search.pid as number } } : {}),
+		...(reply.desktop === true ? { desktop: true as const } : {}),
+	}
 }
 
 /** What the helper reads of the person: see {@link MacA11yHost.presence}. */
@@ -790,11 +811,12 @@ export class MacA11yHost extends WindowsA11yHost {
 	}
 
 	/**
-	 * One key for the window that has the keyboard, which must still be `windowId` of `pid`. A key is a
-	 * virtual key code, or one character that the helper finds on the keyboard layout selected when it
-	 * presses, with the shift or option it needs there. A modifier's own code presses it on its own. A
-	 * shortcut can also reach macOS or another app that has it, as from a keyboard. Without `windowId` the
-	 * app is in front with no window, and only a shortcut goes out.
+	 * One key for the window that has the keyboard, which must still be `windowId` of `pid` right before it
+	 * goes down, or nothing is sent. A key is a virtual key code, or one character that the helper finds on
+	 * the keyboard layout selected when it presses, with the shift or option it needs there. A modifier's own
+	 * code presses it on its own. A shortcut can also reach macOS or another app that has it, as from a
+	 * keyboard. Without `windowId` the app is in front with no window, and only a shortcut goes out. The
+	 * reply says when the key opened the system search or went to another desktop.
 	 */
 	async liveKey(
 		request: {
@@ -810,45 +832,55 @@ export class MacA11yHost extends WindowsA11yHost {
 		} & ({ readonly code: number } | { readonly character: string }),
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
-	): Promise<void> {
+	): Promise<MacLiveKeyEffect> {
 		const { windowId, ...rest } = request
 		const hwnd = windowId === undefined ? undefined : cgWindowId(windowId)
 		const reply = await this.request(
 			'live_key',
-			{ version: liveInputVersion(rest), ...(hwnd === undefined ? {} : { hwnd }), ...rest },
+			{ version: LIVE_KEYBOARD_VERSION, ...(hwnd === undefined ? {} : { hwnd }), ...rest },
 			3_000,
 			signal,
 			beforeSend,
 		)
-		if (reply.done !== true || reply.hwnd !== hwnd)
+		if (reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm key delivery.')
+		return liveKeyEffect(reply, 'key delivery')
 	}
 
-	/** One system shortcut by the key the person's settings give it. A shortcut that is turned off is
-	 * refused (`key_unavailable`). `spotlight` answers once its window has the keyboard, and opens it again
-	 * when it was open and the shortcut closed it. */
+	/** One system shortcut by the key the person's settings give it, while `pid` and `windowId` still have the
+	 * keyboard. A shortcut that is turned off is refused (`key_unavailable`). `spotlight` answers once the
+	 * search has the keyboard, and presses nothing when it has it already. A desktop shortcut answers once
+	 * another desktop shows. */
 	async liveHotkey(
 		request: {
 			readonly name: LiveHotkey
+			readonly pid: number
+			/** Absent when the app in front has no window. */
+			readonly windowId?: string
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
-	): Promise<void> {
+	): Promise<MacLiveKeyEffect> {
+		const { windowId, ...rest } = request
 		const reply = await this.request(
 			'live_hotkey',
-			{ version: 1, ...request },
+			{
+				version: LIVE_KEYBOARD_VERSION,
+				...(windowId === undefined ? {} : { hwnd: cgWindowId(windowId) }),
+				...rest,
+			},
 			3_000,
 			signal,
 			beforeSend,
 		)
-		if (reply.done !== true)
-			throw new A11yError('bad_reply', 'The helper could not confirm the system shortcut.')
+		return liveKeyEffect(reply, 'the system shortcut')
 	}
 
 	/**
-	 * Text for the window that has the keyboard, which must still be `windowId` of `pid`. With `app`, that
+	 * Text for the window that has the keyboard, which must still be `windowId` of `pid` right before each
+	 * character. With `app`, that
 	 * window must also belong to the app of that name, or nothing is typed (`visual_owner`). Returns the
 	 * UTF-16 units that went out: fewer than the text means the helper stopped partway. `beforeSend` is
 	 * called right before the request is written; false keeps it from going out.
@@ -875,7 +907,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			throw new A11yError('bad_request', 'An app name must be a plain name.')
 		const reply = await this.request(
 			'live_text',
-			{ version: liveInputVersion(rest), hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
+			{ version: LIVE_KEYBOARD_VERSION, hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
 			10_000,
 			signal,
 			beforeSend,

@@ -882,15 +882,19 @@ const BROWSER_APPS =
 const IDE_APPS =
 	/^(code(-insiders|-oss)?|visual-studio-code(-insiders)?|intellij-idea(-ce)?|cursor|windsurf|zed|devenv|idea(64)?|pycharm(64)?|webstorm(64)?|goland(64)?|clion(64)?|rider(64)?|phpstorm(64)?|rubymine(64)?|datagrip(64)?|studio64|android-studio|jetbrains-[a-z-]+|sublime_text|subl|atom-editor|eclipse|netbeans(64)?|xcode|nova-editor|vscodium|codium|kate|gedit|vim|gvim|nvim-qt|emacs|lapce|jetbrains-fleet)$/i
 
-/** Editors without a terminal of their own: a live voice session can type in them. */
-const PLAIN_EDITOR_APPS = /^(xcode|sublime_text|subl|atom-editor|gedit)$/i
+/**
+ * Editors without a terminal of their own: a live voice session can type in them. A console that one of
+ * them holds cannot be told from its editor, so it is typed into like the rest: Xcode's debugger console,
+ * or a terminal panel that a Sublime Text package adds.
+ */
+const PLAIN_EDITOR_APPS = /^(xcode|sublime_text|subl|gedit)$/i
 
 /**
  * Editors whose built-in terminal names itself in the accessibility tree, so that a live voice session
  * can type in the editor and still never in the terminal. In every other editor it types nothing.
  */
 const TERMINAL_EDITOR_APPS =
-	/^(code(-+(insiders|oss))?|visual-studio-code(-+insiders)?|cursor|windsurf|vscodium|codium)$/i
+	/^(code(-+(insiders|oss))?|visual-studio-code(-+insiders)?|cursor|windsurf|vscodium|codium|atom(-editor)?)$/i
 
 /** How far the tool works in an application: only looks, looks and clicks, or everything. */
 export type AppTier = 'view' | 'click' | 'full'
@@ -967,6 +971,15 @@ export function liveKeyAllowed(
 /** Whether an app is an editor with a terminal inside, for which `terminalChecked` has to hold. */
 export function liveEditorMayHoldTerminal(app: string): boolean {
 	return appIs(TERMINAL_EDITOR_APPS, app)
+}
+
+/**
+ * Whether a live voice session may send a named system shortcut, such as the one for the next desktop,
+ * while an application has the keyboard: not a denied one, and not a remote-desktop client, which would
+ * pass the shortcut on to the other computer.
+ */
+export function liveShortcutAllowed(app: string, deniedApps: readonly string[] = []): boolean {
+	return liveWheelAllowed(app, deniedApps) && !appIs(REMOTE_DESKTOP_APPS, app)
 }
 
 /** Whether a live voice session may send a wheel input to an application: any but a denied one. */

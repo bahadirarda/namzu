@@ -450,8 +450,8 @@ export class ScreenVoiceEvents {
 	/** As `pictureFloor`, for native commands: a click of the model's own does not raise it. As in the live session,
 	 * the rest of what the model planned on one picture still runs after a click it made there. */
 	private nativeFloor = 0
-	/** When the picture each native command was planned on was taken, or when the command came if the
-	 * session did not say. */
+	/** When the picture each native command was planned on was taken, or when the command first came if
+	 * the session did not say. */
 	private readonly planned = new Map<string, number>()
 	/** When a system shortcut last left something else to act on than the rest was planned for. */
 	private shortcutFloor = 0
@@ -508,19 +508,29 @@ export class ScreenVoiceEvents {
 		)
 	}
 
-	/** A system shortcut went to another desktop, or did not open what it was to open. Pointer commands,
-	 * keys and text planned on an older picture are not for what is there now, in whatever packet they come. */
+	/** A system shortcut went to another desktop, or did not open what it was to open, or a key closed the
+	 * system search. Pointer commands, keys and text planned on an older picture are not for what is there
+	 * now, in whatever packet they come. */
 	shortcutChanged(): void {
 		this.shortcutFloor = Date.now()
 	}
 
-	/** Whether this native command was planned before the last such shortcut. */
+	/** Whether this native command was planned before the last such shortcut. One of the same millisecond
+	 * cannot be told apart, so it counts as before. */
 	plannedBeforeShortcut(id: string): boolean {
-		return (this.planned.get(id) ?? this.shortcutFloor) < this.shortcutFloor
+		const at = this.planned.get(id)
+		return this.shortcutFloor > 0 && at !== undefined && at <= this.shortcutFloor
 	}
 
+	/** When the picture this native command was planned on was taken. */
+	plannedAt(id: string): number | undefined {
+		return this.planned.get(id)
+	}
+
+	/** Every update of a command says when it was planned at the latest; the earliest of them counts. */
 	private notePlanned(id: string, capture: unknown) {
-		this.planned.set(id, Math.min(screenCaptureTime(capture) ?? Date.now(), Date.now()))
+		const at = Math.min(screenCaptureTime(capture) ?? Date.now(), Date.now())
+		this.planned.set(id, Math.min(this.planned.get(id) ?? at, at))
 	}
 
 	private queueNative(
@@ -1399,6 +1409,8 @@ export class ScreenVoiceEvents {
 				return
 			}
 			this.seen.set(id, 'reserved')
+			// The picture the command was planned on: what comes later may not say it again.
+			this.notePlanned(id, update.input_video_capture_ntp_ms)
 			if (this.pointer?.pair && this.pointer.pair.captureNtp !== update.input_video_capture_ntp_ms)
 				this.pointer.rejection ??= 'voiceIntentPoint'
 			this.active = {

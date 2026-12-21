@@ -27,7 +27,7 @@ import {
 	createMacA11yHost,
 	createWindowsA11yHost,
 } from './a11y/index.js'
-import type { MacPresence } from './a11y/macos.js'
+import type { MacLiveKeyEffect, MacPresence } from './a11y/macos.js'
 import { a11yDisabledByEnv } from './a11y/windows.js'
 import type {
 	LiveDraftTarget,
@@ -350,8 +350,12 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				readonly front?: string
 		  }
 		| undefined
-	/** The process that took the last live key or text, for the rest of a text that goes on (`continues`). */
-	private liveTyped: number | undefined
+	/** The process and window that took the last live key or text, for the rest of a text that goes on
+	 * (`continues`). */
+	private liveTyped: { readonly pid: number; readonly windowId?: string } | undefined
+	/** The system search as a shortcut of a live session last left it with the keyboard, for input meant for
+	 * it (`search`). */
+	private liveSearch: { readonly pid: number; readonly windowId: string } | undefined
 	private windowSampling: WindowSampling | undefined
 	private authorizedSampleWindow: WindowInfo | undefined
 	private samplingInFlight = false
@@ -717,8 +721,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 
 	/**
 	 * One key, system shortcut, text, click, wheel input or drag that a live voice session asked for,
-	 * outside any model turn. The helper checks the window, the keyboard owner and the person's own input
-	 * right before it posts. A click, wheel input, drag, plain key or text goes to that app only, so the
+	 * outside any model turn. A key, text or system shortcut carries the process and window it is meant
+	 * for, and the helper checks that they still have the keyboard, and the person's own input, right before
+	 * each key goes down; anything else is refused with nothing sent. A click, wheel input, drag, plain key or text goes to that app only, so the
 	 * person's pointer never moves. A shortcut, and any key or text for a panel that has the keyboard while
 	 * another app stays in front, goes out as from a keyboard. While a drag is out,
 	 * every other live input is refused as `busy`: its button is down until the drag's answer. A drag's
@@ -726,19 +731,28 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * stays out until the helper has answered. Whatever fails before the helper is sent the input itself is
 	 * `refused`; only a failure after that is `uncertain`. A click that went out names its window and
 	 * process in its `sent` outcome; a text that names a `window` goes to that window only.
+	 *
+	 * `cancel` ends an input that has not gone out, while it waits for the person's own input to end or
+	 * before it is written to the helper, as an interruption does. One the helper has is answered as it
+	 * comes.
 	 */
-	async liveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
+	async liveInput(
+		input: LiveInput,
+		signal: AbortSignal,
+		cancel?: AbortSignal,
+	): Promise<LiveInputOutcome> {
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
-		if (input.kind !== 'drag')
-			return this.afterPerson(input.expiresAt, signal, (aim) =>
-				this.sendLiveInput(input, signal, aim),
+		const send = () =>
+			this.afterPerson(
+				input.expiresAt,
+				cancel ? AbortSignal.any([signal, cancel]) : signal,
+				(aim) => this.sendLiveInput(input, signal, aim, undefined, cancel),
 			)
+		if (input.kind !== 'drag') return send()
 		// Taken before the first await, so an input asked for while this drag is checked waits for nothing.
 		this.liveDragging = true
 		try {
-			return await this.afterPerson(input.expiresAt, signal, (aim) =>
-				this.sendLiveInput(input, signal, aim),
-			)
+			return await send()
 		} finally {
 			this.liveDragging = false
 		}
@@ -806,6 +820,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		input: LiveInput,
 		signal: AbortSignal,
 		aim: { window?: string },
+		surface: undefined,
+		cancel: AbortSignal | undefined,
 	): Promise<LiveInputOutcome>
 	private async sendLiveInput(
 		input: LiveInput,
@@ -820,6 +836,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		aim: { window?: string },
 		/** The turn's own click, for a surface only. */
 		surface?: { readonly label: string; readonly claim?: () => boolean },
+		cancel?: AbortSignal,
 	): Promise<LiveInputOutcome | { readonly status: 'window' }> {
 		const refused = (cause: string): LiveInputOutcome => ({ status: 'refused', cause })
 		const helper = this.macHelper?.host
@@ -840,7 +857,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		// failure before that, of a read-only question included, is a refusal. Only one after it is uncertain.
 		let written = false
 		const write = () => {
-			if (surface?.claim?.() === false) return false
+			if (cancel?.aborted || surface?.claim?.() === false) return false
 			written = true
 			return true
 		}
@@ -861,11 +878,21 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				throw new ReadFailed(error)
 			}
 		}
+		/** What a key or shortcut did beyond going out, for the outcome. */
+		let effect: MacLiveKeyEffect = {}
+		const took = ({ search, desktop }: MacLiveKeyEffect) => {
+			if (search) this.liveSearch = search
+			effect = {
+				...(search ? { search } : {}),
+				...(desktop ? { desktop } : {}),
+			}
+		}
 		/**
 		 * Where a key or text goes: the window that has the keyboard. After a live click in a window behind
 		 * it that is the clicked one, as a person's click would have made it, until something else has come
 		 * to the front. The helper then gives it the keyboard first (`take`), as it does for the app in front
-		 * while the session's own bar still has it.
+		 * while the session's own bar still has it. One meant for the system search goes to that search while
+		 * it has the keyboard, and nowhere else.
 		 */
 		const keyboardTarget = async () => {
 			const seen = await read(() => helper.presence(signal))
@@ -875,6 +902,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			const bare = input.kind === 'key' ? seen.windowless : undefined
 			const had = front ? String(front.windowId) : undefined
 			const clicked = this.liveClicked
+			const meant = 'search' in input && input.search === true
+			const search = this.liveSearch
 			const target:
 				| {
 						readonly windowId?: string
@@ -882,8 +911,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						readonly apps: readonly string[]
 						readonly take?: true
 				  }
-				| undefined =
-				clicked && had !== clicked.windowId && had === clicked.front
+				| undefined = meant
+				? search && front && front.pid === search.pid && had === search.windowId
+					? { windowId: search.windowId, pid: search.pid, apps: [front.app] }
+					: undefined
+				: clicked && had !== clicked.windowId && had === clicked.front
 					? {
 							windowId: clicked.windowId,
 							pid: clicked.pid,
@@ -903,7 +935,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			const terminal = 'mayHoldTerminal' in input ? input.mayHoldTerminal : undefined
 			return target &&
 				!input.exclude.includes(target.pid) &&
-				!('continues' in input && input.continues && target.pid !== this.liveTyped) &&
+				!(
+					'continues' in input &&
+					input.continues &&
+					(target.pid !== this.liveTyped?.pid || target.windowId !== this.liveTyped.windowId)
+				) &&
 				target.apps.every((app) => input.refuseApp?.(app) === false)
 				? {
 						...target,
@@ -929,7 +965,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						!target.apps.some((app) => sameAppName(app, window.app)))
 				)
 					return refused('visual_owner')
-				if (!sameAim(target.windowId)) return refused('visual_owner')
+				if (!sameAim(`${target.pid}:${target.windowId}`)) return refused('visual_owner')
 				const typed = await helper.liveText(
 					{
 						windowId: target.windowId,
@@ -945,13 +981,33 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					write,
 				)
 				if (target.take) this.liveClicked = undefined
-				this.liveTyped = target.pid
+				this.liveTyped = { pid: target.pid, windowId: target.windowId }
 				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
 			}
 			if (input.kind === 'hotkey') {
 				if (!LIVE_HOTKEYS.includes(input.name) || flags.length) return refused('key')
 				const { name, expiresAt, exclude } = input
-				await helper.liveHotkey({ name, expiresAt, exclude }, signal, write)
+				const seen = await read(() => helper.presence(signal))
+				// The shortcut is for macOS, but what has the keyboard can take it too, as a remote desktop does:
+				// that app is asked about, and the shortcut goes out only while it still has the keyboard.
+				const has = keyboardOf(seen) ?? seen.windowless
+				if (
+					!has ||
+					has.pid <= 0 ||
+					exclude.includes(has.pid) ||
+					input.refuseApp?.(has.app) !== false
+				)
+					return refused('owner')
+				const windowId = 'windowId' in has ? String(has.windowId) : undefined
+				if (!sameAim(`${has.pid}:${windowId ?? ''}`)) return refused('visual_owner')
+				if (name === 'spotlight') this.liveSearch = undefined
+				took(
+					await helper.liveHotkey(
+						{ name, pid: has.pid, ...(windowId ? { windowId } : {}), expiresAt, exclude },
+						signal,
+						write,
+					),
+				)
 				// What was clicked before no longer says where the keyboard is.
 				this.liveClicked = undefined
 			} else if (input.kind === 'key') {
@@ -963,8 +1019,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					return refused('key')
 				const target = await keyboardTarget()
 				if (!target) return refused('owner')
-				if (!sameAim(target.windowId ?? 'none')) return refused('visual_owner')
-				await helper.liveKey(
+				if (!sameAim(`${target.pid}:${target.windowId ?? ''}`)) return refused('visual_owner')
+				const done = await helper.liveKey(
 					{
 						...(target.windowId ? { windowId: target.windowId } : {}),
 						pid: target.pid,
@@ -978,8 +1034,12 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					signal,
 					write,
 				)
+				took(done)
 				if (target.take) this.liveClicked = undefined
-				this.liveTyped = target.pid
+				this.liveTyped = {
+					pid: target.pid,
+					...(target.windowId ? { windowId: target.windowId } : {}),
+				}
 			} else if (input.kind === 'drag') {
 				const button = input.button ?? 'left'
 				if (!LIVE_BUTTONS.includes(button)) return refused('button')
@@ -1088,7 +1148,11 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					write,
 				)
 			}
-			return { status: 'sent' }
+			return {
+				status: 'sent',
+				...(effect.search ? { search: true as const } : {}),
+				...(effect.desktop ? { desktop: true as const } : {}),
+			}
 		} catch (raw) {
 			const error = raw instanceof ReadFailed ? raw.error : raw
 			if (!written) {

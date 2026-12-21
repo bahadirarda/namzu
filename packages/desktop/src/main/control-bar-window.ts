@@ -1146,17 +1146,16 @@ export class ControlBar {
 									)
 								})
 							}
-							// A drag the session stops on its way or while it runs is stopped in the engine,
-							// which lifts its button where it is. The drag still answers its own request.
+							// An input the session stops is stopped in the engine too: one still waiting for the
+							// person's own input does not go out, and a running drag has its button lifted where
+							// it is. The input still answers its own request.
 							const liveScreen = screenId
 							const stop = () =>
 								void this.options.operator
 									.computerLiveStop(target.sessionId, liveScreen, input.expiresAt)
 									.catch(() => {})
-							if (input.kind === 'drag') {
-								if (signal?.aborted) stop()
-								else signal?.addEventListener('abort', stop, { once: true })
-							}
+							if (signal?.aborted) stop()
+							else signal?.addEventListener('abort', stop, { once: true })
 							let reply: LiveInputReply
 							try {
 								reply = await this.options.operator.computerLiveInput(

@@ -471,10 +471,16 @@ function readPastedRanges(value: unknown, prompt: string): { start: number; end:
 export function readLiveInputReply(reply: unknown, kind: LiveInputRequest['kind']): LiveInputReply {
 	if (reply && typeof reply === 'object' && 'status' in reply) {
 		const row = reply as Record<string, unknown>
-		if (row.status === 'sent')
-			return kind === 'click' && liveWindowIds(row.hwnd, row.pid)
-				? { status: 'sent', hwnd: row.hwnd as number, pid: row.pid as number }
-				: { status: 'sent' }
+		if (row.status === 'sent') {
+			if (kind === 'click' && liveWindowIds(row.hwnd, row.pid))
+				return { status: 'sent', hwnd: row.hwnd as number, pid: row.pid as number }
+			const keyed = kind === 'key' || kind === 'hotkey'
+			return {
+				status: 'sent',
+				...(keyed && row.search === true ? { search: true as const } : {}),
+				...(keyed && row.desktop === true ? { desktop: true as const } : {}),
+			}
+		}
 		const cause =
 			typeof row.cause === 'string' && /^[a-z_]{1,32}$/u.test(row.cause) ? row.cause : ''
 		if (row.status === 'refused' && cause) return { status: 'refused', cause }
@@ -7407,9 +7413,10 @@ export class Operator {
 		return readLiveInputReply(reply, input.kind)
 	}
 	/**
-	 * Stops the live drag a live screen session sent with this expiry, while it is on its way or
-	 * running: the engine lifts its button where it is, and the drag still answers its own request.
-	 * Nothing is said back, and nothing is stopped when the conversation or its screen is gone.
+	 * Stops the live input a live screen session sent with this expiry. One still waiting, for the
+	 * person's own input among others, does not go out; a drag that is running has its button lifted
+	 * where it is. The input still answers its own request. Nothing is said back, and nothing is stopped
+	 * when the conversation or its screen is gone.
 	 */
 	async computerLiveStop(id: string, screenId: string, expiresAt: number): Promise<void> {
 		const session = this.conversations.get(id)
@@ -7422,7 +7429,7 @@ export class Operator {
 				2_000,
 			)
 		} catch {
-			// An older engine, or a closing session: the drag ends on its own.
+			// An older engine, or a closing session: the input ends on its own.
 		}
 	}
 	/** How many times the person pressed Escape on the keyboard, for a live voice session's stop. Only a

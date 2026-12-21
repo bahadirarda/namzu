@@ -280,6 +280,7 @@ export {
 	createComputerUseTool,
 	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
+	liveShortcutAllowed,
 	liveWheelAllowed,
 	screenshotLimitsForModel,
 	screenshotTargetSize,

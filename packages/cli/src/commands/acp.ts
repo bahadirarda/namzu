@@ -1252,13 +1252,13 @@ export function createCliAcpRuntime(
 	const CLAIMED_INPUT_MS = 1_000
 	/** Past its legs, how long a live drag may take for the helper's checks and its watch after the release. */
 	const LIVE_DRAG_GRACE_MS = 4_000
-	/** The stop of each live drag under way, or stopped before it arrived, by conversation and by the
-	 * expiry the desktop gave the drag, which names it: one drag of a session at a time is out. */
-	const liveDragStops = new Map<string, Map<number, AbortController>>()
-	/** The stop for that drag, made if there is none. Stops of drags that can no longer start go. */
-	function liveDragStop(sessionId: string, expiresAt: number): AbortController {
-		const stops = liveDragStops.get(sessionId) ?? new Map<number, AbortController>()
-		liveDragStops.set(sessionId, stops)
+	/** The stop of each live input under way, or stopped before it arrived, by conversation and by the
+	 * expiry the desktop gave it, which names it: one input of a session at a time is out. */
+	const liveInputStops = new Map<string, Map<number, AbortController>>()
+	/** The stop for that input, made if there is none. Stops of inputs that can no longer start go. */
+	function liveInputStop(sessionId: string, expiresAt: number): AbortController {
+		const stops = liveInputStops.get(sessionId) ?? new Map<number, AbortController>()
+		liveInputStops.set(sessionId, stops)
 		const now = Date.now()
 		for (const [at, stop] of stops)
 			if (stop.signal.aborted && at + CLAIMED_INPUT_MS < now) stops.delete(at)
@@ -1275,8 +1275,8 @@ export function createCliAcpRuntime(
 	function clearLiveScreen(id: string) {
 		liveScreens.get(id)?.stop.abort()
 		liveScreens.delete(id)
-		// A drag under way stops with its screen; a stop kept for one that never came goes too.
-		liveDragStops.delete(id)
+		// An input under way stops with its screen; a stop kept for one that never came goes too.
+		liveInputStops.delete(id)
 	}
 	// Only the trusted desktop can offer an insertion preview. No terminal
 	// typing capability is added to ordinary ACP sessions or model tools.
@@ -3552,18 +3552,20 @@ export function createCliAcpRuntime(
 				// Every refusal before the send carries `data.notSent`, so the desktop answers it as an input
 				// that did not run. The send's own failure is `uncertain`, below.
 				throw markNotSent(new Error('Invalid or expired live input.'))
-			// A drag's expiry bounds only when it may start: once out, it runs for its legs, and its signal
-			// ending then stops it partway. So its limit leaves room for its legs, and the desktop can stop it.
-			const stopper = parsed.kind === 'drag' ? liveDragStop(sessionId, parsed.expiresAt) : undefined
+			// The desktop can stop any input. A drag's expiry bounds only when it may start: once out, it runs
+			// for its legs, and its signal ending then stops it partway, so its limit leaves room for its legs.
+			// Any other input is only kept from going out; one that went out is answered as it comes.
+			const stopper = liveInputStop(sessionId, parsed.expiresAt)
+			const drag = parsed.kind === 'drag'
 			const signal = AbortSignal.any([
 				screen.stop.signal,
 				AbortSignal.timeout(
 					parsed.expiresAt -
 						now +
 						CLAIMED_INPUT_MS +
-						(stopper ? LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0),
+						(drag ? LIVE_DRAG_MAX_TOTAL_MS + LIVE_DRAG_GRACE_MS : 0),
 				),
-				...(stopper ? [stopper.signal] : []),
+				...(drag ? [stopper.signal] : []),
 			])
 			try {
 				// The first command of a voice session can come before any task built the conversation.
@@ -3580,6 +3582,7 @@ export function createCliAcpRuntime(
 					return await send(
 						{ ...parsed, exclude: [...parsed.exclude, process.pid] } as LiveSessionInput,
 						signal,
+						...(drag ? [] : [stopper.signal]),
 					)
 				} catch {
 					return { status: 'uncertain' }
@@ -3588,10 +3591,10 @@ export function createCliAcpRuntime(
 				// Only a refusal before the send reaches here: the send's own failure is answered above.
 				throw markNotSent(error)
 			} finally {
-				const stops = liveDragStops.get(sessionId)
-				if (stopper && stops?.get(parsed.expiresAt) === stopper) {
+				const stops = liveInputStops.get(sessionId)
+				if (stops?.get(parsed.expiresAt) === stopper) {
 					stops.delete(parsed.expiresAt)
-					if (stops.size === 0) liveDragStops.delete(sessionId)
+					if (stops.size === 0) liveInputStops.delete(sessionId)
 				}
 			}
 		},
@@ -3602,10 +3605,10 @@ export function createCliAcpRuntime(
 			const now = Date.now()
 			if (
 				(expiresAt + CLAIMED_INPUT_MS < now || expiresAt > now + 5000 + CLAIMED_INPUT_MS) &&
-				!liveDragStops.get(sessionId)?.has(expiresAt)
+				!liveInputStops.get(sessionId)?.has(expiresAt)
 			)
 				return
-			liveDragStop(sessionId, expiresAt).abort()
+			liveInputStop(sessionId, expiresAt).abort()
 		},
 		async computerLiveEscapes(sessionId, screenId) {
 			const screen = liveScreens.get(sessionId)
@@ -5094,8 +5097,10 @@ function liveInputOf(value: unknown):
 					modifiers: LiveModifierName[]
 					expiresAt: number
 					exclude: number[]
-					/** The rest of a text: only for the app that took the part before it. */
+					/** The rest of a text: only for the window that took the part before it. */
 					continues?: true
+					/** Only for the system search that a shortcut of the session opened. */
+					search?: true
 			  }
 			| {
 					kind: 'scroll'
@@ -5116,6 +5121,7 @@ function liveInputOf(value: unknown):
 					/** The only window the text may go to, as the click before it named it. */
 					window?: { hwnd: number; pid: number; app: string }
 					continues?: true
+					search?: true
 			  }
 			| {
 					kind: 'click'
@@ -5139,7 +5145,10 @@ function liveInputOf(value: unknown):
 	| undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return
 	const input = value as Record<string, unknown>
-	const { kind, modifiers, expiresAt, exclude, continues } = input
+	const { kind, modifiers, expiresAt, exclude, continues, search } = input
+	/** A mark only a key or a text carries, and only as `true`. */
+	const marked = (name: 'continues' | 'search') =>
+		!(name in input) || (input[name] === true && (kind === 'key' || kind === 'text'))
 	const names: readonly LiveModifierName[] = ['command', 'control', 'option', 'shift', 'fn']
 	if (
 		!Array.isArray(modifiers) ||
@@ -5151,7 +5160,8 @@ function liveInputOf(value: unknown):
 		!Array.isArray(exclude) ||
 		exclude.length > 4 ||
 		!exclude.every((pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff) ||
-		('continues' in input && (continues !== true || (kind !== 'key' && kind !== 'text')))
+		!marked('continues') ||
+		!marked('search')
 	)
 		return
 	const common = {
@@ -5159,9 +5169,12 @@ function liveInputOf(value: unknown):
 		expiresAt,
 		exclude: exclude as number[],
 	}
-	const goesOn = continues ? { continues: true as const } : {}
+	const marks = {
+		...(continues ? { continues: true as const } : {}),
+		...(search ? { search: true as const } : {}),
+	}
 	const keys = Object.keys(input)
-		.filter((name) => name !== 'continues')
+		.filter((name) => name !== 'continues' && name !== 'search')
 		.sort()
 		.join(',')
 	if (kind === 'hotkey') {
@@ -5177,7 +5190,7 @@ function liveInputOf(value: unknown):
 			!(/^[a-z0-9_]{1,16}$/u.test(key) || oneLiveCharacter(key))
 		)
 			return
-		return { kind, key, ...common, ...goesOn }
+		return { kind, key, ...common, ...marks }
 	}
 	if (kind === 'text') {
 		const { text, window } = input
@@ -5209,7 +5222,7 @@ function liveInputOf(value: unknown):
 			expiresAt,
 			exclude: exclude as number[],
 			...(target ? { window: target } : {}),
-			...goesOn,
+			...marks,
 		}
 	}
 	if (kind === 'click') {

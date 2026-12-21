@@ -302,6 +302,7 @@ import {
 	lastPromptText,
 	liveEditorMayHoldTerminal,
 	liveKeyAllowed,
+	liveShortcutAllowed,
 	liveWheelAllowed,
 	mapTools,
 	modeReviewsAllowedCalls,
@@ -1780,8 +1781,8 @@ export function liveInputRefused(
 		readonly browserWindows: 'look' | 'ask' | 'act'
 	},
 ): boolean {
-	// A system shortcut goes to macOS, never to an app.
-	if (input.kind === 'hotkey') return false
+	// A system shortcut is for macOS, but the app that has the keyboard can take it too.
+	if (input.kind === 'hotkey') return !liveShortcutAllowed(app, rules.deniedApps)
 	if (input.kind === 'scroll' || input.kind === 'click' || input.kind === 'drag')
 		return !liveWheelAllowed(app, rules.deniedApps)
 	const keys = input.kind === 'text' ? 'text' : [...input.modifiers, input.key].join('+')
@@ -1838,7 +1839,12 @@ export interface AgentSession {
 	 * session applies its own computer use switch, foreground policy, denied apps and browser windows
 	 * setting first. Absent where this session has no computer use.
 	 */
-	readonly liveInput?: (input: LiveSessionInput, signal: AbortSignal) => Promise<LiveInputOutcome>
+	readonly liveInput?: (
+		input: LiveSessionInput,
+		signal: AbortSignal,
+		/** Ends an input that has not gone out, such as one still waiting for the person's own input. */
+		cancel?: AbortSignal,
+	) => Promise<LiveInputOutcome>
 	/**
 	 * How many times the person pressed Escape on the keyboard, for a live voice session that stops on
 	 * two quick presses. Only a count; undefined until this session's computer use is ready.
@@ -9100,7 +9106,7 @@ export async function createAgentSession(
 		...(browserControl ? { browser: browserControl } : {}),
 		...(computerUseLive
 			? {
-					liveInput: async (input: LiveSessionInput, signal: AbortSignal) => {
+					liveInput: async (input: LiveSessionInput, signal: AbortSignal, cancel?: AbortSignal) => {
 						const live = computerUseLive
 						const unavailable = { status: 'refused', cause: 'unavailable' } as const
 						const allowed = () =>
@@ -9110,6 +9116,7 @@ export async function createAgentSession(
 						await live.refresh()
 						const host = computerUseHost
 						if (!host || !live.ready() || !allowed() || signal.aborted) return unavailable
+						if (cancel?.aborted) return { status: 'refused', cause: 'aborted' } as const
 						const rules = {
 							deniedApps: options.deniedComputerApps ?? [],
 							browserWindows: options.readBrowserWindows?.() ?? options.browserWindows ?? 'ask',
@@ -9123,6 +9130,7 @@ export async function createAgentSession(
 									: {}),
 							} as LiveInput,
 							signal,
+							cancel,
 						)
 					},
 					// Read often while a voice session is live, so it never builds or refreshes anything.

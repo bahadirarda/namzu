@@ -50,8 +50,10 @@ export type LiveInputRequest =
 			readonly key: string
 			readonly modifiers: readonly LiveModifierName[]
 			readonly expiresAt: number
-			/** The rest of a typed text: it goes only to the app that took the part before it. */
+			/** The rest of a typed text: it goes only to the window that took the part before it. */
 			readonly continues?: true
+			/** Meant for the system search a shortcut of this session opened: that search or nothing. */
+			readonly search?: true
 	  }
 	| {
 			/** Typed into the field that has the keyboard, as Unicode. No control characters. */
@@ -63,6 +65,8 @@ export type LiveInputRequest =
 			readonly window?: LiveTextWindow
 			/** As for a key. */
 			readonly continues?: true
+			/** As for a key. */
+			readonly search?: true
 	  }
 	| {
 			/** One click without a control name, at a point of the shared screen, with the held keys. */
@@ -108,6 +112,10 @@ export type LiveInputReply =
 			/** For a click, the window it went to and that window's process, when the engine named both. */
 			readonly hwnd?: number
 			readonly pid?: number
+			/** A key or shortcut left the system search with the keyboard. */
+			readonly search?: true
+			/** A key or shortcut showed another desktop. */
+			readonly desktop?: true
 	  }
 	| { readonly status: 'refused'; readonly cause: string }
 	| { readonly status: 'uncertain'; readonly cause?: string }

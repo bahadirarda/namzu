@@ -173,6 +173,8 @@ export type VoiceTurnIssue =
 
 /** How long a clicked field gets to take the keyboard before text goes to it. */
 const CLICK_FOCUS_MS = 80
+/** Keys that leave the system search: what was planned after them was planned for something else. */
+const SEARCH_LEAVING_KEYS: ReadonlySet<string> = new Set(['return', 'escape'])
 
 /** What became of a native key, scroll or click: refused here before input (unsent), refused by the
  * helper before input (refused), sent, or possibly sent. A command that could not be read is invalid. */
@@ -472,6 +474,10 @@ export class ScreenVoice {
 	private nativeEpoch = 0
 	/** When the last live click went out, in milliseconds of `performance.now`. */
 	private clickedAt = Number.NEGATIVE_INFINITY
+	/** Set from the moment a shortcut of the model's opened the system search, while what it types is meant
+	 * for that search. `lostAt`: when input for it was first refused, the search no longer having the
+	 * keyboard. */
+	private search: { lostAt?: number } | undefined
 	/** Aborted when the reply its native commands belong to is interrupted. */
 	private nativeEpochStop = new AbortController()
 	private readonly nativeStop = new AbortController()
@@ -2035,7 +2041,10 @@ export class ScreenVoice {
 		if (this.draft?.id !== id) return
 		this.reset()
 		this.host.draftStage?.(verified ? 'voiceDraftVerified' : 'voiceDraftUnverified')
-		if (verified) this.effectObserved()
+		if (verified) {
+			this.search = undefined
+			this.effectObserved()
+		}
 		this.view = verified
 			? {
 					running: false,
@@ -2423,7 +2432,7 @@ export class ScreenVoice {
 				return true
 			}
 		}
-		const reply = await this.sendNative(parsed, pointer, epoch, stop, signal)
+		const reply = await this.sendNative(id, parsed, pointer, epoch, stop, signal)
 		if (!reply) {
 			// Unanswered: the input may have gone out. Nothing more of this reply runs on top of it.
 			this.keyboard.release()
@@ -2494,16 +2503,18 @@ export class ScreenVoice {
 			}
 			const key = typedKey(piece)
 			const expiresAt = Date.now() + 4000
-			// A panel such as the system search closes at any click. The rest of its words are not for the app
-			// that has the keyboard then.
+			// A panel such as the system search closes at any click. The rest of its words are not for the
+			// window that has the keyboard then.
 			const rest = sent ? ({ continues: true } as const) : {}
+			const meant = this.meantForSearch(id)
 			let reply: LiveInputReply
 			try {
+				// An interruption or Escape keeps a piece that still waits from going out.
 				reply = await input(
 					key
-						? { kind: 'key', key, modifiers: [], expiresAt, ...rest }
-						: { kind: 'text', text: piece, modifiers: [], expiresAt, ...rest },
-					signal,
+						? { kind: 'key', key, modifiers: [], expiresAt, ...rest, ...meant }
+						: { kind: 'text', text: piece, modifiers: [], expiresAt, ...rest, ...meant },
+					waiting,
 				)
 			} catch (error) {
 				reply =
@@ -2512,6 +2523,7 @@ export class ScreenVoice {
 						: { status: 'uncertain' }
 			}
 			if (this.closed) return false
+			this.noteSearch(reply, meant, key)
 			if (reply.status === 'sent') {
 				sent += piece.length
 				continue
@@ -2524,9 +2536,38 @@ export class ScreenVoice {
 				return false
 			}
 			note('Refused')
+			if (waiting.aborted) {
+				const [status, code] = nativeStopped(stop)
+				return answer(status, code)
+			}
 			this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
 			const refusal = nativeRefusal(reply.cause)
 			return answer(refusal.status, refusal.code)
+		}
+	}
+
+	/** The mark of a key or text that is meant for the system search. A command planned on a picture taken
+	 * after the search was seen to be gone is meant for what that picture shows. */
+	private meantForSearch(id: string): { readonly search?: true } {
+		const lost = this.search?.lostAt
+		if (lost !== undefined && (this.events?.plannedAt(id) ?? 0) > lost) this.search = undefined
+		return this.search ? { search: true } : {}
+	}
+
+	/** What a key or text that came back says about the system search. */
+	private noteSearch(reply: LiveInputReply, meant: { readonly search?: true }, key?: string) {
+		if (reply.status === 'refused') {
+			if (meant.search && this.search && /(^|_)owner$/u.test(reply.cause))
+				this.search.lostAt ??= Date.now()
+			return
+		}
+		if (reply.status !== 'sent') return
+		if (reply.search) this.search = {}
+		else if (reply.desktop) this.search = undefined
+		else if (key && SEARCH_LEAVING_KEYS.has(key) && meant.search) {
+			// The search goes away, or what it opens comes up: a new picture shows which.
+			this.search = undefined
+			this.events?.shortcutChanged()
 		}
 	}
 
@@ -2692,7 +2733,10 @@ export class ScreenVoice {
 		// A drag that went out, or may have, makes every older picture and point stale, as a click does.
 		if (reply.status !== 'refused') this.effectObserved()
 		// It ran to its end before any stop reached it.
-		if (reply.status === 'sent') return { status: 'succeeded' }
+		if (reply.status === 'sent') {
+			this.search = undefined
+			return { status: 'succeeded' }
+		}
 		if (reply.status === 'uncertain') {
 			// Its button went down, so part of it may have run: it is never answered as one that did not
 			// run. The person's own pointer, keys or Escape stopped it under way, or they interrupted the
@@ -2715,6 +2759,7 @@ export class ScreenVoice {
 
 	/** Undefined when nothing can be said: the input may have gone out, or the session ended. */
 	private async sendNative(
+		id: string,
 		command: Extract<NativeCommand, { type: 'press' | 'hotkey' | 'scroll' | 'click' }>,
 		pointer: DisplayPoint | undefined,
 		epoch: number,
@@ -2775,6 +2820,7 @@ export class ScreenVoice {
 				key: command.key,
 				modifiers: this.keyboard.modifiers(command.modifiers),
 				expiresAt,
+				...this.meantForSearch(id),
 			}
 		}
 		// A click or a system shortcut that went out, or may have, makes every older picture and point stale, as
@@ -2784,13 +2830,13 @@ export class ScreenVoice {
 			if (command.type === 'click') this.effectObserved(true)
 			else if (command.type === 'hotkey') this.effectObserved(command.name === 'spotlight')
 		}
-		// A search that did not show in time is answered: its shortcut only ever opens it, so the model can try
-		// it again. Nothing else that may have gone out is.
-		const unknown =
-			command.type === 'hotkey' && command.name === 'spotlight' ? unavailable : undefined
+		// A system shortcut that did not show its effect is answered as failed: a search only ever opens, and a
+		// desktop that did not change was not there to go to. Nothing else that may have gone out is answered.
+		const unknown = command.type === 'hotkey' ? unavailable : undefined
 		let reply: LiveInputReply
 		try {
-			reply = await input(request, signal)
+			// An interruption or Escape keeps an input that still waits from going out.
+			reply = await input(request, AbortSignal.any([signal, stop]))
 		} catch (error) {
 			if (this.closed) return
 			// Refused before the engine was asked: nothing went out.
@@ -2811,9 +2857,25 @@ export class ScreenVoice {
 			if (command.type === 'click') this.clickedAt = performance.now()
 			changed()
 		}
+		if (request.kind === 'key') {
+			this.noteSearch(reply, request, request.key)
+			// The keys went to another desktop: as after the named shortcut, the rest is looked at again.
+			if (reply.status === 'sent' && reply.desktop) {
+				this.events?.shortcutChanged()
+				this.effectObserved()
+			}
+		} else if (reply.status === 'sent' && command.type !== 'scroll') {
+			// The system search shortcut leaves typing to the search it opened; after a click or another
+			// desktop, typing is for what is there now.
+			this.search = reply.search ? {} : undefined
+		}
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
 		if (reply.status === 'uncertain') return unknown
+		if (stop.aborted) {
+			const [status, code] = nativeStopped(stop)
+			return { status, code }
+		}
 		this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
 		return nativeRefusal(reply.cause)
 	}

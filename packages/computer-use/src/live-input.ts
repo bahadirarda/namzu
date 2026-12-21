@@ -20,8 +20,10 @@ export type LiveButton = 'left' | 'right' | 'middle'
  */
 export type LiveInput =
 	| {
-			/** Goes to macOS, not to an app, so no app is asked about. `sent` for `spotlight` means that
-			 * its window is open and has the keyboard now, also when it was open before. */
+			/** Goes to macOS. The app that has the keyboard can still take it, as a remote desktop does, so
+			 * `refuseApp` is asked about that app, and the shortcut goes out only while it has the keyboard.
+			 * `sent` for `spotlight` means that the system search has the keyboard now, also when it had it
+			 * before; for another, that a display shows another desktop. Without that it is `uncertain`. */
 			readonly kind: 'hotkey'
 			readonly name: LiveHotkey
 			readonly modifiers: readonly []
@@ -41,8 +43,11 @@ export type LiveInput =
 			 * something else in it has the keyboard, and is refused (`visual_terminal`) otherwise. */
 			readonly mayHoldTerminal?: (app: string) => boolean
 			/** The rest of a text whose last part was the key or text sent before this one: refused (`owner`)
-			 * unless the keyboard is still in the app that took that part. */
+			 * unless the keyboard is still in the process and window that took that part. */
 			readonly continues?: true
+			/** Meant for the system search that a shortcut of this session opened: refused (`owner`) unless
+			 * that search has the keyboard. */
+			readonly search?: true
 	  }
 	| {
 			/** Typed as Unicode, so every keyboard layout and language types the same. No control characters. */
@@ -57,6 +62,8 @@ export type LiveInput =
 			readonly mayHoldTerminal?: (app: string) => boolean
 			/** As for a key. */
 			readonly continues?: true
+			/** As for a key. */
+			readonly search?: true
 			/**
 			 * The only window the text may go to, such as the one a live click just focused (its `sent`
 			 * outcome names it). Without it the text goes to whichever window has the keyboard. With it, the
@@ -177,6 +184,10 @@ export type LiveInputOutcome =
 			 */
 			readonly hwnd?: number
 			readonly pid?: number
+			/** A key or shortcut left the system search with the keyboard: what is typed for it says `search`. */
+			readonly search?: true
+			/** A key or shortcut showed another desktop: older pictures no longer show what is there. */
+			readonly desktop?: true
 	  }
 	| { readonly status: 'refused'; readonly cause: string }
 	| {
