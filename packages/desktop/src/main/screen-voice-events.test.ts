@@ -1993,3 +1993,60 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(failed).not.toHaveBeenCalled()
 	})
 })
+
+describe('text commands that never ran', () => {
+	function answering(continuous = true) {
+		const skipped = vi.fn()
+		const publishing = vi.fn()
+		const result = vi.fn()
+		const unrecognized = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result,
+			publishing,
+			skipped,
+			unrecognized,
+			failed: vi.fn(),
+			issue: vi.fn(),
+			invalidate: vi.fn(),
+			...(continuous ? { interrupted: vi.fn() } : {}),
+		})
+		events.receive(created)
+		return { events, skipped, publishing, result, unrecognized }
+	}
+
+	it('names each published command just before its intent, and answers nothing for it', () => {
+		const { events, skipped, publishing, result } = answering()
+		events.receive(complete(1, 'a'))
+		expect(publishing).toHaveBeenCalledExactlyOnceWith('a')
+		expect(result).toHaveBeenCalledOnce()
+		expect(publishing.mock.invocationCallOrder[0]).toBeLessThan(result.mock.invocationCallOrder[0])
+		expect(skipped).not.toHaveBeenCalled()
+		events.close()
+	})
+
+	it('answers a text command it could not read', () => {
+		const { events, skipped, result, unrecognized } = answering()
+		events.receive(batch(1, begin('a'), ready('not an intent', 'a')))
+		expect(unrecognized).toHaveBeenCalledOnce()
+		expect(result).not.toHaveBeenCalled()
+		expect(skipped).toHaveBeenCalledExactlyOnceWith(['a'])
+		events.close()
+	})
+
+	it('answers a task dropped beside a reply, and publishes only the reply', () => {
+		const { events, skipped, publishing, result } = answering()
+		events.receive(batch(1, begin('a'), ready(text, 'a'), begin('b'), ready(reply, 'b')))
+		expect(skipped).toHaveBeenCalledExactlyOnceWith(['a'])
+		expect(publishing).toHaveBeenCalledExactlyOnceWith('b')
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
+		events.close()
+	})
+
+	it('answers nothing in a one-shot session', () => {
+		const { events, skipped } = answering(false)
+		events.receive(batch(1, begin('a'), ready('not an intent', 'a')))
+		expect(skipped).not.toHaveBeenCalled()
+		events.close()
+	})
+})

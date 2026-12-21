@@ -664,6 +664,45 @@ describe('live click results', () => {
 		peer.close()
 	})
 
+	it('answers a text command only when the host skipped it, as stale context, once', async () => {
+		const { peer, commands, channel } = await connected()
+		const text = (command_id: string) => [
+			{ op: 'begin', command_id, command_type: 'computer.text' },
+			{
+				op: 'ready',
+				command_id,
+				command: { type: 'computer.text', text: '{"kind":"task","text":"Open Notes."}' },
+			},
+		]
+		commands(...text('ran'), ...text('dropped'))
+		peer.clickResult({ sessionId: 'peer', commandId: 'ran', status: 'succeeded', timestamp: 3 })
+		peer.clickResult({ sessionId: 'other', commandId: 'dropped', status: 'skipped', timestamp: 4 })
+		peer.clickResult({
+			sessionId: 'peer',
+			commandId: 'dropped',
+			status: 'skipped',
+			code: 'invalid_command',
+			output: 'private',
+			timestamp: 4.5,
+		})
+		peer.clickResult({ sessionId: 'peer', commandId: 'dropped', status: 'skipped', timestamp: 5 })
+		peer.clickResult({ sessionId: 'peer', commandId: 'unseen', status: 'skipped', timestamp: 6 })
+		expect(channel.send).toHaveBeenCalledOnce()
+		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+			type: 'computer.command.results',
+			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
+			results: [
+				{
+					command_id: 'dropped',
+					status: 'skipped',
+					code: 'stale_context',
+					timestamp: 4.5,
+				},
+			],
+		})
+		peer.close()
+	})
+
 	it('answers nothing on a typed question peer', async () => {
 		const { commands, channel } = await connected('question')
 		commands({

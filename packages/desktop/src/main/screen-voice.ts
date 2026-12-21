@@ -38,6 +38,9 @@ import type { LiveIntent } from './voice-intent.js'
 
 /** How long one flagged press waits for the person's decision. */
 const reviewMs = 20_000
+/** How long the answer to a skipped text command waits for the speaker to finish. */
+const SKIP_HOLD_MS = 2500
+const MAX_HELD_SKIPS = 8
 const repeatWhenIdle = 'Please repeat that request when the current task is done.'
 
 // A late "do not send" clause can arrive as a correction before any job
@@ -81,6 +84,7 @@ export type VoiceTurnIssue =
 	| 'voiceDraftInvalid'
 	| 'voiceDraftUnavailable'
 	| 'voiceFrameWhileSpeaking'
+	| 'voiceTextSkipped'
 
 /** Never surface a native error message, command, field value or target name in diagnostics. */
 function draftIssue(error: unknown): VoiceTurnIssue {
@@ -289,9 +293,16 @@ export class ScreenVoice {
 		point?: LiveScreenPoint
 		until: number
 		timer: ReturnType<typeof setTimeout>
+		/** The text command it came from, answered if it never runs. */
+		commandId?: string
 	}
 	private last?: { at: number; text: string; turn: number }
 	private readonly keyboard = new NativeKeyboard()
+	/** The text command whose intent is being published, then presented. */
+	private publishing?: string
+	private answering?: string
+	private heldSkips: string[] = []
+	private skipTimer?: ReturnType<typeof setTimeout>
 	private nativeChain: Promise<void> = Promise.resolve()
 	/** Moves on at every interruption, so a queued native command never runs after one. */
 	private nativeEpoch = 0
@@ -325,7 +336,17 @@ export class ScreenVoice {
 			},
 			issue: (code) => this.host.issue?.(code),
 			inspect: (request) => this.host.inspect?.(request),
-			...(this.host.clickResult ? { native: (commands) => this.runNative(commands) } : {}),
+			...(this.host.clickResult
+				? {
+						native: (commands) => this.runNative(commands),
+						publishing: (id) => {
+							this.publishing = id
+						},
+						skipped: (ids) => {
+							for (const id of ids) this.skipCommand(id)
+						},
+					}
+				: {}),
 			failed: (reason) => this.fail(reason),
 			interrupted: () => {
 				this.nativeEpoch++
@@ -396,7 +417,17 @@ export class ScreenVoice {
 				this.startedTurn = this.host.available() || this.host.working?.() ? this.currentTurn : 0
 				if (this.proposal || this.draft) this.clearPresentation()
 			},
-			result: (value, clickId) => this.present(value, clickId),
+			result: (value, clickId) => {
+				this.answering = this.publishing
+				this.publishing = undefined
+				// The model already sent a newer action, so a held answer would only invite a repeat.
+				if (value.kind !== 'reply' && value.kind !== 'clarify') this.dropHeldSkips()
+				try {
+					this.present(value, clickId)
+				} finally {
+					this.answering = undefined
+				}
+			},
 		})
 	}
 	private clearNotice() {
@@ -412,6 +443,8 @@ export class ScreenVoice {
 		else if (this.currentTurn && this.currentTurn <= priorTurn) cause = 'voiceTurnConsumed'
 		else cause = 'voiceTurnUnbound'
 		this.host.turnIssue?.(cause)
+		// An utterance already acted on is not asked for again.
+		if (cause !== 'voiceTurnConsumed') this.skipCommand(this.answering)
 		this.host.blockedAction?.(kind)
 		this.host.issue?.('screenNoTurn')
 		if (!this.host.available() || this.host.working?.()) return
@@ -512,7 +545,7 @@ export class ScreenVoice {
 		this.host.answered?.(id, !!this.view?.result)
 	}
 	private retirePoints() {
-		this.discardBoundary()
+		this.discardBoundary(true)
 		this.pictureRevision++
 		if (this.proposal?.point || this.draft) this.clearPresentation()
 	}
@@ -583,7 +616,7 @@ export class ScreenVoice {
 			!('updates' in raw) &&
 			!('command' in raw) &&
 			(microphoneTurn === undefined || turn === (this.currentTurn || speaking))
-		if (this.pendingBoundary && !labelOnly(this.pendingBoundary.turn)) this.discardBoundary()
+		if (this.pendingBoundary && !labelOnly(this.pendingBoundary.turn)) this.discardBoundary(true)
 		if (
 			this.selectionStart &&
 			!labelOnly(this.selectionStart.turn) &&
@@ -614,15 +647,21 @@ export class ScreenVoice {
 						...(this.liveSpeech && this.host.focusDraft ? { waitForDraft: true as const } : {}),
 					}
 				: undefined
-		return this.events?.receive(raw, picture, missingTurn, livePicture)
+		const received = this.events?.receive(raw, picture, missingTurn, livePicture)
+		// After the message: an action it published has already replaced what was held.
+		if (!this.speaking && this.heldSkips.length) this.flushSkips()
+		return received
 	}
-	private discardBoundary() {
-		if (this.pendingBoundary) clearTimeout(this.pendingBoundary.timer)
+	/** `skip` when the held command will never run, so its sender hears that. */
+	private discardBoundary(skip = false) {
+		const pending = this.pendingBoundary
+		if (pending) clearTimeout(pending.timer)
 		this.pendingBoundary = undefined
+		if (skip) this.skipCommand(pending?.commandId)
 	}
 	private expireBoundary() {
 		if (!this.pendingBoundary) return
-		this.discardBoundary()
+		this.discardBoundary(true)
 		this.host.turnIssue?.('voiceBoundaryExpired')
 	}
 	private awaitSpeechBoundary(
@@ -647,11 +686,14 @@ export class ScreenVoice {
 			until,
 			// Expiration only discards. A timer cannot establish silence.
 			timer: setTimeout(() => this.expireBoundary(), until - performance.now()),
+			...(this.answering ? { commandId: this.answering } : {}),
 		}
 		this.host.speechBoundary?.('voiceBoundaryPending')
 	}
 	/** Local meter boundary only. Peer messages and elapsed time never release work. */
 	speechSettled(turn: unknown, size?: LivePictureSize, sessionId?: unknown) {
+		if (typeof turn === 'number' && sessionId === this.sessionId && this.heldSkips.length)
+			this.flushSkips()
 		const pending = this.pendingBoundary
 		if (!pending || !sessionId || sessionId !== this.sessionId) return
 		if (performance.now() >= pending.until) return this.expireBoundary()
@@ -685,7 +727,7 @@ export class ScreenVoice {
 					Date.now() >= value.capturedAt + selectionLifetimeMs)) ||
 			(point && (point.screenId !== sessionId || !selectionCurrent(point)))
 		)
-			return this.discardBoundary()
+			return this.discardBoundary(true)
 		if (value.kind === 'draft') {
 			// A drop in volume is insufficient for any edit. The renderer
 			// continues observing for quiet without renewing the deadline.
@@ -697,7 +739,7 @@ export class ScreenVoice {
 				!focus ||
 				(value.app.toLowerCase() === 'terminal' && !this.host.prepareDraft)
 			)
-				return this.discardBoundary()
+				return this.discardBoundary(true)
 			this.discardBoundary()
 			this.host.speechBoundary?.('voiceBoundaryQuiet')
 			void this.proposeDraft(value, point, focus)
@@ -807,6 +849,7 @@ export class ScreenVoice {
 			}
 			// A failed placement must not turn into an unscoped desktop search.
 			if (!point || !selectionCurrent(point)) {
+				this.skipCommand(this.answering)
 				this.host.issue?.('screenTaskBlocked')
 				this.reset()
 				if (this.host.available())
@@ -1513,6 +1556,42 @@ export class ScreenVoice {
 		if (wasShowing) this.host.refresh()
 		this.host.failed(reason)
 	}
+	/** A text command that never ran is answered the way the live session answers one: skipped, stale context.
+	 * Nothing ran, so a resend cannot repeat an action. While the person is still speaking the
+	 * answer waits for quiet, so the resend comes with the finished utterance and a current picture. */
+	private skipCommand(id: string | undefined) {
+		if (!id || this.closed || this.question || !this.host.clickResult) return
+		if (this.heldSkips.includes(id)) return
+		if (!this.speaking) return this.answerSkip(id)
+		if (this.heldSkips.length >= MAX_HELD_SKIPS) this.heldSkips.shift()
+		this.heldSkips.push(id)
+		this.skipTimer ??= setTimeout(() => this.flushSkips(), SKIP_HOLD_MS)
+	}
+	private dropHeldSkips() {
+		clearTimeout(this.skipTimer)
+		this.skipTimer = undefined
+		this.heldSkips = []
+	}
+	private flushSkips() {
+		clearTimeout(this.skipTimer)
+		this.skipTimer = undefined
+		const ids = this.heldSkips
+		this.heldSkips = []
+		for (const id of ids) this.answerSkip(id)
+	}
+	private answerSkip(id: string) {
+		const sessionId = this.sessionId
+		if (!sessionId || this.closed) return
+		this.host.turnIssue?.('voiceTextSkipped')
+		this.host.clickResult?.({
+			sessionId,
+			commandId: id,
+			status: 'skipped',
+			code: 'stale_context',
+			timestamp: monotonicSeconds(),
+		})
+	}
+
 	/** Native commands run one after another, after any click or task they follow. */
 	private runNative(commands: readonly NativeReady[]) {
 		const epoch = this.nativeEpoch
@@ -1673,6 +1752,7 @@ export class ScreenVoice {
 	}
 
 	close() {
+		this.dropHeldSkips()
 		this.nativeStop.abort()
 		this.pendingEdit = undefined
 		this.closed = true

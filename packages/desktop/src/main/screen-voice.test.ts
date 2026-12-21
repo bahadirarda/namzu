@@ -2383,3 +2383,127 @@ describe('native keyboard, wheel and timing commands', () => {
 		expect(results).toEqual([])
 	})
 })
+
+describe('text commands that never ran', () => {
+	function skipping() {
+		const results: Record<string, unknown>[] = []
+		const host = {
+			direct: true,
+			issue: vi.fn(),
+			turnIssue: vi.fn(),
+			blockedAction: vi.fn(),
+			available: vi.fn(() => true),
+			working: vi.fn(() => false),
+			dispatch: vi.fn(() => true),
+			interrupt: vi.fn(),
+			refresh: vi.fn(),
+			failed: vi.fn(),
+			completed: vi.fn(),
+			clickResult: (result: Record<string, unknown>) => {
+				const { timestamp, ...rest } = result
+				expect(typeof timestamp).toBe('number')
+				results.push(rest)
+			},
+		}
+		const voice = new ScreenVoice(host as never)
+		voice.attach(session)
+		voice.receive(created)
+		let seq = 0
+		const push = (turn: number | { speaking: number }, value: unknown) => {
+			const id = `t${++seq}`
+			voice.receive(
+				{
+					type: 'computer.commands',
+					batch_seq: seq,
+					updates: [
+						{ op: 'begin', command_id: id, command_type: 'computer.text' },
+						{
+							op: 'ready',
+							command_id: id,
+							command: { type: 'computer.text', text: JSON.stringify(value) },
+						},
+					],
+				},
+				turn,
+			)
+			return id
+		}
+		return { voice, host, results, push }
+	}
+	const skipped = (commandId: string) => ({
+		sessionId: session,
+		commandId,
+		status: 'skipped',
+		code: 'stale_context',
+	})
+	const task = { kind: 'task', text: 'Open Notes.' }
+
+	it('answers a task cut off by speech once the speaker stops, after a reply that does not replace it', () => {
+		const { voice, host, results, push } = skipping()
+		const first = push({ speaking: 1 }, task)
+		expect(host.turnIssue).toHaveBeenCalledWith('voiceTurnSpeaking')
+		expect(results).toEqual([])
+		push(1, { kind: 'reply', text: 'One moment.' })
+		expect(results).toEqual([skipped(first)])
+		expect(host.turnIssue).toHaveBeenCalledWith('voiceTextSkipped')
+		push(2, task)
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
+		voice.close()
+	})
+
+	it('drops a held answer once the model has already sent the action again, so it runs once', () => {
+		const { voice, host, results, push } = skipping()
+		push({ speaking: 1 }, task)
+		push(1, task)
+		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
+		vi.advanceTimersByTime(5000)
+		expect(results).toEqual([])
+		voice.close()
+	})
+
+	it('answers when the meter reports quiet, or after a short wait if the speaker keeps talking', () => {
+		const settled = skipping()
+		const first = settled.push({ speaking: 1 }, task)
+		settled.voice.speechSettled(1, undefined, 'another session')
+		expect(settled.results).toEqual([])
+		settled.voice.speechSettled(1, undefined, session)
+		expect(settled.results).toEqual([skipped(first)])
+		settled.voice.close()
+
+		const talking = skipping()
+		const second = talking.push({ speaking: 1 }, task)
+		vi.advanceTimersByTime(2499)
+		expect(talking.results).toEqual([])
+		vi.advanceTimersByTime(1)
+		expect(talking.results).toEqual([skipped(second)])
+		vi.advanceTimersByTime(10_000)
+		expect(talking.results).toHaveLength(1)
+		talking.voice.close()
+	})
+
+	it('answers a command it could not read at once when nobody is speaking', () => {
+		const { voice, host, results, push } = skipping()
+		const id = push(1, { kind: 'unrecognized', text: 'private' })
+		expect(results).toEqual([skipped(id)])
+		expect(host.dispatch).not.toHaveBeenCalled()
+		voice.close()
+	})
+
+	it('never asks again for an utterance that was already acted on', () => {
+		const { voice, host, results, push } = skipping()
+		push(1, task)
+		push(1, task)
+		expect(host.dispatch).toHaveBeenCalledOnce()
+		expect(host.turnIssue).toHaveBeenCalledWith('voiceTurnConsumed')
+		expect(results).toEqual([])
+		voice.close()
+	})
+
+	it('forgets a held answer when the session closes', () => {
+		const { voice, results, push } = skipping()
+		push({ speaking: 1 }, task)
+		voice.close()
+		vi.advanceTimersByTime(5000)
+		expect(results).toEqual([])
+	})
+})

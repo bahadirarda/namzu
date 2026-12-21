@@ -1338,7 +1338,22 @@ describe('screen and microphone on a private panel', () => {
 			event.sender.send.mock.calls
 				.filter(([channel]) => channel === 'control-bar:screen-click-result')
 				.map(([, data]) => data)
-		expect(receipts()).toEqual([])
+		// A name that never became an action is answered as skipped, so the model can ask again.
+		// A typed question is read-only: nothing it brings is asked for again.
+		const skipped = ['no audio', 'different turn', 'no local size'].includes(scenario)
+		expect(receipts()).toEqual(
+			skipped
+				? [
+						{
+							sessionId: expect.any(String),
+							commandId: 'name',
+							status: 'skipped',
+							code: 'stale_context',
+							timestamp: expect.any(Number),
+						},
+					]
+				: [],
+		)
 		if (scenario === 'valid' || scenario === 'text surface') {
 			const verified = scenario === 'valid'
 			const result = verified

@@ -118,6 +118,10 @@ interface ScreenVoiceEventsOptions {
 	/** Present only where native commands run. Each one must get a result. */
 	readonly native?: (commands: readonly NativeReady[]) => void
 	readonly result: (value: LiveIntent, clickId?: string) => void
+	/** Names the command whose intent `result` publishes next. */
+	readonly publishing?: (commandId: string) => void
+	/** Complete text commands of the session that were dropped before anything ran, so each can be answered. */
+	readonly skipped?: (commandIds: readonly string[]) => void
 	readonly interrupted?: () => void
 	readonly questionPending?: () => boolean
 	readonly failed: (reason: ScreenVoiceFailure) => void
@@ -221,6 +225,8 @@ interface CommandBatch {
 	expired: number
 	results: { id: string; value: LiveIntent; clickId?: string }[]
 	natives: NativeReady[]
+	/** Every complete text command of this packet. None runs unless the packet is published. */
+	texts: string[]
 }
 
 // Keep enough framing to drain late fragments without retaining any text.
@@ -432,6 +438,7 @@ export class ScreenVoiceEvents {
 			inert: false,
 			results: [],
 			natives: [],
+			texts: [],
 		}
 		const updates = this.pointerPrefix(event.updates, batch, picture, missingTurn)
 		if (!updates?.length) return
@@ -446,7 +453,7 @@ export class ScreenVoiceEvents {
 		}
 		// A delayed packet containing only retired IDs cannot cancel or
 		// rebind the current partial. Mixed packets remain inert below.
-		if (batch.expired === updates.length && !batch.recovered) return
+		if (batch.expired === updates.length && !batch.recovered) return this.skipTexts(batch.texts)
 		this.watchPartial()
 		if (batch.recovered) this.diagnose(batch.recovered)
 		// An isolated unknown completion cannot answer a pending read-only
@@ -525,10 +532,12 @@ export class ScreenVoiceEvents {
 			(later.length > 0 || !!this.active)
 		) {
 			this.seen.set(first.id, 'droppedTask')
+			this.skipTexts([first.id])
 			this.options.invalidate?.()
 			for (const { id, value } of later) {
 				if (!this.isReady()) return
 				this.seen.set(id, 'publishedAnswer')
+				this.options.publishing?.(id)
 				this.options.result(value)
 			}
 			return
@@ -539,6 +548,8 @@ export class ScreenVoiceEvents {
 			if (this.active?.type === COMMAND_TYPE || batch.recovered) this.discardActive()
 			// A rejected completion still belongs to its original begin.
 			if (!namingPointer && (batch.began || !priorId)) this.options.invalidate?.()
+			// Answered first: a typed question is still pending here, and its commands are never asked for again.
+			this.skipTexts(batch.texts)
 			if (this.isReady() && (batch.unrecognized || (mixedTask && !batch.inert)))
 				this.options.unrecognized?.(batch.unrecognized ?? 'voiceIntentBatch')
 			return
@@ -550,6 +561,7 @@ export class ScreenVoiceEvents {
 		for (const { id, value, clickId } of batch.results) {
 			if (!this.isReady()) return
 			if (value.kind === 'reply' || value.kind === 'clarify') this.seen.set(id, 'publishedAnswer')
+			this.options.publishing?.(id)
 			if (clickId) this.options.result(value, clickId)
 			else this.options.result(value)
 			if (continues && id === priorId && this.isReady()) this.options.invalidate?.()
@@ -1064,6 +1076,7 @@ export class ScreenVoiceEvents {
 		const hint = this.pointer
 		this.clearPointer()
 		if (active.discard) return
+		batch.texts.push(id)
 		// An unscoped begin can acquire a capture timestamp only at ready.
 		// Do not let a stale frame authorize a task through that path.
 		if (expiredPicture) {
@@ -1165,6 +1178,17 @@ export class ScreenVoiceEvents {
 		if (result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
 			batch.unrecognized ??= 'voiceIntentBatch'
 		else batch.results.push({ id, value: result, clickId: hint?.clickId })
+	}
+
+	/** Nothing of these ran. Each is answered once, like any command a the live session session skips. */
+	private skipTexts(ids: readonly string[]) {
+		if (!ids.length || !this.options.interrupted || !this.isReady()) return
+		if (this.options.questionPending?.()) return
+		try {
+			this.options.skipped?.(ids)
+		} catch {
+			// An answer that cannot be sent never blocks the session.
+		}
 	}
 
 	private diagnose(code: ScreenProtocolIssue) {

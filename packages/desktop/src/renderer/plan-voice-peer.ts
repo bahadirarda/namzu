@@ -103,6 +103,7 @@ const MICROPHONE_MUTE_GRACE_MS = 3_000
 const LATE_VAD_GRACE_MS = 1000
 const MAX_EVENT_BYTES = 1024 * 1024
 const MAX_COMMANDS = 1024
+const MAX_TEXT_RECEIPTS = 64
 const MAX_UPDATES = 64
 const terminalEvents = new Set([
 	'error',
@@ -309,6 +310,8 @@ export class PlanVoicePeer {
 	private clickReceipts?: Map<string, 'pending' | 'retired' | PendingCancellation>
 	/** The receipts above that belong to a keyboard, wheel or timing command. */
 	private nativeReceipts?: Set<string>
+	/** Text commands this peer saw complete. One is answered only when the host skipped it. */
+	private textReceipts?: Set<string>
 	/** Command IDs this peer already answered as unsupported. */
 	private refused?: Set<string>
 	private closed = false
@@ -1133,6 +1136,12 @@ export class PlanVoicePeer {
 			const { op, command_id: id, command } = update
 			if (op === 'cancelled') cancelled = true
 			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id)) continue
+			const texts = this.textReceipts
+			if (op === 'ready' && command?.type === 'computer.text' && texts && !texts.has(id)) {
+				// Only the most recent ones can still be skipped; an older one is simply forgotten.
+				if (texts.size >= MAX_TEXT_RECEIPTS) texts.delete(texts.values().next().value as string)
+				texts.add(id)
+			}
 			if (receipts.has(id)) {
 				receipts.set(id, 'retired')
 				continue
@@ -1189,6 +1198,15 @@ export class PlanVoicePeer {
 		if (!receipts || !result) return
 		const { sessionId, commandId, status } = result
 		if (sessionId !== this.screenSession) return
+		if (this.textReceipts?.delete(commandId)) {
+			// A text command is answered only when it never ran: the live service's skipped, stale context.
+			if (status === 'skipped')
+				this.sendResult(
+					{ sessionId, commandId, status, code: 'stale_context', timestamp: result.timestamp },
+					true,
+				)
+			return
+		}
 		const native = this.nativeReceipts?.has(commandId) === true
 		const receipt = receipts.get(commandId)
 		if (typeof receipt === 'object') {
@@ -1209,6 +1227,13 @@ export class PlanVoicePeer {
 				(status !== 'interrupted' || !native))
 		)
 			return
+		this.sendResult(result, native)
+	}
+
+	/** Sends one result in the live service's shape, only while this peer's picture and microphone are live. */
+	private sendResult(result: ScreenClickResult, native: boolean) {
+		if (!this.ready || this.closed || this.screenOnly || !this.channel || !this.connectedScreen())
+			return
 		const video = this.screen?.getTracks()[0]
 		const mic = this.capture?.getAudioTracks()[0]
 		if (
@@ -1226,7 +1251,7 @@ export class PlanVoicePeer {
 				JSON.stringify({
 					type: 'computer.command.results',
 					event_id: crypto.randomUUID(),
-					results: [native ? nativeResult(result) : clickResult(commandId, status)],
+					results: [native ? nativeResult(result) : clickResult(result.commandId, result.status)],
 					...(native && result.held?.length ? { held_modifiers: [...result.held] } : {}),
 				}),
 			)
@@ -1360,6 +1385,7 @@ export class PlanVoicePeer {
 				if (terminalEvents.has(event.type)) {
 					this.clickReceipts = undefined
 					this.nativeReceipts = undefined
+					this.textReceipts = undefined
 					this.refused = undefined
 					this.discardPicture(true)
 				}
@@ -1375,6 +1401,7 @@ export class PlanVoicePeer {
 					if (this.screenSession) this.discardPicture(true)
 					this.clickReceipts = this.screenSession || this.screenOnly ? undefined : new Map()
 					this.nativeReceipts = this.clickReceipts && new Set()
+					this.textReceipts = this.clickReceipts && new Set()
 					this.refused = this.clickReceipts && new Set()
 					this.screenSession = event.session.id
 				}
@@ -1457,6 +1484,7 @@ export class PlanVoicePeer {
 		this.microphoneSender = undefined
 		this.clickReceipts = undefined
 		this.nativeReceipts = undefined
+		this.textReceipts = undefined
 		this.refused = undefined
 		clearInterval(this.frameCheck)
 		this.discardPicture(true)
