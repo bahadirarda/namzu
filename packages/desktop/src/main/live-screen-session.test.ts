@@ -728,4 +728,92 @@ describe('live turn ownership', () => {
 		host.busy = () => false
 		expect(live.submit('Retry')).toBe(false)
 	})
+
+	describe('the text command a task came from, answered answers each command', () => {
+		const command = { sessionId: 'live', commandId: 'text-1' }
+		const answers = (host: ReturnType<typeof fixture>['host']) =>
+			host.clickResult.mock.calls.map(([result]) => result)
+
+		it.each([
+			['reported', 'succeeded'],
+			['delivered', 'succeeded'],
+			['activated', 'succeeded'],
+			['refused', 'failed'],
+		] as const)('answers a task that ended %s as %s, once', async (outcome, status) => {
+			const { live, host, finish } = fixture()
+			expect(live.submit('Open Notes.', false, undefined, command)).toBe(true)
+			await finish(outcome)
+			await finish(outcome)
+			expect(answers(host)).toEqual([
+				{
+					...command,
+					status,
+					timestamp: expect.any(Number),
+					...(status === 'failed'
+						? { code: 'execution_failed', output: expect.stringMatching(/^Nothing was done/) }
+						: {}),
+				},
+			])
+		})
+
+		it.each(['unverified', 'failed', 'cancelled'] as const)(
+			'never answers a task whose effect is unknown (%s)',
+			async (outcome) => {
+				const { live, host, finish } = fixture()
+				live.submit('Open Notes.', false, undefined, command)
+				await finish(outcome)
+				expect(host.clickResult).not.toHaveBeenCalled()
+			},
+		)
+
+		it('answers nothing once the shared screen changed', async () => {
+			const { live, host, finish } = fixture()
+			live.submit('Open Notes.', false, undefined, command)
+			host.sameTarget.mockReturnValue(false)
+			await finish('reported')
+			expect(host.clickResult).not.toHaveBeenCalled()
+		})
+
+		it('answers a queued task with its own result after the one before it', async () => {
+			const { live, host, finish } = fixture()
+			live.submit('Open Notes.', false, undefined, command)
+			expect(live.submit('Open Maps.', false, undefined, { ...command, commandId: 'text-2' })).toBe(
+				true,
+			)
+			await finish('reported')
+			await Promise.resolve()
+			expect(host.run).toHaveBeenLastCalledWith('Open Maps.')
+			await finish('delivered')
+			expect(answers(host).map(({ commandId, status }) => [commandId, status])).toEqual([
+				['text-1', 'succeeded'],
+				['text-2', 'succeeded'],
+			])
+		})
+
+		it('answers a route once, when its last step is verified', async () => {
+			const { live, host, finish } = fixture(true)
+			live.submit(launchPath, false, undefined, command)
+			await finish('activated', 'Work Chat')
+			expect(host.clickResult).not.toHaveBeenCalled()
+			await finish('reported')
+			expect(host.clickResult).not.toHaveBeenCalled()
+			await finish('reported')
+			expect(answers(host)).toEqual([
+				{ ...command, status: 'succeeded', timestamp: expect.any(Number) },
+			])
+		})
+
+		it('answers a route as failed only when its first step was refused', async () => {
+			const first = fixture(true)
+			first.live.submit(launchPath, false, undefined, command)
+			await first.finish('refused')
+			expect(answers(first.host)).toEqual([expect.objectContaining({ status: 'failed' })])
+			// After the app opened, a refused click leaves the route half done: no answer.
+			const later = fixture(true)
+			later.live.submit(launchPath, false, undefined, command)
+			await later.finish('activated', 'Work Chat')
+			await later.finish('refused')
+			expect(later.host.clickResult).not.toHaveBeenCalled()
+		})
+	})
 })

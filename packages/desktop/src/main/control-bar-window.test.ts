@@ -1401,8 +1401,19 @@ describe('screen and microphone on a private panel', () => {
 			})
 			if (!verified) {
 				expect(await call('state')).toMatchObject({ value: { running: false, result } })
-				// The peer learns that nothing was pressed, once, instead of guessing.
-				expect(receipts()).toEqual([{ sessionId: 'private', commandId: 'press', status: 'failed' }])
+				// The peer learns that nothing was pressed, once, instead of guessing. The text command
+				// that asked for it is answered too answers each command.
+				expect(receipts()).toEqual([
+					{ sessionId: 'private', commandId: 'press', status: 'failed' },
+					{
+						sessionId: 'private',
+						commandId: 'name',
+						status: 'failed',
+						code: 'execution_failed',
+						output: expect.stringMatching(/^Nothing was done/),
+						timestamp: expect.any(Number),
+					},
+				])
 				expect(show).toHaveBeenCalledOnce()
 				expect(voiceHealth.mock.calls.flat()).not.toContain('voiceClickVerified')
 				expect(voiceHealth.mock.calls.flat()).toContain('voiceClickRefused')
@@ -1410,6 +1421,12 @@ describe('screen and microphone on a private panel', () => {
 			}
 			expect(receipts()).toEqual([
 				{ sessionId: 'private', commandId: 'press', status: 'succeeded' },
+				{
+					sessionId: 'private',
+					commandId: 'name',
+					status: 'succeeded',
+					timestamp: expect.any(Number),
+				},
 			])
 			expect(voiceHealth.mock.calls.flat()).toEqual([
 				'voiceSessionVerified',

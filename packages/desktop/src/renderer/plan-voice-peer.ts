@@ -1199,12 +1199,14 @@ export class PlanVoicePeer {
 		const { sessionId, commandId, status } = result
 		if (sessionId !== this.screenSession) return
 		if (this.textReceipts?.delete(commandId)) {
-			// A text command is answered only when it never ran: the live service's skipped, stale context.
+			// A text command is answered once answers each command: done, certainly not
+			// run, or skipped for a stale context. One whose effect is unknown is never answered.
 			if (status === 'skipped')
 				this.sendResult(
 					{ sessionId, commandId, status, code: 'stale_context', timestamp: result.timestamp },
 					true,
 				)
+			else if (status === 'succeeded' || status === 'failed') this.sendResult(result, true)
 			return
 		}
 		const native = this.nativeReceipts?.has(commandId) === true

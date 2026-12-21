@@ -677,7 +677,7 @@ describe('screen voice presentation', () => {
 })
 
 describe('ongoing live work', () => {
-	function harness(direct = true) {
+	function harness(direct = true, extra: Record<string, unknown> = {}) {
 		const host = {
 			direct,
 			issue: vi.fn(),
@@ -708,6 +708,7 @@ describe('ongoing live work', () => {
 			failed: vi.fn(),
 			completed: vi.fn(),
 		}
+		Object.assign(host, extra)
 		const voice = new ScreenVoice(host)
 		voice.attach(session)
 		voice.receive(created)
@@ -925,6 +926,49 @@ describe('ongoing live work', () => {
 		expect(host.dispatch).toHaveBeenCalledTimes(2)
 		voice.close()
 	})
+	describe('a result for each text command sends one', () => {
+		it('names the text command a task came from while the host starts it, and only then', () => {
+			const { host, voice, receive, begin, ready } = harness(true, { clickResult: vi.fn() })
+			const seen: unknown[] = []
+			host.dispatch.mockImplementation(() => {
+				seen.push(voice.answeringCommand)
+				return true
+			})
+			receive(1, begin('open'), ready('open', { kind: 'task', text: 'Open Notes.' }))
+			expect(seen).toEqual([{ sessionId: session, commandId: 'open' }])
+			expect(voice.answeringCommand).toBeUndefined()
+			voice.close()
+		})
+		it('names a held command when the quiet boundary releases it', () => {
+			const { host, voice, receive, begin, ready } = harness(true, { clickResult: vi.fn() })
+			const seen: unknown[] = []
+			host.dispatch.mockImplementation(() => {
+				seen.push(voice.answeringCommand)
+				return true
+			})
+			const live = { speaking: 1, live: true }
+			receive(live, begin('studio'), ready('studio', { kind: 'task', text: 'Launch Studio.' }))
+			expect(host.dispatch).not.toHaveBeenCalled()
+			voice.speechSettled(1, undefined, session)
+			expect(seen).toEqual([{ sessionId: session, commandId: 'studio' }])
+			voice.close()
+		})
+		it('answers a task the host refused at once as failed, since nothing ran', () => {
+			const clickResult = vi.fn()
+			const { host, voice, receive, begin, ready } = harness(true, { clickResult })
+			host.dispatch.mockReturnValue(false)
+			receive(1, begin('open'), ready('open', { kind: 'task', text: 'Open Notes.' }))
+			expect(clickResult).toHaveBeenCalledExactlyOnceWith({
+				sessionId: session,
+				commandId: 'open',
+				status: 'failed',
+				code: 'execution_failed',
+				output: expect.stringMatching(/^Nothing was done/),
+				timestamp: expect.any(Number),
+			})
+			voice.close()
+		})
+	})
 	it.each([undefined, { speaking: 1 }, 1])(
 		'keeps a complete launch across a status label without treating it as a boundary (%#)',
 		(reading) => {
@@ -1051,8 +1095,8 @@ describe('ongoing live work', () => {
 		const select = { kind: 'select', text: 'Calendar', at: '412,685' }
 		const stamp = () => Date.now() + 2_208_988_800_000 - 10
 
-		function selectionSession() {
-			const { host, voice, begin, ready } = harness()
+		function selectionSession(extra?: Record<string, unknown>) {
+			const { host, voice, begin, ready } = harness(true, extra)
 			let seq = 0
 			const send = (turn: unknown, size: typeof picture | undefined, ...updates: object[]) =>
 				voice.receive({ type: 'computer.commands', batch_seq: ++seq, updates }, turn, size)
@@ -1111,8 +1155,8 @@ describe('ongoing live work', () => {
 		)
 
 		const draft = { kind: 'draft', app: 'Notes', text: 'Hello', at: select.at }
-		function draftSession() {
-			const f = selectionSession()
+		function draftSession(extra?: Record<string, unknown>) {
+			const f = selectionSession(extra)
 			const boundary = { stamp: 'a'.repeat(64), atEnd: true, boundary: 'word', pressed: true }
 			const focus = vi.fn().mockResolvedValue(boundary)
 			const insert = vi.fn()
@@ -1165,14 +1209,15 @@ describe('ongoing live work', () => {
 		describe('a field the check cannot read types it', () => {
 			const unreadable = Object.assign(new Error('no'), { code: 'draft_boundary_unverified' })
 			function typing(reply: (input: { kind: string }) => unknown = () => ({ status: 'sent' })) {
-				const f = draftSession()
+				const clickResult = vi.fn()
+				const f = draftSession({ clickResult })
 				const liveInput = vi.fn(async (input: { kind: string }) => reply(input))
 				Object.assign(f.host, { liveInput })
-				return { ...f, liveInput }
+				return { ...f, liveInput, clickResult }
 			}
 
 			it('clicks the field with the virtual pointer, then types the text into it', async () => {
-				const { voice, host, focus, send, command, liveInput } = typing()
+				const { voice, host, focus, send, command, liveInput, clickResult } = typing()
 				focus.mockRejectedValue(unreadable)
 				send(1, picture, ...command('draft', draft))
 				await vi.advanceTimersByTimeAsync(200)
@@ -1183,6 +1228,13 @@ describe('ongoing live work', () => {
 				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextTyped')
 				expect(host.dispatch).not.toHaveBeenCalled()
 				expect(voice.view?.error).toBeUndefined()
+				// The model learns the text went in confirms a typing command.
+				expect(clickResult).toHaveBeenCalledExactlyOnceWith({
+					sessionId: session,
+					commandId: 'draft',
+					status: 'succeeded',
+					timestamp: expect.any(Number),
+				})
 				voice.close()
 			})
 
@@ -1200,7 +1252,7 @@ describe('ongoing live work', () => {
 			it.each(['uncertain', 'refused'])(
 				'types nothing after a click that was %s, and never clicks again',
 				async (status) => {
-					const { voice, host, focus, send, command, liveInput } = typing(() =>
+					const { voice, host, focus, send, command, liveInput, clickResult } = typing(() =>
 						status === 'refused' ? { status, cause: 'visual_input' } : { status },
 					)
 					focus.mockRejectedValue(unreadable)
@@ -1209,12 +1261,18 @@ describe('ongoing live work', () => {
 					expect(liveInput).toHaveBeenCalledOnce()
 					expect(host.turnIssue).toHaveBeenCalledWith('voiceDraftFocus')
 					expect(voice.view?.error).toMatch(/Nothing was typed/)
+					// Only a refused click certainly sent nothing; one that may have gone out is never answered.
+					const failed = clickResult.mock.calls.filter(([result]) => result.status === 'failed')
+					expect(failed).toHaveLength(status === 'refused' ? 1 : 0)
+					expect(clickResult.mock.calls.every(([result]) => result.status !== 'succeeded')).toBe(
+						true,
+					)
 					voice.close()
 				},
 			)
 
 			it('reports text that may have stopped partway once, and never types it again', async () => {
-				const { voice, host, focus, send, command, liveInput } = typing((input) =>
+				const { voice, host, focus, send, command, liveInput, clickResult } = typing((input) =>
 					input.kind === 'text' ? { status: 'uncertain' } : { status: 'sent' },
 				)
 				focus.mockRejectedValue(unreadable)
@@ -1222,6 +1280,7 @@ describe('ongoing live work', () => {
 				await vi.advanceTimersByTimeAsync(5000)
 				expect(liveInput).toHaveBeenCalledTimes(2)
 				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextUncertain')
+				expect(clickResult.mock.calls.some(([result]) => result.commandId === 'draft')).toBe(false)
 				voice.close()
 			})
 

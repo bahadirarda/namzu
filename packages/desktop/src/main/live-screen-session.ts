@@ -24,6 +24,18 @@ interface LiveHost {
 	expired(): void
 }
 
+/** The text command a task came from, answered once with the task's result answers each command. */
+export type TextCommand = Pick<ScreenClickResult, 'sessionId' | 'commandId'>
+
+/** The host's monotonic clock in seconds, the reference of `computer.wait`. */
+export function monotonicSeconds(): number {
+	return Number(process.hrtime.bigint()) / 1e9
+}
+
+/** What a refused step tells the model: nothing went out, so another way is safe to try. */
+export const NOTHING_RAN =
+	'Nothing was done: the step was refused before any input. Try another way.'
+
 const handoffMs = 4_000
 // A cold app can take longer to enter the foreground than an in-app step.
 const launchHandoffMs = 8_000
@@ -126,11 +138,15 @@ interface Navigation {
 	remaining: string[]
 	deadline: number
 	until: number
+	/** Answered when the whole route completes, or failed if its first step is refused. */
+	command?: TextCommand
+	first?: true
 }
 
 export class LiveScreenSession {
 	private located = false
 	private click?: Pick<ScreenClickResult, 'sessionId' | 'commandId'>
+	private command?: TextCommand
 	private running = false
 	private closed = false
 	private revision = 0
@@ -141,6 +157,7 @@ export class LiveScreenSession {
 		deadline: number
 		replace: boolean
 		point?: LiveScreenPoint
+		command?: TextCommand
 	}
 
 	private idleWaiters: (() => void)[] = []
@@ -164,7 +181,7 @@ export class LiveScreenSession {
 	}
 
 	/** Only one *new* utterance may wait. Never drop a user request to make room. */
-	submit(task: string, replace = false, point?: LiveScreenPoint): boolean {
+	submit(task: string, replace = false, point?: LiveScreenPoint, command?: TextCommand): boolean {
 		if (point && !selectionCurrent(point)) return false
 		if (this.closed || !this.host.current() || !this.host.sameTarget() || this.host.reviewing())
 			return false
@@ -196,6 +213,7 @@ export class LiveScreenSession {
 				deadline: performance.now() + handoffMs,
 				replace,
 				point,
+				...(command ? { command } : {}),
 			}
 			if (replace) this.host.halt()
 			return true
@@ -206,8 +224,10 @@ export class LiveScreenSession {
 		if (this.next || this.path || this.host.busy() || replace) return false
 		// The private session already paints dispatch errors. The synchronous
 		// return value confirms admission only, never execution.
-		const first = plan && this.host.navigation ? this.start(plan) : task
-		void this.begin(first, point).catch(() => undefined)
+		const first = plan && this.host.navigation ? this.start(plan, command) : task
+		void this.begin(first, point, plan && this.host.navigation ? undefined : command).catch(
+			() => undefined,
+		)
 		return true
 	}
 
@@ -234,21 +254,24 @@ export class LiveScreenSession {
 	}
 
 	/** Keep the later labels here and return only the first step. */
-	private start(plan: NonNullable<ReturnType<typeof navigation>>) {
+	private start(plan: NonNullable<ReturnType<typeof navigation>>, command?: TextCommand) {
 		const now = performance.now()
 		this.path = {
 			app: plan.launch ? undefined : plan.app,
 			remaining: plan.launch ? plan.labels : plan.labels.slice(1),
 			deadline: now + (plan.launch ? launchHandoffMs : handoffMs),
 			until: now + navigationMs,
+			first: true,
+			...(command ? { command } : {}),
 		}
 		this.stage('started')
 		return plan.launch ? `Launch ${plan.app}.` : foregroundClick(plan.labels[0], plan.app)
 	}
 
-	private async begin(task: string, point?: LiveScreenPoint) {
+	private async begin(task: string, point?: LiveScreenPoint, command?: TextCommand) {
 		this.running = true
 		this.located = !!point
+		this.command = command
 		this.click =
 			point?.clickId && !point.following
 				? { sessionId: point.screenId, commandId: point.clickId }
@@ -272,6 +295,8 @@ export class LiveScreenSession {
 		this.located = false
 		const click = this.click
 		this.click = undefined
+		const command = this.command
+		this.command = undefined
 		// The click's receipt goes out below, before anything waiting for idle runs.
 		queueMicrotask(() => this.wakeIdle())
 		const next = this.next
@@ -295,6 +320,11 @@ export class LiveScreenSession {
 					? 'failed'
 					: undefined
 		if (click && status && this.host.sameTarget()) this.host.clickResult?.({ ...click, status })
+		// The text command is answered the same way, and an app it opened counts as done. A route
+		// answers once it completes, or as failed when its very first step was refused.
+		const done = status ?? (outcome === 'activated' && !path ? 'succeeded' : undefined)
+		if (command && done) this.answer(command, done)
+		if (path?.first && outcome === 'refused' && path.command) this.answer(path.command, 'failed')
 		if (path && this.path === path) {
 			const app = path.app ?? activatedApp
 			const verified =
@@ -324,6 +354,7 @@ export class LiveScreenSession {
 						remaining,
 						until: path.until,
 						deadline: Math.min(path.until, now + handoffMs),
+						...(path.command ? { command: path.command } : {}),
 					}
 					void this.begin(foregroundClick(label, app)).catch(() => undefined)
 				})
@@ -350,7 +381,10 @@ export class LiveScreenSession {
 				this.skipQueuedClick(next.point)
 				return this.host.expired()
 			}
-			if ((next.named && !this.host.navigation) || !this.submit(next.task, false, next.point))
+			if (
+				(next.named && !this.host.navigation) ||
+				!this.submit(next.task, false, next.point, next.command)
+			)
 				this.host.expired()
 		})
 	}
@@ -364,9 +398,23 @@ export class LiveScreenSession {
 	}
 
 	private finishNavigation(complete: boolean) {
-		if (!this.path) return
+		const path = this.path
+		if (!path) return
 		this.path = undefined
 		this.stage(complete ? 'complete' : 'stopped')
+		if (complete && path.command) this.answer(path.command, 'succeeded')
+	}
+
+	/** One result for the text command, only while the same screen is shared. An uncertain or
+	 * cancelled task gets none, so that it never invites an automatic retry. */
+	private answer(command: TextCommand, status: 'succeeded' | 'failed') {
+		if (this.closed || !this.host.sameTarget()) return
+		this.host.clickResult?.({
+			...command,
+			status,
+			...(status === 'failed' ? { code: 'execution_failed', output: NOTHING_RAN } : {}),
+			timestamp: monotonicSeconds(),
+		})
 	}
 
 	/** Only a queued, never dispatched press can be known to have expired.
@@ -404,6 +452,7 @@ export class LiveScreenSession {
 		this.revision++
 		this.located = false
 		this.click = undefined
+		this.command = undefined
 		this.running = false
 		this.clearPending()
 		this.wakeIdle()

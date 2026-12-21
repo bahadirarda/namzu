@@ -664,7 +664,7 @@ describe('live click results', () => {
 		peer.close()
 	})
 
-	it('answers a text command only when the host skipped it, as stale context, once', async () => {
+	it('answers a text command once: done, certainly not run, or skipped as stale context', async () => {
 		const { peer, commands, channel } = await connected()
 		const text = (command_id: string) => [
 			{ op: 'begin', command_id, command_type: 'computer.text' },
@@ -674,8 +674,9 @@ describe('live click results', () => {
 				command: { type: 'computer.text', text: '{"kind":"task","text":"Open Notes."}' },
 			},
 		]
-		commands(...text('ran'), ...text('dropped'))
+		commands(...text('ran'), ...text('dropped'), ...text('refused'), ...text('unknown'))
 		peer.clickResult({ sessionId: 'peer', commandId: 'ran', status: 'succeeded', timestamp: 3 })
+		peer.clickResult({ sessionId: 'peer', commandId: 'ran', status: 'failed', timestamp: 3.5 })
 		peer.clickResult({ sessionId: 'other', commandId: 'dropped', status: 'skipped', timestamp: 4 })
 		peer.clickResult({
 			sessionId: 'peer',
@@ -687,18 +688,39 @@ describe('live click results', () => {
 		})
 		peer.clickResult({ sessionId: 'peer', commandId: 'dropped', status: 'skipped', timestamp: 5 })
 		peer.clickResult({ sessionId: 'peer', commandId: 'unseen', status: 'skipped', timestamp: 6 })
-		expect(channel.send).toHaveBeenCalledOnce()
+		peer.clickResult({
+			sessionId: 'peer',
+			commandId: 'refused',
+			status: 'failed',
+			code: 'execution_failed',
+			output: 'Nothing was done.',
+			timestamp: 7,
+		})
+		// An effect nobody can confirm gets no answer, so that it never invites a retry.
+		peer.clickResult({
+			sessionId: 'peer',
+			commandId: 'unknown',
+			status: 'interrupted',
+			timestamp: 8,
+		})
+		peer.clickResult({ sessionId: 'peer', commandId: 'unknown', status: 'succeeded', timestamp: 9 })
+		expect(channel.send.mock.calls.map(([sent]) => JSON.parse(sent).results)).toEqual([
+			[{ command_id: 'ran', status: 'succeeded', timestamp: 3 }],
+			[{ command_id: 'dropped', status: 'skipped', code: 'stale_context', timestamp: 4.5 }],
+			[
+				{
+					command_id: 'refused',
+					status: 'failed',
+					code: 'execution_failed',
+					output: 'Nothing was done.',
+					timestamp: 7,
+				},
+			],
+		])
 		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
 			type: 'computer.command.results',
 			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
-			results: [
-				{
-					command_id: 'dropped',
-					status: 'skipped',
-					code: 'stale_context',
-					timestamp: 4.5,
-				},
-			],
+			results: [{ command_id: 'ran', status: 'succeeded', timestamp: 3 }],
 		})
 		peer.close()
 	})

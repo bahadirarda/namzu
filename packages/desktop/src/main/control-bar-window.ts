@@ -1199,11 +1199,11 @@ export class ControlBar {
 			dispatch: (task, point) => {
 				if (!direct || !this.options.fullAccess?.() || p.drafting || !p.display?.selected)
 					return false
-				return live.submit(task, false, point)
+				return live.submit(task, false, point, shared.answeringCommand)
 			},
 			working: () => live.working,
 			steer: (task, replace, point) => {
-				const accepted = live.submit(task, replace, point)
+				const accepted = live.submit(task, replace, point, shared.answeringCommand)
 				if (accepted) this.voiceOperation(p, 'voiceTaskQueued')
 				return accepted
 			},

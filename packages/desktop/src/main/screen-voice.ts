@@ -19,7 +19,13 @@ import {
 	selectionCurrent,
 	selectionLifetimeMs,
 } from './live-screen-point.js'
-import { canReviewNavigation, isNamedNavigation } from './live-screen-session.js'
+import {
+	NOTHING_RAN,
+	type TextCommand,
+	canReviewNavigation,
+	isNamedNavigation,
+	monotonicSeconds,
+} from './live-screen-session.js'
 import {
 	MAX_NATIVE_WAIT_MS,
 	type NativeCommand,
@@ -331,6 +337,13 @@ export class ScreenVoice {
 	get signaled() {
 		return !!this.events && !this.closed
 	}
+	/** The text command whose action starts now, so the host can answer it with that action's result. */
+	get answeringCommand(): TextCommand | undefined {
+		return this.answering && this.sessionId && !this.closed
+			? { sessionId: this.sessionId, commandId: this.answering }
+			: undefined
+	}
+
 	get automaticActions() {
 		return !!this.host.direct && !this.reviewAfterTimeout && !this.closed
 	}
@@ -820,7 +833,7 @@ export class ScreenVoice {
 				return this.discardBoundary(true)
 			this.discardBoundary()
 			this.host.speechBoundary?.('voiceBoundaryQuiet')
-			void this.proposeDraft(value, point, focus)
+			this.answerAs(pending.commandId, () => void this.proposeDraft(value, point, focus))
 			return
 		}
 		// A foreground drop can finish a launch or one named selection.
@@ -833,7 +846,27 @@ export class ScreenVoice {
 		this.host.speechBoundary?.(drop ? 'voiceBoundaryDrop' : 'voiceBoundaryQuiet')
 		if (drop && !picture) this.host.liveLaunch?.()
 		else if (drop && point) this.host.liveSelection?.()
-		this.offerTask(value, point, true, priorTurn)
+		this.answerAs(pending.commandId, () => this.offerTask(value, point, true, priorTurn))
+	}
+	/** Runs `act` as the answer to a text command that was held, so its action can be answered too. */
+	private answerAs(commandId: string | undefined, act: () => void) {
+		const previous = this.answering
+		this.answering = commandId
+		try {
+			act()
+		} finally {
+			this.answering = previous
+		}
+	}
+	/** One result for a text command answers each command: done, or certainly not run. */
+	private answerCommand(command: TextCommand | undefined, status: 'succeeded' | 'failed') {
+		if (!command || this.closed || command.sessionId !== this.sessionId) return
+		this.host.clickResult?.({
+			...command,
+			status,
+			...(status === 'failed' ? { code: 'execution_failed', output: NOTHING_RAN } : {}),
+			timestamp: monotonicSeconds(),
+		})
 	}
 	private consumeTurn() {
 		this.discardBoundary()
@@ -1249,6 +1282,7 @@ export class ScreenVoice {
 			if (accepted) return this.acted()
 			// Only an explicit refusal proves the host neither started nor queued
 			// the click. Missing or uncertain execution results are not refusals.
+			if (accepted === false) this.answerCommand(this.answeringCommand, 'failed')
 			if (
 				accepted === false &&
 				value.at?.pixel &&
@@ -1355,6 +1389,7 @@ export class ScreenVoice {
 		this.reset()
 		this.last = undefined
 		const key = this.presentKey
+		const command = this.answeringCommand
 		const id = randomUUID()
 		const controller = new AbortController()
 		const remaining = Math.max(0, point.expiresAt - Date.now())
@@ -1375,7 +1410,7 @@ export class ScreenVoice {
 		// A terminal keeps its own path. A secure field, such as a password, refuses the text in the helper.
 		const typeLive = (focused: boolean) =>
 			this.host.direct && this.automaticActions && this.host.liveInput && !terminalApp(value.app)
-				? this.typeLive(id, value.text, point, focused, key, refuse)
+				? this.typeLive(id, value.text, point, focused, key, refuse, command)
 				: refuse()
 		let boundary: DraftBoundary | (DraftBoundary & { pressed: boolean }) | undefined
 		try {
@@ -1433,11 +1468,13 @@ export class ScreenVoice {
 				return
 			}
 			this.presentKey = key
-			this.offerTask(
-				{ kind: 'task', task: draftTask },
-				{ ...point, draft: { app: value.app, text, stamp: boundary.stamp } },
-				true,
-				this.lastTurn,
+			this.answerAs(command?.commandId, () =>
+				this.offerTask(
+					{ kind: 'task', task: draftTask },
+					{ ...point, draft: { app: value.app, text, stamp: boundary.stamp } },
+					true,
+					this.lastTurn,
+				),
 			)
 		} catch (error) {
 			refuse(draftIssue(error))
@@ -1452,6 +1489,7 @@ export class ScreenVoice {
 		focused: boolean,
 		key: string | undefined,
 		refuse: (reason?: VoiceTurnIssue) => void,
+		command?: TextCommand,
 	) {
 		const input = this.host.liveInput
 		const signal = this.draft?.controller.signal
@@ -1472,7 +1510,9 @@ export class ScreenVoice {
 			} catch {
 				return refuse('voiceDraftUnavailable')
 			}
-			// A click that may have gone out leaves focus unknown: nothing is typed and nothing is retried.
+			// A refused click sent nothing, so the model may try another way. One that may have gone out
+			// leaves focus unknown: nothing is typed, nothing is answered and nothing is retried.
+			if (click.status === 'refused') this.answerCommand(command, 'failed')
 			if (click.status !== 'sent') return refuse('voiceDraftFocus')
 			this.events?.retirePictures()
 			// The text no longer depends on the picture, only on the field the click focused.
@@ -1493,6 +1533,7 @@ export class ScreenVoice {
 		if (typed.status === 'refused') return refuse('voiceDraftFocus')
 		if (this.draft?.id !== id) return
 		this.host.turnIssue?.(typed.status === 'sent' ? 'voiceTextTyped' : 'voiceTextUncertain')
+		if (typed.status === 'sent') this.answerCommand(command, 'succeeded')
 		this.presentKey = key
 		this.acted()
 		this.reset()
@@ -1936,11 +1977,6 @@ export class ScreenVoice {
 		this.last = undefined
 		this.reset()
 	}
-}
-
-/** The host's monotonic clock in seconds, the reference of `computer.wait`. */
-function monotonicSeconds(): number {
-	return Number(process.hrtime.bigint()) / 1e9
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {

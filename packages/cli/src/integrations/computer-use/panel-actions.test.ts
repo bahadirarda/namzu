@@ -40,7 +40,12 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 	'asks for a skipped command once more after the speaker finishes, never for one that ran',
 	(instructions) => {
 		expect(instructions).toContain(
-			'A command answered as skipped with stale_context did not run: when the speaker has finished, send that request once more from the current picture, unless they have asked for something else since. Do not mention the skip to the speaker. Never resend a command that ran or failed.',
+			'A command answered as skipped with stale_context did not run: when the speaker has finished, send that request once more from the current picture, unless they have asked for something else since. Do not mention the skip to the speaker.',
+		)
+		// As the live service's results do: done is never resent, a refusal invites another way, and an
+		// unanswered command is checked on the picture before anything could repeat it.
+		expect(instructions).toContain(
+			'Each command is answered once its effect is known. One answered as succeeded ran: never send it again. One answered as failed did not run: do not repeat it unchanged, but take another way once if the request still stands. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.',
 		)
 	},
 )
