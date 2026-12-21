@@ -127,13 +127,14 @@ class ScriptedHelper implements A11yProcess {
 		try {
 			this.line?.(JSON.stringify({ id: request.id, ok: true, ...handler(request) }))
 		} catch (error) {
-			const e = error as { code?: string; message?: string }
+			const e = error as { code?: string; message?: string; check?: unknown }
 			this.line?.(
 				JSON.stringify({
 					id: request.id,
 					ok: false,
 					code: e.code ?? 'error',
 					message: e.message,
+					...(e.check !== undefined ? { check: e.check } : {}),
 				}),
 			)
 		}
@@ -407,11 +408,17 @@ describe('verified macOS helper connection', () => {
 			{ review: false },
 			{ review: 1 },
 		])('rejects mismatched focus evidence without retry %#', async (patch) => {
-			const { run, receipt, commit, helper } = focusFixture()
-			Object.assign(receipt, patch)
-			await expect(run()).rejects.toMatchObject({ code: 'bad_reply' })
-			expect(commit).toHaveBeenCalledOnce()
-			expect(helper.asked.at(-1)?.cmd).toBe('quit')
+			// Without a press the receipt says so; a patch of that flag is the mismatch only for a press.
+			for (const press of 'pressed' in patch ? [true] : [true, false]) {
+				const { run, receipt, commit, helper } = focusFixture(press)
+				Object.assign(receipt, patch)
+				// After a press the evidence cannot say nothing happened: the press may have reached the window.
+				await expect(run()).rejects.toMatchObject(
+					press ? { code: 'draft_press_unconfirmed', check: 'after_press' } : { code: 'bad_reply' },
+				)
+				expect(commit).toHaveBeenCalledOnce()
+				expect(helper.asked.at(-1)?.cmd).toBe('quit')
+			}
 		})
 
 		it.each(['prepare', 'commit'])(
@@ -442,9 +449,77 @@ describe('verified macOS helper connection', () => {
 				current.mockReturnValue(false)
 				return receipt
 			})
-			await expect(run()).rejects.toMatchObject({ code: 'target_changed' })
+			await expect(run()).rejects.toMatchObject({
+				code: 'draft_press_unconfirmed',
+				check: 'after_press',
+			})
 			expect(commit).toHaveBeenCalledOnce()
 		})
+
+		it('passes on the helper refusal and the check that made it, before or after the press', async () => {
+			for (const [code, check] of [
+				['draft_press_unconfirmed', 'focus_timeout'],
+				['draft_boundary_unverified', 'not_focused'],
+				['target_changed', 'surface_changed'],
+			] as const) {
+				const { run, commit, helper } = focusFixture()
+				commit.mockImplementation(() => {
+					throw Object.assign(new Error('no'), { code, check })
+				})
+				const error = await run().catch((e: unknown) => e)
+				expect(error).toBeInstanceOf(A11yError)
+				expect(error).toMatchObject({ code, check })
+				// Nothing is pressed or committed again.
+				expect(commit).toHaveBeenCalledOnce()
+				expect(helper.asked.filter((r) => r.cmd === 'commit_draft_focus')).toHaveLength(1)
+			}
+		})
+
+		it('refuses a named app the window at the point does not belong to, before any preview', async () => {
+			const { run, prepare, preview, commit } = focusFixture()
+			prepare.mockImplementation(() => {
+				throw Object.assign(new Error('no'), {
+					code: 'draft_owner_mismatch',
+					check: 'owner_name',
+				})
+			})
+			await expect(run()).rejects.toMatchObject({
+				code: 'draft_owner_mismatch',
+				check: 'owner_name',
+			})
+			expect(preview).not.toHaveBeenCalled()
+			expect(commit).not.toHaveBeenCalled()
+		})
+
+		it('keeps a check only in its fixed form', async () => {
+			for (const check of ['Not Valid', 'owner name', 'a'.repeat(33), 'x9', 42, '']) {
+				const { run, prepare } = focusFixture()
+				prepare.mockImplementation(() => {
+					throw Object.assign(new Error('no'), { code: 'draft_boundary_unverified', check })
+				})
+				const error = await run().catch((e: unknown) => e)
+				expect(error).toMatchObject({ code: 'draft_boundary_unverified' })
+				expect((error as A11yError).check).toBeUndefined()
+			}
+		})
+
+		it.each([true, false])(
+			'calls a lost answer after the commit went out unconfirmed only when it pressed (press=%s)',
+			async (press) => {
+				const { run, commit, helper, receipt } = focusFixture(press)
+				commit.mockImplementation(() => {
+					// The connection ends while the helper works on the commit: its answer never arrives.
+					helper.disconnect?.()
+					return receipt
+				})
+				await expect(run()).rejects.toMatchObject(
+					press
+						? { code: 'draft_press_unconfirmed', check: 'after_press' }
+						: { code: 'helper_exited' },
+				)
+				expect(commit).toHaveBeenCalledOnce()
+			},
+		)
 	})
 
 	describe('live Terminal drafts', () => {
@@ -1494,6 +1569,169 @@ describe('live keys and wheel input from a voice session', () => {
 			live_text: ({ hwnd }) => ({ done: false, typed: 3, hwnd }),
 		})
 		expect(await computer.liveInput(text(), signal())).toEqual({ status: 'uncertain' })
+	})
+
+	it('types text only into the window it names, while that window has the keyboard', async () => {
+		const window = { hwnd: 501, pid: 42, app: 'notes' }
+		const typed = await prepare({
+			live_text: ({ hwnd, text: value }) => ({ done: true, typed: String(value).length, hwnd }),
+		})
+		expect(await typed.computer.liveInput(text({ window }), signal())).toEqual({ status: 'sent' })
+		// The helper is told the app too, and checks the window's own app before the first character.
+		expect(typed.sent('live_text')).toEqual([
+			expect.objectContaining({ hwnd: 501, pid: 42, app: 'notes' }),
+		])
+		// Another window, another process, another app, or a window that is not one: nothing is typed.
+		for (const other of [
+			{ ...window, hwnd: 502 },
+			{ ...window, pid: 43 },
+			{ ...window, app: 'Notes Plus' },
+			{ ...window, hwnd: 0 },
+			{ ...window, pid: 1.5 },
+			{ ...window, app: ' notes' },
+			{ hwnd: 501, pid: 42 },
+		]) {
+			const { computer, sent } = await prepare({
+				live_text: ({ hwnd }) => ({ done: true, typed: 1, hwnd }),
+			})
+			expect(
+				await computer.liveInput(text({ window: other }) as unknown as LiveInput, signal()),
+			).toEqual({ status: 'refused', cause: 'visual_owner' })
+			expect(sent('live_text')).toHaveLength(0)
+		}
+		// One name in two Unicode forms is one app.
+		const composed = await prepare({
+			presence: () => ({ idleMs: 5000, escapes: 0, front: { ...front, app: 'Café' } }),
+			live_text: ({ hwnd }) => ({ done: true, typed: 1, hwnd }),
+		})
+		expect(
+			await composed.computer.liveInput(
+				text({ text: 'a', window: { ...window, app: 'CAFE\u0301' } }),
+				signal(),
+			),
+		).toEqual({ status: 'sent' })
+		// The helper's own refusal of the window's app is a refusal, too.
+		const helperRefuses = await prepare({
+			live_text: () => {
+				throw Object.assign(new Error('no'), { code: 'visual_owner' })
+			},
+		})
+		expect(await helperRefuses.computer.liveInput(text({ window }), signal())).toEqual({
+			status: 'refused',
+			cause: 'visual_owner',
+		})
+	})
+
+	it('names the window and process a click went to, when the helper names both', async () => {
+		const click = {
+			kind: 'click' as const,
+			x: 800,
+			y: 600,
+			modifiers: [] as const,
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		}
+		const named = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd, pid: 7 }) })
+		expect(await named.computer.liveInput(click, signal())).toEqual({
+			status: 'sent',
+			hwnd: 501,
+			pid: 7,
+		})
+		for (const pid of [0, -1, 1.5, '7', 0x80000000]) {
+			const { computer } = await prepare({ live_click: ({ hwnd }) => ({ done: true, hwnd, pid }) })
+			expect(await computer.liveInput(click, signal())).toEqual({ status: 'sent' })
+		}
+	})
+
+	it('refuses, never as uncertain, whatever fails before the input itself is sent', async () => {
+		const fail = () => {
+			throw Object.assign(new Error('no'), { code: 'op_timeout' })
+		}
+		const click = (extra: Record<string, unknown> = {}) => ({
+			kind: 'click' as const,
+			x: 800,
+			y: 600,
+			modifiers: [] as const,
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+			...extra,
+		})
+		const scroll = { ...click(), kind: 'scroll' as const, dy: 40, dx: 0 }
+		// The window in front could not be read.
+		for (const input of [key(), text()]) {
+			const { computer, helper } = await prepare({ presence: fail })
+			expect(await computer.liveInput(input, signal())).toEqual({
+				status: 'refused',
+				cause: 'read',
+			})
+			expect(inputCommands(helper.asked)).toHaveLength(0)
+		}
+		// The window list could not be read.
+		for (const input of [click(), scroll, drag()]) {
+			const { computer, helper } = await prepare({ windows: fail })
+			expect(await computer.liveInput(input, signal())).toEqual({
+				status: 'refused',
+				cause: 'read',
+			})
+			expect(inputCommands(helper.asked)).toHaveLength(0)
+		}
+		// The signal ended after the checks, before the request was written.
+		for (const make of [
+			click,
+			(extra: Record<string, unknown>) => key(extra),
+			(extra: Record<string, unknown>) => text(extra),
+		]) {
+			const controller = new AbortController()
+			const { computer, helper } = await prepare({
+				live_click: done,
+				live_text: ({ hwnd }) => ({ done: true, typed: 1, hwnd }),
+			})
+			const input = make({
+				refuseApp: () => {
+					controller.abort()
+					return false
+				},
+			})
+			expect(await computer.liveInput(input, controller.signal)).toEqual({
+				status: 'refused',
+				cause: 'aborted',
+			})
+			expect(inputCommands(helper.asked)).toHaveLength(0)
+		}
+	})
+
+	it('answers as uncertain only an input whose request went out', async () => {
+		const click = {
+			kind: 'click' as const,
+			x: 800,
+			y: 600,
+			modifiers: [] as const,
+			expiresAt: Date.now() + 2000,
+			exclude: [],
+			refuseApp: () => false,
+		}
+		// The signal ends while the helper holds the click.
+		const controller = new AbortController()
+		const held = await prepare({ live_click: done })
+		held.helper.hold('live_click')
+		const arrived = held.helper.arrival('live_click')
+		const pending = held.computer.liveInput(click, controller.signal)
+		await arrived
+		controller.abort()
+		expect(await pending).toEqual({ status: 'uncertain' })
+		// The connection ends while the helper types.
+		const link: { end?: () => void } = {}
+		const lost = await prepare({
+			live_text: () => {
+				link.end?.()
+				return { done: true, typed: 1, hwnd: 501 }
+			},
+		})
+		link.end = () => lost.helper.disconnect?.()
+		expect(await lost.computer.liveInput(text(), signal())).toEqual({ status: 'uncertain' })
+		expect(lost.sent('live_text')).toHaveLength(1)
 	})
 
 	it('clicks the window seen at a physical point, without a control name', async () => {

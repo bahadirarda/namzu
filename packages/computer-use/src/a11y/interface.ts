@@ -219,13 +219,25 @@ export interface AccessibilityBackend {
 	close(): Promise<void>
 }
 
+/** What a check word may be. Anything else from a backend is dropped. */
+const A11Y_CHECK = /^[a-z_]{1,32}$/
+
 /** A failure the backend reports, or the client's own (`timeout`, `helper_exited`, `unavailable`, …). */
 export class A11yError extends Error {
+	/**
+	 * Which check refused, when the backend names one: a fixed word of lower-case letters and
+	 * underscores, at most 32 of them, such as `owner_name` or `secure_input` for a draft (see
+	 * `DRAFT_CHECKS`). Never text, a name or a value from a window. Absent otherwise.
+	 */
+	declare readonly check?: string
+
 	constructor(
 		readonly code: string,
 		message: string,
+		check?: string,
 	) {
 		super(message)
 		this.name = 'A11yError'
+		if (check !== undefined && A11Y_CHECK.test(check)) this.check = check
 	}
 }

@@ -424,6 +424,8 @@ export class WindowsA11yHost implements AccessibilityBackend {
 				new A11yError(
 					typeof reply.code === 'string' ? reply.code : 'error',
 					typeof reply.message === 'string' ? reply.message : 'the accessibility host failed',
+					// A fixed word for the check that refused. The error keeps it only in its fixed form.
+					typeof reply.check === 'string' ? reply.check : undefined,
 				),
 			)
 	}

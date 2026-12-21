@@ -5,13 +5,20 @@ export type {
 	SubprocessComputerUseHostWindowsOptions,
 } from './SubprocessComputerUseHost.js'
 export type { Win32Backend } from './adapters/win32.js'
-export type { LiveButton, LiveInput, LiveInputOutcome, LiveModifier } from './live-input.js'
+export type {
+	LiveButton,
+	LiveInput,
+	LiveInputOutcome,
+	LiveModifier,
+	LiveTextWindow,
+} from './live-input.js'
 export {
 	LIVE_DRAG_MAX_LEG_MS,
 	LIVE_DRAG_MAX_POINTS,
 	LIVE_DRAG_MAX_TOTAL_MS,
 	LIVE_DRAG_STOPS,
 	liveDragShape,
+	liveTextWindowShape,
 } from './live-input.js'
 export { detectDisplayServer } from './detect/index.js'
 export {
@@ -66,6 +73,9 @@ export type {
 } from './presence/index.js'
 export { A11Y_ENV, A11yError } from './a11y/index.js'
 export {
+	DRAFT_CHECKS,
+	DRAFT_OWNER_MISMATCH,
+	DRAFT_PRESS_UNCONFIRMED,
 	focusMacDraftAtPoint,
 	prepareMacClearDraft,
 	prepareMacTerminalDraft,

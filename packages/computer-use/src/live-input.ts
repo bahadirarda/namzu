@@ -32,6 +32,13 @@ export type LiveInput =
 			readonly exclude: readonly number[]
 			/** True for an app that must not take this input, by the name the host reports for it. */
 			readonly refuseApp: (app: string) => boolean
+			/**
+			 * The only window the text may go to, such as the one a live click just focused (its `sent`
+			 * outcome names it). Without it the text goes to whichever window has the keyboard. With it, the
+			 * text is refused (`visual_owner`) before anything is typed unless that window still has the
+			 * keyboard and its app's name is `app`, compared without regard to case or Unicode composition.
+			 */
+			readonly window?: LiveTextWindow
 	  }
 	| {
 			/**
@@ -92,6 +99,16 @@ export type LiveInput =
 			readonly refuseApp: (app: string) => boolean
 	  }
 
+/** The window a live text must go to, as the `sent` outcome of a live click names it. */
+export interface LiveTextWindow {
+	/** The window number, as in the `sent` outcome of a live click. */
+	readonly hwnd: number
+	/** The process that owns the window. */
+	readonly pid: number
+	/** The app's name, as the model named it. Compared without regard to case or Unicode composition. */
+	readonly app: string
+}
+
 /**
  * `refused` means nothing was sent. `uncertain` means the input may have gone out. A refusal's `cause` is
  * a fixed code word, such as `key` for a key the layout or the host does not have, `visual_input` for the
@@ -101,9 +118,22 @@ export type LiveInput =
  * down. A drag the helper stopped after its button went down is `uncertain`, its button lifted before the
  * answer came, with a `cause` that says what stopped it (see `LIVE_DRAG_STOPS`). An `uncertain` outcome
  * without a cause says nothing more.
+ *
+ * Whatever fails before the request for the input itself is written to the helper is `refused`: `aborted`
+ * when the signal ended first, `read` when a read-only question it needed (the display, the window list,
+ * the window in front) failed, `unavailable` when the helper could not take the request. Only a failure
+ * after that request went out is `uncertain`.
  */
 export type LiveInputOutcome =
-	| { readonly status: 'sent' }
+	| {
+			readonly status: 'sent'
+			/**
+			 * For a click: the window it went to and that window's process, as the helper reports them.
+			 * Absent when the helper did not name both.
+			 */
+			readonly hwnd?: number
+			readonly pid?: number
+	  }
 	| { readonly status: 'refused'; readonly cause: string }
 	| {
 			readonly status: 'uncertain'
@@ -128,6 +158,33 @@ export const LIVE_DRAG_STOPS: readonly string[] = [
 	'drag_cut',
 	'drag_system',
 ]
+
+/**
+ * Whether two app names are the same app's name: equal once both are in Unicode composed form and lower
+ * case. No other name stands for an app: there are no aliases or lists of apps.
+ */
+export function sameAppName(a: string, b: string): boolean {
+	return a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase()
+}
+
+/** Whether `window` is a well-formed {@link LiveTextWindow}. */
+export function liveTextWindowShape(window: unknown): window is LiveTextWindow {
+	if (typeof window !== 'object' || window === null) return false
+	const { hwnd, pid, app } = window as Record<string, unknown>
+	return (
+		typeof hwnd === 'number' &&
+		Number.isSafeInteger(hwnd) &&
+		hwnd > 0 &&
+		hwnd <= 0xffffffff &&
+		typeof pid === 'number' &&
+		Number.isSafeInteger(pid) &&
+		pid > 0 &&
+		pid <= 0x7fffffff &&
+		typeof app === 'string' &&
+		app.trim() === app &&
+		/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app)
+	)
+}
 
 /** Helper answers that come only before anything was posted. */
 export function refusedBeforeSending(code: string): boolean {

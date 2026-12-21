@@ -62,6 +62,92 @@ interface DraftFocusRequest {
 	readonly preview: (point: { x: number; y: number }) => Promise<boolean>
 }
 
+/**
+ * A draft focus whose press may have reached the window, but whose focus could not be confirmed. Nothing
+ * more is sent for it: never a second press at the same point, and never an answer that says nothing ran.
+ */
+export const DRAFT_PRESS_UNCONFIRMED = 'draft_press_unconfirmed'
+
+/**
+ * The window at a draft's point belongs to another app than the one named (check `owner_name`). Nothing
+ * was pressed, and no other window may stand in for it.
+ */
+export const DRAFT_OWNER_MISMATCH = 'draft_owner_mismatch'
+
+/**
+ * The fixed words a draft refusal's `check` can carry (`A11yError.check`), saying which check refused.
+ * Never text, a name or a value from a window. A word outside this list, from a newer helper, still
+ * matches `^[a-z_]{1,32}$` and is kept as it is.
+ */
+export const DRAFT_CHECKS: readonly string[] = [
+	// The window at the point and the system.
+	'capture_denied',
+	'accessibility',
+	'input_held',
+	'input_changed',
+	'secure_input',
+	'no_window',
+	'own_window',
+	'owner_name',
+	'not_terminal',
+	'terminal_app',
+	'process',
+	// The control at the point.
+	'hit_failed',
+	'hit_other_pid',
+	'hit_other_window',
+	'hit_not_field',
+	'not_focused',
+	'not_settable',
+	'drawn_settable',
+	'secure_field',
+	'protected',
+	'field_state',
+	'modal',
+	'dialog',
+	'enclosure',
+	'search_field',
+	'chain',
+	'field_bounds',
+	// The text and the caret.
+	'caret',
+	'caret_moved',
+	'selection',
+	'visible_text',
+	'value',
+	'boundary_text',
+	'prompt_row',
+	'aim_row',
+	'prompt_changed',
+	// The grant and the press.
+	'busy',
+	'expired',
+	'grant',
+	'scale',
+	'front_changed',
+	'activation',
+	'surface',
+	'surface_changed',
+	'press_changed',
+	'event',
+	'focus_timeout',
+	'after_press',
+]
+
+/** Codes that say an answer was lost, came late or failed, not what the helper decided. */
+const LOST_ANSWERS: ReadonlySet<string> = new Set([
+	'aborted',
+	'timeout',
+	'helper_exited',
+	'closed',
+	'op_timeout',
+	'error',
+])
+
+function draftPressUnconfirmed(error: unknown): boolean {
+	return error instanceof A11yError && error.code === DRAFT_PRESS_UNCONFIRMED
+}
+
 function draftBoundaryReceipt({ stamp, atEnd, boundary }: Record<string, unknown>) {
 	if (
 		typeof stamp !== 'string' ||
@@ -658,17 +744,26 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly exclude: readonly number[]
 		} & ({ readonly code: number } | { readonly character: string }),
 		signal?: AbortSignal,
+		beforeSend?: () => boolean,
 	): Promise<void> {
 		const { windowId, ...rest } = request
 		const hwnd = cgWindowId(windowId)
-		const reply = await this.request('live_key', { version: 1, hwnd, ...rest }, 3_000, signal)
+		const reply = await this.request(
+			'live_key',
+			{ version: 1, hwnd, ...rest },
+			3_000,
+			signal,
+			beforeSend,
+		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm key delivery.')
 	}
 
 	/**
-	 * Text for the window that has the keyboard, which must still be `windowId` of `pid`. Returns the
-	 * UTF-16 units that went out: fewer than the text means the helper stopped partway.
+	 * Text for the window that has the keyboard, which must still be `windowId` of `pid`. With `app`, that
+	 * window must also belong to the app of that name, or nothing is typed (`visual_owner`). Returns the
+	 * UTF-16 units that went out: fewer than the text means the helper stopped partway. `beforeSend` is
+	 * called right before the request is written; false keeps it from going out.
 	 */
 	async liveText(
 		request: {
@@ -677,12 +772,22 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly text: string
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
+			readonly app?: string
 		},
 		signal?: AbortSignal,
+		beforeSend?: () => boolean,
 	): Promise<number> {
-		const { windowId, ...rest } = request
+		const { windowId, app, ...rest } = request
 		const hwnd = cgWindowId(windowId)
-		const reply = await this.request('live_text', { version: 1, hwnd, ...rest }, 10_000, signal)
+		if (app !== undefined && !validAppName(app))
+			throw new A11yError('bad_request', 'An app name must be a plain name.')
+		const reply = await this.request(
+			'live_text',
+			{ version: 1, hwnd, ...rest, ...(app !== undefined ? { app } : {}) },
+			10_000,
+			signal,
+			beforeSend,
+		)
 		const typed = reply.typed
 		if (
 			reply.hwnd !== hwnd ||
@@ -697,7 +802,8 @@ export class MacA11yHost extends WindowsA11yHost {
 
 	/**
 	 * One click at a point, physical pixels of the window list, for the window seen there: the left
-	 * button unless another is named, with the modifiers in `flags` held for it.
+	 * button unless another is named, with the modifiers in `flags` held for it. Resolves with the window
+	 * it went to, and that window's process when the helper names it.
 	 */
 	async liveClick(
 		request: {
@@ -711,7 +817,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly exclude: readonly number[]
 		},
 		signal?: AbortSignal,
-	): Promise<void> {
+		beforeSend?: () => boolean,
+	): Promise<{ readonly hwnd: number; readonly pid?: number }> {
 		const { windowId, flags = [], ...rest } = request
 		const hwnd = cgWindowId(windowId)
 		const reply = await this.request(
@@ -719,9 +826,14 @@ export class MacA11yHost extends WindowsA11yHost {
 			{ version: 1, hwnd, ...rest, flags },
 			3_000,
 			signal,
+			beforeSend,
 		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm click delivery.')
+		const { pid } = reply
+		return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff
+			? { hwnd, pid }
+			: { hwnd }
 	}
 
 	/**
@@ -747,6 +859,7 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly exclude: readonly number[]
 		},
 		signal?: AbortSignal,
+		beforeSend?: () => boolean,
 	): Promise<void> {
 		const { windowId, path, durations, flags = [], ...rest } = request
 		const hwnd = cgWindowId(windowId)
@@ -778,7 +891,7 @@ export class MacA11yHost extends WindowsA11yHost {
 				undefined,
 				() => {
 					// Called right before the request is written: from here on, a stop has a drag to stop.
-					out = !signal?.aborted
+					out = !signal?.aborted && (beforeSend?.() ?? true)
 					return out
 				},
 			)
@@ -803,10 +916,17 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly exclude: readonly number[]
 		},
 		signal?: AbortSignal,
+		beforeSend?: () => boolean,
 	): Promise<void> {
 		const { windowId, ...rest } = request
 		const hwnd = cgWindowId(windowId)
-		const reply = await this.request('live_scroll', { version: 1, hwnd, ...rest }, 3_000, signal)
+		const reply = await this.request(
+			'live_scroll',
+			{ version: 1, hwnd, ...rest },
+			3_000,
+			signal,
+			beforeSend,
+		)
 		if (reply.done !== true || reply.hwnd !== hwnd)
 			throw new A11yError('bad_reply', 'The helper could not confirm wheel delivery.')
 	}
@@ -954,27 +1074,55 @@ export class MacA11yHost extends WindowsA11yHost {
 				}
 			}
 			check()
-			const receipt = await host.request(
-				'commit_draft_focus',
-				{ version: 1, token },
-				5000,
-				signal,
-				allowed,
-			)
-			check()
-			if (
-				receipt.hwnd !== hwnd ||
-				receipt.pid !== pid ||
-				receipt.pressed !== press ||
-				(receipt.review !== undefined && receipt.review !== true)
-			)
-				throw new A11yError('bad_reply', 'The helper could not confirm the draft target.')
-			return {
-				...draftBoundaryReceipt(receipt),
-				pressed: press,
-				// The app draws this editor itself. Its text needs a person's approval.
-				...(receipt.review === true ? { review: true as const } : {}),
-				...point,
+			// Set right before the commit is written: from then on a press may have gone out.
+			let committed = false
+			// Whatever ends a commit whose press may have gone out says only that: never "nothing
+			// happened", which could invite a second press at the same point.
+			const unconfirmed = (error: unknown): never => {
+				if (!press || !committed || draftPressUnconfirmed(error)) throw error
+				throw new A11yError(
+					DRAFT_PRESS_UNCONFIRMED,
+					'The press may have reached the window. Nothing more is sent.',
+					error instanceof A11yError && error.check ? error.check : 'after_press',
+				)
+			}
+			let receipt: Record<string, unknown>
+			try {
+				receipt = await host.request(
+					'commit_draft_focus',
+					{ version: 1, token },
+					5000,
+					signal,
+					() => {
+						if (!allowed()) return false
+						committed = true
+						return true
+					},
+				)
+			} catch (error) {
+				// The helper's own refusal says whether it pressed and passes on unchanged. Only an answer
+				// that was lost, late or failed leaves the press unknown.
+				if (error instanceof A11yError && !LOST_ANSWERS.has(error.code)) throw error
+				return unconfirmed(error)
+			}
+			try {
+				check()
+				if (
+					receipt.hwnd !== hwnd ||
+					receipt.pid !== pid ||
+					receipt.pressed !== press ||
+					(receipt.review !== undefined && receipt.review !== true)
+				)
+					throw new A11yError('bad_reply', 'The helper could not confirm the draft target.')
+				return {
+					...draftBoundaryReceipt(receipt),
+					pressed: press,
+					// The app draws this editor itself. Its text needs a person's approval.
+					...(receipt.review === true ? { review: true as const } : {}),
+					...point,
+				}
+			} catch (error) {
+				return unconfirmed(error)
 			}
 		} finally {
 			await host.close()

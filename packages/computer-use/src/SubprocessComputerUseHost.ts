@@ -65,7 +65,9 @@ import {
 	type LiveInput,
 	type LiveInputOutcome,
 	liveDragShape,
+	liveTextWindowShape,
 	refusedBeforeSending,
+	sameAppName,
 } from './live-input.js'
 import {
 	type Presence,
@@ -105,6 +107,14 @@ const UNSAFE_TO_REPLAY_AFTER_START = new Set<ComputerUseAction['type']>([
 
 /** The buttons a live click or drag can name. */
 const LIVE_BUTTONS: readonly string[] = ['left', 'right', 'middle'] satisfies readonly LiveButton[]
+
+/** A read-only question a live input needed failed: nothing was sent for it. */
+class ReadFailed extends Error {
+	constructor(readonly error: unknown) {
+		super('A read-only question for a live input failed.')
+		this.name = 'ReadFailed'
+	}
+}
 /** How long an unused host keeps its adapter's process (see `idleReleaseMs`). */
 const DEFAULT_IDLE_RELEASE_MS = 60_000
 const WINDOW_SAMPLE_INTERVAL_MS = 750
@@ -692,7 +702,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	 * posts, and sends it to that app only, so the person's pointer never moves. While a drag is out,
 	 * every other live input is refused as `busy`: its button is down until the drag's answer. A drag's
 	 * `signal` ending while it runs stops it where it is (`uncertain`, cause `drag_stopped`); the drag
-	 * stays out until the helper has answered.
+	 * stays out until the helper has answered. Whatever fails before the helper is sent the input itself is
+	 * `refused`; only a failure after that is `uncertain`. A click that went out names its window and
+	 * process in its `sent` outcome; a text that names a `window` goes to that window only.
 	 */
 	async liveInput(input: LiveInput, signal: AbortSignal): Promise<LiveInputOutcome> {
 		if (this.liveDragging) return { status: 'refused', cause: 'busy' }
@@ -722,12 +734,29 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 			return refused('frame')
 		if (await this.locked().catch(() => true)) return refused('locked')
 		const flags = [...new Set(input.modifiers)]
+		// Until the request for the input itself is written to the helper, nothing can have gone out: every
+		// failure before that, of a read-only question included, is a refusal. Only one after it is uncertain.
+		let written = false
+		const write = () => {
+			written = true
+			return true
+		}
+		/** A read-only question to the helper. Its failure sends nothing. */
+		const read = async <T>(ask: () => Promise<T>): Promise<T> => {
+			try {
+				return await ask()
+			} catch (error) {
+				throw new ReadFailed(error)
+			}
+		}
 		try {
 			if (input.kind === 'text') {
 				// Return, Tab and other controls are keys that submit or move focus, never text.
 				if (!input.text || input.text.length > 2000 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(input.text))
 					return refused('text')
-				const { front } = await helper.presence(signal)
+				const window = input.window
+				if (window !== undefined && !liveTextWindowShape(window)) return refused('visual_owner')
+				const { front } = await read(() => helper.presence(signal))
 				if (
 					!front ||
 					front.pid <= 0 ||
@@ -735,6 +764,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					input.refuseApp?.(front.app) !== false
 				)
 					return refused('owner')
+				// The text goes only to the window it was meant for, while it has the keyboard, and only if its app
+				// is the one named. The helper checks all of it again before the first character.
+				if (
+					window &&
+					(front.windowId !== window.hwnd ||
+						front.pid !== window.pid ||
+						!sameAppName(front.app, window.app))
+				)
+					return refused('visual_owner')
 				const typed = await helper.liveText(
 					{
 						windowId: String(front.windowId),
@@ -742,8 +780,10 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						text: input.text,
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
+						...(window ? { app: window.app } : {}),
 					},
 					signal,
+					write,
 				)
 				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
 			}
@@ -754,7 +794,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// A modifier pressed on its own cannot be one that is already held.
 				if (!key || ('modifier' in key && key.modifier && flags.includes(key.modifier)))
 					return refused('key')
-				const { front } = await helper.presence(signal)
+				const { front } = await read(() => helper.presence(signal))
 				if (
 					!front ||
 					front.pid <= 0 ||
@@ -772,16 +812,17 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						exclude: input.exclude,
 					},
 					signal,
+					write,
 				)
 			} else if (input.kind === 'drag') {
 				const button = input.button ?? 'left'
 				if (!LIVE_BUTTONS.includes(button)) return refused('button')
 				if (!liveDragShape(input.path, input.durations)) return refused('drag')
 				const path = input.path.map(({ x, y }) => ({ x, y }))
-				const { scaleFactor } = await this.getDisplayGeometry()
-				const windows = (await helper.listWindows({ includeOwned: true }, signal)).filter(
-					({ minimized }) => !minimized,
-				)
+				const { scaleFactor } = await read(() => this.getDisplayGeometry())
+				const windows = (
+					await read(() => helper.listWindows({ includeOwned: true }, signal))
+				).filter(({ minimized }) => !minimized)
 				// The window a person sees at a point, front to back. The helper checks each point again.
 				const seenAt = ({ x, y }: { readonly x: number; readonly y: number }) =>
 					windows
@@ -812,14 +853,15 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						exclude: input.exclude,
 					},
 					signal,
+					write,
 				)
 			} else {
 				const { x, y } = input
 				const button = input.kind === 'click' ? (input.button ?? 'left') : undefined
 				if (button !== undefined && !LIVE_BUTTONS.includes(button)) return refused('button')
-				const { scaleFactor } = await this.getDisplayGeometry()
+				const { scaleFactor } = await read(() => this.getDisplayGeometry())
 				// The window a person sees at the point, front to back. The helper checks it again.
-				const target = (await helper.listWindows({ includeOwned: true }, signal))
+				const target = (await read(() => helper.listWindows({ includeOwned: true }, signal)))
 					.filter(
 						({ bounds: b, minimized }) =>
 							!minimized && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height,
@@ -831,8 +873,8 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					input.refuseApp?.(target.processName) !== false
 				)
 					return refused('owner')
-				if (input.kind === 'click')
-					await helper.liveClick(
+				if (input.kind === 'click') {
+					const clicked = await helper.liveClick(
 						{
 							windowId: target.windowId,
 							x,
@@ -844,31 +886,48 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 							exclude: input.exclude,
 						},
 						signal,
+						write,
 					)
-				else
-					await helper.liveScroll(
-						{
-							windowId: target.windowId,
-							x,
-							y,
-							scale: scaleFactor,
-							dy: input.dy,
-							dx: input.dx,
-							flags,
-							expiresAt: input.expiresAt,
-							exclude: input.exclude,
-						},
-						signal,
-					)
+					// The window the click went to, so that text meant for it goes nowhere else.
+					return clicked.pid !== undefined
+						? { status: 'sent', hwnd: clicked.hwnd, pid: clicked.pid }
+						: { status: 'sent' }
+				}
+				await helper.liveScroll(
+					{
+						windowId: target.windowId,
+						x,
+						y,
+						scale: scaleFactor,
+						dy: input.dy,
+						dx: input.dx,
+						flags,
+						expiresAt: input.expiresAt,
+						exclude: input.exclude,
+					},
+					signal,
+					write,
+				)
 			}
 			return { status: 'sent' }
-		} catch (error) {
+		} catch (raw) {
+			const error = raw instanceof ReadFailed ? raw.error : raw
+			if (!written) {
+				// Nothing went out. A helper refusal keeps its own word; anything else is one fixed word.
+				if (error instanceof A11yError && error.code === 'key_unavailable') return refused('key')
+				if (error instanceof A11yError && error.code === 'visual_path') return refused('path')
+				if (signal.aborted || (error instanceof A11yError && error.code === 'aborted'))
+					return refused('aborted')
+				if (error instanceof A11yError && refusedBeforeSending(error.code))
+					return refused(error.code)
+				return refused(raw instanceof ReadFailed ? 'read' : 'unavailable')
+			}
 			// The selected keyboard layout has no key for that character.
 			if (error instanceof A11yError && error.code === 'key_unavailable') return refused('key')
 			// A drag point the helper found outside the window, or under something else, before the button went down.
 			if (error instanceof A11yError && error.code === 'visual_path') return refused('path')
-			// A drag whose signal ended before its button went down, here or in the helper. Once it is out, a
-			// signal stops it partway, and its answer is awaited.
+			// A drag whose signal ended before its button went down, in the helper. Once it is out, a signal
+			// stops it partway, and its answer is awaited.
 			if (error instanceof A11yError && error.code === 'aborted' && input.kind === 'drag')
 				return refused('aborted')
 			if (error instanceof A11yError && refusedBeforeSending(error.code)) return refused(error.code)
