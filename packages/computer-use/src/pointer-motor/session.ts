@@ -15,7 +15,12 @@
  *
  * The server is not trusted. Actions are taken only in answer to a request this client posted,
  * any other message nobody waits for closes the connection, and no text the server chose ever
- * reaches an error message: errors use this file's own words.
+ * reaches an error message: errors use this file's own words. A message larger than
+ * `SERVER_LIMITS.maxBytes` closes the connection with 1009, and no frame goes out that would
+ * make a message larger than the server reads.
+ *
+ * A connection does not come back. Its close says whether a new one may serve, and
+ * `PointerLink` (`link.ts`) opens that one.
  *
  * Nothing here opens a socket or sends input by itself: the WebSocket factory, the frames and
  * the gesture output are given, and so can the clock be, so a test drives every path without a
@@ -34,6 +39,7 @@ import {
 } from './player.js'
 import {
 	type ActionsMessage,
+	CLIENT_LIMITS,
 	POINTER_MODEL,
 	type Platform,
 	PointerProtocolError,
@@ -78,6 +84,19 @@ export const DOUBLE_CLICK_MS = 500
 export const MAX_PRESS_MS = 100
 /** Steps waiting to play. The server answers each request once, and one request is out at a time. */
 export const MAX_QUEUED_STEPS = 4
+/**
+ * The largest frame an `obs` or a `warmup` carries: the message then stays inside the server's
+ * 16 MiB (`dexter_server/config.py`, `MAX_MESSAGE_BYTES`), which it closes on with 1009.
+ */
+export const MAX_FRAME_BYTES = CLIENT_LIMITS.maxBinBytes
+/**
+ * The closes after which a new connection may serve (`RECONNECTED_CLOSES`, `vla_protocol/config.py`):
+ * a failed model call, a restart, a busy server, and 1006, which a socket reports for a drop with
+ * no close frame, where the Python client has no code.
+ */
+export const RECONNECTED_CLOSES: ReadonlySet<number> = new Set([1006, 1008, 1011, 1012])
+/** The close code for a message too large to read. */
+const MESSAGE_TOO_BIG = 1009
 /** Visible ASCII: what every HTTP stack carries in a header. The server compares the bytes. */
 const BEARER_KEY = /^[\x21-\x7e]{1,512}$/
 
@@ -100,7 +119,12 @@ export type PointerSocketFactory = (
 	url: string,
 	init: {
 		readonly headers: Readonly<Record<string, string>>
-		/** The largest frame to read. A `ws` socket can refuse a larger one before buffering it. */
+		/**
+		 * The largest message to read, `SERVER_LIMITS.maxBytes`. Give it to the socket (`ws`:
+		 * `new WebSocket(url, { headers, maxPayload })`): it then refuses a larger message while
+		 * reading it, and closes with 1009. A socket with no such limit, as the WHATWG one, reads
+		 * the whole message first; this client refuses it then, and closes the same way.
+		 */
 		readonly maxPayload: number
 	},
 ) => PointerSocket
@@ -137,12 +161,15 @@ export type PointerServerErrorCode =
 	| 'model'
 	| 'view_refused'
 	| 'busy'
+	| 'frame'
 
 export class PointerServerError extends Error {
 	override readonly name = 'PointerServerError'
 	constructor(
 		readonly code: PointerServerErrorCode,
 		message: string,
+		/** The code the socket closed with, for a connection that closed before it was open. */
+		readonly closeCode?: number,
 	) {
 		super(message)
 	}
@@ -150,7 +177,9 @@ export class PointerServerError extends Error {
 
 /** How the server closed, in words (`vla_protocol/config.py`). */
 const CLOSE_WORDS: Readonly<Record<number, string>> = {
+	1006: 'the connection dropped',
 	1008: 'another client is using the server',
+	1009: 'a message was too large',
 	1011: 'the model failed',
 	1012: 'the server is restarting',
 	4400: 'the server refused a message',
@@ -160,9 +189,15 @@ const CLOSE_WORDS: Readonly<Record<number, string>> = {
 }
 
 export interface CloseInfo {
-	/** Undefined when this client closed for a message it refused. */
+	/** The code the socket closed with. Undefined when this client gave the connection up. */
 	readonly code: number | undefined
 	readonly reason: string
+	/**
+	 * Whether a new connection may serve: after one of `RECONNECTED_CLOSES`, and after a reply
+	 * that never came or was stopped. Never after a message this client refused, a refused key,
+	 * an ended server or the client's own `close`.
+	 */
+	readonly reconnects: boolean
 }
 
 /**
@@ -197,6 +232,19 @@ export interface OpenPointerOptions {
 	readonly platform?: Platform
 	readonly clock?: PointerClock
 	readonly signal?: AbortSignal
+	/** Shared by the connections a link opens one after another. A new one when not given. */
+	readonly input?: PointerInputState
+}
+
+/**
+ * What the input path did last. A link gives the same one to each connection it opens, so a new
+ * connection neither forgets the last click nor begins a step while an earlier input is out.
+ */
+export class PointerInputState {
+	/** Clock time when the last click settled as sent or uncertain. */
+	lastClickAt: number | undefined
+	/** An input a stopped step left out. No step begins until it settles. */
+	pending: Promise<void> | undefined
 }
 
 /** A frame of the capture rectangle as a JPEG, at one pixel per display point, with the virtual pointer drawn in. */
@@ -226,8 +274,8 @@ export interface PointerStepOptions {
 	readonly endRule?: EndRule
 	readonly timeoutMs?: number
 	/**
-	 * The system's double-click interval. A click within it of the last click this connection
-	 * sent, in this step or an earlier one, ends the step instead of going out.
+	 * The system's double-click interval. A click within it of the last click sent through the
+	 * same input state, in this step or an earlier one, ends the step instead of going out.
 	 */
 	readonly doubleClickMs?: number
 	readonly signal?: AbortSignal
@@ -299,6 +347,24 @@ function bytesOf(data: unknown): Uint8Array | undefined {
 	return undefined
 }
 
+/** A frame refused before it is read, with the close code it is refused with. */
+interface Refusal {
+	readonly detail: string
+	readonly closeCode: number
+}
+
+/** The bytes of a binary frame no larger than the limit, or why it is refused. */
+function frameOf(data: unknown): Uint8Array | Refusal {
+	const bytes = bytesOf(data)
+	if (!bytes) return { detail: 'the server sent a text frame', closeCode: 1000 }
+	if (bytes.byteLength > SERVER_LIMITS.maxBytes)
+		return {
+			detail: `a message is larger than ${SERVER_LIMITS.maxBytes} bytes`,
+			closeCode: MESSAGE_TOO_BIG,
+		}
+	return bytes
+}
+
 /** The words of the close codes this client knows. A server's own close text is never shown. */
 function closeWords(code: number): string {
 	if (!Number.isSafeInteger(code)) return 'the connection closed'
@@ -324,16 +390,23 @@ function detach(socket: PointerSocket): void {
 	socket.onerror = quiet
 }
 
-function closeQuietly(socket: PointerSocket, reason: string): void {
-	try {
-		socket.close(1000, reason)
-	} catch {
-		// Already closing.
+/**
+ * Closes with `code`, or with 1000 on a socket that does not send it: a WHATWG socket throws for
+ * any code but 1000 and 3000 to 4999, so 1009 goes out only through one such as `ws`.
+ */
+function closeQuietly(socket: PointerSocket, reason: string, code = 1000): void {
+	for (const each of code === 1000 ? [1000] : [code, 1000]) {
+		try {
+			socket.close(each, reason)
+			return
+		} catch {
+			// Already closing, or a code this socket does not send.
+		}
 	}
 }
 
 /** The promise's value, or `undefined` if the signal aborts first. Rejects when the promise does. */
-function untilAborted<T>(
+export function untilAborted<T>(
 	promise: Promise<T>,
 	signal: AbortSignal,
 ): Promise<{ readonly value: T } | undefined> {
@@ -355,6 +428,10 @@ function untilAborted<T>(
 }
 
 export class PointerConnection {
+	private settleClosed: (info: CloseInfo) => void = quiet
+	private readonly closing = new Promise<CloseInfo>((resolve) => {
+		this.settleClosed = resolve
+	})
 	private readonly waiters = new Set<Waiter>()
 	private actions: ActionsMessage[] = []
 	private current: string | undefined
@@ -367,16 +444,13 @@ export class PointerConnection {
 	private readonly onDrop = new Set<() => void>()
 	private closedWith: CloseInfo | undefined
 	private stepping = false
-	/** Clock time when the last click settled as sent or uncertain. */
-	private lastClickAt: number | undefined
-	/** An input a stopped step left out. No step starts until it settles. */
-	private pendingInput: Promise<void> | undefined
 	/** The wait for the last step's `session_ended`. The next step begins after it. */
 	private pendingEnd: Promise<void> | undefined
 
 	private constructor(
 		private readonly socket: PointerSocket,
 		private readonly clock: PointerClock,
+		private readonly input: PointerInputState,
 		readonly config: ServerConfig,
 	) {}
 
@@ -432,8 +506,11 @@ export class PointerConnection {
 			}
 			socket.onmessage = (event) => {
 				try {
-					const data = bytesOf(event.data)
-					if (!data) throw new PointerProtocolError('the server sent a text frame')
+					const data = frameOf(event.data)
+					if (!(data instanceof Uint8Array)) {
+						closeQuietly(socket, 'refused a message', data.closeCode)
+						throw new PointerProtocolError(data.detail)
+					}
 					const message = parseServerMessage(data)
 					if (message.type !== 'server_config')
 						throw new PointerProtocolError(`expected server_config, got ${message.type}`)
@@ -449,11 +526,16 @@ export class PointerConnection {
 			socket.onclose = (event) => {
 				const code = event.code
 				finish({
-					error: new PointerServerError(code === 1008 ? 'busy' : 'closed', closeWords(code)),
+					error: new PointerServerError(code === 1008 ? 'busy' : 'closed', closeWords(code), code),
 				})
 			}
 		})
-		const connection = new PointerConnection(socket, clock, first)
+		const connection = new PointerConnection(
+			socket,
+			clock,
+			options.input ?? new PointerInputState(),
+			first,
+		)
 		connection.listen()
 		return connection
 	}
@@ -463,12 +545,17 @@ export class PointerConnection {
 		return this.closedWith
 	}
 
+	/** Resolves once the connection is closed, with why. Never rejects. */
+	whenClosed(): Promise<CloseInfo> {
+		return this.closing
+	}
+
 	private listen(): void {
 		this.socket.onmessage = (event) => {
 			try {
-				const data = bytesOf(event.data)
-				if (data) this.route(parseServerMessage(data))
-				else this.fail('the server sent a text frame')
+				const data = frameOf(event.data)
+				if (data instanceof Uint8Array) this.route(parseServerMessage(data))
+				else this.fail(data.detail, data.closeCode)
 			} catch (error) {
 				this.fail(
 					error instanceof PointerProtocolError ? error.message : 'a message could not be read',
@@ -476,7 +563,8 @@ export class PointerConnection {
 			}
 		}
 		this.socket.onclose = (event) => {
-			this.finish({ code: event.code, reason: closeWords(event.code) })
+			const code = event.code
+			this.finish({ code, reason: closeWords(code), reconnects: RECONNECTED_CLOSES.has(code) })
 		}
 		this.socket.onerror = quiet
 	}
@@ -526,10 +614,24 @@ export class PointerConnection {
 		}
 	}
 
-	private fail(reason: string): void {
+	private fail(reason: string, closeCode = 1000): void {
 		if (this.closedWith) return
-		closeQuietly(this.socket, 'protocol error')
-		this.finish({ code: undefined, reason: `the server sent a bad message: ${reason}` })
+		closeQuietly(this.socket, 'protocol error', closeCode)
+		this.finish({
+			code: undefined,
+			reason: `the server sent a bad message: ${reason}`,
+			reconnects: false,
+		})
+	}
+
+	/**
+	 * Gives the connection up for a reply that never came or was stopped. The server is owed
+	 * nothing it could tell from a new connection's requests, so a new one may serve.
+	 */
+	private abandon(reason: string): void {
+		if (this.closedWith) return
+		closeQuietly(this.socket, 'closed by the client')
+		this.finish({ code: undefined, reason, reconnects: true })
 	}
 
 	private finish(info: CloseInfo): void {
@@ -540,12 +642,13 @@ export class PointerConnection {
 		for (const waiter of [...this.waiters]) waiter.reject(error)
 		this.waiters.clear()
 		for (const drop of [...this.onDrop]) drop()
+		this.settleClosed(info)
 	}
 
 	close(): void {
 		if (this.closedWith) return
 		closeQuietly(this.socket, 'closed by the client')
-		this.finish({ code: 1000, reason: 'closed by the client' })
+		this.finish({ code: 1000, reason: 'closed by the client', reconnects: false })
 	}
 
 	private send(data: Uint8Array): void {
@@ -557,7 +660,7 @@ export class PointerConnection {
 
 	/**
 	 * The reply to the request just sent. Any other message in its place is refused. A wait that
-	 * is stopped or runs out closes the connection: the reply is still owed, and nothing could
+	 * is stopped or runs out gives the connection up: the reply is still owed, and nothing could
 	 * tell it from the reply to the next request.
 	 */
 	private async expect<T extends ServerMessage['type']>(
@@ -572,11 +675,10 @@ export class PointerConnection {
 		try {
 			return await this.await(fits, what, ms, signal)
 		} catch (error) {
-			if (
-				error instanceof PointerServerError &&
-				(error.code === 'aborted' || error.code === 'timeout')
-			)
-				this.close()
+			if (error instanceof PointerServerError && error.code === 'aborted')
+				this.abandon(`a wait for ${what} was stopped`)
+			else if (error instanceof PointerServerError && error.code === 'timeout')
+				this.abandon(`no ${what} in time`)
 			throw error
 		}
 	}
@@ -638,7 +740,9 @@ export class PointerConnection {
 
 	/** Sends one frame of the capture size. The first at a size runs the model once. Stopping it ends the connection. */
 	async warmUp(jpeg: Uint8Array, signal?: AbortSignal): Promise<void> {
-		if (!isJpeg(jpeg)) throw new PointerServerError('protocol', 'A warm-up frame is a JPEG.')
+		if (!isJpeg(jpeg)) throw new PointerServerError('frame', 'A warm-up frame is a JPEG.')
+		if (jpeg.byteLength > MAX_FRAME_BYTES)
+			throw new PointerServerError('frame', 'The warm-up frame is larger than the server reads.')
 		this.send(warmupMessage(jpeg))
 		await this.expect(['warmup_done'], 'warmup_done', WARMUP_MS, signal)
 	}
@@ -664,7 +768,7 @@ export class PointerConnection {
 		if (!(doubleClickMs >= 0 && doubleClickMs <= 5_000))
 			throw new RangeError('the double-click interval is from 0 to 5000 ms')
 		if (this.stepping) throw new PointerServerError('busy', 'A pointer step is already playing.')
-		if (this.pendingInput)
+		if (this.input.pending)
 			throw new PointerServerError('busy', 'An input of an earlier step has not finished.')
 		if (options.signal?.aborted)
 			throw new PointerServerError('aborted', 'Stopped before the step began.')
@@ -771,8 +875,9 @@ export class PointerConnection {
 		error?: unknown,
 	): Ending {
 		const closed = this.closedWith
-		// A close without a code is this client's own, for a message it refused.
-		if (closed?.code === undefined && closed) return { how: 'protocol', detail: closed.reason }
+		// This client's own close, for a message it refused.
+		if (closed && closed.code === undefined && !closed.reconnects)
+			return { how: 'protocol', detail: closed.reason }
 		if (closed) return { how: 'dropped', close: closed }
 		if (outer?.aborted) return { how: 'stopped' }
 		if (this.clock.now() - started >= timeoutMs) return { how: 'timed_out' }
@@ -837,6 +942,8 @@ export class PointerConnection {
 				if (!taken) return undefined
 				const jpeg = taken.value
 				if (!isJpeg(jpeg)) return { how: 'frame_failed', detail: 'the frame is not a JPEG' }
+				if (jpeg.byteLength > MAX_FRAME_BYTES)
+					return { how: 'frame_failed', detail: 'the frame is larger than the server reads' }
 				const sample = player.observe(frame)
 				const posted = this.sendObs(obsMessage(id, jpeg, sample.state, frame, t, sample.request))
 				if (posted) {
@@ -869,11 +976,8 @@ export class PointerConnection {
 	): Promise<'sent' | Ending | undefined> {
 		if (signal.aborted) return undefined
 		const click = gesture.kind === 'click'
-		if (
-			click &&
-			this.lastClickAt !== undefined &&
-			this.clock.now() - this.lastClickAt < doubleClickMs
-		)
+		const lastClickAt = this.input.lastClickAt
+		if (click && lastClickAt !== undefined && this.clock.now() - lastClickAt < doubleClickMs)
 			return { how: 'unsupported', gesture: 'double_click', at: gesture.at }
 		let refusedCause = 'refused'
 		const input: Promise<LiveInputOutcome['status'] | 'refused'> = Promise.resolve()
@@ -889,16 +993,16 @@ export class PointerConnection {
 			// A throw says nothing about whether the input went out.
 			.catch(() => 'uncertain' as const)
 		const stamp = (status: string) => {
-			if (click && status !== 'refused') this.lastClickAt = this.clock.now()
+			if (click && status !== 'refused') this.input.lastClickAt = this.clock.now()
 		}
 		const done = await untilAborted(input, signal)
 		if (!done) {
 			progress.uncertain = true
-			if (click) this.lastClickAt = this.clock.now()
+			if (click) this.input.lastClickAt = this.clock.now()
 			const pending: Promise<void> = input.then(stamp).then(() => {
-				if (this.pendingInput === pending) this.pendingInput = undefined
+				if (this.input.pending === pending) this.input.pending = undefined
 			})
-			this.pendingInput = pending
+			this.input.pending = pending
 			return undefined
 		}
 		stamp(done.value)
@@ -936,7 +1040,7 @@ export class PointerConnection {
 		try {
 			this.send(sessionEndMessage(id))
 		} catch {
-			this.close()
+			this.abandon('session_end could not be sent')
 			return
 		}
 		const confirmed = this.await(
@@ -951,15 +1055,16 @@ export class PointerConnection {
 			},
 			() => {
 				// Never confirmed, or the connection is gone: its sessions can no longer be told apart.
+				// A new connection may serve, as the Python client makes one (`end_remote`).
 				if (this.pendingEnd === pending) this.pendingEnd = undefined
-				this.close()
+				this.abandon('no session_ended in time')
 			},
 		)
 		this.pendingEnd = pending
 	}
 }
 
-function inside(rect: Rect, display: Rect): boolean {
+export function inside(rect: Rect, display: Rect): boolean {
 	return (
 		rect.x >= display.x &&
 		rect.y >= display.y &&
