@@ -434,6 +434,15 @@ export class MacA11yHost extends WindowsA11yHost {
 	 * since the helper started, the window in front and the pointer. Nothing
 	 * here is sent to any window; it is read from the system's own counters.
 	 */
+	/** Escape presses on the keyboard itself since the first call; an Escape a program posts never counts. */
+	async liveEscapes(signal?: AbortSignal): Promise<number | undefined> {
+		const reply = await this.request('live_escapes', {}, 1_000, signal)
+		const { escapes } = reply
+		return typeof escapes === 'number' && Number.isSafeInteger(escapes) && escapes >= 0
+			? escapes
+			: undefined
+	}
+
 	async presence(signal?: AbortSignal): Promise<MacPresence> {
 		const reply = await this.request('presence', {}, 3_000, signal)
 		const front = reply.front as Record<string, unknown> | null | undefined

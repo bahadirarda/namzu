@@ -1834,6 +1834,11 @@ export interface AgentSession {
 	 */
 	readonly liveInput?: (input: LiveSessionInput, signal: AbortSignal) => Promise<LiveInputOutcome>
 	/**
+	 * How many times the person pressed Escape on the keyboard, for a live voice session that stops on
+	 * two quick presses. Only a count; undefined until this session's computer use is ready.
+	 */
+	readonly liveEscapes?: (signal: AbortSignal) => Promise<number | undefined>
+	/**
 	 * What changed in the work still going since the previous call: a workflow
 	 * run's next phase, a quiet background command to look at. The first call
 	 * only records. The terminal calls it on a timer and when a run changes.
@@ -9108,6 +9113,12 @@ export async function createAgentSession(
 							} as LiveInput,
 							signal,
 						)
+					},
+					// Read often while a voice session is live, so it never builds or refreshes anything.
+					liveEscapes: async (signal: AbortSignal) => {
+						const host = computerUseHost
+						if (!host || !computerUseLive.ready() || signal.aborted) return
+						return host.liveEscapes(signal)
 					},
 				}
 			: {}),

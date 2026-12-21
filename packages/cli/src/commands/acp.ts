@@ -472,6 +472,7 @@ type AcpLiveSession = Pick<
 	readonly browser?: AgentSession['browser']
 	/** A live voice session's key or wheel input; absent without computer use. */
 	readonly liveInput?: AgentSession['liveInput']
+	readonly liveEscapes?: AgentSession['liveEscapes']
 	readonly describeComputerUseCall?: AgentSession['describeComputerUseCall']
 	readonly revokeComputerBrowser?: AgentSession['revokeComputerBrowser']
 	readonly teammateAsking?: AgentSession['teammateAsking']
@@ -782,6 +783,12 @@ export interface CliAcpRuntime {
 		input: unknown,
 		cwd: string,
 	): Promise<{ status: 'sent' } | { status: 'refused'; cause: string } | { status: 'uncertain' }>
+	/**
+	 * How many times the person pressed Escape on the keyboard, for the live screen session of a
+	 * conversation, so the desktop can stop it on two quick presses. Only a count. Undefined until
+	 * the conversation's computer use is ready; it never builds the conversation.
+	 */
+	computerLiveEscapes?(sessionId: string, screenId: string): Promise<number | undefined>
 	/**
 	 * The small model's commit message for a conversation's changed files, or undefined when it has
 	 * none or cannot answer. Counted like any side request; never asked without a person's click.
@@ -3525,6 +3532,22 @@ export function createCliAcpRuntime(
 			} catch {
 				return { status: 'uncertain' }
 			}
+		},
+		async computerLiveEscapes(sessionId, screenId) {
+			const screen = liveScreens.get(sessionId)
+			if (
+				closed ||
+				!runtimeOptions.computerUse ||
+				!['open', 'full'].includes(computerSessions.get(sessionId) ?? '') ||
+				!screen ||
+				screen.id !== screenId
+			)
+				throw new Error('Invalid live screen.')
+			const read = records.get(sessionId)?.session.liveEscapes
+			if (!read) return
+			return read(AbortSignal.any([screen.stop.signal, AbortSignal.timeout(1_500)])).catch(
+				() => undefined,
+			)
 		},
 		async computerScreenVoice(sessionId, sdp, question, cwd) {
 			if (

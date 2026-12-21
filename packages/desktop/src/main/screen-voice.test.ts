@@ -2852,6 +2852,31 @@ describe('native keyboard, wheel and timing commands', () => {
 		])
 	})
 
+	it('interrupts what the reply was doing and lets go of its holds when the person presses Escape', async () => {
+		const { voice, host, results, liveInput, send } = native()
+		const turnIssue = vi.fn()
+		Object.assign(host, { turnIssue })
+		send(
+			{ type: 'computer.hold', key: 'shift' },
+			{ type: 'computer.sleep', ms: 20_000 },
+			{ type: 'computer.press', key: 'tab' },
+		)
+		await vi.advanceTimersByTimeAsync(1000)
+		voice.escapePressed(false)
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results).toEqual([
+			ok('c1-0', ['shift']),
+			expect.objectContaining({ commandId: 'c1-1', status: 'interrupted', held: [] }),
+			expect.objectContaining({ commandId: 'c1-2', status: 'interrupted', held: [] }),
+		])
+		expect(turnIssue).toHaveBeenCalledWith('voiceEscape')
+		// The next reply runs as usual.
+		send({ type: 'computer.press', key: 'tab' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).toHaveBeenCalledOnce()
+	})
+
 	it('answers a pointer turn as not done and runs the commands after it', async () => {
 		const { results, liveInput, send } = native()
 		send({ type: 'computer.angle', degrees: 30 }, { type: 'computer.press', key: 'tab' })

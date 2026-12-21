@@ -111,6 +111,8 @@ type NativeIssue =
 	| 'voiceNativeInvalid'
 	| 'voiceNativePermission'
 	| 'voiceHangup'
+	| 'voiceEscape'
+	| 'voiceEscapeStop'
 	| UnknownCommandName
 	| 'voiceNativeSecureInput'
 
@@ -640,6 +642,13 @@ export class ScreenVoice {
 		if (this.closed || !this.events) return
 		this.events.retirePictures()
 		this.retirePoints()
+	}
+	/** The person pressed Escape on the keyboard: nothing queued from before runs and every hold is let
+	 * go, as for an interruption. Twice in quick succession the control bar also stops the session. */
+	escapePressed(twice: boolean) {
+		if (this.closed) return
+		this.endNativeEpoch()
+		this.host.turnIssue?.(twice ? 'voiceEscapeStop' : 'voiceEscape')
 	}
 	pictureGap(id: unknown) {
 		if (this.closed || !this.events || id !== this.sessionId) return false

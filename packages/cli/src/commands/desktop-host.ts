@@ -1335,6 +1335,7 @@ export function createDesktopHostExtensions(
 	const computerScreenVoice = runtime.computerScreenVoice?.bind(runtime)
 	const computerLiveSelect = runtime.computerLiveSelect?.bind(runtime)
 	const computerLiveInput = runtime.computerLiveInput?.bind(runtime)
+	const computerLiveEscapes = runtime.computerLiveEscapes?.bind(runtime)
 	const liveOwner = async (params: Record<string, unknown>, state: CliSessionScope) => {
 		const id = await ownedSessionIn(params, state)
 		const publishedCwd = publishedSessionCwd?.(id)
@@ -1491,6 +1492,21 @@ export function createDesktopHostExtensions(
 						const cwd = publishedSessionCwd(id)
 						if (!cwd) throw new Error('Invalid live input.')
 						return computerLiveInput(id, screenId, params.input, cwd)
+					},
+				}
+			: {}),
+		...(computerLiveEscapes
+			? {
+					// Asked several times a second while a voice session is live. The live screen's own id is
+					// the gate, so no conversation is read for it; the answer is only a count.
+					'namzu/computer/live-escapes': async (params: Record<string, unknown>) => {
+						if (Object.keys(params).some((key) => !['sessionId', 'screenId'].includes(key)))
+							throw new Error('Invalid live screen.')
+						const escapes = await computerLiveEscapes(
+							text(params, 'sessionId', 256),
+							text(params, 'screenId', 256),
+						)
+						return escapes === undefined ? {} : { escapes }
 					},
 				}
 			: {}),

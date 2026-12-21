@@ -466,6 +466,9 @@ describe('screen and microphone on a private panel', () => {
 		const voiceHealth = vi.fn()
 		const send = vi.fn()
 		const cancel = vi.fn(async () => {})
+		const computerLiveEscapes = vi.fn(
+			async (_id: string, _screen: string): Promise<number | undefined> => 0,
+		)
 		const bar = new ControlBar({
 			page: 'file:///app/index.html',
 			continuous: () => true,
@@ -476,7 +479,7 @@ describe('screen and microphone on a private panel', () => {
 			prepareClear,
 			prepareDraft,
 			voiceHealth,
-			operator: { computerScreenVoice },
+			operator: { computerScreenVoice, computerLiveEscapes },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
 		const session = new ControlSession({
 			create: async () => ({ id: 'reserved' }),
@@ -559,6 +562,7 @@ describe('screen and microphone on a private panel', () => {
 			cancel,
 			session,
 			computerScreenVoice,
+			computerLiveEscapes,
 			readDraftBoundary,
 			prepareClear,
 			prepareDraft,
@@ -572,6 +576,39 @@ describe('screen and microphone on a private panel', () => {
 			display: panel.display,
 		}
 	}
+
+	it('with Full access, one Escape on the keyboard interrupts the live session and two quick ones stop it', async () => {
+		const { start, computerLiveEscapes, bar, event } = setup(true)
+		await start()
+		await vi.advanceTimersByTimeAsync(100)
+		expect(computerLiveEscapes).toHaveBeenCalledWith(expect.any(String), 'private')
+		const shared = bar['panel']?.shared
+		if (!shared) throw new Error('Expected a shared voice session')
+		const pressed = vi.spyOn(shared, 'escapePressed')
+		computerLiveEscapes.mockResolvedValue(1)
+		await vi.advanceTimersByTimeAsync(100)
+		expect(pressed).toHaveBeenCalledExactlyOnceWith(false)
+		expect(bar['panel']?.shared).toBe(shared)
+		computerLiveEscapes.mockResolvedValue(2)
+		await vi.advanceTimersByTimeAsync(100)
+		expect(pressed).toHaveBeenLastCalledWith(true)
+		expect(bar['panel']?.shared).toBeUndefined()
+		expect(event.sender.send).toHaveBeenCalledWith(
+			'control-bar:voice-failed',
+			'Voice input stopped.',
+		)
+		// Nothing is read once the session has stopped.
+		const reads = computerLiveEscapes.mock.calls.length
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(computerLiveEscapes).toHaveBeenCalledTimes(reads)
+	})
+
+	it('reads no Escape count for a voice session without Full access', async () => {
+		const { start, computerLiveEscapes } = setup(false)
+		await start()
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(computerLiveEscapes).not.toHaveBeenCalled()
+	})
 
 	it.each([false, true])(
 		'reports only a current typed drawing failure (newer reply: %s)',

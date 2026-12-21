@@ -37,6 +37,7 @@ import {
 	type UnverifiedVoiceCause,
 	unverifiedVoiceCauses,
 } from './control-session.js'
+import { EscapeStop } from './escape-stop.js'
 import { type LiveScreenPoint, selectionCurrent } from './live-screen-point.js'
 import { LiveScreenSession, isNamedNavigation } from './live-screen-session.js'
 import type { LocalListeningService } from './local-listening.js'
@@ -143,6 +144,7 @@ interface ControlOptions {
 		| 'answerQuestion'
 		| 'computerScreenVoice'
 		| 'computerLiveInput'
+		| 'computerLiveEscapes'
 	>
 	pill: WorkingPill
 	helper?: MacHelperSetup
@@ -296,6 +298,8 @@ interface Panel {
 	display?: ControlDisplay
 	screenAccess?: ControlScreenAccess
 	shared?: ScreenVoice
+	/** Reads the keyboard's Escape count while a live voice session with Full access runs. */
+	escapes?: EscapeStop
 	question?: { events?: ScreenVoiceEvents; finish(text?: string): void; current(): boolean }
 	live?: LiveScreenSession
 	sharedTaskTarget?: { sessionId: string; current: () => boolean }
@@ -654,7 +658,36 @@ export class ControlBar {
 		})
 	}
 
+	/** As in the live session: one Escape on the keyboard interrupts what the live session was doing, two within a
+	 * second stop it, as the stop button does. An Escape the session itself sends never counts. */
+	private watchEscapes(p: Panel, shared: ScreenVoice, screenId: string) {
+		p.escapes?.stop()
+		const current = () => this.panel === p && p.shared === shared && shared.signaled
+		const escapes = new EscapeStop(
+			async () => {
+				// The same conversation a live input goes to.
+				const target = p.sharedTaskTarget
+				if (!current() || !target?.current() || this.options.fullAccess?.() !== true) return
+				return this.options.operator.computerLiveEscapes(target.sessionId, screenId)
+			},
+			{
+				single: () => {
+					if (current()) shared.escapePressed(false)
+				},
+				double: () => {
+					if (!current()) return
+					shared.escapePressed(true)
+					this.interruptVoice()
+				},
+			},
+		)
+		p.escapes = escapes
+		escapes.start()
+	}
+
 	private cancelVoice(p: Panel) {
+		p.escapes?.stop()
+		p.escapes = undefined
 		if (p.shared?.signaled) this.voiceOperation(p, 'voiceSessionClosed')
 		if (p.shared && this.panel === p) this.clearPresentation(p)
 		p.question?.finish()
@@ -1261,6 +1294,7 @@ export class ControlBar {
 			screenId = answer.id
 			draftsEnabled = answer.terminalDraft === true
 			shared.attach(answer.id)
+			if (direct) this.watchEscapes(p, shared, answer.id)
 			if (this.options.voiceHealth)
 				void shared.connected.then((verified) => {
 					if (verified && p.shared === shared && shared.signaled)

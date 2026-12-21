@@ -668,6 +668,21 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	}
 
 	/**
+	 * How many times the person pressed Escape on the keyboard since the first call, so that a live
+	 * voice session can stop on two quick presses. Only a count: no window is read and nothing is
+	 * sent, and an Escape that Namzu itself sends does not count. Undefined where it cannot be read.
+	 */
+	async liveEscapes(signal?: AbortSignal): Promise<number | undefined> {
+		const helper = this.macHelper?.host
+		if (!helper || this._capabilities.displayServer !== 'darwin') return
+		try {
+			return await helper.liveEscapes(signal)
+		} catch {
+			return
+		}
+	}
+
+	/**
 	 * One key, text, click or wheel input that a live voice session asked for, outside any model turn.
 	 * The helper checks the window, the keyboard owner and the person's own input right before it
 	 * posts, and sends it to that app only, so the person's pointer never moves.

@@ -22,6 +22,7 @@ import { createDesktopHostExtensions } from '../desktop-host.js'
 
 const screenVoice = vi.hoisted(() => ({ signal: vi.fn(), credential: vi.fn() }))
 const liveKeys = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ status: 'sent' })))
+const liveEscapes = vi.hoisted(() => vi.fn(async (): Promise<number | undefined> => 2))
 vi.mock('../../integrations/decision/realtime-screen.js', async (original) => ({
 	...(await original<object>()),
 	signalScreenSession: screenVoice.signal,
@@ -396,6 +397,7 @@ function computerFixture(
 				},
 				jobs: () => [],
 				liveInput: liveKeys,
+				liveEscapes,
 			}
 		},
 	} as unknown as AcpRuntimeDependencies
@@ -1792,6 +1794,38 @@ it('sends a live key or wheel input only in a Full access session with its own l
 		expect(liveKeys).toHaveBeenCalledTimes(7)
 		liveKeys.mockRejectedValueOnce(new Error('lost'))
 		await expect(send({})).resolves.toEqual({ status: 'uncertain' })
+	} finally {
+		await close()
+	}
+})
+
+it('answers the keyboard Escape count only for the live screen it names, and builds nothing for it', async () => {
+	liveEscapes.mockClear()
+	const { runtime, sessionId, host, close } = await selectionFixture(undefined, {
+		computerUse: { enabled: true },
+	})
+	const ask = (params: Record<string, unknown>) =>
+		host['namzu/computer/live-escapes']({ sessionId, screenId: 'connection', ...params })
+	try {
+		await host['namzu/project/trust']({ confirmed: true, cwd })
+		await runtime.computerSession?.(sessionId, 'open', true)
+		// No live screen yet.
+		await expect(ask({})).rejects.toThrow(/Invalid/)
+		await runtime.computerScreenVoice?.(sessionId, offer)
+		// Asking never builds the conversation: nothing to count from yet.
+		await expect(ask({})).resolves.toEqual({})
+		expect(liveEscapes).not.toHaveBeenCalled()
+		// A live input builds it; the count then comes from its session.
+		await host['namzu/computer/live-input']({
+			sessionId,
+			screenId: 'connection',
+			input: { kind: 'key', key: 'a', modifiers: [], expiresAt: Date.now() + 4000, exclude: [] },
+		})
+		await expect(ask({})).resolves.toEqual({ escapes: 2 })
+		liveEscapes.mockResolvedValueOnce(undefined)
+		await expect(ask({})).resolves.toEqual({})
+		await expect(ask({ screenId: 'other' })).rejects.toThrow(/Invalid/)
+		await expect(ask({ extra: true })).rejects.toThrow(/Invalid/)
 	} finally {
 		await close()
 	}

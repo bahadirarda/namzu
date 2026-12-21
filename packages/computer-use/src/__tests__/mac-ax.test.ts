@@ -1207,6 +1207,19 @@ describe('live keys and wheel input from a voice session', () => {
 		...extra,
 	})
 
+	it('reads only the keyboard Escape count, and nothing for a reply it cannot read', async () => {
+		let escapes: unknown = 3
+		const { computer, sent } = await prepare({ live_escapes: () => ({ escapes }) })
+		expect(await computer.liveEscapes(signal())).toBe(3)
+		expect(sent('live_escapes')).toEqual([expect.objectContaining({ cmd: 'live_escapes' })])
+		// Nothing else is asked of the helper for it: no window, no presence, no input.
+		expect(sent('presence')).toHaveLength(0)
+		escapes = -1
+		expect(await computer.liveEscapes(signal())).toBeUndefined()
+		escapes = 'many'
+		expect(await computer.liveEscapes(signal())).toBeUndefined()
+	})
+
 	it('sends a key to the window that has the keyboard, without a turn', async () => {
 		const { computer, sent } = await prepare()
 		const input = key()

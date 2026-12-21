@@ -287,9 +287,12 @@ func windowsReply() -> Json {
 final class EscapeWatcher {
     private let lock = NSLock()
     private var presses = 0
+    private var keyboardPresses = 0
     private var started = false
 
     var count: Int { lock.lock(); defer { lock.unlock() }; return presses }
+    /// Presses of the Escape key itself. An Escape that Namzu or any other program posts never counts.
+    var keyboardCount: Int { lock.lock(); defer { lock.unlock() }; return keyboardPresses }
 
     func start() {
         lock.lock()
@@ -297,13 +300,18 @@ final class EscapeWatcher {
         started = true
         lock.unlock()
         let thread = Thread { [self] in
-            var wasDown = false
+            var wasDown = false, wasPressed = false
             while true {
                 let down = CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(53))
+                let pressed = CGEventSource.keyState(.hidSystemState, key: CGKeyCode(53))
                 if down && !wasDown {
                     lock.lock(); presses += 1; lock.unlock()
                 }
+                if pressed && !wasPressed {
+                    lock.lock(); keyboardPresses += 1; lock.unlock()
+                }
                 wasDown = down
+                wasPressed = pressed
                 Thread.sleep(forTimeInterval: 0.02)
             }
         }
@@ -343,6 +351,13 @@ func personActionRevision() -> UInt64 {
     personInputKinds.filter { $0 != .mouseMoved }.reduce(UInt64(0)) { total, kind in
         total + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: kind))
     }
+}
+
+/// How many times the person pressed Escape on the keyboard since the first call, for a live session that
+/// stops on two quick presses. Only a count: nothing is read of any window, and nothing is sent.
+func liveEscapesReply() -> Json {
+    escapeWatcher.start()
+    return ["escapes": escapeWatcher.keyboardCount]
 }
 
 /// What the host needs to tell whether the person is working in a window: idle milliseconds, Escape
@@ -1970,6 +1985,7 @@ let liveClicks = LiveClicks()
 let liveClickNeutralCommands: Set<String> = [
     "permissions", "windows", "displays", "presence", "snapshot", "seq", "wait_change", "identity", "resolve",
     "capture_window", "sample_focused_window", "selfcheck", "locate_app_icon", "draft_boundary", "live_click",
+    "live_escapes",
 ]
 
 /// The key for one character on a keyboard layout, with the shift and option it needs.
@@ -4635,6 +4651,7 @@ func dispatchNow(_ cmd: String, _ req: Json) throws -> Json {
     case "windows": return windowsReply()
     case "displays": return displaysReply()
     case "presence": return presenceReply()
+    case "live_escapes": return liveEscapesReply()
     case "snapshot": return try snapshotReply(req)
     case "seq": return try seqReply(req)
     case "wait_change": return try waitReply(req)

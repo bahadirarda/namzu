@@ -251,6 +251,8 @@ const OPERATIONS = new Set([
 	'voiceNativeInvalid',
 	'voiceNativePermission',
 	'voiceHangup',
+	'voiceEscape',
+	'voiceEscapeStop',
 	'voiceUnknownTaskFinish',
 	'voiceUnknownTaskDismiss',
 	'voiceUnknownStop',

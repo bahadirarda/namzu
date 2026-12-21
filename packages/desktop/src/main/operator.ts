@@ -7379,6 +7379,28 @@ export class Operator {
 		}
 		return { status: 'uncertain' }
 	}
+	/** How many times the person pressed Escape on the keyboard, for a live voice session's stop. Only a
+	 * count, and undefined whenever it cannot be read, so a missed reading never stops anything. */
+	async computerLiveEscapes(id: string, screenId: string): Promise<number | undefined> {
+		const session = this.conversations.get(id)
+		if (!session?.computerSession || session.computerClosing || session.needsLoad || !screenId)
+			return
+		try {
+			const reply = (await session.client.request(
+				'namzu/computer/live-escapes',
+				{ sessionId: session.runtimeSessionId, screenId },
+				2_000,
+			)) as unknown
+			if (reply && typeof reply === 'object' && 'escapes' in reply) {
+				const { escapes } = reply
+				if (typeof escapes === 'number' && Number.isSafeInteger(escapes) && escapes >= 0)
+					return escapes
+			}
+		} catch {
+			// An older engine or a closing session: nothing to count.
+		}
+		return
+	}
 	async closeComputerSession(id: string): Promise<void> {
 		const session = this.conversations.get(id)
 		if (!session?.computerSession) return
