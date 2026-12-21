@@ -550,15 +550,22 @@ describe('live click results', () => {
 				},
 				click(),
 			)
+			// Where native commands run, the move is answered on its own, with a code of the live service's set.
 			peer.clickResult({ ...host, commandId: 'move' })
+			expect(channel.send).toHaveBeenCalledOnce()
+			expect(JSON.parse(channel.send.mock.calls[0][0]).results[0]).toMatchObject({
+				command_id: 'move',
+				status,
+			})
+			expect(channel.send.mock.calls[0][0]).not.toContain('untrusted')
 			peer.clickResult({ ...host, sessionId: 'other' })
-			expect(channel.send).not.toHaveBeenCalled()
+			expect(channel.send).toHaveBeenCalledOnce()
 			peer.clickResult(host)
 			peer.clickResult(host)
 			commands(click())
 			peer.clickResult(host)
-			expect(channel.send).toHaveBeenCalledOnce()
-			expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
+			expect(channel.send).toHaveBeenCalledTimes(2)
+			expect(JSON.parse(channel.send.mock.calls[1][0])).toEqual({
 				type: 'computer.command.results',
 				event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
 				results: [{ command_id: result.commandId, status, ...expectedFields }],

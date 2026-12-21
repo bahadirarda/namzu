@@ -2001,12 +2001,11 @@ describe('native keyboard, wheel and timing commands', () => {
 		// A name could still begin; after a moment the click runs where the move put the pointer.
 		expect(native).not.toHaveBeenCalled()
 		vi.advanceTimersByTime(150)
+		const pointer = { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } }
+		// The move is answered first answers every move.
 		expect(native).toHaveBeenCalledExactlyOnceWith([
-			{
-				id: 'click',
-				command: click,
-				pointer: { x: 500, y: 500, pixel: { x: 400, y: 300, width: 800, height: 600 } },
-			},
+			{ id: move.command_id, command: move.command, pointer },
+			{ id: 'click', command: click, pointer },
 		])
 		expect(events.idle).toBe(true)
 		vi.advanceTimersByTime(20_000)
@@ -2023,6 +2022,7 @@ describe('native keyboard, wheel and timing commands', () => {
 			picture,
 		)
 		expect(native).toHaveBeenCalledExactlyOnceWith([
+			expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) }),
 			expect.objectContaining({ id: 'click', command: click, pointer: expect.any(Object) }),
 			expect.objectContaining({ id: 'enter', command: enter }),
 		])
@@ -2031,8 +2031,40 @@ describe('native keyboard, wheel and timing commands', () => {
 		events.receive(batch(4, nativeReady('enter-2', enter)), picture)
 		expect(
 			native.mock.calls.slice(1).map(([commands]) => commands.map(({ id }: { id: string }) => id)),
-		).toEqual([['click-2'], ['enter-2']])
+		).toEqual([['move-2', 'click-2'], ['enter-2']])
 		expect(failed).not.toHaveBeenCalled()
+	})
+
+	it.each(['same packet', 'next packet'])(
+		'with Full access answers a move a new command follows (%s), and runs that command as usual',
+		(when) => {
+			const { events, native, result, failed, unrecognized } = nativeFixture(
+				true,
+				() => false,
+				true,
+			)
+			if (when === 'same packet')
+				events.receive(batch(1, move, begin('t'), ready(text, 't')), picture)
+			else {
+				events.receive(batch(1, move), picture)
+				events.receive(batch(2, begin('t'), ready(text, 't')), picture)
+			}
+			expect(native).toHaveBeenCalledExactlyOnceWith([
+				expect.objectContaining({ id: move.command_id, pointer: expect.any(Object) }),
+			])
+			expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+			expect(unrecognized).not.toHaveBeenCalled()
+			vi.advanceTimersByTime(20_000)
+			expect(failed).not.toHaveBeenCalled()
+		},
+	)
+
+	it('without Full access still treats a move then a new command as an abandoned aim', () => {
+		const { events, native, result, unrecognized } = nativeFixture(true, () => false, false)
+		events.receive(batch(1, move, begin('t'), ready(text, 't')), picture)
+		expect(native).not.toHaveBeenCalled()
+		expect(result).not.toHaveBeenCalled()
+		expect(unrecognized).toHaveBeenCalled()
 	})
 
 	it('keeps the named check when a name begins right after a move and click', () => {

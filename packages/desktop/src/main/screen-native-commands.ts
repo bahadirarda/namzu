@@ -21,6 +21,9 @@ export type NativeCommand =
 	| { readonly type: 'scroll'; readonly dy: number; readonly dx: number }
 	/** A left click where the last absolute move put the pointer sends one. */
 	| { readonly type: 'click' }
+	/** Places the live session's own pointer; the person's cursor does not move. The events layer
+	 * reads the position, so here it is only answered. */
+	| { readonly type: 'move' }
 	| { readonly type: 'hotkey'; readonly name: string }
 	| { readonly type: 'sleep'; readonly ms: number }
 	| { readonly type: 'wait'; readonly timestamp: number }
@@ -162,6 +165,8 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 			return exactly(command, 'type')
 				? { type: 'release' }
 				: { invalid: 'Release takes no fields.' }
+		case 'computer.move':
+			return { type: 'move' }
 		case 'computer.click':
 			return exactly(command, 'type', 'button') && command.button === 'left'
 				? { type: 'click' }

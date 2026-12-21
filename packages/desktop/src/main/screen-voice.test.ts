@@ -979,7 +979,9 @@ describe('ongoing live work', () => {
 				{ kind: 'click', x: 500, y: 500, modifiers: [], expiresAt: expect.any(Number) },
 				expect.any(AbortSignal),
 			)
+			// The move is answered too answers every move; it sends no input.
 			expect(answers()).toEqual([
+				{ sessionId: session, commandId: 'move', status: 'succeeded', held: [] },
 				{ sessionId: session, commandId: 'click', status: 'succeeded', held: [] },
 			])
 			// Nothing waits for a name, and no task or select ran for it.
@@ -997,6 +999,24 @@ describe('ongoing live work', () => {
 			expect(answers()).toEqual([
 				expect.objectContaining({ status: 'failed', code: 'execution_failed' }),
 			])
+			voice.close()
+		})
+
+		it('places and answers a move that nothing follows, and keeps the next spoken command', async () => {
+			const { voice, host, liveInput, send, move, answers } = clicking()
+			send(move)
+			await vi.advanceTimersByTimeAsync(200)
+			expect(answers()).toEqual([
+				{ sessionId: session, commandId: 'move', status: 'succeeded', held: [] },
+			])
+			// The pointer stays where the move put it, for a scroll that comes later.
+			send({ op: 'ready', command_id: 'down', command: { type: 'computer.scroll', dy: -240 } })
+			await vi.advanceTimersByTimeAsync(200)
+			expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ kind: 'scroll', x: 500, y: 500 }),
+				expect.any(AbortSignal),
+			)
+			expect(host.turnIssue).not.toHaveBeenCalledWith('voiceIntentPointerTimeout')
 			voice.close()
 		})
 
@@ -1024,6 +1044,7 @@ describe('ongoing live work', () => {
 			send(click())
 			await vi.advanceTimersByTimeAsync(200)
 			expect(answers()).toEqual([
+				expect.objectContaining({ commandId: 'move', status: 'succeeded' }),
 				expect.objectContaining({
 					status: 'failed',
 					code: 'execution_failed',
@@ -1045,6 +1066,7 @@ describe('ongoing live work', () => {
 				{ ...scroll, expiresAt: expect.any(Number) },
 			])
 			expect(answers().map(({ commandId, status }) => [commandId, status])).toEqual([
+				['move', 'succeeded'],
 				['down', 'succeeded'],
 				['more', 'succeeded'],
 			])
@@ -1070,7 +1092,10 @@ describe('ongoing live work', () => {
 			send(move)
 			send(click())
 			await vi.advanceTimersByTimeAsync(200)
-			expect(clickResult).not.toHaveBeenCalled()
+			// Only the move, which sends nothing, is answered.
+			expect(clickResult).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ commandId: 'move', status: 'succeeded' }),
+			)
 			expect(retire).toHaveBeenCalledOnce()
 			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeClickUncertain')
 			voice.close()

@@ -1147,7 +1147,11 @@ export class PlanVoicePeer {
 				continue
 			}
 			if (receipts.size >= MAX_COMMANDS) continue
-			const native = typeof command?.type === 'string' && NATIVE_SCREEN_COMMANDS.has(command.type)
+			// Where native commands run, a move is answered too answers one.
+			const native =
+				typeof command?.type === 'string' &&
+				(NATIVE_SCREEN_COMMANDS.has(command.type) ||
+					(command.type === 'computer.move' && this.nativeReceipts !== undefined))
 			const eligible =
 				op === 'ready' &&
 				// Every click with a button is answered, also one the host refuses, so that the model

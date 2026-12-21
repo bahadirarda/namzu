@@ -1956,6 +1956,15 @@ export class ScreenVoice {
 			case 'hold':
 				this.keyboard.hold(parsed.label, parsed.modifier)
 				return answer('succeeded')
+			case 'move':
+				// Only the session's own pointer moves, so there is nothing to send.
+				return pointer
+					? answer('succeeded')
+					: answer(
+							'failed',
+							'execution_failed',
+							'Move to an absolute position inside the current picture.',
+						)
 			case 'sleep':
 				await pause(parsed.ms, waiting)
 				return interrupted()
