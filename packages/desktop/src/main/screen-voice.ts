@@ -4,13 +4,22 @@ import {
 	COMMAND_SETTLE_MS,
 	type LiveInputReply,
 	type LiveInputRequest,
+	type LiveTextWindow,
 	type ScreenClickResult,
 	type ScreenInput,
 	type ScreenInspection,
 	VOICE_RESPONSE_WINDOW_MS,
+	liveTextApp,
+	liveWindowIds,
 } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
-import { NATIVE_SCREEN_COMMANDS } from '../shared/screen-command-types.js'
+import { LiveInputNotSent } from '../shared/expected-host-answer.js'
+import {
+	NATIVE_SCREEN_COMMANDS,
+	type VoiceDraftRoute,
+	draftCheckWord,
+	draftInputCause,
+} from '../shared/screen-command-types.js'
 import type { ControlMark } from './control-ink.js'
 import type { LivePictureSize } from './live-pointer-pair.js'
 import {
@@ -20,7 +29,6 @@ import {
 	selectionLifetimeMs,
 } from './live-screen-point.js'
 import {
-	NOTHING_RAN,
 	type TextCommand,
 	canReviewNavigation,
 	isNamedNavigation,
@@ -44,6 +52,7 @@ import {
 	type ScreenProtocolIssue,
 	ScreenVoiceEvents,
 	type ScreenVoiceFailure,
+	type TextSkip,
 	type UnknownCommandName,
 	isSingleNamedSelection,
 } from './screen-voice-events.js'
@@ -56,6 +65,8 @@ const SKIP_HOLD_MS = 2500
 const MAX_HELD_SKIPS = 8
 const MAX_SKIP_WAITS = 4
 const MAX_OPENED_COMMANDS = 256
+/** Commands this session has answered, so that none is answered twice. */
+const MAX_ANSWERED_COMMANDS = 1024
 const MAX_ACTIONS_PER_UTTERANCE = 16
 /** How long a drag waits for its release before it is dropped, unsent. */
 const DRAG_RECORD_MS = 15_000
@@ -89,25 +100,15 @@ interface DragRecording {
 
 /** What came of a drag that was sent, or might have been. `unknown` may have gone out, so neither the
  * drag nor its moves are answered. */
-type DragOutcome =
+type DragOutcome = NativeAnswer | { readonly status: 'unknown' }
+
+/** A native command's answer in the live service's terms: a status and, unless it succeeded, a code. No words. */
+type NativeAnswer =
 	| { readonly status: 'succeeded' }
 	| {
 			readonly status: Exclude<ScreenClickResult['status'], 'succeeded'>
 			readonly code: NonNullable<ScreenClickResult['code']>
-			readonly output: string
 	  }
-	| { readonly status: 'unknown' }
-
-/** Why a drag was dropped before anything of it was sent. */
-const dragDropped = {
-	other:
-		'The drag was not sent: a drag takes only moves and pauses, then release. Start it again from the current picture.',
-	timeout:
-		'The drag was not sent: no release came in time. Send the drag, its moves and the release together.',
-	place:
-		'The drag was not sent: a move of it was not inside the current picture. Start it again from the current picture.',
-	long: `The drag was not sent: it has at most ${MAX_DRAG_POINTS - 1} moves, each leg at most ${MAX_DRAG_LEG_MS} ms and ${MAX_DRAG_MS} ms in all. Send the request as a task.`,
-} as const
 
 // A late "do not send" clause can arrive as a correction before any job
 // exists. Match only a restated insertion with the same two literals,
@@ -123,6 +124,11 @@ function draftKey(task: string, final: boolean): string | undefined {
 		.digest('hex')
 }
 
+/** What became of an answer held while the person spoke: held, sent once they finished, or dropped
+ * unsent because a newer command replaced it or the session ended. Always recorded, never deduplicated,
+ * so that a log tells a sent answer from a dropped one. */
+export type HeldSkipIssue = 'skipHeld' | 'skipFlushed' | 'skipDropped'
+
 /** Diagnostic distinctions only. No audio, identifiers or remote command data. */
 export type BlockedVoiceAction =
 	| 'voiceBlockedTask'
@@ -136,13 +142,14 @@ export type VoiceTurnIssue =
 	| 'voiceQuestionInterrupted'
 	| 'voiceQuestionSkipped'
 	| 'voiceQuestionLate'
+	| 'voiceQuestionTooLarge'
 	| 'voiceBoundaryExpired'
 	| 'voiceTurnSpeaking'
 	| 'voiceTurnEarly'
 	| 'voiceTurnChanged'
 	| 'voiceTurnConsumed'
 	| 'voiceTurnUnbound'
-	| 'voiceDraftFocus'
+	| 'voiceDraftOwner'
 	| 'voiceDraftPrompt'
 	| 'voiceDraftRow'
 	| 'voiceDraftTarget'
@@ -154,10 +161,13 @@ export type VoiceTurnIssue =
 	| 'voiceDraftUnavailable'
 	| 'voiceFrameWhileSpeaking'
 	| 'voiceTextSkipped'
+	| 'voiceTextRefused'
+	| 'voiceTextInvalid'
 	| 'voiceTextTyped'
 	| 'voiceTextUncertain'
 	| `voiceSafety${'Blocked' | 'Cancelled' | 'Unavailable' | 'Expired'}`
 	| NativeIssue
+	| VoiceDraftRoute
 
 /** What became of a native key, scroll or click: refused here before input (unsent), refused by the
  * helper before input (refused), sent, or possibly sent. A command that could not be read is invalid. */
@@ -171,12 +181,34 @@ type NativeIssue =
 	| UnknownCommandName
 	| 'voiceNativeSecureInput'
 
+/** Why a draft's field check refused, in fixed words. Each is also one of the turn's issues. */
+type DraftRefusal =
+	| 'voiceDraftFocusCheck'
+	| 'voiceDraftPressUncertain'
+	| 'voiceDraftOwner'
+	| 'voiceDraftPrompt'
+	| 'voiceDraftRow'
+	| 'voiceDraftTarget'
+	| 'voiceDraftPermissions'
+	| 'voiceDraftHelper'
+	| 'voiceDraftBoundary'
+	| 'voiceDraftStale'
+	| 'voiceDraftInvalid'
+	| 'voiceDraftUnavailable'
+
 /** Never surface a native error message, command, field value or target name in diagnostics. */
-function draftIssue(error: unknown): VoiceTurnIssue {
+function draftIssue(error: unknown): DraftRefusal {
 	const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
 	switch (code) {
+		// The helper's check of a terminal's command line refused the field before anything was pressed.
 		case 'terminal_draft_unverified':
-			return 'voiceDraftFocus'
+			return 'voiceDraftFocusCheck'
+		// The press may have reached the window: nothing more goes out for this draft.
+		case 'draft_press_unconfirmed':
+			return 'voiceDraftPressUncertain'
+		// The window at the point is another app's. Nothing was pressed, and no other window stands in.
+		case 'draft_owner_mismatch':
+			return 'voiceDraftOwner'
 		case 'terminal_prompt_unverified':
 			return 'voiceDraftPrompt'
 		case 'terminal_row_mismatch':
@@ -214,6 +246,10 @@ function draftRefusal(reason: VoiceTurnIssue) {
 			return 'Namzu Computer Use couldn’t prepare the draft. Nothing was typed.'
 		case 'voiceDraftInvalid':
 			return 'Use a single line of plain message text. Nothing was typed.'
+		case 'voiceDraftPressUncertain':
+			return 'The click on the field could not be confirmed, so nothing more was sent. Nothing was typed.'
+		case 'voiceDraftOwner':
+			return 'That spot belongs to a different app than the one named. Nothing was typed.'
 		default:
 			return 'I couldn’t confirm the text field. Nothing was typed.'
 	}
@@ -292,6 +328,8 @@ interface Output {
 		app?: string,
 	): Promise<DraftPermit>
 	turnIssue?(cause: VoiceTurnIssue): void
+	/** Which way a draft went and why it stopped, in fixed words. The host records each one, always. */
+	draftRoute?(word: VoiceDraftRoute | DraftRefusal): void
 	draftStage?(
 		stage:
 			| 'voiceDraftChecking'
@@ -310,7 +348,14 @@ interface Output {
 	available(): boolean
 	refresh(): void
 	failed(reason: ScreenVoiceFailure): void
-	issue?(code: ScreenProtocolIssue | 'screenNoTurn' | 'screenTaskBlocked' | 'screenIntent'): void
+	issue?(
+		code:
+			| ScreenProtocolIssue
+			| 'screenNoTurn'
+			| 'screenTaskBlocked'
+			| 'screenIntent'
+			| HeldSkipIssue,
+	): void
 	/** The host owns the permission policy. No command field can select it. */
 	direct?: boolean
 	dispatch?(task: string, point?: LiveScreenPoint): boolean
@@ -401,7 +446,11 @@ export class ScreenVoice {
 	/** The text command whose intent is being published, then presented. */
 	private publishing?: string
 	private answering?: string
-	private heldSkips: string[] = []
+	/** An input of the command being answered already went out. */
+	private answeringSent = false
+	/** Text commands whose answer waits for the person to finish speaking, and how each is answered. */
+	private heldSkips: { id: string; answer: TextSkip }[] = []
+	private readonly answeredCommands = new Set<string>()
 	/** Commands that have already reopened the utterance they came with. */
 	private openedCommands = new Set<string>()
 	private skipTimer?: ReturnType<typeof setTimeout>
@@ -421,7 +470,11 @@ export class ScreenVoice {
 	/** The text command whose action starts now, so the host can answer it with that action's result. */
 	get answeringCommand(): TextCommand | undefined {
 		return this.answering && this.sessionId && !this.closed
-			? { sessionId: this.sessionId, commandId: this.answering }
+			? {
+					sessionId: this.sessionId,
+					commandId: this.answering,
+					...(this.answeringSent ? { inputSent: true as const } : {}),
+				}
 			: undefined
 	}
 
@@ -435,6 +488,12 @@ export class ScreenVoice {
 		this.events = new ScreenVoiceEvents({
 			id,
 			questionPending: () => !!this.question,
+			// Only the open question ends only the input it refused.
+			questionTooLarge: (eventId) => {
+				if (this.question?.id !== eventId) return false
+				this.endQuestion('voiceQuestionTooLarge')
+				return true
+			},
 			connected: () => {
 				clearTimeout(this.timer)
 				this.settleConnection(true)
@@ -456,15 +515,15 @@ export class ScreenVoice {
 						dragEnded: (drag) => {
 							this.nativeChain = this.nativeChain
 								.then(() => {
-									if (this.drag?.drag === drag) this.dropDrag(dragDropped.other)
+									if (this.drag?.drag === drag) this.dropDrag()
 								})
 								.catch(() => {})
 						},
 						publishing: (id) => {
 							this.publishing = id
 						},
-						skipped: (ids) => {
-							for (const id of ids) this.skipCommand(id)
+						skipped: (ids, answer) => {
+							for (const id of ids) this.skipCommand(id, answer)
 						},
 					}
 				: {}),
@@ -511,8 +570,9 @@ export class ScreenVoice {
 				this.consumeTurn()
 				this.reset()
 				this.last = undefined
+				// No local turn is bound to it: a request to repeat, once the person has finished speaking.
 				if (!this.speaking && this.host.available() && !this.host.working?.())
-					this.showRejection(cause)
+					this.showRejection(cause === 'voiceIntentTurn' ? 'voiceTurnUnbound' : cause)
 				this.host.refresh()
 			},
 			invalidate: () => {
@@ -635,7 +695,11 @@ export class ScreenVoice {
 	}
 	/** Ends only the typed question, not the session, as a slow or interrupted answer in the live session does. */
 	private endQuestion(
-		issue: 'voiceQuestionTimeout' | 'voiceQuestionInterrupted' | 'voiceQuestionSkipped',
+		issue:
+			| 'voiceQuestionTimeout'
+			| 'voiceQuestionInterrupted'
+			| 'voiceQuestionSkipped'
+			| 'voiceQuestionTooLarge',
 	) {
 		const question = this.question
 		if (!question) return
@@ -647,7 +711,13 @@ export class ScreenVoice {
 		this.startedTurn = 0
 		this.view =
 			this.host.available() && issue !== 'voiceQuestionSkipped'
-				? { running: false, error: 'No answer received. No action was taken.' }
+				? {
+						running: false,
+						error:
+							issue === 'voiceQuestionTooLarge'
+								? 'That question was too long for the voice session. Ask it in fewer words.'
+								: 'No answer received. No action was taken.',
+					}
 				: undefined
 		this.host.refresh()
 		if (question.accepted) this.host.answered?.(question.id, false)
@@ -831,7 +901,7 @@ export class ScreenVoice {
 						...(this.liveSpeech && this.host.focusDraft ? { waitForDraft: true as const } : {}),
 					}
 				: undefined
-		const received = this.events?.receive(raw, picture, missingTurn, livePicture)
+		const received = this.events?.receive(raw, picture, missingTurn, livePicture, !!size)
 		// After the message: an action it published has already replaced what was held,
 		// and a command still streaming may replace it too.
 		if (!this.speaking && this.heldSkips.length && this.events?.idle) this.flushSkips()
@@ -976,25 +1046,43 @@ export class ScreenVoice {
 		else if (drop && point) this.host.liveSelection?.()
 		this.answerAs(pending.commandId, () => this.offerTask(value, point, true, priorTurn))
 	}
-	/** Runs `act` as the answer to a text command that was held, so its action can be answered too. */
-	private answerAs(commandId: string | undefined, act: () => void) {
+	/** Runs `act` as the answer to a text command that was held, so its action can be answered too.
+	 * `inputSent`: an input of that command already went out, so it is never answered as failed. */
+	private answerAs(commandId: string | undefined, act: () => void, inputSent = false) {
 		const previous = this.answering
+		const previousSent = this.answeringSent
 		this.answering = commandId
+		this.answeringSent = inputSent
 		try {
 			act()
 		} finally {
 			this.answering = previous
+			this.answeringSent = previousSent
 		}
 	}
-	/** One result for a text command answers each command: done, or certainly not run. */
+	/** One result for a text command answers each command: done, or certainly not run. A
+	 * command one of whose inputs already went out is never answered as not run: it stays unanswered. */
 	private answerCommand(command: TextCommand | undefined, status: 'succeeded' | 'failed') {
 		if (!command || this.closed || command.sessionId !== this.sessionId) return
-		this.host.clickResult?.({
-			...command,
-			status,
-			...(status === 'failed' ? { code: 'execution_failed', output: NOTHING_RAN } : {}),
-			timestamp: monotonicSeconds(),
-		})
+		if (status === 'failed' && command.inputSent) return this.noteDraft('voiceDraftUnanswered')
+		const { sessionId, commandId } = command
+		this.sendAnswer(
+			status === 'failed'
+				? { sessionId, commandId, status, code: 'execution_failed' }
+				: { sessionId, commandId, status, timestamp: monotonicSeconds() },
+		)
+	}
+
+	/**
+	 * Every answer of this session goes out here, once for each command: one already answered by any
+	 * path is never answered again. Only a command that succeeded has a clock, and no answer has words.
+	 */
+	private sendAnswer(result: ScreenClickResult) {
+		if (this.answeredCommands.has(result.commandId)) return
+		if (this.answeredCommands.size >= MAX_ANSWERED_COMMANDS)
+			this.answeredCommands.delete(this.answeredCommands.values().next().value as string)
+		this.answeredCommands.add(result.commandId)
+		this.host.clickResult?.(result)
 	}
 	private consumeTurn() {
 		this.discardBoundary()
@@ -1426,7 +1514,7 @@ export class ScreenVoice {
 				this.automaticActions &&
 				selectionCurrent(point)
 			)
-				this.host.clickResult?.({
+				this.sendAnswer({
 					sessionId: point.screenId,
 					commandId: point.clickId,
 					status: 'failed',
@@ -1466,7 +1554,7 @@ export class ScreenVoice {
 					this.host.refresh()
 				}
 				if (location?.clickId && !this.closed)
-					this.host.clickResult?.({
+					this.sendAnswer({
 						sessionId: location.screenId,
 						commandId: location.clickId,
 						status: 'skipped',
@@ -1527,24 +1615,35 @@ export class ScreenVoice {
 		const controller = new AbortController()
 		const remaining = Math.max(0, point.expiresAt - Date.now())
 		this.draft = { id, controller, expires: performance.now() + remaining }
-		const refuse = (reason: VoiceTurnIssue = 'voiceDraftBoundary') => {
+		/**
+		 * Ends the draft with nothing more sent. Only a draft none of whose input went out (`unsent`) is
+		 * answered, as failed, so the session may take another way. Any other is left unanswered, so that
+		 * nothing invites the same click or text again.
+		 */
+		const refuse = (
+			reason: DraftRefusal | VoiceDraftRoute = 'voiceDraftBoundary',
+			unsent = false,
+		) => {
 			if (this.draft?.id !== id) return
 			this.host.turnIssue?.(reason)
+			this.noteDraft(reason)
+			this.settleDraft(command, unsent ? 'failed' : undefined)
 			this.reset()
 			if (this.host.available() && !this.host.working?.())
 				this.view = { running: false, error: draftRefusal(reason) }
 			this.host.refresh()
 		}
+		// While the field check runs, a press may be on its way: an expiry then is never answered.
 		this.timer = setTimeout(() => refuse('voiceDraftStale'), remaining)
 		this.view = { running: true, step: 'Working' }
 		this.host.refresh()
 		// As the live session does, with Full access a field this check cannot read is still typed into: the virtual
 		// pointer clicks it unless it already has the keyboard, then the text goes to the field in front.
 		// A terminal keeps its own path. A secure field, such as a password, refuses the text in the helper.
-		const typeLive = (focused: boolean) =>
+		const typeLive = (focused: boolean, unsent: boolean) =>
 			this.host.direct && this.automaticActions && this.host.liveInput && !terminalApp(value.app)
-				? this.typeLive(id, value.text, point, focused, key, refuse, command)
-				: refuse()
+				? this.typeLive(id, value, point, focused, unsent, key, refuse, command)
+				: refuse(undefined, unsent)
 		let boundary: DraftBoundary | (DraftBoundary & { pressed: boolean }) | undefined
 		try {
 			// A failed focus check must never fall back to typing into another field.
@@ -1553,12 +1652,23 @@ export class ScreenVoice {
 				: await this.host.boundary?.(value.app, point, controller.signal)
 		} catch (error) {
 			const issue = draftIssue(error)
+			// The helper's own word for the check that refused, ahead of what comes of the refusal.
+			const check = draftCheckWord(
+				error && typeof error === 'object' && 'check' in error ? error.check : undefined,
+			)
+			if (check && this.draft?.id === id) this.noteDraft(`voiceDraftCheck.${check}`)
+			// The focus step refuses before its press, or says the press may have gone out. A check without
+			// that step can focus a Terminal on its own, so what it refuses is never answered.
+			const unsent = !!focus && issue !== 'voiceDraftPressUncertain'
 			if (issue === 'voiceDraftBoundary' && this.draftCurrent(id) && selectionCurrent(point))
-				return typeLive(false)
-			return refuse(issue)
+				return typeLive(false, unsent)
+			return refuse(issue, unsent)
 		}
+		// A field that already had the keyboard was not pressed: nothing of the draft has gone out yet.
+		const unsent = !!focus && !!boundary && 'pressed' in boundary && boundary.pressed === false
 		try {
-			if (!this.draftCurrent(id) || !selectionCurrent(point)) return refuse('voiceDraftStale')
+			if (!this.draftCurrent(id) || !selectionCurrent(point))
+				return refuse('voiceDraftStale', unsent)
 			// Retire the pre-click picture for subsequent commands. The current draft
 			// remains pinned to its post-focus stamp and original expiry.
 			if (focus && boundary && 'pressed' in boundary && boundary.pressed)
@@ -1578,14 +1688,14 @@ export class ScreenVoice {
 				!/^[0-9a-f]{64}$/u.test(boundary.stamp)
 			)
 				// The field has the keyboard now, so only the text is left to go.
-				return !boundary || (drawn && !atCaret) ? refuse() : typeLive(true)
+				return !boundary || (drawn && !atCaret) ? refuse(undefined, unsent) : typeLive(true, unsent)
 			const text = value.prose
 				? joinDictation(value.text, atCaret ? { ...boundary, atEnd: true } : boundary)
 				: value.text
-			if (!text) return refuse()
+			if (!text) return refuse(undefined, unsent)
 			const prepare = this.host.prepareDraft
 			// A drawn editor never falls back to the ordinary typing path.
-			if (reviewed && !prepare) return refuse('voiceDraftUnavailable')
+			if (reviewed && !prepare) return refuse('voiceDraftUnavailable', unsent)
 			this.reset()
 			if (reviewed) {
 				if (prepare)
@@ -1601,33 +1711,48 @@ export class ScreenVoice {
 				return
 			}
 			this.presentKey = key
-			this.answerAs(command?.commandId, () =>
-				this.offerTask(
-					{ kind: 'task', task: draftTask },
-					{ ...point, draft: { app: value.app, text, stamp: boundary.stamp } },
-					true,
-					this.lastTurn,
-				),
+			// After a press of the field the draft's task may still be refused: that is never answered as
+			// failed, since the press went out.
+			this.answerAs(
+				command?.commandId,
+				() =>
+					this.offerTask(
+						{ kind: 'task', task: draftTask },
+						{ ...point, draft: { app: value.app, text, stamp: boundary.stamp } },
+						true,
+						this.lastTurn,
+					),
+				!unsent,
 			)
 		} catch (error) {
-			refuse(draftIssue(error))
+			refuse(draftIssue(error), unsent)
 		}
 	}
 
-	/** the live service's click, then its text: each one answered by the helper, never repeated. */
+	/**
+	 * the live service's click, then its text: each one answered by the helper, never repeated. The text after the
+	 * click goes only to the window the click went to, and only while its app is the one named.
+	 */
 	private async typeLive(
 		id: string,
-		text: string,
+		value: { readonly app: string; readonly text: string },
 		point: LiveScreenPoint,
 		focused: boolean,
+		/** Nothing of the draft has gone out before this, so a refusal ahead of any input here is answered. */
+		unsent: boolean,
 		key: string | undefined,
-		refuse: (reason?: VoiceTurnIssue) => void,
+		refuse: (reason?: DraftRefusal | VoiceDraftRoute, unsent?: boolean) => void,
 		command?: TextCommand,
 	) {
 		const input = this.host.liveInput
 		const signal = this.draft?.controller.signal
-		if (!input || !signal || this.draft?.id !== id) return refuse()
+		if (!input || !signal || this.draft?.id !== id) return refuse(undefined, unsent)
+		let window: LiveTextWindow | undefined
 		if (!focused) {
+			// The text is held to the clicked window by the app's name, so the click runs only for a name the
+			// engine can hold it to.
+			if (!liveTextApp(value.app)) return refuse('voiceDraftInvalid', unsent)
+			this.noteDraft('voiceDraftFallbackClick')
 			let click: LiveInputReply
 			try {
 				click = await input(
@@ -1640,37 +1765,75 @@ export class ScreenVoice {
 					},
 					signal,
 				)
-			} catch {
-				return refuse('voiceDraftUnavailable')
+			} catch (error) {
+				// Refused here before the engine was asked: nothing went out. Anything else may have.
+				click =
+					error instanceof LiveInputNotSent
+						? { status: 'refused', cause: 'unsent' }
+						: { status: 'uncertain' }
 			}
-			// A refused click sent nothing, so the model may try another way. One that may have gone out
-			// leaves focus unknown: nothing is typed, nothing is answered and nothing is retried.
-			if (click.status === 'refused') this.answerCommand(command, 'failed')
-			if (click.status !== 'sent') return refuse('voiceDraftFocus')
+			// Nothing went out, so the model hears that the step failed and may try another way.
+			if (click.status === 'refused')
+				return refuse(`voiceDraftClickRefused.${draftInputCause(click.cause)}`, unsent)
+			// A click that went out, or may have, makes every older picture and point stale.
 			this.events?.retirePictures()
+			// Focus is unknown: nothing is typed, nothing is answered and nothing is clicked again.
+			if (click.status !== 'sent') return refuse('voiceDraftClickUncertain')
+			this.noteDraft('voiceDraftClickSent')
+			// Without the window it went to, the text could reach another one: it is not sent.
+			if (!liveWindowIds(click.hwnd, click.pid)) return refuse('voiceDraftClickUnbound')
+			window = { hwnd: click.hwnd as number, pid: click.pid as number, app: value.app }
 			// The text no longer depends on the picture, only on the field the click focused.
 			clearTimeout(this.timer)
 			// A field takes the keyboard a moment after a click, as after a person's click.
 			await pause(80, signal).catch(() => {})
 		}
-		if (this.draft?.id !== id || signal.aborted) return
+		if (this.draft?.id !== id || signal.aborted) return this.settleDraft(command)
 		let typed: LiveInputReply
 		try {
 			typed = await input(
-				{ kind: 'text', text, modifiers: [], expiresAt: Date.now() + 4000 },
+				{
+					kind: 'text',
+					text: value.text,
+					modifiers: [],
+					expiresAt: Date.now() + 4000,
+					...(window ? { window } : {}),
+				},
 				signal,
 			)
-		} catch {
-			return refuse('voiceDraftUnavailable')
+		} catch (error) {
+			typed =
+				error instanceof LiveInputNotSent
+					? { status: 'refused', cause: 'unsent' }
+					: { status: 'uncertain' }
 		}
-		if (typed.status === 'refused') return refuse('voiceDraftFocus')
-		if (this.draft?.id !== id) return
+		// After a click that went out the field may have changed: an answer would invite that click again.
+		if (typed.status === 'refused')
+			return refuse(`voiceDraftTextRefused.${draftInputCause(typed.cause)}`, focused && unsent)
+		if (this.draft?.id !== id) return this.settleDraft(command)
 		this.host.turnIssue?.(typed.status === 'sent' ? 'voiceTextTyped' : 'voiceTextUncertain')
-		if (typed.status === 'sent') this.answerCommand(command, 'succeeded')
+		// Text that may have stopped partway is never answered, so it is never typed again.
+		this.settleDraft(command, typed.status === 'sent' ? 'succeeded' : undefined)
 		this.presentKey = key
 		this.acted()
 		this.reset()
 		this.host.refresh()
+	}
+
+	/** Answers a draft's command, or notes that it stays unanswered because an input of it may have gone out. */
+	private settleDraft(command: TextCommand | undefined, status?: 'succeeded' | 'failed') {
+		if (!command || this.closed || command.sessionId !== this.sessionId) return
+		if (!status) return this.noteDraft('voiceDraftUnanswered')
+		this.answerCommand(command, status)
+		this.noteDraft(`voiceDraftAnswered.${status}`)
+	}
+
+	private noteDraft(word: VoiceDraftRoute | DraftRefusal) {
+		try {
+			this.host.draftRoute?.(word)
+		} catch {
+			// A diagnostic cannot change what the draft does.
+		}
 	}
 
 	private showAnswer(value: Extract<LiveIntent, { kind: 'reply' | 'clarify' }>, previous?: string) {
@@ -1892,15 +2055,20 @@ export class ScreenVoice {
 		if (wasShowing) this.host.refresh()
 		this.host.failed(reason)
 	}
-	/** A text command that never ran is answered the way the live session answers one: skipped, stale context.
-	 * Nothing ran, so a resend cannot repeat an action. While the person is still speaking the
-	 * answer waits for quiet, so the resend comes with the finished utterance and a current picture. */
-	private skipCommand(id: string | undefined) {
+	/** A text command that never ran is answered the way the live session answers one: skipped with stale_context
+	 * when its picture was not current, otherwise failed with the code that says why (see `TextSkip`).
+	 * Nothing ran, so a resend cannot repeat an action. While the person is still speaking the answer
+	 * waits for quiet, so the resend comes with the finished utterance and a current picture. */
+	private skipCommand(id: string | undefined, answer: TextSkip = 'stale_context') {
 		if (!id || this.closed || this.question || !this.host.clickResult) return
-		if (this.heldSkips.includes(id)) return
-		if (!this.speaking) return this.answerSkip(id)
-		if (this.heldSkips.length >= MAX_HELD_SKIPS) this.heldSkips.shift()
-		this.heldSkips.push(id)
+		if (this.answeredCommands.has(id) || this.heldSkips.some((held) => held.id === id)) return
+		if (!this.speaking) return this.answerSkip(id, answer)
+		if (this.heldSkips.length >= MAX_HELD_SKIPS) {
+			this.heldSkips.shift()
+			this.heldIssue('skipDropped')
+		}
+		this.heldSkips.push({ id, answer })
+		this.heldIssue('skipHeld')
 		this.skipTimer ??= setTimeout(() => this.flushHeldWhenIdle(), SKIP_HOLD_MS)
 	}
 	/** Held answers go out only while no newer command is streaming; the wait is retried, not stretched. */
@@ -1917,26 +2085,43 @@ export class ScreenVoice {
 	private dropHeldSkips() {
 		clearTimeout(this.skipTimer)
 		this.skipTimer = undefined
+		const dropped = this.heldSkips.filter(({ id }) => !this.answeredCommands.has(id)).length
 		this.heldSkips = []
+		for (let i = 0; i < dropped; i++) this.heldIssue('skipDropped')
 	}
 	private flushSkips() {
 		clearTimeout(this.skipTimer)
 		this.skipTimer = undefined
-		const ids = this.heldSkips
+		const held = this.heldSkips
 		this.heldSkips = []
-		for (const id of ids) this.answerSkip(id)
+		for (const { id, answer } of held)
+			if (this.answerSkip(id, answer)) this.heldIssue('skipFlushed')
 	}
-	private answerSkip(id: string) {
+	private heldIssue(word: HeldSkipIssue) {
+		try {
+			this.host.issue?.(word)
+		} catch {
+			// A diagnostic cannot change which answer goes out.
+		}
+	}
+	/** True when the answer went out. */
+	private answerSkip(id: string, answer: TextSkip = 'stale_context') {
 		const sessionId = this.sessionId
-		if (!sessionId || this.closed) return
-		this.host.turnIssue?.('voiceTextSkipped')
-		this.host.clickResult?.({
+		if (!sessionId || this.closed || this.answeredCommands.has(id)) return false
+		this.host.turnIssue?.(
+			answer === 'stale_context'
+				? 'voiceTextSkipped'
+				: answer === 'invalid_command'
+					? 'voiceTextInvalid'
+					: 'voiceTextRefused',
+		)
+		this.sendAnswer({
 			sessionId,
 			commandId: id,
-			status: 'skipped',
-			code: 'stale_context',
-			timestamp: monotonicSeconds(),
+			status: answer === 'stale_context' ? 'skipped' : 'failed',
+			code: answer,
 		})
+		return true
 	}
 
 	/** The interrupted reply's native commands do not run, a sleep or wait of it ends, and its held keys
@@ -1945,13 +2130,8 @@ export class ScreenVoice {
 	 * the commands it drops while it waits for a new frame; otherwise the person interrupted. */
 	private endNativeEpoch(why: 'interrupted' | 'stale' = 'interrupted') {
 		// A recording drag is dropped unsent, answered like the commands this kept from running.
-		if (why === 'stale')
-			this.dropDrag(
-				'The shared picture stopped before the drag was released. Nothing was sent.',
-				'skipped',
-				'stale_context',
-			)
-		else this.dropDrag('The person interrupted. Nothing was sent.', 'interrupted', 'user_input')
+		if (why === 'stale') this.dropDrag('skipped', 'stale_context')
+		else this.dropDrag('interrupted', 'user_input')
 		this.events?.endDrag()
 		this.nativeEpoch++
 		this.nativeEpochStop.abort(why)
@@ -1961,7 +2141,6 @@ export class ScreenVoice {
 
 	/** Ends the recording drag, if any, without sending anything of it, and answers what it recorded. */
 	private dropDrag(
-		output: string,
 		status: 'failed' | 'interrupted' | 'skipped' = 'failed',
 		code: NonNullable<ScreenClickResult['code']> = 'execution_failed',
 	) {
@@ -1972,7 +2151,7 @@ export class ScreenVoice {
 		this.noteNative('drag', 'Unsent')
 		// What came after it in the same packets acted on a drag that did not happen: it does not run.
 		for (const packet of drag.packets) packet.broken = true
-		for (const id of drag.ids) this.answerNative(id, status, code, output)
+		for (const id of drag.ids) this.answerNative(id, status, code)
 	}
 
 	/** Answers one native command in the live service's shape. True when it succeeded. */
@@ -1980,21 +2159,20 @@ export class ScreenVoice {
 		id: string,
 		status: ScreenClickResult['status'],
 		code?: ScreenClickResult['code'],
-		output?: string,
 	): boolean {
 		// Whatever does not succeed lets go of the held keys, so that no later input carries them by
 		// surprise. The result says so, as it lists what is still held.
 		if (status !== 'succeeded') this.keyboard.release()
 		const sessionId = this.sessionId
 		if (!sessionId || this.closed) return status === 'succeeded'
-		this.host.clickResult?.({
+		this.sendAnswer({
 			sessionId,
 			commandId: id,
 			status,
-			...(code ? { code } : {}),
-			...(output ? { output } : {}),
+			...(status === 'succeeded'
+				? { timestamp: monotonicSeconds() }
+				: { code: code ?? 'execution_failed' }),
 			held: this.keyboard.names(),
-			timestamp: monotonicSeconds(),
 		})
 		return status === 'succeeded'
 	}
@@ -2003,19 +2181,9 @@ export class ScreenVoice {
 	 * does not succeed, the rest of it does not run, so that nothing acts on a state the model did not
 	 * expect. */
 	private runNative(commands: readonly NativeReady[]) {
+		// A typed question only reads the screen: nothing of its reply runs.
 		if (this.lateQuestion) {
-			const sessionId = this.sessionId
-			for (const { id } of commands)
-				if (sessionId && !this.closed)
-					this.host.clickResult?.({
-						sessionId,
-						commandId: id,
-						status: 'failed',
-						code: 'invalid_command',
-						output: 'A typed question is read-only. Nothing was sent.',
-						held: this.keyboard.names(),
-						timestamp: monotonicSeconds(),
-					})
+			for (const { id } of commands) this.answerNative(id, 'failed', 'invalid_command')
 			return
 		}
 		const epoch = this.nativeEpoch
@@ -2040,11 +2208,8 @@ export class ScreenVoice {
 		packet: NativePacket,
 	): Promise<boolean> {
 		const signal = this.nativeStop.signal
-		const answer = (
-			status: ScreenClickResult['status'],
-			code?: ScreenClickResult['code'],
-			output?: string,
-		) => this.answerNative(id, status, code, output)
+		const answer = (status: ScreenClickResult['status'], code?: ScreenClickResult['code']) =>
+			this.answerNative(id, status, code)
 		const parsed = parseNativeCommand(command)
 		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
 		const unsent = (...result: Parameters<typeof answer>) => {
@@ -2061,32 +2226,25 @@ export class ScreenVoice {
 		}
 		// A drag the events layer saw end before this command, with no release, is dropped unsent. If it
 		// had a command in this packet, this one and the rest of the packet do not run.
-		if (this.drag && during !== this.drag.drag) this.dropDrag(dragDropped.other)
+		if (this.drag && during !== this.drag.drag) this.dropDrag()
 		const broken = packet.broken
 		const recording = this.drag
 		if (recording) {
 			const step = parsed && !('invalid' in parsed) && !broken ? parsed : undefined
 			if (step?.type === 'release') return this.releaseDrag(recording, id, epoch, stop, signal)
 			if (step?.type === 'move' || step?.type === 'sleep' || step?.type === 'wait') {
-				const refused = this.recordDrag(recording, id, step, pointer)
-				if (!refused) {
+				if (this.recordDrag(recording, id, step, pointer)) {
 					recording.packets.add(packet)
 					return true
 				}
-				this.dropDrag(refused)
-				return answer('failed', 'execution_failed', refused)
+				this.dropDrag()
+				return answer('failed', 'execution_failed')
 			}
 			// Anything else while the button would be held does not run, and the drag is not sent.
-			this.dropDrag(dragDropped.other)
-			if (step)
-				return unsent(
-					'failed',
-					'execution_failed',
-					'This did not run while a drag was recording, and the drag was not sent. Start it again from the current picture.',
-				)
+			this.dropDrag()
+			if (step) return unsent('failed', 'execution_failed')
 		}
-		if (!parsed) return answer('failed', 'invalid_command', 'Invalid the live session command.')
-		if ('invalid' in parsed) return answer('failed', 'invalid_command', parsed.invalid)
+		if (!parsed || 'invalid' in parsed) return answer('failed', 'invalid_command')
 		// Letting go sends nothing, so it always succeeds, even after an interruption or with nothing held.
 		if (parsed.type === 'release') {
 			this.keyboard.release()
@@ -2094,16 +2252,11 @@ export class ScreenVoice {
 		}
 		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
 		const stopped = () => {
-			const [status, code, output] = nativeStopped(stop)
-			return answer(status, code, output)
+			const [status, code] = nativeStopped(stop)
+			return answer(status, code)
 		}
 		if (interrupted() || signal.aborted) return stopped()
-		if (broken)
-			return unsent(
-				'failed',
-				'execution_failed',
-				'This did not run, because an earlier command of the same reply did not succeed. Held keys were let go.',
-			)
+		if (broken) return unsent('failed', 'execution_failed')
 		const waiting = AbortSignal.any([signal, stop])
 		switch (parsed.type) {
 			case 'hold':
@@ -2120,81 +2273,33 @@ export class ScreenVoice {
 			case 'angle':
 				// the live session turns its drawn pointer; this one does not turn. Nothing else changed, so the
 				// commands after it still run.
-				answer('failed', 'invalid_command', 'The pointer does not turn here. Nothing changed.')
+				answer('failed', 'invalid_command')
 				return true
 			case 'move':
 				// Only the session's own pointer moves, so there is nothing to send.
 				if (pointer && this.host.direct) this.host.hover?.(pointer)
-				return pointer
-					? answer('succeeded')
-					: answer(
-							'failed',
-							'execution_failed',
-							'Move to an absolute position inside the current picture.',
-						)
+				return pointer ? answer('succeeded') : answer('failed', 'execution_failed')
 			case 'sleep':
 				await pause(parsed.ms, waiting)
 				return interrupted() ? stopped() : answer('succeeded')
 			case 'wait': {
 				const ms = (parsed.timestamp - monotonicSeconds()) * 1000
-				if (ms > MAX_NATIVE_WAIT_MS)
-					return answer(
-						'failed',
-						'invalid_command',
-						'That time is further ahead than a live session waits.',
-					)
+				if (ms > MAX_NATIVE_WAIT_MS) return answer('failed', 'invalid_command')
 				if (ms > 0) await pause(ms, waiting)
 				return interrupted() ? stopped() : answer('succeeded')
 			}
 			case 'hotkey':
-				return this.keyboard.empty
-					? answer(
-							'failed',
-							'execution_failed',
-							'Symbolic hotkeys are unavailable here. Send the request as a task.',
-						)
-					: answer(
-							'failed',
-							'invalid_command',
-							'Use release before a symbolic hotkey when keys or mouse buttons are held.',
-						)
+				return answer('failed', this.keyboard.empty ? 'execution_failed' : 'invalid_command')
 			case 'press':
-				if (this.keyboard.holding(parsed.key))
-					return unsent(
-						'failed',
-						'invalid_command',
-						`Key ${parsed.label} is already held. Use release before tapping it.`,
-					)
+				if (this.keyboard.holding(parsed.key)) return unsent('failed', 'invalid_command')
 				break
 			case 'scroll':
-				if (!pointer)
-					return unsent(
-						'failed',
-						'execution_failed',
-						'Move the pointer to an absolute position on the picture before scrolling.',
-					)
-				break
 			case 'click':
-				if (!pointer)
-					return unsent(
-						'failed',
-						'execution_failed',
-						'Move the pointer to an absolute position on the picture before clicking.',
-					)
+				if (!pointer) return unsent('failed', 'execution_failed')
 				break
 			case 'drag': {
-				if (!pointer)
-					return unsent(
-						'failed',
-						'execution_failed',
-						'Move the pointer to an absolute position on the picture before a drag.',
-					)
-				if (!this.host.liveInput || !this.host.direct)
-					return unsent(
-						'failed',
-						'execution_failed',
-						'Drags need Full access for the shared screen. Nothing was sent.',
-					)
+				if (!pointer || !this.host.liveInput || !this.host.direct)
+					return unsent('failed', 'execution_failed')
 				// Nothing is pressed yet. The moves after it are its path; release sends it whole.
 				const drag: DragRecording = {
 					drag: during ?? 0,
@@ -2206,7 +2311,7 @@ export class ScreenVoice {
 					packets: new Set([packet]),
 					ms: 0,
 					timer: setTimeout(() => {
-						if (this.drag === drag) this.dropDrag(dragDropped.timeout)
+						if (this.drag === drag) this.dropDrag()
 					}, DRAG_RECORD_MS),
 				}
 				this.drag = drag
@@ -2219,7 +2324,7 @@ export class ScreenVoice {
 			this.keyboard.release()
 			return false
 		}
-		if ('code' in reply) return answer(reply.status, reply.code, reply.output)
+		if ('code' in reply) return answer(reply.status, reply.code)
 		return answer('succeeded')
 	}
 
@@ -2232,16 +2337,16 @@ export class ScreenVoice {
 		this.host.turnIssue?.(`voiceNative${kind}${outcome}`)
 	}
 
-	/** Adds a move, sleep or wait to the recording drag. Its answer waits for the release. Says why
-	 * not when it cannot be part of the drag. */
+	/** Adds a move, sleep or wait to the recording drag. Its answer waits for the release. False when
+	 * it cannot be part of the drag: a move outside the picture, or a drag too long. */
 	private recordDrag(
 		drag: DragRecording,
 		id: string,
 		step: Extract<NativeCommand, { type: 'move' | 'sleep' | 'wait' }>,
 		pointer: DisplayPoint | undefined,
-	): string | undefined {
+	): boolean {
 		const point = step.type === 'move' ? pointer : (drag.legs.at(-1)?.point ?? drag.start)
-		if (!point) return dragDropped.place
+		if (!point) return false
 		// A pause keeps the button down where it is, as in the live session: a leg that stays still. A wait holds
 		// until its time, which the release works out from the legs before it; until then it counts for
 		// as long as it could take.
@@ -2257,11 +2362,12 @@ export class ScreenVoice {
 			drag.ms + ms > MAX_DRAG_MS ||
 			(leg && drag.legs.length + 2 > MAX_DRAG_POINTS)
 		)
-			return dragDropped.long
+			return false
 		if (leg)
 			drag.legs.push({ point, ms, ...(step.type === 'wait' ? { until: step.timestamp } : {}) })
 		drag.ms += ms
 		drag.ids.push(id)
+		return true
 	}
 
 	/** Sends the recorded drag as one input, then lets go of the held keys, as release always does.
@@ -2287,8 +2393,7 @@ export class ScreenVoice {
 		if (outcome.status === 'succeeded')
 			for (const recorded of drag.ids) this.answerNative(recorded, 'succeeded')
 		else if (outcome.status !== 'unknown')
-			for (const recorded of drag.ids)
-				this.answerNative(recorded, outcome.status, outcome.code, outcome.output)
+			for (const recorded of drag.ids) this.answerNative(recorded, outcome.status, outcome.code)
 		this.keyboard.release()
 		const released = this.answerNative(id, 'succeeded')
 		return outcome.status === 'succeeded' && released
@@ -2301,11 +2406,7 @@ export class ScreenVoice {
 		stop: AbortSignal,
 		signal: AbortSignal,
 	): Promise<DragOutcome | undefined> {
-		const unavailable = {
-			status: 'failed',
-			code: 'execution_failed',
-			output: 'Drags need Full access for the shared screen. Nothing was sent.',
-		} as const
+		const unavailable = { status: 'failed', code: 'execution_failed' } as const
 		const input = this.host.liveInput
 		if (!input || !this.host.direct) {
 			this.noteNative('drag', 'Unsent')
@@ -2318,22 +2419,17 @@ export class ScreenVoice {
 		if (epoch !== this.nativeEpoch || stop.aborted || this.host.working?.())
 			this.noteNative('drag', 'Unsent')
 		if (epoch !== this.nativeEpoch || stop.aborted) {
-			const [status, code, output] = nativeStopped(stop)
-			return { status, code, output }
+			const [status, code] = nativeStopped(stop)
+			return { status, code }
 		}
-		if (this.host.working?.())
-			return { status: 'failed', code: 'execution_failed', output: 'A task is using the computer.' }
+		if (this.host.working?.()) return unavailable
 		const expiresAt = Date.now() + 4000
 		const path: { x: number; y: number }[] = []
 		for (const point of [drag.start, ...drag.legs.map((leg) => leg.point)]) {
 			const placed = this.host.locate?.(point, expiresAt)
 			if (!placed || !placed.current()) {
 				this.noteNative('drag', 'Unsent')
-				return {
-					status: 'skipped',
-					code: 'stale_context',
-					output: 'A point of the drag is no longer on the shared screen. Nothing was sent.',
-				}
+				return { status: 'skipped', code: 'stale_context' }
 			}
 			path.push({ x: placed.x, y: placed.y })
 		}
@@ -2365,11 +2461,18 @@ export class ScreenVoice {
 			// An interruption or a picture gap stops the drag where it is stops a command
 			// under way; so does the session ending.
 			reply = await input(request, AbortSignal.any([signal, stop]))
-		} catch {
-			// The engine answers with an error only before anything is sent.
+		} catch (error) {
 			if (this.closed) return
-			this.noteNative('drag', 'Unsent')
-			return unavailable
+			// Refused before the engine was asked: nothing went out.
+			if (error instanceof LiveInputNotSent) {
+				this.noteNative('drag', 'Unsent')
+				return unavailable
+			}
+			// Anything else may come after the drag went out: it is not answered, and every older
+			// picture and point is stale, as after a drag that may have run.
+			this.noteNative('drag', 'Uncertain')
+			this.effectObserved()
+			return { status: 'unknown' }
 		}
 		if (this.closed) return
 		this.noteNative(
@@ -2381,45 +2484,23 @@ export class ScreenVoice {
 		// It ran to its end before any stop reached it.
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		if (reply.status === 'uncertain') {
-			// The person's own pointer, keys or Escape stopped it under way, and the helper let the button go.
-			if (reply.cause === 'drag_input')
-				return {
-					status: 'interrupted',
-					code: 'user_input',
-					output: "The person's own input stopped the drag under way. Its button was let go.",
-				}
-			// The session stopped it under way: the reply was interrupted, or the shared picture stopped.
-			if (stop.aborted || reply.cause === 'drag_stopped')
-				return stop.reason === 'stale'
-					? {
-							status: 'skipped',
-							code: 'stale_context',
-							output:
-								'The shared picture stopped while the drag ran. It was stopped where it was and its button let go.',
-						}
-					: {
-							status: 'interrupted',
-							code: 'user_input',
-							output: 'The person interrupted the drag under way. Its button was let go.',
-						}
-			// Otherwise it may have gone out: nothing is answered, so nothing invites a repeat.
+			// Its button went down, so part of it may have run: it is never answered as one that did not
+			// run. The person's own pointer, keys or Escape stopped it under way, or they interrupted the
+			// reply: interrupted, which is not sent again unless they ask answers a command it
+			// stops under way.
+			if (reply.cause === 'drag_input' || (stop.aborted && stop.reason !== 'stale'))
+				return { status: 'interrupted', code: 'user_input' }
+			// Anything else, a picture gap among them, may have moved something partway or all the way:
+			// nothing is answered, so nothing invites a repeat, and the next picture shows what it did.
 			return { status: 'unknown' }
 		}
 		// Stopped before anything was sent.
 		if (stop.aborted) {
-			const [status, code, output] = nativeStopped(stop)
-			return { status, code, output }
+			const [status, code] = nativeStopped(stop)
+			return { status, code }
 		}
 		if (reply.cause === 'accessibility_denied') this.host.turnIssue?.('voiceNativePermission')
 		if (reply.cause === 'visual_secure') this.host.turnIssue?.('voiceNativeSecureInput')
-		// A drag carries no name, so the click's advice to name the control would turn it into a click.
-		if (reply.cause === 'visual_label')
-			return {
-				status: 'failed',
-				code: 'execution_failed',
-				output:
-					"A live drag cannot start on a control of a dialog, a sheet or a window's own buttons. Nothing was sent. Send the request as a task.",
-			}
 		return nativeRefusal(reply.cause)
 	}
 
@@ -2430,20 +2511,8 @@ export class ScreenVoice {
 		epoch: number,
 		stop: AbortSignal,
 		signal: AbortSignal,
-	): Promise<
-		| { status: 'succeeded' }
-		| {
-				status: Exclude<ScreenClickResult['status'], 'succeeded'>
-				code: NonNullable<ScreenClickResult['code']>
-				output: string
-		  }
-		| undefined
-	> {
-		const unavailable = {
-			status: 'failed',
-			code: 'execution_failed',
-			output: 'Keys and scrolling need Full access for the shared screen.',
-		} as const
+	): Promise<NativeAnswer | undefined> {
+		const unavailable = { status: 'failed', code: 'execution_failed' } as const
 		const input = this.host.liveInput
 		if (!input || !this.host.direct) {
 			this.noteNative(command.type, 'Unsent')
@@ -2456,11 +2525,10 @@ export class ScreenVoice {
 		if (this.closed || signal.aborted) return
 		if (epoch !== this.nativeEpoch || this.host.working?.()) this.noteNative(command.type, 'Unsent')
 		if (epoch !== this.nativeEpoch) {
-			const [status, code, output] = nativeStopped(stop)
-			return { status, code, output }
+			const [status, code] = nativeStopped(stop)
+			return { status, code }
 		}
-		if (this.host.working?.())
-			return { status: 'failed', code: 'execution_failed', output: 'A task is using the computer.' }
+		if (this.host.working?.()) return unavailable
 		// Room for the engine to build the conversation the first time; the helper's own deadline stays short.
 		const expiresAt = Date.now() + 4000
 		let request: LiveInputRequest
@@ -2468,11 +2536,7 @@ export class ScreenVoice {
 			const placed = pointer && this.host.locate?.(pointer, expiresAt)
 			if (!placed || !placed.current()) {
 				this.noteNative(command.type, 'Unsent')
-				return {
-					status: 'skipped',
-					code: 'stale_context',
-					output: 'The pointer position is no longer on the shared screen.',
-				}
+				return { status: 'skipped', code: 'stale_context' }
 			}
 			request =
 				command.type === 'click'
@@ -2505,11 +2569,18 @@ export class ScreenVoice {
 		let reply: LiveInputReply
 		try {
 			reply = await input(request, signal)
-		} catch {
-			// The engine answers with an error only before anything is sent.
+		} catch (error) {
 			if (this.closed) return
-			this.noteNative(command.type, 'Unsent')
-			return unavailable
+			// Refused before the engine was asked: nothing went out.
+			if (error instanceof LiveInputNotSent) {
+				this.noteNative(command.type, 'Unsent')
+				return unavailable
+			}
+			// Anything else may come after the input went out, a lost connection among them: it is not
+			// answered, and a click that may have run makes every older picture and point stale.
+			this.noteNative(command.type, 'Uncertain')
+			if (command.type === 'click') this.effectObserved()
+			return
 		}
 		this.noteNative(
 			command.type,
@@ -2559,84 +2630,16 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 /** How a native command that an ended epoch kept from running is answered. */
 function nativeStopped(
 	stop: AbortSignal,
-): ['skipped', 'stale_context', string] | ['interrupted', 'user_input', string] {
-	return stop.reason === 'stale'
-		? ['skipped', 'stale_context', 'The shared picture stopped before this ran. Nothing was sent.']
-		: ['interrupted', 'user_input', 'The person interrupted.']
+): ['skipped', 'stale_context'] | ['interrupted', 'user_input'] {
+	return stop.reason === 'stale' ? ['skipped', 'stale_context'] : ['interrupted', 'user_input']
 }
 
-/** Why the engine sent nothing, in the live service's terms. */
-function nativeRefusal(cause: string): {
-	status: 'failed' | 'skipped' | 'interrupted'
-	code: 'execution_failed' | 'stale_context' | 'user_input'
-	output: string
-} {
+/** Why the engine sent nothing, in the live service's terms: the person's own input, a picture that is no
+ * longer current, or anything else, which did not run. */
+function nativeRefusal(cause: string): Exclude<NativeAnswer, { status: 'succeeded' }> {
 	if (cause === 'input' || cause === 'visual_input')
-		return {
-			status: 'interrupted',
-			code: 'user_input',
-			output: 'The person is using the keyboard or mouse. Nothing was sent.',
-		}
+		return { status: 'interrupted', code: 'user_input' }
 	if (cause === 'frame' || cause === 'visual_frame')
-		return {
-			status: 'skipped',
-			code: 'stale_context',
-			output: 'The command expired. Nothing was sent.',
-		}
-	if (cause === 'drag')
-		return { status: 'failed', code: 'execution_failed', output: dragDropped.long }
-	if (cause === 'path' || cause === 'visual_path')
-		return {
-			status: 'failed',
-			code: 'execution_failed',
-			output:
-				'A live drag stays over the one window it starts in, and its path leaves that window or another window covers it. Nothing was sent. Send the request as a task.',
-		}
-	if (cause === 'owner' || cause === 'visual_owner' || cause === 'visual_surface')
-		return {
-			status: 'failed',
-			code: 'execution_failed',
-			output:
-				'That window does not take this input from a live session. Nothing was sent. Send the request as a task.',
-		}
-	if (cause === 'visual_label')
-		return {
-			status: 'failed',
-			code: 'execution_failed',
-			output:
-				'This control needs its visible name before a click. Nothing was sent. Send a select with its exact name.',
-		}
-	if (cause === 'key')
-		return {
-			status: 'failed',
-			code: 'execution_failed',
-			output: 'That key is unavailable. Nothing was sent.',
-		}
-	// As the live session names the setting it needs, so the person can be told what to turn on.
-	if (cause === 'accessibility_denied')
-		return {
-			status: 'failed',
-			code: 'execution_failed',
-			output:
-				'macOS does not let Namzu Computer Use send keys or clicks: Accessibility is off for it in System Settings, Privacy & Security. Nothing was sent.',
-		}
-	// Not the person's own input: a secure text field somewhere has the keyboard.
-	if (cause === 'visual_secure')
-		return {
-			status: 'failed',
-			code: 'execution_failed',
-			output:
-				'A secure text field has the keyboard, so macOS keeps other input out. Nothing was sent.',
-		}
-	if (cause === 'busy')
-		return {
-			status: 'failed',
-			code: 'execution_failed',
-			output: 'A task is using the computer. Nothing was sent.',
-		}
-	return {
-		status: 'failed',
-		code: 'execution_failed',
-		output: 'Computer use is unavailable. Nothing was sent.',
-	}
+		return { status: 'skipped', code: 'stale_context' }
+	return { status: 'failed', code: 'execution_failed' }
 }

@@ -4,7 +4,14 @@ import type {
 	ScreenInspection,
 } from '../shared/control-bar-voice.js'
 import { recentScreenCapture } from '../shared/screen-capture-time.js'
-import { NATIVE_SCREEN_COMMANDS, unsupportedScreenCommand } from '../shared/screen-command-types.js'
+import {
+	NATIVE_SCREEN_COMMANDS,
+	SCREEN_ERROR_INPUT,
+	SCREEN_TERMINAL_EVENTS,
+	type ScreenErrorInput,
+	type ScreenInputKind,
+	unsupportedScreenCommand,
+} from '../shared/screen-command-types.js'
 import { SCREEN_MAX_FPS, ScreenVideoDetail, sentVideoEdge } from './screen-video-detail.js'
 import { CAPTURE_CONSTRAINTS, captureMessage } from './voice-capture.js'
 
@@ -19,18 +26,12 @@ type ScreenHealth =
 	| 'noiseSuppressionOn'
 	| 'noiseSuppressionOff'
 	| 'noiseSuppressionUnknown'
+	| `resultSent.${ScreenClickResult['status'] | 'unsupported' | 'inspect'}`
+	| 'resultHasOutput'
+	| 'resultHasTimestamp'
 
-/** A click's receipt never carries the host's own code or detail. */
-function clickResult(commandId: string, status: ScreenClickResult['status']) {
-	return {
-		command_id: commandId,
-		status,
-		...(status === 'failed' ? { code: 'failed' } : {}),
-		...(status === 'skipped' ? { code: 'stale_context' } : {}),
-	}
-}
-
-const NATIVE_CODES = new Set([
+/** the live service's codes for a result that did not succeed. */
+const RESULT_CODES: ReadonlySet<string> = new Set([
 	'invalid_command',
 	'execution_failed',
 	'user_input',
@@ -38,30 +39,39 @@ const NATIVE_CODES = new Set([
 	'turn_ended',
 ])
 
-/** A native command's result in the live service's shape: a code for anything but success, and a short reason. */
-function nativeResult({ commandId, status, code, output, timestamp }: ScreenClickResult) {
+/**
+ * One result in the live service's shape: the command, its status, a code of the live service's set for anything but
+ * success, and the host's clock only on success. It never carries words. A click's receipt never
+ * carries the host's own code either: its status alone picks the code.
+ */
+function wireResult({ commandId, status, code, timestamp }: ScreenClickResult, native: boolean) {
+	if (status === 'succeeded')
+		return {
+			command_id: commandId,
+			status,
+			...(typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp >= 0
+				? { timestamp }
+				: {}),
+		}
 	const fallback =
 		status === 'interrupted'
 			? 'user_input'
 			: status === 'skipped'
 				? 'stale_context'
 				: 'execution_failed'
-	const reason =
-		typeof output === 'string'
-			? output
-					.replace(/[\p{C}]/gu, ' ')
-					.trim()
-					.slice(0, 240)
-			: ''
 	return {
 		command_id: commandId,
 		status,
-		...(status === 'succeeded' ? {} : { code: code && NATIVE_CODES.has(code) ? code : fallback }),
-		...(typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp >= 0
-			? { timestamp }
-			: {}),
-		...(status !== 'succeeded' && reason ? { output: reason } : {}),
+		code: native && code && RESULT_CODES.has(code) ? code : fallback,
 	}
+}
+
+/** What the peer remembers of an input it sent, to read an error that names it. Never its body. */
+interface SentInput {
+	readonly kind: ScreenInputKind
+	readonly at: number
+	/** Not yet accepted by the service: a typed question, or a result that did not succeed. */
+	pending: boolean
 }
 
 interface PendingCancellation {
@@ -105,16 +115,8 @@ const MAX_EVENT_BYTES = 1024 * 1024
 const MAX_COMMANDS = 1024
 const MAX_TEXT_RECEIPTS = 64
 const MAX_UPDATES = 64
-const terminalEvents = new Set([
-	'error',
-	'hangup',
-	'session.closed',
-	'session.error',
-	'session.cancelled',
-	'session.hangup',
-	'computer.error',
-	'computer.hangup',
-])
+/** Inputs remembered for reading an error. One that has gone from here counts as accepted. */
+const MAX_SENT_INPUTS = 64
 
 // The requested constraints don't establish what the active device applied.
 // Return only a boolean classification, never the settings or device IDs.
@@ -312,8 +314,10 @@ export class PlanVoicePeer {
 	private nativeReceipts?: Set<string>
 	/** Text commands this peer saw complete. One is answered only when the host skipped it. */
 	private textReceipts?: Set<string>
-	/** Command IDs this peer already answered as unsupported. */
-	private refused?: Set<string>
+	/** Command IDs this peer already answered. A command is answered at most once, whoever asks. */
+	private answered?: Set<string>
+	/** The inputs this peer sent that the service answers by their id, newest last. */
+	private sentInputs?: Map<string, SentInput>
 	private closed = false
 	private ready = false
 	private responseTimer?: ReturnType<typeof setTimeout>
@@ -1076,6 +1080,7 @@ export class PlanVoicePeer {
 					text: request.text,
 				}),
 			)
+			this.remember(request.eventId, 'typedAsk', true)
 			return true
 		} catch {
 			return false
@@ -1165,34 +1170,125 @@ export class PlanVoicePeer {
 		if (cancelled) this.retireClicks()
 	}
 
-	/** Every command gets a result, as in the live session. One the host never runs is answered at once, so the
-	 * model can send the request another way instead of telling the speaker it cannot be done.
-	 * Nothing ran, so this can never repeat an action. */
+	/** Every command gets a result, as in the live session. One the host never runs is answered at once, as
+	 * failed with invalid_command answers a command it cannot read: the model can send the
+	 * request another way instead of telling the speaker it cannot be done. Nothing ran, so this can
+	 * never repeat an action. */
 	private refuseUnsupported(updates: unknown) {
-		const refused = this.refused
-		if (!refused || !Array.isArray(updates) || !updates.length || updates.length > MAX_UPDATES)
+		const answered = this.answered
+		if (
+			!this.clickReceipts ||
+			!answered ||
+			!Array.isArray(updates) ||
+			!updates.length ||
+			updates.length > MAX_UPDATES
+		)
 			return
 		for (const update of updates) {
 			if (!update || typeof update !== 'object' || update.op !== 'ready') continue
 			const { command_id: id, command } = update
-			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id) || refused.has(id))
+			if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,127}$/iu.test(id) || answered.has(id))
 				continue
 			if (!command || typeof command !== 'object' || !unsupportedScreenCommand(command.type))
 				continue
-			if (refused.size >= MAX_COMMANDS || !this.ready || this.closed || !this.channel) return
-			refused.add(id)
-			try {
-				this.channel.send(
-					JSON.stringify({
-						type: 'computer.command.results',
-						event_id: crypto.randomUUID(),
-						results: [{ command_id: id, status: 'failed', code: 'unsupported' }],
-					}),
+			if (!this.ready || this.closed || !this.channel) return
+			if (
+				!this.sendResults(
+					{ command_id: id, status: 'failed', code: 'invalid_command' },
+					'unsupported',
 				)
-			} catch {
-				this.lost()
+			)
 				return
-			}
+		}
+	}
+
+	/**
+	 * Sends one command's result, once: a command already answered is never answered again, whichever
+	 * path asks. The event is remembered by its id, and pending when the result did not succeed, until
+	 * the service accepts it. False when the channel failed.
+	 */
+	private sendResults(
+		result: { readonly command_id: string; readonly status: string; readonly code?: string },
+		label: ScreenClickResult['status'] | 'unsupported' | 'inspect',
+		held?: readonly string[],
+	): boolean {
+		const answered = this.answered
+		const channel = this.channel
+		if (!answered || !channel || answered.has(result.command_id)) return true
+		const eventId = crypto.randomUUID()
+		try {
+			channel.send(
+				JSON.stringify({
+					type: 'computer.command.results',
+					event_id: eventId,
+					results: [result],
+					...(held ? { held_modifiers: [...held] } : {}),
+				}),
+			)
+		} catch {
+			this.lost()
+			return false
+		}
+		// The oldest goes first: by then every path that could answer it has long since done so.
+		if (answered.size >= MAX_COMMANDS) answered.delete(answered.values().next().value as string)
+		answered.add(result.command_id)
+		const kind: ScreenInputKind =
+			label === 'unsupported'
+				? 'resultUnsupported'
+				: label === 'inspect'
+					? 'inspectSkipped'
+					: label === 'succeeded'
+						? 'resultSucceeded'
+						: label === 'failed'
+							? 'resultFailed'
+							: label === 'skipped'
+								? 'resultSkipped'
+								: 'resultInterrupted'
+		this.remember(eventId, kind, result.status !== 'succeeded')
+		this.screenHealth(`resultSent.${label}`)
+		if ('output' in result) this.screenHealth('resultHasOutput')
+		if ('timestamp' in result) this.screenHealth('resultHasTimestamp')
+		return true
+	}
+
+	/** Remembers one input by its event id, the oldest going first once there are too many. */
+	private remember(eventId: string, kind: ScreenInputKind, pending: boolean) {
+		const inputs = this.sentInputs
+		if (!inputs) return
+		inputs.delete(eventId)
+		if (inputs.size >= MAX_SENT_INPUTS) inputs.delete(inputs.keys().next().value as string)
+		inputs.set(eventId, { kind, pending, at: performance.now() })
+	}
+
+	/** What this peer knows of the input an error names. One it no longer remembers is not pending. */
+	private inputFor(eventId: string): ScreenErrorInput {
+		const input = this.sentInputs?.get(eventId)
+		if (!input) return { kind: 'none', pending: false }
+		const age = performance.now() - input.at
+		return {
+			kind: input.kind,
+			pending: input.pending,
+			age: age < 100 ? 'lt100ms' : age < 1000 ? 'lt1s' : 'ge1s',
+		}
+	}
+
+	/** The error the host reads: the service's own `error` field, and beside it what this peer itself
+	 * knows of the input the error names. Nothing else of the event crosses. */
+	private errorEvent(event: Record<string, unknown>) {
+		const error = event.error
+		const named =
+			error &&
+			typeof error === 'object' &&
+			!Array.isArray(error) &&
+			'client_event_id' in error &&
+			typeof error.client_event_id === 'string' &&
+			error.client_event_id
+				? error.client_event_id
+				: undefined
+		return {
+			type: 'error',
+			error,
+			...(named ? { [SCREEN_ERROR_INPUT]: this.inputFor(named) } : {}),
 		}
 	}
 
@@ -1205,16 +1301,12 @@ export class PlanVoicePeer {
 			// A text command is answered once answers each command: done, certainly not
 			// run, or skipped for a stale context. One whose effect is unknown is never answered.
 			if (status === 'skipped')
-				this.sendResult(
-					{ sessionId, commandId, status, code: 'stale_context', timestamp: result.timestamp },
-					true,
-				)
+				this.sendResult({ sessionId, commandId, status, code: 'stale_context' }, true)
 			else if (status === 'succeeded' || status === 'failed') this.sendResult(result, true)
 			return
 		}
-		// A click the host ran as a native command, after a move, answers with its clock and reason too.
-		const native =
-			this.nativeReceipts?.has(commandId) === true || typeof result.timestamp === 'number'
+		// A click the host ran as a native command, after a move, answers with its code and the held keys too.
+		const native = this.nativeReceipts?.has(commandId) === true || Array.isArray(result.held)
 		const receipt = receipts.get(commandId)
 		if (typeof receipt === 'object') {
 			receipt.result ??= native ? result : { sessionId, commandId, status }
@@ -1253,19 +1345,13 @@ export class PlanVoicePeer {
 			mic.readyState !== 'live'
 		)
 			return
-		try {
-			this.channel.send(
-				JSON.stringify({
-					type: 'computer.command.results',
-					event_id: crypto.randomUUID(),
-					results: [native ? nativeResult(result) : clickResult(result.commandId, result.status)],
-					// Always, also when empty sends it, so the model sees held keys let go.
-					...(native && Array.isArray(result.held) ? { held_modifiers: [...result.held] } : {}),
-				}),
-			)
-		} catch {
-			this.lost()
-		}
+		// Held keys always go with a native result, also when empty sends them, so the model
+		// sees them let go.
+		this.sendResults(
+			wireResult(result, native),
+			result.status,
+			native && Array.isArray(result.held) ? result.held : undefined,
+		)
 	}
 
 	/** Only the original peer can answer this inspect request. A change in
@@ -1284,18 +1370,8 @@ export class PlanVoicePeer {
 		this.detail.inspect(null)
 		const code = this.detail.inspect(request.captureNtp)
 		if (!code) return
-		try {
-			this.channel.send(
-				JSON.stringify({
-					type: 'computer.command.results',
-					event_id: crypto.randomUUID(),
-					results: [{ command_id: request.commandId, status: 'skipped', code }],
-				}),
-			)
-		} catch {
-			// No retries on another channel or on a later session.
-			this.lost()
-		}
+		// No retries on another channel or on a later session.
+		this.sendResults({ command_id: request.commandId, status: 'skipped', code }, 'inspect')
 	}
 
 	/** Only user transcript progress from the authenticated host can extend a pending deadline. */
@@ -1390,12 +1466,28 @@ export class PlanVoicePeer {
 					this.lost()
 					return
 				}
-				if (terminalEvents.has(event.type)) {
+				if (SCREEN_TERMINAL_EVENTS.has(event.type)) {
 					this.clickReceipts = undefined
 					this.nativeReceipts = undefined
 					this.textReceipts = undefined
-					this.refused = undefined
+					this.answered = undefined
+					this.sentInputs = undefined
 					this.discardPicture(true)
+				}
+				// The service took an input: an error about it no longer ends the session.
+				if (
+					event.type === 'input.accepted' &&
+					'client_event_id' in event &&
+					typeof event.client_event_id === 'string'
+				) {
+					const input = this.sentInputs?.get(event.client_event_id)
+					if (input) input.pending = false
+				}
+				// Read before anything else changes, while the receipts and the inputs it may name are all
+				// still here. The host decides whether the session goes on.
+				if (event.type === 'error') {
+					this.options.event(this.errorEvent(event as Record<string, unknown>))
+					return
 				}
 				if (
 					event.type === 'session.created' &&
@@ -1410,7 +1502,9 @@ export class PlanVoicePeer {
 					this.clickReceipts = this.screenSession || this.screenOnly ? undefined : new Map()
 					this.nativeReceipts = this.clickReceipts && new Set()
 					this.textReceipts = this.clickReceipts && new Set()
-					this.refused = this.clickReceipts && new Set()
+					// Any session answers what it inspected, also one that runs no commands of its own.
+					this.answered = new Set()
+					this.sentInputs = new Map()
 					this.screenSession = event.session.id
 				}
 				if (event.type === 'computer.input.nack' || event.type === 'computer.safety.started') {
@@ -1493,7 +1587,8 @@ export class PlanVoicePeer {
 		this.clickReceipts = undefined
 		this.nativeReceipts = undefined
 		this.textReceipts = undefined
-		this.refused = undefined
+		this.answered = undefined
+		this.sentInputs = undefined
 		clearInterval(this.frameCheck)
 		this.discardPicture(true)
 		this.detail?.close()

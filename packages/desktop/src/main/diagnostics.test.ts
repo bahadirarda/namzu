@@ -10,8 +10,10 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DRAFT_CHECKS } from '@namzu/computer-use'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { DRAFT_CHECK_WORDS } from '../shared/screen-command-types.js'
 import {
 	DesktopDiagnostics,
 	desktopFailure,
@@ -50,8 +52,48 @@ it('records screen rejection codes without accepting free-form voice data', () =
 		'screenFrameMismatch',
 		'screenFrameStale',
 		'screenFrameRetired',
-		'screenFrameLocal',
+		'screenFrameNoTurn',
+		'screenFrameNoSize',
+		'screenFrameAfterGap',
+		'screenFrameLiveMismatch',
 		'screenFrameTurn',
+		'intentDraft',
+		'intentTask',
+		'intentPoint',
+		'intentMark',
+		'intentRoute',
+		'screenEndError',
+		'screenEndClosed',
+		'screenEndService',
+		'screenEventLifecycle',
+		'closeReason.clientClosed',
+		'closeReason.expired',
+		'closeReason.protocolError',
+		'closeReason.serverClosed',
+		'closeReason.missing',
+		'closeReason.other',
+		'errorHasClientEventId',
+		'errorFor.resultFailed',
+		'errorFor.typedAsk',
+		'errorFor.none',
+		'errorPending',
+		'errorAccepted',
+		'errorAge.lt100ms',
+		'errorAge.lt1s',
+		'errorAge.ge1s',
+		'voiceHealth.endHostFailure.service',
+		'voiceHealth.endHostFailure.protocol',
+		'voiceIntentTurn',
+		'voiceTextRefused',
+		'voiceTextInvalid',
+		'skipHeld',
+		'skipFlushed',
+		'skipDropped',
+		'voiceHealth.resultSent.failed',
+		'voiceHealth.resultSent.skipped',
+		'voiceHealth.resultSent.interrupted',
+		'voiceHealth.resultHasOutput',
+		'voiceQuestionTooLarge',
 		'screenNoTurn',
 		'screenIntent',
 		'screenPointerClick',
@@ -74,6 +116,73 @@ it('records screen rejection codes without accepting free-form voice data', () =
 		'unknown',
 	])
 	expect(JSON.stringify(entries)).not.toContain('private utterance')
+})
+
+it('records which way a draft went, always, by fixed words only', () => {
+	const { sink } = create()
+	const words = [
+		'voiceDraftFocusCheck',
+		'voiceDraftPressUncertain',
+		'voiceDraftFallbackClick',
+		'voiceDraftClickSent',
+		'voiceDraftClickUncertain',
+		'voiceDraftClickUnbound',
+		'voiceDraftClickRefused.unsent',
+		'voiceDraftClickRefused.visual_input',
+		'voiceDraftClickRefused.other',
+		'voiceDraftTextRefused.visual_owner',
+		'voiceDraftTextRefused.read',
+		'voiceDraftAnswered.failed',
+		'voiceDraftAnswered.succeeded',
+		'voiceDraftUnanswered',
+		'voiceDraftCheck.owner_name',
+		'voiceDraftCheck.focus_timeout',
+		'voiceDraftCheck.after_press',
+		'voiceDraftCheck.other',
+	]
+	const strays = [
+		'voiceDraftClickRefused.Private',
+		'voiceDraftCheck.private_words',
+		'voiceDraftAnswered.skipped',
+		'voiceDraftFocus',
+	]
+	for (const operation of [...words, ...strays]) sink.record('screen_voice_rejected', { operation })
+	expect(records(sink).map((entry) => entry.attributes['namzu.desktop.operation'])).toEqual([
+		...words,
+		...strays.map(() => 'unknown'),
+	])
+	expect(JSON.stringify(records(sink))).not.toContain('Private')
+	expect(JSON.stringify(records(sink))).not.toContain('private_words')
+})
+
+it('knows every check word the computer-use helper can name for a draft', () => {
+	expect(DRAFT_CHECK_WORDS.filter((word) => word !== 'other')).toEqual([...DRAFT_CHECKS])
+})
+
+it("records a voice service's error code and type only as plain code words", () => {
+	const { sink } = create()
+	for (const operation of [
+		'errorCode.rate_limit_exceeded',
+		'errorType.service_unavailable_error',
+		'errorCode.Private Words',
+		'errorType.',
+		`errorCode.${'a'.repeat(65)}`,
+		'errorCode.history.v2',
+	])
+		sink.record('screen_voice_rejected', { operation })
+	const entries = records(sink).map(({ attributes }) => [
+		attributes['namzu.desktop.operation'],
+		attributes['namzu.desktop.server.code'] ?? attributes['namzu.desktop.server.type'],
+	])
+	expect(entries).toEqual([
+		['errorCode', 'rate_limit_exceeded'],
+		['errorType', 'service_unavailable_error'],
+		['errorCode', 'other'],
+		['errorType', 'other'],
+		['errorCode', 'other'],
+		['errorCode', 'history.v2'],
+	])
+	expect(JSON.stringify(records(sink))).not.toContain('Private')
 })
 
 it('records voice checks as informational events with only allowlisted operation names', () => {
@@ -120,7 +229,7 @@ it('records voice checks as informational events with only allowlisted operation
 		'voiceDraftReview',
 		'voiceDraftVerified',
 		'voiceDraftUnverified',
-		'voiceDraftFocus',
+		'voiceDraftOwner',
 		'voiceDraftPrompt',
 		'voiceDraftRow',
 		'voiceDraftTarget',

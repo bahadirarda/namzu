@@ -1,0 +1,15 @@
+---
+"@namzu/desktop": patch
+---
+
+A spoken draft on the Computer Use bar no longer clicks the same point twice, no longer types into a window it did not click, and tells the voice model that nothing ran only when nothing did.
+
+**After a press that may have gone out.** When the field check's own click at the draft point may have reached the window but its focus could not be confirmed, the bar now stops there. It sends no second click and no text, leaves the command unanswered, and shows "The click on the field could not be confirmed, so nothing more was sent. Nothing was typed." Before, a check that timed out after its click led to a second click at the same point. This also holds with an older computer-use helper: once the bar has shown the press, any failure after it is treated this way.
+
+**A window of another app.** When the window at the draft point belongs to another app than the one the voice model named, the draft stops before any click. The command is answered as failed with `execution_failed`, and the bar shows "That spot belongs to a different app than the one named. Nothing was typed." Before, the bar went on to its own click at the point and typed into whatever then had the keyboard.
+
+**Text after the bar's own click.** When the field check cannot read a field, the bar still clicks it once and types the text, as ChatGPT's own client does. The text now goes only to the window that click reached, and only while that window has the keyboard and its app has the name the model gave. If the engine does not say which window the click reached, nothing is typed. An engine from an earlier release does not say so, so after this update its click at a draft point is never followed by text.
+
+**Answers.** A draft is answered as failed only when none of its input went out: the field check refused before any press, the field already had the keyboard and its text was refused, or the bar's own click was refused. A click or text that may have gone out leaves the command unanswered, so the model is never invited to send it again. The same holds after the field check pressed the field: if the draft's typing task is then refused, for example because another request is waiting its turn, the command stays unanswered. Before, it was answered as failed, as if nothing had run. A live click or text that failed after the bar handed it to the engine, for example because the connection was lost, now counts as possibly sent. Before, it showed "Nothing was typed".
+
+**Diagnostics.** Each draft records which way it went and why it stopped, always, as fixed words in `screen_voice_rejected`: `voiceDraftFallbackClick`, `voiceDraftClickSent`, `voiceDraftClickUncertain`, `voiceDraftClickUnbound`, `voiceDraftClickRefused.<cause>`, `voiceDraftTextRefused.<cause>`, `voiceDraftAnswered.<failed|succeeded>`, `voiceDraftUnanswered`, `voiceDraftPressUncertain`, `voiceDraftOwner`, `voiceDraftCheck.<check>` and the refusal reason of the field check. Causes and checks come from closed lists, and anything else is recorded as `other`. `voiceDraftFocusCheck` replaces `voiceDraftFocus`, which is no longer recorded. Nothing records text, names or ids.

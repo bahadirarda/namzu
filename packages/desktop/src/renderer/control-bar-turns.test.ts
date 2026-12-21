@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+	SCREEN_VOICE_HEALTH_STAGES,
+	VOICE_RESPONSE_WINDOW_MS,
+} from '../shared/control-bar-voice.js'
+import {
 	MicrophoneTurns,
 	ScreenVoiceFeedback,
 	prepareMicrophoneObserver,
@@ -360,6 +364,160 @@ describe('a short sound after a finished request', () => {
 			expect(turns.recent(at + 96)).toBeUndefined()
 			expect(turns.commandTurn(at + 96)).toBeUndefined()
 		}
+	})
+})
+
+describe('a soft run counted before the background is known', () => {
+	// Audio-clock times only: one 32 ms worklet block per sample, no timers.
+	function meter() {
+		const health = vi.fn()
+		const turns = new MicrophoneTurns(health)
+		let at = 0
+		const feed = (...levels: number[]) => {
+			for (const rms of levels) {
+				at += 32
+				turns.sample(rms, at)
+			}
+		}
+		const words = () => health.mock.calls.map(([word]) => word)
+		return { turns, health, feed, now: () => at, words }
+	}
+	// A soft request: clear, but never a strong block.
+	const request = [0.012, 0.013, 0.011, 0.012, 0.012]
+	// Over a second of quiet, so a later sound starts a run of its own.
+	const pause = Array(40).fill(0)
+	// A steady sound around the fixed threshold, such as a fan or a room's hum.
+	const hum = (blocks: number) =>
+		Array.from(
+			{ length: blocks },
+			(_, i) => [0.0042, 0.0045, 0.0039, 0.0044, 0.0043, 0.0041][i % 6],
+		)
+	const serialOf = (turn: number | { speaking: number } | undefined) =>
+		typeof turn === 'object' ? turn.speaking : turn
+
+	it('keeps a finished request when the background it counted is learnt', () => {
+		const { turns, health, feed, now, words } = meter()
+		feed(...request)
+		const end = now()
+		// Reading the request itself does not keep it from coming back.
+		expect(turns.recent(end)).toBe(1)
+		feed(...pause, ...hum(16), 0, 0, 0)
+		expect(words()).toEqual(
+			expect.arrayContaining(['finishedReplaced', 'speechRestored', 'noiseAdapted']),
+		)
+		expect(words()).not.toContain('speechRetracted')
+		expect(turns.recent(now(), 'command')).toBe(1)
+		expect(health).toHaveBeenLastCalledWith('quietReady')
+		expect(turns.commandTurn(now())).toBe(1)
+		// The request keeps its own age, not that of the sound after it.
+		while (now() - end <= VOICE_RESPONSE_WINDOW_MS) feed(0)
+		expect(turns.recent(now(), 'command')).toBeUndefined()
+		expect(health).toHaveBeenLastCalledWith('speechExpired')
+		// The withdrawn serial was never seen, so the next request takes the next number.
+		feed(0.03, 0.04, 0.035, 0, 0, 0)
+		expect(turns.recent(now(), 'command')).toBe(2)
+	})
+
+	it.each(['observe', 'command', 'commandTurn', 'retire'] as const)(
+		'never gives the request back once a read returned the run (%s)',
+		(read) => {
+			const { turns, feed, now, words } = meter()
+			feed(...request, ...pause, ...hum(4))
+			let served: number | undefined
+			if (read === 'observe') served = turns.recent(now())
+			else if (read === 'commandTurn') served = serialOf(turns.commandTurn(now()))
+			else if (read === 'retire') served = turns.retire(now())
+			else {
+				// A short pause inside the run settles it for a command.
+				feed(0, 0, 0)
+				served = turns.recent(now(), 'command')
+			}
+			expect(served).toBe(2)
+			feed(...hum(16), 0, 0, 0)
+			expect(words()).toEqual(expect.arrayContaining(['speechRetracted', 'noiseAdapted']))
+			expect(words()).not.toContain('speechRestored')
+			expect(turns.recent(now())).toBeUndefined()
+			expect(turns.commandTurn(now())).toBeUndefined()
+			feed(0.03, 0.04, 0.035, 0, 0, 0)
+			expect(turns.recent(now(), 'command')).toBe(3)
+		},
+	)
+
+	it('never returns a smaller serial than one it returned before', () => {
+		// A fixed pseudo-random mix of requests, soft runs, pauses, gaps and reads.
+		let seed = 0x5eed
+		const random = () => {
+			seed = (seed + 0x6d2b79f5) | 0
+			let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+			return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+		}
+		const health = vi.fn()
+		for (let round = 0; round < 60; round++) {
+			const turns = new MicrophoneTurns(health)
+			let at = 0
+			let highest = 0
+			const check = (value: number | { speaking: number } | undefined) => {
+				const serial = serialOf(value)
+				if (serial === undefined) return
+				expect(serial).toBeGreaterThanOrEqual(highest)
+				highest = serial
+			}
+			for (let step = 0; step < 80; step++) {
+				const pick = random()
+				const blocks = 1 + Math.floor(random() * 14)
+				const levels =
+					pick < 0.2
+						? Array(blocks).fill(0.02 + random() * 0.05)
+						: pick < 0.45
+							? hum(blocks)
+							: pick < 0.6
+								? Array(blocks).fill(0.008 + random() * 0.006)
+								: Array(blocks).fill(random() * 0.003)
+				// Now and then the worklet skips a few blocks, or the stream is interrupted.
+				if (random() < 0.08) at += 96 + Math.floor(random() * 400)
+				if (random() < 0.02) turns.interrupt(at)
+				for (const rms of levels) {
+					at += 32
+					turns.sample(rms, at)
+					const read = random()
+					if (read < 0.05) check(turns.recent(at))
+					else if (read < 0.1) check(turns.recent(at, 'command'))
+					else if (read < 0.13) check(turns.commandTurn(at))
+					else if (read < 0.14) check(turns.retire(at))
+				}
+			}
+		}
+		// The mix took runs back both before and after a read returned them.
+		const words = health.mock.calls.map(([word]) => word)
+		expect(words).toContain('speechRestored')
+		expect(words).toContain('speechRetracted')
+	})
+
+	it('never makes a turn of a steady fan alone', () => {
+		for (const fan of [
+			hum(320),
+			Array.from({ length: 320 }, (_, i) => (i % 2 ? 0.0053 : 0.0051)),
+		]) {
+			for (const reads of ['command', 'commandTurn'] as const) {
+				const { turns, now, feed, words } = meter()
+				for (const rms of fan) {
+					feed(rms)
+					if (reads === 'command') expect(turns.recent(now(), 'command')).toBeUndefined()
+					else expect(typeof turns.commandTurn(now())).not.toBe('number')
+				}
+				expect(turns.recent(now())).toBeUndefined()
+				expect(turns.commandTurn(now())).toBeUndefined()
+				expect(words()).toContain('speechRetracted')
+				expect(words()).not.toContain('speechRestored')
+				expect(words()).not.toContain('finishedReplaced')
+			}
+		}
+	})
+
+	it('reports only words the diagnostics accept', () => {
+		for (const word of ['finishedReplaced', 'speechRetracted', 'speechRestored'] as const)
+			expect(SCREEN_VOICE_HEALTH_STAGES).toContain(word)
 	})
 })
 

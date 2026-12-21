@@ -1167,7 +1167,7 @@ describe('screen voice data channel', () => {
 		['ended', { type: 'hangup' }],
 		['transport', { type: 'error' }],
 	])(
-		'treats an unknown review outcome, cancellation, error or hangup as terminal %#',
+		'treats an unknown review outcome, cancellation, error or hangup as terminal in a one-shot question %#',
 		(reason, event) => {
 			const { events, result, failed, issue } = fixture()
 			events.receive(created)
@@ -1178,9 +1178,26 @@ describe('screen voice data channel', () => {
 			events.receive(batch(2, ready()))
 			expect(result).not.toHaveBeenCalled()
 			expect(failed).toHaveBeenCalledExactlyOnceWith(reason)
-			expect(issue).not.toHaveBeenCalled()
+			// Only content-free words of what came, never a code for the stream itself.
+			for (const [word] of issue.mock.calls)
+				expect(word).toMatch(
+					/^(screenEndClosed|screenEndError|screenEventLifecycle|closeReason\.[a-zA-Z]+|errorCode\.other|errorType\.other)$/u,
+				)
 		},
 	)
+
+	it('ends a session that is still opening on an error or a close, as before', () => {
+		for (const [event, reason] of [
+			[{ type: 'error', error: { code: 'model_busy', message: 'm' } }, 'transport'],
+			[{ type: 'session.closed', reason: 'client_closed' }, 'transport'],
+			[{ type: 'session.closed', reason: 'expired' }, 'ended'],
+			[{ type: 'computer.hangup' }, 'ended'],
+		] as const) {
+			const { events, failed } = fixture(vi.fn())
+			events.receive(event)
+			expect(failed).toHaveBeenCalledExactlyOnceWith(reason)
+		}
+	})
 
 	it('silently ignores all messages after a local close', () => {
 		const { events, result, failed } = fixture()
@@ -1271,7 +1288,7 @@ describe('recovering an interrupted live command', () => {
 		['screenFrameStale', stamp - 5000, stamp - 5000],
 		['screenFrameStale', stamp + 121, stamp + 121],
 		['screenFrameRetired', stamp + 100, stamp + 100],
-		['screenFrameLocal', stamp + 110, stamp + 110],
+		['screenFrameAfterGap', stamp + 110, stamp + 110],
 	] as const)('reports only a coarse picture rejection (%s)', (reason, first, last) => {
 		const { events, result, failed, issue, unrecognized } = fixture(vi.fn())
 		events.receive(created)
@@ -1284,12 +1301,62 @@ describe('recovering an interrupted live command', () => {
 				{ ...placed[1], input_video_capture_ntp_ms: last },
 			),
 		)
-		expect(issue).toHaveBeenCalledExactlyOnceWith(reason)
+		// The reason, then what the command asked for, as a word.
+		expect(issue.mock.calls).toEqual([[reason], ['intentTask']])
 		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentFrame')
 		expect(result).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
 		events.close()
 	})
+	it.each([
+		['no turn', true, undefined, 'screenFrameNoTurn', 'voiceIntentTurn', 'execution_failed'],
+		['no size', false, undefined, 'screenFrameNoSize', 'voiceIntentFrame', 'stale_context'],
+		[
+			'live mismatch',
+			true,
+			{ ...picture.size, width: 801, speaking: 2, waitForDraft: true as const },
+			'screenFrameLiveMismatch',
+			'voiceIntentFrame',
+			'stale_context',
+		],
+	] as const)(
+		'tells a draft refused on a current picture for %s apart from a stale one',
+		(_, missingTurn, live, word, cause, answer) => {
+			const skipped = vi.fn()
+			const issue = vi.fn()
+			const unrecognized = vi.fn()
+			const events = new ScreenVoiceEvents({
+				id: created.session.id,
+				result: vi.fn(),
+				failed: vi.fn(),
+				issue,
+				unrecognized,
+				invalidate: vi.fn(),
+				interrupted: vi.fn(),
+				native: vi.fn(),
+				skipped,
+			})
+			events.receive(created)
+			const draft = JSON.stringify({ kind: 'draft', app: 'Notes', at: '21,43', text: 'Hello' })
+			events.receive(
+				batch(1, { ...begin('d'), input_video_capture_ntp_ms: stamp }),
+				undefined,
+				missingTurn,
+				live && { ...live, width: picture.size.width },
+			)
+			events.receive(
+				batch(2, { ...ready(draft, 'd'), input_video_capture_ntp_ms: stamp }),
+				undefined,
+				missingTurn,
+				live,
+			)
+			expect(issue.mock.calls).toEqual([[word], ['intentDraft']])
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith(cause)
+			// Nothing ran either way; only a picture that was not current asks for a resend from a new one.
+			expect(skipped).toHaveBeenCalledExactlyOnceWith(['d'], answer)
+			events.close()
+		},
+	)
 	it.each([
 		'draft',
 		'prose',
@@ -1375,7 +1442,12 @@ describe('recovering an interrupted live command', () => {
 			['voiceIntentFrame'],
 			['voiceIntentPointTurn'],
 		])
-		expect(issue.mock.calls).toEqual([['screenFrameLocal'], ['screenFrameLocal']])
+		expect(issue.mock.calls).toEqual([
+			['screenFrameLiveMismatch'],
+			['intentDraft'],
+			['screenFrameLiveMismatch'],
+			['intentTask'],
+		])
 		expect(result).not.toHaveBeenCalled()
 		expect(failed).not.toHaveBeenCalled()
 		events.close()
@@ -1743,7 +1815,8 @@ describe('recovering an interrupted live command', () => {
 		expect(issue).toHaveBeenCalledExactlyOnceWith('screenDroppedUnknownReady')
 		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentCommand')
 		events.receive(batch(2, ...placed), picture)
-		expect(issue).toHaveBeenLastCalledWith('screenFrameRetired')
+		expect(issue).toHaveBeenNthCalledWith(2, 'screenFrameRetired')
+		expect(issue).toHaveBeenLastCalledWith('intentTask')
 		expect(result).not.toHaveBeenCalled()
 		events.receive(batch(3, begin('fresh'), ready(reply, 'fresh')))
 		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
@@ -2384,19 +2457,55 @@ describe('text commands that never ran', () => {
 		events.close()
 	})
 
-	it('answers a text command it could not read', () => {
+	it.each([
+		['is not JSON', 'not an intent', 'voiceIntentJson'],
+		['has no kind it knows', JSON.stringify({ kind: 'teleport' }), 'voiceIntentShape'],
+		[
+			'is a native command in text',
+			JSON.stringify({ type: 'computer.click' }),
+			'voiceIntentNative',
+		],
+	])(
+		'answers a text command it could not read, that %s, as invalid: nothing of the picture refused it',
+		(_, raw, cause) => {
+			const { events, skipped, result, unrecognized } = answering()
+			events.receive(batch(1, begin('a'), ready(raw, 'a')))
+			expect(unrecognized).toHaveBeenCalledExactlyOnceWith(cause)
+			expect(result).not.toHaveBeenCalled()
+			expect(skipped).toHaveBeenCalledExactlyOnceWith(['a'], 'invalid_command')
+			events.close()
+		},
+	)
+
+	it('answers each text of a refused packet by its own cause, and a readable one by the packet', () => {
 		const { events, skipped, result, unrecognized } = answering()
-		events.receive(batch(1, begin('a'), ready('not an intent', 'a')))
-		expect(unrecognized).toHaveBeenCalledOnce()
+		events.receive(
+			batch(
+				1,
+				begin('a'),
+				ready(text, 'a'),
+				begin('b'),
+				ready('not an intent', 'b'),
+				begin('c'),
+				ready(reply, 'c'),
+			),
+		)
+		expect(unrecognized).toHaveBeenCalledExactlyOnceWith('voiceIntentJson')
 		expect(result).not.toHaveBeenCalled()
-		expect(skipped).toHaveBeenCalledExactlyOnceWith(['a'])
+		// The readable ones did not run only because the packet as a whole was refused: the same command
+		// on its own may run, but nothing about the picture is claimed.
+		expect(skipped.mock.calls).toEqual([
+			[['a'], 'execution_failed'],
+			[['b'], 'invalid_command'],
+			[['c'], 'execution_failed'],
+		])
 		events.close()
 	})
 
 	it('answers a task dropped beside a reply, and publishes only the reply', () => {
 		const { events, skipped, publishing, result } = answering()
 		events.receive(batch(1, begin('a'), ready(text, 'a'), begin('b'), ready(reply, 'b')))
-		expect(skipped).toHaveBeenCalledExactlyOnceWith(['a'])
+		expect(skipped).toHaveBeenCalledExactlyOnceWith(['a'], 'stale_context')
 		expect(publishing).toHaveBeenCalledExactlyOnceWith('b')
 		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Hello.' })
 		events.close()
@@ -2407,5 +2516,145 @@ describe('text commands that never ran', () => {
 		events.receive(batch(1, begin('a'), ready('not an intent', 'a')))
 		expect(skipped).not.toHaveBeenCalled()
 		events.close()
+	})
+})
+
+describe('what a live session ends on decides', () => {
+	const error = (fields: Record<string, unknown>, extra: object = {}) => ({
+		type: 'error',
+		error: { type: 'invalid_request_error', message: 'private words', ...fields },
+		...extra,
+	})
+	const live = (questionTooLarge?: (id: string) => boolean) => {
+		const result = vi.fn()
+		const failed = vi.fn()
+		const issue = vi.fn()
+		const events = new ScreenVoiceEvents({
+			id: created.session.id,
+			result,
+			failed,
+			issue,
+			unrecognized: vi.fn(),
+			invalidate: vi.fn(),
+			interrupted: vi.fn(),
+			...(questionTooLarge ? { questionTooLarge } : {}),
+		})
+		events.receive(created)
+		return { events, result, failed, issue }
+	}
+
+	it.each([
+		['ended', { type: 'session.closed', reason: 'expired' }],
+		['ended', { type: 'session.closed', reason: 'server_closed' }],
+		['ended', { type: 'session.closed', reason: 'client_closed' }],
+		['protocol', { type: 'session.closed', reason: 'protocol_error' }],
+		['protocol', { type: 'session.closed' }],
+		['protocol', { type: 'session.closed', reason: 'something_new' }],
+		['protocol', { type: 'error' }],
+		['protocol', { type: 'error', error: 'text' }],
+		['protocol', { type: 'error', error: { code: 7, message: 'm' } }],
+		['protocol', { type: 'error', error: { code: 'model_busy' } }],
+		['protocol', error({ code: 'input_too_large' })],
+		['protocol', error({ code: 'input_too_large', client_event_id: 'other-input' })],
+		['limit', error({ code: 'rate_limit_exceeded' })],
+		['service', error({ code: 'forbidden' })],
+		['service', error({ code: 'state_resync_required' })],
+		['service', error({ code: 'history_unavailable' })],
+		['service', error({ code: 'history_store_unavailable' })],
+		['service', error({ code: 'history_writer_fenced' })],
+		['service', error({ code: 'history_checkpoint_failed' })],
+		['service', error({ code: 'task_state_conflict' })],
+		[
+			'service',
+			error(
+				{ code: 'invalid_value', client_event_id: 'result-event' },
+				{ namzuInput: { kind: 'resultFailed', pending: true, age: 'lt100ms' } },
+			),
+		],
+	] as const)('ends with %s on %j', (reason, event) => {
+		const { events, failed, result } = live(() => false)
+		events.receive(event)
+		events.receive(complete(1))
+		expect(failed).toHaveBeenCalledExactlyOnceWith(reason)
+		expect(result).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		error({ code: 'internal_error', type: 'service_unavailable_error' }),
+		error({ code: 'model_busy', type: 'service_unavailable_error' }),
+		error({ code: 'invalid_value' }),
+		error({ code: 'invalid_value', client_event_id: 'unknown-event' }),
+		error(
+			{ code: 'invalid_value', client_event_id: 'accepted-event' },
+			{ namzuInput: { kind: 'resultFailed', pending: false, age: 'lt1s' } },
+		),
+		error(
+			{ code: 'invalid_value', client_event_id: 'forgotten-event' },
+			{ namzuInput: { kind: 'none', pending: true } },
+		),
+		// The peer's own note counts only beside an id the error names.
+		error({ code: 'invalid_value' }, { namzuInput: { kind: 'resultFailed', pending: true } }),
+		error({ code: 'input_too_large', client_event_id: 'question' }),
+		{ type: 'session.error' },
+		{ type: 'computer.error', error: { code: 'forbidden', message: 'm' } },
+		{ type: 'session.cancelled' },
+		{ type: 'hangup' },
+		{ type: 'session.hangup' },
+		{ type: 'computer.hangup' },
+	])('goes on after %j, with every command still answered', (event) => {
+		const tooLarge = vi.fn((id: string) => id === 'question')
+		const { events, failed, result } = live(tooLarge)
+		events.receive(batch(1, begin()))
+		events.receive(event)
+		events.receive(batch(2, ready()))
+		expect(failed).not.toHaveBeenCalled()
+		expect(result).toHaveBeenCalledExactlyOnceWith({ kind: 'task', task: 'Open TextEdit' })
+		expect(tooLarge.mock.calls.length).toBe(
+			'error' in event &&
+				(event.error as { client_event_id?: string }).client_event_id === 'question'
+				? 1
+				: 0,
+		)
+	})
+
+	it('notes each error and close by fixed words only, never its message or ids', () => {
+		const { events, issue } = live()
+		events.receive(
+			error(
+				{ code: 'invalid_value', type: 'Bad Type!', client_event_id: 'result-event' },
+				{ namzuInput: { kind: 'resultSkipped', pending: false, age: 'ge1s' } },
+			),
+		)
+		events.receive(
+			error({ code: 'x'.repeat(65) }, { namzuInput: { kind: 'typedAsk', pending: true } }),
+		)
+		events.receive({ type: 'session.cancelled' })
+		const words = issue.mock.calls.map(([word]) => word)
+		expect(words).toEqual([
+			'screenEndError',
+			'errorCode.invalid_value',
+			'errorType.other',
+			'errorHasClientEventId',
+			'errorFor.resultSkipped',
+			'errorAccepted',
+			'errorAge.ge1s',
+			'screenEndError',
+			'errorCode.other',
+			'errorType.invalid_request_error',
+			'screenEventLifecycle',
+		])
+		expect(JSON.stringify(words)).not.toContain('private')
+		events.receive({ type: 'session.closed', reason: 'protocol_error' })
+		expect(issue.mock.calls.slice(words.length).map(([word]) => word)).toEqual([
+			'screenEndClosed',
+			'closeReason.protocolError',
+		])
+	})
+
+	it('notes an error that ends the session as a service end', () => {
+		const { events, issue, failed } = live()
+		events.receive(error({ code: 'forbidden' }))
+		expect(issue).toHaveBeenLastCalledWith('screenEndService')
+		expect(failed).toHaveBeenCalledExactlyOnceWith('service')
 	})
 })

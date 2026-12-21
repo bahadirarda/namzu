@@ -13,6 +13,13 @@ export class ExpectedHostAnswer extends Error {
 	override readonly name = 'ExpectedHostAnswer'
 }
 
+/**
+ * A live input the host refused before it asked the engine for anything: nothing was written, so
+ * nothing can have gone out. Only the checks that run before the request is written throw it. Any
+ * other failure of a live input, a lost connection among them, may come after the input went out.
+ */
+export class LiveInputNotSent extends ExpectedHostAnswer {}
+
 export interface ExpectedHostEnvelope {
 	readonly [MARK]: true
 	readonly message: string

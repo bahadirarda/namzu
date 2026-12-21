@@ -15,18 +15,20 @@ export interface ScreenInspection {
 	readonly captureNtp: number
 }
 
-/** Whether the host ran the command, routed only to the original live display peer. */
+/** Whether the host ran the command, routed only to the original live display peer. It carries no
+ * words: the model reads the status and the code. */
 export type ScreenClickResult = {
 	readonly sessionId: string
 	readonly commandId: string
 	readonly status: 'succeeded' | 'failed' | 'skipped' | 'interrupted'
-	/** the live service's reason, for a native command: `invalid_command`, `execution_failed`, `user_input`… */
+	/** the live service's reason for anything but success: `invalid_command`, `execution_failed`, `user_input`…
+	 * A click's receipt has none; the peer gives it the one its status calls for. */
 	readonly code?: ScreenResultCode
-	/** Modifier keys still held after a native command, by the live service's names. */
+	/** Modifier keys still held after a native command, by the live service's names. Only a native command's
+	 * result has it, also when it is empty. */
 	readonly held?: readonly string[]
-	/** Why a native command did not run, for the model. Never screen content. */
-	readonly output?: string
-	/** When a native command finished, in seconds of the host's monotonic clock, which `wait` uses. */
+	/** When the command finished, in seconds of the host's monotonic clock, which `wait` uses. Only a
+	 * result that succeeded has it. */
 	readonly timestamp?: number
 }
 
@@ -47,6 +49,8 @@ export type LiveInputRequest =
 			readonly text: string
 			readonly modifiers: readonly []
 			readonly expiresAt: number
+			/** The only window the text may go to. Without it, the window that has the keyboard. */
+			readonly window?: LiveTextWindow
 	  }
 	| {
 			/** One click without a control name, at a point of the shared screen, with the held keys. */
@@ -87,9 +91,58 @@ export type LiveInputRequest =
  * or Escape, `drag_stopped` for a stop the session asked for, `drag_cut`, `drag_system`), and the
  * button was let go before the answer. */
 export type LiveInputReply =
-	| { readonly status: 'sent' }
+	| {
+			readonly status: 'sent'
+			/** For a click, the window it went to and that window's process, when the engine named both. */
+			readonly hwnd?: number
+			readonly pid?: number
+	  }
 	| { readonly status: 'refused'; readonly cause: string }
 	| { readonly status: 'uncertain'; readonly cause?: string }
+
+/**
+ * The window a live text is bound to: the one a live click just went to, and the app the model named
+ * for it. The engine types nothing unless that window still has the keyboard and its app has that name.
+ */
+export interface LiveTextWindow {
+	readonly hwnd: number
+	readonly pid: number
+	readonly app: string
+}
+
+/** A window number and its process as the engine takes them. */
+export function liveWindowIds(hwnd: unknown, pid: unknown): boolean {
+	return (
+		typeof hwnd === 'number' &&
+		Number.isSafeInteger(hwnd) &&
+		hwnd > 0 &&
+		hwnd <= 0xffffffff &&
+		typeof pid === 'number' &&
+		Number.isSafeInteger(pid) &&
+		pid > 0 &&
+		pid <= 0x7fffffff
+	)
+}
+
+/** An app name as the engine takes it for a live text: a plain name, never words around it. */
+export function liveTextApp(app: unknown): app is string {
+	return (
+		typeof app === 'string' &&
+		app.trim() === app &&
+		/^\p{L}[\p{L}\p{M}\p{N} ._+&-]{0,63}$/u.test(app)
+	)
+}
+
+/** Whether a live text's window is exactly what the engine takes, and nothing more. */
+export function liveTextWindow(value: unknown): value is LiveTextWindow {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+	const { hwnd, pid, app } = value as Record<string, unknown>
+	return (
+		Object.keys(value).sort().join(',') === 'app,hwnd,pid' &&
+		liveWindowIds(hwnd, pid) &&
+		liveTextApp(app)
+	)
+}
 
 export type ScreenResultCode =
 	| 'invalid_command'
@@ -141,6 +194,9 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'speechBrief',
 	'quietReady',
 	'noiseAdapted',
+	'finishedReplaced',
+	'speechRetracted',
+	'speechRestored',
 	'noiseSuppressionOn',
 	'noiseSuppressionOff',
 	'noiseSuppressionUnknown',
@@ -156,6 +212,15 @@ export const SCREEN_VOICE_HEALTH_STAGES = [
 	'commandBothSpeaking',
 	'commandBothSettled',
 	'commandEndsSpeech',
+	/** One result the peer sent, by its status, and whether it carried words or a clock. */
+	'resultSent.succeeded',
+	'resultSent.failed',
+	'resultSent.skipped',
+	'resultSent.interrupted',
+	'resultSent.unsupported',
+	'resultSent.inspect',
+	'resultHasOutput',
+	'resultHasTimestamp',
 ] as const
 export type ScreenVoiceHealthStage = (typeof SCREEN_VOICE_HEALTH_STAGES)[number]
 

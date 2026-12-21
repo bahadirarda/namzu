@@ -5,6 +5,7 @@ import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { LiveInputReply, LiveInputRequest } from '../shared/control-bar-voice.js'
 import type { ControlBarApi } from '../shared/control-bar.js'
+import { LiveInputNotSent } from '../shared/expected-host-answer.js'
 import { ControlBar, DictationGate, activityTitle, isDisplayRequest } from './control-bar-window.js'
 import { ControlInk } from './control-ink.js'
 import { ControlSession } from './control-session.js'
@@ -465,6 +466,7 @@ describe('screen and microphone on a private panel', () => {
 		}
 		const prepareDraft = vi.fn(async (_input: { focusIfNeeded?: () => boolean }) => draftPermit)
 		const voiceHealth = vi.fn()
+		const screenIssue = vi.fn()
 		const send = vi.fn()
 		const cancel = vi.fn(async () => {})
 		const computerLiveEscapes = vi.fn(
@@ -488,6 +490,7 @@ describe('screen and microphone on a private panel', () => {
 			prepareClear,
 			prepareDraft,
 			voiceHealth,
+			screenIssue,
 			operator: { computerScreenVoice, computerLiveEscapes, computerLiveInput, computerLiveStop },
 		} as unknown as ConstructorParameters<typeof ControlBar>[0])
 		const session = new ControlSession({
@@ -583,6 +586,7 @@ describe('screen and microphone on a private panel', () => {
 				fullAccess = false
 			},
 			voiceHealth,
+			screenIssue,
 			bar,
 			display: panel.display,
 		}
@@ -648,6 +652,58 @@ describe('screen and microphone on a private panel', () => {
 		computerLiveInput.mockResolvedValueOnce({ status: 'refused', cause: 'path' })
 		await liveInput(drag, new AbortController().signal)
 		expect(show.mock.calls).toEqual([[{ kind: 'move', x: 50, y: 100 }]])
+	})
+
+	it('marks a live input it refuses before asking the engine as one that sent nothing', async () => {
+		const { start, bar, computerLiveInput, display } = setup(true)
+		await start()
+		const liveInput = bar['panel']?.shared?.['host'].liveInput
+		if (!liveInput) throw new Error('Expected live input with Full access')
+		display.selected = false
+		const key: LiveInputRequest = {
+			kind: 'key',
+			key: 'a',
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+		}
+		await expect(liveInput(key, new AbortController().signal)).rejects.toBeInstanceOf(
+			LiveInputNotSent,
+		)
+		expect(computerLiveInput).not.toHaveBeenCalled()
+	})
+
+	it('sends live text only to a well-formed window, and refuses any other before asking the engine', async () => {
+		const { start, bar, computerLiveInput } = setup(true)
+		await start()
+		const liveInput = bar['panel']?.shared?.['host'].liveInput
+		if (!liveInput) throw new Error('Expected live input with Full access')
+		const text = (window: unknown) =>
+			({
+				kind: 'text',
+				text: 'Hello',
+				modifiers: [],
+				expiresAt: Date.now() + 4000,
+				window,
+			}) as LiveInputRequest
+		for (const window of [
+			{ hwnd: 0, pid: 501, app: 'Notes' },
+			{ hwnd: 7, pid: 2 ** 31, app: 'Notes' },
+			{ hwnd: 7, pid: 501, app: ' Notes' },
+			{ hwnd: 7, pid: 501, app: 'Notes\nmore' },
+			{ hwnd: 7, pid: 501, app: 'Notes', extra: true },
+			null,
+		])
+			await expect(liveInput(text(window), new AbortController().signal)).rejects.toBeInstanceOf(
+				LiveInputNotSent,
+			)
+		expect(computerLiveInput).not.toHaveBeenCalled()
+		const window = { hwnd: 7, pid: 501, app: 'Notes' }
+		await liveInput(text(window), new AbortController().signal)
+		expect(computerLiveInput).toHaveBeenCalledExactlyOnceWith(
+			'reserved',
+			'private',
+			expect.objectContaining({ kind: 'text', window }),
+		)
 	})
 
 	it('moves the session pointer along a live drag as it runs, and stops it in the engine when the session does', async () => {
@@ -949,6 +1005,42 @@ describe('screen and microphone on a private panel', () => {
 				[result],
 				...(result === 'voiceTask' ? [['voiceEffectUnverified']] : []),
 			]),
+		])
+	})
+
+	it('counts every answer sent, and always records one that did not succeed', async () => {
+		const { start, event, voiceHealth, screenIssue } = setup(true)
+		await start()
+		const report = listeners.get('control-bar:screen-voice-health')!
+		voiceHealth.mockClear()
+		screenIssue.mockClear()
+		report(event, 'input')
+		for (const stage of [
+			'resultSent.succeeded',
+			'resultHasTimestamp',
+			'resultSent.succeeded',
+			'resultHasTimestamp',
+			'resultSent.failed',
+			'resultSent.failed',
+			'resultSent.skipped',
+		])
+			report(event, stage)
+		// None of them is folded into one per burst of input.
+		expect(voiceHealth.mock.calls.flat()).toEqual([
+			'voiceHealth.input',
+			'voiceHealth.resultSent.succeeded',
+			'voiceHealth.resultHasTimestamp',
+			'voiceHealth.resultSent.succeeded',
+			'voiceHealth.resultHasTimestamp',
+			'voiceHealth.resultSent.failed',
+			'voiceHealth.resultSent.failed',
+			'voiceHealth.resultSent.skipped',
+		])
+		// The ones that say a command did not succeed reach the log a packaged app keeps.
+		expect(screenIssue.mock.calls.flat()).toEqual([
+			'voiceHealth.resultSent.failed',
+			'voiceHealth.resultSent.failed',
+			'voiceHealth.resultSent.skipped',
 		])
 	})
 
@@ -1491,8 +1583,10 @@ describe('screen and microphone on a private panel', () => {
 			event.sender.send.mock.calls
 				.filter(([channel]) => channel === 'control-bar:screen-click-result')
 				.map(([, data]) => data)
-		// A name that never became an action is answered as skipped, so the model can ask again.
-		// A typed question is read-only: nothing it brings is asked for again.
+		// A name that never became an action is answered as failed: nothing ran, and the pointer it
+		// belongs to was refused for its turn or its picture size, not for a picture that moved on, so
+		// the same command would be refused again. A typed question is read-only: nothing it brings is
+		// asked for again.
 		const skipped = ['no audio', 'different turn', 'no local size'].includes(scenario)
 		expect(receipts()).toEqual(
 			skipped
@@ -1500,9 +1594,8 @@ describe('screen and microphone on a private panel', () => {
 						{
 							sessionId: expect.any(String),
 							commandId: 'name',
-							status: 'skipped',
-							code: 'stale_context',
-							timestamp: expect.any(Number),
+							status: 'failed',
+							code: 'execution_failed',
 						},
 					]
 				: [],
@@ -1563,8 +1656,6 @@ describe('screen and microphone on a private panel', () => {
 						commandId: 'name',
 						status: 'failed',
 						code: 'execution_failed',
-						output: expect.stringMatching(/^Nothing was done/),
-						timestamp: expect.any(Number),
 					},
 				])
 				expect(show).toHaveBeenCalledOnce()
@@ -2061,6 +2152,78 @@ describe('screen and microphone on a private panel', () => {
 		expect(prepareDraft).not.toHaveBeenCalled()
 		expect(voiceHealth).not.toHaveBeenCalledWith('voiceDraftPressed')
 		expect(voiceHealth).not.toHaveBeenCalledWith('voiceDraftAlreadyFocused')
+	})
+	it.each([
+		['the helper refused after the preview', 'focus_timeout'],
+		['the receipt changed after the preview', 'after_press'],
+	])(
+		'never clicks a draft point again or answers it once its press was shown: %s',
+		async (_, check) => {
+			const { start, wire, focus, computerLiveInput, screenIssue, event } = focusSetup()
+			focus.mockImplementationOnce(async ({ preview }) => {
+				expect(await preview(editPoint)).toBe(true)
+				if (check === 'focus_timeout')
+					throw Object.assign(new Error('private'), { code: 'draft_boundary_unverified', check })
+				return { ...focused, pressed: true, x: editPoint.x + 0.5 }
+			})
+			await start()
+			wire(batch(editor), 1, picture)
+			await vi.advanceTimersByTimeAsync(500)
+			expect(focus).toHaveBeenCalledOnce()
+			expect(computerLiveInput).not.toHaveBeenCalled()
+			expect(screenIssue).toHaveBeenCalledWith(`voiceDraftCheck.${check}`)
+			expect(screenIssue).toHaveBeenCalledWith('voiceDraftPressUncertain')
+			expect(screenIssue).toHaveBeenCalledWith('voiceDraftUnanswered')
+			expect(
+				event.sender.send.mock.calls.filter(
+					([channel]) => channel === 'control-bar:screen-click-result',
+				),
+			).toEqual([])
+			expect(JSON.stringify(screenIssue.mock.calls)).not.toContain('private')
+		},
+	)
+	it('falls back to one virtual click and types into the window it went to when no press was shown', async () => {
+		const { start, wire, focus, computerLiveInput, screenIssue, event } = focusSetup()
+		focus.mockRejectedValueOnce(
+			Object.assign(new Error('private'), { code: 'draft_boundary_unverified' }),
+		)
+		computerLiveInput.mockImplementation(async (_id, _screen, input) =>
+			input.kind === 'click' ? { status: 'sent', hwnd: 9, pid: 501 } : { status: 'sent' },
+		)
+		await start()
+		wire(batch(editor), 1, picture)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(computerLiveInput).toHaveBeenCalledExactlyOnceWith(
+			'reserved',
+			'private',
+			expect.objectContaining({ kind: 'click', x: -420, y: 460, modifiers: [] }),
+		)
+		await vi.advanceTimersByTimeAsync(80)
+		expect(computerLiveInput).toHaveBeenLastCalledWith(
+			'reserved',
+			'private',
+			expect.objectContaining({
+				kind: 'text',
+				text: editor.text,
+				window: { hwnd: 9, pid: 501, app: 'Editor' },
+			}),
+		)
+		expect(computerLiveInput).toHaveBeenCalledTimes(2)
+		expect(screenIssue.mock.calls.map(([word]) => word)).toEqual([
+			'voiceDraftFallbackClick',
+			'voiceDraftClickSent',
+			'voiceDraftAnswered.succeeded',
+		])
+		expect(
+			event.sender.send.mock.calls.filter(
+				([channel]) => channel === 'control-bar:screen-click-result',
+			),
+		).toEqual([
+			[
+				'control-bar:screen-click-result',
+				expect.objectContaining({ commandId: 'c', status: 'succeeded' }),
+			],
+		])
 	})
 	it.each(['review', 'clear', 'no grant'])('avoids automatic focus in %s mode', async (mode) => {
 		const { start, wire, send, focus, call, prepareClear } = focusSetup(
@@ -2577,6 +2740,42 @@ describe('screen and microphone on a private panel', () => {
 			value: undefined,
 		})
 		expect(send).toHaveBeenCalledExactlyOnceWith('reserved', request)
+	})
+
+	it('ends on an error the service cannot go on from in its own words, and records why', async () => {
+		const { start, wire, event, bar, voiceHealth } = setup(true)
+		const screenIssue = vi.fn()
+		Object.assign(bar['options'], { screenIssue })
+		await start()
+		wire({ type: 'error', error: { type: 'x', code: 'history_writer_fenced', message: 'private' } })
+		const failure = event.sender.send.mock.calls.find(
+			([channel]) => channel === 'control-bar:voice-failed',
+		)
+		expect(failure?.[1]).toBe(
+			'The voice service stopped this session. Start voice input again to go on.',
+		)
+		expect(failure?.[1]).not.toMatch(/lost/u)
+		expect(screenIssue).toHaveBeenCalledWith('screenEndService')
+		expect(screenIssue).toHaveBeenLastCalledWith('voiceHealth.endHostFailure.service')
+		expect(voiceHealth).toHaveBeenCalledWith('voiceHealth.endHostFailure.service')
+		expect(JSON.stringify(screenIssue.mock.calls)).not.toContain('private')
+	})
+
+	it('goes on after a session error event or an error the service reads on from', async () => {
+		const { start, wire, event, bar } = setup(true)
+		await start()
+		wire({ type: 'session.error' })
+		wire({ type: 'computer.error' })
+		wire({
+			type: 'error',
+			error: { type: 'service_unavailable_error', code: 'model_busy', message: 'busy' },
+		})
+		wire({ type: 'error', error: { type: 'invalid_request_error', code: 'other', message: 'm' } })
+		expect(event.sender.send).not.toHaveBeenCalledWith(
+			'control-bar:voice-failed',
+			expect.anything(),
+		)
+		expect(bar['panel']?.shared).toBeDefined()
 	})
 
 	it('does not report a command sequence problem as a network failure', async () => {

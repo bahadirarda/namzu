@@ -534,7 +534,7 @@ describe('live click results', () => {
 
 	it.each([
 		['succeeded', {}],
-		['failed', { code: 'failed' }],
+		['failed', { code: 'execution_failed' }],
 		['skipped', { code: 'stale_context' }],
 	] as const)(
 		'sends exactly one minimal %s result on the originating peer',
@@ -574,7 +574,7 @@ describe('live click results', () => {
 		},
 	)
 
-	it('answers a command the host never runs once, as failed, and nothing it does run', async () => {
+	it('answers a command the host never runs once, as failed with invalid_command, and nothing it does run', async () => {
 		const { peer, commands, channel } = await connected()
 		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
 		commands(
@@ -592,19 +592,19 @@ describe('live click results', () => {
 		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
 			type: 'computer.command.results',
 			event_id: expect.stringMatching(/^[a-f0-9-]{36}$/iu),
-			results: [{ command_id: 'key', status: 'failed', code: 'unsupported' }],
+			results: [{ command_id: 'key', status: 'failed', code: 'invalid_command' }],
 		})
 		commands(ready('later', { type: 'computer.draw' }))
 		expect(channel.send).toHaveBeenCalledTimes(2)
 		expect(JSON.parse(channel.send.mock.calls[1][0]).results).toEqual([
-			{ command_id: 'later', status: 'failed', code: 'unsupported' },
+			{ command_id: 'later', status: 'failed', code: 'invalid_command' },
 		])
 		peer.close()
 		commands(ready('after', { type: 'computer.draw' }))
 		expect(channel.send).toHaveBeenCalledTimes(2)
 	})
 
-	it("sends a native command's result in the live service's shape, once, with its code, reason and held keys", async () => {
+	it("sends a native command's result in the live service's shape, once, with its code and held keys and no words", async () => {
 		const { peer, commands, channel } = await connected()
 		const ready = (command_id: string, command: object) => ({ op: 'ready', command_id, command })
 		commands(
@@ -623,8 +623,8 @@ describe('live click results', () => {
 			commandId: 'key',
 			status: 'failed',
 			code: 'invalid_command',
-			output: 'Key warp is unavailable.\u0007',
 			held: ['cmd'],
+			// Only a command that succeeded has a clock.
 			timestamp: 12.75,
 		})
 		peer.clickResult({ sessionId: 'peer', commandId: 'key', status: 'succeeded' })
@@ -643,8 +643,6 @@ describe('live click results', () => {
 					command_id: 'key',
 					status: 'failed',
 					code: 'invalid_command',
-					timestamp: 12.75,
-					output: 'Key warp is unavailable.',
 				},
 			],
 			held_modifiers: ['cmd'],
@@ -652,26 +650,19 @@ describe('live click results', () => {
 		peer.close()
 	})
 
-	it('answers a click the host ran natively after a move with its reason does', async () => {
+	it('answers a click the host ran natively after a move with its code does', async () => {
 		const { peer, commands, channel } = await connected()
 		commands(click())
 		peer.clickResult({
 			...result,
 			status: 'failed',
-			code: 'execution_failed',
-			output: 'This control needs its visible name before a click.',
+			code: 'invalid_command',
 			held: [],
-			timestamp: 7.5,
 		})
-		expect(JSON.parse(channel.send.mock.calls[0][0]).results).toEqual([
-			{
-				command_id: result.commandId,
-				status: 'failed',
-				code: 'execution_failed',
-				timestamp: 7.5,
-				output: 'This control needs its visible name before a click.',
-			},
-		])
+		expect(JSON.parse(channel.send.mock.calls[0][0])).toMatchObject({
+			results: [{ command_id: result.commandId, status: 'failed', code: 'invalid_command' }],
+			held_modifiers: [],
+		})
 		peer.close()
 	})
 
@@ -715,7 +706,6 @@ describe('live click results', () => {
 			commandId: 'dropped',
 			status: 'skipped',
 			code: 'invalid_command',
-			output: 'private',
 			timestamp: 4.5,
 		})
 		peer.clickResult({ sessionId: 'peer', commandId: 'dropped', status: 'skipped', timestamp: 5 })
@@ -725,8 +715,6 @@ describe('live click results', () => {
 			commandId: 'refused',
 			status: 'failed',
 			code: 'execution_failed',
-			output: 'Nothing was done.',
-			timestamp: 7,
 		})
 		// An effect nobody can confirm gets no answer, so that it never invites a retry.
 		peer.clickResult({
@@ -738,16 +726,9 @@ describe('live click results', () => {
 		peer.clickResult({ sessionId: 'peer', commandId: 'unknown', status: 'succeeded', timestamp: 9 })
 		expect(channel.send.mock.calls.map(([sent]) => JSON.parse(sent).results)).toEqual([
 			[{ command_id: 'ran', status: 'succeeded', timestamp: 3 }],
-			[{ command_id: 'dropped', status: 'skipped', code: 'stale_context', timestamp: 4.5 }],
-			[
-				{
-					command_id: 'refused',
-					status: 'failed',
-					code: 'execution_failed',
-					output: 'Nothing was done.',
-					timestamp: 7,
-				},
-			],
+			// Skipped is always stale_context, and only what succeeded has a clock.
+			[{ command_id: 'dropped', status: 'skipped', code: 'stale_context' }],
+			[{ command_id: 'refused', status: 'failed', code: 'execution_failed' }],
 		])
 		expect(JSON.parse(channel.send.mock.calls[0][0])).toEqual({
 			type: 'computer.command.results',
@@ -889,8 +870,7 @@ describe('live click results', () => {
 		'computer.command.cancelled',
 		'computer.input.nack',
 		'computer.safety.started',
-		'session.cancelled',
-		'computer.hangup',
+		'session.closed',
 		'muted mic',
 		'ended screen',
 		'cancelled update',
@@ -923,6 +903,106 @@ describe('live click results', () => {
 		commands(click())
 		peer.clickResult(result)
 		expect(channel.send).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it.each([
+		'error',
+		'hangup',
+		'session.error',
+		'session.cancelled',
+		'session.hangup',
+		'computer.error',
+		'computer.hangup',
+	])('keeps the pending receipt on %s, which only the host decides on', async (type) => {
+		const { peer, receive, commands, channel, options } = await connected()
+		commands(click())
+		receive({ type, error: { type: 'server_error', code: 'model_busy', message: 'busy' } })
+		peer.clickResult(result)
+		expect(channel.send).toHaveBeenCalledOnce()
+		expect(options.event).toHaveBeenCalledWith(expect.objectContaining({ type }))
+		peer.close()
+	})
+
+	it('forwards an error as its own object: the error field, and what it knows of the input named', async () => {
+		vi.useFakeTimers()
+		const { peer, receive, commands, channel, options } = await connected()
+		commands(click(), click('ran'))
+		peer.clickResult({ ...result, status: 'failed' })
+		peer.clickResult({ ...result, commandId: 'ran' })
+		const sent = (index: number) => JSON.parse(channel.send.mock.calls[index][0]).event_id as string
+		const failed = sent(0)
+		const ran = sent(1)
+		expect(peer.ask({ sessionId: 'peer', eventId: 'typed', text: 'What is this?' })).toBe(true)
+		const error = (client_event_id?: string, extra: object = {}) => ({
+			type: 'error',
+			event_id: 'server-event',
+			private: 'screen text',
+			error: {
+				type: 'invalid_request_error',
+				code: 'some_code',
+				message: 'private message',
+				...(client_event_id ? { client_event_id } : {}),
+			},
+			...extra,
+		})
+		options.event.mockClear()
+		receive(error(failed, { namzuInput: { kind: 'resultSucceeded', pending: false } }))
+		await vi.advanceTimersByTimeAsync(500)
+		receive(error(ran))
+		receive(error('typed'))
+		receive({ type: 'input.accepted', client_event_id: failed })
+		receive({ type: 'input.accepted', client_event_id: 'typed' })
+		await vi.advanceTimersByTimeAsync(1000)
+		receive(error(failed))
+		receive(error('typed'))
+		receive(error('unknown'))
+		receive(error())
+		const forwarded = options.event.mock.calls
+			.map(([event]) => event)
+			.filter((event) => event.type === 'error')
+		// The service's own fields beside the error never cross, and its own note is replaced.
+		expect(forwarded[0]).toEqual({
+			type: 'error',
+			error: {
+				type: 'invalid_request_error',
+				code: 'some_code',
+				message: 'private message',
+				client_event_id: failed,
+			},
+			namzuInput: { kind: 'resultFailed', pending: true, age: 'lt100ms' },
+		})
+		expect(forwarded.slice(1).map((event) => event.namzuInput)).toEqual([
+			{ kind: 'resultSucceeded', pending: false, age: 'lt1s' },
+			{ kind: 'typedAsk', pending: true, age: 'lt1s' },
+			{ kind: 'resultFailed', pending: false, age: 'ge1s' },
+			{ kind: 'typedAsk', pending: false, age: 'ge1s' },
+			{ kind: 'none', pending: false },
+			undefined,
+		])
+		// An error ends nothing here, and clears no receipt: the host decides.
+		commands(click('later'))
+		peer.clickResult({ ...result, commandId: 'later' })
+		expect(channel.send).toHaveBeenCalledTimes(4)
+		expect(options.failed).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it('forgets the oldest input it sent, which then counts as not pending', async () => {
+		const { peer, receive, commands, channel, options } = await connected()
+		const ids = Array.from({ length: 65 }, (_, i) => `c${i}`)
+		commands(...ids.slice(0, 32).map((id) => click(id)))
+		commands(...ids.slice(32).map((id) => click(id)))
+		for (const id of ids) peer.clickResult({ ...result, commandId: id, status: 'failed' })
+		const first = JSON.parse(channel.send.mock.calls[0][0]).event_id
+		const second = JSON.parse(channel.send.mock.calls[1][0]).event_id
+		options.event.mockClear()
+		receive({ type: 'error', error: { code: 'x', message: 'y', client_event_id: first } })
+		receive({ type: 'error', error: { code: 'x', message: 'y', client_event_id: second } })
+		expect(options.event.mock.calls.map(([event]) => event.namzuInput)).toEqual([
+			{ kind: 'none', pending: false },
+			expect.objectContaining({ kind: 'resultFailed', pending: true }),
+		])
 		peer.close()
 	})
 
@@ -1522,7 +1602,6 @@ describe('local picture dimensions for live pointer commands', () => {
 	it.each([
 		'close',
 		'session.closed',
-		'computer.hangup',
 		'transport failure',
 		'ended track',
 		'outage during partial',
@@ -1548,7 +1627,7 @@ describe('local picture dimensions for live pointer commands', () => {
 			})
 			pc.connectionState = 'disconnected'
 			pc.onconnectionstatechange?.()
-		} else if (reason === 'session.closed' || reason === 'computer.hangup') {
+		} else if (reason === 'session.closed') {
 			channel.onmessage?.({ data: JSON.stringify({ type: reason }) })
 		}
 		selected.onmute?.()

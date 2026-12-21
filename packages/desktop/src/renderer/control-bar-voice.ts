@@ -654,7 +654,13 @@ export class ControlBarVoiceController {
 								if (this.current === run) this.api.screenVoiceHealth?.('silentInput')
 							},
 							(stage) => {
-								if (stage === 'noiseAdapted') reportTurnHealth(stage)
+								if (
+									stage === 'noiseAdapted' ||
+									stage === 'finishedReplaced' ||
+									stage === 'speechRetracted' ||
+									stage === 'speechRestored'
+								)
+									reportTurnHealth(stage)
 								else meterStage = stage
 							},
 						)

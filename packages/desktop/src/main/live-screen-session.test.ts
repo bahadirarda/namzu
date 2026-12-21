@@ -744,17 +744,36 @@ describe('live turn ownership', () => {
 			expect(live.submit('Open Notes.', false, undefined, command)).toBe(true)
 			await finish(outcome)
 			await finish(outcome)
+			// Only a task that ran has a clock, and no answer has words.
 			expect(answers(host)).toEqual([
 				{
 					...command,
 					status,
-					timestamp: expect.any(Number),
 					...(status === 'failed'
-						? { code: 'execution_failed', output: expect.stringMatching(/^Nothing was done/) }
-						: {}),
+						? { code: 'execution_failed' }
+						: { timestamp: expect.any(Number) }),
 				},
 			])
 		})
+
+		it.each([
+			['reported', 'succeeded'],
+			['refused', undefined],
+		] as const)(
+			'answers a task whose command already sent an input only when it ran: %s',
+			async (outcome, status) => {
+				const { live, host, finish } = fixture()
+				// A draft's press of its field went out before the task that types into it.
+				expect(live.submit('Open Notes.', false, undefined, { ...command, inputSent: true })).toBe(
+					true,
+				)
+				await finish(outcome)
+				// Failed would say nothing of the command ran, and nothing of the flag reaches the answer.
+				expect(answers(host)).toEqual(
+					status ? [{ ...command, status, timestamp: expect.any(Number) }] : [],
+				)
+			},
+		)
 
 		it.each(['unverified', 'failed', 'cancelled'] as const)(
 			'never answers a task whose effect is unknown (%s)',

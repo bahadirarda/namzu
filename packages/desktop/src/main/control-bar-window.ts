@@ -20,11 +20,13 @@ import {
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
 	type ScreenVoiceHealthStage,
+	liveTextWindow,
 } from '../shared/control-bar-voice.js'
 import type { ControlBarState } from '../shared/control-bar.js'
-import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { ExpectedHostAnswer, LiveInputNotSent } from '../shared/expected-host-answer.js'
 import { planLanguage, preferredLanguage } from '../shared/plan-voice-language.js'
 import type { DesktopEvent } from '../shared/protocol.js'
+import type { VoiceDraftRoute } from '../shared/screen-command-types.js'
 import { ControlBarPosition } from './control-bar-position.js'
 import { ControlBarVoice } from './control-bar-voice.js'
 import { ControlDisplay } from './control-display.js'
@@ -80,6 +82,16 @@ function isSharedLabelClick(task: string) {
 		/['’‘]y?[ae] (?:bas|tıkla)$/u.test(line)
 	)
 }
+/** A draft focus whose press may have reached the window. It keeps the helper's check word, if any. */
+function pressUnconfirmed(error: unknown): Error {
+	const known =
+		error && typeof error === 'object' ? (error as { code?: unknown; check?: unknown }) : {}
+	if (error instanceof Error && known.code === 'draft_press_unconfirmed') return error
+	return Object.assign(new Error('The press may have reached the window. Nothing more is sent.'), {
+		code: 'draft_press_unconfirmed',
+		check: typeof known.check === 'string' ? known.check : 'after_press',
+	})
+}
 const changedScreenTarget =
 	'The shared display or task session changed. Restart screen sharing and repeat the request.'
 
@@ -91,6 +103,8 @@ const screenFailure = {
 	interrupted: 'The screen command was interrupted. Start voice input again.',
 	limit: 'Screen session limit reached. Start voice input again.',
 	ended: 'The voice session ended. Start voice input again to go on.',
+	// The connection held: the service itself stopped the session.
+	service: 'The voice service stopped this session. Start voice input again to go on.',
 } satisfies Record<ScreenVoiceFailure, string>
 
 interface ControlOptions {
@@ -163,6 +177,8 @@ interface ControlOptions {
 
 type VoiceDiagnosticOperation =
 	| `voiceHealth.${ScreenVoiceHealthStage}`
+	| VoiceDraftRoute
+	| `voiceHealth.endHostFailure.${Exclude<ScreenVoiceFailure, 'ended'>}`
 	| VoiceTurnIssue
 	| BlockedVoiceAction
 	| UnverifiedVoiceCause
@@ -234,6 +250,15 @@ const stepOperations = new Set<VoiceDiagnosticOperation>([
 // boundary never establishes a microphone turn or permission to act.
 const VOICE_CHECK_GAP_MS = 500
 const VOICE_CHECK_BURSTS = 64
+
+/** The words that describe one answer sent to the voice session: one each time an answer goes out. */
+function resultSent(operation: string): boolean {
+	return (
+		operation.startsWith('voiceHealth.resultSent.') ||
+		operation === 'voiceHealth.resultHasOutput' ||
+		operation === 'voiceHealth.resultHasTimestamp'
+	)
+}
 const VOICE_HEALTH_STAGES = new Set(SCREEN_VOICE_HEALTH_STAGES)
 
 /** Electron 44 on macOS reports getDisplayMedia as a media request with
@@ -593,7 +618,20 @@ export class ControlBar {
 				!this.canShare(p)
 			)
 				return
-			this.voiceOperation(p, `voiceHealth.${stage as ScreenVoiceHealthStage}`)
+			const operation = `voiceHealth.${stage as ScreenVoiceHealthStage}` as const
+			this.voiceOperation(p, operation)
+			// An answer that says a command did not succeed, or that has words, is always recorded: it is
+			// what an error of the service can name, and what a log of the session has to show.
+			const notice =
+				operation === 'voiceHealth.resultHasOutput' ||
+				(operation.startsWith('voiceHealth.resultSent.') &&
+					operation !== 'voiceHealth.resultSent.succeeded')
+			if (!notice) return
+			try {
+				this.options.screenIssue?.(operation)
+			} catch {
+				// A diagnostic cannot change what was sent.
+			}
 		})
 		call('plan-voice-start', (p, sdp, confirmed, language) =>
 			this.connectPlan(
@@ -742,6 +780,15 @@ export class ControlBar {
 			check.bursts++
 			check.activity.clear()
 			check.step.clear()
+		}
+		// What each answer looked like counts every time, as many as there are answers.
+		if (resultSent(operation)) {
+			try {
+				this.options.voiceHealth(operation)
+			} catch {
+				// Diagnostics must not change delivery.
+			}
+			return
 		}
 		if (!startup && check.bursts > VOICE_CHECK_BURSTS) return
 		// A single utterance can produce several verified steps. Keep the
@@ -929,8 +976,10 @@ export class ControlBar {
 				p.sharedTaskTarget?.current() &&
 				result.sessionId === screenId
 			) {
-				// A native command's result carries its clock; only a click's receipt is a click.
-				const click = result.timestamp === undefined
+				// A native command's result lists the held keys, and a text command's carries its code or its
+				// clock; only a click's receipt has none of these.
+				const click =
+					result.held === undefined && result.code === undefined && result.timestamp === undefined
 				if (click && result.status === 'succeeded' && effectVerified)
 					this.voiceOperation(p, 'voiceClickVerified')
 				if (click && result.status === 'skipped') this.voiceOperation(p, 'voiceClickSkipped')
@@ -1049,9 +1098,13 @@ export class ControlBar {
 								!shared.automaticActions ||
 								this.options.fullAccess?.() !== true ||
 								p.drafting ||
-								!display.selected
+								!display.selected ||
+								(input.kind === 'text' &&
+									input.window !== undefined &&
+									!liveTextWindow(input.window))
 							)
-								throw new ExpectedHostAnswer('The shared screen changed.')
+								// Before the engine is asked for anything: nothing went out.
+								throw new LiveInputNotSent('The shared screen changed.')
 							// The virtual pointer shows where a click or scroll goes, or where a drag starts, as
 							// the live service's pointer stays in view while it works. The person's own pointer stays put.
 							const from =
@@ -1128,6 +1181,7 @@ export class ControlBar {
 				? async (app, point, signal) => {
 						let open = true
 						let attempted = false
+						let pressReported = false
 						let painted: { x: number; y: number } | undefined
 						const current = () => open && canFocus(point, signal)
 						if (!current()) throw new Error('Draft unavailable.')
@@ -1158,6 +1212,7 @@ export class ControlBar {
 								},
 								signal,
 							)
+							pressReported = result?.pressed === true
 							const { x, y, pressed, boundary, atEnd, stamp, review } = result
 							if (
 								!current() ||
@@ -1170,6 +1225,11 @@ export class ControlBar {
 							if (pressed) this.pointer.show({ kind: 'click', x, y }, true)
 							this.voiceOperation(p, pressed ? 'voiceDraftPressed' : 'voiceDraftAlreadyFocused')
 							return { boundary, atEnd, stamp, pressed, ...(review ? { review } : {}) }
+						} catch (error) {
+							// Once the press was shown it may have gone out, whatever an older helper or a check
+							// here says after it. Nothing may press the point again or answer that nothing ran.
+							if (attempted || pressReported) throw pressUnconfirmed(error)
+							throw error
 						} finally {
 							open = false
 						}
@@ -1254,6 +1314,15 @@ export class ControlBar {
 			},
 			issue: this.options.screenIssue,
 			turnIssue: (cause) => this.voiceOperation(p, cause),
+			// Which way a draft went is always recorded: it is what explains a draft that did nothing.
+			draftRoute: (word) => {
+				this.voiceOperation(p, word)
+				try {
+					this.options.screenIssue?.(word)
+				} catch {
+					// A diagnostic cannot change what the draft does.
+				}
+			},
 			draftStage: (stage) => this.voiceOperation(p, stage),
 			speechBoundary: (stage) => this.voiceOperation(p, stage),
 			blockedAction: (kind) => this.voiceOperation(p, kind),
@@ -1318,10 +1387,18 @@ export class ControlBar {
 			mark,
 			failed: (reason) => {
 				if (p.shared !== shared) return
-				this.voiceOperation(
-					p,
-					reason === 'ended' ? 'voiceHealth.endSessionEnded' : 'voiceHealth.endHostFailure',
-				)
+				// Each kind by its own word, and always recorded: what ended the session is the first thing
+				// a log of it has to say.
+				const ended =
+					reason === 'ended'
+						? 'voiceHealth.endSessionEnded'
+						: (`voiceHealth.endHostFailure.${reason}` as const)
+				this.voiceOperation(p, ended)
+				try {
+					this.options.screenIssue?.(ended)
+				} catch {
+					// A diagnostic cannot keep the session from ending.
+				}
 				this.cancelVoice(p)
 				if (!p.window.isDestroyed())
 					p.window.webContents.send('control-bar:voice-failed', screenFailure[reason])

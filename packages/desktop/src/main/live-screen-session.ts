@@ -24,17 +24,20 @@ interface LiveHost {
 	expired(): void
 }
 
-/** The text command a task came from, answered once with the task's result answers each command. */
-export type TextCommand = Pick<ScreenClickResult, 'sessionId' | 'commandId'>
+/**
+ * The text command a task came from, answered once with the task's result answers each
+ * command. `inputSent`: an input of the command already went out before its task, such as the press
+ * that focused a draft's field. It is then never answered as failed, which would say that nothing ran;
+ * a task of it that does not run leaves it unanswered.
+ */
+export type TextCommand = Pick<ScreenClickResult, 'sessionId' | 'commandId'> & {
+	readonly inputSent?: true
+}
 
 /** The host's monotonic clock in seconds, the reference of `computer.wait`. */
 export function monotonicSeconds(): number {
 	return Number(process.hrtime.bigint()) / 1e9
 }
-
-/** What a refused step tells the model: nothing went out, so another way is safe to try. */
-export const NOTHING_RAN =
-	'Nothing was done: the step was refused before any input. Try another way.'
 
 const handoffMs = 4_000
 // A cold app can take longer to enter the foreground than an in-app step.
@@ -406,14 +409,20 @@ export class LiveScreenSession {
 	}
 
 	/** One result for the text command, only while the same screen is shared. An uncertain or
-	 * cancelled task gets none, so that it never invites an automatic retry. */
+	 * cancelled task gets none, so that it never invites an automatic retry. A refused step is
+	 * failed with execution_failed: nothing went out, so another way is safe to try. A command one of
+	 * whose inputs went out before its task (`inputSent`) gets none for a refused step either. Only a
+	 * step that ran has a clock. */
 	private answer(command: TextCommand, status: 'succeeded' | 'failed') {
 		if (this.closed || !this.host.sameTarget()) return
+		if (status === 'failed' && command.inputSent) return
 		this.host.clickResult?.({
-			...command,
+			sessionId: command.sessionId,
+			commandId: command.commandId,
 			status,
-			...(status === 'failed' ? { code: 'execution_failed', output: NOTHING_RAN } : {}),
-			timestamp: monotonicSeconds(),
+			...(status === 'failed'
+				? { code: 'execution_failed' as const }
+				: { timestamp: monotonicSeconds() }),
 		})
 	}
 

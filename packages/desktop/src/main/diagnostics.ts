@@ -13,6 +13,12 @@ import { SCREEN_VOICE_HEALTH_STAGES } from '../shared/control-bar-voice.js'
 import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
 import { namedFailure } from '../shared/named-failures.js'
 import type { DesktopDiagnosticsView } from '../shared/protocol.js'
+import {
+	SCREEN_INPUT_AGES,
+	SCREEN_INPUT_KINDS,
+	VOICE_DRAFT_ROUTES,
+	serverCodeWord,
+} from '../shared/screen-command-types.js'
 import { ExpectedRuntimeCloseError } from './expected-close.js'
 import { SupersededConversationSettingsError } from './superseded-settings.js'
 
@@ -181,8 +187,33 @@ const OPERATIONS = new Set([
 	'screenFrameMismatch',
 	'screenFrameStale',
 	'screenFrameRetired',
-	'screenFrameLocal',
+	'screenFrameNoTurn',
+	'screenFrameNoSize',
+	'screenFrameAfterGap',
+	'screenFrameLiveMismatch',
 	'screenFrameTurn',
+	'intentDraft',
+	'intentTask',
+	'intentPoint',
+	'intentMark',
+	'intentRoute',
+	'screenEndError',
+	'screenEndClosed',
+	'screenEndService',
+	'screenEventLifecycle',
+	'closeReason.clientClosed',
+	'closeReason.expired',
+	'closeReason.protocolError',
+	'closeReason.serverClosed',
+	'closeReason.missing',
+	'closeReason.other',
+	'errorCode',
+	'errorType',
+	'errorHasClientEventId',
+	...[...SCREEN_INPUT_KINDS, 'none'].map((kind) => `errorFor.${kind}`),
+	'errorPending',
+	'errorAccepted',
+	...SCREEN_INPUT_AGES.map((age) => `errorAge.${age}`),
 	'screenReplay',
 	'screenCommandType',
 	'screenCommandId',
@@ -208,6 +239,9 @@ const OPERATIONS = new Set([
 	'computerGlow',
 	'screenReply',
 	...SCREEN_VOICE_HEALTH_STAGES.map((stage) => `voiceHealth.${stage}`),
+	...['handshake', 'transport', 'protocol', 'safety', 'interrupted', 'limit', 'service'].map(
+		(kind) => `voiceHealth.endHostFailure.${kind}`,
+	),
 	'voiceSessionClosed',
 	'voiceLaunchAfterDrop',
 	'voiceSelectionAfterDrop',
@@ -222,7 +256,8 @@ const OPERATIONS = new Set([
 	'voiceDraftReview',
 	'voiceDraftVerified',
 	'voiceDraftUnverified',
-	'voiceDraftFocus',
+	'voiceDraftOwner',
+	...VOICE_DRAFT_ROUTES,
 	'voiceDraftPrompt',
 	'voiceDraftRow',
 	'voiceDraftTarget',
@@ -234,6 +269,11 @@ const OPERATIONS = new Set([
 	'voiceDraftUnavailable',
 	'voiceFrameWhileSpeaking',
 	'voiceTextSkipped',
+	'voiceTextRefused',
+	'voiceTextInvalid',
+	'skipHeld',
+	'skipFlushed',
+	'skipDropped',
 	'voiceTextTyped',
 	'voiceTextUncertain',
 	'voiceNativeKeyUnsent',
@@ -278,6 +318,7 @@ const OPERATIONS = new Set([
 	'voiceIntentPointTurn',
 	'voiceIntentLabel',
 	'voiceIntentFrame',
+	'voiceIntentTurn',
 	'voiceIntentShape',
 	'voiceIntentNative',
 	'voiceIntentJson',
@@ -294,6 +335,7 @@ const OPERATIONS = new Set([
 	'voiceQuestionInterrupted',
 	'voiceQuestionSkipped',
 	'voiceQuestionLate',
+	'voiceQuestionTooLarge',
 	'voiceSafetyBlocked',
 	'voiceSafetyCancelled',
 	'voiceSafetyUnavailable',
@@ -590,6 +632,20 @@ const OPERATIONS = new Set([
 	'namzu/computer/live-input',
 ])
 
+/** `errorCode.<word>` and `errorType.<word>` carry a service's code or type to its own attribute. */
+function serverWord(
+	operation: string,
+): { operation: 'errorCode' | 'errorType'; field: 'code' | 'type'; word: string } | undefined {
+	const match = /^(errorCode|errorType)\.(.*)$/su.exec(operation)
+	if (!match) return
+	const kind = match[1] as 'errorCode' | 'errorType'
+	return {
+		operation: kind,
+		field: kind === 'errorCode' ? 'code' : 'type',
+		word: serverCodeWord(match[2]),
+	}
+}
+
 export type LiveSelectionRefusal = 'label-review' | 'invalid' | 'invalid-or-expired'
 
 /** Exact CLI refusals made before any input. Anything else leaves delivery unproved. */
@@ -884,10 +940,16 @@ export class DesktopDiagnostics implements DesktopDiagnosticSink {
 				attributes['namzu.desktop.engine'] = context.engine
 			if (context.platform && ['win32', 'linux', 'darwin', 'other'].includes(context.platform))
 				attributes['os.type'] = context.platform
-			if (context.operation)
-				attributes['namzu.desktop.operation'] = OPERATIONS.has(context.operation)
-					? context.operation
-					: 'unknown'
+			if (context.operation) {
+				const server = serverWord(context.operation)
+				if (server) {
+					attributes['namzu.desktop.operation'] = server.operation
+					attributes[`namzu.desktop.server.${server.field}`] = server.word
+				} else
+					attributes['namzu.desktop.operation'] = OPERATIONS.has(context.operation)
+						? context.operation
+						: 'unknown'
+			}
 			if (context.connection && /^[0-9a-f-]{36}$/.test(context.connection))
 				attributes['namzu.desktop.connection'] = context.connection
 			for (const key of [

@@ -3,9 +3,14 @@ import type { ScreenInspection } from '../shared/control-bar-voice.js'
 import {
 	INERT_SCREEN_COMMANDS,
 	NATIVE_SCREEN_COMMANDS,
+	type SCREEN_INPUT_AGES,
+	type SCREEN_INPUT_KINDS,
 	SCREEN_INSPECT_COMMAND,
+	SCREEN_LIFECYCLE_EVENTS,
 	SCREEN_TEXT_COMMAND,
 	droppableScreenCommand,
+	screenErrorInput,
+	serverCodeWord,
 } from '../shared/screen-command-types.js'
 import {
 	type LivePictureSize,
@@ -44,6 +49,9 @@ export type ScreenVoiceFailure =
 	| 'limit'
 	/** The service ended the session in the ordinary way: it expired, or the server closed it. */
 	| 'ended'
+	/** The service reported an error it cannot go on from, or one about an input of ours it had not
+	 * yet accepted. The connection itself was fine. */
+	| 'service'
 
 /** Closed diagnostic codes only. Never send event fields or payloads to diagnostics. */
 export type ScreenProtocolIssue =
@@ -67,21 +75,66 @@ export type ScreenProtocolIssue =
 	| 'screenFrameMismatch'
 	| 'screenFrameRetired'
 	| 'screenFrameStale'
-	| 'screenFrameLocal'
+	/** A local check refused the picture: no local turn, no measured size, a picture from before a gap,
+	 * or a live picture that is not the one the command began on. */
+	| 'screenFrameNoTurn'
+	| 'screenFrameNoSize'
+	| 'screenFrameAfterGap'
+	| 'screenFrameLiveMismatch'
 	| 'screenFrameTurn'
 	| 'screenOperation'
 	| 'screenDelta'
 	| 'screenMismatch'
+	/** What a command refused for its picture asked for. */
+	| `intent${'Draft' | 'Task' | 'Point' | 'Mark' | 'Route'}`
+	/** What the service sent that can end a session, before anything is decided about it. */
+	| 'screenEndError'
+	| 'screenEndClosed'
+	| 'screenEndService'
+	| 'screenEventLifecycle'
+	| `closeReason.${CloseReason}`
+	/** The service's error code and type, each only as a plain code word, `other` otherwise. */
+	| `errorCode.${string}`
+	| `errorType.${string}`
+	| 'errorHasClientEventId'
+	| `errorFor.${(typeof SCREEN_INPUT_KINDS)[number] | 'none'}`
+	| 'errorPending'
+	| 'errorAccepted'
+	| `errorAge.${(typeof SCREEN_INPUT_AGES)[number]}`
 
-const transportEnded = new Set([
+type CloseReason =
+	| 'clientClosed'
+	| 'expired'
+	| 'protocolError'
+	| 'serverClosed'
+	| 'missing'
+	| 'other'
+
+function closeReason(reason: unknown): CloseReason {
+	if (reason === undefined || reason === null) return 'missing'
+	if (reason === 'client_closed') return 'clientClosed'
+	if (reason === 'expired') return 'expired'
+	if (reason === 'protocol_error') return 'protocolError'
+	if (reason === 'server_closed') return 'serverClosed'
+	return 'other'
+}
+
+/** Error codes a session cannot go on from. */
+const FATAL_ERRORS: ReadonlySet<string> = new Set([
+	'forbidden',
+	'state_resync_required',
+	'history_unavailable',
+	'history_store_unavailable',
+	'history_writer_fenced',
+	'history_checkpoint_failed',
+	'task_state_conflict',
+])
+
+/** Before the session is verified, or in a one-shot question, anything that may end it still does. */
+const endedBeforeReady: ReadonlySet<string> = new Set([
 	'error',
-	'hangup',
 	'session.closed',
-	'session.error',
-	'session.cancelled',
-	'session.hangup',
-	'computer.error',
-	'computer.hangup',
+	...SCREEN_LIFECYCLE_EVENTS,
 ])
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -110,6 +163,8 @@ export type ScreenIntentIssue =
 	| 'voiceIntentPointTurn'
 	| 'voiceIntentLabel'
 	| 'voiceIntentFrame'
+	/** No local turn of the microphone is bound to the command, while its picture was current. */
+	| 'voiceIntentTurn'
 	| 'voiceIntentPartial'
 	| 'voiceIntentPointerTimeout'
 	| ReturnType<typeof rejectedLiveIntent>
@@ -157,8 +212,12 @@ interface ScreenVoiceEventsOptions {
 	readonly result: (value: LiveIntent, clickId?: string) => void
 	/** Names the command whose intent `result` publishes next. */
 	readonly publishing?: (commandId: string) => void
-	/** Complete text commands of the session that were dropped before anything ran, so each can be answered. */
-	readonly skipped?: (commandIds: readonly string[]) => void
+	/** Complete text commands of the session that were dropped before anything ran, so each can be
+	 * answered, with the code that says why (see `TextSkip`). */
+	readonly skipped?: (commandIds: readonly string[], answer: TextSkip) => void
+	/** The service refused the open typed question, named by its event id, as too large. True when it
+	 * was the open question, which then ends on its own. */
+	readonly questionTooLarge?: (eventId: string) => boolean
 	readonly interrupted?: () => void
 	readonly questionPending?: () => boolean
 	readonly failed: (reason: ScreenVoiceFailure) => void
@@ -214,6 +273,19 @@ export function isSingleNamedSelection(
 	)
 }
 
+/** What a command refused for its picture asked for, as a word. Never its text or position. */
+function intentWord(
+	value: LiveIntent,
+	route = false,
+): `intent${'Draft' | 'Task' | 'Point' | 'Mark' | 'Route'}` {
+	if (value.kind === 'draft' || value.kind === 'clearDraft') return 'intentDraft'
+	if (value.kind === 'point') return 'intentPoint'
+	if (value.kind === 'mark') return 'intentMark'
+	if (route || (value.kind === 'task' && !value.at && isNamedNavigation(value.task)))
+		return 'intentRoute'
+	return 'intentTask'
+}
+
 interface PointerHint {
 	readonly moveId: string
 	readonly turn?: number
@@ -267,6 +339,41 @@ function namedPointer(text: string, hint: PointerHint) {
 		return { ...intent, at: hint.pair.at }
 }
 
+/**
+ * How a text command that never ran is answered, in the live service's codes. `stale_context` (skipped) only when
+ * its picture was not current, so that the same request from the current picture can run.
+ * `invalid_command` (failed) when the command itself could not be read as one this host runs.
+ * `execution_failed` (failed) for any other refusal: nothing ran, and the same command would be refused
+ * again.
+ */
+export type TextSkip = 'stale_context' | 'execution_failed' | 'invalid_command'
+
+/** The answer for a text refused for this cause. Without a cause, nothing but its picture refused it. */
+export function textSkip(cause: ScreenIntentIssue | undefined): TextSkip {
+	if (cause === undefined || cause === 'voiceIntentFrame') return 'stale_context'
+	switch (cause) {
+		case 'voiceIntentBatch':
+		case 'voiceIntentReply':
+		case 'voiceIntentCommand':
+		case 'voiceIntentPoint':
+		case 'voiceIntentPointTurn':
+		case 'voiceIntentLabel':
+		case 'voiceIntentTurn':
+		case 'voiceIntentPartial':
+		case 'voiceIntentPointerTimeout':
+			return 'execution_failed'
+		// The text itself is not a command this host reads.
+		default:
+			return 'invalid_command'
+	}
+}
+
+/** Notes why this packet refused one of its texts, so that it is answered by its own cause. */
+function refuseText(batch: CommandBatch, id: string, cause: ScreenIntentIssue) {
+	batch.refusals ??= new Map()
+	if (!batch.refusals.has(id)) batch.refusals.set(id, textSkip(cause))
+}
+
 interface CommandBatch {
 	inspect?: { id: string; capture: unknown }
 	atomicInspect: boolean
@@ -282,6 +389,9 @@ interface CommandBatch {
 	natives: NativeReady[]
 	/** Every complete text command of this packet. None runs unless the packet is published. */
 	texts: string[]
+	/** How each text this packet refused for a reason of its own is answered. A text with none here was
+	 * refused for the packet as a whole, and is answered by the packet's cause. */
+	refusals?: Map<string, TextSkip>
 	/** A drag this packet ended without its release. */
 	dragEnded?: number
 }
@@ -444,11 +554,14 @@ export class ScreenVoiceEvents {
 		return true
 	}
 
+	/** `measured` is false when the renderer sent no size: then the picture is missing for that,
+	 * whether or not a local turn is bound too. */
 	receive(
 		raw: unknown,
 		picture?: PictureContext,
 		missingTurn = false,
 		livePicture?: LiveSelectionPicture,
+		measured = true,
 	) {
 		if (this.phase === 'closed') return
 		if (this.review && performance.now() >= this.review.deadline) this.endReview('expired')
@@ -466,7 +579,18 @@ export class ScreenVoiceEvents {
 			if (this.phase === 'opening') return this.fail('handshake')
 			return this.protocol('screenEnvelope')
 		}
-		if (transportEnded.has(event.type)) {
+		// Noted before anything is decided, so that the log names what came even when it ends the session.
+		if (event.type === 'session.closed') {
+			this.diagnose('screenEndClosed')
+			this.diagnose(`closeReason.${closeReason(event.reason)}`)
+		} else if (event.type === 'error') {
+			this.diagnose('screenEndError')
+			this.diagnoseError(event)
+		} else if (SCREEN_LIFECYCLE_EVENTS.has(event.type)) this.diagnose('screenEventLifecycle')
+		if (
+			endedBeforeReady.has(event.type) &&
+			(this.phase === 'opening' || !this.options.interrupted)
+		) {
 			// As the live session reads the reason, an expired or server-closed session is not a lost connection.
 			const ordinary =
 				event.type.endsWith('hangup') ||
@@ -474,6 +598,10 @@ export class ScreenVoiceEvents {
 					(event.reason === 'expired' || event.reason === 'server_closed'))
 			return this.fail(ordinary ? 'ended' : 'transport')
 		}
+		if (event.type === 'session.closed') return this.sessionClosed(event.reason)
+		if (event.type === 'error') return this.serverError(event)
+		// An event type the live service's client does not know ends nothing; it was noted above.
+		if (SCREEN_LIFECYCLE_EVENTS.has(event.type)) return
 
 		if (this.phase === 'opening') {
 			if (
@@ -574,7 +702,7 @@ export class ScreenVoiceEvents {
 		const namingPointer = !!this.pointer
 		const priorId = this.active?.id
 		for (const update of updates) {
-			const failure = this.update(update, batch, picture, livePicture)
+			const failure = this.update(update, batch, picture, livePicture, missingTurn && measured)
 			if (failure === 'limit' || failure === 'interrupted') return this.fail(failure)
 			if (failure) return this.protocol(failure)
 		}
@@ -680,7 +808,15 @@ export class ScreenVoiceEvents {
 			// A rejected completion still belongs to its original begin.
 			if (!namingPointer && (batch.began || !priorId)) this.options.invalidate?.()
 			// Answered first: a typed question is still pending here, and its commands are never asked for again.
-			this.skipTexts(batch.texts)
+			// A text refused for a reason of its own is answered by it. Any other was readable and did not run
+			// only because of its packet: stale when that was the picture, otherwise failed, since what
+			// could not be read was another command.
+			const packet =
+				textSkip(batch.unrecognized ?? (mixedTask ? 'voiceIntentBatch' : undefined)) ===
+				'stale_context'
+					? 'stale_context'
+					: 'execution_failed'
+			for (const id of batch.texts) this.skipTexts([id], batch.refusals?.get(id) ?? packet)
 			if (this.isReady() && (batch.unrecognized || (mixedTask && !batch.inert)))
 				this.options.unrecognized?.(batch.unrecognized ?? 'voiceIntentBatch')
 			return
@@ -1084,6 +1220,8 @@ export class ScreenVoiceEvents {
 		batch: CommandBatch,
 		picture?: PictureContext,
 		livePicture?: LiveSelectionPicture,
+		/** The picture was measured and current, and only no local turn was bound to it. */
+		missingTurn = false,
 	): ScreenProtocolIssue | 'limit' | 'interrupted' | undefined {
 		if (!record(update)) return 'screenEnvelope'
 		if (
@@ -1348,14 +1486,18 @@ export class ScreenVoiceEvents {
 				hint.pair.captureNtp !== active.captureNtp ||
 				Object.keys(update.command).length !== 2)
 		) {
-			batch.unrecognized ??= hint.rejection ?? 'voiceIntentPoint'
+			const cause = hint.rejection ?? 'voiceIntentPoint'
+			refuseText(batch, id, cause)
+			batch.unrecognized ??= cause
 			return
 		}
 		const result = hint
 			? namedPointer(update.command.text, hint)
 			: parseLiveIntent(update.command.text)
 		if (!result) {
-			batch.unrecognized ??= hint ? 'voiceIntentLabel' : rejectedLiveIntent(update.command.text)
+			const cause = hint ? 'voiceIntentLabel' : rejectedLiveIntent(update.command.text)
+			refuseText(batch, id, cause)
+			batch.unrecognized ??= cause
 			return
 		}
 		if (
@@ -1367,6 +1509,8 @@ export class ScreenVoiceEvents {
 				(livePicture && livePicture.speaking <= this.expiredTurn))
 		) {
 			this.diagnose('screenFrameTurn')
+			this.diagnose(intentWord(result))
+			refuseText(batch, id, 'voiceIntentFrame')
 			batch.unrecognized ??= 'voiceIntentFrame'
 			return
 		}
@@ -1401,6 +1545,8 @@ export class ScreenVoiceEvents {
 				else if (begin !== ready) this.diagnose('screenFrameMismatch')
 				else if (recentScreenCapture(ready, 0) !== undefined) this.diagnose('screenFrameRetired')
 				else this.diagnose('screenFrameStale')
+				this.diagnose(intentWord(result, namedRoute))
+				refuseText(batch, id, 'voiceIntentFrame')
 				batch.unrecognized ??= 'voiceIntentFrame'
 				return
 			}
@@ -1425,25 +1571,100 @@ export class ScreenVoiceEvents {
 					picture.size.width !== active.selectionSize?.width ||
 					picture.size.height !== active.selectionSize.height)
 			if (lostRoute || ((this.requireLocalPicture || draft) && !picture && !sameLivePicture)) {
-				this.diagnose('screenFrameLocal')
-				batch.unrecognized ??= 'voiceIntentFrame'
+				// The capture itself was current. A live picture that is not the one the command began on
+				// is still about the picture. A missing local turn is not: the command is answered as one
+				// that could not run, and the person is asked to repeat it.
+				const noTurn = missingTurn && !lostRoute && !livePicture
+				this.diagnose(
+					lostRoute || livePicture
+						? 'screenFrameLiveMismatch'
+						: noTurn
+							? 'screenFrameNoTurn'
+							: this.requireLocalPicture
+								? 'screenFrameAfterGap'
+								: 'screenFrameNoSize',
+				)
+				this.diagnose(intentWord(result, namedRoute))
+				const cause = noTurn ? 'voiceIntentTurn' : 'voiceIntentFrame'
+				refuseText(batch, id, cause)
+				batch.unrecognized ??= cause
 				return
 			}
 			// Claim this frame before publishing. Another ID must not reuse it.
 			this.pictureFloor = capturedAt
 			if (result.kind === 'task' || draft) result.capturedAt = capturedAt
 		}
-		if (result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult)
+		if (result.kind !== 'reply' && result.kind !== 'clarify' && active.beganAfterResult) {
+			refuseText(batch, id, 'voiceIntentBatch')
 			batch.unrecognized ??= 'voiceIntentBatch'
-		else batch.results.push({ id, value: result, clickId: hint?.clickId })
+		} else batch.results.push({ id, value: result, clickId: hint?.clickId })
+	}
+
+	/** As the live session reads a close: expired, closed by the server or by us is the ordinary end. Any other
+	 * reason, or none, means the two sides no longer agree on the session. */
+	private sessionClosed(reason: unknown) {
+		if (reason === 'expired' || reason === 'server_closed' || reason === 'client_closed')
+			return this.fail('ended')
+		this.end('protocol')
+	}
+
+	/** Content-free words for one error: its code and type as plain code words, and what the peer knew
+	 * of the input it names. Never the message or the id. */
+	private diagnoseError(event: Record<string, unknown>) {
+		const error = record(event.error) ? event.error : undefined
+		this.diagnose(`errorCode.${serverCodeWord(error?.code)}`)
+		this.diagnose(`errorType.${serverCodeWord(error?.type)}`)
+		if (typeof error?.client_event_id !== 'string' || !error.client_event_id) return
+		this.diagnose('errorHasClientEventId')
+		const input = screenErrorInput(event)
+		if (!input) return
+		this.diagnose(`errorFor.${input.kind}`)
+		if (input.kind === 'none') return
+		this.diagnose(input.pending ? 'errorPending' : 'errorAccepted')
+		if (input.age) this.diagnose(`errorAge.${input.age}`)
+	}
+
+	/**
+	 * Decides on an `error` in the order its own client does. It ends the session only for a
+	 * malformed error, an input too large that is not the open question, a rate limit, a code the
+	 * session cannot go on from, or an error about an input of ours the service had not accepted yet.
+	 * Anything else was noted and the session goes on: no command, picture or turn changes, and
+	 * nothing is sent again or answered again.
+	 */
+	private serverError(event: Record<string, unknown>) {
+		const error = event.error
+		if (!record(error) || typeof error.code !== 'string' || typeof error.message !== 'string')
+			return this.end('protocol')
+		const { code, type } = error
+		const named =
+			typeof error.client_event_id === 'string' && error.client_event_id
+				? error.client_event_id
+				: undefined
+		if (code === 'input_too_large') {
+			if (named && this.options.questionTooLarge?.(named)) return
+			return this.end('protocol')
+		}
+		if (code === 'rate_limit_exceeded') return this.fail('limit')
+		// The service is busy for a moment: the live session reads on.
+		if (
+			type === 'service_unavailable_error' &&
+			(code === 'internal_error' || code === 'model_busy')
+		)
+			return
+		// The peer's own note says whether the input it names was still waiting for the service.
+		const pending = !!named && screenErrorInput(event)?.pending === true
+		if (FATAL_ERRORS.has(code) || pending) {
+			this.diagnose('screenEndService')
+			return this.fail('service')
+		}
 	}
 
 	/** Nothing of these ran. Each is answered once, like any command a the live session session skips. */
-	private skipTexts(ids: readonly string[]) {
+	private skipTexts(ids: readonly string[], answer: TextSkip = 'stale_context') {
 		if (!ids.length || !this.options.interrupted || !this.isReady()) return
 		if (this.options.questionPending?.()) return
 		try {
-			this.options.skipped?.(ids)
+			this.options.skipped?.(ids, answer)
 		} catch {
 			// An answer that cannot be sent never blocks the session.
 		}
@@ -1464,6 +1685,12 @@ export class ScreenVoiceEvents {
 	}
 
 	private fail(reason: Exclude<ScreenVoiceFailure, 'protocol'>) {
+		this.close()
+		this.options.failed(reason)
+	}
+
+	/** Ends the session for a reason already noted, with no further code. */
+	private end(reason: ScreenVoiceFailure) {
 		this.close()
 		this.options.failed(reason)
 	}

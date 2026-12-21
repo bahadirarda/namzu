@@ -19,6 +19,12 @@ type TurnHealth =
 	| 'speechBrief'
 	| 'quietReady'
 	| 'noiseAdapted'
+	// A soft run, counted before the background was known, took the place of a finished request.
+	| 'finishedReplaced'
+	// Learning the background withdrew a counted run, and no finished request came back.
+	| 'speechRetracted'
+	// Learning the background withdrew a counted run that no read had seen, and the finished request before it is current again.
+	| 'speechRestored'
 
 export type ScreenVoiceActivity =
 	| 'audio'
@@ -250,6 +256,10 @@ export class MicrophoneTurns {
 	// When the last finished turn ended. A newer sound suspends it at once, as it may be the
 	// next request. A click or a cough ends too soon to be one, and the turn then counts again.
 	private finished?: number
+	// What a soft run counted before the background was known replaced: the serial before it and
+	// the finished request it suspended. That run may be the background itself. Kept only while
+	// no read has returned the run's serial, so taking the run back never shows a smaller one.
+	private unread?: { serial: number; finished: number | undefined }
 
 	constructor(private readonly health?: (stage: TurnHealth) => void) {}
 
@@ -286,9 +296,20 @@ export class MicrophoneTurns {
 			// A steady fan may have crossed the fixed threshold first. It
 			// must not become a completed request just because we learnt it.
 			if (this.strongFrames < 3) {
+				const counted = this.frames >= 3
 				this.frames = 0
 				this.last = Number.NEGATIVE_INFINITY
+				// Nothing outside has seen the run's serial, so withdrawing it is not visible.
+				// The request it suspended is the latest one again, within its own window.
+				const unread = this.unread
+				if (unread) {
+					this.serial = unread.serial
+					this.finished = unread.finished
+				}
+				if (counted)
+					this.health?.(unread?.finished !== undefined ? 'speechRestored' : 'speechRetracted')
 			}
+			this.unread = undefined
 			this.quietFrames = 0
 			this.health?.('noiseAdapted')
 		}
@@ -309,6 +330,7 @@ export class MicrophoneTurns {
 		this.strongTimes.length = 0
 		this.resumedFrames = undefined
 		this.finished = undefined
+		this.unread = undefined
 	}
 
 	sample(rms: number, now: number) {
@@ -334,6 +356,7 @@ export class MicrophoneTurns {
 			this.strongFrames = 0
 			this.strongTimes.length = 0
 			this.resumedFrames = undefined
+			this.unread = undefined
 		} else if (this.resumedFrames !== undefined) {
 			// A brief pause can split a streamed command. Require consecutive
 			// clear samples to distinguish continued speech from a noisy tail.
@@ -356,11 +379,21 @@ export class MicrophoneTurns {
 			this.strongFrames++
 			this.strongTimes.push(now)
 			if (this.strongTimes.length > 3) this.strongTimes.shift()
+			// Clear speech is never taken back as background.
+			if (this.strongFrames >= 3) this.unread = undefined
 		}
-		if (++this.frames === 3 || this.resumedFrames === 3 || restarted) {
+		const third = ++this.frames === 3
+		if (third || this.resumedFrames === 3 || restarted) {
 			// A quieter new speaker can meet the resumption threshold first.
 			// Never inherit a previous peak or count the later rise twice.
 			if (this.resumedFrames === 3) this.foreground.resume(now)
+			// Before the background is known, a soft run may be that background.
+			// Keep what it replaces until a read returns its serial.
+			this.unread =
+				third && this.quietLimit === INPUT_LEVEL && this.strongFrames < 3
+					? { serial: this.serial, finished: this.finished }
+					: undefined
+			if (this.unread?.finished !== undefined) this.health?.('finishedReplaced')
 			this.serial++
 			this.resumedFrames = undefined
 			this.finished = undefined
@@ -391,6 +424,9 @@ export class MicrophoneTurns {
 			this.resumedFrames = 0
 			this.health?.('quietReady')
 		}
+		// Whatever the purpose, a serial once returned is never taken back. Every
+		// read of commandTurn() and retire() returns through here.
+		this.unread = undefined
 		return this.serial
 	}
 
@@ -398,6 +434,7 @@ export class MicrophoneTurns {
 	retire(now: number) {
 		const serial = this.recent(now)
 		this.finished = undefined
+		this.unread = undefined
 		return serial
 	}
 

@@ -68,7 +68,11 @@ import {
 	type ContextReport,
 	readContextReport,
 } from '../shared/context-protocol.js'
-import type { LiveInputReply, LiveInputRequest } from '../shared/control-bar-voice.js'
+import {
+	type LiveInputReply,
+	type LiveInputRequest,
+	liveWindowIds,
+} from '../shared/control-bar-voice.js'
 import { conversationOfFilesId } from '../shared/conversation-files.js'
 import { QUESTION_TOOL } from '../shared/conversation-status.js'
 import type {
@@ -148,7 +152,7 @@ import {
 } from '../shared/decision-model-protocol.js'
 import type { ProjectDocument } from '../shared/document-preview-protocol.js'
 import { isInRow } from '../shared/event-order.js'
-import { ExpectedHostAnswer } from '../shared/expected-host-answer.js'
+import { ExpectedHostAnswer, LiveInputNotSent } from '../shared/expected-host-answer.js'
 import { EXTENSION_BRIDGE_METHODS, readStateEvent } from '../shared/extensions-view.js'
 import {
 	type HistoryWorkSnapshot,
@@ -458,6 +462,26 @@ function readPastedRanges(value: unknown, prompt: string): { start: number; end:
 		ranges.push({ start: range.start as number, end: range.end as number })
 	}
 	return ranges
+}
+/**
+ * The engine's answer to one live input, with only what this app reads from it: a status, a fixed cause
+ * word, and for a click that went out the window and process it went to, when both are well formed. Any
+ * other answer may have come after the input went out, so it is uncertain.
+ */
+export function readLiveInputReply(reply: unknown, kind: LiveInputRequest['kind']): LiveInputReply {
+	if (reply && typeof reply === 'object' && 'status' in reply) {
+		const row = reply as Record<string, unknown>
+		if (row.status === 'sent')
+			return kind === 'click' && liveWindowIds(row.hwnd, row.pid)
+				? { status: 'sent', hwnd: row.hwnd as number, pid: row.pid as number }
+				: { status: 'sent' }
+		const cause =
+			typeof row.cause === 'string' && /^[a-z_]{1,32}$/u.test(row.cause) ? row.cause : ''
+		if (row.status === 'refused' && cause) return { status: 'refused', cause }
+		// What stopped a drag partway, a fixed code word, or nothing.
+		if (row.status === 'uncertain' && cause) return { status: 'uncertain', cause }
+	}
+	return { status: 'uncertain' }
 }
 export interface LiveInputStatus {
 	available: boolean
@@ -7356,36 +7380,31 @@ export class Operator {
 			session.needsLoad ||
 			!screenId
 		)
-			throw new ExpectedHostAnswer('Full access ended. Reopen Computer Use.')
-		const reply = (await session.client.request(
-			'namzu/computer/live-input',
-			// This app's own windows never take a live key or wheel input.
-			{
-				sessionId: session.runtimeSessionId,
-				screenId,
-				input: { ...input, exclude: [process.pid] },
-			},
-			0,
-		)) as unknown
-		if (reply && typeof reply === 'object' && 'status' in reply) {
-			if (reply.status === 'sent') return { status: 'sent' }
-			if (
-				reply.status === 'refused' &&
-				'cause' in reply &&
-				typeof reply.cause === 'string' &&
-				/^[a-z_]{1,32}$/u.test(reply.cause)
+			// Before the request is written: nothing went out. Any failure of the request itself may come
+			// after the input went out, and stays what it is.
+			throw new LiveInputNotSent('Full access ended. Reopen Computer Use.')
+		let reply: unknown
+		try {
+			reply = await session.client.request(
+				'namzu/computer/live-input',
+				// This app's own windows never take a live key or wheel input.
+				{
+					sessionId: session.runtimeSessionId,
+					screenId,
+					input: { ...input, exclude: [process.pid] },
+				},
+				0,
 			)
-				return { status: 'refused', cause: reply.cause }
-			// What stopped a drag partway, a fixed code word, or nothing.
-			if (
-				reply.status === 'uncertain' &&
-				'cause' in reply &&
-				typeof reply.cause === 'string' &&
-				/^[a-z_]{1,32}$/u.test(reply.cause)
-			)
-				return { status: 'uncertain', cause: reply.cause }
+		} catch (error) {
+			// The engine's own refusal, which it marks as made before it sent anything. A lost connection
+			// or any other failure carries no such mark: the input may have gone out.
+			if (wasNotSent(error))
+				throw new LiveInputNotSent(
+					error instanceof Error && error.message ? error.message : 'The live input was refused.',
+				)
+			throw error
 		}
-		return { status: 'uncertain' }
+		return readLiveInputReply(reply, input.kind)
 	}
 	/**
 	 * Stops the live drag a live screen session sent with this expiry, while it is on its way or

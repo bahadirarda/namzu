@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
+import { LiveInputNotSent } from '../shared/expected-host-answer.js'
 import type { DesktopEvent, PermissionView } from '../shared/protocol.js'
-import { Operator } from './operator.js'
+import { Operator, readLiveInputReply } from './operator.js'
 
 const operators: Operator[] = []
 const directories: string[] = []
@@ -439,4 +440,102 @@ it('rewrites a waiting message in place, and refuses one that already started', 
 	expect(() => owner.updateQueued(session.id, 'gone', 'x')).toThrow(
 		'already started or was removed',
 	)
+})
+
+it('refuses a live key for a conversation with no computer session as one that sent nothing', async () => {
+	const { owner } = harness()
+	await expect(
+		owner.computerLiveInput('missing', 'screen', {
+			kind: 'key',
+			key: 'a',
+			modifiers: [],
+			expiresAt: Date.now() + 4000,
+		}),
+	).rejects.toBeInstanceOf(LiveInputNotSent)
+})
+
+it('refuses a live input the engine marks as refused before it sent anything as one that sent nothing, and nothing else', async () => {
+	const owner = new Operator(
+		{
+			program: process.execPath,
+			args: [fileURLToPath(new URL('./__fixtures__/rpc-process.mjs', import.meta.url))],
+			env: { ...process.env },
+		},
+		() => {},
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{ screenTaskFullAccess: () => true },
+	)
+	operators.push(owner)
+	let failure: unknown
+	const conversations = (owner as unknown as { conversations: Map<string, unknown> }).conversations
+	conversations.set('live', {
+		computerSession: true,
+		computerFullAccess: true,
+		computerClosing: false,
+		needsLoad: false,
+		runtimeSessionId: 'runtime',
+		client: {
+			request: async () => {
+				throw failure
+			},
+		},
+	})
+	const key = { kind: 'key', key: 'a', modifiers: [], expiresAt: Date.now() + 4000 } as const
+	try {
+		// The engine's refusal before its send carries its mark through the connection.
+		failure = Object.assign(new Error('Invalid or expired live input.'), { notSent: true })
+		await expect(owner.computerLiveInput('live', 'screen', key)).rejects.toBeInstanceOf(
+			LiveInputNotSent,
+		)
+		// A lost connection, or a failure without that mark, may come after the input went out.
+		for (const error of [
+			new Error('The engine connection was lost.'),
+			Object.assign(new Error('Invalid live input.'), { engineCode: 'other' }),
+		]) {
+			failure = error
+			const outcome = await owner.computerLiveInput('live', 'screen', key).catch((e) => e)
+			expect(outcome).toBe(error)
+			expect(outcome).not.toBeInstanceOf(LiveInputNotSent)
+		}
+	} finally {
+		conversations.delete('live')
+	}
+})
+
+it("keeps a live click's window and process from the engine's answer only when both are well formed", () => {
+	expect(readLiveInputReply({ status: 'sent', hwnd: 9, pid: 501 }, 'click')).toEqual({
+		status: 'sent',
+		hwnd: 9,
+		pid: 501,
+	})
+	for (const reply of [
+		{ status: 'sent', hwnd: 9 },
+		{ status: 'sent', hwnd: 0, pid: 501 },
+		{ status: 'sent', hwnd: 2 ** 32, pid: 501 },
+		{ status: 'sent', hwnd: 9, pid: 2 ** 31 },
+		{ status: 'sent', hwnd: '9', pid: 501 },
+		{ status: 'sent', hwnd: 9.5, pid: 501 },
+	])
+		expect(readLiveInputReply(reply, 'click')).toEqual({ status: 'sent' })
+	// Only a click names the window it went to.
+	expect(readLiveInputReply({ status: 'sent', hwnd: 9, pid: 501 }, 'text')).toEqual({
+		status: 'sent',
+	})
+	expect(readLiveInputReply({ status: 'refused', cause: 'visual_owner' }, 'text')).toEqual({
+		status: 'refused',
+		cause: 'visual_owner',
+	})
+	// A refusal without a plain cause word may have come after the input went out.
+	expect(readLiveInputReply({ status: 'refused', cause: 'Private words' }, 'text')).toEqual({
+		status: 'uncertain',
+	})
+	expect(readLiveInputReply({ status: 'uncertain', cause: 'drag_cut' }, 'drag')).toEqual({
+		status: 'uncertain',
+		cause: 'drag_cut',
+	})
+	expect(readLiveInputReply(undefined, 'key')).toEqual({ status: 'uncertain' })
 })

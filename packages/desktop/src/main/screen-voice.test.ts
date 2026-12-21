@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COMMAND_SETTLE_MS } from '../shared/control-bar-voice.js'
+import { LiveInputNotSent } from '../shared/expected-host-answer.js'
 import type { LiveScreenPoint } from './live-screen-point.js'
 import { monotonicSeconds } from './live-screen-session.js'
 import { ScreenVoice } from './screen-voice.js'
@@ -72,6 +73,31 @@ describe('a question on the existing display share', () => {
 		vi.advanceTimersByTime(16000)
 		expect(host.failed).not.toHaveBeenCalled()
 		voice.close()
+	})
+	it('ends only the typed question the service refused as too large, and the session goes on', () => {
+		const { voice, host } = fixture()
+		const request = voice.ask('A long question')!
+		const tooLarge = (client_event_id: string) => ({
+			type: 'error',
+			error: {
+				type: 'invalid_request_error',
+				code: 'input_too_large',
+				message: 'm',
+				client_event_id,
+			},
+		})
+		voice.receive(tooLarge(request.eventId))
+		expect(voice.view).toEqual({ running: false, error: expect.stringMatching(/too long/u) })
+		expect(host.failed).not.toHaveBeenCalled()
+		expect(host.answered).not.toHaveBeenCalled()
+		// Another input refused as too large is not one the session can go on from.
+		voice.receive(tooLarge('another'))
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith('protocol')
+	})
+	it('ends the session as the service asked, without calling it a lost connection', () => {
+		const { voice, host } = fixture()
+		voice.receive({ type: 'error', error: { code: 'history_unavailable', message: 'm' } })
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith('service')
 	})
 	it('waits for the actual answer after an unsupported standalone completion', () => {
 		const { voice, host, updates, complete } = fixture()
@@ -1073,7 +1099,7 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
-		it('asks for the name of a control the helper will not press unnamed', async () => {
+		it('answers a click the helper will not press unnamed as failed, with no words', async () => {
 			const { voice, send, move, click, answers } = clicking({
 				status: 'refused',
 				cause: 'visual_label',
@@ -1083,12 +1109,9 @@ describe('ongoing live work', () => {
 			await vi.advanceTimersByTimeAsync(200)
 			expect(answers()).toEqual([
 				expect.objectContaining({ commandId: 'move', status: 'succeeded' }),
-				expect.objectContaining({
-					status: 'failed',
-					code: 'execution_failed',
-					output: expect.stringMatching(/select with its exact name/),
-				}),
+				expect.objectContaining({ status: 'failed', code: 'execution_failed' }),
 			])
+			expect(answers()[1]).not.toHaveProperty('output')
 			voice.close()
 		})
 
@@ -1113,9 +1136,9 @@ describe('ongoing live work', () => {
 		})
 
 		it.each([
-			['accessibility_denied', 'voiceNativePermission', /Accessibility is off/u],
-			['visual_secure', 'voiceNativeSecureInput', /secure text field/u],
-		])('says why the helper refused for %s, and records it', async (cause, issue, reason) => {
+			['accessibility_denied', 'voiceNativePermission'],
+			['visual_secure', 'voiceNativeSecureInput'],
+		])('answers a refusal for %s as failed, and records why', async (cause, issue) => {
 			const { voice, host, send, move, answers } = clicking({ status: 'refused', cause })
 			send(move)
 			send({ op: 'ready', command_id: 'down', command: { type: 'computer.scroll', dy: -240 } })
@@ -1124,8 +1147,8 @@ describe('ongoing live work', () => {
 				commandId: 'down',
 				status: 'failed',
 				code: 'execution_failed',
-				output: expect.stringMatching(reason),
 			})
+			expect(answers().at(-1)).not.toHaveProperty('output')
 			expect(host.turnIssue).toHaveBeenCalledWith(issue)
 			voice.close()
 		})
@@ -1139,6 +1162,46 @@ describe('ongoing live work', () => {
 			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeScrollRefused')
 			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeInvalid')
 			expect(host.turnIssue).not.toHaveBeenCalledWith('voiceNativeScrollSent')
+			voice.close()
+		})
+
+		it.each([
+			['a lost connection', new Error('The engine connection was lost.')],
+			['an error reply after the request was written', new Error('Engine error.')],
+		])(
+			'never answers a click that failed with %s, and retires the old picture',
+			async (_, error) => {
+				const { voice, host, clickResult, liveInput, send, move, click } = clicking()
+				liveInput.mockRejectedValueOnce(error)
+				const retire = vi.spyOn(voice, 'effectObserved')
+				send(move)
+				send(click())
+				await vi.advanceTimersByTimeAsync(200)
+				expect(clickResult).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ commandId: 'move', status: 'succeeded' }),
+				)
+				expect(retire).toHaveBeenCalledOnce()
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeClickUncertain')
+				voice.close()
+			},
+		)
+
+		it('answers a click the host refused before it asked the engine as failed', async () => {
+			const { voice, host, answers, liveInput, send, move, click } = clicking()
+			liveInput.mockRejectedValueOnce(new LiveInputNotSent('The shared screen changed.'))
+			const retire = vi.spyOn(voice, 'effectObserved')
+			send(move)
+			send(click())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(answers().at(-1)).toEqual({
+				sessionId: session,
+				commandId: 'click',
+				status: 'failed',
+				code: 'execution_failed',
+				held: [],
+			})
+			expect(retire).not.toHaveBeenCalled()
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeClickUnsent')
 			voice.close()
 		})
 
@@ -1409,21 +1472,17 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
-		it('says a drag leaving its window was refused, so the model sends a task, and lets go of the keys', async () => {
+		it('answers a drag leaving its window as failed, and lets go of the keys', async () => {
 			const { voice, send, to, drag, release, answers } = dragging({
 				status: 'refused',
 				cause: 'path',
 			})
 			send(to('start', 800, 450), drag(), to('end', 1200, 450), release())
 			await vi.advanceTimersByTimeAsync(200)
-			const refused = {
-				status: 'failed',
-				code: 'execution_failed',
-				output: expect.stringMatching(/Send the request as a task/u),
-			}
+			const refused = { status: 'failed', code: 'execution_failed', held: [] }
 			expect(answers().slice(1)).toEqual([
-				expect.objectContaining({ commandId: 'drag', ...refused }),
-				expect.objectContaining({ commandId: 'end', ...refused }),
+				{ sessionId: session, commandId: 'drag', ...refused },
+				{ sessionId: session, commandId: 'end', ...refused },
 				ok('release'),
 			])
 			voice.close()
@@ -1458,6 +1517,37 @@ describe('ongoing live work', () => {
 			},
 		)
 
+		it('never answers a drag whose request failed after it was written, but its release', async () => {
+			const { voice, host, liveInput, retire, send, to, drag, release, statuses } = dragging()
+			liveInput.mockRejectedValueOnce(new Error('The engine connection was lost.'))
+			send(to('start', 800, 450), drag(), to('end', 1200, 450), release())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['release', 'succeeded'],
+			])
+			expect(retire).toHaveBeenCalledOnce()
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceNativeDragUncertain')
+			voice.close()
+		})
+
+		it('answers a drag refused before the engine was asked as failed', async () => {
+			const { voice, liveInput, retire, send, to, drag, release, statuses } = dragging()
+			liveInput.mockRejectedValueOnce(
+				new LiveInputNotSent('Full access ended. Reopen Computer Use.'),
+			)
+			send(to('start', 800, 450), drag(), to('end', 1200, 450), release())
+			await vi.advanceTimersByTimeAsync(200)
+			expect(statuses()).toEqual([
+				['start', 'succeeded'],
+				['drag', 'failed', 'execution_failed'],
+				['end', 'failed', 'execution_failed'],
+				['release', 'succeeded'],
+			])
+			expect(retire).not.toHaveBeenCalled()
+			voice.close()
+		})
+
 		/** A drag whose engine answer waits for `settle`, with the signal it was sent with. */
 		function heldDrag(f: ReturnType<typeof dragging>) {
 			let settle: (reply: unknown) => void = () => {}
@@ -1478,9 +1568,8 @@ describe('ongoing live work', () => {
 		it.each([
 			['the person presses Escape', 'interrupted', 'user_input'],
 			['the reply is interrupted', 'interrupted', 'user_input'],
-			['the picture stops', 'skipped', 'stale_context'],
 		])(
-			'stops a drag under way when %s, and answers it and its moves as the command under way',
+			'stops a drag under way when %s, and answers it and its moves as interrupted',
 			async (when, status, code) => {
 				const f = dragging()
 				const { voice, liveInput, send, to, native, drag, release, statuses, answers } = f
@@ -1496,8 +1585,7 @@ describe('ongoing live work', () => {
 				expect(liveInput).toHaveBeenCalledOnce()
 				expect(held.signal().aborted).toBe(false)
 				if (when === 'the person presses Escape') voice.escapePressed(false)
-				else if (when === 'the reply is interrupted') voice.receive({ type: 'computer.input.nack' })
-				else voice.pictureGap(session)
+				else voice.receive({ type: 'computer.input.nack' })
 				// The engine is told at once, and lifts the button where it is.
 				expect(held.signal().aborted).toBe(true)
 				held.settle({ status: 'uncertain', cause: 'drag_stopped' })
@@ -1508,7 +1596,48 @@ describe('ongoing live work', () => {
 					['end', status, code],
 					['release', 'succeeded'],
 				])
-				expect(answers()[1]?.output).toMatch(/under way|while the drag ran/u)
+				expect(answers()[1]).not.toHaveProperty('output')
+				expect(statuses().at(-1)?.[0]).toBe('after')
+				expect(statuses().at(-1)?.[1]).not.toBe('succeeded')
+				expect(liveInput).toHaveBeenCalledOnce()
+				voice.close()
+			},
+		)
+
+		it.each([
+			['a picture gap stops it', { status: 'uncertain', cause: 'drag_stopped' }],
+			['the engine cannot tell how far it went', { status: 'uncertain' }],
+		])(
+			'never answers a drag whose button went down as one that did not run when %s',
+			async (when, reply) => {
+				const f = dragging()
+				const { voice, liveInput, retire, send, to, native, drag, release, statuses } = f
+				const held = heldDrag(f)
+				send(
+					to('start', 800, 450),
+					drag(),
+					to('end', 1200, 450, 4000),
+					release(),
+					native('after', { type: 'computer.press', key: 'a' }),
+				)
+				await vi.advanceTimersByTimeAsync(200)
+				expect(liveInput).toHaveBeenCalledOnce()
+				if (when === 'a picture gap stops it') {
+					voice.pictureGap(session)
+					expect(held.signal().aborted).toBe(true)
+				}
+				held.settle(reply)
+				await vi.advanceTimersByTimeAsync(200)
+				// Part of it may have run: neither the drag nor its moves are answered, so nothing invites
+				// the same drag again, and every older picture and point is retired.
+				expect(statuses().map(([id]) => id)).not.toContain('drag')
+				expect(statuses().map(([id]) => id)).not.toContain('end')
+				expect(statuses().slice(0, 2)).toEqual([
+					['start', 'succeeded'],
+					['release', 'succeeded'],
+				])
+				expect(retire).toHaveBeenCalled()
+				// Nothing after it in the reply acts on a drag whose end is unknown.
 				expect(statuses().at(-1)?.[0]).toBe('after')
 				expect(statuses().at(-1)?.[1]).not.toBe('succeeded')
 				expect(liveInput).toHaveBeenCalledOnce()
@@ -1530,7 +1659,7 @@ describe('ongoing live work', () => {
 				['end', 'interrupted', 'user_input'],
 				['release', 'succeeded'],
 			])
-			expect(answers()[1]?.output).toMatch(/own input stopped the drag/u)
+			expect(answers()[1]).not.toHaveProperty('output')
 			voice.close()
 		})
 
@@ -1568,11 +1697,11 @@ describe('ongoing live work', () => {
 				['end', 'skipped', 'stale_context'],
 				['release', 'succeeded'],
 			])
-			expect(answers()[1]?.output).toMatch(/Nothing was sent/u)
+			expect(answers()[1]).not.toHaveProperty('output')
 			voice.close()
 		})
 
-		it('never tells a drag refused on a control of a dialog to send a select, which would click', async () => {
+		it('answers a drag refused on a control of a dialog as failed, with no words', async () => {
 			const { voice, send, to, drag, release, answers } = dragging({
 				status: 'refused',
 				cause: 'visual_label',
@@ -1584,10 +1713,7 @@ describe('ongoing live work', () => {
 				expect.objectContaining({ commandId: 'drag', status: 'failed', code: 'execution_failed' }),
 				expect.objectContaining({ commandId: 'end', status: 'failed', code: 'execution_failed' }),
 			])
-			for (const { output } of refused) {
-				expect(output).toMatch(/Send the request as a task/u)
-				expect(output).not.toMatch(/select/u)
-			}
+			for (const answer of refused) expect(answer).not.toHaveProperty('output')
 			voice.close()
 		})
 
@@ -1770,8 +1896,6 @@ describe('ongoing live work', () => {
 				commandId: 'open',
 				status: 'failed',
 				code: 'execution_failed',
-				output: expect.stringMatching(/^Nothing was done/),
-				timestamp: expect.any(Number),
 			})
 			voice.close()
 		})
@@ -1962,9 +2086,10 @@ describe('ongoing live work', () => {
 		)
 
 		const draft = { kind: 'draft', app: 'Notes', text: 'Hello', at: select.at }
+		const draftBoundary = { stamp: 'a'.repeat(64), atEnd: true, boundary: 'word', pressed: true }
 		function draftSession(extra?: Record<string, unknown>) {
 			const f = selectionSession(extra)
-			const boundary = { stamp: 'a'.repeat(64), atEnd: true, boundary: 'word', pressed: true }
+			const boundary = draftBoundary
 			const focus = vi.fn().mockResolvedValue(boundary)
 			const insert = vi.fn()
 			f.host.prepareDraft.mockResolvedValue({ insert, close: vi.fn(async () => {}) })
@@ -2013,24 +2138,70 @@ describe('ongoing live work', () => {
 				voice.close()
 			},
 		)
+		it.each([
+			['pressed', true],
+			['already had the keyboard', false],
+		] as const)(
+			'answers a refused draft task as failed only when its field was not pressed: %s',
+			async (_, pressed) => {
+				const clickResult = vi.fn()
+				const draftRoute = vi.fn()
+				const { voice, host, focus, send, command } = draftSession({ clickResult, draftRoute })
+				focus.mockResolvedValue({ ...draftBoundary, pressed })
+				// A queued task, or a change of display or access, refuses the draft's task.
+				host.dispatch.mockReturnValue(false)
+				send(1, picture, ...command('draft', draft))
+				await vi.advanceTimersByTimeAsync(200)
+				expect(host.dispatch).toHaveBeenCalledOnce()
+				const answers = clickResult.mock.calls
+					.map(([result]) => result)
+					.filter((result) => result.commandId === 'draft')
+				if (pressed) {
+					// The press went out: failed would say nothing ran, and invite the same click again.
+					expect(answers).toEqual([])
+					expect(draftRoute).toHaveBeenCalledWith('voiceDraftUnanswered')
+				} else
+					expect(answers).toEqual([
+						{ sessionId: session, commandId: 'draft', status: 'failed', code: 'execution_failed' },
+					])
+				voice.close()
+			},
+		)
 		describe('a field the check cannot read types it', () => {
 			const unreadable = Object.assign(new Error('no'), { code: 'draft_boundary_unverified' })
-			function typing(reply: (input: { kind: string }) => unknown = () => ({ status: 'sent' })) {
+			const clicked = { status: 'sent', hwnd: 77, pid: 501 }
+			const window = { hwnd: 77, pid: 501, app: 'Notes' }
+			function typing(
+				reply: (input: { kind: string }) => unknown = (input) =>
+					input.kind === 'click' ? clicked : { status: 'sent' },
+			) {
 				const clickResult = vi.fn()
-				const f = draftSession({ clickResult })
+				const draftRoute = vi.fn()
+				const f = draftSession({ clickResult, draftRoute })
 				const liveInput = vi.fn(async (input: { kind: string }) => reply(input))
 				Object.assign(f.host, { liveInput })
-				return { ...f, liveInput, clickResult }
+				const routes = () => draftRoute.mock.calls.map(([word]) => word)
+				const answers = () =>
+					clickResult.mock.calls
+						.map(([result]) => result)
+						.filter((result) => result.commandId === 'draft')
+				return { ...f, liveInput, clickResult, draftRoute, routes, answers }
+			}
+			const failed = {
+				sessionId: session,
+				commandId: 'draft',
+				status: 'failed',
+				code: 'execution_failed',
 			}
 
-			it('clicks the field with the virtual pointer, then types the text into it', async () => {
-				const { voice, host, focus, send, command, liveInput, clickResult } = typing()
+			it('clicks the field with the virtual pointer, then types the text into the window it clicked', async () => {
+				const { voice, host, focus, send, command, liveInput, clickResult, routes } = typing()
 				focus.mockRejectedValue(unreadable)
 				send(1, picture, ...command('draft', draft))
 				await vi.advanceTimersByTimeAsync(200)
 				expect(liveInput.mock.calls.map(([input]) => input)).toEqual([
 					expect.objectContaining({ kind: 'click', x: 412, y: 685, modifiers: [] }),
-					expect.objectContaining({ kind: 'text', text: 'Hello', modifiers: [] }),
+					expect.objectContaining({ kind: 'text', text: 'Hello', modifiers: [], window }),
 				])
 				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextTyped')
 				expect(host.dispatch).not.toHaveBeenCalled()
@@ -2042,54 +2213,209 @@ describe('ongoing live work', () => {
 					status: 'succeeded',
 					timestamp: expect.any(Number),
 				})
+				expect(routes()).toEqual([
+					'voiceDraftFallbackClick',
+					'voiceDraftClickSent',
+					'voiceDraftAnswered.succeeded',
+				])
+				voice.close()
+			})
+
+			it('waits 80 ms after the click before the text', async () => {
+				const { voice, focus, send, command, liveInput } = typing()
+				focus.mockRejectedValue(unreadable)
+				send(1, picture, ...command('draft', draft))
+				await vi.advanceTimersByTimeAsync(0)
+				expect(liveInput).toHaveBeenCalledOnce()
+				await vi.advanceTimersByTimeAsync(79)
+				expect(liveInput).toHaveBeenCalledOnce()
+				await vi.advanceTimersByTimeAsync(1)
+				expect(liveInput).toHaveBeenCalledTimes(2)
 				voice.close()
 			})
 
 			it('types only the text when the field already has the keyboard but its end is unknown', async () => {
-				const { voice, focus, send, command, liveInput, boundary } = typing()
-				focus.mockResolvedValue({ ...boundary, atEnd: false })
+				const { voice, focus, send, command, liveInput } = typing()
+				focus.mockResolvedValue({ ...draftBoundary, atEnd: false, pressed: false })
 				send(1, picture, ...command('draft', { ...draft, kind: 'prose' }))
 				await vi.advanceTimersByTimeAsync(200)
 				expect(liveInput.mock.calls.map(([input]) => input)).toEqual([
 					expect.objectContaining({ kind: 'text', text: 'Hello' }),
 				])
+				expect(liveInput.mock.calls[0]?.[0]).not.toHaveProperty('window')
 				voice.close()
 			})
 
-			it.each(['uncertain', 'refused'])(
+			it.each([
+				[
+					'refused',
+					{ status: 'refused', cause: 'visual_input' },
+					'voiceDraftClickRefused.visual_input',
+				],
+				[
+					'refused by an unknown cause',
+					{ status: 'refused', cause: 'private' },
+					'voiceDraftClickRefused.other',
+				],
+				['uncertain', { status: 'uncertain' }, 'voiceDraftClickUncertain'],
+				['sent without its window', { status: 'sent' }, 'voiceDraftClickUnbound'],
+			])(
 				'types nothing after a click that was %s, and never clicks again',
-				async (status) => {
-					const { voice, host, focus, send, command, liveInput, clickResult } = typing(() =>
-						status === 'refused' ? { status, cause: 'visual_input' } : { status },
+				async (_, reply, word) => {
+					const { voice, host, focus, send, command, liveInput, routes, answers } = typing(
+						() => reply,
 					)
 					focus.mockRejectedValue(unreadable)
 					send(1, picture, ...command('draft', draft))
 					await vi.advanceTimersByTimeAsync(5000)
 					expect(liveInput).toHaveBeenCalledOnce()
-					expect(host.turnIssue).toHaveBeenCalledWith('voiceDraftFocus')
+					expect(host.turnIssue).toHaveBeenCalledWith(word)
 					expect(voice.view?.error).toMatch(/Nothing was typed/)
+					expect(routes()).toContain(word)
 					// Only a refused click certainly sent nothing; one that may have gone out is never answered.
-					const failed = clickResult.mock.calls.filter(([result]) => result.status === 'failed')
-					expect(failed).toHaveLength(status === 'refused' ? 1 : 0)
-					expect(clickResult.mock.calls.every(([result]) => result.status !== 'succeeded')).toBe(
-						true,
-					)
+					if (reply.status === 'refused') {
+						expect(answers()).toEqual([failed])
+						expect(routes()).toContain('voiceDraftAnswered.failed')
+					} else {
+						expect(answers()).toEqual([])
+						expect(routes()).toContain('voiceDraftUnanswered')
+					}
 					voice.close()
 				},
 			)
 
-			it('reports text that may have stopped partway once, and never types it again', async () => {
-				const { voice, host, focus, send, command, liveInput, clickResult } = typing((input) =>
-					input.kind === 'text' ? { status: 'uncertain' } : { status: 'sent' },
-				)
+			it.each([
+				['refused before the engine was asked', new LiveInputNotSent('The shared screen changed.')],
+				['lost after it may have gone out', new Error('The engine connection was lost.')],
+			])('answers a click that was %s only when nothing went out', async (_, error) => {
+				const { voice, focus, send, command, liveInput, routes, answers } = typing()
+				liveInput.mockRejectedValueOnce(error)
 				focus.mockRejectedValue(unreadable)
 				send(1, picture, ...command('draft', draft))
 				await vi.advanceTimersByTimeAsync(5000)
-				expect(liveInput).toHaveBeenCalledTimes(2)
-				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextUncertain')
-				expect(clickResult.mock.calls.some(([result]) => result.commandId === 'draft')).toBe(false)
+				expect(liveInput).toHaveBeenCalledOnce()
+				const unsent = error instanceof LiveInputNotSent
+				expect(answers()).toEqual(unsent ? [failed] : [])
+				expect(routes()).toContain(
+					unsent ? 'voiceDraftClickRefused.unsent' : 'voiceDraftClickUncertain',
+				)
 				voice.close()
 			})
+
+			it.each([
+				[
+					'refused',
+					async () => ({ status: 'refused', cause: 'visual_owner' }),
+					'voiceDraftTextRefused.visual_owner',
+				],
+				[
+					'refused here',
+					async () => Promise.reject(new LiveInputNotSent('x')),
+					'voiceDraftTextRefused.unsent',
+				],
+				['lost', async () => Promise.reject(new Error('lost')), 'voiceTextUncertain'],
+				['uncertain', async () => ({ status: 'uncertain' }), 'voiceTextUncertain'],
+			])(
+				'leaves the draft unanswered when its text was %s after a click that went out',
+				async (_, text, word) => {
+					const { voice, host, focus, send, command, liveInput, routes, answers } = typing()
+					liveInput.mockImplementation(async (input: { kind: string }) =>
+						input.kind === 'click' ? clicked : text(),
+					)
+					focus.mockRejectedValue(unreadable)
+					send(1, picture, ...command('draft', draft))
+					await vi.advanceTimersByTimeAsync(5000)
+					expect(liveInput).toHaveBeenCalledTimes(2)
+					expect(liveInput.mock.calls.filter(([input]) => input.kind === 'click')).toHaveLength(1)
+					expect(host.turnIssue).toHaveBeenCalledWith(word)
+					expect(answers()).toEqual([])
+					expect(routes()).toContain('voiceDraftUnanswered')
+					if (word.startsWith('voiceDraftTextRefused')) expect(routes()).toContain(word)
+					voice.close()
+				},
+			)
+
+			it.each([false, true])(
+				'answers refused text in a focused field only when the check pressed nothing (pressed: %s)',
+				async (pressed) => {
+					const { voice, focus, send, command, liveInput, answers, routes } = typing(() => ({
+						status: 'refused',
+						cause: 'visual_secure',
+					}))
+					focus.mockResolvedValue({ ...draftBoundary, atEnd: false, pressed })
+					send(1, picture, ...command('draft', { ...draft, kind: 'prose' }))
+					await vi.advanceTimersByTimeAsync(200)
+					expect(liveInput).toHaveBeenCalledOnce()
+					expect(answers()).toEqual(pressed ? [] : [failed])
+					expect(routes()).toContain('voiceDraftTextRefused.visual_secure')
+					voice.close()
+				},
+			)
+
+			it('never presses again, types or answers after a press that may have gone out', async () => {
+				const { voice, host, focus, send, command, liveInput, clickResult, routes } = typing()
+				focus.mockRejectedValue(
+					Object.assign(new Error('no'), {
+						code: 'draft_press_unconfirmed',
+						check: 'focus_timeout',
+					}),
+				)
+				send(1, picture, ...command('draft', draft))
+				await vi.advanceTimersByTimeAsync(5000)
+				expect(liveInput).not.toHaveBeenCalled()
+				expect(clickResult).not.toHaveBeenCalled()
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceDraftPressUncertain')
+				expect(routes()).toEqual([
+					'voiceDraftCheck.focus_timeout',
+					'voiceDraftPressUncertain',
+					'voiceDraftUnanswered',
+				])
+				expect(voice.view?.error).toMatch(/Nothing was typed/)
+				voice.close()
+			})
+
+			it('answers a window of another app as failed, and never clicks or types in its place', async () => {
+				const { voice, host, focus, send, command, liveInput, routes, answers } = typing()
+				focus.mockRejectedValue(
+					Object.assign(new Error('no'), { code: 'draft_owner_mismatch', check: 'owner_name' }),
+				)
+				send(1, picture, ...command('draft', draft))
+				await vi.advanceTimersByTimeAsync(5000)
+				expect(liveInput).not.toHaveBeenCalled()
+				expect(answers()).toEqual([failed])
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceDraftOwner')
+				expect(routes()).toEqual([
+					'voiceDraftCheck.owner_name',
+					'voiceDraftOwner',
+					'voiceDraftAnswered.failed',
+				])
+				expect(voice.view?.error).toMatch(/different app.*Nothing was typed/)
+				voice.close()
+			})
+
+			it.each([
+				['target_changed', 'voiceDraftTarget', 'surface_changed'],
+				['terminal_draft_unverified', 'voiceDraftFocusCheck', 'prompt_row'],
+				['bad_request', 'voiceDraftInvalid', 'Private Words'],
+			])(
+				'answers a focus check that refused before any press (%s) as failed, with nothing sent',
+				async (code, issue, check) => {
+					const { voice, host, focus, send, command, liveInput, routes, answers } = typing()
+					focus.mockRejectedValue(Object.assign(new Error('private'), { code, check }))
+					send(1, picture, ...command('draft', draft))
+					await vi.advanceTimersByTimeAsync(5000)
+					expect(liveInput).not.toHaveBeenCalled()
+					expect(host.turnIssue).toHaveBeenCalledWith(issue)
+					expect(answers()).toEqual([failed])
+					expect(routes()).toContain(
+						`voiceDraftCheck.${check === 'Private Words' ? 'other' : check}`,
+					)
+					expect(routes()).toContain('voiceDraftAnswered.failed')
+					expect(routes()).toContain(issue)
+					expect(JSON.stringify(routes())).not.toContain('Private')
+					voice.close()
+				},
+			)
 
 			it.each(['Terminal', 'no Full access'])('keeps the checked path for %s', async (which) => {
 				const { voice, host, focus, send, command, liveInput } = typing()
@@ -2575,6 +2901,75 @@ describe('ongoing live work', () => {
 			expect(host.dispatch).not.toHaveBeenCalled()
 			expect(host.steer).not.toHaveBeenCalled()
 			expect(host.failed).not.toHaveBeenCalled()
+			voice.close()
+		})
+
+		it.each([
+			['quiet', 0, true],
+			['still speaking', 1, false],
+		] as const)(
+			'answers a selection on a current picture with no local turn as failed, and asks again only when %s',
+			(_, speaking, shown) => {
+				const clickResult = vi.fn()
+				const { host, voice, send, command } = selectionSession({ clickResult })
+				voice.pictureGap(session)
+				vi.advanceTimersByTime(100)
+				// The picture is measured and current; only no turn of the microphone is bound to it.
+				send(speaking ? { speaking } : undefined, picture, ...command('calendar'))
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceIntentTurn')
+				expect(host.turnIssue).not.toHaveBeenCalledWith('voiceIntentFrame')
+				expect(host.issue).toHaveBeenCalledWith('screenFrameNoTurn')
+				expect(voice.view?.error).toBe(shown ? 'Please repeat the request.' : undefined)
+				if (speaking) {
+					expect(clickResult).not.toHaveBeenCalled()
+					voice.speechSettled(1, undefined, session)
+				}
+				// Nothing ran, and the picture was current: failed, with no clock and no words.
+				expect(clickResult).toHaveBeenCalledExactlyOnceWith({
+					sessionId: session,
+					commandId: 'calendar',
+					status: 'failed',
+					code: 'execution_failed',
+				})
+				expect(host.turnIssue).toHaveBeenCalledWith('voiceTextRefused')
+				expect(host.dispatch).not.toHaveBeenCalled()
+				voice.close()
+			},
+		)
+
+		it('answers a selection on a stale picture as skipped, and says the picture was out of date', () => {
+			const clickResult = vi.fn()
+			const { host, voice, send, command } = selectionSession({ clickResult })
+			const previous = stamp()
+			voice.pictureGap(session)
+			vi.advanceTimersByTime(100)
+			send(1, picture, ...command('calendar', select, previous))
+			expect(host.turnIssue).toHaveBeenCalledWith('voiceIntentFrame')
+			expect(voice.view?.error).toMatch(/out of date/u)
+			expect(clickResult).toHaveBeenCalledExactlyOnceWith({
+				sessionId: session,
+				commandId: 'calendar',
+				status: 'skipped',
+				code: 'stale_context',
+			})
+			voice.close()
+		})
+
+		it('answers each command once, whichever path answers it', () => {
+			const clickResult = vi.fn()
+			const { voice } = selectionSession({ clickResult })
+			const command = { sessionId: session, commandId: 'once' }
+			const inner = voice as unknown as {
+				answerCommand(command: object, status: string): void
+				skipCommand(id: string, answer?: string): void
+				answerNative(id: string, status: string, code?: string): boolean
+			}
+			inner.answerCommand(command, 'failed')
+			inner.skipCommand('once')
+			inner.skipCommand('once', 'failed')
+			inner.answerNative('once', 'succeeded')
+			inner.answerCommand(command, 'succeeded')
+			expect(clickResult).toHaveBeenCalledOnce()
 			voice.close()
 		})
 
@@ -3235,7 +3630,9 @@ describe('native keyboard, wheel and timing commands', () => {
 				}),
 			clickResult: (result: Record<string, unknown>) => {
 				const { timestamp, ...rest } = result
-				expect(typeof timestamp).toBe('number')
+				// Only a command that succeeded has a clock, and no answer has words.
+				expect(typeof timestamp).toBe(result.status === 'succeeded' ? 'number' : 'undefined')
+				expect(result).not.toHaveProperty('output')
 				results.push(rest)
 			},
 			liveInput,
@@ -3282,7 +3679,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		[{ type: 'computer.press', key: 'warp' }, 'invalid_command'],
 		[{ type: 'computer.hotkey', name: 'spotlight' }, 'execution_failed'],
 		[{ type: 'computer.scroll', dy: -120, dx: 0 }, 'execution_failed'],
-	])('answers %j as failed with a reason and sends nothing', async (command, code) => {
+	])('answers %j as failed with its code and sends nothing', async (command, code) => {
 		const { results, liveInput, send } = native()
 		send(command)
 		await vi.runAllTimersAsync()
@@ -3293,7 +3690,6 @@ describe('native keyboard, wheel and timing commands', () => {
 				commandId: 'c1-0',
 				status: 'failed',
 				code,
-				output: expect.any(String),
 				held: [],
 			},
 		])
@@ -3489,9 +3885,7 @@ describe('native keyboard, wheel and timing commands', () => {
 		const { results, send } = native({ reply })
 		send({ type: 'computer.press', key: 'enter' })
 		await vi.runAllTimersAsync()
-		expect(results).toEqual([
-			{ sessionId: session, commandId: 'c1-0', output: expect.any(String), held: [], ...expected },
-		])
+		expect(results).toEqual([{ sessionId: session, commandId: 'c1-0', held: [], ...expected }])
 	})
 
 	it('never answers a key that may have gone out, so nothing invites a repeat', async () => {
@@ -3543,9 +3937,10 @@ describe('text commands that never ran', () => {
 			failed: vi.fn(),
 			completed: vi.fn(),
 			clickResult: (result: Record<string, unknown>) => {
-				const { timestamp, ...rest } = result
-				expect(typeof timestamp).toBe('number')
-				results.push(rest)
+				// A command that did not run has no clock and no words.
+				expect(result).not.toHaveProperty('timestamp')
+				expect(result).not.toHaveProperty('output')
+				results.push(result)
 			},
 		}
 		const voice = new ScreenVoice(host as never)
@@ -3586,9 +3981,14 @@ describe('text commands that never ran', () => {
 		const first = push({ speaking: 1 }, task)
 		expect(host.turnIssue).toHaveBeenCalledWith('voiceTurnSpeaking')
 		expect(results).toEqual([])
+		// Always recorded: the answer is held, then sent.
+		expect(host.issue).toHaveBeenCalledWith('skipHeld')
+		expect(host.issue).not.toHaveBeenCalledWith('skipFlushed')
 		push(1, { kind: 'reply', text: 'One moment.' })
 		expect(results).toEqual([skipped(first)])
 		expect(host.turnIssue).toHaveBeenCalledWith('voiceTextSkipped')
+		expect(host.issue).toHaveBeenCalledWith('skipFlushed')
+		expect(host.issue).not.toHaveBeenCalledWith('skipDropped')
 		push(2, task)
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
 		voice.close()
@@ -3599,6 +3999,11 @@ describe('text commands that never ran', () => {
 		push({ speaking: 1 }, task)
 		push(1, task)
 		expect(host.dispatch).toHaveBeenCalledExactlyOnceWith('Open Notes.')
+		// Always recorded, so a log tells a dropped answer from one that was sent.
+		expect(host.issue.mock.calls.flat().filter((word) => word.startsWith('skip'))).toEqual([
+			'skipHeld',
+			'skipDropped',
+		])
 		vi.advanceTimersByTime(5000)
 		expect(results).toEqual([])
 		voice.close()
@@ -3624,10 +4029,14 @@ describe('text commands that never ran', () => {
 		talking.voice.close()
 	})
 
-	it('answers a command it could not read at once when nobody is speaking', () => {
+	it('answers a command it could not read at once when nobody is speaking, as one to change', () => {
 		const { voice, host, results, push } = skipping()
 		const id = push(1, { kind: 'unrecognized', text: 'private' })
-		expect(results).toEqual([skipped(id)])
+		// Nothing about the picture refused it: sent again from a new picture, it would be refused again.
+		expect(results).toEqual([
+			{ sessionId: session, commandId: id, status: 'failed', code: 'invalid_command' },
+		])
+		expect(host.turnIssue).toHaveBeenCalledWith('voiceTextInvalid')
 		expect(host.dispatch).not.toHaveBeenCalled()
 		voice.close()
 	})
@@ -3671,9 +4080,10 @@ describe('text commands that never ran', () => {
 	})
 
 	it('forgets a held answer when the session closes', () => {
-		const { voice, results, push } = skipping()
+		const { voice, host, results, push } = skipping()
 		push({ speaking: 1 }, task)
 		voice.close()
+		expect(host.issue).toHaveBeenCalledWith('skipDropped')
 		vi.advanceTimersByTime(5000)
 		expect(results).toEqual([])
 	})
