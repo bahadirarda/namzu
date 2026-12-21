@@ -654,6 +654,7 @@ export class ScreenVoice {
 		this.launchTurn = 0
 		this.events.pictureGap()
 		this.retirePoints()
+		this.endNativeEpoch('stale')
 		return true
 	}
 	receive(raw: unknown, microphoneTurn?: unknown, size?: LivePictureSize, reviewOnly = false) {
@@ -1862,9 +1863,11 @@ export class ScreenVoice {
 
 	/** The interrupted reply's native commands do not run, a sleep or wait of it ends, and its held keys
 	 * are let go. Holds are only applied to later input, so letting them go sends nothing. */
-	private endNativeEpoch() {
+	/** Nothing queued from before runs. After a picture gap that is stale_context answers
+	 * the commands it drops while it waits for a new frame; otherwise the person interrupted. */
+	private endNativeEpoch(why: 'interrupted' | 'stale' = 'interrupted') {
 		this.nativeEpoch++
-		this.nativeEpochStop.abort()
+		this.nativeEpochStop.abort(why)
 		this.nativeEpochStop = new AbortController()
 		this.keyboard.release()
 	}
@@ -1941,8 +1944,11 @@ export class ScreenVoice {
 			return answer('succeeded')
 		}
 		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
-		if (interrupted() || signal.aborted)
-			return answer('interrupted', 'user_input', 'The person interrupted.')
+		const stopped = () => {
+			const [status, code, output] = nativeStopped(stop)
+			return answer(status, code, output)
+		}
+		if (interrupted() || signal.aborted) return stopped()
 		const unsent = (...result: Parameters<typeof answer>) => {
 			if (parsed.type === 'press' || parsed.type === 'scroll' || parsed.type === 'click')
 				this.noteNative(parsed.type, 'Unsent')
@@ -1978,9 +1984,7 @@ export class ScreenVoice {
 						)
 			case 'sleep':
 				await pause(parsed.ms, waiting)
-				return interrupted()
-					? answer('interrupted', 'user_input', 'The person interrupted.')
-					: answer('succeeded')
+				return interrupted() ? stopped() : answer('succeeded')
 			case 'wait': {
 				const ms = (parsed.timestamp - monotonicSeconds()) * 1000
 				if (ms > MAX_NATIVE_WAIT_MS)
@@ -1990,9 +1994,7 @@ export class ScreenVoice {
 						'That time is further ahead than a live session waits.',
 					)
 				if (ms > 0) await pause(ms, waiting)
-				return interrupted()
-					? answer('interrupted', 'user_input', 'The person interrupted.')
-					: answer('succeeded')
+				return interrupted() ? stopped() : answer('succeeded')
 			}
 			case 'hotkey':
 				return this.keyboard.empty
@@ -2037,7 +2039,7 @@ export class ScreenVoice {
 					)
 				break
 		}
-		const reply = await this.sendNative(parsed, pointer, epoch, signal)
+		const reply = await this.sendNative(parsed, pointer, epoch, stop, signal)
 		if (!reply) {
 			// Unanswered: the input may have gone out. Nothing more of this reply runs on top of it.
 			this.keyboard.release()
@@ -2060,6 +2062,7 @@ export class ScreenVoice {
 		command: Extract<NativeCommand, { type: 'press' | 'scroll' | 'click' }>,
 		pointer: DisplayPoint | undefined,
 		epoch: number,
+		stop: AbortSignal,
 		signal: AbortSignal,
 	): Promise<
 		| { status: 'succeeded' }
@@ -2086,8 +2089,10 @@ export class ScreenVoice {
 		if (this.host.working?.()) await Promise.race([this.host.idle?.(), pause(3000, signal)])
 		if (this.closed || signal.aborted) return
 		if (epoch !== this.nativeEpoch || this.host.working?.()) this.noteNative(command.type, 'Unsent')
-		if (epoch !== this.nativeEpoch)
-			return { status: 'interrupted', code: 'user_input', output: 'The person interrupted.' }
+		if (epoch !== this.nativeEpoch) {
+			const [status, code, output] = nativeStopped(stop)
+			return { status, code, output }
+		}
 		if (this.host.working?.())
 			return { status: 'failed', code: 'execution_failed', output: 'A task is using the computer.' }
 		// Room for the engine to build the conversation the first time; the helper's own deadline stays short.
@@ -2172,6 +2177,15 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 		}
 		signal.addEventListener('abort', done, { once: true })
 	})
+}
+
+/** How a native command that an ended epoch kept from running is answered. */
+function nativeStopped(
+	stop: AbortSignal,
+): ['skipped', 'stale_context', string] | ['interrupted', 'user_input', string] {
+	return stop.reason === 'stale'
+		? ['skipped', 'stale_context', 'The shared picture stopped before this ran. Nothing was sent.']
+		: ['interrupted', 'user_input', 'The person interrupted.']
 }
 
 /** Why the engine sent nothing, in the live service's terms. */

@@ -2787,6 +2787,34 @@ describe('native keyboard, wheel and timing commands', () => {
 		},
 	)
 
+	it('drops what a picture gap kept from running as skipped and lets go of the holds does', async () => {
+		const { voice, results, liveInput, send } = native()
+		send(
+			{ type: 'computer.hold', key: 'cmd' },
+			{ type: 'computer.sleep', ms: 20_000 },
+			{ type: 'computer.press', key: 'w' },
+		)
+		await vi.advanceTimersByTimeAsync(1000)
+		expect(voice.pictureGap(session)).toBe(true)
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results).toEqual([
+			ok('c1-0', ['cmd']),
+			expect.objectContaining({
+				commandId: 'c1-1',
+				status: 'skipped',
+				code: 'stale_context',
+				held: [],
+			}),
+			expect.objectContaining({
+				commandId: 'c1-2',
+				status: 'skipped',
+				code: 'stale_context',
+				held: [],
+			}),
+		])
+	})
+
 	it('sends no key without Full access', async () => {
 		const { results, liveInput, send } = native({ direct: false })
 		send({ type: 'computer.press', key: 'enter' })
