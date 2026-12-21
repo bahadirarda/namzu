@@ -249,6 +249,8 @@ const OPERATIONS = new Set([
 	'voiceNativeClickSent',
 	'voiceNativeClickUncertain',
 	'voiceNativeInvalid',
+	'voiceNativePermission',
+	'voiceNativeSecureInput',
 	'voiceBoundaryPending',
 	'voiceBoundaryExpired',
 	'voiceBoundaryQuiet',

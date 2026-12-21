@@ -108,6 +108,8 @@ export type VoiceTurnIssue =
 type NativeIssue =
 	| `voiceNative${'Key' | 'Scroll' | 'Click'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
 	| 'voiceNativeInvalid'
+	| 'voiceNativePermission'
+	| 'voiceNativeSecureInput'
 
 /** Never surface a native error message, command, field value or target name in diagnostics. */
 function draftIssue(error: unknown): VoiceTurnIssue {
@@ -2130,6 +2132,8 @@ export class ScreenVoice {
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
 		if (reply.status === 'uncertain') return
+		if (reply.cause === 'accessibility_denied') this.host.turnIssue?.('voiceNativePermission')
+		if (reply.cause === 'visual_secure') this.host.turnIssue?.('voiceNativeSecureInput')
 		return nativeRefusal(reply.cause)
 	}
 
@@ -2198,6 +2202,22 @@ function nativeRefusal(cause: string): {
 			status: 'failed',
 			code: 'execution_failed',
 			output: 'That key is unavailable. Nothing was sent.',
+		}
+	// As the live session names the setting it needs, so the person can be told what to turn on.
+	if (cause === 'accessibility_denied')
+		return {
+			status: 'failed',
+			code: 'execution_failed',
+			output:
+				'macOS does not let Namzu Computer Use send keys or clicks: Accessibility is off for it in System Settings, Privacy & Security. Nothing was sent.',
+		}
+	// Not the person's own input: a secure text field somewhere has the keyboard.
+	if (cause === 'visual_secure')
+		return {
+			status: 'failed',
+			code: 'execution_failed',
+			output:
+				'A secure text field has the keyboard, so macOS keeps other input out. Nothing was sent.',
 		}
 	if (cause === 'busy')
 		return {

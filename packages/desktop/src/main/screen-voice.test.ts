@@ -1074,6 +1074,24 @@ describe('ongoing live work', () => {
 			voice.close()
 		})
 
+		it.each([
+			['accessibility_denied', 'voiceNativePermission', /Accessibility is off/u],
+			['visual_secure', 'voiceNativeSecureInput', /secure text field/u],
+		])('says why the helper refused for %s, and records it', async (cause, issue, reason) => {
+			const { voice, host, send, move, answers } = clicking({ status: 'refused', cause })
+			send(move)
+			send({ op: 'ready', command_id: 'down', command: { type: 'computer.scroll', dy: -240 } })
+			await vi.advanceTimersByTimeAsync(200)
+			expect(answers().at(-1)).toMatchObject({
+				commandId: 'down',
+				status: 'failed',
+				code: 'execution_failed',
+				output: expect.stringMatching(reason),
+			})
+			expect(host.turnIssue).toHaveBeenCalledWith(issue)
+			voice.close()
+		})
+
 		it('records a scroll the helper refused, and one it could not read', async () => {
 			const { voice, host, send, move } = clicking({ status: 'refused', cause: 'visual_owner' })
 			send(move)
