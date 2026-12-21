@@ -1875,7 +1875,8 @@ private func prepareWindowForPress(_ entry: WindowEntry) {
 @discardableResult
 private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String, strict: Bool, scale: Double,
                              deadline: TimeInterval, button: LiveButton = .left, flags: CGEventFlags = [],
-                             clickCount: Int = 1, check: () throws -> Void) throws -> TimeInterval {
+                             clickCount: Int = 1, needsDetail: Bool = true,
+                             check: () throws -> Void) throws -> TimeInterval {
     let owner = onMain({ NSRunningApplication(processIdentifier: entry.pid)?.bundleIdentifier })
     guard !protectedPointOwners.contains(owner ?? "") else { throw visualFailure("visual_surface") }
     // A window that already has its app's focus is pressed at once, without a wait, so a second click
@@ -1890,8 +1891,9 @@ private func pressExactPoint(in entry: WindowEntry, point: CGPoint, name: String
         let events: [CGEvent]
         do { events = try windowEvents(point, in: entry, button: button, flags: flags, clickCount: clickCount) }
         catch { throw visualFailure("visual_event") }
-        // Where the app describes no control, only pixels show that something is drawn at the point.
-        if !(target.control || target.node?.isInput == true) {
+        // Where the app describes no control, only pixels show that something is drawn at the point. A live click
+        // needs no such proof: an empty text area or canvas is one flat color.
+        if needsDetail, !(target.control || target.node?.isInput == true) {
             guard let box = pointPatch(in: entry.bounds, point: point),
                   let image = captureWithScreenCaptureKit(windowId: entry.id, scale: scale, rect: entry.bounds,
                                                           part: box, deadline: deadline).0,
@@ -2715,6 +2717,36 @@ private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil)
     }
 }
 
+/// Gives the window a live click went to the keyboard, as a person's click there does: the click itself goes to the
+/// window's app only and leaves another app in front. Its app comes to the front with that window on top, and the
+/// person's pointer stays where it is. Answers the window that then has the keyboard, which can be a sheet or a
+/// panel of the same app. Nothing is typed or pressed here.
+private func takeKeyboard(_ id: Int, _ pid: pid_t, limit: TimeInterval = 0.6) throws -> Int {
+    if isVerifiedKeyboardWindow(id, pid) { return id }
+    let entry = try entryFor(windowId: id)
+    guard entry.pid == pid, !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_owner") }
+    onMain { _ = NSRunningApplication(processIdentifier: pid)?.activate(options: []) }
+    AXUIElementSetAttributeValue(appElement(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if let window = axWindowElement(entry) {
+        _ = perform(window, "AXRaise")
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+    }
+    let until = ProcessInfo.processInfo.systemUptime + limit
+    while ProcessInfo.processInfo.systemUptime < until {
+        if isVerifiedKeyboardWindow(id, pid) { return id }
+        usleep(5_000)
+    }
+    guard frontmostPid() == pid, let focused = focusedWindowId(pid: pid) else { throw visualFailure("visual_owner") }
+    return focused
+}
+
+/// Whether the request asks for the keyboard first (`take`), or nil when it is not a plain yes or no.
+private func takesKeyboard(_ req: Json) -> Bool? {
+    guard let value = req["take"] else { return false }
+    guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+    return flag.boolValue
+}
+
 /// One key, with modifiers, for the window that has the keyboard. The host names the app and window it
 /// saw in front. Nothing goes out if either changed. The events go to that app only, never to the screen.
 /// A key named by its character is looked up on the keyboard layout selected at this moment, as in the live session,
@@ -2722,12 +2754,17 @@ private func liveInputGuard(_ request: LiveInputRequest, keyboard: pid_t? = nil)
 /// A modifier key on its own goes out as the flags-changed pair a keyboard sends for it.
 private func liveKeyReply(_ req: Json) throws -> Json {
     guard let request = liveInputRequest(req, wheel: false), let id = request.hwnd, let pid = request.pid,
-          request.code != nil || request.character != nil else {
+          request.code != nil || request.character != nil, let take = takesKeyboard(req) else {
         throw HelperError(code: "bad_request", message: "A key, the window in front and a deadline are required.")
     }
-    let inputs = try liveInputGuard(request, keyboard: pid)
+    var inputs = try liveInputGuard(request, keyboard: pid), keyboard = id
+    if take, pid != getpid(), !request.exclude.contains(pid) {
+        try inputs()
+        keyboard = try takeKeyboard(id, pid)
+        inputs = try liveInputGuard(request, keyboard: pid)
+    }
     func check() throws {
-        guard pid != getpid(), !request.exclude.contains(pid), isVerifiedKeyboardWindow(id, pid)
+        guard pid != getpid(), !request.exclude.contains(pid), isVerifiedKeyboardWindow(keyboard, pid)
         else { throw visualFailure("visual_owner") }
         guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_surface") }
         try inputs()
@@ -2810,14 +2847,20 @@ private func liveTextReply(_ req: Json) throws -> Json {
         throw HelperError(code: "bad_request", message: "Text, the window in front and a deadline are required.")
     }
     let app = req["app"]
-    guard app == nil || (app as? String).map(validAppName) == true else {
+    guard app == nil || (app as? String).map(validAppName) == true, let take = takesKeyboard(req) else {
         throw HelperError(code: "bad_request", message: "An app name must be a plain name.")
     }
     let pid = pid_t(rawPid)
-    let inputs = try liveInputGuard(LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
-                                                    hwnd: id, pid: pid, exclude: exclude), keyboard: pid)
+    let request = LiveInputRequest(expires: expires, flags: [], code: nil, dy: 0, dx: 0, point: nil,
+                                   hwnd: id, pid: pid, exclude: exclude)
+    var inputs = try liveInputGuard(request, keyboard: pid), keyboard = id
+    if take, pid != getpid(), !exclude.contains(pid) {
+        try inputs()
+        keyboard = try takeKeyboard(id, pid)
+        inputs = try liveInputGuard(request, keyboard: pid)
+    }
     func check() throws {
-        guard pid != getpid(), !exclude.contains(pid), isVerifiedKeyboardWindow(id, pid)
+        guard pid != getpid(), !exclude.contains(pid), isVerifiedKeyboardWindow(keyboard, pid)
         else { throw visualFailure("visual_owner") }
         guard !protectedPointOwners.contains(bundleOf(pid) ?? "") else { throw visualFailure("visual_surface") }
         try inputs()
@@ -2887,7 +2930,7 @@ private func liveClickReply(_ req: Json) throws -> Json {
         let flags = flagsOf(request.flags), name = request.label ?? ""
         let up = entry.layer == 0
             ? try pressExactPoint(in: entry, point: point, name: name, strict: false, scale: scale, deadline: deadline,
-                                  button: request.button, flags: flags, clickCount: count, check: check)
+                                  button: request.button, flags: flags, clickCount: count, needsDetail: false, check: check)
             : try pressSurfacePoint(in: entry, point: point, name: name, deadline: deadline, button: request.button,
                                     flags: flags, clickCount: count, excluded: request.exclude, check: check)
         liveClicks.record(LiveClick(window: entry.id, pid: entry.pid, bounds: entry.bounds, point: point,

@@ -774,6 +774,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly flags: readonly LiveModifier[]
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
+			/** Give this window the keyboard first, as a person's click there would have. */
+			readonly take?: boolean
 		} & ({ readonly code: number } | { readonly character: string }),
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,
@@ -805,6 +807,8 @@ export class MacA11yHost extends WindowsA11yHost {
 			readonly expiresAt: number
 			readonly exclude: readonly number[]
 			readonly app?: string
+			/** Give this window the keyboard first, as a person's click there would have. */
+			readonly take?: boolean
 		},
 		signal?: AbortSignal,
 		beforeSend?: () => boolean,

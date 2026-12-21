@@ -1,4 +1,5 @@
 import { type LiveDrawing, parseLiveDrawing } from './live-drawing.js'
+import { typeable } from './live-typing.js'
 
 /**
  * the live service's keyboard, wheel and timing commands, read exactly as the live session sends them.
@@ -19,6 +20,8 @@ export type NativeCommand =
 			/** Added by the character itself, as shift for a capital letter. */
 			readonly modifiers: readonly NativeModifier[]
 	  }
+	/** Types text where the keyboard is. A line break is the Return key. */
+	| { readonly type: 'type'; readonly text: string }
 	| { readonly type: 'hold'; readonly modifier: NativeModifier; readonly label: string }
 	| { readonly type: 'release' }
 	| { readonly type: 'scroll'; readonly dy: number; readonly dx: number }
@@ -228,6 +231,13 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 			return exactly(command, 'type')
 				? { type: 'clearDrawings' }
 				: { invalid: 'Clear takes no fields.' }
+		case 'computer.type': {
+			const { text } = command
+			if (!exactly(command, 'type', 'text') || typeof text !== 'string' || !text)
+				return { invalid: 'Typing needs text.' }
+			if (!typeable(text)) return { invalid: 'Text cannot hold control characters.' }
+			return { type: 'type', text }
+		}
 		case 'computer.press': {
 			const key = keyOf(command)
 			if ('invalid' in key) return key

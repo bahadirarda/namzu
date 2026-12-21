@@ -21,6 +21,7 @@ import {
 } from './live-pointer-pair.js'
 import { type DisplayPoint, recentScreenCapture, selectionCapture } from './live-screen-point.js'
 import { isNamedNavigation } from './live-screen-session.js'
+import { LiveTyping, streamedTyping, typedText } from './live-typing.js'
 import {
 	type LiveIntent,
 	nativeInText,
@@ -35,7 +36,6 @@ const MAX_TEXT_LENGTH = 4096
 const MAX_COMMANDS = 1024
 const PARTIAL_TIMEOUT_MS = 15_000
 /** How long a move and click wait for a name to begin before they run. */
-const NATIVE_CLICK_GRACE_MS = 150
 const COMMAND_TYPE = SCREEN_TEXT_COMMAND
 const INSPECT_TYPE = SCREEN_INSPECT_COMMAND
 const inertTypes = INERT_SCREEN_COMMANDS
@@ -185,6 +185,8 @@ export interface NativeReady {
 	readonly drag?: number
 	/** The size of the picture a drawing was placed on. Absent when that picture is gone. */
 	readonly picture?: LivePictureSize
+	/** The words of a typing command that started while they still stream. */
+	readonly typing?: LiveTyping
 }
 
 /** How a safety check can end without allowing the action. `expired` is a check that never finished. */
@@ -260,6 +262,8 @@ interface ActiveCommand {
 	readonly type: string
 	readonly beganAfterResult: boolean
 	readonly native?: boolean
+	/** The words of a typing command that are already on their way to the keyboard. */
+	typing?: LiveTyping
 	text: string
 	discard: boolean
 	interrupted?: boolean
@@ -312,15 +316,14 @@ interface PointerHint {
 	move?: Record<string, unknown>
 	pair?: ReturnType<typeof livePointerPair>
 	timer: ReturnType<typeof setTimeout>
-	/** With Full access, a move that nothing followed yet: it is placed and answered when this ends. */
-	hover?: ReturnType<typeof setTimeout>
-	/** With Full access, the click that runs where the pointer is unless a name begins at once. */
-	native?: {
-		command: Record<string, unknown>
-		pointer?: DisplayPoint
-		/** The move's own answer, which goes just before the click's. */
-		move?: NativeReady
-		timer: ReturnType<typeof setTimeout>
+}
+
+function selectsByName(text: string): boolean {
+	try {
+		const value: unknown = JSON.parse(text)
+		return record(value) && value.kind === 'select'
+	} catch {
+		return false
 	}
 }
 
@@ -430,6 +433,8 @@ export class ScreenVoiceEvents {
 	private active?: ActiveCommand
 	private pointer?: PointerHint
 	private nativePointer?: DisplayPoint
+	/** The picture the last native click was sent from. */
+	private clickCapture: unknown
 	/** The size of the picture on screen with the packet at hand, as the renderer measured it. */
 	private measured?: LivePictureSize
 	/** The drag recording from its computer.drag to its release, 0 when none is. While one records,
@@ -437,6 +442,11 @@ export class ScreenVoiceEvents {
 	private dragging = 0
 	private drags = 0
 	private pictureFloor = 0
+	/** As `pictureFloor`, for native commands: a click of the model's own does not raise it. As in the live session,
+	 * the rest of what the model planned on one picture still runs after a click it made there. */
+	private nativeFloor = 0
+	/** Where the last move aimed, until a click is made there. */
+	private aimed?: { readonly capturedAt: number; readonly size: LivePictureSize }
 	private expiredTurn = 0
 	private readonly expiredCaptures = new Set<number>()
 	private requireLocalPicture = false
@@ -458,6 +468,7 @@ export class ScreenVoiceEvents {
 		if (!this.review) return
 		this.clearReview()
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+		this.nativeFloor = this.pictureFloor
 		this.discardActive()
 		this.options.reviewEnded?.(outcome)
 	}
@@ -470,7 +481,7 @@ export class ScreenVoiceEvents {
 		return (
 			typeof type === 'string' &&
 			(NATIVE_SCREEN_COMMANDS.has(type) ||
-				(type === 'computer.click' && !!this.options.clicks) ||
+				((type === 'computer.click' || type === 'computer.move') && !!this.options.clicks) ||
 				(type === 'computer.move' && !!this.dragging)) &&
 			!!this.options.native &&
 			!!this.options.interrupted &&
@@ -498,7 +509,7 @@ export class ScreenVoiceEvents {
 			// It moves no pointer and is no part of a drag. It only needs the picture it was placed on.
 			const capture = update.input_video_capture_ntp_ms
 			const current =
-				capture === undefined || recentScreenCapture(capture, this.pictureFloor) !== undefined
+				capture === undefined || recentScreenCapture(capture, this.nativeFloor) !== undefined
 			batch.natives.push({
 				id,
 				command,
@@ -512,10 +523,35 @@ export class ScreenVoiceEvents {
 			// moves put it.
 			const placed =
 				this.measured && this.options.interrupted && !this.reviewing
-					? liveDragPoint(update, this.measured, this.pictureFloor, this.nativePointer)
+					? liveDragPoint(update, this.measured, this.nativeFloor, this.nativePointer)
 					: undefined
 			this.nativePointer = placed?.at
 			batch.natives.push({ id, command, ...(placed ? { pointer: placed.at } : {}), drag: during })
+			return
+		}
+		if (type === 'computer.click') {
+			this.clickCapture = update.input_video_capture_ntp_ms
+			// What the move aimed at may be gone: the picture was lost, resized or left behind since then.
+			const aimed = this.aimed
+			this.aimed = undefined
+			if (
+				aimed &&
+				(aimed.capturedAt < this.nativeFloor ||
+					aimed.size.width !== this.measured?.width ||
+					aimed.size.height !== this.measured?.height)
+			)
+				this.nativePointer = undefined
+		}
+		if (type === 'computer.move') {
+			// The pointer goes where the move says, on the move's own picture, and is answered. As in
+			// the live session a move may also be an offset from where the pointer is.
+			const placed = this.measured
+				? liveDragPoint(update, this.measured, this.nativeFloor, this.nativePointer)
+				: undefined
+			this.nativePointer = placed?.at
+			this.aimed =
+				placed && this.measured ? { capturedAt: placed.capturedAt, size: this.measured } : undefined
+			batch.natives.push({ id, command, ...(placed ? { pointer: placed.at } : {}) })
 			return
 		}
 		// A drag starts a recording; a second one while it records does not start another. The release
@@ -528,6 +564,26 @@ export class ScreenVoiceEvents {
 			command,
 			...(this.nativePointer ? { pointer: this.nativePointer } : {}),
 			...(drag ? { drag } : {}),
+		})
+	}
+
+	/** Types the words of a typing command as they come, instead of waiting for its end. */
+	private streamTyping(active: ActiveCommand, batch: CommandBatch) {
+		if (active.typing) {
+			const text = streamedTyping(active.text)
+			if (text !== undefined) active.typing.update(text)
+			return
+		}
+		if (active.type !== COMMAND_TYPE || active.discard || this.pointer) return
+		if (!this.options.clicks || !this.runsNative('computer.type')) return
+		const text = streamedTyping(active.text)
+		if (!text) return
+		active.typing = new LiveTyping(text)
+		if (this.dragging) this.endDragging(batch)
+		batch.natives.push({
+			id: active.id,
+			command: { type: 'computer.type', text },
+			typing: active.typing,
 		})
 	}
 
@@ -557,16 +613,8 @@ export class ScreenVoiceEvents {
 			input_video_capture_ntp_ms: update.input_video_capture_ntp_ms,
 			command,
 		}
-		if (this.runsNative(command.type)) this.queueNative(active.id, command, batch, own)
-		else if (command.type === 'computer.move' && this.hovers) {
-			const placed = this.measured && liveMovePoint(own, this.measured, this.pictureFloor)
-			this.nativePointer = placed?.at
-			batch.natives.push({
-				id: active.id,
-				command,
-				...(placed ? { pointer: placed.at } : {}),
-			})
-		} else return false
+		if (!this.runsNative(command.type)) return false
+		this.queueNative(active.id, command, batch, own)
 		this.diagnose('screenNativeInText')
 		return true
 	}
@@ -602,8 +650,9 @@ export class ScreenVoiceEvents {
 
 	/** Capture times are NTP converted to Unix milliseconds. Keep the wire
 	 * sequence intact while draining any move from before the UI changed. */
-	retirePictures() {
+	retirePictures(ownClick = false) {
 		this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+		if (!ownClick) this.nativeFloor = this.pictureFloor
 		if (this.pointer) {
 			this.pointer.rejection ??= 'voiceIntentPoint'
 			this.pointer.size = undefined
@@ -711,6 +760,7 @@ export class ScreenVoiceEvents {
 			if (event.type === 'computer.command.cancelled' && this.retireNotice(event.command_id))
 				return 'late-answer' as const
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+			this.nativeFloor = this.pictureFloor
 			// NACK invalidates any partial. Still consume the remainder, but never publish it.
 			if (event.type === 'computer.command.cancelled' && !this.pendingPointerId(event.command_id)) {
 				if (event.command_id !== undefined && event.command_id !== this.active?.id)
@@ -734,6 +784,7 @@ export class ScreenVoiceEvents {
 				timer: setTimeout(() => this.endReview('expired'), PARTIAL_TIMEOUT_MS),
 			}
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+			this.nativeFloor = this.pictureFloor
 			this.discardActive()
 			this.endDragging()
 			this.options.invalidate?.()
@@ -798,6 +849,7 @@ export class ScreenVoiceEvents {
 			return this.dragOver(batch)
 		if (batch.cancelled) {
 			this.pictureFloor = Math.max(this.pictureFloor, Date.now())
+			this.nativeFloor = this.pictureFloor
 			this.discardActive()
 			this.options.interrupted?.()
 			return
@@ -917,16 +969,14 @@ export class ScreenVoiceEvents {
 		picture: PictureContext | undefined,
 		missingTurn: boolean,
 	): unknown[] | undefined {
+		// With Full access a move and a click are commands of their own, run at once and in order
+		// wherever they come in a packet, as in the live session. No name completes them.
+		if (this.runsNative('computer.click')) {
+			this.clearPointer()
+			return updates
+		}
 		let i = 0
 		const first = updates[0]
-		// A move and click wait only a moment for their name. Anything else runs the click first.
-		const waiting = this.pointer?.native
-		if (waiting && this.pointer) {
-			if (this.namesPointer(first)) {
-				clearTimeout(waiting.timer)
-				this.pointer.native = undefined
-			} else this.clickNow(this.pointer)
-		}
 		// While a drag records, a move is a point of its path, never an aim for a click or a name.
 		if (
 			!this.dragging &&
@@ -955,8 +1005,6 @@ export class ScreenVoiceEvents {
 		}
 		const hint = this.pointer
 		if (!hint) return updates
-		clearTimeout(hint.hover)
-		hint.hover = undefined
 		// A lost or resized picture, or a review, leaves the move with nothing to be placed on.
 		if (
 			hint.size?.width !== this.measured?.width ||
@@ -981,34 +1029,14 @@ export class ScreenVoiceEvents {
 			hint.pair = undefined
 		}
 		if (i === updates.length) {
-			// A move on its own is a hover in the live session. Wait a moment for a click that pairs with it.
-			if (hint.move && this.hovers)
-				hint.hover = setTimeout(() => {
-					if (this.pointer !== hint) return
-					this.placeMove(hint)
-					this.clearPointer()
-				}, NATIVE_CLICK_GRACE_MS)
 			return
 		}
 		if (hint.move) {
 			const click = updates[i++]
-			// A move followed by a native command only places the pointer, as in the live session. A click
-			// pairs with its move below, so that a name can still follow it.
-			const pairs =
-				record(click) && record(click.command) && click.command.type === 'computer.click'
-			if (!pairs && this.nativeUpdate(click)) {
-				if (this.hovers) this.placeMove(hint, batch)
-				else {
-					const placed = hint.size && liveMovePoint(hint.move, hint.size, this.pictureFloor)
-					this.nativePointer = placed?.at
-				}
-				this.clearPointer()
-				return updates.slice(i - 1)
-			}
-			// With Full access a new command after a move leaves the pointer where the move put it, and
-			// runs as it would have without the move.
-			if (!pairs && this.hovers && record(click) && click.op === 'begin') {
-				this.placeMove(hint, batch)
+			// A move followed by a native command only places the pointer, as in the live session.
+			if (this.nativeUpdate(click)) {
+				const placed = hint.size && liveMovePoint(hint.move, hint.size, this.pictureFloor)
+				this.nativePointer = placed?.at
 				this.clearPointer()
 				return updates.slice(i - 1)
 			}
@@ -1022,42 +1050,9 @@ export class ScreenVoiceEvents {
 			}
 			const clickId = this.reservePointer(click)
 			if (!clickId) return
-			// Where the move put the pointer. The named check below also wants the click's own picture.
-			const placed = hint.size && liveMovePoint(hint.move, hint.size, this.pictureFloor)
 			hint.pair = livePointerPair([hint.move, click], hint.context?.size, this.pictureFloor)
 			if (!hint.pair) hint.rejection ??= 'voiceIntentPoint'
 			hint.clickId = clickId
-			// With Full access the click runs where the move put the pointer, as in the live session, unless a
-			// name begins right after it and asks for the named check instead.
-			if (this.options.clicks && this.runsNative('computer.click') && record(click.command)) {
-				// The move is answered only when the click runs here, not when a name asks for the check.
-				// Its position is the one placed above, before the pair check could reject the picture.
-				const move: NativeReady | undefined =
-					hint.move && record(hint.move.command)
-						? {
-								id: hint.moveId,
-								command: hint.move.command,
-								...(placed ? { pointer: placed.at } : {}),
-							}
-						: undefined
-				hint.move = undefined
-				if (i === updates.length) {
-					hint.native = {
-						command: click.command,
-						...(placed ? { pointer: placed.at } : {}),
-						...(move ? { move } : {}),
-						timer: setTimeout(() => this.clickNow(hint), NATIVE_CLICK_GRACE_MS),
-					}
-					return
-				}
-				if (!this.namesPointer(updates[i])) {
-					this.nativePointer = placed?.at
-					this.clearPointer()
-					if (move) batch.natives.push(move)
-					this.queueNative(clickId, click.command, batch, click)
-					return updates.slice(i)
-				}
-			}
 			hint.move = undefined
 		}
 		if (i === updates.length) return
@@ -1187,59 +1182,14 @@ export class ScreenVoiceEvents {
 
 	private clearActive() {
 		clearTimeout(this.active?.timer)
+		// Whatever ends a command before its own last word stops its typing. One that ended is complete.
+		this.active?.typing?.drop()
 		this.active = undefined
 	}
 
 	private clearPointer() {
 		clearTimeout(this.pointer?.timer)
-		clearTimeout(this.pointer?.hover)
-		clearTimeout(this.pointer?.native?.timer)
 		this.pointer = undefined
-	}
-
-	/** With Full access a move places the session's pointer and gets its own answer, as in the live session. It
-	 * sends no input. The move's command goes first, before whatever followed it. */
-	private placeMove(hint: PointerHint, batch?: CommandBatch) {
-		if (!hint.move) return
-		const ready = this.moveReady(hint)
-		this.nativePointer = ready?.pointer
-		if (!ready) return
-		if (batch) batch.natives.push(ready)
-		else if (this.isReady()) this.options.native?.([ready])
-	}
-
-	private moveReady(hint: PointerHint): NativeReady | undefined {
-		const move = hint.move
-		if (!move || !record(move.command)) return
-		const placed = hint.size && liveMovePoint(move, hint.size, this.pictureFloor)
-		return { id: hint.moveId, command: move.command, ...(placed ? { pointer: placed.at } : {}) }
-	}
-
-	private get hovers(): boolean {
-		return !!this.options.clicks && this.runsNative('computer.click')
-	}
-
-	/** Runs the click of a move and click that no name followed, where the move put the pointer. */
-	private clickNow(hint: PointerHint) {
-		const native = hint.native
-		const id = hint.clickId
-		if (!native || this.pointer !== hint) return
-		this.nativePointer = native.pointer
-		this.clearPointer()
-		if (id && this.runsNative('computer.click'))
-			this.options.native?.([
-				...(native.move ? [native.move] : []),
-				{ id, command: native.command, ...(native.pointer ? { pointer: native.pointer } : {}) },
-			])
-	}
-
-	private namesPointer(update: unknown) {
-		return (
-			record(update) &&
-			(this.active
-				? update.op !== 'begin'
-				: update.op === 'begin' && update.command_type === COMMAND_TYPE)
-		)
 	}
 
 	private drainExpired(
@@ -1527,10 +1477,20 @@ export class ScreenVoiceEvents {
 				return 'screenDelta'
 			if (active.text.length + update.append.length > MAX_TEXT_LENGTH) return 'limit'
 			active.text += update.append
+			this.streamTyping(active, batch)
 			return
 		}
 		if (!record(update.command)) return 'screenEnvelope'
 		if (update.command.type !== active.type) return 'screenCommandType'
+		if (active.typing && !active.discard && active.text === update.command.text) {
+			// Its words are already on their way to the keyboard, so whoever types them answers it.
+			const text = typedText(active.text)
+			if (text === undefined) active.typing.drop()
+			else active.typing.complete(text)
+			this.clearActive()
+			this.diagnose('screenNativeInText')
+			return
+		}
 		this.clearActive()
 		if (active.native && !active.discard && this.runsNative(active.type)) {
 			this.queueNative(id, update.command, batch, update)
@@ -1582,6 +1542,17 @@ export class ScreenVoiceEvents {
 			const cause = hint ? 'voiceIntentLabel' : rejectedLiveIntent(update.command.text)
 			refuseText(batch, id, cause)
 			batch.unrecognized ??= cause
+			return
+		}
+		// A click by name from the picture a click has just been sent from would press the same control
+		// twice. The model looks at the next picture first.
+		if (
+			this.clickCapture !== undefined &&
+			active.captureNtp === this.clickCapture &&
+			selectsByName(update.command.text)
+		) {
+			refuseText(batch, id, 'voiceIntentFrame')
+			batch.unrecognized ??= 'voiceIntentFrame'
 			return
 		}
 		if (
@@ -1782,7 +1753,10 @@ export class ScreenVoiceEvents {
 	/** Stop displaying the active command while still consuming its remaining wire updates. */
 	discardActive(): void {
 		this.clearPointer()
-		if (this.active) this.active.discard = true
+		if (this.active) {
+			this.active.discard = true
+			this.active.typing?.drop()
+		}
 	}
 
 	close(): void {

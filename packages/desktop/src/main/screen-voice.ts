@@ -35,6 +35,7 @@ import {
 	isNamedNavigation,
 	monotonicSeconds,
 } from './live-screen-session.js'
+import { DONE, DROPPED, LiveTyping, typedKey } from './live-typing.js'
 import {
 	MAX_DRAG_LEG_MS,
 	MAX_DRAG_MS,
@@ -170,9 +171,13 @@ export type VoiceTurnIssue =
 	| NativeIssue
 	| VoiceDraftRoute
 
+/** How long a clicked field gets to take the keyboard before text goes to it. */
+const CLICK_FOCUS_MS = 80
+
 /** What became of a native key, scroll or click: refused here before input (unsent), refused by the
  * helper before input (refused), sent, or possibly sent. A command that could not be read is invalid. */
 type NativeIssue =
+	| `voiceNativeText${'Unsent' | 'Refused' | 'Uncertain'}`
 	| `voiceNative${'Key' | 'Scroll' | 'Click' | 'Drag'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
 	| 'voiceNativeInvalid'
 	| 'voiceDrawn'
@@ -465,6 +470,8 @@ export class ScreenVoice {
 	private nativeChain: Promise<void> = Promise.resolve()
 	/** Moves on at every interruption, so a queued native command never runs after one. */
 	private nativeEpoch = 0
+	/** When the last live click went out, in milliseconds of `performance.now`. */
+	private clickedAt = Number.NEGATIVE_INFINITY
 	/** Aborted when the reply its native commands belong to is interrupted. */
 	private nativeEpochStop = new AbortController()
 	private readonly nativeStop = new AbortController()
@@ -782,9 +789,9 @@ export class ScreenVoice {
 	}
 	/** Invalidate queued placements before the next task can start. A verified
 	 * effect leaves the video stream and an independent utterance intact. */
-	effectObserved() {
+	effectObserved(ownClick = false) {
 		if (this.closed || !this.events) return
-		this.events.retirePictures()
+		this.events.retirePictures(ownClick)
 		this.retirePoints()
 	}
 	/** The person pressed Escape on the keyboard: nothing queued from before runs and every hold is let
@@ -2246,7 +2253,7 @@ export class ScreenVoice {
 
 	/** True when the command succeeded. */
 	private async executeNative(
-		{ id, command, pointer, picture, drag: during }: NativeReady,
+		{ id, command, pointer, picture, drag: during, typing }: NativeReady,
 		epoch: number,
 		stop: AbortSignal,
 		packet: NativePacket,
@@ -2359,6 +2366,8 @@ export class ScreenVoice {
 			case 'press':
 				if (this.keyboard.holding(parsed.key)) return unsent('failed', 'invalid_command')
 				break
+			case 'type':
+				return this.typeText(id, typing ?? LiveTyping.whole(parsed.text), epoch, stop, signal)
 			case 'scroll':
 			case 'click':
 				if (!pointer) {
@@ -2396,6 +2405,92 @@ export class ScreenVoice {
 		}
 		if ('code' in reply) return answer(reply.status, reply.code)
 		return answer('succeeded')
+	}
+
+	/** Types where the keyboard is: no field is looked for or checked, and
+	 * the words go out while the model still writes them. After a click they go to the window it went to. */
+	private async typeText(
+		id: string,
+		typing: LiveTyping,
+		epoch: number,
+		stop: AbortSignal,
+		signal: AbortSignal,
+	): Promise<boolean> {
+		const waiting = AbortSignal.any([signal, stop])
+		// An answer before the command has ended would name a command the service has not sent yet.
+		const answer = async (
+			status: ScreenClickResult['status'],
+			code?: ScreenClickResult['code'],
+		) => {
+			await typing.ended(waiting)
+			return this.answerNative(id, status, code)
+		}
+		const note = (word: 'Unsent' | 'Refused' | 'Uncertain' | 'Typed') =>
+			this.host.turnIssue?.(word === 'Typed' ? 'voiceTextTyped' : `voiceNativeText${word}`)
+		const input = this.host.liveInput
+		// As in the live session, held keys would make shortcuts of the words.
+		if (!this.keyboard.empty || !input || !this.host.direct) {
+			note('Unsent')
+			return answer('failed', this.keyboard.empty ? 'execution_failed' : 'invalid_command')
+		}
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		if (this.host.working?.()) await Promise.race([this.host.idle?.(), pause(3000, waiting)])
+		// A field takes the keyboard a moment after a click, as after a person's click.
+		const settle = this.clickedAt + CLICK_FOCUS_MS - performance.now()
+		if (settle > 0) await pause(settle, waiting)
+		let sent = 0
+		for (;;) {
+			if (this.closed) return false
+			const stopped = epoch !== this.nativeEpoch || waiting.aborted
+			const piece = stopped ? DROPPED : await typing.next(sent, waiting)
+			if (piece === DONE) {
+				note('Typed')
+				return answer('succeeded')
+			}
+			if (this.closed) return false
+			if (piece === DROPPED || this.host.working?.()) {
+				note(sent ? 'Uncertain' : 'Unsent')
+				// Part of the words may be there: said as an interruption, which is not sent again.
+				if (sent) return answer('interrupted', 'user_input')
+				if (piece !== DROPPED) return answer('failed', 'execution_failed')
+				// It ended as something that cannot be typed.
+				if (!stopped && !waiting.aborted) return answer('failed', 'invalid_command')
+				const [status, code] = nativeStopped(stop)
+				return answer(status, code)
+			}
+			const key = typedKey(piece)
+			const expiresAt = Date.now() + 4000
+			let reply: LiveInputReply
+			try {
+				reply = await input(
+					key
+						? { kind: 'key', key, modifiers: [], expiresAt }
+						: { kind: 'text', text: piece, modifiers: [], expiresAt },
+					signal,
+				)
+			} catch (error) {
+				reply =
+					error instanceof LiveInputNotSent
+						? { status: 'refused', cause: 'unavailable' }
+						: { status: 'uncertain' }
+			}
+			if (this.closed) return false
+			if (reply.status === 'sent') {
+				sent += piece.length
+				continue
+			}
+			if (reply.status === 'uncertain' || sent) {
+				// Some of it is there. The next picture shows what, so nothing invites it a second time.
+				note('Uncertain')
+				if (reply.status === 'refused') this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
+				await answer('interrupted', 'user_input')
+				return false
+			}
+			note('Refused')
+			this.host.turnIssue?.(nativeRefusalIssue(reply.cause))
+			const refusal = nativeRefusal(reply.cause)
+			return answer(refusal.status, refusal.code)
+		}
 	}
 
 	private noteNative(
@@ -2648,7 +2743,7 @@ export class ScreenVoice {
 			// Anything else may come after the input went out, a lost connection among them: it is not
 			// answered, and a click that may have run makes every older picture and point stale.
 			this.noteNative(command.type, 'Uncertain')
-			if (command.type === 'click') this.effectObserved()
+			if (command.type === 'click') this.effectObserved(true)
 			return
 		}
 		this.noteNative(
@@ -2656,7 +2751,10 @@ export class ScreenVoice {
 			reply.status === 'sent' ? 'Sent' : reply.status === 'uncertain' ? 'Uncertain' : 'Refused',
 		)
 		// A click that went out, or may have, makes every older picture and point stale, as a task's does.
-		if (command.type === 'click' && reply.status !== 'refused') this.effectObserved()
+		if (command.type === 'click' && reply.status !== 'refused') {
+			this.clickedAt = performance.now()
+			this.effectObserved(true)
+		}
 		if (reply.status === 'sent') return { status: 'succeeded' }
 		// The click path never answers an uncertain press, so that nothing invites a retry.
 		if (reply.status === 'uncertain') return

@@ -338,6 +338,16 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 	private activeTurn: string | undefined
 	/** True while a live drag is out: its button is down, so no other live input may go in between. */
 	private liveDragging = false
+	/** The ordinary window the last live click went to, and what had the keyboard then. The click reaches the
+	 * window's app only, so another app can stay in front, where a person's click would have moved it. */
+	private liveClicked:
+		| {
+				readonly windowId: string
+				readonly pid: number
+				readonly apps: readonly string[]
+				readonly front?: string
+		  }
+		| undefined
 	private windowSampling: WindowSampling | undefined
 	private authorizedSampleWindow: WindowInfo | undefined
 	private samplingInFlight = false
@@ -841,6 +851,32 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				throw new ReadFailed(error)
 			}
 		}
+		/**
+		 * Where a key or text goes: the window that has the keyboard. After a live click in a window behind
+		 * it that is the clicked one, as a person's click would have made it, until something else has come
+		 * to the front. The helper then gives it the keyboard first (`take`).
+		 */
+		const keyboardTarget = async () => {
+			const { front } = await read(() => helper.presence(signal))
+			const had = front ? String(front.windowId) : undefined
+			const clicked = this.liveClicked
+			const target =
+				clicked && had !== clicked.windowId && had === clicked.front
+					? {
+							windowId: clicked.windowId,
+							pid: clicked.pid,
+							apps: clicked.apps,
+							take: true as const,
+						}
+					: front && front.pid > 0
+						? { windowId: String(front.windowId), pid: front.pid, apps: [front.app] }
+						: undefined
+			return target &&
+				!input.exclude.includes(target.pid) &&
+				target.apps.every((app) => input.refuseApp?.(app) === false)
+				? target
+				: undefined
+		}
 		try {
 			if (input.kind === 'text') {
 				// Return, Tab and other controls are keys that submit or move focus, never text.
@@ -848,28 +884,23 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					return refused('text')
 				const window = input.window
 				if (window !== undefined && !liveTextWindowShape(window)) return refused('visual_owner')
-				const { front } = await read(() => helper.presence(signal))
-				if (
-					!front ||
-					front.pid <= 0 ||
-					input.exclude.includes(front.pid) ||
-					input.refuseApp?.(front.app) !== false
-				)
-					return refused('owner')
+				const target = await keyboardTarget()
+				if (!target) return refused('owner')
 				// The text goes only to the window it was meant for, while it has the keyboard, and only if its app
 				// is the one named. The helper checks all of it again before the first character.
 				if (
 					window &&
-					(front.windowId !== window.hwnd ||
-						front.pid !== window.pid ||
-						!sameAppName(front.app, window.app))
+					(target.windowId !== String(window.hwnd) ||
+						target.pid !== window.pid ||
+						!target.apps.some((app) => sameAppName(app, window.app)))
 				)
 					return refused('visual_owner')
-				if (!sameAim(front.windowId)) return refused('visual_owner')
+				if (!sameAim(target.windowId)) return refused('visual_owner')
 				const typed = await helper.liveText(
 					{
-						windowId: String(front.windowId),
-						pid: front.pid,
+						windowId: target.windowId,
+						pid: target.pid,
+						...(target.take ? { take: true } : {}),
 						text: input.text,
 						expiresAt: input.expiresAt,
 						exclude: input.exclude,
@@ -878,6 +909,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					signal,
 					write,
 				)
+				if (target.take) this.liveClicked = undefined
 				return typed === input.text.length ? { status: 'sent' } : { status: 'uncertain' }
 			}
 			if (input.kind === 'key') {
@@ -887,19 +919,14 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 				// A modifier pressed on its own cannot be one that is already held.
 				if (!key || ('modifier' in key && key.modifier && flags.includes(key.modifier)))
 					return refused('key')
-				const { front } = await read(() => helper.presence(signal))
-				if (
-					!front ||
-					front.pid <= 0 ||
-					input.exclude.includes(front.pid) ||
-					input.refuseApp?.(front.app) !== false
-				)
-					return refused('owner')
-				if (!sameAim(front.windowId)) return refused('visual_owner')
+				const target = await keyboardTarget()
+				if (!target) return refused('owner')
+				if (!sameAim(target.windowId)) return refused('visual_owner')
 				await helper.liveKey(
 					{
-						windowId: String(front.windowId),
-						pid: front.pid,
+						windowId: target.windowId,
+						pid: target.pid,
+						...(target.take ? { take: true } : {}),
 						...('character' in key ? { character: key.character } : { code: key.code }),
 						flags,
 						expiresAt: input.expiresAt,
@@ -908,6 +935,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					signal,
 					write,
 				)
+				if (target.take) this.liveClicked = undefined
 			} else if (input.kind === 'drag') {
 				const button = input.button ?? 'left'
 				if (!LIVE_BUTTONS.includes(button)) return refused('button')
@@ -969,6 +997,9 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 					return refused('owner')
 				if (!sameAim(target.windowId)) return refused('visual_owner')
 				if (input.kind === 'click') {
+					// What had the keyboard before it, to tell later whether anything else came to the front.
+					const before = await helper.presence(signal).catch(() => undefined)
+					this.liveClicked = undefined
 					const clicked = await helper.liveClick(
 						{
 							windowId: target.windowId,
@@ -984,6 +1015,13 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 						signal,
 						write,
 					)
+					if (before && clicked.pid !== undefined && !surface)
+						this.liveClicked = {
+							windowId: String(clicked.hwnd),
+							pid: clicked.pid,
+							apps: target.apps,
+							...(before.front ? { front: String(before.front.windowId) } : {}),
+						}
 					// The window the click went to, so that text meant for it goes nowhere else.
 					return clicked.pid !== undefined
 						? { status: 'sent', hwnd: clicked.hwnd, pid: clicked.pid }
@@ -1564,6 +1602,7 @@ export class SubprocessComputerUseHost implements ComputerUseHost {
 		if (turnId === this.activeTurn) return
 		this.clearTurn()
 		this.activeTurn = turnId
+		this.liveClicked = undefined
 		if (this._capabilities.displayServer === 'darwin' && this.options.onIntervention) {
 			if (this.ladder) this.interventionAbort = new AbortController()
 			this.unwatchIntervention = this.ladder?.watchIntervention(

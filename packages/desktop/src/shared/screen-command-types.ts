@@ -27,6 +27,8 @@ export const DRAWING_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 /** the live service's keyboard, wheel, timing and drawing commands. Each one is run and answered on its own. */
 export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	...DRAWING_SCREEN_COMMANDS,
+	/** The host's own name for text at the keyboard, which arrives as the body of a text command. */
+	'computer.type',
 	'computer.press',
 	'computer.hold',
 	'computer.release',
