@@ -2641,7 +2641,7 @@ describe('native keyboard, wheel and timing commands', () => {
 					command,
 				})),
 			})
-		return { voice, results, liveInput, send, idle: () => settle?.() }
+		return { voice, host, results, liveInput, send, idle: () => settle?.() }
 	}
 	const ok = (commandId: string, held: string[] = []) => ({
 		sessionId: session,
@@ -2684,6 +2684,15 @@ describe('native keyboard, wheel and timing commands', () => {
 				held: [],
 			},
 		])
+	})
+
+	it('ends the session on hangup once the commands before it are answered does', async () => {
+		const { host, results, liveInput, send } = native()
+		send({ type: 'computer.press', key: 'tab' }, { type: 'computer.hangup' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).toHaveBeenCalledOnce()
+		expect(results).toEqual([ok('c1-0'), ok('c1-1')])
+		expect(host.failed).toHaveBeenCalledExactlyOnceWith('ended')
 	})
 
 	it('answers a release with nothing held as done, since letting go sends nothing', async () => {

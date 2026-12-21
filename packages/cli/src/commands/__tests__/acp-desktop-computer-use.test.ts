@@ -247,6 +247,7 @@ it('signals only an open screen session with the same subscription account', asy
 				inspect: true,
 				reasoningEffort: 'xhigh',
 				keys: process.platform === 'darwin' ? expect.arrayContaining(['f1', 'f12']) : [],
+				extensions: ['hangup'],
 			},
 		)
 		const instructions = screenVoice.signal.mock.calls[0]?.[3]

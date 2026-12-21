@@ -1123,8 +1123,8 @@ describe('screen voice data channel', () => {
 		['ended', { type: 'session.closed', reason: 'expired' }],
 		['ended', { type: 'session.closed', reason: 'server_closed' }],
 		['transport', { type: 'session.error' }],
-		['transport', { type: 'computer.hangup' }],
-		['transport', { type: 'hangup' }],
+		['ended', { type: 'computer.hangup' }],
+		['ended', { type: 'hangup' }],
 		['transport', { type: 'error' }],
 	])(
 		'treats an unknown review outcome, cancellation, error or hangup as terminal %#',

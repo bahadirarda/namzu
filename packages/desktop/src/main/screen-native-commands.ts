@@ -24,6 +24,8 @@ export type NativeCommand =
 	/** Places the live session's own pointer; the person's cursor does not move. The events layer
 	 * reads the position, so here it is only answered. */
 	| { readonly type: 'move' }
+	/** The model ends the voice session. */
+	| { readonly type: 'hangup' }
 	| { readonly type: 'hotkey'; readonly name: string }
 	| { readonly type: 'sleep'; readonly ms: number }
 	| { readonly type: 'wait'; readonly timestamp: number }
@@ -167,6 +169,8 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 				: { invalid: 'Release takes no fields.' }
 		case 'computer.move':
 			return { type: 'move' }
+		case 'computer.hangup':
+			return exactly(command, 'type') ? { type: 'hangup' } : { invalid: 'Hangup takes no fields.' }
 		case 'computer.click':
 			return exactly(command, 'type', 'button') && command.button === 'left'
 				? { type: 'click' }

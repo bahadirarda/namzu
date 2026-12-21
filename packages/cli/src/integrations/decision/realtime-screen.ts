@@ -89,6 +89,8 @@ export interface ScreenSessionOptions {
 	readonly reasoningEffort?: ScreenReasoningEffort
 	/** Keys beyond letters and the usual named keys that this client can press, such as f5. */
 	readonly keys?: readonly string[]
+	/** Commands beyond the standard set that this client runs. Only `hangup` exists here. */
+	readonly extensions?: readonly 'hangup'[]
 }
 
 /** Signaling only. The local peer owns all media and the credential stays here. */
@@ -106,6 +108,8 @@ export async function signalScreenSession(
 	if (effort !== undefined && !SCREEN_REASONING_EFFORTS.includes(effort)) invalid()
 	const keys = options?.keys ?? []
 	if (keys.length > 64 || !keys.every((key) => /^[a-z0-9_]{1,16}$/u.test(key))) invalid()
+	const extensions = [...new Set(options?.extensions ?? [])]
+	if (!extensions.every((name) => name === 'hangup')) invalid()
 	const session = {
 		type: 'skydive',
 		computer: {
@@ -121,7 +125,7 @@ export async function signalScreenSession(
 			drawing: { supported: [] },
 			previews: [],
 			timing: { sleep_mode: 'relative', client_monotonic: true, client_action_freshness: true },
-			command_extensions: [],
+			command_extensions: extensions,
 		},
 		context,
 		input:

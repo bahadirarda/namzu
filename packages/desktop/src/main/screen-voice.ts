@@ -109,6 +109,7 @@ type NativeIssue =
 	| `voiceNative${'Key' | 'Scroll' | 'Click'}${'Unsent' | 'Refused' | 'Sent' | 'Uncertain'}`
 	| 'voiceNativeInvalid'
 	| 'voiceNativePermission'
+	| 'voiceHangup'
 	| 'voiceNativeSecureInput'
 
 /** Never surface a native error message, command, field value or target name in diagnostics. */
@@ -1958,6 +1959,14 @@ export class ScreenVoice {
 			case 'hold':
 				this.keyboard.hold(parsed.label, parsed.modifier)
 				return answer('succeeded')
+			case 'hangup': {
+				// Every command before it has been answered, in order. Answer this one, then end the
+				// session as the stop button does, once the answer is on its way.
+				const done = answer('succeeded')
+				this.host.turnIssue?.('voiceHangup')
+				setImmediate(() => this.fail('ended'))
+				return done
+			}
 			case 'move':
 				// Only the session's own pointer moves, so there is nothing to send.
 				return pointer

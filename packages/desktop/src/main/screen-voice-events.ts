@@ -384,8 +384,9 @@ export class ScreenVoiceEvents {
 		if (transportEnded.has(event.type)) {
 			// As the live session reads the reason, an expired or server-closed session is not a lost connection.
 			const ordinary =
-				event.type === 'session.closed' &&
-				(event.reason === 'expired' || event.reason === 'server_closed')
+				event.type.endsWith('hangup') ||
+				(event.type === 'session.closed' &&
+					(event.reason === 'expired' || event.reason === 'server_closed'))
 			return this.fail(ordinary ? 'ended' : 'transport')
 		}
 

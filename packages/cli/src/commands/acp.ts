@@ -3582,7 +3582,12 @@ export function createCliAcpRuntime(
 								liveVoiceInstructions(terminalDraft, computerSessions.get(sessionId) === 'full'),
 								undefined,
 								// the live session opens every session at this level, and lists the function keys it can press.
-								{ inspect: true, reasoningEffort: 'xhigh', keys: liveScreenKeys() },
+								{
+									inspect: true,
+									reasoningEffort: 'xhigh',
+									keys: liveScreenKeys(),
+									extensions: ['hangup'],
+								},
 							)
 						: signalScreenSession(
 								credential,

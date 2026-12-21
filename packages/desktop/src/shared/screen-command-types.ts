@@ -19,6 +19,8 @@ export const NATIVE_SCREEN_COMMANDS: ReadonlySet<string> = new Set([
 	'computer.hotkey',
 	'computer.sleep',
 	'computer.wait',
+	/** Ends the session once the commands before it are answered, as the stop button would. */
+	'computer.hangup',
 ])
 
 /** A command type the host can drop: opaque, never an intent. Lifecycle, safety and interruption

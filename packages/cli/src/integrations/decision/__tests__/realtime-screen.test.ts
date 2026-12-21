@@ -86,6 +86,7 @@ it('sends a reasoning level and pressable keys only when asked, and checks both'
 		inspect: true,
 		reasoningEffort: 'xhigh',
 		keys: ['f1', 'f12'],
+		extensions: ['hangup'],
 	})
 	const { computer } = JSON.parse(String(post.mock.calls[0]?.[1].body)).session
 	expect(computer.reasoning_effort).toBe('xhigh')
@@ -94,14 +95,17 @@ it('sends a reasoning level and pressable keys only when asked, and checks both'
 		Object.keys(computer).indexOf('platform') + 1,
 	)
 	expect(computer.keyboard).toEqual({ keys: ['f1', 'f12'], symbolic_hotkeys: [] })
+	expect(computer.command_extensions).toEqual(['hangup'])
 	await signalScreenSession(credential(), 'offer', signal, 'Computer controls')
 	const plain = JSON.parse(String(post.mock.calls[1]?.[1].body)).session.computer
 	expect(plain).not.toHaveProperty('reasoning_effort')
 	expect(plain.keyboard).toEqual({ keys: [], symbolic_hotkeys: [] })
+	expect(plain.command_extensions).toEqual([])
 	for (const options of [
 		{ reasoningEffort: 'extreme' as 'max' },
 		{ keys: ['F1'] },
 		{ keys: ['a b'] },
+		{ extensions: ['confirm' as 'hangup'] },
 	])
 		await expect(
 			signalScreenSession(credential(), 'offer', signal, 'Computer controls', undefined, options),

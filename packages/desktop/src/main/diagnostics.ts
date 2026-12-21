@@ -250,6 +250,7 @@ const OPERATIONS = new Set([
 	'voiceNativeClickUncertain',
 	'voiceNativeInvalid',
 	'voiceNativePermission',
+	'voiceHangup',
 	'voiceNativeSecureInput',
 	'voiceBoundaryPending',
 	'voiceBoundaryExpired',
