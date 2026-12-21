@@ -337,6 +337,8 @@ export class ScreenVoice {
 	private nativeChain: Promise<void> = Promise.resolve()
 	/** Moves on at every interruption, so a queued native command never runs after one. */
 	private nativeEpoch = 0
+	/** Aborted when the reply its native commands belong to is interrupted. */
+	private nativeEpochStop = new AbortController()
 	private readonly nativeStop = new AbortController()
 	voiceNote?: ControlBarState['voiceNote']
 	view?: ControlBarState
@@ -388,7 +390,7 @@ export class ScreenVoice {
 				: {}),
 			failed: (reason) => this.fail(reason),
 			interrupted: () => {
-				this.nativeEpoch++
+				this.endNativeEpoch()
 				if (this.question) return this.fail('interrupted')
 				// A NACK can arrive before quiet or without a meter reading.
 				// Retire the interrupted serial even if the peer changes command IDs.
@@ -1814,16 +1816,40 @@ export class ScreenVoice {
 		})
 	}
 
-	/** Native commands run one after another, after any click or task they follow. */
-	private runNative(commands: readonly NativeReady[]) {
-		const epoch = this.nativeEpoch
-		for (const command of commands)
-			this.nativeChain = this.nativeChain
-				.then(() => this.executeNative(command, epoch))
-				.catch(() => undefined)
+	/** The interrupted reply's native commands do not run, a sleep or wait of it ends, and its held keys
+	 * are let go. Holds are only applied to later input, so letting them go sends nothing. */
+	private endNativeEpoch() {
+		this.nativeEpoch++
+		this.nativeEpochStop.abort()
+		this.nativeEpochStop = new AbortController()
+		this.keyboard.release()
 	}
 
-	private async executeNative({ id, command, pointer }: NativeReady, epoch: number) {
+	/** Native commands run one after another, after any click or task they follow. Once one of a packet
+	 * does not succeed, the rest of it does not run, so that nothing acts on a state the model did not
+	 * expect. */
+	private runNative(commands: readonly NativeReady[]) {
+		const epoch = this.nativeEpoch
+		const stop = this.nativeEpochStop.signal
+		const packet = { broken: false }
+		for (const command of commands)
+			this.nativeChain = this.nativeChain
+				.then(async () => {
+					if (!(await this.executeNative(command, epoch, stop, packet.broken))) packet.broken = true
+				})
+				.catch(() => {
+					packet.broken = true
+					this.keyboard.release()
+				})
+	}
+
+	/** True when the command succeeded. */
+	private async executeNative(
+		{ id, command, pointer }: NativeReady,
+		epoch: number,
+		stop: AbortSignal,
+		broken: boolean,
+	): Promise<boolean> {
 		const sessionId = this.sessionId
 		const signal = this.nativeStop.signal
 		const answer = (
@@ -1831,7 +1857,10 @@ export class ScreenVoice {
 			code?: ScreenClickResult['code'],
 			output?: string,
 		) => {
-			if (!sessionId || this.closed) return
+			// Whatever does not succeed lets go of the held keys, so that no later input carries them by
+			// surprise. The result says so, as it lists what is still held.
+			if (status !== 'succeeded') this.keyboard.release()
+			if (!sessionId || this.closed) return status === 'succeeded'
 			this.host.clickResult?.({
 				sessionId,
 				commandId: id,
@@ -1841,35 +1870,53 @@ export class ScreenVoice {
 				held: this.keyboard.names(),
 				timestamp: monotonicSeconds(),
 			})
+			return status === 'succeeded'
 		}
 		const parsed = parseNativeCommand(command)
 		if (!parsed || 'invalid' in parsed) this.host.turnIssue?.('voiceNativeInvalid')
 		if (!parsed) return answer('failed', 'invalid_command', 'Invalid the live session command.')
 		if ('invalid' in parsed) return answer('failed', 'invalid_command', parsed.invalid)
-		if (epoch !== this.nativeEpoch || signal.aborted)
+		// Letting go sends nothing, so it always succeeds, even after an interruption or with nothing held.
+		if (parsed.type === 'release') {
+			this.keyboard.release()
+			return answer('succeeded')
+		}
+		const interrupted = () => epoch !== this.nativeEpoch || stop.aborted
+		if (interrupted() || signal.aborted)
 			return answer('interrupted', 'user_input', 'The person interrupted.')
 		const unsent = (...result: Parameters<typeof answer>) => {
 			if (parsed.type === 'press' || parsed.type === 'scroll' || parsed.type === 'click')
 				this.noteNative(parsed.type, 'Unsent')
 			return answer(...result)
 		}
+		if (broken)
+			return unsent(
+				'failed',
+				'execution_failed',
+				'This did not run, because an earlier command of the same reply did not succeed. Held keys were let go.',
+			)
+		const waiting = AbortSignal.any([signal, stop])
 		switch (parsed.type) {
 			case 'hold':
 				this.keyboard.hold(parsed.label, parsed.modifier)
 				return answer('succeeded')
-			case 'release':
-				return this.keyboard.release()
-					? answer('succeeded')
-					: answer('failed', 'invalid_command', 'Nothing is held.')
 			case 'sleep':
-				await pause(parsed.ms, signal)
-				return answer('succeeded')
+				await pause(parsed.ms, waiting)
+				return interrupted()
+					? answer('interrupted', 'user_input', 'The person interrupted.')
+					: answer('succeeded')
 			case 'wait': {
 				const ms = (parsed.timestamp - monotonicSeconds()) * 1000
 				if (ms > MAX_NATIVE_WAIT_MS)
-					return answer('failed', 'invalid_command', 'The wait timestamp is too large.')
-				if (ms > 0) await pause(ms, signal)
-				return answer('succeeded')
+					return answer(
+						'failed',
+						'invalid_command',
+						'That time is further ahead than a live session waits.',
+					)
+				if (ms > 0) await pause(ms, waiting)
+				return interrupted()
+					? answer('interrupted', 'user_input', 'The person interrupted.')
+					: answer('succeeded')
 			}
 			case 'hotkey':
 				return this.keyboard.empty
@@ -1915,7 +1962,11 @@ export class ScreenVoice {
 				break
 		}
 		const reply = await this.sendNative(parsed, pointer, epoch, signal)
-		if (!reply) return
+		if (!reply) {
+			// Unanswered: the input may have gone out. Nothing more of this reply runs on top of it.
+			this.keyboard.release()
+			return false
+		}
 		if ('code' in reply) return answer(reply.status, reply.code, reply.output)
 		return answer('succeeded')
 	}
@@ -2020,6 +2071,7 @@ export class ScreenVoice {
 	close() {
 		this.dropHeldSkips()
 		this.nativeStop.abort()
+		this.keyboard.release()
 		this.pendingEdit = undefined
 		this.closed = true
 		this.settleConnection(false)

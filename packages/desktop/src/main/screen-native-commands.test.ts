@@ -85,7 +85,7 @@ describe("the live service's native commands", () => {
 		{ type: 'computer.click', button: 'left', x: 4 },
 		{ type: 'computer.hotkey', name: 'mission_control' },
 		{ type: 'computer.sleep', ms: -1 },
-		{ type: 'computer.sleep', ms: 60_000 },
+		{ type: 'computer.sleep', ms: 600_000 },
 		{ type: 'computer.wait', timestamp: Number.NaN },
 	])('refuses %j with a reason and no input', (command) => {
 		const parsed = parseNativeCommand(command)

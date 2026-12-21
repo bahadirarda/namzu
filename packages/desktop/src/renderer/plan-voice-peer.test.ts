@@ -839,16 +839,29 @@ describe('live click results', () => {
 		commands(
 			...bad.map(click),
 			{ ...click('partial'), op: 'begin' },
-			{ ...click('wrong'), command: { type: 'computer.click', button: 'right' } },
-			{ ...click('extra'), command: { ...click().command, count: 2 } },
+			{ ...click('unnamed'), command: { type: 'computer.click' } },
 			click('reused'),
 			click('reused'),
 			click(),
 		)
-		for (const commandId of [...bad, 'partial', 'wrong', 'extra', 'reused'])
+		for (const commandId of [...bad, 'partial', 'unnamed', 'reused'])
 			peer.clickResult({ ...result, commandId })
 		peer.clickResult({ ...result, status: 'raw' as 'failed' })
 		expect(channel.send).not.toHaveBeenCalled()
+		peer.close()
+	})
+
+	it('answers a click with another button or more fields, so the model hears why it did not run', async () => {
+		const { peer, commands, channel } = await connected()
+		commands(
+			{ ...click('right'), command: { type: 'computer.click', button: 'right' } },
+			{ ...click('extra'), command: { ...click().command, count: 2 } },
+		)
+		for (const commandId of ['right', 'extra'])
+			peer.clickResult({ ...result, commandId, status: 'failed' })
+		expect(channel.send).toHaveBeenCalledTimes(2)
+		for (const [sent] of channel.send.mock.calls)
+			expect(JSON.parse(sent as string).results[0]).toMatchObject({ status: 'failed' })
 		peer.close()
 	})
 

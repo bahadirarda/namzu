@@ -2610,7 +2610,6 @@ describe('native keyboard, wheel and timing commands', () => {
 
 	it.each([
 		[{ type: 'computer.press', key: 'fn' }, 'invalid_command'],
-		[{ type: 'computer.release' }, 'invalid_command'],
 		[{ type: 'computer.hotkey', name: 'spotlight' }, 'execution_failed'],
 		[{ type: 'computer.scroll', dy: -120, dx: 0 }, 'execution_failed'],
 	])('answers %j as failed with a reason and sends nothing', async (command, code) => {
@@ -2629,6 +2628,98 @@ describe('native keyboard, wheel and timing commands', () => {
 			},
 		])
 	})
+
+	it('answers a release with nothing held as done, since letting go sends nothing', async () => {
+		const { results, liveInput, send } = native()
+		send({ type: 'computer.release' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results).toEqual([ok('c1-0')])
+	})
+
+	it('lets go of held keys when the reply is interrupted, so the next key carries none', async () => {
+		const { voice, results, liveInput, send } = native()
+		send({ type: 'computer.hold', key: 'cmd' })
+		await vi.runAllTimersAsync()
+		expect(results).toEqual([ok('c1-0', ['cmd'])])
+		voice.receive({ type: 'computer.input.nack' })
+		send({ type: 'computer.press', key: 'return' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+			{ kind: 'key', key: 'return', modifiers: [], expiresAt: expect.any(Number) },
+			expect.any(AbortSignal),
+		)
+		expect(results[1]).toEqual(ok('c2-0'))
+	})
+
+	it('runs a release the interrupted reply had queued, and nothing else of it', async () => {
+		const { voice, results, liveInput, send } = native()
+		send(
+			{ type: 'computer.hold', key: 'shift' },
+			{ type: 'computer.press', key: 'tab' },
+			{ type: 'computer.release' },
+		)
+		voice.receive({ type: 'computer.input.nack' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results).toEqual([
+			expect.objectContaining({ commandId: 'c1-0', status: 'interrupted', held: [] }),
+			expect.objectContaining({ commandId: 'c1-1', status: 'interrupted', held: [] }),
+			ok('c1-2'),
+		])
+	})
+
+	it('runs nothing more of a packet once one command fails, and lets go of its holds', async () => {
+		const { results, liveInput, send } = native()
+		send(
+			{ type: 'computer.hold', key: 'cmd' },
+			{ type: 'computer.scroll', dy: -120, dx: 0 },
+			{ type: 'computer.press', key: 'w' },
+		)
+		await vi.runAllTimersAsync()
+		expect(liveInput).not.toHaveBeenCalled()
+		expect(results).toEqual([
+			ok('c1-0', ['cmd']),
+			expect.objectContaining({ commandId: 'c1-1', status: 'failed', held: [] }),
+			expect.objectContaining({
+				commandId: 'c1-2',
+				status: 'failed',
+				code: 'execution_failed',
+				held: [],
+			}),
+		])
+		// The next packet starts afresh.
+		send({ type: 'computer.press', key: 'w' })
+		await vi.runAllTimersAsync()
+		expect(liveInput).toHaveBeenCalledExactlyOnceWith(
+			{ kind: 'key', key: 'w', modifiers: [], expiresAt: expect.any(Number) },
+			expect.any(AbortSignal),
+		)
+	})
+
+	it.each([
+		{ type: 'computer.sleep', ms: 20_000 },
+		{ type: 'computer.wait', timestamp: 'later' },
+	])(
+		'ends %j when the reply is interrupted, so newer commands do not wait behind it',
+		async (command) => {
+			const { voice, results, liveInput, send } = native()
+			const wait =
+				command.type === 'computer.wait'
+					? { ...command, timestamp: performance.now() / 1000 + 20 }
+					: command
+			send(wait)
+			await vi.advanceTimersByTimeAsync(1000)
+			voice.receive({ type: 'computer.input.nack' })
+			send({ type: 'computer.press', key: 'a' })
+			await vi.advanceTimersByTimeAsync(100)
+			expect(results).toEqual([
+				expect.objectContaining({ commandId: 'c1-0', status: 'interrupted', code: 'user_input' }),
+				ok('c2-0'),
+			])
+			expect(liveInput).toHaveBeenCalledOnce()
+		},
+	)
 
 	it('sends no key without Full access', async () => {
 		const { results, liveInput, send } = native({ direct: false })

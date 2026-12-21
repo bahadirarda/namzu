@@ -28,7 +28,8 @@ export type NativeCommand =
 export type NativeParse = NativeCommand | { readonly invalid: string }
 
 /** The longest sleep or wait a single command may ask for. */
-export const MAX_NATIVE_WAIT_MS = 30_000
+/** A sleep or wait ends early when the reply is interrupted; this only bounds one that nothing ends. */
+export const MAX_NATIVE_WAIT_MS = 120_000
 
 const MODIFIERS: Readonly<Record<string, NativeModifier>> = {
 	cmd: 'command',
@@ -198,7 +199,7 @@ export function parseNativeCommand(command: unknown): NativeParse | undefined {
 				!Number.isFinite(ms) ||
 				ms < 0
 			)
-				return { invalid: 'Duration must be a finite, non-negative number of milliseconds.' }
+				return { invalid: 'A sleep takes a whole number of milliseconds, zero or more.' }
 			if (ms > MAX_NATIVE_WAIT_MS) return { invalid: 'The sleep is too long.' }
 			return { type: 'sleep', ms }
 		}

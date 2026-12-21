@@ -72,7 +72,7 @@ it.each([screenVoiceInstructions, draftVoiceInstructions])(
 		// As the live service's results do: done is never resent, a refusal invites another way, and an
 		// unanswered command is checked on the picture before anything could repeat it.
 		expect(instructions).toContain(
-			'Each command is answered once its effect is known. One answered as succeeded ran: never send it again. One answered as failed did not run: do not repeat it unchanged, but take another way once if the request still stands. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.',
+			'Each command is answered once its effect is known. One answered as succeeded ran: never send it again. One answered as failed did not run: do not repeat it unchanged, but take another way once if the request still stands. Once a pointer, keyboard or timing command does not succeed, none after it in the same reply runs and every held key is let go: if the request still stands, start it again from the current picture, holds included. A command with no answer may already have taken effect: check the current picture before anything that would repeat it.',
 		)
 	},
 )

@@ -1150,10 +1150,9 @@ export class PlanVoicePeer {
 			const native = typeof command?.type === 'string' && NATIVE_SCREEN_COMMANDS.has(command.type)
 			const eligible =
 				op === 'ready' &&
-				(native ||
-					(command?.type === 'computer.click' &&
-						command.button === 'left' &&
-						Object.keys(command).length === 2)) &&
+				// Every click with a button is answered, also one the host refuses, so that the model
+				// hears why instead of waiting on a command that may have run.
+				(native || (command?.type === 'computer.click' && typeof command.button === 'string')) &&
 				this.ready &&
 				this.connectedScreen()
 			receipts.set(id, eligible ? 'pending' : 'retired')
@@ -1256,7 +1255,8 @@ export class PlanVoicePeer {
 					type: 'computer.command.results',
 					event_id: crypto.randomUUID(),
 					results: [native ? nativeResult(result) : clickResult(result.commandId, result.status)],
-					...(native && result.held?.length ? { held_modifiers: [...result.held] } : {}),
+					// Always, also when empty sends it, so the model sees held keys let go.
+					...(native && Array.isArray(result.held) ? { held_modifiers: [...result.held] } : {}),
 				}),
 			)
 		} catch {
