@@ -1,3 +1,7 @@
+// Loaded statically: `localComputerProvider` imports the driver lazily, and its
+// first load pulls in the whole SDK graph, which takes seconds under Vitest's
+// transform. Left to the dynamic import it was billed to the test's timeout.
+import '@namzu/ollama'
 import { expect, it, vi } from 'vitest'
 import { LOCAL_OLLAMA, localComputerProvider } from '../local-models.js'
 
