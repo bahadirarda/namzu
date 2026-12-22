@@ -229,6 +229,9 @@
       "namzu/schedule/ask",
       "namzu/schedule/answer"
     ],
+    "scheduleResults": [
+      "namzu/schedule/results"
+    ],
     "standingInstructions": [
       "namzu/instructions/get",
       "namzu/instructions/set"
@@ -755,7 +758,9 @@
           "ScheduleHistoryEntryAnswer": "3d88d851f588e1ab",
           "ScheduleHistoryAnswer": "78476d665b5a4321",
           "ScheduleServiceStatus": "ab5d40c4dad9ebca",
-          "ScheduleServiceAnswer": "4cb92ae909656b7d"
+          "ScheduleResultAnswer": "eac30609b47f3f9f",
+     "ScheduleResultsAnswer": "9d0599e9d3c9a876",
+     "ScheduleServiceAnswer": "4cb92ae909656b7d"
         },
         "names": [
           "SCHEDULE_JOB_ID",
@@ -772,7 +777,9 @@
           "ScheduleHistoryEntryAnswer",
           "ScheduleHistoryAnswer",
           "ScheduleServiceStatus",
-          "ScheduleServiceAnswer"
+          "ScheduleServiceAnswer",
+          "ScheduleResultAnswer",
+          "ScheduleResultsAnswer"
         ]
       },
       "src/commands/desktop-host-schedule-actions.ts": {

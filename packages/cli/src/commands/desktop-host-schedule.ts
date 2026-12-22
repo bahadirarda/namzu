@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { describeSchedule, hostTimeZone } from '@namzu/sdk'
 import { sanitizeLine } from '../integrations/notifications/desktop/sanitize.js'
 import { namzuHomePath } from '../integrations/state/home.js'
+import { type SourceDelivery, readSessionDeliveries } from '../schedule/delivery.js'
 import { GATE_START_FAILURES_BEFORE_NOTICE } from '../schedule/gate.js'
 import { type SchedulePaths, schedulePaths } from '../schedule/paths.js'
 import { readManifest } from '../schedule/service/manifest.js'
@@ -148,6 +149,28 @@ export interface ScheduleJobDetailAnswer extends ScheduleJobSummaryAnswer {
 	pendingEdit?: { stagedAt: string; baseRevision: number; words: number }
 	/** Changes the job's own runs suggested and nobody has answered; nothing has changed. Absent when none. */
 	proposals?: ScheduleProposalAnswer[]
+}
+
+/** One run's result as it was posted to the conversation its task was made in. */
+export interface ScheduleResultAnswer {
+	jobId: string
+	jobName: string
+	runId: string
+	status: string
+	at: string
+	/** The run's own conversation, when it had one. */
+	sessionId?: string
+	/** The folder that conversation is kept with; absent once the task is gone. */
+	folder?: string
+	summary?: string
+	reason?: string
+}
+
+export interface ScheduleResultsAnswer {
+	v: 1
+	results: ScheduleResultAnswer[]
+	/** Why posted results cannot be shown, in plain words. */
+	problem?: string
 }
 
 export interface ScheduleProposalAnswer {
@@ -696,6 +719,58 @@ export function createDesktopScheduleMethods(deps: ScheduleHostDeps) {
 				}
 			},
 			/** Whether a schedule service is installed and whether its daemon is alive, from files only. */
+			/**
+			 * The results posted to one conversation, oldest first: what the terminal shows as rows in
+			 * the conversation a task was made in. Nothing here reaches the conversation's own record.
+			 */
+			'namzu/schedule/results': async (
+				params?: Record<string, unknown>,
+			): Promise<ScheduleResultsAnswer> => {
+				const record = exactKeys(params, ['sessionId'], ['sessionId'], 'schedule results')
+				const sessionId = record.sessionId
+				if (typeof sessionId !== 'string' || sessionId.length > 100)
+					throw new Error('Invalid schedule results request.')
+				const at = paths()
+				let entries: readonly SourceDelivery[]
+				try {
+					entries = await readSessionDeliveries(at, sessionId)
+				} catch {
+					return {
+						v: 1,
+						results: [],
+						problem: 'Scheduled results could not be read. They are kept for next time.',
+					}
+				}
+				const folders = new Map<string, string | undefined>()
+				const folderOf = (jobId: string): string | undefined => {
+					if (!folders.has(jobId)) {
+						let folder: string | undefined
+						try {
+							const job = SCHEDULE_JOB_ID.test(jobId) ? readJob(at, jobId) : undefined
+							if (job && job.workspace !== 'none') folder = line(job.folder.canonical, 1_024)
+						} catch {}
+						folders.set(jobId, folder)
+					}
+					return folders.get(jobId)
+				}
+				return {
+					v: 1,
+					results: entries.map((entry) => {
+						const folder = folderOf(entry.jobId)
+						return {
+							jobId: entry.jobId,
+							jobName: line(entry.jobName, 80),
+							runId: entry.runId,
+							status: entry.status,
+							at: entry.at,
+							...(entry.runSessionId ? { sessionId: entry.runSessionId } : {}),
+							...(folder ? { folder } : {}),
+							...(entry.summary ? { summary: line(entry.summary, 600) } : {}),
+							...(entry.reason ? { reason: line(withoutCommands(entry.reason), 500) } : {}),
+						}
+					}),
+				}
+			},
 			'namzu/schedule/service': async (
 				params?: Record<string, unknown>,
 			): Promise<ScheduleServiceAnswer> => {
