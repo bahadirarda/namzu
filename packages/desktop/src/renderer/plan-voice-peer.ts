@@ -1,8 +1,9 @@
-import type {
-	ScreenClickResult,
-	ScreenInput,
-	ScreenInputNotice,
-	ScreenInspection,
+import {
+	SCREEN_ASK_MARK,
+	type ScreenClickResult,
+	type ScreenInput,
+	type ScreenInputNotice,
+	type ScreenInspection,
 } from '../shared/control-bar-voice.js'
 import { screenCaptureTime, sentScreenCapture } from '../shared/screen-capture-time.js'
 import {
@@ -1539,7 +1540,7 @@ export class PlanVoicePeer {
 					event_id: request.eventId,
 					submission_id: request.eventId,
 					source: 'typed',
-					text: request.text,
+					text: `${SCREEN_ASK_MARK}${request.text}`,
 				}),
 			)
 			this.remember(request.eventId, 'typedAsk', true)

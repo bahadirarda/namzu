@@ -17,6 +17,7 @@ import {
 	BAR_VOICE_MESSAGES,
 	type LiveInputReply,
 	type LiveInputRequest,
+	SCREEN_ASK_MARK,
 	SCREEN_TYPED_BYTES,
 	SCREEN_VOICE_HEALTH_STAGES,
 	type ScreenClickResult,
@@ -703,13 +704,16 @@ export class ControlBar {
 			)
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.screenUnavailable)
 			// Refused here, so the session stays open instead of meeting the service's error.
-			if (new TextEncoder().encode(text.trim()).length > SCREEN_TYPED_BYTES)
+			if (
+				new TextEncoder().encode(`${SCREEN_ASK_MARK}${text.trim()}`).length > SCREEN_TYPED_BYTES
+			)
 				throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.typedLimit)
 			const request = p.shared.ask(text.trim())
 			if (!request) throw new ExpectedHostAnswer(BAR_VOICE_MESSAGES.busy)
 			// Not yet something a successor may go on with: the bar has still to send it.
 			p.recap?.typing(request.eventId, request.text, true)
 			this.forgetWorkTitle(p)
+			p.session.retireResult()
 			this.clearPresentation(p, this.heldPointer())
 			this.ink.clear()
 			return request

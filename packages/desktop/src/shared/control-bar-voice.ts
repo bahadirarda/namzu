@@ -420,3 +420,6 @@ export interface ScreenResume {
 
 /** The service takes at most this many UTF-8 bytes of typed text in one event checks. */
 export const SCREEN_TYPED_BYTES = 8192
+/** What marks the Ask button's message as a question. Any other typed message is a request. */
+export const SCREEN_ASK_MARK =
+	'Question only: answer it with a reply or a clarify, and do nothing else.\n'
