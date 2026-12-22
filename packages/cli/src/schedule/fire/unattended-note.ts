@@ -1,3 +1,5 @@
+import type { ScheduleRunTrigger } from '../types.js'
+
 /**
  * The current time where the job runs, for a turn that has no clock of its
  * own: `Wednesday 23 September 2026 at 21:04 GMT+03:00 (Europe/Istanbul)`.
@@ -27,6 +29,29 @@ export function currentTimeLine(now: Date, tz: string): string {
 	return `It is now ${localTimeText(now, tz)}. This is the current local time, already looked up: use it when the task needs the time, and do not run date or guess another.`
 }
 
+/** A run that started this long after its time is told it is late. */
+export const LATE_AFTER_MS = 20 * 60_000
+
+/**
+ * Why this run is not at its scheduled time, when it is not: a person started
+ * it, or it started late (the computer slept or was off, or the scheduler was
+ * busy). A run that is on time, or one an event started, is told nothing.
+ */
+export function timingLine(options: {
+	readonly trigger?: ScheduleRunTrigger
+	readonly scheduledFor?: string
+	readonly startedAt?: string
+	readonly tz?: string
+}): string | undefined {
+	if (options.trigger === 'manual')
+		return 'A person started this run by hand, outside its schedule. Do the task as of now.'
+	if (options.trigger === 'event' || !options.scheduledFor || !options.startedAt || !options.tz)
+		return undefined
+	const due = new Date(options.scheduledFor)
+	if (!(Date.parse(options.startedAt) - due.getTime() > LATE_AFTER_MS)) return undefined
+	return `This run started late: it was due ${localTimeText(due, options.tz)}. Read "today", "this morning" or "since last time" in the task from the current time, and if something only made sense at the due time, say so instead of acting as if it were on time.`
+}
+
 /**
  * What a scheduled turn is told about its circumstances, in its system prompt.
  */
@@ -37,6 +62,10 @@ export function unattendedNote(
 		/** The run's start, and the zone the job's times are in. */
 		readonly now?: Date
 		readonly tz?: string
+		/** What started the run, when it was due and when it began: a late or hand-started run is told. */
+		readonly trigger?: ScheduleRunTrigger
+		readonly scheduledFor?: string
+		readonly startedAt?: string
 		/**
 		 * `script+agent` only: the wake-gate's `context`, already revealed and
 		 * capped. Appended as its own clearly labelled, untrusted block —
@@ -56,9 +85,11 @@ export function unattendedNote(
 		readonly notes?: string
 	} = {},
 ): string {
+	const timing = timingLine(options)
 	return [
 		`This turn is a scheduled run of the job "${jobName}". Nobody is watching it.`,
 		...(options.now && options.tz ? [`- ${currentTimeLine(options.now, options.tz)}`] : []),
+		...(timing ? [`- ${timing}`] : []),
 		'- There is no one to answer questions: do not ask the user anything; decide. This overrides any other rule to ask or to quote and ask first. If the request can be read two ways, state the reading you chose in your first line. Stop before a choice that cannot be undone and set it out in your final answer.',
 		'- A call the job does not allow either is refused or waits for the operator to approve it later; the run then stops until they do. Prefer what the permissions allow.',
 		'- Background jobs (run_in_background) end when this run ends; do not leave servers running for later.',
