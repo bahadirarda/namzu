@@ -69,6 +69,8 @@ export interface AcpInitializeResult {
 	readonly promptPasted?: boolean
 	/** True only when this host runs the command a prompt's `command` line names. */
 	readonly promptCommands?: boolean
+	/** True when this host cannot read the client's own files, so a path alone would not reach it. */
+	readonly noHostFiles?: boolean
 	/**
 	 * The review modes beyond the original five (`prompt`, `plan`,
 	 * `accept-edits`, `auto`, `strict`) that this host applies per prompt:

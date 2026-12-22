@@ -339,6 +339,11 @@ export interface McpConnection {
 	addServer?(name: string, spec: McpServerSpec): readonly Toolset[]
 	/** Connect again a server that failed at startup; returns its new roster entries, or none when it is not a failed one. */
 	retryServer?(name: string, spec: McpServerSpec): readonly Toolset[]
+	/**
+	 * Connect again a server that started and later dropped; its tools are the ones already in the
+	 * roster. False when `name` is not such a server.
+	 */
+	reconnect?(name: string, spec: McpServerSpec): Promise<boolean>
 	/** Current definitions from every connected server, read from its live toolsets. */
 	readonly tools: readonly ToolDefinition[]
 	/**
@@ -1664,6 +1669,16 @@ export function startMcpServers(
 			if (job) void job.run()
 			else finish(name)
 			return slots.slice(previous)
+		},
+		async reconnect(name, spec) {
+			const server = live.find((entry) => entry?.name === name)
+			if (closed || !server || server.client.getState().status === 'connected') return false
+			// One that does not answer stays listed as failed, with the reason the client holds.
+			await server.client
+				.disconnect()
+				.then(() => withDeadline(server.client.connect(), Number(connectDeadlineFor(spec)), name))
+				.catch(() => {})
+			return true
 		},
 		skills: skillsView,
 		get tools() {

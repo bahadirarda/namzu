@@ -2535,6 +2535,7 @@ export function createDesktopHostExtensions(
 					seq?: number
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 					citations?: Citation[]
+					command?: true
 				}>((message) => {
 					if (message.role === 'assistant') {
 						if (!ownedPal) {
@@ -2601,6 +2602,7 @@ export function createDesktopHostExtensions(
 										: {}),
 									...(includeForkPositions ? { userOrdinal } : {}),
 									...(attachmentRefs.length ? { attachmentRefs } : {}),
+									...(message.commandText ? { command: true as const } : {}),
 									role: message.role,
 									content: message.content,
 									...(messageTime(message.id, message.role)
@@ -2656,6 +2658,7 @@ export function createDesktopHostExtensions(
 					stopReason?: 'cancelled'
 					attachmentRefs?: ReturnType<typeof historyAttachmentRefs>
 					citations?: Citation[]
+					command?: true
 				}[] = []
 				for (const message of shown.slice(-200).reverse()) {
 					if (remaining <= 0) break
@@ -2688,6 +2691,7 @@ export function createDesktopHostExtensions(
 						...(message.stopReason ? { stopReason: message.stopReason } : {}),
 						...(message.attachmentRefs ? { attachmentRefs: message.attachmentRefs } : {}),
 						...(message.citations ? { citations: message.citations } : {}),
+						...(message.command ? { command: true as const } : {}),
 					})
 				}
 				const stored = ownedPal ? null : storedContext(snapshot.records, messages)

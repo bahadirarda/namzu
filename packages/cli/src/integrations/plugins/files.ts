@@ -37,6 +37,8 @@ export interface PluginFileDir {
 export interface PluginFileSources {
 	readonly commands: readonly PluginFileDir[]
 	readonly agents: readonly PluginFileDir[]
+	/** One entry per skill folder a plugin's manifest names. */
+	readonly skills: readonly PluginFileDir[]
 	/** Declared folders that were refused or missing, in words for the log. */
 	readonly problems: readonly string[]
 }
@@ -44,6 +46,7 @@ export interface PluginFileSources {
 export const EMPTY_PLUGIN_FILE_SOURCES: PluginFileSources = Object.freeze({
 	commands: [],
 	agents: [],
+	skills: [],
 	problems: [],
 })
 
@@ -175,6 +178,7 @@ export async function readPluginFileSources(options: {
 	const settings = new PluginSettingsStore(userRoot)
 	const commands: PluginFileDir[] = []
 	const agents: PluginFileDir[] = []
+	const skills: PluginFileDir[] = []
 	const problems: string[] = []
 	const names = new Set<string>()
 	const take = (manifest: PluginManifest, rootDir: string): void => {
@@ -184,6 +188,10 @@ export async function readPluginFileSources(options: {
 		commands.push(...c.dirs)
 		agents.push(...a.dirs)
 		problems.push(...c.problems, ...a.problems)
+		// A skill folder that leads outside or is gone is the runtime's to report.
+		skills.push(
+			...resolvePluginFileDirs(manifest.name, rootDir, manifest.skills, manifest.layout).dirs,
+		)
 	}
 	const fromFolder = async (dir: string, authority: string, missing = true): Promise<void> => {
 		try {
@@ -237,7 +245,7 @@ export async function readPluginFileSources(options: {
 		}
 	}
 	for (const dir of launched) await fromFolder(dir, dir)
-	return { commands, agents, problems }
+	return { commands, agents, skills, problems }
 }
 
 function isTrustedFolder(cwd: string): boolean {

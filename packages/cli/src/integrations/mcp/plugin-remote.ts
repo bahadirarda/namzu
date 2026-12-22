@@ -328,6 +328,8 @@ export interface PluginRemoteHost {
 	 */
 	sync(): void
 	retryFailed(name: string): Promise<void>
+	/** Resolves once every server now starting has answered or failed. */
+	settled(): Promise<unknown>
 	status(): PluginRemoteLive
 	/** The servers the host knows, for listings. */
 	servers(): readonly PluginRemoteServer[]
@@ -427,6 +429,7 @@ export function createPluginRemoteHost(options: {
 			reconcile(false)
 			await slot.connection?.ready
 		},
+		settled: () => Promise.all(slots.map((slot) => slot.connection?.ready)),
 		status() {
 			// A plugin removed or an approval changed on disk since the last sync stops showing as live.
 			reconcile(true)

@@ -4,10 +4,15 @@
  * same files, precedence, reserved names, and rules for the shell lines a command holds.
  */
 
-import { dirname } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 
+import { InlineShellError } from '@namzu/sdk'
+
+import { redactSecrets } from '../agents-screen/redact.js'
 import type { SkillsConfig } from '../config/schema.js'
 import type { PermissionMode } from '../permissions/mode.js'
+import { type SkillInfo, parseSkillMarkdown, skillStateFields } from '../skills/store.js'
 import { loadTypedCommand } from '../skills/typed-command-load.js'
 import type { AgentSession } from '../tui/agent.js'
 import {
@@ -16,6 +21,7 @@ import {
 	discoverUserCommands,
 	expandCommand,
 	findUserCommand,
+	skillAsCommand,
 } from '../user-commands/store.js'
 
 /** One row of the desktop app's `/` menu. */
@@ -37,17 +43,74 @@ export async function conversationCommands(options: {
 	readonly cwd: string
 	readonly skills?: SkillsConfig
 	readonly pluginCommandDirs?: AgentSession['pluginCommandDirs']
+	readonly pluginSkillDirs?: AgentSession['pluginSkillDirs']
 }): Promise<UserCommand[]> {
 	// The terminal's names, read when first asked: its module is large.
 	const { hostCommandNames } = await import('../tui/slashCommands.js')
 	const reserved = new Set(hostCommandNames())
 	// A file under a built-in's name is not used: that line stays what the person wrote.
-	return discoverUserCommands({
+	const found = discoverUserCommands({
 		cwd: options.cwd,
 		...(options.skills ? { skills: options.skills } : {}),
 		...(options.pluginCommandDirs ? { pluginCommandDirs: options.pluginCommandDirs } : {}),
 		skillCommands: 'all',
-	}).filter((command) => !reserved.has(command.name))
+	})
+	// A command file of the same name shadows a plugin's skill, as it does any other.
+	const taken = new Set(found.map((command) => command.name))
+	const skills = pluginSkillCommands(options.pluginSkillDirs ?? [], options.skills).filter(
+		(command) => !taken.has(command.name),
+	)
+	return [...found, ...skills]
+		.filter((command) => !reserved.has(command.name))
+		.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/**
+ * A plugin's skills that the person may call, named `<plugin>__<skill>` as the session names them
+ * and under the same switches as any other skill.
+ */
+function pluginSkillCommands(
+	dirs: NonNullable<AgentSession['pluginSkillDirs']>,
+	config: SkillsConfig | undefined,
+): UserCommand[] {
+	return dirs.flatMap((source) => {
+		const path = join(source.dir, 'SKILL.md')
+		let parsed: ReturnType<typeof parseSkillMarkdown>
+		try {
+			parsed = parseSkillMarkdown(readFileSync(path, 'utf8'), path)
+		} catch {
+			// The session could not load it either, and says so.
+			return []
+		}
+		if (parsed.invocation === 'model' || parsed.userInvocable === false) return []
+		const found: SkillInfo = {
+			name: parsed.name ?? basename(source.dir),
+			description: parsed.description ?? '(no description)',
+			path,
+			source: 'user',
+			tier: 'user',
+			...(parsed.argumentHint ? { argumentHint: parsed.argumentHint } : {}),
+		}
+		const name = `${source.plugin}__${found.name}`
+		const overrides = config?.overrides ?? {}
+		// Its hooks are the plugin's to attach, and its shell lines run as a plugin's.
+		const command = skillAsCommand({
+			...found,
+			name,
+			...skillStateFields(
+				Object.hasOwn(overrides, name) ? overrides[name] : undefined,
+				config?.disabled?.includes(name) === true,
+				found,
+			),
+		})
+		return [
+			{
+				...command,
+				shellOrigin: 'plugin' as const,
+				...(source.commonLayout ? { commonLayout: true as const } : {}),
+			},
+		]
+	})
 }
 
 export function commandRows(commands: readonly UserCommand[]): DesktopCommandRow[] {
@@ -69,6 +132,31 @@ export function commandRows(commands: readonly UserCommand[]): DesktopCommandRow
 function quoted(reason: string): string {
 	const line = reason.replace(/\s+/g, ' ').replace(/[“”]/g, '"').trim()
 	return `“${line.length > 150 ? `${line.slice(0, 149)}…` : line}”`
+}
+
+/** Someone else's words, redacted before they are shortened. */
+function because(reason: string): string {
+	return quoted(redactSecrets(reason))
+}
+
+/**
+ * Why a command's shell lines stopped its load, without the lines or what they printed: either can
+ * hold a credential.
+ */
+function shellFailure(error: InlineShellError): string {
+	const why = error.detail ? `: ${because(error.detail)}` : ''
+	switch (error.reason) {
+		case 'permission':
+			return `one of its shell commands was not allowed${why}.`
+		case 'stopped':
+			return `a hook stopped it${why}.`
+		case 'failed':
+			return 'one of its shell commands failed. Run that command in a terminal to see why.'
+		case 'interrupted':
+			return 'one of its shell commands was interrupted.'
+		default:
+			return `${because(error.message)}.`
+	}
 }
 
 /** What asking for a summary of the conversation came to. */
@@ -107,7 +195,8 @@ export async function runTypedCommand(options: {
 		throw new Error(`The command ${called} is no longer there. Send again to send it as a message.`)
 	const args = rest.trim()
 	const expanded = expandCommand(command, args)
-	if (!expanded.ok) throw new Error(`The command ${called} cannot run: ${quoted(expanded.reason)}.`)
+	if (!expanded.ok)
+		throw new Error(`The command ${called} cannot run: ${because(expanded.reason)}.`)
 	if (!expanded.prompt.trim()) throw new Error(`The command ${called} has nothing in it.`)
 	const shell = expanded.shell
 	const skillShell = session.skillShell
@@ -158,11 +247,17 @@ export async function runTypedCommand(options: {
 			: {}),
 	})
 	if (loaded.kind === 'blocked')
-		throw new Error(`A hook stopped the command ${called}: ${quoted(loaded.reason)}.`)
+		throw new Error(`A hook stopped the command ${called}: ${because(loaded.reason)}.`)
 	if (loaded.kind === 'failed') {
 		options.signal.throwIfAborted()
-		const reason = loaded.error instanceof Error ? loaded.error.message : String(loaded.error)
-		throw new Error(`The command ${called} did not load: ${quoted(reason)}.`)
+		const { error } = loaded
+		throw new Error(
+			`The command ${called} did not load: ${
+				error instanceof InlineShellError
+					? shellFailure(error)
+					: `${because(error instanceof Error ? error.message : String(error))}.`
+			}`,
+		)
 	}
 	const hooks = loaded.hooks ?? (carried && skillHooks ? skillHooks.use(carried) : undefined)
 	const text = [

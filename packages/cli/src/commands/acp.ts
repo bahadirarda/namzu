@@ -27,6 +27,7 @@ import {
 	type SessionId,
 	type ToolPresenter,
 	type TurnId,
+	type UserMessage,
 	abandonTurn,
 	asSessionId,
 	asTurnId,
@@ -35,11 +36,14 @@ import {
 	generateTurnId,
 	genericLabel,
 	isEntityId,
+	isTurnInProgressError,
 	mustAskPerson,
 	newPasteNonce,
 	openSessionIndex,
 	resolveWorkflowLimits,
+	typedTextOf,
 } from '@namzu/sdk'
+import { redactSecrets } from '../agents-screen/redact.js'
 import { liveSelectionPrompt } from '../integrations/computer-use/panel-actions.js'
 import { draftPrompt, fieldDraft } from '../integrations/computer-use/panel-draft.js'
 import {
@@ -510,6 +514,8 @@ type AcpLiveSession = Pick<
 	| 'presenter'
 	| 'lifecycleHooks'
 	| 'pluginCommandDirs'
+	| 'pluginSkillDirs'
+	| 'pluginsSettled'
 	| 'skillHooks'
 	| 'skillShell'
 	| 'jobs'
@@ -2712,6 +2718,23 @@ export function createCliAcpRuntime(
 	// A name an earlier host kept for a conversation that is not open here is written now.
 	if (runtimeOptions.announce) void heldNames.applyStored().catch(() => {})
 
+	/** The plugins' command and skill folders a conversation still has on. */
+	function pluginSourcesOn(
+		sessionId: string | undefined,
+		session: Partial<Pick<AgentSession, 'plugins' | 'pluginCommandDirs' | 'pluginSkillDirs'>>,
+	) {
+		const off = new Set<string>()
+		for (const plugin of session.plugins?.list() ?? [])
+			if (plugin.status !== 'enabled') off.add(plugin.name)
+		for (const [name, enabled] of (sessionId ? pluginOverrides.get(sessionId) : undefined) ?? [])
+			if (!enabled) off.add(name)
+		const on = (source: { readonly plugin: string }) => !off.has(source.plugin)
+		return {
+			pluginCommandDirs: session.pluginCommandDirs?.filter(on) ?? [],
+			pluginSkillDirs: session.pluginSkillDirs?.filter(on) ?? [],
+		}
+	}
+
 	function showsMissingToolServers(): boolean {
 		return (
 			runtimeOptions.announce !== undefined &&
@@ -2846,6 +2869,7 @@ export function createCliAcpRuntime(
 				)
 			}
 			let repeatedMessageId: string | undefined
+			let repeatedPasted: UserMessage['pasted']
 			let requiredAttachments: readonly MessageAttachment[] | undefined = attachments
 			if (repeatFailed) {
 				const reading = await openReadScope(record.cwd, resolveNamzuHome())
@@ -2883,6 +2907,7 @@ export function createCliAcpRuntime(
 						throw new Error('There is no saved failed message to try again.')
 					repeatedMessageId = messageId
 					prompt = last.content ?? ''
+					repeatedPasted = last.pasted
 					requiredAttachments = last.attachments
 				} finally {
 					reading.close()
@@ -2960,6 +2985,9 @@ export function createCliAcpRuntime(
 			try {
 				if (record.pluginMcpRetries?.size || record.mcpRetries?.size)
 					await retryPluginMcpServers(record)
+				// A plugin's server may still be answering: the reply says what is missing only once it has.
+				if (!record.ownedPal && showsMissingToolServers())
+					await waitForOperation(record.session.pluginsSettled?.() ?? Promise.resolve(), signal)
 				const toolServerNote = reportMissingToolServers(sessionId, record)
 				let stopReason: string | undefined
 				let failureMessage: string | undefined
@@ -3158,7 +3186,7 @@ export function createCliAcpRuntime(
 						commands: await conversationCommands({
 							cwd: record.cwd,
 							skills: record.skillsConfig,
-							pluginCommandDirs: record.session.pluginCommandDirs,
+							...pluginSourcesOn(sessionId, record.session),
 						}),
 						session: record.session,
 						mode: () => turn.mode,
@@ -3262,8 +3290,15 @@ export function createCliAcpRuntime(
 							? { hypermode: settings.hypermode }
 							: {}),
 					...(staleResults ? { clearStaleToolResults: staleResults } : {}),
-					// The words the person sent: a target such as +500k is read from these only.
-					typedInput: woken !== undefined || overviewFirst ? '' : prompt,
+					// The words the person sent: a target such as +500k is read from these only, never
+					// from what they pasted or quoted.
+					typedInput:
+						woken !== undefined || overviewFirst
+							? ''
+							: typedTextOf({
+									...(userMessage as UserMessage),
+									...(repeatedPasted ? { pasted: repeatedPasted } : {}),
+								}),
 					// The first turn offers a short list of tools, so it cannot start a thread, edit a file
 					// or run a command, and runs on the small model when one is set aside.
 					...(overviewFirst
@@ -4609,13 +4644,20 @@ export function createCliAcpRuntime(
 			if (record && record.cwd !== trust.cwd)
 				throw new Error('This conversation belongs to another project.')
 			const { config } = deps.resolveProjectContext(bootstrapCtx, trust.cwd)
+			const files = record
+				? undefined
+				: await readPluginFileSources({ config: config.plugins, cwd: trust.cwd })
 			return commandRows(
 				await conversationCommands({
 					cwd: trust.cwd,
 					skills: record?.skillsConfig ?? config.skills,
-					pluginCommandDirs:
-						record?.session.pluginCommandDirs ??
-						(await readPluginFileSources({ config: config.plugins, cwd: trust.cwd })).commands,
+					...pluginSourcesOn(
+						sessionId,
+						record?.session ?? {
+							pluginCommandDirs: files?.commands ?? [],
+							pluginSkillDirs: files?.skills ?? [],
+						},
+					),
 				}),
 			)
 		},
@@ -4637,9 +4679,17 @@ export function createCliAcpRuntime(
 					history: result.messages,
 				}
 			} catch (error) {
+				if (isTurnInProgressError(error))
+					throw new Error(
+						'The last reply is paused. Choose Try again or Continue without this reply, then summarise.',
+					)
 				if (!(error instanceof CompactionRefusedError)) throw error
+				// Redacted before it is shortened: a hook's words can hold what it was checking.
 				return {
-					outcome: { outcome: 'refused', reason: error.reason.split('\n')[0]?.trim() ?? '' },
+					outcome: {
+						outcome: 'refused',
+						reason: redactSecrets(error.reason).split('\n')[0]?.trim() ?? '',
+					},
 				}
 			}
 		},
@@ -5558,6 +5608,8 @@ export async function runAcpCommand(
 		supportsPromptOptions: true,
 		supportsPromptPasted: true,
 		supportsPromptCommands: true,
+		// An ephemeral sandbox holds none of the person's files, so a client attaches copies.
+		...(hostConfig.sandbox?.workspace === 'ephemeral' ? { noHostFiles: true } : {}),
 		// Only the modes the configuration leaves open, so a client does not offer one
 		// the engine then refuses. `assertModeAllowed` below still holds the line.
 		// The list follows the folder this host was started in: Desktop starts one host per

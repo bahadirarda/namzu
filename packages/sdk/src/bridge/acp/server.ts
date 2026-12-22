@@ -154,6 +154,11 @@ export interface AcpServerOptions {
 	/** The gateway runs the command a prompt's `command` names; announced as `promptCommands`. */
 	readonly supportsPromptCommands?: boolean
 	/**
+	 * The agent cannot read the client's own files, so a client sends their contents instead of a
+	 * path; announced as `noHostFiles`.
+	 */
+	readonly noHostFiles?: boolean
+	/**
 	 * Which of the newer review modes, `bypass` and `classify`, the gateway
 	 * applies when a prompt asks for one in its options. Omitted, a prompt that
 	 * asks for either is refused with an error that says so, before any turn
@@ -613,6 +618,7 @@ export class ACPServer {
 			...(this.options.supportsPromptOptions ? { promptOptions: true } : {}),
 			...(this.options.supportsPromptPasted ? { promptPasted: true } : {}),
 			...(this.options.supportsPromptCommands ? { promptCommands: true } : {}),
+			...(this.options.noHostFiles ? { noHostFiles: true } : {}),
 			...(this.options.supportsPromptOptions && this.options.promptPermissionModes !== undefined
 				? { promptPermissionModes: [...this.options.promptPermissionModes] }
 				: {}),

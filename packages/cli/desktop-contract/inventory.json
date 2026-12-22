@@ -36,6 +36,7 @@
       "promptOptions",
       "promptPasted",
       "promptCommands",
+      "noHostFiles",
       "promptPermissionModes"
     ],
     "agentName": "namzu"
@@ -898,7 +899,7 @@
       "decisions",
       "tools[].asked"
     ],
-    "namzu/conversations/history.messages[]": ["textParts"],
+    "namzu/conversations/history.messages[]": ["textParts", "command"],
     "session/update.tool_call": ["skipped"],
     "session/update.turn_ended": ["failure"],
     "namzu/conversations/history.work.turns[]": ["failure"]

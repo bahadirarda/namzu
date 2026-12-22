@@ -1905,6 +1905,12 @@ export interface AgentSession {
 		readonly only?: string
 		readonly root?: string
 	}[]
+	/** Skill folders of the enabled plugins, for the same list. */
+	readonly pluginSkillDirs?: readonly {
+		readonly plugin: string
+		readonly dir: string
+		readonly commonLayout?: boolean
+	}[]
 	readonly webSearchSummary?: string
 	readonly hasProvider: boolean
 	/**
@@ -2223,6 +2229,8 @@ export interface AgentSession {
 	 * not answer never refuses the conversation.
 	 */
 	readonly pluginRemoteStatus?: () => PluginRemoteLive
+	/** Resolves once every plugin server now starting has answered or failed. */
+	readonly pluginsSettled?: () => Promise<unknown>
 	/** Start or close the plugin remote servers to match what is on and approved now. */
 	readonly syncPluginServers?: () => void
 	readonly retryPluginMcpServer?: (name: string) => Promise<void>
@@ -8793,6 +8801,7 @@ export async function createAgentSession(
 			warn: (line) => pluginRuntime?.hookActivity.notify(line),
 		}),
 		pluginCommandDirs: pluginFiles.commands,
+		pluginSkillDirs: pluginFiles.skills,
 		agentIds: allowedAgentIds,
 		currentTaskStore,
 		taskStoreFor,
@@ -9277,6 +9286,8 @@ export async function createAgentSession(
 				if (settledName === name) settled()
 			})
 			try {
+				// One that dropped after it started is connected again in place, tools and all.
+				if (await mcp.reconnect?.(name, spec)) return
 				const additions = mcp.retryServer?.(name, spec)
 				if (!additions?.length) return
 				toolsets.push(...additions)
@@ -9295,6 +9306,7 @@ export async function createAgentSession(
 		...(pluginRemote
 			? {
 					pluginRemoteStatus: () => pluginRemote.status(),
+					pluginsSettled: pluginRemote.settled,
 					syncPluginServers: () => pluginRemote.sync(),
 					retryPluginMcpServer: (name: string) => pluginRemote.retryFailed(name),
 				}
