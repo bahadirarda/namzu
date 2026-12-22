@@ -30,7 +30,11 @@
  */
 
 import { LOG_SECRET_PATTERNS } from '../constants/secret-patterns.js'
-import type { ProviderErrorKind, ProviderRequestErrorInit } from '../types/provider/error.js'
+import type {
+	ProviderErrorInfo,
+	ProviderErrorKind,
+	ProviderRequestErrorInit,
+} from '../types/provider/error.js'
 import {
 	type TransportCause,
 	isUsageLimitSignal,
